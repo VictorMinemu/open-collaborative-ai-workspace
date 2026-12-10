@@ -169,3 +169,20 @@ describe("⌘K: Agent chats (UI-SPEC § 9.3)", () => {
     ).toBe(`/chat/${id(1)}?m=${id(60)}`);
   });
 });
+
+describe("⌘K on a phone (07.23-33, AGS-08)", () => {
+  it("Clear search and Cancel reach 44 px below 768 through an after: box, the field row unchanged", () => {
+    const out = render(base);
+    const clear = /<button\b[^>]*data-testid="search-clear"[^>]*>/.exec(out)?.[0] ?? "";
+    const cancel = /<button\b[^>]*aria-label="Close search"[^>]*>/.exec(out)?.[0] ?? "";
+    for (const el of [clear, cancel]) {
+      expect(el).not.toBe("");
+      expect(el).toMatch(/\brelative\b/);
+      expect(el).toContain("max-md:after:absolute");
+      expect(el).toContain("max-md:after:-inset-y-1.5");
+    }
+    expect(clear).toContain("max-md:after:-inset-x-1.5");
+    expect(clear).toContain("size-8");
+    expect(cancel).toContain("h-8");
+  });
+});

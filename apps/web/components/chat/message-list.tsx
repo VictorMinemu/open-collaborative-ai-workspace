@@ -1,6 +1,6 @@
 "use client";
 
-import type { Attachment, Message, MessageAuthor } from "@ocw/contracts";
+import type { Attachment, Message, MessageAuthor, OriginsResponse } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, Bookmark, Pin, RotateCw, Trash2 } from "lucide-react";
 import { Fragment, memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -283,8 +283,11 @@ interface RowProps {
    * the inline editor after all (an override that first has to ask whether the message is a board card).
    */
   onEdit?: EditOverride | null | undefined;
-  /** 07.23 (§ 5.6): the origin name the batched lookup gave a message that arrived live (null = kind only). */
-  originName?: string | null | undefined;
+  /**
+   * 07.23 (§ 5.6): what the batched lookup gave a message that arrived live: its origin name (null = kind only) and
+   * (07.23-33) an automation's trigger, which no realtime frame carries ("From scheduled task", not "From automation").
+   */
+  originLookup?: OriginsResponse["origins"][string] | undefined;
   /** The permalink of the task card a task-started message came from, when this list holds it. */
   taskHref?: string | null | undefined;
 }
@@ -309,7 +312,7 @@ const MessageRow = memo(function MessageRow({
   linkFor,
   onMarkUnread,
   onEdit: editOverride,
-  originName,
+  originLookup,
   taskHref,
 }: RowProps) {
   const author = message.author ?? {
@@ -537,13 +540,20 @@ const MessageRow = memo(function MessageRow({
         )}
         {/* 07.7-10: a consult hop's provenance and live status (server side data), also on continuation rows. */}
         {/* 07.23 (D-07, § 5.6): else where an unrequested bot message came from; one provenance chip per message. */}
+        {/* 07.23-33: never on the platform's own card (a run card names its automation itself), so a run shows one. */}
         {deleted ? null : message.consult ? (
           <ConsultChip consult={message.consult} meId={meId} canModerate={canDeleteAny} />
-        ) : isBot && message.origin ? (
+        ) : isBot && message.origin && !message.card?.platformOwned ? (
           <OriginChip
             origin={
-              message.origin.name === undefined && originName !== undefined
-                ? { ...message.origin, name: originName }
+              message.origin.name === undefined && originLookup !== undefined
+                ? {
+                    ...message.origin,
+                    ...(message.origin.trigger === undefined && originLookup.trigger
+                      ? { trigger: originLookup.trigger }
+                      : {}),
+                    name: originLookup.name,
+                  }
                 : message.origin
             }
             taskHref={taskHref}
@@ -927,7 +937,7 @@ export function MessageList({
         linkFor={linkFor}
         onMarkUnread={onMarkUnread}
         onEdit={editorOf(m)}
-        originName={origins.data?.[m.id]?.name}
+        originLookup={origins.data?.[m.id]}
         taskHref={taskHrefOf(m)}
       />,
     );

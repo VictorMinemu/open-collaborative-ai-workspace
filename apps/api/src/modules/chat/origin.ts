@@ -112,7 +112,7 @@ export async function withOrigin(tx: Tx, core: Core, viewerId: string, list: Mes
 
 /**
  * `GET /api/v1/origins?ids=` (R8, UI-SPEC § 5.6 "Realtime"): a message that arrived live carries only `{ kind, refId }`;
- * the client asks for the names of up to 50 of them at once. Only messages the viewer reads (the readable set, every
+ * the client asks for the names (and an automation's trigger) of up to 50 of them at once. Only messages the viewer reads (the readable set, every
  * readable kind, agent chats included; RLS scopes the lookup to the tenant) with a non-person origin are answered, each
  * named by the same per-source decision as the REST reads; the rest (unknown, unreadable, people's, tombstones) are
  * omitted, so the answer never confirms a message the viewer cannot read.
@@ -169,7 +169,11 @@ export function registerOriginRoutes(app: App, deps: { core: Core; access: Conve
           visible.map((r) => r.origin),
         );
         const out: OriginsResponse["origins"] = {};
-        for (const r of visible) out[r.id] = { name: named(r.origin).name };
+        // 07.23-33: with an automation's kind-level trigger (as on REST), which a live frame does not carry.
+        for (const r of visible) {
+          const { name, trigger } = named(r.origin);
+          out[r.id] = { name, ...(trigger ? { trigger } : {}) };
+        }
         return { origins: out };
       });
     },

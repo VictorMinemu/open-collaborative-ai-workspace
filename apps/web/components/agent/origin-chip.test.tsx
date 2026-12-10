@@ -224,6 +224,47 @@ describe("the message list shows the chip in the consult chip's place (§ 5.6)",
     expect(text(chip(html) ?? "")).toBe("From a scheduled task");
   });
 
+  it("07.23-33: a run's platform card names its automation itself, so only the answer under it carries the chip", () => {
+    const runCard = message({
+      body: "Morning summary ran for Sam.",
+      origin: origin({ kind: "automation", trigger: "schedule", name: "Morning summary" }),
+      card: {
+        kind: "automation",
+        title: "Morning summary",
+        summary: "Morning summary ran for Sam.",
+        status: "running",
+        statusLabel: "Running",
+        fields: [],
+        actions: [],
+        version: 1,
+        decision: null,
+        updatedAt: "2026-12-09T08:00:00.000Z",
+        following: false,
+        viewerCan: [],
+        platformOwned: true,
+      } as unknown as Message["card"],
+    });
+    const answer = message({
+      id: M2,
+      seq: 2,
+      createdAt: "2026-12-09T08:00:30.000Z",
+      origin: origin({ kind: "automation", trigger: "schedule", name: "Morning summary" }),
+    });
+    const html = list([runCard, answer]);
+    expect(html.match(/data-testid="origin-chip"/g)).toHaveLength(1);
+    expect(html.indexOf('data-testid="origin-chip"')).toBeGreaterThan(
+      html.indexOf("Morning summary ran for Sam."),
+    );
+    // An agent's own card (not the platform's) keeps the chip.
+    const own = list([
+      message({
+        origin: origin({ kind: "automation", trigger: "schedule", name: "Morning summary" }),
+        card: { ...(runCard.card as object), platformOwned: undefined } as unknown as Message["card"],
+      }),
+    ]);
+    expect(own).toContain('data-testid="origin-chip"');
+  });
+
   it("a consult hop shows only the consult chip; a person's message and a requested reply show none", () => {
     const consult: MessageConsult = {
       chainId: CHAIN,
@@ -285,5 +326,21 @@ describe("the message list shows the chip in the consult chip's place (§ 5.6)",
       list([live], (qc) => qc.setQueryData(agentKeys.origins([M1]), { [M1]: { name: null } })),
     );
     expect(text(denied ?? "")).toBe("From an automation");
+  });
+
+  it("07.23-33: a live message from a scheduled task says so once the lookup answers, named or not", () => {
+    const live = message({ origin: { kind: "automation", refId: AUTOMATION } });
+    const named = chip(
+      list([live], (qc) =>
+        qc.setQueryData(agentKeys.origins([M1]), { [M1]: { name: "Morning summary", trigger: "schedule" } }),
+      ),
+    );
+    expect(text(named ?? "")).toBe("From scheduled task «Morning summary»");
+    const kindOnly = chip(
+      list([live], (qc) =>
+        qc.setQueryData(agentKeys.origins([M1]), { [M1]: { name: null, trigger: "schedule" } }),
+      ),
+    );
+    expect(text(kindOnly ?? "")).toBe("From a scheduled task");
   });
 });

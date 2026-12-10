@@ -419,6 +419,11 @@ export interface FakeCellOptions {
    */
   afterStop?: boolean | { tool?: string; text?: string };
   /**
+   * 07.23-33: replies carry no turn suffixes (` [turn tools: …] [memory: …] [now: …]`, ` [attachments: …]`), so review
+   * screenshots show what a person would read. Off by default: every spec that reads the suffixes is unchanged.
+   */
+  bareReplies?: boolean;
+  /**
    * The `@handle` of a person by user id (07.16-21), for the Work Zone wake replies that mention the asker. The events
    * carry no person's handle (the roster names only bots'); a person the map does not name is mentioned by the
    * wake's decider of the same id, else by their display name.
@@ -1102,14 +1107,7 @@ export class FakeCellPlugin {
       // PD-10: a turn whose continue answered quiet posts nothing (only a platform-delivered turn can be quiet).
       if (this.taskOutcomes.get(m.eventId)?.quiet) return;
       const links = memberAccountLinks(m);
-      await this.reply(
-        m,
-        body +
-          (links.length > 0 ? `\n${links.join("\n")}` : "") +
-          turnToolsSuffix(m) +
-          turnContextSuffix(m) +
-          turnAttachmentsSuffix(m),
-      );
+      await this.reply(m, body + (links.length > 0 ? `\n${links.join("\n")}` : "") + this.suffixes(m, true));
       replied = true;
     } finally {
       if (this.opts.autoDone) {
@@ -1134,6 +1132,15 @@ export class FakeCellPlugin {
     } finally {
       if (this.opts.autoDone) await this.turnDone(m, replied ? "replied" : "failed");
     }
+  }
+
+  /**
+   * What follows every simulated reply: the turn tools, the turn context and (`attachments`, mention-like turns only) the
+   * turn's files; nothing with `bareReplies` (07.23-33).
+   */
+  private suffixes(m: MentionPayload, attachments = false): string {
+    if (this.opts.bareReplies) return "";
+    return turnToolsSuffix(m) + turnContextSuffix(m) + (attachments ? turnAttachmentsSuffix(m) : "");
   }
 
   /** The mention turns of held bots, by event id, until a stop ends them (07.23-31). */
@@ -1233,7 +1240,7 @@ export class FakeCellPlugin {
       lines = calls.length > 0 ? await this.simulateToolCalls(t, calls) : [];
       if (this.taskOutcomes.get(t.eventId)?.quiet) return;
       const body = lines.length > 0 ? lines.join("\n") : (this.opts.replyText ?? identityReply)(t);
-      await this.reply(t, body + turnToolsSuffix(t) + turnContextSuffix(t));
+      await this.reply(t, body + this.suffixes(t));
       replied = true;
     } finally {
       this.taskTurns.push({
@@ -1385,7 +1392,7 @@ export class FakeCellPlugin {
             calls.length > 0
               ? (await this.simulateToolCalls(r, calls)).join("\n")
               : (this.opts.replyText ?? identityReply)(r);
-          await this.replyToRun(r, body + turnToolsSuffix(r) + turnContextSuffix(r));
+          await this.replyToRun(r, body + this.suffixes(r));
           return true;
         });
         if (fanOut) return;
@@ -1414,7 +1421,7 @@ export class FakeCellPlugin {
           await this.answerWithDone(a, async () => {
             const lines = await this.simulateToolCalls(a, [{ tool: grant.tool, args }]);
             this.grantReruns.push({ eventId: a.eventId, tool: grant.tool, lines });
-            await this.reply(a, lines.join("\n") + turnToolsSuffix(a) + turnContextSuffix(a));
+            await this.reply(a, lines.join("\n") + this.suffixes(a));
             return true;
           });
         } else if (a.cardAction?.outcome === "denied" && this.opts.replyOnDenied) {
