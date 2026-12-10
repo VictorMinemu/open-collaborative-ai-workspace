@@ -240,7 +240,7 @@ export function ScheduledPage({
           <Link
             href="/bots/automations"
             data-testid="scheduled-elsewhere"
-            className="rounded-sm underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/40"
+            className="rounded-sm underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/40 max-lg:inline-flex max-lg:min-h-11 max-lg:items-center"
           >
             {ELSEWHERE}
           </Link>

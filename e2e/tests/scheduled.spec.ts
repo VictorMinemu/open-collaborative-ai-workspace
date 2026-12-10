@@ -33,6 +33,8 @@ test("tracer: Sam creates a reminder from his agent's Scheduled page and cancels
   try {
     // ---- The third fixed entry opens the agent's Scheduled page, empty
     await page.goto(`${BASE_URL}/agent/${agent.id}`);
+    // A wide screen opens the agent's newest chat first (07.23); the entry is pressed once that has happened.
+    await expect(page).toHaveURL(new RegExp(`/agent/${agent.id}/c/`), { timeout: 15_000 });
     const entry = fixedEntry(page, "scheduled");
     await expect(entry).toHaveAccessibleName("Scheduled", { timeout: 15_000 });
     await entry.click();

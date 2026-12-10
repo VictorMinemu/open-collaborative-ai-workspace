@@ -228,7 +228,7 @@ export function ScheduledRow({
           ) : null}
         </span>
         <span
-          className="truncate text-[12px] text-muted-foreground leading-4"
+          className="text-[12px] text-muted-foreground leading-4 sm:truncate"
           data-testid="scheduled-row-summary"
         >
           {summary}
