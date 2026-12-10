@@ -90,7 +90,11 @@ describe("notice kinds (D-06, D-07, UI-SPEC § 6.7)", () => {
   });
 
   it("follow_up.due is reserved: no title composer is reachable for it", () => {
-    expect(NOTICE_KINDS["follow_up.due"]).toMatchObject({ source: "follow_up", mutable: true, digestible: true });
+    expect(NOTICE_KINDS["follow_up.due"]).toMatchObject({
+      source: "follow_up",
+      mutable: true,
+      digestible: true,
+    });
     expect(() => composeNoticeTitle("follow_up.due" as ComposableNoticeKind, {})).toThrow(
       "notice kind has no title",
     );
@@ -144,8 +148,12 @@ describe("Notice (D-05, D-25)", () => {
     ).toBe(true);
     expect(Notice.safeParse(notice({ snoozedUntil: "2026-12-11T09:00:00.000Z" })).success).toBe(false);
     expect(Notice.safeParse(notice({ state: "done" })).success).toBe(false);
-    expect(Notice.safeParse(notice({ state: "done", doneAt: "2026-12-10T10:00:00.000Z" })).success).toBe(true);
-    expect(Notice.safeParse(notice({ state: "seen", seenAt: "2026-12-10T10:00:00.000Z" })).success).toBe(true);
+    expect(Notice.safeParse(notice({ state: "done", doneAt: "2026-12-10T10:00:00.000Z" })).success).toBe(
+      true,
+    );
+    expect(Notice.safeParse(notice({ state: "seen", seenAt: "2026-12-10T10:00:00.000Z" })).success).toBe(
+      true,
+    );
   });
 
   it("caps a page at pageSize and counts unseen as a non-negative integer", () => {
@@ -227,12 +235,15 @@ describe("ocw_notice body (D-06, D-25)", () => {
     expect(AgentChannelNoticeResponse.safeParse({ ok: true, noticeId: ID }).success).toBe(true);
     expect(AgentChannelNoticeResponse.safeParse({ ok: true, noticeId: null }).success).toBe(true);
     expect(
-      AgentChannelNoticeResponse.safeParse({ ok: false, code: "notice_cap", sentence: NOTICE_SENTENCES.notice_cap })
-        .success,
+      AgentChannelNoticeResponse.safeParse({
+        ok: false,
+        code: "notice_cap",
+        sentence: NOTICE_SENTENCES.notice_cap,
+      }).success,
     ).toBe(true);
-    expect(AgentChannelNoticeResponse.safeParse({ ok: false, code: "cap_reached", sentence: "x" }).success).toBe(
-      false,
-    );
+    expect(
+      AgentChannelNoticeResponse.safeParse({ ok: false, code: "cap_reached", sentence: "x" }).success,
+    ).toBe(false);
     expect(Object.keys(NOTICE_SENTENCES).sort()).toEqual([...NoticeRefusal.options].sort());
     for (const sentence of Object.values(NOTICE_SENTENCES)) {
       expect(sentence.length).toBeGreaterThan(0);
@@ -246,7 +257,9 @@ describe("ocw_notice body (D-06, D-25)", () => {
 describe("composeNoticeTitle (D-25, D-30, UI-SPEC § 6.7)", () => {
   it("builds each § 6.7 sentence from names", () => {
     expect(composeNoticeTitle("agent.notice", { agent: "Nova" })).toBe("Note from Nova");
-    expect(composeNoticeTitle("automation.run_failed", { automation: "Daily sales" })).toBe("«Daily sales» failed");
+    expect(composeNoticeTitle("automation.run_failed", { automation: "Daily sales" })).toBe(
+      "«Daily sales» failed",
+    );
     expect(composeNoticeTitle("automation.run_failed", { automation: "Friday call", missed: true })).toBe(
       "«Friday call» missed its time and won't run",
     );
@@ -259,7 +272,9 @@ describe("composeNoticeTitle (D-25, D-30, UI-SPEC § 6.7)", () => {
     expect(composeNoticeTitle("automation.model_refused", { automation: "Report" })).toBe(
       "«Report» didn't run: its model is no longer allowed",
     );
-    expect(composeNoticeTitle("automation.done", { automation: "Report" })).toBe("«Report» finished its last run");
+    expect(composeNoticeTitle("automation.done", { automation: "Report" })).toBe(
+      "«Report» finished its last run",
+    );
     expect(composeNoticeTitle("task.finished", { agent: "Nova", goal: "Compare suppliers" })).toBe(
       "Nova finished «Compare suppliers»",
     );
@@ -279,9 +294,9 @@ describe("composeNoticeTitle (D-25, D-30, UI-SPEC § 6.7)", () => {
     expect(composeNoticeTitle("system.setup_token_expiring", { days: 1 })).toBe(
       "A Claude setup token expires in 1 day",
     );
-    expect(composeNoticeTitle("system.agent_chat_opened", { agent: "Nova", title: "Supplier contract" })).toBe(
-      "Nova opened «Supplier contract»",
-    );
+    expect(
+      composeNoticeTitle("system.agent_chat_opened", { agent: "Nova", title: "Supplier contract" }),
+    ).toBe("Nova opened «Supplier contract»");
     expect(composeNoticeTitle("digest.daily", { count: 12 })).toBe("Daily summary: 12 notices");
     expect(composeNoticeTitle("digest.daily", { count: 1 })).toBe("Daily summary: 1 notice");
   });
@@ -301,7 +316,7 @@ describe("composeNoticeTitle (D-25, D-30, UI-SPEC § 6.7)", () => {
       "line one\nline two\r\nthree",
       "a".repeat(300),
       "_under_ ~strike~ <b>tag</b> | pipe \\ back",
-      "zero​width ‮override‬",
+      "zero\u200bwidth \u202eoverride\u202c",
     ];
     for (const kind of COMPOSABLE) {
       for (const name of hostile) {
@@ -317,10 +332,12 @@ describe("composeNoticeTitle (D-25, D-30, UI-SPEC § 6.7)", () => {
         expect(title.length).toBeGreaterThan(0);
         expect(title.length).toBeLessThanOrEqual(NOTICE_LIMITS.titleMax);
         expect(title).not.toMatch(/[\r\n*`#[\]<>|\\_~]/);
-        expect(title).not.toMatch(/[​-‏‪-‮⁦-⁩﻿]/);
+        expect(title).not.toMatch(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/);
         expect(title).not.toMatch(/\s{2,}/);
         expect(title).toBe(title.trim());
-        expect(Notice.safeParse(notice({ kind, source: NOTICE_KINDS[kind].source, title })).success).toBe(true);
+        expect(Notice.safeParse(notice({ kind, source: NOTICE_KINDS[kind].source, title })).success).toBe(
+          true,
+        );
       }
     }
   });
@@ -340,7 +357,9 @@ describe("composeNoticeTitle (D-25, D-30, UI-SPEC § 6.7)", () => {
 
 describe("notice events (D-09)", () => {
   it("carry ids, kind, state, silent and count only", () => {
-    expect(NoticeCreatedEvent.safeParse({ noticeId: ID, kind: "reminder", silent: false }).success).toBe(true);
+    expect(NoticeCreatedEvent.safeParse({ noticeId: ID, kind: "reminder", silent: false }).success).toBe(
+      true,
+    );
     expect(
       NoticeCreatedEvent.safeParse({ noticeId: ID, kind: "reminder", silent: false, title: "x" }).success,
     ).toBe(false);
