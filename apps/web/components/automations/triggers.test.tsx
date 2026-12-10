@@ -1,8 +1,16 @@
-import type { Automation, Mailbox, VaultItem, WebhookDelivery, WebhookEndpoint } from "@ocw/contracts";
+import type {
+  Automation,
+  AutomationTargetOptions,
+  Mailbox,
+  VaultItem,
+  WebhookDelivery,
+  WebhookEndpoint,
+} from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { automationKeys } from "@/lib/automation-queries";
 import {
   curlExample,
   deliveryView,
@@ -24,10 +32,22 @@ import {
   triggerKeys,
 } from "@/lib/automation-trigger-queries";
 import { keychainKeys } from "@/lib/keychain-queries";
+import { boardDateLineOf, createRequestOf, editorSectionsOf, triggerOf } from "./automation-editor-sheet";
+import {
+  BoardDateFields,
+  type BoardDateValue,
+  boardDateBoardsOf,
+  boardDateErrorOf,
+  boardDateErrors,
+  boardDatePreview,
+  boardDateTargetOf,
+  defaultBoardDate,
+} from "./board-date-fields";
 import { InboundMapping } from "./inbound-mapping";
 import { MailboxPanel } from "./mailbox-panel";
 import { TriggerStep } from "./trigger-step";
 import { WebhookEndpointPanel } from "./webhook-endpoint-panel";
+import { WhenKind } from "./when-kind";
 
 /**
  * The trigger UI (07.6-18, AUTO-02, D-02, D-07, R3, R4, R8, UI-SPEC Surfaces 2-4): JSON-pointer mapping with live
@@ -588,5 +608,305 @@ describe("the mailbox (UI-SPEC Surface 4, R8)", () => {
     expect(t).toContain("Add mail.other.com to the allowed hosts of “Ops mailbox” in Keychain.");
     expect(html).toContain('data-testid="mailbox-status"');
     expect(t).toMatch(/Checked .* · 2 new messages/);
+  });
+});
+
+// ---------------------------------------------------------------- 07.24-38: Before a date (D-17, D-27, D-34)
+
+describe("Before a date on a board's date field (07.24 D-17, D-27, D-34; UI-SPEC § 8.2)", () => {
+  const BOT = "0190d5e2-7c3a-7cc2-9d2e-6a1b2c3d4e70";
+  const INSPECTIONS = "0190d5e2-7c3a-7cc2-9d2e-6a1b2c3d4e71";
+  const FLEET = "0190d5e2-7c3a-7cc2-9d2e-6a1b2c3d4e72";
+  const SALES = "0190d5e2-7c3a-7cc2-9d2e-6a1b2c3d4e73";
+  const MADRID = "Europe/Madrid";
+  const INSPECTION = { key: "inspection", label: "Inspection date" };
+  const boardOption = (patch: Partial<Conversation> = {}): Conversation => ({
+    conversationId: INSPECTIONS,
+    name: "Inspections",
+    layout: "board",
+    disabledReason: null,
+    columns: [],
+    dateFields: [INSPECTION],
+    ...patch,
+  });
+  type Conversation = AutomationTargetOptions["conversations"][number];
+  const OPTIONS: Conversation[] = [
+    boardOption(),
+    boardOption({ conversationId: FLEET, name: "Fleet", dateFields: [] }),
+    boardOption({ conversationId: SALES, name: "sales", layout: "text", dateFields: undefined }),
+  ];
+  const value = (patch: Partial<BoardDateValue> = {}): BoardDateValue => ({
+    ...defaultBoardDate(MADRID),
+    boardId: INSPECTIONS,
+    fieldKey: "inspection",
+    offsetDays: "5",
+    time: "09:00",
+    ...patch,
+  });
+  const fields = (
+    props: Partial<Parameters<typeof BoardDateFields>[0]> = {},
+    conversations: Conversation[] = OPTIONS,
+  ) =>
+    render(
+      <BoardDateFields
+        value={value()}
+        onChange={() => undefined}
+        agentId={BOT}
+        agentName="Nova"
+        personal={false}
+        errors={{}}
+        {...props}
+      />,
+      (qc) => qc.setQueryData(automationKeys.targets(BOT), { conversations }),
+    );
+
+  it("When offers Once, Repeats and Before a date", () => {
+    const html = render(<WhenKind value="board_date" onChange={() => undefined} />);
+    expect([...html.matchAll(/data-value="([a-z_]+)"/g)].map((m) => m[1])).toEqual([
+      "once",
+      "repeats",
+      "board_date",
+    ]);
+    const card = /<label[^>]*data-value="board_date"[\s\S]*?<\/label>/.exec(html)?.[0] ?? "";
+    expect(text(card)).toBe("Before a date");
+    expect(card).toMatch(/<input[^>]*checked/);
+  });
+
+  it("lists the readable boards, the chosen board's date fields, days before, the time and the preview", () => {
+    const html = fields();
+    expect(html).toContain('data-testid="board-date-fields"');
+    for (const id of [
+      "board-date-board",
+      "board-date-field",
+      "board-date-offset",
+      "board-date-time",
+      "board-date-preview",
+    ])
+      expect(html).toContain(`data-testid="${id}"`);
+    // Boards only (a channel is not a date source), both readable boards listed.
+    expect(boardDateBoardsOf(OPTIONS, { personal: false, bot: "Nova" }).map((b) => b.label)).toEqual([
+      "Inspections",
+      "Fleet",
+    ]);
+    const t = text(html);
+    expect(t).toContain("Inspections");
+    expect(t).toContain("Inspection date");
+    expect(t).toContain("days before");
+    expect(t).toContain(
+      "Every day at 09:00, Nova checks «Inspections» for cards whose «Inspection date» is in 5 days and runs once for each card.",
+    );
+    expect(t).toContain("Up to 50 cards a day. A card whose date moves is checked again.");
+    expect(html).toMatch(
+      /data-testid="board-date-offset"[^>]*inputMode="numeric"|inputMode="numeric"[^>]*data-testid="board-date-offset"/,
+    );
+    expect(html).toMatch(
+      /<input[^>]*type="time"[^>]*data-testid="board-date-time"|data-testid="board-date-time"[^>]*type="time"/,
+    );
+    expect(html).toContain('data-testid="board-date-zone"');
+  });
+
+  it("the preview in words: N days, today, and the reminder variant", () => {
+    const base = {
+      agent: "Nova",
+      board: "Inspections",
+      field: "Inspection date",
+      offsetDays: 5,
+      time: "09:00",
+    };
+    expect(boardDatePreview(base)).toBe(
+      "Every day at 09:00, Nova checks «Inspections» for cards whose «Inspection date» is in 5 days and runs once for each card.",
+    );
+    expect(boardDatePreview({ ...base, offsetDays: 0 })).toBe(
+      "Every day at 09:00, Nova checks «Inspections» for cards whose «Inspection date» is today and runs once for each card.",
+    );
+    expect(boardDatePreview({ ...base, reminder: true })).toBe(
+      "Every day at 09:00, Nova checks «Inspections» for cards whose «Inspection date» is in 5 days and reminds you once for each card.",
+    );
+    const reminder = text(fields({ reminder: true }));
+    expect(reminder).toContain("… and reminds you once for each card.".slice(2));
+  });
+
+  it("a board with no date fields disables Date field with its hint; no readable board says so", () => {
+    const none = fields({ value: value({ boardId: FLEET, fieldKey: "" }) });
+    const trigger = /<button[^>]*data-testid="board-date-field"[^>]*>/.exec(none)?.[0] ?? "";
+    expect(trigger).toMatch(/disabled|data-disabled/);
+    expect(text(none)).toContain("This board has no date fields. Add one in the board's fields.");
+    expect(none).not.toContain('data-testid="board-date-preview"');
+
+    const empty = text(fields({ value: value({ boardId: "", fieldKey: "" }) }, []));
+    expect(empty).toContain("You can't read any board yet.");
+  });
+
+  it("a personal agent's board is only the source: an agent_not_member board is offered enabled, without the label", () => {
+    const options: Conversation[] = [boardOption({ disabledReason: "agent_not_member" })];
+    const personal = boardDateBoardsOf(options, { personal: true, bot: "Nova" });
+    expect(personal).toEqual([
+      expect.objectContaining({ value: INSPECTIONS, label: "Inspections", disabled: false }),
+    ]);
+    const team = boardDateBoardsOf(options, { personal: false, bot: "Atlas" });
+    expect(team).toEqual([
+      expect.objectContaining({
+        value: INSPECTIONS,
+        label: "Inspections · Atlas isn't a member",
+        disabled: true,
+      }),
+    ]);
+    for (const reminder of [true, false]) {
+      const html = fields({ personal: true, reminder }, options);
+      expect(text(html)).not.toContain("isn't a member");
+      expect(text(html)).toContain("Inspections");
+    }
+  });
+
+  it("Before a date replaces Deliver to with one line: the card's thread (team bot) or a new chat (personal agent)", () => {
+    const personal = editorSectionsOf({
+      action: "agent_turn",
+      personal: true,
+      triggerKind: "schedule",
+      whenKind: "board_date",
+      targetKind: "dm",
+    });
+    expect(personal).toContain("board_date_line");
+    expect(personal).not.toContain("deliver");
+    expect(boardDateLineOf({ personal: true, action: "agent_turn" })).toBe(
+      "Each card opens a new chat with you.",
+    );
+    expect(boardDateLineOf({ personal: true, action: "agent_turn" })).not.toBe(
+      "Each run posts in the card's thread.",
+    );
+
+    const team = editorSectionsOf({
+      action: "agent_turn",
+      personal: false,
+      triggerKind: "schedule",
+      whenKind: "board_date",
+      targetKind: "board",
+    });
+    expect(team).toEqual(["basics", "when", "board_date_line", "escalation", "run_as", "limits"]);
+    expect(boardDateLineOf({ personal: false, action: "agent_turn" })).toBe(
+      "Each run posts in the card's thread.",
+    );
+
+    const reminder = editorSectionsOf({
+      action: "reminder",
+      personal: true,
+      triggerKind: "schedule",
+      whenKind: "board_date",
+      targetKind: "dm",
+    });
+    expect(reminder).toEqual(["action", "basics", "when", "reminder_line"]);
+    expect(boardDateLineOf({ personal: true, action: "reminder" })).toBe(null);
+  });
+
+  it("days before: a whole number from 0 to 60", () => {
+    expect(boardDateErrorOf(61)).toBe("Enter a number from 0 to 60.");
+    expect(boardDateErrorOf(-1)).toBe("Enter a number from 0 to 60.");
+    expect(boardDateErrorOf(0)).toBe(null);
+    expect(boardDateErrorOf(60)).toBe(null);
+    expect(boardDateErrorOf("")).toBe("Enter a number from 0 to 60.");
+    expect(boardDateErrorOf("2.5")).toBe("Enter a number from 0 to 60.");
+    expect(boardDateErrors(value({ boardId: "", fieldKey: "" }))).toEqual({
+      board: "Pick a board",
+      field: "Pick a date field",
+    });
+    expect(boardDateErrors(value({ offsetDays: "61", time: "" }))).toEqual({
+      offset: "Enter a number from 0 to 60.",
+      time: "Enter a time",
+    });
+  });
+
+  it("the request: a board_date schedule and the board without a column, for team bots, personal agents and reminders", () => {
+    const trigger = triggerOf({
+      triggerKind: "schedule",
+      whenKind: "board_date",
+      boardDate: value(),
+      once: { date: "", time: "", timeZone: MADRID },
+      schedule: undefined as never,
+      endsOn: "",
+      mailbox: undefined as never,
+    });
+    expect(trigger).toStrictEqual({
+      kind: "schedule",
+      schedule: {
+        kind: "board_date",
+        fieldKey: "inspection",
+        offsetDays: 5,
+        time: "09:00",
+        timeZone: MADRID,
+      },
+    });
+    // Ends on (D-14) travels with a date trigger too, and only when set.
+    expect(
+      triggerOf({
+        triggerKind: "schedule",
+        whenKind: "board_date",
+        boardDate: value(),
+        once: { date: "", time: "", timeZone: MADRID },
+        schedule: undefined as never,
+        endsOn: "2027-01-01",
+        mailbox: undefined as never,
+      }),
+    ).toStrictEqual({
+      kind: "schedule",
+      schedule: {
+        kind: "board_date",
+        fieldKey: "inspection",
+        offsetDays: 5,
+        time: "09:00",
+        timeZone: MADRID,
+        endsOn: "2027-01-01",
+      },
+    });
+    const target = boardDateTargetOf(value());
+    expect(target).toStrictEqual({ kind: "board", conversationId: INSPECTIONS });
+    const base = {
+      name: " Inspection prep ",
+      agentId: BOT,
+      instructions: " Prepare the checklist. ",
+      reminderNote: "",
+      trigger: trigger as never,
+      target: target as never,
+      maxRunsPerDay: 1,
+      inbound: null,
+      fromApprovalId: null,
+      dmDelivery: "new_chat" as const,
+    };
+    const team = createRequestOf({ ...base, action: "agent_turn", personal: false });
+    expect(team).toStrictEqual({
+      name: "Inspection prep",
+      agentId: BOT,
+      instructions: "Prepare the checklist.",
+      trigger,
+      target: { kind: "board", conversationId: INSPECTIONS },
+      maxRunsPerDay: 1,
+    });
+    // A personal agent's board is only the source (D-34): the same body, never a delivery choice.
+    const personal = createRequestOf({ ...base, action: "agent_turn", personal: true });
+    expect(personal).toStrictEqual(team);
+    expect(personal).not.toHaveProperty("dmDelivery");
+    // A reminder per card: the board as its source, never the DM.
+    const reminder = createRequestOf({ ...base, action: "reminder", personal: true });
+    expect(reminder).toStrictEqual({
+      name: "Inspection prep",
+      agentId: BOT,
+      instructions: "",
+      actionKind: "reminder",
+      trigger,
+      target: { kind: "board", conversationId: INSPECTIONS },
+      maxRunsPerDay: 1,
+    });
+    // Incomplete fields send nothing.
+    expect(
+      triggerOf({
+        triggerKind: "schedule",
+        whenKind: "board_date",
+        boardDate: value({ fieldKey: "" }),
+        once: { date: "", time: "", timeZone: MADRID },
+        schedule: undefined as never,
+        endsOn: "",
+        mailbox: undefined as never,
+      }),
+    ).toBe(null);
+    expect(boardDateTargetOf(value({ boardId: "" }))).toBe(null);
   });
 });

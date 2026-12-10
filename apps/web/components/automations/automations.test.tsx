@@ -1034,10 +1034,14 @@ describe("Remind me, Once and Ends on (07.24 D-13, D-14, D-16; UI-SPEC ยง 8.1, ย
     expect(withBotKind(team, { personal: false })).toBe(team);
   });
 
-  it("WhenKind: Once and Repeats as a segmented native radio group", () => {
+  it("WhenKind: Once, Repeats and Before a date (07.24-38) as a segmented native radio group", () => {
     const html = render(<WhenKind value="once" onChange={() => undefined} />);
     expect(html).toContain('data-testid="when-kind"');
-    expect([...html.matchAll(/data-value="([a-z_]+)"/g)].map((m) => m[1])).toEqual(["once", "repeats"]);
+    expect([...html.matchAll(/data-value="([a-z_]+)"/g)].map((m) => m[1])).toEqual([
+      "once",
+      "repeats",
+      "board_date",
+    ]);
     expect(html).toMatch(/<input[^>]*value="once"[^>]*checked|<input[^>]*checked[^>]*value="once"/);
     expect(html).toContain("max-md:h-11");
     expect(text(html)).toContain("Once");

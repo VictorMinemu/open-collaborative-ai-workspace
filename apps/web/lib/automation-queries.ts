@@ -821,9 +821,13 @@ export interface AutomationDraftDefaults {
   /** 07.24 (D-16, D-19): a proposed reminder opens as Remind me, with its note. */
   action: "agent_turn" | "reminder";
   reminderNote: string;
-  /** 07.24 (D-13, D-14): a proposed run-once opens on Once; a repeating one on Repeats with its end day ("" = none). */
-  whenKind: "once" | "repeats";
+  /**
+   * 07.24 (D-13, D-14, D-17): a proposed run-once opens on Once; a date trigger on Before a date with its board and
+   * field; a repeating one on Repeats with its end day ("" = none).
+   */
+  whenKind: "once" | "repeats" | "board_date";
   once: { date: string; time: string; timeZone: string } | null;
+  boardDate: { boardId: string; fieldKey: string; offsetDays: string; time: string; timeZone: string } | null;
   endsOn: string;
   schedule: ScheduleValue;
   target: {
@@ -873,13 +877,23 @@ export function automationDraftOf(detail: ApprovalDetail): Exclude<AutomationDra
       instructions: d.instructions,
       action: d.actionKind === "reminder" ? "reminder" : "agent_turn",
       reminderNote: d.reminderNote ?? "",
-      whenKind: s.kind === "once" ? "once" : "repeats",
+      whenKind: s.kind === "once" ? "once" : s.kind === "board_date" ? "board_date" : "repeats",
       once:
         s.kind === "once"
           ? { date: s.runAt.slice(0, 10), time: s.runAt.slice(11, 16), timeZone: s.timeZone }
           : null,
+      // A date draft names its board as the target (D-27); the form keeps it with the field and the offset.
+      boardDate:
+        s.kind === "board_date"
+          ? {
+              boardId: "conversationId" in t ? t.conversationId : "",
+              fieldKey: s.fieldKey,
+              offsetDays: String(s.offsetDays),
+              time: s.time,
+              timeZone: s.timeZone,
+            }
+          : null,
       endsOn: s.kind !== "once" ? (s.endsOn ?? "") : "",
-      // A date draft opens on the default schedule until plan 07.24-38 adds Before a date.
       schedule: isCronSchedule(s) ? cronToSchedule(s.cron, s.timeZone) : defaultSchedule(s.timeZone),
       target: {
         kind: t.kind,

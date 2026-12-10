@@ -20,6 +20,7 @@ import {
   type MailboxValue,
 } from "@/lib/automation-trigger-queries";
 import { cn } from "@/lib/utils";
+import { type BoardDateErrors, BoardDateFields, type BoardDateValue } from "./board-date-fields";
 import { EndsOnField, lastRunDay } from "./ends-on-field";
 import { InboundMapping } from "./inbound-mapping";
 import { MailboxPanel } from "./mailbox-panel";
@@ -70,6 +71,15 @@ export interface TriggerForm {
   endsOnError?: string | undefined;
   /** 07.24 (D-16): a reminder is always a schedule, so the Webhook and Mail cards are not offered. */
   reminder?: boolean;
+  /**
+   * 07.24 (D-17, D-34): Before a date's fields, the bot whose target options list the boards, and whether it is a
+   * personal agent (its board is only the source). Absent = no Before a date fields.
+   */
+  boardDate?: BoardDateValue;
+  setBoardDate?: (boardDate: BoardDateValue) => void;
+  boardDateErrors?: BoardDateErrors;
+  agentId?: string | null;
+  personal?: boolean;
   /** Tests fix the clock (the sentences read the year from it). */
   now?: Date;
 }
@@ -215,8 +225,9 @@ export function TriggerStep({
 }
 
 /**
- * The Schedule trigger's fields (07.24 UI-SPEC § 8.2): Once · Repeats, then the Once fields, or the existing schedule
- * builder followed by Ends on. A form without `whenKind` (the 07.6 callers) shows the builder alone.
+ * The Schedule trigger's fields (07.24 UI-SPEC § 8.2): Once · Repeats · Before a date, then the Once fields, Before a
+ * date's board fields, or the existing schedule builder followed by Ends on. A form without `whenKind` (the 07.6
+ * callers) shows the builder alone.
  */
 function ScheduleWhen({ form, locked }: { form: TriggerForm; locked: boolean }) {
   const builder = (
@@ -243,6 +254,28 @@ function ScheduleWhen({ form, locked }: { form: TriggerForm; locked: boolean }) 
           reminder={form.reminder}
           now={form.now}
         />
+      ) : form.whenKind === "board_date" && form.boardDate ? (
+        <>
+          <BoardDateFields
+            value={form.boardDate}
+            onChange={form.setBoardDate ?? (() => undefined)}
+            agentId={form.agentId ?? null}
+            agentName={form.botName ?? "The bot"}
+            personal={!!form.personal}
+            errors={form.boardDateErrors ?? {}}
+            reminder={form.reminder}
+            disabled={locked}
+          />
+          {/* A date trigger checks every day, so its last run is on the end day itself (D-14). */}
+          <EndsOnField
+            value={endsOn}
+            onChange={form.setEndsOn ?? (() => undefined)}
+            error={form.endsOnError}
+            disabled={locked}
+            lastRun={endsOn || null}
+            now={form.now}
+          />
+        </>
       ) : (
         <>
           {builder}
