@@ -57,7 +57,13 @@ const STATUS: Record<AgentStatus, { label: string; dot: string; text: string; ri
     text: "text-warning",
     ring: "bg-warning/10 border-warning/25",
   },
-  ready: { label: "Ready", dot: "bg-success", text: "text-success", ring: "bg-success/10 border-success/25" },
+  // 07.23-33: the label uses the green text tone (the fill measured 2.7:1 on its own tint in light mode).
+  ready: {
+    label: "Ready",
+    dot: "bg-success",
+    text: "text-success-text",
+    ring: "bg-success/10 border-success/25",
+  },
   error: {
     label: "Error",
     dot: "bg-destructive",
