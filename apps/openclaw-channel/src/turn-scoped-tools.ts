@@ -84,6 +84,15 @@ export const ASK_TOOL = "ocw_ask";
  */
 export const NOTICE_TOOL = "ocw_notice";
 /**
+ * 07.24 (D-18, D-19, D-31): `ocw_reminder_create|list|cancel`, offered by 07.24-31 only on a personal bot's turns run for
+ * its owner; never in `GET /cell`. Same values as the mirror's `REMINDER_*_TOOL` (agent-channel-protocol.ts), declared
+ * here without imports for the gate's sets.
+ */
+export const REMINDER_CREATE_TOOL = "ocw_reminder_create";
+export const REMINDER_LIST_TOOL = "ocw_reminder_list";
+export const REMINDER_CANCEL_TOOL = "ocw_reminder_cancel";
+export const REMINDER_TOOL_NAMES = [REMINDER_CREATE_TOOL, REMINDER_LIST_TOOL, REMINDER_CANCEL_TOOL] as const;
+/**
  * 07.17.1.1.2 (D-02, PD-07): the bot's own long-task tools. The API offers all three on a turn that may start a task
  * (a person's mention, reply mode, a Work Zone wake or an automation item, outside AI chats, with "Allow long tasks"
  * on) and continue and finish on its task's own turns; never in `GET /cell`. Same values as the mirror's

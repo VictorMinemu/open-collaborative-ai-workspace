@@ -50,6 +50,12 @@ import {
   type AgentChannelProviderAuthReport,
   type AgentChannelRecordUpdate,
   AgentChannelRecordUpdateResponse,
+  type AgentChannelReminderCancel,
+  AgentChannelReminderCancelResponse,
+  type AgentChannelReminderCreate,
+  AgentChannelReminderCreateResponse,
+  type AgentChannelReminderList,
+  AgentChannelReminderListResponse,
   AgentChannelRuntimeHealReport,
   type AgentChannelRuntimeReport,
   AgentChannelSentenceAnswer,
@@ -276,6 +282,12 @@ export const ASK_REQUEST_TIMEOUT_MS = 15_000;
 
 /** 07.24 (D-05): one `/notices` call writes at most one notice (and its realtime event) in one transaction. */
 export const NOTICE_REQUEST_TIMEOUT_MS = 15_000;
+
+/**
+ * 07.24 (D-19): one `/reminders`, `/reminders/list` or `/reminders/cancel` call is one short transaction (a create or a
+ * proposal under the owner's cap lock, a list, an end): the notice budget, under OpenClaw's per-tool budget.
+ */
+export const REMINDER_REQUEST_TIMEOUT_MS = 15_000;
 
 /**
  * 07.17.1.1.2 (PD-08): a task call is one short transaction (a row lock, a card refresh, a job): 10 s like the other
@@ -940,6 +952,36 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
     async notice(body: AgentChannelNotice, signal?: AbortSignal): Promise<AgentChannelNoticeResponse> {
       const raw = await request("POST", "/notices", body, signal, 1, NOTICE_REQUEST_TIMEOUT_MS);
       return AgentChannelNoticeResponse.parse(raw);
+    },
+    /**
+     * `ocw_reminder_create|list|cancel` (07.24 D-18, D-19, D-31): the turn's ids and the reminder's own fields (a local
+     * wall time and an IANA zone, never an instant); the API takes the owner from the stored turn, decides (personal
+     * bots, owner turns, 100 active per person per bot; a notice reminder is created, anything that runs later is a
+     * proposal the owner approves, refused after outside content) and audits ids only. One attempt each: create has no
+     * idempotency key (a retry after a lost answer could create a second reminder) and every route claims a call on the
+     * turn. Refusals are a 200 `{ok: false, code, sentence}` (a 4xx carrying that body rides on the error); an ended
+     * turn throws (404 `unknown_turn`). Never logs a name, a note, a prompt or a time.
+     */
+    async reminderCreate(
+      body: AgentChannelReminderCreate,
+      signal?: AbortSignal,
+    ): Promise<AgentChannelReminderCreateResponse> {
+      const raw = await request("POST", "/reminders", body, signal, 1, REMINDER_REQUEST_TIMEOUT_MS);
+      return AgentChannelReminderCreateResponse.parse(raw);
+    },
+    async reminderList(
+      body: AgentChannelReminderList,
+      signal?: AbortSignal,
+    ): Promise<AgentChannelReminderListResponse> {
+      const raw = await request("POST", "/reminders/list", body, signal, 1, REMINDER_REQUEST_TIMEOUT_MS);
+      return AgentChannelReminderListResponse.parse(raw);
+    },
+    async reminderCancel(
+      body: AgentChannelReminderCancel,
+      signal?: AbortSignal,
+    ): Promise<AgentChannelReminderCancelResponse> {
+      const raw = await request("POST", "/reminders/cancel", body, signal, 1, REMINDER_REQUEST_TIMEOUT_MS);
+      return AgentChannelReminderCancelResponse.parse(raw);
     },
     /**
      * `ocw_task_start|continue|finish` (07.17.1.1.2 D-02, PD-04, PD-08): the turn's ids and the bot's own fields only;
