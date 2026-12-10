@@ -6,6 +6,7 @@ import {
   type AutomationInbound,
   type AutomationList,
   type AutomationListQuery,
+  type AutomationModel,
   type AutomationOptions,
   type AutomationRun,
   type AutomationRunList,
@@ -74,6 +75,7 @@ import {
 import { AUTOMATION_CREATE_KIND, closeDraft } from "./approval-kind";
 import { escalationFor, escalationNotAllowed, validateEscalation } from "./escalation";
 import { mailTrigger } from "./mailboxes";
+import { checkAutomationModel, storedModel } from "./model";
 import { endReasonOf, firstRunAt, nextInstant, nextRuns, storedSchedule, validateSchedule } from "./schedule";
 import { webhookTrigger } from "./webhooks";
 
@@ -203,6 +205,13 @@ const deliveryNeedsDm = () =>
 const automationEnded = () =>
   new HttpError(409, "automation_ended", "This automation has ended. Create a new one to run it again.");
 
+/** 07.24 (D-15, D-24): the model is not (or no longer) in the bot's catalog. */
+const modelNotAllowed = () =>
+  new HttpError(400, "model_not_allowed", "Pick another model or use the agent's model.");
+/** 07.24 (D-24; T-0724-17-E2): a model of its own only for runs that own their session (a DM, a new chat each run). */
+const modelNeedsNewChat = () =>
+  new HttpError(400, "model_needs_new_chat", "Not with a model of its own: each run needs its own chat.");
+
 /** 07.24 (D-23): `REMINDER_CAP_PER_BOT` active reminders and one-offs for one person and one bot. */
 const reminderCap = () =>
   new HttpError(
@@ -256,7 +265,9 @@ const NO_SCHEDULE: ScheduleColumns = {
  */
 export function automationView(
   row: AutomationRow,
-): Pick<Automation, "schedule" | "endedAt" | "endReason"> & { triggerSchedule: CronSchedule | null } {
+): Pick<Automation, "schedule" | "endedAt" | "endReason" | "model"> & {
+  triggerSchedule: CronSchedule | null;
+} {
   const schedule = storedSchedule(row);
   let triggerSchedule: CronSchedule | null = null;
   if (schedule && isCronSchedule(schedule)) {
@@ -271,13 +282,15 @@ export function automationView(
     schedule,
     endedAt: row.endedAt === null ? null : new Date(row.endedAt).toISOString(),
     endReason: row.endReason,
+    // 07.24 (D-15, D-24): the automation's own model; null = the agent's.
+    model: storedModel(row),
   };
 }
 
 /**
  * 07.24 (D-15, D-16, D-24): what this server does not serve yet. Reminders come with plan 07.24-25; a model of its own
- * only while `MODEL_PER_AUTOMATION_ENABLED` (plan 07.24-17 owns the rest). `model: null` (back to the bot's) is no
- * change.
+ * only while `MODEL_PER_AUTOMATION_ENABLED` (the D-24 spike's verdict; `decideModel` checks the rest). `model: null`
+ * (back to the bot's) is always accepted.
  */
 function refuseUnserved(input: {
   actionKind?: "agent_turn" | "reminder" | undefined;
@@ -535,6 +548,27 @@ export function createAutomationService(
     await core.realtime.appendEvent(tx, `user:${row.runAsUserId}`, EventTypes.automationUpdated, {
       automationId: row.id,
     });
+  }
+
+  /**
+   * 07.24 (D-15, D-24): the model a save results in (null = the agent's). Only for a run that owns its session, a DM
+   * delivered as a new chat each run (T-0724-17-E2), and only from the bot's catalog as the saving person decides it
+   * (T-0724-17-E, -T). A kept model is checked again, so a model the organization removed must change before a save.
+   */
+  async function decideModel(
+    tx: Tx,
+    p: {
+      agentId: string;
+      model: AutomationModel | null;
+      targetKind: AutomationTargetKind;
+      dmDelivery: AutomationRow["dmDelivery"];
+    },
+  ): Promise<AutomationModel | null> {
+    if (!p.model) return null;
+    if (p.targetKind !== "dm" || p.dmDelivery !== "new_chat") throw modelNeedsNewChat();
+    const check = await checkAutomationModel(core, tx, { agentId: p.agentId, model: p.model });
+    if (!check.ok) throw modelNotAllowed();
+    return p.model;
   }
 
   function scheduleError(code: "invalid_cron" | "invalid_time_zone" | "schedule_too_frequent", min: number) {
@@ -873,6 +907,12 @@ export function createAutomationService(
         actionKind,
       });
       if (!delivery.ok) throw deliveryNeedsDm();
+      const model = await decideModel(tx, {
+        agentId: input.agentId,
+        model: input.model ?? null,
+        targetKind: input.target.kind,
+        dmDelivery: delivery.dmDelivery,
+      });
       // 07.17 (D-08, PD-15): whom the bot may mention, decided against this target and the caller.
       if (input.escalation && input.escalation.length > 0) {
         if (actionKind !== "agent_turn") throw escalationNotAllowed();
@@ -909,6 +949,8 @@ export function createAutomationService(
             ...(input.fanOut ? fanOutColumns(input.fanOut) : {}),
             ...(input.escalation ? { escalationTargets: input.escalation } : {}),
             dmDelivery: delivery.dmDelivery,
+            modelProvider: model?.provider ?? null,
+            modelId: model?.modelId ?? null,
           })
           .returning(),
       );
@@ -1072,6 +1114,14 @@ export function createAutomationService(
         actionKind: before.actionKind,
       });
       if (!delivery.ok) throw deliveryNeedsDm();
+      // 07.24 (D-15, D-24): absent = kept, and decided again for the resulting bot, target and delivery; null = the
+      // agent's model.
+      const model = await decideModel(tx, {
+        agentId,
+        model: input.model !== undefined ? input.model : storedModel(before),
+        targetKind: target.kind,
+        dmDelivery: delivery.dmDelivery,
+      });
       // 07.17 (PD-15): new targets are decided against the resulting target; absent = kept (and re-checked at delivery).
       if (input.escalation && input.escalation.length > 0) {
         await validateEscalation(tx, escalationDeps, {
@@ -1097,6 +1147,8 @@ export function createAutomationService(
         ...(fanOut ? fanOutColumns(fanOut) : {}),
         ...(input.escalation ? { escalationTargets: input.escalation } : {}),
         dmDelivery: delivery.dmDelivery,
+        modelProvider: model?.provider ?? null,
+        modelId: model?.modelId ?? null,
         // The run log root is a message of the target conversation (its key carries both): another conversation
         // starts a new thread on its next fan-out run. Turning fan-out off and on again keeps it (PD-05).
         ...(decided.conversationId !== before.conversationId ? { runLogMessageId: null } : {}),
@@ -1383,6 +1435,8 @@ export function createAutomationService(
         botDailyLimit: Object.fromEntries(
           bots.map((b) => [b.id, effectiveDailyLimit(b.row.scope, readCapabilities(b.row), policy)]),
         ),
+        // 07.24 (D-24): the form shows the Model field only when the spike proved the switch.
+        modelPerAutomation: MODEL_PER_AUTOMATION_ENABLED,
       };
     },
 

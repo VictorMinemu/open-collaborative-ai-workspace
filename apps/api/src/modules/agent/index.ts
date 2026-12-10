@@ -71,6 +71,7 @@ export {
   listPersonalAgents,
   type PersonalBotInput,
   personalAgentsSummary,
+  personalModels,
 } from "./personal";
 export {
   agentDirectory,

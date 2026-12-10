@@ -16,6 +16,7 @@ import { decideFire, localDayStart, outcomeOf, recordOutcome } from "./budget";
 import { escalationFor } from "./escalation";
 import { requeueDayWaitingItem } from "./fan-out";
 import { inboundDelivery } from "./inbound";
+import { storedModel } from "./model";
 import { endReasonOf, missedPolicy, nextInstant, storedSchedule } from "./schedule";
 import { isRefusal, postAnchor, reasonSentence, refusalReason, runCardFields, runPeople } from "./targets";
 
@@ -507,7 +508,7 @@ export function agentTurnAction(core: Core, deps: AutomationSeamDeps): ActionKin
           conversationId: anchor.conversationId,
           threadRootId: anchor.threadRootId,
           delivery: anchor.delivery,
-          automation: { id: a.id, name: a.name, instructions: a.instructions },
+          automation: { id: a.id, name: a.name, instructions: a.instructions, model: storedModel(a) },
           trigger: run.trigger,
           inbound: inbound?.inbound ?? null,
           taintedAtStart: inbound?.taintedAtStart ?? false,
