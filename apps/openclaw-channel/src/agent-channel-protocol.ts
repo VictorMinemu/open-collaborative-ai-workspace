@@ -1992,6 +1992,7 @@ export const ReminderRefusal = z.enum([
   "not_allowed",
   "tainted",
   "reminder_cap",
+  "automation_cap",
   "once_too_soon",
   "once_too_far",
   "ends_before_first_run",
@@ -2016,6 +2017,8 @@ export const REMINDER_TOOL_SENTENCES: Readonly<Record<ReminderRefusal, string>> 
   tainted:
     "After reading outside content you can't set up something that runs later. Ask the person to set it up in Scheduled.",
   reminder_cap: `This person already has ${REMINDER_CAP_PER_BOT} active reminders and tasks with you. Ask them to cancel one first.`,
+  automation_cap:
+    "This person already has as many repeating scheduled tasks as this workspace allows. Ask them to cancel one in Scheduled first.",
   once_too_soon: `Pick a time at least ${ONCE_MIN_LEAD_MINUTES} minutes from now.`,
   once_too_far: "Pick a date within a year.",
   ends_before_first_run: "The end date is before the first run. Pick a later end date.",

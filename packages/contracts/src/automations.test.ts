@@ -1466,6 +1466,7 @@ describe("reminder tool bodies (07.24 D-18, D-19)", () => {
       "not_owner_turn",
       "agent_off",
       "reminder_cap",
+      "automation_cap",
       "tainted",
       "once_too_soon",
       "once_too_far",

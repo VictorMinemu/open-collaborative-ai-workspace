@@ -38,6 +38,7 @@ export type {
 export {
   AUTOMATION_CREATE_KIND,
   type AutomationProposals,
+  type AutomationProposeInput,
   type ProposalRefusal,
   type ProposingTurn,
 } from "./approval-kind";

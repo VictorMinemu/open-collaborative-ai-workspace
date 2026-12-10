@@ -1,19 +1,34 @@
 import {
+  AgentChannelReminderCancel,
+  AgentChannelReminderCancelResponse,
   AgentChannelReminderCreate,
   AgentChannelReminderCreateResponse,
+  AgentChannelReminderList,
+  AgentChannelReminderListResponse,
   BUILTIN_TOOLS,
+  REMINDER_CANCEL_FLAGS,
+  REMINDER_CAP_PER_BOT,
   REMINDER_CREATE_FLAGS,
+  REMINDER_LIST_FLAGS,
   REMINDER_TOOL_SENTENCES,
+  type ReminderListItem,
   type ReminderRefusal,
   type TurnToolFlags,
 } from "@ocw/contracts";
-import { agents, agentTurns, type Tx, withSavepoint } from "@ocw/db";
-import { eq } from "drizzle-orm";
+import { agents, agentTurns, automations, type Tx, withSavepoint } from "@ocw/db";
+import { and, eq, inArray } from "drizzle-orm";
 import type { App, Core } from "../../core";
 import { HttpError, notFound } from "../../lib/errors";
 // Types only: the automation module imports this module's index (run delivery), so a value import would be a cycle.
-import type { AutomationProposals, AutomationReminders, AutomationScheduled } from "../automation";
+import type {
+  AutomationProposals,
+  AutomationProposeInput,
+  AutomationReminders,
+  AutomationScheduled,
+  ProposalRefusal,
+} from "../automation";
 import { type CellPrincipal, cellOf } from "./auth";
+import { proposeInTurn } from "./automation-proposals";
 import { type AgentTurnRow, auditUnknownTurn, cellAuditBase, claimToolCall, liveTurn } from "./claim";
 
 /**
@@ -53,10 +68,12 @@ import { type AgentTurnRow, auditUnknownTurn, cellAuditBase, claimToolCall, live
 const tags = ["agent-channel"];
 const bearer = [{ cellToken: [] as string[] }];
 const CREATE = BUILTIN_TOOLS.reminderCreate;
-const _LIST = BUILTIN_TOOLS.reminderList;
-const _CANCEL = BUILTIN_TOOLS.reminderCancel;
+const LIST = BUILTIN_TOOLS.reminderList;
+const CANCEL = BUILTIN_TOOLS.reminderCancel;
 const UNKNOWN_TURN = "No delivered turn of this bot has that id";
 const UNKNOWN: unique symbol = Symbol("unknown_turn");
+/** The actions the owner's Scheduled page lists, so the only ones these tools see (07.24-18). */
+const LISTED_ACTIONS = ["agent_turn", "reminder"] as const;
 
 type Refused = { ok: false; code: ReminderRefusal; sentence: string };
 
@@ -98,6 +115,28 @@ const SERVICE_REFUSALS: Readonly<Record<string, ReminderRefusal>> = {
   personal_bot_target: "target_refused",
   reminder_not_allowed: "not_personal",
 };
+
+/** Every refusal of an `automation.create` proposal as the reminder tools' closed set (D-19). */
+const PROPOSAL_REFUSALS: Readonly<Record<ProposalRefusal, ReminderRefusal>> = {
+  not_allowed: "not_allowed",
+  target_refused: "target_refused",
+  agent_unavailable: "agent_unavailable",
+  invalid_cron: "invalid_cron",
+  invalid_time_zone: "invalid_cron",
+  schedule_too_frequent: "schedule_too_frequent",
+  runs_per_day: "schedule_too_frequent",
+  automation_cap: "automation_cap",
+  reminder_not_allowed: "not_personal",
+  reminder_cap: "reminder_cap",
+  once_too_soon: "once_too_soon",
+  once_too_far: "once_too_far",
+  ends_before_first_run: "ends_before_first_run",
+  board_not_readable: "board_not_readable",
+  board_date_field_unknown: "board_date_field_unknown",
+};
+
+const proposalRefusal = (code: string): ReminderRefusal =>
+  PROPOSAL_REFUSALS[code as ProposalRefusal] ?? (code === "tainted" ? "tainted" : "not_allowed");
 
 interface OwnerTurn {
   tx: Tx;
@@ -237,8 +276,25 @@ export function registerReminderRoutes(scope: App, core: Core, deps: ReminderDep
       return inOwnerTurn(cellOf(req), body, CREATE, REMINDER_CREATE_FLAGS, async (t) => {
         const { tx, turn } = t;
         if (body.kind === "agent_run") {
-          // Not served yet: an agent run later is a proposal (plan 07.24-31 Task 2).
-          return (await t.claim({ reason: "not_allowed" })) ?? refusal("not_allowed");
+          // D-19, D-31: something that runs later is only ever a proposal the owner approves, never after outside
+          // content (said before the claim, so the turn is not counted; the claim re-checks it under the row lock).
+          const claimed = await t.claim(turn.tainted ? { reason: "tainted" } : {});
+          if (claimed) return claimed;
+          const input: AutomationProposeInput = {
+            eventId: turn.eventId,
+            agentId: turn.agentId,
+            name: body.name,
+            instructions: body.prompt,
+            schedule: body.when,
+            // The owner's chats with this bot; a board only as the date source of a board_date schedule (D-34).
+            target: { kind: "dm" },
+            action: "agent_turn",
+            ...(body.boardId !== undefined ? { boardId: body.boardId } : {}),
+          };
+          // The proposal audits its own refusals (`automation.proposal_refused`).
+          const out = (await proposeInTurn(tx, deps.proposals, { turn, input })).body;
+          if (!out.ok) return refusal(proposalRefusal(out.code));
+          return { ok: true, status: "proposed", approvalId: out.approvalId, sentence: out.sentence };
         }
 
         // D-31: the turn's taint as it stands, under its row lock (a concurrent call of this turn that read outside
@@ -293,6 +349,98 @@ export function registerReminderRoutes(scope: App, core: Core, deps: ReminderDep
           },
         });
         return { ok: true, status: "created", automationId: created.automationId };
+      });
+    },
+  );
+
+  scope.post(
+    "/reminders/list",
+    {
+      config: { authz: "cell" as const },
+      schema: {
+        tags,
+        security: bearer,
+        body: AgentChannelReminderList,
+        response: { 200: AgentChannelReminderListResponse },
+      },
+    },
+    async (req): Promise<AgentChannelReminderListResponse> => {
+      const body = req.body;
+      return inOwnerTurn(cellOf(req), body, LIST, REMINDER_LIST_FLAGS, async (t) => {
+        const claimed = await t.claim();
+        if (claimed) return claimed;
+        const listed = await deps.reminders.list(t.tx, { userId: t.turn.userId }, t.turn.agentId, "upcoming");
+        const items: ReminderListItem[] = listed.items.slice(0, REMINDER_CAP_PER_BOT).map((item) => ({
+          automationId: item.id,
+          kind: item.actionKind === "reminder" ? "notice" : "agent_run",
+          name: item.name,
+          when: item.schedule,
+          nextRunAt: item.nextRunAt,
+        }));
+        return { ok: true, items };
+      });
+    },
+  );
+
+  scope.post(
+    "/reminders/cancel",
+    {
+      config: { authz: "cell" as const },
+      schema: {
+        tags,
+        security: bearer,
+        body: AgentChannelReminderCancel,
+        response: { 200: AgentChannelReminderCancelResponse },
+      },
+    },
+    async (req): Promise<AgentChannelReminderCancelResponse> => {
+      const body = req.body;
+      return inOwnerTurn(cellOf(req), body, CANCEL, REMINDER_CANCEL_FLAGS, async (t) => {
+        const { tx, turn } = t;
+        const claimed = await t.claim();
+        if (claimed) return claimed;
+        // T-0724-31-E2: only what the owner's list shows (this bot, run as the owner, a scheduled reminder or task);
+        // another bot's, another person's, a webhook's or another organization's (RLS) reads exactly like missing.
+        const [mine] = await tx
+          .select({ id: automations.id })
+          .from(automations)
+          .where(
+            and(
+              eq(automations.id, body.automationId),
+              eq(automations.agentId, turn.agentId),
+              eq(automations.runAsUserId, turn.userId),
+              eq(automations.triggerKind, "schedule"),
+              inArray(automations.actionKind, [...LISTED_ACTIONS]),
+            ),
+          )
+          .limit(1);
+        if (!mine) return t.refusedAfterClaim("not_found");
+        try {
+          await withSavepoint(
+            tx,
+            (sp) => deps.reminders.cancel(sp, { userId: turn.userId }, mine.id),
+            () => true,
+          );
+        } catch (err) {
+          if (err instanceof HttpError && err.code === "automation_ended") {
+            return t.refusedAfterClaim("automation_ended");
+          }
+          if (err instanceof HttpError && err.statusCode === 404) return t.refusedAfterClaim("not_found");
+          throw err;
+        }
+        await core.audit.record(tx, {
+          ...cellAuditBase(t.cell),
+          action: "agent.reminder.cancelled",
+          actorKind: "agent",
+          actorId: turn.agentId,
+          agentId: turn.agentId,
+          userId: turn.userId,
+          resourceType: "automation",
+          resourceId: mine.id,
+          result: "success",
+          metadata: { agentId: turn.agentId, automationId: mine.id, eventId: turn.eventId },
+        });
+        return { ok: true };
       });
     },
   );

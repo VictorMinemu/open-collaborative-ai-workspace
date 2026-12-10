@@ -222,3 +222,385 @@ describe("tracer: Nova sets a reminder for Sam and it reaches him at the time (D
     expect(await automationsOf(novaId, s.samId)).toBe(before);
   });
 });
+
+// ================================================================ Task 2
+
+/** A private board from the "Inspection file" template (Víctor's), read by Sam; Nova is never a member. */
+let templateId: string;
+async function newBoard(name: string, opts: { sam?: boolean } = {}): Promise<string> {
+  const id = (
+    await ok(
+      s.victor.request("POST", "/api/v1/channels", {
+        name,
+        layout: "board",
+        visibility: "private",
+        templateId,
+      }) as Promise<Res>,
+    )
+  ).id as string;
+  if (opts.sam !== false) {
+    await ok(
+      s.victor.request("POST", `/api/v1/channels/${id}/members`, {
+        kind: "user",
+        id: s.samId,
+      }) as Promise<Res>,
+    );
+  }
+  return id;
+}
+const novaIsMember = (boardId: string) =>
+  count(
+    "select count(*)::int as n from app.conversation_members where conversation_id = $1 and member_kind = 'agent' and member_id = $2",
+    [boardId, novaId],
+  );
+const BOARD_WHEN = {
+  kind: "board_date",
+  fieldKey: "inspection",
+  offsetDays: 5,
+  time: "09:00",
+  timeZone: ZONE,
+};
+const PROMPT = "Prepare the inspection: confirm the visit and list what to bring.";
+const run = (extra: Json = {}): Json => ({
+  kind: "agent_run",
+  name: "Prepare the inspection",
+  prompt: PROMPT,
+  when: { kind: "once", runAt: inFiveDays(), timeZone: ZONE },
+  ...extra,
+});
+const draftsOf = (agentId: string) =>
+  count("select count(*)::int as n from app.automation_drafts where agent_id = $1", [agentId]);
+const inboxOf = async (as: TestClient) =>
+  (await ok(as.request("GET", "/api/v1/approvals-inbox") as Promise<Res>)).items as Json[];
+const decide = async (approvalId: string, as: TestClient = s.sam) => {
+  const [request] = await q("select action_hash from app.approval_requests where id = $1", [approvalId]);
+  return ok(
+    as.request("POST", `/api/v1/approvals/${approvalId}/decision`, {
+      outcome: "approved",
+      actionHash: request!.action_hash,
+    }) as Promise<Res>,
+  );
+};
+const taint = (ev: Json) =>
+  s.su.query("update app.agent_turns set tainted = true where event_id = $1", [ev.eventId]);
+
+beforeAll(async () => {
+  templateId = (
+    await ok(
+      s.victor.request("POST", "/api/v1/record-templates", {
+        unitId: null,
+        name: "Inspection file",
+        fields: [
+          { key: "inspection", label: "Inspection", type: "date" },
+          { key: "notes", label: "Notes", type: "text" },
+        ],
+        columns: [
+          { name: "To schedule", category: "backlog" },
+          { name: "Done", category: "done" },
+        ],
+      }) as Promise<Res>,
+    )
+  ).id as string;
+});
+
+describe("anything that runs later is a proposal Sam approves; never after outside content (D-19, D-31)", () => {
+  it("kind 'agent_run' (once, repeat or board_date) returns proposed {approvalId} through automation-proposals and appears in Sam's inbox; after outside content it is refused tainted", async () => {
+    const board = await newBoard("inspections-proposals");
+    const automationsBefore = await automationsOf(novaId, s.samId);
+    const asks: Json[] = [
+      run(),
+      run({
+        name: "Weekly supplier check",
+        when: { kind: "cron", cron: "0 9 * * 1", timeZone: ZONE, endsOn: localDay(60) },
+      }),
+      run({ name: "Inspections soon", when: BOARD_WHEN, boardId: board }),
+    ];
+    const approvalIds: string[] = [];
+    for (const ask of asks) {
+      const ev = await novaTurn();
+      const body = await ok(create(ev, ask));
+      expect(body, JSON.stringify(body)).toEqual({
+        ok: true,
+        status: "proposed",
+        approvalId: expect.any(String),
+        sentence: expect.any(String),
+      });
+      approvalIds.push(body.approvalId as string);
+    }
+    // Nothing exists until Sam approves.
+    expect(await automationsOf(novaId, s.samId)).toBe(automationsBefore);
+    const inbox = await inboxOf(s.sam);
+    for (const id of approvalIds) {
+      expect(inbox.find((i) => i.type === "approval" && i.approval.id === id)?.approval).toMatchObject({
+        kind: "automation.create",
+        status: "pending",
+      });
+    }
+
+    // After outside content: refused tainted before anything is stored; the turn is not counted.
+    const drafts = await draftsOf(novaId);
+    for (const ask of asks) {
+      const ev = await novaTurn();
+      await taint(ev);
+      expect(await ok(create(ev, ask))).toEqual(refusalOf("tainted"));
+      expect(await toolCalls(ev.eventId as string)).toEqual([{ decision: "denied", reason: "tainted" }]);
+    }
+    expect(await draftsOf(novaId)).toBe(drafts);
+    expect(await automationsOf(novaId, s.samId)).toBe(automationsBefore);
+  });
+
+  it("a personal bot's board_date agent_run is a valid proposal and Sam's approval creates it (D-34)", async () => {
+    const board = await newBoard("inspections-d34");
+    expect(await novaIsMember(board)).toBe(0);
+    const ev = await novaTurn();
+    const body = await ok(
+      create(
+        ev,
+        run({ name: "Inspections soon", when: { ...BOARD_WHEN, fieldKey: "inspection" }, boardId: board }),
+      ),
+    );
+    expect(body).toMatchObject({ ok: true, status: "proposed" });
+    const decided = await decide(body.approvalId as string);
+    expect(decided.status).toBe("applied");
+    const [draft] = await q(
+      "select d.automation_id from app.automation_drafts d join app.approval_requests r on r.resource_id = d.id where r.id = $1",
+      [body.approvalId],
+    );
+    const rows = await q("select * from app.automations where id = $1", [draft!.automation_id]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      action_kind: "agent_turn",
+      target_kind: "board",
+      conversation_id: board,
+      board_column_id: null,
+      dm_delivery: "same",
+      schedule_kind: "board_date",
+      board_date_field: "inspection",
+      board_date_offset_days: 5,
+      run_as_user_id: s.samId,
+      agent_id: novaId,
+      instructions: PROMPT,
+    });
+    // The board is only the date source: Nova never becomes a member.
+    expect(await novaIsMember(board)).toBe(0);
+
+    // A board Sam cannot read: board_not_readable, no draft.
+    const hidden = await newBoard("inspections-hidden", { sam: false });
+    const drafts = await draftsOf(novaId);
+    const ev2 = await novaTurn();
+    expect(await ok(create(ev2, run({ when: BOARD_WHEN, boardId: hidden })))).toEqual(
+      refusalOf("board_not_readable"),
+    );
+    expect(await draftsOf(novaId)).toBe(drafts);
+  });
+
+  it("a notice reminder after outside content is created (audit outsideContent: true)", async () => {
+    const ev = await novaTurn();
+    await taint(ev);
+    const body = await ok(create(ev, notice()));
+    expect(body).toMatchObject({ ok: true, status: "created" });
+    const [audit] = await audits("agent.reminder.created", ev.eventId as string);
+    expect(audit!.metadata).toEqual({
+      agentId: novaId,
+      automationId: body.automationId,
+      eventId: ev.eventId,
+      outsideContent: true,
+    });
+    const [claim] = await audits("bot.tool_call", ev.eventId as string);
+    expect(claim!.metadata).toMatchObject({ reason: null, outsideContent: true });
+  });
+
+  it("a kind 'notice' board_date ocw_reminder_create creates a per-card reminder directly", async () => {
+    const board = await newBoard("inspections-notice");
+    const ev = await novaTurn();
+    const body = await ok(create(ev, notice({ name: "Inspections soon", when: BOARD_WHEN, boardId: board })));
+    expect(body).toEqual({ ok: true, status: "created", automationId: expect.any(String) });
+    expect(await automationRow(body.automationId as string)).toMatchObject({
+      action_kind: "reminder",
+      target_kind: "board",
+      conversation_id: board,
+      board_column_id: null,
+      schedule_kind: "board_date",
+      board_date_field: "inspection",
+      run_as_user_id: s.samId,
+      agent_id: novaId,
+    });
+    expect(await novaIsMember(board)).toBe(0);
+    const [audit] = await audits("agent.reminder.created", ev.eventId as string);
+    expect(Object.keys(audit!.metadata as Json).sort()).toEqual([
+      "agentId",
+      "automationId",
+      "eventId",
+      "outsideContent",
+    ]);
+
+    const before = await automationsOf(novaId, s.samId);
+    const hidden = await newBoard("inspections-notice-hidden", { sam: false });
+    const ev2 = await novaTurn();
+    expect(await ok(create(ev2, notice({ when: BOARD_WHEN, boardId: hidden })))).toEqual(
+      refusalOf("board_not_readable"),
+    );
+    const ev3 = await novaTurn();
+    expect(
+      await ok(create(ev3, notice({ when: { ...BOARD_WHEN, fieldKey: "notes" }, boardId: board }))),
+    ).toEqual(refusalOf("board_date_field_unknown"));
+    expect(await automationsOf(novaId, s.samId)).toBe(before);
+  });
+});
+
+describe("list and cancel stay within the owner's items with this bot (D-19, T-0724-31-I, T-0724-31-E2)", () => {
+  let irisId: string;
+  let irisDm: string;
+  let orbitId: string;
+  let orbitDm: string;
+  let orbitItem: string;
+  let alexItem: string;
+  const mine: string[] = [];
+
+  const irisTurn = async () => {
+    const ev = await turnIn(s.sam, irisDm, irisId);
+    await forgeTools(ev);
+    return ev;
+  };
+  const restCreate = async (as: TestClient, body: Json) =>
+    ((await ok(as.request("POST", "/api/v1/automations", body) as Promise<Res>, 201)).automation as Json)
+      .id as string;
+  const reminderBody = (agentId: string, name: string): Json => ({
+    name,
+    agentId,
+    instructions: "",
+    actionKind: "reminder",
+    reminderNote: NOTE,
+    trigger: { kind: "schedule", schedule: { kind: "once", runAt: inFiveDays(), timeZone: ZONE } },
+    target: { kind: "dm" },
+    maxRunsPerDay: 1,
+  });
+  const taskBody = (agentId: string, name: string): Json => ({
+    name,
+    agentId,
+    instructions: PROMPT,
+    trigger: { kind: "schedule", schedule: { cron: "0 9 * * 1", timeZone: ZONE } },
+    target: { kind: "dm" },
+    maxRunsPerDay: 1,
+  });
+  const list = (ev: Json) => s.cell("/reminders/list", { eventId: ev.eventId, agentId: ev.agent.id });
+  const cancel = (ev: Json, automationId: string) =>
+    s.cell("/reminders/cancel", { eventId: ev.eventId, agentId: ev.agent.id, automationId });
+
+  beforeAll(async () => {
+    const iris = await ok(s.sam.request("POST", "/api/v1/agents/personal", { name: "Iris" }) as Promise<Res>);
+    irisId = iris.agent.id as string;
+    irisDm = iris.dmId as string;
+    await s.su.query("update app.agents set status = 'ready' where id = $1", [irisId]);
+    const orbit = await ok(
+      s.sam.request("POST", "/api/v1/agents/personal", { name: "Orbit" }) as Promise<Res>,
+    );
+    mine.push(await restCreate(s.sam, reminderBody(irisId, "Call the accountant")));
+    mine.push(await restCreate(s.sam, reminderBody(irisId, "Renew the passport")));
+    mine.push(await restCreate(s.sam, taskBody(irisId, "Weekly supplier check")));
+    orbitId = orbit.agent.id as string;
+    orbitDm = orbit.dmId as string;
+    await s.su.query("update app.agents set status = 'ready' where id = $1", [orbitId]);
+    orbitItem = await restCreate(s.sam, reminderBody(orbitId, "Orbit's reminder"));
+    alexItem = await restCreate(s.alex, taskBody(s.scoutId, "Alex's weekly report"));
+  });
+
+  it("list returns only Sam's items for Nova", async () => {
+    const ev = await irisTurn();
+    const body = await ok(list(ev));
+    expect(body.ok).toBe(true);
+    const items = body.items as Json[];
+    expect(items.map((i) => i.automationId).sort()).toEqual([...mine].sort());
+    expect(items.find((i) => i.automationId === mine[2])).toMatchObject({
+      kind: "agent_run",
+      name: "Weekly supplier check",
+      when: { cron: "0 9 * * 1", timeZone: ZONE },
+      nextRunAt: expect.any(String),
+    });
+    expect(items.find((i) => i.automationId === mine[0])).toMatchObject({
+      kind: "notice",
+      name: "Call the accountant",
+      when: { kind: "once", timeZone: ZONE },
+    });
+    expect(await toolCalls(ev.eventId as string, BUILTIN_TOOLS.reminderList)).toEqual([
+      { decision: "allowed", reason: null },
+    ]);
+
+    // Reading the platform's own records is allowed after outside content.
+    const tainted = await irisTurn();
+    await taint(tainted);
+    expect(((await ok(list(tainted))).items as Json[]).length).toBe(3);
+  });
+
+  it("cancel ends one with end_reason 'cancelled', audit agent.reminder.cancelled", async () => {
+    const ev = await irisTurn();
+    const target = mine[1]!;
+    expect(await ok(cancel(ev, target))).toEqual({ ok: true });
+    expect(await automationRow(target)).toMatchObject({ end_reason: "cancelled", next_run_at: null });
+    const done = (
+      await ok(s.sam.request("GET", `/api/v1/agents/${irisId}/scheduled?tab=done`) as Promise<Res>)
+    ).items as Json[];
+    expect(done.map((i) => i.id)).toContain(target);
+    const [audit, ...more] = await audits("agent.reminder.cancelled", ev.eventId as string);
+    expect(more).toEqual([]);
+    expect(audit).toMatchObject({ resource_type: "automation", resource_id: target, user_id: s.samId });
+    expect(audit!.metadata).toEqual({ agentId: irisId, automationId: target, eventId: ev.eventId });
+
+    // Sam's other bot's item, Alex's, and an unknown id read the same: not_found; nothing ends.
+    for (const id of [orbitItem, alexItem, randomUUID()]) {
+      expect(await ok(cancel(await irisTurn(), id))).toEqual(refusalOf("not_found"));
+    }
+    expect((await automationRow(orbitItem)).ended_at).toBeNull();
+    expect((await automationRow(alexItem)).ended_at).toBeNull();
+    // Cancelling it again: automation_ended.
+    expect(await ok(cancel(await irisTurn(), target))).toEqual(refusalOf("automation_ended"));
+    // Side-effecting: never after outside content.
+    const tainted = await irisTurn();
+    await taint(tainted);
+    expect(await ok(cancel(tainted, mine[0]!))).toEqual(refusalOf("tainted"));
+    expect((await automationRow(mine[0]!)).ended_at).toBeNull();
+  });
+
+  it("team bot → not_personal; Ana's turn on Sam's bot → not_owner_turn; 101st → reminder_cap", async () => {
+    const scout = await turnIn(s.sam, s.samDm, s.scoutId);
+    await forgeTools(scout);
+    expect(await ok(create(scout, notice()))).toEqual(refusalOf("not_personal"));
+    expect(await ok(list(scout))).toEqual(refusalOf("not_personal"));
+    expect(await toolCalls(scout.eventId as string)).toEqual([
+      { decision: "denied", reason: "not_personal" },
+    ]);
+
+    const engId = (
+      await ok(s.victor.request("POST", "/api/v1/channels", { name: "eng-reminders" }) as Promise<Res>)
+    ).id as string;
+    await ok(s.alex.request("POST", `/api/v1/channels/${engId}/join`) as Promise<Res>);
+    const forged = await irisTurn();
+    await s.su.query(
+      "update app.agent_turns set user_id = $2, conversation_id = $3, conversation_kind = 'channel' where event_id = $1",
+      [forged.eventId, s.alexId, engId],
+    );
+    expect(await ok(create(forged, notice()))).toEqual(refusalOf("not_owner_turn"));
+    expect(await ok(cancel(forged, mine[0]!))).toEqual(refusalOf("not_owner_turn"));
+
+    // 100 active reminders and one-offs for Sam × Orbit (its first one above, 99 through the service); the tool's
+    // 101st is refused (Sam already has the three personal agents the workspace allows).
+    await core().db.withTenant({ organizationId: s.orgA, userId: s.samId }, async (tx) => {
+      for (let i = 1; i < 100; i++) {
+        await s.stack.built.automation.reminders.create(
+          tx,
+          { userId: s.samId },
+          {
+            agentId: orbitId,
+            name: `Reminder ${i}`,
+            schedule: { kind: "once", runAt: inFiveDays(), timeZone: ZONE },
+          },
+        );
+      }
+    });
+    const ev = await turnIn(s.sam, orbitDm, orbitId);
+    await forgeTools(ev);
+    expect(await ok(create(ev, notice()))).toEqual(refusalOf("reminder_cap"));
+    expect(await automationsOf(orbitId, s.samId)).toBe(100);
+    expect(await audits("agent.reminder.refused", ev.eventId as string)).toHaveLength(1);
+  });
+});
