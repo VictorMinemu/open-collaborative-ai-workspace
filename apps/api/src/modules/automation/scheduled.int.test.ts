@@ -209,6 +209,27 @@ describe("Sam's reminders and scheduled tasks for one agent, Upcoming and Done (
     expect(ids(await scheduled(novaId))).toEqual(ids(items));
   });
 
+  it("each item carries its own model and its last run (the row's model label and skipped-model line)", async () => {
+    const before = (await scheduled(novaId, "upcoming")).find((i) => i.id === cron.id) as Json;
+    expect(before).toMatchObject({ model: null, lastRun: null });
+    await sql("update app.automations set model_provider = 'openai', model_id = 'gpt-5.2' where id = $1", [
+      cron.id,
+    ]);
+    await sql(
+      `insert into app.automation_runs (organization_id, automation_id, trigger, scheduled_for, status, reason)
+         select organization_id, id, 'schedule', now(), 'skipped', 'model_not_allowed' from app.automations
+          where id = $1`,
+      [cron.id],
+    );
+    const after = (await scheduled(novaId, "upcoming")).find((i) => i.id === cron.id) as Json;
+    expect(after.model).toEqual({ provider: "openai", modelId: "gpt-5.2" });
+    expect(after.lastRun).toMatchObject({ status: "skipped", reason: "model_not_allowed" });
+    expect(after.lastRun.at).toEqual(expect.any(String));
+    // Back as it was for the cases below.
+    await sql("delete from app.automation_runs where automation_id = $1", [cron.id]);
+    await sql("update app.automations set model_provider = null, model_id = null where id = $1", [cron.id]);
+  });
+
   it("tab=done lists ended ones newest first", async () => {
     const items = await scheduled(novaId, "done");
     expect(ids(items)).toEqual([todays.id, yesterdays.id]);

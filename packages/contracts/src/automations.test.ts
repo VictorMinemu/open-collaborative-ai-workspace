@@ -1361,6 +1361,17 @@ describe("Scheduled list and cancel (07.24 D-20, D-26)", () => {
       }).endReason,
     ).toBe("cancelled");
     expect(ScheduledItem.safeParse({ ...item, actionKind: "digest" }).success).toBe(false);
+    // The row's model label and its "skipped: model no longer allowed" line (UI-SPEC § 7.3); absent from an older server.
+    const withRun = ScheduledItem.parse({
+      ...item,
+      actionKind: "agent_turn",
+      model: { provider: "openai", modelId: "gpt-5.2" },
+      lastRun: { status: "skipped", reason: "model_not_allowed", at: NOW },
+    });
+    expect(withRun.model).toEqual({ provider: "openai", modelId: "gpt-5.2" });
+    expect(withRun.lastRun?.reason).toBe("model_not_allowed");
+    expect(ScheduledItem.parse({ ...item, model: null, lastRun: null }).model).toBeNull();
+    expect(ScheduledItem.parse(item).lastRun).toBeUndefined();
     expect(ScheduledList.parse({ items: [item] }).items).toHaveLength(1);
     expect(ScheduledList.safeParse({ items: Array.from({ length: 201 }, () => item) }).success).toBe(false);
   });

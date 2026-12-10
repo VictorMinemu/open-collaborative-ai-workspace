@@ -257,6 +257,26 @@ describe("AgentChatList: the Approvals row (07.24 D-01, UI-SPEC § 1)", () => {
     expect(active.match(/aria-current="page"/g)).toHaveLength(1);
   });
 
+  it("lists Approvals, Notices, Scheduled; Scheduled has no count and opens this agent's page", () => {
+    const out = render(page, null, 2, 5);
+    const entries = [...out.matchAll(/data-testid="(agent-entry-[a-z]+)"/g)].map((m) => m[1]);
+    expect(entries).toEqual(["agent-entry-approvals", "agent-entry-notices", "agent-entry-scheduled"]);
+    const link = (html: string) => html.match(/<a [^>]*data-testid="agent-entry-scheduled"[^>]*>/)?.[0] ?? "";
+    expect(link(out)).toContain(`href="/agent/${AGENT}/scheduled"`);
+    expect(link(out)).toContain('aria-label="Scheduled"');
+    expect(link(out)).not.toContain("aria-current");
+    // No count: nothing waits for the person (N2).
+    const start = out.indexOf('data-testid="agent-entry-scheduled"');
+    const row = out.slice(start, out.indexOf("</a>", start));
+    expect(row).toContain(">Scheduled<");
+    expect(row).not.toContain('data-testid="unread-badge"');
+
+    nav.pathname = `/agent/${AGENT}/scheduled`;
+    const active = render(page, null, 2, 5);
+    expect(link(active)).toContain('aria-current="page"');
+    expect(active.match(/aria-current="page"/g)).toHaveLength(1);
+  });
+
   it("hides the shortcuts while search is open (the results replace the list)", () => {
     agentSearch.open(AGENT);
     expect(render(page, null, 2)).not.toContain("agent-entry-approvals");
