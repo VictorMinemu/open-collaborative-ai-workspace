@@ -37,6 +37,7 @@ import {
   writeLastAgent,
 } from "./model";
 import { NewAgentChat } from "./new-agent-chat";
+import { NoticesPage } from "./notices/notices-page";
 
 /**
  * The Agent section (07.23 D-01, D-02; UI-SPEC § Routes, § 1): a person's personal agents, each with its chats.
@@ -44,9 +45,10 @@ import { NewAgentChat } from "./new-agent-chat";
  * its list on a phone; `/agent/<botId>/c/<id>` a chat; `/agent/<botId>/new` the New chat screen; `/agent/c/<id>` a chat
  * whose agent comes from the API (the window, ⌘K and notifications know only the chat id).
  *
- * 07.24 pages (D-01, UI-SPEC § Routes, R1): `/agent/approvals` is viewer-wide, so it shows beside the list of the agent
- * `/agent` would open (the last used, else the first by name), never making that agent the last used; with no personal
- * agent, the Bots module off or the agents refused, the page shows full width with no back link (U-8).
+ * 07.24 pages (D-01, D-05, UI-SPEC § Routes, R1): `/agent/approvals` and `/agent/notices` are viewer-wide, so each
+ * shows beside the list of the agent `/agent` would open (the last used, else the first by name), never making that
+ * agent the last used; with no personal agent, the Bots module off or the agents refused, the page shows full width with
+ * no back link (U-8).
  *
  * Layout (U-1): one 56 px band split over the list column and the chat column, so it reads as one top bar. Below 768 the
  * list and the chat are two screens. The web never decides access: a foreign or unknown id is the API's 404 (or simply
@@ -85,7 +87,7 @@ export function AgentSection({ slug }: { slug: string[] | undefined }) {
 
   const body = (() => {
     if (route.kind === "unknown") return <AgentUnavailable kind="agent" />;
-    if (route.kind === "approvals") {
+    if (route.kind === "approvals" || route.kind === "notices") {
       if (bots === "off") return agentPageFor(route, null);
       if (agents.isPending || bots === "loading") return <SectionSkeleton wide={isDesktop} />;
       const listAgent = agents.isError ? null : pickAgent(mine, readLastAgent());
@@ -133,11 +135,12 @@ export function AgentSection({ slug }: { slug: string[] | undefined }) {
 }
 
 /**
- * The page a page route shows (07.24: Approvals; Notices and Scheduled join in their plans), with its phone back link
+ * The page a page route shows (07.24: Approvals and Notices; Scheduled joins in its plan), with its phone back link
  * (`backHref`, null on a wide screen or without a list), or null for a route that is not a page.
  */
 export function agentPageFor(route: AgentRoute, backHref: string | null): ReactNode {
   if (route.kind === "approvals") return <ApprovalsPage backHref={backHref} />;
+  if (route.kind === "notices") return <NoticesPage backHref={backHref} />;
   return null;
 }
 

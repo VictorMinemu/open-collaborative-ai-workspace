@@ -1,12 +1,13 @@
 "use client";
 
-import { Hand, type LucideIcon } from "lucide-react";
+import { Bell, Hand, type LucideIcon } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { ConversationBadge } from "@/components/chat/conversation-badge";
 import { useInboxTotal } from "@/lib/inbox-queries";
+import { useNoticeCount, useNoticeLiveUpdates } from "@/lib/notice-queries";
 import { AGENT_ROW_LINK_CLASS, agentRowClass } from "./agent-chat-row";
-import { approvalsPath } from "./model";
+import { approvalsPath, noticesPath } from "./model";
 
 /** One shortcut above the chat list (UI-SPEC § 1): an icon tile, a label and an optional count, linking to its page. */
 export interface AgentFixedEntry {
@@ -23,14 +24,17 @@ export interface AgentFixedEntry {
 }
 
 /**
- * The list's shortcuts (07.24 D-01, D-20; UI-SPEC § 1), in the 07.23 § 4.2 order: Approvals here; Notices and Scheduled
- * follow in their plans (Follow-ups and Missions later), each appended without restructuring the list. `agentId` is the
+ * The list's shortcuts (07.24 D-01, D-05, D-20; UI-SPEC § 1), in the 07.23 § 4.2 order: Approvals, then Notices (the
+ * open notices not seen yet, kept live from the person's `user:` topic); Scheduled follows in its plan (Follow-ups and
+ * Missions later), each appended without restructuring the list. `agentId` is the
  * list's agent (Scheduled is per agent; Approvals and Notices are viewer-wide). A row is active when the page it opens
  * is the one shown.
  */
 export function useAgentFixedEntries(_agentId: string | null): readonly AgentFixedEntry[] {
   const pathname = usePathname();
   const approvals = useInboxTotal();
+  useNoticeLiveUpdates();
+  const notices = useNoticeCount().data?.unseen ?? 0;
   return [
     {
       id: "approvals",
@@ -41,6 +45,16 @@ export function useAgentFixedEntries(_agentId: string | null): readonly AgentFix
       countWords: "waiting for you",
       active: pathname === approvalsPath,
       testId: "agent-entry-approvals",
+    },
+    {
+      id: "notices",
+      label: "Notices",
+      icon: Bell,
+      href: noticesPath,
+      count: notices,
+      countWords: "new",
+      active: pathname === noticesPath,
+      testId: "agent-entry-notices",
     },
   ];
 }
