@@ -12,7 +12,7 @@ import {
   type UpdateProfileRequest,
 } from "@ocw/contracts";
 import { Check, Lock, SmilePlus, X } from "lucide-react";
-import { type FormEvent, type ReactNode, useEffect, useMemo, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ServerUnreachable } from "@/components/common/server-unreachable";
 import { Badge } from "@/components/ui/badge";
@@ -24,8 +24,11 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { useProfile, useUpdateProfile } from "@/lib/account-queries";
 import { errorMessage, isApiError } from "@/lib/api";
+import { useMe } from "@/lib/queries";
+import { deviceTimeZone, useSetTimeZone } from "@/lib/time-zone";
 import { cn } from "@/lib/utils";
 import { AvatarPicker } from "./avatar-picker";
+import { TimeZoneSection, timeZoneDraftError } from "./time-zone-section";
 
 const STATUS_EMOJIS = ["💬", "📅", "🌴", "🤒", "🏠", "🚗", "✈️", "🎧", "🍔", "🎯", "🔕", "🚀"] as const;
 const STATUS_MAX = 80;
@@ -37,6 +40,7 @@ const ROLE_VARIANT: Record<OrgRole, "brand" | "outline"> = {
   standard: "outline",
 };
 const AVATAR_ERROR = "Use an https:// image URL or an emoji";
+const ZONE_SAVE_ERROR = "Couldn't save your time zone. Try again.";
 
 interface Draft {
   displayName: string;
@@ -96,6 +100,7 @@ export function ProfileForm() {
 
 function ProfileEditor({ profile }: { profile: Profile }) {
   const update = useUpdateProfile();
+  const setTimeZone = useSetTimeZone();
   const base = useMemo(() => fromProfile(profile), [profile]);
   const [draft, setDraft] = useState<Draft>(base);
   const [nameTouched, setNameTouched] = useState(false);
@@ -104,11 +109,29 @@ function ProfileEditor({ profile }: { profile: Profile }) {
   // A save (or a live member.updated refetch) resets the form to the stored profile.
   useEffect(() => setDraft(base), [base]);
 
+  // The person's zone (07.24 D-18, D-32) lives on `/me`, not on the profile: its own base and draft, saved through its
+  // own route by the same Save changes. "" = none stored yet (the shell sets the browser's silently).
+  const zoneBase = useMe().data?.timeZone ?? "";
+  const [zone, setZone] = useState(zoneBase);
+  const [zoneChecked, setZoneChecked] = useState(false);
+  const [zoneSaveError, setZoneSaveError] = useState<string | null>(null);
+  const [deviceZone] = useState(deviceTimeZone);
+  // A new stored zone (a save, or the silent first set landing) replaces the draft only while the person has not
+  // edited it; a failed save keeps their draft.
+  const lastZoneBase = useRef(zoneBase);
+  useEffect(() => {
+    const previous = lastZoneBase.current;
+    lastZoneBase.current = zoneBase;
+    setZone((z) => (z === previous ? zoneBase : z));
+  }, [zoneBase]);
+
   const errors = validateDraft(draft);
-  const valid = Object.keys(errors).length === 0;
+  const zoneError = timeZoneDraftError(zoneBase, zone);
+  const valid = Object.keys(errors).length === 0 && !zoneError;
   const changes = diff(base, draft);
-  const dirty = changes !== null;
-  const pending = update.isPending;
+  const zoneChanged = zone !== zoneBase;
+  const dirty = changes !== null || zoneChanged;
+  const pending = update.isPending || setTimeZone.isPending;
 
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => {
     setDraft((d) => ({ ...d, [key]: value }));
@@ -118,17 +141,38 @@ function ProfileEditor({ profile }: { profile: Profile }) {
   // Preview only what would be accepted, so a half-typed URL never renders as text.
   const previewSrc = draft.avatarUrl !== null && !errors.avatarUrl ? draft.avatarUrl : null;
 
+  function changeZone(value: string) {
+    setZone(value);
+    setZoneSaveError(null);
+  }
+
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     setNameTouched(true);
-    if (!valid || !changes) return;
-    try {
-      await update.mutateAsync(changes);
-      toast.success("Profile updated");
-    } catch (err) {
-      if (isApiError(err, 400)) setFormError(errorMessage(err));
-      else toast.error("Could not save your profile", { description: errorMessage(err) });
+    setZoneChecked(true);
+    if (!valid || !dirty) return;
+    let profileSaved = false;
+    if (changes) {
+      try {
+        await update.mutateAsync(changes);
+        profileSaved = true;
+      } catch (err) {
+        if (isApiError(err, 400)) setFormError(errorMessage(err));
+        else toast.error("Could not save your profile", { description: errorMessage(err) });
+        return;
+      }
     }
+    if (zoneChanged) {
+      try {
+        await setTimeZone.mutateAsync(zone);
+      } catch {
+        // The draft stays, with the reason under the field; the rest of the profile did save.
+        setZoneSaveError(ZONE_SAVE_ERROR);
+        if (profileSaved) toast.success("Profile updated");
+        return;
+      }
+    }
+    toast.success("Profile updated");
   }
 
   const hasStatus = draft.statusEmoji !== null || draft.statusText !== "";
@@ -231,6 +275,21 @@ function ProfileEditor({ profile }: { profile: Profile }) {
         </Card>
       </Section>
 
+      <Section
+        id="time-zone"
+        title="Time zone"
+        description="Used for your reminders, scheduled tasks, snoozes and the daily summary."
+      >
+        <Card>
+          <TimeZoneSection
+            value={zone}
+            onChange={changeZone}
+            deviceZone={deviceZone}
+            error={zoneSaveError ?? (zoneChecked ? zoneError : undefined)}
+          />
+        </Card>
+      </Section>
+
       <Section title="Account" description="Managed by your organization.">
         <Card className="grid gap-4 sm:grid-cols-2">
           <ReadOnly label="Email" value={profile.email} />
@@ -256,6 +315,9 @@ function ProfileEditor({ profile }: { profile: Profile }) {
                 setDraft(base);
                 setNameTouched(false);
                 setFormError(null);
+                setZone(zoneBase);
+                setZoneChecked(false);
+                setZoneSaveError(null);
               }}
             >
               Discard
@@ -323,16 +385,18 @@ function StatusEmojiPicker({
 }
 
 function Section({
+  id,
   title,
   description,
   children,
 }: {
+  id?: string;
   title: string;
   description?: ReactNode;
   children: ReactNode;
 }) {
   return (
-    <section className="grid gap-3">
+    <section id={id} className="grid scroll-mt-6 gap-3">
       <div>
         <h2 className="font-semibold text-[15px] tracking-tight">{title}</h2>
         {description ? <p className="mt-0.5 text-muted-foreground text-sm">{description}</p> : null}

@@ -30,7 +30,7 @@ describe("TimeZoneSection", () => {
       /data-testid="profile-time-zone-device"[^>]*>Use this device's time zone \(America\/New_York\)<\/button>/,
     );
     // Its existing hint: the local time there.
-    expect(html).toMatch(/It's \d{2}:\d{2} there now\./);
+    expect(html).toMatch(/It's \d{1,2}:\d{2}\s?[AP]M there now\./u);
     // Never the automation form's ids.
     expect(html).not.toContain("automation-schedule-zone");
     expect(html).not.toContain('data-testid="schedule-zone"');

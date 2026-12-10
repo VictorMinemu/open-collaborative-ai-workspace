@@ -245,25 +245,29 @@ export function ScheduleBuilder({
 
 /**
  * The automation's IANA zone: an input with the runtime's zones as suggestions, checked on blur ("Pick a time zone from
- * the list"), with the local time there as its hint.
+ * the list"), with the local time there as its hint. `id` and `testId` let another form (the profile's Time zone,
+ * 07.24 D-18) reuse it; their defaults are the automation form's.
  */
 export function TimeZoneField({
   value,
   onChange,
   error,
   disabled,
+  id = "automation-schedule-zone",
+  testId = "schedule-zone",
 }: {
   value: string;
   onChange: (zone: string) => void;
   error?: string | undefined;
   disabled?: boolean | undefined;
+  id?: string | undefined;
+  testId?: string | undefined;
 }) {
   const [blurError, setBlurError] = useState<string | null>(null);
   const zones = useMemo(
     () => (typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : []),
     [],
   );
-  const id = "automation-schedule-zone";
   const shown = error ?? blurError ?? undefined;
   const hint = nowThere(value) ?? undefined;
   return (
@@ -271,7 +275,7 @@ export function TimeZoneField({
       <Input
         id={id}
         list={`${id}-list`}
-        data-testid="schedule-zone"
+        data-testid={testId}
         value={value}
         disabled={disabled}
         spellCheck={false}
