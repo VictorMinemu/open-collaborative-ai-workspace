@@ -2280,14 +2280,14 @@ Plans:
 - [x] 07.24-28-PLAN.md — W5: web Needs you on chat rows and the Agent nav dot (evidence: `07.24-28-SUMMARY.md`, merged `f4276063b`)
 - [x] 07.24-29-PLAN.md — W5: notices: mutes, preferences, daily digest, purge (evidence: `07.24-29-SUMMARY.md`, merged `80e118d06`)
 - [x] 07.24-30-PLAN.md — W5: "N days before a date" on a board (evidence: `07.24-30-SUMMARY.md`, merged `8e357fb60`)
-- [ ] 07.24-31-PLAN.md — W6: reminder tools API and the person's zone in turns
-- [ ] 07.24-32-PLAN.md — W6: web question card in chats and Approvals
+- [x] 07.24-31-PLAN.md — W6: reminder tools API and the person's zone in turns (evidence: `07.24-31-SUMMARY.md`, merged `9e28abb30`)
+- [x] 07.24-32-PLAN.md — W6: web question card in chats and Approvals (evidence: `07.24-32-SUMMARY.md`, merged `19f1392be`)
 - [x] 07.24-33-PLAN.md — W5: web Notices page and entry (evidence: `07.24-33-SUMMARY.md`, merged `b19feb230`)
 - [x] 07.24-34-PLAN.md — W5: web form Action, Once/Repeats, Ends on; Ended group (evidence: `07.24-34-SUMMARY.md`, merged `895ce6fee`)
-- [ ] 07.24-35-PLAN.md — W6: web Snooze menu, pick dialog, row menu (Mute)
-- [ ] 07.24-36-PLAN.md — W6: web notice toasts and the notice-driven OS popup
-- [ ] 07.24-37-PLAN.md — W6: web Scheduled page and entry
-- [ ] 07.24-38-PLAN.md — W6: web form Before a date and Model (spike branch)
+- [x] 07.24-35-PLAN.md — W6: web Snooze menu, pick dialog, row menu (Mute) (evidence: `07.24-35-SUMMARY.md`, merged `2b1936233`)
+- [x] 07.24-36-PLAN.md — W6: web notice toasts and the notice-driven OS popup (evidence: `07.24-36-SUMMARY.md`, merged `88f89b53f`)
+- [x] 07.24-37-PLAN.md — W6: web Scheduled page and entry (evidence: `07.24-37-SUMMARY.md`, merged `f591fa41e`)
+- [x] 07.24-38-PLAN.md — W6: web form Before a date and Model (spike branch) (evidence: `07.24-38-SUMMARY.md`, merged `bbd46f9f9`)
 - [ ] 07.24-39-PLAN.md — W7: web Clear all and notice settings sheet
 - [ ] 07.24-40-PLAN.md — W7: e2e `approvals-notices.spec` (16 `0724-*` shots)
 - [ ] 07.24-41-PLAN.md — W7: e2e `scheduled.spec` (12 `0724-*` shots)
@@ -2295,7 +2295,7 @@ Plans:
 - [ ] 07.24-43-PLAN.md — W9: regression A (approvals, questions, notifications, agent section)
 - [ ] 07.24-44-PLAN.md — W9: regression B (automations, digest, tasks, boards, pool)
 - [ ] 07.24-45-PLAN.md — W10: ADR-0060, AGENTS.md row, STATUS, CODEOWNERS, local gate, then STOP for the owner's review
-- [ ] 07.24-46-PLAN.md — W6: D-34 personal-agent board-date runs: one owner chat per due card, the board only as source
+- [x] 07.24-46-PLAN.md — W6: D-34 personal-agent board-date runs: one owner chat per due card, the board only as source (evidence: `07.24-46-SUMMARY.md`, merged `1bf651ff5`)
 
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
 
