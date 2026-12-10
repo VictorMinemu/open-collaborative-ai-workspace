@@ -1,20 +1,38 @@
-import type { AutomationSchedule, ScheduledItem, ScheduledList, ScheduledListQuery } from "@ocw/contracts";
+import type {
+  AutomationCancelResponse,
+  AutomationSchedule,
+  ScheduledItem,
+  ScheduledList,
+  ScheduledListQuery,
+} from "@ocw/contracts";
 import { automations, type Tx } from "@ocw/db";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
 import { agentFacts, findAgent, loadAgentUnit } from "../agent";
 import { agentResource, type PermissionService } from "../organization";
-import { type AutomationActor, allows } from "./access";
+import { type AutomationActor, allows, canManage } from "./access";
 import type { AutomationRow } from "./actions";
 import type { AutomationService } from "./service";
 import { automationView } from "./service";
 
 /**
  * Phase 07.24 (D-20, D-26; AGS2-04, AGS2-05): the Scheduled page of one agent — the person's own reminders and
- * scheduled agent runs, Upcoming and Done. Personal by design: only the person an automation runs as sees it here;
- * managers keep Bots › Automations. Webhook and mail automations (and the digest, which has its own settings) never appear.
+ * scheduled agent runs, Upcoming and Done — and its Cancel, which ends an item instead of deleting it (kept, listed
+ * under Done). Personal by design: only the person an automation runs as sees or cancels it here; managers keep
+ * Bots › Automations. Webhook and mail automations (and the digest, which has its own settings) never appear.
  */
+
+/** The Scheduled page's list and Cancel, bound to the module's dependencies (REST and the reminder tools). */
+export interface AutomationScheduled {
+  list(
+    tx: Tx,
+    actor: AutomationActor,
+    agentId: string,
+    tab: ScheduledListQuery["tab"],
+  ): Promise<ScheduledList>;
+  cancel(tx: Tx, actor: AutomationActor, automationId: string): Promise<AutomationCancelResponse>;
+}
 
 export interface ScheduledDeps {
   core: Core;
@@ -30,6 +48,7 @@ const DONE_MAX = 100;
 
 const AGENT_NOT_FOUND = "Agent not found";
 const notFound = (message = "Automation not found") => new HttpError(404, "not_found", message);
+const ended = () => new HttpError(409, "automation_ended", "That reminder or task has already ended.");
 
 /**
  * The agent when `actor` may open its Scheduled page: it exists in this organization (RLS), it is not someone else's
@@ -108,4 +127,56 @@ export async function listScheduled(
     });
   });
   return { items };
+}
+
+/**
+ * `POST /automations/:id/cancel` (D-26): the person it runs as ends it now: `ended_at`, `end_reason: "cancelled"`, no
+ * next run, `version + 1`, under the row lock; the row and its status are kept (listed under Done). Anyone else — an
+ * admin too: Scheduled is personal — and every other organization (RLS) get 404; an ended one 409 `automation_ended`.
+ * Audited `automation.cancelled` (ids only) and announced on the person's stream.
+ */
+export async function cancelAutomation(
+  deps: ScheduledDeps,
+  tx: Tx,
+  actor: AutomationActor,
+  automationId: string,
+): Promise<AutomationCancelResponse> {
+  // Decided for everyone, as `visible` does, so every answer carries a resolver decision; it grants nothing here.
+  await canManage(deps.perms, tx, actor);
+  const [row] = await tx
+    .select()
+    .from(automations)
+    .where(and(eq(automations.id, automationId), eq(automations.runAsUserId, actor.userId)))
+    .for("update");
+  if (!row) throw notFound();
+  if (row.endedAt !== null) throw ended();
+  const [after] = await tx
+    .update(automations)
+    .set({
+      endedAt: sql`now()`,
+      endReason: "cancelled",
+      nextRunAt: null,
+      version: row.version + 1,
+      updatedAt: sql`now()`,
+    })
+    .where(eq(automations.id, row.id))
+    .returning();
+  if (!after?.endedAt) throw notFound();
+  await deps.core.audit.record(tx, {
+    action: "automation.cancelled",
+    resourceType: "automation",
+    resourceId: row.id,
+    userId: actor.userId,
+    agentId: row.agentId,
+    metadata: { automationId: row.id, agentId: row.agentId },
+  });
+  await deps.service.announce(tx, after);
+  return { automationId: after.id, endedAt: new Date(after.endedAt).toISOString(), endReason: "cancelled" };
+}
+
+export function createScheduled(deps: ScheduledDeps): AutomationScheduled {
+  return {
+    list: (tx, actor, agentId, tab) => listScheduled(deps, tx, actor, agentId, tab),
+    cancel: (tx, actor, automationId) => cancelAutomation(deps, tx, actor, automationId),
+  };
 }

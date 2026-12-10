@@ -1,5 +1,6 @@
 import {
   Automation,
+  AutomationCancelResponse,
   AutomationList,
   AutomationListQuery,
   AutomationOptions,
@@ -24,7 +25,7 @@ import { type App, authOf, type Core, tenant } from "../../core";
 import { HttpError } from "../../lib/errors";
 import type { PermissionService } from "../organization";
 import { type AutomationActor, canCreate } from "./access";
-import { listScheduled } from "./scheduled";
+import { cancelAutomation, listScheduled } from "./scheduled";
 import type { AutomationService } from "./service";
 
 const tags = ["automations"];
@@ -178,6 +179,14 @@ export function registerAutomationRoutes(
         listScheduled(scheduled, tx, actorOf(req), req.params.agentId, req.query.tab),
       );
     },
+  );
+
+  // 07.24 (D-26): the person it runs as ends it; it stays listed under Done.
+  app.post(
+    "/automations/:id/cancel",
+    { ...user, schema: { tags, params: IdParams, response: { 200: AutomationCancelResponse } } },
+    async (req) =>
+      core.db.withTenant(tenant(req), (tx) => cancelAutomation(scheduled, tx, actorOf(req), req.params.id)),
   );
 
   app.get(
