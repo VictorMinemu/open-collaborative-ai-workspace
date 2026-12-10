@@ -1,5 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { BUILTIN_TOOLS, onceInstant, REMINDER_TOOL_SENTENCES, type ReminderRefusal } from "@ocw/contracts";
+import {
+  BUILTIN_TOOLS,
+  onceInstant,
+  REMINDER_CANCEL_FLAGS,
+  REMINDER_CREATE_FLAGS,
+  REMINDER_LIST_FLAGS,
+  REMINDER_TOOL_SENTENCES,
+  type ReminderRefusal,
+} from "@ocw/contracts";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
 import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
@@ -86,12 +94,14 @@ const forgeTools = (ev: Json) =>
     [ev.eventId, TOOLS],
   );
 
-/** Nova's turn for Sam in their DM, with the reminder tools on it. */
-async function novaTurn(extra: Json = {}): Promise<Json> {
-  const ev = await turnIn(s.sam, novaDm, novaId, extra);
-  await forgeTools(ev);
+/** `agentId`'s turn for Sam in their DM; a personal agent's owner turn is offered the reminder tools. */
+async function ownerTurn(conversationId: string, agentId: string, extra: Json = {}): Promise<Json> {
+  const ev = await turnIn(s.sam, conversationId, agentId, extra);
+  expect(ev.turn.tools).toEqual(expect.arrayContaining(TOOLS));
   return ev;
 }
+/** Nova's turn for Sam in their DM. */
+const novaTurn = (extra: Json = {}) => ownerTurn(novaDm, novaId, extra);
 
 const create = (ev: Json, body: Json) =>
   s.cell("/reminders", { eventId: ev.eventId, agentId: ev.agent.id, ...body });
@@ -457,11 +467,7 @@ describe("list and cancel stay within the owner's items with this bot (D-19, T-0
   let alexItem: string;
   const mine: string[] = [];
 
-  const irisTurn = async () => {
-    const ev = await turnIn(s.sam, irisDm, irisId);
-    await forgeTools(ev);
-    return ev;
-  };
+  const irisTurn = () => ownerTurn(irisDm, irisId);
   const restCreate = async (as: TestClient, body: Json) =>
     ((await ok(as.request("POST", "/api/v1/automations", body) as Promise<Res>, 201)).automation as Json)
       .id as string;
@@ -597,10 +603,80 @@ describe("list and cancel stay within the owner's items with this bot (D-19, T-0
         );
       }
     });
-    const ev = await turnIn(s.sam, orbitDm, orbitId);
-    await forgeTools(ev);
+    const ev = await ownerTurn(orbitDm, orbitId);
     expect(await ok(create(ev, notice()))).toEqual(refusalOf("reminder_cap"));
     expect(await automationsOf(orbitId, s.samId)).toBe(100);
     expect(await audits("agent.reminder.refused", ev.eventId as string)).toHaveLength(1);
+  });
+});
+
+// ================================================================ Task 3
+
+describe("the tools are offered where they belong, and every turn knows the person's own date and zone (D-18, D-32)", () => {
+  const hasAll = (ev: Json) => TOOLS.every((t) => (ev.turn.tools as string[]).includes(t));
+  const hasNone = (ev: Json) => TOOLS.every((t) => !(ev.turn.tools as string[]).includes(t));
+
+  it("the reminder tools are offered on personal owner turns when the dateTime capability is effective", async () => {
+    const ev = await turnIn(s.sam, novaDm, novaId);
+    expect(hasAll(ev)).toBe(true);
+    expect(ev.turn.toolFlags[BUILTIN_TOOLS.reminderCreate]).toEqual(REMINDER_CREATE_FLAGS);
+    expect(ev.turn.toolFlags[BUILTIN_TOOLS.reminderList]).toEqual(REMINDER_LIST_FLAGS);
+    expect(ev.turn.toolFlags[BUILTIN_TOOLS.reminderCancel]).toEqual(REMINDER_CANCEL_FLAGS);
+    expect(
+      (await q("select tools from app.agent_turns where event_id = $1", [ev.eventId]))[0]!.tools,
+    ).toEqual(expect.arrayContaining(TOOLS));
+    // The other owner-turn offers keep their places.
+    expect(ev.turn.tools).toEqual(
+      expect.arrayContaining([BUILTIN_TOOLS.chatOpen, BUILTIN_TOOLS.ask, BUILTIN_TOOLS.notice]),
+    );
+
+    // Nova's dateTime capability off: no time in the turn, so no reminder tools either.
+    await ok(
+      s.sam.request("PATCH", `/api/v1/agents/${novaId}/capabilities`, { dateTime: false }) as Promise<Res>,
+    );
+    try {
+      const off = await turnIn(s.sam, novaDm, novaId);
+      expect(off.turn.now).toBeNull();
+      expect(hasNone(off)).toBe(true);
+    } finally {
+      await ok(
+        s.sam.request("PATCH", `/api/v1/agents/${novaId}/capabilities`, { dateTime: true }) as Promise<Res>,
+      );
+    }
+
+    // A team bot's turn never lists them; nor does an HR-locked turn of a personal agent.
+    expect(hasNone(await turnIn(s.sam, s.samDm, s.scoutId))).toBe(true);
+    await s.su.query(
+      `insert into app.hr_settings (organization_id, agent_id) values ($1, $2)
+       on conflict (organization_id) do update set agent_id = excluded.agent_id`,
+      [s.orgA, novaId],
+    );
+    try {
+      expect(hasNone(await turnIn(s.sam, novaDm, novaId))).toBe(true);
+    } finally {
+      await s.su.query("update app.hr_settings set agent_id = null where organization_id = $1", [s.orgA]);
+    }
+  });
+
+  it("the turn's now block carries Sam's stored zone and today's local date even when the client zone differs", async () => {
+    const dateIn = (zone: string) =>
+      new Intl.DateTimeFormat("en-GB", { dateStyle: "full", timeZone: zone }).format(new Date());
+
+    // No stored zone: the client's zone, as before.
+    await s.su.query("update app.person_preferences set time_zone = null where user_id = $1", [s.samId]);
+    const before = await turnIn(s.sam, novaDm, novaId, { clientTimeZone: "Europe/Madrid" });
+    expect(before.turn.now).toMatchObject({ timeZone: "Europe/Madrid" });
+    expect(before.turn.now.local).toContain(dateIn("Europe/Madrid"));
+
+    await ok(s.sam.request("PUT", "/api/v1/me/time-zone", { timeZone: "Pacific/Auckland" }) as Promise<Res>);
+    const ev = await turnIn(s.sam, novaDm, novaId, { clientTimeZone: "Europe/Madrid" });
+    expect(ev.turn.now).toMatchObject({ timeZone: "Pacific/Auckland" });
+    expect(ev.turn.now.local).toContain(dateIn("Pacific/Auckland"));
+    // The zone is personal data: never in the audit log.
+    expect(
+      await count(
+        "select count(*)::int as n from app.audit_events where metadata::text like '%Pacific/Auckland%'",
+      ),
+    ).toBe(0);
   });
 });

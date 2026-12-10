@@ -25,6 +25,9 @@ import {
   modelAcceptsImages,
   NOTICE_FLAGS,
   openClawToolCount,
+  REMINDER_CANCEL_FLAGS,
+  REMINDER_CREATE_FLAGS,
+  REMINDER_LIST_FLAGS,
   SANDBOX_TOOL_NAMES,
   TASK_TOOL_FLAGS,
   TASK_TOOL_NAMES,
@@ -1416,6 +1419,37 @@ export async function turnPolicy(
     if (slotsOf(computed) < MAX_TURN_TOOLS) {
       computed.tools.push(BUILTIN_TOOLS.notice);
       computed.toolFlags[BUILTIN_TOOLS.notice] = NOTICE_FLAGS;
+    }
+  }
+
+  // Phase 07.24 (D-18, D-19, D-31): the three reminder tools on every turn a personal agent runs for its owner (every item
+  // is the owner's), and only while the bot's `dateTime` capability is effective: the model reads "Tuesday at 9" with the
+  // person's zone and today's date from the turn's `now`, and without it would have to guess. A tainted turn included:
+  // the create route itself refuses an agent run after outside content and the cancel route every cancel. Never on a
+  // team bot's or the HR agent's. Plan 02 reserved their slots in `TURN_PLATFORM_RESERVE`, so on a full turn each keeps
+  // its place the chat-open way: the last organization tool gives its slot and is listed as withheld `turn_full`; a
+  // platform tool is never evicted. The routes re-decide every term at call time.
+  if (!hrLocked && computed.personalOwner && computed.effective.dateTime.effective) {
+    for (const [name, flags] of [
+      [BUILTIN_TOOLS.reminderCreate, REMINDER_CREATE_FLAGS],
+      [BUILTIN_TOOLS.reminderList, REMINDER_LIST_FLAGS],
+      [BUILTIN_TOOLS.reminderCancel, REMINDER_CANCEL_FLAGS],
+    ] as const) {
+      if (computed.toolFlags[name]) continue;
+      if (slotsOf(computed) >= MAX_TURN_TOOLS) {
+        const evict = computed.tools.findLastIndex(evictable(computed));
+        if (evict >= 0) {
+          const [evicted] = computed.tools.splice(evict, 1);
+          if (evicted) {
+            delete computed.toolFlags[evicted];
+            computed.withheld.push({ tool: evicted, reason: "turn_full" });
+          }
+        }
+      }
+      if (slotsOf(computed) < MAX_TURN_TOOLS) {
+        computed.tools.push(name);
+        computed.toolFlags[name] = flags;
+      }
     }
   }
 

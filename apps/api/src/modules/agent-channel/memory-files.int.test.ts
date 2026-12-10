@@ -210,6 +210,10 @@ const MEMORY_DM_TOOLS = [
   "ocw_ask",
   // 07.24-14 (D-05, D-31): a personal agent's turn for its owner may leave them a note in their notices.
   "ocw_notice",
+  // 07.24-31 (D-18, D-19): a personal agent's turn for its owner, with the time, may set and manage their reminders.
+  "ocw_reminder_create",
+  "ocw_reminder_list",
+  "ocw_reminder_cancel",
 ];
 const READ_FLAGS = { untrustedOutput: false, sideEffecting: false };
 const WRITE_FLAGS = { untrustedOutput: false, sideEffecting: true };

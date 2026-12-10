@@ -38,6 +38,7 @@ import {
 } from "../bot-capabilities";
 import { agentChatOf, REPLY_MODE_PER_MINUTE } from "../chat";
 import type { HrAgentService } from "../hr";
+import { personTimeZone } from "../identity";
 import type { MemoryService } from "../memory";
 import { createPermissionService, memberDirectory, type PermissionService } from "../organization";
 import { workZoneOfferFor } from "../work-session";
@@ -393,6 +394,9 @@ export async function buildMentionEvents(
       personTurn && deps.hr
         ? await deps.hr.offerFor(tx, { agentId: a.id, askerUserId: mention.author.id })
         : null;
+    // 07.24 (D-18, D-32): the turn's `now` is the person's own zone (stored once, from their browser), else the zone their
+    // client sent with this message. One read per turn; the zone is never logged or audited.
+    const zone = (await personTimeZone(tx, mention.author.id)) ?? mention.clientTimeZone ?? null;
     const decision = await turnPolicy(
       tx,
       deps.core,
@@ -404,8 +408,8 @@ export async function buildMentionEvents(
         conversationKind: conv.kind,
         messageId: mention.messageId,
         eventId,
-        // The asking human's zone (D-12); turnPolicy re-validates it and falls back to UTC.
-        clientTimeZone: mention.clientTimeZone ?? null,
+        // The asking human's zone (D-12, D-32); turnPolicy re-validates it and falls back to UTC.
+        clientTimeZone: zone,
         taintedAtStart,
         unattended,
         chain: chain
