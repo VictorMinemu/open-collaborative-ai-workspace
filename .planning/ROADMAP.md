@@ -2265,17 +2265,17 @@ Plans:
 - [x] 07.24-13-PLAN.md — W2: plugin protocol mirror, `ocw_ask`, `ocw_notice`, answer context block (evidence: `07.24-13-SUMMARY.md`, merged `f1272a9f2`)
 - [x] 07.24-14-PLAN.md — W3: TRACER notices: writer, owner API, `ocw_notice` (evidence: `07.24-14-SUMMARY.md`, merged `9120b3412`)
 - [x] 07.24-15-PLAN.md — W3: questions: caps, race, expiry, Other…, per-viewer view (evidence: `07.24-15-SUMMARY.md`, merged `1b6253967`)
-- [ ] 07.24-16-PLAN.md — W4: inbox: questions, pointers, per-conversation counts, decision race
+- [x] 07.24-16-PLAN.md — W4: inbox: questions, pointers, per-conversation counts, decision race (evidence: `07.24-16-SUMMARY.md`, merged `18a654bf5`)
 - [x] 07.24-17-PLAN.md — W3: model per automation API, checked at every fire (spike branch) (evidence: `07.24-17-SUMMARY.md`, merged `8d49c5c3e`)
 - [x] 07.24-18-PLAN.md — W3: Scheduled list and cancel API (evidence: `07.24-18-SUMMARY.md`, merged `9b2c1ebbf`)
 - [x] 07.24-19-PLAN.md — W3: WEB TRACER Approvals entry → page → decide (evidence: `07.24-19-SUMMARY.md`, merged `4219fd245`)
 - [x] 07.24-20-PLAN.md — W3: web time zone (silent first set, profile field) (evidence: `07.24-20-SUMMARY.md`, merged `bb79b1114`)
 - [x] 07.24-21-PLAN.md — W3: plugin `ocw_reminder_create/list/cancel` (evidence: `07.24-21-SUMMARY.md`, merged `40eb575c4`)
-- [ ] 07.24-22-PLAN.md — W4: notices: snooze, unsnooze job, Move back, Clear all
-- [ ] 07.24-23-PLAN.md — W4: producers: tasks, subscription accounts, agent opened a chat; direct-write guard
-- [ ] 07.24-24-PLAN.md — W4: automation notices (failed, missed, paused, budget, model refused, done)
-- [ ] 07.24-25-PLAN.md — W4: reminder action, drafts and caps
-- [ ] 07.24-26-PLAN.md — W4: model in the cell (extra models, switch before dispatch, proof m2; spike branch)
+- [x] 07.24-22-PLAN.md — W4: notices: snooze, unsnooze job, Move back, Clear all (evidence: `07.24-22-SUMMARY.md`, merged `bd07629ea`)
+- [x] 07.24-23-PLAN.md — W4: producers: tasks, subscription accounts, agent opened a chat; direct-write guard (evidence: `07.24-23-SUMMARY.md`, merged `9c233d3df`)
+- [x] 07.24-24-PLAN.md — W4: automation notices (failed, missed, paused, budget, model refused, done) (evidence: `07.24-24-SUMMARY.md`, merged `90c8bf36c`)
+- [x] 07.24-25-PLAN.md — W4: reminder action, drafts and caps (evidence: `07.24-25-SUMMARY.md`, merged `f079ef642`)
+- [x] 07.24-26-PLAN.md — W4: model in the cell (extra models, switch before dispatch, proof m2; spike branch) (evidence: `07.24-26-SUMMARY.md`, merged `b1036e0e1`)
 - [ ] 07.24-27-PLAN.md — W5: web decisions per kind, item states, race
 - [ ] 07.24-28-PLAN.md — W5: web Needs you on chat rows and the Agent nav dot
 - [ ] 07.24-29-PLAN.md — W5: notices: mutes, preferences, daily digest, purge
