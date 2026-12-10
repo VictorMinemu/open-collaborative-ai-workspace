@@ -2288,8 +2288,8 @@ Plans:
 - [x] 07.24-36-PLAN.md — W6: web notice toasts and the notice-driven OS popup (evidence: `07.24-36-SUMMARY.md`, merged `88f89b53f`)
 - [x] 07.24-37-PLAN.md — W6: web Scheduled page and entry (evidence: `07.24-37-SUMMARY.md`, merged `f591fa41e`)
 - [x] 07.24-38-PLAN.md — W6: web form Before a date and Model (spike branch) (evidence: `07.24-38-SUMMARY.md`, merged `bbd46f9f9`)
-- [ ] 07.24-39-PLAN.md — W7: web Clear all and notice settings sheet
-- [ ] 07.24-40-PLAN.md — W7: e2e `approvals-notices.spec` (16 `0724-*` shots)
+- [x] 07.24-39-PLAN.md — W7: web Clear all and notice settings sheet (evidence: `07.24-39-SUMMARY.md`, merged `c0d3aa072`)
+- [x] 07.24-40-PLAN.md — W7: e2e `approvals-notices.spec` (16 `0724-*` shots) (evidence: `07.24-40-SUMMARY.md`, merged `649012ea1`)
 - [ ] 07.24-41-PLAN.md — W7: e2e `scheduled.spec` (12 `0724-*` shots)
 - [ ] 07.24-42-PLAN.md — W8: e2e `notices.spec` (11 `0724-*` shots)
 - [ ] 07.24-43-PLAN.md — W9: regression A (approvals, questions, notifications, agent section)
