@@ -153,6 +153,8 @@ export interface AutomationService {
   toDtos(tx: Tx, rows: readonly AutomationRow[], viewer: AutomationActor): Promise<Automation[]>;
   /** `automation.updated {automationId}` on `user:<runAs>` (ids only). */
   announce(tx: Tx, row: Pick<AutomationRow, "id" | "runAsUserId">): Promise<void>;
+  /** `automation_run.updated {automationId, runId}` on `user:<runAs>` (ids only): a run an action kind settled. */
+  announceRun(tx: Tx, row: Pick<AutomationRow, "id" | "runAsUserId">, runId: string): Promise<void>;
 }
 
 const NOT_FOUND = "Automation not found";
@@ -292,18 +294,10 @@ export function automationView(
 }
 
 /**
- * 07.24 (D-15, D-16, D-24): what this server does not serve yet. Reminders come with plan 07.24-25; a model of its own
- * only while `MODEL_PER_AUTOMATION_ENABLED` (the D-24 spike's verdict; `decideModel` checks the rest). `model: null`
- * (back to the bot's) is always accepted.
+ * 07.24 (D-15, D-24): what this server does not serve: a model of its own only while `MODEL_PER_AUTOMATION_ENABLED` (the
+ * D-24 spike's verdict; `decideModel` checks the rest). `model: null` (back to the bot's) is always accepted.
  */
-function refuseUnserved(input: {
-  actionKind?: "agent_turn" | "reminder" | undefined;
-  reminderNote?: string | undefined;
-  model?: unknown;
-}): void {
-  if (input.actionKind === "reminder" || input.reminderNote !== undefined) {
-    throw new HttpError(400, "reminder_not_allowed", "Reminders aren't available on this server yet");
-  }
+function refuseUnserved(input: { model?: unknown }): void {
   if (input.model !== undefined && input.model !== null && !MODEL_PER_AUTOMATION_ENABLED) {
     throw new HttpError(
       400,
@@ -800,6 +794,8 @@ export function createAutomationService(
         escalation: await escalationFor(tx, escalationDeps, row),
         dmDelivery: row.dmDelivery,
         ...scheduleView,
+        // 07.24 (D-16): a reminder's note (its owner's own words); null for every other action.
+        reminderNote: row.actionKind === "reminder" ? row.reminderNote : null,
         version: row.version,
         createdAt: new Date(row.createdAt).toISOString(),
         updatedAt: new Date(row.updatedAt).toISOString(),
@@ -819,6 +815,7 @@ export function createAutomationService(
 
     caps: loadCaps,
     announce,
+    announceRun,
     ownCount,
 
     async toDto(tx, row, viewer) {
@@ -840,17 +837,15 @@ export function createAutomationService(
     },
 
     async create(tx, actor, input, opts = {}) {
-      const actionKind = opts.actionKind ?? "agent_turn";
+      // 07.24 (D-16): the request's action (a reminder), unless the caller's own kind decides it (the digest).
+      const actionKind = opts.actionKind ?? input.actionKind ?? "agent_turn";
       if (!(await canCreate(perms, tx, actor))) throw notAllowed();
       refuseUnserved(input);
-      if (actionKind === "reminder") {
-        throw new HttpError(400, "reminder_not_allowed", "Reminders aren't available on this server yet");
-      }
       // "Created with changes" (R5, T-07.6-12-04): the proposal must be the caller's own and still pending; it closes as
       // applied with `edited` only once the automation (the caller's edits, under every rule below) exists.
       if (input.fromApprovalId) {
         const { fromApprovalId, ...edited } = input;
-        if (!approvals || actionKind !== "agent_turn" || opts.fromApproval) {
+        if (!approvals || actionKind === "digest" || opts.fromApproval) {
           throw new HttpError(400, "approval_not_found", "That proposal was not found");
         }
         return approvals.applyOwn(
@@ -941,7 +936,9 @@ export function createAutomationService(
             runAsUserId: actor.userId,
             createdBy: actor.userId,
             actionKind,
-            instructions: actionKind === "digest" ? "" : input.instructions,
+            instructions: actionKind === "agent_turn" ? input.instructions : "",
+            // 07.24 (D-16, D-25): a reminder's own words, shown as its notice's body; never audited.
+            reminderNote: actionKind === "reminder" ? input.reminderNote || null : null,
             triggerKind: trigger.kind,
             ...timing,
             ...targetColumns(input.target, decided.conversationId),
