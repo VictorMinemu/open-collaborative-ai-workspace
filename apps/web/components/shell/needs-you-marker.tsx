@@ -11,7 +11,7 @@ export function NeedsYouMarker({ variant }: { variant: "label" | "icon" }) {
     <span
       data-testid="needs-you-marker"
       data-variant={variant}
-      className="inline-flex shrink-0 items-center gap-1 font-medium text-[12px] text-amber-700 dark:text-amber-400"
+      className="inline-flex shrink-0 items-center gap-1 font-medium text-[12px] text-amber-800 dark:text-amber-400"
     >
       <Hand className="size-3" aria-hidden />
       {variant === "label" ? "Needs you" : <span className="sr-only">needs you</span>}

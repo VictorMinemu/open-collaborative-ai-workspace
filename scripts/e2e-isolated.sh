@@ -210,6 +210,9 @@ export OCW_DICTATION_API_BASE_URL="http://127.0.0.1:$FAKE_PORT/v1"
 # through the API's egress guard. TEST-ONLY: the API refuses these variables when NODE_ENV is production.
 export OCW_HR_FX_AIRWALLEX_URL="http://fake-fx:$FAKE_PORT/fx/airwallex/liveRate"
 export OCW_HR_FX_ECB_URL="http://fake-fx:$FAKE_PORT/fx/ecb/eurofxref-daily.xml"
+# 07.24-40: the test-only routes the specs call (`POST /test/questions/:id/expire`) in this development process.
+# TEST-ONLY: the API refuses this variable when NODE_ENV is production.
+export OCW_TEST_ROUTES=on
 # The AI chat specs send many turns a minute as one member; production keeps 30/min/user.
 export OCW_AI_SEND_RATE_LIMIT_PER_MINUTE="${OCW_AI_SEND_RATE_LIMIT_PER_MINUTE:-600}"
 # Attachments: the harness's own Garage with fixed, loopback-only test credentials (never the demo's keys).

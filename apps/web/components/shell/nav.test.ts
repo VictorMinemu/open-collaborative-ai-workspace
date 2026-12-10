@@ -148,6 +148,12 @@ describe("the Agent entry › waiting for you", () => {
     expect(dotOf(view({ count: 3, waiting: 2 }))).toContain("-top-0.5");
   });
 
+  it("is a 44 px target below 1024, where the drawer and the tablet rail are touched (07.24-40)", () => {
+    for (const collapsed of [false, true]) {
+      expect(linkOf(view({ count: 1, waiting: 1, collapsed }))).toMatch(/class="[^"]*\bmax-lg:h-11\b/);
+    }
+  });
+
   it("leaves every other entry's name and badge as they were", () => {
     const memory = NAV_ITEMS.find((i) => i.id === "memory");
     if (!memory) throw new Error("memory entry missing");

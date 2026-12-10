@@ -27,7 +27,9 @@ import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import { useIsDesktop } from "@/hooks/use-media-query";
 import { usePersonalAgents } from "@/lib/agent-queries";
+import { useApproval } from "@/lib/approval-queries";
 import { cn } from "@/lib/utils";
+import { useDevices } from "@/lib/workzone-queries";
 import { AgentColorDot } from "../agent-color-dot";
 import {
   ApprovalItemDecision,
@@ -124,8 +126,37 @@ export const itemTitle = (item: InboxItem): string => itemFacts(item).title;
 
 const CHIP_ICON: Record<string, LucideIcon> = { plug: Plug, globe: Globe, package: Package };
 
+type ItemChip = ReturnType<typeof itemFacts>["chips"][number];
+
+/**
+ * A Work Zone item's device chip (the only kind with one): the server's word when the list was read, replaced by the
+ * live device (`useDevices`, the list Start's reason reads) once it is loaded, so the chip never says Online beside
+ * "is offline" (07.24-40). Reads the proposal the item's decision already reads (same query, no extra request).
+ */
+function DeviceChip({ chip, approvalId }: { chip: ItemChip; approvalId: string | null }) {
+  const detail = useApproval(approvalId);
+  const devices = useDevices();
+  const view = detail.data?.view.type === "work_zone_proposal" ? detail.data.view : null;
+  const live = view ? devices.data?.find((d) => d.id === view.device.id) : undefined;
+  const online = live ? live.status === "online" : chip.state !== "offline";
+  return (
+    <Badge variant="outline" className="h-5 max-w-full px-1.5">
+      <span
+        aria-hidden
+        className={cn(
+          "inline-flex size-1.5 shrink-0 rounded-full",
+          online ? "bg-emerald-500" : "bg-muted-foreground/50",
+        )}
+      />
+      <span className="truncate">
+        {chip.label} · {online ? "Online" : "Offline"}
+      </span>
+    </Badge>
+  );
+}
+
 /** The headline chips with the 07.5 inbox row's Badge markup: source, device with its state, outside content. */
-function ItemChips({ chips }: { chips: ReturnType<typeof itemFacts>["chips"] }) {
+function ItemChips({ chips, approvalId }: { chips: ItemChip[]; approvalId: string | null }) {
   if (chips.length === 0) return null;
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-1">
@@ -138,21 +169,7 @@ function ItemChips({ chips }: { chips: ReturnType<typeof itemFacts>["chips"] }) 
           );
         }
         if (chip.kind === "device") {
-          const online = chip.state !== "offline";
-          return (
-            <Badge key={`d-${chip.label}`} variant="outline" className="h-5 max-w-full px-1.5">
-              <span
-                aria-hidden
-                className={cn(
-                  "inline-flex size-1.5 shrink-0 rounded-full",
-                  online ? "bg-emerald-500" : "bg-muted-foreground/50",
-                )}
-              />
-              <span className="truncate">
-                {chip.label} · {online ? "Online" : "Offline"}
-              </span>
-            </Badge>
-          );
+          return <DeviceChip key={`d-${chip.label}`} chip={chip} approvalId={approvalId} />;
         }
         const Icon = chip.icon ? CHIP_ICON[chip.icon] : Plug;
         return (
@@ -337,7 +354,7 @@ export function ApprovalItem({
           </div>
         )}
 
-        <ItemChips chips={facts.chips} />
+        <ItemChips chips={facts.chips} approvalId={item.type === "approval" ? item.approval.id : null} />
 
         {settled && outcome ? (
           <div className="flex flex-wrap items-center gap-2 border-t pt-3">
