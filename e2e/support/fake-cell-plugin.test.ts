@@ -2467,3 +2467,246 @@ describe("FakeCellPlugin agent chats, ocw_chat_open and Stop (07.23-31, D-02, D-
     );
   });
 });
+
+// ---------------------------------------------------------------- 07.24-12: ocw_ask, ocw_notice and the reminder tools
+
+const QUESTIONS = "/agent-channel/v1/questions";
+const NOTICES = "/agent-channel/v1/notices";
+const REMINDERS = "/agent-channel/v1/reminders";
+const REMINDERS_LIST = "/agent-channel/v1/reminders/list";
+const REMINDERS_CANCEL = "/agent-channel/v1/reminders/cancel";
+const QUESTION_ID = "00000000-0000-4000-8000-0000000000b1";
+const CARD_ID = "00000000-0000-4000-8000-0000000000b2";
+const NOTICE_ID = "00000000-0000-4000-8000-0000000000b3";
+const AUTOMATION_ID = "00000000-0000-4000-8000-0000000000b4";
+const APPROVAL_ID = "00000000-0000-4000-8000-0000000000b5";
+const BOARD_ID = "00000000-0000-4000-8000-0000000000b6";
+const NEW_TOOLS = [
+  "ocw_ask",
+  "ocw_notice",
+  "ocw_reminder_create",
+  "ocw_reminder_list",
+  "ocw_reminder_cancel",
+] as const;
+const ONCE = { kind: "once", runAt: "2027-01-12T09:00", timeZone: "Europe/Madrid" };
+const refusedWith = (code: string) => [200, { ok: false, code, sentence: "the API's own words" }] as const;
+
+describe("FakeCellPlugin ocw_ask, ocw_notice and the reminder tools (07.24-12, D-10, D-19)", () => {
+  /** Nova's turn in Víctor's agent chat, offered the five new tools. */
+  const turn = (over: Record<string, unknown> = {}) => novaTurn({ turn: { tools: [...NEW_TOOLS] }, ...over });
+  const call = (tool: string, args: Record<string, unknown>, over: Record<string, unknown> = {}) =>
+    plugin.simulateToolCalls(turn(over), [{ tool, args }]);
+
+  it("[[call ocw_ask …]] posts exactly the plugin's body to /questions with the turn's eventId and replies `Asked: <question>`", async () => {
+    const asked: Route = (method, url) =>
+      method === "POST" && url === QUESTIONS
+        ? [200, { ok: true, questionId: QUESTION_ID, cardMessageId: CARD_ID }]
+        : undefined;
+    await withRoutes([asked], async () => {
+      const cell = new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true, autoDone: true });
+      const args = { question: "Which plan?", options: ["Basic", "Pro"], allowOther: true, userId: OWNER_ID };
+      const m = turn({
+        message: {
+          id: CHAT_MSG,
+          text: `Let me ask. [[call ocw_ask ${JSON.stringify(args)}]]`,
+          author: { kind: "user", id: OWNER_ID, displayName: "Víctor" },
+        },
+      });
+      const from = seen.length;
+      await cell.onEvent("agent.mention.v1", asEvent(m));
+      expect(since(from)).toEqual([
+        QUESTIONS,
+        "/agent-channel/v1/typing",
+        "/agent-channel/v1/messages",
+        `/agent-channel/v1/turns/${m.eventId}/done`,
+      ]);
+      // The model's unknown key (a person to ask) is dropped: the asked person is always the turn's human.
+      const sent = {
+        eventId: m.eventId,
+        agentId: NOVA.id,
+        question: "Which plan?",
+        options: ["Basic", "Pro"],
+        allowOther: true,
+      };
+      expect(seen[from]?.body).toEqual(sent);
+      expect(String(seen[from + 2]?.body.text)).toMatch(/^Tool ocw_ask: Asked: Which plan\? \[turn tools: /u);
+      expect(cell.askRequests).toEqual([
+        {
+          eventId: m.eventId,
+          path: "/questions",
+          sent,
+          status: 200,
+          body: { ok: true, questionId: QUESTION_ID, cardMessageId: CARD_ID },
+        },
+      ]);
+    });
+  });
+
+  it("ocw_ask without allowOther sends only question and options; a known refusal reads ASK_SENTENCES, anything else `refused (<code|status>)`", async () => {
+    let answer: readonly [number, unknown] = refusedWith("question_cap");
+    const route: Route = (method, url) => (method === "POST" && url === QUESTIONS ? [...answer] : undefined);
+    await withRoutes([route], async () => {
+      const ask = { question: "Which plan?", options: ["Basic", "Pro"] };
+      const from = seen.length;
+      expect(await call("ocw_ask", ask)).toEqual([
+        "Tool ocw_ask: This conversation already has 5 unanswered questions. Wait for an answer before asking another one.",
+      ]);
+      expect(seen[from]?.body).toEqual({ eventId: turn().eventId, agentId: NOVA.id, ...ask });
+      answer = refusedWith("something_new");
+      expect(await call("ocw_ask", ask)).toEqual(["Tool ocw_ask: refused (something_new)"]);
+      answer = [404, { error: { code: "unknown_turn", message: "x" } }];
+      expect(await call("ocw_ask", ask)).toEqual(["Tool ocw_ask: refused (unknown_turn)"]);
+      answer = [502, null];
+      expect(await call("ocw_ask", ask)).toEqual(["Tool ocw_ask: refused (502)"]);
+    });
+  });
+
+  it("ocw_notice posts {eventId, agentId, text} to /notices and reads `Noticed.` (also when muted: noticeId null) or NOTICE_SENTENCES", async () => {
+    let answer: readonly [number, unknown] = [200, { ok: true, noticeId: NOTICE_ID }];
+    const route: Route = (method, url) => (method === "POST" && url === NOTICES ? [...answer] : undefined);
+    await withRoutes([route], async () => {
+      const cell = new FakeCellPlugin({ apiUrl, token: "cell-token" });
+      const m = turn();
+      const from = seen.length;
+      expect(
+        await cell.simulateToolCalls(m, [
+          { tool: "ocw_notice", args: { text: " Report ready ", title: "x" } },
+        ]),
+      ).toEqual(["Tool ocw_notice: Noticed."]);
+      const sent = { eventId: m.eventId, agentId: NOVA.id, text: "Report ready" };
+      expect(seen[from]).toEqual({ path: NOTICES, body: sent });
+      expect(cell.noticeRequests).toEqual([
+        { eventId: m.eventId, path: "/notices", sent, status: 200, body: { ok: true, noticeId: NOTICE_ID } },
+      ]);
+      answer = [200, { ok: true, noticeId: null }];
+      expect(await call("ocw_notice", { text: "Again" })).toEqual(["Tool ocw_notice: Noticed."]);
+      answer = refusedWith("not_owner_turn");
+      expect(await call("ocw_notice", { text: "Again" })).toEqual([
+        "Tool ocw_notice: You can send a notice only while working for your owner. Reply in this conversation instead.",
+      ]);
+    });
+  });
+
+  it("ocw_reminder_create posts the closed keys to /reminders and reads `created <id>` or `proposed <approvalId>`", async () => {
+    let answer: readonly [number, unknown] = [
+      200,
+      { ok: true, status: "created", automationId: AUTOMATION_ID },
+    ];
+    const route: Route = (method, url) => (method === "POST" && url === REMINDERS ? [...answer] : undefined);
+    await withRoutes([route], async () => {
+      const cell = new FakeCellPlugin({ apiUrl, token: "cell-token" });
+      const m = turn();
+      const notice = { kind: "notice", name: "Call Ana", note: "About the renewal", when: ONCE, userId: "x" };
+      const from = seen.length;
+      expect(await cell.simulateToolCalls(m, [{ tool: "ocw_reminder_create", args: notice }])).toEqual([
+        `Tool ocw_reminder_create: created ${AUTOMATION_ID}`,
+      ]);
+      const sent = {
+        eventId: m.eventId,
+        agentId: NOVA.id,
+        kind: "notice",
+        name: "Call Ana",
+        note: "About the renewal",
+        when: ONCE,
+      };
+      expect(seen[from]).toEqual({ path: REMINDERS, body: sent });
+
+      answer = [200, { ok: true, status: "proposed", approvalId: APPROVAL_ID, sentence: "Approve it." }];
+      const run = {
+        kind: "agent_run",
+        name: "Deadline check",
+        prompt: "Check the deadline",
+        when: {
+          kind: "board_date",
+          fieldKey: "due",
+          offsetDays: 2,
+          time: "09:00",
+          timeZone: "Europe/Madrid",
+        },
+        boardId: BOARD_ID,
+      };
+      expect(await cell.simulateToolCalls(m, [{ tool: "ocw_reminder_create", args: run }])).toEqual([
+        `Tool ocw_reminder_create: proposed ${APPROVAL_ID}`,
+      ]);
+      expect(seen.at(-1)?.body).toEqual({ eventId: m.eventId, agentId: NOVA.id, ...run });
+      expect(cell.reminderRequests.map((r) => [r.path, r.status])).toEqual([
+        ["/reminders", 200],
+        ["/reminders", 200],
+      ]);
+
+      answer = refusedWith("tainted");
+      expect(await call("ocw_reminder_create", run)).toEqual([
+        "Tool ocw_reminder_create: After reading outside content you can't set up something that runs later. Ask the person to set it up in Scheduled.",
+      ]);
+      answer = [403, { error: { code: "tainted", message: "x" } }];
+      expect(await call("ocw_reminder_create", run)).toEqual(["Tool ocw_reminder_create: refused (tainted)"]);
+    });
+  });
+
+  it("ocw_reminder_list posts only the turn to /reminders/list (`<n> reminders`); ocw_reminder_cancel posts the automationId to /reminders/cancel (`Cancelled.`)", async () => {
+    let cancel: readonly [number, unknown] = [200, { ok: true }];
+    const list: Route = (method, url) =>
+      method === "POST" && url === REMINDERS_LIST
+        ? [
+            200,
+            {
+              ok: true,
+              items: [
+                {
+                  automationId: AUTOMATION_ID,
+                  kind: "notice",
+                  name: "Call Ana",
+                  when: ONCE,
+                  nextRunAt: "2027-01-12T08:00:00.000Z",
+                },
+              ],
+            },
+          ]
+        : undefined;
+    const cancelled: Route = (method, url) =>
+      method === "POST" && url === REMINDERS_CANCEL ? [...cancel] : undefined;
+    await withRoutes([list, cancelled], async () => {
+      const cell = new FakeCellPlugin({ apiUrl, token: "cell-token" });
+      const m = turn();
+      const from = seen.length;
+      expect(
+        await cell.simulateToolCalls(m, [
+          { tool: "ocw_reminder_list", args: { all: true } },
+          { tool: "ocw_reminder_cancel", args: { automationId: AUTOMATION_ID, reason: "x" } },
+        ]),
+      ).toEqual(["Tool ocw_reminder_list: 1 reminders", "Tool ocw_reminder_cancel: Cancelled."]);
+      expect(seen.slice(from)).toEqual([
+        { path: REMINDERS_LIST, body: { eventId: m.eventId, agentId: NOVA.id } },
+        {
+          path: REMINDERS_CANCEL,
+          body: { eventId: m.eventId, agentId: NOVA.id, automationId: AUTOMATION_ID },
+        },
+      ]);
+      expect(cell.reminderRequests.map((r) => r.path)).toEqual(["/reminders/list", "/reminders/cancel"]);
+      cancel = refusedWith("automation_ended");
+      expect(await call("ocw_reminder_cancel", { automationId: AUTOMATION_ID })).toEqual([
+        "Tool ocw_reminder_cancel: That reminder or task has already ended.",
+      ]);
+    });
+  });
+
+  it("bad arguments are refused locally (`refused (bad_args)`) and a tool the turn does not offer answers `not offered`: nothing is sent", async () => {
+    const from = seen.length;
+    expect(await call("ocw_ask", { question: "Which?", options: ["Only one"] })).toEqual([
+      "Tool ocw_ask: refused (bad_args)",
+    ]);
+    expect(await call("ocw_notice", { text: "   " })).toEqual(["Tool ocw_notice: refused (bad_args)"]);
+    expect(
+      await call("ocw_reminder_create", { kind: "notice", name: "x", prompt: "Run", when: ONCE }),
+    ).toEqual(["Tool ocw_reminder_create: refused (bad_args)"]);
+    expect(await call("ocw_reminder_cancel", { automationId: "not-an-id" })).toEqual([
+      "Tool ocw_reminder_cancel: refused (bad_args)",
+    ]);
+    for (const tool of NEW_TOOLS) {
+      expect(await call(tool, { text: "Hi" }, { turn: { tools: ["web_search"] } })).toEqual([
+        `Tool ${tool}: not offered`,
+      ]);
+    }
+    expect(since(from)).toEqual([]);
+  });
+});
