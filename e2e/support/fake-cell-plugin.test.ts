@@ -2561,8 +2561,8 @@ describe("FakeCellPlugin ocw_ask, ocw_notice and the reminder tools (07.24-12, D
     });
   });
 
-  it("ocw_notice posts {eventId, agentId, text} to /notices and reads `Noticed.` (also when muted: noticeId null) or NOTICE_SENTENCES", async () => {
-    let answer: readonly [number, unknown] = [200, { ok: true, noticeId: NOTICE_ID }];
+  it("ocw_notice posts {eventId, agentId, text} to /notices and reads `Noticed.`, `Not delivered.` (noticeId null) or NOTICE_SENTENCES", async () => {
+    let answer: readonly [number, unknown] = [200, { ok: true, noticeId: NOTICE_ID, delivered: true }];
     const route: Route = (method, url) => (method === "POST" && url === NOTICES ? [...answer] : undefined);
     await withRoutes([route], async () => {
       const cell = new FakeCellPlugin({ apiUrl, token: "cell-token" });
@@ -2576,10 +2576,16 @@ describe("FakeCellPlugin ocw_ask, ocw_notice and the reminder tools (07.24-12, D
       const sent = { eventId: m.eventId, agentId: NOVA.id, text: "Report ready" };
       expect(seen[from]).toEqual({ path: NOTICES, body: sent });
       expect(cell.noticeRequests).toEqual([
-        { eventId: m.eventId, path: "/notices", sent, status: 200, body: { ok: true, noticeId: NOTICE_ID } },
+        {
+          eventId: m.eventId,
+          path: "/notices",
+          sent,
+          status: 200,
+          body: { ok: true, noticeId: NOTICE_ID, delivered: true },
+        },
       ]);
-      answer = [200, { ok: true, noticeId: null }];
-      expect(await call("ocw_notice", { text: "Again" })).toEqual(["Tool ocw_notice: Noticed."]);
+      answer = [200, { ok: true, noticeId: null, delivered: false }];
+      expect(await call("ocw_notice", { text: "Again" })).toEqual(["Tool ocw_notice: Not delivered."]);
       answer = refusedWith("not_owner_turn");
       expect(await call("ocw_notice", { text: "Again" })).toEqual([
         "Tool ocw_notice: You can send a notice only while working for your owner. Reply in this conversation instead.",

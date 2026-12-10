@@ -93,7 +93,7 @@ import { SandboxRefusal } from "../../packages/contracts/src/sandbox";
  * body (the tool's own keys, any other key of the model dropped, plus the turn's `eventId` and `agentId`) to
  * `POST /agent-channel/v1/questions`, `/notices`, `/reminders`, `/reminders/list` and `/reminders/cancel`, so the real
  * API decides; a body the contracts' schema refuses is not sent (`refused (bad_args)`). They read `Asked: <question>`,
- * `Noticed.`, `created <automationId>` or `proposed <approvalId>`, `<n> reminders` and `Cancelled.`, the contracts'
+ * `Noticed.` (`Not delivered.` when nothing was written), `created <automationId>` or `proposed <approvalId>`, `<n> reminders` and `Cancelled.`, the contracts'
  * fixed sentence for an in-band refusal (never the API's text), else `refused (<code>)`. Logs: `askRequests`,
  * `noticeRequests`, `reminderRequests`.
  */
@@ -550,7 +550,8 @@ const TURN_TOOLS: Readonly<Record<string, TurnTool>> = {
     body: AgentChannelNotice,
     answer: AgentChannelNoticeResponse,
     log: "noticeRequests",
-    done: () => "Noticed.",
+    // 07.24-14 (D-07): nothing written (muted kind, duplicate, no longer a member) reads apart, as in the plugin.
+    done: (a) => (a.delivered === false ? "Not delivered." : "Noticed."),
     sentences: NOTICE_SENTENCES,
   },
   [BUILTIN_TOOLS.reminderCreate]: {
