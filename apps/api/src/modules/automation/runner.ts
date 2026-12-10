@@ -1,4 +1,4 @@
-import { AUTOMATION_LIMITS, type AutomationRunReason, EventTypes } from "@ocw/contracts";
+import { AUTOMATION_LIMITS, type AutomationRunReason, EventTypes, ONCE_MISSED_HOURS } from "@ocw/contracts";
 import { automationConversations, automationRuns, automations, messageCards, type Tx } from "@ocw/db";
 import { and, count, eq, gte, sql } from "drizzle-orm";
 import type { Core } from "../../core";
@@ -16,7 +16,7 @@ import { decideFire, localDayStart, outcomeOf, recordOutcome } from "./budget";
 import { escalationFor } from "./escalation";
 import { requeueDayWaitingItem } from "./fan-out";
 import { inboundDelivery } from "./inbound";
-import { missedPolicy, nextRunAfter } from "./schedule";
+import { endReasonOf, missedPolicy, nextInstant, storedSchedule } from "./schedule";
 import { isRefusal, postAnchor, reasonSentence, refusalReason, runCardFields, runPeople } from "./targets";
 
 /**
@@ -27,8 +27,10 @@ import { isRefusal, postAnchor, reasonSentence, refusalReason, runCardFields, ru
  *   handled in its own organization's transaction under its row lock: re-checked (still active, still due), a missed
  *   instant older than 6 hours is recorded `skipped`/`missed`, a newer one becomes one `queued` run (unique per
  *   scheduled instant), `next_run_at` advances in the automation's zone past now (no catch-up burst), and one ids-only
- *   `automation.fire` job is enqueued in that same transaction. The same tick turns runs still unanswered after 15
- *   minutes (`app.stale_automation_runs`) into `no_reply`.
+ *   `automation.fire` job is enqueued in that same transaction. 07.24 (D-26): when the schedule has no next instant (a
+ *   once fired, an end date passed, a one-off missed by more than 6 hours, which then gets no run) the same update ends
+ *   the automation (`ended_at`, `end_reason`, `next_run_at` null; `status` untouched), audited `automation.ended`.
+ *   The same tick turns runs still unanswered after 15 minutes (`app.stale_automation_runs`) into `no_reply`.
  * - `automation.fire` (one job per run, scheduled or Run now): opens the run-as person's transaction, locks the run
  *   (a run that is no longer `queued` is a no-op, so a retried job never posts twice), re-decides everything
  *   (`decideFire`), then runs the action kind (`agent_turn`: the run card, then 06's `deliverAutomationRun`, whose turn
@@ -51,7 +53,7 @@ const FIRE_CONCURRENCY = 3;
 export interface TickResult {
   /** Runs queued (fire jobs enqueued). */
   fired: number;
-  /** Missed instants recorded as skipped. */
+  /** Missed instants: recorded as skipped runs, or a one-off missed by more than 6 hours ended without a run. */
   skipped: number;
   /** Delivered runs turned `no_reply`. */
   noReply: number;
@@ -80,14 +82,41 @@ async function tickAutomation(
     if (a?.status !== "active" || a.triggerKind !== "schedule" || !a.nextRunAt) return null;
     const scheduledFor = new Date(a.nextRunAt);
     if (scheduledFor.getTime() > now.getTime()) return null; // Another tick already advanced it.
-    const schedule = { cron: a.scheduleCron as string, timeZone: a.timeZone as string };
+    const schedule = storedSchedule(a);
+    if (!schedule) return null;
+    // 07.24 (D-13, D-26): a one-off missed by more than 6 hours (the server was down) never runs; it ends `missed`.
+    const onceMissed =
+      schedule.kind === "once" && now.getTime() - scheduledFor.getTime() > ONCE_MISSED_HOURS * 3_600_000;
     // The grid is kept (next from the scheduled instant, never from now); a late tick jumps past now once.
-    let next = nextRunAfter(schedule, scheduledFor);
-    if (next.getTime() <= now.getTime()) next = nextRunAfter(schedule, now);
+    let next = nextInstant(schedule, scheduledFor);
+    if (next && next.getTime() <= now.getTime()) next = nextInstant(schedule, now);
+    // 07.24 (D-26): no next instant (a once fired or missed, an end date passed) ends the automation in this same row
+    // lock; `status` keeps its value, so every existing query (lists, pause, due_automations) works unchanged.
+    const endReason = next === null ? endReasonOf(schedule, onceMissed) : null;
     await tx
       .update(automations)
-      .set({ nextRunAt: next.toISOString(), updatedAt: sql`now()` })
+      .set({
+        nextRunAt: next ? next.toISOString() : null,
+        ...(endReason ? { endedAt: sql`now()`, endReason, version: sql`${automations.version} + 1` } : {}),
+        updatedAt: sql`now()`,
+      })
       .where(eq(automations.id, a.id));
+    if (endReason) {
+      await core.audit.record(tx, {
+        action: "automation.ended",
+        resourceType: "automation",
+        resourceId: a.id,
+        actorKind: "system",
+        userId: a.runAsUserId,
+        agentId: a.agentId,
+        // The automation id and the reason code only.
+        metadata: { automationId: a.id, endReason },
+      });
+      await core.realtime.appendEvent(tx, `user:${a.runAsUserId}`, EventTypes.automationUpdated, {
+        automationId: a.id,
+      });
+    }
+    if (onceMissed) return "skipped";
 
     const missed = missedPolicy(scheduledFor, now) === "skip";
     const [run] = await tx
