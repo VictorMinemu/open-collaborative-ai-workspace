@@ -133,7 +133,7 @@ export async function listScheduled(
  * `POST /automations/:id/cancel` (D-26): the person it runs as ends it now: `ended_at`, `end_reason: "cancelled"`, no
  * next run, `version + 1`, under the row lock; the row and its status are kept (listed under Done). Anyone else — an
  * admin too: Scheduled is personal — and every other organization (RLS) get 404; an ended one 409 `automation_ended`.
- * Audited `automation.cancelled` (ids only) and announced on the person's stream.
+ * Audited with ids only (never the name, the note or the instructions) and announced on the person's stream.
  */
 export async function cancelAutomation(
   deps: ScheduledDeps,
