@@ -31,6 +31,10 @@
 // carrying a `<participants>` roster, with a `<turn_context>` in the last user message, answers
 // `Hi <names>! (participants: <humans>) Echo: <last message body>` (+ the attachment suffix, no tools suffix).
 //
+// `[[echo-model]]` (07.24-05) in the same message: the reply is exactly `model=<the request body's model>` (at most 200
+// characters, no suffix) on chat completions and Anthropic messages, streamed or not, so a turn proves which model
+// served it (the real-cell proof of a session's model switched through `sessions.patch`).
+//
 // `[[pause:N]]` (07.8-08) in the same message delays the turn's FIRST tool call by N seconds (at most 30): a model
 // that thinks before acting, so a full-stack proof can change state between a turn's delivery and its call.
 //
@@ -643,7 +647,13 @@ function deltas(text) {
 const SLOW_RE = /\[\[slow\]\]/u;
 const CACHE_RE = /\[\[cache:(\d{1,9})\]\]/u;
 const HTTP_RE = /\[\[http:([45]\d\d)\]\]/u;
+const ECHO_MODEL_RE = /\[\[echo-model\]\]/u;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** `[[echo-model]]`: the model the request named (07.24-05). */
+function echoModelReply(body) {
+  return `model=${String(body.model ?? "").slice(0, 200)}`;
+}
 
 /** `[[slow]]`: the reply (with " 1"), then " 2" … " 40", 100 ms apart (same contract as fake-responses.mjs). */
 function slowPieces(reply) {
@@ -676,6 +686,7 @@ export function turnFlags(messages) {
     slow: SLOW_RE.test(text),
     cacheRead: Number(CACHE_RE.exec(text)?.[1] ?? 0),
     httpStatus: Number(HTTP_RE.exec(text)?.[1] ?? 0),
+    echoModel: ECHO_MODEL_RE.test(text),
     suffix: `${images > 0 ? ` [images:${images}]` : ""}${files > 0 ? ` [files:${files}]` : ""}`,
   };
 }
@@ -699,7 +710,9 @@ async function openAIChat(res, body) {
   const attributed = title || step?.reply ? null : attributedOf(instructionTexts, lastUser);
   const reply =
     title ??
-    `${step?.reply ?? attributed ?? composeReply(promptFromOpenAI(body).all, toolCount, offered)}${flags.suffix}`;
+    (flags.echoModel
+      ? echoModelReply(body)
+      : `${step?.reply ?? attributed ?? composeReply(promptFromOpenAI(body).all, toolCount, offered)}${flags.suffix}`);
   const id = `chatcmpl-fake-${counter}`;
   const model = body.model ?? MODELS[0];
   const created = Math.floor(Date.now() / 1000);
@@ -809,7 +822,9 @@ async function anthropicMessages(res, body, opts = {}) {
   const attributed = title ? null : attributedOf([contentText(body.system)], lastUser);
   const reply =
     title ??
-    `${attributed ?? composeReply(promptFromAnthropic(body).all, toolCount, offeredToolNames(body))}${flags.suffix}`;
+    (flags.echoModel
+      ? echoModelReply(body)
+      : `${attributed ?? composeReply(promptFromAnthropic(body).all, toolCount, offeredToolNames(body))}${flags.suffix}`);
   const id = `msg_fake_${counter}`;
   const model = body.model ?? MODELS[0];
   const cache = flags.cacheRead ? { cache_read_input_tokens: flags.cacheRead } : {};
