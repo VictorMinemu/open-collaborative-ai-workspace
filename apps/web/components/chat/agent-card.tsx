@@ -36,6 +36,7 @@ import {
   LockKeyhole,
   LogIn,
   type LucideIcon,
+  MessageCircleQuestionMark,
   Package,
   Play,
   Plug,
@@ -121,6 +122,8 @@ const KIND: Record<AgentCardKind, { label: string; icon: ComponentType<{ classNa
   task: { label: "Task", icon: ListChecks },
   // Phase 07.19 (D-39): the platform-owned pay-run card (body: `HrCard`, 07.19-19).
   hr: { label: "HR", icon: Wallet },
+  // Phase 07.24 (D-10, UI-SPEC § 5.1): the platform-owned question card an agent asks through `ocw_ask`.
+  question: { label: "Question", icon: MessageCircleQuestionMark },
 };
 
 /** Status pill colours: text at AA contrast on its tint in light and dark. */

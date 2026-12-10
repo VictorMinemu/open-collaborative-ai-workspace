@@ -50,6 +50,8 @@ export const AgentCardKind = z.enum([
   "task",
   // Phase 07.19 (D-39, ADR-0054): a platform card per pay-run route step (funding and payout rows); agents never post it.
   "hr",
+  // Phase 07.24 (D-10): the platform-owned question card an agent asks through `ocw_ask`; agents never post it.
+  "question",
 ]);
 export type AgentCardKind = z.infer<typeof AgentCardKind>;
 
@@ -279,7 +281,8 @@ export type AgentCard = z.infer<typeof AgentCard>;
 /**
  * What an agent posts; `summary` becomes the plain-text message body (search and notifications keep working). A
  * `browser` (sign-in) card is platform-owned (Phase 07.8, UI-SPEC R1), and so are a `task` card (Phase 07.17.1.1.2,
- * D-05) and an `hr` card (Phase 07.19, D-39): never an agent's, so none is a postable kind.
+ * D-05), an `hr` card (Phase 07.19, D-39) and a `question` card (Phase 07.24, D-10): never an agent's, so none is a
+ * postable kind.
  */
 export const AgentCardInput = AgentCard.pick({
   kind: true,
@@ -288,13 +291,21 @@ export const AgentCardInput = AgentCard.pick({
   status: true,
   actions: true,
 }).extend({
-  kind: AgentCardKind.exclude(["browser", "task", "hr"]),
+  // 07.24 D-10: `question` is posted only by the platform through ocw_ask.
+  kind: AgentCardKind.exclude(["browser", "task", "hr", "question"]),
   summary: z.string().trim().min(1).max(AGENT_CARD_SUMMARY_MAX),
   /** Phase 07.6 (R1, P-12): stored only with `cardPlatformOwned: true`; an agent's values are not honoured. */
   statusLabel: AgentCardStatusLabel.optional(),
   notices: AgentCardNotices.optional(),
 });
 export type AgentCardInput = z.infer<typeof AgentCardInput>;
+
+/**
+ * Phase 07.24 (D-10, D-11): the stored payload of a `question` card, the question's stable id only. The question, its
+ * options and its answer live in the question record; the per-viewer view of a card is composed by the API.
+ */
+export const QuestionCardPayload = z.strictObject({ questionId: Id });
+export type QuestionCardPayload = z.infer<typeof QuestionCardPayload>;
 
 export const AgentCardPatch = z
   .object({
