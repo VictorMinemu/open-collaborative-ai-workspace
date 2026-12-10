@@ -25,6 +25,7 @@ import { AgentChatHeader } from "./agent-chat-header";
 import { AgentChatList } from "./agent-chat-list";
 import { AgentEmptyState, AgentLoadError, AgentUnavailable, SectionSkeleton } from "./agent-empty-state";
 import { AgentListHeader } from "./agent-list-header";
+import { ApprovalsPage } from "./approvals/approvals-page";
 import {
   type AgentRoute,
   agentChatPath,
@@ -42,6 +43,10 @@ import { NewAgentChat } from "./new-agent-chat";
  * `/agent` opens the last-used agent (else the first by name); `/agent/<botId>` its newest chat on a wide screen and
  * its list on a phone; `/agent/<botId>/c/<id>` a chat; `/agent/<botId>/new` the New chat screen; `/agent/c/<id>` a chat
  * whose agent comes from the API (the window, ⌘K and notifications know only the chat id).
+ *
+ * 07.24 pages (D-01, UI-SPEC § Routes, R1): `/agent/approvals` is viewer-wide, so it shows beside the list of the agent
+ * `/agent` would open (the last used, else the first by name), never making that agent the last used; with no personal
+ * agent, the Bots module off or the agents refused, the page shows full width with no back link (U-8).
  *
  * Layout (U-1): one 56 px band split over the list column and the chat column, so it reads as one top bar. Below 768 the
  * list and the chat are two screens. The web never decides access: a foreign or unknown id is the API's 404 (or simply
@@ -80,6 +85,21 @@ export function AgentSection({ slug }: { slug: string[] | undefined }) {
 
   const body = (() => {
     if (route.kind === "unknown") return <AgentUnavailable kind="agent" />;
+    if (route.kind === "approvals") {
+      if (bots === "off") return agentPageFor(route, null);
+      if (agents.isPending || bots === "loading") return <SectionSkeleton wide={isDesktop} />;
+      const listAgent = agents.isError ? null : pickAgent(mine, readLastAgent());
+      if (!listAgent) return agentPageFor(route, null);
+      return (
+        <AgentWorkspace
+          agent={listAgent}
+          route={route}
+          chat={chat}
+          isDesktop={isDesktop}
+          page={agentPageFor(route, isDesktop ? null : agentPath(listAgent.id))}
+        />
+      );
+    }
     // Personal agents live in the Bots module (07.3): with it off the section says so, like a bot DM does.
     if (bots === "off") return <ModuleOff module="bots" />;
     if (agents.isPending || bots === "loading" || (route.kind === "chatById" && chat.isPending)) {
@@ -112,17 +132,31 @@ export function AgentSection({ slug }: { slug: string[] | undefined }) {
   );
 }
 
-/** The resolved agent's list and open chat (or New chat), laid out for the width. */
+/**
+ * The page a page route shows (07.24: Approvals; Notices and Scheduled join in their plans), with its phone back link
+ * (`backHref`, null on a wide screen or without a list), or null for a route that is not a page.
+ */
+export function agentPageFor(route: AgentRoute, backHref: string | null): ReactNode {
+  if (route.kind === "approvals") return <ApprovalsPage backHref={backHref} />;
+  return null;
+}
+
+/**
+ * The resolved agent's list and open chat (or New chat), laid out for the width. With `page` (a 07.24 page route) the
+ * page takes the chat column's place: beside the list from 768 px, its own screen below.
+ */
 function AgentWorkspace({
   agent,
   route,
   chat,
   isDesktop,
+  page,
 }: {
   agent: PersonalAgent;
   route: AgentRoute;
   chat: ReturnType<typeof useAgentChat>;
   isDesktop: boolean;
+  page?: ReactNode;
 }) {
   const router = useRouter();
   const list = useAgentChatRows(agent.id);
@@ -150,7 +184,9 @@ function AgentWorkspace({
 
   const back = isDesktop ? null : agentPath(agent.id);
   let chatColumn: ReactNode;
-  if (openChatId) {
+  if (page) {
+    chatColumn = page;
+  } else if (openChatId) {
     chatColumn = (
       <AgentChatColumn agent={agent} chatId={openChatId} chat={chat} backHref={back} isDesktop={isDesktop} />
     );
@@ -168,7 +204,7 @@ function AgentWorkspace({
   }
 
   // Below 768: `/agent/<botId>` is the list screen; a chat or New chat is the other screen.
-  if (!isDesktop) return route.kind === "agent" ? listColumn : chatColumn;
+  if (!isDesktop) return route.kind === "agent" && !page ? listColumn : chatColumn;
   return (
     <>
       {listColumn}

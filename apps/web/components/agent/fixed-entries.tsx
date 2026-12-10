@@ -1,31 +1,63 @@
 "use client";
 
-import type { LucideIcon } from "lucide-react";
+import { Hand, type LucideIcon } from "lucide-react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { ConversationBadge } from "@/components/chat/conversation-badge";
+import { useInboxTotal } from "@/lib/inbox-queries";
 import { AGENT_ROW_LINK_CLASS, agentRowClass } from "./agent-chat-row";
+import { approvalsPath } from "./model";
 
-/** One shortcut above the chat list (UI-SPEC § 4.2): an icon tile, a label and an optional count, linking to its page. */
+/** One shortcut above the chat list (UI-SPEC § 1): an icon tile, a label and an optional count, linking to its page. */
 export interface AgentFixedEntry {
   id: string;
   label: string;
   icon: LucideIcon;
   href: string;
   count?: number;
+  /** What the count means, for the accessible name: "Approvals, 3 waiting for you". */
+  countWords?: string;
+  /** The row of the page being shown: the active surface and `aria-current="page"`. */
+  active: boolean;
   testId: string;
 }
 
 /**
- * The list's shortcuts (D-11, A4): empty in 07.23. Group 2 adds Approvals, Notices, Scheduled tasks, Follow-ups and
- * Missions here, in that order, each when its plan ships it, without restructuring the list.
+ * The list's shortcuts (07.24 D-01, D-20; UI-SPEC § 1), in the 07.23 § 4.2 order: Approvals here; Notices and Scheduled
+ * follow in their plans (Follow-ups and Missions later), each appended without restructuring the list. `agentId` is the
+ * list's agent (Scheduled is per agent; Approvals and Notices are viewer-wide). A row is active when the page it opens
+ * is the one shown.
  */
-export const AGENT_FIXED_ENTRIES: readonly AgentFixedEntry[] = [];
+export function useAgentFixedEntries(_agentId: string | null): readonly AgentFixedEntry[] {
+  const pathname = usePathname();
+  const approvals = useInboxTotal();
+  return [
+    {
+      id: "approvals",
+      label: "Approvals",
+      icon: Hand,
+      href: approvalsPath,
+      count: approvals,
+      countWords: "waiting for you",
+      active: pathname === approvalsPath,
+      testId: "agent-entry-approvals",
+    },
+  ];
+}
+
+/** "Approvals, 3 waiting for you"; the label alone at 0 (the visual count is hidden from assistive technology). */
+export function fixedEntryName(e: Pick<AgentFixedEntry, "label" | "count" | "countWords">): string {
+  const count = e.count ?? 0;
+  if (count <= 0) return e.label;
+  return e.countWords ? `${e.label}, ${count} ${e.countWords}` : `${e.label}, ${count}`;
+}
 
 /**
- * The fixed-entries slot between New chat and Pinned (UI-SPEC § 4.2). With no entry it renders nothing: no reserved gap,
- * no divider (N2). Otherwise a "Shortcuts" nav of rows with a chat row's height and padding, then a divider.
+ * The fixed-entries slot between New chat and Pinned (UI-SPEC § 1, 07.23 § 4.2). With no entry it renders nothing: no
+ * reserved gap, no divider (N2). Otherwise a "Shortcuts" nav of rows with a chat row's height and padding, then a
+ * divider. The count is a `ConversationBadge` ("99+" past 99) hidden from assistive technology: the link's name says it.
  */
-export function FixedEntries({ entries = AGENT_FIXED_ENTRIES }: { entries?: readonly AgentFixedEntry[] }) {
+export function FixedEntries({ entries }: { entries: readonly AgentFixedEntry[] }) {
   if (entries.length === 0) return null;
   return (
     <>
@@ -34,11 +66,12 @@ export function FixedEntries({ entries = AGENT_FIXED_ENTRIES }: { entries?: read
           const Icon = e.icon;
           const count = e.count ?? 0;
           return (
-            <div key={e.id} className={agentRowClass(false)}>
+            <div key={e.id} className={agentRowClass(e.active)}>
               <Link
                 href={e.href}
                 data-testid={e.testId}
-                aria-label={count > 0 ? `${e.label}, ${count}` : e.label}
+                aria-label={fixedEntryName(e)}
+                aria-current={e.active ? "page" : undefined}
                 className={AGENT_ROW_LINK_CLASS}
               >
                 <span
@@ -49,7 +82,9 @@ export function FixedEntries({ entries = AGENT_FIXED_ENTRIES }: { entries?: read
                 </span>
                 <span className="min-w-0 flex-1 truncate font-medium text-[14px] leading-5">{e.label}</span>
                 {count > 0 ? (
-                  <ConversationBadge level="all" muted={false} unreadCount={count} mentionCount={0} />
+                  <span aria-hidden className="ml-auto flex shrink-0">
+                    <ConversationBadge level="all" muted={false} unreadCount={count} mentionCount={0} />
+                  </span>
                 ) : null}
               </Link>
             </div>

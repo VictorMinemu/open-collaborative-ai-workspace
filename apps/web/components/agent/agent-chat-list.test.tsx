@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { agentKeys } from "@/lib/agent-queries";
 import { AgentChatList, agentChatSections } from "./agent-chat-list";
 import { AGENT_ROW_LINK_CLASS, AgentChatRow } from "./agent-chat-row";
-import { AGENT_FIXED_ENTRIES, FixedEntries } from "./fixed-entries";
+import { FixedEntries } from "./fixed-entries";
 import { rowAccessibleName, rowTime } from "./model";
 
 // Each row carries its options menu (plan 28), which navigates when the open chat is archived.
@@ -106,16 +106,10 @@ describe("AgentChatList: groups (UI-SPEC § 4.1, § 4.2)", () => {
     expect(rowIdsOf(out)).toEqual([pinned.id, today1.id, today2.id, older.id]);
   });
 
-  it("renders nothing for the empty fixed-entries slot (no gap, no divider)", () => {
-    const out = html();
-    expect(AGENT_FIXED_ENTRIES).toEqual([]);
-    expect(out).not.toContain("agent-fixed-entries");
-    expect(out).not.toContain('aria-label="Shortcuts"');
-  });
-
   it("puts every group's rows in one nav named for the agent, each group labelled by its heading", () => {
     const out = html();
-    expect(out.match(/<nav /g)).toHaveLength(1);
+    // The Shortcuts nav (the fixed entries, 07.24 D-01) sits apart, above the groups.
+    expect(out.match(/<nav aria-label="Chats with /g)).toHaveLength(1);
     expect(out).toContain('aria-label="Chats with Nova"');
     const labelled = [...out.matchAll(/<section aria-labelledby="([^"]+)"/g)].map((m) => m[1]);
     expect(labelled).toHaveLength(3);
@@ -165,7 +159,7 @@ describe("AgentChatList: empty (UI-SPEC § 4.6)", () => {
     const out = render([{ pinned: [], chats: [], nextCursor: null }]);
     expect(out).toContain('data-testid="agent-chats-empty"');
     expect(out).toContain("No chats yet. Start one with New chat — only you can read it.");
-    expect(out).not.toContain("<nav");
+    expect(out).not.toContain('aria-label="Chats with');
   });
 });
 
@@ -292,8 +286,7 @@ describe("AgentChatRow (UI-SPEC § 4.3)", () => {
 
 describe("FixedEntries (D-11, UI-SPEC § 4.2)", () => {
   it("renders nothing for the empty 07.23 list", () => {
-    expect(renderToStaticMarkup(<FixedEntries entries={AGENT_FIXED_ENTRIES} />)).toBe("");
-    expect(renderToStaticMarkup(<FixedEntries />)).toBe("");
+    expect(renderToStaticMarkup(<FixedEntries entries={[]} />)).toBe("");
   });
 
   it("renders a Shortcuts nav whose rows have a chat row's rhythm, then a divider", () => {
@@ -306,6 +299,7 @@ describe("FixedEntries (D-11, UI-SPEC § 4.2)", () => {
             icon: Bell,
             href: "/agent/approvals",
             count: 3,
+            active: false,
             testId: "agent-entry-approvals",
           },
         ]}
