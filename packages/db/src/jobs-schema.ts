@@ -60,6 +60,12 @@ export const JOB_QUEUE_NAMES = [
   "account_pool.server_chatgpt_keepalive",
   // 07.22 (D-21, ADR-0058): fail a creation the device never answered (ids only).
   "work_project.creation_expire",
+  // 07.24 (D-07, D-11, D-33): notice snooze return, the 15-minute digest sweep, the daily done-notice purge, question
+  // expiry (ids only).
+  "notice.unsnooze",
+  "notice.digest",
+  "notice.purge",
+  "question.expire",
 ] as const;
 export type JobQueueName = (typeof JOB_QUEUE_NAMES)[number];
 

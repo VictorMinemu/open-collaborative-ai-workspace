@@ -162,6 +162,18 @@ export const JOB_QUEUES = {
   // a user-less tenant transaction and settles it only while still pending). Ids only: never a project or device name,
   // a clone URL or a folder.
   "work_project.creation_expire": z.object({ organizationId: Id, creationId: Id }).strict(),
+  // Phase 07.24 (D-07, D-08, D-11, D-33; ADR-0060). Ids only: never a notice title or body, a question, its options or
+  // an answer, a zone or a digest time.
+  // - A snoozed notice's return (`startAfter` = its time; `app.unsnooze_notice` reopens it only if still snoozed and
+  //   due, so a stale job after a re-snooze changes nothing; the worker is registered by plan 22).
+  "notice.unsnooze": z.object({ organizationId: Id, noticeId: Id }).strict(),
+  // - The 15-minute digest sweep reading `app.due_notice_digests` and the daily purge calling `app.purge_done_notices`
+  //   (cron ticks; the workers and schedules are registered by plan 29).
+  "notice.digest": Empty,
+  "notice.purge": Empty,
+  // - A question's expiry after 7 days (`startAfter` = `expires_at`; the handler settles it only while still open; the
+  //   worker is registered by plan 15).
+  "question.expire": z.object({ organizationId: Id, questionId: Id }).strict(),
 } as const satisfies Record<JobQueueName, z.ZodType>;
 
 export type QueueName = keyof typeof JOB_QUEUES;
@@ -196,7 +208,9 @@ export type TickQueue =
   | "chatgpt_plan.keepalive_tick"
   | "hr.tick"
   | "hr.time_tick"
-  | "account_pool.server_chatgpt_keepalive_tick";
+  | "account_pool.server_chatgpt_keepalive_tick"
+  | "notice.digest"
+  | "notice.purge";
 
 export interface JobContext {
   /** Aborted when pg-boss gives up on the job (expiry or shutdown past the grace period). */

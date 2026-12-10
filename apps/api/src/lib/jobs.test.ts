@@ -49,7 +49,7 @@ describe("automation.item queue", () => {
  */
 describe("bot task queues", () => {
   it("are in both catalogs (the keep-alive, HR and HR time queues follow them)", () => {
-    expect(JOB_QUEUE_NAMES.slice(-19, -17)).toEqual(["bot_task.continue", "bot_task.tick"]);
+    expect(JOB_QUEUE_NAMES.slice(-23, -21)).toEqual(["bot_task.continue", "bot_task.tick"]);
     expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(["bot_task.continue", "bot_task.tick"]));
   });
 
@@ -83,7 +83,7 @@ describe("keep-alive queues", () => {
   ];
 
   it("are in both catalogs (07.19 appended the HR queues after them, 07.20 the HR time queues after those)", () => {
-    expect(JOB_QUEUE_NAMES.slice(-17, -12)).toEqual(KEEPALIVE);
+    expect(JOB_QUEUE_NAMES.slice(-21, -16)).toEqual(KEEPALIVE);
     expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(KEEPALIVE));
   });
 
@@ -123,7 +123,7 @@ describe("keep-alive queues", () => {
  */
 describe("HR queues", () => {
   it("are in both catalogs, followed by the 07.20 HR time queues", () => {
-    expect(JOB_QUEUE_NAMES.slice(-12, -9)).toEqual(["hr.tick", "hr.month_build", "hr.notify"]);
+    expect(JOB_QUEUE_NAMES.slice(-16, -13)).toEqual(["hr.tick", "hr.month_build", "hr.notify"]);
     expect(Object.keys(JOB_QUEUES)).toEqual(
       expect.arrayContaining(["hr.tick", "hr.month_build", "hr.notify"]),
     );
@@ -177,7 +177,7 @@ describe("HR time queues", () => {
   const TIME = ["hr.time_tick", "hr.time_notify", "hr.time_changed"];
 
   it("are in both catalogs, followed by the 07.21 onboarding queues", () => {
-    expect(JOB_QUEUE_NAMES.slice(-9, -6)).toEqual(TIME);
+    expect(JOB_QUEUE_NAMES.slice(-13, -10)).toEqual(TIME);
     expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(TIME));
   });
 
@@ -246,7 +246,7 @@ describe("HR onboarding queues", () => {
   const ONBOARDING = ["hr.onboarding_start", "hr.onboarding_notify", "hr.receipt_notify"];
 
   it("are in both catalogs, followed by 07.18.1's keep-alive and 07.22's creation expiry queues", () => {
-    expect(JOB_QUEUE_NAMES.slice(-6, -3)).toEqual(ONBOARDING);
+    expect(JOB_QUEUE_NAMES.slice(-10, -7)).toEqual(ONBOARDING);
     expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(ONBOARDING));
   });
 
@@ -341,7 +341,7 @@ describe("HR onboarding queues", () => {
 /** Phase 07.18.1 (D-03, ADR-0048): the server's own ChatGPT pool keep-alive, ids only, appended after the HR queues. */
 describe("server-held ChatGPT keep-alive queues", () => {
   it("are in both catalogs, followed by 07.22's creation expiry queue", () => {
-    expect(JOB_QUEUE_NAMES.slice(-3, -1)).toEqual([
+    expect(JOB_QUEUE_NAMES.slice(-7, -5)).toEqual([
       "account_pool.server_chatgpt_keepalive_tick",
       "account_pool.server_chatgpt_keepalive",
     ]);
@@ -369,8 +369,8 @@ describe("server-held ChatGPT keep-alive queues", () => {
  * newest queue. Ids only (job tables live outside RLS: never a project name, a device name, a clone URL or a folder).
  */
 describe("work project creation expiry queue", () => {
-  it("is the catalog's newest queue, in both catalogs", () => {
-    expect(JOB_QUEUE_NAMES.at(-1)).toBe("work_project.creation_expire");
+  it("is in both catalogs, followed by 07.24's notice and question queues", () => {
+    expect(JOB_QUEUE_NAMES.at(-5)).toBe("work_project.creation_expire");
     expect(Object.keys(JOB_QUEUES)).toContain("work_project.creation_expire");
   });
 
@@ -383,5 +383,51 @@ describe("work project creation expiry queue", () => {
     const { creationId: _, ...noCreation } = data;
     expect(schema.safeParse(noCreation).success).toBe(false);
     expect(schema.safeParse({ ...data, creationId: "not-a-uuid" }).success).toBe(false);
+  });
+});
+
+/**
+ * Phase 07.24 (D-07, D-08, D-11, D-33; ADR-0060): a snoozed notice's return, the 15-minute digest sweep, the daily
+ * done-notice purge and a question's expiry, the catalog's newest queues. Ids only (job tables live outside RLS: never a
+ * notice title or body, a question, its options or an answer, a zone or a digest time).
+ */
+describe("notice and question queues", () => {
+  const QUEUES = ["notice.unsnooze", "notice.digest", "notice.purge", "question.expire"];
+
+  it("are the catalog's last four, in this order, in both catalogs", () => {
+    expect(JOB_QUEUE_NAMES.slice(-4)).toEqual(QUEUES);
+    expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(QUEUES));
+  });
+
+  it("notice.unsnooze with a title field is refused; the organization and notice ids pass", () => {
+    const schema = JOB_QUEUES["notice.unsnooze"];
+    const ids = { organizationId: randomUUID(), noticeId: randomUUID() };
+    expect(schema.parse(ids)).toEqual(ids);
+    expect(schema.safeParse({ ...ids, title: "x" }).success).toBe(false);
+    expect(schema.safeParse({ ...ids, snoozedUntil: "2026-12-11T09:00:00.000Z" }).success).toBe(false);
+    expect(schema.safeParse({ organizationId: ids.organizationId }).success).toBe(false);
+    expect(schema.safeParse({ ...ids, noticeId: "not-an-id" }).success).toBe(false);
+  });
+
+  it("question.expire payload is {organizationId, questionId}", () => {
+    const schema = JOB_QUEUES["question.expire"];
+    const ids = { organizationId: randomUUID(), questionId: randomUUID() };
+    expect(schema.parse(ids)).toEqual(ids);
+    expect(schema.safeParse({ ...ids, question: "Which day suits you?" }).success).toBe(false);
+    expect(schema.safeParse({ ...ids, userId: randomUUID() }).success).toBe(false);
+    const { questionId: _, ...noQuestion } = ids;
+    expect(schema.safeParse(noQuestion).success).toBe(false);
+    expect(schema.safeParse({ ...ids, questionId: "not-an-id" }).success).toBe(false);
+  });
+
+  it("notice.digest and notice.purge accept only {} and are cron tick queues", () => {
+    for (const queue of ["notice.digest", "notice.purge"] as const) {
+      const schema = JOB_QUEUES[queue];
+      expect(schema.parse({})).toEqual({});
+      expect(schema.safeParse({ organizationId: randomUUID() }).success, queue).toBe(false);
+      expect(schema.safeParse({ userId: randomUUID() }).success, queue).toBe(false);
+    }
+    const ticks: TickQueue[] = ["notice.digest", "notice.purge"];
+    expect(ticks).toHaveLength(2);
   });
 });
