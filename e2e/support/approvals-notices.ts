@@ -242,6 +242,8 @@ export async function askInThread(
   input: {
     cell: FakeCellPlugin;
     agentId: string;
+    /** The bot's name, written as the @mention the structured mention stands for. */
+    botName: string;
     channelId: string;
     question: string;
     options: string[];
@@ -257,7 +259,7 @@ export async function askInThread(
   const root = await postAs(
     sam,
     input.channelId,
-    `Pick one for me [[call ocw_ask ${JSON.stringify(args)}]]`,
+    `@${input.botName} pick one for me [[call ocw_ask ${JSON.stringify(args)}]]`,
     {
       mentions: [{ kind: "agent", id: input.agentId }],
     },

@@ -3,9 +3,11 @@ import { apiAs, BASE_URL, ensureMember, openAs, SAM, userIdOf } from "../support
 import {
   exchange,
   markUnread,
+  messagesOf,
   newChat,
   removePersonalAgents,
   reviewScreen,
+  samApi,
   startCell,
   tagOf,
 } from "../support/agent-section";
@@ -17,10 +19,13 @@ import {
   setApprovalPolicy,
 } from "../support/approvals";
 import {
+  ANA,
+  askInThread,
   askQuestion,
   captureHeld,
   clearNotices,
   clearOpenQuestions,
+  expireQuestion,
   fixedEntry,
   inboxItem,
   samWithFreshAgent,
@@ -30,7 +35,9 @@ import {
   seedWorkZoneProposal,
   sendNotice,
 } from "../support/approvals-notices";
+import { addBot, waitBotReady } from "../support/automations";
 import { cellToken, freshTeamBot } from "../support/bot-tools";
+import { freshChannel } from "../support/chat";
 import {
   addHrTerms,
   createHrPerson,
@@ -104,6 +111,29 @@ async function approveInPlace(page: Page, item: Locator): Promise<void> {
 
 async function closeAll(...contexts: Array<BrowserContext | null | undefined>): Promise<void> {
   for (const c of contexts) await c?.close().catch(() => undefined);
+}
+
+/** A question's card wherever it shows (chat, thread or Approvals item), by question id. */
+const questionCard = (page: Page, questionId: string) =>
+  page.locator(`[data-testid="question-card"][data-question-id="${questionId}"]`).first();
+
+/** The message row that holds a card: the touch root of a chat screen's checks. */
+const messageRoot = (messageId: string) => `[data-message-id="${messageId}"]`;
+
+const toastWith = (page: Page, text: string) =>
+  page.locator("[data-sonner-toast]").filter({ hasText: text }).first();
+
+const userMessages = (page: Page, text: string) =>
+  page.locator('[data-testid="message"][data-author-kind="user"]').filter({ hasText: text });
+
+const agentMessage = (page: Page, text: string) =>
+  page.locator('[data-testid="message"][data-author-kind="agent"]').filter({ hasText: text });
+
+/** The id of the message a card is posted in. */
+async function cardMessageOf(card: Locator): Promise<string> {
+  const id = await card.locator("xpath=ancestor::*[@data-message-id][1]").getAttribute("data-message-id");
+  expect(id, "the card's message").toBeTruthy();
+  return id as string;
 }
 
 test.describe.configure({ mode: "serial" });
@@ -678,6 +708,292 @@ test.describe("Approvals", () => {
       await clearPendingApprovals(luis);
       await luis.dispose();
       await admin.dispose();
+    }
+  });
+});
+
+// ================================================================ Questions (D-10…D-12)
+
+test.describe("Questions", () => {
+  test.beforeEach(() => {
+    test.skip(!cellToken(), "OCW_CELL_TOKEN is not configured");
+  });
+
+  test("Sam answers by option and by Other… in his agent chat; each answer is his message and the agent replies", async ({
+    browser,
+  }, info) => {
+    test.setTimeout(240_000);
+    const { sam, agent } = await samWithFreshAgent();
+    await clearPendingApprovals(sam);
+    await clearOpenQuestions(sam);
+    const chatId = await newChat(sam, agent.id, "Plan the supplier calls");
+    const cell = await startCell();
+    const { context, page } = await openAs(browser, SAM, info.project.name);
+    try {
+      const first = await askQuestion(sam, {
+        cell,
+        agentId: agent.id,
+        chatId,
+        question: "Which supplier should I contact first?",
+        options: ["Acme", "Globex", "Initech", "Umbrella"],
+        allowOther: true,
+      });
+      await page.goto(`${BASE_URL}/agent/${agent.id}/c/${chatId}`);
+      const card = questionCard(page, first.questionId);
+      await expect(card).toHaveAttribute("data-state", "pending", { timeout: 15_000 });
+      await expect(card).toHaveAttribute("data-asked", "me");
+      await expect(card.getByTestId("question-option")).toHaveCount(4);
+      await expect(card.getByTestId("question-other")).toBeVisible();
+      await expect(card).toContainText("Only you can answer. Expires in 7 days.");
+      await card.scrollIntoViewIfNeeded();
+      await reviewScreen(page, "0724-question");
+
+      // ---- One tap answers: the card reads "You answered «Globex»", the answer is Sam's message, the agent replies
+      await card.locator('[data-testid="question-option"][data-index="1"]').click();
+      await expect(card.getByTestId("question-answered")).toContainText("You answered «Globex»", {
+        timeout: 15_000,
+      });
+      await expect(card).toHaveAttribute("data-state", "answered");
+      await expect(card.locator('[data-chosen="true"]')).toHaveText(/Globex/);
+      await expect(userMessages(page, "Globex").last()).toBeVisible({ timeout: 15_000 });
+      await expect(agentMessage(page, "On it: Globex").last()).toBeVisible({ timeout: 20_000 });
+      await page.mouse.move(0, 0); // no hover toolbar over the card in the screen
+      await reviewScreen(page, "0724-question-answered");
+
+      // ---- Other…: Sam types his own answer and sends it with Send answer
+      const second = await askQuestion(sam, {
+        cell,
+        agentId: agent.id,
+        chatId,
+        question: "Who should I copy on the order?",
+        options: ["Purchasing", "Finance"],
+        allowOther: true,
+      });
+      const other = questionCard(page, second.questionId);
+      await expect(other).toHaveAttribute("data-state", "pending", { timeout: 15_000 });
+      await other.getByTestId("question-other").click();
+      const input = other.getByTestId("question-other-input");
+      await expect(input).toBeFocused();
+      await input.fill("Copy Marta in logistics, she tracks the pallets");
+      await other.scrollIntoViewIfNeeded();
+      await reviewScreen(page, "0724-question-other");
+      await other.getByTestId("question-other-send").click();
+      await expect(other.getByTestId("question-answered")).toContainText("You answered:", {
+        timeout: 15_000,
+      });
+      await expect(other.getByTestId("question-answer-text")).toHaveText(
+        "Copy Marta in logistics, she tracks the pallets",
+      );
+      await expect(userMessages(page, "Copy Marta in logistics").last()).toBeVisible({ timeout: 15_000 });
+    } finally {
+      await cell.stop();
+      await closeAll(context);
+      await sam.dispose();
+    }
+  });
+
+  test("a team bot asks Sam in a channel thread: Ana reads the options as text and 'Waiting for Sam Lee.'", async ({
+    browser,
+  }, info) => {
+    test.setTimeout(240_000);
+    const admin = await apiAs(ADMIN);
+    const { sam } = await samApi();
+    await ensureMember(admin, ANA, "standard");
+    const ana = await apiAs(ANA);
+    const botId = await freshTeamBot(admin, "Scout");
+    const channel = await freshChannel(admin, [sam, ana], "suppliers");
+    await addBot(admin, channel.id, botId);
+    const cell = await startCell();
+    await waitBotReady(admin, botId);
+    const asked = await askInThread(sam, {
+      cell,
+      agentId: botId,
+      botName: "Scout",
+      channelId: channel.id,
+      question: "Which warehouse should receive the Acme order?",
+      options: ["Valencia", "Murcia", "Alicante"],
+      allowOther: true,
+    }).finally(() => cell.stop());
+
+    const { context, page } = await openAs(browser, ANA, info.project.name);
+    try {
+      await page.goto(`${BASE_URL}/chat/${channel.id}?thread=${asked.rootId}`);
+      const card = questionCard(page, asked.questionId);
+      await expect(card).toHaveAttribute("data-asked", "other", { timeout: 20_000 });
+      await expect(card.getByTestId("question-waiting")).toHaveText(/^Waiting for Sam( Lee)?\.$/);
+      // The options are read as text (list items), never as buttons; no Other… either.
+      await expect(card.locator('li[data-testid="question-option"]')).toHaveCount(3);
+      await expect(card.getByTestId("question-other")).toHaveCount(0);
+      await expect(card.getByRole("button")).toHaveCount(0);
+      await card.scrollIntoViewIfNeeded();
+      await reviewScreen(page, "0724-question-waiting", { touch: messageRoot(asked.cardMessageId) });
+    } finally {
+      await closeAll(context);
+      // Nothing of this question is left waiting for Sam in later tests.
+      await expireQuestion(sam, asked.questionId);
+      await ana.dispose();
+      await sam.dispose();
+      await admin.dispose();
+    }
+  });
+
+  test("two pages of Sam answer at once: one answer posts, the other page says Already answered, both end alike", async ({
+    browser,
+  }, info) => {
+    test.setTimeout(240_000);
+    const { sam, agent } = await samWithFreshAgent();
+    await clearPendingApprovals(sam);
+    await clearOpenQuestions(sam);
+    const chatId = await newChat(sam, agent.id, "Plan the supplier calls");
+    const cell = await startCell();
+    const a = await openAs(browser, SAM, info.project.name);
+    const b = await openAs(browser, SAM, info.project.name);
+    try {
+      const { questionId } = await askQuestion(sam, {
+        cell,
+        agentId: agent.id,
+        chatId,
+        question: "Which day suits the Acme call?",
+        options: ["Monday", "Tuesday", "Wednesday"],
+      });
+      const cards: Locator[] = [];
+      for (const p of [a.page, b.page]) {
+        await p.clock.install();
+        await p.goto(`${BASE_URL}/agent/${agent.id}/c/${chatId}`);
+        const card = questionCard(p, questionId);
+        await expect(card.getByTestId("question-option")).toHaveCount(3, { timeout: 15_000 });
+        await card.scrollIntoViewIfNeeded();
+        cards.push(card);
+      }
+      const [ca, cb] = cards as [Locator, Locator];
+      await Promise.all([
+        ca.locator('[data-testid="question-option"][data-index="0"]').click(),
+        cb.locator('[data-testid="question-option"][data-index="1"]').click(),
+      ]);
+
+      // ---- The page that lost reads "Already answered" with its toast for 3 s (held for the review)
+      let loser = -1;
+      await expect
+        .poll(
+          async () => {
+            for (const [i, c] of [ca, cb].entries()) {
+              if ((await c.getByTestId("question-already").count()) > 0) loser = i;
+            }
+            return loser;
+          },
+          { timeout: 10_000, intervals: [50, 100, 100, 200], message: "one page reads Already answered" },
+        )
+        .not.toBe(-1);
+      const lost = [a.page, b.page][loser] as Page;
+      const lostCard = [ca, cb][loser] as Locator;
+      await expect(lostCard.getByTestId("question-already")).toHaveText("Already answered");
+      await expect(toastWith(lost, "Already answered")).toBeVisible();
+      await lost.mouse.move(0, 0); // no hover toolbar over the card in the screen
+      await captureHeld(lost, "0724-question-already", { touch: messageRoot(await cardMessageOf(lostCard)) });
+
+      // ---- Both cards end on the same answer, and exactly one answer message exists
+      await expect(ca.getByTestId("question-answered")).toBeVisible({ timeout: 15_000 });
+      await expect(cb.getByTestId("question-answered")).toBeVisible({ timeout: 15_000 });
+      const said = await ca.getByTestId("question-answered").innerText();
+      expect(said).toMatch(/^You answered «(Monday|Tuesday)»/);
+      await expect(cb.getByTestId("question-answered")).toHaveText(said);
+      const answers = (await messagesOf(sam, chatId)).filter(
+        (m) => m.authorKind === "user" && /^(Monday|Tuesday)$/.test(m.body.trim()),
+      );
+      expect(answers, "exactly one answer message").toHaveLength(1);
+    } finally {
+      await cell.stop();
+      await closeAll(a.context, b.context);
+      await sam.dispose();
+    }
+  });
+
+  test("a question expires: the card reads 'No answer — expired' and the item leaves Approvals", async ({
+    browser,
+  }, info) => {
+    test.setTimeout(240_000);
+    const { sam, agent } = await samWithFreshAgent();
+    await clearPendingApprovals(sam);
+    await clearOpenQuestions(sam);
+    const chatId = await newChat(sam, agent.id, "Plan the supplier calls");
+    const cell = await startCell();
+    const asked = await askQuestion(sam, {
+      cell,
+      agentId: agent.id,
+      chatId,
+      question: "Should I reorder the Q3 pallets?",
+      options: ["Yes", "Not yet"],
+    }).finally(() => cell.stop());
+    const { context, page } = await openAs(browser, SAM, info.project.name);
+    try {
+      await page.goto(`${BASE_URL}/agent/approvals`);
+      await expect(inboxItem(page, asked.questionId)).toBeVisible({ timeout: 15_000 });
+      await page.goto(`${BASE_URL}/agent/${agent.id}/c/${chatId}`);
+      const card = questionCard(page, asked.questionId);
+      await expect(card).toHaveAttribute("data-state", "pending", { timeout: 15_000 });
+
+      await expireQuestion(sam, asked.questionId);
+      await expect(card.getByTestId("question-expired")).toHaveText("No answer — expired", {
+        timeout: 15_000,
+      });
+      await expect(card).toHaveAttribute("data-state", "expired");
+      await expect(card.locator('button[data-testid="question-option"]')).toHaveCount(0);
+      await card.scrollIntoViewIfNeeded();
+      await reviewScreen(page, "0724-question-expired");
+
+      await page.goto(`${BASE_URL}/agent/approvals`);
+      await expect(page.getByTestId("approvals-empty")).toBeVisible({ timeout: 15_000 });
+      await expect(inboxItem(page, asked.questionId)).toHaveCount(0);
+    } finally {
+      await closeAll(context);
+      await sam.dispose();
+    }
+  });
+
+  test("Sam answers a question from Approvals with Other…; the item leaves with 'Answer sent.'", async ({
+    browser,
+  }, info) => {
+    test.setTimeout(240_000);
+    const { sam, agent } = await samWithFreshAgent();
+    await clearPendingApprovals(sam);
+    await clearOpenQuestions(sam);
+    const chatId = await newChat(sam, agent.id, "Plan the supplier calls");
+    const cell = await startCell();
+    const { context, page } = await openAs(browser, SAM, info.project.name);
+    try {
+      const { questionId } = await askQuestion(sam, {
+        cell,
+        agentId: agent.id,
+        chatId,
+        question: "Which carrier should ship the Globex order?",
+        options: ["DHL", "SEUR", "Correos"],
+        allowOther: true,
+      });
+      await page.goto(`${BASE_URL}/agent/approvals`);
+      const item = inboxItem(page, questionId);
+      await expect(item).toHaveAttribute("data-type", "question", { timeout: 15_000 });
+      await expect(item.getByTestId("question-option")).toHaveCount(3);
+      await item.getByTestId("question-other").click();
+      const input = item.getByTestId("question-other-input");
+      await expect(input).toBeFocused();
+      await input.fill("Ask Globex to collect it themselves");
+      await reviewScreen(page, "0724-question-inbox-other");
+      await item.getByTestId("question-other-send").click();
+      await expect(toastWith(page, "Answer sent.")).toBeVisible({ timeout: 15_000 });
+      await expect(item).toHaveCount(0, { timeout: 15_000 });
+      await expect
+        .poll(
+          async () => (await messagesOf(sam, chatId)).some((m) => m.body.includes("collect it themselves")),
+          {
+            timeout: 15_000,
+            message: "the answer is Sam's message in the chat",
+          },
+        )
+        .toBe(true);
+    } finally {
+      await cell.stop();
+      await closeAll(context);
+      await sam.dispose();
     }
   });
 });
