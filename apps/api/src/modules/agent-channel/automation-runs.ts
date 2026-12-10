@@ -13,6 +13,8 @@ import {
   EventTypes,
   FAN_OUT_LIMITS,
   isPrivateBotChat,
+  type MentionModel,
+  MODEL_PER_AUTOMATION_ENABLED,
   type ModelRef,
 } from "@ocw/contracts";
 import {
@@ -93,7 +95,12 @@ export interface DeliverAutomationRunInput {
   /** The thread the reply goes to: the anchor itself at channel level, the thread root (or board card) otherwise. */
   threadRootId: string;
   delivery: "thread" | "dm";
-  automation: { id: string; name: string; instructions: string };
+  /**
+   * Phase 07.24 (D-15, D-24): `model` is the automation's own (bot catalog `{provider, modelId}`, already re-checked
+   * at this fire by the runner); null or absent = the agent's. It reaches the cell only while
+   * `MODEL_PER_AUTOMATION_ENABLED`.
+   */
+  automation: { id: string; name: string; instructions: string; model?: MentionModel | null };
   trigger: AutomationRunTrigger;
   inbound: AgentAutomationRunInbound | null;
   /** Webhook and mail runs (D-02): the turn is tainted from its first call. */
@@ -267,8 +274,11 @@ export async function deliverAutomationRun(
       },
     });
   }
+  // 07.24 (D-24): the run's own model travels with its turn (the plugin switches the run's session before dispatch).
+  const model = MODEL_PER_AUTOMATION_ENABLED ? (p.automation.model ?? null) : null;
   const payload: StoredAutomationRun = {
     ...ev,
+    ...(model ? { model: { provider: model.provider, modelId: model.modelId } } : {}),
     type: AgentChannelEventTypes.automationRun,
     automationRun: {
       automationId: p.automation.id,
