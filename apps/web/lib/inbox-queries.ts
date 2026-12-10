@@ -7,6 +7,7 @@ import {
   QuestionUpdatedEvent,
   topic,
 } from "@ocw/contracts";
+import type { TopicFrame } from "@ocw/realtime-client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, isApiError } from "./api";
 import { useMe } from "./queries";
@@ -60,6 +61,27 @@ export function useAgentNeedsYou(): boolean {
   return useInboxTotal() > 0;
 }
 
+/** The frames one inbox refresh already answered (see `inboxRefreshFor`). */
+const refreshedFrames = new WeakSet<TopicFrame>();
+
+/**
+ * Whether a `user:` frame refreshes the inbox: `approval_request.updated {id, status}` or `question.updated
+ * {questionId, state}` that parses, and only the first time this frame is seen. Every surface showing the inbox (each
+ * agent chat row and team-bot DM row, the Agent nav, the Approvals entry) listens on the same stream and the realtime
+ * client hands all of them one frame object, so one event refreshes the inbox once instead of once per row.
+ */
+export function inboxRefreshFor(frame: TopicFrame): boolean {
+  if (frame.op !== "ev" || refreshedFrames.has(frame)) return false;
+  const ok =
+    frame.type === EventTypes.approvalRequestUpdated
+      ? ApprovalRequestUpdatedEvent.safeParse(frame.data).success
+      : frame.type === EventTypes.questionUpdated
+        ? QuestionUpdatedEvent.safeParse(frame.data).success
+        : false;
+  if (ok) refreshedFrames.add(frame);
+  return ok;
+}
+
 /**
  * `approval_request.updated {id, status}` and `question.updated {questionId, state}` on the viewer's own `user:` stream
  * (ids and states only): a request created, decided, expired or cancelled anywhere, or a question answered or expired,
@@ -70,13 +92,6 @@ export function useInboxLiveUpdates() {
   const me = useMe({ enabled: false });
   const userId = me.data?.user.id ?? null;
   useTopic(userId ? topic("user", userId) : null, (frame) => {
-    if (frame.op !== "ev") return;
-    const ok =
-      frame.type === EventTypes.approvalRequestUpdated
-        ? ApprovalRequestUpdatedEvent.safeParse(frame.data).success
-        : frame.type === EventTypes.questionUpdated
-          ? QuestionUpdatedEvent.safeParse(frame.data).success
-          : false;
-    if (ok) void qc.invalidateQueries({ queryKey: inboxKeys.all });
+    if (inboxRefreshFor(frame)) void qc.invalidateQueries({ queryKey: inboxKeys.all });
   });
 }
