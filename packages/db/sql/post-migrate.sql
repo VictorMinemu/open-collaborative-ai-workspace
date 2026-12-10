@@ -2198,3 +2198,116 @@ CREATE POLICY agent_questions_audience ON app.agent_questions AS RESTRICTIVE FOR
                      WHERE c.id = agent_questions.conversation_id
                        AND c.organization_id = agent_questions.organization_id));
 REVOKE TRUNCATE ON app.person_preferences, app.notice_mutes, app.agent_questions FROM ocw_app;
+
+-- The one way a notice is written (D-29; T-0724-07-E). Producers that run with no user (scheduler, jobs, pool health),
+-- as the owner, or as another person (a moderator stopping a task) write a notice in the same transaction as their
+-- fact, and never read anyone's notices to do it. Within the caller's tenant only (`app.organization_id`; none set →
+-- no row). No row, silently, when:
+-- - `p_user` is not an active member of that tenant (no member row, or deactivated);
+-- - `p_agent` is given and is not an agent of that tenant;
+-- - `p_kind` is mutable and the person muted it (D-07). Mutability is decided here, before the mute lookup, so a
+--   reminder, a security kind or the daily summary is always written;
+-- - the person already holds a notice with `p_dedupe_key` (producers are idempotent per person; D-33's digest key).
+-- `silent` (D-08) = the person's digest is on (false without a preferences row) and the kind is digestible: it arrives
+-- with no live event and is summed up in the next daily summary. Everything else (an unknown kind or source, a bad
+-- title, link or reference) is refused by the table's named checks. SECURITY DEFINER as ocw_migrator (BYPASSRLS), fixed
+-- search_path, schema-qualified names; it returns only the new id and its silence.
+-- The two kind lists below mirror NOTICE_KINDS in packages/contracts/src/notices.ts (test-enforced:
+-- notices-schema.int.test.ts compares them with the contracts flags, kind by kind).
+CREATE OR REPLACE FUNCTION app.insert_notice(
+  p_user uuid, p_kind text, p_source text, p_agent uuid, p_source_ref_type text, p_source_ref_id uuid, p_title text,
+  p_body text, p_link_kind text, p_link_conversation uuid, p_link_ref uuid, p_dedupe_key text)
+RETURNS TABLE (id uuid, silent boolean)
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  WITH ctx AS (SELECT nullif(current_setting('app.organization_id', true), '')::uuid AS org)
+  INSERT INTO app.notices AS n (organization_id, user_id, agent_id, kind, source, source_ref_type, source_ref_id, title,
+                                body, link_kind, link_conversation_id, link_ref_id, silent, dedupe_key)
+  SELECT ctx.org, p_user, p_agent, p_kind, p_source, p_source_ref_type, p_source_ref_id, p_title, p_body, p_link_kind,
+         p_link_conversation, p_link_ref,
+         -- Digestible kinds (mirrors NOTICE_KINDS[kind].digestible).
+         p_kind = ANY (ARRAY['agent.notice', 'automation.run_failed', 'automation.paused', 'automation.budget_hit',
+                             'automation.model_refused', 'automation.done', 'task.finished', 'task.stopped',
+                             'system.agent_chat_opened', 'follow_up.due']::text[])
+           AND coalesce((SELECT pp.digest_enabled FROM app.person_preferences pp
+                          WHERE pp.organization_id = ctx.org AND pp.user_id = p_user), false),
+         p_dedupe_key
+  FROM ctx
+  WHERE ctx.org IS NOT NULL
+    AND EXISTS (SELECT 1 FROM app.org_members m
+                 WHERE m.organization_id = ctx.org AND m.user_id = p_user AND m.deactivated_at IS NULL)
+    AND (p_agent IS NULL
+         OR EXISTS (SELECT 1 FROM app.agents a WHERE a.id = p_agent AND a.organization_id = ctx.org))
+    -- Mutable kinds (mirrors NOTICE_KINDS[kind].mutable): only these consult the person's mutes.
+    AND NOT (p_kind = ANY (ARRAY['agent.notice', 'automation.run_failed', 'automation.paused', 'automation.budget_hit',
+                                 'automation.model_refused', 'automation.done', 'task.finished', 'task.stopped',
+                                 'system.agent_chat_opened', 'follow_up.due']::text[])
+             AND EXISTS (SELECT 1 FROM app.notice_mutes nm
+                          WHERE nm.organization_id = ctx.org AND nm.user_id = p_user AND nm.kind = p_kind))
+  ON CONFLICT (organization_id, user_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
+  RETURNING n.id, n.silent
+$fn$;
+REVOKE ALL ON FUNCTION app.insert_notice(uuid, text, text, uuid, text, uuid, text, text, text, uuid, uuid, text)
+  FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.insert_notice(uuid, text, text, uuid, text, uuid, text, text, text, uuid, uuid, text)
+  TO ocw_app;
+
+-- A snoozed notice comes back at its time (D-07): the `notice.unsnooze` job (payload `{organizationId, noticeId}`,
+-- user-less) reopens it, unseen, only when it is still snoozed and its time has come, within the caller's tenant; any
+-- other state or a later snooze (the person moved it again) is a no-op, so a stale or repeated job changes nothing.
+-- Returns the owner (for the realtime event on their stream), nothing else.
+CREATE OR REPLACE FUNCTION app.unsnooze_notice(p_notice uuid)
+RETURNS TABLE (user_id uuid)
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  UPDATE app.notices n
+     SET state = 'open', snoozed_until = NULL, seen_at = NULL, updated_at = now()
+   WHERE n.id = p_notice
+     AND n.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+     AND n.state = 'snoozed' AND n.snoozed_until <= now()
+  RETURNING n.user_id
+$fn$;
+REVOKE ALL ON FUNCTION app.unsnooze_notice(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.unsnooze_notice(uuid) TO ocw_app;
+
+-- The people whose daily summary is due (D-08, D-33; the `notice.digest` sweep every 15 minutes), across organizations
+-- like `due_automations`: digest on, an active member, the local time (their zone, UTC when unset or unknown to this
+-- server, so one bad row never fails the sweep) at or past their digest time, and no summary recorded for today's local
+-- date yet (`last_digest_on`). Ids and the local date only (the idempotency key `digest:<date>`); the oldest summaries
+-- first, so a full page never starves anyone. At least one row, at most 1000.
+CREATE OR REPLACE FUNCTION app.due_notice_digests(p_limit integer)
+RETURNS TABLE (organization_id uuid, user_id uuid, local_date date)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT d.organization_id, d.user_id, d.local_now::date
+  FROM (
+    SELECT pp.organization_id, pp.user_id, pp.digest_time, pp.last_digest_on,
+           now() AT TIME ZONE coalesce(tz.name, 'UTC') AS local_now
+    FROM app.person_preferences pp
+    JOIN app.org_members m
+      ON m.organization_id = pp.organization_id AND m.user_id = pp.user_id AND m.deactivated_at IS NULL
+    LEFT JOIN pg_catalog.pg_timezone_names tz ON tz.name = pp.time_zone
+    WHERE pp.digest_enabled
+  ) d
+  WHERE to_char(d.local_now, 'HH24:MI') >= d.digest_time
+    AND (d.last_digest_on IS NULL OR d.last_digest_on < d.local_now::date)
+  ORDER BY d.last_digest_on NULLS FIRST, d.organization_id, d.user_id
+  LIMIT least(greatest(p_limit, 1), 1000)
+$fn$;
+REVOKE ALL ON FUNCTION app.due_notice_digests(integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.due_notice_digests(integer) TO ocw_app;
+
+-- Done notices are kept 30 days (D-07; the daily `notice.purge` job), across organizations: deletes at most `p_limit`
+-- of them (at least one, at most 1000; the oldest first) and returns how many, so the job repeats while a page is full.
+-- Open, seen and snoozed notices are never purged.
+CREATE OR REPLACE FUNCTION app.purge_done_notices(p_limit integer)
+RETURNS integer
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  WITH gone AS (
+    DELETE FROM app.notices n
+     WHERE n.id IN (SELECT d.id FROM app.notices d
+                     WHERE d.state = 'done' AND d.done_at < now() - interval '30 days'
+                     ORDER BY d.done_at, d.id
+                     LIMIT least(greatest(p_limit, 1), 1000))
+    RETURNING 1)
+  SELECT count(*)::integer FROM gone
+$fn$;
+REVOKE ALL ON FUNCTION app.purge_done_notices(integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.purge_done_notices(integer) TO ocw_app;
