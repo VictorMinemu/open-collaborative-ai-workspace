@@ -114,7 +114,8 @@ export interface AgentMention {
    * Phase 07.23 (D-07, R8): where the delivered turn came from, recorded on its `agent_turns` row and on every post of
    * that turn: the kind and the stable id of its source (the automation, the consult chain, the bot work session, the
    * task). Set only by agent-channel's delivery code, from server state (ledger rows), never from message text; chat
-   * never sets it. Absent = a person's turn, derived from `trigger` (`mention` or `reply_mode`, no ref).
+   * sets it only for a person's answer to a question card (Phase 07.24 D-12: `question_answer`, ref = the question,
+   * from the question row). Absent = a person's turn, derived from `trigger` (`mention` or `reply_mode`, no ref).
    */
   origin?: { kind: TurnOriginKind; ref: string | null };
   /**

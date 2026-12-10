@@ -11,6 +11,9 @@ import {
   type AgentCardTaskLink,
   EventTypes,
   type Message,
+  type PostMessageRequest,
+  QuestionAnswerRequest,
+  QuestionAnswerResponse,
   type QuestionView,
 } from "@ocw/contracts";
 import { conversations, messageCardFollows, messageCards, messages, type Tx, tenantOf } from "@ocw/db";
@@ -25,14 +28,15 @@ import type {
   LinkedCardInfo,
   PlatformCardInput,
 } from "../../lib/chat-agent-bridge";
-import { badRequest, conflict, forbidden, gone, notFound } from "../../lib/errors";
-import { channelResource, type PermissionService } from "../organization";
+import { badRequest, conflict, forbidden, gone, HttpError, notFound } from "../../lib/errors";
+import { type ChannelFacts, channelResource, type PermissionService } from "../organization";
 import { authorOf, type Directory, loadDirectory } from "./directory";
 import type { ChatRouteCtx } from "./index";
 import { type ResolveMentionOptions, resolveMentions } from "./mentions";
 import { AGENT_POSTABLE_KINDS } from "./readable-kinds";
 import {
   type ChatDeps,
+  type ConversationRow,
   channelFacts,
   convTopic,
   iso,
@@ -692,12 +696,50 @@ export async function mirrorCardClosed(
 const CARD_NOT_FOUND = "Card not found";
 
 /**
+ * Phase 07.24 (D-12, D-35): what makes a person's post the answer to a question card: the question (structural, never
+ * a text prefix), the bot that asked (the only one woken) and whether the question was asked after outside content
+ * (the answer turn then starts tainted).
+ */
+export interface QuestionAnswerPost {
+  questionId: string;
+  agentId: string;
+  question: string;
+  outsideContent: boolean;
+}
+
+/**
+ * A person's post in a conversation already proved readable for them (chat/index.ts `postHumanMessageWith`): the
+ * message route's body, plus, for an answer, its question reference, its origin and its one delivery.
+ */
+export type PostHumanMessageWith = (
+  req: FastifyRequest,
+  tx: Tx,
+  conv: ConversationRow,
+  facts: ChannelFacts,
+  body: PostMessageRequest,
+  answer?: QuestionAnswerPost,
+) => Promise<Message>;
+
+/** The answer route's refusals, each with its fixed sentence (UI-SPEC § 5 "Question errors"). */
+const ANSWER_REFUSALS: Readonly<Record<string, string>> = {
+  question_not_found: CARD_NOT_FOUND,
+  not_asked: "Only the person asked can answer this question",
+  question_already_answered: "Already answered",
+  question_expired: "This question expired.",
+  option_out_of_range: "That is not one of the question's options",
+  other_not_allowed: "This question takes one of its options only",
+};
+
+/**
  * Human card routes under `/api/v1` (P-11): follow / unfollow and the single decision. Every route reads the card's
  * conversation through the readable set first (hidden = missing = 404, also for a tombstoned message); nobody but the
  * posting agent ever edits a card. Also wires the resolver behind `withCards`.
  */
-export function registerCardActionRoutes(app: App, ctx: ChatRouteCtx): void {
-  const { core, deps, access, perms } = ctx;
+export function registerCardActionRoutes(
+  app: App,
+  ctx: ChatRouteCtx & { postHumanMessageWith: PostHumanMessageWith },
+): void {
+  const { core, deps, access, perms, postHumanMessageWith } = ctx;
   decider = perms;
   bridge = core.chatAgent;
   const tags = ["chat"];
@@ -832,6 +874,71 @@ export function registerCardActionRoutes(app: App, ctx: ChatRouteCtx): void {
     if (!shown?.card) throw new Error("skipped card missing");
     return shown.card;
   }
+
+  /**
+   * Phase 07.24 (D-11, D-12): the answer to a question card. The caller reads the card's conversation (404, also for
+   * another organization's card), the card is a platform question card (409 `card_not_answerable`), the conversation is
+   * live (410); agent-channel's provider records the one answer under the question's row lock (403 `not_asked` for
+   * anyone but the asked person, 409 `question_already_answered`, 409 `question_expired`, 400 for an option or an
+   * "Other…" the question does not take). Then, in this transaction: the answer is posted as the person's own message
+   * in the card's place (the chosen label, or their words), carrying the question structurally, and delivered to the
+   * asking bot only, as their turn; the question points at it, the card reads answered for every reader and
+   * `agent.question.answer` is audited with ids only.
+   */
+  app.post(
+    "/cards/:messageId/answer",
+    {
+      ...user,
+      schema: {
+        tags,
+        params: AgentCardParams,
+        body: QuestionAnswerRequest,
+        response: { 200: QuestionAnswerResponse },
+      },
+    },
+    async (req) =>
+      core.db.withTenant(tenant(req), async (tx) => {
+        const userId = authOf(req).userId;
+        const { card, conv, facts } = await readableCard(req, tx, req.params.messageId);
+        const provider = bridge?.questionCards();
+        if (!card.platformOwned || card.kind !== "question" || !provider) {
+          throw conflict("This card has nothing to answer", "card_not_answerable");
+        }
+        if (conv.archivedAt) throw gone("This conversation is archived", "channel_archived");
+        const claim = await provider.answer(tx, {
+          cardMessageId: card.messageId,
+          viewerId: userId,
+          request: req.body,
+        });
+        if (!claim.ok) {
+          throw new HttpError(claim.status, claim.code, ANSWER_REFUSALS[claim.code] ?? CARD_NOT_FOUND);
+        }
+        markDecided(req);
+        const text = claim.label ?? ("other" in req.body ? req.body.other : "");
+        const posted = await postHumanMessageWith(
+          req,
+          tx,
+          conv,
+          facts,
+          {
+            body: text,
+            // Mentions are resolved from the text by the post path, as for any message.
+            mentions: [],
+            ...(claim.threadRootMessageId ? { threadRootId: claim.threadRootMessageId } : {}),
+          },
+          {
+            questionId: claim.questionId,
+            agentId: claim.agentId,
+            question: claim.question,
+            outsideContent: claim.outsideContent,
+          },
+        );
+        await provider.recordAnswer(tx, { questionId: claim.questionId, messageId: posted.id });
+        const view = (await provider.linkOf(tx, [card.messageId], userId)).get(card.messageId);
+        if (!view) throw new Error("answered question missing");
+        return { question: view, messageId: posted.id };
+      }),
+  );
 
   /**
    * One decision per card, decided by the server (the client only says approved or denied): the caller reads the

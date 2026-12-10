@@ -942,9 +942,15 @@ export interface PostInput {
   onInserted?: ((tx: Tx, messageId: string) => Promise<void>) | undefined;
   /**
    * Phase 07.23 (D-07, R8; agents only): what made the bot post this message, written once on the new row
-   * (`origin_kind`, `origin_ref`, `turn_event_id`) and carried by `message.created` as `{ kind, refId }`.
+   * (`origin_kind`, `origin_ref`, `turn_event_id`) and carried by `message.created` as `{ kind, refId }`. Phase 07.24
+   * (D-12): also a person's answer to a question card (`question_answer`, the question's id, no turn).
    */
   origin?: { kind: TurnOriginKind; refId: string | null; turnEventId: string | null } | undefined;
+  /**
+   * Phase 07.24 (D-11, D-12; people only): the question card this message answers, stored once on the new row
+   * (`answers_question_id`, unique: a question never gets a second answer message). Set only by the answer route.
+   */
+  answersQuestionId?: string | undefined;
 }
 
 export interface PostResult {
@@ -1023,6 +1029,7 @@ export async function postMessage(
             turnEventId: input.origin.turnEventId,
           }
         : {}),
+      ...(input.answersQuestionId ? { answersQuestionId: input.answersQuestionId } : {}),
     })
     .returning();
   if (!row) throw new Error("message insert returned no row");

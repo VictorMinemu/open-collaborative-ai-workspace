@@ -419,6 +419,35 @@ export function createQuestionCards(core: Core): QuestionCards {
         .returning({ id: agentQuestions.id });
       if (!linked) throw new Error("recordAnswer: the question has no claimed answer to link");
       await updateQuestionCard(tx, core, questionId);
+      const [row] = await tx
+        .select({
+          agentId: agentQuestions.agentId,
+          conversationId: agentQuestions.conversationId,
+          answeredBy: agentQuestions.answeredBy,
+          answerOption: agentQuestions.answerOption,
+        })
+        .from(agentQuestions)
+        .where(eq(agentQuestions.id, questionId))
+        .limit(1);
+      if (!row) throw new Error("recordAnswer: the question vanished");
+      // D-12: ids and how it was answered only, never the label or the person's words.
+      await core.audit.record(tx, {
+        action: "agent.question.answer",
+        actorKind: "user",
+        actorId: row.answeredBy,
+        userId: row.answeredBy,
+        agentId: row.agentId,
+        resourceType: "agent_question",
+        resourceId: questionId,
+        result: "success",
+        metadata: answerAuditMetadata({
+          questionId,
+          agentId: row.agentId,
+          conversationId: row.conversationId,
+          messageId,
+          answer: row.answerOption === null ? "other" : "option",
+        }),
+      });
     },
 
     async pendingFor(tx, viewerId, { limit }): Promise<PendingQuestion[]> {

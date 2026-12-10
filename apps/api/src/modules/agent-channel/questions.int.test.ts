@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { ASK_FLAGS, ASK_LIMITS, ASK_SENTENCES, type AskRefusal, BUILTIN_TOOLS } from "@ocw/contracts";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
-import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
+import { codeOf, type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
 
 /**
  * 07.24-08 (AGS2-03; D-10, D-11, D-12, D-31, D-35; T-0724-08-*): `POST /agent-channel/v1/questions` (`ocw_ask`) and the
@@ -275,5 +275,148 @@ describe("a question in a group DM reads the same for every reader, with buttons
     expect(forSam.question).toMatchObject({ state: "pending", askedUserId: s.samId, canAnswer: true });
     expect(forAlex.question).toMatchObject({ state: "pending", askedUserId: s.samId, canAnswer: false });
     expect({ ...forAlex.question, canAnswer: true }).toEqual(forSam.question);
+  });
+});
+
+// ================================================================ Task 2
+
+/** `who` answers the question card `cardMessageId`. */
+const answer = (who: TestClient, cardMessageId: string, body: Json) =>
+  who.request("POST", `/api/v1/cards/${cardMessageId}/answer`, body) as Promise<Res>;
+
+const answerMessages = async (questionId: string) =>
+  (await s.su.query("select id from app.messages where answers_question_id = $1", [questionId]))
+    .rows as Json[];
+
+describe("Sam answers; the answer is Sam's message and Nova's next turn (D-11, D-12)", () => {
+  let ev: Json;
+  let asked: Json;
+  let messageId: string;
+
+  it("Sam answers option 2: his message with the structural reference, the card answered, one turn for Nova", async () => {
+    ev = await turnIn(s.sam, novaDm, novaId);
+    asked = await askOk(ev);
+    const res = await ok(answer(s.sam, asked.cardMessageId, { option: 1 }));
+    messageId = res.messageId as string;
+    expect(res.question).toMatchObject({
+      id: asked.questionId,
+      state: "answered",
+      answer: { option: 1, label: "Pro", messageId },
+      answeredBy: s.samId,
+      answeredAt: expect.any(String),
+      canAnswer: false,
+    });
+
+    expect(await messageRow(messageId)).toMatchObject({
+      conversation_id: novaDm,
+      author_kind: "user",
+      author_id: s.samId,
+      body: "Pro",
+      thread_id: null,
+      origin_kind: "question_answer",
+      origin_ref: asked.questionId,
+      turn_event_id: null,
+      answers_question_id: asked.questionId,
+    });
+    expect(await questionRow(asked.questionId)).toMatchObject({
+      answered_by: s.samId,
+      answer_option: 1,
+      answer_message_id: messageId,
+      expired_at: null,
+    });
+
+    const delivered = await mentionsOf(messageId);
+    expect(delivered).toHaveLength(1);
+    const turn = delivered[0] as Json;
+    expect(turn.agent.id).toBe(novaId);
+    expect(turn.answersQuestion).toEqual({ questionId: asked.questionId, question: QUESTION });
+    expect(turn.message).toMatchObject({ id: messageId, text: "Pro", author: { kind: "user", id: s.samId } });
+    expect(turn.message.mentions).toEqual([]);
+    expect(await turnRow(turn.eventId)).toMatchObject({
+      user_id: s.samId,
+      origin_kind: "question_answer",
+      origin_ref: asked.questionId,
+      tainted: false,
+    });
+  });
+
+  it("the card reads answered for Sam in the list and the single read", async () => {
+    for (const card of [
+      await cardInList(s.sam, novaDm, asked.cardMessageId),
+      await cardRead(s.sam, asked.cardMessageId),
+    ]) {
+      expect(card).toMatchObject({ status: "succeeded", statusLabel: "Answered" });
+      expect(card.notices).toEqual([{ tone: "neutral", text: "Sam Lee answered «Pro»" }]);
+      expect(card.question).toMatchObject({
+        state: "answered",
+        answer: { option: 1, label: "Pro", messageId },
+        answeredBy: s.samId,
+        canAnswer: false,
+      });
+    }
+  });
+
+  it("a second answer → 409 question_already_answered, no second message, no second turn", async () => {
+    const again = await answer(s.sam, asked.cardMessageId, { option: 0 });
+    expect(again.status).toBe(409);
+    expect(codeOf(again)).toBe("question_already_answered");
+    expect(await answerMessages(asked.questionId)).toHaveLength(1);
+    expect((await questionRow(asked.questionId))?.answer_option).toBe(1);
+  });
+
+  it("an option that does not exist → 400, nothing recorded", async () => {
+    const fresh = await askOk(await turnIn(s.sam, novaDm, novaId), { question: "Which day?" });
+    const bad = await answer(s.sam, fresh.cardMessageId, { option: 5 });
+    expect(bad.status).toBe(400);
+    expect(codeOf(bad)).toBe("option_out_of_range");
+    const other = await answer(s.sam, fresh.cardMessageId, { other: "Friday" });
+    expect(other.status).toBe(400);
+    expect(codeOf(other)).toBe("other_not_allowed");
+    expect((await questionRow(fresh.questionId))?.answered_at).toBeNull();
+    expect(await answerMessages(fresh.questionId)).toHaveLength(0);
+  });
+
+  it("an Other… answer posts Sam's own words as his message, with no option", async () => {
+    const otherEv = await turnIn(s.sam, novaDm, novaId);
+    const q = await askOk(otherEv, {
+      question: "Which venue?",
+      options: ["Hall A", "Hall B"],
+      allowOther: true,
+    });
+    const res = await ok(answer(s.sam, q.cardMessageId, { other: "Neither" }));
+    expect(res.question.answer).toEqual({ option: null, label: null, messageId: res.messageId });
+    expect(await messageRow(res.messageId as string)).toMatchObject({
+      author_id: s.samId,
+      body: "Neither",
+      origin_kind: "question_answer",
+      answers_question_id: q.questionId,
+    });
+    expect(await mentionsOf(res.messageId as string, novaId)).toHaveLength(1);
+    expect((await cardRead(s.sam, q.cardMessageId)).notices).toEqual([
+      { tone: "neutral", text: "Sam Lee answered." },
+    ]);
+  });
+});
+
+describe("D-35: a question asked after outside content gives a tainted answer turn; a clean one a clean turn", () => {
+  it("tainted → tainted", async () => {
+    const ev = await turnIn(s.sam, novaDm, novaId);
+    await s.su.query("update app.agent_turns set tainted = true where event_id = $1", [ev.eventId]);
+    const q = await askOk(ev, { question: "Pay the supplier invoice?", options: ["Yes", "No"] });
+    const res = await ok(answer(s.sam, q.cardMessageId, { option: 0 }));
+    const turn = await deliveredFor(res.messageId as string, novaId);
+    expect(turn.turn.tainted).toBe(true);
+    expect(await turnRow(turn.eventId)).toMatchObject({ tainted: true, origin_kind: "question_answer" });
+    // D-31: the tainted answer turn may ask again.
+    expect(turn.turn.tools).toContain(ASK);
+  });
+
+  it("clean → clean", async () => {
+    const ev = await turnIn(s.sam, novaDm, novaId);
+    const q = await askOk(ev, { question: "Book the venue?", options: ["Yes", "No"] });
+    const res = await ok(answer(s.sam, q.cardMessageId, { option: 0 }));
+    const turn = await deliveredFor(res.messageId as string, novaId);
+    expect(turn.turn.tainted).toBeUndefined();
+    expect((await turnRow(turn.eventId)).tainted).toBe(false);
   });
 });
