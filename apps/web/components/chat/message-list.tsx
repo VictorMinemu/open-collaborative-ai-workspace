@@ -1,6 +1,6 @@
 "use client";
 
-import type { Attachment, Message, MessageAuthor } from "@ocw/contracts";
+import type { Attachment, Message, MessageAuthor, OriginsResponse } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, Bookmark, Pin, RotateCw, Trash2 } from "lucide-react";
 import { Fragment, memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -283,8 +283,11 @@ interface RowProps {
    * the inline editor after all (an override that first has to ask whether the message is a board card).
    */
   onEdit?: EditOverride | null | undefined;
-  /** 07.23 (§ 5.6): the origin name the batched lookup gave a message that arrived live (null = kind only). */
-  originName?: string | null | undefined;
+  /**
+   * 07.23 (§ 5.6): what the batched lookup gave a message that arrived live: its origin name (null = kind only) and
+   * (07.23-33) an automation's trigger, which no realtime frame carries ("From scheduled task", not "From automation").
+   */
+  originLookup?: OriginsResponse["origins"][string] | undefined;
   /** The permalink of the task card a task-started message came from, when this list holds it. */
   taskHref?: string | null | undefined;
 }
@@ -309,7 +312,7 @@ const MessageRow = memo(function MessageRow({
   linkFor,
   onMarkUnread,
   onEdit: editOverride,
-  originName,
+  originLookup,
   taskHref,
 }: RowProps) {
   const author = message.author ?? {
@@ -543,8 +546,14 @@ const MessageRow = memo(function MessageRow({
         ) : isBot && message.origin && !message.card?.platformOwned ? (
           <OriginChip
             origin={
-              message.origin.name === undefined && originName !== undefined
-                ? { ...message.origin, name: originName }
+              message.origin.name === undefined && originLookup !== undefined
+                ? {
+                    ...message.origin,
+                    ...(message.origin.trigger === undefined && originLookup.trigger
+                      ? { trigger: originLookup.trigger }
+                      : {}),
+                    name: originLookup.name,
+                  }
                 : message.origin
             }
             taskHref={taskHref}
@@ -928,7 +937,7 @@ export function MessageList({
         linkFor={linkFor}
         onMarkUnread={onMarkUnread}
         onEdit={editorOf(m)}
-        originName={origins.data?.[m.id]?.name}
+        originLookup={origins.data?.[m.id]}
         taskHref={taskHrefOf(m)}
       />,
     );

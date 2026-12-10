@@ -327,4 +327,20 @@ describe("the message list shows the chip in the consult chip's place (§ 5.6)",
     );
     expect(text(denied ?? "")).toBe("From an automation");
   });
+
+  it("07.23-33: a live message from a scheduled task says so once the lookup answers, named or not", () => {
+    const live = message({ origin: { kind: "automation", refId: AUTOMATION } });
+    const named = chip(
+      list([live], (qc) =>
+        qc.setQueryData(agentKeys.origins([M1]), { [M1]: { name: "Morning summary", trigger: "schedule" } }),
+      ),
+    );
+    expect(text(named ?? "")).toBe("From scheduled task «Morning summary»");
+    const kindOnly = chip(
+      list([live], (qc) =>
+        qc.setQueryData(agentKeys.origins([M1]), { [M1]: { name: null, trigger: "schedule" } }),
+      ),
+    );
+    expect(text(kindOnly ?? "")).toBe("From a scheduled task");
+  });
 });

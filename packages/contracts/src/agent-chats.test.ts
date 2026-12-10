@@ -320,6 +320,25 @@ describe("agent chat DTOs (07.23 R3, R15, R16)", () => {
     });
   });
 
+  it("07.23-33: an origin lookup carries an automation's kind-level trigger, so a live chip says how it ran", () => {
+    expect(
+      OriginsResponse.parse({
+        origins: {
+          [A]: { name: "Morning summary", trigger: "schedule" },
+          [B]: { name: null, trigger: "mail" },
+        },
+      }),
+    ).toEqual({
+      origins: {
+        [A]: { name: "Morning summary", trigger: "schedule" },
+        [B]: { name: null, trigger: "mail" },
+      },
+    });
+    expect(OriginsResponse.safeParse({ origins: { [A]: { name: null, trigger: "cron" } } }).success).toBe(
+      false,
+    );
+  });
+
   it("answers a stop", () => {
     expect(AgentTurnStopResponse.parse({ stopped: true, alreadyStopped: false })).toEqual({
       stopped: true,

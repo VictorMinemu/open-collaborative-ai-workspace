@@ -375,18 +375,19 @@ describe("GET /api/v1/origins: a live message's chip gets its name with one smal
     );
     expect(body).toEqual({
       origins: {
-        [made.automationReply]: { name: "Morning summary" },
+        // 07.23-33: with the kind-level trigger, so a live chip says "From scheduled task".
+        [made.automationReply]: { name: "Morning summary", trigger: "schedule" },
         [made.channelTaskReply]: { name: "Sort the backlog by impact" },
         [made.consultReply]: { name: null },
       },
     });
   });
 
-  it("as Sam: the automation's name is withheld (null); his own DM task is named", async () => {
+  it("as Sam: the automation's name is withheld (null), its kind-level trigger kept; his own DM task is named", async () => {
     const body = await ok(origins(s.sam, [made.automationReply, made.dmTaskReply]));
     expect(body).toEqual({
       origins: {
-        [made.automationReply]: { name: null },
+        [made.automationReply]: { name: null, trigger: "schedule" },
         [made.dmTaskReply]: { name: "Draft the onboarding checklist" },
       },
     });
@@ -394,7 +395,7 @@ describe("GET /api/v1/origins: a live message's chip gets its name with one smal
 
   it("repeated ids collapse; more than 50 distinct ids, none or a malformed one is a 400", async () => {
     expect(await ok(origins(s.victor, [made.automationReply, made.automationReply]))).toEqual({
-      origins: { [made.automationReply]: { name: "Morning summary" } },
+      origins: { [made.automationReply]: { name: "Morning summary", trigger: "schedule" } },
     });
     const many = Array.from({ length: 51 }, () => randomUUID());
     expect((await origins(s.victor, many)).status).toBe(400);

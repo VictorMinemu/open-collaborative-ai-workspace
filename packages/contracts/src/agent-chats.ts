@@ -1,7 +1,14 @@
 import { z } from "zod";
 import { AgentStatus } from "./agent";
 import { AgentColor } from "./agent-colors";
-import { EMPTY_MESSAGE_ISSUE, hasMessageContent, Message, MessageBody, PostMessageFields } from "./chat";
+import {
+  EMPTY_MESSAGE_ISSUE,
+  hasMessageContent,
+  Message,
+  MessageBody,
+  MessageOrigin,
+  PostMessageFields,
+} from "./chat";
 import { Id, IsoDateTime } from "./common";
 
 export { AGENT_COLOR_LABELS, AGENT_COLORS, AgentColor, defaultAgentColor } from "./agent-colors";
@@ -278,10 +285,12 @@ export type OriginsQuery = z.infer<typeof OriginsQuery>;
 
 /**
  * The origin name per message id, decided for the viewer by the resolver: `name` only when the viewer reads the source
- * (the automation, task or session); null otherwise, so the chip shows the kind only (D-07).
+ * (the automation, task or session); null otherwise, so the chip shows the kind only (D-07). 07.23-33: plus how an
+ * automation ran (`trigger`, kind-level like on REST), which a live frame does not carry, so a live chip says "From
+ * scheduled task" rather than "From automation".
  */
 export const OriginsResponse = z.object({
-  origins: z.record(Id, z.object({ name: z.string().nullable() })),
+  origins: z.record(Id, z.object({ name: z.string().nullable(), trigger: MessageOrigin.shape.trigger })),
 });
 export type OriginsResponse = z.infer<typeof OriginsResponse>;
 
