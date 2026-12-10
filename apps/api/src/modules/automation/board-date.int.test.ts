@@ -868,13 +868,13 @@ describe("target options list date fields; a personal agent's date proposal is d
 
     // Org B's personal agent proposing on org A's board reads the same as an unreadable board.
     const eve = await ok(s.eve.request("POST", "/api/v1/agents/personal", { name: "Wren" }) as Promise<Res>);
-    const ev = await s.turnOf(s.eve, eve.dmId as string, eve.agent.id as string);
+    // Org A's cell never carries org B's turns: the turn as the entry point reads it (the refusal reads no message).
     const eveTurn = {
-      eventId: ev.eventId as string,
+      eventId: randomUUID(),
       agentId: eve.agent.id as string,
       userId: s.eveId,
       conversationId: eve.dmId as string,
-      messageId: ev.message.id as string,
+      messageId: randomUUID(),
     };
     expect(await proposeAs(eveTurn, dateProposal(board.id), s.orgB, s.eveId)).toMatchObject({
       ok: false,

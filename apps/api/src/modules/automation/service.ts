@@ -1652,8 +1652,6 @@ export function createAutomationService(
       if (!(await canCreate(perms, tx, actor))) throw notAllowed();
       const bot = (await usableBots(tx, perms, actor.userId)).find((b) => b.id === agentId);
       if (!bot) throw new HttpError(404, "not_found", "Bot not found");
-      // A personal bot delivers only to its owner's DM (P-08): no conversation to offer.
-      if (bot.personal) return { conversations: [] };
       const ids = await access.readableIds(tx, actor.userId, { kinds: ["channel"] });
       if (ids.length === 0) return { conversations: [] };
       const convs = await tx
@@ -1662,6 +1660,26 @@ export function createAutomationService(
         .where(inArray(conversations.id, ids))
         .orderBy(asc(conversations.name), asc(conversations.id));
       const boardIds = convs.filter((c) => c.layout === "board").map((c) => c.id);
+      // 07.24-30 (D-17): each board's template date fields, for "N days before a date".
+      const dateFields = await boardDateFields(tx, boardIds);
+      // A personal bot delivers only to its owner's DM (P-08); a board its owner reads is offered only as a date
+      // source (D-34): live boards with date fields, never disabled (nothing is posted there), no columns.
+      if (bot.personal) {
+        return {
+          conversations: convs
+            .filter(
+              (c) => c.layout === "board" && c.archivedAt === null && (dateFields.get(c.id)?.length ?? 0) > 0,
+            )
+            .map((c) => ({
+              conversationId: c.id,
+              name: c.name ?? "",
+              layout: c.layout,
+              disabledReason: null,
+              columns: [],
+              dateFields: dateFields.get(c.id) ?? [],
+            })),
+        };
+      }
       const columns =
         boardIds.length === 0
           ? []
@@ -1685,6 +1703,7 @@ export function createAutomationService(
           columns: columns
             .filter((c) => c.conversationId === conv.id)
             .map(({ id, name, category }) => ({ id, name, category })),
+          ...((dateFields.get(conv.id)?.length ?? 0) > 0 ? { dateFields: dateFields.get(conv.id) } : {}),
         });
       }
       return { conversations: out };

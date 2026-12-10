@@ -37,10 +37,12 @@ import type { Core } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
 import { conflict, HttpError } from "../../lib/errors";
 import type { ApplyResult, ApprovalKind, ApprovalRow, ApprovalService, HashAtom } from "../approval";
+import { createConversationAccess } from "../chat";
 import type { PermissionService } from "../organization";
 import { canCreate, decideTarget, dmTargetLabel, type TargetCode } from "./access";
 import { firstRunAt, storedSchedule, validateSchedule } from "./schedule";
 import type { AutomationService } from "./service";
+import { boardDateFields } from "./targets";
 
 /**
  * Natural-language automations (07.6-12; AUTO-03, D-02, D-03, D-07, UI-SPEC Surface 5 and R5). A bot proposes with
@@ -119,7 +121,10 @@ export type ProposalRefusal =
   | "reminder_cap"
   | "once_too_soon"
   | "once_too_far"
-  | "ends_before_first_run";
+  | "ends_before_first_run"
+  // 07.24-30 (D-17): "N days before a date" needs a board the person reads and one of its template date fields.
+  | "board_not_readable"
+  | "board_date_field_unknown";
 
 /** The model-facing sentences (UI-SPEC § Copy › Natural-language card, model-facing tool results). */
 export const proposalSentences = {
@@ -411,7 +416,14 @@ export function automationCreateKind(deps: {
   async function mayDecide(tx: Tx, userId: string, d: DraftRow, row: ApprovalRow): Promise<boolean> {
     if (userId !== d.runAsUserId || userId !== row.requestedForUserId) return false;
     if (!(await canCreate(perms, tx, { userId }))) return false;
-    return (await decideTarget(tx, perms, { agentId: d.agentId, userId, target: draftTarget(d) })).ok;
+    return (
+      await decideTarget(tx, perms, {
+        agentId: d.agentId,
+        userId,
+        target: draftTarget(d),
+        boardDateSource: d.scheduleKind === "board_date",
+      })
+    ).ok;
   }
   return {
     kind: AUTOMATION_CREATE_KIND,
@@ -763,7 +775,24 @@ async function proposeAutomation(
   if (reminder && target.kind !== "dm" && target.kind !== "board") {
     return refuse("reminder_not_allowed", REMINDER_TOOL_SENTENCES.target_refused);
   }
-  const decided = await decideTarget(tx, perms, { agentId: turn.agentId, userId: human, target });
+  // 07.24-30 (D-17, D-34): the board of a date trigger must be one the person reads (a missing or another
+  // organization's board reads the same) and the field one of its template's date fields, before the bot is decided.
+  if (timing.scheduleKind === "board_date" && target.kind === "board") {
+    const boardId = target.conversationId;
+    if (!(await createConversationAccess(core).isReadable(tx, human, boardId, { kinds: ["channel"] }))) {
+      return refuse("board_not_readable", REMINDER_TOOL_SENTENCES.board_not_readable);
+    }
+    const fields = (await boardDateFields(tx, [boardId])).get(boardId) ?? [];
+    if (!fields.some((f) => f.key === timing.boardDateField)) {
+      return refuse("board_date_field_unknown", REMINDER_TOOL_SENTENCES.board_date_field_unknown);
+    }
+  }
+  const decided = await decideTarget(tx, perms, {
+    agentId: turn.agentId,
+    userId: human,
+    target,
+    boardDateSource: timing.scheduleKind === "board_date",
+  });
   if (!decided.ok) {
     const code: TargetCode = decided.code;
     if (code === "agent_unavailable" || code === "bot_not_readable") {
