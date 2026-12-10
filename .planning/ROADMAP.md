@@ -2276,14 +2276,14 @@ Plans:
 - [x] 07.24-24-PLAN.md — W4: automation notices (failed, missed, paused, budget, model refused, done) (evidence: `07.24-24-SUMMARY.md`, merged `90c8bf36c`)
 - [x] 07.24-25-PLAN.md — W4: reminder action, drafts and caps (evidence: `07.24-25-SUMMARY.md`, merged `f079ef642`)
 - [x] 07.24-26-PLAN.md — W4: model in the cell (extra models, switch before dispatch, proof m2; spike branch) (evidence: `07.24-26-SUMMARY.md`, merged `b1036e0e1`)
-- [ ] 07.24-27-PLAN.md — W5: web decisions per kind, item states, race
-- [ ] 07.24-28-PLAN.md — W5: web Needs you on chat rows and the Agent nav dot
-- [ ] 07.24-29-PLAN.md — W5: notices: mutes, preferences, daily digest, purge
-- [ ] 07.24-30-PLAN.md — W5: "N days before a date" on a board
+- [x] 07.24-27-PLAN.md — W5: web decisions per kind, item states, race (evidence: `07.24-27-SUMMARY.md`, merged `f5be5573d`)
+- [x] 07.24-28-PLAN.md — W5: web Needs you on chat rows and the Agent nav dot (evidence: `07.24-28-SUMMARY.md`, merged `f4276063b`)
+- [x] 07.24-29-PLAN.md — W5: notices: mutes, preferences, daily digest, purge (evidence: `07.24-29-SUMMARY.md`, merged `80e118d06`)
+- [x] 07.24-30-PLAN.md — W5: "N days before a date" on a board (evidence: `07.24-30-SUMMARY.md`, merged `8e357fb60`)
 - [ ] 07.24-31-PLAN.md — W6: reminder tools API and the person's zone in turns
 - [ ] 07.24-32-PLAN.md — W6: web question card in chats and Approvals
-- [ ] 07.24-33-PLAN.md — W5: web Notices page and entry
-- [ ] 07.24-34-PLAN.md — W5: web form Action, Once/Repeats, Ends on; Ended group
+- [x] 07.24-33-PLAN.md — W5: web Notices page and entry (evidence: `07.24-33-SUMMARY.md`, merged `b19feb230`)
+- [x] 07.24-34-PLAN.md — W5: web form Action, Once/Repeats, Ends on; Ended group (evidence: `07.24-34-SUMMARY.md`, merged `895ce6fee`)
 - [ ] 07.24-35-PLAN.md — W6: web Snooze menu, pick dialog, row menu (Mute)
 - [ ] 07.24-36-PLAN.md — W6: web notice toasts and the notice-driven OS popup
 - [ ] 07.24-37-PLAN.md — W6: web Scheduled page and entry
