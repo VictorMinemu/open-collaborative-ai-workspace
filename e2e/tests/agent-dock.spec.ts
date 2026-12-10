@@ -2,6 +2,8 @@ import { type APIRequestContext, expect, type Page, test } from "@playwright/tes
 import { expectNoSeriousA11y } from "../support/a11y";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
 import {
+  expectTyping,
+  freshTeamBot,
   heldTurn,
   installNotificationRecorder,
   keepTyping,
@@ -11,8 +13,9 @@ import {
   storedDock,
 } from "../support/agent-dock";
 import { agentReply, freshPersonalAgent } from "../support/agent-section";
+import { addBot, waitBotReady } from "../support/automations";
 import { cellToken } from "../support/cell-token";
-import { freshChannel, postAs } from "../support/chat";
+import { ALEX, freshChannel, messageRow, postAs } from "../support/chat";
 import { FakeCellPlugin } from "../support/fake-cell-plugin";
 import {
   captureReview,
@@ -491,6 +494,110 @@ test("review at 1440: the working dock beside a channel, the keyboard resize, th
   } finally {
     await s.context.close();
     await plugin.stop();
+    await sam.dispose();
+    await admin.dispose();
+  }
+});
+
+test("Stop in a channel: the member who @mentioned a held team bot stops it from the turn's typing line; another member never gets Stop", async ({
+  browser,
+}, info) => {
+  test.setTimeout(150_000);
+  const project = info.project.name;
+  const w = project === "mobile" ? "390" : "1440";
+  const token = cellToken();
+  test.skip(!token, "OCW_CELL_TOKEN is not configured");
+  const admin = await apiAs(ADMIN);
+  await ensureMember(admin, ALEX, "developer");
+  await ensureMember(admin, SAM, "developer");
+  const alex = await apiAs(ALEX);
+  const sam = await apiAs(SAM);
+  const bot = await freshTeamBot(admin, "Relay");
+  const plugin = new FakeCellPlugin({
+    apiUrl: API_URL,
+    token,
+    autoAck: true,
+    autoReply: true,
+    autoDone: true,
+    holdAgents: new Set([bot.id]),
+    afterStop: true,
+  });
+  await plugin.start();
+  await waitBotReady(admin, bot.id);
+  const ops = await freshChannel(admin, [alex, sam], "ops");
+  await addBot(admin, ops.id, bot.id);
+  // P asked; Q is a plain member (no moderation right in the channel).
+  const p = await openAs(browser, ALEX, project);
+  const q = await openAs(browser, SAM, project);
+  try {
+    const root = await postAs(alex, ops.id, `@${bot.username} summarise the incident for the postmortem`, {
+      mentions: [{ kind: "agent", id: bot.id }],
+    });
+    const turn = await heldTurn(plugin, bot.id, root.id);
+    const channelLine = (page: Page) =>
+      page.locator('[data-testid="typing-indicator"]:not([data-testid="thread-panel"] *)');
+    const threadLine = (page: Page) => page.getByTestId("thread-panel").getByTestId("typing-indicator");
+
+    // ---- The channel: the turn runs in the mention's thread, so the channel's line says so and offers no Stop
+    for (const { page } of [p, q]) {
+      await page.goto(`${BASE_URL}/chat/${ops.id}`);
+      await expect(messageRow(page, root.id)).toBeVisible();
+      await expectTyping(plugin, turn, channelLine(page), "Relay is replying in a thread");
+      await expect(channelLine(page).getByTestId("turn-stop")).toHaveCount(0);
+    }
+
+    // ---- The thread: P sees "Relay is typing… · Stop"; Q sees the same line without Stop
+    for (const { page } of [p, q]) {
+      await page.goto(`${BASE_URL}/chat/${ops.id}?thread=${root.id}`);
+      await expect(page.getByTestId("thread-panel")).toBeVisible();
+    }
+    const pLine = threadLine(p.page);
+    await expectTyping(plugin, turn, pLine, "Relay is typing…");
+    const stop = pLine.getByTestId("turn-stop");
+    await expect(stop).toHaveAccessibleName("Stop Relay");
+    await expect(stop).toHaveAttribute("data-event-id", turn.eventId);
+    await expectTyping(plugin, turn, threadLine(q.page), "Relay is typing…");
+    await expect(q.page.getByTestId("turn-stop")).toHaveCount(0);
+    // Touch targets: the 07.23 controls (the typing line's Stop); the thread's header predates this phase.
+    await checkScreen(
+      p.page,
+      '[data-testid="thread-panel"]',
+      '[data-testid="thread-panel"] [data-testid="typing-indicator"]',
+    );
+    await keepTyping(plugin, turn);
+    await captureReview(p.page, `0723-stop-channel-${w}`);
+
+    // ---- Stop: the line clears on both pages at once (well inside the 12 s typing TTL); P hears "Relay stopped."
+    await keepTyping(plugin, turn);
+    await expect(stop).toBeVisible();
+    await stop.click();
+    const stopped = pLine.getByTestId("turn-stopped");
+    await expect(stopped).toContainText("Stopped");
+    await expect(stopped).toContainText("Relay stopped.");
+    await expect(pLine).not.toContainText("Relay is typing", { timeout: 5_000 });
+    await expect(threadLine(q.page)).not.toContainText("Relay is typing", { timeout: 5_000 });
+    await expect(q.page.getByTestId("turn-stopped")).toHaveCount(0);
+
+    // ---- The run keeps going after the stop (the fake's probe): its tool call and its post are refused
+    await expect
+      .poll(() => plugin.stopProbes().find((x) => x.eventId === turn.eventId) ?? null, { timeout: 15_000 })
+      .not.toBeNull();
+    const probe = plugin.stopProbes().find((x) => x.eventId === turn.eventId);
+    expect(probe?.toolCall.body?.reason, JSON.stringify(probe?.toolCall.body)).toBe("turn_stopped");
+    expect(probe?.post.status, JSON.stringify(probe?.post.body)).toBe(409);
+    await expect
+      .poll(() => plugin.doneReports.find((d) => d.eventId === turn.eventId)?.outcome ?? null)
+      .toBe("stopped");
+    for (const { page } of [p, q]) {
+      await expect(page.getByText("Still working after the stop.")).toHaveCount(0);
+      await expect(page.locator('[data-testid="message"][data-author-kind="agent"]')).toHaveCount(0);
+    }
+  } finally {
+    await p.context.close();
+    await q.context.close();
+    await plugin.stop();
+    await admin.delete(`/api/v1/agents/${bot.id}`);
+    await alex.dispose();
     await sam.dispose();
     await admin.dispose();
   }
