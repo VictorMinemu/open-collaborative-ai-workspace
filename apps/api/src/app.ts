@@ -43,6 +43,7 @@ import {
 } from "./modules/agent-channel";
 import { createAiChatModule } from "./modules/ai-chat";
 import { type ApprovalService, createApprovalModule } from "./modules/approval";
+import { createApprovalsInboxModule } from "./modules/approvals-inbox";
 import { createArtifactModule, type ObjectStorage } from "./modules/artifact";
 import { createAuditService } from "./modules/audit";
 import { createAutomationModule } from "./modules/automation";
@@ -361,6 +362,8 @@ export async function buildApp(
   // Phase 07.2: the approve-and-apply primitive (ADR-0023); memory (07.2), tool grants (07.5) and automations (07.6)
   // register their kinds on `approvals.service`.
   const approvals = createApprovalModule(core);
+  // Phase 07.24 (D-01, D-02): the viewer-wide approvals inbox, read-only over the approval module's public interface.
+  const approvalsInbox = createApprovalsInboxModule(core, { approvals: approvals.service });
   // Phase 07.2: scoped memory files (MEM-01, MEM-02, MEM-07); proposals register on `approvals` (07.2-09).
   const memory = createMemoryService(core, { approvals: approvals.service });
   // Phase 07.5: per-tool approval policies; the catalog loader is injected (the module never imports bot-capabilities).
@@ -479,6 +482,7 @@ export async function buildApp(
     createModelProxyModule(core, { sessions: workSession.proxyPort }),
     workBrowser.module, // Phase 07.13: the Work Zone browser (built above)
     approvals.module, // Phase 07.2: approvals inbox and decisions (MEM-06)
+    approvalsInbox, // Phase 07.24: every pending decision of the viewer, in one list (AGS2-01)
     createMemoryModule(core, memory), // Phase 07.2: memory scopes, files and history (MEM-01, MEM-02, MEM-07)
     toolApproval.module, // Phase 07.5: approval policies per tool (APPROVE-01)
     sandbox.module, // Phase 07.8: kill switch, settings, files, the events consumer (05, 11); packages from 18
