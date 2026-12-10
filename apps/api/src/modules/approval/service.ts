@@ -918,9 +918,24 @@ export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "c
     return { items, total };
   }
 
-  /** D-03: `inline` for the kinds whose card decides in place, `open` for every other kind. */
-  async function decisionOf(_tx: Tx, kind: ApprovalKind, _row: Locked): Promise<"inline" | "open"> {
-    return INLINE_KINDS.has(kind.kind) ? "inline" : "open";
+  /**
+   * D-03: whether the inbox may decide this request in place. Only a kind of `INLINE_KINDS`, and only when its card,
+   * composed for this row exactly as `postMirror` composes it, offers the in-card decision (`inlineDecision` not
+   * false: a tool call shown as a summary has none) and shows the exact action (the card route's own rule: a linked
+   * kind whose display is not `exact` is approved only on the review). Anything else, or a composition that fails,
+   * only opens (fail closed). Read-only: the hooks read the stored action and write nothing.
+   */
+  async function decisionOf(tx: Tx, kind: ApprovalKind, row: Locked): Promise<"inline" | "open"> {
+    if (!INLINE_KINDS.has(kind.kind) || !kind.card) return "open";
+    try {
+      const composed = await kind.card(tx, row);
+      if (composed.inlineDecision === false) return "open";
+      const link = await linkOf(tx, row);
+      const exact = link.display === "exact" || (link.display === undefined && link.kind === undefined);
+      return exact ? "inline" : "open";
+    } catch {
+      return "open";
+    }
   }
 
   /**
