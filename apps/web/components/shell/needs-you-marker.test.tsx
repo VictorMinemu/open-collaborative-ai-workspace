@@ -7,7 +7,11 @@ import { NeedsYouMarker } from "./needs-you-marker";
  * "Approval" reason's look (amber 12/500 with `Hand`). Static markup in node.
  */
 
-const AMBER = ["text-amber-700", "dark:text-amber-400", "font-medium", "text-[12px]"];
+/**
+ * amber-800 in light (07.24-40): amber-700 measured 4.22:1 on an active chat row (`bg-sidebar-accent`, #ebebee) in the
+ * e2e axe run, under AA's 4.5:1 for 12 px text; amber-800 is the tone "Expires in" already uses for the same reason.
+ */
+const AMBER = ["text-amber-800", "dark:text-amber-400", "font-medium", "text-[12px]"];
 
 /** The text a screen reader reads: every text node, minus `aria-hidden` subtrees (the icon). */
 function accessibleText(html: string): string {
@@ -41,6 +45,7 @@ describe("NeedsYouMarker", () => {
       expect(html).toContain('data-testid="needs-you-marker"');
       expect(html).toContain(`data-variant="${variant}"`);
       for (const cls of AMBER) expect(html).toContain(cls);
+      expect(html).not.toContain("text-amber-700");
       expect(html).toMatch(/class="[^"]*size-3/);
     }
   });
