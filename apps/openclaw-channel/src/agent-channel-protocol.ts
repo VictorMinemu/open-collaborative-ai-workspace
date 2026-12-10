@@ -1811,6 +1811,288 @@ export const AgentChannelNoticeResponse = z.discriminatedUnion("ok", [
 ]);
 export type AgentChannelNoticeResponse = z.infer<typeof AgentChannelNoticeResponse>;
 
+// ---------------------------------------------------------------- reminders (Phase 07.24)
+
+/**
+ * Phase 07.24 (D-18, D-19, D-31): mirror of the contracts' `automations.ts` (the 07.24 limits, `CronSchedule`,
+ * `OnceSchedule`, `BoardDateSchedule`, `AgentChannelReminderCreate|List|Cancel` and their answers, `ReminderRefusal`,
+ * `REMINDER_TOOL_SENTENCES`) and `bot-capabilities.ts` (`BUILTIN_TOOLS.reminderCreate|reminderList|reminderCancel`,
+ * `REMINDER_*_FLAGS`, `REMINDER_TOOL_DESCRIPTIONS`); parity: plugin-contract.test.ts. A personal bot sets, lists and
+ * cancels its owner's reminders and scheduled tasks through `ocw_reminder_*`; the bot names only the reminder's own
+ * fields, never a person, a conversation or a model (the API takes them from the stored turn and decides everything,
+ * created or proposed included). Every time is a local wall time plus an IANA zone, exactly as the model wrote it: the
+ * plugin checks the format and that the day exists, and never turns it into an instant.
+ */
+/** Contracts `REMINDER_CAP_PER_BOT`: active reminders and one-offs per person per bot (the API counts them). */
+export const REMINDER_CAP_PER_BOT = 100;
+/** Contracts `ONCE_MIN_LEAD_MINUTES` / `ONCE_MAX_DAYS`: how far ahead a run-once may be (the API checks). */
+export const ONCE_MIN_LEAD_MINUTES = 5;
+export const ONCE_MAX_DAYS = 365;
+/** Contracts `BOARD_DATE_OFFSET_MAX`: "N days before a date", N from 0 to this. */
+export const BOARD_DATE_OFFSET_MAX = 60;
+/** Contracts `REMINDER_NOTE_MAX`: a reminder's note, in characters after trimming. */
+export const REMINDER_NOTE_MAX = 500;
+
+/** Contracts `BUILTIN_TOOLS.reminderCreate|reminderList|reminderCancel`: offered only on a personal bot's owner turns. */
+export const REMINDER_CREATE_TOOL = "ocw_reminder_create";
+export const REMINDER_LIST_TOOL = "ocw_reminder_list";
+export const REMINDER_CANCEL_TOOL = "ocw_reminder_cancel";
+/** Contracts `REMINDER_CREATE_FLAGS`: it schedules something for the owner; the answer is the platform's ids. */
+export const REMINDER_CREATE_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+/** Contracts `REMINDER_LIST_FLAGS`: it reads the platform's own records of this owner with this bot. */
+export const REMINDER_LIST_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: false };
+/** Contracts `REMINDER_CANCEL_FLAGS`: it ends one of the owner's reminders or tasks. */
+export const REMINDER_CANCEL_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+/** Contracts `REMINDER_TOOL_DESCRIPTIONS`: what the model is told about the three tools. */
+export const REMINDER_TOOL_DESCRIPTIONS = {
+  create:
+    "Create a reminder or a scheduled task for your owner. Give the local date and time as YYYY-MM-DDTHH:mm and their IANA time zone, for example Europe/Madrid, never free text like tuesday 9. A reminder only notifies them; a task that has you act later waits for their approval.",
+  list: "List your owner's upcoming and done reminders and scheduled tasks with you, with the id of each.",
+  cancel:
+    "Cancel one of your owner's reminders or scheduled tasks with you, by the id ocw_reminder_list gives.",
+} as const;
+
+/** Contracts `Id` (a UUID) for the ids the MODEL names (an automation, a board); the turn's own ids stay lenient. */
+const ModelId = z.uuid();
+
+const LOCAL_DATE_RE = /^([0-9]{4})-([0-9]{2})-([0-9]{2})$/;
+const LOCAL_DATE_TIME_RE = /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([01][0-9]|2[0-3]):([0-5][0-9])$/;
+
+/** Whether year-month-day names a real Gregorian calendar day (no 30 February), by arithmetic only, never a Date. */
+function isCalendarDay(year: number, month: number, day: number): boolean {
+  if (month < 1 || month > 12 || day < 1) return false;
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const days = month === 2 ? (leap ? 29 : 28) : [4, 6, 9, 11].includes(month) ? 30 : 31;
+  return day <= days;
+}
+const isLocalDay = (re: RegExp) => (v: string) => {
+  const m = re.exec(v);
+  return m !== null && isCalendarDay(Number(m[1]), Number(m[2]), Number(m[3]));
+};
+
+/** Contracts `LocalDate`: a local day, `YYYY-MM-DD` (an end date is inclusive, read in the schedule's zone). */
+const LocalDate = z
+  .string()
+  .regex(LOCAL_DATE_RE, "must be YYYY-MM-DD")
+  .refine(isLocalDay(LOCAL_DATE_RE), { message: "must be a real date" });
+/** Contracts `LocalDateTime`: a local wall time, `YYYY-MM-DDTHH:mm` (no seconds, no offset). */
+const LocalDateTime = z
+  .string()
+  .regex(LOCAL_DATE_TIME_RE, "must be YYYY-MM-DDTHH:mm")
+  .refine(isLocalDay(LOCAL_DATE_TIME_RE), { message: "must be a real date" });
+
+let supportedZones: ReadonlySet<string> | null = null;
+/** Contracts `isKnownTimeZone`: in `Intl.supportedValuesOf("timeZone")` (plus `UTC`), or an alias the engine resolves. */
+export function isKnownTimeZone(zone: string): boolean {
+  if (!supportedZones) {
+    const list = typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : [];
+    supportedZones = new Set([...list, "UTC"]);
+  }
+  if (supportedZones.has(zone)) return true;
+  try {
+    const resolved = new Intl.DateTimeFormat("en-US", { timeZone: zone }).resolvedOptions().timeZone;
+    return supportedZones.size === 1 || supportedZones.has(resolved);
+  } catch {
+    return false;
+  }
+}
+/** Contracts `AutomationTimeZone`: an IANA zone name, never an offset. */
+const AutomationTimeZone = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[A-Za-z0-9_+\-/]+$/, "must be an IANA time zone")
+  .refine(isKnownTimeZone, { message: "unknown time zone" });
+/** Contracts `ClockTime`: `HH:MM`, 24-hour. */
+const ClockTime = z.string().regex(/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/, "must be HH:MM");
+const CRON_FIELD_RE = /^(?:(?:[0-9*,/-]|[A-Za-z]{3})+|L)$/;
+/** Contracts `CronExpression`: five cron fields (the API decides their meaning and the minimum interval). */
+const CronExpression = z
+  .string()
+  .max(AUTOMATION_LIMITS.cronMax)
+  .trim()
+  .refine(
+    (cron) => {
+      const fields = cron.split(/\s+/);
+      return fields.length === 5 && fields.every((f) => CRON_FIELD_RE.test(f));
+    },
+    { message: "must be five cron fields" },
+  );
+/** Contracts `BoardFieldKey`: a board template field key. */
+const BoardFieldKey = z.string().regex(/^[a-z][a-z0-9_]{0,39}$/, "lowercase letters, digits and _");
+
+/** Contracts `CronSchedule`: `kind` optional, so a 07.6 body (`{cron, timeZone}`) is cron. */
+export const ReminderCronSchedule = z.object({
+  kind: z.literal("cron").optional(),
+  cron: CronExpression,
+  timeZone: AutomationTimeZone,
+  endsOn: LocalDate.optional(),
+});
+/** Contracts `OnceSchedule`. */
+export const ReminderOnceSchedule = z.strictObject({
+  kind: z.literal("once"),
+  runAt: LocalDateTime,
+  timeZone: AutomationTimeZone,
+});
+/** Contracts `BoardDateSchedule`. */
+export const ReminderBoardDateSchedule = z.strictObject({
+  kind: z.literal("board_date"),
+  fieldKey: BoardFieldKey.min(1).max(64),
+  offsetDays: z.number().int().min(0).max(BOARD_DATE_OFFSET_MAX),
+  time: ClockTime,
+  timeZone: AutomationTimeZone,
+  endsOn: LocalDate.optional(),
+});
+/** Contracts `AutomationSchedule`: cron last, so a body without `kind` is cron. */
+export const ReminderSchedule = z.union([
+  ReminderOnceSchedule,
+  ReminderBoardDateSchedule,
+  ReminderCronSchedule,
+]);
+export type ReminderSchedule = z.infer<typeof ReminderSchedule>;
+
+/** `POST /reminders`: strict, the turn's event and bot and the reminder's own fields; never a person or a model. */
+export const AgentChannelReminderCreate = z
+  .strictObject({
+    eventId: Id,
+    agentId: Id,
+    kind: z.enum(["notice", "agent_run"]),
+    name: z.string().trim().min(1).max(AUTOMATION_LIMITS.nameMax),
+    note: z.string().trim().max(REMINDER_NOTE_MAX).optional(),
+    prompt: z.string().trim().min(1).max(AUTOMATION_LIMITS.instructionsMax).optional(),
+    when: ReminderSchedule,
+    boardId: ModelId.optional(),
+  })
+  .superRefine((body, ctx) => {
+    const issue = (path: string, message: string) => ctx.addIssue({ code: "custom", path: [path], message });
+    if (body.kind === "notice" && body.prompt !== undefined) issue("prompt", "a notice runs nothing");
+    if (body.kind === "agent_run" && body.prompt === undefined)
+      issue("prompt", "an agent run needs a prompt");
+    if (body.kind === "agent_run" && body.note !== undefined) issue("note", "a note belongs to a notice");
+    if ((body.when.kind === "board_date") !== (body.boardId !== undefined)) {
+      issue("boardId", "a board_date schedule names its board, and only it does");
+    }
+  });
+export type AgentChannelReminderCreate = z.infer<typeof AgentChannelReminderCreate>;
+
+/** `POST /reminders/list`: only the turn's ids (the API lists this owner's reminders and tasks with this bot). */
+export const AgentChannelReminderList = z.strictObject({ eventId: Id, agentId: Id });
+export type AgentChannelReminderList = z.infer<typeof AgentChannelReminderList>;
+
+/** `POST /reminders/cancel`: the turn's ids and one automation id from the list. */
+export const AgentChannelReminderCancel = z.strictObject({ eventId: Id, agentId: Id, automationId: ModelId });
+export type AgentChannelReminderCancel = z.infer<typeof AgentChannelReminderCancel>;
+
+/** The contracts' refusal codes, in their order. */
+export const ReminderRefusal = z.enum([
+  "not_in_turn",
+  "not_personal",
+  "not_owner_turn",
+  "agent_off",
+  "not_allowed",
+  "tainted",
+  "reminder_cap",
+  "once_too_soon",
+  "once_too_far",
+  "ends_before_first_run",
+  "invalid_cron",
+  "schedule_too_frequent",
+  "target_refused",
+  "agent_unavailable",
+  "board_not_readable",
+  "board_date_field_unknown",
+  "not_found",
+  "automation_ended",
+]);
+export type ReminderRefusal = z.infer<typeof ReminderRefusal>;
+
+/** The contracts' one fixed sentence per refusal; the tools show these, never the API's own text, for a known code. */
+export const REMINDER_TOOL_SENTENCES: Readonly<Record<ReminderRefusal, string>> = {
+  not_in_turn: "Reminders are not available on this turn.",
+  not_personal: "Only a personal agent can set reminders. Ask the person to set one in their own agent.",
+  not_owner_turn: "You can set reminders only while working for your owner.",
+  agent_off: "This agent is turned off, so it can't set reminders now.",
+  not_allowed: "This person can't create scheduled tasks in this workspace.",
+  tainted:
+    "After reading outside content you can't set up something that runs later. Ask the person to set it up in Scheduled.",
+  reminder_cap: `This person already has ${REMINDER_CAP_PER_BOT} active reminders and tasks with you. Ask them to cancel one first.`,
+  once_too_soon: `Pick a time at least ${ONCE_MIN_LEAD_MINUTES} minutes from now.`,
+  once_too_far: "Pick a date within a year.",
+  ends_before_first_run: "The end date is before the first run. Pick a later end date.",
+  invalid_cron: "That schedule isn't valid. Send five cron fields and an IANA time zone.",
+  schedule_too_frequent: "That schedule repeats too often for this workspace. Pick a longer interval.",
+  target_refused: "That can't be delivered there. Deliver it to the person's chats with you instead.",
+  agent_unavailable: "This agent isn't available to run that task.",
+  board_not_readable: "The person can't read that board, so nothing can be scheduled on it.",
+  board_date_field_unknown: "That board has no date field with that key. Pick one of its date fields.",
+  not_found: "There is no reminder or task with that id for this person.",
+  automation_ended: "That reminder or task has already ended.",
+};
+
+/** A refusal; a code from a newer API stays a string here, so its answer (and one-line sentence) still reaches the model. */
+const ReminderRefused = z.object({ ok: z.literal(false), code: OpenCode, sentence: z.string().max(300) });
+
+/** `created` (a notice reminder, made now) or `proposed` (anything that runs later, waiting for the owner's approval). */
+export const AgentChannelReminderCreateResponse = z.union([
+  z.object({ ok: z.literal(true), status: z.literal("created"), automationId: Id }),
+  z.object({
+    ok: z.literal(true),
+    status: z.literal("proposed"),
+    approvalId: Id,
+    /** The API's sentence asking the person to approve it in Approvals (the model relays it). */
+    sentence: z.string().max(500).optional(),
+  }),
+  ReminderRefused,
+]);
+export type AgentChannelReminderCreateResponse = z.infer<typeof AgentChannelReminderCreateResponse>;
+
+/**
+ * A stored schedule as the list returns it: lenient (plain bounded strings, unknown fields ignored, an unknown kind kept
+ * as its name), so a zone this cell's `Intl` does not know or a newer schedule kind never makes the list unreadable.
+ */
+const ListedText = (max: number) => z.string().max(max);
+export const ReminderListedSchedule = z.union([
+  z.object({ kind: z.literal("once"), runAt: ListedText(16), timeZone: ListedText(64) }),
+  z.object({
+    kind: z.literal("board_date"),
+    fieldKey: ListedText(64),
+    offsetDays: z.number().int(),
+    time: ListedText(5),
+    timeZone: ListedText(64),
+    endsOn: ListedText(10).optional(),
+  }),
+  z.object({
+    kind: z.literal("cron").optional(),
+    cron: ListedText(AUTOMATION_LIMITS.cronMax),
+    timeZone: ListedText(64),
+    endsOn: ListedText(10).optional(),
+  }),
+  z.object({ kind: OpenCode }),
+]);
+export type ReminderListedSchedule = z.infer<typeof ReminderListedSchedule>;
+
+export const ReminderListItem = z.object({
+  automationId: Id,
+  kind: z.union([z.enum(["notice", "agent_run"]), OpenCode]),
+  name: z.string().max(AUTOMATION_LIMITS.nameMax),
+  when: ReminderListedSchedule,
+  /** The next run as the API stored it (an ISO instant); shown as given, never parsed here. */
+  nextRunAt: z.string().max(40).nullable(),
+});
+export type ReminderListItem = z.infer<typeof ReminderListItem>;
+
+export const AgentChannelReminderListResponse = z.discriminatedUnion("ok", [
+  z.object({ ok: z.literal(true), items: z.array(ReminderListItem).max(REMINDER_CAP_PER_BOT) }),
+  ReminderRefused,
+]);
+export type AgentChannelReminderListResponse = z.infer<typeof AgentChannelReminderListResponse>;
+
+export const AgentChannelReminderCancelResponse = z.discriminatedUnion("ok", [
+  z.object({ ok: z.literal(true) }),
+  ReminderRefused,
+]);
+export type AgentChannelReminderCancelResponse = z.infer<typeof AgentChannelReminderCancelResponse>;
+
 /**
  * Phase 07.6 (D-03, C-01): the outside content that started a run (a webhook payload or a mail), composed by the API.
  * Untrusted: the mapper puts it in its own `external` block, never in the message text or the standing order. A

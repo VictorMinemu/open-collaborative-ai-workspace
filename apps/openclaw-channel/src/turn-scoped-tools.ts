@@ -4,8 +4,8 @@
  * proposal tools only on turns whose human holds `work_session.create` (07.5-08), the two 07.6 tools and the 07.7 consult
  * tool only where their own rules hold (below), the 07.16 Work Zone session tools only to a bot with an active Work Zone
  * profile, the 07.17 open tool only on a fan-out automation's run turns, the 07.23 chat-open tool only on a personal
- * bot's turns for its owner, the 07.24 ask tool only on turns with a human and the notice tool only on a personal bot's
- * turns for its owner, the 07.17.1.1.2 task tools only where the
+ * bot's turns for its owner, the 07.24 ask tool only on turns with a human and the notice and reminder tools only on a
+ * personal bot's turns for its owner, the 07.17.1.1.2 task tools only where the
  * bot may start or control its own long task, the 07.19 HR tools only to the organization's HR agent, so `GET /cell`
  * (the bot's tools in any conversation, for no human) never lists them, while OpenClaw can only run a tool the bot's
  * entry configures
@@ -84,6 +84,15 @@ export const ASK_TOOL = "ocw_ask";
  */
 export const NOTICE_TOOL = "ocw_notice";
 /**
+ * 07.24 (D-18, D-19, D-31): `ocw_reminder_create|list|cancel`, offered by 07.24-31 only on a personal bot's turns run for
+ * its owner; never in `GET /cell`. Same values as the mirror's `REMINDER_*_TOOL` (agent-channel-protocol.ts), declared
+ * here without imports for the gate's sets.
+ */
+export const REMINDER_CREATE_TOOL = "ocw_reminder_create";
+export const REMINDER_LIST_TOOL = "ocw_reminder_list";
+export const REMINDER_CANCEL_TOOL = "ocw_reminder_cancel";
+export const REMINDER_TOOL_NAMES = [REMINDER_CREATE_TOOL, REMINDER_LIST_TOOL, REMINDER_CANCEL_TOOL] as const;
+/**
  * 07.17.1.1.2 (D-02, PD-07): the bot's own long-task tools. The API offers all three on a turn that may start a task
  * (a person's mention, reply mode, a Work Zone wake or an automation item, outside AI chats, with "Allow long tasks"
  * on) and continue and finish on its task's own turns; never in `GET /cell`. Same values as the mirror's
@@ -131,6 +140,7 @@ export function withTurnScopedTools(tools: readonly string[] | undefined): strin
     CHAT_OPEN_TOOL,
     ASK_TOOL,
     NOTICE_TOOL,
+    ...REMINDER_TOOL_NAMES,
     ...TASK_TOOL_NAMES,
     ...HR_TOOL_NAMES,
   ]) {

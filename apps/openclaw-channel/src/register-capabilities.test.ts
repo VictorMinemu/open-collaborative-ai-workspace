@@ -102,3 +102,42 @@ describe("ocw_chat_open in both plugin modes (07.23 D-03): personal bots open a 
     expect(await gate(call, ctx)).toMatchObject({ block: true });
   });
 });
+
+describe("the five 07.24 tools in both plugin modes (D-10, D-05, D-19, D-31): ask, notice and the three reminder tools; the API decides", () => {
+  const TOOLS_0724 = [
+    "ocw_ask",
+    "ocw_notice",
+    "ocw_reminder_create",
+    "ocw_reminder_list",
+    "ocw_reminder_cancel",
+  ] as const;
+
+  it("the manifest declares each once and the real entry registers each in the full and tool-discovery registries", () => {
+    for (const name of TOOLS_0724) {
+      expect(
+        manifest.contracts?.tools?.filter((t) => t === name),
+        name,
+      ).toEqual([name]);
+    }
+    for (const mode of ["full", "tool-discovery"] as const) {
+      const names = loadRegistry(entry, manifest, { mode }).tools.flatMap((t) => t.names);
+      for (const name of TOOLS_0724) {
+        expect(
+          names.filter((n) => n === name),
+          `${mode} ${name}`,
+        ).toEqual([name]);
+      }
+    }
+    // registerFull registers them together, right after ocw_chat_open (the manifest's order).
+    const tools: string[] = [];
+    registerFull(
+      { on: () => {}, registerTool: (_f: unknown, o: { name: string }) => tools.push(o.name) } as never,
+      createToolGuard({ client: () => null }),
+    );
+    const at = tools.indexOf(CHAT_OPEN_TOOL);
+    expect(tools.slice(at, at + 6)).toEqual([CHAT_OPEN_TOOL, ...TOOLS_0724]);
+    const declared = manifest.contracts?.tools ?? [];
+    const from = declared.indexOf(CHAT_OPEN_TOOL);
+    expect(declared.slice(from, from + 6)).toEqual([CHAT_OPEN_TOOL, ...TOOLS_0724]);
+  });
+});

@@ -27,6 +27,12 @@ import {
   AgentChannelNoticeResponse,
   type AgentChannelProviderAuthReport,
   AgentChannelRecordUpdateResponse,
+  AgentChannelReminderCancel,
+  AgentChannelReminderCancelResponse,
+  AgentChannelReminderCreate,
+  AgentChannelReminderCreateResponse,
+  AgentChannelReminderList,
+  AgentChannelReminderListResponse,
   AgentChannelToolCallDecision,
   type AgentChannelTurnDone,
   AgentChannelWorkZoneProjectsResponse,
@@ -42,6 +48,7 @@ import {
   AskRefusal,
   AUTOMATION_INBOUND_TITLE_MAX,
   AUTOMATION_LIMITS,
+  BOARD_DATE_OFFSET_MAX,
   CellAgent,
   type CellMcpServer,
   type CellProvider,
@@ -54,7 +61,20 @@ import {
   NOTICE_TOOL,
   NOTICE_TOOL_DESCRIPTION,
   NoticeRefusal,
+  ONCE_MAX_DAYS,
+  ONCE_MIN_LEAD_MINUTES,
   RECORD_UPDATE_MAX_CHANGES,
+  REMINDER_CANCEL_FLAGS,
+  REMINDER_CANCEL_TOOL,
+  REMINDER_CAP_PER_BOT,
+  REMINDER_CREATE_FLAGS,
+  REMINDER_CREATE_TOOL,
+  REMINDER_LIST_FLAGS,
+  REMINDER_LIST_TOOL,
+  REMINDER_NOTE_MAX,
+  REMINDER_TOOL_DESCRIPTIONS,
+  REMINDER_TOOL_SENTENCES,
+  ReminderRefusal,
   TOOL_APPROVAL_LIMITS,
   TOOL_APPROVAL_REFUSALS,
   TurnToolFlags,
@@ -2310,6 +2330,10 @@ const PLUGIN_TOOLS = [
   // 07.24 (D-10, D-05, D-31): a bot asks the turn's human with buttons; a personal bot leaves its owner a notice.
   "ocw_ask",
   "ocw_notice",
+  // 07.24 (D-19): a personal bot sets, lists and cancels its owner's reminders and scheduled tasks.
+  "ocw_reminder_create",
+  "ocw_reminder_list",
+  "ocw_reminder_cancel",
   "ocw_task_start",
   "ocw_task_continue",
   "ocw_task_finish",
@@ -2433,6 +2457,9 @@ describe("board tool (07.1-13, BOARD-02): a board turn → ocw_board_card → PO
         "ocw_chat_open",
         "ocw_ask",
         "ocw_notice",
+        "ocw_reminder_create",
+        "ocw_reminder_list",
+        "ocw_reminder_cancel",
         "ocw_task_start",
         "ocw_task_continue",
         "ocw_task_finish",
@@ -5868,5 +5895,329 @@ describe("questions and notices mirror parity (07.24-13: plugin ↔ packages/con
       type: "question_answer",
       payload: { questionId: "q-130", question, answer: "Pro", untrusted: true },
     });
+  });
+});
+
+describe("reminder mirror parity (07.24-21: plugin ↔ packages/contracts automations.ts, bot-capabilities.ts; D-18, D-19)", () => {
+  const contracts = (file: string) =>
+    new URL(`../../../packages/contracts/src/${file}`, import.meta.url).href;
+  type Schema = { safeParse: (v: unknown) => { success: boolean; data?: unknown } };
+  const U = (n: number) => `0199a6f0-0000-7000-8000-${String(n).padStart(12, "0")}`;
+  const load = async () => ({
+    automations: (await import(contracts("automations.ts"))) as {
+      REMINDER_CAP_PER_BOT: number;
+      ONCE_MIN_LEAD_MINUTES: number;
+      ONCE_MAX_DAYS: number;
+      BOARD_DATE_OFFSET_MAX: number;
+      REMINDER_NOTE_MAX: number;
+      AgentChannelReminderCreate: Schema;
+      AgentChannelReminderCreateResponse: Schema;
+      AgentChannelReminderList: Schema;
+      AgentChannelReminderListResponse: Schema;
+      AgentChannelReminderCancel: Schema;
+      AgentChannelReminderCancelResponse: Schema;
+      ReminderRefusal: { options: string[] };
+      REMINDER_TOOL_SENTENCES: Record<string, string>;
+    },
+    caps: (await import(contracts("bot-capabilities.ts"))) as {
+      BUILTIN_TOOLS: Record<string, string>;
+      REMINDER_CREATE_FLAGS: unknown;
+      REMINDER_LIST_FLAGS: unknown;
+      REMINDER_CANCEL_FLAGS: unknown;
+      REMINDER_TOOL_DESCRIPTIONS: Record<string, string>;
+    },
+  });
+  /** Both copies accept or refuse `v` alike; when both accept, they read the same value. */
+  const same = (mine: Schema, theirs: Schema, v: unknown) => {
+    const a = mine.safeParse(v);
+    const b = theirs.safeParse(v);
+    const label = JSON.stringify(v).slice(0, 200);
+    expect(a.success, label).toBe(b.success);
+    if (a.success && b.success) expect(a.data, label).toEqual(b.data);
+    return a.success;
+  };
+  const ONCE = { kind: "once", runAt: "2026-12-15T09:00", timeZone: "Europe/Madrid" };
+  const CRON = { kind: "cron", cron: "0 9 * * 1", timeZone: "Europe/Madrid" };
+  const BOARD_DATE = {
+    kind: "board_date",
+    fieldKey: "inspection",
+    offsetDays: 5,
+    time: "09:00",
+    timeZone: "Europe/Madrid",
+  };
+
+  it("the limits, the refusal codes and their sentences, the tool names, flags and descriptions are the contracts'", async () => {
+    const { automations, caps } = await load();
+    expect(REMINDER_CAP_PER_BOT).toBe(automations.REMINDER_CAP_PER_BOT);
+    expect(ONCE_MIN_LEAD_MINUTES).toBe(automations.ONCE_MIN_LEAD_MINUTES);
+    expect(ONCE_MAX_DAYS).toBe(automations.ONCE_MAX_DAYS);
+    expect(BOARD_DATE_OFFSET_MAX).toBe(automations.BOARD_DATE_OFFSET_MAX);
+    expect(REMINDER_NOTE_MAX).toBe(automations.REMINDER_NOTE_MAX);
+    expect([...ReminderRefusal.options]).toEqual(automations.ReminderRefusal.options);
+    expect({ ...REMINDER_TOOL_SENTENCES }).toEqual({ ...automations.REMINDER_TOOL_SENTENCES });
+    expect([REMINDER_CREATE_TOOL, REMINDER_LIST_TOOL, REMINDER_CANCEL_TOOL]).toEqual([
+      caps.BUILTIN_TOOLS.reminderCreate,
+      caps.BUILTIN_TOOLS.reminderList,
+      caps.BUILTIN_TOOLS.reminderCancel,
+    ]);
+    expect({ ...REMINDER_CREATE_FLAGS }).toEqual(caps.REMINDER_CREATE_FLAGS);
+    expect({ ...REMINDER_LIST_FLAGS }).toEqual(caps.REMINDER_LIST_FLAGS);
+    expect({ ...REMINDER_CANCEL_FLAGS }).toEqual(caps.REMINDER_CANCEL_FLAGS);
+    expect({ ...REMINDER_TOOL_DESCRIPTIONS }).toEqual({ ...caps.REMINDER_TOOL_DESCRIPTIONS });
+  });
+
+  it("the create request parses identically in both copies: local wall times and zones only, never free text (the person and the model are never fields)", async () => {
+    const { automations } = await load();
+    const notice = { eventId: U(1), agentId: U(2), kind: "notice", name: "Call the accountant", when: ONCE };
+    const run = {
+      eventId: U(1),
+      agentId: U(2),
+      kind: "agent_run",
+      name: "Weekly report",
+      prompt: "Summarise.",
+      when: CRON,
+    };
+    const variants: Array<[unknown, boolean]> = [
+      [notice, true],
+      [{ ...notice, note: "Ask about Q4" }, true],
+      [{ ...notice, note: "  padded  ", name: "  Padded  " }, true],
+      [{ ...notice, note: "" }, true],
+      [{ ...notice, note: "n".repeat(REMINDER_NOTE_MAX) }, true],
+      [{ ...notice, note: "n".repeat(REMINDER_NOTE_MAX + 1) }, false],
+      [{ ...notice, name: "n".repeat(AUTOMATION_LIMITS.nameMax) }, true],
+      [{ ...notice, name: "n".repeat(AUTOMATION_LIMITS.nameMax + 1) }, false],
+      [{ ...notice, name: "  " }, false],
+      [run, true],
+      [{ ...run, when: { cron: "0 9 * * 1", timeZone: "Europe/Madrid" } }, true],
+      [{ ...run, when: { ...CRON, endsOn: "2027-03-31" } }, true],
+      [{ ...run, when: { ...CRON, endsOn: "2027-02-29" } }, false],
+      [{ ...run, when: { ...CRON, endsOn: "2028-02-29" } }, true],
+      [{ ...run, when: { ...CRON, cron: "L" } }, false],
+      [{ ...run, when: { ...CRON, cron: "0 9 * * MON" } }, true],
+      [{ ...run, when: { ...CRON, cron: "every monday" } }, false],
+      [{ ...run, when: { ...CRON, cron: "0 9 * *" } }, false],
+      [{ ...run, when: { ...CRON, cron: "  0 9 * * 1  " } }, true],
+      [{ ...run, prompt: "p".repeat(AUTOMATION_LIMITS.instructionsMax + 1) }, false],
+      [{ ...notice, kind: "agent_run", prompt: "Do it." }, true],
+      [{ ...notice, prompt: "Do it." }, false],
+      [{ ...run, prompt: undefined }, false],
+      [{ ...run, note: "x" }, false],
+      [{ ...notice, when: { ...ONCE, runAt: "tuesday 9" } }, false],
+      [{ ...notice, when: { ...ONCE, runAt: "2026-12-15 09:00" } }, false],
+      [{ ...notice, when: { ...ONCE, runAt: "2026-12-15T09:00:00" } }, false],
+      [{ ...notice, when: { ...ONCE, runAt: "2026-12-15T09:00Z" } }, false],
+      [{ ...notice, when: { ...ONCE, runAt: "2026-12-15T24:00" } }, false],
+      [{ ...notice, when: { ...ONCE, runAt: "2026-02-29T09:00" } }, false],
+      [{ ...notice, when: { ...ONCE, runAt: "2028-02-29T09:00" } }, true],
+      [{ ...notice, when: { ...ONCE, runAt: "2100-02-29T09:00" } }, false],
+      [{ ...notice, when: { ...ONCE, runAt: "2000-02-29T09:00" } }, true],
+      [{ ...notice, when: { ...ONCE, runAt: "2026-04-31T09:00" } }, false],
+      [{ ...notice, when: { ...ONCE, runAt: "2026-13-01T09:00" } }, false],
+      [{ ...notice, when: { ...ONCE, timeZone: "UTC" } }, true],
+      [{ ...notice, when: { ...ONCE, timeZone: "America/Argentina/Buenos_Aires" } }, true],
+      [{ ...notice, when: { ...ONCE, timeZone: "+01:00" } }, false],
+      [{ ...notice, when: { ...ONCE, timeZone: "Mars/Olympus" } }, false],
+      [{ ...notice, when: { ...ONCE, timeZone: "" } }, false],
+      [{ ...notice, when: { ...ONCE, extra: 1 } }, false],
+      [{ ...notice, when: { kind: "once", runAt: "2026-12-15T09:00" } }, false],
+      [{ ...notice, when: BOARD_DATE, boardId: U(3) }, true],
+      [{ ...notice, when: { ...BOARD_DATE, endsOn: "2027-01-31" }, boardId: U(3) }, true],
+      [{ ...notice, when: BOARD_DATE }, false],
+      [{ ...notice, boardId: U(3) }, false],
+      [{ ...notice, when: BOARD_DATE, boardId: "board" }, false],
+      [{ ...notice, when: { ...BOARD_DATE, offsetDays: BOARD_DATE_OFFSET_MAX + 1 }, boardId: U(3) }, false],
+      [{ ...notice, when: { ...BOARD_DATE, offsetDays: -1 }, boardId: U(3) }, false],
+      [{ ...notice, when: { ...BOARD_DATE, offsetDays: 1.5 }, boardId: U(3) }, false],
+      [{ ...notice, when: { ...BOARD_DATE, time: "9:00" }, boardId: U(3) }, false],
+      [{ ...notice, when: { ...BOARD_DATE, fieldKey: "Inspection" }, boardId: U(3) }, false],
+      [{ ...run, when: BOARD_DATE, boardId: U(3) }, true],
+      [{ ...notice, kind: "later" }, false],
+      [{ ...notice, userId: U(4) }, false],
+      [{ ...notice, conversationId: U(4) }, false],
+      [{ ...notice, model: { provider: "anthropic", modelId: "x" } }, false],
+      [{ eventId: U(1), agentId: U(2), kind: "notice", name: "x" }, false],
+    ];
+    for (const [v, ok] of variants) {
+      expect(
+        same(AgentChannelReminderCreate, automations.AgentChannelReminderCreate, v),
+        JSON.stringify(v).slice(0, 160),
+      ).toBe(ok);
+    }
+  });
+
+  it("list and cancel take only the turn's ids (and the automation id); every answer variant parses alike", async () => {
+    const { automations } = await load();
+    for (const [v, ok] of [
+      [{ eventId: U(1), agentId: U(2) }, true],
+      [{ eventId: U(1), agentId: U(2), userId: U(3) }, false],
+      [{ eventId: U(1) }, false],
+    ] as Array<[unknown, boolean]>) {
+      expect(same(AgentChannelReminderList, automations.AgentChannelReminderList, v)).toBe(ok);
+    }
+    for (const [v, ok] of [
+      [{ eventId: U(1), agentId: U(2), automationId: U(3) }, true],
+      [{ eventId: U(1), agentId: U(2), automationId: "my reminder" }, false],
+      [{ eventId: U(1), agentId: U(2) }, false],
+      [{ eventId: U(1), agentId: U(2), automationId: U(3), userId: U(4) }, false],
+    ] as Array<[unknown, boolean]>) {
+      expect(same(AgentChannelReminderCancel, automations.AgentChannelReminderCancel, v)).toBe(ok);
+    }
+    const refusals = Object.entries(automations.REMINDER_TOOL_SENTENCES).map(([code, sentence]) => ({
+      ok: false,
+      code,
+      sentence,
+    }));
+    for (const answer of [
+      { ok: true, status: "created", automationId: U(5) },
+      { ok: true, status: "proposed", approvalId: U(6) },
+      { ok: true, status: "proposed", approvalId: U(6), sentence: "Approve it in Approvals." },
+      ...refusals,
+    ]) {
+      expect(
+        same(AgentChannelReminderCreateResponse, automations.AgentChannelReminderCreateResponse, answer),
+      ).toBe(true);
+    }
+    for (const bad of [
+      { ok: true, status: "created" },
+      { ok: true, status: "proposed" },
+      { ok: true, status: "scheduled", automationId: U(5) },
+      { ok: true, status: "proposed", approvalId: U(6), sentence: "s".repeat(501) },
+      { ok: false, code: "reminder_cap" },
+      { ok: false, code: "reminder_cap", sentence: "s".repeat(301) },
+    ]) {
+      expect(AgentChannelReminderCreateResponse.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+      expect(automations.AgentChannelReminderCreateResponse.safeParse(bad).success, JSON.stringify(bad)).toBe(
+        false,
+      );
+    }
+    const items = [
+      {
+        automationId: U(7),
+        kind: "notice",
+        name: "Call the accountant",
+        when: ONCE,
+        nextRunAt: "2026-12-15T08:00:00.000Z",
+      },
+      {
+        automationId: U(8),
+        kind: "agent_run",
+        name: "Weekly",
+        when: { cron: "0 9 * * 1", timeZone: "UTC" },
+        nextRunAt: null,
+      },
+      {
+        automationId: U(9),
+        kind: "notice",
+        name: "Soon",
+        when: { ...BOARD_DATE, endsOn: "2027-01-31" },
+        nextRunAt: "2026-12-11T08:00:00Z",
+      },
+    ];
+    for (const answer of [{ ok: true, items }, { ok: true, items: [] }, ...refusals]) {
+      // The mirror reads at least what the contracts read, the same values (it stays lenient on stored schedules).
+      const mine = AgentChannelReminderListResponse.safeParse(answer);
+      const theirs = automations.AgentChannelReminderListResponse.safeParse(answer);
+      expect(mine.success, JSON.stringify(answer).slice(0, 120)).toBe(true);
+      expect(theirs.success, JSON.stringify(answer).slice(0, 120)).toBe(true);
+      expect(mine.data).toEqual(theirs.data);
+    }
+    for (const answer of [{ ok: true }, ...refusals]) {
+      expect(
+        same(AgentChannelReminderCancelResponse, automations.AgentChannelReminderCancelResponse, answer),
+      ).toBe(true);
+    }
+    expect(AgentChannelReminderListResponse.safeParse({ ok: true }).success).toBe(false);
+    expect(
+      AgentChannelReminderListResponse.safeParse({
+        ok: true,
+        items: Array.from({ length: REMINDER_CAP_PER_BOT + 1 }, () => items[0]),
+      }).success,
+    ).toBe(false);
+    // The one intended difference (the 07.23 chat-open precedent): a refusal code from a newer API still reads, so its
+    // one-line sentence reaches the model instead of "can't read the answer".
+    const newer = { ok: false, code: "brand_new", sentence: "Not now." };
+    for (const mirror of [
+      AgentChannelReminderCreateResponse,
+      AgentChannelReminderListResponse,
+      AgentChannelReminderCancelResponse,
+    ]) {
+      expect(mirror.safeParse(newer).success).toBe(true);
+    }
+    expect(automations.AgentChannelReminderCreateResponse.safeParse(newer).success).toBe(false);
+  });
+
+  it("the three tools are turn-scoped, declared in the manifest and registered with the contracts' names; through the real gate a tainted turn still reaches /reminders, /reminders/list and /reminders/cancel (D-31), never /tool-calls", async () => {
+    const { caps } = await load();
+    const names = [REMINDER_CREATE_TOOL, REMINDER_LIST_TOOL, REMINDER_CANCEL_TOOL];
+    expect(names).toEqual([
+      caps.BUILTIN_TOOLS.reminderCreate,
+      caps.BUILTIN_TOOLS.reminderList,
+      caps.BUILTIN_TOOLS.reminderCancel,
+    ]);
+    expect(names).toEqual(["ocw_reminder_create", "ocw_reminder_list", "ocw_reminder_cancel"]);
+    expect(withTurnScopedTools(["ocw_agent_card"])).toEqual(expect.arrayContaining(names));
+    expect(withTurnScopedTools(["web_search"])).toEqual(["web_search"]);
+    const manifest = JSON.parse(
+      readFileSync(path.join(import.meta.dirname, "..", "openclaw.plugin.json"), "utf8"),
+    ) as { contracts?: { tools?: string[] } };
+    for (const name of names) expect(manifest.contracts?.tools?.filter((t) => t === name)).toEqual([name]);
+
+    const client = createAgentChannelClient({ apiUrl: api.url, token: () => api.token });
+    const guard = createToolGuard({ client: () => client });
+    type Factory = (ctx: Record<string, unknown>) => {
+      execute: (id: string, p: unknown) => Promise<{ content: Array<{ text: string }> }>;
+    };
+    const registered: Array<{ factory: Factory; name: string }> = [];
+    registerFull(
+      {
+        on: () => undefined,
+        registerTool: (factory: Factory, opts: { name: string }) =>
+          registered.push({ factory, name: opts.name }),
+      } as never,
+      guard,
+      () => client,
+    );
+    const SIDE = { untrustedOutput: false, sideEffecting: true };
+    guard.beginTurn("s-reminder", {
+      eventId: U(1),
+      agentId: U(2),
+      turn: {
+        tools: ["ocw_agent_card", ...names],
+        toolFlags: {
+          ocw_agent_card: SIDE,
+          [REMINDER_CREATE_TOOL]: SIDE,
+          [REMINDER_LIST_TOOL]: { untrustedOutput: false, sideEffecting: false },
+          [REMINDER_CANCEL_TOOL]: SIDE,
+        },
+        memory: [],
+        now: null,
+        maxToolCalls: 8,
+        maxWebCalls: 5,
+      },
+      conversationId: U(3),
+      tainted: true,
+    });
+    const ctx = { sessionKey: "s-reminder" };
+    const params: Record<string, Record<string, unknown>> = {
+      [REMINDER_CREATE_TOOL]: { kind: "notice", name: "Call the accountant", when: ONCE },
+      [REMINDER_LIST_TOOL]: {},
+      [REMINDER_CANCEL_TOOL]: { automationId: U(4) },
+    };
+    const tool = (name: string) => {
+      const r = registered.find((x) => x.name === name);
+      if (!r) throw new Error(`${name} is not registered`);
+      return r.factory(ctx);
+    };
+    for (const [i, name] of names.entries()) {
+      expect(
+        await guard.beforeToolCall({ toolName: name, toolCallId: `tc-${i}`, params: params[name] }, ctx),
+        name,
+      ).toBeUndefined();
+      await tool(name).execute(`tc-${i}`, params[name]);
+    }
+    expect(api.reminderCreates).toEqual([{ eventId: U(1), agentId: U(2), ...params[REMINDER_CREATE_TOOL] }]);
+    expect(api.reminderLists).toEqual([{ eventId: U(1), agentId: U(2) }]);
+    expect(api.reminderCancels).toEqual([{ eventId: U(1), agentId: U(2), automationId: U(4) }]);
+    expect(api.toolCalls).toEqual([]);
   });
 });

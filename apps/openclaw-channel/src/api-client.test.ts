@@ -8,6 +8,7 @@ import {
   HR_REQUEST_TIMEOUT_MS,
   isRetryableStatus,
   NOTICE_REQUEST_TIMEOUT_MS,
+  REMINDER_REQUEST_TIMEOUT_MS,
   TASK_REQUEST_TIMEOUT_MS,
   WORK_SESSION_FILE_REQUEST_TIMEOUT_MS,
   WORK_SESSION_REQUEST_TIMEOUT_MS,
@@ -1028,6 +1029,115 @@ describe("question and notice calls (07.24 D-10, D-05): one attempt each, the tu
     await expect(
       client([{ status: 200, body: { ok: true, noticeId: NOTICE } }]).c.notice(NOTE),
     ).rejects.toBeDefined();
+  });
+});
+
+describe("reminder calls (07.24 D-18, D-19): one attempt each, the turn's ids and the model's fields only", () => {
+  const EVENT = "00000000-0000-7000-8000-000000000031";
+  const AGENT = "00000000-0000-7000-8000-000000000032";
+  const AUTOMATION = "00000000-0000-7000-8000-000000000033";
+  const APPROVAL = "00000000-0000-7000-8000-000000000034";
+  const client = (responses: Array<{ status: number; body?: unknown }>) => {
+    const scripted = scriptedFetch(responses);
+    return {
+      calls: scripted.calls,
+      c: createAgentChannelClient({
+        apiUrl: "http://api",
+        token: () => "cell-token",
+        fetch: scripted.fetchImpl,
+        backoff: { baseMs: 1, maxMs: 2 },
+      }),
+    };
+  };
+  const CREATE = {
+    eventId: EVENT,
+    agentId: AGENT,
+    kind: "notice" as const,
+    name: "Call the accountant",
+    when: { kind: "once" as const, runAt: "2026-12-15T09:00", timeZone: "Europe/Madrid" },
+  };
+  const LIST = { eventId: EVENT, agentId: AGENT };
+  const CANCEL = { eventId: EVENT, agentId: AGENT, automationId: AUTOMATION };
+
+  it("reminderCreate, reminderList and reminderCancel POST /reminders, /reminders/list and /reminders/cancel once, with the bearer token and a 15 s budget, and parse the answer", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    try {
+      const created = { ok: true, status: "created", automationId: AUTOMATION };
+      const listed = {
+        ok: true,
+        items: [
+          {
+            automationId: AUTOMATION,
+            kind: "notice",
+            name: "Call the accountant",
+            when: CREATE.when,
+            nextRunAt: "2026-12-15T08:00:00.000Z",
+          },
+        ],
+      };
+      const { c, calls } = client([
+        { status: 200, body: created },
+        { status: 200, body: listed },
+        { status: 200, body: { ok: true } },
+      ]);
+      await expect(c.reminderCreate(CREATE)).resolves.toEqual(created);
+      await expect(c.reminderList(LIST)).resolves.toEqual(listed);
+      await expect(c.reminderCancel(CANCEL)).resolves.toEqual({ ok: true });
+      expect(calls.map((x) => x.url)).toEqual([
+        "http://api/agent-channel/v1/reminders",
+        "http://api/agent-channel/v1/reminders/list",
+        "http://api/agent-channel/v1/reminders/cancel",
+      ]);
+      expect(calls.map((x) => x.init.method)).toEqual(["POST", "POST", "POST"]);
+      expect(calls.map((x) => JSON.parse(String(x.init.body)))).toEqual([CREATE, LIST, CANCEL]);
+      for (const call of calls) {
+        expect((call.init.headers as Record<string, string> | undefined)?.authorization).toBe(
+          "Bearer cell-token",
+        );
+      }
+      expect(REMINDER_REQUEST_TIMEOUT_MS).toBe(15_000);
+      expect(timeout.mock.calls.filter(([ms]) => ms === REMINDER_REQUEST_TIMEOUT_MS)).toHaveLength(3);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it("a proposal and a 200 refusal are answers; a 5xx is never retried; a 4xx refusal body rides on the error; a malformed 200 is rejected", async () => {
+    const proposed = {
+      ok: true,
+      status: "proposed",
+      approvalId: APPROVAL,
+      sentence: "Approve it in Approvals.",
+    };
+    await expect(client([{ status: 200, body: proposed }]).c.reminderCreate(CREATE)).resolves.toEqual(
+      proposed,
+    );
+    const refusal = { ok: false, code: "reminder_cap", sentence: "Too many." };
+    await expect(client([{ status: 200, body: refusal }]).c.reminderCreate(CREATE)).resolves.toEqual(refusal);
+    await expect(client([{ status: 200, body: refusal }]).c.reminderList(LIST)).resolves.toEqual(refusal);
+    await expect(client([{ status: 200, body: refusal }]).c.reminderCancel(CANCEL)).resolves.toEqual(refusal);
+    for (const call of [
+      (c: ReturnType<typeof client>["c"]) => c.reminderCreate(CREATE),
+      (c: ReturnType<typeof client>["c"]) => c.reminderList(LIST),
+      (c: ReturnType<typeof client>["c"]) => c.reminderCancel(CANCEL),
+    ]) {
+      const down = client([{ status: 503 }, { status: 200, body: { ok: true } }]);
+      await expect(call(down.c)).rejects.toBeInstanceOf(AgentChannelHttpError);
+      expect(down.calls).toHaveLength(1);
+    }
+    const coded = client([{ status: 403, body: { ok: false, code: "tainted", sentence: "No." } }]);
+    const err = (await coded.c.reminderCreate(CREATE).catch((e: unknown) => e)) as AgentChannelHttpError;
+    expect(err.status).toBe(403);
+    expect(err.answer).toEqual({ ok: false, code: "tainted", sentence: "No." });
+    await expect(
+      client([{ status: 200, body: { ok: true, status: "created" } }]).c.reminderCreate(CREATE),
+    ).rejects.toBeDefined();
+    await expect(
+      client([
+        { status: 200, body: { ok: true, status: "scheduled", automationId: AUTOMATION } },
+      ]).c.reminderCreate(CREATE),
+    ).rejects.toBeDefined();
+    await expect(client([{ status: 200, body: { ok: true } }]).c.reminderList(LIST)).rejects.toBeDefined();
   });
 });
 
