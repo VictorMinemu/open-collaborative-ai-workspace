@@ -36,7 +36,12 @@ import {
   findAgent,
 } from "../agent";
 import { linkTurnAttachments, type ObjectStorage } from "../artifact";
-import type { AutomationFanOut, AutomationProposals } from "../automation";
+import type {
+  AutomationFanOut,
+  AutomationProposals,
+  AutomationReminders,
+  AutomationScheduled,
+} from "../automation";
 import { cellAgentCapabilities, loadPolicy } from "../bot-capabilities";
 import type { HrAgentService } from "../hr";
 import { cellMcpServers } from "../mcp";
@@ -82,6 +87,7 @@ import { createCellPresence } from "./presence";
 import { createProviderAuth } from "./provider-auth";
 import { registerQuestionRoutes } from "./questions";
 import { registerRecordRoutes } from "./records";
+import { registerReminderRoutes } from "./reminders";
 import { registerSandboxRoutes, type SandboxBudgets } from "./sandbox";
 import { onProcessEvent } from "./task-process-wakes";
 import { registerTaskRoutes, registerTaskUserRoutes } from "./task-routes";
@@ -235,6 +241,15 @@ export function createAgentChannelModule(
      * not served.
      */
     fanOut?: AutomationFanOut | null;
+    /**
+     * The reminder tools (07.24-31, D-16, D-19): the automation module's reminder create and the owner's Scheduled list
+     * and Cancel; absent (or without `automations`) = the `/reminders*` routes are not served.
+     */
+    reminders?: {
+      create: AutomationReminders["create"];
+      list: AutomationScheduled["list"];
+      cancel: AutomationScheduled["cancel"];
+    } | null;
     /**
      * Watched-record writes (07.6-14): the watched module's compare-and-set; absent = the `/records/update` route is not
      * served.
@@ -785,6 +800,12 @@ export function createAgentChannelModule(
           // Notices (07.24-14, D-05, D-06, D-29, D-31): a personal agent leaves its owner a note in their notices, on a
           // turn run for that owner, capped per day, through the one notice writer, audited with ids only.
           registerNoticeRoutes(scope, core);
+          // Reminders (07.24-31, D-16, D-19, D-31, D-34): a personal agent's reminders and scheduled tasks for its owner,
+          // on a turn run for that owner; a notice reminder is created, anything that runs later is an automation.create
+          // proposal the owner approves; list and cancel only that owner's items with this bot; ids-only audit.
+          if (opts.reminders && opts.automations) {
+            registerReminderRoutes(scope, core, { reminders: opts.reminders, proposals: opts.automations });
+          }
           // Long bot tasks (07.17.1.1.2-08, D-02, PD-08): start, continue and finish the bot's own task in its thread,
           // re-decided on the stored turn and the task row under its lock; outside the cap of 8 (D-13).
           registerTaskRoutes(scope, core);
