@@ -2241,6 +2241,17 @@ Plans:
 - [x] 07.23-35-PLAN.md — W8: e2e regression: personal-bot journeys through the Agent section, untouched suites green (evidence: `07.23-35-SUMMARY.md`, merged `06faff01d`)
 - [x] 07.23-36-PLAN.md — W9: ADR-0059, AGENTS.md row, STATUS, CODEOWNERS, local gate + real-cell Stop proof, then STOP for the owner's review (evidence: `07.23-36-SUMMARY.md`, merged `a30bce090`)
 
+### Phase 07.24: Approvals, notices and questions: a pinned Approvals entry with every decision that is the viewer's (tool calls, memory, Work Zone proposals, questions), a Notices chat with seen, snooze, done and mute, question cards with buttons, one-off and end-dated automations with a model each, and date reminders (INSERTED)
+
+**Goal:** In the Agent section a person sees, at the top of the chat list, everything that waits for them: an **Approvals** entry with every pending decision that is theirs (per-tool approvals, memory proposals, Work Zone session proposals, the agent's questions), decided inline through the existing server paths, and a **Notices** entry that collects notices from the agent, automations, tasks and the system with Seen, Snooze, Done and Mute. The agent asks with buttons (a typed question card only the asked person answers, once, on every device), automations can run once or until an end date with a model of their own, and "remind me Tuesday at 9" or "5 days before each inspection" become reminders. Wave 1, group 2 of the "Agentes OCW" report (A4, E3, B4, E1, E2); context in `07.24-CONTEXT.md`.
+**Requirements**: AGS2-01, AGS2-02, AGS2-03, AGS2-04, AGS2-05, AGS2-06
+**Depends on:** Phase 07.23
+**Plans:** TBD
+
+Plans:
+
+- [ ] TBD (planned in `.planning/phases/07.24-approvals-notices/`)
+
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
 
 **Goal**: The MVP 0 device link becomes a trusted, versioned protocol — session events, Device Link frames and runtime capabilities live in `packages/protocol`, devices carry a signed Ed25519 identity paired through RFC 8628, users and admins see and revoke devices with their active sessions, and Work Zone permission grains exist in the resolver before the WorkSession is completed
