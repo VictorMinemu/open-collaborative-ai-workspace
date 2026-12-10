@@ -235,6 +235,13 @@ if (MODE === "allow") {
 process.exit(0);
 `;
 
+/** Asks with `[[echo-model]]` and returns the model the fake says served the turn (the reply's `model=<id>`). */
+async function servingModel(page: Page, text: string): Promise<string> {
+  const reply = await askBot(page, text, "model=");
+  console.log(`[proof] ${text} -> ${/model=\S+/u.exec(reply)?.[0] ?? reply}`);
+  return /model=(\S+)/u.exec(reply)?.[1] ?? "";
+}
+
 /** One step-m cell call; its single JSON line, or a failed expectation with the cell's stderr. */
 function cellStep(mode: string, model = ""): Record<string, unknown> {
   const r = inCell(CELL_STEP, {
@@ -297,8 +304,7 @@ test("m. a session's model switches through sessions.patch (D-24 spike)", async 
   const sam = await samInDm(browser);
 
   // The default model serves the DM.
-  const first = await askBot(sam.page, "which model serves this? [[echo-model]] (m1)", "model=");
-  expect(first).toBe("model=mock-1");
+  expect(await servingModel(sam.page, "which model serves this? [[echo-model]] (m1)")).toBe("mock-1");
 
   // The bot's allowlist: its default and mock-2 (mock-3 is declared on the provider but not allowed).
   const allowed = cellStep("allow", "mock-2");
@@ -308,20 +314,20 @@ test("m. a session's model switches through sessions.patch (D-24 spike)", async 
   const patched = cellStep("patch", "mock-2");
   expect(patched.result).toEqual({ ok: true });
   expect(patched.primaryAfter, "the patch touches the session only").toBe("fake/mock-1");
-  const second = await askBot(sam.page, "which model serves this now? [[echo-model]] (m2)", "model=");
-  expect(second, "the next turn of the same session is served by the patched model").toBe("model=mock-2");
+  expect(
+    await servingModel(sam.page, "which model serves this now? [[echo-model]] (m2)"),
+    "the next turn of the same session is served by the patched model",
+  ).toBe("mock-2");
 
   // A model outside the allowlist is refused by OpenClaw; the session keeps the second model.
   const refused = cellStep("refuse", "mock-3");
   expect(refused.result).toEqual({ ok: false, code: "model_patch_failed" });
   expect(String(refused.openclawError)).toContain("model not allowed");
-  const third = await askBot(sam.page, "and after the refusal? [[echo-model]] (m3)", "model=");
-  expect(third).toBe("model=mock-2");
+  expect(await servingModel(sam.page, "and after the refusal? [[echo-model]] (m3)")).toBe("mock-2");
 
   // Back to the default, so the later steps run as before.
   expect(cellStep("reset").ok).toBe(true);
-  const fourth = await askBot(sam.page, "and after the reset? [[echo-model]] (m4)", "model=");
-  expect(fourth).toBe("model=mock-1");
+  expect(await servingModel(sam.page, "and after the reset? [[echo-model]] (m4)")).toBe("mock-1");
   await sam.context.close();
 });
 
