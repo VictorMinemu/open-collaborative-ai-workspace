@@ -3,6 +3,7 @@ import { type InfiniteData, MutationObserver, QueryClient, QueryClientProvider }
 import { renderToStaticMarkup } from "react-dom/server";
 import { toast } from "sonner";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { agentKeys } from "@/lib/agent-queries";
 import { ApiRequestError, api } from "@/lib/api";
 import {
   noticeErrorText,
@@ -81,6 +82,21 @@ function render(tab: NoticeTab, seed: Seed, unseen = 0): string {
     timeZone: "Europe/Madrid",
   } as unknown as MeResponse);
   qc.setQueryData(noticeKeys.count, { unseen });
+  qc.setQueryData(agentKeys.personal, {
+    bots: [
+      {
+        id: AGENT,
+        name: "Nova",
+        avatarUrl: null,
+        color: "emerald",
+        status: "ready",
+        dmId: null,
+        unreadChats: 0,
+      },
+    ],
+    max: 3,
+    canCreate: true,
+  });
   if ("data" in seed) qc.setQueryData(noticeKeys.tab(tab), page(seed.data, seed.next ?? null));
   if ("error" in seed) {
     qc.getQueryCache()
@@ -208,7 +224,8 @@ describe("NoticeRow (UI-SPEC § 6.2)", () => {
     const out = render("snoozed", { data: [snoozed] });
     const row = rowOf(out, snoozed.id);
     expect(row).toContain('data-testid="notice-unsnooze"');
-    expect(row).toContain("Until Fri");
+    expect(row).toContain("Until 11 Dec, 09:00");
+    expect(row).toContain("Nova · Snoozed until 11 Dec, 09:00");
     expect(row).toContain('data-testid="notice-done"');
     expect(row).not.toContain('data-testid="notice-seen"');
   });

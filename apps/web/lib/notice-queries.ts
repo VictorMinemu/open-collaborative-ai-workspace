@@ -14,6 +14,8 @@ import {
 } from "@ocw/contracts";
 import {
   type InfiniteData,
+  MutationObserver,
+  type MutationOptions,
   type QueryClient,
   useInfiniteQuery,
   useMutation,
@@ -261,11 +263,13 @@ function moveInCache(qc: QueryClient, notice: Notice, next: Notice): void {
  * `PATCH /me/notices/:id` for Seen, Done, Mark as new, Unsnooze and Move back to Open (D-07; UI-SPEC § 6.2), optimistic:
  * the row moves between the cached tabs and the count follows before the server answers; a failure restores every
  * cached list and the count and toasts the action's sentence (offline: the offline sentence, `noticeErrorText`). Done
- * toasts "Moved to Done" with Undo, which puts the notice back as it was. Every outcome refreshes the lists.
+ * toasts "Moved to Done" with Undo, which puts the notice back as it was. Every outcome refreshes the lists. The options
+ * live outside the hook so an Undo still runs after its row (and the component that asked) has left the page.
  */
-export function useUpdateNotice() {
-  const qc = useQueryClient();
-  const mutation = useMutation<Notice, unknown, NoticeUpdateInput, { snapshot: Snapshot }>({
+export function noticeMutationOptions(
+  qc: QueryClient,
+): MutationOptions<Notice, unknown, NoticeUpdateInput, { snapshot: Snapshot }> {
+  const options: MutationOptions<Notice, unknown, NoticeUpdateInput, { snapshot: Snapshot }> = {
     mutationFn: ({ notice, update }) => {
       const body: NoticeStateUpdate = update;
       return api.patch(`/api/v1/me/notices/${encodeURIComponent(notice.id)}`, { body, schema: Notice });
@@ -280,23 +284,32 @@ export function useUpdateNotice() {
       for (const [key, data] of context?.snapshot ?? []) qc.setQueryData(key, data);
       toast.error(noticeErrorText(err, failureText(notice, update)));
     },
-    onSuccess: (_saved, { notice, update, undo }) => {
+    onSuccess: (saved, { notice, update, undo }) => {
       if (update.state !== "done" || undo) return;
       toast("Moved to Done", {
         action: {
           label: "Undo",
-          onClick: () =>
-            mutation.mutate({
-              notice: applyNoticeUpdate(notice, update, new Date()),
+          onClick: () => {
+            const input: NoticeUpdateInput = {
+              notice: saved,
               update: restoreUpdate(notice, new Date()),
               undo: true,
-            }),
+            };
+            // Its own failure is already told by onError.
+            new MutationObserver(qc, options).mutate(input).catch(() => undefined);
+          },
         },
       });
     },
-    onSettled: () => void qc.invalidateQueries({ queryKey: noticeKeys.all }),
-  });
-  return mutation;
+    onSettled: () => qc.invalidateQueries({ queryKey: noticeKeys.all }),
+  };
+  return options;
+}
+
+/** The notice actions' mutation (`noticeMutationOptions`): `mutate({ notice, update })`. */
+export function useUpdateNotice() {
+  const qc = useQueryClient();
+  return useMutation(noticeMutationOptions(qc));
 }
 
 /** The toast after a failed notice action: the offline sentence when the browser can't reach the server. */

@@ -1,55 +1,371 @@
 "use client";
 
-import type { Notice, NoticeTab } from "@ocw/contracts";
-import { Check } from "lucide-react";
+import {
+  type AgentColor,
+  type AgentList,
+  agentColorOf,
+  isKnownTimeZone,
+  type Notice,
+  type NoticeTab,
+} from "@ocw/contracts";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  AlarmClock,
+  BotMessageSquare,
+  Check,
+  Eye,
+  ListChecks,
+  type LucideIcon,
+  Newspaper,
+  ShieldAlert,
+  Target,
+  Undo2,
+  Workflow,
+} from "lucide-react";
 import Link from "next/link";
-import { useId } from "react";
+import { type ComponentProps, type ReactNode, useId, useMemo, useRef } from "react";
+import { UntrustedText } from "@/components/approvals/untrusted-text";
+import { PrincipalAvatar } from "@/components/chat/principal-avatar";
+import { useMinuteClock } from "@/components/chat/views/all-view";
 import { Button } from "@/components/ui/button";
+import { Tooltip } from "@/components/ui/tooltip";
+import { usePersonalAgents } from "@/lib/agent-queries";
+import { botKeys } from "@/lib/bots-queries";
+import { useChannels } from "@/lib/chat-queries";
 import { noticeHref, useUpdateNotice } from "@/lib/notice-queries";
+import { useMe } from "@/lib/queries";
+import { deviceTimeZone } from "@/lib/time-zone";
 import { cn } from "@/lib/utils";
+import { AgentColorDot } from "../agent-color-dot";
+import { inPersonZone, noticeTime } from "../time";
+
+/** The security system kinds: an amber shield, never muted (UI-SPEC § 6.2, § 6.4). */
+const SECURITY_KINDS: ReadonlySet<Notice["kind"]> = new Set([
+  "system.account_needs_sign_in",
+  "system.setup_token_expiring",
+]);
+
+/** Kinds whose body is shown (D-25): an agent's note, a reminder's note and the daily summary's lines. */
+const BODY_KINDS: ReadonlySet<Notice["kind"]> = new Set(["agent.notice", "reminder", "digest.daily"]);
+
+/** The tile icon of a notice that is not an agent's own (UI-SPEC § 6.2 "Source icon"). */
+function sourceIcon(n: Pick<Notice, "kind" | "source">): { icon: LucideIcon; name: string } {
+  if (SECURITY_KINDS.has(n.kind)) return { icon: ShieldAlert, name: "security" };
+  if (n.kind === "system.agent_chat_opened") return { icon: BotMessageSquare, name: "chat-opened" };
+  if (n.kind === "digest.daily") return { icon: Newspaper, name: "summary" };
+  switch (n.source) {
+    case "automation":
+      return { icon: Workflow, name: "automation" };
+    case "task":
+      return { icon: Target, name: "task" };
+    case "reminder":
+      return { icon: AlarmClock, name: "reminder" };
+    case "follow_up":
+      return { icon: ListChecks, name: "follow-up" };
+    default:
+      return { icon: BotMessageSquare, name: "system" };
+  }
+}
 
 /**
- * One notice (07.24 D-05, D-07; UI-SPEC § 6.2): the unseen dot, the title (a link when the notice leads somewhere), the
- * source line, the time and the row's actions.
+ * The source line (UI-SPEC § 6.2): "{Agent}" for an agent's note; "{Agent} · Automation" / "{Agent} · Task" (the
+ * agent's name only when it is known, else the source alone); "Reminder", "System", "Daily summary".
+ */
+export function noticeSourceLine(n: Pick<Notice, "kind" | "source">, agentName: string | null): string {
+  const by = (what: string) => (agentName ? `${agentName} · ${what}` : what);
+  switch (n.source) {
+    case "agent":
+      return agentName ?? "Your agent";
+    case "automation":
+      return by("Automation");
+    case "task":
+      return by("Task");
+    case "reminder":
+      return "Reminder";
+    case "follow_up":
+      return "Follow-up";
+    default:
+      return n.kind === "digest.daily" ? "Daily summary" : "System";
+  }
+}
+
+/** The agent behind a notice, by id: one of the person's own agents, else a bot the page already knows. */
+function useNoticeAgent(agentId: string | null): { name: string; color: AgentColor } | null {
+  const personal = usePersonalAgents();
+  const qc = useQueryClient();
+  if (!agentId) return null;
+  const mine = personal.data?.bots.find((b) => b.id === agentId);
+  if (mine) return { name: mine.name, color: mine.color };
+  const known = qc.getQueryData<AgentList>(botKeys.agents)?.agents.find((a) => a.id === agentId);
+  return known ? { name: known.name, color: agentColorOf(known) } : null;
+}
+
+/** Whether a conversation is one of the person's channels (a task's link may be a channel or a direct chat). */
+function useIsChannel(): (conversationId: string) => boolean {
+  const channels = useChannels().data?.channels;
+  return useMemo(() => {
+    const ids = new Set(channels?.map((c) => c.id) ?? []);
+    return (id: string) => ids.has(id);
+  }, [channels]);
+}
+
+const fullFormats = new Map<string, Intl.DateTimeFormat>();
+
+/** "Thu 10 Dec 2026, 12:42" in the zone: the time's tooltip. */
+function fullTime(instant: Date, timeZone: string): string {
+  let f = fullFormats.get(timeZone);
+  if (!f) {
+    f = new Intl.DateTimeFormat("en-GB", {
+      weekday: "short",
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+      timeZone,
+    });
+    fullFormats.set(timeZone, f);
+  }
+  return f.format(instant);
+}
+
+/**
+ * When a snooze ends, in the person's zone: today "11:42"; another day its date and time ("11 Dec, 09:00"), so the
+ * hour it comes back is never hidden.
+ */
+export function untilText(
+  instant: Date,
+  opts: { timeZone: string; now: Date; browserZone?: string },
+): string {
+  const day = noticeTime(instant, opts);
+  const at = inPersonZone(instant, opts.timeZone);
+  const today = inPersonZone(opts.now, opts.timeZone);
+  if (at.year === today.year && at.month === today.month && at.day === today.day) return day;
+  return `${day}, ${String(at.hour).padStart(2, "0")}:${String(at.minute).padStart(2, "0")}`;
+}
+
+/**
+ * Before a row leaves its tab: when focus is inside it, move focus to the next row's focus target (its title link, else
+ * its main action), else the previous row's, else the selected tab (UI-SPEC Interaction Contract § Notices).
+ */
+function focusAfterLeave(article: HTMLElement | null): void {
+  if (!article?.contains(document.activeElement)) return;
+  const li = article.closest("li");
+  const pick = (el: Element | null | undefined) =>
+    el?.querySelector<HTMLElement>("[data-notice-focus]") ?? null;
+  const target =
+    pick(li?.nextElementSibling) ??
+    pick(li?.previousElementSibling) ??
+    document.querySelector<HTMLElement>('[data-testid="notices-tabs"] [aria-selected="true"]');
+  target?.focus();
+}
+
+/** An icon action with its tooltip on desktop (the accessible name says the notice it acts on). */
+function IconAction({
+  tip,
+  children,
+  ...props
+}: { tip: string; children: ReactNode } & ComponentProps<typeof Button>) {
+  return (
+    <Tooltip content={tip}>
+      <Button variant="ghost" size="icon-sm" {...props}>
+        {children}
+      </Button>
+    </Tooltip>
+  );
+}
+
+/**
+ * One notice (07.24 D-05, D-07, D-25; UI-SPEC § 6.2). Unseen notices in Open have a dot (read as "(new)") and a 600
+ * title; seen ones are dimmed. The title is a link when the notice leads somewhere (in-app paths from ids only); the
+ * whole text area follows it and following it marks the notice seen. The body (agents, reminders and the daily summary
+ * only) is plain text, never Markdown or HTML, clamped to two lines with Show more. The time is the person's. Actions
+ * by tab: Open — Mark as seen (unseen only), Done; Snoozed — Unsnooze, Done; Done — Move back to Open. Each is
+ * optimistic (`useUpdateNotice`). Plan 35 adds Snooze and More to the same action row.
  */
 export function NoticeRow({ notice, tab }: { notice: Notice; tab: NoticeTab }) {
   const titleId = `notice-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
+  const article = useRef<HTMLElement>(null);
   const update = useUpdateNotice();
-  const href = noticeHref(notice);
-  const unseen = notice.state === "open" && notice.seenAt === null;
+  const agent = useNoticeAgent(notice.agentId);
+  const href = noticeHref(notice, useIsChannel());
+  const me = useMe({ enabled: false });
+  const browserZone = deviceTimeZone() ?? undefined;
+  const stored = me.data?.timeZone;
+  const timeZone = stored && isKnownTimeZone(stored) ? stored : (browserZone ?? "UTC");
+  const now = new Date(useMinuteClock());
 
+  const unseen = notice.state === "open" && notice.seenAt === null;
+  const security = SECURITY_KINDS.has(notice.kind);
+  const body = BODY_KINDS.has(notice.kind) ? notice.body : null;
+  const source = noticeSourceLine(notice, agent?.name ?? null);
+
+  const shownAt =
+    tab === "snoozed" && notice.snoozedUntil
+      ? notice.snoozedUntil
+      : tab === "done" && notice.doneAt
+        ? notice.doneAt
+        : notice.createdAt;
+  const shownDate = new Date(shownAt);
+  const zoneOpts = { timeZone, now, browserZone };
+  const until = notice.snoozedUntil ? untilText(new Date(notice.snoozedUntil), zoneOpts) : null;
+  const time = tab === "snoozed" && until ? `Until ${until}` : noticeTime(shownDate, zoneOpts);
+
+  const leave = (change: Parameters<typeof update.mutate>[0]["update"]) => {
+    focusAfterLeave(article.current);
+    update.mutate({ notice, update: change });
+  };
+  const markSeen = () => {
+    // The Mark as seen button goes away with the dot: keep focus in the row, on Done.
+    const done = article.current?.querySelector<HTMLElement>('[data-testid="notice-done"]');
+    if (article.current?.contains(document.activeElement)) done?.focus();
+    update.mutate({ notice, update: { state: "seen" } });
+  };
+
+  let Tile: ReactNode;
+  if (notice.source === "agent" && agent) {
+    Tile = (
+      <span className="relative flex size-8 shrink-0" data-source-icon="agent">
+        <PrincipalAvatar kind="agent" name={agent.name} className="size-8 rounded-lg" />
+        <AgentColorDot
+          color={agent.color}
+          className="absolute -right-0.5 -bottom-0.5 ring-2 ring-background"
+        />
+      </span>
+    );
+  } else {
+    const { icon: Icon, name } = sourceIcon(notice);
+    Tile = (
+      <span
+        data-source-icon={name}
+        className={cn(
+          "flex size-8 shrink-0 items-center justify-center rounded-lg",
+          security
+            ? "bg-amber-100 text-amber-800 dark:bg-amber-400/15 dark:text-amber-300"
+            : "bg-muted text-muted-foreground",
+        )}
+      >
+        <Icon className="size-4" />
+      </span>
+    );
+  }
+
+  const primaryFocus = href ? undefined : "";
   return (
     <li>
       <article
+        ref={article}
         aria-labelledby={titleId}
         data-testid="notice-row"
         data-id={notice.id}
         data-kind={notice.kind}
         data-state={notice.state}
         data-seen={String(!unseen)}
-        className="group/notice relative grid grid-cols-[auto_minmax(0,1fr)_auto] gap-x-3 rounded-lg px-3 py-3"
+        className="group/notice relative grid grid-cols-[auto_minmax(0,1fr)_auto] gap-x-3 gap-y-1 rounded-lg px-3 py-3 hover:bg-muted/40 dark:hover:bg-white/[0.03]"
       >
-        <span aria-hidden className={cn("mt-1.5 size-2 rounded-full", unseen ? "bg-primary" : null)} />
-        <div className="grid min-w-0 gap-0.5">
-          <h2 id={titleId} className="text-[14px] leading-5">
-            {href ? <Link href={href}>{notice.title}</Link> : notice.title}
-          </h2>
-          {notice.body ? (
-            <p className="whitespace-pre-wrap break-words text-[13px] text-muted-foreground">{notice.body}</p>
-          ) : null}
+        <div aria-hidden className="col-start-1 row-span-2 row-start-1 flex items-start gap-1.5">
+          {unseen ? (
+            <span data-testid="notice-unseen-dot" className="mt-3 size-2 shrink-0 rounded-full bg-primary" />
+          ) : (
+            <span className="w-2 shrink-0" />
+          )}
+          {Tile}
         </div>
-        {tab !== "done" ? (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            data-testid="notice-done"
-            aria-label={`Done: ${notice.title}`}
-            className="relative z-10 max-lg:size-11"
-            onClick={() => update.mutate({ notice, update: { state: "done" } })}
+
+        <div className="col-start-2 row-start-1 grid min-w-0 gap-0.5 lg:row-span-2">
+          <h2
+            id={titleId}
+            className={cn(
+              "line-clamp-2 break-words text-[14px] leading-5",
+              unseen ? "font-semibold text-foreground" : "text-foreground/70",
+            )}
           >
-            <Check />
-          </Button>
-        ) : null}
+            {href ? (
+              <Link
+                href={href}
+                data-notice-focus=""
+                className="rounded-sm outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/40"
+                onClick={() => {
+                  if (unseen) update.mutate({ notice, update: { state: "seen" } });
+                }}
+              >
+                {notice.title}
+                {unseen ? <span className="sr-only"> (new)</span> : null}
+              </Link>
+            ) : (
+              <>
+                {notice.title}
+                {unseen ? <span className="sr-only"> (new)</span> : null}
+              </>
+            )}
+          </h2>
+          {body ? (
+            <div className="relative z-10 text-[13px] text-muted-foreground leading-5">
+              <UntrustedText text={body} clampLines={2} data-testid="notice-body" />
+            </div>
+          ) : null}
+          <p className="truncate text-[12px] text-muted-foreground">
+            {tab === "snoozed" && until ? `${source} · Snoozed until ${until}` : source}
+          </p>
+        </div>
+
+        <time
+          dateTime={shownAt}
+          title={fullTime(shownDate, timeZone)}
+          className="col-start-3 row-start-1 whitespace-nowrap text-right text-[12px] text-muted-foreground tabular-nums leading-5"
+        >
+          {time}
+        </time>
+
+        <div className="relative z-10 col-span-2 col-start-2 row-start-2 flex items-center justify-end gap-1 lg:col-span-1 lg:col-start-3 lg:gap-0.5">
+          {tab === "open" && unseen ? (
+            <IconAction
+              tip="Mark as seen"
+              data-testid="notice-seen"
+              aria-label={`Mark ${notice.title} as seen`}
+              className="max-lg:size-11 lg:opacity-0 lg:focus-visible:opacity-100 lg:group-focus-within/notice:opacity-100 lg:group-hover/notice:opacity-100"
+              onClick={markSeen}
+            >
+              <Eye />
+            </IconAction>
+          ) : null}
+          {tab === "snoozed" ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              data-testid="notice-unsnooze"
+              aria-label={`Unsnooze ${notice.title}`}
+              className="max-lg:h-11"
+              onClick={() => leave({ state: "open" })}
+            >
+              Unsnooze
+            </Button>
+          ) : null}
+          {tab === "done" ? (
+            <IconAction
+              tip="Move back to Open"
+              data-testid="notice-reopen"
+              data-notice-focus={primaryFocus}
+              aria-label={`Move back to Open: ${notice.title}`}
+              className="max-lg:size-11"
+              onClick={() => leave({ state: "open" })}
+            >
+              <Undo2 />
+            </IconAction>
+          ) : (
+            <IconAction
+              tip="Done"
+              data-testid="notice-done"
+              data-notice-focus={primaryFocus}
+              aria-label={`Done: ${notice.title}`}
+              className="max-lg:size-11"
+              onClick={() => leave({ state: "done" })}
+            >
+              <Check />
+            </IconAction>
+          )}
+        </div>
       </article>
     </li>
   );
