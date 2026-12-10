@@ -3,6 +3,7 @@
 import type { MeResponse } from "@ocw/contracts";
 import { usePathname } from "next/navigation";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { NoticeToasts } from "@/components/agent/notices/notice-toasts";
 import { LiveViewProvider } from "@/components/browser/live-view-provider";
 import { OsNotifier } from "@/components/notifications/os-notifier";
 import { SearchPalette, SearchPaletteProvider, useSearchPalette } from "@/components/search/search-palette";
@@ -18,10 +19,11 @@ import { WorkProjectNotices } from "./work-project-notices";
 /**
  * Workspace chrome: rail (desktop) or top bar + drawer (mobile), and a flex main area that pages fill.
  * Pages render `<SectionSidebar>` (optional) followed by their content. `OsNotifier` runs once here, on every page
- * (OS notifications, title count and the desktop badge, CHAT-10). `PoolAlertBanner` sits above every page for admins
- * while a pool account needs them (07.13.1.1.1, D-08). `WorkProjectNotices` tells a lead, by toast, when someone creates
- * a project in a unit they lead (07.22 D-01). `RightDock` keeps a pinned agent chat beside every page (07.23 D-06): a flex
- * sibling of the page column from 1280 px, an overlay of the shell's right edge below, a sheet on phones.
+ * (OS notifications, title count and the desktop badge, CHAT-10); `NoticeToasts` beside it toasts each new notice once
+ * (07.24 D-08). `PoolAlertBanner` sits above every page for admins while a pool account needs them (07.13.1.1.1, D-08).
+ * `WorkProjectNotices` tells a lead, by toast, when someone creates a project in a unit they lead (07.22 D-01).
+ * `RightDock` keeps a pinned agent chat beside every page (07.23 D-06): a flex sibling of the page column from 1280 px,
+ * an overlay of the shell's right edge below, a sheet on phones.
  */
 export function AppShell({ me, children }: { me: MeResponse; children: ReactNode }) {
   const isDesktop = useIsDesktop();
@@ -78,6 +80,7 @@ export function AppShell({ me, children }: { me: MeResponse; children: ReactNode
           <RightDockProvider>
             <SearchHotkey />
             <OsNotifier />
+            <NoticeToasts />
             <WorkProjectNotices />
             {/* `relative`: absolutely positioned descendants (every `sr-only` text) resolve against the shell, which
               clips them, instead of the page, which they would make scrollable (07.1 gate). The overlay dock (768-1279)

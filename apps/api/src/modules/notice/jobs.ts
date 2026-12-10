@@ -9,7 +9,8 @@ import { runDigestSweep, runPurge } from "./digest";
  * (`{ organizationId, noticeId }`) and may run late, twice, or after the person re-snoozed, moved back or finished the
  * notice: the SQL function alone decides (still snoozed and `snoozed_until <= now()`, in this tenant), so any such
  * job changes nothing. The transaction is user-less, so the function (SECURITY DEFINER) is the only path to the row and
- * it answers the owner; only the owner's `user:` stream hears the notice is Open again. Nothing is audited (D-09).
+ * it answers the owner; only the owner's `user:` stream hears the notice is Open again (`returned`). Nothing is audited
+ * (D-09).
  */
 export async function runUnsnooze(
   core: Pick<Core, "db" | "realtime">,
@@ -21,7 +22,8 @@ export async function runUnsnooze(
     );
     const row = res.rows[0];
     if (!row) return;
-    const ev: NoticeUpdatedEvent = { noticeId: data.noticeId, state: "open" };
+    // `returned`: it came back at its time (not a person's move back), so the web announces it again (07.24-36).
+    const ev: NoticeUpdatedEvent = { noticeId: data.noticeId, state: "open", returned: true };
     await core.realtime.appendEvent(tx, `user:${row.user_id}`, EventTypes.noticeUpdated, ev);
   });
 }

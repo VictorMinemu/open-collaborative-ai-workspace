@@ -383,6 +383,12 @@ describe("notice events (D-09)", () => {
     ).toBe(false);
     expect(NoticeUpdatedEvent.safeParse({ noticeId: ID, state: "done" }).success).toBe(true);
     expect(NoticeUpdatedEvent.safeParse({ noticeId: ID, state: "done", body: "x" }).success).toBe(false);
+    // 07.24-36: only the unsnooze job's "back in Open" carries `returned: true` (the web toasts it again).
+    expect(NoticeUpdatedEvent.safeParse({ noticeId: ID, state: "open", returned: true }).success).toBe(true);
+    expect(NoticeUpdatedEvent.safeParse({ noticeId: ID, state: "open", returned: false }).success).toBe(
+      false,
+    );
+    expect(NoticeUpdatedEvent.safeParse({ noticeId: ID, state: "done", returned: true }).success).toBe(false);
     expect(NoticesClearedEvent.safeParse({ count: 4 }).success).toBe(true);
     expect(NoticesClearedEvent.safeParse({ count: -1 }).success).toBe(false);
   });

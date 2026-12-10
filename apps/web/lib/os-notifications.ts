@@ -1,4 +1,4 @@
-import { type MessageAuthor, type NotificationPrefs, UNREAD_CAP } from "@ocw/contracts";
+import { type MessageAuthor, type Notice, type NotificationPrefs, UNREAD_CAP } from "@ocw/contracts";
 import { permalinkPath } from "./permalink";
 
 /**
@@ -9,6 +9,9 @@ import { permalinkPath } from "./permalink";
  */
 
 export type OsPermission = "granted" | "denied" | "default" | "unsupported";
+
+/** A frame replayed after a long disconnection is history, not news: no pop-up or toast for anything older than this. */
+export const STALE_MS = 10 * 60_000;
 
 function api(): typeof Notification | undefined {
   if (typeof window === "undefined") return undefined;
@@ -30,23 +33,69 @@ export async function requestNotificationPermission(): Promise<NotificationPermi
 /**
  * Whether this tab shows a pop-up. The server decided `popup` (DND, mute, level); the client applies only its own
  * toggle (desktop inside the desktop app, web otherwise) and skips the conversation already in front of the member.
+ * A pop-up without a conversation (`null`, a reminder) is never "already in front".
  */
 export function shouldPopup(i: {
   popup: boolean;
   isDesktop: boolean;
   prefs: NotificationPrefs;
   focusedConversationId: string | null;
-  conversationId: string;
+  conversationId: string | null;
   visible: boolean;
 }): boolean {
   if (!i.popup) return false;
   if (!(i.isDesktop ? i.prefs.desktopEnabled : i.prefs.webEnabled)) return false;
-  if (i.visible && i.focusedConversationId === i.conversationId) return false;
+  if (i.visible && i.conversationId !== null && i.focusedConversationId === i.conversationId) return false;
   return true;
 }
 
+/** The notice kinds that pop up (07.24 D-30, UI-SPEC § 9.3): an agent opening a chat, and a reminder coming due. */
+export const POPUP_NOTICE_KINDS: ReadonlySet<Notice["kind"]> = new Set([
+  "system.agent_chat_opened",
+  "reminder",
+]);
+
+const REMINDER_POPUP_BODY_MAX = 120;
+
+export interface NoticePopup {
+  title: string;
+  body: string | undefined;
+  /** Where clicking it leads; none for a reminder (the notifier opens the Notices page). */
+  path: string | undefined;
+  /** The conversation it is about, for the "already in front" gate; null for a reminder. */
+  conversationId: string | null;
+}
+
+/**
+ * The OS pop-up of a notice, or null when it has none (07.24 D-30, R13). The title is the server-composed notice title,
+ * never re-composed here: "Nova opened «Q1 launch plan»" with no body, opening the chat; "Reminder «{name}»" with the
+ * note's first 120 characters (the person's own note). Silent notices and every other kind never pop up.
+ */
+export function noticePopupOf(notice: Notice): NoticePopup | null {
+  if (notice.silent || !POPUP_NOTICE_KINDS.has(notice.kind)) return null;
+  if (notice.kind === "reminder") {
+    const body = notice.body ? Array.from(notice.body).slice(0, REMINDER_POPUP_BODY_MAX).join("") : undefined;
+    return { title: notice.title, body, path: undefined, conversationId: null };
+  }
+  const link = notice.link;
+  if (link?.kind !== "conversation" && link?.kind !== "message") {
+    return { title: notice.title, body: undefined, path: undefined, conversationId: null };
+  }
+  const chat = { id: link.conversationId, kind: "agent_chat" } as const;
+  const path =
+    link.kind === "message"
+      ? permalinkPath(chat, link.messageId)
+      : `/agent/c/${encodeURIComponent(link.conversationId)}`;
+  return { title: notice.title, body: undefined, path, conversationId: link.conversationId };
+}
+
 /** Shows one pop-up (a no-op without permission or the API). Clicking it focuses the app and runs `onClick`. */
-export function showOsNotification(i: { id: string; title: string; body: string; onClick(): void }): void {
+export function showOsNotification(i: {
+  id: string;
+  title: string;
+  body?: string | undefined;
+  onClick(): void;
+}): void {
   const N = api();
   if (N?.permission !== "granted") return;
   try {

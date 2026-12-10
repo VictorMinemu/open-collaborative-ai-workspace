@@ -271,8 +271,17 @@ export type AgentChannelNoticeResponse = z.infer<typeof AgentChannelNoticeRespon
 export const NoticeCreatedEvent = z.strictObject({ noticeId: Id, kind: NoticeKind, silent: z.boolean() });
 export type NoticeCreatedEvent = z.infer<typeof NoticeCreatedEvent>;
 
-/** Durable `notice.updated` on `user:<owner>` only: the notice's new state. */
-export const NoticeUpdatedEvent = z.strictObject({ noticeId: Id, state: NoticeState });
+/**
+ * Durable `notice.updated` on `user:<owner>` only: the notice's new state. `returned` is set only by the
+ * `notice.unsnooze` job when a snoozed notice comes back to Open at its time (never by a person's own move back), so the
+ * web announces it again like a new arrival (07.24-36, UI-SPEC § 6.3, § 9.1).
+ */
+export const NoticeUpdatedEvent = z
+  .strictObject({ noticeId: Id, state: NoticeState, returned: z.literal(true).optional() })
+  .refine((e) => e.returned === undefined || e.state === "open", {
+    path: ["returned"],
+    message: "only a notice back in Open has returned",
+  });
 export type NoticeUpdatedEvent = z.infer<typeof NoticeUpdatedEvent>;
 
 /** Durable `notices.cleared` on `user:<owner>` only: how many notices Clear all marked done. */
