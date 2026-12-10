@@ -1,12 +1,20 @@
-import type { MeResponse, Notice, NoticeList } from "@ocw/contracts";
+import {
+  type MeResponse,
+  MUTABLE_NOTICE_KINDS,
+  type Notice,
+  type NoticeList,
+  type NoticePreferences,
+} from "@ocw/contracts";
 import { type InfiniteData, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { toast } from "sonner";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiRequestError, api } from "@/lib/api";
-import { noticeKeys } from "@/lib/notice-queries";
+import { applyNoticeUpdate, noticeKeys, unmuteNoticeKind } from "@/lib/notice-queries";
 import { queryKeys } from "@/lib/queries";
+import { NoticeRow } from "./notice-row";
+import { muteReasonOf, NoticeRowMenu } from "./notice-row-menu";
 import { SnoozeMenu, snoozeMenuItems } from "./snooze-menu";
 import { pickSnoozeError, SnoozePickDialog } from "./snooze-pick-dialog";
 
@@ -146,6 +154,8 @@ afterEach(() => {
   vi.mocked(toast).mockReset();
   vi.mocked(toast.error).mockReset();
   vi.mocked(api.patch).mockReset();
+  vi.mocked(api.post).mockReset();
+  vi.mocked(api.del).mockReset();
 });
 
 describe("snoozeMenuItems: the presets in the person's zone (UI-SPEC § 6.3, § 10.3)", () => {
@@ -305,5 +315,217 @@ describe("Pick a date and time (UI-SPEC § 6.3)", () => {
     // 19:41 in Tokyo on Wednesday: tomorrow is Thursday 11 December there.
     expect(out).toContain("In Tokyo (Asia/Tokyo).");
     expect(out).toContain("Returns Thu 11 Dec, 09:00");
+  });
+});
+
+// ---------------------------------------------------------------- the row menu and Mute (UI-SPEC § 6.2, § 6.4)
+
+const CHAT = "5d1c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a";
+const linked = (over: Partial<Notice> = {}) =>
+  notice({ link: { kind: "conversation", conversationId: CHAT }, ...over });
+
+/** One test id's element, from its opening tag to the end of its markup. */
+const itemOf = (html: string, testId: string) => {
+  const start = html.lastIndexOf("<", html.indexOf(`data-testid="${testId}"`));
+  return html.slice(start, html.indexOf("</button>", start));
+};
+
+const prefs = (mutedKinds: NoticePreferences["mutedKinds"] = []): NoticePreferences => ({
+  digestEnabled: false,
+  digestTime: "09:00",
+  mutedKinds,
+  timeZone: "Europe/Madrid",
+});
+
+describe("NoticeRowMenu (UI-SPEC § 6.4)", () => {
+  it("on a phone: Open, Mark as seen, Snooze…, a separator, then Mute “Notes from agents” notices", () => {
+    const out = wrap(
+      seeded(),
+      <NoticeRowMenu notice={linked()} tab="open" href={`/agent/c/${CHAT}`} onSnooze={() => {}} />,
+    );
+    expect(out).toContain('data-testid="notice-row-menu"');
+    const order = ["notice-open", "notice-seen", "notice-snooze", "notice-mute"].map((t) =>
+      out.indexOf(`data-testid="${t}"`),
+    );
+    expect(order.every((i) => i > 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    const separator = out.indexOf('role="separator"');
+    expect(separator).toBeGreaterThan(order[2] as number);
+    expect(separator).toBeLessThan(order[3] as number);
+    expect(itemOf(out, "notice-seen")).toContain("Mark as seen");
+    const mute = itemOf(out, "notice-mute");
+    expect(mute).toContain("Mute “Notes from agents” notices");
+    expect(mute).not.toContain("aria-disabled");
+    // The trigger names the notice.
+    expect(out).toContain('aria-label="More for Note from Nova"');
+    expect(out).toContain('data-testid="notice-more"');
+  });
+
+  it("without a link there is no Open; on a desktop only what the row lacks (Mute, Mark as new)", () => {
+    expect(wrap(seeded(), <NoticeRowMenu notice={notice()} tab="open" />)).not.toContain(
+      'data-testid="notice-open"',
+    );
+    h.wide = true;
+    const unseen = wrap(seeded(), <NoticeRowMenu notice={linked()} tab="open" href={`/agent/c/${CHAT}`} />);
+    for (const t of ["notice-open", "notice-seen", "notice-snooze"]) expect(unseen).not.toContain(t);
+    expect(unseen).toContain('data-testid="notice-mute"');
+    expect(unseen).not.toContain('role="separator"');
+    const seen = wrap(
+      seeded(),
+      <NoticeRowMenu notice={linked({ state: "seen", seenAt: "2025-12-10T09:30:00.000Z" })} tab="open" />,
+    );
+    expect(itemOf(seen, "notice-seen")).toContain("Mark as new");
+  });
+
+  it("kinds that can't be muted say why, as a described second line, and stay focusable", () => {
+    const cases = [
+      ["system.account_needs_sign_in", "system", "Account sign-in", "Security notices can't be muted."],
+      ["system.setup_token_expiring", "system", "Setup token expiry", "Security notices can't be muted."],
+      ["reminder", "reminder", "Reminders", "You set this reminder. Cancel it in Scheduled instead."],
+      ["digest.daily", "system", "Daily summary", "Turn the daily summary off in Notice settings."],
+    ] as const;
+    for (const [kind, source, label, reason] of cases) {
+      h.items.clear();
+      const out = wrap(seeded(), <NoticeRowMenu notice={notice({ kind, source })} tab="open" />);
+      const mute = itemOf(out, "notice-mute");
+      expect(mute, kind).toContain('aria-disabled="true"');
+      expect(mute, kind).toContain(`Mute “${label}” notices`);
+      const described = /aria-describedby="([^"]+)"/.exec(mute)?.[1];
+      expect(described, kind).toBeTruthy();
+      expect(mute, kind).toContain(`id="${described}"`);
+      expect(mute, kind).toContain(reason.replaceAll("'", "&#x27;"));
+      // Pressing it does nothing.
+      h.items.get("notice-mute")?.onSelect();
+      expect(api.post).not.toHaveBeenCalled();
+      expect(muteReasonOf(kind)).toBe(reason);
+    }
+    for (const kind of MUTABLE_NOTICE_KINDS) expect(muteReasonOf(kind), kind).toBeNull();
+  });
+
+  it("Mark as new on a seen notice sends open; it is new again and counts", async () => {
+    const qc = seeded();
+    const seen = linked({ state: "seen", seenAt: "2025-12-10T09:30:00.000Z" });
+    qc.setQueryData(noticeKeys.tab("open"), page([seen]));
+    qc.setQueryData(noticeKeys.count, { unseen: 0 });
+    vi.mocked(api.patch).mockReturnValueOnce(new Promise<Notice>(() => {}));
+    const out = wrap(qc, <NoticeRowMenu notice={seen} tab="open" />);
+    expect(itemOf(out, "notice-seen")).toContain("Mark as new");
+    h.items.get("notice-seen")?.onSelect();
+    await vi.waitFor(() => expect(qc.getQueryData(noticeKeys.count)).toEqual({ unseen: 1 }));
+    expect(api.patch).toHaveBeenCalledWith(
+      `/api/v1/me/notices/${seen.id}`,
+      expect.objectContaining({ body: { state: "open" } }),
+    );
+    const now = new Date();
+    expect(applyNoticeUpdate(seen, { state: "open" }, now)).toMatchObject({ state: "open", seenAt: null });
+    // A move back from Done or Snoozed keeps it seen, as the server does.
+    const done = notice({
+      state: "done",
+      seenAt: "2025-12-10T09:30:00.000Z",
+      doneAt: "2025-12-10T10:00:00.000Z",
+    });
+    expect(applyNoticeUpdate(done, { state: "open" }, now).seenAt).toBe("2025-12-10T09:30:00.000Z");
+  });
+
+  it("Mute posts the kind, adds it to the cached settings and toasts with Undo; Undo deletes it", async () => {
+    const qc = seeded();
+    qc.setQueryData(noticeKeys.preferences, prefs());
+    vi.mocked(api.post).mockResolvedValueOnce(null);
+    wrap(qc, <NoticeRowMenu notice={notice()} tab="open" />);
+    h.items.get("notice-mute")?.onSelect();
+    await vi.waitFor(() =>
+      expect(vi.mocked(toast)).toHaveBeenCalledWith(
+        "You won't get “Notes from agents” notices.",
+        expect.objectContaining({ action: expect.objectContaining({ label: "Undo" }) }),
+      ),
+    );
+    expect(api.post).toHaveBeenCalledWith(
+      "/api/v1/me/notice-mutes",
+      expect.objectContaining({ body: { kind: "agent.notice" } }),
+    );
+    expect(qc.getQueryData<NoticePreferences>(noticeKeys.preferences)?.mutedKinds).toEqual(["agent.notice"]);
+
+    vi.mocked(api.del).mockResolvedValueOnce(null);
+    const call = vi.mocked(toast).mock.calls[0]?.[1] as unknown as { action: { onClick: () => void } };
+    call.action.onClick();
+    await vi.waitFor(() => expect(api.del).toHaveBeenCalledWith("/api/v1/me/notice-mutes/agent.notice"));
+    await vi.waitFor(() =>
+      expect(qc.getQueryData<NoticePreferences>(noticeKeys.preferences)?.mutedKinds).toEqual([]),
+    );
+  });
+
+  it("a failed mute rolls back and says so; a failed unmute does too", async () => {
+    const qc = seeded();
+    qc.setQueryData(noticeKeys.preferences, prefs());
+    vi.mocked(api.post).mockRejectedValueOnce(new ApiRequestError(500, "boom", "boom"));
+    wrap(qc, <NoticeRowMenu notice={notice({ kind: "task.finished", source: "task" })} tab="open" />);
+    h.items.get("notice-mute")?.onSelect();
+    await vi.waitFor(() =>
+      expect(vi.mocked(toast.error)).toHaveBeenCalledWith(
+        "Couldn't mute “Finished tasks” notices. Try again.",
+      ),
+    );
+    expect(qc.getQueryData<NoticePreferences>(noticeKeys.preferences)?.mutedKinds).toEqual([]);
+
+    qc.setQueryData(noticeKeys.preferences, prefs(["task.finished"]));
+    vi.mocked(api.del).mockRejectedValueOnce(new ApiRequestError(500, "boom", "boom"));
+    await expect(unmuteNoticeKind(qc, "task.finished")).rejects.toBeInstanceOf(ApiRequestError);
+    expect(vi.mocked(toast.error)).toHaveBeenLastCalledWith("Couldn't unmute “Finished tasks”. Try again.");
+    expect(qc.getQueryData<NoticePreferences>(noticeKeys.preferences)?.mutedKinds).toEqual(["task.finished"]);
+  });
+});
+
+describe("NoticeRow actions by width (UI-SPEC § 6.2)", () => {
+  const rowMarkup = (n: Notice, tab: "open" | "snoozed" | "done" = "open") => {
+    const qc = seeded();
+    return wrap(
+      qc,
+      <ul>
+        <NoticeRow notice={n} tab={tab} />
+      </ul>,
+    );
+  };
+  /** The row's own action buttons: everything before its menu. */
+  const actionsOf = (html: string) => {
+    const menu = html.indexOf('data-testid="notice-row-menu"');
+    return menu === -1 ? html : html.slice(0, menu);
+  };
+
+  it("below 1024: Done and More only (44 × 44); Mark as seen and Snooze live in More", () => {
+    const out = rowMarkup(linked());
+    const own = actionsOf(out);
+    expect(own).toContain('data-testid="notice-done"');
+    expect(own).toContain('data-testid="notice-more"');
+    expect(own).not.toContain('data-testid="notice-seen"');
+    expect(own).not.toContain('data-testid="notice-snooze"');
+    expect(itemOf(own, "notice-more")).toContain("max-lg:size-11");
+    expect(out).toContain('data-testid="notice-row-menu"');
+  });
+
+  it("from 1024: Mark as seen, Snooze, Done and More beside each other", () => {
+    h.wide = true;
+    h.sheet = false;
+    const out = rowMarkup(linked());
+    const order = ["notice-seen", "notice-snooze", "notice-done", "notice-more"].map((t) =>
+      out.indexOf(`data-testid="${t}"`),
+    );
+    expect(order.every((i) => i > 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(out).toContain('aria-label="Snooze Note from Nova"');
+  });
+
+  it("Snoozed rows keep Unsnooze, Snooze, Done and More; Done rows have no Snooze and no More", () => {
+    h.wide = true;
+    h.sheet = false;
+    const snoozed = rowMarkup(
+      notice({ state: "snoozed", snoozedUntil: "2025-12-11T08:00:00.000Z" }),
+      "snoozed",
+    );
+    for (const t of ["notice-unsnooze", "notice-snooze", "notice-done", "notice-more"])
+      expect(snoozed, t).toContain(`data-testid="${t}"`);
+    const done = rowMarkup(notice({ state: "done", doneAt: "2025-12-10T10:00:00.000Z" }), "done");
+    for (const t of ["notice-snooze", "notice-done", "notice-more"])
+      expect(done, t).not.toContain(`data-testid="${t}"`);
+    expect(done).toContain('data-testid="notice-reopen"');
   });
 });

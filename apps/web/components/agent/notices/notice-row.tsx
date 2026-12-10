@@ -22,6 +22,7 @@ import { PrincipalAvatar } from "@/components/chat/principal-avatar";
 import { useMinuteClock } from "@/components/chat/views/all-view";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
+import { useMediaQuery } from "@/hooks/use-media-query";
 import { usePersonalAgents } from "@/lib/agent-queries";
 import { botKeys } from "@/lib/bots-queries";
 import { useChannels } from "@/lib/chat-queries";
@@ -29,6 +30,7 @@ import { noticeHref, useNoticeZone, useUpdateNotice } from "@/lib/notice-queries
 import { cn } from "@/lib/utils";
 import { AgentColorDot } from "../agent-color-dot";
 import { noticeTime, untilText } from "../time";
+import { NoticeRowMenu, WIDE_ROW_QUERY } from "./notice-row-menu";
 import { SnoozeMenu } from "./snooze-menu";
 
 export { untilText };
@@ -167,8 +169,10 @@ function IconAction({
  * title; seen ones are dimmed. The title is a link when the notice leads somewhere (in-app paths from ids only); the
  * whole text area follows it and following it marks the notice seen. The body (agents, reminders and the daily summary
  * only) is plain text, never Markdown or HTML, clamped to two lines with Show more. The time is the person's. Actions
- * by tab: Open — Mark as seen (unseen only), Done; Snoozed — Unsnooze, Done; Done — Move back to Open. Each is
- * optimistic (`useUpdateNotice`). Plan 35 adds Snooze and More to the same action row.
+ * by tab, from 1024: Open — Mark as seen (unseen only), Snooze, Done, More; Snoozed — Unsnooze, Snooze, Done, More;
+ * Done — Move back to Open. Below 1024 the row keeps Done and More (44 × 44, plus Unsnooze on Snoozed rows) and More
+ * holds Open, Mark as seen / Mark as new and Snooze… (`NoticeRowMenu`, which also holds Mute everywhere). Each is
+ * optimistic (`useUpdateNotice`, `useSnoozeNotice`).
  */
 export function NoticeRow({ notice, tab }: { notice: Notice; tab: NoticeTab }) {
   const titleId = `notice-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
@@ -179,6 +183,7 @@ export function NoticeRow({ notice, tab }: { notice: Notice; tab: NoticeTab }) {
   const { timeZone, browserZone } = useNoticeZone();
   const now = new Date(useMinuteClock());
   const [snoozing, setSnoozing] = useState(false);
+  const wide = useMediaQuery(WIDE_ROW_QUERY, true);
 
   const unseen = notice.state === "open" && notice.seenAt === null;
   const security = SECURITY_KINDS.has(notice.kind);
@@ -303,12 +308,12 @@ export function NoticeRow({ notice, tab }: { notice: Notice; tab: NoticeTab }) {
         </time>
 
         <div className="relative z-10 col-span-2 col-start-2 row-start-2 flex items-center justify-end gap-1 lg:col-span-1 lg:col-start-3 lg:gap-0.5">
-          {tab === "open" && unseen ? (
+          {wide && tab === "open" && unseen ? (
             <IconAction
               tip="Mark as seen"
               data-testid="notice-seen"
               aria-label={`Mark ${notice.title} as seen`}
-              className={cn("max-lg:size-11", REVEAL)}
+              className={REVEAL}
               onClick={markSeen}
             >
               <Eye />
@@ -332,17 +337,20 @@ export function NoticeRow({ notice, tab }: { notice: Notice; tab: NoticeTab }) {
               open={snoozing}
               onOpenChange={setSnoozing}
               onSnoozed={() => focusAfterLeave(article.current)}
+              sheet={!wide}
               trigger={
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  title="Snooze"
-                  data-testid="notice-snooze"
-                  aria-label={`Snooze ${notice.title}`}
-                  className={cn("max-lg:hidden", REVEAL)}
-                >
-                  <AlarmClock />
-                </Button>
+                wide ? (
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    title="Snooze"
+                    data-testid="notice-snooze"
+                    aria-label={`Snooze ${notice.title}`}
+                    className={REVEAL}
+                  >
+                    <AlarmClock />
+                  </Button>
+                ) : undefined
               }
             />
           ) : null}
@@ -369,6 +377,15 @@ export function NoticeRow({ notice, tab }: { notice: Notice; tab: NoticeTab }) {
               <Check />
             </IconAction>
           )}
+          {tab !== "done" ? (
+            <NoticeRowMenu
+              notice={notice}
+              tab={tab}
+              href={href}
+              onSnooze={() => setSnoozing(true)}
+              className={REVEAL}
+            />
+          ) : null}
         </div>
       </article>
     </li>

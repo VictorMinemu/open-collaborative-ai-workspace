@@ -3,10 +3,15 @@
 import {
   EventTypes,
   isKnownTimeZone,
+  MutableNoticeKind,
+  NOTICE_KINDS,
   Notice,
   NoticeCount,
   NoticeCreatedEvent,
+  type NoticeKind,
   NoticeList,
+  type NoticeMuteRequest,
+  type NoticePreferences,
   type NoticeStateUpdate,
   NoticesClearedEvent,
   type NoticeTab,
@@ -43,6 +48,8 @@ export const noticeKeys = {
   tab: (tab: NoticeTab) => ["notices", tab] as const,
   count: ["notices", "count"] as const,
   one: (id: string) => ["notices", "one", id] as const,
+  /** The person's notice settings (`GET /me/notice-preferences`): outside `all`, so notice frames never refetch it. */
+  preferences: ["notice-preferences"] as const,
 };
 
 type NoticePages = InfiniteData<NoticeList, string | null>;
@@ -169,7 +176,14 @@ export function applyNoticeUpdate(n: Notice, update: NoticeStateUpdate, now: Dat
     case "snoozed":
       return { ...n, state: "snoozed", snoozedUntil: update.snoozedUntil, doneAt: null };
     default:
-      return { ...n, state: "open", doneAt: null, snoozedUntil: null };
+      // Mark as new (already in Open) forgets the seen time; a move back from Snoozed or Done keeps it.
+      return {
+        ...n,
+        state: "open",
+        seenAt: n.state === "open" || n.state === "seen" ? null : n.seenAt,
+        doneAt: null,
+        snoozedUntil: null,
+      };
   }
 }
 
@@ -347,6 +361,73 @@ export function useSnoozeNotice() {
     [mutate],
   );
   return { snooze, isPending: update.isPending };
+}
+
+// ---------------------------------------------------------------- mute (D-07; UI-SPEC § 6.4)
+
+/** `mutedKinds` of the cached settings with `kind` added or removed (only a mutable kind is ever listed). */
+function withMuted(prefs: NoticePreferences, kind: NoticeKind, muted: boolean): NoticePreferences {
+  const rest = prefs.mutedKinds.filter((k) => k !== kind);
+  const parsed = MutableNoticeKind.safeParse(kind);
+  return { ...prefs, mutedKinds: muted && parsed.success ? [...rest, parsed.data] : rest };
+}
+
+/**
+ * Mute a kind (D-07; UI-SPEC § 6.4): `POST /me/notice-mutes { kind }` (204). Optimistic on the cached notice settings
+ * when they are loaded; "You won't get “{label}” notices." with Undo (`unmuteNoticeKind`); on failure the settings come
+ * back and "Couldn't mute “{label}” notices. Try again." (or the offline sentence). Notices already here stay. The label
+ * is `NOTICE_KINDS[kind].label`, never composed. The server refuses a kind that can't be muted (409
+ * `notice_kind_not_mutable`) whatever the menu shows.
+ */
+export function useMuteNoticeKind() {
+  const qc = useQueryClient();
+  return useMutation<unknown, unknown, NoticeKind, { before: NoticePreferences | undefined }>({
+    mutationFn: (kind) => {
+      const body: NoticeMuteRequest = { kind };
+      return api.post("/api/v1/me/notice-mutes", { body });
+    },
+    onMutate: async (kind) => {
+      await qc.cancelQueries({ queryKey: noticeKeys.preferences });
+      const before = qc.getQueryData<NoticePreferences>(noticeKeys.preferences);
+      if (before) qc.setQueryData(noticeKeys.preferences, withMuted(before, kind, true));
+      return { before };
+    },
+    onError: (err, kind, context) => {
+      if (context?.before) qc.setQueryData(noticeKeys.preferences, context.before);
+      const label = NOTICE_KINDS[kind].label;
+      toast.error(noticeErrorText(err, `Couldn't mute “${label}” notices. Try again.`));
+    },
+    onSuccess: (_saved, kind) => {
+      toast(`You won't get “${NOTICE_KINDS[kind].label}” notices.`, {
+        action: {
+          label: "Undo",
+          // Its failure is told by unmuteNoticeKind itself.
+          onClick: () => void unmuteNoticeKind(qc, kind).catch(() => undefined),
+        },
+      });
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: noticeKeys.preferences }),
+  });
+}
+
+/**
+ * Unmute a kind (Mute's Undo; the settings sheet's Unmute wraps it): `DELETE /me/notice-mutes/:kind` (204), optimistic
+ * on the cached settings. A failure puts them back, toasts "Couldn't unmute “{label}”. Try again." (or the offline
+ * sentence) and rejects, so a caller can keep its own row; success toasts nothing here.
+ */
+export async function unmuteNoticeKind(qc: QueryClient, kind: NoticeKind): Promise<void> {
+  await qc.cancelQueries({ queryKey: noticeKeys.preferences });
+  const before = qc.getQueryData<NoticePreferences>(noticeKeys.preferences);
+  if (before) qc.setQueryData(noticeKeys.preferences, withMuted(before, kind, false));
+  try {
+    await api.del(`/api/v1/me/notice-mutes/${encodeURIComponent(kind)}`);
+  } catch (err) {
+    if (before) qc.setQueryData(noticeKeys.preferences, before);
+    toast.error(noticeErrorText(err, `Couldn't unmute “${NOTICE_KINDS[kind].label}”. Try again.`));
+    throw err;
+  } finally {
+    void qc.invalidateQueries({ queryKey: noticeKeys.preferences });
+  }
 }
 
 /**
