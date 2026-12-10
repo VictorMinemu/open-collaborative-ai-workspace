@@ -16,7 +16,7 @@ import { decideFire, localDayStart, outcomeOf, recordOutcome } from "./budget";
 import { escalationFor } from "./escalation";
 import { requeueDayWaitingItem } from "./fan-out";
 import { inboundDelivery } from "./inbound";
-import { storedModel } from "./model";
+import { checkAutomationModel, storedModel } from "./model";
 import { endReasonOf, missedPolicy, nextInstant, storedSchedule } from "./schedule";
 import { isRefusal, postAnchor, reasonSentence, refusalReason, runCardFields, runPeople } from "./targets";
 
@@ -34,8 +34,9 @@ import { isRefusal, postAnchor, reasonSentence, refusalReason, runCardFields, ru
  *   The same tick turns runs still unanswered after 15 minutes (`app.stale_automation_runs`) into `no_reply`.
  * - `automation.fire` (one job per run, scheduled or Run now): opens the run-as person's transaction, locks the run
  *   (a run that is no longer `queued` is a no-op, so a retried job never posts twice), re-decides everything
- *   (`decideFire`), then runs the action kind (`agent_turn`: the run card, then 06's `deliverAutomationRun`, whose turn
- *   is unattended: sandbox under 07.8's limits, never a browser). A skip posts nothing.
+ *   (`decideFire`; 07.24: an own model no longer allowed skips it `model_not_allowed`, no other model tried), then
+ *   runs the action kind (`agent_turn`: the run card, then 06's `deliverAutomationRun`, whose turn is unattended:
+ *   sandbox under 07.8's limits, never a browser). A skip posts nothing.
  *
  * Every settled run is audited with ids and codes only, its person hears `automation_run.updated`, and its outcome feeds
  * the breaker.
@@ -410,6 +411,13 @@ export async function fireRun(
       const decision = await decideFire(tx, deps.perms, a, run, now);
       if (!decision.ok) {
         await settleRun(core, tx, a, run, { status: "skipped", reason: decision.reason });
+        return null;
+      }
+      // 07.24 (D-15; T-0724-17-E): the automation's own model, re-checked as the run-as person at every fire. A model the
+      // organization (or the personal bot policy) no longer allows stops the run: no other model is tried.
+      const model = storedModel(a);
+      if (model && !(await checkAutomationModel(core, tx, { agentId: a.agentId, model })).ok) {
+        await settleRun(core, tx, a, run, { status: "skipped", reason: "model_not_allowed" });
         return null;
       }
       await tx.update(automations).set({ lastRunAt: sql`now()` }).where(eq(automations.id, a.id));
