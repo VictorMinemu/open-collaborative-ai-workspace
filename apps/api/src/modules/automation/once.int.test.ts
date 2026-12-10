@@ -364,3 +364,170 @@ describe("end dates, missed one-offs and ended automations (D-13, D-14, D-26)", 
     ]);
   });
 });
+
+// ---------------------------------------------------------------- Task 3: the one-off and reminder cap
+
+/** Rows written directly (as the migrator): `n` automations of one kind for `userId` × `agentId`. */
+async function seed(
+  kind: "once" | "reminder" | "recurring" | "ended",
+  n: number,
+  agentId: string,
+  opts: { organizationId?: string; userId?: string } = {},
+): Promise<void> {
+  const inAMonth = new Date(Date.now() + 30 * 86_400_000).toISOString();
+  const once = kind === "once" || kind === "reminder";
+  await s.su.query(
+    `insert into app.automations (organization_id, name, agent_id, run_as_user_id, created_by, action_kind,
+       reminder_note, trigger_kind, schedule_kind, schedule_cron, time_zone, run_once_at, ends_on, target_kind,
+       max_runs_per_day, next_run_at, ended_at, end_reason)
+     select $1, 'Seeded', $2, $3, $3, $4, $5, 'schedule', $6, $7, $8, $9::timestamptz, $10::date, 'dm',
+       $11, $12::timestamptz, $13::timestamptz, $14
+     from generate_series(1, $15)`,
+    [
+      opts.organizationId ?? s.orgA,
+      agentId,
+      opts.userId ?? s.samId,
+      kind === "reminder" ? "reminder" : "agent_turn",
+      kind === "reminder" ? "Call the bank" : null,
+      once ? "once" : "cron",
+      once ? null : "0 9 * * *",
+      ZONE,
+      once ? inAMonth : null,
+      kind === "ended" ? localDay(new Date(), 1) : null,
+      once ? 1 : 24,
+      kind === "ended" ? null : inAMonth,
+      kind === "ended" ? new Date().toISOString() : null,
+      kind === "ended" ? "end_date" : null,
+      n,
+    ],
+  );
+}
+
+/** Sam's active (not ended) one-offs and reminders with `agentId` in organization A. */
+const activeOneOffs = async (agentId: string) =>
+  Number(
+    (
+      await s.su.query(
+        `select count(*)::int as n from app.automations where organization_id = $1 and run_as_user_id = $2
+           and agent_id = $3 and ended_at is null and (schedule_kind = 'once' or action_kind = 'reminder')`,
+        [s.orgA, s.samId, agentId],
+      )
+    ).rows[0].n,
+  );
+
+const usage = async () =>
+  ((await ok(s.sam.request("GET", "/api/v1/automations") as Promise<Res>)) as Json).usage as Json;
+
+const createRes = (body: Json) => s.sam.request("POST", "/api/v1/automations", body) as Promise<Res>;
+const soon = () => localWall(new Date(Date.now() + 30 * 60_000));
+
+describe("the one-off and reminder cap per person × bot (D-22, D-23)", () => {
+  beforeAll(async () => {
+    await s.su.query("delete from app.automations where organization_id = $1 and run_as_user_id = $2", [
+      s.orgA,
+      s.samId,
+    ]);
+  });
+
+  it("cross-tenant: organization B's automations run as the same person never count for organization A's Sam", async () => {
+    const watcherId = (
+      await ok(
+        s.eve.request("POST", "/api/v1/agents", {
+          name: "Watcher",
+          username: "watcher",
+          instructions: "You are Watcher.",
+          modelProvider: "mock",
+          modelId: "mock-1",
+        }) as Promise<Res>,
+      )
+    ).id as string;
+    await seed("once", 100, watcherId, { organizationId: s.orgB });
+    await seed("recurring", 10, watcherId, { organizationId: s.orgB });
+
+    const recurring = await create(daily());
+    const one = await create(once(soon()));
+    expect(await usage()).toMatchObject({ used: 1, max: 10 });
+    expect(await activeOneOffs(s.scoutId)).toBe(1);
+    await s.su.query("delete from app.automations where id = any($1::uuid[])", [[recurring.id, one.id]]);
+  });
+
+  it("the 101st active once/reminder for one person × bot is refused reminder_cap under `automations:cap:<user>`", async () => {
+    await seed("once", 97, novaId);
+    await seed("reminder", 2, novaId);
+    await seed("ended", 3, novaId);
+    await s.su.query(
+      `update app.automations set schedule_kind = 'once', schedule_cron = null, ends_on = null,
+         run_once_at = now() - interval '1 day', end_reason = 'once', max_runs_per_day = 1
+       where organization_id = $1 and run_as_user_id = $2 and agent_id = $3 and ended_at is not null`,
+      [s.orgA, s.samId, novaId],
+    );
+    expect(await activeOneOffs(novaId)).toBe(99);
+
+    // Two concurrent saves for the 100th and the 101st: exactly one gets in.
+    const both = await Promise.all([
+      createRes(once(soon(), { agentId: novaId })),
+      createRes(once(soon(), { agentId: novaId })),
+    ]);
+    expect(both.map((r) => r.status).sort()).toEqual([201, 409]);
+    const refused = both.find((r) => r.status === 409)?.body as Json;
+    expect(refused.error).toMatchObject({ code: "reminder_cap", details: { max: 100 } });
+    expect(await activeOneOffs(novaId)).toBe(100);
+
+    await fails(createRes(once(soon(), { agentId: novaId })), 409, "reminder_cap");
+    // Another bot counts separately; a once stores one run a day whatever was asked.
+    const scoutOnce = await create(once(soon(), { maxRunsPerDay: 200 }));
+    expect(scoutOnce.maxRunsPerDay).toBe(1);
+    // Editing a repeating automation into a one-off with Nova counts it there first.
+    const recurring = await create(daily());
+    await fails(
+      s.sam.request("PATCH", `/api/v1/automations/${recurring.id}`, {
+        expectedVersion: recurring.version,
+        agentId: novaId,
+        trigger: { kind: "schedule", schedule: { kind: "once", runAt: soon(), timeZone: ZONE } },
+      }) as Promise<Res>,
+      409,
+      "reminder_cap",
+    );
+
+    // An ended one frees a slot.
+    await s.su.query(
+      `update app.automations set ended_at = now(), end_reason = 'once', next_run_at = null
+       where id = (select id from app.automations where organization_id = $1 and run_as_user_id = $2
+         and agent_id = $3 and schedule_kind = 'once' and ended_at is null limit 1)`,
+      [s.orgA, s.samId, novaId],
+    );
+    await create(once(soon(), { agentId: novaId }));
+    expect(await activeOneOffs(novaId)).toBe(100);
+  });
+
+  it("ended automations, reminders and once automations leave the 10-per-person count", async () => {
+    await s.su.query(
+      `delete from app.automations where organization_id = $1 and run_as_user_id = $2
+         and schedule_kind = 'cron' and action_kind = 'agent_turn'`,
+      [s.orgA, s.samId],
+    );
+    await seed("recurring", 9, s.scoutId);
+    await seed("ended", 5, s.scoutId);
+    await seed("reminder", 3, s.scoutId);
+    // More than 50 once automations are active already (Nova's 100, Scout's one).
+    expect(await activeOneOffs(novaId)).toBeGreaterThanOrEqual(50);
+    expect(await usage()).toMatchObject({ used: 9, max: 10 });
+
+    const tenth = await create(daily());
+    expect(await usage()).toMatchObject({ used: 10, max: 10 });
+    await fails(createRes(daily()), 409, "automation_cap");
+    // A one-off is not held back by the full recurring count.
+    await create(once(soon()));
+    // A one-off edited into a repeating automation counts against the recurring cap first.
+    const one = await create(once(soon()));
+    await fails(
+      s.sam.request("PATCH", `/api/v1/automations/${one.id}`, {
+        expectedVersion: one.version,
+        trigger: { kind: "schedule", schedule: { cron: "0 9 * * *", timeZone: ZONE } },
+      }) as Promise<Res>,
+      409,
+      "automation_cap",
+    );
+    expect((await get(tenth.id)).endedAt).toBeNull();
+  });
+});
