@@ -11,6 +11,7 @@ import {
   type AutomationRunList,
   type AutomationRunListQuery,
   type AutomationRunReason,
+  type AutomationSchedule,
   type AutomationTarget,
   type AutomationTargetKind,
   type AutomationTargetOptions,
@@ -18,8 +19,11 @@ import {
   type AutomationViewerAction,
   type CreateAutomationRequest,
   type CreateAutomationResponse,
+  type CronSchedule,
   EventTypes,
   type InboundConfig,
+  isCronSchedule,
+  MODEL_PER_AUTOMATION_ENABLED,
   type SchedulePreviewRequest,
   type SchedulePreviewResponse,
   type UpdateAutomationRequest,
@@ -191,6 +195,47 @@ const versionConflict = () =>
 /** 07.23 (D-15): "A new chat each run" asked for off a personal agent's DM target (or `same` off any DM target). */
 const deliveryNeedsDm = () =>
   new HttpError(400, "delivery_needs_dm", "A new chat each run is only for a personal agent's chats");
+/**
+ * 07.24 (D-13, D-14, D-17): a save takes a repeating (cron) schedule without an end date only, with the existing
+ * schedule sentence. Plan 07.24-10 serves run-once and end dates, 07.24-30 "N days before a date"; until then nothing
+ * of them is stored (an end date silently dropped would never end the automation).
+ */
+function cronOnly(s: AutomationSchedule): CronSchedule {
+  if (!isCronSchedule(s) || s.endsOn !== undefined) {
+    throw new HttpError(400, "invalid_cron", "That schedule isn't valid");
+  }
+  return s;
+}
+
+/**
+ * 07.24 (D-15, D-16, D-24): what this server does not serve yet. Reminders come with plan 07.24-25; a model of its own
+ * only while `MODEL_PER_AUTOMATION_ENABLED` (plan 07.24-17 owns the rest). `model: null` (back to the bot's) is no
+ * change.
+ */
+function refuseUnserved(input: {
+  actionKind?: "agent_turn" | "reminder" | undefined;
+  reminderNote?: string | undefined;
+  model?: unknown;
+}): void {
+  if (input.actionKind === "reminder" || input.reminderNote !== undefined) {
+    throw new HttpError(400, "reminder_not_allowed", "Reminders aren't available on this server yet");
+  }
+  if (input.model !== undefined && input.model !== null && !MODEL_PER_AUTOMATION_ENABLED) {
+    throw new HttpError(
+      400,
+      "model_per_automation_off",
+      "A model per automation isn't available on this server. Runs use the bot's model.",
+    );
+  }
+}
+
+/** A board target names its column until "N days before a date" (07.24-30) is served. */
+function boardNeedsColumn(target: AutomationTarget): void {
+  if (target.kind === "board" && target.columnId === undefined) {
+    throw new HttpError(400, "bad_request", "A board target needs a column");
+  }
+}
+
 const fanOutNotAllowed = () =>
   new HttpError(
     400,
@@ -238,7 +283,7 @@ export function targetColumns(target: AutomationTarget, conversationId: string |
     targetKind: target.kind,
     conversationId,
     threadRootMessageId: target.kind === "thread" ? target.threadRootMessageId : null,
-    boardColumnId: target.kind === "board" ? target.columnId : null,
+    boardColumnId: target.kind === "board" ? (target.columnId ?? null) : null,
   };
 }
 
@@ -256,10 +301,11 @@ export function targetOf(row: AutomationRow): AutomationTarget {
         threadRootMessageId: row.threadRootMessageId as string,
       };
     default:
+      // 07.24 (D-27): a date trigger's board has no column.
       return {
         kind: "board",
         conversationId: row.conversationId as string,
-        columnId: row.boardColumnId as string,
+        ...(row.boardColumnId ? { columnId: row.boardColumnId } : {}),
       };
   }
 }
@@ -500,7 +546,9 @@ export function createAutomationService(
           label = `Thread in #${convName}`;
           break;
         default:
-          label = `${convName} board · ${columns.get(target.columnId) ?? "deleted column"}`;
+          label = target.columnId
+            ? `${convName} board · ${columns.get(target.columnId) ?? "deleted column"}`
+            : `${convName} board`;
       }
       const viewerCan: AutomationViewerAction[] = owner
         ? [
@@ -588,6 +636,10 @@ export function createAutomationService(
     async create(tx, actor, input, opts = {}) {
       const actionKind = opts.actionKind ?? "agent_turn";
       if (!(await canCreate(perms, tx, actor))) throw notAllowed();
+      refuseUnserved(input);
+      if (actionKind === "reminder") {
+        throw new HttpError(400, "reminder_not_allowed", "Reminders aren't available on this server yet");
+      }
       // "Created with changes" (R5, T-07.6-12-04): the proposal must be the caller's own and still pending; it closes as
       // applied with `edited` only once the automation (the caller's edits, under every rule below) exists.
       if (input.fromApprovalId) {
@@ -638,11 +690,13 @@ export function createAutomationService(
       }
       if (input.maxRunsPerDay > caps.maxRunsPerDayCap) throw runsPerDayError(caps.maxRunsPerDayCap);
       let nextRunAt: string | null = null;
-      if (trigger.kind === "schedule") {
-        const check = validateSchedule(trigger.schedule, caps.minScheduleMinutes);
+      const cron = trigger.kind === "schedule" ? cronOnly(trigger.schedule) : null;
+      if (cron) {
+        const check = validateSchedule(cron, caps.minScheduleMinutes);
         if (!check.ok) throw scheduleError(check.code, caps.minScheduleMinutes);
-        nextRunAt = firstRunAt(trigger.schedule).toISOString();
+        nextRunAt = firstRunAt(cron).toISOString();
       }
+      boardNeedsColumn(input.target);
       if (input.inbound?.action === "board_card" && input.target.kind !== "board") {
         throw new HttpError(400, "bad_request", "A board card needs a board target");
       }
@@ -684,8 +738,8 @@ export function createAutomationService(
             actionKind,
             instructions: actionKind === "digest" ? "" : input.instructions,
             triggerKind: trigger.kind,
-            scheduleCron: trigger.kind === "schedule" ? trigger.schedule.cron : null,
-            timeZone: trigger.kind === "schedule" ? trigger.schedule.timeZone : null,
+            scheduleCron: cron ? cron.cron : null,
+            timeZone: cron ? cron.timeZone : null,
             ...targetColumns(input.target, decided.conversationId),
             inboundAction: input.inbound?.action ?? null,
             inboundAskBot: input.inbound?.askBot ?? true,
@@ -775,6 +829,7 @@ export function createAutomationService(
       if (before.actionKind === "digest") {
         throw new HttpError(400, "bad_request", "Change the digest in its own settings");
       }
+      refuseUnserved(input);
       // Code review WR-08: a cap left out keeps its stored value; the merged caps are checked here (the database check
       // would answer a 500).
       const fanOut: AutomationFanOutInput | null = input.fanOut
@@ -802,16 +857,18 @@ export function createAutomationService(
       }
       let schedule = { cron: before.scheduleCron, timeZone: before.timeZone, nextRunAt: before.nextRunAt };
       if (trigger?.kind === "schedule") {
-        const check = validateSchedule(trigger.schedule, caps.minScheduleMinutes);
+        const cron = cronOnly(trigger.schedule);
+        const check = validateSchedule(cron, caps.minScheduleMinutes);
         if (!check.ok) throw scheduleError(check.code, caps.minScheduleMinutes);
         const same =
           before.triggerKind === "schedule" &&
-          before.scheduleCron === trigger.schedule.cron &&
-          before.timeZone === trigger.schedule.timeZone;
+          before.scheduleCron === cron.cron &&
+          before.timeZone === cron.timeZone;
         schedule = {
-          ...trigger.schedule,
+          cron: cron.cron,
+          timeZone: cron.timeZone,
           // A changed schedule starts from now; an unchanged one keeps its grid.
-          nextRunAt: same ? before.nextRunAt : firstRunAt(trigger.schedule).toISOString(),
+          nextRunAt: same ? before.nextRunAt : firstRunAt(cron).toISOString(),
         };
       } else if (trigger) {
         schedule = { cron: null, timeZone: null, nextRunAt: null };
@@ -825,6 +882,7 @@ export function createAutomationService(
         throw new HttpError(400, "bad_request", "A webhook or mail trigger needs an inbound rule");
       }
       const target = input.target ?? targetOf(before);
+      boardNeedsColumn(target);
       if (inbound?.action === "board_card" && target.kind !== "board") {
         throw new HttpError(400, "bad_request", "A board card needs a board target");
       }

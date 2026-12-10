@@ -5,10 +5,11 @@ import {
   type ApprovalHeadline,
   AUTOMATION_LIMITS,
   type AutomationDraftView,
-  type AutomationSchedule,
   type AutomationTarget,
   type AutomationTargetView,
   type CreateAutomationRequest,
+  type CronSchedule,
+  isCronSchedule,
   isPrivateBotChat,
   scheduleSummary,
 } from "@ocw/contracts";
@@ -129,7 +130,7 @@ function draftTarget(d: DraftRow): AutomationTarget {
   return { kind: "channel", conversationId: d.conversationId as string };
 }
 
-const draftSchedule = (d: DraftRow): AutomationSchedule => ({ cron: d.scheduleCron, timeZone: d.timeZone });
+const draftSchedule = (d: DraftRow): CronSchedule => ({ cron: d.scheduleCron, timeZone: d.timeZone });
 
 /** The create request a confirmed draft becomes: exactly the stored proposal, always a schedule. */
 export function draftToRequest(d: DraftRow): CreateAutomationRequest {
@@ -157,7 +158,7 @@ interface DraftWords {
 const plural = (n: number) => `Up to ${n} ${n === 1 ? "run" : "runs"} a day`;
 
 /** `Fri, Oct 9, 5:00 PM` in the automation's zone. */
-function firstRunWords(s: AutomationSchedule): string | null {
+function firstRunWords(s: CronSchedule): string | null {
   try {
     return new Intl.DateTimeFormat("en-US", {
       timeZone: s.timeZone,
@@ -529,7 +530,12 @@ async function proposeAutomation(
     return refuse("not_allowed", proposalSentences.notAllowed(person));
   }
   const caps = await service.caps(tx);
-  const schedule: AutomationSchedule = input.schedule;
+  // 07.24 (D-19): `ocw_automation_propose` stays cron-only (no end date: drafts store none); run-once and date
+  // proposals come from `ocw_reminder_create` (plan 07.24-31) with the existing schedule sentence until then.
+  if (!isCronSchedule(input.schedule) || input.schedule.endsOn !== undefined) {
+    return refuse("invalid_cron", proposalSentences.schedule(person, caps.minScheduleMinutes));
+  }
+  const schedule: CronSchedule = input.schedule;
   const check = validateSchedule(schedule, caps.minScheduleMinutes);
   if (!check.ok) return refuse(check.code, proposalSentences.schedule(person, caps.minScheduleMinutes));
   const maxRunsPerDay =

@@ -1,4 +1,4 @@
-import { AUTOMATION_LIMITS, type AutomationSchedule, isKnownTimeZone } from "@ocw/contracts";
+import { AUTOMATION_LIMITS, type CronSchedule, isKnownTimeZone } from "@ocw/contracts";
 import { CronExpressionParser } from "cron-parser";
 
 /**
@@ -11,6 +11,9 @@ import { CronExpressionParser } from "cron-parser";
  *   time (03:30 CEST, the same absolute offset from midnight); the day is not skipped;
  * - a local time inside a fall-back overlap (02:30 on 2026-10-25 in Europe/Madrid) runs once, at its first occurrence
  *   (CEST).
+ *
+ * 07.24: these functions take the repeating (cron) variant of `AutomationSchedule` only; run-once and "N days before a
+ * date" schedules get their instants elsewhere (plans 07.24-10 and 07.24-30).
  */
 
 export type ScheduleCode = "invalid_cron" | "invalid_time_zone" | "schedule_too_frequent";
@@ -22,7 +25,7 @@ const FREQUENCY_WINDOW = 10;
 /** When a scheduled instant was missed (the server was down), it still fires up to this long after it. */
 const MISSED_MAX_MS = AUTOMATION_LIMITS.missedMaxHours * 3_600_000;
 
-function parse(s: AutomationSchedule, currentDate: Date) {
+function parse(s: CronSchedule, currentDate: Date) {
   return CronExpressionParser.parse(s.cron, { tz: s.timeZone, currentDate, strict: false });
 }
 
@@ -30,11 +33,7 @@ function parse(s: AutomationSchedule, currentDate: Date) {
  * Whether the schedule is a valid five-field cron in a known zone that fires no more often than every `minMinutes`
  * (any two of its next instants closer than that = `schedule_too_frequent`).
  */
-export function validateSchedule(
-  s: AutomationSchedule,
-  minMinutes: number,
-  now: Date = new Date(),
-): ScheduleCheck {
+export function validateSchedule(s: CronSchedule, minMinutes: number, now: Date = new Date()): ScheduleCheck {
   if (!isKnownTimeZone(s.timeZone)) return { ok: false, code: "invalid_time_zone" };
   if (s.cron.trim().split(/\s+/).length !== 5) return { ok: false, code: "invalid_cron" };
   let instants: Date[];
@@ -54,12 +53,12 @@ export function validateSchedule(
 }
 
 /** The first instant strictly after `after`, in the schedule's zone. */
-export function nextRunAfter(s: AutomationSchedule, after: Date): Date {
+export function nextRunAfter(s: CronSchedule, after: Date): Date {
   return parse(s, after).next().toDate();
 }
 
 /** The next `n` instants strictly after `from`. */
-export function nextRuns(s: AutomationSchedule, from: Date, n = 3): Date[] {
+export function nextRuns(s: CronSchedule, from: Date, n = 3): Date[] {
   const it = parse(s, from);
   const out: Date[] = [];
   for (let i = 0; i < n; i++) {
@@ -70,7 +69,7 @@ export function nextRuns(s: AutomationSchedule, from: Date, n = 3): Date[] {
 }
 
 /** The first run of a new (or resumed, or rescheduled) automation: the next instant after now. */
-export function firstRunAt(s: AutomationSchedule, now: Date = new Date()): Date {
+export function firstRunAt(s: CronSchedule, now: Date = new Date()): Date {
   return nextRunAfter(s, now);
 }
 

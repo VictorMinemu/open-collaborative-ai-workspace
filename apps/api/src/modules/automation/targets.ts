@@ -129,6 +129,11 @@ export function reasonSentence(
       return "Sent without the AI summary: your AI chat limit was reached.";
     case "summary_failed":
       return "Sent without the AI summary: it couldn't be written.";
+    // 07.24 (D-15, D-17; UI-SPEC § 7.3 reason line).
+    case "model_not_allowed":
+      return "Its model is no longer allowed. Edit it to pick another.";
+    case "board_not_readable":
+      return `You can no longer read ${where}.`;
   }
 }
 
