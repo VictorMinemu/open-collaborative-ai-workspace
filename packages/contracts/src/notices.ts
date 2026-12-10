@@ -84,7 +84,7 @@ export const NOTICE_KINDS = {
     label: "Agent opened a chat",
   },
   "digest.daily": { source: "system", mutable: false, digestible: false, label: "Daily summary" },
-  "follow_up.due": { source: "follow_up", mutable: true, digestible: true, label: "Follow-ups" },
+  "follow_up.due": { source: "follow_up", mutable: false, digestible: false, label: "Follow-ups" },
 } as const satisfies Readonly<Record<NoticeKind, NoticeKindTraits>>;
 
 /** A kind the person may mute, derived from `NOTICE_KINDS` (never typed by hand). */

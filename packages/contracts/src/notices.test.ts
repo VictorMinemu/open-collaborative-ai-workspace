@@ -75,10 +75,10 @@ describe("notice kinds (D-06, D-07, UI-SPEC § 6.7)", () => {
     }
   });
 
-  it("non-mutable kinds are exactly reminder, system.account_needs_sign_in, system.setup_token_expiring, digest.daily", () => {
+  it("non-mutable kinds are exactly reminder, system.account_needs_sign_in, system.setup_token_expiring, digest.daily, follow_up.due", () => {
     const fixed = NoticeKind.options.filter((k) => !NOTICE_KINDS[k].mutable).sort();
     expect(fixed).toEqual(
-      ["digest.daily", "reminder", "system.account_needs_sign_in", "system.setup_token_expiring"].sort(),
+      ["digest.daily", "follow_up.due", "reminder", "system.account_needs_sign_in", "system.setup_token_expiring"].sort(),
     );
     // Derived from the table, never typed by hand.
     expect([...MUTABLE_NOTICE_KINDS].sort()).toEqual(
@@ -92,8 +92,9 @@ describe("notice kinds (D-06, D-07, UI-SPEC § 6.7)", () => {
   it("follow_up.due is reserved: no title composer is reachable for it", () => {
     expect(NOTICE_KINDS["follow_up.due"]).toMatchObject({
       source: "follow_up",
-      mutable: true,
-      digestible: true,
+      // Reserved (E7): no producer yet, so nothing to mute or digest; the database's mute list agrees.
+      mutable: false,
+      digestible: false,
     });
     expect(() => composeNoticeTitle("follow_up.due" as ComposableNoticeKind, {})).toThrow(
       "notice kind has no title",
