@@ -127,6 +127,8 @@ const WORK_ZONE_BACKFILL_DIR = join(
 );
 /** Phase 07.23 (ADR-0059): the Agent section migration, chained after 07.22's backfill. */
 const AGENT_SECTION = "20261209173342_agent_section";
+/** Phase 07.24 (ADR-0060): approvals, notices and questions, chained after the Agent section. */
+const APPROVALS_NOTICES = "20261210191308_approvals_notices";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -204,6 +206,7 @@ const HEAD_ONLY = [
   "20261209015605_work_zone_for_everyone",
   WORK_ZONE_BACKFILL,
   AGENT_SECTION,
+  APPROVALS_NOTICES,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -1132,9 +1135,9 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
 
     it("applies the HR time migration last, opens seven empty time tables, and a 07.19-shaped HR write keeps its values and gets the time defaults (Phase 07.20, D-20 … D-35)", async () => {
       // 07.20's code-review migrations, 07.21's hr_onboarding (with its code-review index), 07.18.1's model_proxy and
-      // 07.22's work_zone_for_everyone with its Work Zone-off backfill and 07.23's agent_section follow it (the cases
-      // below).
-      expect(HEAD_ONLY.at(-12)).toBe("20261208001641_hr_time");
+      // 07.22's work_zone_for_everyone with its Work Zone-off backfill, 07.23's agent_section and 07.24's
+      // approvals_notices follow it (the cases below).
+      expect(HEAD_ONLY.at(-13)).toBe("20261208001641_hr_time");
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1233,8 +1236,9 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
 
     it("applies the model proxy migration before 07.22's two: every device stays on the 07.18 path, no usage row changes, and a server_chatgpt account and a work_zone usage row are accepted (Phase 07.18.1, D-02, D-03, D-10)", async () => {
       expect(localMigrations().map((m) => m.name)).toContain("20261208232113_model_proxy");
-      // 07.22's work_zone_for_everyone, its Work Zone-off backfill and 07.23's agent_section follow it (the cases below).
-      expect(HEAD_ONLY.at(-4)).toBe("20261208232113_model_proxy");
+      // 07.22's work_zone_for_everyone, its Work Zone-off backfill, 07.23's agent_section and 07.24's approvals_notices
+      // follow it (the cases below).
+      expect(HEAD_ONLY.at(-5)).toBe("20261208232113_model_proxy");
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1277,9 +1281,9 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
 
     it("applies the HR onboarding migration, opens four empty tables, and a 07.20-shaped HR write keeps its values and gets the onboarding defaults (Phase 07.21, D-20 … D-25, D-41, D-45)", async () => {
       // 07.21's code review (IN-02) added the profile confirmation index right after it; 07.18.1's model proxy and
-      // 07.22's two migrations and 07.23's agent_section follow.
+      // 07.22's two migrations, 07.23's agent_section and 07.24's approvals_notices follow.
       expect(localMigrations().map((m) => m.name)).toContain("20261208173310_hr_profile_confirms_uq");
-      expect(HEAD_ONLY.slice(-6, -4)).toEqual([
+      expect(HEAD_ONLY.slice(-7, -5)).toEqual([
         "20261208151805_hr_onboarding",
         "20261208173310_hr_profile_confirms_uq",
       ]);
@@ -1387,8 +1391,9 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
     });
 
     it("applies the Work Zone for everyone migration, opens two empty tables, and keeps every policy, device and project setting with the new defaults (Phase 07.22, D-04, D-06, D-14, D-17, D-21)", async () => {
-      // 07.22-01b's data-only Work Zone-off backfill follows it (the next case), then 07.23's agent_section.
-      expect(HEAD_ONLY.at(-3)).toBe("20261209015605_work_zone_for_everyone");
+      // 07.22-01b's data-only Work Zone-off backfill follows it (the next case), then 07.23's agent_section and 07.24's
+      // approvals_notices.
+      expect(HEAD_ONLY.at(-4)).toBe("20261209015605_work_zone_for_everyone");
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1471,8 +1476,8 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
     });
 
     it("completes the old Work Zone-off rule sets at org, unit and person scope, so Work Zone reads off and project creation is denied there; a custom set is untouched (Phase 07.22, 07.22-01b, D-01, ADR-0024)", async () => {
-      expect(localMigrations().at(-2)?.name).toBe(WORK_ZONE_BACKFILL);
-      expect(HEAD_ONLY.at(-2)).toBe(WORK_ZONE_BACKFILL);
+      expect(localMigrations().at(-3)?.name).toBe(WORK_ZONE_BACKFILL);
+      expect(HEAD_ONLY.at(-3)).toBe(WORK_ZONE_BACKFILL);
       const db = createTenantDb(urls.app, { max: 1 });
       try {
         const view = (organizationId: string, userId: string) =>
@@ -1548,9 +1553,9 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
       }
     });
 
-    it("applies the Agent section migration last: the personal agent's DM becomes its first chat, its owner's alone, the team bot's DM does not, and every existing turn, message, automation, member and agent keeps its meaning; post-migrate re-runs idempotently (Phase 07.23, D-02, D-05, D-07, D-08, D-15)", async () => {
-      expect(localMigrations().at(-1)?.name).toBe(AGENT_SECTION);
-      expect(HEAD_ONLY.at(-1)).toBe(AGENT_SECTION);
+    it("applies the Agent section migration before 07.24's: the personal agent's DM becomes its first chat, its owner's alone, the team bot's DM does not, and every existing turn, message, automation, member and agent keeps its meaning; post-migrate re-runs idempotently (Phase 07.23, D-02, D-05, D-07, D-08, D-15)", async () => {
+      expect(localMigrations().at(-2)?.name).toBe(AGENT_SECTION);
+      expect(HEAD_ONLY.at(-2)).toBe(AGENT_SECTION);
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1686,6 +1691,169 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         expect(await read(ADA_ADMIN)).toBe(0);
       } finally {
         await db.close();
+      }
+    });
+
+    it("applies the approvals and notices migration last: every automation and proposal keeps its meaning (cron, not ended, no instant, no model, its action), the four new tables start empty and nothing uses the new values; post-migrate re-runs idempotently (Phase 07.24, D-05, D-10, D-13, D-16, D-26)", async () => {
+      expect(localMigrations().at(-1)?.name).toBe(APPROVALS_NOTICES);
+      expect(HEAD_ONLY.at(-1)).toBe(APPROVALS_NOTICES);
+      const c = new pg.Client({ connectionString: urls.migrator });
+      await c.connect();
+      try {
+        const untouched = async () =>
+          (
+            await c.query(
+              `select (select count(*)::int from app.notices) as notices,
+                      (select count(*)::int from app.person_preferences) as preferences,
+                      (select count(*)::int from app.notice_mutes) as mutes,
+                      (select count(*)::int from app.agent_questions) as questions,
+                      (select count(*)::int from app.messages where answers_question_id is not null) as answers,
+                      (select count(*)::int from app.messages where origin_kind = 'question_answer') as message_origins,
+                      (select count(*)::int from app.agent_turns where origin_kind = 'question_answer') as turn_origins,
+                      (select count(*)::int from app.message_cards where kind = 'question') as cards`,
+            )
+          ).rows;
+        const nothing = [
+          {
+            notices: 0,
+            preferences: 0,
+            mutes: 0,
+            questions: 0,
+            answers: 0,
+            message_origins: 0,
+            turn_origins: 0,
+            cards: 0,
+          },
+        ];
+        expect(await untouched()).toEqual(nothing);
+        // The phase-5 dump has no automation and no proposal: a 07.23-shaped agent run to the personal agent's DM ("A new
+        // chat each run"), a digest, a webhook automation to a channel and a 07.23-shaped proposal, each in its own
+        // column list (rolled back), read `cron`, not ended, no instant, no end date, no board date, no model and no
+        // note, and keep their action.
+        await c.query("begin");
+        try {
+          const automation = (cols: string, values: unknown[]) =>
+            c.query(
+              `insert into app.automations (organization_id, ${cols}) values ($1, ${values.map((_, i) => `$${i + 2}`).join(", ")})`,
+              [ORG_A, ...values],
+            );
+          await automation(
+            "name, agent_id, run_as_user_id, created_by, trigger_kind, schedule_cron, time_zone, target_kind, dm_delivery, instructions",
+            [
+              "Morning summary",
+              N1_PERSONAL_BOT,
+              MAX_MEMBER,
+              MAX_MEMBER,
+              "schedule",
+              "0 8 * * *",
+              "Europe/Madrid",
+              "dm",
+              "new_chat",
+              "Summarise my inbox",
+            ],
+          );
+          await automation(
+            "name, agent_id, run_as_user_id, created_by, action_kind, trigger_kind, schedule_cron, time_zone, target_kind, config",
+            [
+              "Daily digest",
+              N1_PERSONAL_BOT,
+              MAX_MEMBER,
+              MAX_MEMBER,
+              "digest",
+              "schedule",
+              "0 8 * * 1-5",
+              "Europe/Madrid",
+              "dm",
+              { sections: ["mentions"] },
+            ],
+          );
+          await automation(
+            "name, agent_id, run_as_user_id, created_by, trigger_kind, target_kind, conversation_id, inbound_action",
+            ["Orders hook", HELPER_BOT, ADA_ADMIN, ADA_ADMIN, "webhook", "channel", N1_SESSION_CONV, "post"],
+          );
+          await c.query(
+            "insert into app.automation_drafts (organization_id, agent_id, run_as_user_id, event_id, name, instructions, schedule_cron, time_zone, target_kind, max_runs_per_day) values ($1, $2, $3, $4, 'Friday check', 'Check the open orders', '0 17 * * 5', 'Europe/Madrid', 'dm', 24)",
+            [ORG_A, N1_PERSONAL_BOT, MAX_MEMBER, randomUUID()],
+          );
+          const rows = await c.query(
+            "select name, action_kind, schedule_kind, schedule_cron, run_once_at, ends_on, ended_at, end_reason, board_date_field, board_date_offset_days, model_provider, model_id, reminder_note from app.automations order by name",
+          );
+          const kept = { run_once_at: null, ends_on: null, ended_at: null, end_reason: null };
+          const none = {
+            board_date_field: null,
+            board_date_offset_days: null,
+            model_provider: null,
+            model_id: null,
+            reminder_note: null,
+          };
+          expect(rows.rows).toEqual([
+            {
+              name: "Daily digest",
+              action_kind: "digest",
+              schedule_kind: "cron",
+              schedule_cron: "0 8 * * 1-5",
+              ...kept,
+              ...none,
+            },
+            {
+              name: "Morning summary",
+              action_kind: "agent_turn",
+              schedule_kind: "cron",
+              schedule_cron: "0 8 * * *",
+              ...kept,
+              ...none,
+            },
+            {
+              name: "Orders hook",
+              action_kind: "agent_turn",
+              schedule_kind: "cron",
+              schedule_cron: null,
+              ...kept,
+              ...none,
+            },
+          ]);
+          const drafts = await c.query(
+            "select action_kind, schedule_kind, schedule_cron, run_once_at, ends_on, board_date_field, board_date_offset_days, reminder_note from app.automation_drafts",
+          );
+          expect(drafts.rows).toEqual([
+            {
+              action_kind: "agent_turn",
+              schedule_kind: "cron",
+              schedule_cron: "0 17 * * 5",
+              run_once_at: null,
+              ends_on: null,
+              board_date_field: null,
+              board_date_offset_days: null,
+              reminder_note: null,
+            },
+          ]);
+        } finally {
+          await c.query("rollback");
+        }
+        // Post-migrate runs on every `migrate`: a second run keeps the four tables forced under the tenant policy and
+        // changes no row.
+        const rls = async () =>
+          (
+            await c.query(
+              `select c.relname as tbl, c.relrowsecurity as rls, c.relforcerowsecurity as force,
+                      exists (select 1 from pg_policy p where p.polrelid = c.oid and p.polname = 'tenant_isolation') as tenant
+                 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+                where n.nspname = 'app' and c.relname in ('notices','person_preferences','notice_mutes','agent_questions')
+                order by 1`,
+            )
+          ).rows;
+        const forced = ["agent_questions", "notice_mutes", "notices", "person_preferences"].map((tbl) => ({
+          tbl,
+          rls: true,
+          force: true,
+          tenant: true,
+        }));
+        expect(await rls()).toEqual(forced);
+        await c.query(readFileSync(POST_MIGRATE, "utf8"));
+        expect(await rls()).toEqual(forced);
+        expect(await untouched()).toEqual(nothing);
+      } finally {
+        await c.end();
       }
     });
 

@@ -971,6 +971,31 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.conversation_members (conversation_id, organization_id, member_kind, member_id, role) values ($1, $2, 'user', $3, 'owner'), ($1, $2, 'agent', $4, 'member')",
     [agentChat, org, user, personal],
   );
+
+  // Phase 07.24 (D-05, D-07, D-10, D-32): the member's notice from their personal agent (linked to its DM), their
+  // preferences (zone set), a mute of `agent.notice`, and one open question of the agent in that DM, asked in the
+  // seeded turn, with its card message.
+  await q(
+    "insert into app.notices (organization_id, user_id, agent_id, kind, source, source_ref_type, source_ref_id, title, body, link_kind, link_conversation_id) values ($1, $2, $3, 'agent.notice', 'agent', 'agent_turn', $4, 'Mine sent you a notice', 'The report is ready.', 'conversation', $5)",
+    [org, user, personal, eventId, dm],
+  );
+  await q(
+    "insert into app.person_preferences (organization_id, user_id, time_zone) values ($1, $2, 'Europe/Madrid')",
+    [org, user],
+  );
+  await q("insert into app.notice_mutes (organization_id, user_id, kind) values ($1, $2, 'agent.notice')", [
+    org,
+    user,
+  ]);
+  const questionCard = randomUUID();
+  await q(
+    "insert into app.messages (id, organization_id, conversation_id, seq, author_kind, author_id, body) values ($1, $2, $3, 1, 'agent', $4, 'Which day suits you?')",
+    [questionCard, org, dm, personal],
+  );
+  await q(
+    `insert into app.agent_questions (organization_id, agent_id, asked_user_id, conversation_id, card_message_id, event_id, question, options, expires_at) values ($1, $2, $3, $4, $5, $6, 'Which day suits you?', '["Monday","Tuesday"]', now() + interval '7 days')`,
+    [org, personal, user, dm, questionCard, eventId],
+  );
 }
 
 /**
@@ -1083,6 +1108,17 @@ const WORK_ZONE_EVERYONE_TABLES = ["app.work_project_creations", "app.invitation
 
 /** Phase 07.23: a person's chats with their personal agent (owner-only on top of the tenant's). */
 const AGENT_SECTION_TABLES = ["app.agent_chats"] as const;
+
+/**
+ * Phase 07.24: a person's notices, preferences and mutes, and the agents' questions (tenant policy from the generic
+ * loop; plan 07.24-07 adds the owner and audience policies on top).
+ */
+const APPROVALS_NOTICES_TABLES = [
+  "app.notices",
+  "app.person_preferences",
+  "app.notice_mutes",
+  "app.agent_questions",
+] as const;
 
 const AI_CHAT_TABLES = [
   "app.ai_chats",
@@ -3608,6 +3644,58 @@ describe("tenant isolation (RLS)", () => {
         ),
       ),
     ).rejects.toThrow(/agent_chat_members_fixed/);
+  });
+
+  it("Phase 07.24: notices, person preferences, notice mutes and agent questions are org-scoped, forced, under the tenant policy, seeded and invisible across tenants with or without a user (D-05, D-10, D-32)", async () => {
+    const scoped = new Map((await orgScopedTables()).map((t) => [t.tbl, t]));
+    const ownerOf = async (org: string) =>
+      (await migrator.query("select user_id from app.notices where organization_id = $1", [org])).rows[0]
+        .user_id as string;
+    const owners = { [A]: await ownerOf(A), [B]: await ownerOf(B) };
+    for (const tbl of APPROVALS_NOTICES_TABLES) {
+      const t = scoped.get(tbl);
+      expect(t, tbl).toMatchObject({ rls: true, force: true });
+      expect(t?.policies, tbl).toBeGreaterThanOrEqual(1);
+      const tenant = await migrator.query(
+        "select permissive, cmd from pg_policies where schemaname = 'app' and tablename = $1 and policyname = 'tenant_isolation'",
+        [tbl.slice("app.".length)],
+      );
+      expect(tenant.rows, `${tbl} tenant_isolation`).toEqual([{ permissive: "PERMISSIVE", cmd: "ALL" }]);
+      for (const org of [A, B]) {
+        const seeded = await migrator.query(
+          `select count(*)::int as n from ${tbl} where organization_id = $1`,
+          [org],
+        );
+        expect(seeded.rows[0].n, `${tbl} seeded for ${org}`).toBe(1);
+        // The owner (the person asked, for a question) reads their own row in their tenant.
+        const own = await inTenant(
+          org,
+          () => app.query(`select count(*)::int as n from ${tbl}`),
+          owners[org],
+        );
+        expect(own.rows[0].n, `${tbl} own row in ${org}`).toBe(1);
+      }
+      for (const as of [null, owners[B] as string]) {
+        const cross = await inTenant(
+          B,
+          () => app.query(`select count(*)::int as n from ${tbl} where organization_id = $1`, [A]),
+          as,
+        );
+        expect(cross.rows[0].n, `${tbl} cross-tenant select as ${as ?? "user-less"}`).toBe(0);
+        const changed = await inTenant(
+          B,
+          () =>
+            app
+              .query(`update ${tbl} set organization_id = organization_id where organization_id = $1`, [A])
+              .then(
+                (r) => r.rowCount,
+                (err: Error) => (/permission denied/.test(err.message) ? 0 : Promise.reject(err)),
+              ),
+          as,
+        );
+        expect(changed, `${tbl} cross-tenant update as ${as ?? "user-less"}`).toBe(0);
+      }
+    }
   });
 
   it("Phase 07.18: the account pool tables are org-scoped, forced, seeded, invisible across tenants and never truncated by the app role (D-03, D-13)", async () => {
