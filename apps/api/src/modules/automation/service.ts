@@ -258,16 +258,18 @@ const NO_SCHEDULE: ScheduleColumns = {
   nextRunAt: null,
 };
 
+/** The DTO fields `automationView` reads from the stored columns. */
+type AutomationViewFields = Pick<Automation, "schedule" | "endedAt" | "endReason" | "model">;
+
 /**
  * 07.24 (D-13, D-14, D-26): the schedule fields of an automation's DTO, from its stored columns. `triggerSchedule` is
  * the repeating (cron) variant 07.6 clients read in `trigger.schedule` (null for a once or board-date schedule and for
- * other triggers); `schedule` is the full schedule; `endedAt`/`endReason` say whether and why it ended.
+ * other triggers); `schedule` is the full schedule; `endedAt`/`endReason` say whether and why it ended;
+ * `model` (D-15, D-24) is the automation's own model (null = the agent's).
  */
 export function automationView(
   row: AutomationRow,
-): Pick<Automation, "schedule" | "endedAt" | "endReason" | "model"> & {
-  triggerSchedule: CronSchedule | null;
-} {
+): AutomationViewFields & { triggerSchedule: CronSchedule | null } {
   const schedule = storedSchedule(row);
   let triggerSchedule: CronSchedule | null = null;
   if (schedule && isCronSchedule(schedule)) {
