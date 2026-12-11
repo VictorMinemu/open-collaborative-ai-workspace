@@ -60,6 +60,7 @@ import { createConnectorsModule } from "./modules/connectors";
 import { createDeviceModule, type DeviceHub } from "./modules/device";
 import { createDictationModule } from "./modules/dictation";
 import { createDigestModule } from "./modules/digest";
+import { createFileRefResolver, createFilesModule } from "./modules/files";
 import { createHrModule } from "./modules/hr";
 import {
   createAuth,
@@ -413,6 +414,14 @@ export async function buildApp(
   // Phase 07.8: bot sandboxes (D-02 (b), D-09, D-11); built before the Agent Channel, which serves the bots' sandbox
   // routes with its sandboxd client.
   const sandbox = createSandboxModule(core);
+  // 07.25-14 (D-02, D-20): the one FileRef resolver; each root is decided by its owner module as the viewer.
+  core.fileRefs = createFileRefResolver({
+    core,
+    memory,
+    sandbox,
+    storage: artifactModule.storage,
+    access: createConversationAccess(core),
+  });
   // 07.8-14: the bots' browser contexts; sandboxd's `browser` events update them (host, crash, close).
   // 07.8-16: and serves the people's live view (frames from sandboxd, the gateway's origins, the activity phrase).
   const browser = createBrowserModule(core, {
@@ -460,6 +469,8 @@ export async function buildApp(
     createNotificationModule(core, { online }), // Phase 4: mentions, DMs, threads, @channel/@here (CHAT-08)
     createNoticeModule(core), // 07.24-14: a person's own notices (D-05, D-07, D-09): list, count, one, state
     artifactModule,
+    // 07.25-14: Files (D-02, D-07): Saved files and the file reference resolver
+    createFilesModule(core, { memory, sandbox, storage: artifactModule.storage }),
     createSearchModule(core, { modelLabel: (ref) => modelGateway.labelOf(ref) }), // Phase 4: full-text search (CHAT-11, D-04); AI chats of their owner (05-10)
     createModelGatewayModule(core, modelGateway), // Phase 5: AI chat models and ChatGPT plan status
     createDictationModule(core, { gateway: modelGateway }), // 07.13.1.1.5: dictation settings, language, transcription
