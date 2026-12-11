@@ -635,3 +635,150 @@ describe("organization-account tools (07.14)", () => {
     }
   });
 });
+
+// ---------------------------------------------------------------- 07.26-27 (D-31, D-46; AGS4-06)
+
+describe("in a group conversation a per-member Holded tool is withheld as member_account for Nova but offered to Finanzas, which has a fixed account", () => {
+  // Outline deviation (07.26-27 PLAN): a personal agent cannot join a group conversation, so two team bots stand in:
+  // Scout plays Finanzas (it gets a fixed Holded account) and Ledger plays the bot without one (Nova's case).
+  const HOLDED = "m6b7c8d9e";
+  const HOLDED_READ = `${HOLDED}__list_invoices`;
+  let holdedId = "";
+  let ledgerId = "";
+
+  const holdedWithheld = () => ({
+    tool: HOLDED_READ,
+    reason: "member_account",
+    resource: { kind: "connector", id: holdedId, name: "Holded" },
+  });
+  const holdedEntries = (ev: Json) =>
+    ((ev.turn.withheld ?? []) as Json[]).filter((w) => w.tool === HOLDED_READ || w.resource?.id === holdedId);
+
+  /** `who` mentions `botId` in `ops`; the delivered event. */
+  async function botTurn(who: TestClient, botId: string, handle: string): Promise<Json> {
+    await su.query("delete from app.agent_usage_daily");
+    const msg = await ok(
+      who.request("POST", `/api/v1/conversations/${channelId}/messages`, {
+        body: `@${handle} which invoices are open in Holded?`,
+        mentions: [{ kind: "agent", id: botId }],
+      }),
+    );
+    const rows = (
+      await su.query(
+        "select payload from app.stream_events where stream_id = $1 and type = 'agent.mention.v1' and payload->'message'->>'id' = $2 and payload->'agent'->>'id' = $3",
+        [`cell:${orgId}`, msg.id, botId],
+      )
+    ).rows;
+    expect(rows).toHaveLength(1);
+    return rows[0].payload as Json;
+  }
+
+  const grantsOf = async (agentId: string) =>
+    (await ok(victor.request("GET", `/api/v1/agents/${agentId}/capabilities`))).tools
+      .filter((t: Json) => t.granted)
+      .map((t: Json) => ({ sourceKind: t.sourceKind, sourceId: t.sourceId, tool: t.tool }));
+
+  beforeAll(async () => {
+    ledgerId = (
+      await ok(
+        victor.request("POST", "/api/v1/agents", {
+          name: "Ledger",
+          username: "ledger",
+          instructions: "You are Ledger.",
+          modelProvider: "mock",
+          modelId: "mock-1",
+        }),
+      )
+    ).id;
+    await ok(
+      victor.request("POST", `/api/v1/channels/${channelId}/members`, { kind: "agent", id: ledgerId }),
+    );
+    // A per-member key connector (each person's own Holded account), its one read-only tool already listed.
+    holdedId = randomUUID();
+    await su.query(
+      `insert into app.mcp_servers (id, organization_id, name, safe_name, transport, url, status, auth_mode)
+       values ($1, $2, 'Holded', $3, 'streamable-http', $4, 'ready', 'per_member_secret')`,
+      [holdedId, orgId, HOLDED, `https://${HOLDED}.example.test/mcp`],
+    );
+    await su.query(
+      `insert into app.mcp_server_tools (organization_id, server_id, name, openclaw_name, read_only)
+       values ($1, $2, 'list_invoices', $3, true)`,
+      [orgId, holdedId, HOLDED_READ],
+    );
+    for (const bot of [scoutId, ledgerId]) {
+      await ok(
+        victor.request("PATCH", `/api/v1/agents/${bot}/capabilities`, {
+          tools: [...(await grantsOf(bot)), { sourceKind: "mcp", sourceId: holdedId, tool: HOLDED_READ }],
+        }),
+      );
+    }
+  });
+
+  it("before any fixed account, Víctor's turns in ops withhold Holded as member_account for both bots", async () => {
+    for (const [bot, handle] of [
+      [scoutId, "scout"],
+      [ledgerId, "ledger"],
+    ] as const) {
+      const ev = await botTurn(victor, bot, handle);
+      expect(ev.turn.tools).not.toContain(HOLDED_READ);
+      expect(holdedEntries(ev)).toEqual([holdedWithheld()]);
+    }
+  });
+
+  it("once Víctor sets Scout's fixed account, Víctor's and Sam's turns with Scout offer it; Ledger still withholds it", async () => {
+    const summary = await ok(
+      victor.request("PUT", `/api/v1/agents/${scoutId}/connectors/${holdedId}/secret`, {
+        value: "HOLDED-BOT-KEY-CANARY",
+      }),
+    );
+    expect(summary.status).toBe("connected");
+    expect(
+      (
+        await su.query(
+          "select status from app.connector_bot_connections where agent_id = $1 and server_id = $2",
+          [scoutId, holdedId],
+        )
+      ).rows,
+    ).toEqual([{ status: "connected" }]);
+
+    for (const who of [victor, sam]) {
+      const ev = await botTurn(who, scoutId, "scout");
+      expect(ev.turn.tools).toEqual(expect.arrayContaining([HOLDED_READ, "ocw_connector_call"]));
+      expect(holdedEntries(ev)).toEqual([]);
+      // The fixed account is only for Holded: Víctor's own CRM account stays withheld (Sam has none of his).
+      expect(((ev.turn.withheld ?? []) as Json[]).some((w) => w.resource?.id === crmId)).toBe(true);
+      expect(JSON.stringify(ev)).not.toContain("HOLDED-BOT-KEY-CANARY");
+    }
+    const ledger = await botTurn(victor, ledgerId, "ledger");
+    expect(ledger.turn.tools).not.toContain(HOLDED_READ);
+    expect(holdedEntries(ledger)).toEqual([holdedWithheld()]);
+
+    // The call-time re-decision agrees with the delivery.
+    const now = await stack.built.core.db.withTenant({ organizationId: orgId, userId: samId }, (tx) =>
+      currentTurnTools(
+        tx,
+        createPermissionService(stack.built.core),
+        { agentId: scoutId, humanUserId: samId, conversationKind: "channel", conversationId: channelId },
+        stack.built.core.env,
+      ),
+    );
+    expect(now.tools).toContain(HOLDED_READ);
+  });
+
+  it("a fixed account that needs reconnecting is not used: Scout's tool is withheld member_account again", async () => {
+    await su.query(
+      "update app.connector_bot_connections set status = 'needs_reconnect' where agent_id = $1 and server_id = $2",
+      [scoutId, holdedId],
+    );
+    try {
+      const ev = await botTurn(victor, scoutId, "scout");
+      expect(ev.turn.tools).not.toContain(HOLDED_READ);
+      expect(holdedEntries(ev)).toEqual([holdedWithheld()]);
+    } finally {
+      await su.query(
+        "update app.connector_bot_connections set status = 'connected' where agent_id = $1 and server_id = $2",
+        [scoutId, holdedId],
+      );
+    }
+  });
+});

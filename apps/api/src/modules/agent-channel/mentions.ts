@@ -12,7 +12,9 @@ import {
   type Mention,
   type ModelRef,
   principalMentions,
+  SKILL_LIMITS,
   type TurnOriginKind,
+  type TurnSkillSummary,
 } from "@ocw/contracts";
 import {
   type AfterCommit,
@@ -43,6 +45,7 @@ import type { HrAgentService } from "../hr";
 import { personTimeZone } from "../identity";
 import type { MemoryService } from "../memory";
 import { createPermissionService, memberDirectory, type PermissionService } from "../organization";
+import { systemSkills } from "../skills";
 import { workZoneOfferFor } from "../work-session";
 import { consultTargets } from "./agent-message";
 import { messageScopeFilter } from "./attachment-access";
@@ -176,6 +179,14 @@ export async function buildMentionEvents(
     ]),
   ];
   const agentsById = await agentDirectory(tx, agentIdsNeeded);
+  // Phase 07.26 (D-21, D-22): OCW's listed system skills, read once per call (the loader caches them per process) and
+  // offered on every turn below; `turnPolicy` keeps them only on a turn that also offers `ocw_skill_read`. Internal
+  // skills (`onboarding`) are never in `listed()`. Every delivery path (mentions, runs, consults, wakes, interview and
+  // import turns) builds its turns here, so this one read covers them all.
+  const skills: TurnSkillSummary[] = (await systemSkills())
+    .listed()
+    .slice(0, SKILL_LIMITS.listedMax)
+    .map(({ name, description }) => ({ name, description }));
 
   const authorOf = (kind: "user" | "agent" | "system", id: string | null): AgentChannelAuthor | null => {
     if (!id) return null;
@@ -458,6 +469,7 @@ export async function buildMentionEvents(
         origin: { kind: originKind, ref: originRef },
         onboarding,
         importReview,
+        skills,
       },
       {
         audience,

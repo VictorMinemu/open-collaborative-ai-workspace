@@ -32,6 +32,7 @@ import {
   REMINDER_CREATE_FLAGS,
   REMINDER_LIST_FLAGS,
   SANDBOX_TOOL_NAMES,
+  SKILL_LIMITS,
   SKILL_READ_FLAGS,
   TASK_TOOL_FLAGS,
   TASK_TOOL_NAMES,
@@ -46,6 +47,7 @@ import {
   type TurnNow,
   type TurnOnboardingBlock,
   type TurnOriginKind,
+  TurnSkillSummary,
   type TurnTask,
   type TurnToolFlags,
   type TurnWithheldResource,
@@ -58,6 +60,7 @@ import {
   agents,
   agentTurns,
   aiChatGrants,
+  connectorBotConnections,
   conversationMembers,
   conversations,
   memberAccountShares,
@@ -626,6 +629,27 @@ async function computeTurn(
     }
     return true;
   };
+  // Phase 07.26 (D-31, D-46): the per-member servers this bot has a fixed account for (a `connected` row only; a
+  // `pending` or `needs_reconnect` one is not usable). Read once, only when a candidate acts with a member's account; the
+  // table is tenant-only, so the asker's lens reads it.
+  const fixedAccounts = candidates.some((t) => {
+    const source = sources.get(`${t.sourceKind}:${t.sourceId}`);
+    return source !== undefined && memberAccountSource(source);
+  })
+    ? new Set(
+        (
+          await tx
+            .select({ serverId: connectorBotConnections.serverId })
+            .from(connectorBotConnections)
+            .where(
+              and(
+                eq(connectorBotConnections.agentId, row.id),
+                eq(connectorBotConnections.status, "connected"),
+              ),
+            )
+        ).map((r) => r.serverId),
+      )
+    : new Set<string>();
   const allowed = new Set<string>();
   for (const t of candidates) {
     const d = await perms.decide(tx, as, "bot.tool.use", { ...resource, tool: t.tool });
@@ -634,7 +658,10 @@ async function computeTurn(
       continue;
     }
     const source = sources.get(`${t.sourceKind}:${t.sourceId}`);
-    if (source && memberAccountSource(source)) {
+    // A server the bot has a fixed account for (07.26 D-46) is not a member's own account: the configurer shared it with
+    // everyone who talks to the bot by an explicit, audited choice (D-31), so it gets the organization-resource checks
+    // below like an organization account. The proxy re-decides the account at call time.
+    if (source && memberAccountSource(source) && !fixedAccounts.has(source.sourceId)) {
       // The member's own account: only where they alone read the result, or where they shared it (their explicit,
       // audited choice covers that audience, so the group checks below do not apply). The organization's account
       // (07.14) is not a member's: it falls through to the organization-resource checks below.
@@ -1180,6 +1207,12 @@ export async function turnPolicy(
      * module's `importReviewFor`). Absent or null = no `turn.importReview`.
      */
     importReview?: TurnImportReview | null;
+    /**
+     * Phase 07.26 (D-21, D-22): OCW's listed system skills (name and description), read by the caller
+     * (`systemSkills().listed()`). Kept as `turn.skills` only when the turn offers `ocw_skill_read` (never the HR agent's
+     * locked turn), so a listing never comes without its tool. Absent or empty = no `turn.skills`.
+     */
+    skills?: TurnSkillSummary[];
   },
   opts: {
     /** AI chat deliveries only (06-10): the chat's readers, for scoped tools and `turn.withheld`. */
@@ -1546,6 +1579,11 @@ export async function turnPolicy(
     }
   }
 
+  // 07.26 (D-22): the listing rides only with the tool that reads it.
+  const skills =
+    p.skills && p.skills.length > 0 && computed.toolFlags[BUILTIN_TOOLS.skillRead]
+      ? TurnSkillSummary.array().max(SKILL_LIMITS.listedMax).parse(p.skills)
+      : null;
   const turn: TurnContext = {
     tools: computed.tools,
     toolFlags: computed.toolFlags,
@@ -1584,6 +1622,7 @@ export async function turnPolicy(
     // 07.26 (D-03, D-18): the interview's blocks and an import's review, as the caller decided them (never the HR agent).
     ...(p.onboarding && !hrLocked ? { onboarding: p.onboarding } : {}),
     ...(p.importReview && !hrLocked ? { importReview: p.importReview } : {}),
+    ...(skills ? { skills } : {}),
   };
   // 07.8-28 (WINDOWS #292, ADR-0029): a member's session loaded earlier by this bot in this conversation keeps its
   // member data for every later turn here (the bot's history may hold what it read signed in).
