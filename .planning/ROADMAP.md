@@ -2378,19 +2378,19 @@ Plans:
 - [x] 07.26-19-PLAN.md — W2: Web components: the Import page (evidence: `07.26-19-SUMMARY.md`, merged `d06e56a65`)
 - [x] 07.26-20-PLAN.md — W2: Web components: connector offer and setup cards, Propose dialog, G3 sheet, Tools Details button (evidence: `07.26-20-SUMMARY.md`, merged `1a3386a10`)
 - [x] 07.26-21-PLAN.md — W2: Web components: Proposals tab, review sheet, test panel, My proposals (evidence: `07.26-21-SUMMARY.md`, merged `88c325c4d`)
-- [ ] 07.26-22-PLAN.md — W3: Interview completion: GET/POST onboarding, the offer for existing agents, `/perfil`, the 40-turn and 14-day stops, audit, realtime
-- [ ] 07.26-23-PLAN.md — W3: Profile completion: edited save, conflicts, refusals, card states, daily cap, tainted flag, Not now, inbox
-- [ ] 07.26-24-PLAN.md — W3: Memory files: the profile cap and secret rule for every actor, the sticky flag, root refusals, Mark as reviewed, read taint, card-only profile
-- [ ] 07.26-25-PLAN.md — W3: Import formats: Claude and IDEM in the bounded child
-- [ ] 07.26-26-PLAN.md — W3: Import lifecycle: paste, discard, undo, list, caps, sweeps, realtime, routines and services, origin names
-- [ ] 07.26-27-PLAN.md — W3: Turn plumbing: the skills listing, the fixed-account offer, the reserve pinned, the hostile import chain
-- [ ] 07.26-28-PLAN.md — W3: Connector cards completion: card actions, setup card, approved-proposal Connect card, live states
-- [ ] 07.26-29-PLAN.md — W3: Proposals completion: reject, withdraw, expiry, caps, dedupe, already available, lists, notices
-- [ ] 07.26-30-PLAN.md — W3: Bot accounts completion: setup sheet API, account mode, disconnect, test, clearing on bot/server/URL change
-- [ ] 07.26-31-PLAN.md — W3: Web wiring: interview offer and strip in the agent chat, slash menu in the composer, realtime, Import route
-- [ ] 07.26-32-PLAN.md — W3: Web wiring: the three card kinds in chat, card actions, Approvals rows
-- [ ] 07.26-33-PLAN.md — W3: Web wiring: Files Imported badge, strip and Mark as reviewed
-- [ ] 07.26-34-PLAN.md — W3: Web wiring: MCP Proposals tab, Connections "Missing a service?", notices
+- [x] 07.26-22-PLAN.md — W3: Interview completion: GET/POST onboarding, the offer for existing agents, `/perfil`, the 40-turn and 14-day stops, audit, realtime (evidence: `07.26-22-SUMMARY.md`, merged `dbd22adf4`)
+- [x] 07.26-23-PLAN.md — W3: Profile completion: edited save, conflicts, refusals, card states, daily cap, tainted flag, Not now, inbox (evidence: `07.26-23-SUMMARY.md`, merged `199e3f9f5`)
+- [x] 07.26-24-PLAN.md — W3: Memory files: the profile cap and secret rule for every actor, the sticky flag, root refusals, Mark as reviewed, read taint, card-only profile (evidence: `07.26-24-SUMMARY.md`, merged `836e75fd4`)
+- [x] 07.26-25-PLAN.md — W3: Import formats: Claude and IDEM in the bounded child (evidence: `07.26-25-SUMMARY.md`, merged `1348955c8`)
+- [x] 07.26-26-PLAN.md — W3: Import lifecycle: paste, discard, undo, list, caps, sweeps, realtime, routines and services, origin names (evidence: `07.26-26-SUMMARY.md`, merged `883817325`)
+- [x] 07.26-27-PLAN.md — W3: Turn plumbing: the skills listing, the fixed-account offer, the reserve pinned, the hostile import chain (evidence: `07.26-27-SUMMARY.md`, merged `6ba96c5c2`)
+- [x] 07.26-28-PLAN.md — W3: Connector cards completion: card actions, setup card, approved-proposal Connect card, live states (evidence: `07.26-28-SUMMARY.md`, merged `a3e9ea39d`)
+- [x] 07.26-29-PLAN.md — W3: Proposals completion: reject, withdraw, expiry, caps, dedupe, already available, lists, notices (evidence: `07.26-29-SUMMARY.md`, merged `05609b11a`)
+- [x] 07.26-30-PLAN.md — W3: Bot accounts completion: setup sheet API, account mode, disconnect, test, clearing on bot/server/URL change (evidence: `07.26-30-SUMMARY.md`, merged `851835ca2`)
+- [x] 07.26-31-PLAN.md — W3: Web wiring: interview offer and strip in the agent chat, slash menu in the composer, realtime, Import route (evidence: `07.26-31-SUMMARY.md`, merged `827aee89b`)
+- [x] 07.26-32-PLAN.md — W3: Web wiring: the three card kinds in chat, card actions, Approvals rows (evidence: `07.26-32-SUMMARY.md`, merged `98c93052a`)
+- [x] 07.26-33-PLAN.md — W3: Web wiring: Files Imported badge, strip and Mark as reviewed (evidence: `07.26-33-SUMMARY.md`, merged `5168505fc`)
+- [x] 07.26-34-PLAN.md — W3: Web wiring: MCP Proposals tab, Connections "Missing a service?", notices (evidence: `07.26-34-SUMMARY.md`, merged `0a6779731`)
 - [ ] 07.26-35-PLAN.md — W4: e2e `onboarding.spec`: interview, profile card, slash menu, offer — 12 screenshot names
 - [ ] 07.26-36-PLAN.md — W4: e2e `assistant-import.spec`: four sources, hostile archives, preview, result, undo, import chat, Files — 16 screenshot names
 - [ ] 07.26-37-PLAN.md — W4: e2e `connector-find.spec`: Holded and its lookalikes, variants, key, setup card — 6 screenshot names
