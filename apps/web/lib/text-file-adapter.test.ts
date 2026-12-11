@@ -308,12 +308,13 @@ const NOVA_ID = "5d0c9b1e-2a3f-4b6c-8d7e-0000000000b1";
 const PROFILE_PATH = `/api/v1/memory/profile-proposals/${APPROVAL_ID}/save`;
 const CARD_TEXT = "## Who you are\nAna García, sales lead for Iberia.\n";
 
-function profileSetup(scopeId: string | null = SCOPE_ID) {
+function profileSetup(scopeId: string | null = SCOPE_ID, cardBaseVersion: number | null = null) {
   const queryClient = new QueryClient();
   const adapter = profileCardAdapter({
     approvalId: APPROVAL_ID,
     scopeId,
     cardText: CARD_TEXT,
+    cardBaseVersion,
     agentName: "Nova",
     queryClient,
   });
@@ -404,6 +405,22 @@ describe("profileCardAdapter", () => {
     const [path, opts] = vi.mocked(api.post).mock.calls[0] as unknown as [string, { body: unknown }];
     expect(path).toBe(PROFILE_PATH);
     expect(opts.body).toEqual({ baseVersion: null });
+  });
+
+  it("the card's own text over a newer version than the card's is sent as text (Keep mine on a stale card)", async () => {
+    vi.mocked(api.post).mockResolvedValue(saved(3));
+    // The card was written over no profile; the person saved version 2 in Files since (07.26-35, D-07).
+    const { adapter } = profileSetup(SCOPE_ID, null);
+    await adapter.write({ text: CARD_TEXT, baseVersion: 2 });
+    const [, opts] = vi.mocked(api.post).mock.calls[0] as unknown as [string, { body: unknown }];
+    expect(opts.body).toEqual({ content: CARD_TEXT, baseVersion: 2 });
+
+    // Over the very version it was written on, the card's own text is still "save as proposed".
+    vi.mocked(api.post).mockClear();
+    const { adapter: onBase } = profileSetup(SCOPE_ID, 2);
+    await onBase.write({ text: CARD_TEXT, baseVersion: 2 });
+    const [, same] = vi.mocked(api.post).mock.calls[0] as unknown as [string, { body: unknown }];
+    expect(same.body).toEqual({ baseVersion: 2 });
   });
 
   it("maps the save route's refusals: conflict, secret lines without samples, size, offline", async () => {

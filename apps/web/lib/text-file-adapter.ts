@@ -493,13 +493,16 @@ function profileSaveError(err: unknown): TextSaveError {
  * their personal scope with the agent; `read()` returns its current text (none yet: empty, version 0) for the conflict
  * view and never the card's text. `write` refuses over 4 KB before any request, then saves through the profile route
  * (`POST /memory/profile-proposals/:id/save`, `:id` = the `memory.profile` request) with the version the person saw:
- * the card's own text is sent as "save as proposed" (no `content`), anything else as the edited text. The server
- * re-checks the base, secrets and size.
+ * the card's own text over the version the card was written on is sent as "save as proposed" (no `content`), anything
+ * else as the edited text, so Keep mine on a stale card (the card's text over the newer version) is the person's own
+ * write over that version, never a one-tap save the server must refuse (07.26-35). The server re-checks the base,
+ * secrets and size.
  */
 export function profileCardAdapter({
   approvalId,
   scopeId,
   cardText,
+  cardBaseVersion,
   agentName,
   queryClient,
 }: {
@@ -508,6 +511,8 @@ export function profileCardAdapter({
   scopeId: string | null;
   /** The card's sections as Markdown (`renderProfileMarkdown`). */
   cardText: string;
+  /** The `PROFILE.md` version the card was written on (`view.baseVersion`; null = none yet). */
+  cardBaseVersion: number | null;
   agentName: string;
   queryClient: QueryClient;
 }): TextFileAdapter<ProfileSaveResponse> {
@@ -537,9 +542,10 @@ export function profileCardAdapter({
         throw new TextSaveError({ kind: "too_large", message: PROFILE_TOO_LARGE });
       }
       const base = Number(baseVersion);
+      const over = Number.isInteger(base) && base > 0 ? base : null;
       const body: ProfileSaveRequest = {
-        ...(text === cardText ? {} : { content: text }),
-        baseVersion: Number.isInteger(base) && base > 0 ? base : null,
+        ...(text === cardText && over === cardBaseVersion ? {} : { content: text }),
+        baseVersion: over,
       };
       try {
         const saved = await api.post(

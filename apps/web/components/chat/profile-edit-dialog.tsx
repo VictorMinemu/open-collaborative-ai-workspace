@@ -116,8 +116,16 @@ export function ProfileEditDialog({
   const scopes = useMemoryScopes();
   const scopeId = personalScopeIdOf(scopes.data?.scopes, agent.id);
   const adapter = useMemo(
-    () => profileCardAdapter({ approvalId, scopeId, cardText, agentName: agent.name, queryClient: qc }),
-    [approvalId, scopeId, cardText, agent.name, qc],
+    () =>
+      profileCardAdapter({
+        approvalId,
+        scopeId,
+        cardText,
+        cardBaseVersion: view.baseVersion,
+        agentName: agent.name,
+        queryClient: qc,
+      }),
+    [approvalId, scopeId, cardText, view.baseVersion, agent.name, qc],
   );
   const words = wordsOf(adapter);
 
