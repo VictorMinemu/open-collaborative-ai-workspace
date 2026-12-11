@@ -2331,15 +2331,15 @@ Plans:
 - [x] 07.25-23-PLAN.md — W2: `FilesTree`, phone levels, name search (evidence: `07.25-23-SUMMARY.md`, merged `c9cb4b7c3`)
 - [x] 07.25-24-PLAN.md — W2: Ask about this file composer + `FileRefChip` (evidence: `07.25-24-SUMMARY.md`, merged `8dc95e5a7`)
 - [x] 07.25-25-PLAN.md — W2: `PdfViewer` complete (toolbar, pages, zoom, keyboard, states) (evidence: `07.25-25-SUMMARY.md`, merged `70d4e2b86`)
-- [ ] 07.25-26-PLAN.md — W3: Saved files complete (edit, conflicts, secrets, Edit a copy, delete, purge on deactivation)
-- [ ] 07.25-27-PLAN.md — W3: TRACER HTML preview token + route, hardened
-- [ ] 07.25-28-PLAN.md — W3: uploads listing + Send to a chat
-- [ ] 07.25-29-PLAN.md — W3: TRACER ask about a file → reference → decided tool
-- [ ] 07.25-30-PLAN.md — W3: WEB TRACER Files entry and Files page
-- [ ] 07.25-31-PLAN.md — W3: WEB TRACER chat attachments in the shared viewer (PDF with search), bot files
-- [ ] 07.25-32-PLAN.md — W3: dock `file` item and the file window
-- [ ] 07.25-33-PLAN.md — W3: Sandbox tab on the shared viewer and menu
-- [ ] 07.25-34-PLAN.md — W3: `/memory` menus adopt `FileActionMenu` (D-43)
+- [x] 07.25-26-PLAN.md — W3: Saved files complete (edit, conflicts, secrets, Edit a copy, delete, purge on deactivation) (evidence: `07.25-26-SUMMARY.md`, merged `b90a09d91`)
+- [x] 07.25-27-PLAN.md — W3: TRACER HTML preview token + route, hardened (evidence: `07.25-27-SUMMARY.md`, merged `77cf966ec`)
+- [x] 07.25-28-PLAN.md — W3: uploads listing + Send to a chat (evidence: `07.25-28-SUMMARY.md`, merged `d6a5a72cc`)
+- [x] 07.25-29-PLAN.md — W3: TRACER ask about a file → reference → decided tool (evidence: `07.25-29-SUMMARY.md`, merged `2495effe4`)
+- [x] 07.25-30-PLAN.md — W3: WEB TRACER Files entry and Files page (evidence: `07.25-30-SUMMARY.md`, merged `d6fab57d5`)
+- [x] 07.25-31-PLAN.md — W3: WEB TRACER chat attachments in the shared viewer (PDF with search), bot files (evidence: `07.25-31-SUMMARY.md`, merged `6bd190fe7`)
+- [x] 07.25-32-PLAN.md — W3: dock `file` item and the file window (evidence: `07.25-32-SUMMARY.md`, merged `3cfccb2be`)
+- [x] 07.25-33-PLAN.md — W3: Sandbox tab on the shared viewer and menu (evidence: `07.25-33-SUMMARY.md`, merged `bb07ed119`)
+- [x] 07.25-34-PLAN.md — W3: `/memory` menus adopt `FileActionMenu` (D-43) (evidence: `07.25-34-SUMMARY.md`, merged `2da08c7f3`)
 - [ ] 07.25-35-PLAN.md — W4: e2e `files.spec` (13 `0725-*` names)
 - [ ] 07.25-36-PLAN.md — W4: e2e `file-viewers.spec` (15 `0725-*` names)
 - [ ] 07.25-37-PLAN.md — W4: e2e `html-preview-isolation.spec` (probe table, 2 `0725-*` names)
