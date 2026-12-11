@@ -212,6 +212,21 @@ export function findConnectorFor({ query, agentId }: { query: string; agentId?: 
   });
 }
 
+/** The person's search per service name and agent (the result rows keep their answer while the page is open). */
+export const connectorFindKey = (agentId: string, query: string) =>
+  ["connector-find", agentId, query.trim().toLowerCase()] as const;
+
+/** Find a connector for one service: runs only once the person asked (`enabled`), then on Try again. */
+export function useServiceConnectorFind(query: string, agentId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: connectorFindKey(agentId, query),
+    queryFn: () => findConnectorFor({ query, agentId }),
+    enabled,
+    retry: false,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+}
+
 /**
  * CD-2: `assistant_import.updated { importId, agentId }` on the person's own `user:` stream (ids only) reads that import
  * and its agent's list again, so a step swaps in place; polling every 3 s stays the fallback.

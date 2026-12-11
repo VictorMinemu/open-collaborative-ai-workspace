@@ -1,22 +1,40 @@
 import {
+  ApplyImportResponse,
+  type ConnectorFindPersonResponse,
   EXPORT_PROMPT,
   IMPORT_SOURCES,
+  type ImportItem,
   type ImportListItem,
   type ImportListResponse,
+  type ImportRoutine,
   type ImportView,
+  type MemoryScopeList,
   type MeResponse,
+  type UndoPreview,
 } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiRequestError, api } from "@/lib/api";
-import { importKeys, importQueryOptions, refetchIntervalFor } from "@/lib/import-queries";
+import { filesPath } from "@/lib/file-refs";
+import { IMPORT_SENTENCES, initialSelection, routinePrefill, selectionSummary } from "@/lib/import-model";
+import {
+  connectorFindKey,
+  findConnectorFor,
+  importKeys,
+  importQueryOptions,
+  refetchIntervalFor,
+} from "@/lib/import-queries";
+import { memoryKeys } from "@/lib/memory-queries";
 import { queryKeys } from "@/lib/queries";
 import { importPath } from "../model";
 import { ImportRefused } from "./import-dropzone";
 import { fileActionFor, ImportPage, refusalOf } from "./import-page";
+import { applyErrorSentence, ImportPreview, PreviewFooter, PreviewGroup } from "./import-preview";
+import { ImportResult, RoutineRow, ServiceOutcome, ServiceRow } from "./import-result";
 import { SOURCE_ORDER } from "./import-sources";
+import { ImportUndoDialog } from "./import-undo-dialog";
 
 /**
  * The Import page (07.26 D-14 … D-19, D-61; UI-SPEC § 4): rendered to static markup from a seeded query cache in node,
@@ -32,6 +50,7 @@ const h = vi.hoisted(() => ({
   memory: "on" as "on" | "off" | "loading",
   buttons: new Map<string, Record<string, unknown> & { onClick?: () => unknown; disabled?: boolean }>(),
   replace: vi.fn(),
+  sheets: [] as Record<string, unknown>[],
 }));
 
 /** The visible words of a node (a button's label without its icon). */
@@ -71,6 +90,27 @@ vi.mock("@/components/ui/button", async (importOriginal) => {
     },
   };
 });
+
+vi.mock("@/components/ui/dialog", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/ui/dialog")>();
+  const { createElement } = await import("react");
+  return {
+    ...actual,
+    Dialog: (props: { open?: boolean; children: ReactNode }) =>
+      props.open ? createElement("div", { "data-dialog": "open" }, props.children) : null,
+    DialogContent: ({ children, ...p }: Record<string, unknown> & { children: ReactNode }) =>
+      createElement("div", { role: "dialog", "data-testid": p["data-testid"] }, children),
+    DialogTitle: ({ children }: { children: ReactNode }) => createElement("h2", null, children),
+    DialogDescription: ({ children }: { children: ReactNode }) => createElement("p", null, children),
+  };
+});
+// The existing automation form (R12), recorded with its props: what Create automation… opens it with.
+vi.mock("@/components/automations/automation-editor-sheet", () => ({
+  AutomationEditorSheet: (props: Record<string, unknown>) => {
+    h.sheets.push(props);
+    return null;
+  },
+}));
 
 const AGENT = "0b5f0d8e-6c1e-4d6b-9a52-0d6f1c1d2e3f";
 const NOVA = { id: AGENT, name: "Nova" };
@@ -117,6 +157,7 @@ interface Seed {
   search?: string;
   list?: Partial<ImportListResponse>;
   one?: ImportView | { error: ApiRequestError };
+  prime?: (qc: QueryClient) => void;
 }
 
 function client(): QueryClient {
@@ -142,6 +183,7 @@ function renderPage(seed: Seed = {}, node?: ReactNode): string {
   } else if (one) {
     qc.setQueryData(importKeys.one(one.id), one);
   }
+  seed.prime?.(qc);
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
       {node ?? <ImportPage agent={NOVA} backHref={null} />}
@@ -163,6 +205,7 @@ const sourcesIn = (html: string) =>
 
 beforeEach(() => {
   h.buttons.clear();
+  h.sheets.length = 0;
   h.replace.mockClear();
   vi.mocked(api.post).mockReset();
   vi.mocked(api.get).mockReset();
@@ -549,5 +592,486 @@ describe("page states (§ 4.16)", () => {
     expect(refetchIntervalFor("parsing")).toBe(3000);
     expect(opts.queryKey).toEqual(["import", id(1)]);
     expect(importQueryOptions(null).enabled).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------- Task 3: preview, result, undo (§ 4.8 – § 4.13)
+
+const HASH = "c0ffee".repeat(10).concat("c0ff");
+const SCOPE = id(300);
+const CHAT = id(400);
+
+function item(n: number, over: Partial<ImportItem> = {}): ImportItem {
+  return {
+    id: `item-${n}`,
+    group: "memory",
+    title: `Memory ${n}`,
+    bytes: 1600,
+    flag: null,
+    text: `What item ${n} says.`,
+    ...over,
+  };
+}
+
+/** A read ChatGPT export: memory, instructions, a flagged about, a cut conversation, a hostile title, a routine, services. */
+function readyView(items?: ImportItem[]): ImportView {
+  const all = items ?? [
+    item(1),
+    item(2, { title: "<img src=x onerror=alert(1)>" }),
+    item(3, { group: "instructions", title: "How to answer" }),
+    item(4, { group: "about", title: "About me", flag: "secret_removed" }),
+    item(5, {
+      group: "conversations",
+      title: "Trip to Lisbon",
+      text: "We talked about the trip.\n[cut: longer than 16 KB]",
+    }),
+    item(6, { group: "routines", title: "Morning brief" }),
+    item(7, { group: "services", title: "Holded" }),
+    item(8, { group: "services", title: "Notion" }),
+  ];
+  return view({
+    status: "ready",
+    parsedAt: "2026-12-11T10:42:00.000Z",
+    itemCount: all.length,
+    preview: { source: "chatgpt", items: all, hash: HASH, bytes: all.reduce((n, i) => n + i.bytes, 0) },
+  });
+}
+
+const scopes = (qc: QueryClient) =>
+  qc.setQueryData<MemoryScopeList>(memoryKeys.scopes, {
+    scopes: [
+      {
+        id: SCOPE,
+        kind: "personal",
+        label: "Nova",
+        agentId: AGENT,
+        unitId: null,
+        unitKind: null,
+        viewerCan: [],
+      },
+    ],
+  });
+
+const ROUTINE: ImportRoutine = {
+  name: "Morning brief",
+  scheduleText: "Every weekday at 8",
+  instructions: "Summarise my calendar and unread mail.",
+};
+const APPLIED: ApplyImportResponse = {
+  chatId: CHAT,
+  counts: { memory: 30, instructions: 1, about: 1, conversations: 7, routines: 1 },
+  routines: [ROUTINE],
+  services: [{ name: "Holded" }],
+};
+
+function appliedView(over: Partial<ImportView> = {}): ImportView {
+  const appliedAt = new Date(Date.now() - 2 * 86_400_000).toISOString();
+  return readyView().preview
+    ? {
+        ...readyView(),
+        status: "applied",
+        chatId: CHAT,
+        appliedAt,
+        parsedAt: "2026-12-11T10:42:00.000Z",
+        ...over,
+      }
+    : view();
+}
+
+function found(over: Partial<ConnectorFindPersonResponse["result"]> = {}): ConnectorFindPersonResponse {
+  return {
+    query: "Holded",
+    result: { catalog: [], directory: [], registry: [], keys: [], registryState: "ok", ...over },
+    offer: null,
+  };
+}
+
+/** The href of the link with this test id (classes hold `>`, so the tag is read up to its href). */
+const hrefOf = (html: string, testId: string) =>
+  html.match(new RegExp(`data-testid="${testId}"[^"]*"[^"]*"[^h]*href="([^"]*)"`))?.[1] ?? null;
+const groupsIn = (html: string) =>
+  [...html.matchAll(/data-testid="import-group" data-group="([a-z]+)"/g)].map((m) => m[1]);
+
+describe("preview (§ 4.8, D-17, U-9, U-10)", () => {
+  it("every item as plain text, grouped in § 4.8's order, all checked, flags and the cut line", () => {
+    const v = readyView();
+    const html = renderPage({ search: `id=${v.id}`, one: v });
+    expect(html).toContain('data-testid="import-preview"');
+    expect(html).toContain(">Review what comes over<");
+    expect(html).toMatch(/From ChatGPT · read [^<]+ · kept for 7 days/);
+    expect(groupsIn(html)).toEqual([
+      "memory",
+      "instructions",
+      "about",
+      "routines",
+      "conversations",
+      "services",
+    ]);
+    // Every selectable item and group is checked; services have no checkbox.
+    const boxes = [...html.matchAll(/<input type="checkbox"[^>]*>/g)].map((m) => m[0]);
+    expect(boxes).toHaveLength(6 + 5);
+    for (const b of boxes) expect(b).toContain('checked=""');
+    expect(count(html, 'data-testid="import-item"')).toBe(6);
+    expect(html).toMatch(/data-testid="import-item" data-flag="secret_removed"/);
+    expect(html).toContain("Secret removed");
+    expect(html).toMatch(/data-testid="import-item" data-cut="16"/);
+    expect(html).toContain("Cut to 16 KB");
+    // A hostile title is text, never markup.
+    expect(html).not.toContain("<img src=x");
+    expect(html).toContain("&lt;img src=x onerror=alert(1)&gt;");
+    // Services: one line of names and the note, nothing to tick.
+    const services = html.split('data-group="services"')[1] ?? "";
+    expect(services).toContain("Holded, Notion");
+    expect(decode(services)).toContain(
+      "These aren't saved. After the import you can look for a connector for each.",
+    );
+    expect(services).not.toContain('type="checkbox"');
+  });
+
+  it("groups open up to 20 items, longer ones collapsed (CD-4)", () => {
+    const twenty = Array.from({ length: 20 }, (_, i) => item(i + 1));
+    const open = renderToStaticMarkup(
+      <PreviewGroup
+        group="memory"
+        items={twenty}
+        selection={new Set(twenty.map((i) => i.id))}
+        disabled={false}
+        onToggle={() => {}}
+      />,
+    );
+    expect(open).toMatch(
+      /data-testid="import-group-toggle"[^>]*aria-expanded="true"|aria-expanded="true"[^>]*data-testid="import-group-toggle"/,
+    );
+    expect(count(open, 'data-testid="import-item"')).toBe(20);
+    const many = [...twenty, item(21)];
+    const shut = renderToStaticMarkup(
+      <PreviewGroup group="memory" items={many} selection={new Set()} disabled={false} onToggle={() => {}} />,
+    );
+    expect(shut).toMatch(/aria-expanded="false"/);
+    expect(shut).not.toContain('data-testid="import-item"');
+  });
+
+  it("a group partly chosen reads mixed", () => {
+    const two = [item(1), item(2)];
+    const html = renderToStaticMarkup(
+      <PreviewGroup
+        group="memory"
+        items={two}
+        selection={new Set(["item-1"])}
+        disabled={false}
+        onToggle={() => {}}
+      />,
+    );
+    expect(html).toContain('aria-checked="mixed"');
+    expect(html).toContain('aria-label="Bring over all Memory"');
+    expect(html).toContain("1 of 2");
+  });
+
+  it("footer: what is chosen, where it lands, and Bring over off at 0", () => {
+    // 41 of 42 chosen, 64 KB between them.
+    const items = [...Array.from({ length: 40 }, (_, i) => item(i + 1)), item(41, { bytes: 1536 }), item(42)];
+    const preview = { source: "chatgpt" as const, items, hash: HASH, bytes: 0 };
+    const selection = initialSelection(preview);
+    selection.delete("item-42");
+    const summary = selectionSummary(preview, selection);
+    expect(summary).toEqual({ selected: 41, total: 42, bytes: 64 * 1024 });
+    const footer = (n: typeof summary) =>
+      decode(
+        renderToStaticMarkup(
+          <PreviewFooter
+            agentName="Nova"
+            folder="imported/chatgpt/2026-12-11"
+            summary={n}
+            busy={false}
+            onDiscard={() => {}}
+            onBringOver={() => {}}
+          />,
+        ),
+      );
+    const html = footer(summary);
+    expect(html).toMatch(/role="status" data-testid="import-selection"[^>]*>41 of 42 items · 64 KB</);
+    expect(html).toContain("Saved in Nova's private memory for you, under imported/chatgpt/2026-12-11.");
+    expect(html).toContain('data-testid="import-discard"');
+    expect(h.buttons.get("import-apply")?.disabled).toBe(false);
+    expect(html).not.toContain("Pick at least one item.");
+
+    const none = footer({ selected: 0, total: 42, bytes: 0 });
+    expect(h.buttons.get("import-apply")?.disabled).toBe(true);
+    expect(none).toContain("Pick at least one item.");
+    expect(none).toMatch(/aria-describedby="import-apply-reason-[^"]+"/);
+
+    // The page's own footer reads the whole preview and lands in the read day's folder.
+    const v = readyView();
+    const page = decode(renderPage({ search: `id=${v.id}`, one: v }));
+    expect(page).toContain("Saved in Nova's private memory for you, under imported/chatgpt/2026-12-11.");
+    expect(page).toMatch(/data-testid="import-selection"[^>]*>6 of 6 items · /);
+  });
+
+  it("bring over posts exactly the chosen ids and the preview's hash", async () => {
+    vi.mocked(api.post).mockResolvedValue(APPLIED);
+    const v = readyView();
+    renderPage({}, <ImportPreview view={v} agent={NOVA} onApplied={() => {}} onDiscarded={() => {}} />);
+    h.buttons.get("import-apply")?.onClick?.();
+    await vi.waitFor(() => expect(api.post).toHaveBeenCalled());
+    expect(api.post).toHaveBeenCalledWith(`/api/v1/imports/${v.id}/apply`, {
+      body: { itemIds: ["item-1", "item-2", "item-3", "item-4", "item-5", "item-6"], previewHash: HASH },
+      schema: ApplyImportResponse,
+    });
+  });
+
+  it("apply errors read § 4.9's sentences", () => {
+    expect(applyErrorSentence(new ApiRequestError(409, "preview_stale", "x"), "Nova")).toBe(
+      "This preview changed. Review it again.",
+    );
+    expect(applyErrorSentence(new ApiRequestError(409, "memory_scope_full", "x"), "Nova")).toBe(
+      "Your memory is full for Nova. Delete some files, then try again.",
+    );
+    expect(applyErrorSentence(new ApiRequestError(0, "network_error", "x"), "Nova")).toBe(
+      IMPORT_SENTENCES.offline,
+    );
+    expect(applyErrorSentence(new ApiRequestError(500, "internal", "x"), "Nova")).toBe(
+      "Couldn't bring it over. Try again.",
+    );
+  });
+});
+
+describe("result (§ 4.10, D-18)", () => {
+  const renderResult = (
+    apply: ApplyImportResponse | null,
+    over: Partial<ImportView> = {},
+    now = new Date(),
+  ) =>
+    decode(
+      renderPage(
+        { prime: scopes },
+        <ImportResult view={appliedView(over)} apply={apply} agent={NOVA} now={now} onUndo={() => {}} />,
+      ),
+    );
+
+  it("Imported from ChatGPT with the counts, the next step, Files and the import chat", () => {
+    const html = renderResult(APPLIED);
+    expect(html).toContain('data-testid="import-result"');
+    expect(html).toContain("Imported from ChatGPT");
+    expect(html).toContain('data-testid="import-counts"');
+    expect(html).toContain(
+      "Nova is reading them now in a new chat and will suggest updates to your profile.",
+    );
+    // The folder's route (Next drops a final `/`; the Files page reads the folder from the tree).
+    const files = filesPath(AGENT, "memory", `${SCOPE}/imported/chatgpt/2026-12-11`);
+    expect(hrefOf(html, "import-open-files")).toBe(files);
+    expect(hrefOf(html, "import-open-chat")).toBe(`/agent/c/${CHAT}`);
+    expect(html).toContain("Open «Import from ChatGPT»");
+  });
+
+  it("no chat: the agent is off, and no open-chat button", () => {
+    const html = renderResult(null, { chatId: null });
+    expect(html).toContain("Nova is turned off. It reads them when it's back on.");
+    expect(html).not.toContain('data-testid="import-open-chat"');
+    expect(html).toContain('data-testid="import-open-files"');
+  });
+
+  it("a reload reads the result from the import view on the page", () => {
+    const v = appliedView();
+    const html = decode(renderPage({ search: `id=${v.id}`, one: v, prime: scopes }));
+    expect(html).toContain("Imported from ChatGPT");
+    expect(html).not.toContain('data-testid="import-preview"');
+    expect(hrefOf(html, "import-open-chat")).toBe(`/agent/c/${CHAT}`);
+  });
+
+  it("routines → Create automation… opens the prefilled sheet", () => {
+    renderResult(APPLIED);
+    expect(h.buttons.has("import-routine-create")).toBe(true);
+    expect(h.sheets).toHaveLength(1);
+    expect(h.sheets[0]).toMatchObject({
+      open: false,
+      id: null,
+      fixedAgentId: AGENT,
+      titleOverride: "New automation",
+      prefill: routinePrefill(ROUTINE),
+    });
+    expect(routinePrefill(ROUTINE)).toEqual({
+      name: "Morning brief",
+      scheduleText: "Every weekday at 8",
+      instructions: "Summarise my calendar and unread mail.",
+    });
+
+    // The row's button asks to open it; open, the sheet gets open = true. Nothing is saved before its own button.
+    const onOpenChange = vi.fn();
+    const row = (open: boolean, createdId: string | null = null) => {
+      h.sheets.length = 0;
+      return decode(
+        renderToStaticMarkup(
+          <RoutineRow
+            routine={ROUTINE}
+            agentId={AGENT}
+            open={open}
+            createdId={createdId}
+            onOpenChange={onOpenChange}
+            onCreated={() => {}}
+          />,
+        ),
+      );
+    };
+    const html = row(false);
+    expect(html).toContain("Morning brief");
+    expect(html).toContain("Every weekday at 8");
+    h.buttons.get("import-routine-create")?.onClick?.();
+    expect(onOpenChange).toHaveBeenCalledWith(true);
+    row(true);
+    expect(h.sheets[0]).toMatchObject({ open: true, prefill: routinePrefill(ROUTINE) });
+    expect(api.post).not.toHaveBeenCalled();
+    // Created: the row links to it.
+    const done = row(false, id(500));
+    expect(done).toContain('data-testid="import-routine-done"');
+    expect(done).toContain(`href="/bots/automations?edit=${id(500)}"`);
+  });
+
+  it("services → Find a connector calls POST /connectors/find", async () => {
+    vi.mocked(api.post).mockResolvedValue(found());
+    await findConnectorFor({ query: "Holded", agentId: AGENT });
+    expect(api.post).toHaveBeenCalledWith("/api/v1/connectors/find", {
+      body: { query: "Holded", agentId: AGENT },
+      schema: expect.anything(),
+    });
+
+    const html = renderResult(APPLIED);
+    expect(html).toContain("Holded");
+    expect(html).toContain('data-testid="import-service-find"');
+    expect(html).toContain("Find a connector");
+    expect(html).not.toContain('data-testid="import-service-result"');
+
+    const withResult = (result: ConnectorFindPersonResponse, node?: ReactNode) =>
+      decode(
+        renderPage(
+          { prime: (qc) => qc.setQueryData(connectorFindKey(AGENT, "Holded"), result) },
+          node ?? <ServiceRow service={{ name: "Holded" }} agentId={AGENT} />,
+        ),
+      );
+    const nothing = withResult(found());
+    expect(nothing).toContain('data-testid="import-service-result"');
+    expect(nothing).toContain("No connector found for Holded.");
+    expect(nothing).not.toContain("Couldn't search the public registry.");
+
+    const failed = withResult(found({ registryState: "failed" }));
+    expect(failed).toMatch(
+      /text-amber-700[^>]*>.*Couldn't search the public registry\. The organization's connectors were searched\./s,
+    );
+
+    const offered = withResult(
+      found(),
+      <ServiceRow
+        service={{ name: "Holded" }}
+        agentId={AGENT}
+        renderServiceOffer={({ service, result }) => (
+          <p data-testid="offer-body">
+            {service.name}:{result.query}
+          </p>
+        )}
+      />,
+    );
+    expect(offered).toContain('<p data-testid="offer-body">Holded:Holded</p>');
+    expect(offered).not.toContain('data-testid="import-service-result"');
+  });
+
+  it("found connectors are listed by name as plain text", () => {
+    const html = decode(
+      renderToStaticMarkup(
+        <ServiceOutcome
+          name="Holded"
+          result={found({
+            catalog: [
+              {
+                name: "Holded <b>MCP</b>",
+                host: "mcp.holded.com",
+                auth: "oauth",
+                state: "not_connected",
+                checked: true,
+              },
+            ],
+          })}
+        />,
+      ),
+    );
+    expect(html).not.toContain("No connector found");
+    expect(
+      renderToStaticMarkup(
+        <ServiceOutcome
+          name="x"
+          result={found({
+            catalog: [{ name: "<b>x</b>", host: "h", auth: "none", state: "not_connected", checked: false }],
+          })}
+        />,
+      ),
+    ).toContain("&lt;b&gt;x&lt;/b&gt;");
+    expect(html).toContain("Holded");
+  });
+});
+
+describe("undo (§ 4.13, D-19)", () => {
+  it("Undo import while it can be undone, the sentence after 30 days", () => {
+    const html = decode(
+      renderPage(
+        { prime: scopes },
+        <ImportResult view={appliedView()} apply={null} agent={NOVA} now={new Date()} onUndo={() => {}} />,
+      ),
+    );
+    expect(html).toContain('data-testid="import-undo"');
+    expect(html).toContain("Undo import");
+    expect(html).toMatch(/Undo deletes what it added\. Available until \d{1,2} [A-Z][a-z]{2}\./);
+
+    const old = appliedView({ appliedAt: new Date(Date.now() - 31 * 86_400_000).toISOString() });
+    const gone = decode(
+      renderPage(
+        { prime: scopes },
+        <ImportResult view={old} apply={null} agent={NOVA} now={new Date()} onUndo={() => {}} />,
+      ),
+    );
+    expect(gone).toContain("This import can't be undone anymore.");
+    expect(gone).not.toContain('data-testid="import-undo"');
+  });
+
+  const dialog = (preview: UndoPreview) =>
+    decode(
+      renderPage(
+        { prime: (qc) => qc.setQueryData(importKeys.undoPreview(id(1)), preview) },
+        <ImportUndoDialog open importId={id(1)} source="chatgpt" agentId={AGENT} onOpenChange={() => {}} />,
+      ),
+    );
+
+  it("the dialog says what it deletes and lists the files that stay", () => {
+    const html = dialog({
+      deletable: 39,
+      kept: [
+        { path: "imported/chatgpt/2026-12-11/memory/work.md" },
+        { path: "imported/chatgpt/2026-12-11/about.md" },
+      ],
+    });
+    expect(html).toContain('data-testid="import-undo-dialog"');
+    expect(html).toContain("Undo the import from ChatGPT?");
+    expect(html).toContain("It deletes the 39 files this import added that you haven't changed.");
+    expect(html).toContain("You changed 2 of them, so they stay:");
+    const kept = html.split('data-testid="import-undo-kept"')[1] ?? "";
+    expect(kept).toContain("imported/chatgpt/2026-12-11/memory/work.md");
+    expect(kept).toContain("imported/chatgpt/2026-12-11/about.md");
+    expect(html).toContain("The import chat and your profile stay as they are.");
+    expect(html).toContain(">Cancel<");
+    expect(html).toMatch(/data-testid="import-undo-confirm"[^>]*>.*Undo import/s);
+    expect(h.buttons.get("import-undo-confirm")?.disabled).toBe(false);
+    expect(h.buttons.get("import-undo-confirm")?.variant).toBe("destructive");
+  });
+
+  it("no edited file: no list", () => {
+    const html = dialog({ deletable: 1, kept: [] });
+    expect(html).toContain("It deletes the 1 file this import added that you haven't changed.");
+    expect(html).not.toContain('data-testid="import-undo-kept"');
+    expect(html).not.toContain("so they stay");
+  });
+
+  it("undone: the step says so and starts again", () => {
+    const v = view({ status: "undone", undoneAt: "2026-12-11T12:00:00.000Z" });
+    const html = renderPage({ search: `id=${v.id}`, one: v });
+    expect(html).toContain('data-testid="import-undone"');
+    expect(html).toContain("This import was undone.");
+    expect(html).toContain("Start again");
   });
 });

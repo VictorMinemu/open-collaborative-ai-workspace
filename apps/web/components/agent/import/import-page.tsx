@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  type ApplyImportResponse,
   Id,
   IMPORT_LIMITS,
   IMPORT_REFUSAL_CODES,
@@ -41,7 +42,10 @@ import {
   type UploadState,
 } from "./import-dropzone";
 import { ImportInstructions, ImportNote } from "./import-instructions";
+import { ImportPreview } from "./import-preview";
+import { ImportResult, type ServiceOfferRenderer } from "./import-result";
 import { ImportSources, sourceOf } from "./import-sources";
+import { ImportUndoDialog } from "./import-undo-dialog";
 import { PastImports } from "./past-imports";
 
 /** What a chosen file leads to (D-15, T-0726-19-D): refused before any request, read as a paste, or uploaded. */
@@ -111,10 +115,12 @@ type LocalUpload = UploadState & { importId: string; controller: AbortController
 export function ImportPage({
   agent,
   backHref,
+  renderServiceOffer,
 }: {
   agent: { id: string; name: string };
   /** The agent's list (phones); null on a wide screen. */
   backHref: string | null;
+  renderServiceOffer?: ServiceOfferRenderer | undefined;
 }) {
   const router = useRouter();
   const params = useSearchParams();
@@ -137,12 +143,22 @@ export function ImportPage({
   const [claudePaste, setClaudePaste] = useState(false);
   const [upload, setUpload] = useState<LocalUpload | null>(null);
   const [status, setStatus] = useState("");
+  // The apply's answer for the import this tab brought over (counts, routines, services, the chat).
+  const [applied, setApplied] = useState<{ id: string; answer: ApplyImportResponse } | null>(null);
+  const [undoing, setUndoing] = useState<{ id: string; source: ImportSource } | null>(null);
   const stepHeading = useRef<HTMLHeadingElement>(null);
+  const previewHeading = useRef<HTMLHeadingElement>(null);
   const pasteRef = useRef<HTMLTextAreaElement>(null);
   const focusStep = useRef(false);
 
   const maxBytes = list.data?.maxUploadBytes;
-  const current = view.data && view.data.agentId === agent.id ? view.data : undefined;
+  const loaded = view.data && view.data.agentId === agent.id ? view.data : undefined;
+  // Brought over in this tab: the result shows at once from the apply's answer, before the import is read again.
+  const answer = loaded && applied?.id === loaded.id ? applied.answer : null;
+  const current: ImportView | undefined =
+    loaded && answer && loaded.status === "ready"
+      ? { ...loaded, status: "applied", chatId: answer.chatId, appliedAt: new Date().toISOString() }
+      : loaded;
   const step = current ? importStepOf(current.status) : null;
 
   // A keyboard choice of the source moves focus to step 2's heading (Interaction contract); a pointer leaves it.
@@ -153,13 +169,15 @@ export function ImportPage({
     }
   }, [source]);
 
-  // Reading finished: announce it once (the preview takes focus itself).
+  // Reading finished: announce it and move focus to the preview's heading (§ 4.6, the one live focus move).
   const lastStep = useRef(step);
   useEffect(() => {
     const was = lastStep.current;
     lastStep.current = step;
-    if (step === "preview" && (was === "uploading" || was === "reading"))
+    if (step === "preview" && (was === "uploading" || was === "reading")) {
       setStatus(IMPORT_SENTENCES.readingFinished);
+      previewHeading.current?.focus();
+    }
   }, [step]);
 
   const go = (q: { source?: ImportSource | undefined; id?: string | undefined }) =>
@@ -381,7 +399,7 @@ export function ImportPage({
             agentId={agent.id}
             items={list.data?.imports ?? []}
             now={new Date()}
-            onUndo={(item: ImportListItem) => go({ source: item.source, id: item.id })}
+            onUndo={(item: ImportListItem) => setUndoing({ id: item.id, source: item.source })}
           />
         )}
       </>
@@ -448,9 +466,27 @@ export function ImportPage({
           </StepBox>
         );
       case "preview":
+        return (
+          <ImportPreview
+            key={v.id}
+            view={v}
+            agent={agent}
+            headingRef={previewHeading}
+            onApplied={(res) => setApplied({ id: v.id, answer: res })}
+            onDiscarded={() => go({})}
+          />
+        );
       case "result":
-        // Plan 19 Task 3: the preview and the result.
-        return null;
+        return (
+          <ImportResult
+            view={v}
+            apply={applied?.id === v.id ? applied.answer : null}
+            agent={agent}
+            renderServiceOffer={renderServiceOffer}
+            now={new Date()}
+            onUndo={() => setUndoing({ id: v.id, source: v.source })}
+          />
+        );
     }
   }
 
@@ -464,6 +500,18 @@ export function ImportPage({
       status={status}
     >
       <div className="grid gap-6">{body}</div>
+      {undoing ? (
+        <ImportUndoDialog
+          open
+          importId={undoing.id}
+          source={undoing.source}
+          agentId={agent.id}
+          onOpenChange={(o) => {
+            if (!o) setUndoing(null);
+          }}
+          onUndone={() => setStatus(IMPORT_SENTENCES.importUndone)}
+        />
+      ) : null}
     </AgentPagePane>
   );
 }

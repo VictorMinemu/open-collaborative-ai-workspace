@@ -83,6 +83,7 @@ export const IMPORT_SENTENCES = {
   reading: (source: ImportSource) => `Reading your ${SOURCE_LABEL[source]} export…`,
   readingLeave: "Large exports can take a minute. You can leave this page; it keeps going.",
   readingFinished: "Reading finished",
+  importUndone: "Import undone",
   chooseAnother: "Choose another file",
   editText: "Edit the text",
   previewHeading: "Review what comes over",
@@ -145,6 +146,7 @@ export const IMPORT_SENTENCES = {
   undoCheckFailed: "Couldn't check your files. Try again.",
   undoFailed: "Couldn't undo the import. Try again.",
   undoneStep: "This import was undone.",
+  cantUndo: "This import can't be undone anymore.",
   pastImports: "Past imports",
   review: "Review",
   details: "Details",
@@ -192,7 +194,7 @@ const REFUSALS = {
   timeout: () => "Reading this export took too long. Try again with a smaller export.",
   failed: () => "Couldn't read this export. Try again.",
   preview_stale: () => "This preview changed. Review it again.",
-  import_expired: () => "This import can't be undone anymore.",
+  import_expired: () => IMPORT_SENTENCES.cantUndo,
 } satisfies Record<ImportRefusalCode, (c: RefusalContext) => string>;
 
 /** The client's own refusals: no storage for uploads, and offline. */
