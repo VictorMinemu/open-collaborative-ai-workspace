@@ -3,7 +3,7 @@
 // isolation, the organization kill, the down switch and the call counters (never bodies). The API's integration tests
 // run against this fake; the real broker is proven by the sandbox smokes (P-13).
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { createFakeSandboxd } from "./fake-sandboxd.mjs";
@@ -255,6 +255,157 @@ describe("fake sandboxd", () => {
     assert.equal(read.body.content, "hello");
     const del = await op("/v1/files/delete", { target: A, path: "docs", recursive: true });
     assert.equal(del.body.deleted, 2);
+  });
+
+  describe("files: hash, move and the conditional write (07.25-04, D-09, D-27, D-31, D-38)", () => {
+    const sha = (text) => createHash("sha256").update(Buffer.from(text, "utf8")).digest("hex");
+    const put = (target, path, content, mode = "overwrite") =>
+      op("/v1/files/write", { target, path, content, encoding: "utf8", mode });
+    const read = async (target, path) => (await op("/v1/files/read", { target, path })).body?.content;
+
+    it("filesSha hashes the stored bytes; a folder is invalid_path, a missing file 404", async () => {
+      await ensure(A);
+      await put(A, "docs/a.txt", "héllo");
+      const r = await op("/v1/files/sha", { target: A, path: "docs/a.txt" });
+      assert.equal(r.status, 200);
+      assert.deepEqual(r.body, { sha256: sha("héllo") });
+      const dir = await op("/v1/files/sha", { target: A, path: "docs" });
+      assert.equal(dir.status, 422);
+      assert.equal(dir.body.error.code, "invalid_path");
+      const missing = await op("/v1/files/sha", { target: A, path: "docs/b.txt" });
+      assert.equal(missing.status, 404);
+      assert.equal(missing.body.error.code, "not_found");
+    });
+
+    it("filesWrite with a stale ifSha answers 409 version_conflict and keeps the content; a fresh one writes", async () => {
+      await ensure(A);
+      await put(A, "a.md", "old");
+      const stale = await op("/v1/files/write", {
+        target: A,
+        path: "a.md",
+        content: "mine",
+        encoding: "utf8",
+        mode: "overwrite",
+        ifSha: sha("other"),
+      });
+      assert.equal(stale.status, 409);
+      assert.equal(stale.body.error.code, "version_conflict");
+      assert.equal(await read(A, "a.md"), "old");
+      const fresh = await op("/v1/files/write", {
+        target: A,
+        path: "a.md",
+        content: "bmV3",
+        encoding: "base64",
+        mode: "overwrite",
+        ifSha: sha("old"),
+      });
+      assert.equal(fresh.status, 200);
+      assert.deepEqual(fresh.body, { path: "a.md", size: 3 });
+      assert.equal(await read(A, "a.md"), "new");
+      const gone = await op("/v1/files/write", {
+        target: A,
+        path: "gone.md",
+        content: "x",
+        encoding: "utf8",
+        mode: "overwrite",
+        ifSha: sha("x"),
+      });
+      assert.equal(gone.status, 404);
+      assert.equal((await op("/v1/files/stat", { target: A, path: "gone.md" })).status, 404);
+    });
+
+    it("filesMove renames a file and a folder's content, refuses an existing target with 409 target_exists and a missing source with 404", async () => {
+      await ensure(A);
+      await put(A, "a.txt", "a");
+      await put(A, "docs/sub/b.txt", "b");
+      await put(A, "keep.txt", "k");
+      const file = await op("/v1/files/move", { target: A, from: "a.txt", to: "docs/a2.txt" });
+      assert.equal(file.status, 200);
+      assert.deepEqual(file.body, { path: "docs/a2.txt" });
+      assert.equal(await read(A, "docs/a2.txt"), "a");
+      assert.equal((await op("/v1/files/stat", { target: A, path: "a.txt" })).status, 404);
+      const folder = await op("/v1/files/move", { target: A, from: "docs", to: "archive" });
+      assert.deepEqual(folder.body, { path: "archive" });
+      assert.equal(await read(A, "archive/sub/b.txt"), "b");
+      assert.equal(await read(A, "archive/a2.txt"), "a");
+      const root = await op("/v1/files/list", { target: A, path: "" });
+      assert.deepEqual(
+        root.body.entries.map((e) => [e.name, e.kind]),
+        [
+          ["archive", "dir"],
+          ["keep.txt", "file"],
+        ],
+      );
+      const clash = await op("/v1/files/move", { target: A, from: "keep.txt", to: "archive" });
+      assert.equal(clash.status, 409);
+      assert.equal(clash.body.error.code, "target_exists");
+      const clashFile = await op("/v1/files/move", { target: A, from: "archive/a2.txt", to: "keep.txt" });
+      assert.equal(clashFile.body.error.code, "target_exists");
+      assert.equal(await read(A, "keep.txt"), "k");
+      assert.equal(await read(A, "archive/a2.txt"), "a");
+      const missing = await op("/v1/files/move", { target: A, from: "nope.txt", to: "x.txt" });
+      assert.equal(missing.status, 404);
+      assert.equal(missing.body.error.code, "not_found");
+      const inside = await op("/v1/files/move", { target: A, from: "archive", to: "archive/sub/x" });
+      assert.equal(inside.status, 422);
+      assert.equal(inside.body.error.code, "invalid_path");
+      const noParent = await op("/v1/files/move", { target: A, from: "keep.txt", to: "nowhere/keep.txt" });
+      assert.equal(noParent.status, 404);
+      const outside = await op("/v1/files/move", { target: A, from: "keep.txt", to: "../keep.txt" });
+      assert.equal(outside.status, 422);
+    });
+
+    it("the old-helper control makes the new ops answer 503 update_pending and reset clears it", async () => {
+      await ensure(A);
+      await put(A, "a.txt", "a");
+      const set = await fetch(`${base}/__control/files/old-helper`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ old: true }),
+      });
+      assert.equal(set.status, 200);
+      for (const [path, body] of [
+        ["/v1/files/sha", { target: A, path: "a.txt" }],
+        ["/v1/files/move", { target: A, from: "a.txt", to: "b.txt" }],
+        [
+          "/v1/files/write",
+          { target: A, path: "a.txt", content: "x", encoding: "utf8", mode: "overwrite", ifSha: sha("a") },
+        ],
+      ]) {
+        const r = await op(path, body);
+        assert.equal(r.status, 503, path);
+        assert.equal(r.body.error.code, "update_pending", path);
+      }
+      // An unconditional write and a read keep working on the old helper.
+      assert.equal((await put(A, "a.txt", "plain")).status, 200);
+      assert.equal(await read(A, "a.txt"), "plain");
+      assert.equal((await fetch(`${base}/__control/reset`, { method: "POST" })).status, 200);
+      assert.equal((await op("/v1/policy", policy(ORG))).status, 200);
+      await put(A, "a.txt", "a");
+      assert.equal((await op("/v1/files/sha", { target: A, path: "a.txt" })).status, 200);
+    });
+
+    it("the new ops work on a stopped sandbox", async () => {
+      await ensure(A);
+      await put(A, "a.txt", "a");
+      assert.equal((await op("/v1/sandboxes/stop", { target: A, reason: "idle" })).status, 200);
+      assert.deepEqual((await op("/v1/files/sha", { target: A, path: "a.txt" })).body, { sha256: sha("a") });
+      const w = await op("/v1/files/write", {
+        target: A,
+        path: "a.txt",
+        content: "b",
+        encoding: "utf8",
+        mode: "overwrite",
+        ifSha: sha("a"),
+      });
+      assert.equal(w.status, 200);
+      assert.deepEqual((await op("/v1/files/move", { target: A, from: "a.txt", to: "c.txt" })).body, {
+        path: "c.txt",
+      });
+      assert.equal(await read(A, "c.txt"), "b");
+      const s = await stats();
+      assert.equal(s.calls.ensure, 1);
+    });
   });
 
   it("events: an emitted event is returned after its seq", async () => {

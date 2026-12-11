@@ -189,13 +189,20 @@ export const SandboxRefusal = z.enum([
   "invalid_path",
   "busy",
   "starting",
+  /** A person's write carried a version the file no longer has (07.25-04, D-27). */
+  "version_conflict",
+  /** A rename or move onto a name that is already there (07.25-04, D-38). */
+  "target_exists",
+  /** The bot's shell still runs the previous image; it is re-created from the new one shortly (ADR-0043). */
+  "update_pending",
 ]);
 export type SandboxRefusal = z.infer<typeof SandboxRefusal>;
 
 /**
  * HTTP status per refusal: 403 for decisions (switches, modules, the resolver, taint, D-13 member data, budgets), 404
  * for no live turn and unknown objects, 409 for state and approvals, 413 too large, 422 invalid input, 503 when
- * sandboxd does not answer (`starting`: the bot's shell is still starting past the call's share for it).
+ * sandboxd does not answer (`starting`: the bot's shell is still starting past the call's share for it;
+ * `update_pending`: its image is being replaced).
  */
 export const SANDBOX_REFUSAL_STATUS: Record<SandboxRefusal, 403 | 404 | 409 | 413 | 422 | 503> = {
   no_trigger: 403,
@@ -224,6 +231,9 @@ export const SANDBOX_REFUSAL_STATUS: Record<SandboxRefusal, 403 | 404 | 409 | 41
   invalid_path: 422,
   busy: 409,
   starting: 503,
+  version_conflict: 409,
+  target_exists: 409,
+  update_pending: 503,
 };
 
 // ---------------------------------------------------------------- Agent Channel bodies (the ocw_sandbox_* tools)

@@ -91,6 +91,9 @@ export const POLICY_GATE: Record<SandboxdOp, "run" | "policy" | "none"> = {
   filesUpload: "policy",
   filesDownload: "none",
   filesImport: "policy",
+  // 07.25-04: a hash is a read; a move changes the workspace like a write (no new bytes, so no quota check).
+  filesSha: "none",
+  filesMove: "policy",
   events: "none",
   browserEnsure: "run",
   contextOpen: "run",
