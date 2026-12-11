@@ -16,7 +16,6 @@ import { startTestStorage, TEST_BUCKET, type TestStorage, uploadAttachment } fro
 import { attachmentKey, s3Client } from "../artifact";
 import { registerCopyRoutes } from "./copy-routes";
 import type { FilesRouteCtx } from "./index";
-import { registerPreviewRoutes } from "./preview-route";
 import { registerUploadsRoutes } from "./uploads";
 
 /**
@@ -341,25 +340,26 @@ describe("Save to Files (07.25-14 tracer)", () => {
 });
 
 describe("the files module mounts its groups (07.25-14 Task 3)", () => {
-  it("the module is registered and its Saved routes answer, while the uploads, preview and copy groups hold no route yet", async () => {
+  it("the module is registered and its Saved routes answer, while the uploads and copy groups hold no route yet", async () => {
     expect(s.stack.built.moduleNames).toContain("files");
     expect((await s.sam.request("GET", "/api/v1/me/saved-files")).status).toBe(200);
-    // Plans 27 and 28 fill these groups; until then nothing answers on their paths.
+    // Plan 28 fills these groups; until then nothing answers on their paths.
     expect((await s.sam.request("GET", `/api/v1/agents/${novaId}/files/uploads`)).status).toBe(404);
     expect(
       (await s.sam.request("POST", "/api/v1/files/send-to-chat", { conversationId: novaDm })).status,
     ).toBe(404);
-    expect((await s.sam.request("POST", "/api/v1/files/preview-token", {})).status).toBe(404);
+    // Plan 27 filled the preview group: the mint route exists and validates its body.
+    expect((await s.sam.request("POST", "/api/v1/files/preview-token", {})).status).toBe(400);
   });
 
-  it("each group's registrar takes (app, ctx: FilesRouteCtx) and registers nothing yet", async () => {
+  it("each empty group's registrar takes (app, ctx: FilesRouteCtx) and registers nothing yet", async () => {
     const app: App = Fastify().withTypeProvider<ZodTypeProvider>();
     const routes: string[] = [];
     app.addHook("onRoute", (r) => {
       routes.push(`${String(r.method)} ${r.url}`);
     });
     const ctx = {} as FilesRouteCtx; // the empty groups read nothing from it
-    for (const register of [registerUploadsRoutes, registerPreviewRoutes, registerCopyRoutes]) {
+    for (const register of [registerUploadsRoutes, registerCopyRoutes]) {
       register(app, ctx);
     }
     await app.ready();

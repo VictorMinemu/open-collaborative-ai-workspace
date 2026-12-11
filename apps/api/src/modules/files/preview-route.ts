@@ -6,6 +6,8 @@ import {
   PreviewTokenResponse,
   viewerKindOf,
 } from "@ocw/contracts";
+import { orgMembers } from "@ocw/db";
+import { and, eq, isNull } from "drizzle-orm";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { markDecided } from "../../authz";
@@ -23,6 +25,16 @@ import { mintPreviewToken, previewKey, readPreviewToken } from "./preview-token"
  * frame-only fetch (`GET /files/preview?t=`, exactly `PREVIEW_PATH`, confined to the preview host by
  * lib/preview-host.ts when `OCW_FILE_PREVIEW_ORIGIN` is set) that re-decides the file as the token's user through
  * `ctx.fileRefs` and serves its bytes under a CSP whose `sandbox` gives the document an opaque origin with no network.
+ *
+ * The fetch never reads a cookie, `req.auth` or any session: the token is its only credential, and it travels only in
+ * the query string, which the request logs strip (app.ts serializer and `logMethod`); `Referrer-Policy: no-referrer`
+ * keeps it out of any Referer. Every refusal is a fixed sentence (never a file name, a path or the token). Only mints
+ * are audited (`file.preview_opened`, ids only); fetches are not.
+ *
+ * Residual risks (RESEARCH Q4, recorded in ADR-0061): a hostile page can still leak its own content and what the viewer
+ * types into it through WebRTC/ICE or DNS prefetch (CSP has no reliable `webrtc` directive) and learn the viewer's IP;
+ * it cannot read anything of the app or the session. A browser bug in opaque-origin handling is the residual a
+ * separate site closes: `OCW_FILE_PREVIEW_ORIGIN` (plan 06) is the recommendation for internet-facing installs.
  */
 
 /**
@@ -87,6 +99,8 @@ function auditOf(ref: FileRef): {
 }
 
 const fileNotFound = () => new HttpError(404, "file_not_found", FILE_SENTENCES.file_not_found);
+const tooLarge = () => new HttpError(413, "preview_too_large", "This file is too large to preview.");
+const notHtml = () => new HttpError(422, "preview_not_html", "Only HTML files open in this preview.");
 
 const PreviewQuery = z.object({ t: z.string().optional() });
 
@@ -97,6 +111,22 @@ export function registerPreviewRoutes(app: App, ctx: FilesRouteCtx): void {
   const key = previewKey(env.OCW_ENCRYPTION_KEY);
   const csp = previewCsp(frameAncestorsOf(env));
   const urlOrigin = env.OCW_FILE_PREVIEW_ORIGIN ?? new URL(env.OCW_PUBLIC_API_URL).origin;
+  /** True when `viewer` is a member of its organization who is not deactivated (tenant transaction as that user). */
+  const isActiveMember = (viewer: FileViewer) =>
+    core.db.withTenant(viewer, async (tx) => {
+      const [row] = await tx
+        .select({ userId: orgMembers.userId })
+        .from(orgMembers)
+        .where(
+          and(
+            eq(orgMembers.organizationId, viewer.organizationId),
+            eq(orgMembers.userId, viewer.userId),
+            isNull(orgMembers.deactivatedAt),
+          ),
+        )
+        .limit(1);
+      return row !== undefined;
+    });
   const refs = (): FileRefResolver => {
     if (!ctx.fileRefs) throw new HttpError(503, "service_unavailable", "Files aren't available right now");
     return ctx.fileRefs;
@@ -124,10 +154,9 @@ export function registerPreviewRoutes(app: App, ctx: FilesRouteCtx): void {
       const description = await refs().describe({ organizationId, userId }, ref);
       if (!description) throw fileNotFound();
       markDecided(req);
-      if (viewerKindOf(description.name) !== "html")
-        throw new HttpError(422, "preview_not_html", "Only HTML files open in this preview.");
-      if (description.size > FILE_LIMITS.previewMaxBytes || description.version === null)
-        throw new HttpError(413, "preview_too_large", "This file is too large to preview.");
+      if (viewerKindOf(description.name) !== "html") throw notHtml();
+      // A null version is a sandbox file over the sandbox download limit, far over the preview cap.
+      if (description.size > FILE_LIMITS.previewMaxBytes || description.version === null) throw tooLarge();
       const exp = Math.floor(Date.now() / 1000) + FILE_LIMITS.previewTokenTtlSeconds;
       const token = mintPreviewToken(key, { organizationId, userId, ref, version: description.version, exp });
       await core.db.withTenant(tenant(req), (tx) =>
@@ -146,6 +175,7 @@ export function registerPreviewRoutes(app: App, ctx: FilesRouteCtx): void {
       config: { authz: "public" },
       helmet: { xFrameOptions: false, crossOriginResourcePolicy: { policy: "same-origin" } },
       schema: { tags, querystring: PreviewQuery },
+      // (1) D-35: only a browser frame may fetch it; a missing header fails closed. Runs before the query is parsed.
       onRequest: async (req: FastifyRequest) => {
         if (req.headers["sec-fetch-dest"] !== "iframe")
           throw new HttpError(403, "preview_frame_only", "This preview only opens inside the app.");
@@ -159,12 +189,31 @@ export function registerPreviewRoutes(app: App, ctx: FilesRouteCtx): void {
       },
     },
     async (req, reply) => {
+      // (2) The token: unforgeable, canonical, bound to one user's one file version, dead after 120 s.
       const claims = readPreviewToken(key, req.query.t ?? "", new Date());
-      if (claims === null || claims === "expired")
+      if (claims === null)
         throw new HttpError(404, "preview_token_invalid", "This preview link isn't valid.");
+      if (claims === "expired")
+        throw new HttpError(
+          410,
+          "preview_token_expired",
+          "This preview link has expired. Open the file again.",
+        );
       const viewer: FileViewer = { organizationId: claims.organizationId, userId: claims.userId };
+      // (3) The token's user must still be an active member of the token's organization, read as that user.
+      if (!(await isActiveMember(viewer))) throw fileNotFound();
+      // (4) Re-decided by the root's owner module as that user; missing and unreadable are the same 404.
       const read = await refs().readBytes(viewer, claims.ref, { maxBytes: FILE_LIMITS.previewMaxBytes });
-      if (read === null || read === "too_large") throw fileNotFound();
+      if (read === null) throw fileNotFound();
+      if (read === "too_large") throw tooLarge();
+      // (5) Exactly the version the viewer opened; (6) still an HTML file.
+      if (read.description.version !== claims.version)
+        throw new HttpError(
+          410,
+          "preview_file_changed",
+          "This file changed. Open it again to see the new version.",
+        );
+      if (viewerKindOf(read.description.name) !== "html") throw notHtml();
       return reply.type("text/html; charset=utf-8").send(read.bytes);
     },
   );
