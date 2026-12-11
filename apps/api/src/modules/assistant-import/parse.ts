@@ -20,7 +20,11 @@ import { z } from "zod";
 export const ARCHIVE_SOURCES = ["chatgpt", "claude", "idem"] as const;
 export type ArchiveSource = (typeof ARCHIVE_SOURCES)[number];
 
-/** What an item becomes in the person's memory (plan 11 maps every kind; the ChatGPT reader yields three). */
+/**
+ * What an item becomes in the person's memory (plan 11's `kindOf` maps every kind). ChatGPT yields `instructions`,
+ * `about` and `conversation`; Claude `memory`, `topic` (project memories), `project` and `conversation`; IDEM
+ * `memory`, `topic`, `skill`, `routine` (jobs and active loops) and `project` (missions).
+ */
 export const PARSED_ITEM_KINDS = [
   "memory",
   "topic",
@@ -70,7 +74,10 @@ export interface AssistantImportCaps {
   /** One element of a top-level JSON array, and its nesting (`failed`). */
   jsonElementBytes: number;
   jsonDepth: number;
-  /** Whole-parse cap for small JSON files (plan 25's `memories.json`, `projects.json`). */
+  /**
+   * Whole-parse cap for small JSON files: Claude's `memories.json` (its `projects.json` carries document contents, so
+   * it goes through the splitter like `conversations.json`).
+   */
   smallJsonBytes: number;
   /** The most recent conversations kept. */
   conversations: number;
@@ -111,14 +118,19 @@ export const ASSISTANT_IMPORT_CAPS: Readonly<AssistantImportCaps> = Object.freez
   concurrency: 2,
 });
 
+/**
+ * A routine found in an export (IDEM `jobs/*.md`, `loops/active/*.md`): exactly what the child answers. `cron` is a
+ * five-field expression of digits, `*`, `/`, `,` and `-`; `scheduleText` the plain sentence the child writes when there
+ * is no valid cron or an end date beside it; `instructions` the file's body. `auto-approve` never leaves the child.
+ */
 const ROUTINE = z.strictObject({
   cron: z
     .string()
     .max(120)
-    .regex(/^\S+( \S+){4}$/u)
+    .regex(/^[0-9*/,-]+( [0-9*/,-]+){4}$/u)
     .optional(),
-  scheduleText: z.string().max(500).optional(),
-  instructions: z.string().max(ASSISTANT_IMPORT_CAPS.itemTextBytes),
+  scheduleText: z.string().min(1).max(200).optional(),
+  instructions: z.string().min(1).max(4_000),
 });
 
 /** One thing found in an export, as plain data (titles are never paths; plan 11 builds every path itself). */

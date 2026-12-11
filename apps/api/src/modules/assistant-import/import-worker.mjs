@@ -8,7 +8,7 @@
 // argv: <limits JSON: the caps of parse.ts ASSISTANT_IMPORT_CAPS, with inputBytes = this call's byte length>
 // stdin: the export bytes (a ZIP, or a bare conversations.json), never written anywhere.
 // stdout carries exactly one JSON answer and nothing else (no IPC channel; the parent reads at most answerBytes):
-//   { ok: true, source: "chatgpt" | "claude" | "idem", items: [{ kind, title, text, date }], services: [] }
+//   { ok: true, source: "chatgpt" | "claude" | "idem", items: [{ kind, title, text, date, routine? }], services }
 //   { ok: false, error: "unknown_archive" | "zip_bomb" | "encrypted" | "too_many_entries" | "unsafe_archive"
 //                       | "nothing_found" | "failed" }
 // The ZIP's central directory and every local header are checked by hand before anything is inflated; only the
@@ -360,14 +360,16 @@ function cutBytes(text, max) {
   return buf.toString("utf8", 0, end);
 }
 
-/** One line of at most 200 characters (never a broken surrogate pair). */
-function cleanTitle(value, fallback) {
-  let title = typeof value === "string" ? clean(value).replace(/\s+/gu, " ") : "";
-  if (title.length > 200) {
-    title = title.slice(0, 200);
-    if (/[\uD800-\uDBFF]$/u.test(title)) title = title.slice(0, -1);
-  }
-  title = title.trim();
+/** At most `max` UTF-16 units, never ending on half a surrogate pair. */
+function cutChars(text, max) {
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max);
+  return /[\uD800-\uDBFF]$/u.test(cut) ? cut.slice(0, -1) : cut;
+}
+
+/** One line of at most `max` characters (never a broken surrogate pair). */
+function cleanTitle(value, fallback, max = 200) {
+  const title = typeof value === "string" ? cutChars(clean(value).replace(/\s+/gu, " "), max).trim() : "";
   return title === "" ? fallback : title;
 }
 
@@ -566,26 +568,410 @@ class ChatgptReader {
   }
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Claude (D-14, D-59): memories when present, projects (documents by name only), the person's own words.
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Epoch seconds of an ISO 8601 string (Claude's `created_at` / `updated_at`), else -Infinity. */
+function isoSeconds(value) {
+  if (typeof value !== "string") return Number.NEGATIVE_INFINITY;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms / 1000 : Number.NEGATIVE_INFINITY;
+}
+
 /**
- * Reads conversation files with the ChatGPT reader. `source` null decides by the first object element's shape
- * (`mapping` → ChatGPT, `chat_messages` → Claude); a Claude export has nothing to give yet (plan 25).
+ * A message of the person: its `content[]` blocks of type `text` joined by a newline, or its `text` when `content` is
+ * absent (an older export). Assistant messages, non-text blocks (images, tool calls and results) give nothing.
+ */
+function claudeHumanText(message) {
+  if (!isObject(message) || message.sender !== "human") return null;
+  let text = "";
+  if (Array.isArray(message.content)) {
+    text = message.content
+      .filter((block) => isObject(block) && block.type === "text" && typeof block.text === "string")
+      .map((block) => block.text)
+      .join("\n");
+  } else if (message.content === undefined || message.content === null) {
+    if (typeof message.text === "string") text = message.text;
+  }
+  text = text.trim();
+  return text === "" ? null : text;
+}
+
+/** Reads Claude conversations one element at a time, keeping only the 30 most recent compact results. */
+class ClaudeReader {
+  constructor() {
+    this.order = 0;
+    this.recent = new Recent(limits.conversations);
+  }
+
+  add(conversation) {
+    if (!isObject(conversation) || !Array.isArray(conversation.chat_messages)) return;
+    const created = isoSeconds(conversation.created_at);
+    const updated = isoSeconds(conversation.updated_at);
+    const key = { updated: Number.isFinite(updated) ? updated : created, created, order: this.order++ };
+    if (!this.recent.admits(key)) return;
+    const texts = [];
+    for (const message of conversation.chat_messages) {
+      const text = claudeHumanText(message);
+      if (text !== null) texts.push(text);
+    }
+    const text = cleanText(texts.join("\n\n"), limits.conversationTextBytes);
+    if (text === null) return;
+    const day = isoDay(key.updated) ?? isoDay(key.created);
+    const title = cleanTitle(conversation.name, "Untitled conversation");
+    this.recent.add({ ...key, item: { kind: "conversation", title, text, date: day } });
+  }
+
+  items() {
+    return this.recent.sorted().map((record) => record.item);
+  }
+}
+
+/**
+ * Reads conversation files. `source` null decides by the first object element's shape (`mapping` → ChatGPT,
+ * `chat_messages` → Claude; anything else is `unknown_archive`).
  */
 function readConversations(loaders, source) {
-  const reader = new ChatgptReader();
   let decided = source;
+  let reader = source === "claude" ? new ClaudeReader() : source === "chatgpt" ? new ChatgptReader() : null;
   for (const load of loaders) {
     for (const slice of arrayElements(load())) {
       const value = parseElement(slice);
       if (!isObject(value)) continue;
-      if (decided === null) {
+      if (reader === null) {
         if (isObject(value.mapping)) decided = "chatgpt";
-        else if (Array.isArray(value.chat_messages)) throw new Refused("nothing_found");
+        else if (Array.isArray(value.chat_messages)) decided = "claude";
         else throw new Refused("unknown_archive");
+        reader = decided === "claude" ? new ClaudeReader() : new ChatgptReader();
       }
       reader.add(value);
     }
   }
-  return { source: "chatgpt", items: reader.items() };
+  return { source: decided ?? "chatgpt", items: reader === null ? [] : reader.items(), services: [] };
+}
+
+/** Whether a JSON text nests deeper than `limits.jsonDepth` (strings skipped), without parsing it. */
+function tooDeep(buf) {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (const c of buf) {
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (c === 0x5c) escaped = true;
+      else if (c === 0x22) inString = false;
+    } else if (c === 0x22) inString = true;
+    else if (c === 0x7b || c === 0x5b) {
+      depth++;
+      if (depth > limits.jsonDepth) return true;
+    } else if (c === 0x7d || c === 0x5d) depth--;
+  }
+  return false;
+}
+
+/** A small JSON file parsed whole: at most `limits.smallJsonBytes` and `limits.jsonDepth` deep, else `failed`. */
+function parseSmall(buf) {
+  if (buf.length > limits.smallJsonBytes || tooDeep(buf)) throw new Refused("failed");
+  return parseElement(buf.subarray(contentStart(buf)));
+}
+
+const two = (n) => String(n).padStart(2, "0");
+
+/**
+ * `projects.json`, a top-level array split element by element (documents carry their whole contents, so the file is
+ * not small): one item per project with its description, its `prompt_template` and its documents' names; the contents
+ * are never read. Anthropic's example project (`is_starter_project`) is left out. Fills `names` (uuid → name).
+ */
+function claudeProjects(buf, names) {
+  const items = [];
+  // Another shape skips this piece, never the archive (D-59).
+  if (buf[contentStart(buf)] !== 0x5b) return items;
+  for (const slice of arrayElements(buf)) {
+    const project = parseElement(slice);
+    if (!isObject(project) || project.is_starter_project === true) continue;
+    const name = cleanTitle(project.name, "");
+    if (typeof project.uuid === "string" && name !== "") names.set(project.uuid, name);
+    if (items.length >= limits.items) continue;
+    const parts = [];
+    const description = cleanText(project.description, limits.itemTextBytes);
+    if (description !== null) parts.push(description);
+    const template = cleanText(project.prompt_template, limits.itemTextBytes);
+    if (template !== null) parts.push(`Instructions:\n${template}`);
+    const documents = Array.isArray(project.docs)
+      ? project.docs.map((doc) => (isObject(doc) ? cleanTitle(doc.filename, "") : "")).filter((n) => n !== "")
+      : [];
+    if (documents.length > 0) parts.push(`Documents: ${documents.join(", ")}`);
+    const text = cleanText(parts.join("\n\n"), limits.itemTextBytes);
+    if (text === null) continue;
+    items.push({ kind: "project", title: name === "" ? "Untitled project" : name, text, date: null });
+  }
+  return items;
+}
+
+/**
+ * `memories.json` (`[{ conversations_memory, project_memories }]`, third-party documented, so read tolerantly, D-59):
+ * the memory, then one note per project memory titled with its project's name when `projects.json` knows it.
+ */
+function claudeMemories(value, names) {
+  const items = [];
+  let unknown = 0;
+  for (const record of Array.isArray(value) ? value : [value]) {
+    if (!isObject(record)) continue;
+    const memory = cleanText(record.conversations_memory, limits.itemTextBytes);
+    if (memory !== null) items.push({ kind: "memory", title: "Memory", text: memory, date: null });
+    const memories = record.project_memories;
+    const pairs = isObject(memories)
+      ? Object.entries(memories)
+      : Array.isArray(memories)
+        ? memories.map((text) => [null, text])
+        : [];
+    for (const [id, raw] of pairs) {
+      const text = cleanText(raw, limits.itemTextBytes);
+      if (text === null) continue;
+      const name = id === null ? undefined : names.get(id);
+      const title =
+        name === undefined ? `Project memory ${two(++unknown)}` : cleanTitle(`Project memory: ${name}`, "");
+      items.push({ kind: "topic", title, text, date: null });
+    }
+  }
+  return items;
+}
+
+/**
+ * A Claude data export: `memories.json` when present (whole, at most `limits.smallJsonBytes`), `projects.json` and the
+ * 30 most recent conversations of `conversations.json` (both through the splitter). Nothing else is inflated.
+ */
+function claudeItems(files, open) {
+  const memories = files.get("memories.json");
+  const projects = files.get("projects.json");
+  const conversations = files.get("conversations.json");
+  if (memories !== undefined && memories.size > limits.smallJsonBytes) throw new Refused("failed");
+  checkNeeded([conversations, projects, memories].filter((e) => e !== undefined));
+  const names = new Map();
+  const projectItems = projects === undefined ? [] : claudeProjects(open(projects), names);
+  const memoryItems = memories === undefined ? [] : claudeMemories(parseSmall(open(memories)), names);
+  const { items } = readConversations([() => open(conversations)], "claude");
+  return [...memoryItems, ...projectItems, ...items];
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// IDEM (D-14): the person's own Markdown only, from the archive's single top folder. Only its folder layout and
+// frontmatter keys are known here; the test fixtures are synthetic.
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Never inflated, checked first: `idem/system/` (IDEM's own skills and jobs), `dreams/`, archived and failed jobs. */
+const IDEM_SKIP = /^(?:idem\/system\/|dreams\/|jobs\/archived\/|jobs\/errors\/)/u;
+/** What is read, in this order; only `.md` files. */
+const IDEM_READ = [
+  ["memory", /^memory\.md$/u],
+  ["topic", /^topics\/(?:[^/]+\/)*[^/]+\.md$/u],
+  ["skill", /^skills\/[^/]+\/SKILL\.md$/u],
+  ["routine", /^jobs\/[^/]+\.md$/u],
+  ["routine", /^loops\/active\/[^/]+\.md$/u],
+  ["project", /^missions\/(?:[^/]+\/)*[^/]+\.md$/u],
+];
+/** Connected services: the file stem only, never the file's content. */
+const IDEM_SERVICE = /^idem\/mcp\/([^/]+)\.md$/u;
+
+const FRONTMATTER_BYTES = 8 * 1024;
+const FRONTMATTER_LINES = 64;
+
+/** The end of a line that is exactly `---` (trailing blanks allowed) starting at `at`, else -1. */
+function closingLine(buf, at) {
+  if (buf[at] !== 0x2d || buf[at + 1] !== 0x2d || buf[at + 2] !== 0x2d) return -1;
+  let i = at + 3;
+  while (buf[i] === 0x20 || buf[i] === 0x09) i++;
+  if (buf[i] === 0x0d) i++;
+  if (i >= buf.length) return buf.length;
+  return buf[i] === 0x0a ? i + 1 : -1;
+}
+
+/**
+ * A file's leading `---` block: its text when it closes within 8 KiB and 64 lines (else null: such a block is
+ * ignored), and where the body starts (after the closing line whatever the block's size; at the start when there is no
+ * closed block).
+ */
+function splitFrontmatter(buf) {
+  const start = buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf ? 3 : 0;
+  const opened = closingLine(buf, start);
+  if (opened < 0 || opened === buf.length) return { block: null, bodyStart: start };
+  let at = opened;
+  for (;;) {
+    const end = closingLine(buf, at);
+    if (end >= 0) {
+      const block = buf.subarray(opened, at);
+      let lines = 0;
+      for (const c of block) if (c === 0x0a) lines++;
+      const bounded = block.length <= FRONTMATTER_BYTES && lines <= FRONTMATTER_LINES;
+      return { block: bounded ? block.toString("utf8") : null, bodyStart: end };
+    }
+    const next = buf.indexOf("\n---", at);
+    if (next < 0) return { block: null, bodyStart: start };
+    at = next + 1;
+  }
+}
+
+/** A YAML scalar as plain text: `"…"` (with `\"` and `\\`) and `'…'` (with `''`) unquoted, anything else trimmed. */
+function scalar(raw) {
+  const value = raw.trim();
+  if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+    return value.slice(1, -1).replace(/\\(["\\])/gu, "$1");
+  }
+  if (value.length >= 2 && value.startsWith("'") && value.endsWith("'")) {
+    return value.slice(1, -1).replaceAll("''", "'");
+  }
+  return value;
+}
+
+/** A flow list `[a, "b, c"]` as its scalars (commas inside quotes kept); anything else is one scalar. */
+function flowList(raw) {
+  const value = raw.trim();
+  if (!value.startsWith("[") || !value.endsWith("]")) return [scalar(value)];
+  const out = [];
+  let current = "";
+  let quote = null;
+  let escaped = false;
+  for (const ch of value.slice(1, -1)) {
+    if (quote !== null) {
+      current += ch;
+      if (escaped) escaped = false;
+      else if (quote === '"' && ch === "\\") escaped = true;
+      else if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+    } else if (ch === ",") {
+      out.push(scalar(current));
+      current = "";
+    } else current += ch;
+  }
+  out.push(scalar(current));
+  return out.filter((v) => v !== "");
+}
+
+/**
+ * The known keys of a file's leading `---` block, read only when the block closes within 8 KiB and 64 lines:
+ * `key: value` lines, quoted scalars, flow lists and `- item` lists. Returns `{ schedule?: string[], description?,
+ * fireAt?, until?, name? }` and nothing else: every other key (`auto-approve` included) is dropped here.
+ */
+function parseFrontmatter(block) {
+  const meta = {};
+  if (block === null) return meta;
+  const raw = new Map();
+  let list = null;
+  for (const line of block.replace(/\r\n?/gu, "\n").split("\n")) {
+    if (line.trim() === "" || line.trimStart().startsWith("#")) continue;
+    const item = /^\s*-\s+(.*)$/u.exec(line);
+    if (item !== null && list !== null) {
+      list.push(scalar(item[1]));
+      continue;
+    }
+    list = null;
+    const pair = /^([A-Za-z][\w-]*)[ \t]*:(?:[ \t]+(.*))?$/u.exec(line);
+    if (pair === null) continue;
+    const [, key, rest = ""] = pair;
+    if (rest.trim() === "") {
+      list = [];
+      raw.set(key, list);
+    } else raw.set(key, flowList(rest));
+  }
+  const one = (key) => {
+    const values = raw.get(key);
+    const value = values?.length === 1 ? cleanTitle(values[0], "") : "";
+    return value === "" ? undefined : value;
+  };
+  const schedule = (raw.get("schedule") ?? []).map((v) => cleanTitle(v, "")).filter((v) => v !== "");
+  if (schedule.length > 0) meta.schedule = schedule;
+  for (const key of ["description", "fireAt", "until", "name"]) {
+    const value = one(key);
+    if (value !== undefined) meta[key] = value;
+  }
+  return meta;
+}
+
+const CRON_FIELD = /^[0-9*/,-]+$/u;
+
+/** A five-field cron expression of digits, `*`, `/`, `,` and `-` with single spaces, else null. */
+function cronOf(value) {
+  const fields = value.trim().split(/\s+/u);
+  return fields.length === 5 && fields.every((f) => CRON_FIELD.test(f)) ? fields.join(" ") : null;
+}
+
+/**
+ * A routine's schedule: the first valid five-field `schedule` value as `cron`; otherwise every given value plus
+ * `fireAt` and `until` as one plain sentence. An `until` beside a cron stays as text, so the end is never lost.
+ */
+function scheduleOf(meta) {
+  const values = meta.schedule ?? [];
+  const cron = values.map(cronOf).find((c) => c !== null) ?? null;
+  const parts = [];
+  if (cron === null && values.length > 0) parts.push(`schedule ${values.join(", ")}`);
+  if (cron === null && meta.fireAt !== undefined) parts.push(`fires at ${meta.fireAt}`);
+  if (meta.until !== undefined) parts.push(`until ${meta.until}`);
+  const sentence = parts.join("; ");
+  const scheduleText = cleanTitle(sentence.charAt(0).toUpperCase() + sentence.slice(1), "");
+  return {
+    ...(cron === null ? {} : { cron }),
+    ...(scheduleText === "" ? {} : { scheduleText }),
+  };
+}
+
+/** The body's text: at most `limits.itemTextBytes` decoded from a character boundary, cleaned; null when empty. */
+function bodyText(buf, from) {
+  let end = Math.min(buf.length, from + limits.itemTextBytes);
+  while (end < buf.length && end > from && (buf[end] & 0xc0) === 0x80) end--;
+  return cleanText(buf.toString("utf8", from, end), limits.itemTextBytes);
+}
+
+/** One IDEM file as an item, or null (a binary, or nothing to say). Titles are data, never paths. */
+function idemItem(kind, path, buf) {
+  if (buf.includes(0)) return null;
+  const { block, bodyStart } = splitFrontmatter(buf);
+  const meta = parseFrontmatter(block);
+  const text = bodyText(buf, bodyStart) ?? meta.description ?? null;
+  if (text === null) return null;
+  const segments = path.split("/");
+  const stem = kind === "skill" ? segments[segments.length - 2] : segments[segments.length - 1].slice(0, -3);
+  const heading = /^#[ \t]+(.+)$/mu.exec(text)?.[1];
+  const title = cleanTitle(heading ?? meta.name ?? meta.description ?? stem, cleanTitle(stem, "Untitled"));
+  const item = { kind, title, text, date: null };
+  if (kind === "routine") item.routine = { ...scheduleOf(meta), instructions: cutChars(text, 4_000) };
+  return item;
+}
+
+/**
+ * An IDEM folder: `memory.md`, `topics/**\/*.md`, user `skills/*\/SKILL.md`, `jobs/*.md` and `loops/active/*.md` as
+ * routines, `missions/**\/*.md` as projects, and the service names of `idem/mcp/*.md`. The skip list wins; nothing
+ * else (system folder, dreams, archived or failed jobs, nested archives, binaries, dot files) is ever inflated.
+ */
+function idemItems(files, open) {
+  const picked = [];
+  const services = new Set();
+  for (const [path, entry] of files) {
+    if (IDEM_SKIP.test(path)) continue;
+    if (path.slice(path.lastIndexOf("/") + 1).startsWith(".")) continue;
+    const service = IDEM_SERVICE.exec(path);
+    if (service !== null) {
+      const name = cleanTitle(service[1].toLowerCase(), "", 80);
+      if (name !== "") services.add(name);
+      continue;
+    }
+    const rank = IDEM_READ.findIndex(([, pattern]) => pattern.test(path));
+    if (rank >= 0) picked.push({ path, entry, rank, kind: IDEM_READ[rank][0] });
+  }
+  picked.sort((a, b) => a.rank - b.rank || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  checkNeeded(picked.map((p) => p.entry));
+  const items = [];
+  let bytes = 0;
+  for (const { kind, path, entry } of picked) {
+    if (items.length >= limits.items || bytes > limits.answerBudgetBytes) break;
+    const item = idemItem(kind, path, open(entry));
+    if (item === null) continue;
+    items.push(item);
+    bytes += Buffer.byteLength(JSON.stringify(item));
+  }
+  return { items, services: [...services].sort().slice(0, 50) };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -609,8 +995,9 @@ function fromZip(data) {
   const files = filesOf(zipEntries(data));
   const kind = detect(files);
   if (kind === null) throw new Refused("unknown_archive");
-  // Claude and IDEM are recognized; plan 25 adds their extraction.
-  if (kind === "claude" || kind === "idem") throw new Refused("nothing_found");
+  const open = (entry) => inflate(data, entry);
+  if (kind === "claude") return { source: "claude", items: claudeItems(files, open), services: [] };
+  if (kind === "idem") return { source: "idem", ...idemItems(files, open) };
   const needed = [...files.entries()]
     .filter(([path]) => CONVERSATION_FILE.test(path))
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
@@ -631,10 +1018,10 @@ function read(data) {
 }
 
 try {
-  const { source, items } = read(await input());
+  const { source, items, services } = read(await input());
   const kept = bounded(items);
   if (kept.length === 0) throw new Refused("nothing_found");
-  answer({ ok: true, source, items: kept, services: [] });
+  answer({ ok: true, source, items: kept, services });
 } catch (err) {
   answer({ ok: false, error: err instanceof Refused ? err.code : "failed" });
 }
