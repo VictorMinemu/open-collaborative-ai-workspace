@@ -90,6 +90,40 @@ describe("resolveAgentRoute", () => {
     expect(noticesPath).toBe("/agent/notices");
     expect(scheduledPath(BOT)).toBe(`/agent/${BOT}/scheduled`);
   });
+
+  /** 07.25-11 Task 2 (D-01, D-24; UI-SPEC § Routes, R1): the Files page and its roots, after scheduled. */
+  it("files routes resolve only in the botId branch", () => {
+    expect(resolveAgentRoute([BOT, "files"])).toEqual({ kind: "files", botId: BOT, root: null, ref: [] });
+    expect(resolveAgentRoute([BOT, "files", "sandbox", "reports", "q3.md"])).toEqual({
+      kind: "files",
+      botId: BOT,
+      root: "sandbox",
+      ref: ["reports", "q3.md"],
+    });
+    expect(resolveAgentRoute([BOT, "files", "sandbox", "q3%20final.md"])).toEqual({
+      kind: "files",
+      botId: BOT,
+      root: "sandbox",
+      ref: ["q3 final.md"],
+    });
+    for (const root of ["memory", "uploads", "saved"] as const) {
+      expect(resolveAgentRoute([BOT, "files", root])).toEqual({ kind: "files", botId: BOT, root, ref: [] });
+    }
+    expect(resolveAgentRoute([encodeURIComponent(BOT), "files"])).toEqual({
+      kind: "files",
+      botId: BOT,
+      root: null,
+      ref: [],
+    });
+    expect(resolveAgentRoute(["files"])).toEqual({ kind: "unknown" });
+    expect(resolveAgentRoute([BOT, "files", "other"])).toEqual({ kind: "unknown" });
+    expect(resolveAgentRoute([BOT, "files", "attachment", CHAT])).toEqual({ kind: "unknown" });
+    expect(resolveAgentRoute([BOT, "files", "Sandbox"])).toEqual({ kind: "unknown" });
+    expect(resolveAgentRoute(["c", "files"])).toEqual({ kind: "unknown" });
+    expect(resolveAgentRoute(["not-a-uuid", "files"])).toEqual({ kind: "unknown" });
+    expect(resolveAgentRoute([BOT, "files", "sandbox", "%E0%A4%A"])).toEqual({ kind: "unknown" });
+    expect(resolveAgentRoute([BOT, "Files"])).toEqual({ kind: "unknown" });
+  });
 });
 
 describe("pickAgent", () => {
