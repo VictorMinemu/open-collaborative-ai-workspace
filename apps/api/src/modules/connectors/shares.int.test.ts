@@ -366,6 +366,16 @@ describe("organization B (WINDOWS #169)", () => {
           404,
         );
       },
+      // 07.26-14: a member's connector search never lists another organization's catalog. Two characters: the
+      // registry step is skipped (`too_short`), so nothing leaves this stack.
+      "POST /api/v1/connectors/find": async () => {
+        const found = await ok(
+          s.eve.request("POST", "/api/v1/connectors/find", { query: String(crm.name).slice(0, 2) }),
+        );
+        expect(found.result.catalog).toEqual([]);
+        expect(found.result.registryState).toBe("too_short");
+        expect(JSON.stringify(found)).not.toContain(crm.id);
+      },
       "GET /api/v1/member-account-shares": async () => {
         expect((await ok(s.eve.request("GET", "/api/v1/member-account-shares"))).shares).toEqual([]);
       },
