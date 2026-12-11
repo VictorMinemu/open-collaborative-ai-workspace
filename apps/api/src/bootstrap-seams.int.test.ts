@@ -172,7 +172,8 @@ describe("07.26 bootstrap seams (07.26-07)", () => {
   it("the new routes are not served yet", async () => {
     const eventId = randomUUID();
     const agentId = randomUUID();
-    for (const path of ["/profile/propose", "/skills/read", "/connectors/find"]) {
+    // 07.26-12 serves /skills/read (skills.int.test.ts proves it).
+    for (const path of ["/profile/propose", "/connectors/find"]) {
       expect((await cell(path, { eventId, agentId })).status, path).toBe(404);
     }
     expect((await member.request("POST", "/api/v1/connectors/find", { query: "github" })).status).toBe(404);
