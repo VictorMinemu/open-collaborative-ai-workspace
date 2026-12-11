@@ -21,7 +21,7 @@ import { AUTH_GROUPS, AUTH_MODES, McpServerDialog, serverFormInitial } from "./m
 vi.mock("@/components/ui/panel-dialog", () => {
   const Box = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
   return {
-    Dialog: ({ children }: { children?: ReactNode }) => <>{children}</>,
+    Dialog: ({ children }: { children?: ReactNode }) => children,
     DialogContent: Box,
     DialogBody: Box,
     DialogDescription: Box,
