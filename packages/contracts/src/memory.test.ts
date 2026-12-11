@@ -315,11 +315,13 @@ describe("turn memory files and memory tools (MEM-04, D-02)", () => {
     truncated: false,
   };
 
-  it("an old turn without memoryFiles parses; a new one carries up to two files of at most 8 KiB", () => {
+  it("an old turn without memoryFiles parses; a new one carries up to three files of at most 8 KiB (07.26 D-53)", () => {
     expect(TurnContext.parse(turn).memoryFiles).toBeUndefined();
     const two = { ...turn, memoryFiles: [file, { ...file, scopeKind: "agent" }] };
     expect(TurnContext.parse(two)).toEqual(two);
-    expect(TurnContext.safeParse({ ...turn, memoryFiles: [file, file, file] }).success).toBe(false);
+    const three = { ...turn, memoryFiles: [{ ...file, path: "PROFILE.md", role: "profile" }, file, file] };
+    expect(TurnContext.parse(three)).toEqual(three);
+    expect(TurnContext.safeParse({ ...turn, memoryFiles: [file, file, file, file] }).success).toBe(false);
     const big = { ...file, content: "é".repeat(MEMORY_LIMITS.turnFileBytes / 2 + 1) };
     expect(TurnContext.safeParse({ ...turn, memoryFiles: [big] }).success).toBe(false);
   });

@@ -32,6 +32,11 @@ export const MEMORY_LIMITS = {
   pendingProposalsPerRequester: 20,
   /** Characters of a proposal's reason (the bot's note). */
   reasonChars: 280,
+  /**
+   * 07.26 (D-07): UTF-8 bytes of the root `PROFILE.md` of a personal scope (the owner's profile the agent proposes and
+   * the person confirms on the profile card); refused over it, never truncated.
+   */
+  profileBytes: 4_096,
 } as const;
 
 // ---------------------------------------------------------------- paths (MEM-01, Pitfall 4)
