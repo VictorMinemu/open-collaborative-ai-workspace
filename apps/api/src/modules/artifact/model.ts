@@ -1,7 +1,12 @@
 import { type Attachment, INLINE_IMAGE_TYPES } from "@ocw/contracts";
 import type { attachments } from "@ocw/db";
+import { conflict } from "../../lib/errors";
 
 export type AttachmentRow = typeof attachments.$inferSelect;
+
+/** 409 `attachment_not_linkable`: the one refusal for any file that cannot join a message (never says why). */
+export const notLinkable = (target: "message" | "prompt" = "message") =>
+  conflict(`One or more attachments cannot be added to this ${target}`, "attachment_not_linkable");
 
 const INLINE = new Set<string>(INLINE_IMAGE_TYPES);
 const iso = (v: string) => new Date(v).toISOString();

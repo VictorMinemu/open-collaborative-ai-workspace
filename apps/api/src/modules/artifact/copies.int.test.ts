@@ -130,7 +130,10 @@ async function copyInto(conversationId: string, row: AttachmentRow) {
 async function sentInDm(name = `offer-${randomUUID().slice(0, 6)}.pdf`, bytes: Uint8Array = PDF) {
   const id = await uploadAttachment(sam, novaDm, { name, type: "application/pdf", bytes });
   const msg = await ok(
-    sam.request("POST", `/api/v1/conversations/${novaDm}/messages`, { body: "the offer", attachmentIds: [id] }),
+    sam.request("POST", `/api/v1/conversations/${novaDm}/messages`, {
+      body: "the offer",
+      attachmentIds: [id],
+    }),
   );
   return { row: await rowOf(id), messageId: msg.id as string };
 }
@@ -138,7 +141,8 @@ async function sentInDm(name = `offer-${randomUUID().slice(0, 6)}.pdf`, bytes: U
 const postIn = async (conversationId: string, body = "here") =>
   (await ok(sam.request("POST", `/api/v1/conversations/${conversationId}/messages`, { body }))).id as string;
 
-const sweep = (ms: number) => createAttachmentSweeper(stack.built.core, objects, { now: later(ms) }).runOnce();
+const sweep = (ms: number) =>
+  createAttachmentSweeper(stack.built.core, objects, { now: later(ms) }).runOnce();
 
 beforeAll(async () => {
   storage = await startTestStorage();
@@ -256,9 +260,9 @@ describe("createCopiedAttachment: a copy of its own in another conversation (D-0
         copiedFromKind: "attachment",
       }),
     ).rejects.toThrow(/outside the organization/);
-    // A renditions source of another conversation of the same organization never names a foreign key either.
     expect(
-      (await su.query("select count(*)::int as n from app.attachments where filename = $1", [name])).rows[0].n,
+      (await su.query("select count(*)::int as n from app.attachments where filename = $1", [name])).rows[0]
+        .n,
     ).toBe(0);
   });
 
@@ -283,9 +287,10 @@ describe("createCopiedAttachment: a copy of its own in another conversation (D-0
       }),
     ).rejects.toMatchObject({ name: "ObjectNotFoundError" });
     const left = (
-      await su.query("select id, status, copied_from_kind, purged_at from app.attachments where filename = $1", [
-        name,
-      ])
+      await su.query(
+        "select id, status, copied_from_kind, purged_at from app.attachments where filename = $1",
+        [name],
+      )
     ).rows;
     expect(left).toEqual([expect.objectContaining({ status: "pending", copied_from_kind: "saved" })]);
     await sweep(25 * HOUR);
@@ -360,12 +365,18 @@ describe("linking: only a ready, unlinked, unpurged copy of the message's own co
 
   it("refuses a browser upload, a purged copy and a copy of another conversation", async () => {
     const messageId = await postIn(general);
-    const upload = await uploadAttachment(sam, general, { name: "plain.pdf", type: "application/pdf", bytes: PDF });
+    const upload = await uploadAttachment(sam, general, {
+      name: "plain.pdf",
+      type: "application/pdf",
+      bytes: PDF,
+    });
     await refused(asSam((tx) => linkCopiedAttachment(tx, upload, messageId)));
 
     const { row } = await sentInDm();
     const { attachment: purged } = await copyInto(general, row);
-    await stack.built.core.db.withTenant({ organizationId: orgId }, (tx) => purgeAttachment(tx, objects, purged));
+    await stack.built.core.db.withTenant({ organizationId: orgId }, (tx) =>
+      purgeAttachment(tx, objects, purged),
+    );
     await refused(asSam((tx) => linkCopiedAttachment(tx, purged.id, messageId)));
 
     const { attachment: elsewhere } = await copyInto(novaDm, row);
@@ -374,19 +385,29 @@ describe("linking: only a ready, unlinked, unpurged copy of the message's own co
   });
 
   it("linkAttachments refuses a purged upload", async () => {
-    const id = await uploadAttachment(sam, general, { name: "gone.pdf", type: "application/pdf", bytes: PDF });
+    const id = await uploadAttachment(sam, general, {
+      name: "gone.pdf",
+      type: "application/pdf",
+      bytes: PDF,
+    });
     await stack.built.core.db.withTenant({ organizationId: orgId }, async (tx) =>
       purgeAttachment(tx, objects, await rowOf(id)),
     );
     const messageId = await postIn(general);
     await refused(
-      asSam((tx) => linkAttachments(tx, { conversationId: general, messageId, uploaderId: samId, ids: [id] })),
+      asSam((tx) =>
+        linkAttachments(tx, { conversationId: general, messageId, uploaderId: samId, ids: [id] }),
+      ),
     );
     expect((await dbRow(id))?.message_id).toBeNull();
   });
 
   it("a purged upload is refused when sent with a new message (the post route's linkable check)", async () => {
-    const id = await uploadAttachment(sam, general, { name: "gone2.pdf", type: "application/pdf", bytes: PDF });
+    const id = await uploadAttachment(sam, general, {
+      name: "gone2.pdf",
+      type: "application/pdf",
+      bytes: PDF,
+    });
     await stack.built.core.db.withTenant({ organizationId: orgId }, async (tx) =>
       purgeAttachment(tx, objects, await rowOf(id)),
     );
@@ -442,7 +463,11 @@ describe("the sweep of copies nobody sent (D-33)", () => {
   });
 
   it("a browser upload keeps today's rule: ready and unlinked stays; pending is swept after 24 h", async () => {
-    const ready = await uploadAttachment(sam, general, { name: "kept.pdf", type: "application/pdf", bytes: PDF });
+    const ready = await uploadAttachment(sam, general, {
+      name: "kept.pdf",
+      type: "application/pdf",
+      bytes: PDF,
+    });
     const pending = await uploadAttachment(
       sam,
       general,

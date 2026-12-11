@@ -8,11 +8,10 @@ import {
 import { attachments, type Tx, tenantOf } from "@ocw/db";
 import { and, asc, count, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { ApiModule, App, Core } from "../../core";
-import { conflict } from "../../lib/errors";
 // Type-only: the chat module imports this module's helpers (Plan 04-12), so a runtime import would be a cycle.
 import type { ConversationAccess } from "../chat/access";
 import { type AttachmentScopes, presignPart, registerAttachmentRoutes } from "./attachments";
-import { type AttachmentRow, toAttachment } from "./model";
+import { type AttachmentRow, notLinkable, toAttachment } from "./model";
 import { SNIFF_BYTES, sniff } from "./sniff";
 import { type AttachmentPart, attachmentKey, createObjectStorage, type ObjectStorage } from "./storage";
 import { createAttachmentSweeper, purgeAttachmentRow } from "./sweeper";
@@ -24,6 +23,12 @@ export {
   listConversationAttachments,
   readableAttachment,
 } from "./attachments";
+export {
+  type CopySource,
+  type CreateCopiedAttachmentInput,
+  createCopiedAttachment,
+  linkCopiedAttachment,
+} from "./copies";
 export { EXTRACT_LIMITS } from "./extract/limits";
 export {
   type AgentRead,
@@ -40,7 +45,7 @@ export {
   TEXT_EXTENSIONS,
   untrustedFileBlock,
 } from "./extract/text";
-export { type AttachmentRow, toAttachment } from "./model";
+export { type AttachmentRow, notLinkable, toAttachment } from "./model";
 export { AttachmentTooLargeError, readAttachmentBytes } from "./read-bytes";
 export { fitImageWithin } from "./renditions";
 export {
@@ -54,7 +59,7 @@ export {
   objectStorageConfigured,
   s3Client,
 } from "./storage";
-export { type AttachmentSweeper, createAttachmentSweeper } from "./sweeper";
+export { type AttachmentSweeper, createAttachmentSweeper, sweepDueAttachment } from "./sweeper";
 
 const CORS_RETRY_MAX_MS = 60_000;
 /** How long `GET /attachments/config` waits for an in-flight storage check before answering `unavailable`. */
@@ -141,14 +146,10 @@ export async function purgeAttachment(
   return purgeAttachmentRow(tx, storage, row, new Date());
 }
 
-/** 409 `attachment_not_linkable`: the one refusal for any file that cannot join a message (never says why). */
-export const notLinkable = (target: "message" | "prompt" = "message") =>
-  conflict(`One or more attachments cannot be added to this ${target}`, "attachment_not_linkable");
-
 /**
  * Links uploaded files to a new message in the message's transaction. Every id must be the uploader's, in the
- * same conversation, `ready` and not linked yet, at most MAX_ATTACHMENTS_PER_MESSAGE; anything else is 409
- * `attachment_not_linkable` (and the caller's transaction rolls back).
+ * same conversation, `ready`, not purged (07.25 D-33) and not linked yet, at most MAX_ATTACHMENTS_PER_MESSAGE; anything
+ * else is 409 `attachment_not_linkable` (and the caller's transaction rolls back).
  */
 export async function linkAttachments(
   tx: Tx,
@@ -168,6 +169,7 @@ export async function linkAttachments(
         eq(attachments.status, "ready"),
         isNull(attachments.messageId),
         isNull(attachments.workPromptId),
+        isNull(attachments.purgedAt),
       ),
     )
     .returning({ id: attachments.id });
@@ -272,8 +274,8 @@ export async function attachmentsForMessages(
 }
 
 /**
- * The rows `linkAttachments` would accept for this message (05-12): the uploader's own `ready`, unlinked files of
- * this conversation. Anything else among `ids` is 409 `attachment_not_linkable`, before the caller looks at a single
+ * The rows `linkAttachments` would accept for this message (05-12): the uploader's own `ready`, unlinked, unpurged
+ * files of this conversation. Anything else among `ids` is 409 `attachment_not_linkable`, before the caller looks at a single
  * row, so a refused id never reveals what kind of file it is.
  */
 export async function linkableAttachments(
@@ -294,6 +296,7 @@ export async function linkableAttachments(
         eq(attachments.status, "ready"),
         isNull(attachments.messageId),
         isNull(attachments.workPromptId),
+        isNull(attachments.purgedAt),
       ),
     );
   if (rows.length !== ids.length) throw notLinkable();
