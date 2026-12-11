@@ -94,7 +94,8 @@ beforeAll(async () => {
     )
   ).id;
 
-  chatA = (await ok(sam.request("POST", `/api/v1/agents/${novaId}/chats`, { body: "plan the launch" }))).chat.id;
+  chatA = (await ok(sam.request("POST", `/api/v1/agents/${novaId}/chats`, { body: "plan the launch" }))).chat
+    .id;
   chatB = (await ok(sam.request("POST", `/api/v1/agents/${novaId}/chats`, { body: "old notes" }))).chat.id;
   await ok(sam.request("PATCH", `/api/v1/agent-chats/${chatB}`, { archived: true }));
   anaChat = (await ok(ana.request("POST", `/api/v1/agents/${anaBotId}/chats`, { body: "my own" }))).chat.id;
@@ -120,7 +121,7 @@ describe("agentConversationIds (07.25 D-22)", () => {
     const rows = await idsAs(samId, { agentId: novaId, ownerUserId: samId });
     expect(rows.map((r) => r.conversationId).sort()).toEqual([novaDm, chatA, chatB].sort());
     const { rows: titles } = await su.query(
-      "select conversation_id as \"conversationId\", title from app.agent_chats where owner_user_id = $1 and agent_id = $2",
+      'select conversation_id as "conversationId", title from app.agent_chats where owner_user_id = $1 and agent_id = $2',
       [samId, novaId],
     );
     expect(sorted(rows)).toEqual(sorted(titles));

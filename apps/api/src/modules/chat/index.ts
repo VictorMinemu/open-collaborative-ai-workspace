@@ -114,8 +114,11 @@ import { registerChatTestRoutes } from "./test-routes";
 import { registerThreadRoutes } from "./threads";
 
 export { type ConversationAccess, createConversationAccess } from "./access";
-/** Phase 07.23 (R3): the chat list's row builder (unread, pinned, running), for search (plan 12). */
-export { agentChatSummaries } from "./agent-chat-list";
+/**
+ * Phase 07.23 (R3): the chat list's row builder (unread, pinned, running), for search (plan 12). 07.25 (D-22): the
+ * viewer's conversations with one personal agent, for Files › Uploads.
+ */
+export { agentChatSummaries, agentConversationIds } from "./agent-chat-list";
 /** Phase 07.23 (D-05, R15): the caller's own personal agent or 404, for the per-agent chat search (plan 12). */
 export { ownPersonalAgent } from "./agent-chat-routes";
 /**
