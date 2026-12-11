@@ -428,6 +428,10 @@ describe("FileViewer: imported memory files (07.26 D-17; UI-SPEC § 5.1)", () =>
     );
     expect(html).toContain("bg-amber-50");
     expect(html).toMatch(/data-testid="imported-strip-review"[^>]*>Mark as reviewed<\/button>/u);
+    // The 44 px phone button is a flex item of a wrapping row, not inline text: the sentence keeps its 20 px lines
+    // instead of one line box stretched to the button's height.
+    const strip = html.match(/<div[^>]*data-testid="imported-strip"[^>]*class="([^"]*)"/u)?.[1] ?? "";
+    for (const c of ["flex", "flex-wrap", "items-center"]) expect(strip.split(" ")).toContain(c);
     // The strip sits under the header, above the body.
     expect(html.indexOf("</header>")).toBeLessThan(html.indexOf('data-testid="imported-strip"'));
     const body = html.indexOf('<div class="flex min-h-0 flex-1 flex-col">');

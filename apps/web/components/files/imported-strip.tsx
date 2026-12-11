@@ -33,22 +33,19 @@ export function ImportedStrip({
   return (
     <div
       data-testid="imported-strip"
-      className="shrink-0 border-amber-200 border-b bg-amber-50 px-4 py-2 text-[13px] text-amber-900 leading-5 sm:px-6 dark:border-amber-400/25 dark:bg-amber-400/10 dark:text-amber-200"
+      className="flex shrink-0 flex-wrap items-center gap-x-1 border-amber-200 border-b bg-amber-50 px-4 py-2 text-[13px] text-amber-900 leading-5 sm:px-6 dark:border-amber-400/25 dark:bg-amber-400/10 dark:text-amber-200"
     >
       <span>{importedSentence(item.agent?.name)}</span>
       {review?.enabled ? (
-        <>
-          {" "}
-          <Button
-            variant="link"
-            size="sm"
-            data-testid="imported-strip-review"
-            className="h-auto p-0 text-[13px] text-amber-900 underline max-lg:min-h-11 dark:text-amber-200"
-            onClick={() => runner.run("review")}
-          >
-            Mark as reviewed
-          </Button>
-        </>
+        <Button
+          variant="link"
+          size="sm"
+          data-testid="imported-strip-review"
+          className="h-auto p-0 text-[13px] text-amber-900 underline max-lg:min-h-11 dark:text-amber-200"
+          onClick={() => runner.run("review")}
+        >
+          Mark as reviewed
+        </Button>
       ) : null}
       <FileActionDialogs runner={runner} item={item} returnFocus={returnFocus} />
     </div>
