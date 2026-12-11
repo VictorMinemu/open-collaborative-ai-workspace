@@ -359,3 +359,131 @@ describe("isolation", () => {
     await fails(runTest(leo, p.id), 404);
   });
 });
+
+/** Runs `sql` as the app role (`ocw_app`, no RLS bypass) in a rolled-back transaction with this tenant and user. */
+async function asApp<T extends Json>(
+  org: string,
+  userId: string | null,
+  sql: string,
+  params: unknown[] = [],
+) {
+  await s.appRole.query("begin");
+  try {
+    await s.appRole.query("select set_config('app.organization_id', $1, true)", [org]);
+    await s.appRole.query("select set_config('app.user_id', $1, true)", [userId ?? ""]);
+    return (await s.appRole.query(sql, params)).rows as T[];
+  } finally {
+    await s.appRole.query("rollback");
+  }
+}
+
+describe("the admin lens is resolver-gated", () => {
+  it("Sam reads the admin view only while the resolver allows him mcp.manage", async () => {
+    const p = await anaProposes(openUrl("/lens/mcp"), "For the finance team.");
+    const view = await ok(sam.request("GET", `/api/v1/connector-proposals/${p.id}`));
+    expect(view).toMatchObject({
+      id: p.id,
+      proposer: { id: anaId, name: "Ana García" },
+      note: "For the finance team.",
+      authHint: { kind: "none", tools: 2 },
+      decidedBy: null,
+    });
+    expect(view.approvalRequestId).toBe((await proposalRow(p.id))?.approval_request_id);
+
+    const rule = await ok(
+      sam.request("POST", "/api/v1/permission-rules", {
+        subjectKind: "user",
+        subjectId: samId,
+        permission: "mcp.manage",
+        effect: "deny",
+      }),
+    );
+    try {
+      // The next request decides again: the proposer lens hides Ana's row from Sam, and the admin routes refuse him.
+      await fails(sam.request("GET", `/api/v1/connector-proposals/${p.id}`), 404, "proposal_not_found");
+      await fails(runTest(sam, p.id), 403);
+      await fails(
+        approve(sam, p.id, {
+          testId: "z".repeat(43),
+          name: "Lens",
+          transport: "streamable-http",
+          authMode: "org_secret",
+          settings: {},
+        }),
+        403,
+      );
+    } finally {
+      await ok(sam.request("DELETE", `/api/v1/permission-rules/${rule.id}`));
+    }
+    expect((await ok(sam.request("GET", `/api/v1/connector-proposals/${p.id}`))).proposer.id).toBe(anaId);
+    // A member without mcp.manage never gets the admin view, even of a proposal they could guess.
+    await fails(mia.request("GET", `/api/v1/connector-proposals/${p.id}`), 404, "proposal_not_found");
+  });
+
+  it("RLS is proposer-only and the DEFINER lens is the caller's organization only", async () => {
+    const p = await anaProposes(openUrl("/rls/mcp"));
+    const select = "select id from app.connector_proposals where id = $1";
+    expect(await asApp(s.orgA, anaId, select, [p.id])).toHaveLength(1);
+    expect(await asApp(s.orgA, miaId, select, [p.id])).toEqual([]);
+    expect(await asApp(s.orgA, samId, select, [p.id])).toEqual([]);
+    expect(await asApp(s.orgA, null, select, [p.id])).toEqual([]);
+    // The admins' lens: Acme's rows in Acme's tenant, none of them in Leo's.
+    const lens = "select id, organization_id from app.connector_proposals_for_admin(null)";
+    expect((await asApp(s.orgA, samId, lens)).map((r) => r.id)).toContain(p.id);
+    const inLeos = await asApp(s.orgB, s.eveId, lens);
+    expect(inLeos.filter((r) => r.organization_id === s.orgA)).toEqual([]);
+    expect(inLeos.map((r) => r.id)).not.toContain(p.id);
+  });
+});
+
+describe("test headers leave no trace", () => {
+  const CANARY = "CANARY-HDR-7f3a";
+  const headers = [{ name: "X-Test-Key", value: CANARY }];
+
+  /** Every place a typed header value could have landed: audit, logs, Redis test records, the proposal rows. */
+  async function assertNoCanary(proposalIds: string[]): Promise<void> {
+    const audit = await s.su.query(
+      "select row_to_json(a)::text as j from app.audit_events a where organization_id = $1",
+      [s.orgA],
+    );
+    expect(audit.rows.filter((r) => String(r.j).includes(CANARY))).toEqual([]);
+    expect(s.logs.filter((l) => l.includes(CANARY))).toEqual([]);
+    for (const key of await redis().keys("connector-test:*")) {
+      expect(await redis().get(key)).not.toContain(CANARY);
+    }
+    for (const id of proposalIds) {
+      const row = await s.su.query(
+        "select row_to_json(p)::text as j from app.connector_proposals p where id = $1",
+        [id],
+      );
+      expect(String(row.rows[0]?.j)).not.toContain(CANARY);
+    }
+    const requests = await s.su.query(
+      "select row_to_json(r)::text as j from app.approval_requests r where organization_id = $1",
+      [s.orgA],
+    );
+    expect(requests.rows.filter((r) => String(r.j).includes(CANARY))).toEqual([]);
+  }
+
+  it("a passing test with a typed header stores and logs none of it", async () => {
+    const p = await anaProposes(openUrl("/canary/mcp"));
+    const res = await ok(runTest(sam, p.id, testBody({ settings: { headers } })));
+    expect(res.result).toMatchObject({ kind: "tools", ok: true, toolCount: 2 });
+    expect(JSON.stringify(res)).not.toContain(CANARY);
+    expect(await redis().get(`connector-test:${res.testId}`)).not.toBeNull();
+    await assertNoCanary([p.id]);
+  });
+
+  it("a failing test (an OAuth server) answers signin_required, stores no record and leaks nothing", async () => {
+    const p = await ok(propose(ana, { url: `${s.fakeBase}/mcp-oauth/mcp?canary=1` }));
+    const before = (await redis().keys("connector-test:*")).sort();
+    const res = await ok(runTest(sam, p.id, testBody({ settings: { headers } })));
+    expect(res).toEqual({
+      testId: null,
+      expiresAt: null,
+      result: { kind: "failed", ok: false, failure: "signin_required" },
+    });
+    expect((await redis().keys("connector-test:*")).sort()).toEqual(before);
+    await assertNoCanary([p.id]);
+  });
+});
