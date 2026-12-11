@@ -19,9 +19,18 @@ import {
   type ImportRoutine,
   ImportSource,
   type ImportView,
+  type UndoPreview,
 } from "@ocw/contracts";
-import { agents, assistantImportFiles, assistantImports, type TenantCtx, type Tx } from "@ocw/db";
-import { and, asc, desc, eq, sql } from "drizzle-orm";
+import {
+  agents,
+  assistantImportFiles,
+  assistantImports,
+  memoryFiles,
+  type TenantCtx,
+  type Tx,
+  withSavepoint,
+} from "@ocw/db";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Core } from "../../core";
 import { badRequest, conflict, forbidden, HttpError, notFound } from "../../lib/errors";
@@ -1155,3 +1164,260 @@ export async function openImportChat(
 /** Whether the import turn may still wait for a turned-off agent (applied within the last 7 days). */
 export const withinTurnWait = (appliedAt: string, now = Date.now()) =>
   now - new Date(appliedAt).getTime() < IMPORT_TURN_WAIT_DAYS * DAY_MS;
+
+// ---------------------------------------------------------------- undo (D-19)
+
+const importExpired = () => conflict("This import can't be undone anymore.", "import_expired");
+
+/** A file the import wrote, with the live file it names now (null: deleted since, by the person or a forget). */
+interface WrittenFile {
+  memoryFileId: string;
+  versionWritten: number;
+  live: { path: string; version: number; bytes: number } | null;
+}
+
+/**
+ * The owner's applied import that may still be undone: `applied`, within 30 days of its apply and with its file list
+ * (else 409 `import_expired`), with each written file and the live file it names now (read in the owner's transaction:
+ * her own private scope, RLS decides).
+ */
+async function undoable(tx: Tx, userId: string, importId: string, lock: boolean) {
+  const row = await ownImport(tx, userId, importId, lock);
+  if (!row) throw importNotFound();
+  const until = row.appliedAt ? new Date(row.appliedAt).getTime() + IMPORT_LIMITS.undoDays * DAY_MS : 0;
+  if (row.status !== "applied" || until <= Date.now()) throw importExpired();
+  const rows = await tx
+    .select({
+      memoryFileId: assistantImportFiles.memoryFileId,
+      versionWritten: assistantImportFiles.versionWritten,
+    })
+    .from(assistantImportFiles)
+    .where(and(eq(assistantImportFiles.importId, row.id), eq(assistantImportFiles.ownerUserId, userId)))
+    .orderBy(asc(assistantImportFiles.path));
+  if (rows.length === 0) throw importExpired();
+  const live = await tx
+    .select({
+      id: memoryFiles.id,
+      path: memoryFiles.path,
+      version: memoryFiles.version,
+      bytes: memoryFiles.bytes,
+    })
+    .from(memoryFiles)
+    .where(
+      and(
+        inArray(
+          memoryFiles.id,
+          rows.map((r) => r.memoryFileId),
+        ),
+        sql`${memoryFiles.deletedAt} is null`,
+      ),
+    );
+  const byId = new Map(live.map((f) => [f.id, f]));
+  const files: WrittenFile[] = rows.map((r) => ({ ...r, live: byId.get(r.memoryFileId) ?? null }));
+  return { row, files };
+}
+
+/**
+ * `GET /imports/:id/undo-preview` (D-19, UI-SPEC § 4.13): how many written files Undo deletes (their version is still
+ * the one the import wrote) and the ones the person changed since, which stay (their current scope-relative path).
+ * Files already deleted are in neither list. 409 `import_expired` after 30 days, once undone or swept.
+ */
+export async function undoPreview(
+  tx: Tx,
+  viewer: { userId: string },
+  importId: string,
+): Promise<UndoPreview> {
+  const { files } = await undoable(tx, viewer.userId, importId, false);
+  let deletable = 0;
+  const kept: UndoPreview["kept"] = [];
+  for (const f of files) {
+    if (!f.live) continue;
+    if (f.live.version === f.versionWritten) deletable += 1;
+    else kept.push({ path: f.live.path });
+  }
+  return { deletable, kept };
+}
+
+const errorCode = (err: unknown) => (err instanceof HttpError ? err.code : null);
+
+/**
+ * `POST /imports/:id/undo` (D-19): under the import's row lock, each written file whose version is unchanged is deleted
+ * by the person through the memory module (`expectedVersion` = the version written: a change that raced in is a 409
+ * `memory_version_conflict`, and that file is kept), each in its own savepoint so the undo goes on. Then `undone`, the
+ * file list dropped, `assistant_import.undone { importId, source, items, files, bytes }` audited (ids and counts:
+ * `items` the files the import wrote, `files` and `bytes` the ones deleted) and the owner told. The import chat, its
+ * summary card and the profile stay as they are. Answers the deleted count (`deletable`) and the kept paths.
+ */
+export async function undoImport(
+  ctx: ImportCtx,
+  viewer: ImportViewer,
+  importId: string,
+): Promise<UndoPreview> {
+  const { core } = ctx;
+  return core.db.withTenant(viewer, async (tx) => {
+    const { row, files } = await undoable(tx, viewer.userId, importId, true);
+    const actor: MemoryActor = { kind: "user", userId: viewer.userId };
+    let deleted = 0;
+    let bytes = 0;
+    const kept: UndoPreview["kept"] = [];
+    for (const f of files) {
+      if (!f.live) continue;
+      if (f.live.version !== f.versionWritten) {
+        kept.push({ path: f.live.path });
+        continue;
+      }
+      try {
+        await withSavepoint(
+          tx,
+          (sp) =>
+            ctx.memory.writeFile(sp, actor, {
+              op: "delete",
+              fileId: f.memoryFileId,
+              expectedVersion: f.versionWritten,
+            }),
+          () => true,
+        );
+        deleted += 1;
+        bytes += f.live.bytes;
+      } catch (err) {
+        const code = errorCode(err);
+        if (code === "memory_version_conflict") kept.push({ path: f.live.path });
+        else if (code !== "memory_not_found") throw err;
+      }
+    }
+    await tx
+      .update(assistantImports)
+      .set({ status: "undone", undoneAt: sql`now()`, updatedAt: sql`now()` })
+      .where(eq(assistantImports.id, row.id));
+    // The list served the undo; nothing keeps it longer (D-19).
+    await tx
+      .delete(assistantImportFiles)
+      .where(
+        and(eq(assistantImportFiles.importId, row.id), eq(assistantImportFiles.ownerUserId, viewer.userId)),
+      );
+    await core.audit.record(tx, {
+      action: "assistant_import.undone",
+      resourceType: "assistant_import",
+      resourceId: row.id,
+      agentId: row.agentId,
+      metadata: { importId: row.id, source: row.source, items: files.length, files: deleted, bytes },
+    });
+    await announce(core, tx, row);
+    return { deletable: deleted, kept };
+  });
+}
+
+// ---------------------------------------------------------------- the retention sweep (D-19)
+
+export interface ImportSweepResult {
+  due: number;
+  /** Raw uploads removed (their import `expired` or `failed` with `timeout` when it was still waiting). */
+  raw: number;
+  /** Previews purged (`expired`). */
+  previews: number;
+  /** Applied imports whose file list was dropped. */
+  fileLists: number;
+  failed: number;
+}
+
+type DueSweep = { id: string; organization_id: string; owner_user_id: string; kind: string };
+
+/**
+ * One due row, in its owner's tenant transaction (the owner-only policy hides it from anyone else), locked and checked
+ * again with the function's own rule before anything changes (another replica or a person may have moved it). Answers
+ * what it did and the raw key to remove after the commit.
+ */
+async function sweepOne(
+  ctx: ImportCtx,
+  due: DueSweep,
+  now: Date,
+): Promise<{ did: "raw" | "preview" | "files" | null; key: string | null }> {
+  const { core } = ctx;
+  const owner: ImportViewer = { organizationId: due.organization_id, userId: due.owner_user_id };
+  const at = now.getTime();
+  return core.db.withTenant(owner, async (tx) => {
+    const row = await ownImport(tx, due.owner_user_id, due.id, true);
+    if (!row) return { did: null, key: null };
+    const age = (v: string | null) => (v ? at - new Date(v).getTime() : 0);
+    if (due.kind === "raw") {
+      if (row.rawObjectKey === null || age(row.createdAt) <= IMPORT_LIMITS.rawSweepHours * 3_600_000) {
+        return { did: null, key: null };
+      }
+      const status =
+        row.status === "uploading"
+          ? { status: "expired" as const }
+          : row.status === "parsing"
+            ? { status: "failed" as const, refusalCode: "timeout" }
+            : {};
+      await tx
+        .update(assistantImports)
+        .set({ ...status, rawObjectKey: null, updatedAt: sql`now()` })
+        .where(eq(assistantImports.id, row.id));
+      if ("status" in status) await announce(core, tx, row);
+      return { did: "raw", key: row.rawObjectKey };
+    }
+    if (due.kind === "preview") {
+      if (
+        row.status !== "ready" ||
+        age(row.parsedAt ?? row.createdAt) <= IMPORT_LIMITS.previewDays * DAY_MS
+      ) {
+        return { did: null, key: null };
+      }
+      await tx
+        .update(assistantImports)
+        .set({ status: "expired", preview: null, previewHash: null, updatedAt: sql`now()` })
+        .where(eq(assistantImports.id, row.id));
+      await announce(core, tx, row);
+      return { did: "preview", key: null };
+    }
+    if (due.kind === "files") {
+      if (row.status !== "applied" || age(row.appliedAt) <= IMPORT_LIMITS.undoDays * DAY_MS) {
+        return { did: null, key: null };
+      }
+      await tx
+        .delete(assistantImportFiles)
+        .where(
+          and(
+            eq(assistantImportFiles.importId, row.id),
+            eq(assistantImportFiles.ownerUserId, due.owner_user_id),
+          ),
+        );
+      return { did: "files", key: null };
+    }
+    return { did: null, key: null };
+  });
+}
+
+/**
+ * The hourly `assistant_import.sweep` (D-19): what `app.due_assistant_import_sweeps` lists across organizations (ids
+ * only, at most 500 a run), each row then acted on in its owner's own tenant transaction: a raw upload older than
+ * 24 h is removed (an upload still waiting becomes `expired`, a read still waiting `failed` with `timeout`), a preview
+ * older than 7 days is purged (`expired`), an applied import's file list older than 30 days is dropped (the import row
+ * stays; Undo then answers `import_expired`). A failing row is logged by id and error name and the run goes on; the
+ * run logs counts only.
+ */
+export async function runImportSweep(ctx: ImportCtx, now: Date): Promise<ImportSweepResult> {
+  const { core } = ctx;
+  const due = await core.db.pool.query<DueSweep>(
+    "select id, organization_id, owner_user_id, kind from app.due_assistant_import_sweeps($1)",
+    [now.toISOString()],
+  );
+  const out: ImportSweepResult = { due: due.rows.length, raw: 0, previews: 0, fileLists: 0, failed: 0 };
+  for (const row of due.rows) {
+    try {
+      const { did, key } = await sweepOne(ctx, row, now);
+      if (did === "raw") out.raw += 1;
+      else if (did === "preview") out.previews += 1;
+      else if (did === "files") out.fileLists += 1;
+      if (key) await removeRaw(ctx, key);
+    } catch (err) {
+      out.failed += 1;
+      core.log.warn(
+        { importId: row.id, err: { name: (err as Error)?.name } },
+        "assistant import sweep: a row failed",
+      );
+    }
+  }
+  if (out.due > 0) core.log.info({ ...out }, "assistant import sweep");
+  return out;
+}

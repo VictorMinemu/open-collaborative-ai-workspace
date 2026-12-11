@@ -6,6 +6,7 @@ import {
   IdParams,
   ImportListResponse,
   ImportView,
+  UndoPreview,
 } from "@ocw/contracts";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -22,6 +23,8 @@ import {
   LoosePasteText,
   listImports,
   markUploaded,
+  undoImport,
+  undoPreview,
 } from "./service";
 
 /**
@@ -53,6 +56,8 @@ export const IMPORT_ACTIONS_PER_MINUTE = 20;
  * - `POST /api/v1/imports/:id/paste`: a pasted answer joins a ChatGPT or Claude import (07.26-26).
  * - `POST /api/v1/imports/:id/discard`: drop a preview, or cancel an upload or a read (07.26-26).
  * - `POST /api/v1/imports/:id/apply`: the chosen items and the reviewed hash.
+ * - `GET /api/v1/imports/:id/undo-preview`: the files Undo deletes and the ones kept (07.26-26).
+ * - `POST /api/v1/imports/:id/undo`: delete the unchanged files, keep the edited ones (07.26-26).
  */
 export function registerImportRoutes(app: App, ctx: ImportCtx): void {
   const { core } = ctx;
@@ -144,6 +149,27 @@ export function registerImportRoutes(app: App, ctx: ImportCtx): void {
     async (req, reply) => {
       reply.header("cache-control", "no-store");
       return applyImport(ctx, viewerOf(req), req.params.id, req.body);
+    },
+  );
+
+  // GET /api/v1/imports/:id/undo-preview (D-19; UI-SPEC § 4.13)
+  app.get(
+    "/imports/:id/undo-preview",
+    { ...user, schema: { tags, params: IdParams, response: { 200: UndoPreview } } },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      const viewer = viewerOf(req);
+      return core.db.withTenant(viewer, (tx) => undoPreview(tx, viewer, req.params.id));
+    },
+  );
+
+  // POST /api/v1/imports/:id/undo (D-19)
+  app.post(
+    "/imports/:id/undo",
+    { ...limited, schema: { tags, params: IdParams, response: { 200: UndoPreview } } },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return undoImport(ctx, viewerOf(req), req.params.id);
     },
   );
 }
