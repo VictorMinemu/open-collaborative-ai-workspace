@@ -54,7 +54,7 @@ import {
   SensitiveFinding,
 } from "./memory";
 import { ServerFrame } from "./realtime";
-import { SANDBOX_LIMITS } from "./sandbox";
+import { SANDBOX_LIMITS, SandboxFilePath } from "./sandbox";
 import { WorkSessionStatus } from "./session-events";
 import { TOOL_APPROVAL_LIMITS } from "./tool-approvals";
 
@@ -208,6 +208,22 @@ export const AnsweredQuestion = z.strictObject({
 });
 export type AnsweredQuestion = z.infer<typeof AnsweredQuestion>;
 
+/** The file's display name: untrusted (a person or a bot chose it), shown only as data. */
+const AboutFileName = z.string().min(1).max(255);
+
+/**
+ * Phase 07.25 (D-20): the file a question is about, by its root and exactly that root's locator: the attachment the bot
+ * reads with `ocw_attachment_read` (an attachment or a Saved file copied onto the question), a path in the bot's own
+ * sandbox (`ocw_sandbox_read`), or a memory scope and path (the memory read under the audience rule). Never content.
+ */
+export const AboutFile = z.discriminatedUnion("root", [
+  z.strictObject({ root: z.literal("attachment"), name: AboutFileName, attachmentId: Id }),
+  z.strictObject({ root: z.literal("saved"), name: AboutFileName, attachmentId: Id }),
+  z.strictObject({ root: z.literal("sandbox"), name: AboutFileName, path: SandboxFilePath }),
+  z.strictObject({ root: z.literal("memory"), name: AboutFileName, scopeId: Id, path: MemoryPath }),
+]);
+export type AboutFile = z.infer<typeof AboutFile>;
+
 export const AgentMentionEvent = z.object({
   eventId: Id,
   /** Seq of this event on `cell:<cellId>` (the plugin's resume cursor). */
@@ -246,6 +262,11 @@ export const AgentMentionEvent = z.object({
   model: MentionModel.optional(),
   /** Phase 07.24 (D-12): present when the turn answers this question card (origin `question_answer`). */
   answersQuestion: AnsweredQuestion.optional(),
+  /**
+   * 07.25 D-20: set only by chat from the stored message_file_refs row, never from message text; the bot reads the file
+   * only through its decided tools. Older plugins ignore it.
+   */
+  aboutFile: AboutFile.optional(),
 });
 export type AgentMentionEvent = z.infer<typeof AgentMentionEvent>;
 

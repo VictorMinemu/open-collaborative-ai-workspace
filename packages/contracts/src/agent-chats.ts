@@ -164,7 +164,7 @@ export type AgentChatListResponse = z.infer<typeof AgentChatListResponse>;
 /**
  * `POST /api/v1/agents/:id/chats`: a chat is created by its first message (UI-SPEC § 5.8: no empty chats), delivered
  * to the agent exactly like a DM message (D-02). The fields of a post without `threadRootId` (agent chats are flat), and
- * strict so a thread reply is refused rather than silently dropped.
+ * strict so a thread reply is refused rather than silently dropped. `fileRef` (07.25 D-30) comes from there too.
  */
 export const CreateAgentChatRequest = z
   .strictObject(PostMessageFields.omit({ threadRootId: true }).shape)

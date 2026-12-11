@@ -6,6 +6,7 @@ import { AiAddressing, AiGeneration } from "./ai-generation";
 import { Attachment, MAX_ATTACHMENTS_PER_MESSAGE } from "./attachments";
 import { ChannelLayout } from "./board";
 import { ClientKind, Id, IsoDateTime, isReservedHandle, MemberKind, PrincipalKind } from "./common";
+import { FileRef, MessageFileRefView } from "./files";
 import { Permission, UnitKind } from "./permissions";
 import { BotTurnActivity } from "./sandbox";
 
@@ -208,6 +209,11 @@ export const Message = z.object({
    * snapshots for a viewer who reads the source; realtime frames carry kind, `refId` and `trigger` only.
    */
   origin: MessageOrigin.nullable().optional(),
+  /**
+   * 07.25 (D-19, D-30): the file this question is about, per viewer, decided by chat/file-refs.ts; never on realtime
+   * frames. `{ readable: false }` when the viewer can't open it (its name never leaks).
+   */
+  fileRef: MessageFileRefView.optional(),
 });
 export type Message = z.infer<typeof Message>;
 
@@ -531,6 +537,11 @@ export const PostMessageFields = z.object({
    * message.
    */
   clientTimeZone: IanaTimeZone.optional(),
+  /**
+   * 07.25 D-30: the file this question is about; the server copies or references it, never the browser. It never
+   * counts as content on its own (`hasMessageContent`): a question about a file still needs its text.
+   */
+  fileRef: FileRef.optional(),
 });
 
 /** A post carries text, or at least one attachment. */
