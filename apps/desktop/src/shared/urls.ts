@@ -64,6 +64,42 @@ export function isAllowedNavigation(target: string, webOrigin: string): boolean 
   return url.origin === new URL(webOrigin).origin;
 }
 
+/**
+ * 07.25 (D-34): the HTML preview route. It is the one URL a subframe of an app window may load outside the web origin:
+ * the API serves it, and on a default install the API origin differs from the web origin.
+ */
+export const PREVIEW_FRAME_PATH = "/api/v1/files/preview";
+
+/** The origins a preview frame may come from; each is `null` when not configured. */
+export interface PreviewFrameOrigins {
+  webOrigin: string | null;
+  apiOrigin: string | null;
+  previewOrigin: string | null;
+}
+
+function originOf(value: string | null): string | null {
+  if (!value) return null;
+  const url = parse(value);
+  if (!url || (url.protocol !== "http:" && url.protocol !== "https:")) return null;
+  return url.origin;
+}
+
+/**
+ * True only for the preview route on a configured origin: http(s), no credentials, an origin equal to the web, API or
+ * preview origin (an unparsable one is ignored), and a path that is exactly `PREVIEW_FRAME_PATH` (D-34 says "starts
+ * with"; the exact match keeps `/api/v1/files/preview-token` and anything below the route out). The token rides in the
+ * query string, which is not checked here.
+ */
+export function isAllowedPreviewFrame(target: string, origins: PreviewFrameOrigins): boolean {
+  const url = parse(target);
+  if (!url) return false;
+  if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+  if (url.username || url.password) return false;
+  if (url.pathname !== PREVIEW_FRAME_PATH) return false;
+  const allowed = [origins.webOrigin, origins.apiOrigin, origins.previewOrigin].map(originOf);
+  return allowed.includes(url.origin);
+}
+
 /** Links we may hand to the OS (default browser): http(s) only, no credentials. */
 export function isSafeExternalUrl(target: string): boolean {
   const url = parse(target);

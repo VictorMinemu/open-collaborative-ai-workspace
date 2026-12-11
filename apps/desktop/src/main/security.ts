@@ -2,6 +2,9 @@
 // the configured web origin, external links only via the OS browser after the http(s) allowlist,
 // and a deny-by-default permission policy. Its one device exception is the microphone for dictation
 // (07.13.1.1.5 D-07): audio only, the web origin only, and only while macOS allows it (media-permission.ts).
+// Its one subframe exception is the HTML preview route (07.25 D-34): an app window may frame exactly
+// `/api/v1/files/preview` on the web, API or preview origin (`isAllowedPreviewFrame`, injected by the main
+// process as `allowSubframe`); that frame gets no permission, because it is not on the web origin.
 
 import {
   type IpcMainInvokeEvent,
@@ -37,9 +40,14 @@ function openExternalSafely(url: string): void {
 
 /**
  * Pin a window's navigation. `allowedOrigin()` is read on every event so a server change applies
- * immediately; `null` means "no remote navigation at all" (local onboarding page).
+ * immediately; `null` means "no remote navigation at all" (local onboarding page). `allowSubframe(url)`
+ * (07.25 D-34) lets a subframe, never the main frame, load one more URL: the HTML preview route.
  */
-export function restrictNavigation(contents: WebContents, allowedOrigin: () => string | null): void {
+export function restrictNavigation(
+  contents: WebContents,
+  allowedOrigin: () => string | null,
+  allowSubframe?: (url: string) => boolean,
+): void {
   const guard = (event: { preventDefault: () => void }, url: string) => {
     const origin = allowedOrigin();
     if (origin && isAllowedNavigation(url, origin)) return;
@@ -52,6 +60,7 @@ export function restrictNavigation(contents: WebContents, allowedOrigin: () => s
     if (event.isMainFrame) return; // covered by will-navigate
     const origin = allowedOrigin();
     if (origin && isAllowedNavigation(event.url, origin)) return;
+    if (allowSubframe?.(event.url)) return;
     event.preventDefault();
   });
   contents.setWindowOpenHandler(({ url }) => {
