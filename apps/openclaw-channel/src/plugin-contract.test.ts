@@ -3019,6 +3019,9 @@ describe("memory files mirror parity (07.2-07: plugin ↔ packages/contracts mem
     // Phase 07.19 (D-09): the HR panel is an Open target in both copies.
     expect([...m.AGENT_CARD_ROUTE_PREFIXES]).toContain("/hr");
     expect([...m.AGENT_CARD_ROUTE_PREFIXES]).toEqual([...cards.AGENT_CARD_ROUTE_PREFIXES]);
+    // Phase 07.26 (D-48, D-56): the agent section is an Open target, and only the profile card writes PROFILE.md.
+    expect([...m.AGENT_CARD_ROUTE_PREFIXES]).toContain("/agent");
+    expect([...m.MEMORY_TOOL_REFUSALS]).toContain("profile_card_only");
     const { MEMORY_FILE_TOOLS } = await import("./memory-files-tool.js");
     expect([...MEMORY_FILE_TOOLS]).toEqual([
       caps.BUILTIN_TOOLS.memoryList,
@@ -3041,6 +3044,23 @@ describe("memory files mirror parity (07.2-07: plugin ↔ packages/contracts mem
       if (a.success && b.success) expect(a.data).toEqual(b.data);
     }
   }
+
+  it("07.26 (D-17): the mirror's read response keeps outsideContent, and the profile_card_only refusal reads as one", async () => {
+    const { channel } = await load();
+    const m = await import("./agent-channel-protocol.js");
+    const file = { path: "imported/chatgpt/2026-12-11/memory.md", version: 2, content: "Imported." };
+    for (const v of [
+      { file: { ...file, outsideContent: true } },
+      { file: { ...file, outsideContent: false } },
+      { file },
+    ]) {
+      expect(channel.AgentChannelMemoryReadResponse?.safeParse(v).success, JSON.stringify(v)).toBe(true);
+      expect(m.AgentChannelMemoryReadResponse.parse(v), JSON.stringify(v)).toEqual(v);
+    }
+    const refused = { refused: "profile_card_only" };
+    expect(channel.AgentChannelMemoryReadResponse?.safeParse(refused).success).toBe(true);
+    expect(m.AgentChannelMemoryReadResponse.parse(refused)).toEqual(refused);
+  });
 
   it("read request and response: the mirror accepts and refuses what the contract does", async () => {
     const { channel } = await load();

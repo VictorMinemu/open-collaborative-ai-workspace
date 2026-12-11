@@ -305,6 +305,8 @@ export const MEMORY_TOOL_REFUSALS = [
   "scope_full",
   "too_large",
   "too_many_pending",
+  // 07.26 (D-56): only the profile card writes the root PROFILE.md.
+  "profile_card_only",
 ] as const;
 export const MemoryToolRefusal = z.enum(MEMORY_TOOL_REFUSALS);
 export type MemoryToolRefusal = z.infer<typeof MemoryToolRefusal>;
@@ -378,7 +380,15 @@ export type AgentChannelMemoryListResponse = z.infer<typeof AgentChannelMemoryLi
 
 export const AgentChannelMemoryReadResponse = z.union([
   MemoryToolRefused,
-  z.object({ file: z.object({ path: z.string(), version: z.number().int(), content: z.string() }) }),
+  z.object({
+    file: z.object({
+      path: z.string(),
+      version: z.number().int(),
+      content: z.string(),
+      /** 07.26 (D-17): the file holds outside content (the route already tainted the turn). Absent = false. */
+      outsideContent: z.boolean().optional(),
+    }),
+  }),
 ]);
 export type AgentChannelMemoryReadResponse = z.infer<typeof AgentChannelMemoryReadResponse>;
 
@@ -1738,6 +1748,8 @@ export const AGENT_CHAT_EMOJI_KEYS = [
   "package",
   "brain",
   "art",
+  // 07.26 (D-52): the import chat's emoji.
+  "inbox",
 ] as const;
 export const AgentChatEmojiKey = z.enum(AGENT_CHAT_EMOJI_KEYS);
 export type AgentChatEmojiKey = z.infer<typeof AgentChatEmojiKey>;
@@ -2975,6 +2987,8 @@ export const AGENT_CARD_ROUTE_PREFIXES = [
   "/approvals",
   // Phase 07.19: the HR panel (`/hr/month`, `/hr/payouts`).
   "/hr",
+  // Phase 07.26 (D-48): the agent section.
+  "/agent",
 ] as const;
 
 /** A C0/C1 control character or DEL. */
