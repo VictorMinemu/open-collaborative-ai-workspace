@@ -776,30 +776,34 @@ describe("editing Saved text and Edit a copy (07.25-26 Task 2)", () => {
 });
 
 describe("the files module mounts its groups (07.25-14 Task 3)", () => {
-  it("the module is registered and its Saved routes answer, while the uploads and copy groups hold no route yet", async () => {
+  it("the module is registered and every group answers: Saved, uploads, copy and preview", async () => {
     expect(s.stack.built.moduleNames).toContain("files");
     expect((await s.sam.request("GET", "/api/v1/me/saved-files")).status).toBe(200);
-    // Plan 28 fills these groups; until then nothing answers on their paths.
-    expect((await s.sam.request("GET", `/api/v1/agents/${novaId}/files/uploads`)).status).toBe(404);
+    // 07.25-28 filled the uploads and copy groups (uploads.int.test.ts, copy-routes.int.test.ts cover them).
+    expect((await s.sam.request("GET", `/api/v1/agents/${novaId}/files/uploads`)).status).toBe(200);
     expect(
       (await s.sam.request("POST", "/api/v1/files/send-to-chat", { conversationId: novaDm })).status,
-    ).toBe(404);
-    // Plan 27 filled the preview group: the mint route exists and validates its body.
+    ).toBe(400);
+    // 07.25-27 filled the preview group: the mint route exists and validates its body (preview.int.test.ts).
     expect((await s.sam.request("POST", "/api/v1/files/preview-token", {})).status).toBe(400);
   });
 
-  it("each empty group's registrar takes (app, ctx: FilesRouteCtx) and registers nothing yet", async () => {
+  it("the uploads and copy registrars take (app, ctx: FilesRouteCtx) and register exactly their routes", async () => {
     const app: App = Fastify().withTypeProvider<ZodTypeProvider>();
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
     const routes: string[] = [];
     app.addHook("onRoute", (r) => {
-      routes.push(`${String(r.method)} ${r.url}`);
+      // Fastify adds a HEAD twin to every GET.
+      if (r.method !== "HEAD") routes.push(`${String(r.method)} ${r.url}`);
     });
-    const ctx = {} as FilesRouteCtx; // the empty groups read nothing from it
+    // Registering reads only the identity guard; nothing is called until a request arrives.
+    const ctx = { core: { identity: { requireUser: async () => {} } } } as unknown as FilesRouteCtx;
     for (const register of [registerUploadsRoutes, registerCopyRoutes]) {
       register(app, ctx);
     }
     await app.ready();
-    expect(routes).toEqual([]);
+    expect(routes).toEqual(["GET /agents/:id/files/uploads", "POST /files/send-to-chat"]);
     await app.close();
   });
 });
