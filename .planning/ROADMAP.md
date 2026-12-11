@@ -2302,11 +2302,51 @@ Plans:
 **Goal:** Each personal agent gets a **Files** entry in the Agent section that shows three roots side by side, each keeping the rules it already has: **Memory** (ADR-0023 scopes, proposals for shared scopes), **Sandbox** (the bot's own sandbox, for the people who manage it, ADR-0029/0043) and **Uploads** (the files in the person's chats with that agent, plus the person's own **Saved** files). A bot can hand the person a file as a normal attachment with a preview and "Save to Files". Text files open in the memory editor's engine (version conflicts, secret warning) wherever they live; Markdown renders with the shared `<Markdown>`; HTML previews in a sandboxed, network-less frame with an opaque origin and "View code"; PDFs open in a self-hosted pdf.js viewer with pages, zoom and search; images open in the existing viewer. With a file open, the composer asks the agent about that file, and every file everywhere has the same action menu (download, open in panel or window, rename, move, delete, ask about this, save to memory, send to a chat) navigable with the arrow keys. Wave 1, group 3 of the "Agentes OCW" report (C1–C7, C11, C12); context in `07.25-CONTEXT.md`.
 **Requirements**: AGS3-01, AGS3-02, AGS3-03, AGS3-04, AGS3-05, AGS3-06, AGS3-07, AGS3-08
 **Depends on:** Phase 07.24
-**Plans:** TBD (planning)
+**Plans:** 41 plans (6 waves; the group stops for the owner's review after plan 41, nothing merged)
 
 Plans:
 
-- [ ] TBD
+- [ ] 07.25-01-PLAN.md — W1: contracts: file refs, viewer kinds, Saved files, preview, ask, `ocw_file_send`, events
+- [ ] 07.25-02-PLAN.md — W1: the one migration [BLOCKING] (Saved files, message file refs, copies, sweep, purge, RLS)
+- [ ] 07.25-03-PLAN.md — W1: artifact + chat owner reads (`storage.copy`, attachment link, conversation list, agent conversation ids)
+- [ ] 07.25-04-PLAN.md — W1: sandboxd + `ocw-files` helper (`sha`, `mv`, conditional write)
+- [ ] 07.25-05-PLAN.md — W1: the person sandbox reader (`personFiles`)
+- [ ] 07.25-06-PLAN.md — W1: env, health, preview-host guard, Caddy objects headers, INSTALL
+- [ ] 07.25-07-PLAN.md — W1: pdf.js pinned install, self-hosted assets, core viewer (T-0725-SC)
+- [ ] 07.25-08-PLAN.md — W1: `TextFileEditor` extraction (memory unchanged)
+- [ ] 07.25-09-PLAN.md — W1: viewer bodies (Markdown, code, image, no preview) + lightbox for any images
+- [ ] 07.25-10-PLAN.md — W1: `HtmlPreview` + web `frame-src` (`proxy.ts`)
+- [ ] 07.25-11-PLAN.md — W1: web pure model (`fileActions`, `askTarget`, refs/routes, dock `file`, file window, keys)
+- [ ] 07.25-12-PLAN.md — W1: dialogs (Rename, Move, Delete, Save to memory, Send to a chat) + composer handoff
+- [ ] 07.25-13-PLAN.md — W1: desktop preview subframe allowlist, `openFileWindow` IPC, preview origin
+- [ ] 07.25-14-PLAN.md — W2: TRACER save an attachment → Saved list; files module, ref resolver, chat seam
+- [ ] 07.25-15-PLAN.md — W2: sandbox people's routes (version, conditional write, move, secret warning)
+- [ ] 07.25-16-PLAN.md — W2: TRACER `ocw_file_send` in the Agent Channel API
+- [ ] 07.25-17-PLAN.md — W2: copies into conversations, renditions for bot images, sweep of unsent copies
+- [ ] 07.25-18-PLAN.md — W2: plugin `ocw_file_send`, mirror, guard, the "asking about" block
+- [ ] 07.25-19-PLAN.md — W2: e2e harness (beacon, hostile/chart HTML, PDF fixtures, fake-cell directives, helpers)
+- [ ] 07.25-20-PLAN.md — W2: `FileViewer` shell and `FileViewerDialog`
+- [ ] 07.25-21-PLAN.md — W2: sources, read hooks, text adapters (sandbox, Saved, Edit a copy)
+- [ ] 07.25-22-PLAN.md — W2: `FileActionMenu`, runner, mutations, viewer request store
+- [ ] 07.25-23-PLAN.md — W2: `FilesTree`, phone levels, name search
+- [ ] 07.25-24-PLAN.md — W2: Ask about this file composer + `FileRefChip`
+- [ ] 07.25-25-PLAN.md — W2: `PdfViewer` complete (toolbar, pages, zoom, keyboard, states)
+- [ ] 07.25-26-PLAN.md — W3: Saved files complete (edit, conflicts, secrets, Edit a copy, delete, purge on deactivation)
+- [ ] 07.25-27-PLAN.md — W3: TRACER HTML preview token + route, hardened
+- [ ] 07.25-28-PLAN.md — W3: uploads listing + Send to a chat
+- [ ] 07.25-29-PLAN.md — W3: TRACER ask about a file → reference → decided tool
+- [ ] 07.25-30-PLAN.md — W3: WEB TRACER Files entry and Files page
+- [ ] 07.25-31-PLAN.md — W3: WEB TRACER chat attachments in the shared viewer (PDF with search), bot files
+- [ ] 07.25-32-PLAN.md — W3: dock `file` item and the file window
+- [ ] 07.25-33-PLAN.md — W3: Sandbox tab on the shared viewer and menu
+- [ ] 07.25-34-PLAN.md — W3: `/memory` menus adopt `FileActionMenu` (D-43)
+- [ ] 07.25-35-PLAN.md — W4: e2e `files.spec` (13 `0725-*` names)
+- [ ] 07.25-36-PLAN.md — W4: e2e `file-viewers.spec` (15 `0725-*` names)
+- [ ] 07.25-37-PLAN.md — W4: e2e `html-preview-isolation.spec` (probe table, 2 `0725-*` names)
+- [ ] 07.25-38-PLAN.md — W4: e2e `file-actions.spec` (12 `0725-*` names)
+- [ ] 07.25-39-PLAN.md — W5: regression A (memory, editor, sandbox, attachments, bot files)
+- [ ] 07.25-40-PLAN.md — W5: regression B (dock/window, agent section, approvals/notices/scheduled, chats)
+- [ ] 07.25-41-PLAN.md — W6: ADR-0061, AGENTS.md row, STATUS, CODEOWNERS, deferred items, local gate, then STOP for the owner's review
 
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
 
