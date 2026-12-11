@@ -194,7 +194,7 @@ function sandboxStatus(files: boolean): SandboxStatusView {
   return {
     agentId: NOVA,
     state: "running",
-    runtime: "runc",
+    runtime: "gvisor",
     lastActiveAt: MODIFIED,
     diskBytes: 0,
     diskQuotaBytes: 1,
@@ -205,7 +205,7 @@ function sandboxStatus(files: boolean): SandboxStatusView {
     teamBot: false,
     stopReason: null,
     viewerCan: { files, control: files },
-  } as SandboxStatusView;
+  };
 }
 
 function memoryFile(over: Partial<MemoryFile> = {}): MemoryFile {
@@ -244,7 +244,7 @@ function client(): QueryClient {
   return qc;
 }
 
-function failWith(qc: QueryClient, queryKey: readonly unknown[], error: unknown) {
+function failWith(qc: QueryClient, queryKey: readonly unknown[], error: Error) {
   qc.getQueryCache()
     .build(qc, { queryKey: [...queryKey] })
     .setState({ status: "error", error, fetchStatus: "idle", data: undefined });

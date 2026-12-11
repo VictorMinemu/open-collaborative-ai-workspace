@@ -258,7 +258,7 @@ export function sandboxAdapter({
  * The current text of a Saved file with its version. The row is read first, then its bytes: bytes newer than the
  * version only cost a conflict on save, never a silent overwrite of a version nobody saw.
  */
-async function readSaved(queryClient: QueryClient, savedFileId: string) {
+export async function readSavedText(queryClient: QueryClient, savedFileId: string) {
   const row = await fetchSavedFile(queryClient, savedFileId);
   const text = await decodeText(await fetchLinkedBytes(`/api/v1/me/saved-files/${enc(savedFileId)}/link`));
   return { text, version: row.version };
@@ -282,7 +282,7 @@ export function savedAdapter({
     words: SAVED_WORDS,
     async read() {
       try {
-        return await readSaved(queryClient, savedFileId);
+        return await readSavedText(queryClient, savedFileId);
       } catch (err) {
         throw toSaveError(err, ctx);
       }
