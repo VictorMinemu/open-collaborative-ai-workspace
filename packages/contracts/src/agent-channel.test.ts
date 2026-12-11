@@ -6,6 +6,7 @@ import {
   AgentChannelAttachmentRead,
   AgentChannelAttachmentReadResponse,
   AgentChannelEventTypes,
+  AgentChannelMemoryReadResponse,
   AgentChannelPoolHealthReport,
   AgentChannelRuntimeHealReport,
   AgentChannelTyping,
@@ -22,6 +23,7 @@ import {
   CellAuthProfileReport,
   CellOAuthHealth,
   CellOAuthRefreshCode,
+  MemoryToolRefusal,
   MentionModel,
   POOL_LIMITS,
   poolProfileId,
@@ -622,5 +624,27 @@ describe("the file a question is about on a mention (07.25 D-20)", () => {
     const parsed = AgentMentionEvent.parse(mention);
     expect(parsed).toEqual(mention);
     expect("aboutFile" in parsed).toBe(false);
+  });
+});
+
+describe("07.26 memory tools: the profile card and outside content (D-17, D-56)", () => {
+  it("MemoryToolRefusal includes profile_card_only; a read answer with outsideContent true parses and one without it still parses", () => {
+    expect(MemoryToolRefusal.options).toContain("profile_card_only");
+    expect(MemoryToolRefusal.options.at(-1)).toBe("profile_card_only");
+    const file = {
+      path: "imported/chatgpt/2026-12-11/memory.md",
+      version: 2,
+      content: "Imported from ChatGPT.",
+    };
+    expect(AgentChannelMemoryReadResponse.parse({ file: { ...file, outsideContent: true } })).toEqual({
+      file: { ...file, outsideContent: true },
+    });
+    expect(AgentChannelMemoryReadResponse.parse({ file })).toEqual({ file });
+    expect(AgentChannelMemoryReadResponse.parse({ refused: "profile_card_only" })).toEqual({
+      refused: "profile_card_only",
+    });
+    expect(
+      AgentChannelMemoryReadResponse.safeParse({ file: { ...file, outsideContent: "yes" } }).success,
+    ).toBe(false);
   });
 });

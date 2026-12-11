@@ -2945,6 +2945,9 @@ describe("memory files mirror parity (07.2-07: plugin ↔ packages/contracts mem
     caps: (await import(contracts("bot-capabilities.ts"))) as {
       TurnMemoryFile: Schema;
       TurnContext: Schema;
+      TurnOnboardingBlock: Schema;
+      TurnSkillSummary: Schema;
+      TurnImportReview: Schema;
       BUILTIN_TOOLS: Record<string, string>;
     },
     cards: (await import(contracts("agent-cards.ts"))) as { AGENT_CARD_ROUTE_PREFIXES: readonly string[] },
@@ -3016,6 +3019,9 @@ describe("memory files mirror parity (07.2-07: plugin ↔ packages/contracts mem
     // Phase 07.19 (D-09): the HR panel is an Open target in both copies.
     expect([...m.AGENT_CARD_ROUTE_PREFIXES]).toContain("/hr");
     expect([...m.AGENT_CARD_ROUTE_PREFIXES]).toEqual([...cards.AGENT_CARD_ROUTE_PREFIXES]);
+    // Phase 07.26 (D-48, D-56): the agent section is an Open target, and only the profile card writes PROFILE.md.
+    expect([...m.AGENT_CARD_ROUTE_PREFIXES]).toContain("/agent");
+    expect([...m.MEMORY_TOOL_REFUSALS]).toContain("profile_card_only");
     const { MEMORY_FILE_TOOLS } = await import("./memory-files-tool.js");
     expect([...MEMORY_FILE_TOOLS]).toEqual([
       caps.BUILTIN_TOOLS.memoryList,
@@ -3038,6 +3044,23 @@ describe("memory files mirror parity (07.2-07: plugin ↔ packages/contracts mem
       if (a.success && b.success) expect(a.data).toEqual(b.data);
     }
   }
+
+  it("07.26 (D-17): the mirror's read response keeps outsideContent, and the profile_card_only refusal reads as one", async () => {
+    const { channel } = await load();
+    const m = await import("./agent-channel-protocol.js");
+    const file = { path: "imported/chatgpt/2026-12-11/memory.md", version: 2, content: "Imported." };
+    for (const v of [
+      { file: { ...file, outsideContent: true } },
+      { file: { ...file, outsideContent: false } },
+      { file },
+    ]) {
+      expect(channel.AgentChannelMemoryReadResponse?.safeParse(v).success, JSON.stringify(v)).toBe(true);
+      expect(m.AgentChannelMemoryReadResponse.parse(v), JSON.stringify(v)).toEqual(v);
+    }
+    const refused = { refused: "profile_card_only" };
+    expect(channel.AgentChannelMemoryReadResponse?.safeParse(refused).success).toBe(true);
+    expect(m.AgentChannelMemoryReadResponse.parse(refused)).toEqual(refused);
+  });
 
   it("read request and response: the mirror accepts and refuses what the contract does", async () => {
     const { channel } = await load();
@@ -3191,14 +3214,111 @@ describe("memory files mirror parity (07.2-07: plugin ↔ packages/contracts mem
     };
     expect(caps.TurnContext.safeParse({ ...turn, memoryFiles: [file] }).success).toBe(true);
     expect(m.TurnContext.parse({ ...turn, memoryFiles: [file] }).memoryFiles).toEqual([file]);
-    // The contract refuses a third file or a bad one; the mirror drops the list and keeps the turn.
-    for (const bad of [[file, file, file], [{ ...file, scopeKind: "team" }], "nope"]) {
+    // The contract refuses a fourth file (07.26 D-53: three since PROFILE.md) or a bad one; the mirror drops the list
+    // and keeps the turn.
+    for (const bad of [[file, file, file, file], [{ ...file, scopeKind: "team" }], "nope"]) {
       expect(caps.TurnContext.safeParse({ ...turn, memoryFiles: bad }).success).toBe(false);
       const parsed = m.TurnContext.safeParse({ ...turn, memoryFiles: bad });
       expect(parsed.success).toBe(true);
       expect(parsed.data?.memoryFiles).toBeUndefined();
     }
     expect(m.TurnContext.parse(turn).memoryFiles).toBeUndefined();
+  });
+
+  it("the mirror's TurnContext accepts three memory files and the three 07.26 blocks (D-03, D-18, D-22, D-53)", async () => {
+    const { caps } = await load();
+    const m = await import("./agent-channel-protocol.js");
+    const file = {
+      scopeKind: "personal",
+      scopeId: S,
+      path: "PROFILE.md",
+      version: 2,
+      content: "## Who you are\nAna.\n",
+      truncated: false,
+    };
+    await expectSameVerdicts(m.TurnMemoryFile, caps.TurnMemoryFile, [
+      file,
+      { ...file, role: "profile" },
+      { ...file, role: "notes" },
+      { ...file, role: null },
+    ]);
+    const personContext = {
+      displayName: "Ana Pérez",
+      timeZone: "Europe/Madrid",
+      orgRole: "lead",
+      units: [{ name: "Sales", role: "lead", leads: ["Ana Pérez"] }],
+      workZoneProjects: ["Website"],
+      connectorsConnected: [],
+      connectorsAvailable: ["Holded"],
+      agentName: "Ana's assistant",
+      locale: null,
+      currentProfile: "## Goals\nClose Q4.\n",
+      importPath: "/agent/import",
+    };
+    const projects = Array.from({ length: 20 }, (_, i) => `${i}`.padEnd(200, "p"));
+    const onboarding = {
+      skill: { name: "onboarding", version: "b".repeat(64), text: "# Onboarding" },
+      personContext,
+    };
+    await expectSameVerdicts(m.TurnOnboardingBlock, caps.TurnOnboardingBlock, [
+      onboarding,
+      { ...onboarding, skill: { ...onboarding.skill, text: "x".repeat(32_768) } },
+      { ...onboarding, skill: { ...onboarding.skill, text: "x".repeat(32_769) } },
+      { ...onboarding, skill: { ...onboarding.skill, text: "é".repeat(16_385) } },
+      { ...onboarding, skill: { ...onboarding.skill, version: "B".repeat(64) } },
+      { ...onboarding, skill: { ...onboarding.skill, name: "About" } },
+      { ...onboarding, personContext: { ...personContext, email: "ana@example.com" } },
+      { ...onboarding, personContext: { ...personContext, orgRole: "owner" } },
+      { ...onboarding, personContext: { ...personContext, importPath: "/settings" } },
+      { ...onboarding, personContext: { ...personContext, currentProfile: "x".repeat(4_097) } },
+      {
+        ...onboarding,
+        personContext: { ...personContext, workZoneProjects: projects, currentProfile: "x".repeat(4_000) },
+      },
+      { ...onboarding, extra: 1 },
+    ]);
+    await expectSameVerdicts(m.TurnSkillSummary, caps.TurnSkillSummary, [
+      { name: "about-ocw", description: "What OCW is." },
+      { name: "about-ocw", description: "x".repeat(301) },
+      { name: "../x", description: "d" },
+      { name: "about-ocw", description: "" },
+      { name: "about-ocw", description: "d", file: "x.md" },
+    ]);
+    const review = {
+      importId: S,
+      sourceLabel: "ChatGPT",
+      files: [{ path: "imported/chatgpt/2026-12-11/memory.md" }],
+    };
+    await expectSameVerdicts(m.TurnImportReview, caps.TurnImportReview, [
+      review,
+      { ...review, files: [] },
+      { ...review, files: [{ path: "/abs/x.md" }] },
+      { ...review, files: [{ path: "a/../b.md" }] },
+      { ...review, sourceLabel: "x".repeat(41) },
+      { ...review, files: Array.from({ length: 301 }, (_, i) => ({ path: `f${i}.md` })) },
+    ]);
+    const turn = { tools: [], toolFlags: {}, memory: [], now: null, maxToolCalls: 8, maxWebCalls: 5 };
+    const skills = [{ name: "about-ocw", description: "What OCW is." }];
+    const full = { ...turn, memoryFiles: [file, file, file], onboarding, skills, importReview: review };
+    expect(caps.TurnContext.safeParse(full).success).toBe(true);
+    const kept = m.TurnContext.parse(full);
+    expect(kept.memoryFiles).toEqual([file, file, file]);
+    expect(kept.onboarding).toEqual(onboarding);
+    expect(kept.skills).toEqual(skills);
+    expect(kept.importReview).toEqual(review);
+    // An invalid block is refused by the contract; the mirror drops that block only and keeps the turn.
+    const tooMany = Array.from({ length: 21 }, (_, i) => ({ name: `s-${i}`, description: "d" }));
+    for (const [key, bad] of [
+      ["onboarding", { ...onboarding, skill: { ...onboarding.skill, version: "x" } }],
+      ["skills", tooMany],
+      ["importReview", { ...review, files: [{ path: "../x.md" }] }],
+    ] as const) {
+      expect(caps.TurnContext.safeParse({ ...turn, [key]: bad }).success, key).toBe(false);
+      const parsed = m.TurnContext.safeParse({ ...turn, memoryFiles: [file], [key]: bad });
+      expect(parsed.success, key).toBe(true);
+      expect((parsed.data as Record<string, unknown>)[key], key).toBeUndefined();
+      expect(parsed.data?.memoryFiles, key).toEqual([file]);
+    }
   });
 });
 
@@ -4735,6 +4855,11 @@ describe("07.17.1.1.2 tasks", () => {
     const m = await import("./agent-channel-protocol.js");
     expect([...m.AGENT_CARD_KINDS]).toEqual([...cards.AgentCardKind.options]);
     expect(m.AGENT_CARD_KINDS).toContain("task");
+    // 07.26 (D-34, D-55): the profile and connector cards are platform-owned, never postable.
+    for (const kind of ["profile", "connector_offer", "connector_setup"]) {
+      expect(m.AGENT_CARD_KINDS as readonly string[], kind).toContain(kind);
+      expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[], kind).not.toContain(kind);
+    }
     expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("task");
     expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("browser");
     // Phase 07.19 (D-39): the HR pay-run card is platform-owned too.

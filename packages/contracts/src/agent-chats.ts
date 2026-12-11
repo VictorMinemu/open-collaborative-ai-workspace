@@ -41,8 +41,9 @@ export const AGENT_CHAT_SNIPPET_MAX = 400;
 // ---------------------------------------------------------------- emoji (D-04, UI-SPEC § 6, R10)
 
 /**
- * The closed list of chat emoji, in display order (6 per row). Chats store the key; the titler answers with a key. Every
- * glyph is one code point with default emoji presentation (no variation selector), so it renders the same everywhere.
+ * The closed list of chat emoji: 25 keys in display order (6 per row; 07.26's `inbox` starts a fifth row). Chats store
+ * the key; the titler answers with a key (never `inbox`). Every glyph is one code point with default emoji presentation
+ * (no variation selector), so it renders the same everywhere.
  */
 export const AGENT_CHAT_EMOJI = [
   { key: "chat", glyph: "💬", label: "Chat" },
@@ -69,6 +70,8 @@ export const AGENT_CHAT_EMOJI = [
   { key: "package", glyph: "📦", label: "Package" },
   { key: "brain", glyph: "🧠", label: "Brain" },
   { key: "art", glyph: "🎨", label: "Palette" },
+  // 07.26 (D-52): the import chat's emoji, last; the titler never offers it.
+  { key: "inbox", glyph: "📥", label: "Inbox" },
 ] as const;
 
 type EmojiKey = (typeof AGENT_CHAT_EMOJI)[number]["key"];
@@ -88,7 +91,7 @@ export function agentChatEmojiGlyph(key: string): string {
  * The emoji a chat gets when nobody chose one (R10): by what opened it. `human` = a person-started chat before the
  * titler answers, `dm` = the agent's first chat (its DM), `automation` = a scheduled run, `task` = a long task (ADR-0042),
  * `work_session` = a Work Zone wake-up, `notice` = a platform notice, `chat_open` = the agent opened it without naming
- * one.
+ * one, `import` = an assistant import's chat (07.26 D-52).
  */
 export const ORIGIN_DEFAULT_EMOJI = {
   human: "chat",
@@ -98,6 +101,7 @@ export const ORIGIN_DEFAULT_EMOJI = {
   work_session: "laptop",
   notice: "bell",
   chat_open: "sparkles",
+  import: "inbox",
 } as const satisfies Record<string, AgentChatEmojiKey>;
 
 // ---------------------------------------------------------------- chats (R3, D-04, D-05)
@@ -114,7 +118,14 @@ export type AgentChatTitleSource = z.infer<typeof AgentChatTitleSource>;
  * What opened a chat: `human` (the owner's "New chat"), `dm` (the agent's original DM, shown as its first chat),
  * `chat_open` (the agent, D-03) or `automation` (a personal automation delivering "a new chat each run", D-15).
  */
-export const AgentChatOriginKind = z.enum(["human", "dm", "chat_open", "automation"]);
+export const AgentChatOriginKind = z.enum([
+  "human",
+  "dm",
+  "chat_open",
+  "automation",
+  // 07.26 (D-52): an assistant import's chat (ref = the import id); the chat is created tainted.
+  "import",
+]);
 export type AgentChatOriginKind = z.infer<typeof AgentChatOriginKind>;
 
 /** One row of the chat list, with all its state (R3); the viewer is always the chat's owner. */

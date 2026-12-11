@@ -1225,6 +1225,8 @@ export const MemoryToolRefusal = z.enum([
   "scope_full",
   "too_large",
   "too_many_pending",
+  // 07.26 (D-56): the agent never writes (or renames onto) the root PROFILE.md; only the profile card does.
+  "profile_card_only",
 ]);
 export type MemoryToolRefusal = z.infer<typeof MemoryToolRefusal>;
 
@@ -1258,7 +1260,13 @@ export type AgentChannelMemoryRead = z.infer<typeof AgentChannelMemoryRead>;
 export const AgentChannelMemoryReadResponse = z.union([
   MemoryToolRefused,
   z.object({
-    file: z.object({ path: MemoryPath, version: z.number().int().positive(), content: z.string() }),
+    file: z.object({
+      path: MemoryPath,
+      version: z.number().int().positive(),
+      content: z.string(),
+      /** 07.26 (D-17): the file holds outside content; the route taints the turn when true. Absent = false. */
+      outsideContent: z.boolean().optional(),
+    }),
   }),
 ]);
 export type AgentChannelMemoryReadResponse = z.infer<typeof AgentChannelMemoryReadResponse>;

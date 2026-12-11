@@ -10,6 +10,7 @@ import {
   ASK_TOOL_DESCRIPTION,
   ATTACHMENT_READ_FLAGS,
   ATTACHMENT_READ_LIMITS,
+  BOOTSTRAP_TOOL_NAMES,
   BOT_CONVERSATION_LIMITS,
   BotCapabilities,
   BotCapabilityView,
@@ -23,6 +24,7 @@ import {
   CHAT_OPEN_FLAGS,
   CHAT_OPEN_TOOL_DESCRIPTION,
   CONFINED_TOOL_FLAGS,
+  CONNECTOR_FIND_FLAGS,
   CONVERSATION_OPEN_FLAGS,
   DANGEROUS_TOOL_NAMES,
   DEFAULT_BOT_POLICY,
@@ -37,12 +39,14 @@ import {
   NOTICE_FLAGS,
   NOTICE_TOOL_DESCRIPTION,
   openClawToolCount,
+  PROFILE_PROPOSE_FLAGS,
   REMINDER_CANCEL_FLAGS,
   REMINDER_CREATE_FLAGS,
   REMINDER_LIST_FLAGS,
   REMINDER_TOOL_DESCRIPTIONS,
   SANDBOX_REFUSED_TOOL_NAMES,
   SANDBOX_TOOL_NAMES,
+  SKILL_READ_FLAGS,
   TASK_TOOL_FLAGS,
   TASK_TOOL_NAMES,
   ToolPattern,
@@ -53,6 +57,11 @@ import {
   TURN_TOOLS_MAX,
   TurnAttachment,
   TurnContext,
+  TurnImportReview,
+  TurnMemoryFile,
+  TurnOnboardingBlock,
+  TurnPersonContext,
+  TurnSkillSummary,
   UpdateBotCapabilitiesRequest,
   UpdateBotPolicyRequest,
   WORK_SESSION_FILE_TOOL_FLAGS,
@@ -385,7 +394,8 @@ describe("agent channel additions are backward compatible", () => {
 
   it("a turn's catalog tools leave room for every turn-scoped platform tool (TURN_PLATFORM_RESERVE)", () => {
     // Sandbox, browser, Work Zone sessions and long tasks, plus the attachment read, the consult and the conversation
-    // open, plus the 07.24 question, notice and reminder tools, plus 07.25's ocw_file_send (D-46).
+    // open, plus the 07.24 question, notice and reminder tools, plus 07.25's ocw_file_send (D-46), plus 07.26's
+    // ocw_profile_propose, ocw_skill_read and ocw_connector_find (D-36).
     expect(TURN_PLATFORM_RESERVE).toBe(
       SANDBOX_TOOL_NAMES.length +
         BROWSER_TOOL_NAMES.length +
@@ -393,11 +403,12 @@ describe("agent channel additions are backward compatible", () => {
         TASK_TOOL_NAMES.length +
         3 +
         ASK_NOTICE_REMINDER_TOOL_NAMES.length +
-        1,
+        1 +
+        BOOTSTRAP_TOOL_NAMES.length,
     );
-    expect(TURN_PLATFORM_RESERVE).toBe(33);
+    expect(TURN_PLATFORM_RESERVE).toBe(36);
     expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - TURN_PLATFORM_RESERVE);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(95);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(92);
   });
 
   it("cell agents default to no tools and the snapshot to DuckDuckGo", () => {
@@ -1045,9 +1056,9 @@ describe("the chat open tool (07.23 D-03, D-12)", () => {
     expect(CHAT_OPEN_TOOL_DESCRIPTION).not.toMatch(/[{}]/);
   });
 
-  it("takes no reserved slot of its own: only the five 07.24 tools and 07.25's ocw_file_send grew the reserve since", () => {
-    expect(TURN_PLATFORM_RESERVE).toBe(28 + ASK_NOTICE_REMINDER_TOOL_NAMES.length);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(100 - ASK_NOTICE_REMINDER_TOOL_NAMES.length);
+  it("takes no reserved slot of its own: only the five 07.24 tools, 07.25's ocw_file_send and 07.26's three tools grew the reserve since", () => {
+    expect(TURN_PLATFORM_RESERVE).toBe(31 + ASK_NOTICE_REMINDER_TOOL_NAMES.length);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(97 - ASK_NOTICE_REMINDER_TOOL_NAMES.length);
   });
 
   it("a turn can offer it with its flags", () => {
@@ -1087,8 +1098,8 @@ describe("the question, notice and reminder tools (07.24 D-10, D-19, D-31)", () 
 
   it("TURN_PLATFORM_RESERVE grows by 5 and the offered list never exceeds TURN_TOOLS_MAX", () => {
     expect(ASK_NOTICE_REMINDER_TOOL_NAMES).toHaveLength(5);
-    // 33 since 07.25 (D-46): ocw_file_send keeps its own slot.
-    expect(TURN_PLATFORM_RESERVE).toBe(33);
+    // 36 since 07.26 (D-36): ocw_profile_propose, ocw_skill_read and ocw_connector_find keep their own slots.
+    expect(TURN_PLATFORM_RESERVE).toBe(36);
     expect(TURN_PLATFORM_RESERVE + TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX);
     expect(TURN_CATALOG_TOOLS_MAX).toBeGreaterThan(0);
   });
@@ -1336,9 +1347,9 @@ describe("07.19 hr: the fourteen HR agent tools (D-30, PD-19; 07.20 D-32; 07.21 
     }
   });
 
-  it("take no reserved slot of their own: only the five 07.24 tools and 07.25's ocw_file_send grew the reserve since", () => {
-    expect(TURN_PLATFORM_RESERVE).toBe(28 + ASK_NOTICE_REMINDER_TOOL_NAMES.length);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(100 - ASK_NOTICE_REMINDER_TOOL_NAMES.length);
+  it("take no reserved slot of their own: only the five 07.24 tools, 07.25's ocw_file_send and 07.26's three tools grew the reserve since", () => {
+    expect(TURN_PLATFORM_RESERVE).toBe(31 + ASK_NOTICE_REMINDER_TOOL_NAMES.length);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(97 - ASK_NOTICE_REMINDER_TOOL_NAMES.length);
   });
 });
 
@@ -1364,8 +1375,156 @@ describe("ocw_file_send (07.25 D-06, D-46)", () => {
   });
 
   it("the reserve grows by one", () => {
-    expect(TURN_PLATFORM_RESERVE).toBe(33);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(95);
+    // 36 since 07.26 (D-36).
+    expect(TURN_PLATFORM_RESERVE).toBe(36);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(92);
     expect(TURN_PLATFORM_RESERVE + TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX);
+  });
+});
+
+describe("07.26 bootstrap tools and turn blocks (D-22, D-36, D-53)", () => {
+  it("the reserve counts the three 07.26 tools: TURN_CATALOG_TOOLS_MAX drops by exactly 3", () => {
+    expect(TURN_PLATFORM_RESERVE).toBe(36);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(92);
+    expect(BUILTIN_TOOLS.profilePropose).toBe("ocw_profile_propose");
+    expect(BUILTIN_TOOLS.skillRead).toBe("ocw_skill_read");
+    expect(BUILTIN_TOOLS.connectorFind).toBe("ocw_connector_find");
+    expect([...BOOTSTRAP_TOOL_NAMES]).toEqual([
+      "ocw_profile_propose",
+      "ocw_skill_read",
+      "ocw_connector_find",
+    ]);
+    const names = Object.values(BUILTIN_TOOLS) as string[];
+    for (const name of BOOTSTRAP_TOOL_NAMES) {
+      expect(
+        names.filter((n) => n === name),
+        name,
+      ).toHaveLength(1);
+      expect(isDangerousToolName(name), name).toBe(false);
+      expect(isDangerousToolName(name, "sandbox"), name).toBe(false);
+      expect(isApprovableTool(name), name).toBe(false);
+      expect(ToolPattern.safeParse(name).success, name).toBe(false);
+    }
+  });
+
+  it("PROFILE_PROPOSE_FLAGS and CONNECTOR_FIND_FLAGS equal FILE_SEND_FLAGS; SKILL_READ_FLAGS is { untrustedOutput: false, sideEffecting: false }", () => {
+    expect(PROFILE_PROPOSE_FLAGS).toEqual(FILE_SEND_FLAGS);
+    expect(CONNECTOR_FIND_FLAGS).toEqual(FILE_SEND_FLAGS);
+    expect(SKILL_READ_FLAGS).toEqual({ untrustedOutput: false, sideEffecting: false });
+  });
+
+  const file = {
+    scopeKind: "personal",
+    scopeId: ID,
+    path: "PROFILE.md",
+    version: 2,
+    content: "## Who you are\nAna, sales lead.\n",
+    truncated: false,
+  };
+
+  it("a turn context with four memory files is refused and three pass", () => {
+    expect(TurnContext.safeParse({ ...turn, memoryFiles: [file, file, file] }).success).toBe(true);
+    expect(TurnContext.safeParse({ ...turn, memoryFiles: [file, file, file, file] }).success).toBe(false);
+    expect(TurnMemoryFile.parse({ ...file, role: "profile" }).role).toBe("profile");
+    expect(TurnMemoryFile.parse(file).role).toBeUndefined();
+    expect(TurnMemoryFile.safeParse({ ...file, role: "notes" }).success).toBe(false);
+  });
+
+  const personContext = {
+    displayName: "Ana Pérez",
+    timeZone: "Europe/Madrid",
+    orgRole: "standard",
+    units: [{ name: "Sales", role: "member", leads: ["Luis Gómez"] }],
+    workZoneProjects: ["Website"],
+    connectorsConnected: ["Holded"],
+    connectorsAvailable: ["Holded", "Linear"],
+    agentName: "Ana's assistant",
+    locale: "es-ES",
+    currentProfile: null,
+    importPath: "/agent/import",
+  };
+  const HASH = "a".repeat(64);
+  const block = (text: string, ctx: unknown = personContext) => ({
+    skill: { name: "onboarding", version: HASH, text },
+    personContext: ctx,
+  });
+
+  it("an onboarding block whose skill text exceeds 32 KiB or whose person context exceeds 8 KiB is refused", () => {
+    expect(TurnOnboardingBlock.safeParse(block("x".repeat(32_768))).success).toBe(true);
+    expect(TurnOnboardingBlock.safeParse(block("x".repeat(32_769))).success).toBe(false);
+    // 16,385 two-byte characters are 32,770 UTF-8 bytes: the cap counts bytes, not characters.
+    expect(TurnOnboardingBlock.safeParse(block("é".repeat(16_385))).success).toBe(false);
+    expect(TurnPersonContext.safeParse(personContext).success).toBe(true);
+    // A person context whose JSON is exactly 8,193 bytes, every field within its own cap.
+    const projects = Array.from({ length: 20 }, (_, i) => `${i}`.padEnd(200, "p"));
+    const base = JSON.stringify({ ...personContext, workZoneProjects: projects, currentProfile: "" });
+    const big = {
+      ...personContext,
+      workZoneProjects: projects,
+      currentProfile: "x".repeat(8_193 - new TextEncoder().encode(base).length),
+    };
+    expect(big.currentProfile.length).toBeLessThanOrEqual(4_096);
+    expect(new TextEncoder().encode(JSON.stringify(big)).length).toBe(8_193);
+    expect(TurnPersonContext.safeParse(big).success).toBe(false);
+    expect(TurnOnboardingBlock.safeParse(block("hi", big)).success).toBe(false);
+    const fits = { ...big, currentProfile: big.currentProfile.slice(1) };
+    expect(TurnPersonContext.safeParse(fits).success).toBe(true);
+    // Closed: no field beyond D-04's (no HR, contact or id data can ride it).
+    expect(TurnPersonContext.safeParse({ ...personContext, email: "ana@example.com" }).success).toBe(false);
+    expect(TurnOnboardingBlock.safeParse(block("hi", { ...personContext, salary: 1 })).success).toBe(false);
+    expect(
+      TurnOnboardingBlock.safeParse({
+        ...block("hi"),
+        skill: { name: "onboarding", version: "abc", text: "hi" },
+      }).success,
+    ).toBe(false);
+    expect(TurnOnboardingBlock.safeParse({ ...block("hi"), extra: true }).success).toBe(false);
+    // The import path is root-relative inside the app.
+    expect(
+      TurnPersonContext.safeParse({ ...personContext, importPath: "https://evil.example/agent" }).success,
+    ).toBe(false);
+    expect(TurnPersonContext.safeParse({ ...personContext, orgRole: "owner" }).success).toBe(false);
+  });
+
+  it("importReview files carry scope-relative paths only: `/abs`, `..` and over 300 files refused", () => {
+    const review = (files: unknown[], sourceLabel = "ChatGPT") => ({ importId: ID, sourceLabel, files });
+    const many = Array.from({ length: 300 }, (_, i) => ({
+      path: `imported/chatgpt/2026-12-11/conversations/2026-11-03-${String(i).padStart(3, "0")}.md`,
+    }));
+    expect(TurnImportReview.safeParse(review(many)).success).toBe(true);
+    expect(TurnImportReview.safeParse(review([...many, { path: "imported/x.md" }])).success).toBe(false);
+    for (const path of ["/abs/x.md", "../x.md", "a/../b.md"]) {
+      expect(TurnImportReview.safeParse(review([{ path }])).success, path).toBe(false);
+    }
+    expect(TurnImportReview.safeParse(review([])).success).toBe(false);
+    expect(TurnImportReview.safeParse(review([{ path: "a.md" }], "x".repeat(41))).success).toBe(false);
+    expect(TurnImportReview.safeParse(review([{ path: "a.md" }], "x".repeat(40))).success).toBe(true);
+  });
+
+  it("skills lists at most 20 summaries", () => {
+    const skill = (i: number) => ({ name: `skill-${i}`, description: "What OCW is and where things are." });
+    const twenty = Array.from({ length: 20 }, (_, i) => skill(i));
+    expect(TurnContext.safeParse({ ...turn, skills: twenty }).success).toBe(true);
+    expect(TurnContext.safeParse({ ...turn, skills: [...twenty, skill(20)] }).success).toBe(false);
+    for (const name of ["About", "../x"]) {
+      expect(TurnSkillSummary.safeParse({ name, description: "d" }).success, name).toBe(false);
+    }
+    expect(TurnSkillSummary.safeParse({ name: "about-ocw", description: "x".repeat(300) }).success).toBe(
+      true,
+    );
+    expect(TurnSkillSummary.safeParse({ name: "about-ocw", description: "x".repeat(301) }).success).toBe(
+      false,
+    );
+  });
+
+  it("a turn carries the three blocks additively", () => {
+    const full = {
+      ...turn,
+      onboarding: block("# Onboarding"),
+      skills: [{ name: "about-ocw", description: "What OCW is." }],
+      importReview: { importId: ID, sourceLabel: "ChatGPT", files: [{ path: "imported/chatgpt/memory.md" }] },
+    };
+    expect(TurnContext.parse(full)).toEqual(full);
+    expect(TurnContext.parse(turn)).toEqual(turn);
   });
 });

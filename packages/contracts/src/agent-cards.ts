@@ -10,6 +10,7 @@ import {
 import { AgentCardTaskLink } from "./bot-tasks";
 import { BrowserEndReason, BrowserHost, BrowserSignInStatus } from "./browser";
 import { Id, IsoDateTime, PrincipalKind } from "./common";
+import { ProfileSectionKey, ProfileSections } from "./memory";
 import { QuestionView } from "./questions";
 import { WorkZoneStartBlock } from "./work-zone-proposals";
 
@@ -22,8 +23,10 @@ export * from "./browser";
 
 /**
  * Phase 6 Agent Cards (AGENT-04, D-07, P-11): a typed card an agent posts with a message and updates in place.
- * Imports `common`, `approvals`, `agent-card-route`, `work-zone-proposals`, `browser`, `bot-tasks` and `questions` only: `chat.ts` imports this file for `Message.card`, so importing `chat.ts` here
- * would be a cycle (`approvals` never imports `chat.ts` or this file).
+ * Imports `common`, `approvals`, `agent-card-route`, `work-zone-proposals`, `browser`, `bot-tasks`, `questions` and
+ * `memory` (07.26: the profile sections; `memory` imports only `common` and `permissions`) only: `chat.ts` imports this
+ * file for `Message.card`, so importing `chat.ts` here would be a cycle (`approvals` never imports `chat.ts` or this
+ * file).
  * Actions are server-decided; an Open action can only point to an internal app route (`AgentCardRoute`).
  */
 
@@ -53,6 +56,11 @@ export const AgentCardKind = z.enum([
   "hr",
   // Phase 07.24 (D-10): the platform-owned question card an agent asks through `ocw_ask`; agents never post it.
   "question",
+  // Phase 07.26 (D-34): the platform-owned profile card (`ocw_profile_propose`), the connector offer card (Propose / Add
+  // to the organization / Add a key) and the Set up for this bot card (`ocw_connector_find`); agents never post them.
+  "profile",
+  "connector_offer",
+  "connector_setup",
 ]);
 export type AgentCardKind = z.infer<typeof AgentCardKind>;
 
@@ -236,6 +244,121 @@ export const AgentCardHrLink = z.object({
 });
 export type AgentCardHrLink = z.infer<typeof AgentCardHrLink>;
 
+// ---------------------------------------------------------------- 07.26 per-viewer views (D-06, D-25, D-26, D-33)
+
+/** 07.26 (D-06, UI-SPEC § 2): a profile card's state. */
+export const PROFILE_CARD_STATES = ["pending", "saved", "not_saved", "expired", "stale", "blocked"] as const;
+export const ProfileCardState = z.enum(PROFILE_CARD_STATES);
+export type ProfileCardState = z.infer<typeof ProfileCardState>;
+
+/**
+ * 07.26 (D-06, D-07, UI-SPEC § 2): why a profile cannot be saved as it is: a secret in one section (which section and
+ * which lines) or the size (bytes). Strict, and never the text itself.
+ */
+export const AgentCardProfileRefusal = z.union([
+  z.strictObject({
+    kind: z.literal("secret"),
+    section: ProfileSectionKey,
+    lines: z.array(z.number().int().min(1)).min(1).max(50),
+  }),
+  z.strictObject({ kind: z.literal("size"), bytes: z.number().int().nonnegative() }),
+]);
+export type AgentCardProfileRefusal = z.infer<typeof AgentCardProfileRefusal>;
+
+/**
+ * 07.26 (D-06, D-07): the profile card as its reader sees it, composed by the API from the `memory.profile` approval:
+ * the proposed sections, the name the agent asked for, the state, whether the proposing turn read outside content, the
+ * refusal, the `PROFILE.md` version it was written against (null = none yet), when it expires and who decided.
+ */
+export const AgentCardProfileView = z.strictObject({
+  sections: ProfileSections,
+  agentName: z.string().min(1).max(40).nullable(),
+  state: ProfileCardState,
+  tainted: z.boolean(),
+  refusal: AgentCardProfileRefusal.optional(),
+  baseVersion: z.number().int().min(1).nullable(),
+  expiresAt: IsoDateTime,
+  decided: z
+    .strictObject({ by: z.string().min(1).max(200), at: IsoDateTime, edited: z.boolean() })
+    .optional(),
+});
+export type AgentCardProfileView = z.infer<typeof AgentCardProfileView>;
+
+/**
+ * 07.26 (D-25, D-26): one connector the offer card shows: from the organization catalog, the curated OCW directory, the
+ * official MCP registry or a REST API with a key. `description` and `repository` are the publisher's text, shown to the
+ * person as plain text and never given to the model; `checked` = reviewed by OCW (a directory entry).
+ */
+export const ConnectorOfferCandidate = z.strictObject({
+  source: z.enum(["catalog", "directory", "registry", "key"]),
+  name: z.string().min(1).max(120),
+  description: z.string().max(500).nullable(),
+  host: z.string().min(1).max(253),
+  auth: z.enum(["oauth", "key", "none", "unknown"]),
+  docsUrl: z
+    .url({ protocol: /^https$/u })
+    .max(2048)
+    .optional(),
+  repository: z.string().max(500).optional(),
+  checked: z.boolean(),
+});
+export type ConnectorOfferCandidate = z.infer<typeof ConnectorOfferCandidate>;
+
+/** 07.26 (D-25, D-27, UI-SPEC § 6): a connector offer card's state. */
+export const CONNECTOR_OFFER_STATES = [
+  "ready",
+  "proposed",
+  "approved",
+  "not_approved",
+  "expired",
+  "added",
+  "key_added",
+  "read_only",
+] as const;
+export const ConnectorOfferState = z.enum(CONNECTOR_OFFER_STATES);
+export type ConnectorOfferState = z.infer<typeof ConnectorOfferState>;
+
+/**
+ * 07.26 (D-25, D-27, UI-SPEC § 6): the connector offer card as its reader sees it: Propose to the admin (`propose`),
+ * Add to the organization (`add`, for an admin) or Add a key (`key`), the candidates and the selected one, the proposal
+ * once sent, and the asker's display name for the read-only line "Only {asker} can propose this from here.".
+ */
+export const AgentCardConnectorOffer = z
+  .strictObject({
+    serviceName: z.string().min(1).max(80),
+    variant: z.enum(["propose", "add", "key"]),
+    candidates: z.array(ConnectorOfferCandidate).max(20),
+    selectedIndex: z.number().int().nonnegative().nullable(),
+    state: ConnectorOfferState,
+    reason: z.string().max(280).optional(),
+    key: z.strictObject({ label: z.string().min(1).max(80), botAllowed: z.boolean() }).optional(),
+    proposalId: Id.optional(),
+    askerName: z.string().min(1).max(120).nullable(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.selectedIndex !== null && value.selectedIndex >= value.candidates.length) {
+      ctx.addIssue({ code: "custom", path: ["selectedIndex"], message: "out of range" });
+    }
+  });
+export type AgentCardConnectorOffer = z.infer<typeof AgentCardConnectorOffer>;
+
+/**
+ * 07.26 (D-33): the Set up ‹service› for ‹bot› card as its reader sees it: the catalog server, how it signs in, how many
+ * tools it has, whether the bot uses no account yet (`not_set_up`), a fixed account (`fixed`) or each member's own
+ * (`member`), and whether this reader may set it up.
+ */
+export const AgentCardConnectorSetup = z.strictObject({
+  agentId: Id,
+  serverId: Id,
+  serverName: z.string().min(1).max(120),
+  host: z.string().min(1).max(253),
+  authLabel: z.string().min(1).max(80),
+  toolCount: z.number().int().nonnegative(),
+  state: z.enum(["not_set_up", "fixed", "member"]),
+  canSetUp: z.boolean(),
+});
+export type AgentCardConnectorSetup = z.infer<typeof AgentCardConnectorSetup>;
+
 export const AgentCard = z.object({
   kind: AgentCardKind,
   title: z.string().trim().min(1).max(AGENT_CARD_TITLE_MAX),
@@ -276,6 +399,21 @@ export const AgentCard = z.object({
    */
   question: QuestionView.nullable().optional(),
   /**
+   * Phase 07.26 (D-06): the `profile` card's view, composed per viewer by the API (plan 07's card view registry), never
+   * by an agent; absent on every other card.
+   */
+  profile: AgentCardProfileView.nullable().optional(),
+  /**
+   * Phase 07.26 (D-25): the `connector_offer` card's view, composed per viewer by the API (plan 07's card view
+   * registry), never by an agent; absent on every other card.
+   */
+  connectorOffer: AgentCardConnectorOffer.nullable().optional(),
+  /**
+   * Phase 07.26 (D-33): the `connector_setup` card's view, composed per viewer by the API (plan 07's card view
+   * registry), never by an agent; absent on every other card.
+   */
+  connectorSetup: AgentCardConnectorSetup.nullable().optional(),
+  /**
    * Phase 07.6 (R1, P-12): the pill's word instead of the generic status label, and up to three notices. Honoured by the
    * API only for platform-owned cards (set through `updatePlatformCard`); absent on older cards, which render as before.
    */
@@ -287,8 +425,9 @@ export type AgentCard = z.infer<typeof AgentCard>;
 /**
  * What an agent posts; `summary` becomes the plain-text message body (search and notifications keep working). A
  * `browser` (sign-in) card is platform-owned (Phase 07.8, UI-SPEC R1), and so are a `task` card (Phase 07.17.1.1.2,
- * D-05), an `hr` card (Phase 07.19, D-39) and a `question` card (Phase 07.24, D-10): never an agent's, so none is a
- * postable kind.
+ * D-05), an `hr` card (Phase 07.19, D-39), a `question` card (Phase 07.24, D-10) and the `profile`, `connector_offer`
+ * and `connector_setup` cards (Phase 07.26, D-34, D-55): never an agent's, so none is a postable kind. The per-viewer
+ * views (`profile`, `connectorOffer`, `connectorSetup`, …) are not input fields: this non-strict object strips them.
  */
 export const AgentCardInput = AgentCard.pick({
   kind: true,
@@ -297,8 +436,16 @@ export const AgentCardInput = AgentCard.pick({
   status: true,
   actions: true,
 }).extend({
-  // 07.24 D-10: `question` is posted only by the platform through ocw_ask.
-  kind: AgentCardKind.exclude(["browser", "task", "hr", "question"]),
+  // 07.26 D-55: every platform-owned kind (07.26 added "profile", "connector_offer", "connector_setup").
+  kind: AgentCardKind.exclude([
+    "browser",
+    "task",
+    "hr",
+    "question",
+    "profile",
+    "connector_offer",
+    "connector_setup",
+  ]),
   summary: z.string().trim().min(1).max(AGENT_CARD_SUMMARY_MAX),
   /** Phase 07.6 (R1, P-12): stored only with `cardPlatformOwned: true`; an agent's values are not honoured. */
   statusLabel: AgentCardStatusLabel.optional(),

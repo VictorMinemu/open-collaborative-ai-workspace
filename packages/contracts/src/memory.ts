@@ -32,6 +32,11 @@ export const MEMORY_LIMITS = {
   pendingProposalsPerRequester: 20,
   /** Characters of a proposal's reason (the bot's note). */
   reasonChars: 280,
+  /**
+   * 07.26 (D-07): UTF-8 bytes of the root `PROFILE.md` of a personal scope (the owner's profile the agent proposes and
+   * the person confirms on the profile card); refused over it, never truncated.
+   */
+  profileBytes: 4_096,
 } as const;
 
 // ---------------------------------------------------------------- paths (MEM-01, Pitfall 4)
@@ -209,6 +214,12 @@ export const MemoryFileMeta = z.object({
   bytes: z.number().int().nonnegative(),
   updatedAt: IsoDateTime,
   updatedBy: MemoryActor,
+  /**
+   * 07.26 (D-17): the file holds content from outside the workspace (an assistant import); reading it through a memory
+   * tool taints the turn and the turn loader never injects it. Absent reads as false until plan 24's routes always send
+   * it.
+   */
+  outsideContent: z.boolean().optional(),
 });
 export type MemoryFileMeta = z.infer<typeof MemoryFileMeta>;
 
@@ -434,5 +445,182 @@ export const MemoryErrorCode = z.enum([
   "memory_scope_full",
   "secret_detected",
   "memory_not_found",
+  // 07.26 (D-56): an agent route targets (or renames onto) the root PROFILE.md, which only the profile card writes.
+  "profile_card_only",
+  // 07.26 (D-49): a rename or write would put outside content in a root file (MEMORY.md, PROFILE.md).
+  "outside_content_root",
+  // 07.26 (D-07, D-54): a root PROFILE.md of a personal scope over `MEMORY_LIMITS.profileBytes`.
+  "profile_too_large",
 ]);
 export type MemoryErrorCode = z.infer<typeof MemoryErrorCode>;
+
+// ---------------------------------------------------------------- the profile (Phase 07.26, D-06, D-07, D-47, D-56)
+
+/** 07.26 (D-07): the owner's profile, at the root of their personal memory scope for one agent. */
+export const PROFILE_FILE_NAME = "PROFILE.md";
+
+/** 07.26 (D-07): the profile's sections, each optional, always rendered in this order with these headings. */
+export const PROFILE_SECTIONS = [
+  { key: "whoYouAre", heading: "Who you are" },
+  { key: "whatYouDo", heading: "What you do" },
+  { key: "toolsYouUse", heading: "Tools you use" },
+  { key: "howToTalkToYou", heading: "How to talk to you" },
+  { key: "onMyOwn", heading: "What I may do on my own" },
+  { key: "alwaysAskFirst", heading: "What I always ask first" },
+  { key: "goals", heading: "Goals" },
+] as const;
+
+export type ProfileSectionKey = (typeof PROFILE_SECTIONS)[number]["key"];
+export const ProfileSectionKey = z.enum(
+  PROFILE_SECTIONS.map((s) => s.key) as [ProfileSectionKey, ...ProfileSectionKey[]],
+);
+
+/** Characters of one profile section. */
+export const PROFILE_SECTION_MAX = 1_500;
+
+/** The sections' text, by key; absent or empty sections are not rendered. */
+export type ProfileSectionsValue = Partial<Record<ProfileSectionKey, string>>;
+
+const utf8Size = (s: string) => new TextEncoder().encode(s).length;
+
+/**
+ * The profile as Markdown (D-07): `## <heading>` and the section's text for each present section, in the fixed order,
+ * separated by one blank line and ending with a newline. Nothing else (no title, no date).
+ */
+export function renderProfileMarkdown(sections: ProfileSectionsValue): string {
+  const blocks: string[] = [];
+  for (const { key, heading } of PROFILE_SECTIONS) {
+    const text = sections[key]?.trim();
+    if (text) blocks.push(`## ${heading}\n${text}\n`);
+  }
+  return blocks.join("\n");
+}
+
+const HEADING_TO_KEY: ReadonlyMap<string, ProfileSectionKey> = new Map(
+  PROFILE_SECTIONS.map((s) => [`## ${s.heading}`, s.key]),
+);
+const LEVEL_TWO_HEADING = /^##\s/u;
+
+/**
+ * Reads a `PROFILE.md` back into sections (the card's Edit and re-run paths). A line equal to a known `## <heading>`
+ * (trimmed, exact case) opens that section; a section repeated keeps the first. Text before the first known heading,
+ * every unknown `##` block and every repeated section go to `other` verbatim (trimmed), never dropped. Section texts are
+ * trimmed; an empty section is absent. Not a validator: `ProfileSections` decides sizes.
+ */
+export function parseProfileMarkdown(md: string): { sections: ProfileSectionsValue; other: string } {
+  const sections: ProfileSectionsValue = {};
+  const other: string[] = [];
+  /** The open section and its lines; null while the lines belong to `other`. */
+  const open: { key: ProfileSectionKey | null; lines: string[] } = { key: null, lines: [] };
+  const close = () => {
+    const text = open.lines.join("\n").trim();
+    if (open.key !== null && text) sections[open.key] = text;
+    open.key = null;
+    open.lines = [];
+  };
+  for (const line of md.replace(/\r\n?/gu, "\n").split("\n")) {
+    const key = HEADING_TO_KEY.get(line.trim());
+    if (key !== undefined && sections[key] === undefined && open.key !== key) {
+      close();
+      open.key = key;
+      continue;
+    }
+    if (key !== undefined || LEVEL_TWO_HEADING.test(line)) {
+      // A repeated known section or an unknown `##` heading: its block is kept as other text.
+      close();
+      other.push(line);
+      continue;
+    }
+    if (open.key === null) other.push(line);
+    else open.lines.push(line);
+  }
+  close();
+  return { sections, other: other.join("\n").trim() };
+}
+
+const ProfileSectionText = z.string().trim().min(1).max(PROFILE_SECTION_MAX).optional();
+
+/**
+ * The seven sections (D-07): a strict object, each at most 1,500 characters; at least one present, and the rendered
+ * Markdown at most `MEMORY_LIMITS.profileBytes` UTF-8 bytes.
+ */
+export const ProfileSections = z
+  .strictObject({
+    whoYouAre: ProfileSectionText,
+    whatYouDo: ProfileSectionText,
+    toolsYouUse: ProfileSectionText,
+    howToTalkToYou: ProfileSectionText,
+    onMyOwn: ProfileSectionText,
+    alwaysAskFirst: ProfileSectionText,
+    goals: ProfileSectionText,
+  })
+  .superRefine((value, ctx) => {
+    if (!PROFILE_SECTIONS.some((s) => value[s.key] !== undefined)) {
+      ctx.addIssue({ code: "custom", message: "at least one section" });
+      return;
+    }
+    if (utf8Size(renderProfileMarkdown(value)) > MEMORY_LIMITS.profileBytes) {
+      ctx.addIssue({ code: "custom", message: "too large" });
+    }
+  });
+export type ProfileSections = z.infer<typeof ProfileSections>;
+
+/**
+ * `POST /agent-channel/v1/profile/propose` (`ocw_profile_propose`, D-06): a personal agent proposes its owner's profile
+ * and, optionally, a name for itself. The owner is the stored turn's human, never a field (strict).
+ */
+export const AgentChannelProfilePropose = z.strictObject({
+  eventId: Id,
+  agentName: z.string().trim().min(1).max(40).optional(),
+  sections: ProfileSections,
+});
+export type AgentChannelProfilePropose = z.infer<typeof AgentChannelProfilePropose>;
+
+/** Why a profile proposal or save was refused (the model reads `PROFILE_SENTENCES`). */
+export const PROFILE_REFUSAL_CODES = [
+  "profile_too_large",
+  "secret_detected",
+  "profile_daily_limit",
+  "profile_not_allowed",
+  "memory_version_conflict",
+  "already_decided",
+] as const;
+export const ProfileRefusalCode = z.enum(PROFILE_REFUSAL_CODES);
+export type ProfileRefusalCode = z.infer<typeof ProfileRefusalCode>;
+
+/** Fixed model-facing sentences per refusal (no placeholders). */
+export const PROFILE_SENTENCES: Record<ProfileRefusalCode, string> = {
+  profile_too_large: "The profile is over 4 KB. Shorten the sections and propose it again.",
+  secret_detected: "The profile looks like it contains a password or key. Remove it and propose again.",
+  profile_daily_limit: "You already proposed a profile 5 times today. Try again tomorrow.",
+  profile_not_allowed: "Only a personal agent can propose its owner's profile, in a turn its owner started.",
+  memory_version_conflict: "The profile changed since you read it. Read it again first.",
+  already_decided: "This profile was already decided.",
+};
+
+export const AgentChannelProfileProposeResponse = z.union([
+  z.strictObject({ ok: z.literal(true), messageId: Id, approvalId: Id }),
+  z.strictObject({ ok: z.literal(false), code: ProfileRefusalCode, sentence: z.string() }),
+]);
+export type AgentChannelProfileProposeResponse = z.infer<typeof AgentChannelProfileProposeResponse>;
+
+/**
+ * The profile card's Save and Edit (D-47): `content` = the edited Markdown (absent = save the card as proposed), and
+ * the version of `PROFILE.md` the person saw (null = none yet). No `agentName`: the web renames the agent through
+ * `PATCH /agents/:id` after the save (D-09).
+ */
+export const ProfileSaveRequest = z.strictObject({
+  content: z
+    .string()
+    .refine((s) => utf8Size(s) <= MEMORY_LIMITS.profileBytes, { message: "too large" })
+    .optional(),
+  baseVersion: z.number().int().positive().nullable(),
+});
+export type ProfileSaveRequest = z.infer<typeof ProfileSaveRequest>;
+
+export const ProfileSaveResponse = z.strictObject({
+  scopeId: Id,
+  path: MemoryPath,
+  version: z.number().int().positive(),
+});
+export type ProfileSaveResponse = z.infer<typeof ProfileSaveResponse>;

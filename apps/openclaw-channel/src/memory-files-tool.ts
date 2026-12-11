@@ -111,6 +111,8 @@ const REFUSAL_SENTENCE: Record<MemoryToolRefusal, string> = {
   scope_full: "that memory already holds the maximum number of files.",
   too_large: "the content is over 256 KiB.",
   too_many_pending: "too many of your proposals are still waiting for approval.",
+  profile_card_only:
+    "PROFILE.md is written only through the profile card the person confirms: use ocw_profile_propose.",
 };
 
 const PREFIX: Record<MemoryFileToolName, string> = {

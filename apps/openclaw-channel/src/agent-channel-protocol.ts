@@ -180,6 +180,8 @@ export const MEMORY_LIMITS = {
   depth: 8,
   turnFileBytes: 8_192,
   reasonChars: 280,
+  /** 07.26 (D-07): the root `PROFILE.md` of a personal scope. */
+  profileBytes: 4_096,
 } as const;
 
 export const MEMORY_SCOPE_KINDS = ["personal", "agent", "unit", "org"] as const;
@@ -303,6 +305,8 @@ export const MEMORY_TOOL_REFUSALS = [
   "scope_full",
   "too_large",
   "too_many_pending",
+  // 07.26 (D-56): only the profile card writes the root PROFILE.md.
+  "profile_card_only",
 ] as const;
 export const MemoryToolRefusal = z.enum(MEMORY_TOOL_REFUSALS);
 export type MemoryToolRefusal = z.infer<typeof MemoryToolRefusal>;
@@ -376,7 +380,15 @@ export type AgentChannelMemoryListResponse = z.infer<typeof AgentChannelMemoryLi
 
 export const AgentChannelMemoryReadResponse = z.union([
   MemoryToolRefused,
-  z.object({ file: z.object({ path: z.string(), version: z.number().int(), content: z.string() }) }),
+  z.object({
+    file: z.object({
+      path: z.string(),
+      version: z.number().int(),
+      content: z.string(),
+      /** 07.26 (D-17): the file holds outside content (the route already tainted the turn). Absent = false. */
+      outsideContent: z.boolean().optional(),
+    }),
+  }),
 ]);
 export type AgentChannelMemoryReadResponse = z.infer<typeof AgentChannelMemoryReadResponse>;
 
@@ -411,8 +423,90 @@ export const TurnMemoryFile = z.object({
   version: z.number().int().positive(),
   content: z.string().refine((s) => utf8Bytes(s) <= MEMORY_LIMITS.turnFileBytes, { message: "too large" }),
   truncated: z.boolean(),
+  /** 07.26 (D-53): `profile` marks the owner's confirmed `PROFILE.md`, labelled as their profile. */
+  role: z.literal("profile").optional(),
 });
 export type TurnMemoryFile = z.infer<typeof TurnMemoryFile>;
+
+// ---------------------------------------------------------------- 07.26 turn blocks (D-03, D-04, D-18, D-22)
+
+/** Same value as `TURN_SKILL_TEXT_BYTES` in packages/contracts/src/bot-capabilities.ts. */
+export const TURN_SKILL_TEXT_BYTES = 32_768;
+/** Same value as `TURN_PERSON_CONTEXT_BYTES` in packages/contracts/src/bot-capabilities.ts. */
+export const TURN_PERSON_CONTEXT_BYTES = 8_192;
+
+const TurnSkillName = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/u);
+
+/**
+ * What OCW already knows about the person (07.26 D-04): a closed shape, at most 8 KiB serialized. Same shape as
+ * `TurnPersonContext` in packages/contracts/src/bot-capabilities.ts.
+ */
+export const TurnPersonContext = z
+  .strictObject({
+    displayName: z.string().min(1).max(200),
+    timeZone: z.string().max(64).nullable(),
+    orgRole: z.enum(["standard", "developer", "lead", "admin"]),
+    units: z
+      .array(
+        z.strictObject({
+          name: z.string().max(200),
+          role: z.string().max(40),
+          leads: z.array(z.string().max(200)).max(10),
+        }),
+      )
+      .max(20),
+    workZoneProjects: z.array(z.string().max(200)).max(20),
+    connectorsConnected: z.array(z.string().max(120)).max(30),
+    connectorsAvailable: z.array(z.string().max(120)).max(30),
+    agentName: z.string().min(1).max(80),
+    locale: z.string().max(35).nullable(),
+    currentProfile: z
+      .string()
+      .refine((s) => utf8Bytes(s) <= MEMORY_LIMITS.profileBytes, { message: "too large" })
+      .nullable(),
+    importPath: z.string().max(200).startsWith("/agent/"),
+  })
+  .superRefine((value, ctx) => {
+    if (utf8Bytes(JSON.stringify(value)) > TURN_PERSON_CONTEXT_BYTES) {
+      ctx.addIssue({ code: "custom", message: "too large" });
+    }
+  });
+export type TurnPersonContext = z.infer<typeof TurnPersonContext>;
+
+/**
+ * The interview block (07.26 D-03): the internal `onboarding` skill in full and the person context. Same shape as
+ * `TurnOnboardingBlock` in packages/contracts/src/bot-capabilities.ts.
+ */
+export const TurnOnboardingBlock = z.strictObject({
+  skill: z.strictObject({
+    name: TurnSkillName,
+    version: z.string().regex(/^[0-9a-f]{64}$/u),
+    text: z.string().refine((s) => utf8Bytes(s) <= TURN_SKILL_TEXT_BYTES, { message: "too large" }),
+  }),
+  personContext: TurnPersonContext,
+});
+export type TurnOnboardingBlock = z.infer<typeof TurnOnboardingBlock>;
+
+/** A listed system skill (07.26 D-22). Same shape as `TurnSkillSummary` in packages/contracts/src/bot-capabilities.ts. */
+export const TurnSkillSummary = z.strictObject({
+  name: TurnSkillName,
+  description: z.string().min(1).max(300),
+});
+export type TurnSkillSummary = z.infer<typeof TurnSkillSummary>;
+
+/**
+ * The import turn's files to review (07.26 D-18), scope-relative paths only. Same shape as `TurnImportReview` in
+ * packages/contracts/src/bot-capabilities.ts.
+ */
+export const TurnImportReview = z.strictObject({
+  importId: Id,
+  sourceLabel: z.string().min(1).max(40),
+  files: z
+    .array(z.strictObject({ path: MemoryPath }))
+    .min(1)
+    .max(300),
+});
+export type TurnImportReview = z.infer<typeof TurnImportReview>;
 
 /**
  * `agent.mention.v1.turn`: exactly what this bot may do for this human on this turn (decided by the API).
@@ -1267,10 +1361,11 @@ export const TurnContext = z.object({
    */
   withheld: z.array(TurnWithheld).max(64).optional().catch(undefined),
   /**
-   * 07.2: the turn's memory files (the personal `MEMORY.md` only in a one-human DM, the bot's notebook). Additive: an
-   * older API sends none (the legacy `memory` notes apply); an invalid list is dropped, the turn is kept.
+   * 07.2: the turn's memory files (the personal `MEMORY.md` only in a one-human DM, the bot's notebook; since 07.26
+   * D-53 the owner's `PROFILE.md` first, so at most three). Additive: an older API sends none (the legacy `memory` notes
+   * apply); an invalid list is dropped, the turn is kept.
    */
-  memoryFiles: z.array(TurnMemoryFile).max(2).optional().catch(undefined),
+  memoryFiles: z.array(TurnMemoryFile).max(3).optional().catch(undefined),
   /**
    * 07.8 (D-11 F-7): sandbox and browser calls this turn may make, counted apart from `maxToolCalls`. Absent (an older
    * API) or invalid → `SANDBOX_LIMITS.callsPerTurn`; the API counts and refuses `budget_exhausted` either way.
@@ -1312,6 +1407,15 @@ export const TurnContext = z.object({
    * (the turn is kept; the "Your task" block is then missing), and the API decides every task call from its own row.
    */
   task: TurnTask.optional().catch(undefined),
+  /**
+   * 07.26 (D-03): the interview block, only on the owner's interview turns. Informational: an invalid block reads as
+   * absent (the turn is kept, without the interview text).
+   */
+  onboarding: TurnOnboardingBlock.optional().catch(undefined),
+  /** 07.26 (D-22): the listed system skills. An invalid list reads as absent (the turn is kept). */
+  skills: z.array(TurnSkillSummary).max(20).optional().catch(undefined),
+  /** 07.26 (D-18): the import turn's files to review. An invalid block reads as absent (the turn is kept). */
+  importReview: TurnImportReview.optional().catch(undefined),
 });
 export type TurnContext = z.infer<typeof TurnContext>;
 
@@ -1644,6 +1748,8 @@ export const AGENT_CHAT_EMOJI_KEYS = [
   "package",
   "brain",
   "art",
+  // 07.26 (D-52): the import chat's emoji.
+  "inbox",
 ] as const;
 export const AgentChatEmojiKey = z.enum(AGENT_CHAT_EMOJI_KEYS);
 export type AgentChatEmojiKey = z.infer<typeof AgentChatEmojiKey>;
@@ -2856,10 +2962,20 @@ export const AGENT_POSTABLE_CARD_KINDS = [
 ] as const;
 /**
  * Every kind (contracts parity); `browser` (Phase 07.8 sign-in card), `task` (Phase 07.17.1.1.2 task card), `hr`
- * (Phase 07.19 pay-run card) and `question` (Phase 07.24 question card, asked through `ocw_ask`) are platform-owned,
+ * (Phase 07.19 pay-run card), `question` (Phase 07.24 question card, asked through `ocw_ask`) and `profile`,
+ * `connector_offer`, `connector_setup` (Phase 07.26 D-34: the profile card and the connector cards) are platform-owned,
  * never posted by an agent.
  */
-export const AGENT_CARD_KINDS = [...AGENT_POSTABLE_CARD_KINDS, "browser", "task", "hr", "question"] as const;
+export const AGENT_CARD_KINDS = [
+  ...AGENT_POSTABLE_CARD_KINDS,
+  "browser",
+  "task",
+  "hr",
+  "question",
+  "profile",
+  "connector_offer",
+  "connector_setup",
+] as const;
 export const AGENT_CARD_STATUSES = [
   "info",
   "pending",
@@ -2881,6 +2997,8 @@ export const AGENT_CARD_ROUTE_PREFIXES = [
   "/approvals",
   // Phase 07.19: the HR panel (`/hr/month`, `/hr/payouts`).
   "/hr",
+  // Phase 07.26 (D-48): the agent section.
+  "/agent",
 ] as const;
 
 /** A C0/C1 control character or DEL. */

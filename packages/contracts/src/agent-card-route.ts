@@ -22,6 +22,8 @@ export const AGENT_CARD_ROUTE_PREFIXES = [
   "/approvals",
   // Phase 07.19: the HR panel (`/hr/month`, `/hr/payouts`).
   "/hr",
+  // Phase 07.26 (D-48): the agent section (`/agent/...`: the Import page, Files, Approvals of a personal agent).
+  "/agent",
 ] as const;
 
 function hasControlCharacter(v: string): boolean {

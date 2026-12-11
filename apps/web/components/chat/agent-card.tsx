@@ -27,6 +27,7 @@ import {
   GitPullRequest,
   Hand,
   Hourglass,
+  IdCard,
   Info,
   KeyRound,
   Laptop,
@@ -40,6 +41,7 @@ import {
   Package,
   Play,
   Plug,
+  PlugZap,
   Rocket,
   ShieldCheck,
   SquareTerminal,
@@ -125,6 +127,10 @@ const KIND: Record<AgentCardKind, { label: string; icon: ComponentType<{ classNa
   hr: { label: "HR", icon: Wallet },
   // Phase 07.24 (D-10, UI-SPEC § 5.1): the platform-owned question card an agent asks through `ocw_ask`.
   question: { label: "Question", icon: MessageCircleQuestionMark },
+  // Phase 07.26 (D-34, CD-5): the platform-owned profile card and the connector cards (bodies: plan 32).
+  profile: { label: "Profile", icon: IdCard },
+  connector_offer: { label: "Connector", icon: Plug },
+  connector_setup: { label: "Setup", icon: PlugZap },
 };
 
 /** Status pill colours: text at AA contrast on its tint in light and dark. */

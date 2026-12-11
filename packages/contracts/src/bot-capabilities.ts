@@ -457,6 +457,11 @@ export const TurnMemoryFile = z.object({
     message: "too large",
   }),
   truncated: z.boolean(),
+  /**
+   * 07.26 (D-08, D-53): `profile` marks the owner's confirmed `PROFILE.md` (the plugin labels it "Your profile of
+   * ‹person› (confirmed by them)"). Absent on every other file and on older payloads.
+   */
+  role: z.literal("profile").optional(),
 });
 export type TurnMemoryFile = z.infer<typeof TurnMemoryFile>;
 
@@ -557,6 +562,98 @@ export function openClawToolCount(tools: readonly string[], connectorTools: Read
   return count;
 }
 
+// ---------------------------------------------------------------- 07.26 turn blocks (D-03, D-04, D-18, D-22)
+
+const utf8Length = (s: string) => new TextEncoder().encode(s).length;
+
+/** 07.26 (D-03, D-22): UTF-8 bytes of one system skill's text a turn carries or `ocw_skill_read` returns. */
+export const TURN_SKILL_TEXT_BYTES = 32_768;
+/** 07.26 (D-04): UTF-8 bytes of the serialized `TurnPersonContext`. */
+export const TURN_PERSON_CONTEXT_BYTES = 8_192;
+
+/**
+ * A system skill name (Agent Skills format: lowercase letters, digits and hyphens). Module-local: plan 02 owns the
+ * shared `SkillName`; plan 12 may swap this for it.
+ */
+const TurnSkillName = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/u);
+
+/**
+ * 07.26 (D-04): what OCW already knows about the person, built server-side as the person from data they can read, for
+ * the onboarding interview. A closed shape of D-04's fields only: never HR records, pay, documents, contact data or ids
+ * (an unknown key is refused), at most `TURN_PERSON_CONTEXT_BYTES` serialized. `currentProfile` is the current
+ * `PROFILE.md` when re-running; `importPath` is the in-app Import page (root-relative, under `/agent/`).
+ */
+export const TurnPersonContext = z
+  .strictObject({
+    displayName: z.string().min(1).max(200),
+    timeZone: z.string().max(64).nullable(),
+    orgRole: z.enum(["standard", "developer", "lead", "admin"]),
+    units: z
+      .array(
+        z.strictObject({
+          name: z.string().max(200),
+          role: z.string().max(40),
+          leads: z.array(z.string().max(200)).max(10),
+        }),
+      )
+      .max(20),
+    workZoneProjects: z.array(z.string().max(200)).max(20),
+    connectorsConnected: z.array(z.string().max(120)).max(30),
+    connectorsAvailable: z.array(z.string().max(120)).max(30),
+    agentName: z.string().min(1).max(80),
+    locale: z.string().max(35).nullable(),
+    currentProfile: z
+      .string()
+      .refine((s) => utf8Length(s) <= MEMORY_LIMITS.profileBytes, { message: "too large" })
+      .nullable(),
+    importPath: z.string().max(200).startsWith("/agent/"),
+  })
+  .superRefine((value, ctx) => {
+    if (utf8Length(JSON.stringify(value)) > TURN_PERSON_CONTEXT_BYTES) {
+      ctx.addIssue({ code: "custom", message: "too large" });
+    }
+  });
+export type TurnPersonContext = z.infer<typeof TurnPersonContext>;
+
+/**
+ * 07.26 (D-03): the interview block of an owner turn while the agent's onboarding row is `running`, in that
+ * conversation only: the internal system skill `onboarding` in full (name, content hash as version, text) and what OCW
+ * already knows. Rendered by the plugin with a label only.
+ */
+export const TurnOnboardingBlock = z.strictObject({
+  skill: z.strictObject({
+    name: TurnSkillName,
+    version: z.string().regex(/^[0-9a-f]{64}$/u),
+    text: z.string().refine((s) => utf8Length(s) <= TURN_SKILL_TEXT_BYTES, { message: "too large" }),
+  }),
+  personContext: TurnPersonContext,
+});
+export type TurnOnboardingBlock = z.infer<typeof TurnOnboardingBlock>;
+
+/** 07.26 (D-22): one listed system skill as a turn's `available_skills` block names it (`ocw_skill_read` reads it). */
+export const TurnSkillSummary = z.strictObject({
+  name: TurnSkillName,
+  description: z.string().min(1).max(300),
+});
+export type TurnSkillSummary = z.infer<typeof TurnSkillSummary>;
+
+/** 07.26 (D-18): the import turn's files to review, at most 300. */
+export const TURN_IMPORT_REVIEW_FILES_MAX = 300;
+
+/**
+ * 07.26 (D-18): the import turn's block: which import, its source label and the files it wrote, as scope-relative
+ * memory paths only (`MemoryPath` refuses `/abs` and `..`). The agent reads them as data (reading taints the turn).
+ */
+export const TurnImportReview = z.strictObject({
+  importId: Id,
+  sourceLabel: z.string().min(1).max(40),
+  files: z
+    .array(z.strictObject({ path: MemoryPath }))
+    .min(1)
+    .max(TURN_IMPORT_REVIEW_FILES_MAX),
+});
+export type TurnImportReview = z.infer<typeof TurnImportReview>;
+
 export const TurnContext = z.object({
   tools: z.array(z.string()).max(TURN_TOOLS_MAX + TURN_CONNECTOR_TOOLS_MAX),
   toolFlags: z.record(z.string(), TurnToolFlags),
@@ -569,8 +666,11 @@ export const TurnContext = z.object({
    * since 06-10, every conversation for `member_account` since 07.4 (D-03).
    */
   withheld: z.array(TurnWithheld).max(64).optional(),
-  /** Phase 07.2: memory files for this turn; optional so older payloads parse (`memory` stays for compatibility). */
-  memoryFiles: z.array(TurnMemoryFile).max(2).optional(),
+  /**
+   * Phase 07.2: memory files for this turn; optional so older payloads parse (`memory` stays for compatibility). At most
+   * three since 07.26 (D-53): the owner's `PROFILE.md` first, then the personal and the bot's own `MEMORY.md`.
+   */
+  memoryFiles: z.array(TurnMemoryFile).max(3).optional(),
   /** Phase 07.8 (D-11 F-7): sandbox and browser calls this turn may make; absent on older payloads. */
   maxSandboxCalls: z.number().int().optional(),
   /**
@@ -607,6 +707,12 @@ export const TurnContext = z.object({
    * background commands that ended. Absent on older payloads, without an active task and in AI chats (D-10).
    */
   task: TurnTask.optional(),
+  /** 07.26 (D-03): present only on the owner's interview turns while the onboarding row is `running`. */
+  onboarding: TurnOnboardingBlock.optional(),
+  /** 07.26 (D-22): on every bot turn with listed system skills (name and description; `ocw_skill_read` reads them). */
+  skills: z.array(TurnSkillSummary).max(20).optional(),
+  /** 07.26 (D-18): present only on the import turn (origin `import`). */
+  importReview: TurnImportReview.optional(),
 });
 export type TurnContext = z.infer<typeof TurnContext>;
 
@@ -746,6 +852,25 @@ export const BUILTIN_TOOLS = {
    * turn. Turn-scoped, self-validated in the cell, never approvable.
    */
   fileSend: "ocw_file_send",
+  /**
+   * 07.26 D-06: a personal agent proposes its owner's profile (seven fixed sections, at most 4 KiB) as a platform
+   * `profile` card through `POST /profile/propose`, decided by the API (personal agents, owner turns only, the
+   * `memory.profile` approval the owner decides). Allowed after outside content: the person decides and sees every
+   * word. Turn-scoped, self-validated in the cell, never approvable.
+   */
+  profilePropose: "ocw_profile_propose",
+  /**
+   * 07.26 D-22: reads a listed system skill's file (at most 32 KiB, server-shipped, trusted text: never taints).
+   * Offered to every bot, personal and team. Turn-scoped, never approvable.
+   */
+  skillRead: "ocw_skill_read",
+  /**
+   * 07.26 D-25, D-26: searches the organization catalog, the curated OCW directory and the official MCP registry for
+   * the asker, and may post a platform `connector_offer` card (or the Connect / Set up card). The model sees only
+   * trusted or pattern-checked fields. Allowed after outside content (the route decides). Turn-scoped, never
+   * approvable.
+   */
+  connectorFind: "ocw_connector_find",
   /**
    * 07.24 (D-16, D-19, D-31): a personal bot's reminders and scheduled tasks for its owner, through
    * `POST /reminders`, `/reminders/list` and `/reminders/cancel`, decided as the asker (personal bots, owner turns only,
@@ -945,6 +1070,17 @@ export const ASK_NOTICE_REMINDER_TOOL_NAMES = [
 export type AskNoticeReminderToolName = (typeof ASK_NOTICE_REMINDER_TOOL_NAMES)[number];
 
 /**
+ * 07.26 (D-36): the profile, skill and connector-find tools, in this order. Each keeps its own reserved slot in a turn
+ * (`TURN_PLATFORM_RESERVE`).
+ */
+export const BOOTSTRAP_TOOL_NAMES = [
+  BUILTIN_TOOLS.profilePropose,
+  BUILTIN_TOOLS.skillRead,
+  BUILTIN_TOOLS.connectorFind,
+] as const;
+export type BootstrapToolName = (typeof BOOTSTRAP_TOOL_NAMES)[number];
+
+/**
  * 07.24 (D-10): asking posts a card the person answers, so it is side-effecting; the answer is the platform's own ids,
  * never outside content (the person's answer arrives later as their own turn).
  */
@@ -956,6 +1092,15 @@ export const NOTICE_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecti
  * attachment id, never outside content. Allowed after outside content (sending a file is like posting a message).
  */
 export const FILE_SEND_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+/** 07.26 (D-06): proposing posts the profile card the owner decides; the answer is the platform's own ids. */
+export const PROFILE_PROPOSE_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+/** 07.26 (D-22): reading a system skill returns server-shipped, trusted text and changes nothing. */
+export const SKILL_READ_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: false };
+/**
+ * 07.26 (D-25, D-26): a find may post a connector card, so it is side-effecting; the answer carries only trusted or
+ * pattern-checked fields, never a registry publisher's free text.
+ */
+export const CONNECTOR_FIND_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 /** 07.24 (D-19): creating a reminder or a task schedules something for the owner; the answer is the platform's ids. */
 export const REMINDER_CREATE_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 /**
@@ -1020,9 +1165,10 @@ export type BrowserToolName = (typeof BROWSER_TOOL_NAMES)[number];
 /**
  * Quick 261113-e6s: the slots a turn keeps for the turn-scoped platform tools decided after the bot's MCP and plugin
  * tools (the sandbox and browser families, the Work Zone session tools, the long-task tools, `ocw_attachment_read`,
- * `ocw_consult_agent` and `ocw_conversation_open`). Organization tools never take a platform capability's place: with
- * every MCP tool on, a bot used to lose its Work Zone sessions, sandbox and tasks silently. 128 (`TURN_TOOLS_MAX`)
- * stays the provider limit.
+ * `ocw_consult_agent` and `ocw_conversation_open`; then 07.24's question, notice and reminder tools, 07.25's
+ * `ocw_file_send` and 07.26's `ocw_profile_propose`, `ocw_skill_read` and `ocw_connector_find`, D-36). Organization
+ * tools never take a platform capability's place: with every MCP tool on, a bot used to lose its Work Zone sessions,
+ * sandbox and tasks silently. 128 (`TURN_TOOLS_MAX`) stays the provider limit.
  */
 export const TURN_PLATFORM_RESERVE =
   SANDBOX_TOOL_NAMES.length +
@@ -1032,7 +1178,8 @@ export const TURN_PLATFORM_RESERVE =
   3 +
   // 07.24 D-19, D-31: question, notice and reminder tools.
   ASK_NOTICE_REMINDER_TOOL_NAMES.length +
-  1; // 07.25 D-46: ocw_file_send
+  1 + // 07.25 D-46: ocw_file_send
+  BOOTSTRAP_TOOL_NAMES.length; // 07.26 D-36: ocw_profile_propose, ocw_skill_read, ocw_connector_find
 
 /** The most turn tools once the bot's MCP and plugin tools are added: the rest of `TURN_TOOLS_MAX` is reserved. */
 export const TURN_CATALOG_TOOLS_MAX = TURN_TOOLS_MAX - TURN_PLATFORM_RESERVE;
