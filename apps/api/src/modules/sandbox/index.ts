@@ -4,6 +4,7 @@ import type { AuditService } from "../audit";
 import { createPermissionService, type PermissionService } from "../organization";
 import { createSandboxdClient, type SandboxdClient, withPolicyRecovery } from "./client";
 import { createSandboxEventsConsumer, type SandboxEventsConsumer } from "./events";
+import { createPersonFiles, type SandboxPersonFiles } from "./person-files";
 import { registerSandboxPeopleRoutes } from "./routes";
 import {
   type Availability,
@@ -37,6 +38,14 @@ export {
   type SandboxEventType,
 } from "./events";
 export { applyInstalls, desiredPackagesFor } from "./packages";
+export {
+  createPersonFiles,
+  type PersonFilesActor,
+  type SandboxFileRef,
+  type SandboxPersonFileRead,
+  type SandboxPersonFileStat,
+  type SandboxPersonFiles,
+} from "./person-files";
 export {
   type Availability,
   type AvailabilityRefusal,
@@ -95,6 +104,12 @@ export interface SandboxModule {
    * where tests drive their own consumers); other modules register handlers with `onEvent` (07.8-14: `browser`).
    */
   events: SandboxEventsConsumer | null;
+  /**
+   * 07.25-05 (D-02, D-03, D-31): a bot's sandbox files read as a person without a request, decided exactly like the
+   * people's Sandbox tab (`sandbox.files`), asleep or awake; the only way another module reads them as a person. null
+   * when sandboxd is not configured.
+   */
+  personFiles: SandboxPersonFiles | null;
 }
 
 export function createSandboxModule(
@@ -117,6 +132,7 @@ export function createSandboxModule(
   /** Organizations with a purge that failed in this process; the consumer retries them on every pass. */
   const pendingPurges = new Set<string>();
   const events = client ? createSandboxEventsConsumer(core, { client, pendingPurges }) : null;
+  const personFiles = client ? createPersonFiles(core, client, perms) : null;
   const service: SandboxService = {
     configured: client !== null,
     loadPolicy: loadSandboxPolicy,
@@ -142,6 +158,7 @@ export function createSandboxModule(
     service,
     client,
     events,
+    personFiles,
     module: {
       name: "sandbox",
       register(app) {
