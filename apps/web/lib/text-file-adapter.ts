@@ -75,6 +75,9 @@ export type TextProblem =
 
 export type TextLanguage = "markdown" | "plain";
 
+/** D-26: memory refuses secrets outright; the other roots warn and let the person save anyway. */
+export type TextSecretMode = "refuse" | "warn";
+
 /** Every sentence the editor shows that a root may word differently (UI-SPEC § 4.1-4.4). */
 export interface TextEditorWords {
   /** The editor's accessible name. */
@@ -177,7 +180,7 @@ export interface TextDraftPort {
 export interface TextFileAdapter<V = unknown> {
   /** `refKey` of the file: the draft belongs to it. */
   key: string;
-  secrets: "refuse" | "warn";
+  secrets: TextSecretMode;
   read: () => Promise<TextReadResult>;
   write: (input: TextWriteInput) => Promise<TextWriteResult<V>>;
   words?: Partial<TextEditorWords>;

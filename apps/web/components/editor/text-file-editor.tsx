@@ -35,6 +35,7 @@ import {
   type TextFileAdapter,
   type TextProblem,
   type TextReadResult,
+  type TextSecretMode,
   type TextVersion,
   type TextWriteResult,
   testIdsOf,
@@ -447,7 +448,7 @@ export function SecretStrip({
   onGoToLine,
   onSaveAnyway,
 }: {
-  secrets: "refuse" | "warn";
+  secrets: TextSecretMode;
   lines: readonly number[];
   samples: readonly string[];
   acknowledgeable: boolean;
