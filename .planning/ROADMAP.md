@@ -2319,18 +2319,18 @@ Plans:
 - [x] 07.25-11-PLAN.md — W1: web pure model (`fileActions`, `askTarget`, refs/routes, dock `file`, file window, keys) (evidence: `07.25-11-SUMMARY.md`, merged `832a7de3e`)
 - [x] 07.25-12-PLAN.md — W1: dialogs (Rename, Move, Delete, Save to memory, Send to a chat) + composer handoff (evidence: `07.25-12-SUMMARY.md`, merged `239a4b907`)
 - [x] 07.25-13-PLAN.md — W1: desktop preview subframe allowlist, `openFileWindow` IPC, preview origin (evidence: `07.25-13-SUMMARY.md`, merged `fd0121b34`)
-- [ ] 07.25-14-PLAN.md — W2: TRACER save an attachment → Saved list; files module, ref resolver, chat seam
-- [ ] 07.25-15-PLAN.md — W2: sandbox people's routes (version, conditional write, move, secret warning)
-- [ ] 07.25-16-PLAN.md — W2: TRACER `ocw_file_send` in the Agent Channel API
-- [ ] 07.25-17-PLAN.md — W2: copies into conversations, renditions for bot images, sweep of unsent copies
-- [ ] 07.25-18-PLAN.md — W2: plugin `ocw_file_send`, mirror, guard, the "asking about" block
-- [ ] 07.25-19-PLAN.md — W2: e2e harness (beacon, hostile/chart HTML, PDF fixtures, fake-cell directives, helpers)
-- [ ] 07.25-20-PLAN.md — W2: `FileViewer` shell and `FileViewerDialog`
-- [ ] 07.25-21-PLAN.md — W2: sources, read hooks, text adapters (sandbox, Saved, Edit a copy)
-- [ ] 07.25-22-PLAN.md — W2: `FileActionMenu`, runner, mutations, viewer request store
-- [ ] 07.25-23-PLAN.md — W2: `FilesTree`, phone levels, name search
-- [ ] 07.25-24-PLAN.md — W2: Ask about this file composer + `FileRefChip`
-- [ ] 07.25-25-PLAN.md — W2: `PdfViewer` complete (toolbar, pages, zoom, keyboard, states)
+- [x] 07.25-14-PLAN.md — W2: TRACER save an attachment → Saved list; files module, ref resolver, chat seam (evidence: `07.25-14-SUMMARY.md`, merged `05406592a`)
+- [x] 07.25-15-PLAN.md — W2: sandbox people's routes (version, conditional write, move, secret warning) (evidence: `07.25-15-SUMMARY.md`, merged `af6bfb527`)
+- [x] 07.25-16-PLAN.md — W2: TRACER `ocw_file_send` in the Agent Channel API (evidence: `07.25-16-SUMMARY.md`, merged `9173233a5`)
+- [x] 07.25-17-PLAN.md — W2: copies into conversations, renditions for bot images, sweep of unsent copies (evidence: `07.25-17-SUMMARY.md`, merged `d0905b848`)
+- [x] 07.25-18-PLAN.md — W2: plugin `ocw_file_send`, mirror, guard, the "asking about" block (evidence: `07.25-18-SUMMARY.md`, merged `ee8ed1d2a`)
+- [x] 07.25-19-PLAN.md — W2: e2e harness (beacon, hostile/chart HTML, PDF fixtures, fake-cell directives, helpers) (evidence: `07.25-19-SUMMARY.md`, merged `9b97b2929`)
+- [x] 07.25-20-PLAN.md — W2: `FileViewer` shell and `FileViewerDialog` (evidence: `07.25-20-SUMMARY.md`, merged `f5f8107c3`)
+- [x] 07.25-21-PLAN.md — W2: sources, read hooks, text adapters (sandbox, Saved, Edit a copy) (evidence: `07.25-21-SUMMARY.md`, merged `d8aebed65`)
+- [x] 07.25-22-PLAN.md — W2: `FileActionMenu`, runner, mutations, viewer request store (evidence: `07.25-22-SUMMARY.md`, merged `a52f41db3`)
+- [x] 07.25-23-PLAN.md — W2: `FilesTree`, phone levels, name search (evidence: `07.25-23-SUMMARY.md`, merged `c9cb4b7c3`)
+- [x] 07.25-24-PLAN.md — W2: Ask about this file composer + `FileRefChip` (evidence: `07.25-24-SUMMARY.md`, merged `8dc95e5a7`)
+- [x] 07.25-25-PLAN.md — W2: `PdfViewer` complete (toolbar, pages, zoom, keyboard, states) (evidence: `07.25-25-SUMMARY.md`, merged `70d4e2b86`)
 - [ ] 07.25-26-PLAN.md — W3: Saved files complete (edit, conflicts, secrets, Edit a copy, delete, purge on deactivation)
 - [ ] 07.25-27-PLAN.md — W3: TRACER HTML preview token + route, hardened
 - [ ] 07.25-28-PLAN.md — W3: uploads listing + Send to a chat
