@@ -267,19 +267,6 @@ describe("connector offer: lookalikes (U-6)", () => {
     expect(only).toContain(`id="${described}"`);
     expect(only).toMatch(new RegExp(`id="${described}"[^>]*>Pick the server you mean\\.<`));
   });
-
-  it("each candidate radio sits in a 44 px label on phones (touch targets below 1024)", () => {
-    const only = renderOffer(view({ candidates: [lookalike(1), lookalike(2)], selectedIndex: null }));
-    const radios = [...only.matchAll(/<label class="([^"]*)"><input [^>]*type="radio"/g)].map(
-      (m) => m[1] ?? "",
-    );
-    expect(radios).toHaveLength(2);
-    for (const cls of radios) {
-      expect(cls).toContain("max-lg:size-11");
-      expect(cls).toContain("max-lg:-m-3.5");
-    }
-    expect(only.match(/type="radio"/g)).toHaveLength(2);
-  });
 });
 
 describe("connector offer: untrusted text (U-7, C1)", () => {
@@ -310,6 +297,24 @@ describe("connector offer: untrusted text (U-7, C1)", () => {
     expect(directory).toMatch(/<span class="[^"]*font-mono[^"]*">mcp\.holded\.com<\/span>/);
     expect(text(directory)).toContain("Sign-in (OAuth)");
     expect(text(out)).toContain("Sign-in not stated");
+  });
+
+  it("below 1024 a finger hits the whole candidate row and the Docs link's 44 px area (07.26-37, D-61)", () => {
+    const out = renderOffer(view());
+    // Each radio row is one label (the 44 px row a finger taps) and the radio is named by the candidate's name only.
+    const rows = out.match(/<label [^>]*data-testid="connector-candidate"[^>]*>/g) ?? [];
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toContain("min-h-11");
+    const radio = out.match(/<input [^>]*type="radio"[^>]*>/)?.[0] ?? "";
+    const named = radio.match(/aria-labelledby="([^"]+)"/)?.[1];
+    expect(named).toBeTruthy();
+    expect(out).toMatch(new RegExp(`id="${named}"[^>]*>(<span[^>]*>)?Holded<`));
+    // No label inside a label: the name is a plain span.
+    expect(out.match(/<label /g)).toHaveLength(rows.length);
+    // The Docs link reaches 44 px through its ::after below 1024.
+    const docs = out.match(/<a [^>]*href="https:\/\/developers\.holded\.com\/docs\/mcp"[^>]*>/)?.[0] ?? "";
+    expect(docs).toContain("max-lg:after:absolute");
+    expect(docs).toContain("max-lg:after:-inset-y-4");
   });
 
   it("every sign-in kind has its words", () => {
