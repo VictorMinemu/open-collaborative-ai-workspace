@@ -8,7 +8,7 @@ import { useSheetSurface } from "@/components/work-zone/control-surface";
 import { cn } from "@/lib/utils";
 
 /**
- * The chat emoji picker (07.23 D-04, UI-SPEC § 6): the closed 24-emoji grid of `AGENT_CHAT_EMOJI`, six per row, as a
+ * The chat emoji picker (07.23 D-04, UI-SPEC § 6): the closed 25-emoji grid of `AGENT_CHAT_EMOJI`, six per row, as a
  * popover anchored to its trigger from 640 px and a bottom sheet below. A listbox with roving focus: opening focuses
  * the current emoji, ←/→ move by one (wrapping rows), ↑/↓ by a row, Home/End to the ends; Enter, Space or a tap picks
  * and closes (focus returns to the trigger), Escape closes without a change. Only keys of the closed list can be
@@ -88,7 +88,10 @@ function indexOf(value: string): number {
   return i < 0 ? 0 : i;
 }
 
-/** The grid itself: a listbox of 24 options, the current one selected and the one tab stop. */
+/**
+ * The grid itself: a listbox of 25 options (07.26's inbox starts a fifth row), the current one selected and the one
+ * tab stop.
+ */
 export function AgentEmojiGrid({
   value,
   onPick,

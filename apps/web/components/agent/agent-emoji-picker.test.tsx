@@ -11,7 +11,8 @@ import {
 import { AgentEmojiTile, AgentEmojiTileButton } from "./agent-emoji-tile";
 
 /**
- * 07.23-23 (D-04, UI-SPEC § 6): the owner picks a chat's emoji from the closed 24-emoji grid, with the keyboard or a tap.
+ * 07.23-23 (D-04, UI-SPEC § 6): the owner picks a chat's emoji from the closed 25-emoji grid (07.26 D-52 added inbox
+ * last), with the keyboard or a tap.
  * Static markup in node (no DOM): the grid's markup, and the key handling as the pure functions the grid runs.
  */
 
@@ -36,13 +37,16 @@ function press(key: string, from: AgentChatEmojiKey) {
 const optionsOf = (html: string) => html.match(/<button\b[^>]*data-testid="agent-emoji-option"[^>]*>/g) ?? [];
 
 describe("the emoji grid (UI-SPEC § 6)", () => {
-  it("is one listbox of 24 options, each named by its label, six per row", () => {
+  it("is one listbox of 25 options, each named by its label, six per row", () => {
     const html = renderToStaticMarkup(<AgentEmojiGrid value="target" onPick={() => {}} />);
     expect(html.match(/role="listbox"/g)).toHaveLength(1);
     expect(html).toContain('aria-label="Emoji"');
     expect(html).toContain("grid-cols-6");
     const options = optionsOf(html);
-    expect(options).toHaveLength(24);
+    expect(options).toHaveLength(25);
+    // 07.26 D-52: the import chat's inbox is the last option (the 25th cell starts a fifth row).
+    expect(options[24]).toContain('data-key="inbox"');
+    expect(html).toContain("📥");
     expect(EMOJI_GRID_COLUMNS).toBe(6);
     for (const [i, e] of AGENT_CHAT_EMOJI.entries()) {
       expect(options[i]).toContain('role="option"');
@@ -61,7 +65,7 @@ describe("the emoji grid (UI-SPEC § 6)", () => {
     expect(selected[0]).toContain('data-key="target"');
     expect(selected[0]).toContain("bg-brand-soft");
     expect(selected[0]).toContain("ring-primary/40");
-    expect(options.filter((o) => o.includes('aria-selected="false"'))).toHaveLength(23);
+    expect(options.filter((o) => o.includes('aria-selected="false"'))).toHaveLength(24);
     // Roving focus: opening focuses the selected option, the only one in the tab order.
     const tabbable = options.filter((o) => o.includes('tabindex="0"'));
     expect(tabbable).toHaveLength(1);
@@ -103,14 +107,18 @@ describe("the grid's keys (roving focus)", () => {
 
   it("Home and End go to the first and the last emoji", () => {
     expect(press("Home", "rocket").movedTo).toBe("chat");
-    expect(press("End", "rocket").movedTo).toBe("art");
+    // 07.26 D-52: inbox is the last emoji.
+    expect(press("End", "rocket").movedTo).toBe("inbox");
   });
 
   it("the edges hold: nothing before the first, after the last, above the first row or below the last", () => {
     expect(emojiGridMove(0, "ArrowLeft")).toBe(0);
-    expect(emojiGridMove(23, "ArrowRight")).toBe(23);
+    expect(emojiGridMove(24, "ArrowRight")).toBe(24);
     expect(emojiGridMove(3, "ArrowUp")).toBe(3);
     expect(emojiGridMove(20, "ArrowDown")).toBe(20);
+    // The fifth row holds only inbox: ArrowDown reaches it from the cell above, and ArrowUp goes back.
+    expect(emojiGridMove(18, "ArrowDown")).toBe(24);
+    expect(emojiGridMove(24, "ArrowUp")).toBe(18);
   });
 
   it("Enter and Space pick the focused emoji", () => {
