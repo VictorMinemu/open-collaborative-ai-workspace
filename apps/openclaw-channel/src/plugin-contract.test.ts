@@ -4855,6 +4855,11 @@ describe("07.17.1.1.2 tasks", () => {
     const m = await import("./agent-channel-protocol.js");
     expect([...m.AGENT_CARD_KINDS]).toEqual([...cards.AgentCardKind.options]);
     expect(m.AGENT_CARD_KINDS).toContain("task");
+    // 07.26 (D-34, D-55): the profile and connector cards are platform-owned, never postable.
+    for (const kind of ["profile", "connector_offer", "connector_setup"]) {
+      expect(m.AGENT_CARD_KINDS as readonly string[], kind).toContain(kind);
+      expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[], kind).not.toContain(kind);
+    }
     expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("task");
     expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("browser");
     // Phase 07.19 (D-39): the HR pay-run card is platform-owned too.

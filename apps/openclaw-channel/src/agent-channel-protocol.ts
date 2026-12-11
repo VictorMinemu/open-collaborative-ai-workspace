@@ -2962,10 +2962,20 @@ export const AGENT_POSTABLE_CARD_KINDS = [
 ] as const;
 /**
  * Every kind (contracts parity); `browser` (Phase 07.8 sign-in card), `task` (Phase 07.17.1.1.2 task card), `hr`
- * (Phase 07.19 pay-run card) and `question` (Phase 07.24 question card, asked through `ocw_ask`) are platform-owned,
+ * (Phase 07.19 pay-run card), `question` (Phase 07.24 question card, asked through `ocw_ask`) and `profile`,
+ * `connector_offer`, `connector_setup` (Phase 07.26 D-34: the profile card and the connector cards) are platform-owned,
  * never posted by an agent.
  */
-export const AGENT_CARD_KINDS = [...AGENT_POSTABLE_CARD_KINDS, "browser", "task", "hr", "question"] as const;
+export const AGENT_CARD_KINDS = [
+  ...AGENT_POSTABLE_CARD_KINDS,
+  "browser",
+  "task",
+  "hr",
+  "question",
+  "profile",
+  "connector_offer",
+  "connector_setup",
+] as const;
 export const AGENT_CARD_STATUSES = [
   "info",
   "pending",
