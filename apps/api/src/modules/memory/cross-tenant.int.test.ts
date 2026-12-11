@@ -65,6 +65,7 @@ const a = {
   actionHash: "",
   cardMessageId: "",
   noteId: "",
+  profileApprovalId: "",
 };
 
 /** Words of org A's data that must never appear in an answer to org B. */
@@ -279,6 +280,16 @@ const CASES: Case[] = [
       }),
   },
   {
+    route: "POST /api/v1/memory/profile-proposals/:id/save",
+    name: "saving Sam's pending profile proposal (07.26-10)",
+    status: 404,
+    code: "not_found",
+    call: () =>
+      eve.request("POST", `/api/v1/memory/profile-proposals/${a.profileApprovalId}/save`, {
+        baseVersion: null,
+      }),
+  },
+  {
     route: "GET /api/v1/agents/:id/memories",
     name: "Sam's legacy notes view",
     status: 404,
@@ -457,6 +468,15 @@ beforeAll(async () => {
     await su.query("select card_message_id from app.approval_requests where id = $1", [a.approvalId])
   ).rows[0].card_message_id;
   expect(a.cardMessageId).toBeTruthy();
+  // 07.26-10: Sam's bot proposes Sam's profile (a pending `memory.profile` request only Sam can save).
+  const profile = await cell(
+    "/profile/propose",
+    { eventId: a.eventId, sections: { whoYouAre: "Sam at Autofy, XTENANT-PLAN profile." } },
+    CELL_TOKEN,
+  );
+  expect(profile.status, JSON.stringify(profile.body)).toBe(200);
+  a.profileApprovalId = profile.body?.approvalId;
+  expect(a.profileApprovalId, JSON.stringify(profile.body)).toBeTruthy();
 
   // Org B: Eve moves into her own organization as its admin; org B has its own cell token.
   orgB = randomUUID();
