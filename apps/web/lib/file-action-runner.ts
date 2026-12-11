@@ -331,6 +331,14 @@ export function createFileActionRunner(deps: FileActionRunnerDeps): FileActionRu
     return deps.folder;
   };
 
+  /** The route ref of the item's folder: "" for a root, `folder/` for a folder, the scope (with its folder) in memory. */
+  const folderRef = () => {
+    if (root !== "memory") return currentFolder();
+    const { scopeId } = memoryRefParts(ref);
+    const folder = currentFolder();
+    return folder ? `${scopeId}/${folder}` : scopeId;
+  };
+
   return {
     run(id, opener) {
       if (DIALOG_IDS.has(id)) {
@@ -405,6 +413,11 @@ export function createFileActionRunner(deps: FileActionRunnerDeps): FileActionRu
         throw refusal(err, "delete");
       }
       toast.success(`Deleted “${item.name}”`);
+      // § 11.9: deleted from its own viewer in Files, the file leaves the URL; its folder opens (the empty pane from
+      // 768, the folder's level on a phone). A row's menu may sit beside another open file, so it stays where it is.
+      if (ctx.host === "files" && ctx.inViewer && locator.agentId) {
+        deps.navigate(filesPath(locator.agentId, root, folderRef()));
+      }
     },
 
     async saveToMemory({ folder, name }) {
