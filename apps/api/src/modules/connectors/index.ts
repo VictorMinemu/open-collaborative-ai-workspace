@@ -2,6 +2,17 @@ import type { ApiModule, Core } from "../../core";
 import type { ApprovalService } from "../approval";
 import { createPermissionService } from "../organization";
 import { registerBotAccountRoutes } from "./bot-account-routes";
+
+export {
+  type BotAccountPermission,
+  type BotConnectionSummary,
+  botConfigurerName,
+  botConnectionFor,
+  botReconnectSentence,
+  connectBotSecret,
+  mayConfigureBotAccount,
+} from "./bot-accounts";
+
 import { registerOrgConnectionRoutes } from "./org-routes";
 import { registerProposalRoutes } from "./proposal-routes";
 import { type ConnectorProposals, registerProposals } from "./proposals";
@@ -10,6 +21,8 @@ import { registerConnectorRoutes } from "./routes";
 export {
   type AccessToken,
   accessTokenFor,
+  type BotConnectionKey,
+  botConnectionAad,
   type ConnectionKey,
   ConnectorTokenUnavailableError,
   type CredentialKey,
@@ -19,6 +32,7 @@ export {
   credentialStatusFor,
   disconnectOrg,
   forceRefresh,
+  isBotKey,
   isOrgKey,
   markNeedsReconnect,
   type OrgConnectionKey,
@@ -57,7 +71,8 @@ export { activeShare, readersOf } from "./shares";
  *
  * Phase 07.26 (D-27 … D-31, D-58; AGS4-05, AGS4-06): member proposals (`proposals`, a service the agent channel's
  * connector cards use; its routes) and a bot's fixed account (its routes), registered once here; filled by 07.26-15,
- * -16, -29 and -30.
+ * -16, -29 and -30. For the proxy and the turn (07.26-16): `botConnectionFor` (the bot's fixed account in use),
+ * `mayConfigureBotAccount` (D-30), `credentialKeyOf(…, { botAccount })` and the bot arm of every credential function.
  */
 export function createConnectorsModule(
   core: Core,

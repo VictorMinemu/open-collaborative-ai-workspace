@@ -13,7 +13,7 @@ import {
   type ToolApprovalRefusal,
   TurnToolFlags,
 } from "@ocw/contracts";
-import { agentTurns, mcpServers, mcpServerTools, type Tx } from "@ocw/db";
+import { agentTurns, connectorBotConnections, mcpServers, mcpServerTools, type Tx } from "@ocw/db";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import type { App, Core } from "../../core";
 import { egressFor } from "../../lib/egress";
@@ -23,11 +23,17 @@ import { currentTurn } from "../bot-capabilities";
 import {
   type AccessToken,
   accessTokenFor,
+  botConfigurerName,
+  botConnectionFor,
+  botReconnectSentence,
+  type CredentialKey,
   callTool,
   connectionStatusFor,
   credentialKeyOf,
   credentialStatusFor,
   forceRefresh,
+  isBotKey,
+  isOrgKey,
   McpUpstreamError,
   markNeedsReconnect,
   orgCredentialSentence,
@@ -84,6 +90,14 @@ import {
  * claim and the audit), audits say `credential: "organization"`, and the organization's token never reaches the cell.
  * Without a usable organization credential the 409 names the server and an admin as the one who can fix it (PD-10), and
  * no connect card is posted (no member can connect it).
+ *
+ * Phase 07.26 (D-29, D-31; AGS4-06): a bot may hold one fixed account for a per-member server, set by someone D-30
+ * allows. tx1 reads the TURN'S OWN bot's account in use (`botConnectionFor(tx, turn.agentId, server.id)`, never a body
+ * field) and passes it explicitly to `credentialKeyOf`; the same key is used outside the transaction, so every call of
+ * that bot uses that account whoever asks, and every other bot keeps the asker's account (no fallback either way: a
+ * fixed account that needs reconnecting refuses, it never falls back to the asker's). Audits say `credential: "bot"`;
+ * the refusal names the person who set it up and posts no connect card (no asker can fix a shared account, Pitfall
+ * 16). Every other check (offered tool, policy, approval, claim, taint, the URL the credential is bound to) is unchanged.
  */
 
 const tags = ["agent-channel"];
@@ -126,9 +140,9 @@ const MESSAGES: Record<Refusal | Failure, string> = {
 type ServerRow = typeof mcpServers.$inferSelect;
 type ToolRow = typeof mcpServerTools.$inferSelect;
 
-/** Who the audit says the call ran as: the server's stored mode decides, never a body field. */
-const credentialOf = (server: ServerRow) =>
-  isOrgCredentialMode(server.authMode) ? "organization" : "member";
+/** Who the audit says the call ran as: the key the server's stored mode and the bot's own account chose, never a body field. */
+const credentialOf = (key: CredentialKey) =>
+  isBotKey(key) ? "bot" : isOrgKey(key) ? "organization" : "member";
 
 /** A server's admin-set name for a sentence: control characters removed, whitespace collapsed, bounded. */
 const sentenceName = (server: ServerRow) =>
@@ -215,9 +229,19 @@ function missingScopes(challenge: string | undefined): string[] {
 function insufficientScopeAnswer(
   err: McpUpstreamError,
   server: ServerRow,
+  fixed: { setBy: string | null } | null,
 ): AgentChannelConnectorCallResponse {
   const scopes = missingScopes(err.wwwAuthenticate);
   const asks = scopes.length > 0 ? ` (it asks for: ${scopes.join(", ")})` : "";
+  if (fixed) {
+    // 07.26 D-31: the bot's fixed account is the configurer's to reconnect, never the asker's.
+    const who = fixed.setBy ? `Ask ${fixed.setBy}, who set it up,` : "Ask the person who set it up";
+    return {
+      content: `The service refused this: the fixed account this bot uses is missing a permission it needs${asks}. ${who} to reconnect it and allow it.`,
+      truncated: false,
+      isError: true,
+    };
+  }
   if (isOrgCredentialMode(server.authMode)) {
     return {
       content: `The service refused this: the organization's account is missing a permission it needs${asks}. An admin can reconnect it in Settings › MCP servers.`,
@@ -253,7 +277,18 @@ type CallDecided =
       /** 07.14 PD-10: the 409's sentence when it is not the code's fixed one (an org mode's missing credential). */
       message?: string;
     }
-  | { go: { turn: AgentTurnRow; server: ServerRow; tool: ToolRow; callId: string } };
+  | {
+      go: {
+        turn: AgentTurnRow;
+        server: ServerRow;
+        tool: ToolRow;
+        callId: string;
+        /** The credential decided in tx1 (07.26 D-31: the bot's fixed account, the organization's or the asker's). */
+        key: CredentialKey;
+        /** The bot's fixed account in use, with who set it up (for the refusal sentence); null otherwise. */
+        fixed: { setBy: string | null } | null;
+      };
+    };
 
 type ListDecided =
   | { refused: "no_trigger" }
@@ -309,7 +344,7 @@ function filteredTools(server: ServerRow, tools: readonly ToolRow[], filter: Lis
  */
 async function listedConnectors(
   tx: Tx,
-  ctx: { organizationId: string; userId: string },
+  ctx: { organizationId: string; userId: string; agentId: string },
   tools: readonly string[],
   filter: ListFilter = {},
 ): Promise<{ connectors: AgentChannelConnectorEntry[]; schemas: boolean }> {
@@ -358,6 +393,22 @@ async function listedConnectors(
   );
   for (const g of groups.filter(isOrg)) {
     statuses.set(g.server.id, await credentialStatusFor(tx, credentialKeyOf(g.server, ctx)));
+  }
+  // 07.26 D-31: a member-mode server where this bot holds a fixed account in use reports that account, as a call would
+  // use it (the asker's own connection does not count there).
+  const memberIds = groups.filter((g) => !isOrg(g)).map((g) => g.server.id);
+  if (memberIds.length > 0) {
+    const fixed = await tx
+      .select({ serverId: connectorBotConnections.serverId, status: connectorBotConnections.status })
+      .from(connectorBotConnections)
+      .where(
+        and(
+          eq(connectorBotConnections.agentId, ctx.agentId),
+          inArray(connectorBotConnections.serverId, memberIds),
+          inArray(connectorBotConnections.status, ["connected", "needs_reconnect"]),
+        ),
+      );
+    for (const f of fixed) if (f.status !== "pending") statuses.set(f.serverId, f.status);
   }
   const connectors = groups.map(({ server, tools: serverTools, kept }) => ({
     connector: server.safeName,
@@ -412,7 +463,17 @@ export function registerConnectorRoutes(
             return { refused: "no_trigger" };
           }
           const found = await connectorTool(tx, body.connector, logical);
-          const callMeta = found ? { ...meta, credential: credentialOf(found.server) } : meta;
+          // 07.26 D-31: the turn's own bot's fixed account for this server, read once here and chosen explicitly; the key
+          // used outside the transaction is this one.
+          const bot = found ? await botConnectionFor(tx, turn.agentId, found.server.id) : null;
+          const key = found
+            ? credentialKeyOf(
+                found.server,
+                { organizationId: cell.organizationId, userId: turn.userId },
+                { botAccount: bot ? { agentId: turn.agentId } : null },
+              )
+            : null;
+          const callMeta = key ? { ...meta, credential: credentialOf(key) } : meta;
           const refuse = async (
             reason: Refusal,
             flags: TurnToolFlags = UNKNOWN_FLAGS,
@@ -432,8 +493,9 @@ export function registerConnectorRoutes(
             });
             return { refused: reason };
           };
-          if (!found?.tool) return refuse("not_in_turn");
+          if (!found?.tool || !key) return refuse("not_in_turn");
           const { server, tool } = found;
+          const fixed = bot ? { setBy: await botConfigurerName(tx, bot) } : null;
 
           const now = await decideNow(tx, perms, core, turn);
           if (!turn.tools.includes(logical) || !turn.tools.includes(CALL_TOOL)) {
@@ -450,11 +512,9 @@ export function registerConnectorRoutes(
           const flags = now.toolFlags[logical] ?? UNKNOWN_FLAGS;
 
           // No connection (or a dead one): refused before the claim, so the turn is neither counted nor tainted. The
-          // credential is the one the server's mode names: the asker's own, or the organization's (07.14).
-          const status = await credentialStatusFor(
-            tx,
-            credentialKeyOf(server, { organizationId: cell.organizationId, userId: turn.userId }),
-          );
+          // credential is the one the server's mode names: the asker's own, the organization's (07.14), or the bot's
+          // fixed account (07.26), never another one as a fallback.
+          const status = await credentialStatusFor(tx, key);
           if (status !== "connected") {
             const reason = status === "needs_reconnect" ? "needs_reconnect" : "not_connected";
             await refuse(reason, flags);
@@ -462,6 +522,9 @@ export function registerConnectorRoutes(
             if (isOrgCredentialMode(server.authMode)) {
               return { refused: reason, message: credentialMessage(reason, server) };
             }
+            // 07.26 Pitfall 16: nor the bot's fixed account; the sentence names who set it up.
+            if (fixed)
+              return { refused: reason, message: botReconnectSentence(sentenceName(server), fixed.setBy) };
             return { refused: reason, card: { turn, server, reason } };
           }
 
@@ -498,7 +561,7 @@ export function registerConnectorRoutes(
             grantApprovalId: verdict.grantApprovalId,
           });
           if (!claim.allowed) return { refused: claim.reason as Refusal };
-          return { go: { turn, server, tool, callId: claim.callId } };
+          return { go: { turn, server, tool, callId: claim.callId, key, fixed } };
         },
       );
       if ("refused" in decided) {
@@ -519,9 +582,9 @@ export function registerConnectorRoutes(
         );
       }
 
-      // 3. The token (the member's, or the organization's for an org mode) and the MCP call, outside any transaction.
-      const { turn, server, tool, callId } = decided.go;
-      const key = credentialKeyOf(server, { organizationId: cell.organizationId, userId: turn.userId });
+      // 3. The token (the member's, the organization's for an org mode, or the bot's fixed account) and the MCP call,
+      //    outside any transaction, with the key tx1 decided.
+      const { turn, server, tool, callId, key, fixed } = decided.go;
       const target = {
         url: server.url ?? "",
         transport: server.transport === "sse" ? ("sse" as const) : ("streamable-http" as const),
@@ -577,7 +640,7 @@ export function registerConnectorRoutes(
       } catch (err) {
         // Codes only: an upstream error (which may carry response text) is never logged or returned.
         if (err instanceof McpUpstreamError && err.code === "insufficient_scope") {
-          answer = insufficientScopeAnswer(err, server);
+          answer = insufficientScopeAnswer(err, server, fixed);
           scopeRefused = true;
         } else {
           failure = failureOf(err);
@@ -594,13 +657,15 @@ export function registerConnectorRoutes(
           durationMs,
           metadata: {
             connector: body.connector,
-            credential: credentialOf(server),
+            credential: credentialOf(key),
             reason: refusal ?? failure?.code ?? (scopeRefused ? "insufficient_scope" : null),
           },
         });
         if (sent) await touchCredential(tx, key);
       });
       if (refusal) {
+        // 07.26 Pitfall 16: the bot's fixed account is its configurer's to reconnect: no card, their name instead.
+        if (fixed) throw new HttpError(409, refusal, botReconnectSentence(sentenceName(server), fixed.setBy));
         // A member reconnects their own account from the card; the organization's is an admin's to fix (07.14 PD-10).
         if (!isOrgCredentialMode(server.authMode)) {
           await postConnectCard(core, {
@@ -677,7 +742,7 @@ export function registerConnectorRoutes(
           const offeredOnTurn = new Set(turn.tools);
           const { connectors, schemas } = await listedConnectors(
             tx,
-            { organizationId: cell.organizationId, userId: turn.userId },
+            { organizationId: cell.organizationId, userId: turn.userId, agentId: turn.agentId },
             now.tools.filter((t) => offeredOnTurn.has(t)),
             { connector: body.connector, query: body.query, tool: body.tool },
           );

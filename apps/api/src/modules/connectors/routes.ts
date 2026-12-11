@@ -43,6 +43,7 @@ import {
   credentialError,
   FlowRecord,
   flowAuth,
+  HEADER_VALUE_RE,
   STATE_RE,
   settingsUrl,
   startOAuthFlow,
@@ -116,9 +117,6 @@ async function serverIn(tx: Tx, id: string, mode?: ServerRow["authMode"], lock =
   }
   return server;
 }
-
-/** Header values carry visible ASCII / Latin-1 and tab only: a key with CR, LF or NUL could smuggle a header. */
-const HEADER_VALUE_RE = /^[\t\x20-\x7e\x80-\xff]+$/u;
 
 /**
  * Member connector routes (Phase 07.4, D-01 … D-03, D-07 item 4; CONN-01, CONN-02). Each member reads and changes only

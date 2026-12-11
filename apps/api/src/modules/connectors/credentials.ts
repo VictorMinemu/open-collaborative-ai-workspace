@@ -7,6 +7,7 @@ import {
   isPerMemberMode,
 } from "@ocw/contracts";
 import {
+  connectorBotConnections,
   connectorConnections,
   connectorOAuthClients,
   connectorOrgConnections,
@@ -46,6 +47,11 @@ import {
  *   `${org}:org:connector:${serverId}`, read inside `withTenant({ organizationId, userId: actingUserId })` (tenant
  *   RLS). The AADs cannot collide: a member AAD's second segment is a user UUID, never the literal `org`, so a bundle
  *   swapped from one principal to the other never opens.
+ * - **Bot** (`BotConnectionKey`, 07.26 D-29, D-31): `connector_bot_connections`, one fixed account per (bot,
+ *   per-member server), AAD `${org}:agent:${agentId}:connector:${serverId}`, read inside `withTenant({ organizationId,
+ *   userId: actingUserId })` (tenant RLS: any asker's proxy transaction reads the bot's row). Its second segment is the
+ *   literal `agent`, never a user UUID or `org`, so it collides with neither other AAD; and its third names the bot, so
+ *   one bot's seal never opens for another bot.
  * - The connector is resolved in the same tenant transaction for both, in its principal's modes only, so a row
  *   pointing at another organization's server, or at a server in the other principal's mode, is never read, refreshed
  *   or used (WINDOWS #169).
@@ -61,6 +67,7 @@ import {
 
 type ConnectionRow = typeof connectorConnections.$inferSelect;
 type OrgConnectionRow = typeof connectorOrgConnections.$inferSelect;
+type BotConnectionRow = typeof connectorBotConnections.$inferSelect;
 type ServerRow = typeof mcpServers.$inferSelect;
 
 export const connectionAad = (organizationId: string, userId: string, serverId: string) =>
@@ -68,6 +75,9 @@ export const connectionAad = (organizationId: string, userId: string, serverId: 
 /** The organization's AAD for a server's shared account (07.14 PD-04). */
 export const orgConnectionAad = (organizationId: string, serverId: string) =>
   `${organizationId}:org:connector:${serverId}`;
+/** A bot's AAD for its fixed account on a per-member server (07.26 D-29): bound to the bot and the server. */
+export const botConnectionAad = (organizationId: string, agentId: string, serverId: string) =>
+  `${organizationId}:agent:${agentId}:connector:${serverId}`;
 
 /** An access token expiring within this window is refreshed before use. */
 export const REFRESH_WINDOW_MS = 60_000;
@@ -78,6 +88,8 @@ const REFRESH_POLL_MS = 100;
 export const refreshLockKey = (connectionId: string) => `ocw:conn:refresh:${connectionId}`;
 /** The organization's refresh lock is per server: there is one organization connection per server. */
 export const orgRefreshLockKey = (serverId: string) => `ocw:conn:refresh:org:${serverId}`;
+/** A bot's refresh lock is per bot connection row (one row per bot and server). */
+export const botRefreshLockKey = (rowId: string) => `ocw:conn:refresh:bot:${rowId}`;
 const RELEASE_LOCK =
   "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
 
@@ -246,24 +258,55 @@ export interface OrgConnectionKey {
   actingUserId: string | null;
 }
 
-export type CredentialKey = ConnectionKey | OrgConnectionKey;
+/**
+ * A bot's fixed account for a per-member server (07.26 D-29, D-31): one per (bot, server), sealed for the bot, used by
+ * the connector proxy whoever asks the bot. `actingUserId` is the human on whose request it is used (the turn's human,
+ * the person who connects it): the tenant transaction and its audit rows carry them. Null for system work.
+ */
+export interface BotConnectionKey {
+  organizationId: string;
+  agentId: string;
+  serverId: string;
+  principal: "bot";
+  actingUserId: string | null;
+}
+
+export type CredentialKey = ConnectionKey | OrgConnectionKey | BotConnectionKey;
 
 export const isOrgKey = (key: CredentialKey): key is OrgConnectionKey =>
   "principal" in key && key.principal === "organization";
 
-/** The credential a call to this server uses: the organization's for the org modes, else the caller's own. */
+export const isBotKey = (key: CredentialKey): key is BotConnectionKey =>
+  "principal" in key && key.principal === "bot";
+
+/**
+ * The credential a call to this server uses (pure): the organization's for the org modes; for a per-member server, the
+ * bot's fixed account when the caller read one in use for the turn's bot (`opts.botAccount`, 07.26 D-31, chosen
+ * explicitly: this function never reads a row), else the caller's own. An organization mode never yields a bot key.
+ */
 export function credentialKeyOf(
   server: { id: string; authMode: ConnectorAuthMode },
   ctx: { organizationId: string; userId: string },
+  opts: { botAccount?: { agentId: string } | null } = {},
 ): CredentialKey {
-  return isOrgCredentialMode(server.authMode)
-    ? {
-        organizationId: ctx.organizationId,
-        serverId: server.id,
-        principal: "organization",
-        actingUserId: ctx.userId,
-      }
-    : { organizationId: ctx.organizationId, userId: ctx.userId, serverId: server.id };
+  if (isOrgCredentialMode(server.authMode)) {
+    return {
+      organizationId: ctx.organizationId,
+      serverId: server.id,
+      principal: "organization",
+      actingUserId: ctx.userId,
+    };
+  }
+  if (opts.botAccount && isPerMemberMode(server.authMode)) {
+    return {
+      organizationId: ctx.organizationId,
+      agentId: opts.botAccount.agentId,
+      serverId: server.id,
+      principal: "bot",
+      actingUserId: ctx.userId,
+    };
+  }
+  return { organizationId: ctx.organizationId, userId: ctx.userId, serverId: server.id };
 }
 
 /**
@@ -359,7 +402,33 @@ async function orgConnection(tx: Tx, serverId: string, lock = false): Promise<Or
   return row ?? null;
 }
 
-/** The fields of a credential row the shared custody code reads (both tables have them). */
+/**
+ * A bot's fixed account of a server (tenant RLS), optionally locked: only a row that is a credential (`connected` or
+ * `needs_reconnect`); a `pending` choice holds none.
+ */
+async function botConnection(
+  tx: Tx,
+  agentId: string,
+  serverId: string,
+  lock = false,
+): Promise<(BotConnectionRow & { status: "connected" | "needs_reconnect" }) | null> {
+  const q = tx
+    .select()
+    .from(connectorBotConnections)
+    .where(
+      and(
+        eq(connectorBotConnections.agentId, agentId),
+        eq(connectorBotConnections.serverId, serverId),
+        inArray(connectorBotConnections.status, ["connected", "needs_reconnect"]),
+      ),
+    )
+    .limit(1);
+  const [row] = lock ? await q.for("update") : await q;
+  if (!row || row.status === "pending") return null;
+  return { ...row, status: row.status };
+}
+
+/** The fields of a credential row the shared custody code reads (all three tables have them). */
 interface CredentialRow {
   id: string;
   serverId: string;
@@ -393,6 +462,22 @@ const MEMBER_KINDS: ReadonlySet<StoredBundle["kind"]> = new Set(["oauth", "secre
 const ORG_KINDS: ReadonlySet<StoredBundle["kind"]> = new Set(["oauth", "client_credentials"]);
 
 function storeOf(key: CredentialKey): CredentialStore {
+  if (isBotKey(key)) {
+    // A bot's fixed account (07.26 D-29): the member kinds (an OAuth grant or a key) on a per-member server only.
+    return {
+      tenant: { organizationId: key.organizationId, userId: key.actingUserId },
+      serverId: key.serverId,
+      aad: botConnectionAad(key.organizationId, key.agentId, key.serverId),
+      kinds: MEMBER_KINDS,
+      lockKey: botRefreshLockKey,
+      server: (tx) => perMemberServer(tx, key.serverId),
+      row: (tx, lock) => botConnection(tx, key.agentId, key.serverId, lock),
+      update: async (tx, rowId, set) => {
+        await tx.update(connectorBotConnections).set(set).where(eq(connectorBotConnections.id, rowId));
+      },
+      audit: { needsReconnect: "connector.bot_needs_reconnect", resourceType: "connector_bot_connection" },
+    };
+  }
   if (isOrgKey(key)) {
     return {
       tenant: { organizationId: key.organizationId, userId: key.actingUserId },
@@ -670,6 +755,71 @@ export async function storeOrgConnection(
     })
     .returning();
   if (!row) throw new Error("organization connection upsert returned no row");
+  return row;
+}
+
+/**
+ * Seals a bot's fixed account (07.26 D-29) and upserts its one row for (bot, server) (`connected`, `last_error` null,
+ * `connected_by` = the person who set it up, `connected_as` = the account's label when the provider gave one),
+ * re-sealing in place. The caller decided D-30 and holds the server row (`perMemberServer(tx, id, true)`), so a
+ * concurrent mode or URL change waits; a `pending` choice becomes the connection.
+ */
+export async function storeBotConnection(
+  tx: Tx,
+  core: Core,
+  p: {
+    agentId: string;
+    serverId: string;
+    bundle: StoredBundle;
+    connectedBy: string;
+    connectedAs: string | null;
+  },
+): Promise<BotConnectionRow> {
+  const { organizationId } = tenantOf(tx);
+  if (!MEMBER_KINDS.has(p.bundle.kind)) throw new Error("not a bot credential");
+  const [previous] = await tx
+    .select({ secretId: connectorBotConnections.secretId })
+    .from(connectorBotConnections)
+    .where(
+      and(eq(connectorBotConnections.agentId, p.agentId), eq(connectorBotConnections.serverId, p.serverId)),
+    )
+    .limit(1)
+    .for("update");
+  const secretId = await sealInPlace(tx, core, {
+    previousSecretId: previous?.secretId ?? null,
+    serverId: p.serverId,
+    value: JSON.stringify(StoredBundle.parse(p.bundle)),
+    aad: botConnectionAad(organizationId, p.agentId, p.serverId),
+    name: "Connector sign-in (bot)",
+  });
+  const now = new Date().toISOString();
+  const oauth = p.bundle.kind === "oauth" ? p.bundle : null;
+  const values = {
+    status: "connected" as const,
+    secretId,
+    connectedBy: p.connectedBy,
+    connectedAs: p.connectedAs ? p.connectedAs.slice(0, 120) : null,
+    issuer: oauth?.issuer ?? null,
+    clientId: oauth?.clientId ?? null,
+    scopes: oauth?.scopes ?? [],
+    accessExpiresAt: oauth?.expiresAt ? new Date(oauth.expiresAt).toISOString() : null,
+    lastError: null,
+    connectedAt: now,
+    updatedAt: now,
+  };
+  const [row] = await tx
+    .insert(connectorBotConnections)
+    .values({ organizationId, agentId: p.agentId, serverId: p.serverId, ...values })
+    .onConflictDoUpdate({
+      target: [
+        connectorBotConnections.organizationId,
+        connectorBotConnections.agentId,
+        connectorBotConnections.serverId,
+      ],
+      set: values,
+    })
+    .returning();
+  if (!row) throw new Error("bot connection upsert returned no row");
   return row;
 }
 
@@ -1179,20 +1329,42 @@ export async function connectionStatusFor(
  * organization-account one of the tx's organization (RLS).
  */
 export async function credentialStatusFor(tx: Tx, key: CredentialKey): Promise<ConnectionStatus> {
-  if (!isOrgKey(key)) {
-    return (await connectionStatusFor(tx, key.userId, [key.serverId])).get(key.serverId) ?? "not_connected";
+  if (isBotKey(key)) {
+    // A bot's fixed account (07.26 D-31): its row, only while the server is a per-member one (a `pending` choice and
+    // a server that left the member modes are no credential).
+    if (!(await perMemberServer(tx, key.serverId))) return "not_connected";
+    return (await botConnection(tx, key.agentId, key.serverId))?.status ?? "not_connected";
   }
-  if (!(await orgAccountServer(tx, key.serverId))) return "not_connected";
-  return (await orgConnection(tx, key.serverId))?.status ?? "not_connected";
+  if (isOrgKey(key)) {
+    if (!(await orgAccountServer(tx, key.serverId))) return "not_connected";
+    return (await orgConnection(tx, key.serverId))?.status ?? "not_connected";
+  }
+  return (await connectionStatusFor(tx, key.userId, [key.serverId])).get(key.serverId) ?? "not_connected";
 }
 
 /** Stamps `last_used_at` on the credential a key names (the connector proxy, after a call). */
 export async function touchCredential(tx: Tx, key: CredentialKey): Promise<void> {
-  if (!isOrgKey(key)) return touchConnection(tx, key);
-  await tx
-    .update(connectorOrgConnections)
-    .set({ lastUsedAt: new Date().toISOString() })
-    .where(eq(connectorOrgConnections.serverId, key.serverId));
+  const lastUsedAt = new Date().toISOString();
+  if (isBotKey(key)) {
+    await tx
+      .update(connectorBotConnections)
+      .set({ lastUsedAt })
+      .where(
+        and(
+          eq(connectorBotConnections.agentId, key.agentId),
+          eq(connectorBotConnections.serverId, key.serverId),
+        ),
+      );
+    return;
+  }
+  if (isOrgKey(key)) {
+    await tx
+      .update(connectorOrgConnections)
+      .set({ lastUsedAt })
+      .where(eq(connectorOrgConnections.serverId, key.serverId));
+    return;
+  }
+  return touchConnection(tx, key);
 }
 
 /** Stamps `last_used_at` on the member's connection (the connector proxy, after a call). */

@@ -33,6 +33,9 @@ export const STATE_RE = /^[A-Za-z0-9_-]{43}$/u;
 export const FlowPrincipal = z.enum(["member", "organization"]);
 export type FlowPrincipal = z.infer<typeof FlowPrincipal>;
 
+/** Header values carry visible ASCII / Latin-1 and tab only: a key with CR, LF or NUL could smuggle a header. */
+export const HEADER_VALUE_RE = /^[\t\x20-\x7e\x80-\xff]+$/u;
+
 /**
  * Server-side state of one sign-in (Redis only: the verifier never reaches the browser). The discovered authorization
  * server travels with it so the callback checks `iss` and redeems the code against the exact issuer the flow started
