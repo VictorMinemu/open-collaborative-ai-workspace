@@ -243,6 +243,43 @@ describe("attachmentCopyAdapter", () => {
       expect(Object.keys((call[1] as { body: object }).body)).not.toContain("expectedVersion");
   });
 
+  it("a taken name saves as the next free name at the top of Saved (UI-SPEC § 4.5)", async () => {
+    const queryClient = new QueryClient();
+    const adapter = attachmentCopyAdapter({ attachmentId: ATTACHMENT, name: "draft.md", queryClient });
+    const created = savedFile({ name: "draft (3).md", folder: "", version: 1 });
+    vi.mocked(api.post)
+      .mockRejectedValueOnce(new ApiRequestError(409, "saved_name_taken", "taken"))
+      .mockResolvedValueOnce(created);
+    vi.mocked(api.get).mockResolvedValueOnce({
+      items: [
+        savedFile({ name: "draft.md", folder: "" }),
+        savedFile({ name: "draft (2).md", folder: "" }),
+        // Another folder's names never count.
+        savedFile({ name: "draft (3).md", folder: "notes/" }),
+      ],
+    });
+
+    expect(await adapter.write({ text: "x", baseVersion: ATTACHMENT })).toEqual({
+      text: "x",
+      version: 1,
+      value: created,
+    });
+    expect(api.get).toHaveBeenCalledWith("/api/v1/me/saved-files", expect.anything());
+    expect(
+      vi.mocked(api.post).mock.calls.map((call) => (call[1] as { body: { name: string } }).body.name),
+    ).toEqual(["draft.md", "draft (3).md"]);
+
+    // Taken again in between: one retry only, then the sentence.
+    vi.mocked(api.post)
+      .mockRejectedValueOnce(new ApiRequestError(409, "saved_name_taken", "taken"))
+      .mockRejectedValueOnce(new ApiRequestError(409, "saved_name_taken", "taken"));
+    vi.mocked(api.get).mockResolvedValueOnce({ items: [savedFile({ name: "draft.md", folder: "" })] });
+    expect((await failure(adapter.write({ text: "x", baseVersion: ATTACHMENT }))).detail).toEqual({
+      kind: "invalid",
+      message: "A file with this name is already here.",
+    });
+  });
+
   it("the quota sentence names the server's limit", async () => {
     const queryClient = new QueryClient();
     queryClient.setQueryData(fileKeys.savedQuota, {

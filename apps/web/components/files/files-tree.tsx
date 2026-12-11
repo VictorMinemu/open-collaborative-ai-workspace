@@ -309,6 +309,8 @@ export function FilesTree({
 
   const tabStop = treeTabStop(tree, selectedId);
 
+  // grid-cols-1 is one minmax(0, 1fr) column: a long name deep in the tree truncates inside the pane instead of
+  // widening every row past it (badges and ⋯ cut at the pane's edge).
   return (
     <div
       {...tree.getContainerProps(`Files of ${agentName}`)}

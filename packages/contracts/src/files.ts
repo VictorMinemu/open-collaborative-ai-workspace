@@ -86,6 +86,24 @@ export function extensionOf(name: string): string {
   return base.slice(dot + 1).toLowerCase();
 }
 
+/**
+ * `name`, else `stem (2).ext`, `stem (3).ext` … : the first name not in `taken`, never longer than a Saved name may be
+ * (the stem is shortened, the extension kept). The one rule for a taken Saved name: the API's Save to Files and the web's
+ * Edit a copy retry both use it (UI-SPEC § 4.5, CD-10).
+ */
+export function nextFreeName(name: string, taken: ReadonlySet<string>): string {
+  if (!taken.has(name)) return name;
+  const ext = extensionOf(name);
+  const cut = ext && name.length > ext.length + 1 ? name.length - ext.length - 1 : name.length;
+  const stem = name.slice(0, cut);
+  const tail = name.slice(cut);
+  for (let n = 2; ; n++) {
+    const suffix = ` (${n})${tail}`;
+    const candidate = `${stem.slice(0, Math.max(1, 255 - suffix.length)).trimEnd()}${suffix}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+}
+
 const KIND_ORDER: readonly (readonly [ViewerKind, readonly string[]])[] = [
   ["markdown", MARKDOWN_EXTENSIONS],
   ["html", HTML_EXTENSIONS],

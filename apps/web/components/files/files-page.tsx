@@ -9,6 +9,7 @@ import {
   SandboxFileList,
   type SandboxStatusView,
   type SavedQuota,
+  viewerKindOf,
 } from "@ocw/contracts";
 import { type QueryClient, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, Ellipsis, Files, FileWarning } from "lucide-react";
@@ -18,6 +19,7 @@ import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } 
 import { AgentPagePane } from "@/components/agent/agent-page-pane";
 import type { AgentRoute } from "@/components/agent/model";
 import { agentPath } from "@/components/agent/model";
+import type { LightboxImage, LightboxMenu } from "@/components/chat/attachments/lightbox";
 import { EmptyState } from "@/components/common/empty-state";
 import type { TreeOpenVia } from "@/components/common/tree-row";
 import { useModule } from "@/components/shell/module-gate";
@@ -30,7 +32,13 @@ import { useFileActionRunner } from "@/lib/file-action-runner";
 import { askTarget, type FileHostContext, type FileItem, fileActions } from "@/lib/file-actions";
 import { decodeFileRoute, type FileLocator, type FileRootKey, filesPath, locatorKey } from "@/lib/file-refs";
 import { useFileSource } from "@/lib/file-sources";
-import { useSavedFiles, useSavedFilesLive, useSavedQuota, useUploads } from "@/lib/files-queries";
+import {
+  fetchSandboxBytes,
+  useSavedFiles,
+  useSavedFilesLive,
+  useSavedQuota,
+  useUploads,
+} from "@/lib/files-queries";
 import {
   buildFilesTree,
   FILES_HOME_ID,
@@ -44,7 +52,13 @@ import {
 } from "@/lib/files-tree";
 import { memoryKeys, useMemoryFilesByScope } from "@/lib/memory-queries";
 import type { DockItem } from "@/lib/right-dock";
-import { FILES_REFRESH_MS, sandboxKeys, useSandboxLifecycle, useSandboxStatus } from "@/lib/sandbox-queries";
+import {
+  downloadSandboxFile,
+  FILES_REFRESH_MS,
+  sandboxKeys,
+  useSandboxLifecycle,
+  useSandboxStatus,
+} from "@/lib/sandbox-queries";
 import { cn } from "@/lib/utils";
 import { AskAboutFile } from "./ask-about-file";
 import { FileActionDialogs, FileActionMenu } from "./file-action-menu";
@@ -52,6 +66,7 @@ import { FileViewer } from "./file-viewer";
 import { FilesLevelList } from "./files-level-list";
 import { FilesSearch } from "./files-search";
 import { type FilesRowAction, FilesTree, filesNodeIcon } from "./files-tree";
+import type { LoadedGallery } from "./image-body";
 import { RootPanel, type RootPanelState, rootPanelHasContent } from "./root-panel";
 import { SavedQuotaLine } from "./saved-quota-line";
 
@@ -84,6 +99,65 @@ export type FilesView =
 
 const sameId = (a: string | null | undefined, b: string) => !!a && a.toLowerCase() === b.toLowerCase();
 const parentPath = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
+
+/** The most images one lightbox reads from a folder (each is a request when it opens). */
+export const FOLDER_GALLERY_MAX = 24;
+
+/**
+ * The images of a sandbox file's folder its lightbox steps through (UI-SPEC § 8): the listing's raster images (by name,
+ * as the viewer decides: an SVG is code) in the listing's order, at most `max` of them in a window around the open
+ * one. Empty when the folder is not listed or the open file is not one of its images.
+ */
+export function folderImages(
+  entries: readonly SandboxFileEntry[] | undefined,
+  path: string,
+  max = FOLDER_GALLERY_MAX,
+): SandboxFileEntry[] {
+  const images = (entries ?? []).filter((e) => e.kind === "file" && viewerKindOf(e.name) === "image");
+  const index = images.findIndex((e) => e.path === path);
+  if (index < 0) return [];
+  const start = Math.max(0, Math.min(index - Math.floor(max / 2), images.length - max));
+  return images.slice(start, start + max);
+}
+
+/**
+ * Reads a folder's images for the lightbox when it opens (never before): each through the API's download route as a
+ * local object URL (the Sandbox tab's rule), the open one reusing the viewer's own. An image that fails to read is left
+ * out. `release` revokes the URLs made here.
+ */
+async function readFolderGallery(
+  agentId: string,
+  entries: readonly SandboxFileEntry[],
+  openPath: string,
+  current: LightboxImage,
+): Promise<LoadedGallery | null> {
+  const urls: string[] = [];
+  const read = await Promise.all(
+    entries.map(async (e): Promise<LightboxImage | null> => {
+      const sized = e.size === null ? {} : { size: e.size };
+      const download = () => void downloadSandboxFile(agentId, e.path, e.name).catch(() => {});
+      if (e.path === openPath) return { ...current, id: e.path, ...sized, onDownload: download };
+      try {
+        const src = URL.createObjectURL(await fetchSandboxBytes(agentId, e.path));
+        urls.push(src);
+        return { id: e.path, name: e.name, src, ...sized, onDownload: download };
+      } catch {
+        return null;
+      }
+    }),
+  );
+  const images = read.filter((image): image is LightboxImage => image !== null);
+  return {
+    images,
+    index: Math.max(
+      0,
+      images.findIndex((image) => image.id === openPath),
+    ),
+    release: () => {
+      for (const url of urls) URL.revokeObjectURL(url);
+    },
+  };
+}
 
 /**
  * The view a Files route names (UI-SPEC § Routes). Next drops a URL's trailing slash, so a folder arrives without it:
@@ -646,6 +720,14 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
     };
   };
   const rowCtx = (item: FileItem): FileHostContext => ({ ...ctx, dockShowsIt: dockShows(item.locator) });
+  const itemOf = (locator: FileLocator): FileItem | null => {
+    const node = model.nodes.get(`${locator.root}:${locator.ref}`);
+    return node ? rowItem(node) : null;
+  };
+  const folderOf = (locator: FileLocator): SandboxFileEntry[] =>
+    locator.root === "sandbox"
+      ? folderImages(data.input.sandbox?.folders[parentPath(locator.ref)], locator.ref)
+      : [];
 
   const go = (href: string, via: TreeOpenVia) => {
     if (via === "pointer") router.replace(href);
@@ -794,6 +876,8 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
             }
             isDesktop={false}
             showSent
+            folder={folderOf(view.locator)}
+            itemOf={itemOf}
           />
         </AgentPagePane>
       );
@@ -875,6 +959,8 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
           </Button>
         }
         showSent={false}
+        folder={folderOf(view.locator)}
+        itemOf={itemOf}
       />
     );
   } else if (view.kind === "unavailable") {
@@ -927,6 +1013,8 @@ function FilePane({
   back,
   isDesktop,
   showSent,
+  folder,
+  itemOf,
 }: {
   locator: FileLocator;
   ctx: FileHostContext;
@@ -936,6 +1024,10 @@ function FilePane({
   back: ReactNode;
   isDesktop: boolean;
   showSent: boolean;
+  /** A sandbox image's folder images (`folderImages`), for its lightbox. */
+  folder: readonly SandboxFileEntry[];
+  /** The menu item of another file of the folder (a tree row's item). */
+  itemOf: (locator: FileLocator) => FileItem | null;
 }) {
   const router = useRouter();
   const qc = useQueryClient();
@@ -958,6 +1050,26 @@ function FilePane({
     );
   }
   const target = askTarget(source.item, ctx);
+  // An image's lightbox steps through its folder's images and carries the menu of the one on screen (UI-SPEC § 8).
+  const lightboxMenu: LightboxMenu = ({ image, trigger }) => {
+    const other =
+      image.id !== locator.ref && folder.some((e) => e.path === image.id)
+        ? itemOf({ root: "sandbox", agentId: agent.id, ref: image.id })
+        : null;
+    return <FileActionMenu item={other ?? source.item} ctx={ctx} trigger={trigger} />;
+  };
+  const lightbox =
+    source.item.viewerKind === "image"
+      ? {
+          menu: lightboxMenu,
+          ...(folder.length > 1
+            ? {
+                loadGallery: (current: LightboxImage) =>
+                  readFolderGallery(agent.id, folder, locator.ref, current),
+              }
+            : {}),
+        }
+      : undefined;
   return (
     <FileViewer
       source={source}
@@ -981,6 +1093,7 @@ function FilePane({
       back={back}
       autoFocusName={autoFocusName}
       onCopySaved={(id) => router.push(filesPath(agent.id, "saved", id))}
+      lightbox={lightbox}
     />
   );
 }

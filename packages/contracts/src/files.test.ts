@@ -19,6 +19,7 @@ import {
   isTextFile,
   MARKDOWN_EXTENSIONS,
   MessageFileRefView,
+  nextFreeName,
   PDF_EXTENSIONS,
   PLAIN_TEXT_EXTENSIONS,
   PreviewTokenRequest,
@@ -262,6 +263,24 @@ describe("parseSavedPath accepts folder `contracts/2026/` + name `offer (2).pdf`
       const clean = sanitizeFilename(hostile);
       expect(SavedFileName.safeParse(clean).success, JSON.stringify([hostile, clean])).toBe(true);
     }
+  });
+});
+
+describe('nextFreeName keeps the name, else adds " (2)", " (3)" before the extension (UI-SPEC § 4.5, CD-10)', () => {
+  it("returns the name when free and the first free numbered name when taken", () => {
+    expect(nextFreeName("draft.md", new Set())).toBe("draft.md");
+    expect(nextFreeName("draft.md", new Set(["draft.md"]))).toBe("draft (2).md");
+    expect(nextFreeName("draft.md", new Set(["draft.md", "draft (2).md"]))).toBe("draft (3).md");
+    expect(nextFreeName("Makefile", new Set(["Makefile"]))).toBe("Makefile (2)");
+    expect(nextFreeName(".env", new Set([".env"]))).toBe(".env (2)");
+    expect(nextFreeName("a.tar.gz", new Set(["a.tar.gz"]))).toBe("a.tar (2).gz");
+  });
+
+  it("never grows past 255 characters: the stem is shortened, the extension kept", () => {
+    const long = `${"x".repeat(252)}.md`;
+    const next = nextFreeName(long, new Set([long]));
+    expect(next.length).toBeLessThanOrEqual(255);
+    expect(next.endsWith(" (2).md")).toBe(true);
   });
 });
 

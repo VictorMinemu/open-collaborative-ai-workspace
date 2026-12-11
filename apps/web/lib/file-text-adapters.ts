@@ -1,8 +1,10 @@
 import {
   extensionOf,
   FILE_SENTENCES,
+  nextFreeName,
   SAVED_FILES_MAX_BYTES,
   SavedFile,
+  SavedFileList,
   type SavedQuota,
 } from "@ocw/contracts";
 import type { QueryClient } from "@tanstack/react-query";
@@ -312,7 +314,8 @@ export function savedAdapter({
 
 /**
  * A chat attachment's text saved as a new Saved file (a message is a record: never edited in place). The copy lands at
- * the top of Saved under the attachment's name (the API adds " (2)" when taken); quota refusals keep the draft.
+ * the top of Saved under the attachment's name, "{name} (2).{ext}" when taken (UI-SPEC § 4.5); quota refusals keep the
+ * draft.
  */
 export function attachmentCopyAdapter({
   attachmentId,
@@ -338,17 +341,28 @@ export function attachmentCopyAdapter({
       }
     },
     async write({ text, acknowledgeSecrets }) {
-      let saved: SavedFile;
-      try {
-        saved = await api.post("/api/v1/me/saved-files", {
+      const post = (as: string) =>
+        api.post("/api/v1/me/saved-files", {
           body: {
             fromAttachmentId: attachmentId,
             content: text,
-            name,
+            name: as,
             ...(acknowledgeSecrets ? { acknowledgeSecrets: true } : {}),
           },
           schema: SavedFile,
         });
+      let saved: SavedFile;
+      try {
+        try {
+          saved = await post(name);
+        } catch (err) {
+          if (!isApiError(err, 409) || err.code !== "saved_name_taken") throw err;
+          // Taken at the top of Saved: one retry as "{name} (2).{ext}" (the next free name), else the sentence.
+          const { items } = await api.get("/api/v1/me/saved-files", { schema: SavedFileList });
+          saved = await post(
+            nextFreeName(name, new Set(items.filter((f) => f.folder === "").map((f) => f.name))),
+          );
+        }
       } catch (err) {
         throw toSaveError(err, ctx);
       }

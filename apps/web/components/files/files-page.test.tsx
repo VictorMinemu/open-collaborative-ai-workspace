@@ -16,7 +16,7 @@ import { fileKeys } from "@/lib/file-query-keys";
 import { memoryKeys } from "@/lib/memory-queries";
 import { permissionKeys } from "@/lib/permissions";
 import { sandboxKeys } from "@/lib/sandbox-queries";
-import { askPinItem, FilesPage, keepFilesExpansion } from "./files-page";
+import { askPinItem, FilesPage, folderImages, keepFilesExpansion } from "./files-page";
 import { quotaLine, SavedQuotaLine } from "./saved-quota-line";
 
 vi.mock("next/navigation", () => ({
@@ -296,5 +296,47 @@ describe("askPinItem", () => {
   it("pins the chat an Ask went to beside the file on wide screens only", () => {
     expect(askPinItem("c1", "a1", true)).toEqual({ kind: "agent_chat", conversationId: "c1", agentId: "a1" });
     expect(askPinItem("c1", "a1", false)).toBeNull();
+  });
+});
+
+describe("folderImages", () => {
+  const entry = (path: string, kind: "file" | "dir" = "file") => ({
+    path,
+    name: path.slice(path.lastIndexOf("/") + 1),
+    kind,
+    size: kind === "dir" ? null : 10,
+    modifiedAt: "2026-12-01T10:00:00.000Z",
+    hidden: false,
+  });
+
+  it("keeps the folder's raster images in the listing's order, the open one included", () => {
+    const list = [
+      entry("photos/1-dawn.png"),
+      entry("photos/notes.txt"),
+      entry("photos/old", "dir"),
+      entry("photos/2-noon.JPG"),
+      entry("photos/logo.svg"),
+      entry("photos/3-dusk.webp"),
+    ];
+    expect(folderImages(list, "photos/2-noon.JPG").map((e) => e.path)).toEqual([
+      "photos/1-dawn.png",
+      "photos/2-noon.JPG",
+      "photos/3-dusk.webp",
+    ]);
+  });
+
+  it("is empty when the folder is not listed or the open file is not one of its images", () => {
+    expect(folderImages(undefined, "photos/1-dawn.png")).toEqual([]);
+    expect(folderImages([entry("photos/1-dawn.png")], "photos/2-noon.png")).toEqual([]);
+  });
+
+  it("reads at most max images, a window around the open one", () => {
+    const list = Array.from({ length: 40 }, (_, i) => entry(`p/${String(i).padStart(2, "0")}.png`));
+    const around = folderImages(list, "p/30.png", 10).map((e) => e.path);
+    expect(around).toHaveLength(10);
+    expect(around).toContain("p/30.png");
+    expect(around[0]).toBe("p/25.png");
+    expect(folderImages(list, "p/01.png", 10)[0]?.path).toBe("p/00.png");
+    expect(folderImages(list, "p/39.png", 10).at(-1)?.path).toBe("p/39.png");
   });
 });
