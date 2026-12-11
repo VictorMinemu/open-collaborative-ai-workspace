@@ -41,7 +41,7 @@ type SavedRow = typeof savedFiles.$inferSelect;
 type Resolved =
   | { root: "attachment"; row: AttachmentRow }
   | { root: "saved"; row: SavedRow }
-  | { root: "memory"; name: string; content: string; version: number }
+  | { root: "memory"; name: string; content: string; version: number; scopeId: string; path: string }
   | { root: "sandbox"; ref: { agentId: string; path: string } };
 
 /** The type a server-read file is described with. Advisory: viewers pick by extension alone (D-14). */
@@ -122,7 +122,14 @@ export function createFileRefResolver(deps: FileRefResolverDeps): FileRefResolve
           const file = await inTenant(viewer, (tx) =>
             memory.readFile(tx, { kind: "user", userId: viewer.userId }, { fileId: ref.fileId }),
           );
-          return { root: "memory", name: baseName(file.path), content: file.content, version: file.version };
+          return {
+            root: "memory",
+            name: baseName(file.path),
+            content: file.content,
+            version: file.version,
+            scopeId: file.scopeId,
+            path: file.path,
+          };
         } catch (err) {
           if (isMemoryNotFound(err)) return null;
           throw err;
@@ -151,7 +158,11 @@ export function createFileRefResolver(deps: FileRefResolverDeps): FileRefResolve
     return deps.storage;
   }
 
-  async function describeResolved(viewer: FileViewer, r: Resolved): Promise<FileDescription | null> {
+  async function describeResolved(
+    viewer: FileViewer,
+    r: Resolved,
+    opts: { version?: boolean } = {},
+  ): Promise<FileDescription | null> {
     switch (r.root) {
       case "attachment":
         return {
@@ -161,6 +172,7 @@ export function createFileRefResolver(deps: FileRefResolverDeps): FileRefResolve
           contentType: r.row.contentType ?? r.row.declaredType,
           version: await attachmentDigest(r.row),
           agentId: null,
+          locator: { root: "attachment", conversationId: r.row.conversationId, messageId: r.row.messageId },
         };
       case "saved":
         return {
@@ -179,8 +191,22 @@ export function createFileRefResolver(deps: FileRefResolverDeps): FileRefResolve
           contentType: contentTypeOf(r.name),
           version: String(r.version),
           agentId: null,
+          locator: { root: "memory", scopeId: r.scopeId, path: r.path },
         };
       case "sandbox": {
+        // No version wanted: a stat decides and names the file, and nothing is downloaded.
+        if (opts.version === false) {
+          const stat = await sandbox.personFiles?.stat(viewer, r.ref);
+          if (!stat) return null;
+          return {
+            root: "sandbox",
+            name: stat.name,
+            size: stat.size,
+            contentType: contentTypeOf(stat.name),
+            version: null,
+            agentId: r.ref.agentId,
+          };
+        }
         // The version is the sha256 of the bytes, so they are read (up to the sandbox download limit; a larger
         // file is described without a version and never fetched).
         const read = await sandbox.personFiles?.read(viewer, r.ref, {
@@ -201,9 +227,9 @@ export function createFileRefResolver(deps: FileRefResolverDeps): FileRefResolve
   }
 
   return {
-    async describe(viewer, ref) {
+    async describe(viewer, ref, opts) {
       const r = await resolve(viewer, ref);
-      return r ? describeResolved(viewer, r) : null;
+      return r ? describeResolved(viewer, r, opts) : null;
     },
 
     async readBytes(viewer, ref, opts) {

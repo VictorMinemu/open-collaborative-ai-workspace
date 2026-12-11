@@ -28,12 +28,23 @@ export interface FileDescription {
   /**
    * What changes when the content changes, as a string: the memory revision number, the Saved row's version, the
    * attachment's sha256 (it never changes) or the sandbox file's sha256. Null only for a sandbox file larger than the
-   * sandbox download limit, whose bytes are never fetched to hash them.
+   * sandbox download limit, whose bytes are never fetched to hash them, or one described with `{ version: false }`.
    */
   version: string | null;
   /** The bot whose sandbox holds the file (`sandbox` root); null for the other roots. */
   agentId: string | null;
+  /**
+   * 07.25-29 (D-20, D-30): where the file sits, ids and root-relative paths only, for the reference a question records
+   * and for deciding whether it needs a copy: an attachment's conversation and message (null while unsent), a memory
+   * file's scope and scope-relative path. Absent for the other roots (a sandbox ref already names its bot and path).
+   */
+  locator?: FileLocator;
 }
+
+/** See `FileDescription.locator`. */
+export type FileLocator =
+  | { root: "attachment"; conversationId: string; messageId: string | null }
+  | { root: "memory"; scopeId: string; path: string };
 
 /**
  * The object a server-side copy starts from (D-03): attachments and Saved files only. Memory and sandbox files are
@@ -49,8 +60,12 @@ export interface FileCopySource {
 }
 
 export interface FileRefResolver {
-  /** The file's facts as `viewer`, or null when it is missing or unreadable (the same null). */
-  describe(viewer: FileViewer, ref: FileRef): Promise<FileDescription | null>;
+  /**
+   * The file's facts as `viewer`, or null when it is missing or unreadable (the same null). `{ version: false }`: the
+   * caller needs no version (07.25-29: a message list deciding who may open a question's file), so a sandbox file is
+   * only stat'ed, never downloaded to hash it, and is described with `version: null`.
+   */
+  describe(viewer: FileViewer, ref: FileRef, opts?: { version?: boolean }): Promise<FileDescription | null>;
   /**
    * The file's bytes as `viewer`: `"too_large"` when it is larger than `maxBytes` (checked before reading, and again
    * on the bytes read), null exactly where `describe` is null.

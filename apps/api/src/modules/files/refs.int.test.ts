@@ -262,6 +262,7 @@ describe("core.fileRefs (07.25-14)", () => {
       contentType: "text/markdown",
       version: "2",
       agentId: null,
+      locator: { root: "memory", scopeId: expect.any(String), path: "notes/plan.md" },
     });
     const saved = await refs.describe(sam(), { root: "saved", savedFileId: ids.savedPdf });
     expect(saved).toEqual({
@@ -280,10 +281,30 @@ describe("core.fileRefs (07.25-14)", () => {
       contentType: "application/pdf",
       version: sha256(PDF),
       agentId: null,
+      locator: { root: "attachment", conversationId: novaDm, messageId: expect.any(String) },
     });
     const sandbox = await refs.describe(sam(), { root: "sandbox", agentId: nova, path: "notes/big.txt" });
     expect(sandbox?.version).toBe(sha256(BIG_TEXT));
     expect(sandbox?.size).toBe(BIG_TEXT.length);
+  });
+
+  it("describe with { version: false } names a sandbox file from a stat, never downloading it (07.25-29)", async () => {
+    const ref: FileRef = { root: "sandbox", agentId: nova, path: "notes/big.txt" };
+    const before = s.sandboxd.stats().calls;
+    expect(await refs.describe(sam(), ref, { version: false })).toEqual({
+      root: "sandbox",
+      name: "big.txt",
+      size: BIG_TEXT.length,
+      contentType: "text/plain",
+      version: null,
+      agentId: nova,
+    });
+    const after = s.sandboxd.stats().calls;
+    expect(after.filesDownload ?? 0).toBe(before.filesDownload ?? 0);
+    expect(after.filesStat ?? 0).toBe((before.filesStat ?? 0) + 1);
+    // The same decision: a member who may not manage the sandbox gets null, and nothing is stat'ed for her.
+    expect(await refs.describe(ana(), ref, { version: false })).toBeNull();
+    expect(s.sandboxd.stats().calls.filesStat ?? 0).toBe(after.filesStat ?? 0);
   });
 
   it("cross-tenant null: organization B's admin, and the same person claiming organization A", async () => {

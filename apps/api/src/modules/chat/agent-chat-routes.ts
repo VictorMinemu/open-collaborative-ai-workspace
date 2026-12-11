@@ -4,6 +4,7 @@ import {
   AgentChatSummary,
   CreateAgentChatRequest,
   CreateAgentChatResponse,
+  type FileRef,
   IdParams,
   type Message,
   Ok,
@@ -24,6 +25,7 @@ import {
 } from "./agent-chat-list";
 import { agentChatOf, agentChatSummary, createAgentChat, heuristicChatTitle } from "./agent-chats";
 import { agentFactsOf, type DirectoryEntry, loadDirectory } from "./directory";
+import type { ResolvedFileRef } from "./file-refs";
 import type { ChatRouteCtx } from "./index";
 import type { ConversationRow } from "./service";
 
@@ -37,7 +39,22 @@ export type PostHumanMessageIn = (
   conv: ConversationRow,
   facts: ChannelFacts,
   body: PostMessageRequest,
+  /** Phase 07.25-29 (D-30): the question's file, decided by the route before its transaction (`body.fileRef`). */
+  file?: ResolvedFileRef,
 ) => Promise<Message>;
+
+/**
+ * Phase 07.25-29 (D-30): how a route posts a question that may carry a file (chat/index.ts). `questionFile` decides the
+ * post's `fileRef` as the poster before any transaction (`resolveQuestionFile`; 404 `file_not_found`), and
+ * `withQuestionFile` runs the post and removes the copy's objects when it fails, and `posterView` answers the poster's
+ * own view of the reference.
+ */
+export interface QuestionFilePosting {
+  questionFile(req: FastifyRequest, ref: FileRef | undefined): Promise<ResolvedFileRef | undefined>;
+  withQuestionFile<T>(file: ResolvedFileRef | undefined, post: () => Promise<T>): Promise<T>;
+  /** The poster's own view of the reference on the message they posted, read after the commit. */
+  posterView(req: FastifyRequest, file: ResolvedFileRef | undefined, message: Message): Promise<Message>;
+}
 
 const AGENT_NOT_FOUND = "Agent not found";
 /** The conversations a chat row can belong to: the agent's DM (its first chat) and the agent chats. */
@@ -96,9 +113,13 @@ export async function ownPersonalAgent(
  */
 export function registerAgentChatRoutes(
   app: App,
-  ctx: ChatRouteCtx & { postHumanMessageIn: PostHumanMessageIn; moveReadCursor: MoveReadCursor },
+  ctx: ChatRouteCtx & {
+    postHumanMessageIn: PostHumanMessageIn;
+    moveReadCursor: MoveReadCursor;
+    questions: QuestionFilePosting;
+  },
 ): void {
-  const { core, deps, access, perms, postHumanMessageIn, moveReadCursor } = ctx;
+  const { core, deps, access, perms, postHumanMessageIn, moveReadCursor, questions } = ctx;
   const tags = ["chat"];
 
   app.post(
@@ -113,34 +134,40 @@ export function registerAgentChatRoutes(
         response: { 200: CreateAgentChatResponse },
       },
     },
-    async (req) =>
-      core.db.withTenant(tenant(req), async (tx) => {
-        const me = authOf(req).userId;
-        const bot = await ownPersonalAgent(req, tx, perms, req.params.id);
-        if (bot.status === "disabled") throw conflict("This agent is switched off", "agent_off");
+    async (req) => {
+      // 07.25-29 (D-30): a question about a file decides the file before anything is written.
+      const file = await questions.questionFile(req, req.body.fileRef);
+      const created = await questions.withQuestionFile(file, () =>
+        core.db.withTenant(tenant(req), async (tx) => {
+          const me = authOf(req).userId;
+          const bot = await ownPersonalAgent(req, tx, perms, req.params.id);
+          if (bot.status === "disabled") throw conflict("This agent is switched off", "agent_off");
 
-        const { conversationId } = await createAgentChat(tx, deps, {
-          agentId: bot.id,
-          ownerUserId: me,
-          title: heuristicChatTitle(req.body.body),
-          titleSource: "pending",
-          emoji: "chat",
-          originKind: "human",
-        });
-        const { conv, facts } = await access.readable(req, tx, conversationId, {
-          kinds: ["agent_chat"],
-          notFoundMessage: "Conversation not found",
-        });
-        const message = await postHumanMessageIn(req, tx, conv, facts, req.body);
-        const row = await agentChatOf(tx, conversationId);
-        if (!row) throw new Error("agent chat vanished during its creation");
-        // The owner just wrote the only message: nothing unread, not pinned. The response is answered before the
-        // agent's turn is known; the list (`GET /agents/:id/chats`) and `agent_chat.updated` tell running turns.
-        return {
-          chat: agentChatSummary(row, { pinnedAt: null, unread: false, running: false }),
-          message,
-        };
-      }),
+          const { conversationId } = await createAgentChat(tx, deps, {
+            agentId: bot.id,
+            ownerUserId: me,
+            title: heuristicChatTitle(req.body.body),
+            titleSource: "pending",
+            emoji: "chat",
+            originKind: "human",
+          });
+          const { conv, facts } = await access.readable(req, tx, conversationId, {
+            kinds: ["agent_chat"],
+            notFoundMessage: "Conversation not found",
+          });
+          const message = await postHumanMessageIn(req, tx, conv, facts, req.body, file);
+          const row = await agentChatOf(tx, conversationId);
+          if (!row) throw new Error("agent chat vanished during its creation");
+          // The owner just wrote the only message: nothing unread, not pinned. The response is answered before the
+          // agent's turn is known; the list (`GET /agents/:id/chats`) and `agent_chat.updated` tell running turns.
+          return {
+            chat: agentChatSummary(row, { pinnedAt: null, unread: false, running: false }),
+            message,
+          };
+        }),
+      );
+      return { ...created, message: await questions.posterView(req, file, created.message) };
+    },
   );
 
   app.get(
