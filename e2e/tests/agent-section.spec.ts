@@ -255,15 +255,25 @@ test("home: the grouped list with unread and working rows, an open chat with its
     await expect(groupOf(page, "older").locator(`[data-chat-id="${nova.dmId}"]`)).toBeVisible();
     await expect(rowOf(page, home.retro)).toHaveCount(0);
     // The fixed-entries slot between New chat and Pinned (07.23 § 4.2) now holds the 07.24 shortcuts (D-01, D-05,
-    // D-20): Approvals and Notices (viewer-wide), then this agent's Scheduled; the chat groups follow them.
+    // D-20): Approvals and Notices (viewer-wide), then this agent's Scheduled and (07.25 D-01) Files; the chat groups
+    // follow them.
     const shortcuts = page.getByTestId("agent-fixed-entries");
     await expect(shortcuts).toHaveCount(1);
-    await expect(shortcuts.getByRole("link")).toHaveText([/^Approvals/, /^Notices/, /^Scheduled$/]);
+    await expect(shortcuts.getByRole("link")).toHaveText([
+      /^Approvals/,
+      /^Notices/,
+      /^Scheduled$/,
+      /^Files$/,
+    ]);
     await expect(shortcuts.getByTestId("agent-entry-approvals")).toHaveAttribute("href", "/agent/approvals");
     await expect(shortcuts.getByTestId("agent-entry-notices")).toHaveAttribute("href", "/agent/notices");
     await expect(shortcuts.getByTestId("agent-entry-scheduled")).toHaveAttribute(
       "href",
       `/agent/${nova.id}/scheduled`,
+    );
+    await expect(shortcuts.getByTestId("agent-entry-files")).toHaveAttribute(
+      "href",
+      `/agent/${nova.id}/files`,
     );
     const shortcutsBox = await shortcuts.boundingBox();
     const pinnedBox = await groupOf(page, "pinned").boundingBox();
