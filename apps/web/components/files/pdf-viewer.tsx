@@ -1,11 +1,13 @@
 "use client";
 
 import "pdfjs-dist/web/pdf_viewer.css";
-import { Download, FileWarning } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Download, FileWarning, LockKeyhole } from "lucide-react";
+import { type FormEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { formatBytes } from "@/components/chat/attachments/files";
 import { Button } from "@/components/ui/button";
+import { describedBy, FormField } from "@/components/ui/form-field";
+import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import {
   type PdfKeyArea,
@@ -71,13 +73,86 @@ export function pdfTooLarge(size: number | undefined, sizeLimit: number): boolea
   return size !== undefined && size > sizeLimit;
 }
 
+/** How far the bytes have come; `total` is null (or absent) when the source doesn't say. */
+export interface PdfLoadProgress {
+  loaded: number;
+  total?: number | null;
+}
+
 /** Loads the bytes and refuses them over the limit before pdf.js ever sees them. */
 export async function loadPdfBytes(
-  load: () => Promise<ArrayBuffer>,
+  load: (onProgress?: (progress: PdfLoadProgress) => void) => Promise<ArrayBuffer>,
   sizeLimit: number,
+  onProgress?: (progress: PdfLoadProgress) => void,
 ): Promise<{ kind: "ok" | "too_large"; bytes: ArrayBuffer }> {
-  const bytes = await load();
+  const bytes = await load(onProgress);
   return { kind: bytes.byteLength > sizeLimit ? "too_large" : "ok", bytes };
+}
+
+/** The app's password card, asked for only by pdf.js's `onPassword` (never by the document). */
+export interface PdfPasswordPrompt {
+  /** pdf.js said the last password was wrong (`PasswordResponses.INCORRECT_PASSWORD`). */
+  wrong: boolean;
+  /** Hands the typed password to pdf.js's `updatePassword`, and nowhere else. */
+  submit(password: string): void;
+}
+
+export interface PdfOpenHandlers {
+  onPassword(prompt: PdfPasswordPrompt): void;
+  onProgress?(progress: { loaded: number; total: number | null }): void;
+}
+
+/** How opening ended: a document, a file pdf.js can't read, or a password card still waiting. */
+export type PdfOpenOutcome = { kind: "ready"; doc: PdfDocument } | { kind: "broken" } | { kind: "password" };
+
+/** pdf.js 6.5.438 `PasswordResponses.INCORRECT_PASSWORD` (NEED_PASSWORD is 1). */
+const INCORRECT_PASSWORD = 2;
+
+/**
+ * Starts pdf.js on the bytes (data only, `pdfDocumentOptions`) with the app's own password card and progress bar
+ * wired to the loading task, and maps how it ends. A `PasswordException` while the card is open keeps the card;
+ * anything else that fails (`InvalidPDFException`, a damaged stream…) is a PDF that can't be opened.
+ */
+export function openPdfDocument(
+  libs: Pick<PdfLibs, "pdfjs">,
+  bytes: Uint8Array,
+  handlers: PdfOpenHandlers,
+): { task: PdfLoadingTask; outcome: Promise<PdfOpenOutcome> } {
+  const task = libs.pdfjs.getDocument(pdfDocumentOptions(bytes));
+  let prompted = false;
+  task.onPassword = (updatePassword: (password: string) => void, reason: number) => {
+    prompted = true;
+    handlers.onPassword({
+      wrong: reason === INCORRECT_PASSWORD,
+      submit: (password) => updatePassword(password),
+    });
+  };
+  task.onProgress = ({ loaded, total }: { loaded: number; total?: number }) => {
+    handlers.onProgress?.({ loaded, total: total && total > 0 ? total : null });
+  };
+  const outcome = task.promise.then(
+    (doc): PdfOpenOutcome => ({ kind: "ready", doc }),
+    (error: unknown): PdfOpenOutcome => {
+      const name = (error as { name?: unknown } | null)?.name;
+      return prompted && name === "PasswordException" ? { kind: "password" } : { kind: "broken" };
+    },
+  );
+  return { task, outcome };
+}
+
+/**
+ * A page pdf.js couldn't draw says so in its own box (UI-SPEC § 7.5): a fixed sentence with the page number, written
+ * through `textContent`, never markup from the document.
+ */
+export function showPageFailure(viewer: Pick<HTMLElement, "querySelector">, pageNumber: number): void {
+  const box = viewer.querySelector<HTMLElement>(`.page[data-page-number="${Math.trunc(pageNumber)}"]`);
+  if (!box || box.querySelector("[data-pdf-page-error]")) return;
+  const note = box.ownerDocument.createElement("p");
+  note.dataset.pdfPageError = "";
+  note.className =
+    "absolute inset-0 grid place-items-center p-4 text-center text-[12px] text-muted-foreground";
+  note.textContent = `Couldn't show page ${pageNumber}.`;
+  box.append(note);
 }
 
 /** pdf.js scale presets that depend on the box's size. */
@@ -87,7 +162,8 @@ type OpenWindow = (url: string, target: string, features: string) => unknown;
 
 export interface PdfRuntime {
   handleLinkClick(event: MouseEvent): void;
-  open(bytes: Uint8Array): Promise<PdfDocument>;
+  /** Opens the bytes (see `openPdfDocument`); a ready document is handed to the viewer and the link service. */
+  open(bytes: Uint8Array, handlers: PdfOpenHandlers): Promise<PdfOpenOutcome>;
   find(query: string, options?: { again?: boolean; previous?: boolean }): void;
   clearFind(): void;
   /** Jumps to a page, clamped to the document. */
@@ -147,6 +223,9 @@ export function createPdfRuntime(
     eventBus.on(name, listener);
     subscriptions.push([name, listener as (event: never) => void]);
   };
+  on<{ pageNumber: number; error?: unknown }>("pagerendered", ({ pageNumber, error }) => {
+    if (error) showPageFailure(elements.viewer, pageNumber);
+  });
   on("pagesinit", () => {
     // Fit width by default (UI-SPEC § 7.1).
     pdfViewer.currentScaleValue = "page-width";
@@ -196,12 +275,15 @@ export function createPdfRuntime(
 
   return {
     handleLinkClick,
-    async open(bytes) {
-      task = pdfjs.getDocument(pdfDocumentOptions(bytes));
-      const doc = await task.promise;
-      pdfViewer.setDocument(doc);
-      linkService.setDocument(doc, null);
-      return doc;
+    async open(bytes, handlers) {
+      const opened = openPdfDocument(libs, bytes, handlers);
+      task = opened.task;
+      const outcome = await opened.outcome;
+      if (outcome.kind === "ready") {
+        pdfViewer.setDocument(outcome.doc);
+        linkService.setDocument(outcome.doc, null);
+      }
+      return outcome;
     },
     find(query, { again = false, previous = false } = {}) {
       eventBus.dispatch("find", findPayload(query, again ? "again" : "", previous));
@@ -400,9 +482,10 @@ export interface PdfViewerProps {
   name: string;
   /**
    * Reads the document's bytes (attachment presigned GET, API route…); never a URL pdf.js fetches. Called once per
-   * mount (a new function identity does not reload): give the viewer a `key` per file to open another one.
+   * mount (a new function identity does not reload): give the viewer a `key` per file to open another one. A loader
+   * that reports `onProgress` fills the loading bar with the byte percentage; otherwise the bar is indeterminate.
    */
-  load: () => Promise<ArrayBuffer>;
+  load: (onProgress?: (progress: PdfLoadProgress) => void) => Promise<ArrayBuffer>;
   /** The most the viewer opens (the attachment limit). */
   sizeLimit: number;
   /** The size the host already knows: over `sizeLimit`, `load` is never called. */
@@ -411,7 +494,14 @@ export interface PdfViewerProps {
   onDownload?: () => void;
 }
 
-type ViewState = { kind: "loading" } | { kind: "ready" } | { kind: "too_large" } | { kind: "error" };
+export type PdfViewState =
+  | { kind: "loading"; loaded: number; total: number | null }
+  | { kind: "password"; wrong: boolean }
+  | { kind: "ready" }
+  | { kind: "broken" }
+  | { kind: "too_large" };
+
+const LOADING: PdfViewState = { kind: "loading", loaded: 0, total: null };
 
 /** The pages panel's open state is remembered for the session (UI-SPEC § 7.1). */
 const PAGES_PANEL_KEY = "ocw.pdf.pages";
@@ -446,7 +536,10 @@ export function PdfViewer({ name, load, sizeLimit, size, onDownload }: PdfViewer
   const searchRef = useRef<HTMLInputElement>(null);
   const loadRef = useRef(load);
   loadRef.current = load;
-  const [state, setState] = useState<ViewState>(knownTooLarge ? { kind: "too_large" } : { kind: "loading" });
+  const passwordRef = useRef<PdfPasswordPrompt["submit"] | null>(null);
+  const [state, setState] = useState<PdfViewState>(knownTooLarge ? { kind: "too_large" } : LOADING);
+  /** Remounts the password card for each pdf.js prompt, so a wrong password clears the field. */
+  const [passwordAttempt, setPasswordAttempt] = useState(0);
   const [page, setPage] = useState(1);
   const [pages, setPages] = useState(0);
   const [zoom, setZoom] = useState<PdfZoom>("page-width");
@@ -465,7 +558,14 @@ export function PdfViewer({ name, load, sizeLimit, size, onDownload }: PdfViewer
     if (knownTooLarge) return;
     let cancelled = false;
     let runtime: PdfRuntime | null = null;
-    setState({ kind: "loading" });
+    setState(LOADING);
+    const progress = ({ loaded, total }: PdfLoadProgress) => {
+      if (cancelled) return;
+      const known = typeof total === "number" && total > 0 ? total : null;
+      setState((current) =>
+        current.kind === "loading" ? { kind: "loading", loaded, total: known } : current,
+      );
+    };
     // pdf.js loads while the bytes arrive; `pdf_viewer.mjs` reads the library from `globalThis.pdfjsLib`, so after.
     const libs: Promise<PdfLibs> = (async () => {
       const pdfjs = await import("pdfjs-dist");
@@ -474,7 +574,7 @@ export function PdfViewer({ name, load, sizeLimit, size, onDownload }: PdfViewer
     })();
     libs.catch(() => {});
     (async () => {
-      const result = await loadPdfBytes(() => loadRef.current(), sizeLimit);
+      const result = await loadPdfBytes((onProgress) => loadRef.current(onProgress), sizeLimit, progress);
       if (cancelled) return;
       bytesRef.current = result.bytes;
       if (result.kind === "too_large") {
@@ -496,19 +596,35 @@ export function PdfViewer({ name, load, sizeLimit, size, onDownload }: PdfViewer
         if (queryRef.current.trim() !== "") setMatch(next);
       });
       // pdf.js transfers the buffer it is given to its worker; hand it a copy so Download keeps the original.
-      const doc = await runtime.open(new Uint8Array(result.bytes.slice(0)));
+      const outcome = await runtime.open(new Uint8Array(result.bytes.slice(0)), {
+        onPassword: (prompt) => {
+          if (cancelled) return;
+          passwordRef.current = prompt.submit;
+          setPasswordAttempt((n) => n + 1);
+          setState({ kind: "password", wrong: prompt.wrong });
+        },
+        onProgress: progress,
+      });
       if (cancelled) return;
-      docRef.current = doc;
-      setPages(doc.numPages);
+      if (outcome.kind === "password") return; // the card stays
+      // The password has done its job: nothing keeps it.
+      passwordRef.current = null;
+      if (outcome.kind === "broken") {
+        setState({ kind: "broken" });
+        return;
+      }
+      docRef.current = outcome.doc;
+      setPages(outcome.doc.numPages);
       setPage(1);
       setState({ kind: "ready" });
     })().catch(() => {
-      if (!cancelled) setState({ kind: "error" });
+      if (!cancelled) setState({ kind: "broken" });
     });
     return () => {
       cancelled = true;
       runtimeRef.current = null;
       docRef.current = null;
+      passwordRef.current = null;
       void runtime?.destroy().catch(() => {});
     };
   }, [sizeLimit, knownTooLarge]);
@@ -598,6 +714,10 @@ export function PdfViewer({ name, load, sizeLimit, size, onDownload }: PdfViewer
     [showSearch, hideSearch],
   );
 
+  const onPasswordSubmit = useCallback((password: string) => {
+    passwordRef.current?.(password);
+  }, []);
+
   const download = bytesRef.current
     ? () => {
         if (bytesRef.current) saveBytes(bytesRef.current, name);
@@ -662,50 +782,150 @@ export function PdfViewer({ name, load, sizeLimit, size, onDownload }: PdfViewer
           >
             <div ref={viewerRef} className="pdfViewer" />
           </div>
-          {state.kind !== "ready" && (
-            <div className="absolute inset-0 grid place-items-center p-6 text-center">
-              <PdfStateBody state={state} sizeLimit={sizeLimit} onDownload={download} />
+          {state.kind === "password" ? (
+            <div className="absolute inset-0 grid place-items-center overflow-auto p-4">
+              <PdfPasswordCard key={passwordAttempt} wrong={state.wrong} onSubmit={onPasswordSubmit} />
             </div>
-          )}
+          ) : state.kind !== "ready" ? (
+            <div className="absolute inset-0 grid place-items-center p-6 text-center">
+              <PdfStateView state={state} sizeLimit={sizeLimit} onDownload={download} />
+            </div>
+          ) : null}
         </div>
       </div>
     </div>
   );
 }
 
-function PdfStateBody({
+// ---------------------------------------------------------------------------------------------- states
+
+/**
+ * Loading, broken and too large (UI-SPEC § 7.5), centred in the body. Download saves the bytes the viewer already
+ * holds through a local object URL (or the host's own download when it holds none), never a new fetch.
+ */
+export function PdfStateView({
   state,
   sizeLimit,
   onDownload,
 }: {
-  state: Exclude<ViewState, { kind: "ready" }>;
+  state: Exclude<PdfViewState, { kind: "ready" } | { kind: "password" }>;
   sizeLimit: number;
-  onDownload?: () => void;
+  onDownload?: (() => void) | undefined;
 }) {
-  if (state.kind === "loading") {
-    return (
-      <p className="flex items-center gap-2 text-muted-foreground text-sm">
-        <Spinner /> Loading PDF…
-      </p>
-    );
-  }
+  if (state.kind === "loading") return <PdfLoading loaded={state.loaded} total={state.total} />;
   const downloadButton = onDownload ? (
     <Button variant="outline" size="sm" className="max-lg:h-11" onClick={onDownload}>
       <Download /> Download
     </Button>
   ) : null;
-  return (
-    <div className="grid max-w-sm justify-items-center gap-3">
-      <FileWarning aria-hidden className="size-6 text-muted-foreground" />
-      {state.kind === "too_large" ? (
-        <p className="text-muted-foreground text-sm">
+  if (state.kind === "too_large") {
+    return (
+      <div className="grid max-w-sm justify-items-center gap-3">
+        <FileWarning aria-hidden className="size-6 text-muted-foreground" />
+        <p className="text-[13px] text-muted-foreground">
           {`This PDF is larger than ${formatBytes(sizeLimit)}, the most the viewer opens.`}
         </p>
-      ) : (
+        {downloadButton}
+      </div>
+    );
+  }
+  return (
+    <div data-testid="pdf-broken" className="grid max-w-sm justify-items-center gap-3">
+      <FileWarning aria-hidden className="size-6 text-muted-foreground" />
+      <div className="grid gap-1">
         <p className="font-semibold text-[15px]">This PDF can't be opened</p>
-      )}
+        <p className="text-[13px] text-muted-foreground">
+          It may be damaged or use a format the viewer doesn't support.
+        </p>
+      </div>
       {downloadButton}
     </div>
+  );
+}
+
+function PdfLoading({ loaded, total }: { loaded: number; total: number | null }) {
+  const percent = total ? Math.min(100, Math.max(0, Math.round((loaded / total) * 100))) : null;
+  return (
+    <div data-testid="pdf-loading" className="grid justify-items-center gap-3">
+      <p className="flex items-center gap-2 text-[13px] text-muted-foreground tabular-nums">
+        <Spinner />
+        {percent === null ? "Loading PDF…" : `Loading PDF… ${percent}%`}
+      </p>
+      <div
+        role="progressbar"
+        aria-label="Loading PDF"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={percent ?? undefined}
+        className="h-1 w-48 overflow-hidden rounded-full bg-muted"
+      >
+        {percent === null ? (
+          <div className="h-full w-1/3 animate-pulse rounded-full bg-primary motion-reduce:animate-none" />
+        ) : (
+          <div
+            className="h-full rounded-full bg-primary transition-[width]"
+            style={{ width: `${percent}%` }}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The app's own password card (UI-SPEC § 7.5), shown only when pdf.js's `onPassword` asks: a PDF cannot draw it. The
+ * typed value lives only in this card's state and goes only to `onSubmit` (pdf.js's `updatePassword`); it is never
+ * stored, logged or sent, and it goes away with the card once the document opens.
+ */
+export function PdfPasswordCard({ wrong, onSubmit }: { wrong: boolean; onSubmit(password: string): void }) {
+  const id = useId();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [value, setValue] = useState("");
+  const [pending, setPending] = useState(false);
+  const error = wrong ? "That password didn't work. Try again." : undefined;
+
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
+
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (value === "" || pending) return;
+    setPending(true);
+    onSubmit(value);
+  };
+
+  return (
+    <form
+      data-testid="pdf-password"
+      onSubmit={submit}
+      className="grid w-full max-w-sm gap-3 rounded-xl border bg-card p-5 text-left"
+    >
+      <LockKeyhole aria-hidden className="size-5 text-muted-foreground" />
+      <div className="grid gap-1">
+        <h2 className="font-semibold text-[15px]">This PDF needs a password</h2>
+        <p className="text-[13px] text-muted-foreground">
+          The password stays in this browser. It isn't sent anywhere.
+        </p>
+      </div>
+      <FormField id={id} label="Password" error={error}>
+        <Input
+          ref={inputRef}
+          id={id}
+          type="password"
+          autoComplete="off"
+          value={value}
+          aria-invalid={wrong || undefined}
+          aria-describedby={describedBy(id, error)}
+          className="max-lg:h-11 max-lg:text-base"
+          onChange={(event) => setValue(event.currentTarget.value)}
+        />
+      </FormField>
+      <Button type="submit" className="justify-self-start max-lg:h-11" disabled={pending}>
+        {pending ? <Spinner /> : null}
+        Open
+      </Button>
+    </form>
   );
 }
 

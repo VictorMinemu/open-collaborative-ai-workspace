@@ -10,9 +10,13 @@ import {
   type KeyEventLike,
   loadPdfBytes,
   matchCountLabel,
+  openPdfDocument,
   type PdfLibs,
+  PdfPasswordCard,
+  PdfStateView,
   PdfViewer,
   pdfTooLarge,
+  showPageFailure,
 } from "./pdf-viewer";
 
 /** Records whether pdf.js itself was ever evaluated: the viewer must import it only after mount. */
@@ -49,7 +53,12 @@ interface FakeWorld {
   dispatched: { name: string; payload: Record<string, unknown> }[];
   scriptingTouched: () => boolean;
   doc: { numPages: number; destroy: ReturnType<typeof vi.fn> };
-  task: { promise: Promise<unknown>; destroy: ReturnType<typeof vi.fn> };
+  task: {
+    promise: Promise<unknown>;
+    destroy: ReturnType<typeof vi.fn>;
+    onPassword?: (update: (password: string) => void, reason: number) => void;
+    onProgress?: (progress: { loaded: number; total: number }) => void;
+  };
   linkService:
     | { addLinkAttributes: (link: FakeAnchor, url: string, newWindow?: boolean) => void }
     | undefined;
@@ -253,8 +262,8 @@ describe("PdfViewer", () => {
     expect(world.libs.pdfjs.GlobalWorkerOptions.workerSrc).toBe("/pdfjs/6.5.438/pdf.worker.min.mjs");
 
     const bytes = new Uint8Array([37, 80, 68, 70]);
-    const doc = await runtime.open(bytes);
-    expect(doc).toBe(world.doc);
+    const outcome = await runtime.open(bytes, { onPassword: () => {} });
+    expect(outcome).toEqual({ kind: "ready", doc: world.doc });
     expect(world.workerSrcAtGetDocument).toBe("/pdfjs/6.5.438/pdf.worker.min.mjs");
     expect(world.getDocumentArgs).toEqual([pdfDocumentOptions(bytes)]);
     expect(world.viewerInstance?.setDocument).toHaveBeenCalledWith(world.doc);
@@ -675,5 +684,175 @@ describe("PdfPagesPanel", () => {
     expect(current[0]).toContain('aria-label="Page 3"');
     // Each thumbnail is a skeleton until it renders.
     expect(html.split('data-slot="skeleton"').length - 1).toBe(12);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------- states
+
+/** A fake loading task whose promise the test settles, with pdf.js's two callbacks as plain properties. */
+function fakeTaskLibs() {
+  let resolve: (doc: unknown) => void = () => {};
+  let reject: (error: unknown) => void = () => {};
+  const task = {
+    promise: new Promise((res, rej) => {
+      resolve = res;
+      reject = rej;
+    }),
+    destroy: vi.fn(async () => {}),
+  } as FakeWorld["task"];
+  const getDocument = vi.fn(() => task);
+  const libs = { pdfjs: { getDocument } } as unknown as PdfLibs;
+  return {
+    libs,
+    task,
+    getDocument,
+    resolve: (doc: unknown) => resolve(doc),
+    reject: (e: unknown) => reject(e),
+  };
+}
+
+/** 07.25 D-17, UI-SPEC § 7.5: loading progress, the password card, the broken state and page failures. */
+describe("PDF states", () => {
+  it("a wrong password shows the error on the card", async () => {
+    const fetchSpy = vi.fn();
+    const sessionSet = vi.fn();
+    const localSet = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    vi.stubGlobal("sessionStorage", { setItem: sessionSet, getItem: () => null });
+    vi.stubGlobal("localStorage", { setItem: localSet, getItem: () => null });
+    try {
+      const fake = fakeTaskLibs();
+      const prompts: { wrong: boolean; submit: (password: string) => void }[] = [];
+      const bytes = new Uint8Array([37, 80, 68, 70]);
+      const { outcome } = openPdfDocument(fake.libs, bytes, { onPassword: (prompt) => prompts.push(prompt) });
+      expect(fake.getDocument).toHaveBeenCalledWith(pdfDocumentOptions(bytes));
+      if (!fake.task.onPassword) throw new Error("onPassword not set");
+
+      const update = vi.fn();
+      fake.task.onPassword(update, 1); // PasswordResponses.NEED_PASSWORD
+      expect(prompts.at(-1)?.wrong).toBe(false);
+      fake.task.onPassword(update, 2); // PasswordResponses.INCORRECT_PASSWORD
+      expect(prompts.at(-1)?.wrong).toBe(true);
+
+      prompts.at(-1)?.submit("orchid-42");
+      expect(update).toHaveBeenCalledTimes(1);
+      expect(update).toHaveBeenCalledWith("orchid-42");
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(sessionSet).not.toHaveBeenCalled();
+      expect(localSet).not.toHaveBeenCalled();
+
+      fake.resolve(fakeWorld().doc);
+      expect((await outcome).kind).toBe("ready");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    const wrong = decode(renderToStaticMarkup(<PdfPasswordCard wrong onSubmit={() => {}} />));
+    expect(wrong).toContain('data-testid="pdf-password"');
+    expect(wrong).toContain("This PDF needs a password");
+    expect(wrong).toContain("The password stays in this browser. It isn't sent anywhere.");
+    expect(wrong).toMatch(/<label[^>]*>Password<\/label>/);
+    expect(wrong).toMatch(/<input[^>]*type="password"/);
+    expect(wrong).toMatch(/<button[^>]*type="submit"[^>]*>Open<\/button>/);
+    expect(wrong).toMatch(/role="alert"[^>]*>That password didn't work. Try again.</);
+
+    const first = decode(renderToStaticMarkup(<PdfPasswordCard wrong={false} onSubmit={() => {}} />));
+    expect(first).toContain("This PDF needs a password");
+    expect(first).not.toContain('role="alert"');
+    expect(first).not.toContain("That password didn't work");
+  });
+
+  it("a broken file shows the broken state", async () => {
+    const broken = fakeTaskLibs();
+    const opened = openPdfDocument(broken.libs, new Uint8Array([1, 2, 3]), { onPassword: () => {} });
+    broken.reject({ name: "InvalidPDFException", message: "Invalid PDF structure." });
+    expect(await opened.outcome).toEqual({ kind: "broken" });
+
+    // A password refusal while the card is open keeps the card.
+    const locked = fakeTaskLibs();
+    const prompts: unknown[] = [];
+    const lockedOpen = openPdfDocument(locked.libs, new Uint8Array([1]), {
+      onPassword: (p) => prompts.push(p),
+    });
+    locked.task.onPassword?.(() => {}, 1);
+    locked.reject({ name: "PasswordException", message: "No password given" });
+    expect(await lockedOpen.outcome).toEqual({ kind: "password" });
+    expect(prompts).toHaveLength(1);
+
+    // Without a card, a password refusal is a document that can't be opened.
+    const unprompted = fakeTaskLibs();
+    const unpromptedOpen = openPdfDocument(unprompted.libs, new Uint8Array([1]), { onPassword: () => {} });
+    unprompted.reject({ name: "PasswordException" });
+    expect(await unpromptedOpen.outcome).toEqual({ kind: "broken" });
+
+    const html = decode(
+      renderToStaticMarkup(
+        <PdfStateView state={{ kind: "broken" }} sizeLimit={50 * MIB} onDownload={() => {}} />,
+      ),
+    );
+    expect(html).toContain('data-testid="pdf-broken"');
+    expect(html).toContain("This PDF can't be opened");
+    expect(html).toContain("It may be damaged or use a format the viewer doesn't support.");
+    expect(html).toMatch(/<button[^>]*>.*Download<\/button>/s);
+  });
+
+  it("loading shows progress", () => {
+    const known = decode(
+      renderToStaticMarkup(
+        <PdfStateView state={{ kind: "loading", loaded: 512, total: 2048 }} sizeLimit={50 * MIB} />,
+      ),
+    );
+    expect(known).toContain('data-testid="pdf-loading"');
+    expect(known).toContain("Loading PDF… 25%");
+    const bar = tagWith(known, 'role="progressbar"');
+    expect(bar).toContain('aria-valuenow="25"');
+    expect(bar).toContain('aria-label="Loading PDF"');
+
+    const unknown = decode(
+      renderToStaticMarkup(
+        <PdfStateView state={{ kind: "loading", loaded: 512, total: null }} sizeLimit={50 * MIB} />,
+      ),
+    );
+    expect(unknown).toContain('data-testid="pdf-loading"');
+    expect(unknown).toMatch(/>Loading PDF…</);
+    expect(unknown).not.toContain("%<");
+    const indeterminate = tagWith(unknown, 'role="progressbar"');
+    expect(indeterminate).not.toContain("aria-valuenow");
+    expect(indeterminate).toContain('aria-label="Loading PDF"');
+  });
+
+  it("a page that fails says so", () => {
+    const appended: { textContent: string; className: string; dataset: Record<string, string> }[] = [];
+    const box = {
+      querySelector: () => null,
+      append: (node: (typeof appended)[number]) => appended.push(node),
+      ownerDocument: {
+        createElement: () => ({ textContent: "", className: "", dataset: {} as Record<string, string> }),
+      },
+    };
+    const selectors: string[] = [];
+    const viewer = {
+      querySelector: (selector: string) => {
+        selectors.push(selector);
+        return box;
+      },
+    };
+    showPageFailure(viewer as unknown as HTMLElement, 4);
+    expect(selectors).toEqual(['.page[data-page-number="4"]']);
+    expect(appended).toHaveLength(1);
+    expect(appended[0]?.textContent).toBe("Couldn't show page 4.");
+
+    // The runtime wires it to pdf.js's pagerendered event: only a render error writes the sentence.
+    const world = fakeWorld();
+    const elements = fakeElements();
+    const written: number[] = [];
+    (elements.viewer as unknown as { querySelector: (s: string) => unknown }).querySelector = (s: string) => {
+      written.push(Number(/"(\d+)"/.exec(s)?.[1]));
+      return null;
+    };
+    createPdfRuntime(world.libs, elements);
+    fire(world, "pagerendered", { pageNumber: 2, error: null });
+    fire(world, "pagerendered", { pageNumber: 4, error: new Error("bad page") });
+    expect(written).toEqual([4]);
   });
 });
