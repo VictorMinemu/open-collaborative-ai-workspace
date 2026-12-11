@@ -4,7 +4,7 @@ import { isReservedHandle } from "@ocw/contracts";
 import { code } from "@streamdown/code";
 import { Users } from "lucide-react";
 import Link from "next/link";
-import { createContext, memo, useContext, useMemo } from "react";
+import { createContext, memo, type RefObject, useContext, useEffect, useMemo, useRef } from "react";
 import {
   type Components,
   type ControlsConfig,
@@ -437,6 +437,32 @@ const ROOT_CLASS: Record<MarkdownVariant, string> = {
   document: "ocw-markdown min-w-0 break-words text-[14px]",
 };
 
+const CODE_BLOCK_BODY = '[data-streamdown="code-block-body"]:not([tabindex])';
+
+/**
+ * streamdown's code block body scrolls (long lines sideways, tall blocks down) but is a plain div: each one becomes a
+ * focusable region named after its language, so a keyboard reaches and scrolls it (WCAG 2.1.1, axe
+ * `scrollable-region-focusable`). The body is streamdown's own markup, so it is marked after each render, never rebuilt.
+ */
+function useFocusableCodeBlocks(root: RefObject<HTMLDivElement | null>) {
+  useEffect(() => {
+    const el = root.current;
+    if (!el) return;
+    const mark = () => {
+      for (const body of el.querySelectorAll<HTMLElement>(CODE_BLOCK_BODY)) {
+        const language = body.dataset.language;
+        body.tabIndex = 0;
+        body.setAttribute("role", "region");
+        body.setAttribute("aria-label", language ? `Code, ${language}` : "Code");
+      }
+    };
+    mark();
+    const observer = new MutationObserver(mark);
+    observer.observe(el, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [root]);
+}
+
 /**
  * `variant` "chat": compact (headings as bold paragraphs, tight spacing, 14.5 px). "document": the Work Zone
  * styles (real headings, wider spacing). `streaming`: the text is a partial answer still arriving (unterminated
@@ -477,11 +503,13 @@ export const Markdown = memo(function Markdown({
         : REHYPE_PLUGINS,
     [variant, resolveHref],
   );
+  const rootRef = useRef<HTMLDivElement>(null);
+  useFocusableCodeBlocks(rootRef);
   const top = variant === "document" && headingLevel ? topHeadingDepth(text) : null;
   const components =
     top !== null && headingLevel ? documentComponentsAt(headingLevel, top) : COMPONENTS[variant];
   return (
-    <div className={cn(ROOT_CLASS[variant], className)} data-variant={variant}>
+    <div ref={rootRef} className={cn(ROOT_CLASS[variant], className)} data-variant={variant}>
       <Streamdown
         mode={streaming ? "streaming" : "static"}
         parseIncompleteMarkdown={streaming}

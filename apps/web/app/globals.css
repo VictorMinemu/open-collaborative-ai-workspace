@@ -315,6 +315,23 @@
   background: transparent;
   backdrop-filter: none;
 }
+/* Below 1024 the header is 44 px tall and Copy a 44 px square: a finger's target (UI-SPEC touch targets). */
+@media (max-width: 1023px) {
+  .ocw-markdown [data-streamdown="code-block-header"],
+  .ocw-markdown [data-streamdown="code-block-header"] + div {
+    height: 2.75rem;
+  }
+  .ocw-markdown [data-streamdown="code-block-header"] + div {
+    margin-top: -2.75rem;
+  }
+  .ocw-markdown [data-streamdown="code-block-actions"] button {
+    display: inline-flex;
+    width: 2.75rem;
+    height: 2.75rem;
+    align-items: center;
+    justify-content: center;
+  }
+}
 .ocw-markdown [data-streamdown="code-block-body"] {
   border: 0;
   border-radius: 0;
