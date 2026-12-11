@@ -1,4 +1,4 @@
-import { FILE_SENTENCES, SendToChatRequest, SendToChatResponse } from "@ocw/contracts";
+import { DIRECT_KINDS, FILE_SENTENCES, SendToChatRequest, SendToChatResponse } from "@ocw/contracts";
 import { type App, authOf, tenant } from "../../core";
 import { gone, HttpError } from "../../lib/errors";
 import {
@@ -16,9 +16,9 @@ import { fileNotFound } from "./saved";
 /**
  * The conversations a file can be sent to: those a person posts in through the message route (channels, DMs, group DMs
  * and agent chats). An AI chat is never a target: its composer posts through its own routes (P-10), and the Send to a
- * chat picker never lists one (UI-SPEC § 11.8).
+ * chat picker never lists one (UI-SPEC § 11.8). Channels plus every direct kind (D-16: decided by the contracts traits).
  */
-const TARGET_KINDS = ["channel", "dm", "group", "agent_chat"] as const;
+const TARGET_KINDS = ["channel", ...DIRECT_KINDS] as const;
 
 /** What the decision step answers: an unsent file already in the target, or what the copy step needs to know. */
 type Decided =
