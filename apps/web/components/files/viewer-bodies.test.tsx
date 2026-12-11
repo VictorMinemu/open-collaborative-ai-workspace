@@ -1,8 +1,39 @@
+import type { Attachment } from "@ocw/contracts";
 import type { HighlightOptions, HighlightResult } from "@streamdown/code";
+import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { Lightbox, LightboxDownload, type LightboxImage } from "@/components/chat/attachments/lightbox";
 import { CodeView, type CodeViewHighlighter, shikiLanguageFor } from "./code-view";
+import { ImageBody } from "./image-body";
 import { MarkdownBody } from "./markdown-body";
+import { NoPreviewBody } from "./no-preview-body";
+
+vi.mock("@/lib/config", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/config")>()),
+  useRuntimeConfig: () => ({ apiUrl: "http://api.test" }),
+}));
+
+/** Base UI's dialog as inline elements, so the lightbox's content renders in static markup. */
+vi.mock("@base-ui/react/dialog", async () => {
+  const { createElement, Fragment } = await import("react");
+  type P = Record<string, unknown> & { children?: React.ReactNode };
+  const strip = ({ forceRender: _f, onOpenChange: _o, open: _open, ...rest }: P) => rest;
+  const tag =
+    (name: string) =>
+    ({ children, ...props }: P) =>
+      createElement(name, strip(props), children);
+  return {
+    Dialog: {
+      Root: ({ children }: P) => createElement(Fragment, null, children),
+      Portal: ({ children }: P) => createElement(Fragment, null, children),
+      Backdrop: tag("div"),
+      Popup: tag("div"),
+      Title: tag("h2"),
+      Close: tag("button"),
+    },
+  };
+});
 
 /**
  * The leaf bodies of the shared file viewer (07.25-09, D-12, D-18, D-42), rendered to static markup in node: what
@@ -157,5 +188,108 @@ describe("CodeView (D-12, UI-SPEC § 3.2)", () => {
     expect(shikiLanguageFor("archive.zip", "code")).toBeNull();
     expect(shikiLanguageFor("config.json", "text")).toBeNull();
     expect(shikiLanguageFor("Makefile", "code")).toBeNull();
+  });
+});
+
+const CHART: LightboxImage = {
+  id: "img-1",
+  name: "chart.png",
+  src: "blob:chart",
+  downloadHref: "/download/chart.png",
+  size: 2048,
+};
+const PHOTO: LightboxImage = {
+  id: "img-2",
+  name: "photo.jpg",
+  src: "blob:photo",
+  downloadHref: "/download/photo.jpg",
+};
+
+const ATTACHMENT: Attachment = {
+  id: "00000000-0000-4000-8000-000000000001",
+  conversationId: "00000000-0000-4000-8000-000000000002",
+  messageId: null,
+  filename: "plot.png",
+  contentType: "image/png",
+  size: 1536,
+  status: "ready",
+  isImage: true,
+  width: 800,
+  height: 600,
+  previewUrl: "/api/v1/attachments/00000000-0000-4000-8000-000000000001/preview",
+  largeUrl: "/api/v1/attachments/00000000-0000-4000-8000-000000000001/large",
+  downloadUrl: "/api/v1/attachments/00000000-0000-4000-8000-000000000001/download",
+  createdAt: "2026-11-11T00:00:00.000Z",
+};
+
+/** The opening tag of the element with this test id. */
+const tagOf = (html: string, testId: string) =>
+  html.match(new RegExp(`<[a-z]+ [^>]*data-testid="${testId}"[^>]*>`))?.[0] ?? "";
+
+describe("Lightbox for any images (D-18, UI-SPEC § 8)", () => {
+  it("the lightbox renders the menu slot and arrows across the given images", () => {
+    const html = renderToStaticMarkup(
+      <Lightbox images={[CHART, PHOTO]} index={0} onClose={() => {}} menu={({ trigger }) => trigger} />,
+    );
+    const menu = tagOf(html, "lightbox-menu");
+    expect(menu).toContain('aria-label="File actions"');
+    expect(html.indexOf('data-testid="lightbox-menu"')).toBeLessThan(
+      html.indexOf('data-testid="lightbox-download"'),
+    );
+    expect(html).toContain("1 of 2");
+    expect(html).toContain('data-testid="lightbox-prev"');
+    expect(html).toContain('data-testid="lightbox-next"');
+    expect(tagOf(html, "lightbox-image")).toContain('src="blob:chart"');
+    expect(tagOf(html, "lightbox-download")).toContain('href="/download/chart.png"');
+
+    const plain = renderToStaticMarkup(<Lightbox images={[CHART, PHOTO]} index={0} onClose={() => {}} />);
+    expect(plain).not.toContain("lightbox-menu");
+  });
+
+  it("chat attachments keep the large rendition and the API download, as today", () => {
+    const html = renderToStaticMarkup(<Lightbox images={[ATTACHMENT]} index={0} onClose={() => {}} />);
+    expect(tagOf(html, "lightbox-image")).toContain(`src="http://api.test${ATTACHMENT.largeUrl}"`);
+    expect(tagOf(html, "lightbox-download")).toContain(`href="http://api.test${ATTACHMENT.downloadUrl}"`);
+    expect(html).toContain("800 × 600 · 1.5 KB");
+    expect(html).not.toContain("lightbox-prev");
+  });
+
+  it("an image with onDownload and no downloadHref gets a Download button that calls it", () => {
+    const onDownload = vi.fn();
+    const image: LightboxImage = { id: "s-1", name: "shot.webp", src: "blob:shot", onDownload };
+    const html = renderToStaticMarkup(<Lightbox images={[image]} index={0} onClose={() => {}} />);
+    const download = tagOf(html, "lightbox-download");
+    expect(download).toMatch(/^<button /);
+    expect(download).toContain('aria-label="Download shot.webp"');
+    const element = LightboxDownload({ image }) as ReactElement<{ onClick: () => void }>;
+    element.props.onClick();
+    expect(onDownload).toHaveBeenCalledOnce();
+  });
+});
+
+describe("ImageBody and NoPreviewBody (D-42, UI-SPEC § 3.2, § 8)", () => {
+  it("ImageBody is a fitted image inside a full-screen button; no source yet is the loading box", () => {
+    const html = renderToStaticMarkup(<ImageBody name="chart.png" src="blob:x" />);
+    expect(html).toContain('data-testid="image-body"');
+    expect(html).toMatch(/<button [^>]*aria-label="View chart.png full screen"/);
+    expect(html).toMatch(/<img [^>]*alt="chart.png"[^>]*>/);
+    expect(html).toMatch(/<img [^>]*class="[^"]*object-contain/);
+    expect(html).toContain('src="blob:x"');
+
+    const loading = renderToStaticMarkup(<ImageBody name="chart.png" src={null} />);
+    expect(loading).toContain('data-testid="image-body"');
+    expect(loading).toContain('data-slot="skeleton"');
+    expect(loading).not.toMatch(/<img /);
+  });
+
+  it("NoPreviewBody says why and offers Download", () => {
+    const type = renderToStaticMarkup(<NoPreviewBody reason="type" onDownload={() => {}} />);
+    expect(type).toContain("No preview for this file type.");
+    expect(type).toMatch(/<button [^>]*>.*Download<\/button>/);
+    const large = renderToStaticMarkup(
+      <NoPreviewBody reason="too_large" size={3_145_728} onDownload={() => {}} />,
+    );
+    expect(large).toContain("This file is too large to show here (3 MB). Download it to open it.");
+    expect(large).toMatch(/<button [^>]*>.*Download<\/button>/);
   });
 });
