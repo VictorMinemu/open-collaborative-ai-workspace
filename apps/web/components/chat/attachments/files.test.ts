@@ -24,6 +24,12 @@ describe("formatBytes", () => {
     expect(formatBytes(25 * MB)).toBe("25 MB");
     expect(formatBytes(2 * 1024 * MB)).toBe("2 GB");
   });
+
+  it("a size that rounds up to 1024 of a unit reads as 1 of the next (never “1024 MB of 1 GB”)", () => {
+    expect(formatBytes(1024 * MB - 10)).toBe("1 GB");
+    expect(formatBytes(1024 * 1024 - 1)).toBe("1 MB");
+    expect(formatBytes(1023.9 * MB)).toBe("1023.9 MB");
+  });
 });
 
 describe("middleEllipsis", () => {
