@@ -12,7 +12,7 @@ state_head: 882bf94b14615991706fbbf0a7fe28fd7c198131
 progress:
   total_phases: 12
   completed_phases: 8
-  total_plans: 679
+  total_plans: 720
   completed_plans: 632
 ---
 
@@ -166,6 +166,7 @@ Recent decisions affecting current work:
 - Phase 07.18.1 inserted after Phase 07.18: Model proxy: Codex and Claude Code on any device use the org pool with no sign-in; the server holds, refreshes and sends every account's credential (Victor, 2026-12-08) (URGENT)
 - Phase 07.22 inserted after Phase 07.21: Work Zone for everyone and teams in view (K1-K4, K7, K8), owner 2026-12-08 (URGENT)
 - Phase 07.24 inserted after Phase 07.23: Approvals, notices and questions (A4, E3, B4, E1, E2): 46 plans in 10 waves, checker passed; stops for the owner's review after plan 45 (URGENT)
+- Phase 07.25 inserted after Phase 07.24: Files (C1–C7, C11, C12): 41 plans in 6 waves, checker passed; stops for the owner's review after plan 41 (URGENT)
 
 ## Deferred Items
 
