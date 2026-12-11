@@ -1287,6 +1287,7 @@ describe("connector proposals (07.26 D-27, D-28)", () => {
       "test_stale",
       "already_decided",
       "proposal_expired",
+      "source_mismatch",
     ]);
     expect(ProposalRefusalCode.options).toEqual([...PROPOSAL_REFUSAL_CODES]);
     expect(Object.keys(PROPOSAL_SENTENCES)).toEqual([...PROPOSAL_REFUSAL_CODES]);

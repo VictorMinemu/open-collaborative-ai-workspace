@@ -15,6 +15,7 @@ import {
   ok,
   startConnectorsStack,
 } from "../../testing-connectors";
+import { expireProposals } from "./proposals";
 
 /**
  * The connector proposals tracer (07.26-15; D-27, D-28, D-47, D-51, D-58; AGS4-05, AGS4-07). A member (Ana) proposes an
@@ -68,6 +69,19 @@ const redis = () => s.stack.built.core.bus.pub;
 async function resetLimits(): Promise<void> {
   const keys = await redis().keys("ocw:rl:*proposal-*");
   if (keys.length > 0) await redis().del(keys);
+}
+
+/**
+ * Test reset between groups: every pending proposal is closed (and its open request), so Ana's earlier cases never hold
+ * her under the 5-pending cap (D-27, plan 29). Runs in each group's `beforeAll`, never between the steps of one group.
+ */
+async function clearPending(): Promise<void> {
+  await s.su.query(
+    "update app.connector_proposals set status = 'withdrawn', decided_at = now() where status = 'pending'",
+  );
+  await s.su.query(
+    "update app.approval_requests set status = 'failed', result_code = 'proposal_withdrawn' where kind = 'connector.add' and status = 'pending'",
+  );
 }
 
 /** A fresh proposal path on the open fake (one pending proposal per URL). */
@@ -269,6 +283,8 @@ describe("Ana proposes, Sam tests and approves (tracer)", () => {
 });
 
 describe("discovery hints", () => {
+  beforeAll(clearPending);
+
   it("an OAuth-protected server is `oauth` with its authorization server's host", async () => {
     const p = await anaProposes(`${s.fakeBase}/mcp-oauth/mcp`);
     expect((await proposalRow(p.id))?.auth_hint).toEqual({ kind: "oauth", host: "fake-mcp" });
@@ -289,6 +305,8 @@ describe("discovery hints", () => {
 });
 
 describe("no approval without a fresh test", () => {
+  beforeAll(clearPending);
+
   it("the generic decision fails test_required and creates nothing; an unknown test id is stale", async () => {
     const url = openUrl("/no-test/mcp");
     const p = await anaProposes(url);
@@ -339,6 +357,8 @@ describe("no approval without a fresh test", () => {
 });
 
 describe("isolation", () => {
+  beforeAll(clearPending);
+
   it("Mia reads 404 and is refused the test and the approval; Leo sees nothing", async () => {
     const p = await anaProposes(openUrl(`/isolation-${randomUUID().slice(0, 8)}/mcp`));
     await fails(mia.request("GET", `/api/v1/connector-proposals/${p.id}`), 404, "proposal_not_found");
@@ -378,6 +398,8 @@ async function asApp<T extends Json>(
 }
 
 describe("the admin lens is resolver-gated", () => {
+  beforeAll(clearPending);
+
   it("Sam reads the admin view only while the resolver allows him mcp.manage", async () => {
     const p = await anaProposes(openUrl("/lens/mcp"), "For the finance team.");
     const view = await ok(sam.request("GET", `/api/v1/connector-proposals/${p.id}`));
@@ -437,6 +459,8 @@ describe("the admin lens is resolver-gated", () => {
 });
 
 describe("test headers leave no trace", () => {
+  beforeAll(clearPending);
+
   const CANARY = "CANARY-HDR-7f3a";
   const headers = [{ name: "X-Test-Key", value: CANARY }];
 
@@ -485,5 +509,362 @@ describe("test headers leave no trace", () => {
     });
     expect((await redis().keys("connector-test:*")).sort()).toEqual(before);
     await assertNoCanary([p.id]);
+  });
+});
+
+// ---------------------------------------------------------------- 07.26-29: every outcome reaches Ana
+
+const reject = (as: TestClient, id: string, body: Json = {}) =>
+  as.request("POST", `/api/v1/connector-proposals/${id}/reject`, body);
+const withdraw = (as: TestClient, id: string) =>
+  as.request("POST", `/api/v1/connector-proposals/${id}/withdraw`);
+const auditsOf = async (action: string, proposalId: string) =>
+  (await auditRows(s, s.orgA, [action])).filter((a) => a.resource_id === proposalId);
+const inboxIds = async (as: TestClient) =>
+  ((await ok(as.request("GET", "/api/v1/approvals-inbox"))).items as Json[])
+    .filter((i) => i.approval?.kind === "connector.add")
+    .map((i) => i.approval.id as string);
+const approveBody = (testId: string, extra: Json = {}) => ({
+  testId,
+  name: "Tools",
+  transport: "streamable-http",
+  authMode: "org_secret",
+  settings: {},
+  ...extra,
+});
+const jobsOf = async (name: string, proposalId: string) =>
+  (
+    await s.su.query("select data, singleton_key from pgboss.job where name = $1 and singleton_key = $2", [
+      name,
+      proposalId,
+    ])
+  ).rows as Json[];
+
+describe("reject", () => {
+  beforeAll(clearPending);
+
+  it("Sam rejects with a reason: Ana's proposal is rejected, audited by id only, and Ana is told why", async () => {
+    const p = await anaProposes(openUrl("/reject/mcp"));
+    const reqId = (await proposalRow(p.id))?.approval_request_id as string;
+    const eventsBefore = (await userEvents(anaId, "connector_proposal.updated")).length;
+    await fails(reject(sam, p.id, { reason: "x".repeat(281) }), 400);
+    const view = await ok(reject(sam, p.id, { reason: "We use another tool." }));
+    expect(view).toMatchObject({
+      id: p.id,
+      status: "rejected",
+      reason: "We use another tool.",
+      decidedBy: { id: samId, name: "Víctor Ruiz" },
+    });
+    const row = await proposalRow(p.id);
+    expect(row).toMatchObject({ status: "rejected", reason: "We use another tool.", decided_by: samId });
+    expect(row?.decided_at).not.toBeNull();
+    expect(await requestRow(reqId)).toMatchObject({ status: "denied", decided_by: samId });
+    // The approval service audits the private note as its length only.
+    const decided = (await auditRows(s, s.orgA, ["approval.decided"])).filter((a) => a.resource_id === reqId);
+    expect(decided).toHaveLength(1);
+    expect(decided[0]?.metadata).toMatchObject({ outcome: "denied", noteChars: 20 });
+    expect(JSON.stringify(decided[0]?.metadata)).not.toContain("another tool");
+    const audits = await auditsOf("connector.rejected", p.id);
+    expect(audits).toHaveLength(1);
+    expect(audits[0]?.metadata).toEqual({ proposalId: p.id });
+    expect(audits[0]?.user_id).toBe(samId);
+    const notices = await noticesOf(anaId, "connector.rejected");
+    expect(notices.filter((n) => n.link_ref_id === p.id)).toEqual([
+      expect.objectContaining({
+        title: "Your proposal for fake-mcp wasn't approved",
+        body: "We use another tool.",
+        link_kind: "connector_proposal",
+        link_ref_id: p.id,
+      }),
+    ]);
+    expect((await userEvents(anaId, "connector_proposal.updated")).length).toBeGreaterThan(eventsBefore);
+    expect(await inboxIds(sam)).not.toContain(reqId);
+    // Ana's own view shows the reason.
+    expect(await ok(ana.request("GET", `/api/v1/connector-proposals/${p.id}`))).toMatchObject({
+      status: "rejected",
+      reason: "We use another tool.",
+    });
+  });
+
+  it("a denial through the generic approvals decision ends the same way", async () => {
+    const p = await anaProposes(openUrl("/deny-generic/mcp"));
+    const reqId = (await proposalRow(p.id))?.approval_request_id as string;
+    const detail = await ok(sam.request("GET", `/api/v1/approvals/${reqId}`));
+    const decided = await ok(
+      sam.request("POST", `/api/v1/approvals/${reqId}/decision`, {
+        outcome: "denied",
+        actionHash: detail.actionHash,
+        note: "Not this quarter.",
+      }),
+    );
+    expect(decided.status).toBe("denied");
+    expect(await proposalRow(p.id)).toMatchObject({
+      status: "rejected",
+      reason: "Not this quarter.",
+      decided_by: samId,
+    });
+    expect((await auditsOf("connector.rejected", p.id)).map((a) => a.metadata)).toEqual([
+      { proposalId: p.id },
+    ]);
+    expect((await noticesOf(anaId, "connector.rejected")).filter((n) => n.link_ref_id === p.id)).toEqual([
+      expect.objectContaining({ body: "Not this quarter." }),
+    ]);
+  });
+
+  it("a decided proposal is already_decided for reject and approve; Mia cannot reject", async () => {
+    const p = await anaProposes(openUrl("/decided/mcp"));
+    await fails(reject(mia, p.id), 403);
+    await ok(reject(sam, p.id));
+    expect(await proposalRow(p.id)).toMatchObject({ status: "rejected", reason: null });
+    expect((await noticesOf(anaId, "connector.rejected")).filter((n) => n.link_ref_id === p.id)).toEqual([
+      expect.objectContaining({ body: null }),
+    ]);
+    await fails(reject(sam, p.id, { reason: "Again." }), 409, "already_decided");
+    await fails(approve(sam, p.id, approveBody("z".repeat(43))), 409, "already_decided");
+    expect(await auditsOf("connector.rejected", p.id)).toHaveLength(1);
+  });
+});
+
+describe("stale tests never approve", () => {
+  beforeAll(clearPending);
+
+  it("another proposal's test id, a reused one and one of another mode are all test_stale; nothing is created", async () => {
+    const a = await anaProposes(openUrl("/stale-a/mcp"));
+    const b = await anaProposes(openUrl("/stale-b/mcp"));
+    const t = await ok(runTest(sam, a.id));
+    await fails(approve(sam, b.id, approveBody(t.testId)), 409, "test_stale");
+    // The record was consumed by that attempt: it cannot approve its own proposal afterwards.
+    await fails(approve(sam, a.id, approveBody(t.testId)), 409, "test_stale");
+    // A test of org_secret does not approve per_member_secret.
+    const t2 = await ok(runTest(sam, a.id));
+    await fails(
+      approve(
+        sam,
+        a.id,
+        approveBody(t2.testId, {
+          authMode: "per_member_secret",
+          settings: { memberHeaderName: "Authorization" },
+        }),
+      ),
+      409,
+      "test_stale",
+    );
+    expect(await serversWithUrl(openUrl("/stale-a/mcp"))).toEqual([]);
+    expect(await serversWithUrl(openUrl("/stale-b/mcp"))).toEqual([]);
+    expect((await proposalRow(a.id))?.status).toBe("pending");
+    expect((await proposalRow(b.id))?.status).toBe("pending");
+  });
+});
+
+describe("an approval without a test never strands the proposal", () => {
+  beforeAll(clearPending);
+
+  it("the generic approval fails test_required, a fresh request takes its place in the inbox, and the proposal can still be approved", async () => {
+    const url = openUrl("/stranded/mcp");
+    const p = await anaProposes(url);
+    const first = (await proposalRow(p.id))?.approval_request_id as string;
+    const detail = await ok(sam.request("GET", `/api/v1/approvals/${first}`));
+    const decided = await ok(
+      sam.request("POST", `/api/v1/approvals/${first}/decision`, {
+        outcome: "approved",
+        actionHash: detail.actionHash,
+      }),
+    );
+    expect(decided).toMatchObject({ status: "failed", resultCode: "test_required" });
+    const row = await proposalRow(p.id);
+    expect(row?.status).toBe("pending");
+    expect(row?.approval_request_id).not.toBe(first);
+    expect(await requestRow(row?.approval_request_id)).toMatchObject({
+      kind: "connector.add",
+      status: "pending",
+      requested_for_user_id: anaId,
+    });
+    // The fresh request expires with the proposal, never later.
+    expect(new Date((await requestRow(row?.approval_request_id))?.expires_at).getTime()).toBeLessThanOrEqual(
+      new Date(row?.expires_at).getTime(),
+    );
+    const inbox = await inboxIds(sam);
+    expect(inbox).toContain(row?.approval_request_id);
+    expect(inbox).not.toContain(first);
+    // No second "proposed" notice for the same proposal.
+    expect((await noticesOf(samId, "connector.proposed")).filter((n) => n.link_ref_id === p.id)).toHaveLength(
+      1,
+    );
+
+    const t = await ok(runTest(sam, p.id));
+    const server = await ok(approve(sam, p.id, approveBody(t.testId)));
+    expect(await proposalRow(p.id)).toMatchObject({ status: "approved", server_id: server.id });
+  });
+});
+
+describe("approve enqueues the follow-up", () => {
+  beforeAll(clearPending);
+
+  it("a tested approval leaves one connector_proposal.approved job carrying ids only", async () => {
+    const p = await anaProposes(openUrl("/approved-job/mcp"));
+    const t = await ok(runTest(sam, p.id));
+    await ok(approve(sam, p.id, approveBody(t.testId)));
+    expect(await jobsOf("connector_proposal.approved", p.id)).toEqual([
+      { data: { organizationId: s.orgA, proposalId: p.id }, singleton_key: p.id },
+    ]);
+  });
+});
+
+describe("withdraw", () => {
+  beforeAll(clearPending);
+
+  it("Ana withdraws her pending proposal; Mia cannot; its request closes and Sam's inbox no longer lists it", async () => {
+    const p = await anaProposes(openUrl("/withdraw/mcp"));
+    const reqId = (await proposalRow(p.id))?.approval_request_id as string;
+    expect(await inboxIds(sam)).toContain(reqId);
+    await fails(withdraw(mia, p.id), 404, "proposal_not_found");
+    await fails(withdraw(sam, p.id), 404, "proposal_not_found");
+    const eventsBefore = (await userEvents(anaId, "connector_proposal.updated")).length;
+    const mine = await ok(withdraw(ana, p.id));
+    expect(mine).toMatchObject({ id: p.id, status: "withdrawn" });
+    expect(mine.decidedAt).not.toBeNull();
+    expect(await proposalRow(p.id)).toMatchObject({ status: "withdrawn" });
+    expect(await requestRow(reqId)).toMatchObject({ status: "failed", result_code: "proposal_withdrawn" });
+    expect((await auditsOf("connector.withdrawn", p.id)).map((a) => [a.metadata, a.user_id])).toEqual([
+      [{ proposalId: p.id }, anaId],
+    ]);
+    expect((await userEvents(anaId, "connector_proposal.updated")).length).toBeGreaterThan(eventsBefore);
+    expect(await inboxIds(sam)).not.toContain(reqId);
+    await fails(withdraw(ana, p.id), 409, "already_decided");
+  });
+});
+
+describe("expiry", () => {
+  beforeAll(clearPending);
+
+  /** Moves a pending proposal's expiry (and its request's) into the past. */
+  async function makeDue(proposalId: string): Promise<void> {
+    await s.su.query(
+      "update app.connector_proposals set expires_at = now() - interval '1 minute' where id = $1",
+      [proposalId],
+    );
+    await s.su.query(
+      "update app.approval_requests set expires_at = now() - interval '1 minute' where resource_id = $1 and kind = 'connector.add'",
+      [proposalId],
+    );
+  }
+
+  it("after 30 days the sweep expires the proposal, closes its request, audits and tells Ana; a second run does nothing", async () => {
+    const p = await anaProposes(openUrl("/expire/mcp"));
+    const reqId = (await proposalRow(p.id))?.approval_request_id as string;
+    await makeDue(p.id);
+    const core = s.stack.built.core;
+    expect(await expireProposals(core)).toBe(1);
+    const row = await proposalRow(p.id);
+    expect(row?.status).toBe("expired");
+    expect(row?.decided_at).not.toBeNull();
+    expect(await requestRow(reqId)).toMatchObject({ status: "failed", result_code: "proposal_expired" });
+    expect((await auditsOf("connector.expired", p.id)).map((a) => [a.metadata, a.user_id])).toEqual([
+      [{ proposalId: p.id }, null],
+    ]);
+    expect((await noticesOf(anaId, "connector.expired")).filter((n) => n.link_ref_id === p.id)).toEqual([
+      expect.objectContaining({
+        title: "Your proposal for fake-mcp expired without a decision",
+        body: null,
+        link_kind: "connector_proposal",
+      }),
+    ]);
+    expect(await expireProposals(core)).toBe(0);
+    expect(await auditsOf("connector.expired", p.id)).toHaveLength(1);
+  });
+
+  it("the proposal's own connector_proposal.expire job runs the same sweep", async () => {
+    const p = await anaProposes(openUrl("/expire-job/mcp"));
+    await makeDue(p.id);
+    // The job was scheduled at the original expiry: bring it forward to now.
+    await s.su.query(
+      "update pgboss.job set start_after = now() where name = 'connector_proposal.expire' and singleton_key = $1",
+      [p.id],
+    );
+    expect(await s.stack.built.core.jobs.drain("connector_proposal.expire")).toBeGreaterThanOrEqual(1);
+    expect((await proposalRow(p.id))?.status).toBe("expired");
+    expect((await noticesOf(anaId, "connector.expired")).filter((n) => n.link_ref_id === p.id)).toHaveLength(
+      1,
+    );
+  });
+});
+
+describe("lists", () => {
+  beforeAll(clearPending);
+
+  it("Ana lists hers (waiting first, decided kept 30 days, with the agent's name); Mia lists none of them", async () => {
+    const nova = await ok(ana.request("POST", "/api/v1/agents/personal", { name: "Nova" }));
+    const older = await anaProposes(openUrl("/list-1/mcp"));
+    const newer = await anaProposes(openUrl("/list-2/mcp"));
+    await s.su.query("update app.connector_proposals set agent_id = $2, conversation_id = $3 where id = $1", [
+      newer.id,
+      nova.agent.id,
+      nova.dmId,
+    ]);
+    const recent = await anaProposes(openUrl("/list-3/mcp"));
+    await ok(reject(sam, recent.id, { reason: "No." }));
+    const old = await anaProposes(openUrl("/list-4/mcp"));
+    await ok(reject(sam, old.id));
+    await s.su.query(
+      "update app.connector_proposals set decided_at = now() - interval '31 days' where id = $1",
+      [old.id],
+    );
+
+    const list = (await ok(ana.request("GET", "/api/v1/me/connector-proposals"))).proposals as Json[];
+    const ids = list.map((p) => p.id);
+    expect(ids.slice(0, 2)).toEqual([newer.id, older.id]);
+    expect(ids).toContain(recent.id);
+    expect(ids).not.toContain(old.id);
+    const firstDecided = list.findIndex((p) => p.status !== "pending");
+    expect(list.slice(firstDecided).every((p) => p.status !== "pending")).toBe(true);
+    expect(list.find((p) => p.id === newer.id)).toMatchObject({ agentName: "Nova", agentId: nova.agent.id });
+    expect(list.find((p) => p.id === recent.id)).toMatchObject({ status: "rejected", reason: "No." });
+    expect(list.every((p) => p.proposer === undefined)).toBe(true);
+
+    const mias = (await ok(mia.request("GET", "/api/v1/me/connector-proposals"))).proposals as Json[];
+    for (const id of [older.id, newer.id, recent.id]) expect(mias.map((p) => p.id)).not.toContain(id);
+  });
+
+  it("Sam lists the organization's by status with names and the pending count; Mia is refused; Leo sees none of Acme's", async () => {
+    const pending = (
+      await s.su.query(
+        "select id from app.connector_proposals where organization_id = $1 and status = 'pending'",
+        [s.orgA],
+      )
+    ).rows.map((r) => r.id as string);
+    expect(pending.length).toBeGreaterThan(0);
+    const byStatus = await ok(sam.request("GET", "/api/v1/connector-proposals?status=pending"));
+    expect((byStatus.proposals as Json[]).map((p) => p.id).sort()).toEqual([...pending].sort());
+    expect(byStatus.pendingCount).toBe(pending.length);
+    for (const p of byStatus.proposals as Json[]) {
+      expect(p.status).toBe("pending");
+      expect(p.proposer).toEqual({ id: anaId, name: "Ana García" });
+      expect(p.approvalRequestId).toBe((await proposalRow(p.id))?.approval_request_id);
+    }
+    const all = await ok(sam.request("GET", "/api/v1/connector-proposals"));
+    const rejected = (all.proposals as Json[]).filter((p) => p.status === "rejected");
+    expect(rejected.length).toBeGreaterThan(0);
+    expect(rejected[0]?.decidedBy).toEqual({ id: samId, name: "Víctor Ruiz" });
+    // Decided more than 30 days ago: only with an explicit status.
+    const stale = (
+      await s.su.query(
+        "select id from app.connector_proposals where organization_id = $1 and decided_at < now() - interval '30 days'",
+        [s.orgA],
+      )
+    ).rows.map((r) => r.id as string);
+    expect(stale.length).toBeGreaterThan(0);
+    for (const id of stale) expect((all.proposals as Json[]).map((p) => p.id)).not.toContain(id);
+    expect(all.pendingCount).toBe(pending.length);
+    await fails(sam.request("GET", "/api/v1/connector-proposals?status=nope"), 400);
+
+    await fails(mia.request("GET", "/api/v1/connector-proposals"), 403);
+    const leos = await ok(leo.request("GET", "/api/v1/connector-proposals"));
+    const acme = new Set(
+      (
+        await s.su.query("select id from app.connector_proposals where organization_id = $1", [s.orgA])
+      ).rows.map((r) => r.id as string),
+    );
+    expect((leos.proposals as Json[]).filter((p) => acme.has(p.id))).toEqual([]);
+    expect(leos.pendingCount).toBe(0);
   });
 });

@@ -844,6 +844,7 @@ export const PROPOSAL_REFUSAL_CODES = [
   "test_stale",
   "already_decided",
   "proposal_expired",
+  "source_mismatch",
 ] as const;
 export const ProposalRefusalCode = z.enum(PROPOSAL_REFUSAL_CODES);
 export type ProposalRefusalCode = z.infer<typeof ProposalRefusalCode>;
@@ -860,6 +861,7 @@ export const PROPOSAL_SENTENCES: Readonly<Record<ProposalRefusalCode, string>> =
   test_stale: "The test no longer matches. Test again.",
   already_decided: "This proposal was already decided.",
   proposal_expired: "This proposal expired.",
+  source_mismatch: "This address doesn't match the directory or registry entry it was proposed from.",
 });
 
 // ---------------------------------------------------------------- shared response schemas (plans 20, 28, 30)
