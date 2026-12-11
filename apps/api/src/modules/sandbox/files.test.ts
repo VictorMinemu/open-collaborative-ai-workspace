@@ -1,6 +1,15 @@
-import { SANDBOX_LIMITS } from "@ocw/contracts";
+import { FILE_SENTENCES, SANDBOX_LIMITS } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
-import { attachmentDisposition, classifyPreview, imageTypeOf, looksText } from "./files";
+import { HttpError } from "../../lib/errors";
+import { SandboxdRefusedError, SandboxdUnavailableError } from "./client";
+import {
+  attachmentDisposition,
+  classifyPreview,
+  imageTypeOf,
+  looksText,
+  peopleRefusalOf,
+  secretWarningOf,
+} from "./files";
 
 /**
  * 07.8-11 Task 2 (D-04, T-07.8-11-02): what the bot page may show for a sandbox file, decided on the server. The
@@ -39,12 +48,14 @@ describe("looksText: valid UTF-8 and no NUL in the first 8 KB", () => {
 });
 
 describe("classifyPreview", () => {
-  it("text up to 256 KB; past it too_large", () => {
+  it("text whole up to 1 MiB (the people's edit limit, 07.25-15); past it, or with only a head read, too_large", () => {
     expect(classifyPreview("q3.csv", utf8("a,b\n"), 4)).toEqual({ kind: "text", text: "a,b\n" });
-    const max = SANDBOX_LIMITS.previewTextMaxBytes;
-    expect(classifyPreview("big.txt", new Uint8Array(max).fill(0x61), max + 1)).toEqual({
-      kind: "too_large",
-    });
+    const max = SANDBOX_LIMITS.writeMaxBytes;
+    const whole = new Uint8Array(max).fill(0x61);
+    expect(classifyPreview("big.txt", whole, max)).toMatchObject({ kind: "text" });
+    expect(classifyPreview("big.txt", whole, max + 1)).toEqual({ kind: "too_large" });
+    const head = new Uint8Array(SANDBOX_LIMITS.previewTextMaxBytes).fill(0x61);
+    expect(classifyPreview("big.txt", head, 2 * max)).toEqual({ kind: "too_large" });
   });
 
   it("a raster image up to 5 MB, by its bytes whatever its name; past it too_large", () => {
@@ -81,5 +92,51 @@ describe("attachmentDisposition", () => {
     expect(attachmentDisposition('ré"port\u0007.csv')).toBe(
       `attachment; filename="re_port.csv"; filename*=UTF-8''r%C3%A9%22port.csv`,
     );
+  });
+});
+
+describe("peopleRefusalOf: sandboxd's refusals of a person's edit or move (07.25-15; D-27, D-31, D-38)", () => {
+  const refused = (code: ConstructorParameters<typeof SandboxdRefusedError>[2], status = 409) =>
+    new SandboxdRefusedError("filesWrite", status, code);
+  const answer = (e: HttpError) => [e.statusCode, e.code];
+
+  it("a stale version, an existing target and an outdated helper get the people's codes and sentences", () => {
+    expect(answer(peopleRefusalOf(refused("version_conflict")))).toEqual([409, "sandbox_version_conflict"]);
+    expect(answer(peopleRefusalOf(refused("target_exists")))).toEqual([409, "sandbox_target_exists"]);
+    const pending = peopleRefusalOf(refused("update_pending", 503));
+    expect(answer(pending)).toEqual([503, "sandbox_update_pending"]);
+    expect(pending.message).toBe(FILE_SENTENCES.sandbox_update_pending.replace("{Agent}", "The agent"));
+    expect(peopleRefusalOf(refused("target_exists")).message).toBe(FILE_SENTENCES.sandbox_target_exists);
+  });
+
+  it("everything else is the module's fixed mapping (fromSandboxd)", () => {
+    expect(answer(peopleRefusalOf(refused("not_found", 404)))).toEqual([404, "not_found"]);
+    expect(answer(peopleRefusalOf(refused("invalid_path", 422)))).toEqual([422, "invalid_path"]);
+    expect(answer(peopleRefusalOf(refused("disk_full")))).toEqual([409, "disk_full"]);
+    expect(answer(peopleRefusalOf(refused("docker_unavailable", 400)))).toEqual([503, "service_unavailable"]);
+    expect(answer(peopleRefusalOf(new SandboxdUnavailableError("filesMove", null)))).toEqual([
+      503,
+      "service_unavailable",
+    ]);
+    expect(peopleRefusalOf(new Error("boom"))).toBeInstanceOf(HttpError);
+  });
+});
+
+describe("secretWarningOf: the one detector, in warn mode (07.25-15; D-10, D-26)", () => {
+  const KEY = `sk-proj-${"A1b2C3d4E5".repeat(3)}`;
+
+  it("clean text, and text with only personal-data warnings, answer null", () => {
+    expect(secretWarningOf("# Notes\n- buy milk\n")).toBeNull();
+    expect(secretWarningOf("Write to ana@example.com")).toBeNull();
+    expect(secretWarningOf("")).toBeNull();
+  });
+
+  it("a secret answers its block findings (kinds, lines, masked samples), acknowledgeable, never the value", () => {
+    const w = secretWarningOf(`# Config\nmodel: small\nOPENAI_API_KEY=${KEY}\nmail: ana@example.com\n`);
+    expect(w).toMatchObject({ code: "secret_detected", acknowledgeable: true });
+    expect(w?.findings.length).toBeGreaterThan(0);
+    for (const f of w?.findings ?? []) expect(f.severity).toBe("block");
+    expect(w?.findings[0]).toMatchObject({ kind: "secret", lines: [3] });
+    expect(JSON.stringify(w)).not.toContain(KEY);
   });
 });

@@ -160,6 +160,17 @@ const CASES: Record<string, Case> = {
     "DELETE",
     () => `/api/v1/agents/${l.s.scoutId}/sandbox/files?path=tenant/a.txt`,
   ),
+  // 07.25-15: the people's text write and move.
+  "PUT /api/v1/agents/:id/sandbox/files/content": notFoundFor(
+    "PUT",
+    () => `/api/v1/agents/${l.s.scoutId}/sandbox/files/content`,
+    { path: "tenant/a.txt", content: "from B", expectedVersion: "a".repeat(64) },
+  ),
+  "POST /api/v1/agents/:id/sandbox/files/move": notFoundFor(
+    "POST",
+    () => `/api/v1/agents/${l.s.scoutId}/sandbox/files/move`,
+    { from: "tenant/a.txt", to: "tenant/b.txt" },
+  ),
   "POST /api/v1/agents/:id/sandbox/files/upload": {
     run: async () => {
       const res = await fetch(

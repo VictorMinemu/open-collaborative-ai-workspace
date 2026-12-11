@@ -1,16 +1,24 @@
+import { createHash } from "node:crypto";
 import {
+  detectSensitive,
+  FILE_SENTENCES,
   IdParams,
   SANDBOX_LIMITS,
   SANDBOX_REFUSAL_STATUS,
   SandboxFileList,
   SandboxFilePath,
   SandboxFilePreview,
+  SandboxMove,
+  SandboxMoveResponse,
   type SandboxPreviewImageType,
   type SandboxRefusal,
   SandboxRelativePath,
   type SandboxRuntime,
   type SandboxState,
   SandboxStatusView,
+  SandboxTextWrite,
+  SandboxTextWriteResponse,
+  type SecretWarning,
 } from "@ocw/contracts";
 import { botSandboxes, sandboxPackageInstalls, type Tx } from "@ocw/db";
 import { and, eq, sql } from "drizzle-orm";
@@ -52,6 +60,11 @@ export const TRANSFER_TIMEOUT_MS = 120_000;
 /** A restart may create the container. */
 const RESTART_TIMEOUT_MS = 60_000;
 const MIB = 1024 * 1024;
+/**
+ * The JSON body of a people's text write (07.25-15): 1 MiB of text escapes to at most 6 bytes a byte (`\u00XX`), so
+ * the route takes up to 6 MiB and judges the text itself (`text_too_large` past `SANDBOX_LIMITS.writeMaxBytes`).
+ */
+const TEXT_WRITE_BODY_LIMIT = 6 * MIB;
 
 /** Every code a people's file route can answer with besides the resolver's 404. */
 export type FileRefusal = SandboxRefusal | "upload_exists";
@@ -97,6 +110,49 @@ export function fromSandboxd(err: unknown): HttpError {
     default:
       return fileRefusal("service_unavailable");
   }
+}
+
+// ---------------------------------------------------------------- people's edits and moves (07.25-15)
+
+/** How a sentence the API sends names the bot; the web shows the agent's own name (UI-SPEC § Copywriting). */
+const AGENT_WORD = "The agent";
+
+/** A `FILE_SENTENCES` sentence as the API sends it. */
+function fileSentence(code: keyof typeof FILE_SENTENCES): string {
+  return FILE_SENTENCES[code].replace("{Agent}", AGENT_WORD);
+}
+
+/** 413 `text_too_large`: a person's text write over `SANDBOX_LIMITS.writeMaxBytes` UTF-8 bytes (07.25 D-09). */
+const textTooLarge = () => new HttpError(413, "text_too_large", fileSentence("text_too_large"));
+
+/**
+ * sandboxd's answer to a person's edit or move → the people's code (07.25-15; D-27, D-31, D-38): a stale version, an
+ * existing target and an outdated helper or sandboxd (the client's `update_pending`, `client.ts`) get their own codes
+ * and sentences; everything else is the module's fixed mapping (`fromSandboxd`). A stale version's 409 is completed
+ * with `currentVersion` by the write route.
+ */
+export function peopleRefusalOf(err: unknown): HttpError {
+  if (err instanceof SandboxdRefusedError) {
+    switch (err.code) {
+      case "version_conflict":
+        return new HttpError(409, "sandbox_version_conflict", fileSentence("sandbox_version_conflict"));
+      case "target_exists":
+        return new HttpError(409, "sandbox_target_exists", fileSentence("sandbox_target_exists"));
+      case "update_pending":
+        return new HttpError(503, "sandbox_update_pending", fileSentence("sandbox_update_pending"));
+    }
+  }
+  return fromSandboxd(err);
+}
+
+/**
+ * The secret warning of a person's sandbox text write (07.25 D-10, D-26), or null: the block findings of the one
+ * detector memory uses (`detectSensitive`, never copied), in warn mode: unlike memory, which refuses, the person may
+ * save anyway by re-sending with `acknowledgeSecrets`. Findings carry kinds, 1-based lines and masked samples only.
+ */
+export function secretWarningOf(content: string): SecretWarning | null {
+  const findings = detectSensitive(content).findings.filter((f) => f.severity === "block");
+  return findings.length > 0 ? { code: "secret_detected", findings, acknowledgeable: true } : null;
 }
 
 /** A folder (`""` = the workspace root). */
@@ -224,9 +280,10 @@ export function looksText(bytes: Uint8Array): boolean {
 }
 
 /**
- * What the bot page shows for one file (D-04, UI-SPEC §3.1): text up to 256 KB (as JSON text, never markup), a raster
- * image up to 5 MB (its bytes come from the download route), `too_large` past those, `binary` for anything else,
- * including SVG and HTML, which are never rendered. `head` is the file's start (up to 256 KB), `size` its full size.
+ * What the bot page shows for one file (D-04, UI-SPEC §3.1): text whole up to 1 MiB (as JSON text, never markup; the
+ * people's edit limit since 07.25-15), a raster image up to 5 MB (its bytes come from the download route), `too_large`
+ * past those, `binary` for anything else, including SVG and HTML, which are never rendered. `head` is the whole file
+ * when it is at most 1 MiB, else its start (`SANDBOX_LIMITS.previewTextMaxBytes`); `size` is its full size.
  */
 export function classifyPreview(
   name: string,
@@ -245,7 +302,7 @@ export function classifyPreview(
   if (!looksText(head)) return { kind: "binary" };
   const start = new TextDecoder("utf-8").decode(head.subarray(0, 512));
   if (ACTIVE_MARKUP.test(start)) return { kind: "binary" };
-  if (size > SANDBOX_LIMITS.previewTextMaxBytes || head.length < size) return { kind: "too_large" };
+  if (size > SANDBOX_LIMITS.writeMaxBytes || head.length < size) return { kind: "too_large" };
   try {
     return { kind: "text", text: new TextDecoder("utf-8", { fatal: true }).decode(head) };
   } catch {
@@ -417,19 +474,39 @@ export function registerSandboxFileRoutes(app: App, core: Core, deps: FileRouteD
       try {
         const entry = await client.call("filesStat", { target, path }, { timeoutMs: CALL_TIMEOUT_MS });
         if (entry.kind !== "file") throw fileRefusal("invalid_path");
-        const size = entry.size ?? 0;
-        const limit = Math.max(1, Math.min(size, SANDBOX_LIMITS.previewTextMaxBytes));
-        const read = await client.call(
-          "filesRead",
-          { target, path, offset: 0, limit },
-          { timeoutMs: TRANSFER_TIMEOUT_MS },
-        );
-        const head = Buffer.from(read.content, read.encoding === "base64" ? "base64" : "utf8");
+        let size = entry.size ?? 0;
+        let head: Buffer;
+        if (size <= SANDBOX_LIMITS.writeMaxBytes) {
+          // 07.25-15 (D-09): a file a person may edit comes whole, in one read, so its version is its bytes' sha256.
+          const file = await client.call(
+            "filesDownload",
+            { target, path },
+            { timeoutMs: TRANSFER_TIMEOUT_MS },
+          );
+          head = Buffer.from(file.data, "base64");
+          // It may have changed since the stat: what was read is the truth (`classifyPreview` re-checks the limit).
+          size = head.length;
+        } else {
+          const read = await client.call(
+            "filesRead",
+            { target, path, offset: 0, limit: SANDBOX_LIMITS.previewTextMaxBytes },
+            { timeoutMs: TRANSFER_TIMEOUT_MS },
+          );
+          head = Buffer.from(read.content, read.encoding === "base64" ? "base64" : "utf8");
+        }
         const kind = classifyPreview(entry.name, head, size);
         const modifiedAt = entry.modifiedAt;
         switch (kind.kind) {
           case "text":
-            return { kind: "text" as const, text: kind.text, size, modifiedAt };
+            // A text preview is the whole file (`classifyPreview`): its version is the sha256 of exactly these bytes,
+            // the value sandboxd's files helper compares on a conditional write (`filesWrite.ifSha`).
+            return {
+              kind: "text" as const,
+              text: kind.text,
+              size,
+              modifiedAt,
+              version: createHash("sha256").update(head).digest("hex"),
+            };
           case "image":
             return { kind: "image" as const, mimeType: kind.mimeType, size, modifiedAt };
           default:
@@ -439,6 +516,106 @@ export function registerSandboxFileRoutes(app: App, core: Core, deps: FileRouteD
         if (err instanceof HttpError) throw err;
         throw fromSandboxd(err);
       }
+    },
+  );
+
+  /**
+   * 07.25-15 (D-09, D-10, D-26, D-27; UI-SPEC R9, R10): a person replaces a text file of the bot's sandbox, only over
+   * the version they read. The comparison happens inside sandboxd's files helper under its edit lock (`filesWrite`
+   * with `ifSha`, plan 04): the API never compares then writes. It works while the sandbox sleeps (D-31: the files
+   * helper serves a stopped shell). A secret is a warning the person may acknowledge (memory refuses instead). Audited
+   * like an upload (`sandbox.files_uploaded`: count and size, plus `secretsAcknowledged`), never a path or content.
+   */
+  app.put(
+    "/agents/:id/sandbox/files/content",
+    {
+      ...user,
+      bodyLimit: TEXT_WRITE_BODY_LIMIT,
+      // Before the schema: over the limit is `text_too_large` (413) whether it is counted in characters or bytes.
+      preValidation: async (req) => {
+        const content = (req.body as { content?: unknown } | null | undefined)?.content;
+        if (typeof content === "string" && Buffer.byteLength(content, "utf8") > SANDBOX_LIMITS.writeMaxBytes)
+          throw textTooLarge();
+      },
+      errorHandler: (err, _req, _reply) => {
+        if ((err as { code?: string }).code === "FST_ERR_CTP_BODY_TOO_LARGE") throw textTooLarge();
+        throw err;
+      },
+      schema: {
+        tags,
+        params: IdParams,
+        body: SandboxTextWrite,
+        response: { 200: SandboxTextWriteResponse },
+      },
+    },
+    async (req) => {
+      const { bot, client, target } = await decided(req, req.params.id);
+      const { path, content, expectedVersion, acknowledgeSecrets } = req.body;
+      const warning = secretWarningOf(content);
+      if (warning && acknowledgeSecrets !== true) {
+        throw new HttpError(422, "secret_detected", fileSentence("secret_detected"), {
+          findings: warning.findings,
+          acknowledgeable: true,
+        });
+      }
+      let out: { size: number };
+      try {
+        out = await client.call(
+          "filesWrite",
+          { target, path, content, encoding: "utf8", mode: "overwrite", ifSha: expectedVersion },
+          { timeoutMs: TRANSFER_TIMEOUT_MS },
+        );
+      } catch (err) {
+        if (!(err instanceof SandboxdRefusedError && err.code === "version_conflict"))
+          throw peopleRefusalOf(err);
+        // Nothing was written; the person's editor reads the current text for its diff (D-27).
+        let currentVersion: string;
+        try {
+          currentVersion = (await client.call("filesSha", { target, path }, { timeoutMs: CALL_TIMEOUT_MS }))
+            .sha256;
+        } catch (shaErr) {
+          throw peopleRefusalOf(shaErr);
+        }
+        throw new HttpError(409, "sandbox_version_conflict", fileSentence("sandbox_version_conflict"), {
+          currentVersion,
+        });
+      }
+      await audit(req, bot.id, "sandbox.files_uploaded", {
+        count: 1,
+        totalBytes: out.size,
+        ...(warning ? { secretsAcknowledged: true } : {}),
+      });
+      // The version of what this write put there (its own bytes), never a later read that could see the bot's next
+      // change and so let the person's next save overwrite it.
+      return { version: createHash("sha256").update(content, "utf8").digest("hex"), size: out.size };
+    },
+  );
+
+  /**
+   * 07.25-15 (D-10, D-11, D-22, D-38): a person renames or moves one file or folder of the bot's sandbox, never over an
+   * existing entry (`sandbox_target_exists`) and never out of the workspace (sandboxd's helper re-checks the real
+   * paths). Audited as one moved entry (`count: 1`), never a path or a name.
+   */
+  app.post(
+    "/agents/:id/sandbox/files/move",
+    {
+      ...user,
+      schema: { tags, params: IdParams, body: SandboxMove, response: { 200: SandboxMoveResponse } },
+    },
+    async (req) => {
+      const { bot, client, target } = await decided(req, req.params.id);
+      let out: { path: string };
+      try {
+        out = await client.call(
+          "filesMove",
+          { target, from: req.body.from, to: req.body.to },
+          { timeoutMs: CALL_TIMEOUT_MS },
+        );
+      } catch (err) {
+        throw peopleRefusalOf(err);
+      }
+      await audit(req, bot.id, "sandbox.file_moved", { count: 1 });
+      return { path: out.path };
     },
   );
 

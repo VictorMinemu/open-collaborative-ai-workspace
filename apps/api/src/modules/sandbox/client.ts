@@ -82,6 +82,41 @@ export interface SandboxdClientOptions {
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 
+/**
+ * The message of sandboxd's answer to a path it does not route (`404 not_found`, apps/sandboxd/src/server.ts, the
+ * `findRoute` miss). Told apart from a missing file (also `not_found`) only for the ops 07.25-04 added.
+ */
+export const SANDBOXD_ROUTE_MISS_MESSAGE = "no such route";
+
+/** Ops a sandboxd older than 07.25-04 does not route: its 404 for them means "being updated", not "no such file". */
+const OPS_SINCE_0725: ReadonlySet<SandboxdOp> = new Set<SandboxdOp>(["filesSha", "filesMove"]);
+
+/**
+ * The refusal code the API acts on (07.25-15, D-31): an outdated sandboxd is `update_pending`, never a missing file or a
+ * failing service. A sandboxd older than 07.25-04 misses the route of `filesSha` and `filesMove` (404 with the route
+ * miss sentence) and refuses a conditional write's `ifSha` key (400 `invalid_request`, its strict contract); a new
+ * sandboxd over an older `sbx` image answers 503 `update_pending` itself. Every other answer keeps its own code.
+ */
+function refusalCode(
+  op: SandboxdOp,
+  status: number,
+  error: SandboxdError["error"],
+  input: Record<string, unknown>,
+): SandboxdErrorCode {
+  if (status === 404 && error.code === "not_found" && error.message === SANDBOXD_ROUTE_MISS_MESSAGE) {
+    if (OPS_SINCE_0725.has(op)) return "update_pending";
+  }
+  if (
+    status === 400 &&
+    error.code === "invalid_request" &&
+    op === "filesWrite" &&
+    input.ifSha !== undefined
+  ) {
+    return "update_pending";
+  }
+  return error.code;
+}
+
 /** undici's fetch over a dispatcher with the given header timeout (0 disables it). */
 function transportFetch(timeoutMs: number): typeof fetch {
   const dispatcher = new Agent({ headersTimeout: timeoutMs });
@@ -133,7 +168,8 @@ export function createSandboxdClient(opts: SandboxdClientOptions): SandboxdClien
     }
     if (res.ok) return res;
     const text = await res.text().catch(() => "");
-    if (res.status >= 400 && res.status < 500) {
+    // A 4xx with sandboxd's error body is a refusal; of the 5xx only 503 `update_pending` is (07.25-15).
+    if ((res.status >= 400 && res.status < 500) || res.status === 503) {
       let body: unknown = null;
       try {
         body = text ? JSON.parse(text) : null;
@@ -141,7 +177,9 @@ export function createSandboxdClient(opts: SandboxdClientOptions): SandboxdClien
         body = null;
       }
       const err = SandboxdError.safeParse(body);
-      if (err.success) throw new SandboxdRefusedError(op, res.status, err.data.error.code);
+      if (err.success && (res.status < 500 || err.data.error.code === "update_pending")) {
+        throw new SandboxdRefusedError(op, res.status, refusalCode(op, res.status, err.data.error, parsed));
+      }
     }
     throw new SandboxdUnavailableError(op, res.status);
   }

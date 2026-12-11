@@ -30,6 +30,7 @@ export const SANDBOX_LIMITS = {
   writeMaxBytes: 1_048_576,
   uploadMaxBytes: 52_428_800,
   listMaxEntries: 500,
+  /** The head the people's preview reads to classify a file too large to show whole (text shows whole up to `writeMaxBytes`, 07.25-15). */
   previewTextMaxBytes: 262_144,
   previewImageMaxBytes: 5_242_880,
   /** Sandbox and browser calls per turn, separate from `MAX_TOOL_CALLS_PER_TURN` (D-11 F-7). */
@@ -407,12 +408,21 @@ export type AgentChannelSandboxImportResponse = z.infer<typeof AgentChannelSandb
 export const SandboxPreviewImageType = z.enum(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 export type SandboxPreviewImageType = z.infer<typeof SandboxPreviewImageType>;
 
+/**
+ * A sandbox file's version (07.25-15, D-09, D-27): the lower-case sha256 hex of its bytes, the value sandboxd's
+ * `filesSha` reports and a conditional write compares. (The same shape as `Sha256Hex` below, which is declared later.)
+ */
+const SandboxFileVersion = z.string().regex(/^[0-9a-f]{64}$/, "a lower-case sha256");
+
 export const SandboxFilePreview = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("text"),
-    text: boundedText(SANDBOX_LIMITS.previewTextMaxBytes, "preview"),
+    /** The whole file, up to the people's edit limit (07.25-15: text is editable where it lives, D-09). */
+    text: boundedText(SANDBOX_LIMITS.writeMaxBytes, "preview"),
     size: z.number().int().nonnegative(),
     modifiedAt: IsoDateTime,
+    /** The sha256 of exactly these bytes: what a write sends back as `expectedVersion`. */
+    version: SandboxFileVersion,
   }),
   z.object({
     kind: z.literal("image"),
@@ -424,6 +434,40 @@ export const SandboxFilePreview = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("binary"), size: z.number().int().nonnegative(), modifiedAt: IsoDateTime }),
 ]);
 export type SandboxFilePreview = z.infer<typeof SandboxFilePreview>;
+
+/**
+ * `PUT /agents/:id/sandbox/files/content`: a person replaces a text file of the bot's sandbox (07.25-15). 07.25 D-09,
+ * D-27: a write lands only on the version the person read (`expectedVersion`, compared inside sandboxd's files helper),
+ * else 409 `sandbox_version_conflict { currentVersion }` and nothing is written. D-26: text that looks like it holds a
+ * secret is refused with 422 `secret_detected` until it is re-sent with `acknowledgeSecrets: true`. D-38: a path is
+ * workspace-relative, never a host path. `content` is capped in UTF-16 units here; the route re-checks UTF-8 bytes
+ * against `SANDBOX_LIMITS.writeMaxBytes` (413 `text_too_large`).
+ */
+export const SandboxTextWrite = z.strictObject({
+  path: SandboxFilePath,
+  content: z.string().max(SANDBOX_LIMITS.writeMaxBytes),
+  expectedVersion: SandboxFileVersion,
+  acknowledgeSecrets: z.boolean().optional(),
+});
+export type SandboxTextWrite = z.infer<typeof SandboxTextWrite>;
+
+/** The file's new version (the sha256 of the bytes written) and its size in bytes. */
+export const SandboxTextWriteResponse = z.object({
+  version: SandboxFileVersion,
+  size: z.number().int().nonnegative(),
+});
+export type SandboxTextWriteResponse = z.infer<typeof SandboxTextWriteResponse>;
+
+/**
+ * `POST /agents/:id/sandbox/files/move`: a person renames or moves one file or folder inside the bot's workspace
+ * (07.25-15, D-22, D-38). Never over an existing entry (409 `sandbox_target_exists`), never out of the workspace.
+ */
+export const SandboxMove = z.strictObject({ from: SandboxFilePath, to: SandboxFilePath });
+export type SandboxMove = z.infer<typeof SandboxMove>;
+
+/** The moved entry's new workspace-relative path. */
+export const SandboxMoveResponse = z.object({ path: SandboxFilePath });
+export type SandboxMoveResponse = z.infer<typeof SandboxMoveResponse>;
 
 // ---------------------------------------------------------------- organization settings (D-09, D-12)
 
