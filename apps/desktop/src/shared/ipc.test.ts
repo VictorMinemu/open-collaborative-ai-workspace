@@ -11,6 +11,7 @@ import {
   FinishArgs,
   NoArgs,
   OpenChatWindowArgs,
+  OpenFileWindowArgs,
   parseArgs,
   SetBadgeCountArgs,
   toPublicProject,
@@ -87,6 +88,103 @@ describe("openChatWindow (07.23 D-18, T-07.23-04-01)", () => {
     } catch (err) {
       expect((err as Error).message).not.toContain("secret");
     }
+  });
+});
+
+describe("openFileWindow (07.25 D-24, D-48, T-0725-13-T)", () => {
+  const agentId = "0b6f2a4e-6a1d-4c7e-9a2b-3f1e5d7c9a10";
+  const scopeId = "7d3c1b2a-0e9f-4a8b-8c7d-6e5f4a3b2c1d";
+  const fileId = "3e1f5d7c-9a10-4b6f-8a4e-6a1d4c7e9a2b";
+
+  it("takes an agent id, a root and a root-relative ref and nothing else", () => {
+    for (const ok of [
+      { agentId, root: "memory", ref: `${scopeId}/notes/plan.md` },
+      { agentId, root: "sandbox", ref: "reports/q3.html" },
+      { agentId, root: "sandbox", ref: "reports/q 3 (final).html" },
+      { agentId, root: "uploads", ref: fileId },
+      { agentId, root: "saved", ref: fileId },
+      { agentId, root: "attachment", ref: fileId },
+      { agentId: agentId.toUpperCase(), root: "sandbox", ref: "a" },
+      { agentId, root: "sandbox", ref: "x".repeat(1024) },
+    ]) {
+      expect(parseArgs(OpenFileWindowArgs, ok)).toEqual(ok);
+    }
+  });
+
+  it("refuses extra or missing keys, a non-uuid agent and an unknown root", () => {
+    const ok = { agentId, root: "sandbox", ref: "reports/q3.html" };
+    for (const bad of [
+      { ...ok, url: "https://evil.example" },
+      { agentId, root: "sandbox" },
+      { agentId, ref: "a" },
+      { root: "sandbox", ref: "a" },
+      { ...ok, agentId: "not-a-uuid" },
+      { ...ok, agentId: `${agentId}/../x` },
+      { ...ok, root: "workspace" },
+      { ...ok, root: "Memory" },
+      { ...ok, root: "" },
+    ]) {
+      expect(() => parseArgs(OpenFileWindowArgs, bad)).toThrow();
+    }
+  });
+
+  it("refuses a ref that is empty, too long, climbs, is absolute or carries a separator, query, fragment or control character", () => {
+    for (const ref of [
+      "",
+      "x".repeat(1025),
+      "../x",
+      "a/../b",
+      "a/..",
+      "..",
+      "./a",
+      "a/./b",
+      ".",
+      "/abs",
+      "a//b",
+      "a/",
+      "a\\b",
+      "a?b",
+      "a#b",
+      "a\u0000b",
+      "a\nb",
+      "a\rb",
+      "a\tb",
+      "a\u007fb",
+    ]) {
+      expect(() => parseArgs(OpenFileWindowArgs, { agentId, root: "sandbox", ref })).toThrow();
+    }
+  });
+
+  it("refuses anything that is not a plain object, a full URL string included", () => {
+    for (const bad of [
+      "https://ocw.example.com/agent/x/files/sandbox/a?window=1",
+      `/agent/${agentId}/files/sandbox/a`,
+      42,
+      [agentId, "sandbox", "a"],
+      null,
+      undefined,
+    ]) {
+      expect(() => parseArgs(OpenFileWindowArgs, bad)).toThrow();
+    }
+  });
+
+  it("errors never echo the payload", () => {
+    for (const bad of [
+      { agentId, root: "sandbox", ref: "../secret-token-123" },
+      { agentId: "secret-token-123", root: "sandbox", ref: "a" },
+      "https://evil.example/secret-token-123",
+    ]) {
+      try {
+        parseArgs(OpenFileWindowArgs, bad);
+        expect.unreachable();
+      } catch (err) {
+        expect((err as Error).message).not.toContain("secret");
+      }
+    }
+  });
+
+  it("has its own channel", () => {
+    expect(Channels.openFileWindow).toBe("ocw:open-file-window");
   });
 });
 
@@ -191,7 +289,7 @@ describe("Full access opt-in is read-only outside the main process (ADR-0012, P-
     expect(deriveStatus({ ...base, report: null, localFullAccess: true }).fullAccessOptIn).toBe(true);
   });
 
-  it("the web origin's preload API has no Full access setter: only the badge count (04-11), the ChatGPT loopback (05-07) and the agent chat window (07.23) were added", async () => {
+  it("the web origin's preload API has no Full access setter: only the badge count (04-11), the ChatGPT loopback (05-07), the agent chat window (07.23) and the file window (07.25) were added", async () => {
     let exposed: Record<string, unknown> | null = null;
     const invoke = vi.fn(async () => undefined);
     vi.doMock("electron", () => ({
@@ -214,6 +312,7 @@ describe("Full access opt-in is read-only outside the main process (ADR-0012, P-
       "listProjects",
       "onStatus",
       "openChatWindow",
+      "openFileWindow",
       "platform",
       "setBadgeCount",
       "status",
@@ -237,6 +336,23 @@ describe("Full access opt-in is read-only outside the main process (ADR-0012, P-
     invoke.mockClear();
     for (const bad of [42, { url: "https://evil.example" }, [id], null, undefined]) {
       await expect(openChatWindow(bad)).rejects.toThrow(TypeError);
+    }
+    expect(invoke).not.toHaveBeenCalled();
+    // openFileWindow (07.25 D-48) forwards only a plain object on its own channel; the main process checks its keys.
+    const openFileWindow = (exposed as unknown as { openFileWindow(args: unknown): Promise<unknown> })
+      .openFileWindow;
+    const args = { agentId: id, root: "sandbox", ref: "reports/q3.html" };
+    await openFileWindow(args);
+    expect(invoke).toHaveBeenLastCalledWith("ocw:open-file-window", args);
+    invoke.mockClear();
+    for (const bad of [
+      "https://evil.example/agent/x/files/sandbox/a",
+      [id, "sandbox", "a"],
+      null,
+      undefined,
+      42,
+    ]) {
+      await expect(openFileWindow(bad)).rejects.toThrow(TypeError);
     }
     expect(invoke).not.toHaveBeenCalled();
   });
