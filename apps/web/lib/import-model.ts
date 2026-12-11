@@ -359,3 +359,29 @@ export function routinePrefill(routine: ImportRoutine): {
   if (routine.scheduleText) return { ...base, scheduleText: routine.scheduleText };
   return base;
 }
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const dayFormat = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
+const timeFormat = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+
+/** "11 Dec" in the browser's zone (Past imports, Undo's date). */
+export function importDate(iso: string): string {
+  return dayFormat.format(new Date(iso));
+}
+
+/** "11 Dec, 10:42" in the browser's zone (the preview's read line, the result's line). */
+export function importDateTime(iso: string): string {
+  const d = new Date(iso);
+  return `${dayFormat.format(d)}, ${timeFormat.format(d)}`;
+}
+
+/** The last moment Undo works (D-19: 30 days after the apply), or null for an import never applied. */
+export function undoUntil(appliedAt: string | null): Date | null {
+  return appliedAt ? new Date(new Date(appliedAt).getTime() + IMPORT_LIMITS.undoDays * DAY_MS) : null;
+}
+
+/** Undo is offered for an applied import within its 30 days (the server decides again: `import_expired`). */
+export function canUndo(i: { status: ImportStatus; appliedAt: string | null }, now: Date): boolean {
+  const until = undoUntil(i.appliedAt);
+  return i.status === "applied" && until !== null && until.getTime() > now.getTime();
+}
