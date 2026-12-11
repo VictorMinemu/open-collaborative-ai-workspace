@@ -7,6 +7,7 @@ import {
   SavedQuota,
   UpdateSavedFileRequest,
 } from "@ocw/contracts";
+import { z } from "zod";
 import { markDecided } from "../../authz";
 import { type App, authOf, tenant } from "../../core";
 import type { FilesRouteCtx } from "./index";
@@ -14,6 +15,7 @@ import {
   createSavedFromAttachment,
   createSavedFromText,
   deleteSaved,
+  fillSavedForTest,
   getSaved,
   listSaved,
   type SavedViewer,
@@ -152,4 +154,30 @@ export function registerSavedRoutes(app: App, ctx: FilesRouteCtx): void {
     markDecided(req);
     return reply.code(204).send();
   });
+
+  /**
+   * TEST-ONLY (07.25-26, UI-SPEC § 11.9; registered only when the test routes flag is on: by default only when
+   * NODE_ENV=test, and on the e2e stack, which turns it on; refused in production, like 07.24's question expiry): one Saved row of the caller counting
+   * `bytes` against their quota, so e2e reaches "Almost full" and the refusal without uploading a gigabyte. A signed-in
+   * member, their own Saved files only.
+   */
+  if (core.env.OCW_TEST_ROUTES === "on") {
+    app.post(
+      "/test/saved-files/fill",
+      {
+        ...user,
+        schema: {
+          hide: true,
+          tags: ["test"],
+          body: z.strictObject({ bytes: z.number().int().positive() }),
+          response: { 200: SavedFile },
+        },
+      },
+      async (req) => {
+        const saved = await fillSavedForTest(ctx, viewerOf(req), req.body.bytes);
+        markDecided(req);
+        return saved;
+      },
+    );
+  }
 }

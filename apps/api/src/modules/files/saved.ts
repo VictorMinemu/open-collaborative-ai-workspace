@@ -774,3 +774,108 @@ export async function deleteSaved(ctx: FilesRouteCtx, viewer: SavedViewer, id: s
     afterCommit(() => removeObjects(ctx, [gone.objectKey], id));
   });
 }
+
+// ---------------------------------------------------------------- a departed member (07.25-26 Task 3; D-07, D-38)
+
+/** Objects removed per `storage.remove` call when a member's Saved files go (one failing batch never stops the rest). */
+const PURGE_BATCH = 100;
+
+/** What a deactivation removed: counts for the audit, and the objects to remove once the transaction committed. */
+export interface SavedPurge {
+  count: number;
+  bytes: number;
+  removeObjects(): Promise<void>;
+}
+
+/**
+ * The member-deactivation flow's call, in its own transaction once the member is marked deactivated: deletes every
+ * Saved row of `targetUserId` in the caller's organization through plan 02's SECURITY DEFINER purge function (the
+ * admin deactivating reads none of them; it raises for an active member and deletes nothing), audits the purge with
+ * `{ targetUserId, count, bytes }` when there was anything (counts only, never a name), and returns the objects'
+ * removal for after the commit (best effort, ids only in the log).
+ */
+export async function purgeSavedFilesOf(
+  tx: Tx,
+  ctx: Pick<FilesRouteCtx, "core" | "storage">,
+  targetUserId: string,
+): Promise<SavedPurge> {
+  const res = await tx.execute(
+    sql`select id, object_key, size_bytes from app.purge_saved_files_of(${targetUserId}::uuid)`,
+  );
+  const rows = res.rows as Array<{ id: string; object_key: string; size_bytes: string | number }>;
+  const count = rows.length;
+  const bytes = rows.reduce((n, r) => n + Number(r.size_bytes), 0);
+  if (count > 0) {
+    await ctx.core.audit.record(tx, {
+      action: "file.purged",
+      resourceType: "user",
+      resourceId: targetUserId,
+      metadata: { targetUserId, count, bytes },
+    });
+  }
+  const keys = rows.map((r) => r.object_key);
+  return {
+    count,
+    bytes,
+    async removeObjects() {
+      if (!ctx.storage) return;
+      for (let i = 0; i < keys.length; i += PURGE_BATCH) {
+        await ctx.storage.remove(keys.slice(i, i + PURGE_BATCH)).catch((e: Error) => {
+          ctx.core.log.warn(
+            { err: { name: e?.name }, targetUserId },
+            "could not remove a departed member's saved file objects",
+          );
+        });
+      }
+    },
+  };
+}
+
+// ---------------------------------------------------------------- test-only (07.25-26, UI-SPEC § 11.9)
+
+/** The tiny real object behind a fill row. */
+const FILL_BYTES = Buffer.from("ocw test fill\n", "utf8");
+
+/**
+ * TEST-ONLY (`POST /test/saved-files/fill`, mounted only on test stacks): one Saved row of the viewer
+ * that counts `bytes` against their quota, backed by a tiny real object, named `fill.bin` (or the next free name) at
+ * the top, under the person's lock and never refused on the quota, so e2e reaches "Almost full" and the refusal without
+ * uploading a gigabyte. Announced like any new Saved file; not audited.
+ */
+export async function fillSavedForTest(
+  ctx: FilesRouteCtx,
+  viewer: SavedViewer,
+  bytes: number,
+): Promise<SavedFile> {
+  const savedFileId = randomUUID();
+  const key = savedKey(viewer.organizationId, viewer.userId, savedFileId, 1);
+  const contentType = "application/octet-stream";
+  await putText(ctx, key, FILL_BYTES, contentType);
+  try {
+    return await ctx.core.db.withTenant(tenantOf(viewer), async (tx) => {
+      await lockSaved(tx, viewer.userId);
+      const name = nextFreeName("fill.bin", await namesIn(tx, viewer.userId, ""));
+      const [row] = await tx
+        .insert(savedFiles)
+        .values({
+          id: savedFileId,
+          organizationId: viewer.organizationId,
+          ownerUserId: viewer.userId,
+          folder: "",
+          name,
+          objectKey: key,
+          sizeBytes: bytes,
+          contentType,
+          sha256: sha256Hex(FILL_BYTES),
+          version: 1,
+        })
+        .returning();
+      if (!row) throw new Error("saved file insert returned no row");
+      await announce(ctx, tx, viewer.userId, EventTypes.savedFileCreated, row.id);
+      return toSavedFile(row);
+    });
+  } catch (err) {
+    await removeObjects(ctx, [key], savedFileId);
+    throw err;
+  }
+}

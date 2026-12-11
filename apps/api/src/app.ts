@@ -60,7 +60,7 @@ import { createConnectorsModule } from "./modules/connectors";
 import { createDeviceModule, type DeviceHub } from "./modules/device";
 import { createDictationModule } from "./modules/dictation";
 import { createDigestModule } from "./modules/digest";
-import { createFileRefResolver, createFilesModule } from "./modules/files";
+import { createFileRefResolver, createFilesModule, purgeSavedFilesOf } from "./modules/files";
 import { createHrModule } from "./modules/hr";
 import {
   createAuth,
@@ -422,6 +422,9 @@ export async function buildApp(
     storage: artifactModule.storage,
     access: createConversationAccess(core),
   });
+  // 07.25-26 (D-07, D-38): a deactivation removes the member's Saved files (rows in its transaction, objects after).
+  core.savedFilesPurge = (tx, targetUserId) =>
+    purgeSavedFilesOf(tx, { core, storage: artifactModule.storage }, targetUserId);
   // 07.8-14: the bots' browser contexts; sandboxd's `browser` events update them (host, crash, close).
   // 07.8-16: and serves the people's live view (frames from sandboxd, the gateway's origins, the activity phrase).
   const browser = createBrowserModule(core, {

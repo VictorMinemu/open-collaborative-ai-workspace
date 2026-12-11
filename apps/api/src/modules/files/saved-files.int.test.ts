@@ -7,7 +7,7 @@ import {
 } from "@aws-sdk/client-s3";
 import { FILE_SENTENCES, SAVED_FILES_MAX_BYTES, SAVED_FILES_MAX_COUNT, SavedFile } from "@ocw/contracts";
 import Fastify from "fastify";
-import type { ZodTypeProvider } from "fastify-type-provider-zod";
+import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { App } from "../../core";
 import { type TestClient, WEB_ORIGIN } from "../../testing";
@@ -17,6 +17,7 @@ import { attachmentKey, s3Client } from "../artifact";
 import { registerCopyRoutes } from "./copy-routes";
 import type { FilesRouteCtx } from "./index";
 import { registerPreviewRoutes } from "./preview-route";
+import { registerSavedRoutes } from "./saved-routes";
 import { registerUploadsRoutes } from "./uploads";
 
 /**
@@ -800,5 +801,67 @@ describe("the files module mounts its groups (07.25-14 Task 3)", () => {
     await app.ready();
     expect(routes).toEqual([]);
     await app.close();
+  });
+});
+
+// ---------------------------------------------------------------- 07.25-26 Task 3: the test-only fill route (§ 11.9)
+
+describe("POST /test/saved-files/fill (07.25-26, test-only)", () => {
+  it("fills the caller's quota with one real row (`fill.bin`, then `fill (2).bin`); the next real save is refused", async () => {
+    const { attachmentId } = await sendFile(s.sam, novaDm, "after-fill.pdf");
+    const room = SAVED_FILES_MAX_BYTES - (await samUsedBytes());
+    const fill = (bytes: number) =>
+      s.sam.request("POST", "/api/v1/test/saved-files/fill", { bytes }) as Promise<Res>;
+
+    const first = SavedFile.parse(await ok(fill(room)));
+    expect(first).toMatchObject({ folder: "", name: "fill.bin", size: room, version: 1 });
+    const key = (await objectKeyOf(first.id))!;
+    expect(await objectBytes(key)).not.toBeNull();
+    const quota = await ok(s.sam.request("GET", "/api/v1/me/saved-files/quota") as Promise<Res>);
+    expect(quota.usedBytes).toBe(SAVED_FILES_MAX_BYTES);
+
+    const refused = await save(s.sam, attachmentId);
+    expect(refused.status).toBe(409);
+    expect(codeOf(refused)).toBe("saved_files_full_bytes");
+
+    // The fill route itself never refuses on the quota (it is how e2e reaches "full").
+    const second = await ok(fill(1));
+    expect(second.name).toBe("fill (2).bin");
+
+    // Only the caller's own Saved files: Ana's quota is unchanged.
+    expect((await ok(s.alex.request("GET", "/api/v1/me/saved-files/quota") as Promise<Res>)).usedCount).toBe(
+      1,
+    );
+
+    for (const id of [first.id, second.id as string]) expect((await del(s.sam, id)).status).toBe(204);
+    expect(await objectBytes(key)).toBeNull();
+    expect((await ok(save(s.sam, attachmentId))).name).toBe("after-fill.pdf");
+  });
+
+  it("the fill route does not exist outside NODE_ENV=test (`OCW_TEST_ROUTES` off → 404)", async () => {
+    const routesWith = async (flag: "on" | "off") => {
+      const app: App = Fastify().withTypeProvider<ZodTypeProvider>();
+      app.setValidatorCompiler(validatorCompiler);
+      app.setSerializerCompiler(serializerCompiler);
+      const routes: string[] = [];
+      app.addHook("onRoute", (r) => {
+        routes.push(`${String(r.method)} ${r.url}`);
+      });
+      const ctx = {
+        core: { env: { OCW_TEST_ROUTES: flag }, identity: { requireUser: async () => {} } },
+      } as unknown as FilesRouteCtx;
+      registerSavedRoutes(app, ctx);
+      await app.ready();
+      const res = await app.inject({ method: "POST", url: "/test/saved-files/fill", payload: { bytes: 1 } });
+      await app.close();
+      return { routes, status: res.statusCode };
+    };
+    const off = await routesWith("off");
+    expect(off.routes).not.toContain("POST /test/saved-files/fill");
+    expect(off.routes).toContain("PATCH /me/saved-files/:id");
+    expect(off.status).toBe(404);
+    expect((await routesWith("on")).routes).toContain("POST /test/saved-files/fill");
+    // The default test stack has it on.
+    expect(s.stack.env.OCW_TEST_ROUTES).toBe("on");
   });
 });
