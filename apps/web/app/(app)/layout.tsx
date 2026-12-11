@@ -5,9 +5,11 @@ import { type ReactNode, useEffect } from "react";
 import { AgentWindow } from "@/components/agent/agent-window";
 import { FullPageLoader } from "@/components/common/full-page-loader";
 import { ServerUnreachable } from "@/components/common/server-unreachable";
+import { FileWindow } from "@/components/files/file-window";
 import { AppShell } from "@/components/shell/app-shell";
 import { isApiError } from "@/lib/api";
 import { windowChatId } from "@/lib/chat-window";
+import { windowFileRef } from "@/lib/file-window";
 import { signedInMe, useMe, useSetupStatus } from "@/lib/queries";
 
 /**
@@ -17,12 +19,15 @@ import { signedInMe, useMe, useSetupStatus } from "@/lib/queries";
  * `/agent/c/<id>?window=1` (07.23 D-06, Pitfall 7) is an agent chat opened in its own window: the bare `AgentWindow`
  * instead of the shell, so the second window has no rail, top bar, OsNotifier (OS notifications, title count, desktop
  * badge), WorkProjectNotices, PoolAlertBanner, dock or ⌘K hotkey. The query client, realtime and toasts come from the
- * root providers.
+ * root providers. `/agent/<botId>/files/<root>/<ref>?window=1` (07.25 D-24, D-48) is a file opened in its own window
+ * (the web popup or the desktop app's file window): the bare `FileWindow`, decided before the chat window.
  */
 export default function AppLayout({ children }: { children: ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
-  const windowChat = windowChatId(pathname, useSearchParams().get("window"));
+  const windowParam = useSearchParams().get("window");
+  const windowFile = windowFileRef(pathname, windowParam);
+  const windowChat = windowChatId(pathname, windowParam);
   const me = useMe();
   const unauthenticated = isApiError(me.error, 401);
   const setup = useSetupStatus(unauthenticated);
@@ -39,6 +44,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
   // A 401 wins over the cached `/me`: the session ended, so the shell is not rendered while sign-in opens.
   const member = signedInMe(me);
   if (member) {
+    if (windowFile) return <FileWindow locator={windowFile} />;
     return windowChat ? (
       <AgentWindow conversationId={windowChat} />
     ) : (

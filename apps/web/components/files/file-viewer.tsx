@@ -236,6 +236,14 @@ export interface FileViewerProps {
   autoFocusName?: boolean;
   /** Edit a copy saved a new Saved file (Files switches to it). */
   onCopySaved?: (savedFileId: string) => void;
+  /**
+   * The host draws the file's header itself (the dock, UI-SPEC § 3.3.2: tile, name, caption and actions in the dock's
+   * header): the viewer drops its title row and keeps its mode row, notices, body and Ask; the section is named by the
+   * file's name. The host then passes no `menu`, `onClose` or `back`.
+   */
+  hostHeader?: boolean;
+  /** The name heading's id, when the host names its own landmark by it (the window's `<main aria-labelledby>`). */
+  nameId?: string;
 }
 
 /** One shell per file: a new locator starts over (mode, image, focus), so nothing of the last file carries over. */
@@ -254,10 +262,12 @@ function ViewerFrame({
   onCrumb,
   autoFocusName = false,
   onCopySaved,
+  hostHeader = false,
+  nameId: givenNameId,
 }: FileViewerProps) {
   const item = source.item;
   const id = useId();
-  const nameId = `${id}-name`;
+  const nameId = givenNameId ?? `${id}-name`;
   const readOnlyId = `${id}-read-only`;
   const kind = viewerBodyKind(item);
   const fitsEditor = isTextKind(kind) && item.size <= FILE_LIMITS.textEditMaxBytes && !item.deleted;
@@ -451,6 +461,22 @@ function ViewerFrame({
   }
 
   const showModes = buttons.length > 0 || (editing && wide);
+  const modeButtonsRow = buttons.map((b) => {
+    const Icon = MODE_ICONS[b.testId] ?? Code;
+    return (
+      <Button
+        key={b.testId}
+        variant="outline"
+        size="sm"
+        data-testid={b.testId}
+        className="max-lg:h-11"
+        onClick={() => choose(b.next)}
+      >
+        <Icon aria-hidden />
+        {b.label}
+      </Button>
+    );
+  });
   const menuTrigger = (
     <Button
       variant="ghost"
@@ -466,97 +492,91 @@ function ViewerFrame({
   return (
     <section
       ref={section}
-      aria-labelledby={nameId}
+      aria-labelledby={hostHeader ? undefined : nameId}
+      aria-label={hostHeader ? item.name : undefined}
       data-testid="file-viewer"
       data-root={item.locator.root}
       data-type={kind}
       data-host={host}
       className="@container flex min-h-0 min-w-0 flex-1 flex-col"
     >
-      <header className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto] border-b @min-[560px]:grid-cols-[minmax(0,1fr)_auto_auto]">
-        <div className="col-start-1 row-start-1 flex h-12 min-w-0 items-center gap-2 pl-2 max-md:h-14 sm:pl-4">
-          {back}
-          <FileIcon contentType={item.contentType} name={item.name} className="size-7" />
-          <div className="grid min-w-0 flex-1">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <Heading
-                ref={nameRef}
-                id={nameId}
-                data-testid="file-viewer-name"
-                data-viewer-name=""
-                title={item.name}
-                tabIndex={-1}
-                aria-describedby={item.readOnly ? readOnlyId : undefined}
-                className="truncate font-semibold text-sm leading-5 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
-              >
-                {item.name}
-              </Heading>
-              {item.readOnly ? (
-                <>
-                  <Tooltip content={FILE_REASONS.readOnly}>
-                    <Badge variant="outline" className="font-normal">
-                      <Lock aria-hidden /> Read only
-                    </Badge>
-                  </Tooltip>
-                  <span id={readOnlyId} className="sr-only">
-                    {FILE_REASONS.readOnly}
-                  </span>
-                </>
-              ) : null}
-            </div>
-            {item.location.length > 0 ? <Crumbs parts={item.location} onCrumb={onCrumb} /> : null}
+      {hostHeader ? (
+        showModes ? (
+          <div ref={setActionsSlot} className="flex h-11 min-w-0 shrink-0 items-center gap-2 border-b px-2">
+            {modeButtonsRow}
           </div>
-        </div>
-        {showModes ? (
-          <div
-            ref={setActionsSlot}
-            className="col-span-2 row-start-2 flex h-11 min-w-0 items-center gap-2 border-t px-2 @min-[560px]:col-span-1 @min-[560px]:col-start-2 @min-[560px]:row-start-1 @min-[560px]:h-auto @min-[560px]:border-t-0 @min-[560px]:pr-0 @min-[560px]:pl-2"
-          >
-            {buttons.map((b) => {
-              const Icon = MODE_ICONS[b.testId] ?? Code;
-              return (
-                <Button
-                  key={b.testId}
-                  variant="outline"
-                  size="sm"
-                  data-testid={b.testId}
-                  className="max-lg:h-11"
-                  onClick={() => choose(b.next)}
+        ) : null
+      ) : (
+        <header className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto] border-b @min-[560px]:grid-cols-[minmax(0,1fr)_auto_auto]">
+          <div className="col-start-1 row-start-1 flex h-12 min-w-0 items-center gap-2 pl-2 max-md:h-14 sm:pl-4">
+            {back}
+            <FileIcon contentType={item.contentType} name={item.name} className="size-7" />
+            <div className="grid min-w-0 flex-1">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <Heading
+                  ref={nameRef}
+                  id={nameId}
+                  data-testid="file-viewer-name"
+                  data-viewer-name=""
+                  title={item.name}
+                  tabIndex={-1}
+                  aria-describedby={item.readOnly ? readOnlyId : undefined}
+                  className="truncate font-semibold text-sm leading-5 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
                 >
-                  <Icon aria-hidden />
-                  {b.label}
-                </Button>
-              );
-            })}
+                  {item.name}
+                </Heading>
+                {item.readOnly ? (
+                  <>
+                    <Tooltip content={FILE_REASONS.readOnly}>
+                      <Badge variant="outline" className="font-normal">
+                        <Lock aria-hidden /> Read only
+                      </Badge>
+                    </Tooltip>
+                    <span id={readOnlyId} className="sr-only">
+                      {FILE_REASONS.readOnly}
+                    </span>
+                  </>
+                ) : null}
+              </div>
+              {item.location.length > 0 ? <Crumbs parts={item.location} onCrumb={onCrumb} /> : null}
+            </div>
           </div>
-        ) : null}
-        <div className="col-start-2 row-start-1 flex items-center gap-1 pr-2 pl-2 sm:pr-4 @min-[560px]:col-start-3">
-          {host === "sandbox-tab" ? null : (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={`Download ${item.name}`}
-              data-testid="file-download"
-              className="hidden @min-[560px]:inline-flex max-lg:size-11"
-              onClick={onDownload}
+          {showModes ? (
+            <div
+              ref={setActionsSlot}
+              className="col-span-2 row-start-2 flex h-11 min-w-0 items-center gap-2 border-t px-2 @min-[560px]:col-span-1 @min-[560px]:col-start-2 @min-[560px]:row-start-1 @min-[560px]:h-auto @min-[560px]:border-t-0 @min-[560px]:pr-0 @min-[560px]:pl-2"
             >
-              <Download />
-            </Button>
-          )}
-          {menu ? menu(menuTrigger) : null}
-          {onClose ? (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Close file"
-              className="max-lg:size-11"
-              onClick={onClose}
-            >
-              <X />
-            </Button>
+              {modeButtonsRow}
+            </div>
           ) : null}
-        </div>
-      </header>
+          <div className="col-start-2 row-start-1 flex items-center gap-1 pr-2 pl-2 sm:pr-4 @min-[560px]:col-start-3">
+            {host === "sandbox-tab" ? null : (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={`Download ${item.name}`}
+                data-testid="file-download"
+                className="hidden @min-[560px]:inline-flex max-lg:size-11"
+                onClick={onDownload}
+              >
+                <Download />
+              </Button>
+            )}
+            {menu ? menu(menuTrigger) : null}
+            {onClose ? (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Close file"
+                className="max-lg:size-11"
+                onClick={onClose}
+              >
+                <X />
+              </Button>
+            ) : null}
+          </div>
+        </header>
+      )}
       {item.deleted ? (
         <p role="status" className="shrink-0 border-b bg-muted/60 px-4 py-2 text-[13px] sm:px-6">
           {FILE_REASONS.deleted}

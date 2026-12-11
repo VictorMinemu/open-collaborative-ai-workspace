@@ -33,8 +33,8 @@ import { type DockChrome, DockContent, type DockView } from "./dock-content";
 import { useShellPrefs } from "./shell-context";
 
 /**
- * The right dock (07.23 D-06, AGS-05; UI-SPEC § 7): one dock in the app shell that keeps a pinned item (an agent chat
- * now) open while the person moves around the app. It lives in `AppShell` beside `LiveViewProvider`, so it survives
+ * The right dock (07.23 D-06, AGS-05; UI-SPEC § 7): one dock in the app shell that keeps a pinned item (an agent chat,
+ * or a file since 07.25 D-24) open while the person moves around the app. It lives in `AppShell` beside `LiveViewProvider`, so it survives
  * in-app navigation, and is remembered per browser (`useShellPrefs().dock`).
  *
  * - ≥ 1280 it pushes the page (a flex sibling of the page column); 768-1279 it overlays the page's right edge and starts
@@ -46,7 +46,8 @@ import { useShellPrefs } from "./shell-context";
  * - It is a region, never a dialog: it takes no focus when it appears; F6 moves focus between the page and the dock.
  *
  * Same-chat rule (U-2): while the main view shows the dock's chat, the dock is not rendered and the chat header's Pin to
- * the right shows pressed.
+ * the right shows pressed; a file likewise hides while the Files page shows it (07.25 R4). Every label names the item by
+ * its view's `noun`, so a chat reads exactly as in 07.23 and a file reads "Pinned file: …".
  */
 
 export interface RightDockValue {
@@ -286,6 +287,7 @@ export function RightDock() {
             onCollapse={() => collapse(true)}
             separator={
               <DockSeparator
+                noun={view.noun}
                 width={drag ?? dock.width}
                 max={dockMaxWidth(dock.viewport)}
                 onDrag={setDrag}
@@ -311,6 +313,9 @@ export function RightDock() {
     </DockContent>
   );
 }
+
+/** The region's name: "Pinned chat: {title}", "Pinned file: {name}" (§ 7.3; 07.25 § 3.3.2). */
+const pinnedName = (view: DockView) => `Pinned ${view.noun}${view.title ? `: ${view.title}` : ""}`;
 
 const frameClass = (mode: DockMode) =>
   mode === "overlay" ? "absolute inset-y-0 right-0 z-30 flex shadow-xl" : "flex shrink-0";
@@ -338,7 +343,7 @@ function DockFrame({
       <aside
         id="right-dock"
         tabIndex={-1}
-        aria-label={view.title ? `Pinned chat: ${view.title}` : "Pinned chat"}
+        aria-label={pinnedName(view)}
         data-testid="right-dock"
         data-kind={item.kind}
         data-mode={dock.mode}
@@ -359,12 +364,14 @@ function DockFrame({
  * sets the width live (the page can't select text meanwhile) and saves it on release.
  */
 function DockSeparator({
+  noun,
   width,
   max,
   onDrag,
   onCommit,
   onKey,
 }: {
+  noun: DockView["noun"];
   width: number;
   max: number;
   onDrag: (width: number) => void;
@@ -402,7 +409,7 @@ function DockSeparator({
       role="separator"
       aria-orientation="vertical"
       aria-controls="right-dock"
-      aria-label="Resize pinned chat"
+      aria-label={`Resize pinned ${noun}`}
       aria-valuenow={width}
       aria-valuemin={DOCK_MIN_WIDTH}
       aria-valuemax={max}
@@ -429,7 +436,8 @@ function DockSeparator({
 
 /**
  * The collapsed dock (§ 7.4): a 48 px strip with the item's tile, which expands it, and Close. An 8 px agent-colour dot
- * marks new messages while it is collapsed. In the overlay range it overlays the right edge (no page reflow).
+ * marks new messages while it is collapsed. In the overlay range it overlays the right edge (no page reflow). A file
+ * shows its type tile on `bg-muted` and never a dot (07.25 § 3.3.2: files have no news).
  */
 function DockCollapsedStrip({
   dock,
@@ -440,7 +448,7 @@ function DockCollapsedStrip({
   view: DockView;
   onExpand: () => void;
 }) {
-  const name = `Show pinned chat${view.title ? `: ${view.title}` : ""}${view.unread ? " (new messages)" : ""}`;
+  const name = `Show pinned ${view.noun}${view.title ? `: ${view.title}` : ""}${view.unread ? " (new messages)" : ""}`;
   return (
     <div
       data-right-dock-root=""
@@ -457,10 +465,13 @@ function DockCollapsedStrip({
         aria-expanded="false"
         data-testid="dock-expand"
         onClick={onExpand}
-        style={view.soft ? { backgroundColor: view.soft } : undefined}
-        className="relative flex size-9 items-center justify-center rounded-lg text-[18px] leading-none outline-none transition-[filter] hover:brightness-95 focus-visible:ring-[3px] focus-visible:ring-ring/40 max-lg:size-11 dark:hover:brightness-110"
+        style={!view.tile && view.soft ? { backgroundColor: view.soft } : undefined}
+        className={cn(
+          "relative flex size-9 items-center justify-center rounded-lg text-[18px] leading-none outline-none transition-[filter] hover:brightness-95 focus-visible:ring-[3px] focus-visible:ring-ring/40 max-lg:size-11 dark:hover:brightness-110",
+          view.tile && "bg-muted",
+        )}
       >
-        <span aria-hidden>{view.glyph}</span>
+        {view.tile ?? <span aria-hidden>{view.glyph}</span>}
         {view.unread ? (
           <span
             data-testid="dock-unread"
@@ -472,8 +483,8 @@ function DockCollapsedStrip({
       </button>
       <button
         type="button"
-        aria-label="Close pinned chat"
-        title="Close pinned chat"
+        aria-label={`Close pinned ${view.noun}`}
+        title={`Close pinned ${view.noun}`}
         data-testid="dock-close"
         onClick={dock.unpin}
         className="inline-flex size-9 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 max-lg:size-11"
@@ -514,7 +525,7 @@ function DockSheet({ dock, item }: { dock: RightDockValue; item: DockItem }) {
               return (
                 <aside
                   id="right-dock"
-                  aria-label={view.title ? `Pinned chat: ${view.title}` : "Pinned chat"}
+                  aria-label={pinnedName(view)}
                   data-testid="right-dock"
                   data-kind={item.kind}
                   data-mode="sheet"
@@ -546,7 +557,7 @@ export function PinnedChatButton() {
   return (
     <DockContent item={dock.item}>
       {(view) => {
-        const name = view.title ? `Open pinned chat: ${view.title}` : "Open pinned chat";
+        const name = `Open pinned ${view.noun}${view.title ? `: ${view.title}` : ""}`;
         return (
           <button
             ref={dock.pinnedButton}
