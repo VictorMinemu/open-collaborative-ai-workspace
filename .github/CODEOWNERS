@@ -234,6 +234,37 @@
 /apps/openclaw-channel/src/reminder-tools.ts                @VictorMinemu
 /apps/openclaw-channel/src/session-model.ts                 @VictorMinemu
 
+# Phase 07.25 (ADR-0061): Files: the phase migration, the files module (Saved files, the ref resolver, the preview token
+# and its cookie-less route, Uploads and copies) and the preview-host guard, `ocw_file_send`, server-side copies and bot
+# image renditions, message file refs and the mention bridge that carries `aboutFile`, the person sandbox reader, the
+# sandbox client and people's file routes, the `ocw-files` helper and sandboxd's file ops, the plugin's file-send tool and
+# mention mapper, the files contracts, the web's frame-src proxy, the isolated HTML preview, the pdf.js settings and asset
+# copy, and on the desktop the preview frame allowlist, the file window and the preview origin.
+/packages/db/drizzle/20261211053537_files/                  @VictorMinemu
+/apps/api/src/modules/files/                                @VictorMinemu
+/apps/api/src/lib/file-refs.ts                              @VictorMinemu
+/apps/api/src/lib/preview-host.ts                           @VictorMinemu
+/apps/api/src/modules/agent-channel/file-send.ts            @VictorMinemu
+/apps/api/src/modules/artifact/copies.ts                    @VictorMinemu
+/apps/api/src/modules/artifact/renditions.ts                @VictorMinemu
+/apps/api/src/modules/chat/file-refs.ts                     @VictorMinemu
+/apps/api/src/lib/chat-agent-bridge.ts                      @VictorMinemu
+/apps/api/src/modules/sandbox/person-files.ts               @VictorMinemu
+/apps/api/src/modules/sandbox/client.ts                     @VictorMinemu
+/apps/api/src/modules/sandbox/files.ts                      @VictorMinemu
+/infra/sandbox/sbx/ocw-files                                @VictorMinemu
+/apps/sandboxd/src/files.ts                                 @VictorMinemu
+/apps/openclaw-channel/src/file-send-tool.ts                @VictorMinemu
+/apps/openclaw-channel/src/mention-mapper.ts                @VictorMinemu
+/packages/contracts/src/files.ts                            @VictorMinemu
+/apps/web/proxy.ts                                          @VictorMinemu
+/apps/web/components/files/html-preview.tsx                 @VictorMinemu
+/apps/web/lib/pdf-options.ts                                @VictorMinemu
+/apps/web/scripts/copy-pdfjs.mjs                            @VictorMinemu
+/apps/desktop/src/shared/urls.ts                            @VictorMinemu
+/apps/desktop/src/main/file-window.ts                       @VictorMinemu
+/apps/desktop/src/main/preview-origin.ts                    @VictorMinemu
+
 # The guardrails themselves and the decisions they enforce.
 /.semgrep/                                         @VictorMinemu
 /scripts/guard/                                    @VictorMinemu

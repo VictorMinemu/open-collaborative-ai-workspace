@@ -854,3 +854,47 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   automation only for a personal agent's new-chat DM runs; test-only routes need `OCW_TEST_ROUTES=on` (refused in
   production). **Follows:** wave 1 groups 3-4 (Files; interview, import, system skills); E7 follow-ups use the reserved
   `follow_up` notices.
+
+- **07.25 Files (Phase 07.25):** below Scheduled, each personal agent has a **Files** entry that opens one view over
+  three roots: **Memory** (the scopes the member can read, with `/memory`'s own rules), **Sandbox** (the bot's sandbox,
+  for the people who manage it, also while it sleeps) and **Uploads** (every file of their chats with that agent, newest
+  first, plus their own **Saved** files). Any file opens in the right viewer: images in the lightbox, PDFs in an in-app
+  pdf.js viewer with pages, zoom and search, Markdown rendered, HTML in an isolated frame with View code, text and code
+  in the shared editor. Bots hand over files as normal attachments, every attachment has Save to Files, a file can be
+  asked about, and every file everywhere has one action menu (ADR-0061).
+  - **Files page** (`/agent/<botId>/files[/<root>/<ref…>]`, module `files`, one resolver `core.fileRefs` that calls each
+    root's owning module): two panes from 640 px of its own width, one drilling column below; a WAI-ARIA tree with
+    name search; stable URLs with ids and root-relative paths only. An absent Sandbox root leaves no trace.
+  - **Saved files** (`app.saved_files`, migration `20261211053537_files`, `/api/v1/me/saved-files*`): server-side Garage
+    copies, owner-only RLS with a restrictive backstop (admins read nothing), 1 GiB and 2,000 files per person
+    (`OCW_SAVED_FILES_MAX_BYTES`), folders, rename, move, delete, in-place text edits; audit and `user:` events with ids
+    only; purged on deactivation through the DEFINER `app.purge_saved_files_of` (`file.purged`).
+  - **Bot files:** `ocw_file_send` (Markdown, text, CSV, TSV, JSON, HTML; ≤ 1 MiB, 5 a turn, 50 a day, within the 10
+    files per reply; audited `agent.file_sent` with ids and size) on every turn a bot replies in except the HR agent's
+    locked turn, one slot of `TURN_PLATFORM_RESERVE`; images a bot shares now get thumbnails.
+  - **One editor:** memory's editor became `TextFileEditor` for memory, sandbox text (sha256-versioned writes compared
+    in sandboxd's `ocw-files` helper; no-clobber rename and move), Saved text and Edit a copy; stale saves answer 409
+    with Keep mine / Use theirs; a likely secret is refused in memory and warned (Save anyway, audited) elsewhere.
+  - **HTML preview:** an `allow-scripts`-only frame of `GET /api/v1/files/preview?t=…` (cookie-less, CSP `sandbox`, no
+    network, `Sec-Fetch-Dest: iframe` only, a 120 s token per user × file version, audited `file.preview_opened`), the
+    web's `frame-src` and the desktop's frame allowlist; optional separate host `OCW_FILE_PREVIEW_ORIGIN` (INSTALL).
+  - **PDF:** `pdfjs-dist@6.5.438` pinned, worker and data self-hosted under `/pdfjs/6.5.438/`, PDF JavaScript and XFA
+    off, lazy; full toolbar, pages panel, keyboard map, password and broken states.
+  - **Ask about this file:** the question carries one `fileRef` (`message_file_refs`); chat and Saved files become a copy
+    on the question, sandbox and memory files are named by locator, and the bot reads each only through its decided tool
+    (never pasted into the prompt); the chip shows the file only to readers who can open it.
+  - **One menu:** `FileActionMenu` from the pure `fileActions` on chat cards, tiles and the lightbox, the viewer, the dock,
+    the window, the Sandbox tab, `/memory` (Rename… and Move… now separate) and Files; Save to memory, Send to a chat
+    (a draft copy the member still sends; unsent copies swept after 24 h), Open in panel (dock `file` item) and Open in
+    window (web popup, desktop `openFileWindow` IPC).
+  - **Tests:** contracts units; real-PostgreSQL integration tests (Saved RLS, quota race, purge, the resolver, Uploads,
+    copies and sweep, sandbox routes and the person reader, `ocw_file_send`, the preview token and route, the preview
+    host guard, file references; cross-tenant and other-member denial); real Garage copies; sandboxd and the real `sbx`
+    image tests; plugin and desktop tests; web static-markup tests; `files.spec.ts`, `file-viewers.spec.ts`,
+    `html-preview-isolation.spec.ts` (22-row hostile-HTML probe table, 0 beacon hits) and `file-actions.spec.ts` with 168
+    `0725-*` review screenshots at 390 and 1440 px in both themes, axe clean; regression plans 39 and 40
+    (`07.25-VALIDATION.md`).
+
+  Limits: person memory proposals, sandbox-to-Saved copies and extra Edit languages are deferred; `ocw_file_send` sends
+  text only; the desktop frame and file window, pdf.js in Electron and Safari are checked by the owner by hand.
+  **Follows:** C8-C10, C13, C14, B14, D7 and wave 1 group 4 (interview, import, system skills).
