@@ -13,13 +13,15 @@ import {
   ImportItem,
   type ImportItemGroup,
   ImportItemId,
+  type ImportListItem,
+  type ImportListResponse,
   ImportRefusalCode,
   type ImportRoutine,
   ImportSource,
   type ImportView,
 } from "@ocw/contracts";
 import { agents, assistantImportFiles, assistantImports, type TenantCtx, type Tx } from "@ocw/db";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Core } from "../../core";
 import { badRequest, conflict, forbidden, HttpError, notFound } from "../../lib/errors";
@@ -41,6 +43,7 @@ import {
   type ParsedItem,
   parseExport,
 } from "./parse";
+import { parsePaste } from "./paste";
 
 /**
  * Phase 07.26 (D-14, D-15, D-17, D-18, D-19, D-20, D-52; AGS4-02, AGS4-07): an import from another assistant, from the
@@ -263,7 +266,11 @@ export function previewOf(
     if (!add({ id: `i${n}`, group: "services", title: name, bytes: 0, flag: null, text: "" }, null)) break;
     stored.services.push(name);
   }
-  // The exact size: drop from the end until the canonical JSON fits.
+  return finishPreview(stored);
+}
+
+/** The exact size: items dropped from the end until the canonical JSON fits 4 MiB; then checked and hashed. */
+function finishPreview(stored: StoredPreview): { stored: StoredPreview; hash: string; bytes: number } {
   while (storedBytes(stored) > IMPORT_LIMITS.previewBytes && stored.view.items.length > 0) {
     const last = stored.view.items.pop();
     if (last) {
@@ -273,6 +280,50 @@ export function previewOf(
   }
   const parsed = StoredPreview.parse(stored);
   return { stored: parsed, hash: storedPreviewHash(parsed), bytes: storedBytes(parsed) };
+}
+
+const serviceKey = (name: string) => name.normalize("NFC").trim().toLowerCase();
+
+/**
+ * Two stored previews as one (07.26-26, D-14: a pasted answer joins the export being read): every written item of
+ * `base` then of `extra`, in group order (stable), ids minted again from `i1` with their meta; the services of both,
+ * each once (case-insensitive), at most 50; at most 300 items and 4 MiB (the groups at the end go first). Both inputs
+ * were already scrubbed and cut by `previewOf`, so their texts and flags are kept as they are.
+ */
+export function mergePreviews(
+  base: StoredPreview,
+  extra: StoredPreview,
+  source: ImportSource,
+): { stored: StoredPreview; hash: string; bytes: number } {
+  const written = [base, extra].flatMap((p) =>
+    p.view.items.flatMap((item) => {
+      const meta = p.meta[item.id];
+      return item.group === "services" || !meta ? [] : [{ item, meta }];
+    }),
+  );
+  const ordered = written
+    .map((w, index) => ({ ...w, index }))
+    .sort((a, b) => groupRank(a.item.group) - groupRank(b.item.group) || a.index - b.index);
+  const stored: StoredPreview = { view: { source, items: [] }, meta: {}, services: [] };
+  let n = 0;
+  for (const { item, meta } of ordered) {
+    if (stored.view.items.length >= IMPORT_LIMITS.items) break;
+    n += 1;
+    const id = `i${n}`;
+    stored.view.items.push({ ...item, id });
+    stored.meta[id] = meta;
+  }
+  const seen = new Set<string>();
+  for (const name of [...base.services, ...extra.services]) {
+    if (stored.services.length >= 50 || stored.view.items.length >= IMPORT_LIMITS.items) break;
+    const key = serviceKey(name);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    n += 1;
+    stored.view.items.push({ id: `i${n}`, group: "services", title: name, bytes: 0, flag: null, text: "" });
+    stored.services.push(name);
+  }
+  return finishPreview(stored);
 }
 
 // ---------------------------------------------------------------- rows and views
@@ -370,12 +421,100 @@ async function removeRaw(ctx: ImportCtx, key: string): Promise<void> {
   }
 }
 
+// ---------------------------------------------------------------- caps (D-15)
+
+/** An upload whose presigned URL (5 minutes) is long dead: it no longer blocks the next import. */
+const STALE_UPLOAD_MINUTES = 15;
+const ONE_AT_A_TIME_UQ = "assistant_imports_one_parsing_uq";
+
+const oneAtATime = () => conflict("Another import is being read. Wait for it to finish.", "one_at_a_time");
+
+/** True for the one-upload-or-parse-per-person index's violation, direct or wrapped by Drizzle. */
+function oneAtATimeViolation(err: unknown): boolean {
+  const e = err as { code?: string; constraint?: string; cause?: { code?: string; constraint?: string } };
+  return (
+    (e?.code ?? e?.cause?.code) === "23505" && (e?.constraint ?? e?.cause?.constraint) === ONE_AT_A_TIME_UQ
+  );
+}
+
+/**
+ * The per-person caps (D-15), under the person's import lock (`import:<userId>`), before a new import's row: the
+ * person's uploads older than 15 minutes become `expired` first (their URL is dead; the raw keys it answers are removed
+ * after the commit), then five imports started in the last 24 h are the most (429 `daily_limit`), then one upload or
+ * read at a time (409 `one_at_a_time`; the partial unique index is the backstop, mapped by `insertImport`).
+ */
+export async function assertImportCaps(core: Core, tx: Tx, viewer: ImportViewer): Promise<string[]> {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`import:${viewer.userId}`}))`);
+  const stale = await tx
+    .update(assistantImports)
+    .set({ status: "expired", rawObjectKey: null, updatedAt: sql`now()` })
+    .where(
+      and(
+        eq(assistantImports.ownerUserId, viewer.userId),
+        eq(assistantImports.status, "uploading"),
+        sql`${assistantImports.createdAt} < now() - make_interval(mins => ${STALE_UPLOAD_MINUTES})`,
+      ),
+    )
+    .returning({
+      id: assistantImports.id,
+      agentId: assistantImports.agentId,
+      ownerUserId: assistantImports.ownerUserId,
+    });
+  for (const row of stale) await announce(core, tx, row);
+
+  const [today] = await tx
+    .select({ n: sql<number>`count(*)::int` })
+    .from(assistantImports)
+    .where(
+      and(
+        eq(assistantImports.ownerUserId, viewer.userId),
+        sql`${assistantImports.createdAt} > now() - interval '24 hours'`,
+      ),
+    );
+  if ((today?.n ?? 0) >= IMPORT_LIMITS.perDay) {
+    throw new HttpError(429, "daily_limit", "You can start 5 imports a day. Try again tomorrow.");
+  }
+  const [busy] = await tx
+    .select({ id: assistantImports.id })
+    .from(assistantImports)
+    .where(
+      and(
+        eq(assistantImports.ownerUserId, viewer.userId),
+        sql`${assistantImports.status} in ('uploading', 'parsing')`,
+      ),
+    )
+    .limit(1);
+  if (busy) throw oneAtATime();
+  return stale.map((r) => rawKey(viewer.organizationId, viewer.userId, r.id));
+}
+
+/** The new import's row; the one-at-a-time index's violation (a race past the lock) is 409 `one_at_a_time`. */
+async function insertImport(tx: Tx, insert: (sp: Tx) => Promise<unknown>): Promise<void> {
+  try {
+    // A savepoint: the violation is answered as a refusal, never as a failed transaction's 500.
+    await tx.transaction(async (sp) => {
+      await insert(sp as unknown as Tx);
+    });
+  } catch (err) {
+    if (oneAtATimeViolation(err)) throw oneAtATime();
+    throw err;
+  }
+}
+
 // ---------------------------------------------------------------- 1. create (D-14, D-15, D-20)
 
 /**
- * `POST /agents/:id/imports` for an archive (`chatgpt`, `claude`, `idem`; the paste branch is plan 26's): the person's
- * own live personal agent and their writable private scope with it, then the declared size within `importMaxBytes`
- * (413 `too_large`, the limit in details, never the name), then the row and, after the commit, a presigned PUT.
+ * A pasted body as the route reads it: any text up to 1 MiB (the request's body limit), so an answer over 256 KiB is
+ * answered 422 `paste_too_long` by `parsePaste`, the way the page explains it (UI-SPEC § 4.7), not a schema 400.
+ */
+export const LoosePasteText = z.string().max(1_048_576);
+const LoosePasteBody = z.strictObject({ source: z.literal("paste"), text: LoosePasteText });
+
+/**
+ * `POST /agents/:id/imports`: an archive (`chatgpt`, `claude`, `idem`) or a pasted answer (`createPasteImport`). For an
+ * archive: the person's own live personal agent and their writable private scope with it, then the declared size
+ * within `importMaxBytes` (413 `too_large`, the limit in details, never the name), the caps, then the row and, after
+ * the commit, a presigned PUT.
  */
 export async function createImport(
   ctx: ImportCtx,
@@ -383,12 +522,14 @@ export async function createImport(
   agentId: string,
   body: unknown,
 ): Promise<CreateImportResponse> {
+  const paste = LoosePasteBody.safeParse(body);
+  if (paste.success) return createPasteImport(ctx, viewer, agentId, paste.data.text);
   const req = CreateImportRequest.parse(body);
-  if (req.source === "paste") throw badRequest("Paste the answer on its own page.", "invalid_request");
+  if (req.source === "paste") return createPasteImport(ctx, viewer, agentId, req.text);
   const { core } = ctx;
   const importId = randomUUID();
   const key = rawKey(viewer.organizationId, viewer.userId, importId);
-  await core.db.withTenant(viewer, async (tx) => {
+  const stale = await core.db.withTenant(viewer, async (tx) => {
     await ownAgent(tx, viewer.userId, agentId);
     await writableScope(ctx, tx, viewer.userId, agentId);
     if (!ctx.storage) {
@@ -398,33 +539,217 @@ export async function createImport(
     if (req.bytes > limit) {
       throw new HttpError(413, "too_large", "This file is larger than this server accepts.", { limit });
     }
-    // One upload or parse at a time per person (the partial unique index; plan 26 adds the daily cap).
-    const [busy] = await tx
-      .select({ id: assistantImports.id })
-      .from(assistantImports)
-      .where(
-        and(
-          eq(assistantImports.ownerUserId, viewer.userId),
-          sql`${assistantImports.status} in ('uploading', 'parsing')`,
-        ),
-      )
-      .limit(1);
-    if (busy) throw conflict("Another import is being read. Wait for it to finish.", "one_at_a_time");
-    await tx.insert(assistantImports).values({
-      id: importId,
-      organizationId: viewer.organizationId,
-      agentId,
-      ownerUserId: viewer.userId,
-      source: req.source,
-      status: "uploading",
-      rawObjectKey: key,
-      rawBytes: req.bytes,
-      expiresAt: sql`now() + make_interval(hours => ${IMPORT_LIMITS.rawSweepHours})`,
-    });
+    const keys = await assertImportCaps(core, tx, viewer);
+    await insertImport(tx, (sp) =>
+      sp.insert(assistantImports).values({
+        id: importId,
+        organizationId: viewer.organizationId,
+        agentId,
+        ownerUserId: viewer.userId,
+        source: req.source,
+        status: "uploading",
+        rawObjectKey: key,
+        rawBytes: req.bytes,
+        expiresAt: sql`now() + make_interval(hours => ${IMPORT_LIMITS.rawSweepHours})`,
+      }),
+    );
+    return keys;
   });
+  for (const k of stale) await removeRaw(ctx, k);
   const storage = ctx.storage as ObjectStorage;
   const upload = await storage.presignPut(key, "application/octet-stream", req.bytes, PUT_TTL_SECONDS);
   return { importId, upload: { url: upload.url, expiresAt: upload.expiresAt } };
+}
+
+/** A paste refusal as the page explains it (UI-SPEC § 4.7): 422 with its code, nothing kept. */
+function pasteRefused(code: "paste_too_long" | "nothing_found"): HttpError {
+  return code === "paste_too_long"
+    ? new HttpError(422, "paste_too_long", "This answer is longer than 256 KB. Paste a shorter one.")
+    : new HttpError(422, "nothing_found", "We couldn't find the export's sections in this answer.");
+}
+
+/**
+ * A pasted answer (D-14, D-16): the agent and memory checks of `createImport`, then `parsePaste` in this process (no
+ * archive, nothing to inflate; a refusal is 422 with its code and leaves no row), the caps, and the row `ready` at once
+ * with its preview and hash (kept 7 days). Nothing is stored in object storage. Audited `assistant_import.parsed`
+ * with ids and counts (`bytes` = the paste's UTF-8 size); the owner's `user:` stream hears it.
+ */
+export async function createPasteImport(
+  ctx: ImportCtx,
+  viewer: ImportViewer,
+  agentId: string,
+  text: string,
+): Promise<CreateImportResponse> {
+  const { core } = ctx;
+  const parsed = parsePaste(text);
+  const importId = randomUUID();
+  const stale = await core.db.withTenant(viewer, async (tx) => {
+    await ownAgent(tx, viewer.userId, agentId);
+    await writableScope(ctx, tx, viewer.userId, agentId);
+    if (!parsed.ok) throw pasteRefused(parsed.code);
+    const preview = previewOf(parsed.items, { source: "paste", services: parsed.services });
+    if (!preview.stored.view.items.some((i) => i.group !== "services")) throw pasteRefused("nothing_found");
+    const keys = await assertImportCaps(core, tx, viewer);
+    const bytes = utf8(text);
+    await insertImport(tx, (sp) =>
+      sp.insert(assistantImports).values({
+        id: importId,
+        organizationId: viewer.organizationId,
+        agentId,
+        ownerUserId: viewer.userId,
+        source: "paste",
+        status: "ready",
+        rawBytes: bytes,
+        preview: preview.stored,
+        previewHash: preview.hash,
+        itemCount: preview.stored.view.items.length,
+        parsedAt: sql`now()`,
+        expiresAt: sql`now() + make_interval(days => ${IMPORT_LIMITS.previewDays})`,
+      }),
+    );
+    await core.audit.record(tx, {
+      action: "assistant_import.parsed",
+      resourceType: "assistant_import",
+      resourceId: importId,
+      agentId,
+      metadata: {
+        importId,
+        source: "paste",
+        items: preview.stored.view.items.length,
+        files: 0,
+        bytes,
+      },
+    });
+    await announce(core, tx, { id: importId, agentId, ownerUserId: viewer.userId });
+    return keys;
+  });
+  for (const k of stale) await removeRaw(ctx, k);
+  return { importId, upload: null };
+}
+
+/**
+ * `POST /imports/:id/paste` (D-14, UI-SPEC § 4.3): the pasted answer joins the owner's ChatGPT or Claude import as one
+ * preview. While it uploads or is read, the paste's own preview waits in the row (`parseImport` merges it after the
+ * archive's items); once `ready`, the preview and its hash are rebuilt at once (an apply with the old hash is then 409
+ * `preview_stale`). Any other source or status is 409 `preview_stale`; a refused paste is 422 and changes nothing.
+ */
+export async function attachPaste(
+  ctx: ImportCtx,
+  viewer: ImportViewer,
+  importId: string,
+  text: string,
+): Promise<ImportView> {
+  const { core } = ctx;
+  return core.db.withTenant(viewer, async (tx) => {
+    const row = await ownImport(tx, viewer.userId, importId, true);
+    if (!row) throw importNotFound();
+    if (
+      (row.source !== "chatgpt" && row.source !== "claude") ||
+      (row.status !== "uploading" && row.status !== "parsing" && row.status !== "ready")
+    ) {
+      throw previewStale();
+    }
+    const parsed = parsePaste(text);
+    if (!parsed.ok) throw pasteRefused(parsed.code);
+    const pasted = previewOf(parsed.items, { source: "paste", services: parsed.services });
+    const current = row.preview === null ? null : StoredPreview.parse(row.preview);
+    const next =
+      current === null
+        ? pasted
+        : mergePreviews(current, pasted.stored, row.status === "ready" ? current.view.source : "paste");
+    const ready = row.status === "ready";
+    const [updated] = await tx
+      .update(assistantImports)
+      .set({
+        preview: next.stored,
+        // The hash is the one apply must name: only a ready preview has one.
+        previewHash: ready ? next.hash : null,
+        itemCount: ready ? next.stored.view.items.length : row.itemCount,
+        updatedAt: sql`now()`,
+      })
+      .where(eq(assistantImports.id, row.id))
+      .returning();
+    await announce(core, tx, row);
+    return toView(updated ?? row);
+  });
+}
+
+// ---------------------------------------------------------------- discard and the list (D-19, D-20; R9)
+
+/**
+ * `POST /imports/:id/discard`: a `ready` preview is dropped (`expired`, preview and hash gone); an upload or a read is
+ * cancelled (`failed` with no refusal code, the raw key cleared and the object removed after the commit; a parse job
+ * that still runs then finds it no longer `parsing`). Anything else is 409 `preview_stale`.
+ */
+export async function discardImport(
+  ctx: ImportCtx,
+  viewer: ImportViewer,
+  importId: string,
+): Promise<ImportView> {
+  const { core } = ctx;
+  const out = await core.db.withTenant(viewer, async (tx) => {
+    const row = await ownImport(tx, viewer.userId, importId, true);
+    if (!row) throw importNotFound();
+    let set: Partial<typeof assistantImports.$inferInsert>;
+    if (row.status === "ready") {
+      set = { status: "expired", preview: null, previewHash: null };
+    } else if (row.status === "uploading" || row.status === "parsing") {
+      set = { status: "failed", refusalCode: null, rawObjectKey: null, preview: null, previewHash: null };
+    } else {
+      throw previewStale();
+    }
+    const [updated] = await tx
+      .update(assistantImports)
+      .set({ ...set, updatedAt: sql`now()` })
+      .where(eq(assistantImports.id, row.id))
+      .returning();
+    await announce(core, tx, row);
+    return { view: toView(updated ?? row), key: row.rawObjectKey };
+  });
+  if (out.key) await removeRaw(ctx, out.key);
+  return out.view;
+}
+
+const LIST_LIMIT = 20;
+
+function toListItem(row: ImportRow): ImportListItem {
+  const refusal = row.refusalCode === null ? null : ImportRefusalCode.safeParse(row.refusalCode);
+  return {
+    id: row.id,
+    source: row.source,
+    status: row.status,
+    refusalCode: refusal === null ? null : refusal.success ? refusal.data : "failed",
+    itemCount: row.itemCount,
+    fileCount: row.fileCount,
+    chatId: row.conversationId,
+    createdAt: iso(row.createdAt),
+    appliedAt: row.appliedAt ? iso(row.appliedAt) : null,
+    undoneAt: row.undoneAt ? iso(row.undoneAt) : null,
+  };
+}
+
+/**
+ * `GET /agents/:id/imports` (UI-SPEC § 4.5): the person's own last 20 imports for their own agent (404
+ * `agent_not_found` otherwise), newest first, with the server's upload limit (`importMaxBytes`; null when object
+ * storage is not configured, so only a paste works).
+ */
+export async function listImports(
+  ctx: ImportCtx,
+  tx: Tx,
+  viewer: { userId: string },
+  agentId: string,
+): Promise<ImportListResponse> {
+  await ownAgent(tx, viewer.userId, agentId);
+  const rows = await tx
+    .select()
+    .from(assistantImports)
+    .where(and(eq(assistantImports.ownerUserId, viewer.userId), eq(assistantImports.agentId, agentId)))
+    .orderBy(desc(assistantImports.createdAt), desc(assistantImports.id))
+    .limit(LIST_LIMIT);
+  return {
+    imports: rows.map(toListItem),
+    maxUploadBytes: ctx.storage ? ctx.core.env.importMaxBytes : null,
+  };
 }
 
 // ---------------------------------------------------------------- 2. uploaded (D-15, D-19)
@@ -536,19 +861,32 @@ export async function parseImport(
   } catch {
     outcome = { ok: false, code: "failed" };
   }
-  const preview = outcome.ok
+  const archive = outcome.ok
     ? previewOf(outcome.items, { source: outcome.source, services: outcome.services })
     : null;
-  const written = preview?.stored.view.items.some((i) => i.group !== "services") === true;
 
   await core.db.withTenant(owner, async (tx) => {
     const row = await ownImport(tx, data.userId, data.importId, true);
     if (row?.status !== "parsing") return;
+    // 07.26-26 (D-14): a pasted answer attached while the archive was read joins it, after the archive's items.
+    const pasted = row.preview === null ? null : StoredPreview.safeParse(row.preview);
+    const preview =
+      archive && pasted?.success
+        ? mergePreviews(archive.stored, pasted.data, archive.stored.view.source)
+        : archive;
+    const written = preview?.stored.view.items.some((i) => i.group !== "services") === true;
     if (!outcome.ok || !preview || !written) {
       const code = outcome.ok ? "nothing_found" : outcome.code;
       await tx
         .update(assistantImports)
-        .set({ status: "failed", refusalCode: code, rawObjectKey: null, updatedAt: sql`now()` })
+        .set({
+          status: "failed",
+          refusalCode: code,
+          rawObjectKey: null,
+          preview: null,
+          previewHash: null,
+          updatedAt: sql`now()`,
+        })
         .where(eq(assistantImports.id, row.id));
       await announce(core, tx, row);
       return;
