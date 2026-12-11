@@ -231,6 +231,19 @@ test.afterAll(async () => {
   if (savedHosts) await setCloneHosts(admin, savedHosts).catch(() => undefined);
   if (everyone) await setDeviceProjectCreate(admin, everyone.server.deviceId, true).catch(() => undefined);
   for (const c of contexts) await c.close().catch(() => undefined);
+  // The run's sessions are archived before its devices go: the server is shared with everyone, and sessions on a revoked
+  // device stay visible to its former grantees as history (ADR-0030), so any member of a later spec would still see them.
+  const runDevices = new Set(
+    [everyone?.server.deviceId, desktop?.deviceId, spare?.deviceId].filter((id): id is string => !!id),
+  );
+  for (const api of [siaApi, admin]) {
+    const res = await api?.get("/api/v1/work-sessions").catch(() => null);
+    if (!res?.ok()) continue;
+    const { sessions } = (await res.json()) as { sessions: Array<{ id: string; deviceId: string }> };
+    for (const s of sessions.filter((x) => runDevices.has(x.deviceId))) {
+      await api.post(`/api/v1/work-sessions/${s.id}/archive`, { data: {} }).catch(() => undefined);
+    }
+  }
   await spare?.stop().catch(() => undefined);
   await desktop?.stop().catch(() => undefined);
   if (spareDir) rmSync(spareDir, { recursive: true, force: true });

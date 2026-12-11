@@ -28,8 +28,9 @@ export async function samWithFreshAgent(): Promise<{
   return { sam, samId, agent: await freshPersonalAgent(SAM, samId) };
 }
 
-/** A standard member who reads the channels a team bot asks in (07.24-40, UI-SPEC § 5.4 "Waiting for {name}."). */
-export const ANA: Actor = { name: "Ana Ruiz", email: "ana@ocw.test", password: "ana-e2e-password-123" };
+/** A standard member who reads the channels a team bot asks in (07.24-40, UI-SPEC § 5.4 "Waiting for {name}."); her own
+ * email, so automation-proposals' "Ana Pérez" (ana@ocw.test) keeps her name in a full run. */
+export const ANA: Actor = { name: "Ana Ruiz", email: "ana-0724@ocw.test", password: "ana-e2e-password-123" };
 
 /** The first request `log` gets after index `from` for `agentId` (polled: the cell logs it once the API answered). */
 async function nextRequest(
