@@ -53,6 +53,10 @@ function linkOf(row: NoticeRow): NoticeLink | null {
         : null;
     case "account_pool":
       return { kind: "account_pool" };
+    case "connector_proposal":
+      return row.linkRefId ? { kind: "connector_proposal", proposalId: row.linkRefId } : null;
+    case "connector":
+      return row.linkRefId ? { kind: "connector", serverId: row.linkRefId } : null;
     default:
       return null;
   }
