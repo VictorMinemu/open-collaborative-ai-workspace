@@ -2391,11 +2391,11 @@ Plans:
 - [x] 07.26-32-PLAN.md — W3: Web wiring: the three card kinds in chat, card actions, Approvals rows (evidence: `07.26-32-SUMMARY.md`, merged `98c93052a`)
 - [x] 07.26-33-PLAN.md — W3: Web wiring: Files Imported badge, strip and Mark as reviewed (evidence: `07.26-33-SUMMARY.md`, merged `5168505fc`)
 - [x] 07.26-34-PLAN.md — W3: Web wiring: MCP Proposals tab, Connections "Missing a service?", notices (evidence: `07.26-34-SUMMARY.md`, merged `0a6779731`)
-- [ ] 07.26-35-PLAN.md — W4: e2e `onboarding.spec`: interview, profile card, slash menu, offer — 12 screenshot names
-- [ ] 07.26-36-PLAN.md — W4: e2e `assistant-import.spec`: four sources, hostile archives, preview, result, undo, import chat, Files — 16 screenshot names
-- [ ] 07.26-37-PLAN.md — W4: e2e `connector-find.spec`: Holded and its lookalikes, variants, key, setup card — 6 screenshot names
-- [ ] 07.26-38-PLAN.md — W4: e2e `connector-proposals.spec`: propose, review, test, approve, reject, Connect card, Approvals rows — 7 screenshot names
-- [ ] 07.26-39-PLAN.md — W4: e2e `bot-connector-account.spec`: the G3 sheet and a fixed account — 3 screenshot names
+- [x] 07.26-35-PLAN.md — W4: e2e `onboarding.spec`: interview, profile card, slash menu, offer — 12 screenshot names (evidence: `07.26-35-SUMMARY.md`, merged `c71591b96`)
+- [x] 07.26-36-PLAN.md — W4: e2e `assistant-import.spec`: four sources, hostile archives, preview, result, undo, import chat, Files — 16 screenshot names (evidence: `07.26-36-SUMMARY.md`, merged `98f5844ca`)
+- [x] 07.26-37-PLAN.md — W4: e2e `connector-find.spec`: Holded and its lookalikes, variants, key, setup card — 6 screenshot names (evidence: `07.26-37-SUMMARY.md`, merged `ff9de9bc0`)
+- [x] 07.26-38-PLAN.md — W4: e2e `connector-proposals.spec`: propose, review, test, approve, reject, Connect card, Approvals rows — 7 screenshot names (evidence: `07.26-38-SUMMARY.md`, merged `e50bc4177`)
+- [x] 07.26-39-PLAN.md — W4: e2e `bot-connector-account.spec`: the G3 sheet and a fixed account — 3 screenshot names (evidence: `07.26-39-SUMMARY.md`, merged `a9d7f8111`)
 - [ ] 07.26-40-PLAN.md — W5: Regression A: agent creation, DM and agent chats, memory, questions, automations and reminders, approvals and notices, Files
 - [ ] 07.26-41-PLAN.md — W5: Regression B: connectors, OAuth, org accounts, proxy, tool approvals, keychain, bot tools, plugin, turn tool lists, real cell
 - [ ] 07.26-42-PLAN.md — W6: Closing: ADR-0062, AGENTS.md, STATUS, CODEOWNERS, deferred items, VALIDATION, ROADMAP/REQUIREMENTS, local gate, STOP
