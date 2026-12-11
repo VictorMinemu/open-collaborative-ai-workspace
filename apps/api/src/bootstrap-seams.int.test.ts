@@ -30,7 +30,7 @@ const { spyRegistrars } = vi.hoisted(() => ({
       Object.entries(mod).map(([name, value]) => [
         name,
         name.startsWith("register") && typeof value === "function"
-          ? vi.fn(value as (...args: unknown[]) => unknown)
+          ? vi.fn(value as (...args: unknown[]) => unknown).mockName(name)
           : value,
       ]),
     ),
@@ -72,6 +72,9 @@ async function cell(
 const spied = (fn: unknown) => vi.mocked(fn as (...args: unknown[]) => unknown);
 
 beforeAll(async () => {
+  // The registrars run once, at boot (here); Vitest clears every mock's calls before each test by default, which would
+  // erase exactly what this file proves. Restored in afterAll.
+  vi.setConfig({ clearMocks: false });
   stack = await startTestStack({ env: { OCW_CELL_TOKEN: CELL_TOKEN } });
   admin = new TestClient(stack.baseUrl);
   const setup = await admin.request("POST", "/api/v1/setup", {
@@ -98,6 +101,7 @@ beforeAll(async () => {
 }, 240_000);
 
 afterAll(async () => {
+  vi.resetConfig();
   await stack?.stop();
 });
 
@@ -126,8 +130,8 @@ describe("07.26 bootstrap seams (07.26-07)", () => {
     ].map(spied);
     expect(spies).toHaveLength(15);
     for (const spy of spies) {
-      expect(vi.isMockFunction(spy)).toBe(true);
-      expect(spy).toHaveBeenCalledTimes(1);
+      expect(vi.isMockFunction(spy), spy.getMockName()).toBe(true);
+      expect(spy, spy.getMockName()).toHaveBeenCalledTimes(1);
     }
 
     // The cell tools register inside the cell scope (under /agent-channel/v1), not on the module's /api/v1 app.

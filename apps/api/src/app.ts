@@ -47,6 +47,7 @@ import { createAiChatModule } from "./modules/ai-chat";
 import { type ApprovalService, createApprovalModule } from "./modules/approval";
 import { createApprovalsInboxModule } from "./modules/approvals-inbox";
 import { createArtifactModule, type ObjectStorage } from "./modules/artifact";
+import { createAssistantImportModule } from "./modules/assistant-import";
 import { createAuditService } from "./modules/audit";
 import {
   type AutomationProposals,
@@ -533,6 +534,7 @@ export async function buildApp(
     approvals.module, // Phase 07.2: approvals inbox and decisions (MEM-06)
     approvalsInbox, // Phase 07.24: every pending decision of the viewer, in one list (AGS2-01)
     createMemoryModule(core, memory), // Phase 07.2: memory scopes, files and history (MEM-01, MEM-02, MEM-07)
+    createAssistantImportModule(core, { memory, storage: artifactModule.storage }), // Phase 07.26: assistant imports
     toolApproval.module, // Phase 07.5: approval policies per tool (APPROVE-01)
     sandbox.module, // Phase 07.8: kill switch, settings, files, the events consumer (05, 11); packages from 18
     browser.module, // Phase 07.8-14: browser contexts (the bots' routes are the Agent Channel's)
