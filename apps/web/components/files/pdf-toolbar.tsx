@@ -92,7 +92,10 @@ export function PdfToolbar({
       <div className="flex h-11 items-center gap-1 px-2">
         <div
           data-pdf-nav=""
-          className={cn("flex min-w-0 flex-1 items-center gap-1", searchOpen && "@max-[35rem]:hidden")}
+          className={cn(
+            "flex min-w-0 flex-1 items-center gap-1 @[35rem]:flex-none",
+            searchOpen && "@max-[35rem]:hidden",
+          )}
         >
           <Button
             variant="ghost"
@@ -117,14 +120,18 @@ export function PdfToolbar({
           >
             <ChevronLeft />
           </Button>
-          <span className="hidden text-[13px] text-muted-foreground @[35rem]:inline">Page</span>
+          <span className="hidden text-[13px] text-muted-foreground @[40rem]:inline">Page</span>
           <PageField page={page} pageCount={pageCount} disabled={disabled} onPage={onPage} />
-          <span className="hidden shrink-0 text-[13px] text-muted-foreground tabular-nums @[35rem]:inline">
-            of {pageCount}
-          </span>
-          <span className="shrink-0 text-[13px] text-muted-foreground tabular-nums @[35rem]:hidden">
-            / {pageCount}
-          </span>
+          {pageCount > 0 ? (
+            <>
+              <span className="hidden shrink-0 text-[13px] text-muted-foreground tabular-nums @[35rem]:inline">
+                of {pageCount}
+              </span>
+              <span className="shrink-0 text-[13px] text-muted-foreground tabular-nums @[35rem]:hidden">
+                / {pageCount}
+              </span>
+            </>
+          ) : null}
           <Button
             variant="ghost"
             size="icon-sm"
@@ -146,7 +153,7 @@ export function PdfToolbar({
           >
             <ZoomOut />
           </Button>
-          <div className="ml-auto @[35rem]:ml-0">
+          <div className="ml-auto shrink-0 @[35rem]:ml-0">
             <AiChatMenu
               title="Zoom"
               testId="pdf-zoom-menu"
@@ -202,11 +209,11 @@ export function PdfToolbar({
         <div
           data-pdf-search-row={searchOpen ? "open" : "closed"}
           className={cn(
-            "min-w-0 items-center gap-1 @[35rem]:flex @[35rem]:flex-none",
-            searchOpen ? "flex flex-1" : "hidden",
+            "min-w-0 flex-1 items-center justify-end gap-1 @[35rem]:flex",
+            searchOpen ? "flex" : "hidden",
           )}
         >
-          <div className="relative min-w-0 flex-1 @[35rem]:flex-none">
+          <div className="relative min-w-0 flex-1 @[35rem]:max-w-48">
             <Search
               aria-hidden
               className="-translate-y-1/2 pointer-events-none absolute top-1/2 left-2.5 size-3.5 text-muted-foreground"
@@ -219,7 +226,7 @@ export function PdfToolbar({
               disabled={disabled}
               placeholder="Search in this PDF"
               aria-label="Search in this PDF"
-              className={cn("w-full pl-8 @[35rem]:w-48", FIELD)}
+              className={cn("w-full pl-8", FIELD)}
               onChange={(event) => onQuery(event.currentTarget.value)}
             />
           </div>
@@ -301,7 +308,7 @@ function PageField({
       value={draft}
       disabled={disabled}
       aria-label={`Page number, ${pageCount} pages`}
-      className={cn("w-12 px-1 text-center tabular-nums", FIELD)}
+      className={cn("w-12 shrink-0 px-1 text-center tabular-nums", FIELD)}
       onChange={(event) => setDraft(event.currentTarget.value)}
       onBlur={commit}
       onKeyDown={onKeyDown}
@@ -321,7 +328,8 @@ function ZoomItem({
   const checked = zoom === current;
   return (
     <AiChatMenuItem
-      icon={checked ? <Check className="size-3.5" /> : <span aria-hidden className="size-3.5 shrink-0" />}
+      // An invisible check keeps every label aligned (the sheet sizes icons itself).
+      icon={<Check aria-hidden className={cn("size-3.5", !checked && "invisible")} />}
       onSelect={() => onZoom(zoom)}
     >
       <span className="tabular-nums">{zoomLabel(zoom)}</span>
