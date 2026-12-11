@@ -73,6 +73,10 @@ describe("assertNoSecret", () => {
     expect(() => assertNoSecret(`key ${key}\nnew line\n`, [2])).not.toThrow();
     expect(() => assertNoSecret("mail ana@example.com, IBAN ES9121000418450200051332\n")).not.toThrow();
   });
+
+  it("the import redaction marker passes the secret check (07.26 D-17)", () => {
+    expect(() => assertNoSecret("Uses the CRM login [removed: looked like a secret] every morning")).not.toThrow();
+  });
 });
 
 describe("guarded (driver errors never carry content into logs)", () => {
