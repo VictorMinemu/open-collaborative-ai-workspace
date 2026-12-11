@@ -380,6 +380,8 @@ describe("ProposalReviewSheet: reading a proposal", () => {
   it("shows the pinned URL read-only, source, hint, AuthModeCards", () => {
     const { html } = renderSheet(holded);
     expect(html).toContain('data-testid="proposal-sheet"');
+    // The Reject dialog opened over it is nested: the sheet dims under it (07.26-38's 1440 review).
+    expect(elementOf(html, "proposal-sheet")).toContain("data-nested-dialog-open:after:opacity-100");
     expect(html).toContain("Review proposal");
     expect(html).toContain("mcp.holded.com");
     expect(html).toContain("Ana García proposed it 2 hours ago · from a chat with Nova");
