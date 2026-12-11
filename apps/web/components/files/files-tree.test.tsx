@@ -468,9 +468,19 @@ describe("Imported badge (07.26 D-17; UI-SPEC § 5.1)", () => {
     const flagged = rowOf(html, `${PERSONAL.id}/notes.md`);
     expect(flagged).toContain('aria-label="notes.md, imported"');
     expect(flagged).toMatch(
-      /<span[^>]*aria-hidden="true"[^>]*data-testid="file-imported"[^>]*>Imported<\/span>/u,
+      /<span[^>]*aria-hidden="true"[^>]*data-testid="file-imported"[^>]*><svg[^>]*>.*?<\/svg><span class="truncate">Imported<\/span><\/span>/u,
     );
     expect(flagged).toContain("bg-amber-100");
+    // Deep in the tree (imported/<source>/<date>/ is five levels down) the name keeps its own width and the badge gives
+    // way first, down to its icon: the name is never squeezed to a letter by the badge.
+    const badge = flagged.match(/<span[^>]*class="([^"]*)"[^>]*data-testid="file-imported"/u)?.[1] ?? "";
+    expect(badge).toContain("shrink-[100]");
+    expect(badge).toContain("min-w-6");
+    expect(badge).toContain("overflow-hidden");
+    expect(badge).not.toContain("shrink-0");
+    const name = flagged.match(/<span[^>]*class="([^"]*)"[^>]*>notes\.md<\/span>/u)?.[1] ?? "";
+    expect(name).toContain("flex-[1_1_auto]");
+    expect(name).not.toMatch(/(^| )flex-1( |$)/u);
     const plain = rowOf(html, `${PERSONAL.id}/plan.md`);
     expect(plain).toContain('aria-label="plan.md"');
     expect(plain).not.toContain("file-imported");
