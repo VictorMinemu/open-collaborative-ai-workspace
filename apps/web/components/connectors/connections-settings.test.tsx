@@ -1,0 +1,222 @@
+import type { MemberConnectorList, MeResponse } from "@ocw/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { renderToStaticMarkup } from "react-dom/server";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { connectorKeys } from "@/lib/connector-queries";
+import { queryKeys } from "@/lib/queries";
+import { ConnectionsSettings, connectionsArrivalTargets } from "./connections-settings";
+
+/**
+ * Settings › Connections › "Missing a service?" and My proposals (07.26 D-27, R17; UI-SPEC § 7.1, § 7.2), rendered to
+ * static markup in node: plan 20's `ProposeConnectorDialog` and plan 21's `MyProposals` are recorded with their props,
+ * buttons are recorded by test id, and `useState` setters are recorded with a state seedable for one render (a static
+ * render never re-renders) so a test sees what the person sees after a press.
+ */
+
+type Recorded = Record<string, unknown>;
+
+const h = vi.hoisted(() => ({
+  search: "",
+  controls: new Map<string, Record<string, unknown>>(),
+  sets: [] as unknown[],
+  /** One render's first `useState(<key>)` starts at the value instead (consumed once). */
+  seeds: new Map<unknown, unknown>(),
+  dialog: null as Record<string, unknown> | null,
+  mine: null as Record<string, unknown> | null,
+}));
+
+vi.mock("react", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("react")>();
+  const useState = ((init: unknown) => {
+    const seeded = h.seeds.has(init);
+    const start = seeded ? h.seeds.get(init) : init;
+    if (seeded) h.seeds.delete(init);
+    const [value, set] = actual.useState(start);
+    return [
+      value,
+      (next: unknown) => {
+        h.sets.push(next);
+        set(next);
+      },
+    ];
+  }) as unknown as typeof actual.useState;
+  return { ...actual, default: { ...actual, useState }, useState };
+});
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
+  usePathname: () => "/settings/connections",
+  useSearchParams: () => new URLSearchParams(h.search),
+}));
+vi.mock("@/lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api")>();
+  return { ...actual, api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), put: vi.fn(), del: vi.fn() } };
+});
+vi.mock("@/lib/permissions", () => ({ useCan: () => false }));
+vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }));
+vi.mock("@/components/ui/button", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/ui/button")>();
+  const { createElement } = await import("react");
+  return {
+    ...actual,
+    Button: (props: Parameters<typeof actual.Button>[0]) => {
+      const testId = (props as Recorded)["data-testid"];
+      if (typeof testId === "string") h.controls.set(testId, props as Recorded);
+      return createElement(actual.Button, props);
+    },
+  };
+});
+vi.mock("./propose-connector-dialog", () => ({
+  ProposeConnectorDialog: (props: Recorded) => {
+    h.dialog = props;
+    return null;
+  },
+}));
+vi.mock("./my-proposals", async () => {
+  const { createElement } = await import("react");
+  return {
+    MyProposals: (props: Recorded) => {
+      h.mine = props;
+      return createElement("div", { "data-testid": "recorded-my-proposals" });
+    },
+  };
+});
+
+const SERVER = "7a1e2b3c-4d5e-4f60-8a71-0000000000e1";
+
+function client(canConnect: boolean): QueryClient {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  qc.setQueryData(queryKeys.me, { user: { id: SERVER } } as unknown as MeResponse);
+  qc.setQueryData(connectorKeys.list, {
+    connectors: [],
+    oauth: { oauthAvailable: true },
+    canConnect,
+  } as unknown as MemberConnectorList);
+  return qc;
+}
+
+function render(opts: { canConnect?: boolean; loaded?: boolean } = {}): string {
+  const qc = opts.loaded === false ? new QueryClient() : client(opts.canConnect ?? true);
+  return renderToStaticMarkup(
+    <QueryClientProvider client={qc}>
+      <ConnectionsSettings />
+    </QueryClientProvider>,
+  );
+}
+
+/** A recorded prop (a callback the component passed), failing the test when the component never rendered. */
+function prop<T>(recorded: Record<string, unknown> | null, key: string): T {
+  if (!recorded || !(key in recorded)) throw new Error(`nothing recorded as ${key}`);
+  return recorded[key] as T;
+}
+
+function control(key: string): Recorded {
+  const props = h.controls.get(key);
+  if (!props) throw new Error(`no control recorded as ${key}`);
+  return props;
+}
+
+const text = (html: string) =>
+  html
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&#x27;/g, "'")
+    .replace(/\s+/g, " ");
+
+beforeEach(() => {
+  h.search = "";
+  h.controls.clear();
+  h.sets.length = 0;
+  h.seeds.clear();
+  h.dialog = null;
+  h.mine = null;
+});
+
+describe("ConnectionsSettings: Missing a service? (UI-SPEC § 7.1)", () => {
+  it("Ana sees it after her accounts and the note, with Propose a connector; the dialog starts closed", () => {
+    const out = render();
+    expect(text(out)).toContain("Missing a service?");
+    expect(text(out)).toContain("Propose an MCP server and an admin reviews it.");
+    expect(out).toMatch(/<h2[^>]*>Missing a service\?<\/h2>/);
+    expect(out.indexOf("Your accounts")).toBeLessThan(out.indexOf("Missing a service?"));
+    expect(out.indexOf("Every use is")).toBeLessThan(out.indexOf("Missing a service?"));
+    const button = control("propose-connector-button");
+    expect(text(renderToStaticMarkup(button.children as never)).trim()).toBe("Propose a connector");
+    expect(String(button.className)).toContain("w-full");
+    expect(String(button.className)).toContain("sm:w-auto");
+    expect(String(button.className)).toContain("max-lg:h-11");
+    expect(button.variant).toBe("outline");
+    expect(button.size).toBe("sm");
+    expect(h.dialog?.open).toBe(false);
+    expect(h.dialog?.mode).toEqual({ kind: "url" });
+  });
+
+  it("Propose a connector opens the Propose dialog in URL mode", () => {
+    render();
+    (control("propose-connector-button").onClick as () => void)();
+    expect(h.sets).toContain("open");
+    h.seeds.set("closed", "open");
+    render();
+    expect(h.dialog?.open).toBe(true);
+    expect(h.dialog?.mode).toEqual({ kind: "url" });
+  });
+
+  it("sending closes the dialog and gives My proposals the new proposal as its focus", () => {
+    h.seeds.set("closed", "open");
+    render();
+    expect(h.mine?.focusId ?? null).toBeNull();
+    prop<(p: { id: string }) => void>(h.dialog, "onSent")({ id: "P9" });
+    expect(h.sets).toContain("P9");
+    expect(h.sets).toContain("closed");
+    h.seeds.set("", "P9");
+    const out = render();
+    expect(h.mine?.focusId).toBe("P9");
+    expect(h.dialog?.open).toBe(false);
+    expect(out).toContain('data-testid="recorded-my-proposals"');
+  });
+
+  it("closing the dialog without sending keeps no focus", () => {
+    h.seeds.set("closed", "open");
+    render();
+    prop<(open: boolean) => void>(h.dialog, "onOpenChange")(false);
+    expect(h.sets).toEqual(["closed"]);
+  });
+
+  it("My proposals sits in #my-proposals under the block", () => {
+    const out = render();
+    const block = out.slice(out.indexOf("Missing a service?"));
+    expect(block).toContain('id="my-proposals"');
+    expect(block.indexOf('id="my-proposals"')).toBeLessThan(block.indexOf("recorded-my-proposals"));
+  });
+
+  it("the withdrawal view has no block, no button and no My proposals", () => {
+    const out = render({ canConnect: false });
+    expect(out).toContain('data-testid="connections-withdraw-only"');
+    expect(text(out)).not.toContain("Missing a service?");
+    expect(h.controls.has("propose-connector-button")).toBe(false);
+    expect(h.mine).toBeNull();
+    expect(h.dialog).toBeNull();
+  });
+
+  it("nothing shows before the list has loaded", () => {
+    const out = render({ loaded: false });
+    expect(text(out)).not.toContain("Missing a service?");
+    expect(h.mine).toBeNull();
+  });
+});
+
+describe("connectionsArrivalTargets (R17)", () => {
+  const of = (search: string) => connectionsArrivalTargets(new URLSearchParams(search));
+
+  it("?proposals=1 scrolls to My proposals; ?connector= keeps highlighting its row", () => {
+    expect(of("proposals=1")).toEqual({ highlight: null, proposals: true });
+    expect(of("connector=S1")).toEqual({ highlight: "S1", proposals: false });
+    expect(of("connector=S1&proposals=1")).toEqual({ highlight: "S1", proposals: true });
+    expect(of("proposals=0")).toEqual({ highlight: null, proposals: false });
+  });
+
+  it("today's rule: a sign-in return or a share link never highlights", () => {
+    expect(of("error=denied&connector=S1").highlight).toBeNull();
+    expect(of("connected=S1&connector=S1").highlight).toBeNull();
+    expect(of("connector=S1&share=X").highlight).toBeNull();
+    expect(of("").highlight).toBeNull();
+  });
+});
