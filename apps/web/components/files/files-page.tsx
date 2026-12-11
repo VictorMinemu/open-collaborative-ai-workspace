@@ -8,6 +8,7 @@ import {
   type SandboxFileEntry,
   SandboxFileList,
   type SandboxStatusView,
+  type SavedQuota,
 } from "@ocw/contracts";
 import { type QueryClient, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, Ellipsis, Files, FileWarning } from "lucide-react";
@@ -20,7 +21,7 @@ import { agentPath } from "@/components/agent/model";
 import { EmptyState } from "@/components/common/empty-state";
 import type { TreeOpenVia } from "@/components/common/tree-row";
 import { useModule } from "@/components/shell/module-gate";
-import { useRightDock } from "@/components/shell/right-dock";
+import { dockActions, useRightDock } from "@/components/shell/right-dock";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useIsDesktop } from "@/hooks/use-media-query";
@@ -29,7 +30,7 @@ import { useFileActionRunner } from "@/lib/file-action-runner";
 import { askTarget, type FileHostContext, type FileItem, fileActions } from "@/lib/file-actions";
 import { decodeFileRoute, type FileLocator, type FileRootKey, filesPath, locatorKey } from "@/lib/file-refs";
 import { useFileSource } from "@/lib/file-sources";
-import { useSavedFiles, useSavedFilesLive, useUploads } from "@/lib/files-queries";
+import { useSavedFiles, useSavedFilesLive, useSavedQuota, useUploads } from "@/lib/files-queries";
 import {
   buildFilesTree,
   FILES_HOME_ID,
@@ -42,7 +43,8 @@ import {
   filesLevel,
 } from "@/lib/files-tree";
 import { memoryKeys, useMemoryFilesByScope } from "@/lib/memory-queries";
-import { FILES_REFRESH_MS, sandboxKeys, useSandboxStatus } from "@/lib/sandbox-queries";
+import type { DockItem } from "@/lib/right-dock";
+import { FILES_REFRESH_MS, sandboxKeys, useSandboxLifecycle, useSandboxStatus } from "@/lib/sandbox-queries";
 import { cn } from "@/lib/utils";
 import { AskAboutFile } from "./ask-about-file";
 import { FileActionDialogs, FileActionMenu } from "./file-action-menu";
@@ -50,6 +52,8 @@ import { FileViewer } from "./file-viewer";
 import { FilesLevelList } from "./files-level-list";
 import { FilesSearch } from "./files-search";
 import { type FilesRowAction, FilesTree, filesNodeIcon } from "./files-tree";
+import { RootPanel, type RootPanelState, rootPanelHasContent } from "./root-panel";
+import { SavedQuotaLine } from "./saved-quota-line";
 
 /**
  * The Files page of a personal agent (Phase 07.25, D-01, D-02, D-04, D-40; UI-SPEC § Routes, § 2, § 3.3.1): one view
@@ -238,6 +242,32 @@ export function sandboxStateOf(view: Pick<SandboxStatusView, "state" | "stopReas
 
 const LISTABLE: ReadonlySet<FilesSandboxState> = new Set(["running", "stopped", "disk_full"]);
 
+/** The sandbox panel's words for the tree's state (UI-SPEC § 2.3). */
+const PANEL_OF: Readonly<Record<FilesSandboxState, RootPanelState>> = {
+  running: "running",
+  stopped: "asleep",
+  starting: "starting",
+  timeout: "timeout",
+  absent: "absent",
+  disk_full: "full",
+  error: "error",
+};
+
+/** While the sandbox starts, its status is read every 3 s; after 60 s it "didn't wake up" (UI-SPEC § 2.3). */
+const WAKE_POLL_MS = 3_000;
+const WAKE_TIMEOUT_MS = 60_000;
+
+/**
+ * After an Ask from the Files page (D-41): from 768 px the chat it went to is pinned in the right dock, so the answer
+ * streams beside the file; below that the composer's own "Sent to «…» · Open chat" line is the outcome.
+ */
+export function askPinItem(conversationId: string, agentId: string, isDesktop: boolean): DockItem | null {
+  return isDesktop ? { kind: "agent_chat", conversationId, agentId } : null;
+}
+
+/** Whether the viewer's Saved files are at either limit (Save to Files and Edit a copy say so in the menu). */
+const quotaFull = (q: SavedQuota | null) => !!q && (q.usedBytes >= q.maxBytes || q.usedCount >= q.maxCount);
+
 /** 4xx answers are decisions (404 = missing or not the viewer's), never retried. */
 function noRetryOn4xx(failureCount: number, err: unknown): boolean {
   if (isApiError(err) && err.status >= 400 && err.status < 500) return false;
@@ -255,7 +285,10 @@ interface FilesData {
   input: Omit<FilesTreeInput, "expanded">;
   /** Facts the rows' menus need (sizes, types, write access), by node id. */
   facts: ReadonlyMap<string, { size: number; contentType: string; canChange: boolean }>;
-  sandbox: { status: SandboxStatusView | null };
+  sandbox: { status: SandboxStatusView | null; panel: RootPanelState | null };
+  quota: SavedQuota | null;
+  /** The sandbox status has not answered yet. */
+  loadingSandbox: boolean;
   /** Whether a file's parent has answered (listed, failed or not listable), so an ambiguous ref can be placed. */
   settled: (file: FileLocator) => boolean;
   savedFolderOf: (id: string) => string | undefined;
@@ -316,6 +349,7 @@ function useFilesData(agent: PersonalAgent, expanded: readonly string[]): FilesD
       ),
     [expanded],
   );
+  const wake = useWakeWatch(agent.id, baseState === "starting");
   const listable = baseState !== null && LISTABLE.has(baseState);
   const lists = useQueries({
     queries: sandboxPaths.map((path) => ({
@@ -343,7 +377,11 @@ function useFilesData(agent: PersonalAgent, expanded: readonly string[]): FilesD
     return out;
   }, [lists.entries, sandboxPaths]);
   const sandboxState: FilesSandboxState | null =
-    baseState !== null && listable && lists.failed ? "error" : baseState;
+    baseState === "starting" && wake.timedOut
+      ? "timeout"
+      : baseState !== null && listable && lists.failed
+        ? "error"
+        : baseState;
   const sandbox: FilesTreeInput["sandbox"] = sandboxState === null ? null : { state: sandboxState, folders };
 
   // ---- Uploads: In chats (the viewer's chats with this agent) and Saved (the viewer's own files).
@@ -352,6 +390,7 @@ function useFilesData(agent: PersonalAgent, expanded: readonly string[]): FilesD
   const savedQ = useSavedFiles();
   useSavedFilesLive();
   const savedFiles = useMemo(() => savedQ.data?.items ?? [], [savedQ.data]);
+  const quotaQ = useSavedQuota();
 
   const facts = useMemo(() => {
     const m = new Map<string, { size: number; contentType: string; canChange: boolean }>();
@@ -398,7 +437,9 @@ function useFilesData(agent: PersonalAgent, expanded: readonly string[]): FilesD
       },
     },
     facts,
-    sandbox: { status },
+    sandbox: { status, panel: sandboxState === null ? null : PANEL_OF[sandboxState] },
+    quota: quotaQ.data ?? null,
+    loadingSandbox: statusQ.isPending,
     settled: (file) => {
       if (file.root === "saved") return !savedQ.isPending;
       if (file.root !== "sandbox") return true;
@@ -407,7 +448,10 @@ function useFilesData(agent: PersonalAgent, expanded: readonly string[]): FilesD
     },
     savedFolderOf: (id) => savedFiles.find((f) => sameId(f.id, id))?.folder,
     memoryOn: memoryModule !== "off",
-    retry: (root) => retryRoot(qc, root, agent.id, { scopesQ, byScope, statusQ, uploadsQ, savedQ }),
+    retry: (root) => {
+      if (root === "sandbox" && sandboxState === "timeout") wake.again();
+      retryRoot(qc, root, agent.id, { scopesQ, byScope, statusQ, uploadsQ, savedQ, quotaQ });
+    },
     loadMore: () => {
       if (uploadsQ.hasNextPage && !uploadsQ.isFetchingNextPage) void uploadsQ.fetchNextPage();
     },
@@ -425,6 +469,7 @@ function retryRoot(
     statusQ: { refetch: () => unknown };
     uploadsQ: { refetch: () => unknown };
     savedQ: { refetch: () => unknown };
+    quotaQ: { refetch: () => unknown };
   },
 ): void {
   switch (root) {
@@ -442,8 +487,45 @@ function retryRoot(
     case "saved":
     case "uploads":
       void q.savedQ.refetch();
+      void q.quotaQ.refetch();
       return;
   }
+}
+
+/**
+ * While the sandbox starts, its status is read every 3 s; still starting after 60 s reads as "didn't wake up" until
+ * Try again starts a new 60 s (UI-SPEC § 2.3). The status itself stays the API's.
+ */
+function useWakeWatch(agentId: string, starting: boolean): { timedOut: boolean; again: () => void } {
+  const qc = useQueryClient();
+  const [since, setSince] = useState<number | null>(null);
+  const [timedOut, setTimedOut] = useState(false);
+  useEffect(() => {
+    if (starting) setSince((s) => s ?? Date.now());
+    else {
+      setSince(null);
+      setTimedOut(false);
+    }
+  }, [starting]);
+  useEffect(() => {
+    if (since === null) return;
+    const timer = setInterval(() => {
+      if (Date.now() - since < WAKE_TIMEOUT_MS) {
+        void qc.invalidateQueries({ queryKey: sandboxKeys.status(agentId) });
+        return;
+      }
+      setTimedOut(true);
+      clearInterval(timer);
+    }, WAKE_POLL_MS);
+    return () => clearInterval(timer);
+  }, [since, agentId, qc]);
+  return {
+    timedOut: starting && timedOut,
+    again: () => {
+      setTimedOut(false);
+      setSince(Date.now());
+    },
+  };
 }
 
 /** Tracks whether an element is at least `min` px wide (the page's 640 px two-pane break, for what CSS can't do). */
@@ -466,6 +548,7 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
   const router = useRouter();
   const levelParam = useSearchParams().get("level");
   const dock = useRightDock();
+  const lifecycle = useSandboxLifecycle(agent.id);
 
   // What the URL names before the tree is known, to open the rows it needs.
   const early = filesView(agent.id, route);
@@ -519,7 +602,7 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
     windows: isDesktop,
     messageId: null,
     memoryOn: data.memoryOn,
-    savedFull: false,
+    savedFull: quotaFull(data.quota),
     hasPersonalAgent: true,
     openedFrom: null,
   };
@@ -582,6 +665,46 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
     return item ? (fileActions(item, rowCtx(item)).find((a) => a.id === action) ?? null) : null;
   };
 
+  // A root heading (or In chats / Saved) opened shows its panel when there is something to say (UI-SPEC § 2.2).
+  const sandboxPanel = data.sandbox.panel;
+  const onHeadingOpen = (node: FilesNode, via: TreeOpenVia) => {
+    if (node.id === "root:sandbox" && sandboxPanel && rootPanelHasContent("sandbox", sandboxPanel))
+      go(filesPath(agent.id, "sandbox"), via);
+    else if (node.id === "group:saved") go(filesPath(agent.id, "saved"), via);
+  };
+  const savedEmpty = data.input.saved.status === "ready" && data.input.saved.files.length === 0;
+  const rootPanel = (root: FileRootKey, variant: "panel" | "inline"): ReactNode => {
+    if (root === "saved")
+      return (
+        <RootPanel
+          root="saved"
+          state={savedEmpty ? "empty" : "ready"}
+          agentName={agent.name}
+          quota={data.quota}
+          variant={variant}
+        />
+      );
+    if (root !== "sandbox" || !sandboxPanel || !rootPanelHasContent("sandbox", sandboxPanel)) return null;
+    return (
+      <RootPanel
+        root="sandbox"
+        state={sandboxPanel}
+        agentName={agent.name}
+        canControl={data.sandbox.status?.viewerCan.control === true}
+        waking={lifecycle.isPending}
+        onWake={() => lifecycle.mutate("restart")}
+        onRetry={() => data.retry("sandbox")}
+        variant={variant}
+      />
+    );
+  };
+  const quotaRow = (className: string) =>
+    data.quota ? (
+      <div className={className}>
+        <SavedQuotaLine quota={data.quota} />
+      </div>
+    ) : null;
+
   const tree = (
     <FilesTree
       model={model}
@@ -590,6 +713,7 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
       onExpandedChange={setExpanded}
       selectedId={selectedId}
       onOpen={onTreeOpen}
+      onHeadingOpen={onHeadingOpen}
       rowAction={rowAction}
       onRowAction={(node, action) => setRowAct((prev) => ({ node, action, seq: (prev?.seq ?? 0) + 1 }))}
       onAnnounce={setStatus}
@@ -655,6 +779,7 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
                 <ChevronLeft className="size-5" />
               </Link>
             }
+            isDesktop={false}
             showSent
           />
         </AgentPagePane>
@@ -701,8 +826,11 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
                     else router.push(levelHref(agent.id, model, node.id));
                   }}
                   renderMenu={renderRowMenu}
-                />
+                >
+                  {levelId === "root:sandbox" ? rootPanel("sandbox", "inline") : null}
+                </FilesLevelList>
               )}
+              {levelId === "group:saved" ? quotaRow("border-t px-4 py-3") : null}
             </>
           )}
         </div>
@@ -721,6 +849,7 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
         agent={agent}
         autoFocusName={openVia === "keyboard"}
         onClose={twoPanes ? backToTree : undefined}
+        isDesktop
         back={
           <Button
             variant="ghost"
@@ -737,10 +866,15 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
     );
   } else if (view.kind === "unavailable") {
     pane = <FilesUnavailable agentId={agent.id} />;
-  } else if (view.kind === "pending") {
+  } else if (
+    view.kind === "pending" ||
+    (view.kind === "root" && view.root === "sandbox" && data.loadingSandbox)
+  ) {
     pane = <ViewerLoading />;
   } else {
-    pane = <FilesEmpty agentName={agent.name} />;
+    pane = (view.kind === "root" ? rootPanel(view.root, "panel") : null) ?? (
+      <FilesEmpty agentName={agent.name} />
+    );
   }
 
   return (
@@ -756,6 +890,7 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
           {query ? null : (
             <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-2 py-2">{tree}</div>
           )}
+          {!query && expanded.includes("group:saved") ? quotaRow("shrink-0 border-t px-3 py-2") : null}
         </div>
         <div
           className={cn("min-h-0 min-w-0 flex-1 flex-col", fileOpen ? "flex" : "hidden @[40rem]/files:flex")}
@@ -777,6 +912,7 @@ function FilePane({
   autoFocusName,
   onClose,
   back,
+  isDesktop,
   showSent,
 }: {
   locator: FileLocator;
@@ -785,6 +921,7 @@ function FilePane({
   autoFocusName: boolean;
   onClose?: () => void;
   back: ReactNode;
+  isDesktop: boolean;
   showSent: boolean;
 }) {
   const router = useRouter();
@@ -814,7 +951,19 @@ function FilePane({
       adapters={adapters}
       host="files"
       menu={(trigger) => <FileActionMenu item={source.item} ctx={ctx} trigger={trigger} />}
-      ask={target ? <AskAboutFile source={source} target={target} showSent={showSent} /> : null}
+      ask={
+        target ? (
+          <AskAboutFile
+            source={source}
+            target={target}
+            showSent={showSent}
+            onSent={(conversationId) => {
+              const item = askPinItem(conversationId, agent.id, isDesktop);
+              if (item) dockActions.pin(item);
+            }}
+          />
+        ) : null
+      }
       onClose={onClose}
       back={back}
       autoFocusName={autoFocusName}
