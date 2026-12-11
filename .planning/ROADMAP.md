@@ -2357,15 +2357,15 @@ Plans:
 
 Plans:
 
-- [ ] 07.26-01-PLAN.md — W1: Contracts A: turn context, built-in tools, card kinds + card views, turn origins, chat emoji, memory profile and flag, `/agent` card route; plugin mirror; card kind map
-- [ ] 07.26-02-PLAN.md — W1: Contracts B: onboarding, skills, assistant import, notices, approval kinds, realtime, index
-- [ ] 07.26-03-PLAN.md — W1: Connector discovery foundations: contracts, curated directory, registry client, member URL rule
-- [ ] 07.26-04-PLAN.md — W1: The one migration [BLOCKING]: onboarding, imports, proposals, bot connections, the outside-content flag, widened checks, RLS, DEFINER functions, queues
-- [ ] 07.26-05-PLAN.md — W1: The skills module and the two system skills (`about-ocw`, `onboarding`)
-- [ ] 07.26-06-PLAN.md — W1: The bounded import child: ZIP reader, inflation caps, JSON splitter, export detection, ChatGPT format
-- [ ] 07.26-07-PLAN.md — W1: API registration seams [signature owner]: registrars, the card view registry, the new triggers, the assistant-import module
-- [ ] 07.26-08-PLAN.md — W1: Fake MCP registry, env (`OCW_MCP_REGISTRY_URL`, `OCW_IMPORT_MAX_BYTES`), compose, INSTALL, e2e env
-- [ ] 07.26-09-PLAN.md — W1: Web foundations: Import route, in-app links, agent menu item, `AuthModeCards`, MCP / vault / automation prefill
+- [x] 07.26-01-PLAN.md — W1: Contracts A: turn context, built-in tools, card kinds + card views, turn origins, chat emoji, memory profile and flag, `/agent` card route; plugin mirror; card kind map (evidence: `07.26-01-SUMMARY.md`, merged `2fae5c2d5`)
+- [x] 07.26-02-PLAN.md — W1: Contracts B: onboarding, skills, assistant import, notices, approval kinds, realtime, index (evidence: `07.26-02-SUMMARY.md`, merged `8165668d6`)
+- [x] 07.26-03-PLAN.md — W1: Connector discovery foundations: contracts, curated directory, registry client, member URL rule (evidence: `07.26-03-SUMMARY.md`, merged `4deeac538`)
+- [x] 07.26-04-PLAN.md — W1: The one migration [BLOCKING]: onboarding, imports, proposals, bot connections, the outside-content flag, widened checks, RLS, DEFINER functions, queues (evidence: `07.26-04-SUMMARY.md`, merged `370f5b187`)
+- [x] 07.26-05-PLAN.md — W1: The skills module and the two system skills (`about-ocw`, `onboarding`) (evidence: `07.26-05-SUMMARY.md`, merged `56b0c2c31`)
+- [x] 07.26-06-PLAN.md — W1: The bounded import child: ZIP reader, inflation caps, JSON splitter, export detection, ChatGPT format (evidence: `07.26-06-SUMMARY.md`, merged `a8e054a61`)
+- [x] 07.26-07-PLAN.md — W1: API registration seams [signature owner]: registrars, the card view registry, the new triggers, the assistant-import module (evidence: `07.26-07-SUMMARY.md`, merged `b7a5bfabf`)
+- [x] 07.26-08-PLAN.md — W1: Fake MCP registry, env (`OCW_MCP_REGISTRY_URL`, `OCW_IMPORT_MAX_BYTES`), compose, INSTALL, e2e env (evidence: `07.26-08-SUMMARY.md`, merged `5f8e1319c`)
+- [x] 07.26-09-PLAN.md — W1: Web foundations: Import route, in-app links, agent menu item, `AuthModeCards`, MCP / vault / automation prefill (evidence: `07.26-09-SUMMARY.md`, merged `52c02b9a6`)
 - [ ] 07.26-10-PLAN.md — W2: TRACER (first): the interview end to end — create → onboarding row → anchor card → interview turn with `person_context` + `onboarding` skill → `ocw_profile_propose` → profile card → Save → `PROFILE.md` → the next turn carries it
 - [ ] 07.26-11-PLAN.md — W2: TRACER import: ChatGPT ZIP upload → bounded child → preview → apply → flagged files → import chat + summary card → import turn
 - [ ] 07.26-12-PLAN.md — W2: TRACER skill read: `ocw_skill_read` returns `about-ocw`; skills pinned to contracts; startup load; the drift test
