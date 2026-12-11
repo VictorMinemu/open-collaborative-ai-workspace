@@ -1,4 +1,10 @@
-import type { ConnectorProposalAdminList, ConnectorProposalAdminView, McpServerList } from "@ocw/contracts";
+import {
+  type ConnectorProposalAdminList,
+  type ConnectorProposalAdminView,
+  type McpServerList,
+  PROPOSAL_TEST_FAILURES,
+  type ProposalTestFailure,
+} from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -6,9 +12,16 @@ import { toast } from "sonner";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiRequestError, api } from "@/lib/api";
 import { mcpKeys } from "@/lib/mcp-queries";
-import { proposalKeys, proposalQueries } from "@/lib/proposal-queries";
+import { type ProposalTestRecord, proposalKeys, proposalQueries } from "@/lib/proposal-queries";
 import { ProposalReviewSheet, RejectProposalDialog, rejectBody } from "./proposal-review-sheet";
 import { discoveryChipOf } from "./proposal-row";
+import {
+  approveGate,
+  initialProposalForm,
+  PROPOSAL_TEST_SENTENCES,
+  ProposalTestPanel,
+  settingsKeyOf,
+} from "./proposal-test-panel";
 import { ProposalsTab } from "./proposals-tab";
 
 /**
@@ -543,6 +556,285 @@ describe("ProposalReviewSheet: Reject optional reason", () => {
       <RejectProposalDialog open proposal={holded} onOpenChange={() => {}} onRejected={() => {}} />,
     );
     (control("proposal-reject-confirm").onClick as () => void)();
+    await vi.waitFor(() =>
+      expect(vi.mocked(toast.error)).toHaveBeenCalledWith(
+        "You're offline. Try again when you're back online.",
+      ),
+    );
+  });
+});
+
+// ---------------------------------------------------------------- the test and Approve (D-28, U-15)
+
+const KEY_A = settingsKeyOf(initialProposalForm(urlOnly));
+const TEST_ID = "A".repeat(43);
+
+function passing(minutesLeft = 15, key = KEY_A): ProposalTestRecord {
+  return {
+    answer: {
+      testId: TEST_ID,
+      expiresAt: at(minutesLeft),
+      result: {
+        kind: "tools",
+        ok: true,
+        toolCount: 2,
+        tools: [
+          { name: "list_invoices", description: "<i>Lists</i> invoices", readOnly: true, destructive: false },
+          { name: "create_invoice", description: null, readOnly: false, destructive: false },
+        ],
+      },
+    },
+    key,
+    testedAt: at(minutesLeft - 15),
+  };
+}
+
+function failing(failure: ProposalTestFailure, key = KEY_A): ProposalTestRecord {
+  return {
+    answer: { testId: null, expiresAt: null, result: { kind: "failed", ok: false, failure } },
+    key,
+    testedAt: at(0),
+  };
+}
+
+const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
+
+describe("approveGate: Approve disabled until a fresh passing test with the reason sentence", () => {
+  it("no test: run one first", () => {
+    expect(approveGate(null, KEY_A, NOW)).toEqual({
+      enabled: false,
+      reason: "Run a test with these settings first.",
+      changed: false,
+      expired: false,
+    });
+  });
+
+  it("a passing test of these settings, not expired: open", () => {
+    expect(approveGate(passing(), KEY_A, NOW)).toEqual({
+      enabled: true,
+      reason: null,
+      changed: false,
+      expired: false,
+    });
+  });
+
+  it("other settings than the tested ones: closed, changed", () => {
+    const form = initialProposalForm(urlOnly);
+    const other = [
+      { ...form, transport: "sse" as const },
+      { ...form, authMode: "per_member_secret" as const },
+      { ...form, headers: [{ key: 1, name: "Authorization", value: "Bearer a" }] },
+    ];
+    for (const f of other) {
+      const gate = approveGate(passing(), settingsKeyOf(f), NOW);
+      expect(gate.enabled).toBe(false);
+      expect(gate.changed).toBe(true);
+      expect(gate.reason).toBe("Run a test with these settings first.");
+    }
+    // A header value is a setting too, and never part of the key's text.
+    const a = settingsKeyOf({ ...form, headers: [{ key: 1, name: "Authorization", value: "Bearer a" }] });
+    const b = settingsKeyOf({ ...form, headers: [{ key: 1, name: "Authorization", value: "Bearer b" }] });
+    expect(a).not.toBe(b);
+    expect(a).not.toContain("Bearer");
+  });
+
+  it("a renamed server keeps the gate open: the name is not a setting", () => {
+    const renamed = { ...initialProposalForm(urlOnly), name: "Tools" };
+    expect(settingsKeyOf(renamed)).toBe(KEY_A);
+    expect(approveGate(passing(), settingsKeyOf(renamed), NOW).enabled).toBe(true);
+  });
+
+  it("past its expiry: closed, the test expired", () => {
+    expect(approveGate(passing(0), KEY_A, NOW)).toEqual({
+      enabled: false,
+      reason: "The test expired. Test again.",
+      changed: false,
+      expired: true,
+    });
+  });
+
+  it("a failed test: closed, run a test first", () => {
+    expect(approveGate(failing("unreachable"), KEY_A, NOW)).toEqual({
+      enabled: false,
+      reason: "Run a test with these settings first.",
+      changed: false,
+      expired: false,
+    });
+  });
+});
+
+describe("ProposalTestPanel", () => {
+  const form = initialProposalForm(urlOnly);
+
+  it("failed test sentence: each closed code renders its sentence", () => {
+    for (const code of PROPOSAL_TEST_FAILURES) {
+      const html = wrap(
+        client(),
+        <ProposalTestPanel proposalId={urlOnly.id} form={form} test={failing(code)} onTest={() => {}} />,
+      );
+      expect(html).toContain(PROPOSAL_TEST_SENTENCES[code].replaceAll("'", "&#x27;"));
+    }
+    expect(PROPOSAL_TEST_SENTENCES).toEqual({
+      signin_required: "The server asked for sign-in. Choose a sign-in mode.",
+      headers_refused: "The server refused these headers.",
+      unreachable: "Couldn't reach the server.",
+      not_mcp: "The server didn't answer like an MCP server.",
+      timeout: "The test took too long.",
+    });
+  });
+
+  it("a pass reads Connected with the tools as plain text and the freshness line", () => {
+    const html = wrap(
+      client(),
+      <ProposalTestPanel proposalId={urlOnly.id} form={form} test={passing()} onTest={() => {}} />,
+    );
+    expect(html).toContain("Connected · 2 tools");
+    expect(html).toContain("list_invoices");
+    expect(html).toContain("&lt;i&gt;Lists&lt;/i&gt; invoices");
+    expect(html).toContain('role="status"');
+    const fresh = elementOf(html, "proposal-test-fresh", "</p>");
+    expect(fresh).toContain(
+      `Tested ${clock.format(new Date(at(0)))} · valid until ${clock.format(new Date(at(15)))}`,
+    );
+    expect(fresh).toContain("tabular-nums");
+  });
+
+  it("changed settings hide the result and say so; an expired test says so", () => {
+    const changed = wrap(
+      client(),
+      <ProposalTestPanel
+        proposalId={urlOnly.id}
+        form={{ ...form, transport: "sse" }}
+        test={passing()}
+        onTest={() => {}}
+      />,
+    );
+    expect(changed).toContain("Settings changed. Test again before approving.");
+    expect(changed).not.toContain("Connected · 2 tools");
+    const expired = wrap(
+      client(),
+      <ProposalTestPanel proposalId={urlOnly.id} form={form} test={passing(0)} onTest={() => {}} />,
+    );
+    expect(expired).toContain("The test expired. Test again.");
+    expect(expired).not.toContain('data-testid="proposal-test-fresh"');
+  });
+
+  it("an OAuth sign-in check shows the existing step list", () => {
+    const html = wrap(
+      client(),
+      <ProposalTestPanel
+        proposalId={holded.id}
+        form={initialProposalForm(holded)}
+        test={{
+          answer: {
+            testId: null,
+            expiresAt: null,
+            result: {
+              kind: "signin",
+              ok: false,
+              failure: "discovery_failed",
+              steps: [
+                { step: "public_url", status: "ok" },
+                { step: "discovery", status: "failed" },
+              ],
+            },
+          },
+          key: settingsKeyOf(initialProposalForm(holded)),
+          testedAt: at(0),
+        }}
+        onTest={() => {}}
+      />,
+    );
+    expect(html).toContain('data-testid="mcp-auth-test-result"');
+    expect(html).toContain('data-step="discovery"');
+  });
+});
+
+describe("ProposalReviewSheet: Test and Approve", () => {
+  const holdedOpen = proposal(30, { authHint: { kind: "none", tools: 14 } });
+
+  it("Test explains itself; Approve is aria-disabled and described by its reason until a passing test", () => {
+    const { html } = renderSheet(holdedOpen);
+    const test = elementOf(html, "proposal-test");
+    expect(test).toContain(">Test<");
+    expect(test).toContain("lucide-stethoscope");
+    expect(html).toContain("Tests the address with these settings. Nothing is saved.");
+    const approve = control("proposal-approve");
+    expect(approve["aria-disabled"]).toBe(true);
+    const reasonId = String(approve["aria-describedby"]);
+    expect(html).toMatch(new RegExp(`id="${reasonId}"[^>]*>Run a test with these settings first.<`));
+    (approve.onClick as () => void)();
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it("Test posts the settings; a pass opens Approve, which posts the test id and needs no confirmation", async () => {
+    const { qc, props } = renderSheet(holdedOpen);
+    const answer = passing(15, settingsKeyOf(initialProposalForm(holdedOpen))).answer;
+    vi.mocked(api.post).mockResolvedValueOnce(answer);
+    (control("proposal-test").onClick as () => void)();
+    await vi.waitFor(() =>
+      expect(qc.getQueryData(proposalKeys.test(holdedOpen.id))).toMatchObject({ answer }),
+    );
+    expect(api.post).toHaveBeenCalledWith(`/api/v1/connector-proposals/${holdedOpen.id}/test`, {
+      body: { name: "Holded", transport: "streamable-http", authMode: "org_secret", settings: {} },
+      schema: expect.anything(),
+    });
+
+    h.controls.clear();
+    const html = wrap(qc, <ProposalReviewSheet {...props} />);
+    expect(html).toContain('data-testid="proposal-test-fresh"');
+    const approve = control("proposal-approve");
+    expect(approve["aria-disabled"]).toBe(false);
+    vi.mocked(api.post).mockResolvedValueOnce({ id: id(70) });
+    (approve.onClick as () => void)();
+    await vi.waitFor(() => expect(props.onDecided).toHaveBeenCalledWith("approved"));
+    expect(api.post).toHaveBeenLastCalledWith(`/api/v1/connector-proposals/${holdedOpen.id}/approve`, {
+      body: {
+        testId: TEST_ID,
+        name: "Holded",
+        transport: "streamable-http",
+        authMode: "org_secret",
+        settings: {},
+      },
+      schema: expect.anything(),
+    });
+    expect(vi.mocked(toast.success)).toHaveBeenCalledWith("Holded added. Ana García was told.");
+    expect(h.dialog).toBeNull();
+    // Used: the next approval needs a new test.
+    expect(qc.getQueryData(proposalKeys.test(holdedOpen.id))).toBeNull();
+  });
+
+  it("a stale test id forgets the test; already decided reads the proposal again", async () => {
+    const qc = client();
+    const key = settingsKeyOf(initialProposalForm(holdedOpen));
+    qc.setQueryData(proposalKeys.test(holdedOpen.id), passing(15, key));
+    const { props } = renderSheet(holdedOpen, qc);
+    vi.mocked(api.post).mockRejectedValueOnce(new ApiRequestError(409, "test_stale", "stale"));
+    (control("proposal-approve").onClick as () => void)();
+    await vi.waitFor(() => expect(qc.getQueryData(proposalKeys.test(holdedOpen.id))).toBeNull());
+    expect(props.onDecided).not.toHaveBeenCalled();
+
+    qc.setQueryData(proposalKeys.test(holdedOpen.id), passing(15, key));
+    h.controls.clear();
+    wrap(qc, <ProposalReviewSheet {...props} />);
+    vi.mocked(api.post).mockRejectedValueOnce(new ApiRequestError(409, "already_decided", "decided"));
+    vi.mocked(api.get).mockResolvedValue({ ...holdedOpen, status: "approved", decidedBy: LUIS });
+    (control("proposal-approve").onClick as () => void)();
+    await vi.waitFor(() =>
+      expect(api.get).toHaveBeenCalledWith(`/api/v1/connector-proposals/${holdedOpen.id}`, expect.anything()),
+    );
+    expect(props.onDecided).not.toHaveBeenCalled();
+  });
+
+  it("offline says the offline sentence", async () => {
+    const qc = client();
+    qc.setQueryData(
+      proposalKeys.test(holdedOpen.id),
+      passing(15, settingsKeyOf(initialProposalForm(holdedOpen))),
+    );
+    renderSheet(holdedOpen, qc);
+    vi.mocked(api.post).mockRejectedValueOnce(new ApiRequestError(0, "network_error", "Can't reach"));
+    (control("proposal-approve").onClick as () => void)();
     await vi.waitFor(() =>
       expect(vi.mocked(toast.error)).toHaveBeenCalledWith(
         "You're offline. Try again when you're back online.",

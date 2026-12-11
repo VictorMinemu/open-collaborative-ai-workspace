@@ -9,15 +9,15 @@ import {
   McpMemberHeaderPrefix,
   type McpServerList,
   PROPOSAL_SENTENCES,
-  type ProposalAuthSettings,
   ProposalRefusalCode,
   type ProposalRejectRequest,
   rendersInCell,
   usesOAuthSignIn,
 } from "@ocw/contracts";
+import { useQueryClient } from "@tanstack/react-query";
 import { Check, Lock, Plus, RefreshCw, ShieldCheck, X } from "lucide-react";
 import Link from "next/link";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { UntrustedText } from "@/components/approvals/untrusted-text";
 import { PrincipalAvatar } from "@/components/chat/principal-avatar";
@@ -39,7 +39,14 @@ import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { errorMessage, isApiError } from "@/lib/api";
 import { useMcpServers } from "@/lib/mcp-queries";
-import { useConnectorProposal, useRejectProposal } from "@/lib/proposal-queries";
+import {
+  forgetProposalTest,
+  useApproveProposal,
+  useConnectorProposal,
+  useProposalTestRecord,
+  useRejectProposal,
+  useTestProposal,
+} from "@/lib/proposal-queries";
 import { cn, relativeTime } from "@/lib/utils";
 import {
   AuthModeCards,
@@ -50,6 +57,18 @@ import {
 } from "./auth-mode-cards";
 import { TRANSPORTS, trustedTokenUrl } from "./mcp-server-dialog";
 import { decisionLine, discoverySentence, ProposalSourceBadge } from "./proposal-row";
+import {
+  approveGate,
+  defaultProposalName,
+  initialProposalForm,
+  type ProposalForm,
+  ProposalTestPanel,
+  proposalSettings,
+  proposalTestRequest,
+  scopeList,
+  settingsKeyOf,
+  typedClient,
+} from "./proposal-test-panel";
 import { serverHref } from "./proposals-tab";
 
 /**
@@ -80,117 +99,6 @@ const REMOTE_TRANSPORTS = TRANSPORTS.filter(
 );
 
 // ---------------------------------------------------------------- the form
-
-export interface ProposalForm {
-  name: string;
-  transport: "streamable-http" | "sse";
-  authMode: ConnectorAuthMode;
-  /** Organization headers: typed here, write-only (sent for the test and the approval only). */
-  headers: Array<{ key: number; name: string; value: string }>;
-  memberHeader: string;
-  memberPrefix: string;
-  scopes: string;
-  useCimd: boolean;
-  issuer: string;
-  clientId: string;
-  clientSecret: string;
-  ccClientId: string;
-  ccSecret: string;
-  ccTokenUrl: string;
-}
-
-const titleCase = (w: string) => w.charAt(0).toUpperCase() + w.slice(1);
-
-/** "holded-mcp" → "Holded": the slug's words without "mcp" or "server", title-cased. */
-function nameFromSlug(slug: string): string {
-  const words = slug.split(/[-_.\s]+/).filter(Boolean);
-  const kept = words.filter((w) => !/^(mcp|server)$/i.test(w));
-  return (kept.length > 0 ? kept : words).map(titleCase).join(" ");
-}
-
-/** The Name's first value: the directory entry, the registry name's last part title-cased, else the host. */
-export function defaultProposalName(
-  p: Pick<ConnectorProposalAdminView, "source" | "directoryId" | "registryName" | "host">,
-): string {
-  const name =
-    p.source === "directory" && p.directoryId
-      ? nameFromSlug(p.directoryId)
-      : p.source === "registry" && p.registryName
-        ? nameFromSlug(p.registryName.split("/").pop() ?? p.registryName)
-        : "";
-  return (name || p.host).slice(0, 80);
-}
-
-/** The form's first values: an OAuth hint picks Member sign-in, anything else Organization headers with no rows. */
-export function initialProposalForm(p: ConnectorProposalAdminView): ProposalForm {
-  return {
-    name: defaultProposalName(p),
-    transport: "streamable-http",
-    authMode: p.authHint?.kind === "oauth" ? "per_member_oauth" : "org_secret",
-    headers: [],
-    memberHeader: "Authorization",
-    memberPrefix: "",
-    scopes: "",
-    useCimd: true,
-    issuer: "",
-    clientId: "",
-    clientSecret: "",
-    ccClientId: "",
-    ccSecret: "",
-    ccTokenUrl: "",
-  };
-}
-
-const scopeList = (form: ProposalForm) => form.scopes.split(/\s+/).filter(Boolean);
-
-/** The typed pre-registered client, or undefined when all its fields are empty. */
-function typedClient(
-  form: ProposalForm,
-): { issuer: string; clientId: string; clientSecret?: string } | undefined {
-  if (!form.issuer.trim() && !form.clientId.trim() && !form.clientSecret) return undefined;
-  return {
-    issuer: form.issuer.trim(),
-    clientId: form.clientId.trim(),
-    ...(form.clientSecret ? { clientSecret: form.clientSecret } : {}),
-  };
-}
-
-/** The chosen mode's settings only (values typed in a hidden block are never sent). */
-export function proposalSettings(form: ProposalForm): ProposalAuthSettings {
-  switch (form.authMode) {
-    case "org_secret":
-      return form.headers.length > 0
-        ? { headers: form.headers.map((h) => ({ name: h.name.trim(), value: h.value })) }
-        : {};
-    case "per_member_secret":
-      return {
-        memberHeaderName: form.memberHeader.trim(),
-        ...(form.memberPrefix ? { memberHeaderPrefix: form.memberPrefix } : {}),
-      };
-    case "per_member_oauth":
-    case "org_oauth": {
-      const scopes = scopeList(form);
-      const client = typedClient(form);
-      return {
-        ...(scopes.length > 0 ? { oauthScopes: scopes } : {}),
-        ...(client ? { oauthClient: client } : {}),
-        ...(form.useCimd ? {} : { oauthUseCimd: false }),
-      };
-    }
-    case "org_client_credentials": {
-      const scopes = scopeList(form);
-      const tokenEndpoint = form.ccTokenUrl.trim();
-      return {
-        clientCredentials: {
-          clientId: form.ccClientId.trim(),
-          ...(form.ccSecret ? { clientSecret: form.ccSecret } : {}),
-          ...(tokenEndpoint ? { tokenEndpoint } : {}),
-        },
-        ...(scopes.length > 0 ? { oauthScopes: scopes } : {}),
-      };
-    }
-  }
-}
 
 type FieldErrors = Partial<
   Record<
@@ -356,8 +264,26 @@ function Review({
   const [errors, setErrors] = useState<FieldErrors>({});
   const [clientOpen, setClientOpen] = useState(false);
   const [rejectOpen, setRejectOpen] = useState(false);
+  /** A 409 met while acting: decided or expired meanwhile (the proposal is read again). */
+  const [conflict, setConflict] = useState<"already_decided" | "proposal_expired" | null>(null);
+  const qc = useQueryClient();
+  const test = useTestProposal(p.id);
+  const approval = useApproveProposal(p.id);
+  const record = useProposalTestRecord(p.id).data ?? null;
   const readOnly = p.status !== "pending";
   const serverLabel = form.name.trim() || "this server";
+  const gate = approveGate(record, settingsKeyOf(form), Date.now());
+
+  // The gate closes by itself when the passing test expires: render again at its expiry.
+  const [, setTick] = useState(0);
+  const expiresAt = record?.answer.expiresAt ?? null;
+  useEffect(() => {
+    if (!expiresAt) return;
+    const ms = Date.parse(expiresAt) - Date.now();
+    if (ms <= 0) return;
+    const timer = setTimeout(() => setTick((t) => t + 1), ms + 50);
+    return () => clearTimeout(timer);
+  }, [expiresAt]);
 
   /** Changes some fields and clears their errors (and the form's). */
   function patch(next: Partial<ProposalForm>, ...clear: Array<keyof FieldErrors>) {
@@ -373,8 +299,75 @@ function Review({
     return usesOAuthSignIn(mode) && !oauth.oauthAvailable ? "Needs HTTPS" : null;
   }
 
-  function approve() {
-    // Task 2 opens Approve behind a fresh passing test of these settings.
+  /** Checks the fields; false (with the errors shown) when something must be fixed first. */
+  function checked(requireName: boolean): boolean {
+    const next = validateProposalForm(form, p.url, requireName);
+    setErrors(next);
+    return Object.keys(next).length === 0;
+  }
+
+  /** A refused test or approval: the closed sentence inline, the offline toast, or the proposal read again. */
+  function refused(err: unknown) {
+    if (isApiError(err) && err.isNetwork) {
+      toast.error(OFFLINE_TEXT);
+      return;
+    }
+    const code = isApiError(err) ? err.code : "";
+    const message = errorMessage(err);
+    switch (code) {
+      case "test_stale":
+      case "test_required":
+        forgetProposalTest(qc, p.id);
+        setErrors({ form: PROPOSAL_SENTENCES[code] });
+        return;
+      case "already_decided":
+      case "proposal_expired":
+        forgetProposalTest(qc, p.id);
+        setConflict(code);
+        refetch();
+        return;
+      case "member_header_forbidden":
+      case "member_header_required":
+        setErrors({ memberHeader: message });
+        return;
+      case "invalid_scope":
+        setErrors({ scopes: message });
+        return;
+      default:
+        setErrors({ form: proposalErrorText(err) });
+    }
+  }
+
+  async function runTest() {
+    if (test.isPending || !checked(false)) return;
+    setConflict(null);
+    try {
+      await test.mutateAsync({ body: proposalTestRequest(form), key: settingsKeyOf(form) });
+    } catch (err) {
+      refused(err);
+    }
+  }
+
+  /** Approve: only behind a fresh passing test of these settings; no confirmation (the test is the check, U-15). */
+  async function approve() {
+    const testId = record?.answer.testId;
+    if (!gate.enabled || !testId || approval.isPending || !checked(true)) return;
+    const name = form.name.trim();
+    try {
+      await approval.mutateAsync({
+        testId,
+        name,
+        transport: form.transport,
+        authMode: form.authMode,
+        settings: proposalSettings(form),
+      });
+      forgetProposalTest(qc, p.id);
+      toast.success(`${name} added. ${p.proposer.name} was told.`);
+      onDecided("approved");
+      onClose();
+    } catch (err) {
+      refused(err);
+    }
   }
 
   function rejected() {
@@ -600,8 +593,35 @@ function Review({
               />
             ) : null}
           </fieldset>
+
+          {readOnly ? null : (
+            <section className="grid gap-3" aria-labelledby="proposal-test-heading">
+              <SectionLabel id="proposal-test-heading">Test</SectionLabel>
+              <ProposalTestPanel
+                proposalId={p.id}
+                form={form}
+                test={record}
+                onTest={() => void runTest()}
+                pending={test.isPending}
+              />
+            </section>
+          )}
         </div>
       </div>
+
+      {conflict ? (
+        <p
+          role="alert"
+          className="border-t bg-warning/8 px-5 py-2.5 font-medium text-[13px]"
+          data-testid="proposal-conflict"
+        >
+          {conflict === "proposal_expired"
+            ? PROPOSAL_SENTENCES.proposal_expired
+            : p.decidedBy
+              ? `Already decided by ${p.decidedBy.name}.`
+              : PROPOSAL_SENTENCES.already_decided}
+        </p>
+      ) : null}
 
       {/* ---- footer */}
       {readOnly ? (
@@ -627,18 +647,21 @@ function Review({
               <X /> Reject
             </Button>
             <Button
-              aria-disabled="true"
-              aria-describedby="proposal-approve-reason"
+              aria-disabled={!gate.enabled}
+              aria-describedby={gate.reason ? "proposal-approve-reason" : undefined}
               className={cn(TOUCH, "max-sm:w-full aria-disabled:cursor-not-allowed aria-disabled:opacity-50")}
-              onClick={approve}
+              onClick={() => void approve()}
               data-testid="proposal-approve"
             >
-              <Check /> Approve
+              {approval.isPending ? <Spinner /> : <Check />}
+              {approval.isPending ? "Adding…" : "Approve"}
             </Button>
           </div>
-          <p id="proposal-approve-reason" className="text-muted-foreground text-xs sm:text-right">
-            Run a test with these settings first.
-          </p>
+          {gate.reason ? (
+            <p id="proposal-approve-reason" className="text-muted-foreground text-xs sm:text-right">
+              {gate.reason}
+            </p>
+          ) : null}
         </div>
       )}
 
