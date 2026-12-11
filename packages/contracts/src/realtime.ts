@@ -251,6 +251,13 @@ export const EventTypes = {
   noticesCleared: "notices.cleared",
   /** Durable on `user:<asked person>`: a question was answered or expired (QuestionUpdatedEvent). */
   questionUpdated: "question.updated",
+  // 07.25: owner stream `user:<owner>` only; payload `SavedFileEvent`, ids only (never a name or folder).
+  /** Durable on `user:<owner>`: a Saved file was created (SavedFileEvent). */
+  savedFileCreated: "saved_file.created",
+  /** Durable on `user:<owner>`: a Saved file was renamed, moved or edited (SavedFileEvent). */
+  savedFileUpdated: "saved_file.updated",
+  /** Durable on `user:<owner>`: a Saved file was deleted (SavedFileEvent). */
+  savedFileDeleted: "saved_file.deleted",
 } as const;
 
 export const MemberUpdatedPayload = z.object({ userId: z.uuid(), changed: z.array(z.string()) });
