@@ -499,3 +499,6 @@ rules:
         - /apps/api/src/lib/notices.ts
         - /packages/db/
         - "*.test.ts"
+        # The e2e seed calls the same DEFINER function as the writer, as the superuser of the isolated test stack
+        # (07.24-42 `seedNotice`); it is not product code and runs only against ephemeral e2e databases.
+        - /e2e/support/notices.ts
