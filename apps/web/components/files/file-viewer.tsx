@@ -19,10 +19,11 @@ import { useRouter } from "next/navigation";
 import { type ReactElement, type ReactNode, type RefObject, useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import { FileIcon } from "@/components/chat/attachments/file-card";
+import type { LightboxImage, LightboxMenu } from "@/components/chat/attachments/lightbox";
 import type { TextFileEditorProps } from "@/components/editor/text-file-editor";
 import { CodeView } from "@/components/files/code-view";
 import { HtmlPreview } from "@/components/files/html-preview";
-import { ImageBody } from "@/components/files/image-body";
+import { ImageBody, type LoadedGallery } from "@/components/files/image-body";
 import { MarkdownBody } from "@/components/files/markdown-body";
 import { NoPreviewBody } from "@/components/files/no-preview-body";
 import { Badge } from "@/components/ui/badge";
@@ -249,6 +250,14 @@ export interface FileViewerProps {
   hostHeader?: boolean;
   /** The name heading's id, when the host names its own landmark by it (the window's `<main aria-labelledby>`). */
   nameId?: string;
+  /**
+   * An image's lightbox (UI-SPEC § 8): the folder's images it steps through, read when it opens, and the file menu in
+   * its header for the image on screen (Files). Absent, the lightbox shows this image alone without a menu.
+   */
+  lightbox?: {
+    loadGallery?: (current: LightboxImage) => Promise<LoadedGallery | null>;
+    menu?: LightboxMenu;
+  };
 }
 
 /** One shell per file: a new locator starts over (mode, image, focus), so nothing of the last file carries over. */
@@ -269,6 +278,7 @@ function ViewerFrame({
   onCopySaved,
   hostHeader = false,
   nameId: givenNameId,
+  lightbox,
 }: FileViewerProps) {
   const item = source.item;
   const id = useId();
@@ -438,7 +448,12 @@ function ViewerFrame({
     body = image.failed ? (
       <ReadError onRetry={() => setImageAttempt((n) => n + 1)} />
     ) : (
-      <ImageBody name={item.name} src={item.previewUrl ?? image.url} />
+      <ImageBody
+        name={item.name}
+        src={item.previewUrl ?? image.url}
+        loadGallery={lightbox?.loadGallery}
+        menu={lightbox?.menu}
+      />
     );
   } else if (kind === "other") {
     const tooLarge = isTextKind(viewerKindOf(item.name));
