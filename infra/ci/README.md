@@ -2,14 +2,16 @@
 
 Every workflow in `.woodpecker/` runs on the agent `hetzner-ci` against one nested Docker daemon (`woodpecker-dind`),
 with the scratch dir `/home/ocw-ci` shared by all of them. The agent runs up to `WOODPECKER_MAX_WORKFLOWS` workflows at
-once, so each heavy workflow (and each e2e viewport) owns a **slot**: everything it creates on the daemon or in the
+once, so each heavy workflow (and each e2e shard) owns a **slot**: everything it creates on the daemon or in the
 scratch dir belongs to the slot, and its reset and cleanup touch nothing else.
 
 | Workflow | Slot (`OCW_CI_SLOT`) | Compose projects | Ports (dind network) | Label namespaces and names | Dirs under `/home/ocw-ci` |
 | --- | --- | --- | --- | --- | --- |
 | verify | `verify` | none | none fixed (testcontainers publish random ports, 32768+) | none (testcontainers) | `ws/verify` |
-| e2e (desktop) | `e2e-desktop` | `ocw-ci-e2e-desktop` | block 21: web 2100, API 2101, postgres 2102, redis 2103, Garage 2104, fake 2191 | none | `ws/e2e-desktop` |
-| e2e (mobile) | `e2e-mobile` | `ocw-ci-e2e-mobile` | block 22: 2200-2204, fake 2291 | none | `ws/e2e-mobile` |
+| e2e (desktop, shard 1/2) | `e2e-desktop1` | `ocw-ci-e2e-desktop1` | block 25: web 2500, API 2501, postgres 2502, redis 2503, Garage 2504, fake 2591 | none | `ws/e2e-desktop1` |
+| e2e (desktop, shard 2/2) | `e2e-desktop2` | `ocw-ci-e2e-desktop2` | block 26: 2600-2604, fake 2691 | none | `ws/e2e-desktop2` |
+| e2e (mobile, shard 1/2) | `e2e-mobile1` | `ocw-ci-e2e-mobile1` | block 27: 2700-2704, fake 2791 | none | `ws/e2e-mobile1` |
+| e2e (mobile, shard 2/2) | `e2e-mobile2` | `ocw-ci-e2e-mobile2` | block 28: 2800-2804, fake 2891 | none | `ws/e2e-mobile2` |
 | cell-smoke | `cell-smoke` | none | none (internal networks 10.231.76/77.0/24) | names `ocw-ci-cell-smoke-*` | `ws/cell-smoke`, `tmp/cell-smoke` |
 | sandbox | `sandbox` | `ocw-ci-sandbox` (proof postgres/redis), `ocw-ci-sandbox-storage` (runner Garage) | block 24: postgres 2402, redis 2403, runner web 2400, API 2401, fake 2491, Garage 2492, sandboxd 2493 (proof network 10.231.80.0/24) | `ocw-ci-sandbox-smoke-*`, `ocw-ci-sandbox-e2e`, `ocw-ci-sandbox-proof`, `ocw-ci-sandbox-gvisor` | `ws/sandbox`, `tmp/sandbox`, `run/ocw-ci-sandbox-gvisor` |
 | images | none | none | none | none (`ocw-*:ci` tags only) | none |
@@ -23,6 +25,10 @@ Rules (checked by `infra/ci/slots.test.mjs`):
 - Each slot that publishes ports owns one block NN00-NN99 (`pnpm setup:env --ports NN`), below Docker's ephemeral range
   (32768+, where testcontainers and every `listen(0)` land), clear of the daemon's own 2375 and of the ports browsers
   and Node `fetch` refuse.
+- Retired slots keep their names and blocks: the per-viewport e2e slots `e2e-desktop` (block 21) and `e2e-mobile`
+  (block 22) still run in pipelines of pull requests not yet rebased onto the shards, next to today's slots. So no
+  slot is named `e2e-desktop-…` or `e2e-mobile-…` (the shards are `e2e-desktop1`, not `e2e-desktop-1`) and blocks 21
+  and 22 stay unused.
 - Two pipelines (two open pull requests) never run the same slot at once: `infra/ci/slot-lease.sh acquire` (first
   command of each install step) waits while a live run of another pipeline holds it, and takes over at once from a
   cancelled or killed run (its Woodpecker workflow volume is gone). A new push to the same pull request cancels the

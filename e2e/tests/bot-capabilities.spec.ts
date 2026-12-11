@@ -174,11 +174,12 @@ test("owner: Bot settings in the DM header toggles internet; the next turn carri
     await expect(sheet).toBeHidden();
 
     // ---- the very next turn carries the web tools (and memory, in his DM: notes and memory files, 07.2-11; and, in a
-    // personal agent's chats since 07.23, ocw_chat_open)
+    // personal agent's chats since 07.23, ocw_chat_open; since 07.24 every bot asks with ocw_ask, and a personal agent in
+    // its owner's turns gets ocw_notice and the reminder tools, ADR-0060 § 3 and § 5)
     await ask(
       sam.page,
       "what's new?",
-      "[turn tools: ocw_agent_card,ocw_automation_propose,ocw_chat_open,ocw_memory_list,ocw_memory_propose,ocw_memory_read,ocw_memory_save,ocw_memory_write,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_work_zone_projects,web_fetch,web_search]",
+      "[turn tools: ocw_agent_card,ocw_ask,ocw_automation_propose,ocw_chat_open,ocw_memory_list,ocw_memory_propose,ocw_memory_read,ocw_memory_save,ocw_memory_write,ocw_notice,ocw_reminder_cancel,ocw_reminder_create,ocw_reminder_list,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_work_zone_projects,web_fetch,web_search]",
     );
     await expect(sam.page.getByTestId("agent-chat-menu-button")).toBeVisible();
     await bothThemes(sam.page, `bot-settings-dm-${tag}`);
@@ -306,7 +307,7 @@ test("admin: Settings › Bot policy turns internet off for personal bots; the o
     await ask(
       sam.page,
       "anything new today?",
-      "[turn tools: ocw_agent_card,ocw_automation_propose,ocw_chat_open,ocw_memory_list,ocw_memory_propose,ocw_memory_read,ocw_memory_save,ocw_memory_write,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_work_zone_projects]",
+      "[turn tools: ocw_agent_card,ocw_ask,ocw_automation_propose,ocw_chat_open,ocw_memory_list,ocw_memory_propose,ocw_memory_read,ocw_memory_save,ocw_memory_write,ocw_notice,ocw_reminder_cancel,ocw_reminder_create,ocw_reminder_list,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_work_zone_projects]",
     );
     // The same gated web call is no longer even offered to the bot.
     await ask(sam.page, 'look it up [[call web_search {"query":"ocw"}]]', "Tool web_search: not offered");
@@ -321,6 +322,8 @@ test("admin: Settings › Bot policy turns internet off for personal bots; the o
     await plugin.waitUntil(() => teamReply() !== undefined);
     expect([...(teamReply()?.mention.turn?.tools ?? [])].sort()).toEqual([
       "ocw_agent_card",
+      // 07.24 (ADR-0060 § 3, D-10/D-31): every bot may ask the turn's human; notices and reminders stay personal-only.
+      "ocw_ask",
       // 07.6-12: Sam holds `automation.create`, so his DM turns offer natural-language automations.
       "ocw_automation_propose",
       // 07.5-08: Sam may start Work Zone sessions, so every turn of his offers the Work Zone proposal tools.

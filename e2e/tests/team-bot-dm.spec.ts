@@ -92,14 +92,20 @@ test("team bot: each member gets a private chat from the card; histories stay se
   // Sam also owns a personal bot: only he sees it (badge), and nobody is offered it as an @mention.
   const samApi = await apiAs(SAM);
   const own = (await (await samApi.get("/api/v1/agents")).json()) as {
-    agents: Array<{ name: string; scope: string; ownerUserId: string | null }>;
+    agents: Array<{ name: string; username: string; scope: string; ownerUserId: string | null }>;
   };
-  let personalName = own.agents.find((a) => a.scope === "personal" && a.ownerUserId === samId)?.name;
-  if (!personalName) {
+  let personal = own.agents.find((a) => a.scope === "personal" && a.ownerUserId === samId);
+  if (!personal) {
     const res = await samApi.post("/api/v1/agents/personal", { data: {} });
     expect(res.ok(), "create Sam's personal bot").toBe(true);
-    personalName = ((await res.json()) as { agent: { name: string } }).agent.name;
+    personal = (
+      (await res.json()) as { agent: { name: string; username: string; scope: string; ownerUserId: string } }
+    ).agent;
   }
+  const personalName = personal.name;
+  // An option names its handle: a team bot of the same display name can exist in a full run (bots.spec makes a team
+  // "Nova" on desktop, and the 07.24 specs name Sam's agent "Nova"), so the personal bot is told apart by its handle.
+  const personalHandle = `@${personal.username}`;
   await samApi.dispose();
   const name = mobile ? "Beacon" : "Pulse";
   await freshTeamBot(admin, name);
@@ -115,7 +121,11 @@ test("team bot: each member gets a private chat from the card; histories stay se
     // "@a" matches Alex Kim and, by its last word, "Sam's assistant": only the person is offered.
     await channelBox.pressSequentially("@a");
     await expect(sam.page.getByTestId("mention-option").filter({ hasText: ALEX.name })).toBeVisible();
-    await expect(sam.page.getByTestId("mention-option").filter({ hasText: personalName })).toHaveCount(0);
+    await expect(
+      sam.page
+        .getByTestId("mention-option")
+        .filter({ has: sam.page.getByText(personalHandle, { exact: true }) }),
+    ).toHaveCount(0);
     await channelBox.fill("");
 
     const samDm = await messageFromGallery(sam.page, name, mobile, `team-bot-dm-gallery-${tag}`);
@@ -152,7 +162,12 @@ test("team bot: each member gets a private chat from the card; histories stay se
 
     // His personal bot carries the Personal badge and cannot be added to a channel.
     await sam.page.goto(`${BASE_URL}/bots`);
-    const personalCard = sam.page.getByTestId("bot-card").filter({ hasText: personalName });
+    // His card by its exact name and badge: a team bot of the same name can exist in a full run (bots.spec makes a team
+    // "Nova" on desktop, and the 07.24 specs name Sam's agent "Nova").
+    const personalCard = sam.page
+      .getByTestId("bot-card")
+      .filter({ has: sam.page.getByRole("heading", { name: personalName, exact: true }) })
+      .filter({ has: sam.page.getByTestId("bot-personal-badge") });
     await expect(personalCard.getByTestId("bot-personal-badge")).toBeVisible();
     await expect(personalCard.getByTestId("add-to-channel")).toHaveCount(0);
     await personalCard.scrollIntoViewIfNeeded();
@@ -165,7 +180,9 @@ test("team bot: each member gets a private chat from the card; histories stay se
     // Sam's personal bot never shows up for Alex.
     await alex.page.goto(`${BASE_URL}/bots`);
     await expect(alex.page.getByTestId("bot-card").filter({ hasText: name })).toBeVisible();
-    await expect(alex.page.getByTestId("bot-card").filter({ hasText: personalName })).toHaveCount(0);
+    await expect(
+      alex.page.getByTestId("bot-card").filter({ has: alex.page.getByText(personalHandle, { exact: true }) }),
+    ).toHaveCount(0);
     await expect(alex.page.getByTestId("bot-personal-badge")).toHaveCount(0);
     await alex.page.goto(`${BASE_URL}/chat/dm/${alexDm}`);
     await expect(alex.page.getByTestId("dm-view")).toBeVisible();

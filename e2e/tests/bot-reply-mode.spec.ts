@@ -11,13 +11,18 @@ import {
   SAM,
 } from "../support/actors";
 import { FakeCellPlugin, type MentionPayload } from "../support/fake-cell-plugin";
+import { setTimeZone } from "../support/scheduled";
 import { ADMIN, API_URL, shot } from "./env";
+
+/** Sam's stored zone in the date/time test: neither the host's nor the emulated browser's (America/New_York). */
+const STORED_ZONE = "Asia/Tokyo";
 
 /**
  * Reply mode "every message" (03.1-08, BOT-04, D-12): a team bot set to answer every message follows a channel
  * on its own. A plain human message, with no @mention, gets the bot's reply in that message's thread. The fake
  * cell (e2e/support/fake-cell-plugin.ts) stands in for OpenClaw and replies to whatever the API delivers.
- * Every post also carries the browser's time zone, so a bot with date/time on sees the poster's local time.
+ * Every post also carries the browser's time zone; since 07.24 (ADR-0060 § 7, D-18/D-32) the bot's turn reads the
+ * poster's stored zone first and the browser's only when none is stored.
  */
 
 function cellToken(): string {
@@ -145,7 +150,7 @@ test("reply mode: a team bot answers an unmentioned message in that message's th
   }
 });
 
-test("date/time: every post carries the browser's time zone, and the bot's turn uses it", async ({
+test("date/time: every post carries the browser's time zone, and the bot's turn uses the person's stored zone", async ({
   browser,
 }, info) => {
   test.setTimeout(120_000);
@@ -168,6 +173,11 @@ test("date/time: every post carries the browser's time zone, and the bot's turn 
   expect(added.ok(), "add the bot to the channel").toBe(true);
   const samApi = await apiAs(SAM);
   expect((await samApi.post(`/api/v1/channels/${channelId}/join`)).ok()).toBe(true);
+  // Sam's stored zone (07.24, D-32), set here so the run never depends on which browser stored it first (the host's
+  // zone in any earlier spec), and different from the browser's below so the test tells the two apart. Put back after
+  // (else the host's zone, what any default browser would have stored), so later specs see what they saw before.
+  const before = ((await (await samApi.get("/api/v1/me")).json()) as { timeZone: string | null }).timeZone;
+  await setTimeZone(samApi, STORED_ZONE);
 
   const plugin = new FakeCellPlugin({ apiUrl: API_URL, token, autoAck: true, autoReply: true });
   await plugin.start();
@@ -197,7 +207,7 @@ test("date/time: every post carries the browser's time zone, and the bot's turn 
     const body = (await posted).postDataJSON() as { body: string; clientTimeZone?: string };
     expect(body.clientTimeZone).toBe("America/New_York");
 
-    // The bot's turn carries that zone (date/time is on by default for team bots).
+    // The bot's turn carries Sam's stored zone, not the browser's (date/time is on by default for team bots).
     await expect
       .poll(
         () =>
@@ -207,8 +217,13 @@ test("date/time: every post carries the browser's time zone, and the bot's turn 
             .find((m) => m.conversation.id === channelId)?.turn?.now?.timeZone,
         { timeout: 10_000 },
       )
-      .toBe("America/New_York");
+      .toBe(STORED_ZONE);
+    // A stored zone is never moved by the browser's (D-32).
+    const me = (await (await samApi.get("/api/v1/me")).json()) as { timeZone: string | null };
+    expect(me.timeZone).toBe(STORED_ZONE);
   } finally {
+    const restore = before ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+    await samApi.put("/api/v1/me/time-zone", { data: { timeZone: restore } }).catch(() => undefined);
     await context.close();
     await plugin.stop();
     await samApi.dispose();

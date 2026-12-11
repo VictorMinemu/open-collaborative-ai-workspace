@@ -240,9 +240,9 @@ describe("e2e env parity: scripts/e2e-isolated.sh (default mode) ↔ .woodpecker
       "the runner's fake server gets FAKE_MCP_OAUTH_REDIRECTS for $API_PORT",
     );
   });
-  it("each viewport's fake, API and web listen where its URLs point, all in its own port block", () => {
+  it("each shard's fake, API and web listen where its URLs point, all in its own port block", () => {
     const entries = matrixEntries(CI);
-    assert.equal(entries.length, 2, "desktop and mobile");
+    assert.equal(entries.length, 4, "desktop and mobile, two shards each");
     const blocks = new Set();
     for (const entry of entries) {
       const text = forEntry(CI, entry);
@@ -267,7 +267,7 @@ describe("e2e env parity: scripts/e2e-isolated.sh (default mode) ↔ .woodpecker
       );
       assert.match(text, new RegExp(`next start -p ${web} `, "u"), "the web listens on the base URL's port");
     }
-    assert.equal(blocks.size, entries.length, "one port block per viewport");
+    assert.equal(blocks.size, entries.length, "one port block per shard");
   });
 });
 
