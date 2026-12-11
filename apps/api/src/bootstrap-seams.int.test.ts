@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+// The agent module first (07.26-22): the onboarding routes import the agent module's own graph, so loading them first
+// would make the agent module bind the unmocked registrars while their mock is still being built.
+import "./modules/agent";
 import * as agentOnboardingRoutes from "./modules/agent/onboarding-routes";
 import * as connectorCards from "./modules/agent-channel/connector-cards";
 import * as connectorFind from "./modules/agent-channel/connector-find";
@@ -176,7 +179,10 @@ describe("07.26 bootstrap seams (07.26-07)", () => {
     const proposed = await cell("/profile/propose", { eventId, sections: { goals: "Ship it." } });
     expect(proposed.status).toBe(404);
     expect((proposed.body?.error as { code?: string } | undefined)?.code).toBe("unknown_turn");
-    expect((await member.request("GET", `/api/v1/agents/${randomUUID()}/onboarding`)).status).toBe(404);
+    // 07.26-22 serves `/agents/:id/onboarding` (its own int test covers it): an unknown agent is its 404.
+    const onboarding = await member.request("GET", `/api/v1/agents/${randomUUID()}/onboarding`);
+    expect(onboarding.status).toBe(404);
+    expect((onboarding.body?.error as { code?: string } | undefined)?.code).toBe("not_found");
   });
 
   it("assistant-import is mounted and answers no review yet", async () => {

@@ -415,7 +415,10 @@ export async function buildMentionEvents(
       ownerId: mention.author.id,
       conversationId: conv.id,
       messageBody: mention.body,
+      // 07.26-22 (D-11): only the person's own message restarts the interview with `/perfil`.
+      personMessage: !unattended,
       perms: deps.perms,
+      core: deps.core,
     });
     const importReview =
       mention.origin?.kind === "import" && mention.origin.ref
