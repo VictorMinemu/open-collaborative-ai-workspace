@@ -1,5 +1,17 @@
+import { type MemoryFile, MemoryFile as MemoryFileSchema } from "@ocw/contracts";
+import type { QueryClient } from "@tanstack/react-query";
 import { formatBytes } from "@/components/chat/attachments/files";
-import { type DraftPending, type TextDraft, useFileDraft } from "./memory-draft";
+import { api, isApiError } from "./api";
+import { type DraftPending, type TextDraft, useFileDraft, useMemoryDraft } from "./memory-draft";
+import {
+  actorLabel,
+  formatSize,
+  isNearFull,
+  SAVE_FAILED,
+  saveErrorText,
+  secretFindings,
+} from "./memory-edit";
+import { memoryKeys } from "./memory-queries";
 
 /**
  * The contract between the shared text editor (`components/editor/text-file-editor.tsx`, 07.25 D-08) and each root
@@ -9,7 +21,8 @@ import { type DraftPending, type TextDraft, useFileDraft } from "./memory-draft"
  * engine calls `adapter.read()` for the current text, so it never depends on the 409 carrying text. Secrets (D-26):
  * `refuse` roots never offer Save anyway, whatever the error claims; `warn` roots re-send with `acknowledgeSecrets`.
  *
- * Pure TypeScript (no React): unit-tested in node.
+ * Pure TypeScript (no React): unit-tested in node. Memory's adapter lives here too (`memoryAdapter`); the sandbox,
+ * Saved and Edit a copy adapters arrive with their roots.
  */
 
 /** Memory counts versions; other roots hash the bytes (sha256) or use their row's version. */
@@ -266,4 +279,118 @@ export async function saveDraft<V>(
   } catch (err) {
     return { ok: false, problem: await resolveSaveError(err, adapter, name) };
   }
+}
+
+// ---------------------------------------------------------------- memory (07.25-08, D-08, D-26)
+
+/** Memory's own sentences on the shared editor (UI-SPEC R8, R9): exactly what its editor said before 07.25. */
+const MEMORY_WORDS: Partial<TextEditorWords> = {
+  editorLabel: (path) => `Markdown source of ${path}`,
+  languageName: "Markdown",
+  savedToast: ({ result }) => `Saved version ${result.version}`,
+  conflictStrip: (t) => `${t.by ?? "Someone"} saved version ${t.version} while you were editing.`,
+  diffLabel: (t) => `Changes from version ${t.version} to your changes`,
+  diffBefore: (t) => `Version ${t.version} (saved)`,
+  keepMineHint: (t) =>
+    `Saves your text as version ${Number(t.version) + 1}. Version ${t.version} stays in History.`,
+  useTheirsHint: (t) => `Discards your changes and shows version ${t.version}.`,
+  newerStrip: (v) =>
+    `Version ${v} was saved while you were editing. You'll choose what to keep when you save.`,
+  refuseBody: "Secrets can't be stored in memory. Remove it and save again.",
+  size: formatSize,
+  nearFull: isNearFull,
+  saveFailed: () => SAVE_FAILED,
+};
+
+const MEMORY_TEST_IDS: Partial<TextEditorTestIds> = {
+  root: "memory-editor",
+  actions: "memory-editor-actions",
+  save: null,
+  secret: "memory-secret-notice",
+  saveError: "memory-save-error",
+  conflict: "memory-conflict",
+  size: "memory-editor-size",
+};
+
+/** Memory's API errors in the engine's terms, worded by memory's own `saveErrorText` (the words on screen stay). */
+function memorySaveError(err: unknown): TextSaveError {
+  if (isApiError(err, 409) && err.code === "memory_version_conflict") {
+    const current =
+      err.details && typeof err.details === "object"
+        ? (err.details as Record<string, unknown>).currentVersion
+        : undefined;
+    return new TextSaveError({
+      kind: "conflict",
+      currentVersion: typeof current === "number" ? current : null,
+    });
+  }
+  const secret = secretFindings(err);
+  // Memory refuses secrets (ADR-0023): never acknowledgeable, whatever the body says.
+  if (secret) return new TextSaveError({ kind: "secret", findings: secret, acknowledgeable: false });
+  if (!isApiError(err)) return new TextSaveError({ kind: "network", message: SAVE_FAILED });
+  if (err.isNetwork || err.status >= 500)
+    return new TextSaveError({ kind: "network", message: saveErrorText(err) });
+  if (err.code === "memory_file_too_large")
+    return new TextSaveError({ kind: "too_large", message: saveErrorText(err) });
+  return new TextSaveError({ kind: "invalid", message: saveErrorText(err) });
+}
+
+/** Memory's draft store as an engine port: a new draft carries the file's scope, path and id for memory's shell. */
+function memoryDrafts(file: Pick<MemoryFile, "id" | "scopeId" | "path">): TextDraftPort {
+  return {
+    getState: () => useMemoryDraft.getState(),
+    subscribe: (listener) => useMemoryDraft.subscribe(listener),
+    start: (d) =>
+      useMemoryDraft.getState().start({
+        key: d.key,
+        scopeId: file.scopeId,
+        path: file.path,
+        fileId: file.id,
+        baseVersion: Number(d.baseVersion),
+        original: d.original,
+      }),
+  };
+}
+
+/**
+ * One memory file on the shared editor. `update` is `useUpdateMemoryFile().mutateAsync`, so memory's cache refresh
+ * after a write keeps running; `read()` fetches the current file for the conflict diff and caches it.
+ */
+export function memoryAdapter({
+  file,
+  update,
+  queryClient,
+}: {
+  file: Pick<MemoryFile, "id" | "scopeId" | "path">;
+  update: (v: { fileId: string; content: string; expectedVersion: number }) => Promise<MemoryFile>;
+  queryClient: QueryClient;
+}): TextFileAdapter<MemoryFile> {
+  return {
+    key: refKey({ root: "memory", ref: file.id }),
+    secrets: "refuse",
+    language: "markdown",
+    showSamples: true,
+    drafts: memoryDrafts(file),
+    words: MEMORY_WORDS,
+    testIds: MEMORY_TEST_IDS,
+    async read() {
+      try {
+        const current = await api.get(`/api/v1/memory/files/${encodeURIComponent(file.id)}`, {
+          schema: MemoryFileSchema,
+        });
+        queryClient.setQueryData(memoryKeys.file(current.scopeId, current.path), current);
+        return { text: current.content, version: current.version, by: actorLabel(current.updatedBy) };
+      } catch (err) {
+        throw memorySaveError(err);
+      }
+    },
+    async write({ text, baseVersion }) {
+      try {
+        const saved = await update({ fileId: file.id, content: text, expectedVersion: Number(baseVersion) });
+        return { text: saved.content, version: saved.version, value: saved };
+      } catch (err) {
+        throw memorySaveError(err);
+      }
+    },
+  };
 }
