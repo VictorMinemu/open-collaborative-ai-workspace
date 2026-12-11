@@ -414,6 +414,16 @@ const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
   },
   // 07.26-12: a stopped turn reads no skill (no claim, no text); the body names the turn only (the stored turn says whose).
   "POST /skills/read": { body: (t) => ({ eventId: t.eventId, name: "about-ocw" }), expected: UNKNOWN },
+  // 07.26-10: a stopped turn proposes no profile (no request, no card).
+  "POST /profile/propose": {
+    body: (t) => ({ eventId: t.eventId, sections: { goals: "Ship it." } }),
+    expected: UNKNOWN,
+  },
+  // 07.26-14: a stopped turn finds no connector (no registry query, no card).
+  "POST /connectors/find": {
+    body: (t) => ({ ...turn(t), query: "holded" }),
+    expected: { status: 200, code: "not_in_turn" },
+  },
 
   // ---------------------------------------------------------------- the sandbox
   "POST /sandbox/exec": { body: (t) => ({ ...turn(t), argv: ["echo", "hi"] }), expected: NO_TRIGGER },
