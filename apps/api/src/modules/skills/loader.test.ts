@@ -1,0 +1,453 @@
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { BUILTIN_TOOLS } from "@ocw/contracts";
+import { afterEach, describe, expect, it } from "vitest";
+import { systemSkills } from "./index";
+import { DEFAULT_SKILL_FILE_BYTES, loadSystemSkills } from "./loader";
+
+/**
+ * Phase 07.26 (D-21, D-22): system skills ship with the API, load once from the module's own `system/` folder and are
+ * read-only. A broken skill fails the whole load with an error naming the folder (and a file at most), never content.
+ * `read` serves only listed skills and only files from the skill's own loaded list; `internal` alone reaches the
+ * interview skill.
+ */
+
+const roots: string[] = [];
+
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+});
+
+type Tree = Record<string, Record<string, string | Uint8Array> | string>;
+
+/** Writes a skills folder: a top-level key whose value is an object is a skill folder, a string is a stray file. */
+async function skillsDir(tree: Tree): Promise<string> {
+  const root = await mkdtemp(path.join(tmpdir(), "ocw-skills-"));
+  roots.push(root);
+  for (const [entry, value] of Object.entries(tree)) {
+    if (typeof value === "string") {
+      await writeFile(path.join(root, entry), value);
+      continue;
+    }
+    await mkdir(path.join(root, entry));
+    for (const [file, content] of Object.entries(value)) {
+      await writeFile(path.join(root, entry, file), content);
+    }
+  }
+  return root;
+}
+
+const skillMd = (name: string, description = "A test skill.", extra = "") =>
+  `---\nname: ${name}\ndescription: ${description}\n${extra}---\n# ${name}\n`;
+
+const load = (dir: string, maxFileBytes = DEFAULT_SKILL_FILE_BYTES) =>
+  loadSystemSkills({ dir, maxFileBytes });
+
+function expectedVersion(files: Record<string, string>): string {
+  const hash = createHash("sha256");
+  for (const name of Object.keys(files).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+    hash.update(name);
+    hash.update("\0");
+    hash.update(files[name] as string);
+    hash.update("\0");
+  }
+  return hash.digest("hex");
+}
+
+describe("loadSystemSkills: the shipped folder", () => {
+  it("loads about-ocw as listed and onboarding as internal", async () => {
+    const skills = await loadSystemSkills({ maxFileBytes: DEFAULT_SKILL_FILE_BYTES });
+    const listed = skills.listed();
+    expect(listed.map((s) => s.name)).toEqual(["about-ocw"]);
+    expect(listed[0]?.description.length).toBeGreaterThan(0);
+    expect(listed[0]?.version).toMatch(/^[0-9a-f]{64}$/);
+
+    const onboarding = skills.internal("onboarding");
+    expect(onboarding?.name).toBe("onboarding");
+    expect(onboarding?.text.startsWith("---\nname: onboarding\n")).toBe(true);
+    expect(onboarding?.version).toMatch(/^[0-9a-f]{64}$/);
+    expect(skills.internal("about-ocw")).toBeNull();
+    expect(skills.internal("nope")).toBeNull();
+  });
+
+  it("read('onboarding') is refused (internal) and internal('onboarding') returns it", async () => {
+    const skills = await loadSystemSkills({ maxFileBytes: DEFAULT_SKILL_FILE_BYTES });
+    expect(skills.read("onboarding")).toEqual({ ok: false, code: "skill_not_found" });
+    expect(skills.read("onboarding", "SKILL.md")).toEqual({ ok: false, code: "skill_not_found" });
+    expect(skills.read("nope")).toEqual({ ok: false, code: "skill_not_found" });
+    expect(skills.read("__proto__")).toEqual({ ok: false, code: "skill_not_found" });
+    expect(skills.internal("onboarding")).not.toBeNull();
+  });
+
+  it("read('about-ocw', '../x') and read('about-ocw', 'missing.md') are refused", async () => {
+    const skills = await loadSystemSkills({ maxFileBytes: DEFAULT_SKILL_FILE_BYTES });
+    for (const file of [
+      "../x",
+      "missing.md",
+      "/etc/passwd",
+      "SKILL.md/",
+      "where-to-find.MD",
+      "skill.md",
+      "../onboarding/SKILL.md",
+      "",
+    ]) {
+      expect(skills.read("about-ocw", file), file).toEqual({ ok: false, code: "skill_not_found" });
+    }
+
+    const main = skills.read("about-ocw");
+    expect(main.ok).toBe(true);
+    if (!main.ok) return;
+    expect(main.name).toBe("about-ocw");
+    expect(main.file).toBe("SKILL.md");
+    expect(main.files).toEqual(["SKILL.md", "where-to-find.md"]);
+    expect(main.text.startsWith("---\nname: about-ocw\n")).toBe(true);
+    expect(main.version).toBe(skills.listed()[0]?.version);
+
+    const map = skills.read("about-ocw", "where-to-find.md");
+    expect(map.ok).toBe(true);
+    if (!map.ok) return;
+    expect(map.file).toBe("where-to-find.md");
+    expect(map.text.length).toBeGreaterThan(0);
+    expect(map.version).toBe(main.version);
+  });
+
+  it("the returned set is frozen", async () => {
+    const skills = await loadSystemSkills({ maxFileBytes: DEFAULT_SKILL_FILE_BYTES });
+    expect(Object.isFrozen(skills)).toBe(true);
+    const main = skills.read("about-ocw");
+    if (!main.ok) throw new Error("about-ocw must be readable");
+    expect(Object.isFrozen(main.files)).toBe(true);
+  });
+});
+
+describe("loadSystemSkills: limits", () => {
+  it("a file over the maxFileBytes argument fails the load", async () => {
+    const secret = "TOP-SECRET-CONTENT-0123456789-abcdefghij"; // 40 bytes
+    const small = "---\nname: mine\ndescription: d\n---\n"; // 34 bytes: SKILL.md itself fits the 40-byte cap
+    expect(Buffer.byteLength(small)).toBeLessThanOrEqual(40);
+    expect(Buffer.byteLength(`${secret}x`)).toBe(41);
+    const over = await skillsDir({ mine: { "SKILL.md": small, "extra.md": `${secret}x` } });
+    const error = await load(over, 40).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message).toContain("system skill mine");
+    expect(message).toContain("extra.md");
+    expect(message).not.toContain("TOP-SECRET");
+
+    const exact = await skillsDir({ mine: { "SKILL.md": small, "extra.md": secret } });
+    expect(Buffer.byteLength(secret)).toBe(40);
+    const skills = await load(exact, 40);
+    expect(skills.listed().map((s) => s.name)).toEqual(["mine"]);
+  });
+
+  it("SKILL.md itself is capped too", async () => {
+    const dir = await skillsDir({ mine: { "SKILL.md": skillMd("mine", "x".repeat(60)) } });
+    await expect(load(dir, 40)).rejects.toThrow(/system skill mine: .*SKILL\.md/);
+  });
+
+  it("more than 20 files fail the load", async () => {
+    const files: Record<string, string> = { "SKILL.md": skillMd("mine") };
+    for (let i = 0; i < 20; i++) files[`f${i}.md`] = "x";
+    const dir = await skillsDir({ mine: files });
+    await expect(load(dir)).rejects.toThrow(/^system skill mine: /);
+
+    delete files["f19.md"];
+    const ok = await skillsDir({ mine: files });
+    const skills = await load(ok);
+    const read = skills.read("mine");
+    expect(read.ok && read.files.length).toBe(20);
+  });
+});
+
+describe("loadSystemSkills: a broken skill fails the load", () => {
+  it("a SKILL.md without name or with a name unlike its folder fails", async () => {
+    const cases: [string, string, Record<string, string>][] = [
+      ["no frontmatter", "mine", { "SKILL.md": "# mine\nno frontmatter\n" }],
+      ["no closing line", "mine", { "SKILL.md": "---\nname: mine\ndescription: d\n# mine\n" }],
+      ["missing name", "mine", { "SKILL.md": "---\ndescription: d\n---\n" }],
+      ["missing description", "mine", { "SKILL.md": "---\nname: mine\n---\n" }],
+      ["name unlike folder", "mine", { "SKILL.md": skillMd("other") }],
+      ["unknown key", "mine", { "SKILL.md": skillMd("mine", "d", "tools: x\n") }],
+      ["duplicate key", "mine", { "SKILL.md": skillMd("mine", "d", "name: mine\n") }],
+      ["bad version", "mine", { "SKILL.md": skillMd("mine", "d", "version: one\n") }],
+      ["empty description", "mine", { "SKILL.md": "---\nname: mine\ndescription: \n---\n" }],
+      ["long description", "mine", { "SKILL.md": skillMd("mine", "x".repeat(301)) }],
+      ["not a key line", "mine", { "SKILL.md": "---\nname: mine\ndescription: d\njust text\n---\n" }],
+      ["folder name About", "About", { "SKILL.md": skillMd("About") }],
+      ["folder name with a dot", "my.skill", { "SKILL.md": skillMd("my.skill") }],
+      ["no SKILL.md", "mine", { "README.md": "x" }],
+      ["a non-.md file", "mine", { "SKILL.md": skillMd("mine"), "run.sh": "echo" }],
+      ["a hidden file", "mine", { "SKILL.md": skillMd("mine"), ".hidden.md": "x" }],
+      ["a lowercase skill.md only", "mine", { "skill.md": skillMd("mine") }],
+    ];
+    for (const [label, folder, files] of cases) {
+      const dir = await skillsDir({ [folder]: files });
+      const error = await load(dir).catch((e: unknown) => e);
+      expect(error, label).toBeInstanceOf(Error);
+      expect((error as Error).message, label).toMatch(
+        new RegExp(`^system skill ${folder.replace(".", "\\.")}: `),
+      );
+    }
+  });
+
+  it("exactly 300 characters of description and a version pass", async () => {
+    const dir = await skillsDir({
+      mine: { "SKILL.md": skillMd("mine", "x".repeat(300), "version: 1.2.3\n") },
+    });
+    const skills = await load(dir);
+    expect(skills.listed()[0]?.description).toBe("x".repeat(300));
+  });
+
+  it("a subfolder inside a skill fails", async () => {
+    const dir = await skillsDir({ mine: { "SKILL.md": skillMd("mine") } });
+    await mkdir(path.join(dir, "mine", "nested"));
+    await expect(load(dir)).rejects.toThrow(/^system skill mine: /);
+  });
+
+  it("a stray file at the top fails", async () => {
+    const dir = await skillsDir({ mine: { "SKILL.md": skillMd("mine") }, "notes.md": "x" });
+    await expect(load(dir)).rejects.toThrow(/^system skill notes\.md: /);
+  });
+
+  it("invalid UTF-8 fails", async () => {
+    const dir = await skillsDir({
+      mine: { "SKILL.md": skillMd("mine"), "bad.md": new Uint8Array([0x68, 0x69, 0xff, 0xfe]) },
+    });
+    await expect(load(dir)).rejects.toThrow(/^system skill mine: .*bad\.md/);
+  });
+});
+
+describe("loadSystemSkills: versions", () => {
+  it("version is the sha256 of the skill's files in name order", async () => {
+    const files = { "SKILL.md": skillMd("mine"), "b.md": "bee\n", "a.md": "ay\n" };
+    const reversed = { "a.md": "ay\n", "b.md": "bee\n", "SKILL.md": skillMd("mine") };
+    const one = await load(await skillsDir({ mine: files }));
+    const two = await load(await skillsDir({ mine: reversed }));
+    const version = one.listed()[0]?.version;
+    expect(version).toMatch(/^[0-9a-f]{64}$/);
+    expect(two.listed()[0]?.version).toBe(version);
+    expect(version).toBe(expectedVersion(files));
+
+    const changed = await load(await skillsDir({ mine: { ...files, "b.md": "bee!" } }));
+    expect(changed.listed()[0]?.version).not.toBe(version);
+
+    const read = one.read("mine", "a.md");
+    expect(read.ok && read.files).toEqual(["SKILL.md", "a.md", "b.md"]);
+    expect(read.ok && read.text).toBe("ay\n");
+  });
+
+  it("listed skills are sorted by name and internal ones are left out", async () => {
+    const dir = await skillsDir({
+      zeta: { "SKILL.md": skillMd("zeta") },
+      onboarding: { "SKILL.md": skillMd("onboarding", "Internal.") },
+      alpha: { "SKILL.md": skillMd("alpha") },
+    });
+    const skills = await load(dir);
+    expect(skills.listed().map((s) => s.name)).toEqual(["alpha", "zeta"]);
+    expect(skills.internal("onboarding")?.text).toBe(skillMd("onboarding", "Internal."));
+    expect(skills.read("onboarding")).toEqual({ ok: false, code: "skill_not_found" });
+  });
+});
+
+describe("systemSkills()", () => {
+  it("systemSkills() loads once", async () => {
+    const first = systemSkills();
+    const second = systemSkills();
+    expect(second).toBe(first);
+    const skills = await first;
+    expect(skills.listed().map((s) => s.name)).toEqual(["about-ocw"]);
+    expect(skills.internal("onboarding")).not.toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------- Task 2: the shipped content
+
+const SHIPPED = fileURLToPath(new URL("./system/", import.meta.url));
+
+/** Tools the skills may name: today's built-ins plus the three this phase adds (plan 01 joins them to BUILTIN_TOOLS). */
+const KNOWN_TOOLS = new Set<string>([
+  ...Object.values(BUILTIN_TOOLS),
+  "ocw_profile_propose",
+  "ocw_skill_read",
+  "ocw_connector_find",
+]);
+
+/** First path segments the shared chat Markdown keeps as in-app links (D-48). */
+const APP_SEGMENTS = [
+  "agent",
+  "approvals",
+  "bots",
+  "chat",
+  "memory",
+  "search",
+  "settings",
+  "teams",
+  "work-zone",
+];
+
+async function shipped(): Promise<Map<string, string>> {
+  const files = new Map<string, string>();
+  for (const skill of await readdir(SHIPPED)) {
+    for (const file of await readdir(path.join(SHIPPED, skill))) {
+      files.set(`${skill}/${file}`, await readFile(path.join(SHIPPED, skill, file), "utf8"));
+    }
+  }
+  return files;
+}
+
+const text = async (key: string): Promise<string> => {
+  const value = (await shipped()).get(key);
+  if (value === undefined) throw new Error(`missing shipped file ${key}`);
+  return value;
+};
+
+/** Root-relative paths: whole code spans and Markdown link targets that start with a single `/`. */
+function rootPaths(markdown: string): string[] {
+  const found: string[] = [];
+  for (const m of markdown.matchAll(/`([^`\n]+)`/g)) {
+    const span = m[1] as string;
+    if (span.startsWith("/") && !span.startsWith("//")) found.push(span);
+  }
+  for (const m of markdown.matchAll(/\]\(([^)\s]*)\)/g)) found.push(m[1] as string);
+  return found;
+}
+
+/** The body of a `## heading` section, up to the next `## ` heading. */
+function section(markdown: string, heading: string): string {
+  const start = markdown.indexOf(`\n## ${heading}\n`);
+  if (start === -1) return "";
+  const rest = markdown.slice(start + heading.length + 5);
+  const end = rest.indexOf("\n## ");
+  return end === -1 ? rest : rest.slice(0, end);
+}
+
+describe("shipped skill content (D-05, D-10, D-23, D-24)", () => {
+  it("every shipped file is within the cap and about-ocw's description is one sentence", async () => {
+    const files = await shipped();
+    expect([...files.keys()].sort()).toEqual([
+      "about-ocw/SKILL.md",
+      "about-ocw/where-to-find.md",
+      "onboarding/SKILL.md",
+    ]);
+    for (const [key, value] of files) {
+      expect(Buffer.byteLength(value), key).toBeLessThanOrEqual(DEFAULT_SKILL_FILE_BYTES);
+    }
+    const skills = await loadSystemSkills({ maxFileBytes: DEFAULT_SKILL_FILE_BYTES });
+    const description = skills.listed()[0]?.description ?? "";
+    expect(description.length).toBeGreaterThan(20);
+    expect(description.length).toBeLessThanOrEqual(300);
+    expect(description).toMatch(/^[A-Z][^\n]*\.$/);
+    expect(description.slice(0, -1)).not.toMatch(/[.!?](\s|$)/);
+  });
+
+  it("every root-relative path in about-ocw is in backticks or a Markdown link and starts with an app segment", async () => {
+    const files = await shipped();
+    for (const key of ["about-ocw/SKILL.md", "about-ocw/where-to-find.md"]) {
+      const markdown = files.get(key) as string;
+      const paths = rootPaths(markdown);
+      expect(paths.length, key).toBeGreaterThan(5);
+      for (const p of paths) {
+        expect(p, `${key}: ${p}`).toMatch(/^\/[^/]/);
+        expect(p, `${key}: ${p}`).not.toMatch(/\s/);
+        const segments = p.split(/[?#]/)[0]?.split("/").slice(1) ?? [];
+        expect(APP_SEGMENTS, `${key}: ${p}`).toContain(segments[0]);
+        for (const segment of segments) {
+          expect(segment, `${key}: ${p}`).not.toBe("");
+          if (/[<>{}‹›]/.test(segment)) expect(segment, `${key}: ${p}`).toBe("<agent-id>");
+        }
+      }
+    }
+    for (const [key, markdown] of files) {
+      expect(markdown, key).not.toMatch(/https?:\/\/|file:|mailto:/i);
+      expect(markdown, key).not.toMatch(/\/Users\/|\/home\/|[A-Za-z]:\\/);
+      for (const m of markdown.matchAll(/\]\(([^)]*)\)/g)) expect(m[1], key).toMatch(/^\/[^/]/);
+      // Chat commands are written in plain quotes, never as code, so no check mistakes them for pages.
+      expect(markdown, key).not.toMatch(/`\/(profile|perfil|import|importar)`/);
+    }
+  });
+
+  it("about-ocw names the Import page and the connector pages", async () => {
+    const about = await text("about-ocw/SKILL.md");
+    for (const p of [
+      "/agent/<agent-id>/import",
+      "/settings/connections",
+      "/settings/keychain",
+      "/settings/mcp-servers",
+    ]) {
+      expect(about, p).toContain(`\`${p}\``);
+    }
+    for (const heading of [
+      "What OCW is",
+      "The Agent section",
+      "Memory",
+      "Automations and reminders",
+      "Connectors",
+      "Work Zone",
+      "Sandbox and browser",
+      "Teams",
+      "What you cannot do",
+    ]) {
+      expect(section(about, heading), heading).not.toBe("");
+    }
+    expect(about).toContain("ocw_skill_read");
+    expect(about).toContain("where-to-find.md");
+
+    const map = await text("about-ocw/where-to-find.md");
+    const rows = map
+      .split("\n")
+      .filter((line) => line.startsWith("|"))
+      .slice(2);
+    expect(map).toMatch(/\| If someone wants to… \| Send them to \|/);
+    expect(rows.length).toBeGreaterThanOrEqual(15);
+    for (const row of rows) expect(row.split("|").length, row).toBe(4);
+  });
+
+  it("the onboarding skill names ocw_profile_propose, ocw_ask, ocw_automation_propose, ocw_reminder_create and ocw_connector_find", async () => {
+    const onboarding = await text("onboarding/SKILL.md");
+    for (const tool of [
+      "ocw_profile_propose",
+      "ocw_ask",
+      "ocw_automation_propose",
+      "ocw_reminder_create",
+      "ocw_connector_find",
+    ]) {
+      expect(onboarding, tool).toContain(`\`${tool}\``);
+    }
+    expect(onboarding).toContain("person_context");
+    expect(onboarding).toContain("importPath");
+    expect(onboarding).toContain("at most six");
+    expect(onboarding).toContain("one at a time");
+
+    let at = -1;
+    for (const heading of [
+      "Who you are",
+      "What you do",
+      "Tools you use",
+      "How to talk to you",
+      "What I may do on my own",
+      "What I always ask first",
+      "Goals",
+    ]) {
+      const next = onboarding.indexOf(heading, at + 1);
+      expect(next, heading).toBeGreaterThan(at);
+      at = next;
+    }
+
+    const never = section(onboarding, "Never ask");
+    for (const word of ["health", "pay", "documents", "passwords"]) expect(never, word).toContain(word);
+  });
+
+  it("every ocw_ token in the shipped skills is a full, known tool name", async () => {
+    const files = await shipped();
+    for (const [key, markdown] of files) {
+      for (const m of markdown.matchAll(/ocw_[A-Za-z0-9_]*\*?/g)) {
+        const token = m[0];
+        expect(token, `${key}: ${token}`).toMatch(/^ocw_[a-z]+(_[a-z]+)*$/);
+        expect(KNOWN_TOOLS.has(token), `${key}: ${token}`).toBe(true);
+      }
+    }
+  });
+});
