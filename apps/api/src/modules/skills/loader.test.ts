@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { BUILTIN_TOOLS } from "@ocw/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { systemSkills } from "./index";
 import { DEFAULT_SKILL_FILE_BYTES, loadSystemSkills } from "./loader";
@@ -258,5 +260,194 @@ describe("systemSkills()", () => {
     const skills = await first;
     expect(skills.listed().map((s) => s.name)).toEqual(["about-ocw"]);
     expect(skills.internal("onboarding")).not.toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------- Task 2: the shipped content
+
+const SHIPPED = fileURLToPath(new URL("./system/", import.meta.url));
+
+/** Tools the skills may name: today's built-ins plus the three this phase adds (plan 01 joins them to BUILTIN_TOOLS). */
+const KNOWN_TOOLS = new Set<string>([
+  ...Object.values(BUILTIN_TOOLS),
+  "ocw_profile_propose",
+  "ocw_skill_read",
+  "ocw_connector_find",
+]);
+
+/** First path segments the shared chat Markdown keeps as in-app links (D-48). */
+const APP_SEGMENTS = [
+  "agent",
+  "approvals",
+  "bots",
+  "chat",
+  "memory",
+  "search",
+  "settings",
+  "teams",
+  "work-zone",
+];
+
+async function shipped(): Promise<Map<string, string>> {
+  const files = new Map<string, string>();
+  for (const skill of await readdir(SHIPPED)) {
+    for (const file of await readdir(path.join(SHIPPED, skill))) {
+      files.set(`${skill}/${file}`, await readFile(path.join(SHIPPED, skill, file), "utf8"));
+    }
+  }
+  return files;
+}
+
+const text = async (key: string): Promise<string> => {
+  const value = (await shipped()).get(key);
+  if (value === undefined) throw new Error(`missing shipped file ${key}`);
+  return value;
+};
+
+/** Root-relative paths: whole code spans and Markdown link targets that start with a single `/`. */
+function rootPaths(markdown: string): string[] {
+  const found: string[] = [];
+  for (const m of markdown.matchAll(/`([^`\n]+)`/g)) {
+    const span = m[1] as string;
+    if (span.startsWith("/") && !span.startsWith("//")) found.push(span);
+  }
+  for (const m of markdown.matchAll(/\]\(([^)\s]*)\)/g)) found.push(m[1] as string);
+  return found;
+}
+
+/** The body of a `## heading` section, up to the next `## ` heading. */
+function section(markdown: string, heading: string): string {
+  const start = markdown.indexOf(`\n## ${heading}\n`);
+  if (start === -1) return "";
+  const rest = markdown.slice(start + heading.length + 5);
+  const end = rest.indexOf("\n## ");
+  return end === -1 ? rest : rest.slice(0, end);
+}
+
+describe("shipped skill content (D-05, D-10, D-23, D-24)", () => {
+  it("every shipped file is within the cap and about-ocw's description is one sentence", async () => {
+    const files = await shipped();
+    expect([...files.keys()].sort()).toEqual([
+      "about-ocw/SKILL.md",
+      "about-ocw/where-to-find.md",
+      "onboarding/SKILL.md",
+    ]);
+    for (const [key, value] of files) {
+      expect(Buffer.byteLength(value), key).toBeLessThanOrEqual(DEFAULT_SKILL_FILE_BYTES);
+    }
+    const skills = await loadSystemSkills({ maxFileBytes: DEFAULT_SKILL_FILE_BYTES });
+    const description = skills.listed()[0]?.description ?? "";
+    expect(description.length).toBeGreaterThan(20);
+    expect(description.length).toBeLessThanOrEqual(300);
+    expect(description).toMatch(/^[A-Z][^\n]*\.$/);
+    expect(description.slice(0, -1)).not.toMatch(/[.!?](\s|$)/);
+  });
+
+  it("every root-relative path in about-ocw is in backticks or a Markdown link and starts with an app segment", async () => {
+    const files = await shipped();
+    for (const key of ["about-ocw/SKILL.md", "about-ocw/where-to-find.md"]) {
+      const markdown = files.get(key) as string;
+      const paths = rootPaths(markdown);
+      expect(paths.length, key).toBeGreaterThan(5);
+      for (const p of paths) {
+        expect(p, `${key}: ${p}`).toMatch(/^\/[^/]/);
+        expect(p, `${key}: ${p}`).not.toMatch(/\s/);
+        const segments = p.split(/[?#]/)[0]?.split("/").slice(1) ?? [];
+        expect(APP_SEGMENTS, `${key}: ${p}`).toContain(segments[0]);
+        for (const segment of segments) {
+          expect(segment, `${key}: ${p}`).not.toBe("");
+          if (/[<>{}‹›]/.test(segment)) expect(segment, `${key}: ${p}`).toBe("<agent-id>");
+        }
+      }
+    }
+    for (const [key, markdown] of files) {
+      expect(markdown, key).not.toMatch(/https?:\/\/|file:|mailto:/i);
+      expect(markdown, key).not.toMatch(/\/Users\/|\/home\/|[A-Za-z]:\\/);
+      for (const m of markdown.matchAll(/\]\(([^)]*)\)/g)) expect(m[1], key).toMatch(/^\/[^/]/);
+      // Chat commands are written in plain quotes, never as code, so no check mistakes them for pages.
+      expect(markdown, key).not.toMatch(/`\/(profile|perfil|import|importar)`/);
+    }
+  });
+
+  it("about-ocw names the Import page and the connector pages", async () => {
+    const about = await text("about-ocw/SKILL.md");
+    for (const p of [
+      "/agent/<agent-id>/import",
+      "/settings/connections",
+      "/settings/keychain",
+      "/settings/mcp-servers",
+    ]) {
+      expect(about, p).toContain(`\`${p}\``);
+    }
+    for (const heading of [
+      "What OCW is",
+      "The Agent section",
+      "Memory",
+      "Automations and reminders",
+      "Connectors",
+      "Work Zone",
+      "Sandbox and browser",
+      "Teams",
+      "What you cannot do",
+    ]) {
+      expect(section(about, heading), heading).not.toBe("");
+    }
+    expect(about).toContain("ocw_skill_read");
+    expect(about).toContain("where-to-find.md");
+
+    const map = await text("about-ocw/where-to-find.md");
+    const rows = map
+      .split("\n")
+      .filter((line) => line.startsWith("|"))
+      .slice(2);
+    expect(map).toMatch(/\| If someone wants to… \| Send them to \|/);
+    expect(rows.length).toBeGreaterThanOrEqual(15);
+    for (const row of rows) expect(row.split("|").length, row).toBe(4);
+  });
+
+  it("the onboarding skill names ocw_profile_propose, ocw_ask, ocw_automation_propose, ocw_reminder_create and ocw_connector_find", async () => {
+    const onboarding = await text("onboarding/SKILL.md");
+    for (const tool of [
+      "ocw_profile_propose",
+      "ocw_ask",
+      "ocw_automation_propose",
+      "ocw_reminder_create",
+      "ocw_connector_find",
+    ]) {
+      expect(onboarding, tool).toContain(`\`${tool}\``);
+    }
+    expect(onboarding).toContain("person_context");
+    expect(onboarding).toContain("importPath");
+    expect(onboarding).toContain("at most six");
+    expect(onboarding).toContain("one at a time");
+
+    let at = -1;
+    for (const heading of [
+      "Who you are",
+      "What you do",
+      "Tools you use",
+      "How to talk to you",
+      "What I may do on my own",
+      "What I always ask first",
+      "Goals",
+    ]) {
+      const next = onboarding.indexOf(heading, at + 1);
+      expect(next, heading).toBeGreaterThan(at);
+      at = next;
+    }
+
+    const never = section(onboarding, "Never ask");
+    for (const word of ["health", "pay", "documents", "passwords"]) expect(never, word).toContain(word);
+  });
+
+  it("every ocw_ token in the shipped skills is a full, known tool name", async () => {
+    const files = await shipped();
+    for (const [key, markdown] of files) {
+      for (const m of markdown.matchAll(/ocw_[A-Za-z0-9_]*\*?/g)) {
+        const token = m[0];
+        expect(token, `${key}: ${token}`).toMatch(/^ocw_[a-z]+(_[a-z]+)*$/);
+        expect(KNOWN_TOOLS.has(token), `${key}: ${token}`).toBe(true);
+      }
+    }
   });
 });
