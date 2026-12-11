@@ -1,4 +1,4 @@
-import { crc32, deflateRawSync } from "node:zlib";
+import { constants, crc32, deflateRawSync } from "node:zlib";
 
 /**
  * 07.26 (D-14, D-15): synthetic export archives for the assistant import's bounded reader. Test helper only, never
@@ -11,6 +11,7 @@ const LOCAL = 0x04034b50;
 const CENTRAL = 0x02014b50;
 const END = 0x06054b50;
 const ZIP64_LOCATOR = 0x07064b50;
+const MIB = 1024 * 1024;
 /** General-purpose flag bit 11: the entry name is UTF-8. */
 const UTF8_NAMES = 0x800;
 
@@ -285,3 +286,68 @@ export function chatgptExportEntries(spec: ChatgptExportSpec): FixtureEntry[] {
 export function chatgptExportZip(spec: ChatgptExportSpec): Uint8Array {
   return zipOf(chatgptExportEntries(spec));
 }
+
+/**
+ * A raw deflate stream of `bytes` copies of `fill`, made in 1 MiB steps so this process never holds the inflated
+ * data: every step is the same sync-flushed block run (fresh window, no back-reference across steps), then one empty
+ * final block. Returns the stream and the crc32 of the inflated bytes.
+ */
+function repeatedDeflate(bytes: number, fill: number): { compressed: Buffer; crc: number } {
+  const chunk = Buffer.alloc(MIB, fill);
+  const step = deflateRawSync(chunk, { level: 9, finishFlush: constants.Z_SYNC_FLUSH });
+  const parts: Buffer[] = [];
+  let crc = 0;
+  for (let left = bytes; left > 0; left -= MIB) {
+    if (left >= MIB) {
+      parts.push(step);
+      crc = crc32(chunk, crc);
+    } else {
+      const tail = chunk.subarray(0, left);
+      parts.push(deflateRawSync(tail, { level: 9, finishFlush: constants.Z_SYNC_FLUSH }));
+      crc = crc32(tail, crc);
+    }
+  }
+  parts.push(deflateRawSync(Buffer.alloc(0)));
+  return { compressed: Buffer.concat(parts), crc };
+}
+
+/** A deflated entry of `bytes` zeros with honest headers (declared size and crc32 tell the truth). */
+export function zerosEntry(name: string, bytes: number): FixtureEntry {
+  const { compressed, crc } = repeatedDeflate(bytes, 0);
+  return { name, compressed, crc, declaredSize: bytes };
+}
+
+/**
+ * A ChatGPT-shaped ZIP whose `name` entry declares 1 KiB in both headers but inflates to `inflatedBytes` spaces
+ * (only inflating shows the truth).
+ */
+export async function lyingBombZip(name: string, inflatedBytes: number): Promise<Uint8Array> {
+  const { compressed } = repeatedDeflate(inflatedBytes, 0x20);
+  return zipOf([
+    { name, compressed, crc: 0, declaredSize: 1024 },
+    { name: "user.json", data: "{}" },
+    { name: "chat.html", data: "<html></html>" },
+  ]);
+}
+
+/** A ZIP of `count` entries: the `base` entries, then empty files up to `count`. */
+export function manyEntriesZip(count: number, base: readonly FixtureEntry[] = []): Uint8Array {
+  const fill = Array.from(
+    { length: Math.max(0, count - base.length) },
+    (_, i): FixtureEntry => ({ name: `empty-${String(i).padStart(5, "0")}.txt` }),
+  );
+  return zipOf([...base, ...fill]);
+}
+
+/** An OLE/CFB container's first bytes (a legacy Office file or a password-protected one): not a ZIP. */
+export const CFB_BYTES: Uint8Array = new Uint8Array([
+  0xd0,
+  0xcf,
+  0x11,
+  0xe0,
+  0xa1,
+  0xb1,
+  0x1a,
+  0xe1,
+  ...new Array<number>(504).fill(0),
+]);
