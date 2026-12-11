@@ -70,6 +70,19 @@ async function resetLimits(): Promise<void> {
   if (keys.length > 0) await redis().del(keys);
 }
 
+/**
+ * Test reset between groups: every pending proposal is closed (and its open request), so Ana's earlier cases never hold
+ * her under the 5-pending cap (D-27, plan 29). Runs in each group's `beforeAll`, never between the steps of one group.
+ */
+async function clearPending(): Promise<void> {
+  await s.su.query(
+    "update app.connector_proposals set status = 'withdrawn', decided_at = now() where status = 'pending'",
+  );
+  await s.su.query(
+    "update app.approval_requests set status = 'failed', result_code = 'proposal_withdrawn' where kind = 'connector.add' and status = 'pending'",
+  );
+}
+
 /** A fresh proposal path on the open fake (one pending proposal per URL). */
 const openUrl = (path = "/mcp") => `${openBase}${path}`;
 
@@ -269,6 +282,8 @@ describe("Ana proposes, Sam tests and approves (tracer)", () => {
 });
 
 describe("discovery hints", () => {
+  beforeAll(clearPending);
+
   it("an OAuth-protected server is `oauth` with its authorization server's host", async () => {
     const p = await anaProposes(`${s.fakeBase}/mcp-oauth/mcp`);
     expect((await proposalRow(p.id))?.auth_hint).toEqual({ kind: "oauth", host: "fake-mcp" });
@@ -289,6 +304,8 @@ describe("discovery hints", () => {
 });
 
 describe("no approval without a fresh test", () => {
+  beforeAll(clearPending);
+
   it("the generic decision fails test_required and creates nothing; an unknown test id is stale", async () => {
     const url = openUrl("/no-test/mcp");
     const p = await anaProposes(url);
@@ -339,6 +356,8 @@ describe("no approval without a fresh test", () => {
 });
 
 describe("isolation", () => {
+  beforeAll(clearPending);
+
   it("Mia reads 404 and is refused the test and the approval; Leo sees nothing", async () => {
     const p = await anaProposes(openUrl(`/isolation-${randomUUID().slice(0, 8)}/mcp`));
     await fails(mia.request("GET", `/api/v1/connector-proposals/${p.id}`), 404, "proposal_not_found");
@@ -378,6 +397,8 @@ async function asApp<T extends Json>(
 }
 
 describe("the admin lens is resolver-gated", () => {
+  beforeAll(clearPending);
+
   it("Sam reads the admin view only while the resolver allows him mcp.manage", async () => {
     const p = await anaProposes(openUrl("/lens/mcp"), "For the finance team.");
     const view = await ok(sam.request("GET", `/api/v1/connector-proposals/${p.id}`));
@@ -437,6 +458,8 @@ describe("the admin lens is resolver-gated", () => {
 });
 
 describe("test headers leave no trace", () => {
+  beforeAll(clearPending);
+
   const CANARY = "CANARY-HDR-7f3a";
   const headers = [{ name: "X-Test-Key", value: CANARY }];
 

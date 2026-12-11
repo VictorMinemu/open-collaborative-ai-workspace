@@ -7,12 +7,13 @@ import {
   EventTypes,
   normalizeConnectorUrl,
   PROPOSAL_SENTENCES,
+  type ProposalRefusalCode,
 } from "@ocw/contracts";
-import { agents, approvalRequests, connectorProposals, type Tx, tenantOf } from "@ocw/db";
-import { and, eq, sql } from "drizzle-orm";
+import { agents, approvalRequests, connectorProposals, mcpServers, type Tx, tenantOf } from "@ocw/db";
+import { and, count, eq, gt, isNotNull, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { egressFor } from "../../lib/egress";
-import { badRequest } from "../../lib/errors";
+import { badRequest, conflict, HttpError } from "../../lib/errors";
 import { createNoticeWriter } from "../../lib/notices";
 import type { ApprovalService } from "../approval";
 import { checkMcpUrl, isMemberProposableUrl } from "../mcp";
@@ -123,12 +124,57 @@ export interface CreateProposalInput {
   agentId?: string | undefined;
 }
 
+/** A refusal of a proposal (409) with its fixed sentence (UI-SPEC § 6.4, § 7.1). */
+const refused = (code: ProposalRefusalCode, details?: unknown) =>
+  details === undefined
+    ? conflict(PROPOSAL_SENTENCES[code], code)
+    : new HttpError(409, code, PROPOSAL_SENTENCES[code], details);
+
+/** The partial unique index that keeps one pending proposal per organization × URL key (plan 04). */
+const PENDING_URL_INDEX = "connector_proposals_pending_url_uq";
+
+/** The name of the constraint a Postgres unique violation (direct or wrapped by Drizzle) reports, else null. */
+function uniqueViolationOn(err: unknown): string | null {
+  let e: unknown = err;
+  for (let i = 0; i < 4 && e && typeof e === "object"; i++) {
+    const pg = e as { code?: unknown; constraint?: unknown; cause?: unknown };
+    if (pg.code === "23505") return typeof pg.constraint === "string" ? pg.constraint : "";
+    e = pg.cause;
+  }
+  return null;
+}
+
 /**
- * A member's proposal (D-27, D-51), in the caller's tenant transaction: the URL must pass `checkMcpUrl` and
- * `isMemberProposableUrl` (400 `url_not_allowed`). Inserts the row as the proposer (`url_key` normalised, expiring in
- * 30 days), requests the `connector.add` approval for the proposer (never an agent: a bot deletion never closes a
- * member's proposal), enqueues the discovery, audits `connector.proposed { proposalId }`, leaves one notice per
- * `mcp.manage` holder (the proposer excepted) and announces the change on the proposer's stream.
+ * The catalog server a proposal would duplicate (D-27): the first of the organization's MCP servers whose URL has the
+ * same normalised key. A tenant read of the catalog (every member reads it), compared in memory with the contract's key.
+ */
+async function catalogServerWithKey(tx: Tx, urlKey: string): Promise<{ id: string; name: string } | null> {
+  const servers = await tx
+    .select({ id: mcpServers.id, name: mcpServers.name, url: mcpServers.url })
+    .from(mcpServers)
+    .where(isNotNull(mcpServers.url));
+  const hit = servers.find((sv) => sv.url !== null && normalizeConnectorUrl(sv.url) === urlKey);
+  return hit ? { id: hit.id, name: hit.name } : null;
+}
+
+/**
+ * A member's proposal (D-27, D-51), in the caller's tenant transaction, checked in this order (each refusal leaves no
+ * row, request, job, audit or notice behind):
+ *
+ * 1. The URL must pass `checkMcpUrl` and `isMemberProposableUrl` (400 `url_not_allowed`).
+ * 2. Nothing the organization already has: a catalog server with the same normalised URL is 409 `already_available`
+ *    with `details: { serverId, name }` (the member's Connect).
+ * 3. Under the organization's proposal advisory lock (keyed by its id, so two concurrent proposals never both
+ *    pass a cap): the proposer's own pending proposals (proposer lens) under 5 (`member_pending_cap`), and the
+ *    organization's pending, unexpired `connector.add` requests under 50 (`org_pending_cap`; a count only, never a row of
+ *    another proposer).
+ * 4. The insert, in a savepoint: the partial unique index on pending URL keys turns a second proposer into
+ *    `already_proposed` without aborting the caller's transaction.
+ *
+ * Then requests the `connector.add` approval for the proposer (never an agent: a bot deletion never closes a member's
+ * proposal), enqueues the discovery and the proposal's expiry (`connector_proposal.expire` at `expires_at`), audits
+ * `connector.proposed { proposalId }`, leaves one notice per `mcp.manage` holder (the proposer excepted) and announces
+ * the change on the proposer's stream.
  */
 export async function createConnectorProposal(
   core: Core,
@@ -149,6 +195,33 @@ export async function createConnectorProposal(
   const { organizationId } = tenantOf(tx);
   const note = input.note?.trim() || null;
 
+  const existing = await catalogServerWithKey(tx, urlKey);
+  if (existing) throw refused("already_available", { serverId: existing.id, name: existing.name });
+
+  // One organization's proposals serialise here: both caps are read under it (T-0726-29-D).
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtext(${`ocw:connector_proposals:${organizationId}`}))`,
+  );
+  const mine = await withProposer(tx, proposer, async () => {
+    const [r] = await tx
+      .select({ n: count() })
+      .from(connectorProposals)
+      .where(and(eq(connectorProposals.proposerUserId, proposer), eq(connectorProposals.status, "pending")));
+    return r?.n ?? 0;
+  });
+  if (mine >= CONNECTOR_PROPOSAL_LIMITS.perMember) throw refused("member_pending_cap");
+  const [org] = await tx
+    .select({ n: count() })
+    .from(approvalRequests)
+    .where(
+      and(
+        eq(approvalRequests.kind, CONNECTOR_ADD),
+        eq(approvalRequests.status, "pending"),
+        gt(approvalRequests.expiresAt, sql`now()`),
+      ),
+    );
+  if ((org?.n ?? 0) >= CONNECTOR_PROPOSAL_LIMITS.perOrg) throw refused("org_pending_cap");
+
   // Stream lock order (07.5-16): every `user:` stream this transaction appends to (the approval's announcement, the
   // notices, the proposer's event), ascending, before the first append.
   const deciders = await proposalDeciders(tx, deps.perms);
@@ -157,25 +230,34 @@ export async function createConnectorProposal(
     [...new Set([...deciders, proposer])].sort().map((id) => `user:${id}`),
   );
 
-  const [row] = await withProposer(tx, proposer, () =>
-    tx
-      .insert(connectorProposals)
-      .values({
-        organizationId,
-        proposerUserId: proposer,
-        url,
-        urlKey,
-        note,
-        source: input.source,
-        registryName: input.registryName ?? null,
-        registryVersion: input.registryVersion ?? null,
-        directoryId: input.directoryId ?? null,
-        conversationId: input.conversationId ?? null,
-        agentId: input.agentId ?? null,
-        expiresAt: sql`now() + make_interval(days => ${CONNECTOR_PROPOSAL_LIMITS.days})`,
-      })
-      .returning(),
-  );
+  let row: ProposalRow | undefined;
+  try {
+    row = await withProposer(tx, proposer, () =>
+      tx.transaction(async (sp) => {
+        const [inserted] = await sp
+          .insert(connectorProposals)
+          .values({
+            organizationId,
+            proposerUserId: proposer,
+            url,
+            urlKey,
+            note,
+            source: input.source,
+            registryName: input.registryName ?? null,
+            registryVersion: input.registryVersion ?? null,
+            directoryId: input.directoryId ?? null,
+            conversationId: input.conversationId ?? null,
+            agentId: input.agentId ?? null,
+            expiresAt: sql`now() + make_interval(days => ${CONNECTOR_PROPOSAL_LIMITS.days})`,
+          })
+          .returning();
+        return inserted;
+      }),
+    );
+  } catch (err) {
+    if (uniqueViolationOn(err) === PENDING_URL_INDEX) throw refused("already_proposed");
+    throw err;
+  }
   if (!row) throw new Error("connector proposal insert returned no row");
 
   const request = await deps.approvals.request(tx, {
@@ -195,6 +277,14 @@ export async function createConnectorProposal(
   if (!stored) throw new Error("connector proposal update returned no row");
 
   await core.jobs.sendInTx(tx, "connector_proposal.discover", { organizationId, proposalId: row.id });
+  // Its expiry, on time (D-27): the queue's payload is empty (a sweep through `app.expire_connector_proposals`), so the
+  // job names nothing; the hourly tick is the backstop.
+  await core.jobs.sendInTx(
+    tx,
+    "connector_proposal.expire",
+    {},
+    { startAfter: new Date(row.expiresAt), singletonKey: row.id },
+  );
   await core.audit.record(tx, {
     action: "connector.proposed",
     resourceType: CONNECTOR_PROPOSAL_RESOURCE,
