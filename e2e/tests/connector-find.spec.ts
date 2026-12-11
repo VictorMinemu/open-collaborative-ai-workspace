@@ -13,7 +13,7 @@ import {
   HOSTILE_DESCRIPTION,
 } from "../../infra/fake-model/fake-mcp-registry.mjs";
 import { type Actor, apiAs, BASE_URL, ensureMember, openAs } from "../support/actors";
-import { send, startCell } from "../support/agent-section";
+import { reviewScreen, screenChecks, send, startCell } from "../support/agent-section";
 import { ANA } from "../support/approvals-notices";
 import { addBot, waitBotReady } from "../support/automations";
 import {
@@ -300,6 +300,10 @@ test("Holded for a member: the Checked by OCW server is selected above five Not 
     for (const record of FAKE_MCP_REGISTRY_RECORDS) expect(answer).not.toContain(record.server.description);
     expect(answer).not.toContain("Holded (official bridge)");
     expect(answer).not.toContain("github.com/erp-bridges");
+
+    // The reviewed screen starts at the card's top: the selected, checked server first, then the expanded matches.
+    await card.evaluate((el) => el.scrollIntoView({ block: "start" }));
+    await reviewScreen(page, "0726-connector-offer", { root: OFFER, touch: OFFER });
   } finally {
     await cell.stop();
     await closeAll(context);
@@ -346,6 +350,8 @@ test("registry-only matches: nothing is selected and the action waits for the pe
     await expect(propose).toBeDisabled();
     await expect(propose).toHaveAttribute("aria-describedby", /.+/u);
 
+    await reviewScreen(page, "0726-connector-offer-unreviewed", { root: OFFER, touch: OFFER });
+
     // The person picks one: only then may it be proposed.
     await rows.first().locator('input[type="radio"]').check();
     await expect(rows.first()).toHaveAttribute("data-selected", "true");
@@ -391,6 +397,14 @@ test("Propose from the card: the address is read-only, the proposal is sent and 
     await expect(dialog.getByTestId("propose-url")).toHaveCount(0);
     const note = "We send every invoice from Holded; Nova could chase the late ones.";
     await dialog.getByTestId("propose-note").fill(note);
+    for (const theme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme: theme });
+      await screenChecks(page, `propose dialog (${theme})`, {
+        root: '[data-testid="propose-dialog"]',
+        touch: '[data-testid="propose-dialog"]',
+      });
+    }
+    await page.emulateMedia({ colorScheme: "light" });
 
     await dialog.getByTestId("propose-send").click();
     await expect(toastWith(page, "Proposal sent to your admins.")).toBeVisible();
@@ -414,6 +428,8 @@ test("Propose from the card: the address is read-only, the proposal is sent and 
     expect(proposals.filter((p) => p.status === "pending")).toEqual([
       expect.objectContaining({ host: HOLDED_MCP_HOST, url: HOLDED_MCP_URL, note, agentId: nova.id }),
     ]);
+
+    await reviewScreen(page, "0726-connector-proposed", { root: OFFER, touch: OFFER });
   } finally {
     await cell.stop();
     await closeAll(context);
@@ -449,11 +465,20 @@ test("an admin gets Add to the organization, which opens the MCP server dialog p
     const add = card.getByTestId("connector-add");
     await expect(add).toHaveText("Add to the organization");
 
+    const mobile = info.project.name === "mobile";
+    if (mobile) await reviewScreen(page, "0726-connector-offer-admin", { root: OFFER, touch: OFFER });
+
     await add.click();
     const dialog = page.getByTestId("mcp-server-dialog");
     await expect(dialog).toBeVisible();
     await expect(dialog.getByTestId("mcp-name")).toHaveValue("Holded");
     await expect(dialog.getByTestId("mcp-url")).toHaveValue(HOLDED_MCP_URL);
+    if (!mobile) {
+      await reviewScreen(page, "0726-connector-offer-admin", {
+        root: '[data-testid="mcp-server-dialog"]',
+        touch: '[data-testid="mcp-server-dialog"]',
+      });
+    }
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(dialog).toBeHidden();
 
@@ -529,6 +554,10 @@ test("the key variant: Add a key opens the keychain dialog prefilled with Nova c
     await expect(dialog.getByTestId(`vault-agent-${nova.id}`)).toBeChecked();
     await expect(dialog.getByTestId("vault-context")).toContainText("Nova");
     await expect(dialog.getByTestId("vault-value")).toHaveValue("");
+    await reviewScreen(page, "0726-connector-key", {
+      root: '[data-testid="vault-item-dialog"]',
+      touch: '[data-testid="vault-item-dialog"]',
+    });
 
     // A fake key, assembled at run time (never a real one, never in the file).
     await dialog.getByTestId("vault-value").fill(["hk", "e2e", randomUUID().replaceAll("-", "")].join("_"));
@@ -582,6 +611,7 @@ test("with Holded in the catalog, an admin asking the team bot gets “Set up Ho
       "Finanzas can use Holded with each person's own account, or with one fixed account you connect for everyone who talks to it.",
     );
     await expect(card.getByTestId("connector-setup-denied")).toHaveCount(0);
+    await reviewScreen(page, "0726-connector-setup-card", { root: SETUP, touch: SETUP });
 
     await card.getByTestId("connector-setup-open").click();
     await expect(page.getByTestId("connector-setup-sheet")).toBeVisible();
