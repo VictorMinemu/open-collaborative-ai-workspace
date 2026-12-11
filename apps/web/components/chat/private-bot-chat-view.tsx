@@ -12,6 +12,7 @@ import {
   type MessageCreatedEvent,
   type MessageDeletedEvent,
   type MessageUpdatedEvent,
+  type OnboardingState,
   type PinUpdatedEvent,
   type ReactionUpdatedEvent,
   type TurnActivityEvent,
@@ -20,9 +21,11 @@ import type { TopicFrame } from "@ocw/realtime-client";
 import { useQueryClient } from "@tanstack/react-query";
 import { Bot, Lock, ShieldCheck, UserX } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useCallback, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { canStopTurn } from "@/components/agent/model";
+import { canStopTurn, importPath } from "@/components/agent/model";
+import { InterviewOffer } from "@/components/agent/onboarding/interview-offer";
+import { InterviewStrip } from "@/components/agent/onboarding/interview-strip";
 import { type LiveActivityRow, useLiveActivity } from "@/components/browser/bot-activity";
 import { EmptyState } from "@/components/common/empty-state";
 import { Button } from "@/components/ui/button";
@@ -47,6 +50,7 @@ import {
   useMessages,
   usePins,
 } from "@/lib/chat-queries";
+import { interviewStripFor, useOnboarding } from "@/lib/onboarding-queries";
 import { parsePermalink, permalinkPath } from "@/lib/permalink";
 import { useMe } from "@/lib/queries";
 import { useTopic } from "@/lib/realtime";
@@ -114,8 +118,15 @@ export interface DirectChatBodyProps {
   readOnly: boolean;
   /** Replaces the composer (the bot is off, the person left). */
   inactiveLine?: ReactNode;
-  /** A line above the composer (an archived agent chat). */
+  /** A line above the composer (an archived agent chat, the interview's strip). */
   composerNote?: ReactNode;
+  /**
+   * The composer's handle when the surface needs it too (the interview strips focus the composer after their act); the
+   * body keeps its own otherwise.
+   */
+  composerApiRef?: RefObject<ComposerApi | null>;
+  /** The slash commands of the owner's chats with a personal agent (07.26 D-11, D-35); absent everywhere else. */
+  commands?: { onImport: () => void };
   canAttach: boolean;
   dropLabel: string;
   candidates?: MentionCandidate[];
@@ -157,6 +168,8 @@ export function DirectChatBody({
   readOnly,
   inactiveLine,
   composerNote,
+  composerApiRef,
+  commands,
   canAttach,
   dropLabel,
   candidates,
@@ -182,7 +195,8 @@ export function DirectChatBody({
     [meQ.data?.user.id, meQ.data?.user.name],
   );
 
-  const composerApi = useRef<ComposerApi | null>(null);
+  const ownComposerApi = useRef<ComposerApi | null>(null);
+  const composerApi = composerApiRef ?? ownComposerApi;
   const filesConfig = useAttachmentsConfig();
   const directory = useOrgDirectory();
   // @handles render as chips here too (04-02 open item), from the same org directory as channels.
@@ -516,6 +530,7 @@ export function DirectChatBody({
                     attachments={canAttach}
                     apiRef={composerApi}
                     onSend={(body, _ids, files) => send(body, files)}
+                    {...(commands ? { commands } : {})}
                     autoFocus={autoFocus}
                     footer={
                       <p className="mt-1.5 hidden px-1 text-[11px] text-muted-foreground md:block">
@@ -632,22 +647,39 @@ function AgentChatIntro({
   );
 }
 
+/** The owner's interview with a personal agent, as the chat around the composer needs it (07.26 D-01, D-60). */
+export interface ChatOnboarding {
+  /** `GET /agents/:id/onboarding`: null for no row the viewer may see (404), undefined while it loads or failed. */
+  state: OnboardingState | null | undefined;
+  /** The conversation this chat is (the running strip shows only in the one the row names). */
+  conversationId: string;
+  /** After a successful act of the strip (the composer takes the focus, UI-SPEC § 1.2). */
+  onSettled?: () => void;
+}
+
 /**
  * What a private bot chat says around its messages (UI-SPEC § 1.3, § 5.4): the intro, the composer's placeholder, the
  * line that replaces the composer when the bot is off, the archived note and whether files and edits are allowed.
  * Without `chat` (the DM route) everything is as it was before the Agent section.
+ *
+ * 07.26 (D-01, D-11, D-35, D-60; UI-SPEC § 1.1–1.3, § 3): with `onboarding`, the interview's offer or running strip goes
+ * in the composer's note slot (after the archived note when both apply), never in the intro; only for a personal agent
+ * that is on, in a DM the system has not archived. `commands` says whether the composer offers the slash menu (the same
+ * agents: a personal agent's chats are only ever its owner's).
  */
 export function privateBotChatParts({
   bot,
   chat,
   variant = "page",
   archived = false,
+  onboarding,
 }: {
   bot: PrivateBot;
   chat?: AgentChatSummary | null | undefined;
   variant?: ChatBodyVariant;
   /** The DM was archived by the system (a bot switched off by an admin): history only. */
   archived?: boolean;
+  onboarding?: ChatOnboarding | undefined;
 }): {
   intro: ReactNode;
   placeholder: string;
@@ -655,9 +687,33 @@ export function privateBotChatParts({
   inactiveLine: ReactNode;
   composerNote: ReactNode;
   canAttach: boolean;
+  commands: boolean;
 } {
   const off = bot.status === "disabled";
   const inSection = !!chat;
+  const ownAgent = bot.scope === "personal" && !off && !archived;
+  const strip =
+    ownAgent && onboarding
+      ? interviewStripFor(onboarding.state, {
+          conversationId: onboarding.conversationId,
+          // The DM route is the agent's first chat (R6).
+          firstChat: !chat || chat.isFirstChat,
+        })
+      : null;
+  const archivedNote = chat?.archived ? (
+    <p className="px-1 pb-1.5 text-muted-foreground text-xs" data-testid="agent-chat-archived-note">
+      This chat is archived. Sending a message brings it back to your list.
+    </p>
+  ) : null;
+  const stripNode = strip ? (
+    <div className="pb-2">
+      {strip === "offer" ? (
+        <InterviewOffer agentId={bot.id} onSettled={onboarding?.onSettled} />
+      ) : (
+        <InterviewStrip agentId={bot.id} onSettled={onboarding?.onSettled} />
+      )}
+    </div>
+  ) : null;
   // The dock shows every agent chat compact; on a page the first chat (the DM) keeps the bot intro (R6).
   const intro =
     chat && (!chat.isFirstChat || variant === "dock") ? (
@@ -677,14 +733,19 @@ export function privateBotChatParts({
       </InactiveLine>
     ) : null,
     // The owner's archive only hides the chat from the list: sending brings it back (D-05), so the composer stays.
-    composerNote: chat?.archived ? (
-      <p className="px-1 pb-1.5 text-muted-foreground text-xs" data-testid="agent-chat-archived-note">
-        This chat is archived. Sending a message brings it back to your list.
-      </p>
-    ) : null,
+    composerNote:
+      archivedNote && stripNode ? (
+        <>
+          {archivedNote}
+          {stripNode}
+        </>
+      ) : (
+        (archivedNote ?? stripNode)
+      ),
     // Since 07.15 bots read attachments through the Agent Channel API (ADR-0037), with the same limits and upload
     // path as a person DM (CHAT-12, P-10).
     canAttach: !off && !archived,
+    commands: ownAgent,
   };
 }
 
@@ -726,7 +787,23 @@ export function PrivateBotChatView({
   autoFocus,
   rootProps,
 }: PrivateBotChatViewProps) {
-  const parts = privateBotChatParts({ bot, chat, variant, archived });
+  const router = useRouter();
+  const composerApi = useRef<ComposerApi | null>(null);
+  // Team bots never ask (and a turned-off agent or a system-archived DM shows no strip): no request for them. The API
+  // answers 404 to anyone but the owner, read as no strip.
+  const asks = bot.scope === "personal" && bot.status !== "disabled" && !archived;
+  const onboardingQ = useOnboarding(bot.id, { enabled: asks });
+  const parts = privateBotChatParts({
+    bot,
+    chat,
+    variant,
+    archived,
+    onboarding: {
+      state: onboardingQ.data,
+      conversationId,
+      onSettled: () => composerApi.current?.focus(),
+    },
+  });
   const inSection = !!chat;
   return (
     <DirectChatBody
@@ -739,6 +816,8 @@ export function PrivateBotChatView({
       readOnly={parts.readOnly}
       inactiveLine={parts.inactiveLine}
       composerNote={parts.composerNote}
+      composerApiRef={composerApi}
+      {...(parts.commands ? { commands: { onImport: () => router.push(importPath(bot.id)) } } : {})}
       canAttach={parts.canAttach}
       dropLabel={`your conversation with ${bot.name}`}
       pinsName={inSection ? (chat?.title ?? bot.name) : bot.name}
