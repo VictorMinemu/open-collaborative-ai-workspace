@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   IdParams,
   SANDBOX_LIMITS,
@@ -429,7 +430,14 @@ export function registerSandboxFileRoutes(app: App, core: Core, deps: FileRouteD
         const modifiedAt = entry.modifiedAt;
         switch (kind.kind) {
           case "text":
-            return { kind: "text" as const, text: kind.text, size, modifiedAt };
+            // A text preview is the whole file (`classifyPreview`): its version is the sha256 of these bytes.
+            return {
+              kind: "text" as const,
+              text: kind.text,
+              size,
+              modifiedAt,
+              version: createHash("sha256").update(head).digest("hex"),
+            };
           case "image":
             return { kind: "image" as const, mimeType: kind.mimeType, size, modifiedAt };
           default:

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { request } from "node:http";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
@@ -398,7 +399,13 @@ describe("upload and delete for configurers (D-01, F-9)", () => {
 describe("preview: text as JSON text, raster images by magic bytes, nothing rendered (T-07.8-11-02)", () => {
   it("UTF-8 text up to 256 KB → text", async () => {
     const p = await ok(preview(s.sam, mine, "reports/q3.csv"));
-    expect(p).toEqual({ kind: "text", text: Q3, size: Q3_SIZE, modifiedAt: expect.any(String) });
+    expect(p).toEqual({
+      kind: "text",
+      text: Q3,
+      size: Q3_SIZE,
+      modifiedAt: expect.any(String),
+      version: createHash("sha256").update(Q3).digest("hex"),
+    });
   });
 
   it("300 KB of text → too_large", async () => {
