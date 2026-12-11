@@ -1,7 +1,16 @@
 "use client";
 
 import type { MessageOrigin } from "@ocw/contracts";
-import { CalendarClock, type LucideIcon, SquareTerminal, Target, Waypoints, Workflow } from "lucide-react";
+import {
+  CalendarClock,
+  Import,
+  type LucideIcon,
+  SquareTerminal,
+  Target,
+  UserRound,
+  Waypoints,
+  Workflow,
+} from "lucide-react";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
 import { type OriginChipIcon, originChipModel } from "./model";
@@ -11,7 +20,8 @@ import { type OriginChipIcon, originChipModel } from "./model";
  * frame (4 px inner gap). A reader of the source gets a link named by its visible sentence ("From scheduled task
  * «Morning summary»"), the name emphasised; everyone else reads the kind only, as plain text ("From a scheduled task").
  * A message that arrived live shows the kind until the per-viewer name arrives, then swaps the words in the same frame.
- * Below 1024 the link reaches 44 px through an `after:` box, so the message never grows.
+ * Below 1024 the link reaches 44 px through an `after:` box, so the message never grows. `botId` is the message's author
+ * (07.26 D-37): an import chip links to that agent's Import page.
  */
 
 const ICONS: Record<OriginChipIcon, LucideIcon> = {
@@ -20,13 +30,23 @@ const ICONS: Record<OriginChipIcon, LucideIcon> = {
   Target,
   SquareTerminal,
   Waypoints,
+  UserRound,
+  Import,
 };
 
 const FRAME =
   "mb-1 flex w-fit max-w-full items-center gap-1 rounded-md border bg-muted/40 px-2 py-0.5 text-muted-foreground text-xs leading-5 dark:bg-white/[0.04]";
 
-export function OriginChip({ origin, taskHref }: { origin: MessageOrigin; taskHref?: string | null }) {
-  const model = originChipModel(origin, { taskHref: taskHref ?? null });
+export function OriginChip({
+  origin,
+  taskHref,
+  botId,
+}: {
+  origin: MessageOrigin;
+  taskHref?: string | null;
+  botId?: string | null;
+}) {
+  const model = originChipModel(origin, { taskHref: taskHref ?? null, botId: botId ?? null });
   if (!model) return null;
   const Icon = ICONS[model.icon];
   const words = model.name ? (

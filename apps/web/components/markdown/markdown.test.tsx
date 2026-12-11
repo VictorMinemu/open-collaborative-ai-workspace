@@ -1,6 +1,13 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { Markdown, MentionContext, type MentionContextValue, type MentionTarget } from "./markdown";
+import {
+  IN_APP_LINK_SEGMENTS,
+  inAppHref,
+  Markdown,
+  MentionContext,
+  type MentionContextValue,
+  type MentionTarget,
+} from "./markdown";
 
 /**
  * Security and behaviour fixtures for the one shared renderer (04-02, D-05, CHAT-05). Rendered to static markup
@@ -360,6 +367,95 @@ describe("Markdown: in-app links (resolveHref, 07.2-10)", () => {
     const html = render(LINKS, { variant: "document" });
     expect(html).not.toContain("data-in-app");
     expect(html).not.toContain("/memory/");
+  });
+});
+
+/**
+ * 07.26-09 Task 1 (D-24, D-48; UI-SPEC R21): an agent sends people to app pages with plain root-relative links. Those
+ * whose first segment is one of the app's sections open in the same tab as client navigation; everything else keeps
+ * the renderer's new-tab, rel-guarded behaviour (T-0726-09-S). The target page decides access again.
+ */
+describe("Markdown: app links in chat (07.26 D-24, D-48)", () => {
+  const BOT = "0b5f0d8e-6c1e-4d6b-9a52-0d6f1c1d2e3f";
+  const anchor = (html: string, label: string) => new RegExp(`<a[^>]*>${label}</a>`).exec(html)?.[0] ?? null;
+
+  it("the section list is closed", () => {
+    expect([...IN_APP_LINK_SEGMENTS]).toEqual([
+      "agent",
+      "settings",
+      "memory",
+      "approvals",
+      "work-zone",
+      "chat",
+      "teams",
+      "bots",
+      "search",
+    ]);
+  });
+
+  const CASES: [string, string][] = [
+    ["agent", `/agent/${BOT}/import`],
+    ["settings", "/settings/keychain"],
+    ["memory", "/memory/s1/MEMORY.md"],
+    ["approvals", "/approvals"],
+    ["work-zone", "/work-zone/abc"],
+    ["chat", "/chat/c1?m=1"],
+    ["teams", "/teams"],
+    ["bots", "/bots/automations?edit=x"],
+    ["search", "/search?q=x"],
+  ];
+  for (const [segment, href] of CASES) {
+    it(`a root-relative link whose first segment is ${segment} renders as a same-tab in-app link without target=_blank`, () => {
+      for (const variant of ["chat", "document"] as const) {
+        const html = render(`[go](${href})`, { variant });
+        expectSafe(html);
+        const a = anchor(html, "go") ?? "";
+        expect(a).toContain("data-in-app");
+        expect(a).not.toContain("target=");
+        expect(a).not.toContain("rel=");
+        expect(attrs(a, "href")).toEqual([href]);
+      }
+    });
+  }
+
+  it("/api/x, //evil.com/x and https://… keep today's behaviour", () => {
+    const html = render("[api](/api/x) [evil](//evil.com/x) [web](https://example.com/agent/x)");
+    expectSafe(html);
+    for (const label of ["api", "web"]) {
+      const a = anchor(html, label) ?? "";
+      expect(a).toContain('target="_blank"');
+      expect(a).not.toContain("data-in-app");
+      const rel = a.match(/rel="([^"]*)"/)?.[1] ?? "";
+      expect(rel.split(/\s+/)).toEqual(expect.arrayContaining(["noopener", "noreferrer", "nofollow"]));
+    }
+    expect(html).not.toContain("evil.com");
+    expect(html).not.toMatch(/<a[^>]*data-in-app[^>]*>evil</);
+  });
+
+  it("/agentx/y and /Agent/y are not in-app", () => {
+    const html = render("[a](/agentx/y) [b](/Agent/y)");
+    for (const label of ["a", "b"]) {
+      const a = anchor(html, label) ?? "";
+      expect(a).not.toContain("data-in-app");
+      expect(a).toContain('target="_blank"');
+    }
+  });
+
+  it("inAppHref: the first segment, cut at /, ? or #, is in the list; never protocol-relative", () => {
+    expect(inAppHref("/agent")).toBe("/agent");
+    expect(inAppHref("/agent/")).toBe("/agent/");
+    expect(inAppHref("/agent?x")).toBe("/agent?x");
+    expect(inAppHref("/agent#y")).toBe("/agent#y");
+    expect(inAppHref(`/agent/${BOT}/import?id=1`)).toBe(`/agent/${BOT}/import?id=1`);
+    expect(inAppHref("/\\evil")).toBeNull();
+    expect(inAppHref("//agent/x")).toBeNull();
+    expect(inAppHref("/")).toBeNull();
+    expect(inAppHref("")).toBeNull();
+    expect(inAppHref("agent/x")).toBeNull();
+    expect(inAppHref("/api/agent")).toBeNull();
+    expect(inAppHref("/agentx")).toBeNull();
+    expect(inAppHref("/Agent")).toBeNull();
+    expect(inAppHref("https://ocw.example/agent")).toBeNull();
   });
 });
 

@@ -153,6 +153,22 @@ describe("the trigger (≥ 640)", () => {
   });
 });
 
+/** 07.26-09 Task 1 (D-18; UI-SPEC R19): the agent menu reaches the Import page. */
+describe("Import from another assistant (R19)", () => {
+  it("the AgentSwitcher menu has 'Import from another assistant' (agent-menu-import) after Agent settings", () => {
+    const source = readFileSync(join(__dirname, "agent-switcher.tsx"), "utf8");
+    const menu = source.slice(source.indexOf("<Menu.Root"), source.indexOf("</Menu.Root>"));
+    const settings = menu.indexOf('data-testid="agent-settings"');
+    const item = menu.indexOf('data-testid="agent-menu-import"');
+    expect(settings).toBeGreaterThan(-1);
+    expect(item).toBeGreaterThan(settings);
+    expect(menu.slice(item, menu.indexOf("</DropdownMenuItem>", item))).toMatch(
+      /className="max-lg:min-h-11"[\s\S]*<Import \/>[\s\S]*Import from another assistant/,
+    );
+    expect(source).toMatch(/router\.push\(importPath\(current\.id\)\)/);
+  });
+});
+
 describe("the sheet body (< 640)", () => {
   const base = {
     options: switcherOptions([atlas, nova], NOVA),
@@ -179,6 +195,23 @@ describe("the sheet body (< 640)", () => {
     expect(tagsOf(html, "agent-settings")).toHaveLength(1);
     expect(html).toContain("Agent settings");
     expect(html).not.toContain("You can have");
+  });
+
+  it("the sheet body shows the Import row when onImport is given, in a 48 px row, and not otherwise", () => {
+    const html = renderToStaticMarkup(
+      <AgentSwitcherSheetBody {...base} canCreate note={null} onImport={() => undefined} />,
+    );
+    const rows = tagsOf(html, "agent-menu-import");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toContain("h-12");
+    expect(rows[0]).toContain("data-surface-item");
+    expect(html).toContain("Import from another assistant");
+    expect(html.indexOf('data-testid="agent-menu-import"')).toBeGreaterThan(
+      html.indexOf('data-testid="agent-settings"'),
+    );
+    const without = renderToStaticMarkup(<AgentSwitcherSheetBody {...base} canCreate note={null} />);
+    expect(tagsOf(without, "agent-menu-import")).toHaveLength(0);
+    expect(without).not.toContain("Import from another assistant");
   });
 
   it("shows Creating… while the new agent is being made", () => {

@@ -565,6 +565,7 @@ const MessageRow = memo(function MessageRow({
                 : message.origin
             }
             taskHref={taskHref}
+            botId={author.id}
           />
         ) : null}
         {/* 07.8-20 (R2): what the bot did in its sandbox and browser this turn, above its reply, for every reader. */}
