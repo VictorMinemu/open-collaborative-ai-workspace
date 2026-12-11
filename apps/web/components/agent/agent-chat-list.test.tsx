@@ -257,24 +257,48 @@ describe("AgentChatList: the Approvals row (07.24 D-01, UI-SPEC § 1)", () => {
     expect(active.match(/aria-current="page"/g)).toHaveLength(1);
   });
 
-  it("lists Approvals, Notices, Scheduled; Scheduled has no count and opens this agent's page", () => {
+  it("lists Approvals, Notices, Scheduled, Files; Files has no count and is active on any Files route", () => {
     const out = render(page, null, 2, 5);
     const entries = [...out.matchAll(/data-testid="(agent-entry-[a-z]+)"/g)].map((m) => m[1]);
-    expect(entries).toEqual(["agent-entry-approvals", "agent-entry-notices", "agent-entry-scheduled"]);
-    const link = (html: string) => html.match(/<a [^>]*data-testid="agent-entry-scheduled"[^>]*>/)?.[0] ?? "";
-    expect(link(out)).toContain(`href="/agent/${AGENT}/scheduled"`);
-    expect(link(out)).toContain('aria-label="Scheduled"');
-    expect(link(out)).not.toContain("aria-current");
-    // No count: nothing waits for the person (N2).
-    const start = out.indexOf('data-testid="agent-entry-scheduled"');
-    const row = out.slice(start, out.indexOf("</a>", start));
-    expect(row).toContain(">Scheduled<");
-    expect(row).not.toContain('data-testid="unread-badge"');
+    expect(entries).toEqual([
+      "agent-entry-approvals",
+      "agent-entry-notices",
+      "agent-entry-scheduled",
+      "agent-entry-files",
+    ]);
+    const link = (html: string, which: string) =>
+      html.match(new RegExp(`<a [^>]*data-testid="agent-entry-${which}"[^>]*>`))?.[0] ?? "";
+    expect(link(out, "scheduled")).toContain(`href="/agent/${AGENT}/scheduled"`);
+    expect(link(out, "scheduled")).toContain('aria-label="Scheduled"');
+    expect(link(out, "scheduled")).not.toContain("aria-current");
+    expect(link(out, "files")).toContain(`href="/agent/${AGENT}/files"`);
+    expect(link(out, "files")).toContain('aria-label="Files"');
+    expect(link(out, "files")).not.toContain("aria-current");
+    // No count on either: nothing waits for the person (N2).
+    for (const [which, label] of [
+      ["scheduled", "Scheduled"],
+      ["files", "Files"],
+    ] as const) {
+      const start = out.indexOf(`data-testid="agent-entry-${which}"`);
+      const row = out.slice(start, out.indexOf("</a>", start));
+      expect(row).toContain(`>${label}<`);
+      expect(row).not.toContain('data-testid="unread-badge"');
+    }
 
     nav.pathname = `/agent/${AGENT}/scheduled`;
-    const active = render(page, null, 2, 5);
-    expect(link(active)).toContain('aria-current="page"');
-    expect(active.match(/aria-current="page"/g)).toHaveLength(1);
+    const scheduled = render(page, null, 2, 5);
+    expect(link(scheduled, "scheduled")).toContain('aria-current="page"');
+    expect(scheduled.match(/aria-current="page"/g)).toHaveLength(1);
+
+    // Active on the Files home and on every deeper Files route, and only there.
+    for (const path of [`/agent/${AGENT}/files`, `/agent/${AGENT}/files/sandbox/reports/q3.md`]) {
+      nav.pathname = path;
+      const active = render(page, null, 2, 5);
+      expect(link(active, "files")).toContain('aria-current="page"');
+      expect(active.match(/aria-current="page"/g)).toHaveLength(1);
+    }
+    nav.pathname = `/agent/${AGENT}/filesystem`;
+    expect(link(render(page, null, 2, 5), "files")).not.toContain("aria-current");
   });
 
   it("hides the shortcuts while search is open (the results replace the list)", () => {

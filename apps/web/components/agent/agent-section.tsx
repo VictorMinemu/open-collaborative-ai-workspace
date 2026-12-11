@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { type ReactNode, useCallback, useEffect } from "react";
 import { PrivateBotChatView } from "@/components/chat/private-bot-chat-view";
 import { EmptyState } from "@/components/common/empty-state";
+import { FilesPage } from "@/components/files/files-page";
 import { ModuleOff, useModule } from "@/components/shell/module-gate";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -49,8 +50,9 @@ import { ScheduledPage } from "./scheduled/scheduled-page";
  * 07.24 pages (D-01, D-05, UI-SPEC § Routes, R1): `/agent/approvals` and `/agent/notices` are viewer-wide, so each
  * shows beside the list of the agent `/agent` would open (the last used, else the first by name), never making that
  * agent the last used; with no personal agent, the Bots module off or the agents refused, the page shows full width with
- * no back link (U-8). `/agent/<botId>/scheduled` (D-20) is that agent's own page beside its list; an id that is not one
- * of the viewer's agents is the same "isn't available" state as any other (T-0724-37-I).
+ * no back link (U-8). `/agent/<botId>/scheduled` (D-20) is that agent's own page beside its list, and so is
+ * `/agent/<botId>/files[/<root>[/<ref…>]]` (07.25 D-01); an id that is not one of the viewer's agents is the same "isn't
+ * available" state as any other (T-0724-37-I).
  *
  * Layout (U-1): one 56 px band split over the list column and the chat column, so it reads as one top bar. Below 768 the
  * list and the chat are two screens. The web never decides access: a foreign or unknown id is the API's 404 (or simply
@@ -67,7 +69,11 @@ export function AgentSection({ slug }: { slug: string[] | undefined }) {
   const chatId = route.kind === "chat" || route.kind === "chatById" ? route.chatId : null;
   const chat = useAgentChat(chatId);
   const botId =
-    route.kind === "agent" || route.kind === "chat" || route.kind === "new" || route.kind === "scheduled"
+    route.kind === "agent" ||
+    route.kind === "chat" ||
+    route.kind === "new" ||
+    route.kind === "scheduled" ||
+    route.kind === "files"
       ? route.botId
       : route.kind === "chatById"
         ? (chat.data?.agentId ?? null)
@@ -126,10 +132,13 @@ export function AgentSection({ slug }: { slug: string[] | undefined }) {
         <AgentUnavailable kind="agent" />
       );
     }
-    // `/agent/<botId>/scheduled` (D-20): that agent's own page beside its list; anyone else's id is unavailable above.
+    // `/agent/<botId>/scheduled` (D-20) and `/agent/<botId>/files[/…]` (07.25 D-01): that agent's own pages beside its
+    // list; anyone else's id is unavailable above.
     const page =
       route.kind === "scheduled" ? (
         <ScheduledPage agent={agent} backHref={isDesktop ? null : agentPath(agent.id)} />
+      ) : route.kind === "files" ? (
+        <FilesPage agent={agent} route={route} />
       ) : undefined;
     return <AgentWorkspace agent={agent} route={route} chat={chat} isDesktop={isDesktop} page={page} />;
   })();
