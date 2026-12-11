@@ -10,7 +10,7 @@ import {
   isPerMemberMode,
 } from "@ocw/contracts";
 import { connectorBotConnections, mcpServers, mcpServerTools, orgMembers, type Tx, tenantOf } from "@ocw/db";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { type AuthContext, authOf, type Core, tenant } from "../../core";
 import { type Egress, egressFor } from "../../lib/egress";
@@ -704,5 +704,34 @@ export async function testBotAccount(
     });
   } catch (err) {
     return refused(testFailureOf(err, seen));
+  }
+}
+
+/**
+ * The agent delete route's hook (D-45; `createAgentModule`'s `connectors.onBotDeleted`), in its transaction: every fixed
+ * account of the bot is deleted through `app.clear_connector_bot_connections(null, agentId)` (the caller's organization
+ * only) and each returned sealed secret removed with it, so the rows and the secrets commit or roll back together; one
+ * `connector.bot_account_disconnected { agentId, serverId }` per account. Tokens are destroyed locally, never revoked
+ * (no egress inside a transaction, as `clearConnections`).
+ */
+export async function onBotDeleted(core: Core, tx: Tx, agentId: string): Promise<void> {
+  const rows = await tx
+    .select({ id: connectorBotConnections.id, serverId: connectorBotConnections.serverId })
+    .from(connectorBotConnections)
+    .where(eq(connectorBotConnections.agentId, agentId))
+    .for("update");
+  const res = await tx.execute(
+    sql`select secret_id from app.clear_connector_bot_connections(null::uuid, ${agentId}::uuid)`,
+  );
+  for (const r of res.rows as Array<{ secret_id: string | null }>) {
+    if (r.secret_id) await core.secrets.remove(tx, r.secret_id);
+  }
+  for (const row of rows) {
+    await core.audit.record(tx, {
+      action: "connector.bot_account_disconnected",
+      resourceType: "connector_bot_connection",
+      resourceId: row.id,
+      metadata: { agentId, serverId: row.serverId },
+    });
   }
 }

@@ -469,3 +469,128 @@ describe("Disconnect: revoked at the provider, the row and its secret gone, audi
     expect(await orphans(s.orgA)).toEqual([]);
   });
 });
+
+// ---------------------------------------------------------------- Task 2: no fixed account outlives what it belongs to
+
+describe("lifecycle: no fixed account or its secret outlives its bot, its server, or a URL or mode change (D-45)", () => {
+  const fixedSecrets = async (agentIds: string[], serverId: string) => {
+    const out: string[] = [];
+    for (const agentId of agentIds) {
+      const row = await botRow(agentId, serverId);
+      expect(row, `${agentId} has a fixed account`).toMatchObject({ status: "connected" });
+      expect(await secretExists(row?.secret_id)).toBe(true);
+      out.push(row?.secret_id as string);
+    }
+    return out;
+  };
+
+  const goneWith = async (agentIds: string[], serverId: string, secretIds: string[]) => {
+    for (const agentId of agentIds) expect(await botRow(agentId, serverId)).toBeUndefined();
+    for (const id of secretIds) expect(await secretExists(id)).toBe(false);
+  };
+
+  /** Leo's organization is never touched by organization A's clearing. */
+  const leoUntouched = async () => {
+    const row = (
+      await s.su.query(
+        "select secret_id from app.connector_bot_connections where agent_id = $1 and server_id = $2",
+        [leoBot, leoServer],
+      )
+    ).rows[0] as Json | undefined;
+    expect(row).toBeDefined();
+    expect(await secretExists(row?.secret_id)).toBe(true);
+    expect(await orphans(s.orgB)).toEqual([]);
+  };
+
+  it("server deleted: both bots' accounts and secrets go without a confirmation; with a member too, the confirmation still asks first", async () => {
+    const server = await keyServer("Holded S");
+    await ok(putKey(sam, cajaId, server.id));
+    await ok(putKey(ana, novaId, server.id));
+    const secrets = await fixedSecrets([cajaId, novaId], server.id);
+    await ok(sam.request("DELETE", `/api/v1/mcp-servers/${server.id}`));
+    await goneWith([cajaId, novaId], server.id, secrets);
+    const audit = await disconnectAudits(server.id);
+    expect(audit.map((r) => r.metadata).sort((a, b) => a.agentId.localeCompare(b.agentId))).toEqual(
+      [
+        { agentId: cajaId, serverId: server.id },
+        { agentId: novaId, serverId: server.id },
+      ].sort((a, b) => a.agentId.localeCompare(b.agentId)),
+    );
+    expect(await orphans(s.orgA)).toEqual([]);
+
+    const shared = await keyServer("Holded S2");
+    await ok(sam.request("PUT", `/api/v1/connectors/${shared.id}/secret`, { value: KEY }));
+    await ok(putKey(sam, cajaId, shared.id));
+    const [cajaSecret] = await fixedSecrets([cajaId], shared.id);
+    const memberSecret = (
+      await s.su.query(
+        "select secret_id from app.connector_connections where user_id = $1 and server_id = $2",
+        [samId, shared.id],
+      )
+    ).rows[0]?.secret_id as string;
+    await fails(sam.request("DELETE", `/api/v1/mcp-servers/${shared.id}`), 409, "connections_exist");
+    expect(await botRow(cajaId, shared.id)).toBeDefined();
+    expect(await disconnectAudits(shared.id)).toEqual([]);
+    await ok(sam.request("DELETE", `/api/v1/mcp-servers/${shared.id}?clearConnections=true`));
+    await goneWith([cajaId], shared.id, [cajaSecret as string, memberSecret]);
+    expect((await disconnectAudits(shared.id)).map((r) => r.metadata)).toEqual([
+      { agentId: cajaId, serverId: shared.id },
+    ]);
+    expect(await orphans(s.orgA)).toEqual([]);
+    await leoUntouched();
+  });
+
+  it("a URL change or a mode switch clears every fixed account of the server; a rename or a flag clears nothing", async () => {
+    const server = await keyServer("Holded U");
+    await ok(putKey(sam, cajaId, server.id));
+    await ok(putKey(ana, novaId, server.id));
+    const before = await botRow(cajaId, server.id);
+
+    await ok(sam.request("PATCH", `/api/v1/mcp-servers/${server.id}`, { name: "Holded U2" }));
+    await ok(sam.request("PATCH", `/api/v1/mcp-servers/${server.id}`, { trustedChaining: true }));
+    expect(await botRow(cajaId, server.id)).toEqual(before);
+    expect(await disconnectAudits(server.id)).toEqual([]);
+
+    const secrets = await fixedSecrets([cajaId, novaId], server.id);
+    await ok(sam.request("PATCH", `/api/v1/mcp-servers/${server.id}`, { url: keyedUrl("?v=2") }));
+    await goneWith([cajaId, novaId], server.id, secrets);
+    expect((await disconnectAudits(server.id)).map((r) => r.metadata.agentId).sort()).toEqual(
+      [cajaId, novaId].sort(),
+    );
+    expect(await orphans(s.orgA)).toEqual([]);
+
+    // Set again on the new URL, then a switch to the per-member sign-in mode clears it too.
+    await ok(putKey(sam, cajaId, server.id));
+    const [again] = await fixedSecrets([cajaId], server.id);
+    await ok(sam.request("PATCH", `/api/v1/mcp-servers/${server.id}`, { authMode: "per_member_oauth" }));
+    await goneWith([cajaId], server.id, [again as string]);
+    expect(await disconnectAudits(server.id)).toHaveLength(3);
+    expect(await orphans(s.orgA)).toEqual([]);
+    await leoUntouched();
+  });
+
+  it("bot deleted: its fixed accounts and their secrets go in the delete's transaction; another bot's stay", async () => {
+    await ok(putKey(ana, novaId, holded.id));
+    const [finanzasSecret] = await fixedSecrets([finanzasId], holded.id);
+    const [novaSecret] = await fixedSecrets([novaId], holded.id);
+    const auditsOf = async (agentId: string) =>
+      (await disconnectAudits(holded.id)).filter((r) => r.metadata.agentId === agentId);
+    expect(await auditsOf(finanzasId)).toEqual([]);
+
+    await ok(sam.request("DELETE", `/api/v1/agents/${finanzasId}`));
+    await goneWith([finanzasId], holded.id, [finanzasSecret as string]);
+    expect((await auditsOf(finanzasId)).map((r) => [r.user_id, r.metadata])).toEqual([
+      [samId, { agentId: finanzasId, serverId: holded.id }],
+    ]);
+    expect(await botRow(novaId, holded.id)).toMatchObject({ status: "connected", secret_id: novaSecret });
+    expect(await secretExists(novaSecret)).toBe(true);
+
+    await ok(ana.request("DELETE", `/api/v1/agents/${novaId}`));
+    await goneWith([novaId], holded.id, [novaSecret as string]);
+    expect((await auditsOf(novaId)).map((r) => r.metadata)).toEqual([
+      { agentId: novaId, serverId: holded.id },
+    ]);
+    expect(await orphans(s.orgA)).toEqual([]);
+    await leoUntouched();
+  });
+});

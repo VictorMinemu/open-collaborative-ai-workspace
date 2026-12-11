@@ -13,6 +13,7 @@ export {
   connectBotSecret,
   disconnectBotAccount,
   mayConfigureBotAccount,
+  onBotDeleted,
   setBotAccountMode,
   startBotOAuth,
   testBotAccount,
