@@ -2044,6 +2044,299 @@ export const AgentChannelFileSendResponse = z.discriminatedUnion("ok", [
 ]);
 export type AgentChannelFileSendResponse = z.infer<typeof AgentChannelFileSendResponse>;
 
+// ---------------------------------------------------------------- bootstrap tools (Phase 07.26)
+
+/**
+ * Phase 07.26 (D-06, D-07, D-22, D-25, D-26, D-36), plan 13: mirror of what the three bootstrap tools exchange with
+ * their routes. From the contracts' `memory.ts`: `PROFILE_SECTIONS`, `PROFILE_SECTION_MAX`, `ProfileSections`,
+ * `AgentChannelProfilePropose`, `PROFILE_REFUSAL_CODES`, `ProfileRefusalCode`, `PROFILE_SENTENCES`,
+ * `AgentChannelProfileProposeResponse`; from `skills.ts`: `SkillName`, `SkillFileName`, `SKILL_LIMITS`,
+ * `AgentChannelSkillRead`, `SKILL_REFUSAL_CODES`, `SkillRefusalCode`, `SKILL_SENTENCES`,
+ * `AgentChannelSkillReadResponse`; from `connectors.ts`: `CONNECTOR_FIND_LIMITS`, `ConnectorRegistryName`,
+ * `ConnectorRegistryState`, `ConnectorFindState`, `ConnectorFindModelItem`, `ConnectorFindModelResult`,
+ * `AgentChannelConnectorFind`, `ConnectorFindRefusal`, `CONNECTOR_FIND_SENTENCES`,
+ * `AgentChannelConnectorFindResponse`; from `bot-capabilities.ts`: `PROFILE_PROPOSE_FLAGS`, `SKILL_READ_FLAGS`,
+ * `CONNECTOR_FIND_FLAGS`. Parity: plugin-contract.test.ts. The tool names live in turn-scoped-tools.ts (import-free,
+ * for the gate's sets). The bodies name only the turn's ids and the model's own fields; the routes decide everything.
+ *
+ * Two intended differences, both toward reading more answers safely: a refusal code from a newer API stays a string
+ * (the notices precedent: its one-line sentence reaches the model), and the answers' objects drop keys they do not know
+ * instead of refusing them, so a field a newer API adds never makes an answer unreadable and never reaches the model.
+ */
+
+/** Contracts `PROFILE_SECTIONS` (memory.ts, D-07): the seven sections, in order, with their headings. */
+export const PROFILE_SECTIONS = [
+  { key: "whoYouAre", heading: "Who you are" },
+  { key: "whatYouDo", heading: "What you do" },
+  { key: "toolsYouUse", heading: "Tools you use" },
+  { key: "howToTalkToYou", heading: "How to talk to you" },
+  { key: "onMyOwn", heading: "What I may do on my own" },
+  { key: "alwaysAskFirst", heading: "What I always ask first" },
+  { key: "goals", heading: "Goals" },
+] as const;
+export type ProfileSectionKey = (typeof PROFILE_SECTIONS)[number]["key"];
+
+/** Contracts `PROFILE_SECTION_MAX`: characters of one profile section. */
+export const PROFILE_SECTION_MAX = 1_500;
+/** Contracts `AgentChannelProfilePropose.agentName`'s bound: a suggested agent name, in characters after trimming. */
+export const PROFILE_AGENT_NAME_MAX = 40;
+
+/** Contracts `renderProfileMarkdown`, used only for the 4 KiB bound of `ProfileSections`. */
+function profileMarkdown(sections: Partial<Record<ProfileSectionKey, string>>): string {
+  const blocks: string[] = [];
+  for (const { key, heading } of PROFILE_SECTIONS) {
+    const text = sections[key]?.trim();
+    if (text) blocks.push(`## ${heading}\n${text}\n`);
+  }
+  return blocks.join("\n");
+}
+
+const ProfileSectionText = z.string().trim().min(1).max(PROFILE_SECTION_MAX).optional();
+
+/** Contracts `ProfileSections`: strict, at least one section, the rendered Markdown at most 4 KiB. */
+export const ProfileSections = z
+  .strictObject({
+    whoYouAre: ProfileSectionText,
+    whatYouDo: ProfileSectionText,
+    toolsYouUse: ProfileSectionText,
+    howToTalkToYou: ProfileSectionText,
+    onMyOwn: ProfileSectionText,
+    alwaysAskFirst: ProfileSectionText,
+    goals: ProfileSectionText,
+  })
+  .superRefine((value, ctx) => {
+    if (!PROFILE_SECTIONS.some((s) => value[s.key] !== undefined)) {
+      ctx.addIssue({ code: "custom", message: "at least one section" });
+      return;
+    }
+    if (utf8Bytes(profileMarkdown(value)) > MEMORY_LIMITS.profileBytes) {
+      ctx.addIssue({ code: "custom", message: "too large" });
+    }
+  });
+export type ProfileSections = z.infer<typeof ProfileSections>;
+
+/** `POST /profile/propose`: strict, the turn's event, an optional agent name and the sections; never the owner. */
+export const AgentChannelProfilePropose = z.strictObject({
+  eventId: Id,
+  agentName: z.string().trim().min(1).max(PROFILE_AGENT_NAME_MAX).optional(),
+  sections: ProfileSections,
+});
+export type AgentChannelProfilePropose = z.infer<typeof AgentChannelProfilePropose>;
+
+/** The contracts' refusal codes, in their order. */
+export const PROFILE_REFUSAL_CODES = [
+  "profile_too_large",
+  "secret_detected",
+  "profile_daily_limit",
+  "profile_not_allowed",
+  "memory_version_conflict",
+  "already_decided",
+] as const;
+export const ProfileRefusalCode = z.enum(PROFILE_REFUSAL_CODES);
+export type ProfileRefusalCode = z.infer<typeof ProfileRefusalCode>;
+
+/** The contracts' one fixed sentence per refusal; the tool shows these, never the API's own text, for a known code. */
+export const PROFILE_SENTENCES: Readonly<Record<ProfileRefusalCode, string>> = {
+  profile_too_large: "The profile is over 4 KB. Shorten the sections and propose it again.",
+  secret_detected: "The profile looks like it contains a password or key. Remove it and propose again.",
+  profile_daily_limit: "You already proposed a profile 5 times today. Try again tomorrow.",
+  profile_not_allowed: "Only a personal agent can propose its owner's profile, in a turn its owner started.",
+  memory_version_conflict: "The profile changed since you read it. Read it again first.",
+  already_decided: "This profile was already decided.",
+};
+
+/** The posted card's message and its approval (the platform's own ids), or a refusal. */
+export const AgentChannelProfileProposeResponse = z.discriminatedUnion("ok", [
+  z.object({ ok: z.literal(true), messageId: Id, approvalId: Id }),
+  z.object({ ok: z.literal(false), code: OpenCode, sentence: z.string().max(300) }),
+]);
+export type AgentChannelProfileProposeResponse = z.infer<typeof AgentChannelProfileProposeResponse>;
+
+/** Contracts `SkillName` (skills.ts): lowercase `a-z0-9-`, starting with a letter or digit, at most 64 characters. */
+export const SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
+export const SkillName = z.string().regex(SKILL_NAME_PATTERN, "a skill name such as about-ocw");
+/** Contracts `SkillFileName`: one `.md` segment, no separator, never a leading dot. */
+export const SKILL_FILE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,60}\.md$/;
+export const SkillFileName = z
+  .string()
+  .regex(SKILL_FILE_NAME_PATTERN, "a Markdown file name such as SKILL.md");
+
+/** Contracts `SKILL_LIMITS`. */
+export const SKILL_LIMITS = {
+  /** One `ocw_skill_read` answer's text, in UTF-8 bytes (D-22). */
+  fileBytes: 32_768,
+  /** `ocw_skill_read` calls per turn (the route counts them; the plugin's cap of 8 does not). */
+  readsPerTurn: 10,
+  /** Listed skills in a turn's `available_skills` block. */
+  listedMax: 20,
+} as const;
+/** Contracts `SKILL_FILES_MAX` (private there): files one skill may hold. */
+const SKILL_FILES_MAX = 20;
+
+/** `POST /skills/read`: strict, the turn's event, the skill's name and optionally one of its files (default SKILL.md). */
+export const AgentChannelSkillRead = z.strictObject({
+  eventId: Id,
+  name: SkillName,
+  file: SkillFileName.optional(),
+});
+export type AgentChannelSkillRead = z.infer<typeof AgentChannelSkillRead>;
+
+/** The contracts' refusal codes, in their order. */
+export const SKILL_REFUSAL_CODES = ["skill_not_found", "skill_turn_limit"] as const;
+export const SkillRefusalCode = z.enum(SKILL_REFUSAL_CODES);
+export type SkillRefusalCode = z.infer<typeof SkillRefusalCode>;
+
+/** The contracts' one fixed sentence per refusal. */
+export const SKILL_SENTENCES: Readonly<Record<SkillRefusalCode, string>> = {
+  skill_not_found: "There is no skill or file with that name. Use the names listed in available_skills.",
+  skill_turn_limit: `You read ${SKILL_LIMITS.readsPerTurn} skill files in this turn. Use what you already read.`,
+};
+
+/** The skill file (trusted, server-shipped text: never taints), its content hash and the skill's files, or a refusal. */
+export const AgentChannelSkillReadResponse = z.discriminatedUnion("ok", [
+  z.object({
+    ok: z.literal(true),
+    name: SkillName,
+    file: SkillFileName,
+    version: z.string().regex(/^[0-9a-f]{64}$/),
+    text: z.string().refine((s) => utf8Bytes(s) <= SKILL_LIMITS.fileBytes, {
+      message: `skill file over ${SKILL_LIMITS.fileBytes} bytes`,
+    }),
+    files: z.array(SkillFileName).max(SKILL_FILES_MAX),
+  }),
+  z.object({ ok: z.literal(false), code: OpenCode, sentence: z.string().max(300) }),
+]);
+export type AgentChannelSkillReadResponse = z.infer<typeof AgentChannelSkillReadResponse>;
+
+/** Contracts `CONNECTOR_FIND_LIMITS` (connectors.ts, D-25). */
+export const CONNECTOR_FIND_LIMITS = {
+  /** At most 5 finds in one turn (the route counts them). */
+  perTurn: 5,
+  /** At most 50 finds a day per bot (the route counts them). */
+  perDay: 50,
+  /** At most 5 results per group (catalog, directory, registry, keys). */
+  perGroup: 5,
+  /** The registry is not asked under 3 characters (`too_short`). */
+  registryMinChars: 3,
+  /** The query is 2–80 characters. */
+  queryMin: 2,
+  queryMax: 80,
+} as const;
+
+const FindQuery = z.string().trim().min(CONNECTOR_FIND_LIMITS.queryMin).max(CONNECTOR_FIND_LIMITS.queryMax);
+
+/** Contracts `ConnectorHost` (private there): a lowercase host name or a bracketed IP literal. */
+const ConnectorHost = z
+  .string()
+  .min(1)
+  .max(253)
+  .regex(
+    /^(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?)*|\[[0-9a-f:.]+\])$/,
+    "a lowercase host name",
+  );
+
+/** Contracts `ConnectorRegistryName`: the registry's own name pattern, no room for spaces or sentences (D-26). */
+export const ConnectorRegistryName = z
+  .string()
+  .min(3)
+  .max(200)
+  .regex(/^[a-zA-Z0-9.-]+\/[a-zA-Z0-9._-]+$/, "a registry name");
+
+/** Contracts `ConnectorRegistryState`: how the registry step went (`off`: disabled here; `too_short`: not asked). */
+export const ConnectorRegistryState = z.enum(["ok", "off", "failed", "too_short"]);
+export type ConnectorRegistryState = z.infer<typeof ConnectorRegistryState>;
+
+/** Contracts `ConnectorFindState`: one result's state for the asker. */
+export const ConnectorFindState = z.enum([
+  "connected",
+  "not_connected",
+  "needs_reconnect",
+  "organization",
+  "bot_account",
+  "not_in_catalog",
+  "key_usable",
+  "key_not_usable",
+]);
+export type ConnectorFindState = z.infer<typeof ConnectorFindState>;
+
+/** Contracts `ConnectorFindAuth` (private there): how a result signs in. */
+export const ConnectorFindAuth = z.enum(["oauth", "key", "none", "unknown"]);
+export type ConnectorFindAuth = z.infer<typeof ConnectorFindAuth>;
+
+/**
+ * Contracts `ConnectorFindModelItem` (D-26): one result as the model reads it, only trusted or pattern-checked fields.
+ * A registry publisher's title, description, repository or website exist only on the cards; an answer carrying one is
+ * read without it (unknown keys are dropped here), and `renderConnectorFind` prints only an allowlist of these fields.
+ */
+export const ConnectorFindModelItem = z.object({
+  name: z.string().min(1).max(200),
+  host: ConnectorHost,
+  auth: ConnectorFindAuth,
+  state: ConnectorFindState,
+  /** Checked by OCW: a catalog server or a directory entry (a registry record merged with one counts). */
+  checked: z.boolean(),
+});
+export type ConnectorFindModelItem = z.infer<typeof ConnectorFindModelItem>;
+
+const FindGroup = z.array(ConnectorFindModelItem).max(CONNECTOR_FIND_LIMITS.perGroup);
+
+/** Contracts `ConnectorFindModelResult`: the four groups in D-25's order, the registry's state and the card posted. */
+export const ConnectorFindModelResult = z.object({
+  catalog: FindGroup,
+  directory: FindGroup,
+  registry: FindGroup,
+  keys: FindGroup,
+  registryState: ConnectorRegistryState,
+  card: z.enum(["connect", "setup", "offer"]).optional(),
+});
+export type ConnectorFindModelResult = z.infer<typeof ConnectorFindModelResult>;
+
+/** `POST /connectors/find`: strict, the turn's event and bot and the query; decided as the turn's asker. */
+export const AgentChannelConnectorFind = z.strictObject({ eventId: Id, agentId: Id, query: FindQuery });
+export type AgentChannelConnectorFind = z.infer<typeof AgentChannelConnectorFind>;
+
+/** The contracts' refusal codes, in their order. */
+export const ConnectorFindRefusal = z.enum([
+  "not_in_turn",
+  "not_offered",
+  "find_turn_limit",
+  "find_daily_limit",
+  "service_unavailable",
+]);
+export type ConnectorFindRefusal = z.infer<typeof ConnectorFindRefusal>;
+
+/** The contracts' one fixed sentence per refusal. */
+export const CONNECTOR_FIND_SENTENCES: Readonly<Record<ConnectorFindRefusal, string>> = {
+  not_in_turn: "Searching for connectors is not available on this turn.",
+  not_offered: "Searching for connectors is not available to you here.",
+  find_turn_limit: "You already searched for connectors 5 times in this turn. Use what you found.",
+  find_daily_limit: "You reached today's 50 connector searches. Try again tomorrow.",
+  service_unavailable: "Connector search is not available right now. Try again later.",
+};
+
+export const AgentChannelConnectorFindResponse = z.discriminatedUnion("ok", [
+  z.object({ ok: z.literal(true), result: ConnectorFindModelResult }),
+  z.object({ ok: z.literal(false), code: OpenCode, sentence: z.string().max(300) }),
+]);
+export type AgentChannelConnectorFindResponse = z.infer<typeof AgentChannelConnectorFindResponse>;
+
+/** Contracts `PROFILE_PROPOSE_FLAGS`: proposing posts the profile card the owner decides; the answer is platform ids. */
+export const PROFILE_PROPOSE_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+/** Contracts `SKILL_READ_FLAGS`: server-shipped, trusted text; changes nothing. */
+export const SKILL_READ_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: false };
+/** Contracts `CONNECTOR_FIND_FLAGS`: a find may post a card; the answer carries only trusted or pattern-checked fields. */
+export const CONNECTOR_FIND_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+
+/** Plugin-local: what the model is told about `ocw_profile_propose`. */
+export const PROFILE_PROPOSE_TOOL_DESCRIPTION =
+  "Propose your owner's profile (what you understood about them) as a card they review. Give one or more of the seven sections, each up to 1500 characters, and optionally a name they could give you. Nothing is saved until they save it.";
+/** Plugin-local: what the model is told about `ocw_skill_read`. */
+export const SKILL_READ_TOOL_DESCRIPTION =
+  "Read one of the OCW skills listed in available_skills. Give the skill's name, and a file name from its file list to read more than SKILL.md.";
+/** Plugin-local: what the model is told about `ocw_connector_find`. */
+export const CONNECTOR_FIND_TOOL_DESCRIPTION =
+  "Search for a way to connect a service (an app or tool the person uses) by its name: your organization's connectors, OCW's reviewed list and the public MCP registry. A card may be posted for the person to connect or propose it.";
+
 // ---------------------------------------------------------------- reminders (Phase 07.24)
 
 /**

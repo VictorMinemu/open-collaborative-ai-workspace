@@ -5,7 +5,8 @@
  * tool only where their own rules hold (below), the 07.16 Work Zone session tools only to a bot with an active Work Zone
  * profile, the 07.17 open tool only on a fan-out automation's run turns, the 07.23 chat-open tool only on a personal
  * bot's turns for its owner, the 07.24 ask tool only on turns with a human and the notice and reminder tools only on a
- * personal bot's turns for its owner, the 07.17.1.1.2 task tools only where the
+ * personal bot's turns for its owner, the 07.26 profile tool only on a personal bot's turns for its owner and the skill
+ * read and connector find tools where the API offers them, the 07.17.1.1.2 task tools only where the
  * bot may start or control its own long task, the 07.19 HR tools only to the organization's HR agent, so `GET /cell`
  * (the bot's tools in any conversation, for no human) never lists them, while OpenClaw can only run a tool the bot's
  * entry configures
@@ -90,6 +91,25 @@ export const NOTICE_TOOL = "ocw_notice";
  */
 export const FILE_SEND_TOOL = "ocw_file_send";
 /**
+ * 07.26 (D-06, D-36): `ocw_profile_propose`, offered only on a personal bot's turns run for its owner (it posts the
+ * profile card the owner decides); never in `GET /cell`. Same value as contracts `BUILTIN_TOOLS.profilePropose`
+ * (parity: plugin-contract.test.ts), declared here without imports for the gate's sets.
+ */
+export const PROFILE_TOOL_NAME = "ocw_profile_propose";
+/**
+ * 07.26 (D-22, D-36): `ocw_skill_read`, offered on every turn of every bot (personal and team) that lists OCW's skills;
+ * never in `GET /cell`. Same value as contracts `BUILTIN_TOOLS.skillRead`, declared here without imports.
+ */
+export const SKILL_TOOL_NAME = "ocw_skill_read";
+/**
+ * 07.26 (D-25, D-26, D-36): `ocw_connector_find`, offered on the turns of a bot that may search connectors for the
+ * turn's asker (tainted turns included: the route decides); never in `GET /cell`. Same value as contracts
+ * `BUILTIN_TOOLS.connectorFind`, declared here without imports.
+ */
+export const CONNECTOR_FIND_TOOL_NAME = "ocw_connector_find";
+/** 07.26 (D-36): the three bootstrap tools, in the contracts' `BOOTSTRAP_TOOL_NAMES` order. */
+export const BOOTSTRAP_TOOL_NAMES = [PROFILE_TOOL_NAME, SKILL_TOOL_NAME, CONNECTOR_FIND_TOOL_NAME] as const;
+/**
  * 07.24 (D-18, D-19, D-31): `ocw_reminder_create|list|cancel`, offered by 07.24-31 only on a personal bot's turns run for
  * its owner; never in `GET /cell`. Same values as the mirror's `REMINDER_*_TOOL` (agent-channel-protocol.ts), declared
  * here without imports for the gate's sets.
@@ -147,6 +167,7 @@ export function withTurnScopedTools(tools: readonly string[] | undefined): strin
     ASK_TOOL,
     NOTICE_TOOL,
     FILE_SEND_TOOL,
+    ...BOOTSTRAP_TOOL_NAMES,
     ...REMINDER_TOOL_NAMES,
     ...TASK_TOOL_NAMES,
     ...HR_TOOL_NAMES,
