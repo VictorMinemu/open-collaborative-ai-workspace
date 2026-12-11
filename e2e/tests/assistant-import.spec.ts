@@ -504,7 +504,12 @@ test.describe("import journeys", () => {
       await expect(services).toContainText("Gmail, Notion, Holded");
       await expect(services).toContainText("These aren't saved.");
       await expect(services.getByRole("checkbox")).toHaveCount(0);
-      await services.scrollIntoViewIfNeeded();
+      // The screen shows the mixed group first: the expanded item is folded and the group's header brought to the top
+      // (at 390 the Services line follows below the fold; at 1440 both fit).
+      await flagged.getByTestId("import-item-toggle").click();
+      await expect(flagged.getByTestId("import-item-toggle")).toHaveAttribute("aria-expanded", "false");
+      await conversations.evaluate((el) => el.scrollIntoView({ block: "start" }));
+      await expect(all).toBeInViewport();
       await reviewScreen(page, "0726-import-preview-partial");
 
       // ---- Bring over: the result with its counts and both links
