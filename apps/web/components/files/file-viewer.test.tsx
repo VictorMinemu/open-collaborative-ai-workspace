@@ -548,6 +548,20 @@ describe("FileViewer: Edit and Edit a copy (D-09, UI-SPEC § 4.5)", () => {
 });
 
 describe("FileViewerDialog (D-24, UI-SPEC § 3.3.5, § 4.4)", () => {
+  /** What Base UI calls on Escape, an overlay press or a close (the recorded `Dialog`'s `onOpenChange`). */
+  function dialogOpenChange(open: boolean) {
+    const fn = h.dialog.at(-1)?.onOpenChange;
+    if (typeof fn !== "function") throw new Error("no dialog rendered");
+    fn(open);
+  }
+
+  /** A prop the last rendered `DialogContent` received. */
+  function contentProp<T>(name: string): T {
+    const props = h.content.at(-1);
+    if (!props) throw new Error("no dialog content rendered");
+    return props[name] as T;
+  }
+
   function renderDialog(src: FileSource, extra: Partial<Parameters<typeof FileViewerDialog>[0]> = {}) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false } } });
     const onOpenChange = vi.fn();
@@ -586,8 +600,7 @@ describe("FileViewerDialog (D-24, UI-SPEC § 3.3.5, § 4.4)", () => {
       content: "mine",
     });
     const dirty = renderDialog(source(notes));
-    const onDirty = h.dialog.at(-1)?.onOpenChange as (open: boolean) => void;
-    onDirty(false);
+    dialogOpenChange(false);
     expect(dirty.onOpenChange).not.toHaveBeenCalled();
     expect(useFileDraft.getState().pending).not.toBeNull();
     // Discard runs the held close.
@@ -597,7 +610,7 @@ describe("FileViewerDialog (D-24, UI-SPEC § 3.3.5, § 4.4)", () => {
     useFileDraft.setState({ draft: null, pending: null });
     useFileDraft.getState().start({ key: refKey(notes.locator), baseVersion: 0, original: "old" });
     const clean = renderDialog(source(notes));
-    (h.dialog.at(-1)?.onOpenChange as (open: boolean) => void)(false);
+    dialogOpenChange(false);
     expect(clean.onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
     // A clean draft of the file goes with the dialog, so the next open starts from the file's text.
     expect(useFileDraft.getState().draft).toBeNull();
@@ -609,7 +622,7 @@ describe("FileViewerDialog (D-24, UI-SPEC § 3.3.5, § 4.4)", () => {
       .getState()
       .start({ key: "sandbox:x:other.txt", baseVersion: "a1", original: "a", content: "b" });
     const { onOpenChange } = renderDialog(source(notes));
-    (h.dialog.at(-1)?.onOpenChange as (open: boolean) => void)(false);
+    dialogOpenChange(false);
     expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
     expect(useFileDraft.getState().draft?.key).toBe("sandbox:x:other.txt");
   });
@@ -619,7 +632,7 @@ describe("FileViewerDialog (D-24, UI-SPEC § 3.3.5, § 4.4)", () => {
     const editCopy = adapter("attachment::copy");
     useFileDraft.getState().start({ key: editCopy.key, baseVersion: 0, original: "a", content: "b" });
     const { onOpenChange } = renderDialog(source(notes), { adapters: { editCopy } });
-    (h.dialog.at(-1)?.onOpenChange as (open: boolean) => void)(false);
+    dialogOpenChange(false);
     expect(onOpenChange).not.toHaveBeenCalled();
     expect(useFileDraft.getState().pending).not.toBeNull();
   });
@@ -627,12 +640,11 @@ describe("FileViewerDialog (D-24, UI-SPEC § 3.3.5, § 4.4)", () => {
   it("focus returns to the opener", () => {
     const opener = { isConnected: true } as HTMLElement;
     renderDialog(source(item("contract.pdf")), { returnFocus: opener });
-    const finalFocus = h.content.at(-1)?.finalFocus as () => unknown;
-    expect(finalFocus()).toBe(opener);
+    expect(contentProp<() => unknown>("finalFocus")()).toBe(opener);
     // An opener that left the page falls back to Base UI's own return.
     const gone = { isConnected: false } as HTMLElement;
     renderDialog(source(item("contract.pdf")), { returnFocus: gone });
-    expect((h.content.at(-1)?.finalFocus as () => unknown)()).toBe(true);
+    expect(contentProp<() => unknown>("finalFocus")()).toBe(true);
   });
 
   it("passes the menu and Ask slots through", () => {
