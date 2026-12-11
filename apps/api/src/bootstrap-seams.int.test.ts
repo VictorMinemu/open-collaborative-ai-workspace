@@ -172,9 +172,13 @@ describe("07.26 bootstrap seams (07.26-07)", () => {
   it("the new routes are not served yet", async () => {
     const eventId = randomUUID();
     const agentId = randomUUID();
-    for (const path of ["/profile/propose", "/skills/read", "/connectors/find"]) {
+    for (const path of ["/skills/read", "/connectors/find"]) {
       expect((await cell(path, { eventId, agentId })).status, path).toBe(404);
     }
+    // 07.26-10 filled `/profile/propose`: served now, an unknown turn is its 404.
+    const proposed = await cell("/profile/propose", { eventId, sections: { goals: "Ship it." } });
+    expect(proposed.status).toBe(404);
+    expect((proposed.body?.error as { code?: string } | undefined)?.code).toBe("unknown_turn");
     expect((await member.request("POST", "/api/v1/connectors/find", { query: "github" })).status).toBe(404);
     expect((await member.request("GET", `/api/v1/agents/${randomUUID()}/onboarding`)).status).toBe(404);
   });
@@ -187,8 +191,8 @@ describe("07.26 bootstrap seams (07.26-07)", () => {
     expect(review).toBeNull();
   });
 
-  it("the card view registry starts empty", () => {
-    expect(stack.built.core.chatAgent.cardViews().size).toBe(0);
+  it("the card view registry holds only the kinds filled so far (07.26-10: profile)", () => {
+    expect([...stack.built.core.chatAgent.cardViews().keys()]).toEqual(["profile"]);
     expect(stack.built.memory.profile).toBeDefined();
   });
 });
