@@ -6,12 +6,16 @@ import { registerBotAccountRoutes } from "./bot-account-routes";
 export {
   type BotAccountPermission,
   type BotConnectionSummary,
+  botAccountSetup,
   botConfigurerName,
   botConnectionFor,
   botReconnectSentence,
   connectBotSecret,
+  disconnectBotAccount,
   mayConfigureBotAccount,
+  setBotAccountMode,
   startBotOAuth,
+  testBotAccount,
 } from "./bot-accounts";
 
 import { registerOrgConnectionRoutes } from "./org-routes";
@@ -31,6 +35,7 @@ export {
   connectionStatusFor,
   credentialKeyOf,
   credentialStatusFor,
+  disconnectBotConnection,
   disconnectOrg,
   forceRefresh,
   isBotKey,
