@@ -24,7 +24,12 @@ export {
   setOAuthStatus,
   updateMcpServer,
 } from "./service";
-export { checkMcpUrl, type McpUrlCheck } from "./url-policy";
+export {
+  checkMcpUrl,
+  isMemberProposableUrl,
+  type McpUrlCheck,
+  type MemberUrlOptions,
+} from "./url-policy";
 
 /**
  * mcp module (Phase 3.1, D-13; BOT-08, BOT-10): the organization's MCP server registry. Admins (`mcp.manage`)
