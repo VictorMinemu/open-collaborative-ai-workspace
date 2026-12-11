@@ -26,6 +26,7 @@ import type { Core } from "../../core";
 import { MissingSecretError } from "../../lib/secret-store";
 import { listPoolAccounts, loadPoolPolicy, servesConsumer } from "../account-pool";
 import { type AgentFacts, agentResource, createPermissionService } from "../organization";
+import { queueStartOnReady } from "./onboarding";
 import {
   modelRef,
   OPENCLAW_PROVIDER_ID,
@@ -514,6 +515,9 @@ export async function applyCellStatus(
     .where(eq(agents.id, agentId))
     .returning();
   if (!updated) return null;
+  // 07.26 (D-44, Pitfall 1): the cell knows the agent now; its owner's interview starts without waiting out the
+  // provisioning backoff (the start job decides everything again under the row's lock).
+  if (status === "ready") await queueStartOnReady(tx, core, updated);
   const dto = await agentDto(tx, updated);
   await core.audit.record(tx, {
     action: "agent.status_changed",

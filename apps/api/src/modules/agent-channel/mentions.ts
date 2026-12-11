@@ -26,9 +26,10 @@ import {
 import { and, desc, eq, inArray, isNull, ne } from "drizzle-orm";
 import type { Core } from "../../core";
 import type { AgentMention } from "../../lib/chat-agent-bridge";
-import { agentDirectory } from "../agent";
+import { agentDirectory, onboardingBlocksFor } from "../agent";
 import { answerModelsOf, audienceOf, participantsOf } from "../ai-chat";
 import { type AttachmentRow, attachmentRowsForMessages } from "../artifact";
+import { importReviewFor } from "../assistant-import";
 import {
   claimChannelNotice,
   effectiveCapabilities,
@@ -307,12 +308,16 @@ export async function buildMentionEvents(
   const workSessionWake = mention.trigger === "work_session";
   const automationItem = mention.trigger === "automation_item";
   const taskTurn = mention.trigger === "task";
+  // Phase 07.26 (D-57): neither has the interview's first turn nor an import's review turn (delivered by their jobs,
+  // nobody watching); a person's own message keeps its trigger, so a `/perfil` turn stays attended.
   const unattended =
     mention.trigger === "automation" ||
     mention.trigger === "consult" ||
     workSessionWake ||
     automationItem ||
-    taskTurn;
+    taskTurn ||
+    mention.trigger === "onboarding" ||
+    mention.trigger === "import";
 
   // Phase 07.15 (D-02, PD-04): the files of the messages this turn reads (the current message and the history window
   // above: the same thread filter, live messages only), ready and linked, in listing order: the current message's in
@@ -402,6 +407,24 @@ export async function buildMentionEvents(
     // 07.24 (D-18, D-32): the turn's `now` is the person's own zone (stored once, from their browser), else the zone their
     // client sent with this message. One read per turn; the zone is never logged or audited.
     const zone = (await personTimeZone(tx, mention.author.id)) ?? mention.clientTimeZone ?? null;
+    // Phase 07.26 (D-03, Pitfall 14): the interview blocks ride only the owner's turns of their personal agent in the
+    // interview's own conversation while it runs (decided and counted there); an import review turn carries its import
+    // (D-18), decided by the import module for this agent and person.
+    const onboarding = await onboardingBlocksFor(tx, {
+      agentId: a.id,
+      ownerId: mention.author.id,
+      conversationId: conv.id,
+      messageBody: mention.body,
+      perms: deps.perms,
+    });
+    const importReview =
+      mention.origin?.kind === "import" && mention.origin.ref
+        ? await importReviewFor(tx, {
+            agentId: a.id,
+            userId: mention.author.id,
+            importId: mention.origin.ref,
+          })
+        : null;
     const decision = await turnPolicy(
       tx,
       deps.core,
@@ -433,6 +456,8 @@ export async function buildMentionEvents(
         task,
         hr,
         origin: { kind: originKind, ref: originRef },
+        onboarding,
+        importReview,
       },
       {
         audience,
