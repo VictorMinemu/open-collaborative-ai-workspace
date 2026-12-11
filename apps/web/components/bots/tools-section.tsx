@@ -52,7 +52,7 @@ export function bulkGrants(all: CatalogTool[], sourceTools: CatalogTool[], mode:
   return [...others, ...on.map(grantOf)];
 }
 
-/** A quiet text button for the per-source bulk actions. */
+/** A quiet text button for the per-source bulk actions: a 44 px target below `lg` (07.26 UI-SPEC § 8 Phone). */
 function BulkButton({
   onClick,
   testId,
@@ -67,7 +67,7 @@ function BulkButton({
       type="button"
       onClick={onClick}
       data-testid={testId}
-      className="rounded px-1.5 py-0.5 font-medium text-primary hover:bg-primary/8 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
+      className="inline-flex items-center rounded px-1.5 py-0.5 font-medium text-primary hover:bg-primary/8 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 max-lg:min-h-11 max-lg:px-2.5"
     >
       {children}
     </button>
@@ -185,7 +185,7 @@ export function ToolSourceBlock({
         {manageHref ? (
           <Link
             href={manageHref}
-            className="inline-flex shrink-0 items-center gap-0.5 text-[11px] text-primary hover:underline"
+            className="inline-flex shrink-0 items-center gap-0.5 text-[11px] text-primary hover:underline max-lg:h-11 max-lg:px-2"
           >
             Manage <ArrowUpRight className="size-3" aria-hidden />
           </Link>
@@ -205,7 +205,7 @@ export function ToolSourceBlock({
           <BulkButton onClick={() => setSource(g.tools, "all")} testId="tools-bulk-all">
             All, including changes
           </BulkButton>
-          <span className="mx-1 text-muted-foreground" aria-hidden>
+          <span className="mx-1 text-muted-foreground max-lg:hidden" aria-hidden>
             ·
           </span>
           <BulkButton onClick={() => setSource(g.tools, "none")} testId="tools-bulk-none">
