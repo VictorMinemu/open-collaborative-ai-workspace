@@ -6,11 +6,18 @@ import {
   type S3Client,
 } from "@aws-sdk/client-s3";
 import { FILE_SENTENCES, SAVED_FILES_MAX_BYTES, SAVED_FILES_MAX_COUNT, SavedFile } from "@ocw/contracts";
+import Fastify from "fastify";
+import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { App } from "../../core";
 import { type TestClient, WEB_ORIGIN } from "../../testing";
 import { codeOf, type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
 import { startTestStorage, TEST_BUCKET, type TestStorage, uploadAttachment } from "../../testing-storage";
 import { attachmentKey, s3Client } from "../artifact";
+import { registerCopyRoutes } from "./copy-routes";
+import type { FilesRouteCtx } from "./index";
+import { registerPreviewRoutes } from "./preview-route";
+import { registerUploadsRoutes } from "./uploads";
 
 /**
  * 07.25-14 (AGS3-02, AGS3-08; D-03, D-07, D-38, D-44; UI-SPEC R13, § 12): Save to Files. A person copies a chat
@@ -28,6 +35,7 @@ import { attachmentKey, s3Client } from "../artifact";
 let storage: TestStorage;
 let s: SandboxStack;
 let s3: S3Client;
+let novaId: string;
 let novaDm: string;
 let anaDm: string;
 
@@ -89,7 +97,9 @@ beforeAll(async () => {
     accessKeyId: storage.env.OCW_S3_ACCESS_KEY_ID!,
     secretAccessKey: storage.env.OCW_S3_SECRET_ACCESS_KEY!,
   });
-  novaDm = (await ok(s.sam.request("POST", "/api/v1/agents/personal", {}) as Promise<Res>)).dmId as string;
+  const nova = await ok(s.sam.request("POST", "/api/v1/agents/personal", {}) as Promise<Res>);
+  novaId = nova.agent.id as string;
+  novaDm = nova.dmId as string;
   anaDm = (await ok(s.alex.request("POST", "/api/v1/agents/personal", {}) as Promise<Res>)).dmId as string;
 }, 240_000);
 
@@ -327,5 +337,33 @@ describe("Save to Files (07.25-14 tracer)", () => {
         s.samId,
       ]);
     }
+  });
+});
+
+describe("the files module mounts its groups (07.25-14 Task 3)", () => {
+  it("the module is registered and its Saved routes answer, while the uploads, preview and copy groups hold no route yet", async () => {
+    expect(s.stack.built.moduleNames).toContain("files");
+    expect((await s.sam.request("GET", "/api/v1/me/saved-files")).status).toBe(200);
+    // Plans 27 and 28 fill these groups; until then nothing answers on their paths.
+    expect((await s.sam.request("GET", `/api/v1/agents/${novaId}/files/uploads`)).status).toBe(404);
+    expect(
+      (await s.sam.request("POST", "/api/v1/files/send-to-chat", { conversationId: novaDm })).status,
+    ).toBe(404);
+    expect((await s.sam.request("POST", "/api/v1/files/preview-token", {})).status).toBe(404);
+  });
+
+  it("each group's registrar takes (app, ctx: FilesRouteCtx) and registers nothing yet", async () => {
+    const app: App = Fastify().withTypeProvider<ZodTypeProvider>();
+    const routes: string[] = [];
+    app.addHook("onRoute", (r) => {
+      routes.push(`${String(r.method)} ${r.url}`);
+    });
+    const ctx = {} as FilesRouteCtx; // the empty groups read nothing from it
+    for (const register of [registerUploadsRoutes, registerPreviewRoutes, registerCopyRoutes]) {
+      register(app, ctx);
+    }
+    await app.ready();
+    expect(routes).toEqual([]);
+    await app.close();
   });
 });

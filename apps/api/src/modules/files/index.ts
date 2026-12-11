@@ -4,7 +4,10 @@ import type { ObjectStorage } from "../artifact";
 import { type ConversationAccess, createConversationAccess } from "../chat";
 import type { MemoryService } from "../memory";
 import type { SandboxModule } from "../sandbox";
+import { registerCopyRoutes } from "./copy-routes";
+import { registerPreviewRoutes } from "./preview-route";
 import { registerSavedRoutes } from "./saved-routes";
+import { registerUploadsRoutes } from "./uploads";
 
 export { createFileRefResolver, type FileRefResolverDeps } from "./refs";
 export { createSavedFromAttachment, listSaved, savedKey, savedQuota } from "./saved";
@@ -49,6 +52,10 @@ export function createFilesModule(
         fileRefs: core.fileRefs ?? null,
       };
       registerSavedRoutes(app, ctx);
+      // The groups later plans fill (outline § 3.7): uploads and Send to a chat (28), the HTML preview (27).
+      registerUploadsRoutes(app, ctx);
+      registerPreviewRoutes(app, ctx);
+      registerCopyRoutes(app, ctx);
     },
   };
 }
