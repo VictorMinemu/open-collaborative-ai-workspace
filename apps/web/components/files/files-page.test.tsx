@@ -2,6 +2,7 @@ import type {
   MemoryFileMeta,
   MemoryScope,
   PersonalAgent,
+  SandboxFileEntry,
   SandboxStatusView,
   SavedFileList,
   SavedQuota,
@@ -15,7 +16,7 @@ import { fileKeys } from "@/lib/file-query-keys";
 import { memoryKeys } from "@/lib/memory-queries";
 import { permissionKeys } from "@/lib/permissions";
 import { sandboxKeys } from "@/lib/sandbox-queries";
-import { askPinItem, FilesPage } from "./files-page";
+import { askPinItem, FilesPage, keepFilesExpansion } from "./files-page";
 import { quotaLine, SavedQuotaLine } from "./saved-quota-line";
 
 vi.mock("next/navigation", () => ({
@@ -102,7 +103,18 @@ const quota = (over: Partial<SavedQuota> = {}): SavedQuota => ({
 type Seed = {
   sandbox?: SandboxStatusView | "404";
   uploads?: "error";
+  /** Sandbox listings by folder path ("" is the root), as `GET …/sandbox/files?path=` answers them. */
+  sandboxLists?: Record<string, SandboxFileEntry[]>;
 };
+
+const entry = (path: string, kind: "file" | "dir"): SandboxFileEntry => ({
+  path,
+  name: path.split("/").pop() ?? path,
+  kind,
+  size: kind === "file" ? 120 : null,
+  modifiedAt: "2026-12-01T10:00:00.000Z",
+  hidden: false,
+});
 
 function client(): QueryClient {
   // `retryOnMount: false`: a seeded error stays an error on this first render instead of reading as a new load.
@@ -127,6 +139,8 @@ function render(
     seedError(qc, sandboxKeys.status(AGENT), new ApiRequestError(404, "not_found", "gone"));
   else qc.setQueryData(sandboxKeys.status(AGENT), seed.sandbox ?? status());
   qc.setQueryData(sandboxKeys.list(AGENT, ""), { path: "", entries: [] });
+  for (const [path, entries] of Object.entries(seed.sandboxLists ?? {}))
+    qc.setQueryData(sandboxKeys.list(AGENT, path), { path, entries });
   if (seed.uploads === "error") seedError(qc, fileKeys.uploads(AGENT, ""), new Error("boom"));
   else
     qc.setQueryData(fileKeys.uploads(AGENT, ""), {
@@ -180,6 +194,30 @@ describe("FilesPage", () => {
     expect(html).toContain('data-testid="files-tree"');
     expect(html).not.toContain('data-root="sandbox"');
     expect(text(section(html, "files-tree"))).not.toContain("Sandbox");
+  });
+
+  it("folders opened before a navigation stay open on the next mount, so name search still covers them (CD-2)", () => {
+    // Every Files URL is its own page segment, so the page mounts again on each one (a phone level, a file opened).
+    const lists = {
+      "": [entry("reports", "dir")],
+      reports: [entry("reports/q3-plan.md", "file")],
+    };
+    const before = render({ root: null, ref: [] }, { sandboxLists: lists });
+    expect(text(section(before, "files-tree"))).not.toContain("q3-plan.md");
+
+    keepFilesExpansion(AGENT, ["root:memory", "root:uploads", "root:sandbox", "sandbox:reports/"]);
+    const after = render({ root: null, ref: [] }, { sandboxLists: lists });
+    expect(text(section(after, "files-tree"))).toContain("q3-plan.md");
+
+    // Another agent's page starts from the defaults.
+    keepFilesExpansion("6c1e0b5f-0d8e-4d6b-9a52-0d6f1c1d2e3f", ["root:sandbox"]);
+    expect(text(section(render({ root: null, ref: [] }, { sandboxLists: lists }), "files-tree"))).toContain(
+      "q3-plan.md",
+    );
+    keepFilesExpansion(AGENT, ["root:memory", "root:uploads"]);
+    expect(
+      text(section(render({ root: null, ref: [] }, { sandboxLists: lists }), "files-tree")),
+    ).not.toContain("q3-plan.md");
   });
 
   it("a sandbox not created yet says so in its panel, without a button", () => {

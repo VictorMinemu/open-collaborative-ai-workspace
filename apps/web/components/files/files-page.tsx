@@ -543,6 +543,18 @@ function useWide(ref: RefObject<HTMLElement | null>, min: number): boolean {
 
 // ---------------------------------------------------------------- the page
 
+/**
+ * The rows each agent's Files page had open, for this tab's session (UI-SPEC CD-2). Every Files URL is its own page
+ * segment, so the page mounts again on each navigation (a phone level, a file opened from the tree); without this the
+ * tree would fall back to its defaults and name search would forget the sandbox folders already opened (§ 2.5).
+ */
+const keptExpansion = new Map<string, readonly string[]>();
+
+/** Keeps `ids` as the open rows of `agentId`'s Files page for the next mount. */
+export function keepFilesExpansion(agentId: string, ids: readonly string[]): void {
+  keptExpansion.set(agentId, ids);
+}
+
 export function FilesPage({ agent, route }: { agent: PersonalAgent; route: FilesRoute }) {
   const isDesktop = useIsDesktop();
   const router = useRouter();
@@ -553,8 +565,9 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
   // What the URL names before the tree is known, to open the rows it needs.
   const early = filesView(agent.id, route);
   const [expanded, setExpanded] = useState<string[]>(() => [
-    ...new Set([...FILES_TREE_DEFAULT_EXPANDED, ...revealIds(early)]),
+    ...new Set([...(keptExpansion.get(agent.id) ?? FILES_TREE_DEFAULT_EXPANDED), ...revealIds(early)]),
   ]);
+  useEffect(() => keepFilesExpansion(agent.id, expanded), [agent.id, expanded]);
   const data = useFilesData(agent, expanded);
   const model = useMemo(() => buildFilesTree({ ...data.input, expanded }), [data.input, expanded]);
   const view = filesView(agent.id, route, model.nodes, data.settled);
