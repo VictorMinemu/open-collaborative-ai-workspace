@@ -674,6 +674,12 @@ export const attachments = appSchema.table(
      * upload when no reply comes. Null for every upload made by a person.
      */
     eventId: uuid("event_id"),
+    /**
+     * Phase 07.25 (D-05, D-33): what a server-made copy was copied from (`attachment` = another attachment, `saved` = a
+     * Saved file); null for every browser upload and every bot share. Set only on server-made copies; the sweep removes
+     * a copy never sent (ready, no message, no work prompt) after 24 h.
+     */
+    copiedFromKind: text("copied_from_kind", { enum: ["attachment", "saved"] }),
     createdAt: createdAt(),
     completedAt: ts("completed_at"),
     deletedAt: ts("deleted_at"),
@@ -681,6 +687,16 @@ export const attachments = appSchema.table(
   },
   (t) => [
     index("attachments_org_conv_idx").on(t.organizationId, t.conversationId),
+    /** Phase 07.25 (D-03): a conversation's sent files, newest first (the uploads listing; keyset on created_at, id). */
+    index("attachments_org_conv_ready_idx")
+      .on(t.organizationId, t.conversationId, t.createdAt.desc(), t.id.desc())
+      .where(sql`status = 'ready' and message_id is not null`),
+    /** Phase 07.25 (D-33): the sweep's arm for copies never sent. */
+    index("attachments_copy_sweep_idx")
+      .on(t.createdAt)
+      .where(
+        sql`status = 'ready' and copied_from_kind is not null and message_id is null and work_prompt_id is null`,
+      ),
     index("attachments_org_message_idx").on(t.organizationId, t.messageId),
     index("attachments_org_work_prompt_idx").on(t.organizationId, t.workPromptId),
     index("attachments_org_event_idx").on(t.organizationId, t.eventId).where(sql`event_id is not null`),
@@ -690,6 +706,10 @@ export const attachments = appSchema.table(
     check("attachments_status_check", sql`${t.status} in ('pending','ready','rejected','deleted')`),
     check("attachments_scan_status_check", sql`${t.scanStatus} in ('not_scanned')`),
     check("attachments_one_link_check", sql`${t.messageId} is null or ${t.workPromptId} is null`),
+    check(
+      "attachments_copied_from_kind_check",
+      sql`${t.copiedFromKind} is null or ${t.copiedFromKind} in ('attachment','saved')`,
+    ),
   ],
 );
 
@@ -3242,6 +3262,109 @@ export const agentQuestions = appSchema.table(
       "agent_questions_closed_check",
       sql`not (${t.answeredAt} is not null and ${t.expiredAt} is not null)`,
     ),
+  ],
+);
+
+// ---------------------------------------------------------------- files (Phase 07.25)
+
+/**
+ * Phase 07.25 (D-07, D-38): one person's Saved files. "Save to Files" copies a readable file's bytes server-side into
+ * an object of its own (`org/<org>/saved/<ownerUserId>/<savedFileId>/v<version>`), so deleting the source never deletes
+ * the copy and the reverse. A place is a folder (`''` = the top folder, else 1-7 `segment/` parts of 1-64 characters,
+ * never `.` or `..`, never `\`) and a name (1-255, no `/` or `\`), unique per (organization, owner, folder, name); the
+ * contracts parser (`parseSavedPath`) is the grammar, these checks are its backstop. `version` is the optimistic
+ * concurrency counter of an edit. Owner-only (`saved_files_owner_only` in post-migrate, on top of the tenant policy):
+ * another member, an admin and a user-less session read 0 rows; a departed member's rows go through
+ * `app.purge_saved_files_of`.
+ */
+export const savedFiles = appSchema.table(
+  "saved_files",
+  {
+    id: id(),
+    organizationId: orgId(),
+    /** The owner: the only person who ever reads, changes or deletes this file. */
+    ownerUserId: uuid("owner_user_id").notNull(),
+    folder: text("folder").notNull().default(""),
+    name: text("name").notNull(),
+    objectKey: text("object_key").notNull(),
+    sizeBytes: bigint("size_bytes", { mode: "number" }).notNull(),
+    contentType: text("content_type").notNull(),
+    sha256: text("sha256").notNull(),
+    version: integer("version").notNull().default(1),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    unique("saved_files_owner_folder_name_uq").on(t.organizationId, t.ownerUserId, t.folder, t.name),
+    /** The owner's list, most recently changed first. */
+    index("saved_files_owner_updated_idx").on(t.organizationId, t.ownerUserId, t.updatedAt.desc()),
+    check(
+      "saved_files_folder_check",
+      sql`${t.folder} = '' or (${t.folder} ~ '^([^/]{1,64}/){1,7}$' and ${t.folder} !~ '(^|/)[.]{1,2}/'
+        and strpos(${t.folder}, chr(92)) = 0)`,
+    ),
+    check(
+      "saved_files_name_check",
+      sql`char_length(${t.name}) between 1 and 255 and strpos(${t.name}, '/') = 0 and strpos(${t.name}, chr(92)) = 0`,
+    ),
+    check("saved_files_size_check", sql`${t.sizeBytes} >= 0`),
+    check("saved_files_sha256_check", sql`${t.sha256} ~ '^[0-9a-f]{64}$'`),
+    check("saved_files_version_check", sql`${t.version} >= 1`),
+  ],
+);
+
+/**
+ * Phase 07.25 (D-20, D-30): the one file a message asks about, as a structural reference (never a host path, never
+ * content). `root` says where the file lives and the row carries exactly the locator that root needs: `memory` = file +
+ * scope + root-relative path; `sandbox` = the agent + root-relative path; `attachment` = the attachment the bot reads;
+ * `saved` = the Saved file it came from + the attachment copied from it (what the bot reads). `name` is display text
+ * (untrusted). At most one per message; it goes with its message (composite key: foreign keys bypass RLS). The other
+ * ids are plain references with no foreign key: a reference outlives what it names, and readers resolve it per viewer
+ * ("not readable"). Tenant policy only, like the message it belongs to.
+ */
+export const messageFileRefs = appSchema.table(
+  "message_file_refs",
+  {
+    id: id(),
+    organizationId: orgId(),
+    messageId: uuid("message_id").notNull(),
+    conversationId: uuid("conversation_id").notNull(),
+    root: text("root", { enum: ["memory", "sandbox", "attachment", "saved"] }).notNull(),
+    memoryFileId: uuid("memory_file_id"),
+    memoryScopeId: uuid("memory_scope_id"),
+    agentId: uuid("agent_id"),
+    /** Root-relative (memory or sandbox); never absolute. */
+    path: text("path"),
+    attachmentId: uuid("attachment_id"),
+    savedFileId: uuid("saved_file_id"),
+    name: text("name").notNull(),
+    createdBy: uuid("created_by").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "message_file_refs_message_fk",
+      columns: [t.organizationId, t.messageId],
+      foreignColumns: [messages.organizationId, messages.id],
+    }).onDelete("cascade"),
+    unique("message_file_refs_message_uq").on(t.messageId),
+    check("message_file_refs_root_check", sql`${t.root} in ('memory','sandbox','attachment','saved')`),
+    check(
+      "message_file_refs_locator_check",
+      sql`(${t.root} = 'memory' and ${t.memoryFileId} is not null and ${t.memoryScopeId} is not null
+          and ${t.path} is not null and ${t.agentId} is null and ${t.attachmentId} is null and ${t.savedFileId} is null)
+        or (${t.root} = 'sandbox' and ${t.agentId} is not null and ${t.path} is not null and ${t.memoryFileId} is null
+          and ${t.memoryScopeId} is null and ${t.attachmentId} is null and ${t.savedFileId} is null)
+        or (${t.root} = 'attachment' and ${t.attachmentId} is not null and ${t.memoryFileId} is null
+          and ${t.memoryScopeId} is null and ${t.agentId} is null and ${t.path} is null and ${t.savedFileId} is null)
+        or (${t.root} = 'saved' and ${t.savedFileId} is not null and ${t.attachmentId} is not null
+          and ${t.memoryFileId} is null and ${t.memoryScopeId} is null and ${t.agentId} is null and ${t.path} is null)`,
+    ),
+    check(
+      "message_file_refs_path_check",
+      sql`${t.path} is null or (char_length(${t.path}) between 1 and 1024 and left(${t.path}, 1) <> '/')`,
+    ),
+    check("message_file_refs_name_check", sql`char_length(${t.name}) between 1 and 255`),
   ],
 );
 
