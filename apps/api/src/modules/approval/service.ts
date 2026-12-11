@@ -204,10 +204,11 @@ const MAX_WARNINGS = 3;
 /** The kind-composed fields of a card's approval link (`ApprovalKind.link`), validated against the contract. */
 /**
  * A mirror card: an agent's postable kinds, or a platform-only kind a request may be mirrored as (07.19: `hr`, the HR
- * month card), which no agent can post (`AgentCardInput` excludes it).
+ * month card; 07.26 D-06: `profile`, the `memory.profile` card), which no agent can post (`AgentCardInput` excludes
+ * them).
  */
 const MirrorCard = AgentCardInput.extend({
-  kind: AgentCardKind.extract(["approval", "work_zone", "automation", "hr"]),
+  kind: AgentCardKind.extract(["approval", "work_zone", "automation", "hr", "profile"]),
 });
 
 const LinkExtras = AgentCardApprovalLink.pick({
