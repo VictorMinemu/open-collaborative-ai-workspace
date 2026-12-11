@@ -472,6 +472,40 @@ describe("Rename, Move, Delete per root (UI-SPEC § 11.4-11.6, § 11.9)", () => 
     await expect(mem.runner.rename("c.md")).rejects.toThrow("A file with this name already exists.");
   });
 
+  it("a delete from the open file's viewer in Files drops the file from the URL (its folder opens)", async () => {
+    const inViewer = ctx({ inViewer: true });
+    const top = fakes(saved(), inViewer);
+    await top.runner.remove();
+    expect(top.pushes).toEqual([`/agent/${NOVA}/files/saved`]);
+    const sub = fakes(saved(), inViewer, { folder: "contracts/2026/" });
+    await sub.runner.remove();
+    expect(sub.pushes).toEqual([`/agent/${NOVA}/files/saved/contracts/2026/`]);
+    const sb = fakes(sandbox(), inViewer);
+    await sb.runner.remove();
+    expect(sb.pushes).toEqual([`/agent/${NOVA}/files/sandbox/reports/`]);
+    const mem = fakes(memory(), inViewer);
+    await mem.runner.remove();
+    expect(mem.pushes).toEqual([`/agent/${NOVA}/files/memory/${SCOPE}/notes/`]);
+    const memTop = fakes(
+      memory({ locator: { root: "memory", agentId: NOVA, ref: `${SCOPE}/a.md` } }),
+      inViewer,
+    );
+    await memTop.runner.remove();
+    expect(memTop.pushes).toEqual([`/agent/${NOVA}/files/memory/${SCOPE}`]);
+
+    // A row's menu (another file may be open), another host, or a refused delete: no navigation.
+    const row = fakes(saved());
+    await row.runner.remove();
+    expect(row.pushes).toEqual([]);
+    const dock = fakes(saved(), ctx({ host: "dock", inViewer: true }));
+    await dock.runner.remove();
+    expect(dock.pushes).toEqual([]);
+    const gone = fakes(saved(), inViewer);
+    gone.ops.deleteSaved.mockRejectedValueOnce(new ApiRequestError(404, "not_found", "gone"));
+    await expect(gone.runner.remove()).rejects.toThrow();
+    expect(gone.pushes).toEqual([]);
+  });
+
   it("validateName uses the siblings of the item's folder", () => {
     const f = fakes(saved());
     expect(f.runner.validateName("b.md")).toBe("A file with this name is already here.");

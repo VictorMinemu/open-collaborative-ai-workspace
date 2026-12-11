@@ -427,9 +427,16 @@ export function postMessage(
 export function applyMessage(qc: QueryClient, message: Message) {
   // 07.8-20: the reply that carries a turn's activity ends that turn's live label.
   if (message.activity) finishTurnActivity(qc, message.conversationId, message.activity.eventId);
+  // 07.25 (D-30): only the poster's response carries a question's `fileRef` (realtime frames never do), so when the
+  // frame put the message first, the response still adds the chip to it.
+  const { fileRef } = message;
+  const withRef = (m: Message): Message =>
+    fileRef && m.id === message.id && !m.fileRef ? { ...m, fileRef } : m;
   if (message.threadId) {
     qc.setQueryData<ThreadResponse>(chatKeys.thread(message.threadId), (prev) => {
-      if (!prev || prev.replies.some((r) => r.id === message.id)) return prev;
+      if (!prev) return prev;
+      if (prev.replies.some((r) => r.id === message.id))
+        return fileRef ? { ...prev, replies: prev.replies.map(withRef) } : prev;
       const replies = [...prev.replies, message].sort((a, b) => a.seq - b.seq);
       const participants = prev.participants.some(
         (p) => p.kind === message.author?.kind && p.id === message.author?.id,
@@ -443,7 +450,9 @@ export function applyMessage(qc: QueryClient, message: Message) {
     return;
   }
   qc.setQueryData<MessagePage>(chatKeys.messages(message.conversationId), (prev) => {
-    if (!prev || prev.messages.some((m) => m.id === message.id)) return prev;
+    if (!prev) return prev;
+    if (prev.messages.some((m) => m.id === message.id))
+      return fileRef ? { ...prev, messages: prev.messages.map(withRef) } : prev;
     return { ...prev, messages: [...prev.messages, message].sort((a, b) => a.seq - b.seq) };
   });
 }

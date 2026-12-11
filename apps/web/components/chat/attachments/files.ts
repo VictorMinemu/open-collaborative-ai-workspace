@@ -15,6 +15,12 @@ export function formatBytes(bytes: number): string {
     value /= 1024;
     unit++;
   }
+  // A value the one decimal would round up to 1024 reads as 1 of the next unit ("1 GB", never "1024 MB").
+  const rounded = unit === 0 ? Math.round(value) : Math.round(value * 10) / 10;
+  if (rounded >= 1024 && unit < UNITS.length - 1) {
+    value = rounded / 1024;
+    unit++;
+  }
   const text = unit === 0 ? String(Math.round(value)) : value.toFixed(1).replace(/\.0$/, "");
   return `${text} ${UNITS[unit]}`;
 }

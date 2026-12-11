@@ -94,7 +94,8 @@ function RenameForm({
 
   const unchanged = value === name;
   const localError = unchanged ? null : validate(value);
-  const error = serverError ?? (touched && localError ? localError : undefined);
+  const shownLocalError = touched && localError ? localError : undefined;
+  const error = serverError ?? shownLocalError;
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -150,7 +151,8 @@ function RenameForm({
             >
               Cancel
             </Button>
-            <Button type="submit" className={TOUCH} disabled={pending || unchanged}>
+            {/* Off while the name is unchanged or its live error shows (a server error leaves Try again possible). */}
+            <Button type="submit" className={TOUCH} disabled={pending || unchanged || !!shownLocalError}>
               {pending ? <Spinner /> : null}
               {submitLabel}
             </Button>

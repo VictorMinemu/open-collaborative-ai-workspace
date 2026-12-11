@@ -422,7 +422,9 @@ export function DirectChatBody({
 
   return (
     <MentionContext.Provider value={mentionCtx}>
-      <div className="flex min-w-0 flex-1" {...rootProps}>
+      {/* min-h-0: inside a column (the Agent section's chat column from 768) a chat taller than the screen scrolls in
+          its list instead of growing the column and pushing the composer below the fold. */}
+      <div className="flex min-h-0 min-w-0 flex-1" {...rootProps}>
         <div className="flex min-w-0 flex-1 flex-col">
           {typeof header === "function" ? header(ctx) : header}
           <PinnedSheet
