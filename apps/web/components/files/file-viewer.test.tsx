@@ -143,7 +143,10 @@ function source(it: FileItem, extra: Partial<FileSource> = {}): FileSource {
     item: it,
     readText: vi.fn(async () => ({ text: "", version: it.version })),
     readBytes: vi.fn(async () => new Blob(["x"])),
-    mintPreview: vi.fn(async () => ({ url: "https://api.test/preview/t", expiresAt: "2026-12-11T00:00:00Z" })),
+    mintPreview: vi.fn(async () => ({
+      url: "https://api.test/preview/t",
+      expiresAt: "2026-12-11T00:00:00Z",
+    })),
     ...extra,
   };
 }
@@ -346,9 +349,7 @@ describe("FileViewer: states (D-28, UI-SPEC § 3.4)", () => {
     expect(html).toContain("Read only");
     const described = attrOf(html, "file-viewer-name", "aria-describedby");
     expect(described).toBeTruthy();
-    expect(html).toMatch(
-      new RegExp(`id="${described}"[^>]*>You can read this file but not change it\\.<`),
-    );
+    expect(html).toMatch(new RegExp(`id="${described}"[^>]*>You can read this file but not change it\\.<`));
   });
 
   it("a failed text read shows Couldn't open this file. with Try again", () => {
@@ -423,7 +424,10 @@ describe("FileViewer: the header (UI-SPEC § 3.1)", () => {
     expect(plain).toContain("Sandbox");
     expect(plain).toContain("reports");
     expect(plain).not.toMatch(/<button[^>]*>Sandbox<\/button>/);
-    const linked = render(source(notes), { text: { text: "", version: "a1" }, extra: { onCrumb: vi.fn() } }).html;
+    const linked = render(source(notes), {
+      text: { text: "", version: "a1" },
+      extra: { onCrumb: vi.fn() },
+    }).html;
     expect(linked).toMatch(/<button[^>]*>Sandbox<\/button>/);
   });
 
@@ -435,7 +439,10 @@ describe("FileViewer: the header (UI-SPEC § 3.1)", () => {
     expect(base).toContain('aria-label="Download notes.txt"');
     expect(base).not.toContain('data-testid="file-viewer-menu"');
 
-    const closable = render(source(notes), { text: { text: "", version: "a1" }, extra: { onClose: vi.fn() } });
+    const closable = render(source(notes), {
+      text: { text: "", version: "a1" },
+      extra: { onClose: vi.fn() },
+    });
     expect(closable.html).toContain('aria-label="Close file"');
 
     const tab = render(source(notes), { host: "sandbox-tab", text: { text: "", version: "a1" } }).html;
@@ -489,7 +496,9 @@ describe("FileViewer: Edit and Edit a copy (D-09, UI-SPEC § 4.5)", () => {
   it("Edit a copy shows its notice, then toasts Saved a copy to Files with Open", () => {
     const attached = item("plan.md", { locator: locator("attachment", ATTACHMENT), version: null });
     const editCopy = adapter("attachment::copy");
-    useFileDraft.getState().start({ key: editCopy.key, baseVersion: 0, original: "# Plan", content: "# Mine" });
+    useFileDraft
+      .getState()
+      .start({ key: editCopy.key, baseVersion: 0, original: "# Plan", content: "# Mine" });
     const onCopySaved = vi.fn();
     render(source(attached), {
       text: { text: "# Plan", version: null },
