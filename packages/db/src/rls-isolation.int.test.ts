@@ -217,9 +217,10 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.thread_reads (organization_id, user_id, root_message_id, last_read_seq) values ($1, $2, $3, 1)",
     [org, user, msg],
   );
+  const attachment = randomUUID();
   await q(
-    "insert into app.attachments (organization_id, conversation_id, uploader_id, filename, declared_type, size_bytes) values ($1, $2, $3, 'plan.pdf', 'application/pdf', 1234)",
-    [org, conv, user],
+    "insert into app.attachments (id, organization_id, conversation_id, uploader_id, filename, declared_type, size_bytes) values ($1, $2, $3, $4, 'plan.pdf', 'application/pdf', 1234)",
+    [attachment, org, conv, user],
   );
 
   // Phase 5 (direct AI chat): one row per new table, on the seeded conversation and an assistant message.
@@ -996,6 +997,18 @@ async function seedOrg(c: pg.Client, org: string) {
     `insert into app.agent_questions (organization_id, agent_id, asked_user_id, conversation_id, card_message_id, event_id, question, options, expires_at) values ($1, $2, $3, $4, $5, $6, 'Which day suits you?', '["Monday","Tuesday"]', now() + interval '7 days')`,
     [org, personal, user, dm, questionCard, eventId],
   );
+
+  // Phase 07.25 (D-07, D-20): the member's Saved copy of the seeded attachment (top folder) and the file reference of
+  // the seeded message (root `attachment`, the bot reads that attachment).
+  const savedFile = randomUUID();
+  await q(
+    "insert into app.saved_files (id, organization_id, owner_user_id, folder, name, object_key, size_bytes, content_type, sha256) values ($1, $2, $3, '', 'plan.pdf', $4, 1234, 'application/pdf', $5)",
+    [savedFile, org, user, `org/${org}/saved/${user}/${savedFile}/v1`, "b".repeat(64)],
+  );
+  await q(
+    "insert into app.message_file_refs (organization_id, message_id, conversation_id, root, attachment_id, name, created_by) values ($1, $2, $3, 'attachment', $4, 'plan.pdf', $5)",
+    [org, msg, conv, attachment, user],
+  );
 }
 
 /**
@@ -1119,6 +1132,12 @@ const APPROVALS_NOTICES_TABLES = [
   "app.notice_mutes",
   "app.agent_questions",
 ] as const;
+
+/**
+ * Phase 07.25: a person's Saved files (tenant policy from the generic loop + plan 07.25-02's strict owner policy: two
+ * policies) and the file a message asks about (tenant policy only, like its message).
+ */
+const FILES_TABLES = ["app.saved_files", "app.message_file_refs"] as const;
 
 const AI_CHAT_TABLES = [
   "app.ai_chats",
@@ -1289,8 +1308,8 @@ describe("tenant isolation (RLS)", () => {
 
       // Same tenant sees its rows (sanity), minus the personal keys (07.4-07), the member connector connections
       // (07.4-10), the sealed browser sessions (07.8-02), the Work Zone sign-ins (07.13-03), the Work Zone start
-      // preferences (07.13.1.1.3) and the notices (07.24-07, strict: not even a user-less session) only their owner's
-      // session sees …
+      // preferences (07.13.1.1.3), the notices (07.24-07) and the Saved files (07.25-02) (both strict: not even a
+      // user-less session) only their owner's session sees …
       const ownerOnly =
         tbl === "app.vault_items"
           ? (
@@ -1304,7 +1323,8 @@ describe("tenant isolation (RLS)", () => {
               tbl === "app.work_browser_signins" ||
               tbl === "app.work_zone_user_preferences" ||
               tbl === "app.dictation_user_preferences" ||
-              tbl === "app.notices"
+              tbl === "app.notices" ||
+              tbl === "app.saved_files"
             ? seeded.rows[0].n
             : tbl === "app.agent_vault_grants"
               ? (
@@ -3743,6 +3763,92 @@ describe("tenant isolation (RLS)", () => {
         owners[A],
       ),
     ).rejects.toThrow(/permission denied/);
+  });
+
+  it("Phase 07.25: Saved files and message file references are org-scoped, forced, under the tenant policy, seeded, invisible across tenants with or without a user, Saved files their owner's alone, never truncated (D-03, D-07, D-20, D-38)", async () => {
+    const scoped = new Map((await orgScopedTables()).map((t) => [t.tbl, t]));
+    const ownerOf = async (org: string) =>
+      (await migrator.query("select owner_user_id from app.saved_files where organization_id = $1", [org]))
+        .rows[0].owner_user_id as string;
+    const owners = { [A]: await ownerOf(A), [B]: await ownerOf(B) };
+    for (const tbl of FILES_TABLES) {
+      const t = scoped.get(tbl);
+      // tenant_isolation (+ the 07.25-02 owner policy, RESTRICTIVE, on Saved files).
+      expect(t, tbl).toMatchObject({ rls: true, force: true, policies: tbl === "app.saved_files" ? 2 : 1 });
+      const policies = await migrator.query(
+        "select policyname, permissive, cmd from pg_policies where schemaname = 'app' and tablename = $1 order by policyname",
+        [tbl.slice("app.".length)],
+      );
+      expect(policies.rows, `${tbl} policies`).toEqual([
+        ...(tbl === "app.saved_files"
+          ? [{ policyname: "saved_files_owner_only", permissive: "RESTRICTIVE", cmd: "ALL" }]
+          : []),
+        { policyname: "tenant_isolation", permissive: "PERMISSIVE", cmd: "ALL" },
+      ]);
+      for (const org of [A, B]) {
+        const seeded = await migrator.query(
+          `select count(*)::int as n from ${tbl} where organization_id = $1`,
+          [org],
+        );
+        expect(seeded.rows[0].n, `${tbl} seeded for ${org}`).toBe(1);
+        // The owner reads their own row in their tenant.
+        const own = await inTenant(
+          org,
+          () => app.query(`select count(*)::int as n from ${tbl}`),
+          owners[org],
+        );
+        expect(own.rows[0].n, `${tbl} own row in ${org}`).toBe(1);
+      }
+      for (const as of [null, owners[B] as string]) {
+        const cross = await inTenant(
+          B,
+          () => app.query(`select count(*)::int as n from ${tbl} where organization_id = $1`, [A]),
+          as,
+        );
+        expect(cross.rows[0].n, `${tbl} cross-tenant select as ${as ?? "user-less"}`).toBe(0);
+        const changed = await inTenant(
+          B,
+          () => app.query(`delete from ${tbl} where organization_id = $1`, [A]).then((r) => r.rowCount),
+          as,
+        );
+        expect(changed, `${tbl} cross-tenant delete as ${as ?? "user-less"}`).toBe(0);
+      }
+      await expect(
+        inTenant(A, () => app.query(`truncate ${tbl}`), owners[A]),
+        `truncate ${tbl}`,
+      ).rejects.toThrow(/permission denied/);
+    }
+    // 07.25-02 (D-07): a Saved file is its owner's alone, strictly: a user-less session and another member (an admin
+    // included: the seeded owner is an admin, the probe below is a plain member) read 0; the message's file reference
+    // follows its message (tenant only).
+    const readAs = (as: string | null) =>
+      inTenant(
+        A,
+        async () =>
+          Object.fromEntries(
+            await Promise.all(
+              FILES_TABLES.map(async (tbl) => [
+                tbl,
+                (await app.query(`select count(*)::int as n from ${tbl}`)).rows[0].n,
+              ]),
+            ),
+          ),
+        as,
+      );
+    expect(await readAs(null)).toEqual({ "app.saved_files": 0, "app.message_file_refs": 1 });
+    expect(await readAs(randomUUID())).toEqual({ "app.saved_files": 0, "app.message_file_refs": 1 });
+    // Another member cannot write a Saved file in the owner's name.
+    await expect(
+      inTenant(
+        A,
+        () =>
+          app.query(
+            "insert into app.saved_files (organization_id, owner_user_id, name, object_key, size_bytes, content_type, sha256) values ($1, $2, 'x.pdf', 'k', 1, 'application/pdf', $3)",
+            [A, owners[A], "0".repeat(64)],
+          ),
+        randomUUID(),
+      ),
+    ).rejects.toThrow(/row-level security/);
   });
 
   it("Phase 07.18: the account pool tables are org-scoped, forced, seeded, invisible across tenants and never truncated by the app role (D-03, D-13)", async () => {
