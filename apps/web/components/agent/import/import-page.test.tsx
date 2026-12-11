@@ -751,7 +751,7 @@ describe("preview (§ 4.8, D-17, U-9, U-10)", () => {
     expect(shut).not.toContain('data-testid="import-item"');
   });
 
-  it("every group and item checkbox sits in a 44 px label on phones (touch targets below 1024)", () => {
+  it("every group and item checkbox sits in a 44 px label and Show / Hide is 44 px wide on phones (touch targets below 1024)", () => {
     const two = [item(1), item(2)];
     const html = renderToStaticMarkup(
       <PreviewGroup
@@ -769,6 +769,12 @@ describe("preview (§ 4.8, D-17, U-9, U-10)", () => {
       expect(cls).toContain("max-lg:-m-3");
     }
     expect(count(html, 'type="checkbox"')).toBe(3);
+    // Show / Hide is at least 44 px wide on phones too ("Hide" alone is narrower).
+    const toggles = [...html.matchAll(/<button[^>]*data-testid="import-item-toggle"[^>]*>/g)].map(
+      (m) => m[0],
+    );
+    expect(toggles).toHaveLength(2);
+    for (const t of toggles) expect(t).toMatch(/max-lg:h-11 max-lg:min-w-11/);
   });
 
   it("a group partly chosen reads mixed", () => {

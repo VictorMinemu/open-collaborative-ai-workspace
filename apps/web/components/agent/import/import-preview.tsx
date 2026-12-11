@@ -431,7 +431,7 @@ export function PreviewItem({
             data-testid="import-item-toggle"
             aria-expanded={shown}
             aria-controls={shown ? textId : undefined}
-            className="h-7 px-2 text-[12px] max-lg:h-11"
+            className="h-7 px-2 text-[12px] max-lg:h-11 max-lg:min-w-11"
             onClick={() => setShown((v) => !v)}
           >
             {shown ? IMPORT_SENTENCES.hide : IMPORT_SENTENCES.show}
