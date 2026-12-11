@@ -196,6 +196,8 @@ describe("createPreviewTokenController", () => {
     await vi.advanceTimersByTimeAsync(40_000);
     ctrl.reload();
     expect(mint).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(0);
+    ctrl.frameLoaded(URL_A);
     await vi.advanceTimersByTimeAsync(REMINT_AFTER_MS - 1);
     expect(mint).toHaveBeenCalledTimes(3);
     await vi.advanceTimersByTimeAsync(1);
