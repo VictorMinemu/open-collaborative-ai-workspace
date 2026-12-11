@@ -1,15 +1,23 @@
 "use client";
 
-import type { InboxItem } from "@ocw/contracts";
+import type { ConnectorProposalAdminView, InboxItem } from "@ocw/contracts";
 import { Hand, RotateCcw } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useMemo, useReducer, useRef } from "react";
+import { useRouter } from "next/navigation";
+import { type ReactNode, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { EmptyState } from "@/components/common/empty-state";
+import { ProposalReviewSheet } from "@/components/mcp/proposal-review-sheet";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useInbox } from "@/lib/inbox-queries";
+import { useConnectorProposals } from "@/lib/proposal-queries";
 import { AgentPagePane } from "../agent-page-pane";
 import { ApprovalItem, itemTitle } from "./approval-item";
-import { type ItemOutcomeKind, OUTCOME_WORDS } from "./approval-item-decision";
+import {
+  type InboxApprovalItem,
+  type ItemOutcomeKind,
+  OUTCOME_WORDS,
+  openHrefOf,
+} from "./approval-item-decision";
 
 const itemId = (i: InboxItem) => (i.type === "approval" ? i.approval.id : i.question.id);
 
@@ -119,6 +127,60 @@ export function visibleItems(
   return out;
 }
 
+/**
+ * 07.26-32 (D-61): the connector proposal a `connector.add` item stands for: the pending one whose approval request is
+ * the item's (the `approval_request_id` column). A decided, withdrawn, expired or unknown proposal is null, and Review
+ * then opens the 07.5 review instead (fail closed).
+ */
+export function proposalForItem(
+  proposals: readonly ConnectorProposalAdminView[],
+  item: InboxApprovalItem,
+): ConnectorProposalAdminView | null {
+  return proposals.find((p) => p.status === "pending" && p.approvalRequestId === item.approval.id) ?? null;
+}
+
+/**
+ * The review sheet of a `connector.add` item, in place over Approvals (U-14, UI-SPEC § 7.5). Mounted only after an
+ * approver pressed Review, so the proposal list is asked for only then. Deciding in the sheet removes the row with the
+ * 07.24 "decided here" behaviour (the sheet's toast is the outcome, the page adds none); closing it keeps the row. A
+ * list without the item's proposal (or that cannot be read) opens the item's review page instead.
+ */
+export function ConnectorReviewHost({
+  item,
+  onLeave,
+  announce,
+  onEnd,
+}: {
+  item: InboxApprovalItem;
+  onLeave: (id: string) => void;
+  announce: (text: string) => void;
+  /** The sheet closed (decided or not): the page lets the item go back to the list's own rules. */
+  onEnd: () => void;
+}) {
+  const router = useRouter();
+  const pending = useConnectorProposals("pending");
+  const proposal = pending.data ? proposalForItem(pending.data.proposals, item) : null;
+  const missing = pending.isError || (pending.isSuccess && proposal === null);
+  const id = item.approval.id;
+  useEffect(() => {
+    if (!missing) return;
+    onEnd();
+    router.push(openHrefOf(id));
+  }, [missing, onEnd, router, id]);
+  return (
+    <ProposalReviewSheet
+      proposalId={proposal?.id ?? null}
+      onOpenChange={(open) => {
+        if (!open) onEnd();
+      }}
+      onDecided={() => {
+        onLeave(id);
+        announce(`Decided: ${itemTitle(item)}`);
+      }}
+    />
+  );
+}
+
 /** The first control of an item (its first link or enabled button), where focus goes when its neighbour leaves. */
 const firstControl = (li: Element | undefined): HTMLElement | null =>
   li?.querySelector<HTMLElement>("a[href], button:not([disabled])") ?? null;
@@ -211,6 +273,14 @@ export function ApprovalsPage({ backHref }: { backHref: string | null }) {
   const announce = useCallback((text: string) => dispatch({ type: "announce", text }), []);
   const onLeave = useCallback((id: string) => leave(id, true), [leave]);
 
+  // 07.26-32 (U-14): the `connector.add` item under review, held on screen while its sheet is open.
+  const [reviewing, setReviewing] = useState<InboxApprovalItem | null>(null);
+  const reviewingId = reviewing?.approval.id ?? null;
+  const endReview = useCallback(() => {
+    if (reviewingId) dispatch({ type: "release", id: reviewingId });
+    setReviewing(null);
+  }, [reviewingId]);
+
   let body: ReactNode;
   if (inbox.isPending) {
     body = (
@@ -266,6 +336,14 @@ export function ApprovalsPage({ backHref }: { backHref: string | null }) {
                 onActive={(active) =>
                   dispatch(active ? { type: "hold", item, after } : { type: "release", id })
                 }
+                onReview={
+                  item.type === "approval" && item.approval.kind === "connector.add"
+                    ? (target) => {
+                        dispatch({ type: "hold", item, after });
+                        setReviewing(target);
+                      }
+                    : undefined
+                }
                 onOutcome={(outcome) => {
                   dispatch({ type: "outcome", item, outcome, after });
                   if (LEAVES.has(outcome)) later(() => leave(id, false), OUTCOME_HOLD_MS);
@@ -294,6 +372,9 @@ export function ApprovalsPage({ backHref }: { backHref: string | null }) {
       status={state.status}
     >
       {body}
+      {reviewing ? (
+        <ConnectorReviewHost item={reviewing} onLeave={onLeave} announce={announce} onEnd={endReview} />
+      ) : null}
     </AgentPagePane>
   );
 }
