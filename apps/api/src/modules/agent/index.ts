@@ -66,6 +66,17 @@ import { POOL_OF_SUBSCRIPTION, revokeSubscriptionInCell } from "./subscription";
 import { registerTemplateRoutes } from "./templates-routes";
 
 export { createTeamAgent, type TeamAgentInput } from "./create";
+// 07.26 (D-01, D-02, D-03, D-04, D-44): the onboarding interview's state and the person's context (07.26-10).
+export {
+  beginOnboarding,
+  completeOnboarding,
+  ONBOARDING_RETRY_SECONDS,
+  onboardingBlocksFor,
+  onboardingStartKey,
+  publishOnboarding,
+  queueStartOnReady,
+} from "./onboarding";
+export { buildPersonContext } from "./person-context";
 export {
   createPersonalBot,
   DEFAULT_MAX_PERSONAL_BOTS,

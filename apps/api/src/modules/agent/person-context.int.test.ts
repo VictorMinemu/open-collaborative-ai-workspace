@@ -1,0 +1,228 @@
+import { randomUUID } from "node:crypto";
+import { TURN_PERSON_CONTEXT_BYTES, TurnPersonContext } from "@ocw/contracts";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
+import { createPermissionService } from "../organization";
+import { buildPersonContext } from "./person-context";
+
+/**
+ * 07.26-10 Task 3 (AGS4-01; D-04): what OCW already knows about Ana, for Nova's onboarding interview. Built as Ana under
+ * RLS from an allowlist: her name, zone, role, units with their leads' names, her team projects, connectors and Nova's
+ * name; never an email, an id other than Nova's (inside the import path) or another member's private data; at most
+ * 8 KiB. Seeded with the superuser. Real PostgreSQL.
+ *
+ * Cast (on `startSandboxStack`): Ana = `s.sam` ("Sam Lee", standard), Mia = `s.alex` ("Alex Kim"), Sam (admin) =
+ * `s.victor`, Leo = `s.eve` (organization B).
+ */
+
+let s: SandboxStack;
+let novaId: string;
+let novaScope: string;
+const unitIds: Record<string, string> = {};
+const projectIds: string[] = [];
+const serverIds: string[] = [];
+
+const core = () => s.stack.built.core;
+const q = async (text: string, values: unknown[] = []) => (await s.su.query(text, values)).rows as Json[];
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/giu;
+
+async function contextAs(orgId: string, userId: string, agentId: string, locale: string | null = "es-ES") {
+  const perms = createPermissionService(core());
+  return core().db.withTenant({ organizationId: orgId, userId }, (tx) =>
+    buildPersonContext(tx, { userId, agentId, locale, perms }),
+  );
+}
+
+async function unit(kind: "department" | "team" | "project", name: string, parent: string | null) {
+  const id = randomUUID();
+  const path = parent
+    ? [...((await q("select path from app.org_units where id = $1", [parent]))[0]!.path as string[]), id]
+    : [id];
+  await s.su.query(
+    "insert into app.org_units (id, organization_id, parent_id, kind, name, path) values ($1, $2, $3, $4, $5, $6::uuid[])",
+    [id, s.orgA, parent, kind, name, path],
+  );
+  return id;
+}
+const member = (unitId: string, userId: string, role: "member" | "lead" = "member") =>
+  s.su.query(
+    "insert into app.unit_memberships (organization_id, unit_id, user_id, role) values ($1, $2, $3, $4)",
+    [s.orgA, unitId, userId, role],
+  );
+async function server(name: string, authMode: string) {
+  const id = randomUUID();
+  await s.su.query(
+    `insert into app.mcp_servers (id, organization_id, name, safe_name, transport, url, status, auth_mode)
+     values ($1, $2, $3, $4, 'streamable-http', 'https://mcp.example.test/mcp', 'ready', $5)`,
+    [id, s.orgA, name, `m${id.replace(/-/gu, "").slice(0, 8)}`, authMode],
+  );
+  serverIds.push(id);
+  return id;
+}
+
+beforeAll(async () => {
+  s = await startSandboxStack();
+  novaId = (await ok(s.sam.request("POST", "/api/v1/agents/personal", { name: "Nova" }) as Promise<Res>))
+    .agent.id;
+  novaScope = (
+    await ok(
+      s.sam.request("POST", "/api/v1/memory/scopes", { kind: "personal", agentId: novaId }) as Promise<Res>,
+    )
+  ).id;
+
+  // Mia's own private data, which Ana's context must never carry.
+  const muse = (await ok(s.alex.request("POST", "/api/v1/agents/personal", { name: "Muse" }) as Promise<Res>))
+    .agent.id;
+  const museScope = (
+    await ok(
+      s.alex.request("POST", "/api/v1/memory/scopes", { kind: "personal", agentId: muse }) as Promise<Res>,
+    )
+  ).id;
+  await ok(
+    s.alex.request("POST", `/api/v1/memory/scopes/${museScope}/files`, {
+      path: "PROFILE.md",
+      content: "## Who you are\nMIA-PRIVATE-PROFILE text.\n",
+    }) as Promise<Res>,
+  );
+
+  unitIds.sales = await unit("department", "Sales Iberia", null);
+  await member(unitIds.sales, s.samId);
+  await member(unitIds.sales, s.alexId, "lead");
+  unitIds.platform = await unit("team", "Platform", null);
+  await member(unitIds.platform, s.samId, "lead");
+  for (let i = 1; i <= 25; i++) {
+    const id = await unit("project", `Project ${String(i).padStart(2, "0")}`, unitIds.platform);
+    await member(id, s.samId);
+    projectIds.push(id);
+  }
+  // Project 01 is archived: never listed.
+  await s.su.query(
+    "insert into app.work_project_settings (organization_id, unit_id, updated_by, archived_at) values ($1, $2, $3, now())",
+    [s.orgA, projectIds[0], s.victorId],
+  );
+
+  const holded = await server("Holded", "per_member_oauth");
+  await s.su.query(
+    "insert into app.connector_connections (organization_id, user_id, server_id, status) values ($1, $2, $3, 'connected')",
+    [s.orgA, s.samId, holded],
+  );
+  for (let i = 1; i <= 35; i++) await server(`Tool ${String(i).padStart(2, "0")}`, "per_member_secret");
+  await server("Aaa Org Drive", "org_oauth");
+
+  await s.su.query(
+    "insert into app.person_preferences (organization_id, user_id, time_zone) values ($1, $2, 'Europe/Madrid') on conflict (organization_id, user_id) do update set time_zone = 'Europe/Madrid'",
+    [s.orgA, s.samId],
+  );
+}, 240_000);
+
+afterAll(async () => {
+  await s?.stop();
+});
+
+describe("person_context for Ana (D-04)", () => {
+  it("names her display name, time zone, role, units with their leads, 20 projects, connectors, Nova and the locale", async () => {
+    const ctx = await contextAs(s.orgA, s.samId, novaId);
+    expect(ctx).not.toBeNull();
+    expect(ctx).toMatchObject({
+      displayName: "Sam Lee",
+      timeZone: "Europe/Madrid",
+      orgRole: "standard",
+      agentName: "Nova",
+      locale: "es-ES",
+      importPath: `/agent/${novaId}/import`,
+      currentProfile: null,
+      connectorsConnected: ["Holded"],
+    });
+    expect(ctx!.units).toEqual([
+      { name: "Platform", role: "lead", leads: [] },
+      { name: "Sales Iberia", role: "member", leads: ["Alex Kim"] },
+    ]);
+    expect(ctx!.workZoneProjects).toEqual(
+      Array.from({ length: 20 }, (_, i) => `Project ${String(i + 2).padStart(2, "0")}`),
+    );
+    expect(ctx!.connectorsAvailable).toHaveLength(30);
+    expect(ctx!.connectorsAvailable[0]).toBe("Aaa Org Drive");
+    expect(ctx!.connectorsAvailable).not.toContain("Holded");
+
+    // After Ana saves a profile, the context carries its text.
+    const profile = "## Who you are\nAna, account manager.\n";
+    await ok(
+      s.sam.request("POST", `/api/v1/memory/scopes/${novaScope}/files`, {
+        path: "PROFILE.md",
+        content: profile,
+      }) as Promise<Res>,
+    );
+    expect((await contextAs(s.orgA, s.samId, novaId))?.currentProfile).toBe(profile);
+  });
+
+  it("never contains an email, an id other than Nova's, or Mia's private data; ≤ 8 KiB with 120-character names", async () => {
+    const ctx = await contextAs(s.orgA, s.samId, novaId);
+    const json = JSON.stringify(ctx);
+    expect(Object.keys(ctx!).sort()).toEqual(
+      [
+        "agentName",
+        "connectorsAvailable",
+        "connectorsConnected",
+        "currentProfile",
+        "displayName",
+        "importPath",
+        "locale",
+        "orgRole",
+        "timeZone",
+        "units",
+        "workZoneProjects",
+      ].sort(),
+    );
+    for (const secret of ["sam@example.test", "alex@example.test", "Muse", "MIA-PRIVATE-PROFILE", "@"]) {
+      expect(json).not.toContain(secret);
+    }
+    expect(json.match(UUID)).toEqual([novaId]);
+
+    // A 120-character name on every seeded row, and a long profile: still ≤ 8 KiB, cut from the least useful end.
+    const long = (prefix: string) => `${prefix} ${"x".repeat(120 - prefix.length - 1)}`;
+    for (const [i, id] of [...Object.values(unitIds), ...projectIds].entries()) {
+      await s.su.query("update app.org_units set name = $2 where id = $1", [
+        id,
+        long(`U${String(i).padStart(3, "0")}`),
+      ]);
+    }
+    for (const [i, id] of serverIds.entries()) {
+      await s.su.query("update app.mcp_servers set name = $2 where id = $1", [
+        id,
+        long(`S${String(i).padStart(3, "0")}`),
+      ]);
+    }
+    await s.su.query("update app.org_members set display_name = $2 where user_id = $1", [
+      s.alexId,
+      long("Alex"),
+    ]);
+    const bigProfile = `## Who you are\n${"Ana works on renewals and onboarding. ".repeat(95)}\n`;
+    const [file] = await q(
+      "select id, version from app.memory_files where scope_id = $1 and path = 'PROFILE.md' and deleted_at is null",
+      [novaScope],
+    );
+    await ok(
+      s.sam.request("PUT", `/api/v1/memory/files/${file!.id}`, {
+        content: bigProfile,
+        expectedVersion: file!.version,
+      }) as Promise<Res>,
+    );
+    const big = await contextAs(s.orgA, s.samId, novaId);
+    expect(big).not.toBeNull();
+    expect(TurnPersonContext.safeParse(big).success).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(big), "utf8")).toBeLessThanOrEqual(TURN_PERSON_CONTEXT_BYTES);
+    expect(big!.currentProfile).toBe(bigProfile);
+    // `connectorsAvailable` goes first; projects only once it is empty, units only once projects are.
+    expect(big!.connectorsAvailable.length).toBeLessThan(30);
+    if (big!.connectorsAvailable.length > 0) expect(big!.workZoneProjects).toHaveLength(20);
+    if (big!.workZoneProjects.length > 0) expect(big!.units).toHaveLength(2);
+    expect(big!.units.every((u) => u.name.length === 120)).toBe(true);
+    expect(JSON.stringify(big).match(UUID)).toEqual([novaId]);
+  });
+
+  it("built for anyone but Ana it is null: Mia, the admin, and Leo in organization B", async () => {
+    expect(await contextAs(s.orgA, s.alexId, novaId)).toBeNull();
+    expect(await contextAs(s.orgA, s.victorId, novaId)).toBeNull();
+    expect(await contextAs(s.orgB, s.eveId, novaId)).toBeNull();
+  });
+});
