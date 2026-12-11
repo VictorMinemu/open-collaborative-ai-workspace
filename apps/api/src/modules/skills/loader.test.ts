@@ -41,7 +41,8 @@ async function skillsDir(tree: Tree): Promise<string> {
 const skillMd = (name: string, description = "A test skill.", extra = "") =>
   `---\nname: ${name}\ndescription: ${description}\n${extra}---\n# ${name}\n`;
 
-const load = (dir: string, maxFileBytes = DEFAULT_SKILL_FILE_BYTES) => loadSystemSkills({ dir, maxFileBytes });
+const load = (dir: string, maxFileBytes = DEFAULT_SKILL_FILE_BYTES) =>
+  loadSystemSkills({ dir, maxFileBytes });
 
 function expectedVersion(files: Record<string, string>): string {
   const hash = createHash("sha256");
@@ -122,9 +123,11 @@ describe("loadSystemSkills: the shipped folder", () => {
 
 describe("loadSystemSkills: limits", () => {
   it("a file over the maxFileBytes argument fails the load", async () => {
-    const secret = "TOP-SECRET-CONTENT-0123456789-abcdefghij"; // 41 bytes
+    const secret = "TOP-SECRET-CONTENT-0123456789-abcdefghij"; // 40 bytes
+    const small = "---\nname: mine\ndescription: d\n---\n"; // 34 bytes: SKILL.md itself fits the 40-byte cap
+    expect(Buffer.byteLength(small)).toBeLessThanOrEqual(40);
     expect(Buffer.byteLength(`${secret}x`)).toBe(41);
-    const over = await skillsDir({ mine: { "SKILL.md": skillMd("mine", "d"), "extra.md": `${secret}x` } });
+    const over = await skillsDir({ mine: { "SKILL.md": small, "extra.md": `${secret}x` } });
     const error = await load(over, 40).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(Error);
     const message = (error as Error).message;
@@ -132,7 +135,7 @@ describe("loadSystemSkills: limits", () => {
     expect(message).toContain("extra.md");
     expect(message).not.toContain("TOP-SECRET");
 
-    const exact = await skillsDir({ mine: { "SKILL.md": skillMd("mine", "d"), "extra.md": secret } });
+    const exact = await skillsDir({ mine: { "SKILL.md": small, "extra.md": secret } });
     expect(Buffer.byteLength(secret)).toBe(40);
     const skills = await load(exact, 40);
     expect(skills.listed().map((s) => s.name)).toEqual(["mine"]);
@@ -182,12 +185,16 @@ describe("loadSystemSkills: a broken skill fails the load", () => {
       const dir = await skillsDir({ [folder]: files });
       const error = await load(dir).catch((e: unknown) => e);
       expect(error, label).toBeInstanceOf(Error);
-      expect((error as Error).message, label).toMatch(new RegExp(`^system skill ${folder.replace(".", "\\.")}: `));
+      expect((error as Error).message, label).toMatch(
+        new RegExp(`^system skill ${folder.replace(".", "\\.")}: `),
+      );
     }
   });
 
   it("exactly 300 characters of description and a version pass", async () => {
-    const dir = await skillsDir({ mine: { "SKILL.md": skillMd("mine", "x".repeat(300), "version: 1.2.3\n") } });
+    const dir = await skillsDir({
+      mine: { "SKILL.md": skillMd("mine", "x".repeat(300), "version: 1.2.3\n") },
+    });
     const skills = await load(dir);
     expect(skills.listed()[0]?.description).toBe("x".repeat(300));
   });
