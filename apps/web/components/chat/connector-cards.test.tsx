@@ -37,6 +37,7 @@ const h = vi.hoisted(() => ({
   sets: [] as unknown[],
   mcpDialog: null as Record<string, unknown> | null,
   vaultDialog: null as Record<string, unknown> | null,
+  proposeDialog: null as Record<string, unknown> | null,
 }));
 
 const record = (props: Recorded) => {
@@ -92,6 +93,12 @@ vi.mock("@/components/ui/tooltip", async () => {
 vi.mock("@/components/mcp/mcp-server-dialog", () => ({
   McpServerDialog: (props: Recorded) => {
     h.mcpDialog = props;
+    return null;
+  },
+}));
+vi.mock("@/components/connectors/propose-connector-dialog", () => ({
+  ProposeConnectorDialog: (props: Recorded) => {
+    h.proposeDialog = props;
     return null;
   },
 }));
@@ -202,6 +209,7 @@ beforeEach(() => {
   h.sets.length = 0;
   h.mcpDialog = null;
   h.vaultDialog = null;
+  h.proposeDialog = null;
 });
 afterEach(() => {
   vi.mocked(toast).mockReset();
@@ -398,6 +406,31 @@ describe("connector offer: acts go through the card route (T-0726-28-T)", () => 
     (control("connector-propose").onClick as () => void)();
     expect(h.sets).toContainEqual({ kind: "propose", candidate: 0 });
     expect(api.post).not.toHaveBeenCalled();
+
+    wrap(
+      client(),
+      <ConnectorOfferDialogs
+        dialog={{ kind: "propose", candidate: 0 }}
+        messageId={MESSAGE}
+        view={view()}
+        canAdd={false}
+        onClose={() => {}}
+      />,
+    );
+    expect(h.proposeDialog?.open).toBe(true);
+    // Card mode: the server reads the URL from its stored card, so the dialog gets only names and the index.
+    expect(h.proposeDialog?.mode).toEqual({
+      kind: "card",
+      messageId: MESSAGE,
+      candidate: 0,
+      summary: {
+        serviceName: "Holded",
+        name: "Holded",
+        source: "directory",
+        host: "mcp.holded.com",
+        auth: "oauth",
+      },
+    });
   });
 
   it("Add posts { action: 'add', candidate } and opens the MCP server dialog with the server's prefill", async () => {
@@ -420,7 +453,13 @@ describe("connector offer: acts go through the card route (T-0726-28-T)", () => 
 
     wrap(
       client(["mcp.manage"]),
-      <ConnectorOfferDialogs dialog={{ kind: "mcp", prefill }} variant="add" canAdd onClose={() => {}} />,
+      <ConnectorOfferDialogs
+        dialog={{ kind: "mcp", prefill }}
+        messageId={MESSAGE}
+        view={view({ variant: "add" })}
+        canAdd
+        onClose={() => {}}
+      />,
     );
     expect(h.mcpDialog?.open).toBe(true);
     expect(h.mcpDialog?.server).toBeNull();
@@ -465,7 +504,16 @@ describe("connector offer: acts go through the card route (T-0726-28-T)", () => 
       context: { service: "Holded", agent: "Nova", host: "api.holded.com" },
     });
 
-    wrap(client(), <ConnectorOfferDialogs dialog={dialog} variant="key" canAdd={false} onClose={() => {}} />);
+    wrap(
+      client(),
+      <ConnectorOfferDialogs
+        dialog={dialog}
+        messageId={MESSAGE}
+        view={view({ variant: "key" })}
+        canAdd={false}
+        onClose={() => {}}
+      />,
+    );
     expect(h.vaultDialog?.mode).toEqual(dialog?.kind === "vault" ? dialog.mode : null);
     expect(h.vaultDialog?.context).toEqual({ service: "Holded", agent: "Nova", host: "api.holded.com" });
   });

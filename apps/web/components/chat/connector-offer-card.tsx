@@ -11,6 +11,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import {
+  type ProposeCardOutcome,
+  ProposeConnectorDialog,
+} from "@/components/connectors/propose-connector-dialog";
+import {
   type VaultDialogContext,
   type VaultDialogMode,
   VaultItemDialog,
@@ -86,20 +90,27 @@ export function offerErrorText(err: unknown): string {
 }
 
 /**
- * The dialogs a connector offer opens, by state: the MCP server dialog (sandbox and sign-in URLs from the registry the
- * admin may read), the keychain dialog prefilled, or the edit dialog of the asker's existing key.
+ * The dialogs a connector offer opens, by state: the Propose dialog in card mode (a read-only summary of the chosen
+ * candidate), the MCP server dialog (sandbox and sign-in URLs from the registry the admin may read), the keychain dialog
+ * prefilled, or the edit dialog of the asker's existing key.
  */
 export function ConnectorOfferDialogs({
   dialog,
-  variant,
+  messageId,
+  view,
   canAdd,
   onClose,
+  onRefused,
 }: {
   dialog: ConnectorOfferDialog | null;
-  variant: AgentCardConnectorOffer["variant"];
+  messageId: string;
+  view: AgentCardConnectorOffer;
   canAdd: boolean;
   onClose: (kind: ConnectorOfferDialog["kind"]) => void;
+  onRefused?: ((outcome: ProposeCardOutcome) => void) | undefined;
 }) {
+  const variant = view.variant;
+  const proposed = dialog?.kind === "propose" ? view.candidates[dialog.candidate] : undefined;
   const servers = useMcpServers(canAdd && variant === "add").data;
   const keychain = useKeychain(variant === "key").data;
   const item = useVaultItem(dialog?.kind === "vault_item" ? dialog.itemId : null).data;
@@ -111,6 +122,27 @@ export function ConnectorOfferDialogs({
         : null;
   return (
     <>
+      {dialog?.kind === "propose" && proposed ? (
+        <ProposeConnectorDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) onClose("propose");
+          }}
+          mode={{
+            kind: "card",
+            messageId,
+            candidate: dialog.candidate,
+            summary: {
+              serviceName: view.serviceName,
+              name: proposed.name,
+              source: proposed.source,
+              host: proposed.host,
+              auth: proposed.auth,
+            },
+          }}
+          onRefused={onRefused}
+        />
+      ) : null}
       {variant === "add" ? (
         <McpServerDialog
           open={dialog?.kind === "mcp"}
@@ -197,7 +229,14 @@ export function ConnectorOfferCard({
         onAddKey={() => void run({ action: "key" })}
         onLetAgentUse={() => void run({ action: "key" })}
       />
-      <ConnectorOfferDialogs dialog={dialog} variant={view.variant} canAdd={canAdd} onClose={close} />
+      <ConnectorOfferDialogs
+        dialog={dialog}
+        messageId={messageId}
+        view={view}
+        canAdd={canAdd}
+        onClose={close}
+        onRefused={setOutcome}
+      />
     </>
   );
 }
