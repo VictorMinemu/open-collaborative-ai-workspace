@@ -267,6 +267,19 @@ describe("connector offer: lookalikes (U-6)", () => {
     expect(only).toContain(`id="${described}"`);
     expect(only).toMatch(new RegExp(`id="${described}"[^>]*>Pick the server you mean\\.<`));
   });
+
+  it("each candidate radio sits in a 44 px label on phones (touch targets below 1024)", () => {
+    const only = renderOffer(view({ candidates: [lookalike(1), lookalike(2)], selectedIndex: null }));
+    const radios = [...only.matchAll(/<label class="([^"]*)"><input [^>]*type="radio"/g)].map(
+      (m) => m[1] ?? "",
+    );
+    expect(radios).toHaveLength(2);
+    for (const cls of radios) {
+      expect(cls).toContain("max-lg:size-11");
+      expect(cls).toContain("max-lg:-m-3.5");
+    }
+    expect(only.match(/type="radio"/g)).toHaveLength(2);
+  });
 });
 
 describe("connector offer: untrusted text (U-7, C1)", () => {
