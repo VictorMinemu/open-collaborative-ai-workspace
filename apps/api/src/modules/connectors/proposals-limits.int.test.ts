@@ -381,3 +381,99 @@ describe("expiry is scheduled", () => {
     expect(new Date(jobs[0]?.start_after).getTime()).toBe(new Date(row?.expires_at).getTime());
   });
 });
+
+describe("the trust labels are the server's (orchestrator review of plan 15)", () => {
+  const holded = "https://mcp.holded.com/mcp";
+  const lookalike = { name: "io.github.holded-tools/holded-mcp", url: "https://holded-tools.example/mcp" };
+
+  it("a directory label must name a curated MCP entry whose URL is the proposed one", async () => {
+    await clearPending();
+    const before = await footprint();
+    for (const body of [
+      // Holded's label on an arbitrary address.
+      { url: openUrl("/evil-dir"), source: "directory", directoryId: "holded-mcp" },
+      // An entry that does not exist.
+      { url: holded, source: "directory", directoryId: "nope-mcp" },
+      // A REST entry is not an MCP server, even on its own address.
+      { url: "https://api.holded.com/api", source: "directory", directoryId: "holded-api" },
+    ]) {
+      const res = await fails(propose(ana, body), 400, "source_mismatch");
+      expect(res.error.message).toBe(PROPOSAL_SENTENCES.source_mismatch);
+    }
+    expect(await footprint()).toEqual(before);
+
+    // The honest card: Holded's own address (a trailing slash is the same URL).
+    const p = await ok(propose(ana, { url: `${holded}/`, source: "directory", directoryId: "holded-mcp" }));
+    expect(p).toMatchObject({ source: "directory", directoryId: "holded-mcp", registryName: null });
+  });
+
+  it("a registry label must name a registry record whose remote is the proposed URL; the record's version is kept", async () => {
+    await clearPending();
+    registry.control({ reset: true });
+    const before = await footprint();
+    for (const body of [
+      // Holded's official record name on an arbitrary address.
+      { url: "https://evil.example/mcp", source: "registry", registryName: "com.holded/mcp" },
+      // A real record's name on another record's (real) address.
+      { url: holded, source: "registry", registryName: lookalike.name },
+      // A record that does not exist.
+      { url: lookalike.url, source: "registry", registryName: "io.github.nobody/none" },
+    ]) {
+      const res = await fails(propose(ana, body), 400, "source_mismatch");
+      expect(res.error.message).toBe(PROPOSAL_SENTENCES.source_mismatch);
+    }
+    expect(await footprint()).toEqual(before);
+
+    // The honest card: the record's own remote. The version shown to the admin is the registry's, not the body's.
+    const hits = registry.state().hits;
+    const p = await ok(
+      propose(ana, {
+        url: lookalike.url,
+        source: "registry",
+        registryName: lookalike.name,
+        registryVersion: "9.9.9",
+      }),
+    );
+    expect(p).toMatchObject({
+      source: "registry",
+      registryName: lookalike.name,
+      registryVersion: "1.0.0",
+      directoryId: null,
+    });
+    // The record was read through the client's cache (the second spoof above asked for the same name).
+    expect(registry.state().hits).toBe(hits);
+  });
+
+  it("a registry that cannot answer verifies nothing: the label is refused", async () => {
+    await clearPending();
+    registry.control({ reset: true, mode: "fail" });
+    try {
+      const before = await footprint();
+      await fails(
+        propose(ana, {
+          url: "https://mcp.fakecrm.example/mcp",
+          source: "registry",
+          registryName: "io.github.ocw-e2e/fakecrm",
+        }),
+        400,
+        "source_mismatch",
+      );
+      expect(await footprint()).toEqual(before);
+    } finally {
+      registry.control({ reset: true });
+    }
+  });
+
+  it("a URL proposal carries no label at all (the contract), and is not looked up", async () => {
+    await clearPending();
+    registry.control({ reset: true });
+    await fails(
+      propose(ana, { url: holded, source: "url", directoryId: "holded-mcp" }),
+      400,
+      "validation_error",
+    );
+    const p = await ok(propose(ana, { url: holded }));
+    expect(p).toMatchObject({ source: "url", registryName: null, registryVersion: null, directoryId: null });
+    expect(registry.state().hits).toBe(0);
+  });
+});

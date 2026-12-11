@@ -22,6 +22,7 @@ import type { ApprovalService } from "../approval";
 import { createMcpServer } from "../mcp";
 import { orgResource, type PermissionService } from "../organization";
 import { memberNames, type ProposalRow, withProposer } from "./proposal-kind";
+import { proposalRegistryClient, verifyProposalLabels } from "./proposal-source";
 import { consumeTestRecord, runProposalTest } from "./proposal-test";
 import { agentNameOf, createConnectorProposal, proposalView } from "./proposals";
 
@@ -116,6 +117,7 @@ export function registerProposalRoutes(
   deps: { perms: PermissionService; approvals: ApprovalService },
 ): void {
   const { perms, approvals } = deps;
+  const registry = proposalRegistryClient(core);
   /**
    * A rate-limited route counted per signed-in person after its permission (the 07.14 `limitedAdmin` shape). Each
    * route gets a COPY of the preHandler array: the rate-limit plugin appends its hook to the route's own array.
@@ -143,6 +145,9 @@ export function registerProposalRoutes(
     async (req) => {
       const auth = authOf(req);
       const b = req.body;
+      // The labels the admin will trust are checked against the URL first (outside the transaction: the registry is an
+      // outbound call); the stored registry version is the record's.
+      const { registryVersion } = await verifyProposalLabels(registry, b);
       return core.db.withTenant(tenant(req), (tx) =>
         createConnectorProposal(core, tx, {
           proposerUserId: auth.userId,
@@ -150,7 +155,7 @@ export function registerProposalRoutes(
           note: b.note ?? null,
           source: b.source,
           ...(b.registryName !== undefined ? { registryName: b.registryName } : {}),
-          ...(b.registryVersion !== undefined ? { registryVersion: b.registryVersion } : {}),
+          ...(registryVersion !== undefined ? { registryVersion } : {}),
           ...(b.directoryId !== undefined ? { directoryId: b.directoryId } : {}),
           // The chat and agent a proposal came from are set only by the offer card (plan 28), which reads them from
           // its own turn: a typed id here would point a later Connect card at a conversation of the caller's choice.
