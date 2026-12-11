@@ -27,6 +27,7 @@ import { AgentChatList } from "./agent-chat-list";
 import { AgentEmptyState, AgentLoadError, AgentUnavailable, SectionSkeleton } from "./agent-empty-state";
 import { AgentListHeader } from "./agent-list-header";
 import { ApprovalsPage } from "./approvals/approvals-page";
+import { ImportPage } from "./import/import-page";
 import {
   type AgentRoute,
   agentChatPath,
@@ -73,6 +74,7 @@ export function AgentSection({ slug }: { slug: string[] | undefined }) {
     route.kind === "chat" ||
     route.kind === "new" ||
     route.kind === "scheduled" ||
+    route.kind === "import" ||
     route.kind === "files"
       ? route.botId
       : route.kind === "chatById"
@@ -132,14 +134,9 @@ export function AgentSection({ slug }: { slug: string[] | undefined }) {
         <AgentUnavailable kind="agent" />
       );
     }
-    // `/agent/<botId>/scheduled` (D-20) and `/agent/<botId>/files[/…]` (07.25 D-01): that agent's own pages beside its
-    // list; anyone else's id is unavailable above.
-    const page =
-      route.kind === "scheduled" ? (
-        <ScheduledPage agent={agent} backHref={isDesktop ? null : agentPath(agent.id)} />
-      ) : route.kind === "files" ? (
-        <FilesPage agent={agent} route={route} />
-      ) : undefined;
+    // `/agent/<botId>/scheduled` (D-20), `/agent/<botId>/files[/…]` (07.25 D-01) and `/agent/<botId>/import` (07.26
+    // R1): that agent's own pages beside its list; anyone else's id is unavailable above.
+    const page = agentOwnPage(route, agent, isDesktop);
     return <AgentWorkspace agent={agent} route={route} chat={chat} isDesktop={isDesktop} page={page} />;
   })();
 
@@ -148,6 +145,20 @@ export function AgentSection({ slug }: { slug: string[] | undefined }) {
       {body}
     </div>
   );
+}
+
+/**
+ * An agent's own page beside its chat list, or undefined for its list and chats: Scheduled (07.24 D-20) and Import
+ * (07.26 R1, UI-SPEC § 4.1; the page draws its own `AgentPagePane page="import"`) with the phone back link to the list,
+ * and Files (07.25 D-01), whose levels carry their own back links. `agent` is one of the viewer's own agents: a foreign
+ * or unknown id never gets here (the section's unavailable state).
+ */
+export function agentOwnPage(route: AgentRoute, agent: PersonalAgent, isDesktop: boolean): ReactNode {
+  const backHref = isDesktop ? null : agentPath(agent.id);
+  if (route.kind === "scheduled") return <ScheduledPage agent={agent} backHref={backHref} />;
+  if (route.kind === "import") return <ImportPage agent={agent} backHref={backHref} />;
+  if (route.kind === "files") return <FilesPage agent={agent} route={route} />;
+  return undefined;
 }
 
 /**

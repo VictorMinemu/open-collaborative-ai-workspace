@@ -1,6 +1,6 @@
 "use client";
 
-import type { RevokedFrame } from "@ocw/contracts";
+import { EventTypes, Id, type RevokedFrame, topic } from "@ocw/contracts";
 import {
   aggregatePresence,
   type ConnectionState,
@@ -9,8 +9,10 @@ import {
   type PresenceSnapshot,
   type PresentUser,
   RealtimeClient,
+  type TopicFrame,
   type TopicListener,
 } from "@ocw/realtime-client";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { createContext, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
@@ -93,7 +95,112 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
     };
   }, [sessionId, wsUrl]);
 
-  return <RealtimeContext.Provider value={client}>{children}</RealtimeContext.Provider>;
+  return (
+    <RealtimeContext.Provider value={client}>
+      <BootstrapLive />
+      {children}
+    </RealtimeContext.Provider>
+  );
+}
+
+// ---------------------------------------------------------------- 07.26: the person's `user:` topic
+
+/**
+ * The § 3.8 query keys this file refreshes, written as literals so realtime.tsx imports no feature module (the query
+ * files of plans 18, 19 and 21 import this one). realtime-bootstrap.test.tsx holds them to those modules' own keys.
+ */
+const BOOTSTRAP_KEYS = {
+  onboarding: (agentId: string) => ["onboarding", agentId],
+  import: (importId: string) => ["import", importId],
+  imports: (agentId: string) => ["imports", agentId],
+  proposal: (proposalId: string) => ["connector-proposal", proposalId],
+  proposals: ["connector-proposals"],
+  myProposals: ["my-connector-proposals"],
+} as const;
+
+/** The notices that change the admin's Proposals tab (a new proposal) or the proposer's own list (a decision). */
+const PROPOSED_NOTICE = "connector.proposed";
+const DECIDED_NOTICES: ReadonlySet<string> = new Set([
+  "connector.approved",
+  "connector.rejected",
+  "connector.expired",
+]);
+
+/** The id `field` of a frame's data, when it is one; null for anything else (the frame is then ignored). */
+function idField(data: unknown, field: string): string | null {
+  if (typeof data !== "object" || data === null) return null;
+  const value = (data as Record<string, unknown>)[field];
+  return Id.safeParse(value).success ? (value as string) : null;
+}
+
+/**
+ * 07.26 (D-01, D-60; UI-SPEC § 9 Realtime): a durable frame on the person's `user:` topic refreshes only what it names.
+ * `onboarding.updated` → the agent's onboarding row (the interview strip appears, leaves or moves);
+ * `assistant_import.updated` → the import and the agent's imports; `connector_proposal.updated` → that proposal, the
+ * admin lists and the person's own; a `connector.proposed` notice → the admin lists; an approved, rejected or expired one
+ * → the person's own. Frames carry ids only and nothing else is read; every read after is the owner-only API.
+ */
+export function onBootstrapFrame(qc: QueryClient, frame: TopicFrame): void {
+  if (frame.op !== "ev") return;
+  const invalidate = (queryKey: readonly string[]) => void qc.invalidateQueries({ queryKey });
+  switch (frame.type) {
+    case EventTypes.onboardingUpdated: {
+      const agentId = idField(frame.data, "agentId");
+      if (agentId) invalidate(BOOTSTRAP_KEYS.onboarding(agentId));
+      return;
+    }
+    case EventTypes.assistantImportUpdated: {
+      const importId = idField(frame.data, "importId");
+      const agentId = idField(frame.data, "agentId");
+      if (!importId || !agentId) return;
+      invalidate(BOOTSTRAP_KEYS.import(importId));
+      invalidate(BOOTSTRAP_KEYS.imports(agentId));
+      return;
+    }
+    case EventTypes.connectorProposalUpdated: {
+      const proposalId = idField(frame.data, "proposalId");
+      if (!proposalId) return;
+      invalidate(BOOTSTRAP_KEYS.proposal(proposalId));
+      invalidate(BOOTSTRAP_KEYS.proposals);
+      invalidate(BOOTSTRAP_KEYS.myProposals);
+      return;
+    }
+    case EventTypes.noticeCreated: {
+      const kind = (frame.data as { kind?: unknown } | null)?.kind;
+      if (kind === PROPOSED_NOTICE) invalidate(BOOTSTRAP_KEYS.proposals);
+      else if (typeof kind === "string" && DECIDED_NOTICES.has(kind)) invalidate(BOOTSTRAP_KEYS.myProposals);
+      return;
+    }
+    default:
+      return;
+  }
+}
+
+/** Missed events (a resync): every onboarding row, import and proposal view is read again. */
+export function onBootstrapResync(qc: QueryClient): void {
+  for (const queryKey of [
+    ["onboarding"],
+    ["import"],
+    ["imports"],
+    ["connector-proposal"],
+    BOOTSTRAP_KEYS.proposals,
+    BOOTSTRAP_KEYS.myProposals,
+  ]) {
+    void qc.invalidateQueries({ queryKey });
+  }
+}
+
+/** Keeps the onboarding, import and proposal caches live from the person's `user:` topic; never moves the focus. */
+function BootstrapLive() {
+  const qc = useQueryClient();
+  const userId = useMe({ enabled: false }).data?.user.id ?? null;
+  useTopic(
+    userId ? topic("user", userId) : null,
+    (frame) => onBootstrapFrame(qc, frame),
+    undefined,
+    () => onBootstrapResync(qc),
+  );
+  return null;
 }
 
 /** The live client, or null while signed out / before `/me` resolves. */
