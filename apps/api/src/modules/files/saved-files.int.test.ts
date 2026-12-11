@@ -341,15 +341,15 @@ describe("Save to Files (07.25-14 tracer)", () => {
 });
 
 describe("the files module mounts its groups (07.25-14 Task 3)", () => {
-  it("the module is registered and its Saved routes answer, while the preview and copy groups hold no route yet", async () => {
+  it("the module is registered and its Saved routes answer, while the preview group holds no route yet", async () => {
     expect(s.stack.built.moduleNames).toContain("files");
     expect((await s.sam.request("GET", "/api/v1/me/saved-files")).status).toBe(200);
-    // 07.25-28 filled the uploads group (uploads.int.test.ts covers it).
+    // 07.25-28 filled the uploads and copy groups (uploads.int.test.ts, copy-routes.int.test.ts cover them).
     expect((await s.sam.request("GET", `/api/v1/agents/${novaId}/files/uploads`)).status).toBe(200);
-    // Plans 27 and 28 fill these groups; until then nothing answers on their paths.
     expect(
       (await s.sam.request("POST", "/api/v1/files/send-to-chat", { conversationId: novaDm })).status,
-    ).toBe(404);
+    ).toBe(400);
+    // Plan 27 fills the preview group; until then nothing answers on its paths.
     expect((await s.sam.request("POST", "/api/v1/files/preview-token", {})).status).toBe(404);
   });
 
@@ -368,7 +368,7 @@ describe("the files module mounts its groups (07.25-14 Task 3)", () => {
       register(app, ctx);
     }
     await app.ready();
-    expect(routes).toEqual(["GET /agents/:id/files/uploads"]);
+    expect(routes).toEqual(["GET /agents/:id/files/uploads", "POST /files/send-to-chat"]);
     await app.close();
   });
 });
