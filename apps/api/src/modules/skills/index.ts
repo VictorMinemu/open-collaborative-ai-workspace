@@ -20,7 +20,11 @@ export {
 
 let loading: Promise<SystemSkills> | undefined;
 
-/** The shipped system skills, loaded once per process; a rejected load is not kept, so the next call retries. */
+/**
+ * The shipped system skills, loaded once per process; a rejected load is not kept, so the next call retries. An invalid
+ * skill rejects (07.26-12, D-21): `buildApp` awaits this once before any module, so a broken shipped skill stops the API
+ * at start-up instead of failing turns later.
+ */
 export function systemSkills(): Promise<SystemSkills> {
   if (!loading) {
     const pending = loadSystemSkills({

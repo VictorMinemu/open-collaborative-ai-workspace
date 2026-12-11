@@ -87,6 +87,7 @@ import { createOnlineSet, createRealtimeModule, createRealtimeService } from "./
 import { createSandboxModule, pushPolicy, type SandboxModule } from "./modules/sandbox";
 import { createSearchModule } from "./modules/search";
 import { createSecretsModule, createSecretsService } from "./modules/secrets";
+import { systemSkills } from "./modules/skills";
 import { createToolApprovalModule, type ToolApprovalService } from "./modules/tool-approval";
 import { createRecordWrites, createWatchedModule } from "./modules/watched";
 import { createWorkBrowserModule, type WorkBrowserModule } from "./modules/work-browser";
@@ -197,6 +198,9 @@ export async function buildApp(
   }).withTypeProvider<ZodTypeProvider>();
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
+
+  // Phase 07.26 (D-21): the shipped system skills are validated once here; an invalid shipped skill fails boot.
+  await systemSkills();
 
   // ---------------------------------------------------------------- infrastructure
   const onIdleError = (pool: string) => (err: Error) =>

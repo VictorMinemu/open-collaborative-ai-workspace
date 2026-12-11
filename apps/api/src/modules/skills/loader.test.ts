@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { BUILTIN_TOOLS } from "@ocw/contracts";
+import { BUILTIN_TOOLS, SKILL_LIMITS, SkillFileName, SkillName } from "@ocw/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { systemSkills } from "./index";
 import { DEFAULT_SKILL_FILE_BYTES, loadSystemSkills } from "./loader";
@@ -249,6 +249,49 @@ describe("loadSystemSkills: versions", () => {
     expect(skills.listed().map((s) => s.name)).toEqual(["alpha", "zeta"]);
     expect(skills.internal("onboarding")?.text).toBe(skillMd("onboarding", "Internal."));
     expect(skills.read("onboarding")).toEqual({ ok: false, code: "skill_not_found" });
+  });
+});
+
+describe("loadSystemSkills: pinned to the contracts (07.26-12, D-21, D-22)", () => {
+  it("DEFAULT_SKILL_FILE_BYTES equals SKILL_LIMITS.fileBytes", () => {
+    expect(DEFAULT_SKILL_FILE_BYTES).toBe(SKILL_LIMITS.fileBytes);
+  });
+
+  it("a frontmatter name that fails SkillName fails the load, naming the folder and never the file content", async () => {
+    expect(SkillName.safeParse("About").success).toBe(false);
+    const dir = await skillsDir({
+      about: {
+        "SKILL.md": "---\nname: About\ndescription: SECRET-DESCRIPTION-TEXT\n---\n# About\nSECRET-BODY\n",
+      },
+    });
+    const error = await load(dir).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message).toMatch(/^system skill about: /);
+    expect(message).toContain("name");
+    expect(message).not.toContain("SECRET");
+  });
+
+  it("a name or file name the contracts accept loads, and one they refuse fails", async () => {
+    const longest = `a${"b".repeat(63)}`;
+    expect(SkillName.safeParse(longest).success).toBe(true);
+    expect(SkillName.safeParse(`${longest}c`).success).toBe(false);
+    const ok = await skillsDir({ [longest]: { "SKILL.md": skillMd(longest), "a.b-c_d.md": "x" } });
+    const skills = await load(ok);
+    expect(skills.listed().map((s) => s.name)).toEqual([longest]);
+    const read = skills.read(longest, "a.b-c_d.md");
+    expect(read.ok && SkillFileName.safeParse(read.file).success).toBe(true);
+
+    const tooLong = `${longest}c`;
+    const bad = await skillsDir({ [tooLong]: { "SKILL.md": skillMd(tooLong) } });
+    await expect(load(bad)).rejects.toThrow(new RegExp(`^system skill ${tooLong}: `));
+  });
+
+  it("systemSkills()'s loader over an invalid folder throws, so a broken shipped skill fails boot", async () => {
+    const dir = await skillsDir({ broken: { "SKILL.md": skillMd("Broken") } });
+    await expect(loadSystemSkills({ dir, maxFileBytes: SKILL_LIMITS.fileBytes })).rejects.toThrow(
+      /^system skill broken: /,
+    );
   });
 });
 
