@@ -1419,8 +1419,8 @@ export function createChatModule(core: Core): ApiModule {
             }
             const page = await listMessages(tx, conv.id, dir, q, me);
             // 07.25-29 (D-20): each question's file as this viewer may open it, REST only.
-            const messages = await withFileRefs(tx, core, me, await withOrigin(tx, core, me, page.messages));
-            return { ...page, messages, lastSeq };
+            const listed = await withFileRefs(tx, core, me, await withOrigin(tx, core, me, page.messages));
+            return { ...page, messages: listed, lastSeq };
           }),
       );
 
