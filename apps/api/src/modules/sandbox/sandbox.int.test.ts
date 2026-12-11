@@ -224,6 +224,22 @@ describe("cross-tenant guards derived from the authz registry (P-17, 07.4 #169)"
         )) as Res;
         expect(r.status).toBe(404);
       },
+      // 07.25-15: the people's text write and move.
+      "PUT /api/v1/agents/:id/sandbox/files/content": async () => {
+        const r = (await s.eve.request("PUT", `/api/v1/agents/${s.scoutId}/sandbox/files/content`, {
+          path: "notes.txt",
+          content: "from B",
+          expectedVersion: "a".repeat(64),
+        })) as Res;
+        expect(r.status).toBe(404);
+      },
+      "POST /api/v1/agents/:id/sandbox/files/move": async () => {
+        const r = (await s.eve.request("POST", `/api/v1/agents/${s.scoutId}/sandbox/files/move`, {
+          from: "notes.txt",
+          to: "moved.txt",
+        })) as Res;
+        expect(r.status).toBe(404);
+      },
       "GET /api/v1/agents/:id/sandbox": async () => {
         expect(((await s.eve.request("GET", `/api/v1/agents/${s.scoutId}/sandbox`)) as Res).status).toBe(404);
       },

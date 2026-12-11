@@ -408,9 +408,10 @@ describe("preview: text as JSON text, raster images by magic bytes, nothing rend
     });
   });
 
-  it("300 KB of text → too_large", async () => {
-    await seed(mine, "big.txt", "a".repeat(300 * 1024));
-    expect(await ok(preview(s.sam, mine, "big.txt"))).toMatchObject({ kind: "too_large", size: 300 * 1024 });
+  it("over 1 MiB of text → too_large, without a version (07.25-15: text shows whole up to the edit limit)", async () => {
+    await seed(mine, "big.txt", "a".repeat(MiB + 1));
+    const p = await ok(preview(s.sam, mine, "big.txt"));
+    expect(p).toEqual({ kind: "too_large", size: MiB + 1, modifiedAt: expect.any(String) });
   });
 
   it("a GIF and a WebP → image with the sniffed type (bytes come from the download route)", async () => {
@@ -533,5 +534,266 @@ describe("status, stop and restart (R4, UI-SPEC §3.1, §3.5)", () => {
       expect((await lifecycle(who, bot.id, "restart")).status).toBe(404);
     }
     expect(s.sandboxd.fake.stateOf({ orgId: s.orgA, agentId: bot.id })).toBe("running");
+  });
+});
+
+// ---------------------------------------------------------------- 07.25-15: versioned read, conditional text write, move
+
+const sha = (text: string) => createHash("sha256").update(Buffer.from(text, "utf8")).digest("hex");
+const putText = (who: TestClient, agentId: string, body: Json) =>
+  who.request("PUT", `/api/v1/agents/${agentId}/sandbox/files/content`, body) as Promise<Res>;
+const move = (who: TestClient, agentId: string, from: string, to: string) =>
+  who.request("POST", `/api/v1/agents/${agentId}/sandbox/files/move`, { from, to }) as Promise<Res>;
+/** What the bot's workspace holds now, read straight from the fake sandboxd. */
+async function stored(agentId: string, path: string): Promise<string | null> {
+  const res = await fetch(`${s.sandboxd.url}/v1/files/download`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${s.sandboxd.token}`, "content-type": "application/json" },
+    body: JSON.stringify({ target: { orgId: s.orgA, agentId }, path }),
+  });
+  if (res.status === 404) return null;
+  expect(res.status).toBe(200);
+  return Buffer.from(((await res.json()) as Json).data as string, "base64").toString("utf8");
+}
+const oldHelper = async (old: boolean) => {
+  const res = await fetch(`${s.sandboxd.url}/__control/files/old-helper`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ old }),
+  });
+  expect(res.status).toBe(200);
+};
+const detailsOf = (r: Res): Json | undefined =>
+  (r.body?.error as Json | undefined)?.details as Json | undefined;
+const SECRET = `sk-proj-${"Zq9Xw8Vu7T".repeat(3)}`;
+
+describe("a configurer edits a sandbox text file without clobbering the bot (07.25-15; D-09, D-27)", () => {
+  it("GET content returns version = sha256 and serves text up to 1 MiB whole", async () => {
+    const log = "line of the bot's log\n".repeat(45_000).slice(0, 900 * 1024);
+    await seed(mine, "notes/log.md", log);
+    const p = await ok(preview(s.sam, mine, "notes/log.md"));
+    expect(p).toEqual({
+      kind: "text",
+      text: log,
+      size: 900 * 1024,
+      modifiedAt: expect.any(String),
+      version: sha(log),
+    });
+  });
+
+  it("PUT content with a fresh expectedVersion writes and answers { version, size }; the next read agrees", async () => {
+    await seed(mine, "notes/todo.md", "- buy milk\n");
+    const v1 = (await ok(preview(s.sam, mine, "notes/todo.md"))).version as string;
+    const next = "- buy milk\n- call Ana ✓\n";
+    const out = await ok(putText(s.sam, mine, { path: "notes/todo.md", content: next, expectedVersion: v1 }));
+    expect(out).toEqual({ version: sha(next), size: Buffer.byteLength(next) });
+    expect(await stored(mine, "notes/todo.md")).toBe(next);
+    expect(await ok(preview(s.sam, mine, "notes/todo.md"))).toMatchObject({
+      text: next,
+      version: out.version,
+    });
+  });
+
+  it("PUT content with a stale expectedVersion → 409 sandbox_version_conflict { currentVersion } and nothing written", async () => {
+    await seed(mine, "notes/plan.md", "v1 by the bot\n");
+    const v1 = (await ok(preview(s.sam, mine, "notes/plan.md"))).version as string;
+    // The bot rewrites the file while Sam edits.
+    await seed(mine, "notes/plan.md", "v2 by the bot\n");
+    const r = await putText(s.sam, mine, {
+      path: "notes/plan.md",
+      content: "Sam's text\n",
+      expectedVersion: v1,
+    });
+    expect(r.status).toBe(409);
+    expect(codeOf(r)).toBe("sandbox_version_conflict");
+    expect(detailsOf(r)).toEqual({ currentVersion: sha("v2 by the bot\n") });
+    expect(await stored(mine, "notes/plan.md")).toBe("v2 by the bot\n");
+  });
+
+  it("content over 1 MiB → 413 text_too_large, by UTF-8 bytes as well as by length; nothing written", async () => {
+    await seed(mine, "notes/big.md", "small\n");
+    const v = sha("small\n");
+    for (const content of ["a".repeat(MiB + 1), "é".repeat(MiB / 2 + 1)]) {
+      const r = await putText(s.sam, mine, { path: "notes/big.md", content, expectedVersion: v });
+      expect(r.status).toBe(413);
+      expect(codeOf(r)).toBe("text_too_large");
+    }
+    expect(await stored(mine, "notes/big.md")).toBe("small\n");
+  });
+
+  it("a finding without acknowledgement → 422 secret_detected { findings, acknowledgeable: true }, kinds/lines/masked only", async () => {
+    await seed(mine, "notes/env.md", "# env\n");
+    const before = (await audits("sandbox.files_uploaded")).length;
+    const content = `# env\nOPENAI_API_KEY=${SECRET}\n`;
+    const r = await putText(s.sam, mine, { path: "notes/env.md", content, expectedVersion: sha("# env\n") });
+    expect(r.status).toBe(422);
+    expect(codeOf(r)).toBe("secret_detected");
+    const details = detailsOf(r);
+    expect(details?.acknowledgeable).toBe(true);
+    expect(details?.findings).toEqual([
+      expect.objectContaining({ kind: "secret", severity: "block", lines: [2], samples: expect.any(Array) }),
+    ]);
+    expect(JSON.stringify(r.body)).not.toContain(SECRET);
+    expect(await stored(mine, "notes/env.md")).toBe("# env\n");
+    expect(await audits("sandbox.files_uploaded")).toHaveLength(before);
+  });
+
+  it("with acknowledgeSecrets the write lands and the audit has secretsAcknowledged: true, never a path, name or content", async () => {
+    const content = `# env\nOPENAI_API_KEY=${SECRET}\n`;
+    const out = await ok(
+      putText(s.sam, mine, {
+        path: "notes/env.md",
+        content,
+        expectedVersion: sha("# env\n"),
+        acknowledgeSecrets: true,
+      }),
+    );
+    expect(out.version).toBe(sha(content));
+    expect(await stored(mine, "notes/env.md")).toBe(content);
+    const row = (await audits("sandbox.files_uploaded")).at(-1);
+    expect(row).toMatchObject({
+      actor_kind: "user",
+      user_id: s.samId,
+      agent_id: mine,
+      resource_type: "agent",
+      resource_id: mine,
+    });
+    expect(row?.metadata).toEqual({
+      count: 1,
+      totalBytes: Buffer.byteLength(content),
+      secretsAcknowledged: true,
+    });
+    // A clean write is audited the same way, without the flag.
+    const clean = "# env\nredacted\n";
+    await ok(putText(s.sam, mine, { path: "notes/env.md", content: clean, expectedVersion: out.version }));
+    expect((await audits("sandbox.files_uploaded")).at(-1)?.metadata).toEqual({
+      count: 1,
+      totalBytes: Buffer.byteLength(clean),
+    });
+    for (const r of (await audits("sandbox.files_uploaded")).slice(-2)) {
+      const text = JSON.stringify(r.metadata);
+      for (const leak of ["notes", "env", SECRET, "redacted"]) expect(text).not.toContain(leak);
+    }
+  });
+
+  it("a missing file → 404 not_found; a path outside the workspace → 400, before sandboxd is asked", async () => {
+    const r = await putText(s.sam, mine, { path: "notes/gone.md", content: "x", expectedVersion: sha("x") });
+    expect(r.status).toBe(404);
+    expect(codeOf(r)).toBe("not_found");
+    const before = fakeCalls("filesWrite");
+    for (const path of ["../etc/passwd", "/etc/passwd", "notes/../../x"]) {
+      expect(
+        (await putText(s.sam, mine, { path, content: "x", expectedVersion: sha("x") })).status,
+        path,
+      ).toBe(400);
+    }
+    expect(fakeCalls("filesWrite")).toBe(before);
+  });
+});
+
+describe("a configurer renames and moves sandbox files, never over another (07.25-15; D-10, D-11, D-22, D-38)", () => {
+  it("POST move onto an existing name → 409 sandbox_target_exists; both files untouched", async () => {
+    await seed(mine, "drafts/a.md", "A\n");
+    await seed(mine, "drafts/b.md", "B\n");
+    const r = await move(s.sam, mine, "drafts/a.md", "drafts/b.md");
+    expect(r.status).toBe(409);
+    expect(codeOf(r)).toBe("sandbox_target_exists");
+    expect(await stored(mine, "drafts/a.md")).toBe("A\n");
+    expect(await stored(mine, "drafts/b.md")).toBe("B\n");
+  });
+
+  it("a free target moves and answers { path }; audited sandbox.file_moved { count: 1 }, never a path", async () => {
+    await seed(mine, "done/earlier.md", "E\n");
+    const r = await ok(move(s.sam, mine, "drafts/a.md", "done/a-final.md"));
+    expect(r).toEqual({ path: "done/a-final.md" });
+    expect(await stored(mine, "drafts/a.md")).toBeNull();
+    expect(await stored(mine, "done/a-final.md")).toBe("A\n");
+    const row = (await audits("sandbox.file_moved")).at(-1);
+    expect(row).toMatchObject({
+      user_id: s.samId,
+      agent_id: mine,
+      resource_id: mine,
+      metadata: { count: 1 },
+    });
+    expect(row?.metadata).toEqual({ count: 1 });
+  });
+
+  it("a missing source or target folder → 404 not_found; a path outside the workspace → 400", async () => {
+    const r = await move(s.sam, mine, "drafts/nope.md", "drafts/x.md");
+    expect(r.status).toBe(404);
+    expect(codeOf(r)).toBe("not_found");
+    expect(codeOf(await move(s.sam, mine, "drafts/b.md", "missing/b.md"))).toBe("not_found");
+    expect(await stored(mine, "drafts/b.md")).toBe("B\n");
+    expect((await move(s.sam, mine, "drafts/b.md", "../b.md")).status).toBe(400);
+  });
+});
+
+describe("an old helper, a sleeping sandbox and everyone else (07.25-15; D-31, D-37, D-38)", () => {
+  it("an old helper → 503 sandbox_update_pending with its sentence, on write and move; nothing changes", async () => {
+    await seed(mine, "old/x.md", "x\n");
+    await oldHelper(true);
+    try {
+      const w = await putText(s.sam, mine, { path: "old/x.md", content: "y\n", expectedVersion: sha("x\n") });
+      const m = await move(s.sam, mine, "old/x.md", "old/y.md");
+      for (const r of [w, m]) {
+        expect(r.status).toBe(503);
+        expect(codeOf(r)).toBe("sandbox_update_pending");
+        expect((r.body?.error as Json | undefined)?.message).toBe(
+          "The agent's sandbox is being updated. Try again in a minute.",
+        );
+      }
+    } finally {
+      await oldHelper(false);
+    }
+    expect(await stored(mine, "old/x.md")).toBe("x\n");
+    expect(await stored(mine, "old/y.md")).toBeNull();
+  });
+
+  it("works while the sbx sleeps: read, write and move never start it", async () => {
+    await s.setPolicy({ enabled: true });
+    await s.setBotSandbox(mine, true);
+    await ok(lifecycle(s.sam, mine, "restart"));
+    await ok(lifecycle(s.sam, mine, "stop"));
+    const target = { orgId: s.orgA, agentId: mine };
+    expect(s.sandboxd.fake.stateOf(target)).toBe("stopped");
+    const ensures = fakeCalls("ensure") + fakeCalls("restart");
+    await seed(mine, "sleep/n.md", "asleep\n");
+    const p = await ok(preview(s.sam, mine, "sleep/n.md"));
+    expect(p).toMatchObject({ kind: "text", text: "asleep\n", version: sha("asleep\n") });
+    const w = await ok(
+      putText(s.sam, mine, { path: "sleep/n.md", content: "edited\n", expectedVersion: p.version }),
+    );
+    expect(w.version).toBe(sha("edited\n"));
+    expect(await ok(move(s.sam, mine, "sleep/n.md", "sleep/m.md"))).toEqual({ path: "sleep/m.md" });
+    expect(await stored(mine, "sleep/m.md")).toBe("edited\n");
+    expect(s.sandboxd.fake.stateOf(target)).toBe("stopped");
+    expect(fakeCalls("ensure") + fakeCalls("restart")).toBe(ensures);
+  });
+
+  it("a non-configurer and organization B get the unknown bot's 404 on GET, PUT and move; sandboxd is never asked", async () => {
+    await seed(mine, "private/p.md", "mine\n");
+    const unknown = "00000000-0000-4000-8000-000000000000";
+    const body = { path: "private/p.md", content: "theirs\n", expectedVersion: sha("mine\n") };
+    const ghosts = [
+      await preview(s.alex, unknown, "private/p.md"),
+      await putText(s.alex, unknown, body),
+      await move(s.alex, unknown, "private/p.md", "private/q.md"),
+    ];
+    for (const g of ghosts) expect(g.status).toBe(404);
+    const before = s.sandboxd.stats().calls;
+    for (const who of [s.alex, s.eve]) {
+      const answers = [
+        await preview(who, mine, "private/p.md"),
+        await putText(who, mine, body),
+        await move(who, mine, "private/p.md", "private/q.md"),
+      ];
+      answers.forEach((r, i) => {
+        expect(r.status).toBe(404);
+        expect(r.body).toEqual(ghosts[i]?.body);
+      });
+    }
+    expect(s.sandboxd.stats().calls).toEqual(before);
+    expect(await stored(mine, "private/p.md")).toBe("mine\n");
+    expect(await stored(mine, "private/q.md")).toBeNull();
   });
 });
