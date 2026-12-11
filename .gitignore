@@ -11,6 +11,8 @@ out/
 .turbo/
 *.tsbuildinfo
 coverage/
+# pdf.js worker and data files, copied from node_modules at build/dev (apps/web/scripts/copy-pdfjs.mjs)
+apps/web/public/pdfjs/
 
 # Environment and secrets
 .env

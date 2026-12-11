@@ -7,6 +7,10 @@ const nextConfig: NextConfig = {
   output: "standalone",
   // Trace files from the monorepo root so workspace packages end up in the standalone bundle.
   outputFileTracingRoot: path.join(import.meta.dirname, "../.."),
+  // 07.25 D-29 (Pitfall 6): pdfjs-dist's optional native canvas is Node-only and never used by the browser viewer.
+  // pnpm-workspace.yaml keeps it out of the install; this keeps it out of the standalone trace even if a future
+  // install brings it back.
+  outputFileTracingExcludes: { "*": ["**/@napi-rs/canvas*/**", "**/@napi-rs+canvas*/**"] },
   // Workspace packages export raw TypeScript (`exports: ./src/index.ts`).
   transpilePackages: ["@ocw/contracts", "@ocw/realtime-client"],
   poweredByHeader: false,
