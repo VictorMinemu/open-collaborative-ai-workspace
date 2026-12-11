@@ -1,18 +1,22 @@
 import {
   BOT_ACCOUNT_SENTENCES,
   type ConnectorAuthMode,
+  type ConnectorErrorCode,
   isOrgCredentialMode,
   isPerMemberMode,
 } from "@ocw/contracts";
 import { connectorBotConnections, mcpServers, mcpServerTools, orgMembers, type Tx } from "@ocw/db";
 import { and, eq, inArray } from "drizzle-orm";
-import type { FastifyRequest } from "fastify";
-import { authOf, type Core, tenant } from "../../core";
+import type { FastifyReply, FastifyRequest } from "fastify";
+import { type AuthContext, authOf, type Core, tenant } from "../../core";
+import { egressFor } from "../../lib/egress";
 import { conflict, HttpError, notFound } from "../../lib/errors";
 import { findBot, loadBotFacts } from "../bot-capabilities";
+import { setOAuthStatus } from "../mcp";
 import { agentResource, orgResource, type PermissionService } from "../organization";
-import { perMemberServer, storeBotConnection } from "./credentials";
-import { HEADER_VALUE_RE } from "./flow";
+import { clientSecretFor, oauthBundleOf, perMemberServer, storeBotConnection } from "./credentials";
+import { botLandingUrl, type FlowRecord, flowAuth, HEADER_VALUE_RE, startOAuthFlow } from "./flow";
+import { ConnectorOAuthError, exchangeCode, revokeToken, type TokenBundle } from "./oauth";
 import { probeConnector } from "./probe";
 
 /**
@@ -224,4 +228,156 @@ export async function botConfigurerName(
 export function botReconnectSentence(serverName: string, setBy: string | null): string {
   const ask = setBy ? `Ask ${setBy}, who set it up.` : "Ask the person who set it up.";
   return `The fixed ${serverName} account this bot uses needs to be reconnected. ${ask}`;
+}
+
+/**
+ * `POST /agents/:id/connectors/:serverId/connect` (D-29, D-30): D-30 decided now and the server checked (a per-member
+ * OAuth server), then the shared sign-in start with the bot as principal: the flow record names the bot (`agentId`), the
+ * person who started it (`userId`) and the server, and lives 10 minutes in Redis only.
+ */
+export async function startBotOAuth(
+  core: Core,
+  perms: PermissionService,
+  req: FastifyRequest,
+  p: { agentId: string; serverId: string },
+): Promise<{ authorizeUrl: string }> {
+  const auth = authOf(req);
+  const server = await core.db.withTenant(tenant(req), async (tx) => {
+    assertMayConfigure(await mayConfigureBotAccount(tx, perms, { userId: auth.userId, agentId: p.agentId }));
+    return botAccountServer(tx, p.serverId, "per_member_oauth");
+  });
+  return startOAuthFlow(core, req, { server, principal: "bot", agentId: p.agentId });
+}
+
+/** The `?error=` of a bot sign-in redirect to the bot's page: the member codes, and D-30's refusal at the callback. */
+export type BotSignInError = ConnectorErrorCode | "bot_account_not_allowed";
+
+/**
+ * A bot sign-in that failed at the callback: logged and audited by ids and a closed code (`principal: "bot"`), then the
+ * browser lands on the bot's page with the code. Never a token, a code or provider text.
+ */
+export async function botSignInFailed(
+  core: Core,
+  req: FastifyRequest,
+  reply: FastifyReply,
+  flow: FlowRecord,
+  code: BotSignInError,
+) {
+  const agentId = flow.agentId ?? "";
+  req.log.info({ serverId: flow.serverId, agentId, code, principal: "bot" }, "connector callback refused");
+  await core.db
+    .withTenant({ organizationId: flow.organizationId, userId: flow.userId }, (tx) =>
+      core.audit.record(tx, {
+        action: "connector.connect_failed",
+        resourceType: "mcp_server",
+        resourceId: flow.serverId,
+        metadata: { serverId: flow.serverId, code, principal: "bot", agentId },
+      }),
+    )
+    .catch(() => {});
+  return reply.redirect(botLandingUrl(core, agentId, { connector: flow.serverId, error: code }), 302);
+}
+
+/**
+ * The bot branch of `GET /connectors/oauth/callback` (07.26 D-30, D-31), called after the shared checks (the flow
+ * consumed first, the session's user and organization equal the flow's, RFC 9207 `iss`). The state is not authority:
+ * D-30 is decided again for the person who started the flow, now (before the code is redeemed) and again in the store
+ * transaction, so a person who lost `bot.configure` or `mcp.manage` (or the bot) within the 10 minutes stores nothing.
+ * The server must still be per-member OAuth at the URL the flow discovered (CR-01). The code is redeemed exactly like a
+ * member's, the bundle sealed for the bot (`storeBotConnection`, `connected_as` = the grant's account label) and the
+ * connect audited; the catalog is probed with the bot's token when it is still empty. Every failure stores nothing,
+ * revokes a grant it already holds and lands on the bot's page with a closed code.
+ */
+export async function completeBotSignIn(
+  core: Core,
+  perms: PermissionService,
+  req: FastifyRequest,
+  reply: FastifyReply,
+  flow: FlowRecord,
+  session: Pick<AuthContext, "sessionId" | "clientKind">,
+  q: { code?: string | undefined; error?: string | undefined },
+) {
+  const failed = (code: BotSignInError) => botSignInFailed(core, req, reply, flow, code);
+  const agentId = flow.agentId;
+  if (!agentId) return failed("flow_expired");
+  const ctx = {
+    organizationId: flow.organizationId,
+    userId: flow.userId,
+    sessionId: session.sessionId,
+    clientKind: session.clientKind,
+  };
+  const mayNow = (tx: Tx) => mayConfigureBotAccount(tx, perms, { userId: flow.userId, agentId });
+  // T-0726-16-E: only someone D-30 still allows completes the bot's sign-in.
+  const may = await core.db.withTenant(ctx, mayNow).catch((): BotAccountPermission => "not_found");
+  if (may !== "allowed") return failed("bot_account_not_allowed");
+  if (q.error) return failed(q.error === "access_denied" ? "access_denied" : "token_exchange_failed");
+  if (!q.code) return failed("token_exchange_failed");
+
+  const prepared = await core.db.withTenant(ctx, async (tx) => {
+    const server = await perMemberServer(tx, flow.serverId);
+    // A server whose URL changed since the flow started is another target: the code is never redeemed (CR-01).
+    if (server?.authMode !== "per_member_oauth" || server.url !== flow.discovered.serverUrl) return null;
+    return {
+      clientSecret: await clientSecretFor(tx, core, flow.serverId, flow.client.issuer, flow.client.clientId),
+    };
+  });
+  if (!prepared) return failed("flow_expired");
+  const { d, client } = flowAuth(flow, prepared.clientSecret);
+  const egress = egressFor(core.env);
+  let bundle: TokenBundle;
+  try {
+    bundle = await exchangeCode(egress, d, client, {
+      code: q.code,
+      codeVerifier: flow.verifier,
+      redirectUri: flow.redirectUri,
+      ...(flow.scope ? { scope: flow.scope } : {}),
+    });
+  } catch (err) {
+    return failed(err instanceof ConnectorOAuthError ? err.code : "token_exchange_failed");
+  }
+
+  let stored: "forbidden" | "gone" | "failed" | { needsProbe: boolean };
+  try {
+    stored = await core.db.withTenant(ctx, async (tx) => {
+      if ((await mayNow(tx)) !== "allowed") return "forbidden" as const;
+      // Held until commit: a concurrent URL or mode change waits, or has already happened and is read here.
+      const server = await perMemberServer(tx, flow.serverId, true);
+      if (server?.authMode !== "per_member_oauth" || server.url !== flow.discovered.serverUrl) {
+        return "gone" as const;
+      }
+      const row = await storeBotConnection(tx, core, {
+        agentId,
+        serverId: flow.serverId,
+        bundle: oauthBundleOf(bundle),
+        connectedBy: flow.userId,
+        connectedAs: bundle.accountLabel,
+      });
+      if (server.oauthStatus === "needs_client" || server.oauthStatus === "error") {
+        await setOAuthStatus(tx, server.id, null);
+      }
+      await auditBotAccountConnected(core, tx, row);
+      return { needsProbe: await hasNoTools(tx, flow.serverId) };
+    });
+  } catch {
+    stored = "failed";
+  }
+  if (typeof stored === "string") {
+    // Nothing was stored: do not leave a live grant behind at the provider.
+    await revokeToken(egress, bundle, prepared.clientSecret);
+    return failed(
+      stored === "forbidden"
+        ? "bot_account_not_allowed"
+        : stored === "gone"
+          ? "flow_expired"
+          : "token_exchange_failed",
+    );
+  }
+  if (stored.needsProbe) {
+    await probeConnector(core, flow, {
+      headerName: "Authorization",
+      headerValue: `Bearer ${bundle.accessToken}`,
+      url: flow.discovered.serverUrl,
+    });
+  }
+  return reply.redirect(botLandingUrl(core, agentId, { connector: flow.serverId }), 302);
 }

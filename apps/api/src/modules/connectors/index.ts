@@ -11,6 +11,7 @@ export {
   botReconnectSentence,
   connectBotSecret,
   mayConfigureBotAccount,
+  startBotOAuth,
 } from "./bot-accounts";
 
 import { registerOrgConnectionRoutes } from "./org-routes";

@@ -29,8 +29,11 @@ export const connectFlowKey = (state: string) => `ocw:conn:oauth:${state}`;
 /** `buildAuthorization` states are 32 random bytes, base64url: anything else is never looked up. */
 export const STATE_RE = /^[A-Za-z0-9_-]{43}$/u;
 
-/** Who a sign-in connects: the member themself (07.4) or the organization's shared account (07.14 D-02). */
-export const FlowPrincipal = z.enum(["member", "organization"]);
+/**
+ * Who a sign-in connects: the member themself (07.4), the organization's shared account (07.14 D-02), or a bot's fixed
+ * account (07.26 D-29, D-30: started by someone D-30 allows, re-decided at the callback).
+ */
+export const FlowPrincipal = z.enum(["member", "organization", "bot"]);
 export type FlowPrincipal = z.infer<typeof FlowPrincipal>;
 
 /** Header values carry visible ASCII / Latin-1 and tab only: a key with CR, LF or NUL could smuggle a header. */
@@ -40,29 +43,36 @@ export const HEADER_VALUE_RE = /^[\t\x20-\x7e\x80-\xff]+$/u;
  * Server-side state of one sign-in (Redis only: the verifier never reaches the browser). The discovered authorization
  * server travels with it so the callback checks `iss` and redeems the code against the exact issuer the flow started
  * with; a client secret never does (it is read again from `connector_oauth_clients`). `principal` defaults to
- * `member`, so a record written by a pre-07.14 instance stays valid for its 10 minutes (A-01).
+ * `member`, so a record written by a pre-07.14 instance stays valid for its 10 minutes (A-01). `agentId` is the bot a
+ * `bot` sign-in is for (07.26), present exactly then: a record without it (or with one for another principal) does not
+ * parse, and its state is treated as unknown.
  */
-export const FlowRecord = z.object({
-  organizationId: z.string(),
-  userId: z.string(),
-  serverId: z.string(),
-  principal: FlowPrincipal.default("member"),
-  verifier: z.string(),
-  redirectUri: z.string(),
-  scope: z.string().nullable(),
-  client: z.object({
-    method: z.enum(["pre_registered", "cimd", "dcr"]),
-    issuer: z.string(),
-    clientId: z.string(),
-  }),
-  discovered: z.object({
-    serverUrl: z.string(),
-    resource: z.string(),
-    issuer: z.string(),
-    sameOrigin: z.string(),
-    metadata: z.record(z.string(), z.unknown()),
-  }),
-});
+export const FlowRecord = z
+  .object({
+    organizationId: z.string(),
+    userId: z.string(),
+    serverId: z.string(),
+    principal: FlowPrincipal.default("member"),
+    agentId: z.string().optional(),
+    verifier: z.string(),
+    redirectUri: z.string(),
+    scope: z.string().nullable(),
+    client: z.object({
+      method: z.enum(["pre_registered", "cimd", "dcr"]),
+      issuer: z.string(),
+      clientId: z.string(),
+    }),
+    discovered: z.object({
+      serverUrl: z.string(),
+      resource: z.string(),
+      issuer: z.string(),
+      sameOrigin: z.string(),
+      metadata: z.record(z.string(), z.unknown()),
+    }),
+  })
+  .refine((r) => (r.principal === "bot") === (r.agentId !== undefined), {
+    message: "agentId names the bot of a bot sign-in, and only then",
+  });
 export type FlowRecord = z.infer<typeof FlowRecord>;
 
 const MESSAGES: Record<ConnectorErrorCode, string> = {
@@ -110,10 +120,21 @@ type ServerRow = typeof mcpServers.$inferSelect;
  * Where a sign-in's browser lands: Settings › Connections for a member (07.4, unchanged), Settings › MCP servers for
  * the organization (07.14 D-02). The query carries a connector id or a closed code only.
  */
-export const settingsUrl = (core: Core, principal: FlowPrincipal, query: Record<string, string>) =>
+export const settingsUrl = (
+  core: Core,
+  principal: Exclude<FlowPrincipal, "bot">,
+  query: Record<string, string>,
+) =>
   `${core.env.OCW_PUBLIC_WEB_URL.replace(/\/+$/u, "")}/settings/${
     principal === "organization" ? "mcp-servers" : "connections"
   }?${new URLSearchParams(query)}`;
+
+/**
+ * Where a bot sign-in's browser lands (07.26 D-30): the bot's page with the connector, and a closed code when it failed.
+ * Ids and closed codes only.
+ */
+export const botLandingUrl = (core: Core, agentId: string, query: { connector: string; error?: string }) =>
+  `${core.env.OCW_PUBLIC_WEB_URL.replace(/\/+$/u, "")}/bots/${encodeURIComponent(agentId)}?${new URLSearchParams(query)}`;
 
 /** The authorization server and client a flow started with, rebuilt for the code exchange at the callback. */
 export function flowAuth(
@@ -168,7 +189,8 @@ export async function serverClientsOf(
  * Starts a sign-in for `principal` on a server the route already resolved (and authorized) in the caller's tenant
  * (07.4-10; 07.14 PD-06): load the server's clients, discover the authorization server, choose a client, keep a new
  * dynamic registration per issuer, choose the scope, build the PKCE authorization, then write the flow record. The
- * member and the organization routes share this body; only the record's `principal` differs.
+ * member, organization and bot (07.26) routes share this body; only the record's `principal` (and a bot's `agentId`)
+ * differs.
  *
  * A refusal answers the 07.4 409 code. Admin-visible states are recorded in their own transaction (the request's own
  * rolls back with its 409): `oauth_status` (`needs_client` / `error`) for both principals as before, and, for the
@@ -177,7 +199,9 @@ export async function serverClientsOf(
 export async function startOAuthFlow(
   core: Core,
   req: FastifyRequest,
-  p: { server: ServerRow; principal: FlowPrincipal },
+  p:
+    | { server: ServerRow; principal: Exclude<FlowPrincipal, "bot"> }
+    | { server: ServerRow; principal: "bot"; agentId: string },
 ): Promise<{ authorizeUrl: string }> {
   const { server, principal } = p;
   const auth = authOf(req);
@@ -298,6 +322,7 @@ export async function startOAuthFlow(
     userId: auth.userId,
     serverId: server.id,
     principal,
+    ...(p.principal === "bot" ? { agentId: p.agentId } : {}),
     verifier: started.codeVerifier,
     redirectUri: oauthUrls.redirectUri,
     scope: scope ?? null,

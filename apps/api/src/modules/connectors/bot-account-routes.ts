@@ -1,10 +1,10 @@
-import { BotConnectorSetup, ConnectSecretRequest, Id } from "@ocw/contracts";
+import { BotConnectorSetup, ConnectSecretRequest, ConnectStartResponse, Id } from "@ocw/contracts";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { markDecided } from "../../authz";
 import type { App, Core } from "../../core";
 import type { PermissionService } from "../organization";
-import { connectBotSecret } from "./bot-accounts";
+import { connectBotSecret, startBotOAuth } from "./bot-accounts";
 
 const tags = ["connectors"];
 
@@ -65,6 +65,20 @@ export function registerBotAccountRoutes(app: App, core: Core, deps: { perms: Pe
         serverId: req.params.serverId,
         value: req.body.value,
       });
+    },
+  );
+
+  // An OAuth sign-in for the bot (D-29): the flow names the bot; the callback decides D-30 again before it stores.
+  app.post(
+    "/agents/:id/connectors/:serverId/connect",
+    {
+      ...limited("bot-account-connect"),
+      logLevel: "info",
+      schema: { tags, params: BotServerParams, response: { 200: ConnectStartResponse } },
+    },
+    async (req) => {
+      markDecided(req);
+      return startBotOAuth(core, perms, req, { agentId: req.params.id, serverId: req.params.serverId });
     },
   );
 }

@@ -6,12 +6,17 @@ import { TestClient } from "../../testing";
 import {
   assertNoGlobalFetch,
   auditRows,
+  authorize,
   type ConnectorsStack,
+  callback,
+  connectionRow,
+  connectOAuth,
   fails,
   type Json,
   join,
   ok,
   type Res,
+  registerConnector,
   startConnectorsStack,
 } from "../../testing-connectors";
 import { botConnectionAad, connectionAad } from "./credentials";
@@ -29,6 +34,8 @@ import { botConnectionAad, connectionAad } from "./credentials";
  */
 
 const CELL_TOKEN = "ocw-test-cell-token-bot-accounts-0123456789abcdef";
+/** Where a bot sign-in lands (`OCW_PUBLIC_WEB_URL` of the test stack). */
+const BOT_WEB = "http://localhost:3999/bots";
 const FINANZAS_KEY = "fin-key-CANARY-7f3a9c0e5b2d4186";
 
 let s: ConnectorsStack;
@@ -382,5 +389,145 @@ describe("tracer: Sam gives Finanzas a fixed Holded key and every asker's call u
         [finanzasId, holded.id],
       );
     }
+  });
+});
+
+// ---------------------------------------------------------------- Task 2: the bot's OAuth sign-in
+
+describe("bot sign-in: Sam signs Finanzas in to a per-member OAuth CRM, bound to the bot and re-checked at the callback", () => {
+  let crm: Json;
+
+  const startBot = (as: TestClient, agentId: string, serverId: string) =>
+    as.request("POST", `/api/v1/agents/${agentId}/connectors/${serverId}/connect`);
+
+  const landing = (serverId: string, error?: string) =>
+    `${BOT_WEB}/${finanzasId}?connector=${serverId}${error ? `&error=${error}` : ""}`;
+
+  it("start → a flow record for the bot → callback with Sam's session → Finanzas's row is connected as the grant's account", async () => {
+    crm = await registerConnector(s, { name: "CRM" });
+    const start = await ok(startBot(sam, finanzasId, crm.id));
+    const state = new URL(start.authorizeUrl).searchParams.get("state") ?? "";
+    const record = JSON.parse(
+      (await s.stack.built.core.bus.pub.get(`ocw:conn:oauth:${state}`)) ?? "{}",
+    ) as Json;
+    expect(record).toMatchObject({
+      principal: "bot",
+      agentId: finanzasId,
+      userId: samId,
+      organizationId: s.orgA,
+      serverId: crm.id,
+    });
+    const done = await callback(s, await authorize(s, start.authorizeUrl), sam);
+    expect(done).toEqual({ status: 302, location: landing(crm.id) });
+    const row = await botRow(finanzasId, crm.id);
+    expect(row).toMatchObject({
+      status: "connected",
+      connected_by: samId,
+      connected_as: expect.stringMatching(/^sub_[A-Za-z0-9]+@fake-mcp\.test$/u),
+      issuer: expect.any(String),
+    });
+    // Sealed for the bot: the bot's AAD opens an OAuth bundle; Sam has no member connection of his own.
+    const opened = await reveal(row?.secret_id, botConnectionAad(s.orgA, finanzasId, crm.id));
+    expect(JSON.parse(opened ?? "{}")).toMatchObject({ kind: "oauth" });
+    expect(await connectionRow(s, samId, crm.id)).toBeUndefined();
+    const audit = (await auditRows(s, s.orgA, ["connector.bot_account_connected"])).filter(
+      (r) => r.metadata.serverId === crm.id,
+    );
+    expect(audit.map((r) => [r.user_id, r.metadata])).toEqual([
+      [samId, { agentId: finanzasId, serverId: crm.id }],
+    ]);
+    // The first connection probed the catalog with the bot's token.
+    const tools = (
+      await s.su.query("select name from app.mcp_server_tools where server_id = $1 order by name", [crm.id])
+    ).rows.map((r) => r.name);
+    expect(tools).toContain("whoami");
+  });
+
+  it("the bot's grant, whoever asks: Mia has her own CRM account, yet her call through Finanzas answers as the bot's subject", async () => {
+    expect((await connectOAuth(s, mia, crm.id)).status).toBe(302);
+    const miaSubject = String((await connectionRow(s, miaId, crm.id))?.account_label ?? "").replace(
+      /@fake-mcp\.test$/u,
+      "",
+    );
+    const botSubject = String((await botRow(finanzasId, crm.id))?.connected_as ?? "").replace(
+      /@fake-mcp\.test$/u,
+      "",
+    );
+    expect(miaSubject).toMatch(/^sub_/u);
+    expect(botSubject).toMatch(/^sub_/u);
+    expect(botSubject).not.toBe(miaSubject);
+    await ok(
+      sam.request("PATCH", `/api/v1/agents/${finanzasId}/capabilities`, {
+        tools: [
+          ...["echo", "write_note"].map((t) => ({
+            sourceKind: "mcp",
+            sourceId: holded.id,
+            tool: `${holded.safeName}__${t}`,
+          })),
+          { sourceKind: "mcp", sourceId: crm.id, tool: `${crm.safeName}__whoami` },
+        ],
+      }),
+    );
+    const ev = await turnOf(mia, miaDm, finanzasId);
+    expect(ev.turn.tools).toEqual(expect.arrayContaining([`${crm.safeName}__whoami`]));
+    const res = await cell("/connectors/call", {
+      eventId: ev.eventId,
+      agentId: finanzasId,
+      connector: crm.safeName,
+      tool: "whoami",
+      arguments: {},
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(JSON.parse(res.body?.content as string).subject).toBe(botSubject);
+    const calls = (await auditRows(s, s.orgA, ["bot.tool_call"])).filter(
+      (r) => r.metadata.eventId === ev.eventId,
+    );
+    expect(calls[0]?.metadata).toMatchObject({ credential: "bot", sourceId: crm.id });
+  });
+
+  it("the callback re-checks D-30: Sam loses mcp.manage mid-flow → an error code and no row; Mia's session → session_mismatch", async () => {
+    const other = await registerConnector(s, { name: "CRM Two" });
+    const started = await ok(startBot(sam, finanzasId, other.id));
+    const location = await authorize(s, started.authorizeUrl);
+    const rule = await ok(
+      sam.request("POST", "/api/v1/permission-rules", {
+        subjectKind: "user",
+        subjectId: samId,
+        permission: "mcp.manage",
+        effect: "deny",
+      }),
+    );
+    try {
+      expect(await callback(s, location, sam)).toEqual({
+        status: 302,
+        location: landing(other.id, "bot_account_not_allowed"),
+      });
+    } finally {
+      await ok(sam.request("DELETE", `/api/v1/permission-rules/${rule.id}`));
+    }
+    expect(await botRow(finanzasId, other.id)).toBeUndefined();
+
+    const again = await ok(startBot(sam, finanzasId, other.id));
+    expect(await callback(s, await authorize(s, again.authorizeUrl), mia)).toEqual({
+      status: 302,
+      location: landing(other.id, "session_mismatch"),
+    });
+    expect(await botRow(finanzasId, other.id)).toBeUndefined();
+    const failed = (await auditRows(s, s.orgA, ["connector.connect_failed"])).filter(
+      (r) => r.metadata.serverId === other.id,
+    );
+    expect(failed.map((r) => r.metadata.code)).toEqual(["bot_account_not_allowed", "session_mismatch"]);
+    for (const r of failed) expect(r.metadata).toMatchObject({ principal: "bot", agentId: finanzasId });
+  });
+
+  it("start refused for others: Mia → 403, an organization sign-in server → 409, a key server → 409, another organization → 404", async () => {
+    const refused = await fails(startBot(mia, finanzasId, crm.id), 403, "bot_account_not_allowed");
+    expect(refused.error.message).toBe(
+      "Only admins who manage MCP servers can give a team bot a fixed account.",
+    );
+    const drive = await registerConnector(s, { name: "Drive Two", authMode: "org_oauth" });
+    await fails(startBot(sam, finanzasId, drive.id), 409, "org_credential_mode");
+    await fails(startBot(sam, finanzasId, holded.id), 409, "wrong_auth_mode");
+    await fails(startBot(leo, finanzasId, crm.id), 404, "agent_not_found");
   });
 });
