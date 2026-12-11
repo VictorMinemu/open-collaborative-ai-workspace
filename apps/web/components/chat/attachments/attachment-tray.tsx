@@ -39,6 +39,11 @@ export interface AttachmentQueue {
   add(files: File[]): void;
   remove(localId: string): void;
   retry(localId: string): void;
+  /**
+   * Adds a file the server already holds for this conversation (a Send to a chat copy, 07.25-12) as a ready item:
+   * nothing is uploaded, and it is sent with the message like any upload. Optional: hand-built trays don't take them.
+   */
+  addReady?(attachment: Attachment): void;
   /** Ids of the uploaded, verified files, in tray order. */
   readyIds: string[];
   /** The verified attachments, in tray order (pending rows show them while the message is sent). */
@@ -65,6 +70,39 @@ export interface AttachmentQueueOptions {
 const INLINE = new Set<string>(INLINE_IMAGE_TYPES);
 const isAbort = (err: unknown) => err instanceof DOMException && err.name === "AbortError";
 let seq = 0;
+
+/**
+ * `items` with `attachment` as a ready item (07.25-12, D-22): only a `ready` attachment of `conversationId` (compared
+ * case-insensitively), once per attachment id, and only while the tray holds fewer than `maxPerMessage` files (else
+ * `dropped`). The item's `file` is a zero-byte placeholder named like the attachment: it is never uploaded. Returns the
+ * same `items` when nothing was added.
+ */
+export function withReadyAttachment(
+  items: QueueItem[],
+  attachment: Attachment,
+  maxPerMessage: number,
+  conversationId: string,
+): { items: QueueItem[]; dropped: boolean } {
+  if (attachment.status !== "ready") return { items, dropped: false };
+  if (attachment.conversationId.toLowerCase() !== conversationId.toLowerCase())
+    return { items, dropped: false };
+  if (items.some((i) => i.attachment?.id === attachment.id)) return { items, dropped: false };
+  if (items.length >= maxPerMessage) return { items, dropped: true };
+  const item: QueueItem = {
+    localId: `f${++seq}`,
+    file: new File([], attachment.filename, { type: attachment.contentType }),
+    name: attachment.filename,
+    size: attachment.size,
+    contentType: attachment.contentType,
+    thumbUrl: null,
+    status: "ready",
+    progress: 1,
+    error: null,
+    retryable: false,
+    attachment,
+  };
+  return { items: [...items, item], dropped: false };
+}
 
 /**
  * The composer's attachment queue for one conversation (CHAT-12): files are checked against the server limits
@@ -178,6 +216,24 @@ export function useAttachmentQueue(
     [patch, start],
   );
 
+  const addReady = useCallback(
+    (attachment: Attachment) => {
+      if (!limits || typeof conversationId !== "string") return;
+      const next = withReadyAttachment(itemsRef.current, attachment, limits.maxPerMessage, conversationId);
+      if (next.dropped) {
+        toast.error(
+          optionsRef.current?.tooManyText ??
+            `You can attach up to ${limits.maxPerMessage} files to a message`,
+        );
+      }
+      if (next.items === itemsRef.current) return;
+      itemsRef.current = next.items;
+      // On top of the latest state: an upload's progress patch queued in the same tick is kept.
+      setItems((prev) => withReadyAttachment(prev, attachment, limits.maxPerMessage, conversationId).items);
+    },
+    [limits, conversationId],
+  );
+
   const reset = useCallback(() => {
     for (const item of itemsRef.current) drop(item);
     itemsRef.current = [];
@@ -193,6 +249,7 @@ export function useAttachmentQueue(
     return {
       items,
       add,
+      addReady,
       remove,
       retry,
       reset,
@@ -201,7 +258,7 @@ export function useAttachmentQueue(
       busy: items.some((i) => i.status === "uploading"),
       blocked: items.some((i) => i.status === "error"),
     };
-  }, [items, add, remove, retry, reset]);
+  }, [items, add, addReady, remove, retry, reset]);
 }
 
 /**
