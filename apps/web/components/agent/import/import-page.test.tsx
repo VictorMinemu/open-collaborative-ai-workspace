@@ -784,6 +784,22 @@ describe("preview (§ 4.8, D-17, U-9, U-10)", () => {
     for (const t of toggles) expect(t).toMatch(/max-lg:h-11 max-lg:min-w-11/);
   });
 
+  it("an item's title keeps a 10rem basis so on a phone its badges wrap below it instead of squeezing it to a letter", () => {
+    const html = renderToStaticMarkup(
+      <PreviewGroup
+        group="conversations"
+        items={[item(1, { group: "conversations", flag: "secret_removed" })]}
+        selection={new Set(["item-1"])}
+        disabled={false}
+        onToggle={() => {}}
+      />,
+    );
+    const title = html.match(/<span class="([^"]*)" title="[^"]*"><span/);
+    expect(title?.[1]).toContain("flex-[1_1_10rem]");
+    expect(title?.[1]).not.toMatch(/(^| )flex-1( |$)/);
+    expect(html).toContain('data-testid="import-item-secret"');
+  });
+
   it("a group partly chosen reads mixed", () => {
     const two = [item(1), item(2)];
     const html = renderToStaticMarkup(

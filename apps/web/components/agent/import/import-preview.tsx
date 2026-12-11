@@ -412,7 +412,7 @@ export function PreviewItem({
             className="size-4 shrink-0 accent-primary max-lg:size-5"
           />
         </label>
-        <span className="block min-w-0 flex-1 truncate font-medium text-[13px]" title={item.title}>
+        <span className="block min-w-0 flex-[1_1_10rem] truncate font-medium text-[13px]" title={item.title}>
           <UntrustedText text={item.title} className="whitespace-nowrap" />
         </span>
         <span className="flex shrink-0 flex-wrap items-center gap-1.5">
