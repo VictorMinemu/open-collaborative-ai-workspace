@@ -3,12 +3,13 @@ import type { Dirent } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { SKILL_LIMITS, SkillFileName, SkillName } from "@ocw/contracts";
 import { z } from "zod";
 
 /**
  * Phase 07.26 (D-21): system skills are shipped with the API, loaded once, read-only; no route writes them; the version
- * is the content hash. The name rule and the file cap are module-local until plan 12 pins them to `@ocw/contracts`
- * `SkillName` / `SKILL_LIMITS.fileBytes`.
+ * is the content hash. The skill name, the file name and the file cap are the contracts' (`SkillName`, `SkillFileName`,
+ * `SKILL_LIMITS.fileBytes`, 07.26-12), so what the loader accepts is exactly what `ocw_skill_read` can name.
  *
  * A skill is a folder `system/<name>/` in the Agent Skills format: `SKILL.md` with a strict frontmatter (`name`,
  * `description`, optional `version`) plus optional sibling `.md` files. The folder lives beside this source file (never
@@ -22,13 +23,11 @@ import { z } from "zod";
  */
 
 /** Per-file cap in bytes (D-22: 32 KiB per file a bot reads). */
-export const DEFAULT_SKILL_FILE_BYTES = 32_768;
+export const DEFAULT_SKILL_FILE_BYTES: number = SKILL_LIMITS.fileBytes;
 
 /** Skills injected by the API only (never listed, never readable through `ocw_skill_read`). */
 export const INTERNAL_SKILL_NAMES = ["onboarding"] as const;
 
-const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
-const SKILL_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,60}\.md$/;
 const SKILL_ENTRY = "SKILL.md";
 const MAX_FILES = 20;
 const DESCRIPTION_MAX = 300;
@@ -37,7 +36,7 @@ const FRONTMATTER_LINE = /^([A-Za-z][A-Za-z0-9_-]*):(?: (.*))?$/;
 
 /** The frontmatter keys, each at most once; anything else is refused. */
 const Frontmatter = z.strictObject({
-  name: z.string().regex(SKILL_NAME),
+  name: SkillName,
   description: z.string().min(1).max(DESCRIPTION_MAX),
   version: z
     .string()
@@ -134,14 +133,15 @@ function versionOf(files: readonly { name: string; bytes: Uint8Array }[]): strin
 }
 
 async function loadSkill(root: string, folder: string, maxFileBytes: number): Promise<SystemSkill> {
-  if (!SKILL_NAME.test(folder)) throw new SkillLoadError(folder, "the folder name is not a valid skill name");
+  if (!SkillName.safeParse(folder).success)
+    throw new SkillLoadError(folder, "the folder name is not a valid skill name");
   const entries = await readdir(path.join(root, folder), { withFileTypes: true });
   if (entries.length > MAX_FILES) throw new SkillLoadError(folder, `more than ${MAX_FILES} files`);
   const names: string[] = [];
   for (const entry of entries) {
     // A symbolic link is neither a plain file nor a folder here, so it is refused like any other stray entry.
     if (!entry.isFile()) throw new SkillLoadError(folder, `${entry.name} is not a plain file`);
-    if (!SKILL_FILE.test(entry.name))
+    if (!SkillFileName.safeParse(entry.name).success)
       throw new SkillLoadError(folder, `${entry.name} is not an allowed .md file name`);
     names.push(entry.name);
   }

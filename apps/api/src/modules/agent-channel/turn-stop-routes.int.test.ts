@@ -412,6 +412,8 @@ const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
     body: (t) => ({ ...turn(t), name: "report.md", content: "# Q3" }),
     expected: { status: 200, code: "not_in_turn" },
   },
+  // 07.26-12: a stopped turn reads no skill (no claim, no text); the body names the turn only (the stored turn says whose).
+  "POST /skills/read": { body: (t) => ({ eventId: t.eventId, name: "about-ocw" }), expected: UNKNOWN },
 
   // ---------------------------------------------------------------- the sandbox
   "POST /sandbox/exec": { body: (t) => ({ ...turn(t), argv: ["echo", "hi"] }), expected: NO_TRIGGER },
