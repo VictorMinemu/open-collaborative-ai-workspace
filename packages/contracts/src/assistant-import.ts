@@ -229,8 +229,11 @@ export const ApplyImportRequest = z.strictObject({
 export type ApplyImportRequest = z.infer<typeof ApplyImportRequest>;
 
 export const ApplyImportResponse = z.strictObject({
-  /** The new "Import from ‹source›" agent chat (D-18). */
-  chatId: Id,
+  /**
+   * The new "Import from ‹source›" agent chat (D-18); null while the agent is turned off (07.26-11: the import turn opens
+   * the chat once the agent is back on).
+   */
+  chatId: Id.nullable(),
   /** Files written per group. */
   counts: z.partialRecord(ImportItemGroup, z.number().int().min(0)),
   routines: z.array(ImportRoutine).max(50),

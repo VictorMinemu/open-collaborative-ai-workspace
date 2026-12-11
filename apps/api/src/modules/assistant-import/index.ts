@@ -2,6 +2,22 @@ import type { Tx } from "@ocw/db";
 import type { ApiModule, App, Core } from "../../core";
 import type { ObjectStorage } from "../artifact";
 import type { MemoryService } from "../memory";
+import { registerImportJobs } from "./jobs";
+import { registerImportRoutes } from "./routes";
+import type { ImportCtx } from "./service";
+
+export {
+  countsSentence,
+  IMPORT_TURN_WAIT_DAYS,
+  type ImportCtx,
+  importFolder,
+  openImportChat,
+  previewOf,
+  rawKey,
+  StoredPreview,
+  storedPreviewHash,
+  withinTurnWait,
+} from "./service";
 
 /**
  * assistant-import module (Phase 07.26, D-14 … D-20, D-52, D-57; AGS4-02): a person brings what another assistant knows
@@ -14,18 +30,19 @@ import type { MemoryService } from "../memory";
  * This module never imports the Agent Channel (which imports it for the review turn, 07.26-10 on) and never another
  * module's internal file.
  *
- * Seam (07.26-07): mounted once in app.ts with no routes; `importReviewFor` answers null for every turn until 07.26-11.
+ * Mounted once in app.ts (07.26-07) with its routes and the parse worker (07.26-11).
  */
 export function createAssistantImportModule(
   core: Core,
   deps: { memory: MemoryService; storage: ObjectStorage | null },
 ): ApiModule {
-  // Empty until its plans fill it (07.26-07 seam).
-  void [core, deps];
+  const ctx: ImportCtx = { core, memory: deps.memory, storage: deps.storage };
   return {
     name: "assistant-import",
     register(app: App) {
-      void app;
+      // 07.26-11: create, uploaded, get and apply (R9), and the bounded parse worker.
+      registerImportRoutes(app, ctx);
+      registerImportJobs(ctx);
     },
   };
 }

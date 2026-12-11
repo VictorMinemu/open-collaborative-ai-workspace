@@ -243,7 +243,7 @@ describe("the import tracer: upload, parse in the child, preview, apply (D-14 â€
     expect(JSON.stringify(r?.preview)).not.toContain(FAKE_KEY);
     expect(r?.raw_object_key).toBeNull();
     expect(r?.parsed_at).not.toBeNull();
-    date = (r?.parsed_at as Date).toISOString().slice(0, 10);
+    date = new Date(r?.parsed_at as string).toISOString().slice(0, 10);
     expect(await stack.built.storage?.head(`org/${orgId}/imports/${anaId}/${importId}/raw`)).toBeNull();
   });
 
