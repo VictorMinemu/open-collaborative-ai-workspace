@@ -43,6 +43,65 @@ export const AttachmentMaxBytes = z.preprocess(
     .max(1024 ** 3, "must be at most 1 GiB (1073741824)")
     .default(ATTACHMENT_DEFAULT_MAX_BYTES),
 );
+/**
+ * Phase 07.25-06 (D-15, D-34): the optional separate origin of the HTML preview route. Empty and unset are the same
+ * (null = the default single-domain install). Otherwise an http(s) origin only: no path, query, fragment or
+ * credentials (a trailing slash is accepted and dropped), normalised to `scheme://host[:port]` (lower-cased host,
+ * default port dropped). EnvSchema's superRefine refuses it when it equals the web, API or a trusted origin.
+ */
+export const FilePreviewOrigin = z
+  .string()
+  .optional()
+  .transform((raw, ctx): string | null => {
+    const v = raw?.trim() ?? "";
+    if (v === "") return null;
+    let url: URL | null = null;
+    try {
+      url = new URL(v);
+    } catch {
+      url = null;
+    }
+    if (
+      !url ||
+      (url.protocol !== "http:" && url.protocol !== "https:") ||
+      url.username !== "" ||
+      url.password !== "" ||
+      url.pathname !== "/" ||
+      // `?` and `#` with nothing after them parse as empty search/hash; the raw text decides.
+      /[?#@]/.test(v)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        message:
+          "must be an http(s) origin with no path, query or credentials, e.g. https://preview.example.com",
+      });
+      return z.NEVER;
+    }
+    return url.origin;
+  });
+/** The origin of a URL, or null when it does not parse (a trusted origin entry is free text). */
+const originOf = (v: string): string | null => {
+  try {
+    return new URL(v).origin;
+  } catch {
+    return null;
+  }
+};
+/**
+ * Phase 07.25-06 (D-07): the per-person Saved files quota in bytes. Empty and unset are the same and give null: the
+ * Saved files module (plan 14) then applies the contracts' `SAVED_FILES_MAX_BYTES` (1 GiB), so the default lives in
+ * one place. Otherwise a positive safe integer.
+ */
+export const SavedFilesMaxBytes = z.preprocess(
+  (v) => (v === "" ? undefined : v),
+  z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(Number.MAX_SAFE_INTEGER, "must be a safe integer")
+    .optional()
+    .transform((v) => v ?? null),
+);
 /** One proxy address: an IPv4/IPv6 address, optionally with a CIDR prefix. */
 const isProxyAddress = (v: string) => {
   const [addr = "", prefix, extra] = v.split("/");
@@ -287,6 +346,13 @@ export const EnvSchema = z
       .default("")
       .transform((v) => v.trim() || null),
     OCW_ATTACHMENT_MAX_BYTES: AttachmentMaxBytes,
+    /** Saved files quota per person (07.25, D-07); null = the contracts' 1 GiB default. */
+    OCW_SAVED_FILES_MAX_BYTES: SavedFilesMaxBytes,
+    /**
+     * Separate origin of the HTML preview route (07.25, D-15, D-34, D-35); null = the app's own hosts. Published in
+     * `/health` (`filePreviewOrigin`); with it set, the preview host serves only the preview route (lib/preview-host.ts).
+     */
+    OCW_FILE_PREVIEW_ORIGIN: FilePreviewOrigin,
     OCW_ACCEPT_LEGACY_DEVICE_TOKEN: z
       .enum(["true", "false"])
       .default("true")
@@ -421,6 +487,17 @@ export const EnvSchema = z
         path: ["OCW_SANDBOX_TOKEN"],
         message: "is required when OCW_SANDBOX_URL is set",
       });
+    }
+    // A preview origin the app itself is served on would void the separation (07.25-06, T-0725-06-S).
+    if (v.OCW_FILE_PREVIEW_ORIGIN) {
+      const appOrigins = [v.OCW_PUBLIC_WEB_URL, v.OCW_PUBLIC_API_URL, ...v.OCW_TRUSTED_ORIGINS].map(originOf);
+      if (appOrigins.includes(v.OCW_FILE_PREVIEW_ORIGIN)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["OCW_FILE_PREVIEW_ORIGIN"],
+          message: "must be a separate origin from the web and API URLs",
+        });
+      }
     }
     if (v.OCW_SMTP_URL === "memory:" && v.NODE_ENV !== "test") {
       ctx.addIssue({

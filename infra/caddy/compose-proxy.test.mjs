@@ -22,11 +22,14 @@ const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
 const PROJECT = `ocw-gate-config-${process.pid}`;
 const IMAGE = "caddy:2.11.7-alpine@sha256:d8542f48d34a9cf4e4c11a478865229840e87e4c96ea3f439101f31a5d35f75f";
 const CADDYFILE = path.join(ROOT, "infra", "caddy", "Caddyfile");
-/** The Caddyfile without its comment lines (the comments name what must never be written). */
-const caddyfile = readFileSync(CADDYFILE, "utf8")
-  .split("\n")
-  .filter((l) => !/^\s*#/.test(l))
-  .join("\n");
+const PREVIEW_EXAMPLE = path.join(ROOT, "infra", "caddy", "preview-host.example.caddy");
+/** A Caddy file without its comment lines (the comments name what must never be written). */
+const withoutComments = (text) =>
+  text
+    .split("\n")
+    .filter((l) => !/^\s*#/.test(l))
+    .join("\n");
+const caddyfile = withoutComments(readFileSync(CADDYFILE, "utf8"));
 
 const REQUIRED = {
   POSTGRES_PASSWORD: "pg-x",
@@ -236,6 +239,128 @@ describe("proxy profile: Caddyfile (D-07, D-18)", () => {
       assert.doesNotMatch(flat, /strip_path_prefix|"rewrite"/);
       // 07.18.1-17 (Pitfall 2): the model proxy's SSE is never compressed; the encode route excludes its path.
       assert.deepEqual(encodeExcludesModelProxy(json), { ok: true, reason: "excluded", encodeRoutes: 1 });
+    },
+  );
+});
+
+/** `caddy adapt` of `file` (mounted as the Caddyfile) with `env`, parsed; nothing is served. */
+function adapt(file, env) {
+  const res = spawnSync(
+    "docker",
+    [
+      "run",
+      "--rm",
+      "--network",
+      "none",
+      ...Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]),
+      "-v",
+      `${file}:/etc/caddy/Caddyfile:ro`,
+      IMAGE,
+      "caddy",
+      "adapt",
+      "--config",
+      "/etc/caddy/Caddyfile",
+    ],
+    { env: dockerEnv(), encoding: "utf8" },
+  );
+  assert.equal(res.status, 0, res.stderr);
+  return JSON.parse(res.stdout);
+}
+
+/** Every handler object, at any depth, of an adapted route. */
+function handlers(node, out = []) {
+  if (Array.isArray(node)) for (const x of node) handlers(x, out);
+  else if (node && typeof node === "object") {
+    if (typeof node.handler === "string") out.push(node);
+    for (const v of Object.values(node)) handlers(v, out);
+  }
+  return out;
+}
+
+/** The innermost-enough route of `site` whose handlers proxy to `upstream`. */
+function routeTo(site, upstream) {
+  const routes = handlers(site)
+    .filter((h) => h.handler === "subroute")
+    .flatMap((h) => h.routes ?? []);
+  return routes.find(
+    (r) =>
+      handlers(r).some((h) => h.handler === "reverse_proxy" && JSON.stringify(h).includes(upstream)) &&
+      !handlers(r).some((h) => h.handler === "subroute"),
+  );
+}
+
+describe("object downloads can never render as a page (07.25-06, D-47)", () => {
+  const objects = caddyfile.match(/handle @objects \{([\s\S]*?)\n\t\}/)?.[1] ?? "";
+
+  it("the objects handle sets nosniff and the sandbox CSP after the upstream", () => {
+    assert.ok(objects.includes("reverse_proxy garage:3900"), "the objects handle is found");
+    assert.match(objects, /^\s*header >X-Content-Type-Options nosniff\s*$/m);
+    assert.match(objects, /^\s*header >Content-Security-Policy "default-src 'none'; sandbox"\s*$/m);
+  });
+
+  it("caddy adapt: both headers are deferred on the objects route's response", needsDocker, () => {
+    const json = adapt(CADDYFILE, { OCW_SITE_ADDRESS: "ocw.example.com", OCW_S3_BUCKET: "files" });
+    const server = Object.values(json.apps.http.servers)[0];
+    const site = server.routes.find((r) => r.match?.[0]?.host?.includes("ocw.example.com"));
+    const route = routeTo(site, "garage:3900");
+    assert.ok(route, "the objects route");
+    const set = Object.assign(
+      {},
+      ...handlers(route)
+        .filter((h) => h.handler === "headers" && h.response?.deferred === true)
+        .map((h) => h.response.set ?? {}),
+    );
+    assert.deepEqual(set["X-Content-Type-Options"], ["nosniff"]);
+    assert.deepEqual(set["Content-Security-Policy"], ["default-src 'none'; sandbox"]);
+    // The other routes are untouched.
+    for (const upstream of ["api:4000", "web:3000"]) {
+      const other = routeTo(site, upstream);
+      assert.ok(other, upstream);
+      assert.equal(handlers(other).filter((h) => h.handler === "headers").length, 0, upstream);
+    }
+  });
+});
+
+describe("the preview-host example (07.25-06, D-15, D-35)", () => {
+  const example = withoutComments(readFileSync(PREVIEW_EXAMPLE, "utf8"));
+
+  it("forwards only GET /api/v1/files/preview to the API and answers 404 otherwise", () => {
+    assert.match(example, /^\{\$OCW_FILE_PREVIEW_HOST\} \{$/m, "one site block for the preview host");
+    const matcher = example.match(/@preview \{([\s\S]*?)\n\t\}/)?.[1] ?? "";
+    assert.match(matcher, /^\s*method GET\s*$/m);
+    assert.match(matcher, /^\s*path \/api\/v1\/files\/preview\s*$/m, "an exact path, never preview*");
+    assert.doesNotMatch(example, /files\/preview[*-]/, "no wildcard and never the token mint");
+    assert.match(example, /handle @preview \{\s*reverse_proxy api:4000\s*\}/);
+    assert.match(example, /handle \{\s*respond 404\s*\}\s*\}\s*$/, "everything else answers 404, last");
+    assert.equal(example.match(/reverse_proxy/g)?.length, 1, "one proxy, to the API only");
+    assert.doesNotMatch(example, /handle_path|header_up\s+Host|trusted_proxies/);
+  });
+
+  it(
+    "caddy adapt: appended to the Caddyfile, the preview host routes only that path to the API",
+    needsDocker,
+    () => {
+      const combined = path.join(tmp, "Caddyfile.preview");
+      writeFileSync(combined, `${readFileSync(CADDYFILE, "utf8")}\n${readFileSync(PREVIEW_EXAMPLE, "utf8")}`);
+      const json = adapt(combined, {
+        OCW_SITE_ADDRESS: "ocw.example.com",
+        OCW_FILE_PREVIEW_HOST: "preview.example.com",
+      });
+      const server = Object.values(json.apps.http.servers)[0];
+      const site = server.routes.find((r) => r.match?.[0]?.host?.includes("preview.example.com"));
+      assert.ok(site, "a route for the preview host");
+      assert.ok(!site.match[0].host.includes("ocw.example.com"), "its own site, not the app's");
+      const flat = JSON.stringify(site);
+      assert.match(flat, /"path":\["\/api\/v1\/files\/preview"\]/);
+      assert.match(flat, /"method":\["GET"\]/);
+      assert.match(flat, /"status_code":404/);
+      assert.doesNotMatch(flat, /preview-token|preview\*|garage:3900|web:3000/);
+      const proxies = handlers(site).filter((h) => h.handler === "reverse_proxy");
+      assert.equal(proxies.length, 1);
+      assert.match(JSON.stringify(proxies[0]), /"dial":"api:4000"/);
+      // The app's own site is unchanged by the appended block.
+      const app = server.routes.find((r) => r.match?.[0]?.host?.includes("ocw.example.com"));
+      assert.ok(routeTo(app, "web:3000"), "the app site still serves the web");
     },
   );
 });

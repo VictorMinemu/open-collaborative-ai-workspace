@@ -111,6 +111,8 @@ services:
       OCW_PUBLIC_WEB_URL: ${OCW_PUBLIC_WEB_URL:-http://localhost:3000}
       OCW_PUBLIC_API_URL: ${OCW_PUBLIC_API_URL:-http://localhost:4000}
       OCW_TRUSTED_ORIGINS: ${OCW_TRUSTED_ORIGINS:-}
+      # Optional separate origin for HTML previews (docs/INSTALL.md); empty = the app's own domain.
+      OCW_FILE_PREVIEW_ORIGIN: ${OCW_FILE_PREVIEW_ORIGIN:-}
       # Bots: bearer token shared with the openclaw cell (Agent Channel API scope only).
       OCW_CELL_TOKEN: ${OCW_CELL_TOKEN:?Set OCW_CELL_TOKEN in .env (run pnpm setup:env)}
       OCW_MODEL_PROVIDER: ${OCW_MODEL_PROVIDER:-}
@@ -137,6 +139,8 @@ services:
       OCW_S3_ACCESS_KEY_ID: ${OCW_S3_ACCESS_KEY_ID:-}
       OCW_S3_SECRET_ACCESS_KEY: ${OCW_S3_SECRET_ACCESS_KEY:-}
       OCW_ATTACHMENT_MAX_BYTES: ${OCW_ATTACHMENT_MAX_BYTES:-26214400}
+      # Saved files quota per person in bytes; empty = 1 GiB.
+      OCW_SAVED_FILES_MAX_BYTES: ${OCW_SAVED_FILES_MAX_BYTES:-}
       # Behind the `proxy` profile (Caddy) set OCW_TRUST_PROXY=1 and OCW_PUBLISH_ADDRESS=127.0.0.1; reachable directly,
       # forwarded headers must not be trusted (spoofable client IP).
       OCW_TRUST_PROXY: ${OCW_TRUST_PROXY:-false}
@@ -193,6 +197,7 @@ services:
     environment:
       # Read at request time (not baked into the image).
       OCW_PUBLIC_API_URL: ${OCW_PUBLIC_API_URL:-http://localhost:4000}
+      OCW_FILE_PREVIEW_ORIGIN: ${OCW_FILE_PREVIEW_ORIGIN:-}
     ports:
       - "${OCW_PUBLISH_ADDRESS:-0.0.0.0}:${OCW_WEB_PORT:-3000}:3000"
     depends_on:

@@ -31,6 +31,7 @@ import { createJobs } from "./lib/jobs";
 import { createNoticeWriter } from "./lib/notices";
 import { createOriginNames } from "./lib/origin-names";
 import { createPoolHealthEvents } from "./lib/pool-health-events";
+import { isPreviewHostAllowed } from "./lib/preview-host";
 import { redisRateLimitStore } from "./lib/rate-limit-store";
 import { RedisBus } from "./lib/redis";
 import { createEnvFileSecretStore, type SecretStore } from "./lib/secret-store";
@@ -259,6 +260,17 @@ export async function buildApp(
     contentSecurityPolicy: false,
     crossOriginResourcePolicy: { policy: "same-site" },
   });
+  // 07.25-06 (D-35): with OCW_FILE_PREVIEW_ORIGIN set, its host reaches only `GET /api/v1/files/preview` (the files
+  // module serves it, plan 27) and the app's hosts lose that route. This hook is why the preview host can never reach
+  // another route: it answers 404 before CORS (whose own onRequest hook answers preflights), any session lookup or any
+  // handler, and after helmet so the 404 still carries its headers. It logs nothing (the serializer strips queries).
+  app.addHook("onRequest", async (req, reply) => {
+    if (
+      !isPreviewHostAllowed(req.host, req.method, req.url, env.OCW_FILE_PREVIEW_ORIGIN, req.routeOptions.url)
+    ) {
+      return reply.status(404).send({ error: { code: "not_found", message: "Not found" } });
+    }
+  });
   await app.register(cors, {
     origin: (origin, cb) => cb(null, !origin || allowedOrigins.has(origin)),
     credentials: true,
@@ -349,9 +361,12 @@ export async function buildApp(
         ),
       ]);
       const status = dbOk === "ok" && redisOk === "ok" ? "ok" : "error";
-      return reply
-        .status(status === "ok" ? 200 : 503)
-        .send({ status, version: API_VERSION, checks: { db: dbOk, redis: redisOk } });
+      return reply.status(status === "ok" ? 200 : 503).send({
+        status,
+        version: API_VERSION,
+        checks: { db: dbOk, redis: redisOk },
+        filePreviewOrigin: env.OCW_FILE_PREVIEW_ORIGIN,
+      });
     },
   );
 
