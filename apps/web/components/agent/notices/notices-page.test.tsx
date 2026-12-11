@@ -249,6 +249,120 @@ describe("NoticeRow (UI-SPEC § 6.2)", () => {
   });
 });
 
+describe("the five 07.26 kinds (UI-SPEC § 7.6, R20)", () => {
+  const PROPOSAL = id(40);
+  const SERVER = id(41);
+  const system = (n: number, over: Partial<Notice>) =>
+    notice(n, { source: "system", agentId: null, body: null, link: null, ...over });
+
+  it("connector.proposed: the Plug tile, System, the note as literal text, and the admins' review link", () => {
+    const n = system(1, {
+      kind: "connector.proposed",
+      title: "Ana García proposed a connector: mcp.holded.com",
+      body: "<script>x</script> please",
+      link: { kind: "connector_proposal", proposalId: PROPOSAL },
+    });
+    const row = rowOf(render("open", { data: [n] }), n.id);
+    expect(row).toContain('data-kind="connector.proposed"');
+    expect(row).toContain('data-source-icon="connector"');
+    expect(row).toContain("lucide-plug");
+    expect(row).toContain("System");
+    expect(row).toContain('data-testid="notice-body"');
+    expect(row).toContain("&lt;script&gt;x&lt;/script&gt; please");
+    expect(row).not.toContain("<script>");
+    expect(row).toContain(`href="/settings/mcp-servers?tab=proposals&amp;proposal=${PROPOSAL}"`);
+  });
+
+  it("connector.approved and connector.expired: the Plug tile and no body", () => {
+    const approved = system(1, {
+      kind: "connector.approved",
+      title: "mcp.holded.com was added. You can connect it now.",
+      body: "never shown",
+      link: { kind: "connector", serverId: SERVER },
+    });
+    const expired = system(2, {
+      kind: "connector.expired",
+      title: "Your proposal for mcp.holded.com expired without a decision",
+      body: "never shown",
+      link: { kind: "connector_proposal", proposalId: PROPOSAL },
+    });
+    const out = render("open", { data: [approved, expired] });
+    for (const n of [approved, expired]) {
+      const row = rowOf(out, n.id);
+      expect(row).toContain('data-source-icon="connector"');
+      expect(row).toContain("lucide-plug");
+      expect(row).not.toContain("never shown");
+      expect(row).not.toContain('data-testid="notice-body"');
+    }
+    expect(rowOf(out, approved.id)).toContain(`href="/settings/connections?connector=${SERVER}"`);
+    expect(rowOf(out, expired.id)).toContain('href="/settings/connections?proposals=1"');
+  });
+
+  it("connector.rejected: the reason as its body, linking to the member's proposals", () => {
+    const n = system(1, {
+      kind: "connector.rejected",
+      title: "Your proposal for mcp.holded.com wasn't approved",
+      body: "We already use **Holded** through Zapier.",
+      link: { kind: "connector_proposal", proposalId: PROPOSAL },
+    });
+    const row = rowOf(render("open", { data: [n] }), n.id);
+    expect(row).toContain('data-source-icon="connector"');
+    expect(row).toContain("We already use **Holded** through Zapier.");
+    expect(row).not.toContain("<strong");
+    expect(row).toContain('href="/settings/connections?proposals=1"');
+  });
+
+  it("onboarding.paused: the UserRound tile, the sentence as its body and the agent chat", () => {
+    const n = system(1, {
+      kind: "onboarding.paused",
+      title: "Your interview with Nova is paused",
+      body: "Type /profile in your chat with Nova to pick it up.",
+      link: { kind: "conversation", conversationId: CHAT },
+    });
+    const row = rowOf(render("open", { data: [n] }), n.id);
+    expect(row).toContain('data-source-icon="interview"');
+    expect(row).toContain("lucide-user-round");
+    expect(row).toContain("Type /profile in your chat with Nova to pick it up.");
+    expect(row).toContain(`href="/agent/c/${CHAT}"`);
+    expect(row).toContain("System");
+  });
+
+  it("noticeHref maps the proposal and connector links by kind, ids encoded", () => {
+    const proposal = { kind: "connector_proposal" as const, proposalId: PROPOSAL };
+    expect(noticeHref({ kind: "connector.proposed", source: "system", link: proposal })).toBe(
+      `/settings/mcp-servers?tab=proposals&proposal=${PROPOSAL}`,
+    );
+    for (const kind of ["connector.rejected", "connector.expired"] as const) {
+      expect(noticeHref({ kind, source: "system", link: proposal })).toBe(
+        "/settings/connections?proposals=1",
+      );
+    }
+    expect(noticeHref({ source: "system", link: proposal })).toBe("/settings/connections?proposals=1");
+    expect(
+      noticeHref({
+        kind: "connector.approved",
+        source: "system",
+        link: { kind: "connector", serverId: SERVER },
+      }),
+    ).toBe(`/settings/connections?connector=${SERVER}`);
+    expect(
+      noticeHref({
+        kind: "onboarding.paused",
+        source: "system",
+        link: { kind: "conversation", conversationId: CHAT },
+      }),
+    ).toBe(`/agent/c/${CHAT}`);
+    // Ids are encoded (the schema only lets ids through; the path never takes raw text).
+    const odd = "a/b?c";
+    expect(
+      noticeHref({ kind: "connector.proposed", source: "system", link: { ...proposal, proposalId: odd } }),
+    ).toBe("/settings/mcp-servers?tab=proposals&proposal=a%2Fb%3Fc");
+    expect(noticeHref({ source: "system", link: { kind: "connector", serverId: odd } })).toBe(
+      "/settings/connections?connector=a%2Fb%3Fc",
+    );
+  });
+});
+
 describe("NoticesPage: states (UI-SPEC § 6.8)", () => {
   it("loading shows 5 skeleton rows", () => {
     const out = render("open", { pending: true });

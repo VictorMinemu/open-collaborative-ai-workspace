@@ -27,6 +27,21 @@ import { zoneCity } from "../time";
 const TOUCH = "max-lg:h-11";
 
 /**
+ * The muted kinds as the sheet lists them (07.26 R20): one row per label, in the order its first kind was muted, with
+ * every muted kind of that label (Connector decisions covers approved, rejected and expired).
+ */
+export function mutedRowsOf(kinds: readonly NoticeKind[]): Array<{ label: string; kinds: NoticeKind[] }> {
+  const rows: Array<{ label: string; kinds: NoticeKind[] }> = [];
+  for (const kind of kinds) {
+    const label = NOTICE_KINDS[kind].label;
+    const row = rows.find((r) => r.label === label);
+    if (row) row.kinds.push(kind);
+    else rows.push({ label, kinds: [kind] });
+  }
+  return rows;
+}
+
+/**
  * Notice settings (07.24 D-08, D-18; UI-SPEC § 6.6): the daily summary (on or off, and its time in the person's zone,
  * with a link to change the zone in Profile) and the kinds the person muted, each with Unmute. Every change saves at
  * once (no Save button) with its own toast, and a failed one rolls back with its sentence. A right sheet from 640, the
@@ -114,14 +129,14 @@ function NoticeSettingsForm({ prefs }: { prefs: NoticePreferences }) {
   // Unmute removes its row (and its button): focus moves to the next row's Unmute, else the previous, else the heading.
   const list = useRef<HTMLUListElement>(null);
   const mutedHeading = useRef<HTMLHeadingElement>(null);
-  const unmuteKind = (kind: NoticeKind) => {
+  const unmuteRow = (kinds: readonly NoticeKind[]) => {
     const buttons = Array.from(
       list.current?.querySelectorAll<HTMLElement>("[data-testid='notice-unmute']") ?? [],
     );
-    const at = buttons.findIndex((b) => b.dataset.kind === kind);
+    const at = buttons.findIndex((b) => b.dataset.kind === kinds[0]);
     const next = buttons[at + 1] ?? buttons[at - 1] ?? mutedHeading.current;
     next?.focus();
-    unmute.mutate(kind);
+    unmute.mutate(kinds);
   };
 
   return (
@@ -201,11 +216,12 @@ function NoticeSettingsForm({ prefs }: { prefs: NoticePreferences }) {
           </p>
         ) : (
           <ul ref={list} aria-labelledby={ids.muted} className="grid divide-y">
-            {prefs.mutedKinds.map((kind) => {
-              const label = NOTICE_KINDS[kind].label;
+            {mutedRowsOf(prefs.mutedKinds).map(({ label, kinds }) => {
+              // The row's first kind names it (its focus rule and test ids); Unmute clears every kind of the label.
+              const kind = kinds[0];
               return (
                 <li
-                  key={kind}
+                  key={label}
                   data-testid="notice-muted-row"
                   data-kind={kind}
                   className="flex min-h-11 items-center justify-between gap-3 py-1"
@@ -218,7 +234,7 @@ function NoticeSettingsForm({ prefs }: { prefs: NoticePreferences }) {
                     data-testid="notice-unmute"
                     data-kind={kind}
                     className={TOUCH}
-                    onClick={() => unmuteKind(kind)}
+                    onClick={() => unmuteRow(kinds)}
                   >
                     Unmute
                   </Button>
