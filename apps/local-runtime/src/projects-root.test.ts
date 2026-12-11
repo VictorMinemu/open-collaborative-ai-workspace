@@ -127,7 +127,10 @@ describe("checkProjectsRoot (T-07.22-05-01, Pitfall 5)", () => {
     expect(await checkProjectsRoot(join(h, "file"), h)).toEqual({ ok: false, reason: "not_directory" });
     mkdirSync(join(h, "readonly"), { mode: 0o500 });
     chmodSync(join(h, "readonly"), 0o500);
-    expect(await checkProjectsRoot(join(h, "readonly"), h)).toEqual({ ok: false, reason: "not_writable" });
+    // Root writes through a 0500 mode (CI containers run as root), so the read-only case is only observable otherwise.
+    if (process.getuid?.() !== 0) {
+      expect(await checkProjectsRoot(join(h, "readonly"), h)).toEqual({ ok: false, reason: "not_writable" });
+    }
     expect(await checkProjectsRoot(join(h, "missing"), h)).toEqual({ ok: false, reason: "missing" });
   });
 

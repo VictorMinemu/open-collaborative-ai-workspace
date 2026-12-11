@@ -263,10 +263,13 @@ describe("checkProjectsFolder: the folder picked in Runtime â€º Projects folderâ
     mkdirSync(ro);
     chmodSync(ro, 0o500);
     try {
-      expect(await checkProjectsFolder(ro, { home: h })).toEqual({
-        ok: false,
-        error: "This computer cannot write to that folder: pick a folder you can write to.",
-      });
+      // Root writes through a 0500 mode (CI containers run as root), so the read-only case is only observable otherwise.
+      if (process.getuid?.() !== 0) {
+        expect(await checkProjectsFolder(ro, { home: h })).toEqual({
+          ok: false,
+          error: "This computer cannot write to that folder: pick a folder you can write to.",
+        });
+      }
     } finally {
       chmodSync(ro, 0o700);
     }
