@@ -12,6 +12,7 @@ import {
   type Mention,
   type ModelRef,
   principalMentions,
+  type TurnOriginKind,
 } from "@ocw/contracts";
 import {
   type AfterCommit,
@@ -333,8 +334,10 @@ export async function buildMentionEvents(
   }
   // Phase 07.23 (D-07, R8): where each turn of this delivery came from, recorded on its `agent_turns` row. The delivery
   // code that built the mention sets `origin` from its ledger (the automation, the chain, the bot work session, the
-  // task); a person's message carries none, so its kind is its trigger (`mention` or `reply_mode`) with no ref.
-  const originKind = mention.origin?.kind ?? mention.trigger ?? "mention";
+  // task); a person's message carries none, so its kind is its trigger (`mention` or `reply_mode`) with no ref. The
+  // 07.26 `onboarding` and `import` deliveries always set `origin` (D-37, D-57); 07.26-01 makes both trigger names turn
+  // origins in the contracts.
+  const originKind = mention.origin?.kind ?? (mention.trigger as TurnOriginKind | undefined) ?? "mention";
   const originRef = mention.origin?.ref ?? null;
   // Phase 07.7 (D-04, D-08, D-09): consults are offered only where one can succeed: never on a reply-mode turn, only in
   // a channel (or its thread), below the depth limit and on a turn that does not start tainted. The targets are decided

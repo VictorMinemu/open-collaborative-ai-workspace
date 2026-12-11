@@ -24,11 +24,12 @@ import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { markDecided } from "../../authz";
 import { type App, authOf, type Core, tenant } from "../../core";
-import type {
-  CardAction,
-  ChatAgentBridge,
-  LinkedCardInfo,
-  PlatformCardInput,
+import {
+  type CardAction,
+  type ChatAgentBridge,
+  composeCardViews,
+  type LinkedCardInfo,
+  type PlatformCardInput,
 } from "../../lib/chat-agent-bridge";
 import { badRequest, conflict, forbidden, gone, HttpError, notFound } from "../../lib/errors";
 import { type ChannelFacts, channelResource, type PermissionService } from "../organization";
@@ -76,8 +77,13 @@ let decider: Pick<PermissionService, "decide"> | null = null;
  */
 let bridge: Pick<
   ChatAgentBridge,
-  "linkedCards" | "signInCards" | "taskCards" | "hrCards" | "questionCards"
+  "linkedCards" | "signInCards" | "taskCards" | "hrCards" | "questionCards" | "cardViews"
 > | null = null;
+/**
+ * Where a failing card view provider is reported (07.26 D-34: kind, count and error name only). Set with `decider`;
+ * unset = the failure still drops only that view, silently.
+ */
+let viewLog: Pick<Core["log"], "warn"> | null = null;
 
 /** The approval links of the platform-owned cards among `rows` (one query through the provider). */
 async function linksOf(tx: Tx, rows: CardRow[]): Promise<Map<string, LinkedCardInfo>> {
@@ -288,6 +294,15 @@ export async function withCards(tx: Tx, list: Message[], viewerId: string | null
   const hrSteps = await hrStepsOf(tx, rows);
   // 07.24 (D-10, D-11): the viewer's view of each question card (`canAnswer` only for the asked person while pending).
   const questions = await questionsOf(tx, rows, viewerId);
+  // 07.26 (D-34): the viewer's view of each platform card of a registered kind (`profile`, `connector_offer`,
+  // `connector_setup`); none registered = no field, so every card keeps its shape. Never on realtime frames (`cardOf`).
+  const views = await composeCardViews(
+    tx,
+    rows,
+    viewerId,
+    bridge?.cardViews() ?? new Map(),
+    viewLog ?? undefined,
+  );
   const linked = bridge?.linkedCards();
   const linkedDeciders =
     viewerId && linked && links.size > 0
@@ -325,7 +340,7 @@ export async function withCards(tx: Tx, list: Message[], viewerId: string | null
     } else if (viewerId && decisionBlock(row, viewerId) === null && (await mayApprove(row.conversationId))) {
       viewerCan.push("decide");
     }
-    cards.set(row.messageId, {
+    const card: AgentCard = {
       ...cardFromRow(row, dir, link),
       ...approvalLink(link),
       ...signInLink(signIn),
@@ -334,7 +349,10 @@ export async function withCards(tx: Tx, list: Message[], viewerId: string | null
       ...questionLink(questions.get(row.messageId)),
       following: following.has(row.messageId),
       viewerCan,
-    });
+    };
+    const view = views.get(row.messageId);
+    if (view) Object.assign(card, view);
+    cards.set(row.messageId, card);
   }
   return list.map((m) => {
     const card = m.deletedAt ? undefined : cards.get(m.id);
@@ -747,6 +765,7 @@ export function registerCardActionRoutes(
   const { core, deps, access, perms, postHumanMessageWith } = ctx;
   decider = perms;
   bridge = core.chatAgent;
+  viewLog = core.log;
   const tags = ["chat"];
   // `onRequest`, as every AI chat route: an anonymous caller gets 401 before the body is validated (06-16 sweep).
   const user = { config: { authz: "user" as const }, onRequest: core.identity.requireUser };

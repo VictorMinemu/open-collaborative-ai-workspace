@@ -43,6 +43,7 @@ import type {
   AutomationScheduled,
 } from "../automation";
 import { cellAgentCapabilities, loadPolicy } from "../bot-capabilities";
+import type { ConnectorProposals } from "../connectors";
 import type { HrAgentService } from "../hr";
 import { cellMcpServers } from "../mcp";
 import type { MemoryService } from "../memory";
@@ -70,6 +71,8 @@ import { applyCellTokenHealth, cellAccountPool } from "./cell-pool";
 import { registerChainUserRoutes } from "./chain-routes";
 import { recordChainReply, registerChainCellRoutes } from "./chains";
 import { registerChatOpenRoute } from "./chats-open";
+import { registerConnectorCardRoutes, registerConnectorCards } from "./connector-cards";
+import { registerConnectorFindRoutes, registerConnectorFindUserRoutes } from "./connector-find";
 import { registerConnectorRoutes } from "./connectors";
 import { registerConsultRoutes } from "./consult";
 import { registerConsultTick } from "./consult-tick";
@@ -78,18 +81,22 @@ import { registerFileSendRoutes } from "./file-send";
 import { registerCellGateway } from "./gateway";
 import { registerHrRoutes } from "./hr";
 import { registerHttpRequestRoutes } from "./http-requests";
+import { registerImportTurns } from "./import-turns";
 import { registerMcpCellRoutes } from "./mcp";
 import { registerMemoryRoutes } from "./memories";
 import { registerMemoryFileRoutes } from "./memory-files";
 import { registerMentionHandler } from "./mentions";
 import { registerNoticeRoutes } from "./notices";
+import { registerOnboardingTurns } from "./onboarding-turns";
 import { registerPluginCellRoutes } from "./plugins";
 import { createCellPresence } from "./presence";
+import { registerProfileProposeRoutes } from "./profile-propose";
 import { createProviderAuth } from "./provider-auth";
 import { registerQuestionRoutes } from "./questions";
 import { registerRecordRoutes } from "./records";
 import { registerReminderRoutes } from "./reminders";
 import { registerSandboxRoutes, type SandboxBudgets } from "./sandbox";
+import { registerSkillRoutes } from "./skills";
 import { onProcessEvent } from "./task-process-wakes";
 import { registerTaskRoutes, registerTaskUserRoutes } from "./task-routes";
 import { registerTaskWakes } from "./task-wakes";
@@ -276,6 +283,11 @@ export function createAgentChannelModule(
      * long task waiting on a background command; null or absent without sandboxd (no process event ever comes).
      */
     events?: SandboxEventsConsumer | null;
+    /**
+     * Connector proposals (07.26, D-27): the connectors module's service, which the connector cards offer to readers;
+     * absent or null = no proposal is offered from a card.
+     */
+    connectorProposals?: ConnectorProposals | null;
     /** Test hook: shorter browser call deadlines (contracts BROWSER_TIMEOUTS_MS otherwise); never read from the environment. */
     browserBudgets?: BrowserBudgets;
     /** Test hook: shorter sandbox call budgets (contracts SANDBOX_TIMEOUTS_MS otherwise); never from the environment. */
@@ -307,6 +319,13 @@ export function createAgentChannelModule(
   // Long tasks (07.17.1.1.2-09, PD-06): the bot's next task turn, delivered by the platform as the requester
   // (`bot_task.continue`, ids only), and the minute tick that recovers lost and overdue tasks.
   registerTaskWakes(core, { perms, modelLabel: opts.modelLabel, memory: opts.memory });
+  // 07.26 (D-01, D-37, D-43): the onboarding interview's first turn on its anchor (`agent.onboarding_start`, 07.26-10).
+  registerOnboardingTurns(core, { perms, modelLabel: opts.modelLabel, memory: opts.memory });
+  // 07.26 (D-17, D-37, D-57): an assistant import's review turn in its agent chat (`assistant_import.turn`, 07.26-11).
+  registerImportTurns(core, { perms, modelLabel: opts.modelLabel, memory: opts.memory });
+  // 07.26 (D-25, D-33, D-34): the `connector_offer` and `connector_setup` card views and jobs (07.26-14, -28).
+  const connectorProposals = opts.connectorProposals ?? null;
+  registerConnectorCards(core, { perms, proposals: connectorProposals });
   // 07.17.1.1.2-11 (PD-13): a background sandbox command a task waits on wakes it when sandboxd says it ended (inside
   // the event's organization transaction, after the consumer's cursor check; the browser module's pattern).
   opts.events?.onEvent("process", (tx, event) => onProcessEvent(tx, core, event));
@@ -804,6 +823,12 @@ export function createAgentChannelModule(
           // Bot files (07.25-16, D-06, D-46): any bot hands its turn's human one small text file of its own as an
           // attachment of its reply, decided like every cell tool, capped per turn, per day and per message, ids-only audit.
           registerFileSendRoutes(scope, core, { storage: opts.storage ?? null });
+          // 07.26 (D-06, D-07, D-56): the bot proposes the person's profile as a card only they save (07.26-10, -23).
+          registerProfileProposeRoutes(scope, core, { memory: opts.memory });
+          // 07.26 (D-21, D-22): a bot reads one of the platform's system skills listed on its turn (07.26-12).
+          registerSkillRoutes(scope, core);
+          // 07.26 (D-25, D-26): a bot looks for a connector for what its turn's human wants to do (07.26-14).
+          registerConnectorFindRoutes(scope, core, { perms });
           // Reminders (07.24-31, D-16, D-19, D-31, D-34): a personal agent's reminders and scheduled tasks for its owner,
           // on a turn run for that owner; a notice reminder is created, anything that runs later is an automation.create
           // proposal the owner approves; list and cancel only that owner's items with this bot; ids-only audit.
@@ -883,6 +908,9 @@ export function createAgentChannelModule(
       registerTaskUserRoutes(app, core, { perms });
       // Stop (07.23-19, D-09): the person who started a bot turn, the chat's owner or a channel moderator stops it.
       registerTurnStopUserRoute(app, core, perms);
+      // 07.26 (D-25, D-27, D-33): a person's own connector search and their actions on connector cards (07.26-14, -28).
+      registerConnectorFindUserRoutes(app, core, { perms });
+      registerConnectorCardRoutes(app, core, { perms, proposals: connectorProposals });
 
       registerCellGateway(app, core, auth, presence, perms);
     },
