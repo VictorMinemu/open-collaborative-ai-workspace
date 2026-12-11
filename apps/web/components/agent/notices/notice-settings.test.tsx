@@ -9,7 +9,7 @@ import { ApiRequestError, api } from "@/lib/api";
 import { noticeKeys } from "@/lib/notice-queries";
 import { queryKeys } from "@/lib/queries";
 import { ClearAllDialog, clearAllBody } from "./clear-all-dialog";
-import { NoticeSettingsSheet } from "./notice-settings-sheet";
+import { mutedRowsOf, NoticeSettingsSheet } from "./notice-settings-sheet";
 import { NoticesPage } from "./notices-page";
 
 /**
@@ -536,5 +536,67 @@ describe("Notice settings save at once (D-08)", () => {
     );
     expect(cached(qc)?.mutedKinds).toEqual(["automation.run_failed", "agent.notice"]);
     expect(vi.mocked(toast)).not.toHaveBeenCalled();
+  });
+});
+
+describe("the mutable 07.26 kinds appear in settings (UI-SPEC § 7.6, R20)", () => {
+  const MUTED = [
+    "connector.proposed",
+    "connector.approved",
+    "connector.rejected",
+    "onboarding.paused",
+  ] as NoticePreferences["mutedKinds"];
+
+  it("mutedRowsOf: one row per label in first-muted order, a label's kinds together", () => {
+    expect(mutedRowsOf(MUTED)).toEqual([
+      { label: "Connector proposals", kinds: ["connector.proposed"] },
+      { label: "Connector decisions", kinds: ["connector.approved", "connector.rejected"] },
+      { label: "Interview reminders", kinds: ["onboarding.paused"] },
+    ]);
+    expect(
+      mutedRowsOf([
+        "connector.expired",
+        "agent.notice",
+        "connector.approved",
+      ] as NoticePreferences["mutedKinds"]),
+    ).toEqual([
+      { label: "Connector decisions", kinds: ["connector.expired", "connector.approved"] },
+      { label: "Notes from agents", kinds: ["agent.notice"] },
+    ]);
+    expect(mutedRowsOf([])).toEqual([]);
+  });
+
+  it("three rows, Connector decisions once, each with Unmute {label}", () => {
+    const out = renderSheet(prefs({ mutedKinds: MUTED }));
+    const rows = out.match(/data-testid="notice-muted-row"/g) ?? [];
+    expect(rows).toHaveLength(3);
+    const text = textOf(out);
+    expect(text.indexOf("Connector proposals")).toBeLessThan(text.indexOf("Connector decisions"));
+    expect(text.indexOf("Connector decisions")).toBeLessThan(text.indexOf("Interview reminders"));
+    expect(text.split("Connector decisions")).toHaveLength(2);
+    // A row's data-kind is its first kind, so the focus rule and the test ids hold.
+    expect(control("notice-unmute:connector.approved")["aria-label"]).toBe("Unmute Connector decisions");
+    expect(control("notice-unmute:connector.proposed")["aria-label"]).toBe("Unmute Connector proposals");
+    expect(control("notice-unmute:onboarding.paused")["aria-label"]).toBe("Unmute Interview reminders");
+    expect(h.controls.has("notice-unmute:connector.rejected")).toBe(false);
+  });
+
+  it("Unmute Connector decisions unmutes both kinds of the row and toasts once", async () => {
+    const qc = client();
+    renderSheet(prefs({ mutedKinds: MUTED }), qc);
+    vi.mocked(api.del).mockResolvedValue(undefined);
+    (control("notice-unmute:connector.approved").onClick as () => void)();
+    await vi.waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalledWith("Unmuted “Connector decisions”."));
+    expect(api.del).toHaveBeenCalledWith("/api/v1/me/notice-mutes/connector.approved");
+    expect(api.del).toHaveBeenCalledWith("/api/v1/me/notice-mutes/connector.rejected");
+    expect(cached(qc)?.mutedKinds).toEqual(["connector.proposed", "onboarding.paused"]);
+    expect(vi.mocked(toast)).toHaveBeenCalledTimes(1);
+  });
+
+  it("the older one-kind rows render exactly as before", () => {
+    const out = renderSheet(prefs({ mutedKinds: ["automation.run_failed", "agent.notice"] }));
+    expect(out.match(/data-testid="notice-muted-row"/g) ?? []).toHaveLength(2);
+    expect(control("notice-unmute:automation.run_failed")["aria-label"]).toBe("Unmute Failed runs");
+    expect(control("notice-unmute:agent.notice")["aria-label"]).toBe("Unmute Notes from agents");
   });
 });

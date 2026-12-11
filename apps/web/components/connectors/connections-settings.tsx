@@ -10,6 +10,7 @@ import {
   Info,
   MoreHorizontal,
   Plug,
+  Plus,
   ShieldCheck,
   TriangleAlert,
   Unplug,
@@ -67,8 +68,11 @@ import {
 import { useDesktop } from "@/lib/desktop";
 import { useVaultItem } from "@/lib/keychain-queries";
 import { useCan } from "@/lib/permissions";
+import { useMyProposals } from "@/lib/proposal-queries";
 import { cn } from "@/lib/utils";
 import { ConnectSecretDialog } from "./connect-secret-dialog";
+import { MyProposals } from "./my-proposals";
+import { ProposeConnectorDialog } from "./propose-connector-dialog";
 import { SharedUseDialog, type ShareRequest } from "./shared-use-dialog";
 
 /** 44 px touch targets below `md` (UI-SPEC: every control at 390). */
@@ -95,8 +99,23 @@ type Banner =
   | { kind: "notice"; tone: "info" | "error"; text: string };
 
 /** Query parameters that describe a one-time arrival, removed from the URL once read. */
-const ARRIVAL_PARAMS = ["connected", "error", "connect"] as const;
+const ARRIVAL_PARAMS = ["connected", "error", "connect", "proposals"] as const;
 const SHARE_PARAMS = ["share", "key", "connector"] as const;
+
+/**
+ * Where an arrival points (07.26 R17): `?connector=<id>` highlights that row unless it came back from a sign-in
+ * (`?connected=` / `?error=`) or with a share link (`?share=`), as before; `?proposals=1` (a proposal notice's link)
+ * scrolls to My proposals.
+ */
+export function connectionsArrivalTargets(params: { get(name: string): string | null }): {
+  highlight: string | null;
+  proposals: boolean;
+} {
+  const connector = params.get("connector");
+  const highlight =
+    connector && !params.get("connected") && !params.get("error") && !params.get("share") ? connector : null;
+  return { highlight, proposals: params.get("proposals") === "1" };
+}
 
 const sameConnector = (c: MemberConnector, ref: string) => c.serverId === ref || c.safeName === ref;
 
@@ -131,6 +150,7 @@ export function ConnectionsSettings() {
   const [highlightShare, setHighlightShare] = useState<string | null>(null);
   const [share, setShare] = useState<PendingShare | null>(null);
   const [autoConnect, setAutoConnect] = useState<string | null>(null);
+  const [toProposals, setToProposals] = useState(false);
   /** A chat route to come back to (`?return=`), only when it is an internal app route (T-07.4-13-04). */
   const returnParam = params.get("return");
   const returnRoute = returnParam && isAgentCardRoute(returnParam) ? returnParam : null;
@@ -152,6 +172,7 @@ export function ConnectionsSettings() {
     arrival.current = true;
     const connected = params.get("connected");
     const error = params.get("error");
+    const targets = connectionsArrivalTargets(params);
     const drop: string[] = [];
     if (connected) {
       setBanner({ kind: "success", serverId: connected, back: takeConnectReturn(connected) });
@@ -161,9 +182,10 @@ export function ConnectionsSettings() {
       setBanner({ kind: "error", code: error, serverId: params.get("connector") });
       takePendingShare();
       drop.push("connector");
-    } else if (params.get("connector") && !params.get("share")) {
-      setHighlightRef(params.get("connector"));
+    } else if (targets.highlight) {
+      setHighlightRef(targets.highlight);
     }
+    if (targets.proposals) setToProposals(true);
     if (params.get("connect")) setAutoConnect(params.get("connect"));
     const shareParam = params.get("share");
     if (shareParam && !connected) {
@@ -172,6 +194,18 @@ export function ConnectionsSettings() {
     for (const p of ARRIVAL_PARAMS) if (params.get(p) !== null) drop.push(p);
     if (drop.length > 0) replaceParams(drop);
   }, []);
+
+  // A link inside this page (My proposals' Connect on an approved proposal) changes `?connector=` without a new page
+  // load: the row it names is highlighted the same way.
+  const connectorParam = params.get("connector");
+  const lastConnectorParam = useRef(connectorParam);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only a change of ?connector= after the arrival counts
+  useEffect(() => {
+    if (connectorParam === lastConnectorParam.current) return;
+    lastConnectorParam.current = connectorParam;
+    const { highlight } = connectionsArrivalTargets(params);
+    if (highlight) setHighlightRef(highlight);
+  }, [connectorParam]);
 
   const connectors = q.data?.connectors ?? [];
   const oauth = q.data?.oauth ?? { oauthAvailable: false };
@@ -570,6 +604,8 @@ export function ConnectionsSettings() {
         audited.
       </p>
 
+      {q.data && !withdrawOnly ? <MissingService scrollOnArrival={toProposals} /> : null}
+
       <ConnectSecretDialog
         connector={keyDialog?.connector ?? null}
         mode={keyDialog?.mode ?? "add"}
@@ -600,6 +636,76 @@ export function ConnectionsSettings() {
         onConfirm={() => void confirmDisconnect()}
       />
     </div>
+  );
+}
+
+/**
+ * The block that asks whether a service is missing (07.26 D-27; UI-SPEC § 7.1, § 7.2): a member who may connect proposes an MCP server by its
+ * address (the Propose dialog in URL mode) and follows it in My proposals below. The proposal just sent gets the focus
+ * once its row exists; `?proposals=1` scrolls My proposals (or, with none, this block) into view once they have loaded.
+ */
+function MissingService({ scrollOnArrival }: { scrollOnArrival: boolean }) {
+  const [propose, setPropose] = useState<"closed" | "open">("closed");
+  // "" = no proposal to focus.
+  const [focusId, setFocusId] = useState("");
+  const mine = useMyProposals();
+
+  const focused = useRef("");
+  useEffect(() => {
+    if (!focusId || focused.current === focusId || !mine.data) return;
+    const row = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="my-proposal"]')).find(
+      (el) => el.dataset.focus === "true" && el.dataset.proposal === focusId,
+    );
+    if (!row) return;
+    focused.current = focusId;
+    row.tabIndex = -1;
+    row.scrollIntoView({ block: "nearest", behavior: "auto" });
+    row.focus({ preventScroll: true });
+  }, [focusId, mine.data]);
+
+  const scrolled = useRef(false);
+  useEffect(() => {
+    if (!scrollOnArrival || scrolled.current || mine.isPending) return;
+    scrolled.current = true;
+    const list = document.getElementById("my-proposals");
+    const target = list?.hasChildNodes() ? list : document.getElementById("connections-propose-heading");
+    target?.scrollIntoView({ block: "start", behavior: "auto" });
+  }, [scrollOnArrival, mine.isPending]);
+
+  return (
+    <section className="grid gap-3" aria-labelledby="connections-propose-heading">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0">
+          <h2 id="connections-propose-heading" className="font-semibold text-[15px] tracking-tight">
+            Missing a service?
+          </h2>
+          <p className="mt-0.5 text-[13px] text-muted-foreground">
+            Propose an MCP server and an admin reviews it.
+          </p>
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          className="w-full shrink-0 sm:w-auto max-lg:h-11"
+          onClick={() => setPropose("open")}
+          data-testid="propose-connector-button"
+        >
+          <Plus /> Propose a connector
+        </Button>
+      </div>
+      <div id="my-proposals" className="scroll-mt-4 empty:hidden">
+        <MyProposals focusId={focusId || null} />
+      </div>
+      <ProposeConnectorDialog
+        open={propose === "open"}
+        onOpenChange={(open) => setPropose(open ? "open" : "closed")}
+        mode={{ kind: "url" }}
+        onSent={(proposal) => {
+          setPropose("closed");
+          setFocusId(proposal.id);
+        }}
+      />
+    </section>
   );
 }
 

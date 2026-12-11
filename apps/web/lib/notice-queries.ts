@@ -125,11 +125,14 @@ export function useNoticeLiveUpdates() {
  * (T-0724-33-S): a chat → its page (an agent's chat in the Agent section, a channel at `/chat/<id>`, any other direct
  * conversation at `/chat/dm/<id>`, which forwards an agent chat), a message → its permalink, an automation → its
  * editor, a reminder or task of a personal agent → that agent's Scheduled page, a pool account → Settings › Account
- * pool; none → null. `isChannel` tells a channel from a direct conversation when the caller knows the person's channels
- * (a task may run in either); without it, agent and system notices lead to the Agent section and the rest to DMs.
+ * pool; 07.26 (UI-SPEC § 7.6): a connector proposal → the admins' review on Settings › MCP servers › Proposals for
+ * `connector.proposed`, else (rejected, expired, or no kind given) the member's My proposals on Settings ›
+ * Connections, and a registered server → its row on Settings › Connections; none → null. `isChannel` tells a channel
+ * from a direct conversation when the caller knows the person's channels (a task may run in either); without it, agent
+ * and system notices lead to the Agent section and the rest to DMs.
  */
 export function noticeHref(
-  notice: Pick<Notice, "link" | "source">,
+  notice: Pick<Notice, "link" | "source"> & { kind?: Notice["kind"] },
   isChannel?: (conversationId: string) => boolean,
 ): string | null {
   const link = notice.link;
@@ -150,6 +153,12 @@ export function noticeHref(
       return `/agent/${encodeURIComponent(link.agentId)}/scheduled`;
     case "account_pool":
       return "/settings/account-pool";
+    case "connector_proposal":
+      return notice.kind === "connector.proposed"
+        ? `/settings/mcp-servers?tab=proposals&proposal=${encodeURIComponent(link.proposalId)}`
+        : "/settings/connections?proposals=1";
+    case "connector":
+      return `/settings/connections?connector=${encodeURIComponent(link.serverId)}`;
     default:
       return null;
   }
@@ -530,10 +539,15 @@ export function useUpdateNoticePreferences() {
  */
 export function useUnmuteNoticeKind() {
   const qc = useQueryClient();
-  return useMutation<void, unknown, NoticeKind>({
-    mutationFn: (kind) => unmuteNoticeKind(qc, kind),
-    onSuccess: (_saved, kind) => {
-      toast(`Unmuted “${NOTICE_KINDS[kind].label}”.`);
+  return useMutation<void, unknown, NoticeKind | readonly NoticeKind[]>({
+    // One settings row may stand for several kinds of the same label (07.26: Connector decisions): each is unmuted in
+    // turn, the first failure stops and is told, and the row's label is toasted once.
+    mutationFn: async (kinds) => {
+      for (const kind of typeof kinds === "string" ? [kinds] : kinds) await unmuteNoticeKind(qc, kind);
+    },
+    onSuccess: (_saved, kinds) => {
+      const first = typeof kinds === "string" ? kinds : kinds[0];
+      if (first) toast(`Unmuted “${NOTICE_KINDS[first].label}”.`);
     },
   });
 }
