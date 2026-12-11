@@ -81,6 +81,11 @@ function linkColumns(link: NoticeLink | null | undefined, agentId: string | null
       return { kind: link.kind, conversationId: null, refId: link.automationId };
     case "account_pool":
       return { kind: link.kind, conversationId: null, refId: null };
+    // 07.26 (D-28): a connector proposal or a registered MCP server, by id only (never a URL or host).
+    case "connector_proposal":
+      return { kind: link.kind, conversationId: null, refId: link.proposalId };
+    case "connector":
+      return { kind: link.kind, conversationId: null, refId: link.serverId };
   }
 }
 

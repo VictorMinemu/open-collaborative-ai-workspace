@@ -37,9 +37,17 @@ export type ApprovalKindId = z.infer<typeof ApprovalKindId>;
 
 /**
  * The kinds known so far. Append-only: later phases add theirs (07.5 tool calls, 07.6 automations) and never rename
- * one. A kind without a dedicated view uses the generic `fields` view.
+ * one. A kind without a dedicated view uses the generic `fields` view. 07.26: `memory.profile` (D-06: the profile card,
+ * the agent's owner decides alone; registered by the memory module) and `connector.add` (D-28: a member's connector
+ * proposal, approvers hold `mcp.manage`; registered by the connectors module).
  */
-export const KNOWN_APPROVAL_KINDS = ["memory.write", "tool.call", "work_zone.start"] as const;
+export const KNOWN_APPROVAL_KINDS = [
+  "memory.write",
+  "tool.call",
+  "work_zone.start",
+  "memory.profile",
+  "connector.add",
+] as const;
 export type KnownApprovalKind = (typeof KNOWN_APPROVAL_KINDS)[number];
 
 /** SHA-256 of the kind's fixed-order action tuple, lowercase hex. */
