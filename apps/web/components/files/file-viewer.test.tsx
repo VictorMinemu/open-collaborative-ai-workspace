@@ -20,6 +20,7 @@ import {
   viewerNeedsText,
   viewerTextKey,
 } from "./file-viewer";
+import { dialogCloseRequest, FileViewerDialog } from "./file-viewer-dialog";
 
 /**
  * The one file viewer shell (07.25-20, D-09, D-12, D-16, D-19, D-21; UI-SPEC § 3.1, § 3.2, § 3.4, § 4.5), rendered to
@@ -37,6 +38,8 @@ const h = vi.hoisted(() => ({
   pdf: [] as Record<string, unknown>[],
   editor: [] as Record<string, unknown>[],
   code: [] as Record<string, unknown>[],
+  dialog: [] as Record<string, unknown>[],
+  content: [] as Record<string, unknown>[],
   push: vi.fn(),
   config: { enabled: true, maxBytes: 26_214_400, maxPerMessage: 10, reason: null } as {
     enabled: boolean;
@@ -106,6 +109,26 @@ vi.mock("@/components/files/code-view", async (importOriginal) => {
       h.code.push(p);
       return createElement("pre", { "data-testid": "code-view", "data-kind": p.kind }, String(p.text));
     },
+  };
+});
+// The panel dialog in place, its props recorded (its portal renders nothing on a server).
+vi.mock("@/components/ui/panel-dialog", async () => {
+  const { createElement } = await import("react");
+  type P = Props & { children?: ReactElement };
+  return {
+    Dialog: (p: P) => {
+      h.dialog.push(p);
+      return p.open ? createElement("div", { "data-dialog-root": "" }, p.children) : null;
+    },
+    DialogContent: ({ children, ...p }: P) => {
+      h.content.push(p);
+      return createElement(
+        "div",
+        { role: "dialog", "data-testid": p["data-testid"], className: p.className },
+        children,
+      );
+    },
+    DialogTitle: ({ children, className }: P) => createElement("h2", { className }, children),
   };
 });
 vi.mock("@/lib/attachment-queries", () => ({
@@ -207,6 +230,8 @@ beforeEach(() => {
   h.pdf.length = 0;
   h.editor.length = 0;
   h.code.length = 0;
+  h.dialog.length = 0;
+  h.content.length = 0;
   h.push.mockReset();
   vi.mocked(toast).mockClear();
   useFileDraft.setState({ draft: null, pending: null });
@@ -519,5 +544,103 @@ describe("FileViewer: Edit and Edit a copy (D-09, UI-SPEC § 4.5)", () => {
     expect(action.label).toBe("Open");
     action.onClick();
     expect(h.push).toHaveBeenCalledWith(`/agent/${AGENT}/files/saved/${savedId}`);
+  });
+});
+
+describe("FileViewerDialog (D-24, UI-SPEC § 3.3.5, § 4.4)", () => {
+  function renderDialog(src: FileSource, extra: Partial<Parameters<typeof FileViewerDialog>[0]> = {}) {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false } } });
+    const onOpenChange = vi.fn();
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <FileViewerDialog open onOpenChange={onOpenChange} source={src} adapters={{}} {...extra} />
+      </QueryClientProvider>,
+    );
+    return { html: decode(html), onOpenChange };
+  }
+
+  it("the dialog is a panel, full screen below 768, and names the file in an h1", () => {
+    const pdf = item("contract.pdf", { locator: locator("attachment", ATTACHMENT) });
+    const { html } = renderDialog(source(pdf));
+    const classes = (attrOf(html, "file-viewer-dialog", "class") ?? "").split(/\s+/);
+    // Tailwind sorts `max-md:` before `sm:`, so the panel's own `sm:` corners and centring need `!` below 768.
+    expect(classes).toEqual(
+      expect.arrayContaining(["sm:max-w-5xl", "max-md:h-dvh", "max-md:rounded-none!", "max-md:inset-0!"]),
+    );
+    expect(attrOf(html, "file-viewer", "data-host")).toBe("dialog");
+    expect(html).toMatch(/<h1[^>]*data-testid="file-viewer-name"[^>]*>contract\.pdf<\/h1>/);
+    // The dialog's own close is the header's Close file; the panel draws no second one.
+    expect(count(html, 'aria-label="Close file"')).toBe(1);
+    expect(h.content.at(-1)).toMatchObject({ showClose: false });
+  });
+
+  it("Escape asks the discard question when dirty", () => {
+    expect(dialogCloseRequest({ dirty: true })).toBe("ask");
+    expect(dialogCloseRequest({ dirty: false })).toBe("close");
+
+    const notes = item("notes.txt", { locator: locator("attachment", ATTACHMENT) });
+    useFileDraft.getState().start({
+      key: refKey(notes.locator),
+      baseVersion: 0,
+      original: "old",
+      content: "mine",
+    });
+    const dirty = renderDialog(source(notes));
+    const onDirty = h.dialog.at(-1)?.onOpenChange as (open: boolean) => void;
+    onDirty(false);
+    expect(dirty.onOpenChange).not.toHaveBeenCalled();
+    expect(useFileDraft.getState().pending).not.toBeNull();
+    // Discard runs the held close.
+    useFileDraft.getState().answer(true);
+    expect(dirty.onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
+
+    useFileDraft.setState({ draft: null, pending: null });
+    useFileDraft.getState().start({ key: refKey(notes.locator), baseVersion: 0, original: "old" });
+    const clean = renderDialog(source(notes));
+    (h.dialog.at(-1)?.onOpenChange as (open: boolean) => void)(false);
+    expect(clean.onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
+    // A clean draft of the file goes with the dialog, so the next open starts from the file's text.
+    expect(useFileDraft.getState().draft).toBeNull();
+  });
+
+  it("a dirty draft of another file never holds the dialog", () => {
+    const notes = item("notes.txt", { locator: locator("attachment", ATTACHMENT) });
+    useFileDraft
+      .getState()
+      .start({ key: "sandbox:x:other.txt", baseVersion: "a1", original: "a", content: "b" });
+    const { onOpenChange } = renderDialog(source(notes));
+    (h.dialog.at(-1)?.onOpenChange as (open: boolean) => void)(false);
+    expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
+    expect(useFileDraft.getState().draft?.key).toBe("sandbox:x:other.txt");
+  });
+
+  it("the edit and copy adapters' keys count as this file's draft", () => {
+    const notes = item("notes.txt", { locator: locator("attachment", ATTACHMENT) });
+    const editCopy = adapter("attachment::copy");
+    useFileDraft.getState().start({ key: editCopy.key, baseVersion: 0, original: "a", content: "b" });
+    const { onOpenChange } = renderDialog(source(notes), { adapters: { editCopy } });
+    (h.dialog.at(-1)?.onOpenChange as (open: boolean) => void)(false);
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(useFileDraft.getState().pending).not.toBeNull();
+  });
+
+  it("focus returns to the opener", () => {
+    const opener = { isConnected: true } as HTMLElement;
+    renderDialog(source(item("contract.pdf")), { returnFocus: opener });
+    const finalFocus = h.content.at(-1)?.finalFocus as () => unknown;
+    expect(finalFocus()).toBe(opener);
+    // An opener that left the page falls back to Base UI's own return.
+    const gone = { isConnected: false } as HTMLElement;
+    renderDialog(source(item("contract.pdf")), { returnFocus: gone });
+    expect((h.content.at(-1)?.finalFocus as () => unknown)()).toBe(true);
+  });
+
+  it("passes the menu and Ask slots through", () => {
+    const { html } = renderDialog(source(item("contract.pdf")), {
+      menu: (trigger) => <div data-testid="menu-slot">{trigger}</div>,
+      ask: <form data-testid="ask-slot" />,
+    });
+    expect(html).toContain('data-testid="menu-slot"');
+    expect(html).toContain('data-testid="ask-slot"');
   });
 });
