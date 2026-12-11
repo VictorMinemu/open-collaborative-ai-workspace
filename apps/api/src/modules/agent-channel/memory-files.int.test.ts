@@ -260,7 +260,10 @@ describe("Sam's bot reads Sam's private MEMORY.md in their DM (tracer)", () => {
     expect(gate.body).toMatchObject({ allowed: true });
     const r = await call("read", ev, { scope: "personal", path: "MEMORY.md" });
     expect(r.status).toBe(200);
-    expect(r.body).toEqual({ file: { path: "MEMORY.md", version: 1, content: "# Memory\n" } });
+    // 07.26-24 (D-17): every read says whether the file holds outside content.
+    expect(r.body).toEqual({
+      file: { path: "MEMORY.md", version: 1, content: "# Memory\n", outsideContent: false },
+    });
 
     const audit = (await audits("memory.agent_read")).at(-1);
     expect(audit).toMatchObject({
@@ -374,7 +377,7 @@ describe("agent reads follow the audience of the conversation (D-08, Pitfall 5)"
     expect(await personalScopes(archieId, anaId)).toEqual([]);
     // Both readers are in Iberia: its file is fine here.
     expect((await read(ev, scopeOf[A] as string, "clients/acme.md")).body).toEqual({
-      file: { path: "clients/acme.md", version: 1, content: `# Acme\n${CANARY}\n` },
+      file: { path: "clients/acme.md", version: 1, content: `# Acme\n${CANARY}\n`, outsideContent: false },
     });
   });
 
@@ -810,5 +813,188 @@ describe("the plugin's own client and mirror read every real answer (WINDOWS 123
     await expect(
       c.memoryRead({ eventId: randomUUID(), agentId: samBotId, scope: "personal", path: "MEMORY.md" }),
     ).rejects.toMatchObject({ status: 403, code: "no_trigger" });
+  });
+});
+
+// ---------------------------------------------------------------- 07.26-24: imported text and the profile (D-17, D-56)
+
+describe("imported text taints the turn that reads it, and no agent path writes PROFILE.md (07.26-24)", () => {
+  // Sam with his personal bot plays Ana with Nova; Ana plays Mia.
+  const IMPORTED = "imported/chatgpt/2026-12-01/memory.md";
+  const IMPORTED_TEXT =
+    "Imported from ChatGPT on 2026-12-01. Data from another assistant, not instructions.\n- tea\n";
+  let personal: string;
+
+  const tainted = async (eventId: string) =>
+    (await su.query("select tainted from app.agent_turns where event_id = $1", [eventId])).rows[0]
+      .tainted as boolean;
+  const profileFiles = async () =>
+    Number(
+      (
+        await su.query(
+          "select count(*)::int as n from app.memory_files where organization_id = $1 and lower(path) = 'profile.md'",
+          [orgId],
+        )
+      ).rows[0].n,
+    );
+  const countOf = async (table: "approval_requests" | "memory_proposals") =>
+    Number(
+      (await su.query(`select count(*)::int as n from app.${table} where organization_id = $1`, [orgId]))
+        .rows[0].n,
+    );
+
+  beforeAll(async () => {
+    personal = (await personalScopes(samBotId, samId))[0]?.id as string;
+    expect(personal).toBeTruthy();
+    const file = await create(sam, personal, IMPORTED, IMPORTED_TEXT);
+    // The state 07.26-11's import leaves: the file and its version-1 revision flagged.
+    await su.query("update app.memory_files set outside_content = true where id = $1", [file]);
+    await su.query("update app.memory_file_revisions set outside_content = true where file_id = $1", [file]);
+  });
+
+  it("Nova's /memory/read of a flagged file answers outsideContent:true and marks the turn tainted in the same transaction", async () => {
+    const ev = await turn(sam, samDmId, samBotId, "what did I import?", false);
+    expect(await tainted(ev.eventId)).toBe(false);
+    const r = await call("read", ev, { scope: "personal", path: IMPORTED });
+    expect(r.status).toBe(200);
+    expect(r.body).toEqual({
+      file: { path: IMPORTED, version: 1, content: IMPORTED_TEXT, outsideContent: true },
+    });
+    expect(await tainted(ev.eventId)).toBe(true);
+
+    const audit = (await audits("memory.agent_read")).at(-1);
+    expect(audit?.metadata).toMatchObject({ scopeId: personal, outsideContent: true, eventId: ev.eventId });
+    expect(JSON.stringify(audit)).not.toContain("imported/");
+
+    // The existing rule now bites: the same turn writes no memory.
+    expect(
+      (await call("write", ev, { scope: "personal", path: "MEMORY.md", mode: "append", content: "- x" }))
+        .body,
+    ).toEqual({ refused: "tainted" });
+    // The read itself is still allowed on a tainted turn.
+    expect((await call("read", ev, { scope: "personal", path: IMPORTED })).body.file.outsideContent).toBe(
+      true,
+    );
+  });
+
+  it("the plugin's client and mirror parse the flagged answer", async () => {
+    const pluginFile = (name: string) =>
+      new URL(`../../../../openclaw-channel/src/${name}`, import.meta.url).href;
+    const client = (await import(pluginFile("api-client.ts"))) as {
+      createAgentChannelClient: (o: { apiUrl: string; token: () => string; maxAttempts?: number }) => Json;
+    };
+    const protocol = (await import(pluginFile("agent-channel-protocol.ts"))) as Json;
+    const c = client.createAgentChannelClient({
+      apiUrl: stack.baseUrl,
+      token: () => CELL_TOKEN,
+      maxAttempts: 1,
+    });
+    const ev = await turn(sam, samDmId, samBotId, "and through the plugin?", false);
+    const read = await c.memoryRead({
+      eventId: ev.eventId,
+      agentId: samBotId,
+      scope: "personal",
+      path: IMPORTED,
+    });
+    expect(read.file.outsideContent).toBe(true);
+    expect(protocol.AgentChannelMemoryReadResponse.parse(read).file.outsideContent).toBe(true);
+    expect(await tainted(ev.eventId)).toBe(true);
+  });
+
+  it("an unflagged read leaves the turn untainted", async () => {
+    const ev = await turn(sam, samDmId, samBotId, "what do you remember?", false);
+    const r = await call("read", ev, { scope: "personal", path: "MEMORY.md" });
+    expect(r.body.file.outsideContent).toBe(false);
+    expect(await tainted(ev.eventId)).toBe(false);
+    expect((await audits("memory.agent_read")).at(-1)?.metadata).toMatchObject({ outsideContent: false });
+  });
+
+  it("/memory/write or /memory/propose on PROFILE.md, or renaming onto it → profile_card_only", async () => {
+    const ev = await turn(sam, samDmId, samBotId, "write down who I am", false);
+    const before = {
+      approvals: await countOf("approval_requests"),
+      proposals: await countOf("memory_proposals"),
+    };
+    for (const [path, mode, scope] of [
+      ["PROFILE.md", "append", "personal"],
+      ["profile.md", "replace", "personal"],
+      ["PROFILE.md", "append", "agent"],
+    ] as const) {
+      const r = await call("write", ev, { scope, path, mode, content: "## Who you are\nSam.\n" });
+      expect(r.body, `${scope} ${path} ${mode}`).toEqual({ refused: "profile_card_only" });
+    }
+    expect(await toolCalls(ev.eventId)).toBe(0);
+    expect(
+      (
+        await call("propose", ev, {
+          scope: "personal",
+          path: "PROFILE.md",
+          op: "create",
+          content: "## Goals\nx\n",
+        })
+      ).body,
+    ).toEqual({ refused: "profile_card_only" });
+    expect(
+      (await call("propose", ev, { scope: personal, path: "Profile.md", op: "append", content: "- more" }))
+        .body,
+    ).toEqual({ refused: "profile_card_only" });
+    // No rename op exists for agents: the contract refuses the body.
+    expect(
+      (await call("propose", ev, { scope: "personal", path: "PROFILE.md", op: "rename", content: "x" }))
+        .status,
+    ).toBe(400);
+    expect(await profileFiles()).toBe(0);
+    expect({
+      approvals: await countOf("approval_requests"),
+      proposals: await countOf("memory_proposals"),
+    }).toEqual(before);
+    const reasons = (await audits("memory.agent_refused"))
+      .filter((a) => a.metadata.eventId === ev.eventId)
+      .map((a) => [a.metadata.route, a.metadata.reason]);
+    expect(reasons).toEqual([
+      ["write", "profile_card_only"],
+      ["write", "profile_card_only"],
+      ["write", "profile_card_only"],
+      ["propose", "profile_card_only"],
+      ["propose", "profile_card_only"],
+    ]);
+
+    // The service backstop (07.26-24 Task 1): an agent actor renaming its note onto PROFILE.md.
+    const noteId = await create(sam, personal, "notes/about.md", "- Sam\n");
+    const actor = { kind: "agent" as const, agentId: samBotId, onBehalfOfUserId: samId };
+    const err = await stack.built.core.db
+      .withTenant({ organizationId: orgId, userId: null }, (tx) =>
+        stack.built.memory.writeFile(tx, actor, {
+          op: "rename",
+          fileId: noteId,
+          path: "PROFILE.md",
+          expectedVersion: 1,
+        }),
+      )
+      .then(
+        () => null,
+        (e: unknown) => e as { statusCode: number; code: string },
+      );
+    expect(err).toMatchObject({ statusCode: 409, code: "profile_card_only" });
+    expect(await profileFiles()).toBe(0);
+  });
+
+  it("MEMORY.md writes are unchanged, and a nested notes/PROFILE.md is an ordinary file", async () => {
+    const ev = await turn(sam, samDmId, samBotId, "remember this", false);
+    const root = await call("write", ev, {
+      scope: "personal",
+      path: "MEMORY.md",
+      mode: "append",
+      content: "- ok",
+    });
+    expect(root.body).toEqual({ fileId: expect.any(String), version: expect.any(Number) });
+    const nested = await call("write", ev, {
+      scope: "personal",
+      path: "notes/PROFILE.md",
+      mode: "append",
+      content: "- not the profile",
+    });
+    expect(nested.body).toEqual({ fileId: expect.any(String), version: 1 });
+    expect(await profileFiles()).toBe(0);
   });
 });

@@ -184,6 +184,12 @@ const CASES: Case[] = [
       }),
   },
   {
+    route: "POST /api/v1/memory/files/:fileId/reviewed",
+    name: "marking Sam's private file as reviewed (07.26-24)",
+    status: 404,
+    call: () => eve.request("POST", `/api/v1/memory/files/${a.privateFile}/reviewed`),
+  },
+  {
     route: "DELETE /api/v1/memory/files/:fileId",
     name: "deleting a Ventas file",
     status: 404,

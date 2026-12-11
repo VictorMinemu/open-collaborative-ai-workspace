@@ -16,6 +16,9 @@ import {
   type MemoryScope,
   type MemoryToolRefusal,
   MemoryToolScope,
+  memoryPathKey,
+  PROFILE_FILE_NAME,
+  parseMemoryPath,
 } from "@ocw/contracts";
 import { agentTurns, conversationMembers, conversations, type Tx, withSavepoint } from "@ocw/db";
 import { and, eq, isNull, lt, sql } from "drizzle-orm";
@@ -35,6 +38,7 @@ import {
 import { AuthzDeniedError, type PermissionService } from "../organization";
 import { type CellPrincipal, cellOf } from "./auth";
 import { noTrigger } from "./cards";
+import { taintReturnTurns } from "./claim";
 
 /**
  * The Agent Channel memory routes (07.2-11; MEM-04, MEM-07, D-02, D-08, C-01, ADR-0023): `POST
@@ -59,6 +63,10 @@ import { noTrigger } from "./cards";
  * Refusals answer 200 `{refused}` (the model reads the reason) and are audited `memory.agent_refused` with ids only.
  * Writes go only to the agent's own scopes, never after untrusted content (`tainted`), within the turn's tool cap; every
  * other change is a proposal a person approves (07.2-09). Audit rows never carry a path or content.
+ *
+ * 07.26 (D-17, D-56): reading a file that holds outside content (an assistant import) taints the turn in the same
+ * transaction and says so (`outsideContent`); no write or proposal ever targets the root `PROFILE.md`, which only the
+ * profile card the person confirms writes (`profile_card_only`, before any scope work).
  */
 
 const tags = ["agent-channel"];
@@ -106,6 +114,13 @@ const MEMORY_TURN_KINDS = ["channel", ...FLAT_KINDS] as const;
  * hear `own_scope_only` (the fake API's answer), not a 400. Otherwise the contract's strict body.
  */
 const MemoryWriteBody = AgentChannelMemoryWrite.extend({ scope: MemoryToolScope });
+
+const PROFILE_KEY = memoryPathKey(PROFILE_FILE_NAME);
+/** 07.26 (D-56): the root `PROFILE.md` (any casing); `notes/PROFILE.md` is an ordinary file. */
+function isProfileRoot(path: string): boolean {
+  const parsed = parseMemoryPath(path);
+  return parsed.ok && memoryPathKey(parsed.path) === PROFILE_KEY;
+}
 
 // ---------------------------------------------------------------- who reads the turn's conversation
 
@@ -209,6 +224,9 @@ function refusalOf(err: unknown): MemoryToolRefusal | null {
       return "too_large";
     case "secret_detected":
       return "secret_detected";
+    // 07.26 (D-56): the service's backstop for a write that reaches the root PROFILE.md.
+    case "profile_card_only":
+      return "profile_card_only";
     default:
       return null;
   }
@@ -484,13 +502,21 @@ export function registerMemoryFileRoutes(
         const scopeId = await lens.ensure(ref);
         try {
           const file = await memory.readFile(tx, lens.actor, { scopeId, path: body.path });
+          const outsideContent = file.outsideContent === true;
+          if (outsideContent) {
+            // 07.26 (D-17): outside content read taints this turn and every return turn continuing it, in this
+            // transaction (the claim's rule, claim.ts): its later side-effecting calls are refused `tainted`.
+            await tx.update(agentTurns).set({ tainted: true }).where(eq(agentTurns.eventId, turn.eventId));
+            await taintReturnTurns(tx, turn.eventId);
+          }
           await auditOk(tx, cell, turn, "memory.agent_read", {
             scopeId,
             scopeKind: ref.kind,
             fileId: file.id,
             version: file.version,
+            outsideContent,
           });
-          return { file: { path: file.path, version: file.version, content: file.content } };
+          return { file: { path: file.path, version: file.version, content: file.content, outsideContent } };
         } catch (err) {
           const reason = refusalOf(err);
           if (reason) return refuse(reason === "denied" ? "not_found" : reason);
@@ -516,6 +542,8 @@ export function registerMemoryFileRoutes(
       const cell = cellOf(req);
       const body = req.body;
       return onTurn(cell, "write", body, async (tx, turn, refuse, stopped) => {
+        // D-56: before any scope is resolved or created, and before the call counts.
+        if (isProfileRoot(body.path)) return refuse("profile_card_only");
         const lens = lensOf(tx, turn);
         const ref = await lens.resolve(body.scope);
         const agent = ref?.facts.agent?.id ?? null;
@@ -629,6 +657,10 @@ export function registerMemoryFileRoutes(
         ...(body.baseVersion === undefined ? {} : { baseVersion: body.baseVersion }),
         ...(body.reason === undefined ? {} : { reason: body.reason }),
       };
+      // D-56: the root PROFILE.md is never proposed (refused on the turn, with no scan, proposal or approval).
+      if (isProfileRoot(body.path)) {
+        return onTurn(cell, "propose", body, (_tx, _turn, refuse) => refuse("profile_card_only"));
+      }
       // The detectors (Presidio up to its timeout) run first, with no transaction open (WINDOWS 145); the turn's
       // transaction then checks that what was scanned is still what it reads.
       const prescan = await memory.prescan(cell.organizationId, input);

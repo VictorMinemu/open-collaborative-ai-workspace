@@ -533,6 +533,10 @@ const MEMORY_CROSS_TENANT_ROUTES: Array<{ name: string; call: (c: TestClient) =>
       }),
   },
   {
+    name: "POST /memory/files/:fileId/reviewed",
+    call: (c) => c.request("POST", `/api/v1/memory/files/${fileOf.a}/reviewed`),
+  },
+  {
     name: "DELETE /memory/files/:fileId",
     call: async (c) =>
       c.request(
