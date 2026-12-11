@@ -315,7 +315,8 @@ export function FilesTree({
       role="tree"
       data-testid="files-tree"
       onKeyDown={onKeyDown}
-      className={cn("grid gap-px outline-none", className)}
+      // One shrinkable column: a row wider than the pane truncates its name instead of widening the tree.
+      className={cn("grid grid-cols-1 gap-px outline-none", className)}
     >
       {items.map((item) => {
         const node = item.getItemData();
@@ -495,7 +496,7 @@ function NoteRow({
       ) : (
         <>
           {node.tone === "progress" ? <Spinner className="size-3 motion-reduce:animate-none" /> : null}
-          <span className="min-w-0 truncate">{node.label}</span>
+          <span className="min-w-0 py-1.5">{node.label}</span>
           {node.retry ? (
             <span
               aria-hidden

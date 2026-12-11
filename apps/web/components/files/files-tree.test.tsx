@@ -392,6 +392,33 @@ describe("FilesTree markup", () => {
     expect(html).toContain(">Asleep<");
     expect(html).toContain('data-kind="status"');
   });
+
+  it("keeps its rows inside the pane: one shrinkable column, status sentences wrap", () => {
+    // A row wider than the pane (a long status sentence, a name with its date) used to widen the grid's only track,
+    // so the pane scrolled sideways when a row took focus.
+    const input = makeInput(["root:sandbox"]);
+    const m = buildFilesTree({ ...input, sandbox: { state: "running", folders: { "": [] } } });
+    const html = renderToStaticMarkup(
+      <FilesTree
+        model={m}
+        agentName="Nova"
+        expanded={["root:sandbox"]}
+        onExpandedChange={noop}
+        selectedId={null}
+        onOpen={noop}
+        rowAction={() => null}
+        onRowAction={noop}
+        onAnnounce={noop}
+        stacked={false}
+      />,
+    );
+    const tree = html.match(/<div[^>]*data-testid="files-tree"[^>]*>/u)?.[0] ?? "";
+    expect(tree).toMatch(/class="[^"]*\bgrid-cols-1\b/u);
+    const status = html.slice(html.indexOf('data-kind="status"'));
+    const sentence = status.match(/<span class="([^"]*)">[^<]+<\/span>/u)?.[1] ?? "";
+    expect(sentence).toContain("min-w-0");
+    expect(sentence).not.toContain("truncate");
+  });
 });
 
 describe("FilesLevelList", () => {
