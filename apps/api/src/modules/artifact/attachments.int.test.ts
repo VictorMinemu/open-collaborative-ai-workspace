@@ -11,7 +11,13 @@ import { buildApp } from "../../app";
 import { createEnvFileSecretStore } from "../../lib/secret-store";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack, WEB_ORIGIN } from "../../testing";
 import { startTestStorage, type TestStorage } from "../../testing-storage";
-import { attachmentsForMessages, linkAttachments } from "./index";
+import { createConversationAccess } from "../chat/access";
+import {
+  attachmentsForMessages,
+  linkAttachments,
+  listConversationAttachments,
+  readableAttachment,
+} from "./index";
 import { attachmentKey, createObjectStorage, type ObjectStorage } from "./storage";
 import { createAttachmentSweeper } from "./sweeper";
 
@@ -750,4 +756,176 @@ describe("Garage memory under load (ADR-0015)", () => {
     );
     expect(samples).toBeGreaterThan(0);
   }, 180_000);
+});
+
+/** A text file (`name`) uploaded by `client` into `conv`, then sent with a message; returns both ids. */
+async function sendFile(client: TestClient, conv: string, name: string, text: string) {
+  const att = await upload(client, conv, name, "text/plain", Buffer.from(text));
+  const msg = await ok(
+    client.request("POST", `/api/v1/conversations/${conv}/messages`, { body: name, attachmentIds: [att.id] }),
+  );
+  return { id: att.id as string, messageId: msg.id as string };
+}
+
+/** Eve: a member of a fresh organization B, with her user id. */
+async function eveInOrgB() {
+  const { client, orgB } = await otherOrgAdmin();
+  const userB = (await ok(client.request("GET", "/api/v1/me"))).user.id as string;
+  return {
+    client,
+    inTenant: <T>(fn: (tx: Tx) => Promise<T>) =>
+      stack.built.core.db.withTenant({ organizationId: orgB, userId: userB }, fn),
+  };
+}
+
+describe("the JSON link (07.25 R12, D-47)", () => {
+  it("a reader gets a presigned URL that serves the bytes, never cached, audited with ids only", async () => {
+    const { id } = await sendFile(sam, board, "notes.md", "# Notes for the board\n");
+    const before = (await audits(id)).length;
+    const res = await raw(sam, "GET", `/api/v1/attachments/${id}/link`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
+    const body = (await res.json()) as Json;
+    expect(Object.keys(body).sort()).toEqual(["expiresAt", "url"]);
+    const expires = Date.parse(body.expiresAt);
+    expect(expires).toBeGreaterThan(Date.now());
+    expect(expires).toBeLessThanOrEqual(Date.now() + 61_000);
+    const bytes = await fetch(body.url, { credentials: "omit" });
+    expect(bytes.status).toBe(200);
+    expect(await bytes.text()).toBe("# Notes for the board\n");
+
+    const rows = (await audits(id)).slice(before);
+    expect(rows.map((r) => r.action)).toEqual(["attachment.downloaded"]);
+    expect(rows[0]!.metadata).toEqual({ attachmentId: id, conversationId: board });
+  });
+
+  it("another member of the organization gets 404", async () => {
+    const { id } = await sendFile(sam, board, "notes.md", "private");
+    const before = (await audits(id)).length;
+    const res = await pat.request("GET", `/api/v1/attachments/${id}/link`);
+    expect(res.status).toBe(404);
+    expect((await audits(id)).length).toBe(before);
+  });
+
+  it("another organization gets 404", async () => {
+    const { id } = await sendFile(sam, board, "notes.md", "private");
+    const { client } = await eveInOrgB();
+    expect((await client.request("GET", `/api/v1/attachments/${id}/link`)).status).toBe(404);
+  });
+
+  it("a pending attachment gets 404, even for its uploader", async () => {
+    const p = await presign(sam, board, { filename: "p.md", contentType: "text/plain", size: 3 });
+    expect((await sam.request("GET", `/api/v1/attachments/${p.attachment.id}/link`)).status).toBe(404);
+  });
+});
+
+describe("readableAttachment (07.25 D-02, D-03)", () => {
+  const conversations = () => createConversationAccess(stack.built.core);
+  const readAs = (userId: string, id: string) =>
+    asUser(userId, (tx) => readableAttachment(tx, { conversations: conversations(), userId }, id));
+  let patId: string;
+  beforeAll(async () => {
+    patId = (await ok(pat.request("GET", "/api/v1/me"))).user.id;
+  });
+
+  it("the row for a reader of a live message, null for another member and another organization", async () => {
+    const { id } = await sendFile(sam, board, "notes.md", "hello");
+    expect((await readAs(samId, id))?.id).toBe(id);
+    expect((await readAs(adminId, id))?.id).toBe(id);
+    expect(await readAs(patId, id)).toBeNull();
+    const eve = await eveInOrgB();
+    expect(
+      await eve.inTenant((tx) =>
+        readableAttachment(tx, { conversations: conversations(), userId: samId }, id),
+      ),
+    ).toBeNull();
+  });
+
+  it("null for a pending row and for a file whose message was deleted", async () => {
+    const p = await presign(sam, board, { filename: "p.md", contentType: "text/plain", size: 3 });
+    expect(await readAs(samId, p.attachment.id)).toBeNull();
+    const { id, messageId } = await sendFile(sam, board, "gone.md", "bye");
+    await ok(sam.request("DELETE", `/api/v1/messages/${messageId}`));
+    expect(await readAs(samId, id)).toBeNull();
+    expect(await readAs(adminId, id)).toBeNull();
+  });
+
+  it("an unlinked ready upload only for its uploader", async () => {
+    const mine = await upload(sam, board, "draft.md", "text/plain", Buffer.from("draft"));
+    expect((await readAs(samId, mine.id))?.id).toBe(mine.id);
+    expect(await readAs(adminId, mine.id)).toBeNull();
+    const theirs = await upload(admin, board, "theirs.md", "text/plain", Buffer.from("theirs"));
+    expect(await readAs(samId, theirs.id)).toBeNull();
+  });
+
+  it("null for a missing id", async () => {
+    expect(await readAs(samId, randomUUID())).toBeNull();
+  });
+});
+
+describe("listConversationAttachments (07.25 D-22, UI-SPEC 3.4)", () => {
+  let one: string;
+  let two: string;
+  const files: Record<string, string> = {};
+  const list = (p: Partial<Parameters<typeof listConversationAttachments>[1]> = {}) =>
+    asUser(adminId, (tx) =>
+      listConversationAttachments(tx, {
+        conversationIds: [one, two],
+        cursor: null,
+        q: null,
+        limit: 50,
+        ...p,
+      }),
+    );
+  const names = (rows: Array<{ filename: string }>) => rows.map((r) => r.filename);
+
+  beforeAll(async () => {
+    one = (await ok(admin.request("POST", "/api/v1/channels", { name: "files-one", visibility: "private" })))
+      .id;
+    two = (await ok(admin.request("POST", "/api/v1/channels", { name: "files-two", visibility: "private" })))
+      .id;
+    files.notes = (await sendFile(admin, one, "notes.md", "n")).id;
+    files.off = (await sendFile(admin, one, "50%_off.txt", "o")).id;
+    files.report = (await sendFile(admin, two, "report.txt", "r")).id;
+    const gone = await sendFile(admin, one, "gone.txt", "g");
+    await ok(admin.request("DELETE", `/api/v1/messages/${gone.messageId}`));
+    await presign(admin, one, { filename: "pending.txt", contentType: "text/plain", size: 1 });
+    await upload(admin, two, "unsent.txt", "text/plain", Buffer.from("u"));
+  });
+
+  it("ready files of live messages, newest first; deleted, pending and unsent files never", async () => {
+    const { rows, next } = await list();
+    expect(names(rows)).toEqual(["report.txt", "50%_off.txt", "notes.md"]);
+    expect(next).toBeNull();
+  });
+
+  it("no conversations, nothing", async () => {
+    expect(await list({ conversationIds: [] })).toEqual({ rows: [], next: null });
+  });
+
+  it("filters names case-insensitively, with % and _ matched literally", async () => {
+    expect(names((await list({ q: "NOTES" })).rows)).toEqual(["notes.md"]);
+    expect(names((await list({ q: "  notes  " })).rows)).toEqual(["notes.md"]);
+    expect(names((await list({ q: "%" })).rows)).toEqual(["50%_off.txt"]);
+    expect(names((await list({ q: "_" })).rows)).toEqual(["50%_off.txt"]);
+    expect(names((await list({ q: "\\" })).rows)).toEqual([]);
+    expect(names((await list({ q: "" })).rows)).toHaveLength(3);
+  });
+
+  it("pages with a stable keyset and no duplicates", async () => {
+    const first = await list({ limit: 2 });
+    expect(names(first.rows)).toEqual(["report.txt", "50%_off.txt"]);
+    expect(first.next).not.toBeNull();
+    const second = await list({ limit: 2, cursor: first.next });
+    expect(names(second.rows)).toEqual(["notes.md"]);
+    expect(second.next).toBeNull();
+  });
+
+  it("another organization's tenant transaction sees nothing of these conversations", async () => {
+    const eve = await eveInOrgB();
+    const res = await eve.inTenant((tx) =>
+      listConversationAttachments(tx, { conversationIds: [one, two], cursor: null, q: null, limit: 50 }),
+    );
+    expect(res).toEqual({ rows: [], next: null });
+  });
 });

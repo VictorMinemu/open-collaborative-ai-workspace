@@ -3,6 +3,7 @@ import { pipeline } from "node:stream/promises";
 import {
   Attachment,
   type Attachment as AttachmentDto,
+  AttachmentLink,
   AttachmentsConfig,
   IdParams,
   MAX_ATTACHMENTS_PER_MESSAGE,
@@ -11,7 +12,7 @@ import {
   sanitizeFilename,
 } from "@ocw/contracts";
 import { attachments, conversations, messages, type Tx, tenantOf } from "@ocw/db";
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { conflict, gone, HttpError, notFound } from "../../lib/errors";
@@ -83,6 +84,108 @@ const KINDS: readonly ReadableKind[] = AGENT_POSTABLE_KINDS;
 async function loadRow(tx: Tx, id: string): Promise<AttachmentRow | null> {
   const [row] = await tx.select().from(attachments).where(eq(attachments.id, id)).limit(1);
   return row ?? null;
+}
+
+/**
+ * The row half of the read rule, once the conversation's read decision allowed the reader (07.25 D-02, D-03): a file
+ * sent with a message is readable while that message is live; an unlinked file only by its own uploader. Work Zone
+ * prompt files are decided by their session (`visible`), never here.
+ */
+async function rowRuleAllows(tx: Tx, row: AttachmentRow, userId: string): Promise<boolean> {
+  if (row.messageId) {
+    const [msg] = await tx
+      .select({ deletedAt: messages.deletedAt })
+      .from(messages)
+      .where(eq(messages.id, row.messageId))
+      .limit(1);
+    return Boolean(msg) && !msg?.deletedAt;
+  }
+  return row.uploaderId === userId;
+}
+
+/**
+ * 07.25 D-02, D-03: the attachment row when `userId` may read it, else null, without a request (Files, Ask and Send to
+ * a chat decide reads exactly like chat). Same rule as the download route: `ready` and not purged, a conversation the
+ * resolver lets the reader read (`isReadable`, the attachment kinds), and the shared row rule. Work Zone prompt files
+ * are never answered here (Files never lists them). Run it in the reader's tenant transaction (RLS hides another
+ * organization's row).
+ */
+export async function readableAttachment(
+  tx: Tx,
+  access: { conversations: ConversationAccess; userId: string },
+  attachmentId: string,
+): Promise<AttachmentRow | null> {
+  const row = await loadRow(tx, attachmentId);
+  if (row?.status !== "ready" || row.purgedAt || row.workPromptId) return null;
+  if (!(await access.conversations.isReadable(tx, access.userId, row.conversationId, { kinds: KINDS }))) {
+    return null;
+  }
+  return (await rowRuleAllows(tx, row, access.userId)) ? row : null;
+}
+
+/** Keyset position of `listConversationAttachments`: the last row's creation time (microseconds) and id. */
+export interface AttachmentListCursor {
+  createdAt: string;
+  id: string;
+}
+
+/** The most rows one `listConversationAttachments` page returns, whatever the caller asks. */
+export const ATTACHMENT_LIST_MAX = 200;
+const NAME_QUERY_MAX = 200;
+
+/** A `LIKE` pattern that matches `text` literally (backslash, `%` and `_` each escaped with a backslash). */
+const likeLiteral = (text: string) => text.replace(/[\\%_]/g, (c) => `\\${c}`);
+
+/**
+ * 07.25 D-22, UI-SPEC 3.4: the ready files of live messages in `conversationIds` (the caller passes only conversations
+ * the reader may read, from the resolver), newest first with a stable `(created_at, id)` keyset. `q` filters names
+ * case-insensitively and literally (`%` and `_` are plain characters). Unsent uploads, Work Zone prompt files,
+ * pending, rejected, deleted and purged files are never listed. RLS still applies (tenant transaction).
+ */
+export async function listConversationAttachments(
+  tx: Tx,
+  p: {
+    conversationIds: readonly string[];
+    cursor: AttachmentListCursor | null;
+    q: string | null;
+    limit: number;
+  },
+): Promise<{ rows: AttachmentRow[]; next: AttachmentListCursor | null }> {
+  if (p.conversationIds.length === 0) return { rows: [], next: null };
+  const limit = Math.max(1, Math.min(Math.trunc(p.limit), ATTACHMENT_LIST_MAX));
+  const q = p.q?.trim().slice(0, NAME_QUERY_MAX) ?? "";
+  const at = sql<string>`${attachments.createdAt}::text`;
+  const found = await tx
+    .select({ row: attachments, at })
+    .from(attachments)
+    .innerJoin(messages, eq(messages.id, attachments.messageId))
+    .where(
+      and(
+        inArray(attachments.conversationId, [...p.conversationIds]),
+        eq(attachments.status, "ready"),
+        isNotNull(attachments.messageId),
+        isNull(attachments.purgedAt),
+        isNull(messages.deletedAt),
+        q ? sql`${attachments.filename} ilike ${`%${likeLiteral(q)}%`} escape '\\'` : undefined,
+        p.cursor
+          ? or(
+              sql`${attachments.createdAt} < ${p.cursor.createdAt}::timestamptz`,
+              and(
+                sql`${attachments.createdAt} = ${p.cursor.createdAt}::timestamptz`,
+                sql`${attachments.id} < ${p.cursor.id}::uuid`,
+              ),
+            )
+          : undefined,
+      ),
+    )
+    .orderBy(desc(attachments.createdAt), desc(attachments.id))
+    .limit(limit + 1);
+  const page = found.slice(0, limit);
+  const last = page.at(-1);
+  return {
+    rows: page.map((f) => f.row),
+    next: found.length > limit && last ? { createdAt: last.at, id: last.row.id } : null,
+  };
 }
 
 const keyOf = (row: AttachmentRow, part: AttachmentPart) =>
@@ -359,18 +462,9 @@ export function registerAttachmentRoutes(app: App, deps: AttachmentRoutesDeps): 
     const row = await loadRow(tx, id);
     if (row?.status !== "ready") throw hidden();
     await assertReadable(req, tx, row.conversationId);
-    if (row.workPromptId) {
-      // Sent with a prompt: the session's readers see it (the scope above decided).
-    } else if (row.messageId) {
-      const [msg] = await tx
-        .select({ deletedAt: messages.deletedAt })
-        .from(messages)
-        .where(eq(messages.id, row.messageId))
-        .limit(1);
-      if (!msg || msg.deletedAt) throw hidden();
-    } else if (row.uploaderId !== authOf(req).userId) {
-      throw hidden();
-    }
+    // Sent with a prompt: the session's readers see it (the scope above decided).
+    if (row.workPromptId) return row;
+    if (!(await rowRuleAllows(tx, row, authOf(req).userId))) throw hidden();
     return row;
   }
 
@@ -394,6 +488,32 @@ export function registerAttachmentRoutes(app: App, deps: AttachmentRoutesDeps): 
         return presignPart(storage, row, "original");
       });
       return redirect(reply, url);
+    },
+  );
+
+  // 07.25 R12, D-47: the same decision and audit as the download redirect, as JSON, so a viewer can
+  // `fetch(url, { credentials: "omit" })` the bytes itself (a cross-origin fetch of the 302 is refused by bucket CORS).
+  app.get(
+    "/attachments/:id/link",
+    {
+      config: { authz: "user" },
+      preHandler: requireUser,
+      schema: { tags, params: IdParams, response: { 200: AttachmentLink } },
+    },
+    async (req, reply) => {
+      if (!storage) throw disabled();
+      const url = await core.db.withTenant(tenant(req), async (tx) => {
+        const row = await visible(req, tx, req.params.id);
+        await core.audit.record(tx, {
+          action: "attachment.downloaded",
+          resourceType: "attachment",
+          resourceId: row.id,
+          metadata: { attachmentId: row.id, conversationId: row.conversationId },
+        });
+        return presignPart(storage, row, "original");
+      });
+      reply.header("cache-control", NO_STORE);
+      return { url, expiresAt: new Date(Date.now() + GET_TTL_SECONDS * 1000).toISOString() };
     },
   );
 

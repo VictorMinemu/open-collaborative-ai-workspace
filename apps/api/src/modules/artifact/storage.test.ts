@@ -324,6 +324,7 @@ describe("streamServerAttachment (07.17.1.1-08, PD-17)", () => {
       rangeGet: unused("rangeGet"),
       stream: unused("stream"),
       put: unused("put"),
+      copy: unused("copy"),
       remove: unused("remove"),
       ensureBucketCors: unused("ensureBucketCors"),
       async putStream(key, body, opts) {
