@@ -1,5 +1,6 @@
 import {
   AgentCardConnectorOffer,
+  AgentCardConnectorSetup,
   type AgentCardField,
   type ApprovalKindId,
   CELL_MODES,
@@ -18,15 +19,17 @@ import {
 import {
   agents,
   approvalRequests,
+  botToolGrants,
   connectorProposals,
   conversations,
   mcpServers,
+  mcpServerTools,
   messageCards,
   messages,
   orgMembers,
   type Tx,
 } from "@ocw/db";
-import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNotNull } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { markDecided } from "../../authz";
@@ -36,9 +39,11 @@ import { conflict, forbidden, HttpError, notFound } from "../../lib/errors";
 import { type JobContext, lastAttempt } from "../../lib/jobs";
 import { BOT_TURN_KINDS, convTopic, createConversationAccess } from "../chat";
 import {
+  botConnectionFor,
   type ConnectorProposals,
   connectionStatusFor,
   createConnectorProposal,
+  mayConfigureBotAccount,
   withProposer,
 } from "../connectors";
 import type { PermissionService } from "../organization";
@@ -807,12 +812,169 @@ export async function postApprovedConnectCard(
   }
 }
 
+// ---------------------------------------------------------------- the Set up card (D-33, 07.26-28)
+
+const SETUP_LABEL = "setup";
+const SetupHeader = z.strictObject({ v: z.literal(1), agentId: Id, serverId: Id });
+
+/** The bot and the server a `connector_setup` card names (ids only). Strict: exactly one `setup` field, else null. */
+export function connectorSetupPayloadOf(
+  fields: ReadonlyArray<{ label: string; value: string }>,
+): { agentId: string; serverId: string } | null {
+  const [field] = fields;
+  if (fields.length !== 1 || field?.label !== SETUP_LABEL) return null;
+  try {
+    const header = SetupHeader.parse(JSON.parse(field.value));
+    return { agentId: header.agentId, serverId: header.serverId };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Posts the Set up ‹server› for ‹bot› card (D-33, UI-SPEC § 6.7) for the turn's human in the turn's conversation and
+ * thread, as the turn's bot, through chat's agent path, like the offer card: server-composed copy around our names, one
+ * `setup` field with ids only, status `info`, pill "Not set up"; the web opens the bot's guided sheet from it. One per
+ * (turn, server): idempotency key `setup:<eventId>:<serverId>`. Never throws: true when the card is on the
+ * conversation.
+ */
+export async function postConnectorSetupCard(
+  core: Core,
+  p: { organizationId: string; turn: AgentTurnRow; server: { id: string; name: string } },
+): Promise<boolean> {
+  const { turn, server } = p;
+  try {
+    const ctx = { organizationId: p.organizationId, userId: turn.userId };
+    const [bot] = await core.db.withTenant(ctx, (tx) =>
+      tx.select({ name: agents.name }).from(agents).where(eq(agents.id, turn.agentId)).limit(1),
+    );
+    if (!bot) return false;
+    const summary = `${bot.name} can use ${server.name} with each person's own account, or with one fixed account you connect for everyone who talks to it.`;
+    await core.chatAgent.postAgentMessage(ctx, {
+      agentId: turn.agentId,
+      conversationId: turn.conversationId,
+      // Flat conversations (DMs, group DMs, AI chats) ignore it; a channel turn answers in the asker's thread.
+      threadRootId: turn.messageId,
+      body: summary,
+      idempotencyKey: `setup:${turn.eventId}:${server.id}`,
+      inReplyToMessageId: turn.messageId,
+      onBehalfOfUserId: turn.userId,
+      cardPlatformOwned: true,
+      card: {
+        kind: "connector_setup",
+        title: `Set up ${server.name} for ${bot.name}`.slice(0, 200),
+        summary,
+        status: "info",
+        statusLabel: "Not set up",
+        fields: [
+          {
+            label: SETUP_LABEL,
+            value: JSON.stringify(SetupHeader.parse({ v: 1, agentId: turn.agentId, serverId: server.id })),
+          },
+        ],
+        actions: [],
+      },
+      origin: { kind: turn.originKind, refId: turn.originRef, turnEventId: turn.eventId },
+    });
+    return true;
+  } catch (err) {
+    // A code only: the card is a courtesy, the model's result already says what was found.
+    core.log.warn(
+      { eventId: turn.eventId, code: (err as { code?: string })?.code ?? "error" },
+      "connector setup card not posted",
+    );
+    return false;
+  }
+}
+
+/** UI-SPEC § 6.7's words for how members sign in to a per-member server. */
+const memberAuthLabel = (mode: ConnectorAuthMode) =>
+  usesOAuthSignIn(mode) ? "Member sign-in" : "Member key";
+
+/**
+ * The `connector_setup` views of `messageIds` as `viewerId` sees them (D-33, REST only): the payload's bot must be the
+ * card's own (else no view, T-0726-28-S); the server must still be a per-member one of the tenant (else no view). The
+ * bot's state is read live: `fixed` while its fixed account is connected, `member` when it has no account in use and
+ * holds a grant on the server's tools, else `not_set_up`; `canSetUp` is D-30 decided now for this viewer.
+ */
+async function setupViewsOf(
+  tx: Tx,
+  perms: PermissionService,
+  messageIds: string[],
+  viewerId: string,
+): Promise<Map<string, AgentCardConnectorSetup>> {
+  const out = new Map<string, AgentCardConnectorSetup>();
+  if (messageIds.length === 0) return out;
+  const rows = await tx
+    .select({ messageId: messageCards.messageId, agentId: messageCards.agentId, fields: messageCards.fields })
+    .from(messageCards)
+    .where(
+      and(
+        inArray(messageCards.messageId, messageIds),
+        eq(messageCards.kind, "connector_setup"),
+        eq(messageCards.platformOwned, true),
+      ),
+    );
+  for (const r of rows) {
+    const payload = connectorSetupPayloadOf(r.fields);
+    if (!payload || payload.agentId !== r.agentId) continue;
+    const [server] = await tx
+      .select({
+        id: mcpServers.id,
+        name: mcpServers.name,
+        url: mcpServers.url,
+        authMode: mcpServers.authMode,
+      })
+      .from(mcpServers)
+      .where(eq(mcpServers.id, payload.serverId))
+      .limit(1);
+    const host = server ? hostOf(server.url) : null;
+    if (!server || !host || !isPerMemberMode(server.authMode)) continue;
+    const [tools] = await tx
+      .select({ n: count() })
+      .from(mcpServerTools)
+      .where(eq(mcpServerTools.serverId, server.id));
+    const account = await botConnectionFor(tx, payload.agentId, server.id);
+    let state: AgentCardConnectorSetup["state"] = "not_set_up";
+    if (account?.status === "connected") state = "fixed";
+    else if (!account) {
+      const [grants] = await tx
+        .select({ n: count() })
+        .from(botToolGrants)
+        .where(
+          and(
+            eq(botToolGrants.agentId, payload.agentId),
+            eq(botToolGrants.sourceKind, "mcp"),
+            eq(botToolGrants.sourceId, server.id),
+          ),
+        );
+      if (Number(grants?.n ?? 0) > 0) state = "member";
+    }
+    const may = await mayConfigureBotAccount(tx, perms, { userId: viewerId, agentId: payload.agentId });
+    const view = AgentCardConnectorSetup.safeParse({
+      agentId: payload.agentId,
+      serverId: server.id,
+      serverName: server.name.slice(0, 120),
+      host,
+      authLabel: memberAuthLabel(server.authMode),
+      toolCount: Number(tools?.n ?? 0),
+      state,
+      canSetUp: may === "allowed",
+    });
+    if (view.success) out.set(r.messageId, view.data);
+  }
+  return out;
+}
+
 export function registerConnectorCards(
   core: Core,
   deps: { perms: PermissionService; proposals: ConnectorProposals | null },
 ): void {
   core.chatAgent.registerCardView("connector_offer", {
     viewsOf: (tx, messageIds, viewerId) => offerViewsOf(tx, deps.perms, messageIds, viewerId),
+  });
+  core.chatAgent.registerCardView("connector_setup", {
+    viewsOf: (tx, messageIds, viewerId) => setupViewsOf(tx, deps.perms, messageIds, viewerId),
   });
   core.jobs.work("connector_proposal.approved", (data, ctx) => postApprovedConnectCard(core, data, ctx));
 }
