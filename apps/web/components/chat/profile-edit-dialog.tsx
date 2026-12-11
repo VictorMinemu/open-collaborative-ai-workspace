@@ -223,7 +223,9 @@ export function ProfileEditDialog({
             Only you and {agent.name} see it. It's saved in your private memory as PROFILE.md.
           </DialogDescription>
         </DialogHeader>
-        <DialogBody className="flex flex-col gap-4">
+        {/* The body reaches the dialog's edges (its padding moves inside), so the full-width editor or conflict area
+            below bleeds inside the body's scroll box instead of being cut by it on both sides. */}
+        <DialogBody className="-mx-5 flex flex-col gap-4 px-5 sm:-mx-6 sm:px-6">
           <FormField id={nameId} label="Name for me" hint="Leave it as it is to keep the name.">
             <Input
               id={nameId}
