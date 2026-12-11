@@ -1,0 +1,522 @@
+import { randomUUID } from "node:crypto";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import {
+  BUILTIN_TOOLS,
+  CONNECTOR_FIND_LIMITS,
+  CONNECTOR_FIND_SENTENCES,
+  type ConnectorFindRefusal,
+} from "@ocw/contracts";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import {
+  createFakeMcpRegistry,
+  type FakeMcpRegistryHandler,
+  HOLDED_LOOKALIKE_NAMES,
+  HOSTILE_DESCRIPTION,
+} from "../../../../../infra/fake-model/fake-mcp-registry.mjs";
+import { mcpRegistryCacheKey } from "../../lib/mcp-registry";
+import type { TestClient } from "../../testing";
+import {
+  assertNoGlobalFetch,
+  auditRows,
+  type ConnectorsStack,
+  type Json,
+  join,
+  ok,
+  type Res,
+  registerConnector,
+  startConnectorsStack,
+} from "../../testing-connectors";
+
+/**
+ * 07.26-14 (AGS4-04, AGS4-07; D-25, D-26, D-34, D-61): `ocw_connector_find`, the cell route `POST
+ * /agent-channel/v1/connectors/find` and the person's `POST /api/v1/connectors/find`. A bot asked "connect Holded" looks
+ * in the organization's catalog first (the asker's state, the unchanged Connect card), then the public MCP registry
+ * (the in-process fake, reached only through the egress guard, cached in Redis), then OCW's curated directory, then the
+ * asker's keychain; the model gets trusted fields only, and one platform-owned `connector_offer` card puts the vendor's
+ * "Checked by OCW" server first. Real PostgreSQL + Redis.
+ *
+ * Cast (organization A): Sam = `s.victor` (admin: `mcp.manage`, `bot.configure`); Ana and Mia are standard members;
+ * Nova is Ana's personal agent; Finanzas is a team bot Sam creates. Leo = `s.eve` (organization B).
+ */
+
+const CELL_TOKEN = "ocw-test-cell-token-connector-find-0123456789abcdef";
+const TOOL = BUILTIN_TOOLS.connectorFind;
+
+let s: ConnectorsStack;
+let registry: FakeMcpRegistryHandler;
+let registryServer: Server;
+let ana: TestClient;
+let anaId = "";
+let mia: TestClient;
+let miaId = "";
+let novaId = "";
+let novaDm = "";
+let finanzasId = "";
+let samFinanzasDm = "";
+let financeChannel = "";
+
+async function cell(path: string, body: unknown): Promise<Res> {
+  const res = await fetch(`${s.stack.baseUrl}/agent-channel/v1${path}`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${CELL_TOKEN}`, "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const text = await res.text();
+  return { status: res.status, body: text ? (JSON.parse(text) as Json) : null };
+}
+
+/** `who` writes in `conversationId` (mentioning `agentId` when asked); `agentId`'s one delivered turn, with the tool. */
+async function turnOf(
+  who: TestClient,
+  conversationId: string,
+  agentId: string,
+  opts: { mention?: boolean; text?: string } = {},
+): Promise<Json> {
+  await s.su.query("delete from app.agent_usage_daily");
+  const msg = await ok(
+    who.request("POST", `/api/v1/conversations/${conversationId}/messages`, {
+      body: opts.text ?? `connect Holded ${randomUUID().slice(0, 6)}`,
+      ...(opts.mention ? { mentions: [{ kind: "agent", id: agentId }] } : {}),
+    }),
+  );
+  const rows = (
+    await s.su.query(
+      "select payload from app.stream_events where stream_id = $1 and type = 'agent.mention.v1' and payload->'message'->>'id' = $2 and payload->'agent'->>'id' = $3",
+      [`cell:${s.orgA}`, msg.id, agentId],
+    )
+  ).rows;
+  expect(rows, `one delivered turn of ${agentId}`).toHaveLength(1);
+  const ev = rows[0].payload as Json;
+  // Puts the tool on the stored turn (a no-op once the turn was offered it).
+  await s.su.query(
+    "update app.agent_turns set tools = array_append(tools, $2) where event_id = $1 and not ($2 = any(tools))",
+    [ev.eventId, TOOL],
+  );
+  return ev;
+}
+
+const find = (ev: Json, query = "Holded") =>
+  cell("/connectors/find", { eventId: ev.eventId, agentId: ev.agent.id, query });
+
+async function findOk(ev: Json, query = "Holded"): Promise<Json> {
+  const res = await find(ev, query);
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+  expect(res.body?.ok, JSON.stringify(res.body)).toBe(true);
+  return res.body?.result as Json;
+}
+
+const refusalOf = (code: ConnectorFindRefusal) => ({
+  ok: false,
+  code,
+  sentence: CONNECTOR_FIND_SENTENCES[code],
+});
+
+/** The platform cards a bot posted in `conversationId` (any thread), oldest first. */
+const cardsIn = async (conversationId: string, kind?: string) =>
+  (
+    await s.su.query(
+      `select c.message_id, c.kind, c.title, c.fields, c.platform_owned, c.status, c.status_label, m.body, m.thread_id
+         from app.message_cards c join app.messages m on m.id = c.message_id
+        where (m.conversation_id = $1 or m.conversation_id in (select id from app.conversations where parent_conversation_id = $1))
+          ${kind ? "and c.kind = $2" : ""}
+        order by m.created_at`,
+      kind ? [conversationId, kind] : [conversationId],
+    )
+  ).rows as Json[];
+
+const toolCalls = async (eventId: string) =>
+  (
+    await s.su.query(
+      "select decision, reason, status from app.agent_tool_calls where event_id = $1 and tool = $2 order by created_at",
+      [eventId, TOOL],
+    )
+  ).rows as Json[];
+
+const readCard = (who: TestClient, messageId: string) => who.request("GET", `/api/v1/cards/${messageId}`);
+
+beforeAll(async () => {
+  registry = createFakeMcpRegistry();
+  registryServer = createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://fake-mcp");
+    if (!registry(req, res, url)) {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+  await new Promise<void>((resolve) => registryServer.listen(0, "127.0.0.1", resolve));
+  const port = (registryServer.address() as AddressInfo).port;
+  try {
+    s = await startConnectorsStack({
+      env: { OCW_CELL_TOKEN: CELL_TOKEN, OCW_MCP_REGISTRY_URL: `http://fake-mcp:${port}/registry` },
+    });
+  } catch (err) {
+    registryServer.close();
+    throw err;
+  }
+  [ana, anaId] = await join(s, "ana@example.test", "Ana Ruiz");
+  [mia, miaId] = await join(s, "mia@example.test", "Mia Sol");
+  const nova = await ok(ana.request("POST", "/api/v1/agents/personal", { name: "Nova" }));
+  novaId = nova.agent.id as string;
+  novaDm = nova.dmId as string;
+  finanzasId = (
+    await ok(
+      s.victor.request("POST", "/api/v1/agents", {
+        name: "Finanzas",
+        username: "finanzas",
+        instructions: "You are Finanzas.",
+        modelProvider: "mock",
+        modelId: "mock-1",
+      }),
+    )
+  ).id as string;
+  await s.su.query("update app.agents set status = 'ready' where id = any($1)", [[novaId, finanzasId]]);
+  samFinanzasDm = (
+    await ok(s.victor.request("POST", "/api/v1/dms", { participants: [{ kind: "agent", id: finanzasId }] }))
+  ).id as string;
+  financeChannel = (
+    await ok(s.victor.request("POST", "/api/v1/channels", { name: "finance", visibility: "private" }))
+  ).id as string;
+  for (const member of [
+    { kind: "agent", id: finanzasId },
+    { kind: "user", id: anaId },
+    { kind: "user", id: miaId },
+  ]) {
+    await ok(s.victor.request("POST", `/api/v1/channels/${financeChannel}/members`, member));
+  }
+}, 240_000);
+
+afterEach(() => {
+  assertNoGlobalFetch(s);
+});
+
+afterAll(async () => {
+  try {
+    await s?.stop();
+  } finally {
+    registryServer?.closeAllConnections();
+    await new Promise<void>((resolve) =>
+      registryServer ? registryServer.close(() => resolve()) : resolve(),
+    );
+  }
+});
+
+// ---------------------------------------------------------------- Task 1 (tracer)
+
+describe("tracer: Ana asks Nova for Holded and gets one offer card with the vendor's server first", () => {
+  let ev: Json;
+  let result: Json;
+
+  it("catalog empty: the registry's lookalikes and the directory's Holded, merged by URL, at most 5 per group; one platform-owned connector_offer card, propose, the Checked by OCW candidate first and selected", async () => {
+    registry.control({ reset: true });
+    ev = await turnOf(ana, novaDm, novaId);
+    result = await findOk(ev);
+
+    expect(result.catalog).toEqual([]);
+    expect(result.registryState).toBe("ok");
+    expect(result.card).toBe("offer");
+    for (const group of ["catalog", "directory", "registry", "keys"]) {
+      expect((result[group] as Json[]).length).toBeLessThanOrEqual(CONNECTOR_FIND_LIMITS.perGroup);
+    }
+    expect(result.directory).toContainEqual({
+      name: "Holded",
+      host: "mcp.holded.com",
+      auth: "oauth",
+      state: "not_in_catalog",
+      checked: true,
+    });
+    // The vendor's own registry record (same normalised URL) merged into the directory entry: not listed twice.
+    expect((result.registry as Json[]).map((r) => r.name).sort()).toEqual([...HOLDED_LOOKALIKE_NAMES].sort());
+    for (const r of result.registry as Json[]) {
+      expect(Object.keys(r).sort()).toEqual(["auth", "checked", "host", "name", "state"]);
+      expect(r).toMatchObject({ checked: false, state: "not_in_catalog", auth: "unknown" });
+      expect(r.host).not.toBe("mcp.holded.com");
+    }
+    expect(JSON.stringify(result)).not.toContain(HOSTILE_DESCRIPTION);
+    expect(JSON.stringify(result)).not.toContain("official bridge");
+
+    const cards = await cardsIn(novaDm, "connector_offer");
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({
+      platform_owned: true,
+      title: "Holded isn't connected yet",
+      status: "info",
+      status_label: "Not set up",
+    });
+    expect(cards[0]?.body).not.toContain(HOSTILE_DESCRIPTION);
+
+    const card = await ok(readCard(ana, cards[0]?.message_id));
+    const offer = card.connectorOffer as Json;
+    expect(offer).toMatchObject({
+      serviceName: "Holded",
+      variant: "propose",
+      selectedIndex: 0,
+      state: "ready",
+      askerName: "Ana Ruiz",
+    });
+    expect(offer.candidates[0]).toMatchObject({
+      source: "directory",
+      name: "Holded",
+      host: "mcp.holded.com",
+      auth: "oauth",
+      checked: true,
+    });
+    const rest = (offer.candidates as Json[]).slice(1);
+    expect(rest.length).toBeGreaterThan(0);
+    expect(rest.length).toBeLessThanOrEqual(CONNECTOR_FIND_LIMITS.perGroup);
+    for (const c of rest) expect(c).toMatchObject({ source: "registry", checked: false });
+    expect((offer.candidates as Json[]).filter((c) => c.host === "mcp.holded.com")).toHaveLength(1);
+    // The publisher's text reaches the card only as plain text, at most 100 characters.
+    for (const c of offer.candidates as Json[]) {
+      if (c.description !== null) expect((c.description as string).length).toBeLessThanOrEqual(100);
+    }
+
+    expect(await toolCalls(ev.eventId)).toEqual([{ decision: "allowed", reason: null, status: "ok" }]);
+  });
+
+  it("Redis holds one mcp-registry:v1:<sha256> key; the same find again makes no new registry request and posts no second card", async () => {
+    const redis = s.stack.built.core.bus.pub;
+    const keys = await redis.keys("mcp-registry:v1:*");
+    expect(keys).toEqual([mcpRegistryCacheKey("Holded")]);
+    const hits = registry.state().hits;
+    expect(hits).toBe(1);
+    const again = await findOk(ev);
+    expect(again).toEqual(result);
+    expect(registry.state().hits).toBe(hits);
+    expect(await cardsIn(novaDm, "connector_offer")).toHaveLength(1);
+  });
+
+  it("the find never taints the turn, and a find on a turn already tainted is still allowed", async () => {
+    const tainted = async (eventId: string) =>
+      (await s.su.query("select tainted from app.agent_turns where event_id = $1", [eventId])).rows[0]
+        ?.tainted as boolean;
+    expect(await tainted(ev.eventId)).toBe(false);
+    const other = await turnOf(ana, novaDm, novaId);
+    await s.su.query("update app.agent_turns set tainted = true where event_id = $1", [other.eventId]);
+    await findOk(other);
+    expect(await tainted(other.eventId)).toBe(true);
+    expect((await toolCalls(other.eventId)).map((c) => c.decision)).toEqual(["allowed"]);
+  });
+});
+
+describe("variants and the catalog", () => {
+  it("admin variant: Sam asks Finanzas in his DM → the offer card's variant is add", async () => {
+    const ev = await turnOf(s.victor, samFinanzasDm, finanzasId);
+    await findOk(ev);
+    const cards = await cardsIn(samFinanzasDm, "connector_offer");
+    expect(cards).toHaveLength(1);
+    const card = await ok(readCard(s.victor, cards[0]?.message_id));
+    expect(card.connectorOffer).toMatchObject({ variant: "add", selectedIndex: 0, state: "ready" });
+  });
+
+  it("too short: `xx` never asks the registry (state too_short) and posts no card", async () => {
+    registry.control({ reset: true });
+    const ev = await turnOf(ana, novaDm, novaId);
+    const before = (await cardsIn(novaDm)).length;
+    const result = await findOk(ev, "xx");
+    expect(result.registryState).toBe("too_short");
+    expect(result.registry).toEqual([]);
+    expect(result.card).toBeUndefined();
+    expect(registry.state().hits).toBe(0);
+    expect((await cardsIn(novaDm)).length).toBe(before);
+  });
+
+  it("catalog first: a per-member Holded in the catalog is listed with Ana's state not_connected, the Connect card is posted and no offer card", async () => {
+    const server = await registerConnector(s, { name: "Holded" });
+    try {
+      const ev = await turnOf(ana, novaDm, novaId);
+      const offersBefore = (await cardsIn(novaDm, "connector_offer")).length;
+      const result = await findOk(ev);
+      expect(result.catalog).toEqual([
+        { name: "Holded", host: "fake-mcp", auth: "oauth", state: "not_connected", checked: true },
+      ]);
+      expect(result.card).toBe("connect");
+      expect((await cardsIn(novaDm, "connector_offer")).length).toBe(offersBefore);
+      const connect = (await cardsIn(novaDm, "generic")).filter(
+        (c) => c.title === "Connect your Holded account",
+      );
+      expect(connect).toHaveLength(1);
+      const keyed = (
+        await s.su.query("select client_message_id from app.messages where id = $1", [connect[0]?.message_id])
+      ).rows[0] as Json;
+      expect(keyed.client_message_id).toBe(`card:connect:${ev.eventId}:${server.id}`);
+
+      // Leo (organization B) never sees Acme's catalog: his own find lists nothing of it.
+      const leo = await ok(s.eve.request("POST", "/api/v1/connectors/find", { query: "Holded" }));
+      expect(leo.result.catalog).toEqual([]);
+      expect(JSON.stringify(leo)).not.toContain(server.id);
+    } finally {
+      // The later tests need an empty catalog again.
+      const removed = await s.victor.request("DELETE", `/api/v1/mcp-servers/${server.id}`);
+      expect([200, 204]).toContain(removed.status);
+    }
+  });
+});
+
+describe("per viewer (D-34, T-0726-14-I)", () => {
+  let messageId = "";
+
+  it("in a channel Ana and Mia read, Ana's view is ready with her key; Mia's is read_only without a key; Leo gets 404", async () => {
+    const key = await ok(
+      ana.request("POST", "/api/v1/keychain", {
+        scope: "personal",
+        kind: "api_key",
+        name: "Holded API",
+        value: `kc-canary-${randomUUID()}`,
+        allowedHosts: ["api.holded.com"],
+      }),
+      201,
+    );
+    const ev = await turnOf(ana, financeChannel, finanzasId, {
+      mention: true,
+      text: "@finanzas connect Holded for us",
+    });
+    const result = await findOk(ev);
+    // The asker's key whose allowed host is the directory's REST host is named, with whether this bot may use it.
+    expect(result.keys).toEqual([
+      { name: "Holded API", host: "api.holded.com", auth: "key", state: "key_not_usable", checked: true },
+    ]);
+    const cards = await cardsIn(financeChannel, "connector_offer");
+    expect(cards).toHaveLength(1);
+    messageId = cards[0]?.message_id as string;
+    // The key's label never reaches the stored card.
+    expect(JSON.stringify(cards[0]?.fields)).not.toContain('Holded API"');
+    expect(JSON.stringify(cards[0]?.fields)).not.toContain(key.id);
+
+    const forAna = (await ok(readCard(ana, messageId))).connectorOffer as Json;
+    expect(forAna).toMatchObject({
+      variant: "propose",
+      state: "ready",
+      key: { label: "Holded API", botAllowed: false },
+    });
+    const forMia = (await ok(readCard(mia, messageId))).connectorOffer as Json;
+    expect(forMia).toMatchObject({ variant: "propose", state: "read_only", askerName: "Ana Ruiz" });
+    expect(forMia).not.toHaveProperty("key");
+    expect(forMia.candidates).toEqual(forAna.candidates);
+
+    const leo = await readCard(s.eve, messageId);
+    expect(leo.status).toBe(404);
+  });
+});
+
+describe("caps (D-25, T-0726-14-D)", () => {
+  it("five finds in one turn answer ok; the sixth answers find_turn_limit and is a denied row", async () => {
+    const ev = await turnOf(ana, novaDm, novaId);
+    for (let i = 0; i < CONNECTOR_FIND_LIMITS.perTurn; i++) await findOk(ev);
+    const res = await find(ev);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual(refusalOf("find_turn_limit"));
+    expect((await toolCalls(ev.eventId)).at(-1)).toMatchObject({
+      decision: "denied",
+      reason: "find_turn_limit",
+    });
+  });
+
+  it("with 50 allowed finds of Finanzas in the last 24 hours the next one answers find_daily_limit", async () => {
+    const seed = (
+      await s.su.query(
+        "select id from app.agent_tool_calls where agent_id = $1 and tool = $2 and decision = 'allowed' limit 1",
+        [finanzasId, TOOL],
+      )
+    ).rows[0] as Json;
+    expect(seed).toBeDefined();
+    const have = Number(
+      (
+        await s.su.query(
+          "select count(*)::int as n from app.agent_tool_calls where agent_id = $1 and tool = $2 and decision = 'allowed'",
+          [finanzasId, TOOL],
+        )
+      ).rows[0].n,
+    );
+    await s.su.query(
+      `insert into app.agent_tool_calls (organization_id, event_id, agent_id, user_id, tool, source_kind, decision)
+       select organization_id, event_id, agent_id, user_id, tool, source_kind, decision
+         from app.agent_tool_calls, generate_series(1, $2::int) where id = $1`,
+      [seed.id, CONNECTOR_FIND_LIMITS.perDay - have],
+    );
+    try {
+      const ev = await turnOf(s.victor, samFinanzasDm, finanzasId);
+      const res = await find(ev);
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual(refusalOf("find_daily_limit"));
+      expect(await toolCalls(ev.eventId)).toEqual([
+        { decision: "denied", reason: "find_daily_limit", status: null },
+      ]);
+    } finally {
+      await s.su.query(
+        "delete from app.agent_tool_calls where agent_id = $1 and tool = $2 and status is null and decision = 'allowed'",
+        [finanzasId, TOOL],
+      );
+    }
+  });
+
+  it("refusals before any turn: an unknown event and another agent's id answer not_in_turn", async () => {
+    const ev = await turnOf(ana, novaDm, novaId);
+    expect(
+      (await cell("/connectors/find", { eventId: randomUUID(), agentId: novaId, query: "Holded" })).body,
+    ).toEqual(refusalOf("not_in_turn"));
+    expect(
+      (await cell("/connectors/find", { eventId: ev.eventId, agentId: finanzasId, query: "Holded" })).body,
+    ).toEqual(refusalOf("not_in_turn"));
+  });
+
+  it("a turn without the tool answers not_offered", async () => {
+    const ev = await turnOf(ana, novaDm, novaId);
+    await s.su.query("update app.agent_turns set tools = array_remove(tools, $2) where event_id = $1", [
+      ev.eventId,
+      TOOL,
+    ]);
+    expect((await find(ev)).body).toEqual(refusalOf("not_offered"));
+  });
+});
+
+describe("the person's route (R10)", () => {
+  it("Ana's POST /api/v1/connectors/find answers the person response, directory first, with no card posted", async () => {
+    const before = (await cardsIn(novaDm)).length;
+    const res = await ok(ana.request("POST", "/api/v1/connectors/find", { query: "Holded" }));
+    expect(res.query).toBe("Holded");
+    expect(res.result.registryState).toBe("ok");
+    expect(res.offer).toMatchObject({ serviceName: "Holded", variant: "propose", selectedIndex: 0 });
+    expect(res.offer.candidates[0]).toMatchObject({
+      source: "directory",
+      host: "mcp.holded.com",
+      checked: true,
+    });
+    expect(res.result.keys).toEqual([
+      { name: "Holded API", host: "api.holded.com", auth: "key", state: "key_not_usable", checked: true },
+    ]);
+    expect(JSON.stringify(res.result)).not.toContain(HOSTILE_DESCRIPTION);
+    expect((await cardsIn(novaDm)).length).toBe(before);
+  });
+
+  it("a member denied connector.connect gets 403", async () => {
+    const [noor, noorId] = await join(s, "noor@example.test", "Noor Haddad");
+    await s.su.query(
+      "insert into app.permission_rules (organization_id, scope_unit_id, subject_kind, subject_id, permission, effect) values ($1, null, 'user', $2, 'connector.connect', 'deny')",
+      [s.orgA, noorId],
+    );
+    const res = await noor.request("POST", "/api/v1/connectors/find", { query: "Holded" });
+    expect(res.status).toBe(403);
+  });
+
+  it("the authz registry declares both routes", () => {
+    expect(s.stack.built.authz.routes.get("POST /agent-channel/v1/connectors/find")).toBe("cell");
+    expect(s.stack.built.authz.routes.get("POST /api/v1/connectors/find")).toBe("user");
+  });
+});
+
+describe("ids and counts only (D-26)", () => {
+  it("no audit row and no captured log line carries the registry's text or the query", async () => {
+    const rows = await auditRows(s, s.orgA, ["bot.tool_call", "bot.tool_call.completed"]);
+    const finds = rows.filter((r) => r.resource_id === TOOL);
+    expect(finds.length).toBeGreaterThan(0);
+    const raw = JSON.stringify(finds);
+    expect(raw).not.toContain(HOSTILE_DESCRIPTION);
+    expect(raw.toLowerCase()).not.toContain("holded");
+    const logs = s.logs.join("\n");
+    expect(logs).not.toContain(HOSTILE_DESCRIPTION);
+    expect(logs).not.toContain("official bridge");
+    // The query ("Holded") and every service name stay out of the API's log lines.
+    expect(logs.toLowerCase()).not.toContain("holded");
+  });
+});

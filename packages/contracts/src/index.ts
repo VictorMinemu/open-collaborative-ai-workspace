@@ -19,6 +19,7 @@ export * from "./bot-tasks";
 export * from "./bot-work-zone";
 export * from "./chat";
 export * from "./common";
+export * from "./connector-directory";
 export * from "./connectors";
 export * from "./conversation-kinds";
 export * from "./device";

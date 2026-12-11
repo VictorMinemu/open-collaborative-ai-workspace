@@ -18,7 +18,7 @@ import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "./
  * Phase 07.26-07 (D-34, D-36, D-37, D-45, D-57; outline § 3.7): every API seam later plans of the phase fill exists in its
  * final file with its final signature, is called exactly once at boot, and serves nothing yet. The API boots on real
  * PostgreSQL + Redis, its existing routes answer as before, the new routes are 404, the `assistant-import` module is
- * mounted and answers no review, and the card view registry starts empty.
+ * mounted and answers no review, and the card view registry holds only the kinds a later plan already filled.
  *
  * `vi.mock` only spies on the registrar modules: every exported `register*` keeps its real (empty) implementation.
  */
@@ -171,16 +171,11 @@ describe("07.26 bootstrap seams (07.26-07)", () => {
 
   it("the new routes are not served yet", async () => {
     const eventId = randomUUID();
-    const agentId = randomUUID();
-    // 07.26-12 serves /skills/read (skills.int.test.ts proves it).
-    for (const path of ["/connectors/find"]) {
-      expect((await cell(path, { eventId, agentId })).status, path).toBe(404);
-    }
-    // 07.26-10 filled `/profile/propose`: served now, an unknown turn is its 404.
+    // 07.26-12 serves /skills/read and 07.26-14 the connector find (cell and person routes); their own int tests
+    // cover them. 07.26-10 filled `/profile/propose`: served now, an unknown turn is its 404.
     const proposed = await cell("/profile/propose", { eventId, sections: { goals: "Ship it." } });
     expect(proposed.status).toBe(404);
     expect((proposed.body?.error as { code?: string } | undefined)?.code).toBe("unknown_turn");
-    expect((await member.request("POST", "/api/v1/connectors/find", { query: "github" })).status).toBe(404);
     expect((await member.request("GET", `/api/v1/agents/${randomUUID()}/onboarding`)).status).toBe(404);
   });
 
@@ -192,8 +187,9 @@ describe("07.26 bootstrap seams (07.26-07)", () => {
     expect(review).toBeNull();
   });
 
-  it("the card view registry holds only the kinds filled so far (07.26-10: profile)", () => {
-    expect([...stack.built.core.chatAgent.cardViews().keys()]).toEqual(["profile"]);
+  it("the card view registry holds only the kinds whose plans filled them", () => {
+    // 07.26-10 registered `profile`, 07.26-14 `connector_offer`; `connector_setup` stays empty until its plan.
+    expect([...stack.built.core.chatAgent.cardViews().keys()].sort()).toEqual(["connector_offer", "profile"]);
     expect(stack.built.memory.profile).toBeDefined();
   });
 });
