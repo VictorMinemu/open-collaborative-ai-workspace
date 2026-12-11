@@ -1,0 +1,31 @@
+# Optional separate origin for HTML previews (Phase 07.25, D-15, D-35; docs/INSTALL.md › "A separate origin for HTML
+# previews (optional)"). Not loaded by default: the default install previews HTML on its own domain.
+#
+# To use it:
+#  1. Point a DNS name at the server that is not the app's own, e.g. preview.example.com (best on a domain of its own:
+#     a subdomain separates the origin, a separate domain also separates the site).
+#  2. Paste this block at the end of infra/caddy/Caddyfile and replace {$OCW_FILE_PREVIEW_HOST} with that name. Caddy
+#     gets its certificate the same way as the main site (the tls snippet below).
+#  3. Set OCW_FILE_PREVIEW_ORIGIN=https://preview.example.com in .env (the same origin, exactly), then run
+#     `docker compose up -d --wait && docker compose restart caddy` (the api and web pick up the value, Caddy the block).
+#
+# The host forwards exactly one route: GET /api/v1/files/preview (the token travels in the query string). The matcher
+# is the exact path, never `preview*`, so /api/v1/files/preview-token (the token mint, which needs a session) and every
+# other route stay unreachable here. The API refuses every other route on this host too (apps/api/src/lib/preview-host.ts),
+# and stops serving the preview route on the app's own hosts once OCW_FILE_PREVIEW_ORIGIN is set.
+{$OCW_FILE_PREVIEW_HOST} {
+	import tls-{$OCW_PROXY_TLS:auto}
+
+	@preview {
+		method GET
+		path /api/v1/files/preview
+	}
+	handle @preview {
+		reverse_proxy api:4000
+	}
+
+	# Everything else, the token mint, /health and every session route included.
+	handle {
+		respond 404
+	}
+}
