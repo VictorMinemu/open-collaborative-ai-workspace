@@ -38,6 +38,7 @@ const h = vi.hoisted(() => ({
   mcpDialog: null as Record<string, unknown> | null,
   vaultDialog: null as Record<string, unknown> | null,
   proposeDialog: null as Record<string, unknown> | null,
+  setupSheet: null as Record<string, unknown> | null,
 }));
 
 const record = (props: Recorded) => {
@@ -99,6 +100,12 @@ vi.mock("@/components/mcp/mcp-server-dialog", () => ({
 vi.mock("@/components/connectors/propose-connector-dialog", () => ({
   ProposeConnectorDialog: (props: Recorded) => {
     h.proposeDialog = props;
+    return null;
+  },
+}));
+vi.mock("@/components/connectors/connector-setup-sheet", () => ({
+  ConnectorSetupSheet: (props: Recorded) => {
+    h.setupSheet = props;
     return null;
   },
 }));
@@ -579,8 +586,10 @@ describe("connector setup card (D-33, UI-SPEC § 6.7)", () => {
     expect(text(denied)).toContain("Only people who manage Finanzas can set this up.");
   });
 
-  it("Set up opens the sheet", () => {
+  it("Set up opens the G3 sheet for the card's bot and server", () => {
     renderSetup(setup());
+    // Closed until pressed: the sheet is mounted with no server.
+    expect(h.setupSheet).toMatchObject({ agentId: FINANZAS, serverId: null, serverName: "Holded" });
     (control("connector-setup-open").onClick as () => void)();
     expect(h.sets).toContain(true);
   });

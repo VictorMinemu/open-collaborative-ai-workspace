@@ -6,10 +6,13 @@ import {
   type ToolGrant,
   TURN_CATALOG_TOOLS_MAX,
 } from "@ocw/contracts";
-import { ArrowUpRight, Lock, Plug, Puzzle, Wrench } from "lucide-react";
+import { ArrowUpRight, Lock, Plug, Puzzle, Settings2, Wrench } from "lucide-react";
 import Link from "next/link";
+import { useState } from "react";
 import { toast } from "sonner";
+import { ConnectorSetupSheet } from "@/components/connectors/connector-setup-sheet";
 import { SideEffectBadge } from "@/components/mcp/mcp-tools-list";
+import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { errorMessage } from "@/lib/api";
 import { useUpdateBotCapabilities } from "@/lib/capability-queries";
@@ -71,11 +74,221 @@ function BulkButton({
   );
 }
 
+/** One source's tools in the bot's Tools (an MCP server or a marketplace plugin). */
+export interface ToolSourceGroup {
+  key: string;
+  kind: CatalogTool["sourceKind"];
+  sourceId: string;
+  name: string;
+  tools: CatalogTool[];
+}
+
+/** The bot's tools grouped by source, in the order the API lists them. */
+export function toolGroupsOf(view: Pick<BotCapabilityView, "tools">): ToolSourceGroup[] {
+  const groups: ToolSourceGroup[] = [];
+  for (const t of view.tools) {
+    const key = `${t.sourceKind}:${t.sourceId}`;
+    let g = groups.find((x) => x.key === key);
+    if (!g) {
+      g = { key, kind: t.sourceKind, sourceId: t.sourceId, name: t.sourceName, tools: [] };
+      groups.push(g);
+    }
+    g.tools.push(t);
+  }
+  return groups;
+}
+
+/**
+ * One source's block (07.26-20, extracted from `ToolsSection` with no markup change): the header with Details (MCP
+ * sources, 07.26 CD-8) and Manage, the bulk row, the source's reason and one switch per tool. It saves the bot's full
+ * grant set through the same capabilities PATCH; the G3 sheet renders it for its one server, with `toolExtras` for the
+ * destructive and approval chips and its own failure toast.
+ */
+export function ToolSourceBlock({
+  view,
+  group: g,
+  readOnly,
+  onDetails,
+  toolExtras,
+  onSaveError,
+}: {
+  view: BotCapabilityView;
+  group: ToolSourceGroup;
+  readOnly: boolean;
+  /** Opens the G3 sheet for this MCP server; no Details button without it. */
+  onDetails?: ((serverId: string) => void) | undefined;
+  /** More badges after a tool's effect badge. */
+  toolExtras?: ((tool: CatalogTool) => React.ReactNode) | undefined;
+  /** A failed save; the default toast names the bot's tools. */
+  onSaveError?: ((err: unknown) => void) | undefined;
+}) {
+  const update = useUpdateBotCapabilities(view.agentId);
+  const canMcp = useCan("mcp.manage");
+  const canPlugins = useCan("plugin.manage");
+
+  function save(tools: ToolGrant[]) {
+    update.mutate(
+      { tools },
+      {
+        onError: (err) =>
+          onSaveError
+            ? onSaveError(err)
+            : toast.error("Could not change the bot's tools", { description: errorMessage(err) }),
+      },
+    );
+  }
+
+  function toggle(tool: CatalogTool, on: boolean) {
+    const others = view.tools.filter((t) => t.granted && keyOf(t) !== keyOf(tool)).map(grantOf);
+    save(on ? [...others, grantOf(tool)] : others);
+  }
+
+  function setSource(sourceTools: CatalogTool[], mode: BulkMode) {
+    save(bulkGrants(view.tools, sourceTools, mode));
+  }
+
+  const Icon = g.kind === "mcp" ? Plug : Puzzle;
+  // One reason for the whole source (e.g. off for personal bots) reads once, above its tools.
+  const first = g.tools[0]?.reason ?? null;
+  const sourceReason =
+    first && first !== "dangerous" && g.tools.every((t) => t.reason === first && !t.granted) ? first : null;
+  const manageHref =
+    g.kind === "mcp"
+      ? canMcp
+        ? "/settings/mcp-servers"
+        : null
+      : canPlugins
+        ? "/settings/marketplace"
+        : null;
+  return (
+    <div className="overflow-hidden rounded-lg border bg-card" data-testid="tool-source" data-source={g.name}>
+      <div className="flex items-center gap-2.5 border-b bg-muted/30 px-3 py-2">
+        <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+        <span className="min-w-0 flex-1 truncate font-medium text-[13px]">{g.name}</span>
+        <span className="shrink-0 text-[11px] text-muted-foreground">
+          {g.kind === "mcp" ? "MCP server" : "Plugin"}
+        </span>
+        {g.kind === "mcp" && onDetails ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => onDetails(g.sourceId)}
+            aria-label={`Details for ${g.name}`}
+            data-testid="tool-source-details"
+            className="-my-1 h-7 shrink-0 gap-1 px-2 text-[11px] max-lg:h-11"
+          >
+            <Settings2 aria-hidden />
+            Details
+          </Button>
+        ) : null}
+        {manageHref ? (
+          <Link
+            href={manageHref}
+            className="inline-flex shrink-0 items-center gap-0.5 text-[11px] text-primary hover:underline"
+          >
+            Manage <ArrowUpRight className="size-3" aria-hidden />
+          </Link>
+        ) : null}
+      </div>
+      {!readOnly && !sourceReason && g.tools.length > 1 ? (
+        <fieldset
+          className="flex flex-wrap items-center gap-x-1 gap-y-1 border-b px-3 py-1.5 text-xs"
+          data-testid="tool-source-bulk"
+          disabled={update.isPending}
+        >
+          <legend className="sr-only">Turn on several {g.name} tools at once</legend>
+          <span className="mr-1 text-muted-foreground">Turn on:</span>
+          <BulkButton onClick={() => setSource(g.tools, "read")} testId="tools-bulk-read">
+            Read-only tools
+          </BulkButton>
+          <BulkButton onClick={() => setSource(g.tools, "all")} testId="tools-bulk-all">
+            All, including changes
+          </BulkButton>
+          <span className="mx-1 text-muted-foreground" aria-hidden>
+            ·
+          </span>
+          <BulkButton onClick={() => setSource(g.tools, "none")} testId="tools-bulk-none">
+            Turn all off
+          </BulkButton>
+        </fieldset>
+      ) : null}
+      {sourceReason ? (
+        <p
+          className="flex items-start gap-1.5 border-b bg-warning/8 px-3 py-2 text-foreground/85 text-xs leading-snug"
+          data-testid="tool-source-reason"
+        >
+          <Lock className="mt-px size-3 shrink-0 text-warning" aria-hidden />
+          {reasonText(sourceReason)}
+        </p>
+      ) : null}
+      <ul className="divide-y">
+        {g.tools.map((t) => {
+          const name = shortToolName(t);
+          const blocked = t.reason !== null && !t.granted;
+          const id = `tool-${view.agentId}-${t.sourceId}-${t.tool}`;
+          return (
+            <li
+              key={t.tool}
+              className="flex items-start gap-3 px-3 py-2.5"
+              data-testid="tool-row"
+              data-tool={t.tool}
+            >
+              {/* A blocked tool reads quieter through its name only: dimming the whole row put its badge and
+                  description under AA contrast (axe, 07.5-15 full gate). The lock line and the disabled switch
+                  say why. */}
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <label
+                    htmlFor={id}
+                    className={cn("font-medium font-mono text-[13px]", blocked && "text-muted-foreground")}
+                  >
+                    {name}
+                  </label>
+                  <SideEffectBadge sideEffecting={t.sideEffecting} />
+                  {toolExtras?.(t)}
+                </div>
+                {t.title || t.description ? (
+                  <p className="mt-0.5 line-clamp-2 text-muted-foreground text-xs leading-snug">
+                    {t.description ?? t.title}
+                  </p>
+                ) : null}
+                {t.reason && !sourceReason ? (
+                  <span
+                    className="mt-1.5 inline-flex max-w-full items-start gap-1.5 rounded-md bg-warning/12 px-2 py-1 text-foreground/85 text-xs leading-snug"
+                    data-testid="tool-reason"
+                  >
+                    <Lock className="mt-px size-3 shrink-0 text-warning" aria-hidden />
+                    <span>
+                      {t.granted ? "On, but unavailable: " : ""}
+                      {reasonText(t.reason)}
+                    </span>
+                  </span>
+                ) : null}
+              </div>
+              <Switch
+                id={id}
+                checked={t.granted}
+                onCheckedChange={(v) => toggle(t, v)}
+                disabled={readOnly || blocked || update.isPending}
+                aria-label={`Enable ${name}`}
+                data-testid="tool-switch"
+                className="mt-0.5"
+              />
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
 /**
  * Per-bot tools from MCP servers and marketplace plugins (BOT-10, D-06): one switch per tool, grouped by
  * source. The API decides availability: a tool with a `reason` is disabled and explained (never hidden), and a
  * granted tool that lost its source stays visible so it can be switched off. Saving sends the full grant set.
  * `readOnly` forces every switch off for everyone (the agent page, 07.2-14); `title` names the section there.
+ * Details on an MCP source opens the G3 sheet (07.26 D-32, CD-8) stacked above the bot's settings (U-21).
  */
 export function ToolsSection({
   view,
@@ -90,40 +303,9 @@ export function ToolsSection({
   headingLevel?: 2 | 3 | 4;
 }) {
   const Heading = `h${headingLevel}` as const;
-  const update = useUpdateBotCapabilities(view.agentId);
-  const canMcp = useCan("mcp.manage");
-  const canPlugins = useCan("plugin.manage");
   const readOnly = forceReadOnly || !view.viewerCan.includes("bot.configure");
-
-  const groups: Array<{ key: string; kind: CatalogTool["sourceKind"]; name: string; tools: CatalogTool[] }> =
-    [];
-  for (const t of view.tools) {
-    const key = `${t.sourceKind}:${t.sourceId}`;
-    let g = groups.find((x) => x.key === key);
-    if (!g) {
-      g = { key, kind: t.sourceKind, name: t.sourceName, tools: [] };
-      groups.push(g);
-    }
-    g.tools.push(t);
-  }
-
-  function save(tools: ToolGrant[]) {
-    update.mutate(
-      { tools },
-      {
-        onError: (err) => toast.error("Could not change the bot's tools", { description: errorMessage(err) }),
-      },
-    );
-  }
-
-  function toggle(tool: CatalogTool, on: boolean) {
-    const others = view.tools.filter((t) => t.granted && keyOf(t) !== keyOf(tool)).map(grantOf);
-    save(on ? [...others, grantOf(tool)] : others);
-  }
-
-  function setSource(sourceTools: CatalogTool[], mode: BulkMode) {
-    save(bulkGrants(view.tools, sourceTools, mode));
-  }
+  const [details, setDetails] = useState<string | null>(null);
+  const groups = toolGroupsOf(view);
 
   return (
     <section className="grid gap-2" data-testid="tools-section" aria-labelledby={`tools-${view.agentId}`}>
@@ -165,138 +347,18 @@ export function ToolsSection({
           No tools yet — an admin can add MCP servers or marketplace plugins.
         </p>
       ) : (
-        groups.map((g) => {
-          const Icon = g.kind === "mcp" ? Plug : Puzzle;
-          // One reason for the whole source (e.g. off for personal bots) reads once, above its tools.
-          const first = g.tools[0]?.reason ?? null;
-          const sourceReason =
-            first && first !== "dangerous" && g.tools.every((t) => t.reason === first && !t.granted)
-              ? first
-              : null;
-          const manageHref =
-            g.kind === "mcp"
-              ? canMcp
-                ? "/settings/mcp-servers"
-                : null
-              : canPlugins
-                ? "/settings/marketplace"
-                : null;
-          return (
-            <div
-              key={g.key}
-              className="overflow-hidden rounded-lg border bg-card"
-              data-testid="tool-source"
-              data-source={g.name}
-            >
-              <div className="flex items-center gap-2.5 border-b bg-muted/30 px-3 py-2">
-                <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                <span className="min-w-0 flex-1 truncate font-medium text-[13px]">{g.name}</span>
-                <span className="shrink-0 text-[11px] text-muted-foreground">
-                  {g.kind === "mcp" ? "MCP server" : "Plugin"}
-                </span>
-                {manageHref ? (
-                  <Link
-                    href={manageHref}
-                    className="inline-flex shrink-0 items-center gap-0.5 text-[11px] text-primary hover:underline"
-                  >
-                    Manage <ArrowUpRight className="size-3" aria-hidden />
-                  </Link>
-                ) : null}
-              </div>
-              {!readOnly && !sourceReason && g.tools.length > 1 ? (
-                <fieldset
-                  className="flex flex-wrap items-center gap-x-1 gap-y-1 border-b px-3 py-1.5 text-xs"
-                  data-testid="tool-source-bulk"
-                  disabled={update.isPending}
-                >
-                  <legend className="sr-only">Turn on several {g.name} tools at once</legend>
-                  <span className="mr-1 text-muted-foreground">Turn on:</span>
-                  <BulkButton onClick={() => setSource(g.tools, "read")} testId="tools-bulk-read">
-                    Read-only tools
-                  </BulkButton>
-                  <BulkButton onClick={() => setSource(g.tools, "all")} testId="tools-bulk-all">
-                    All, including changes
-                  </BulkButton>
-                  <span className="mx-1 text-muted-foreground" aria-hidden>
-                    ·
-                  </span>
-                  <BulkButton onClick={() => setSource(g.tools, "none")} testId="tools-bulk-none">
-                    Turn all off
-                  </BulkButton>
-                </fieldset>
-              ) : null}
-              {sourceReason ? (
-                <p
-                  className="flex items-start gap-1.5 border-b bg-warning/8 px-3 py-2 text-foreground/85 text-xs leading-snug"
-                  data-testid="tool-source-reason"
-                >
-                  <Lock className="mt-px size-3 shrink-0 text-warning" aria-hidden />
-                  {reasonText(sourceReason)}
-                </p>
-              ) : null}
-              <ul className="divide-y">
-                {g.tools.map((t) => {
-                  const name = shortToolName(t);
-                  const blocked = t.reason !== null && !t.granted;
-                  const id = `tool-${view.agentId}-${t.sourceId}-${t.tool}`;
-                  return (
-                    <li
-                      key={t.tool}
-                      className="flex items-start gap-3 px-3 py-2.5"
-                      data-testid="tool-row"
-                      data-tool={t.tool}
-                    >
-                      {/* A blocked tool reads quieter through its name only: dimming the whole row put its badge and
-                          description under AA contrast (axe, 07.5-15 full gate). The lock line and the disabled switch
-                          say why. */}
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                          <label
-                            htmlFor={id}
-                            className={cn(
-                              "font-medium font-mono text-[13px]",
-                              blocked && "text-muted-foreground",
-                            )}
-                          >
-                            {name}
-                          </label>
-                          <SideEffectBadge sideEffecting={t.sideEffecting} />
-                        </div>
-                        {t.title || t.description ? (
-                          <p className="mt-0.5 line-clamp-2 text-muted-foreground text-xs leading-snug">
-                            {t.description ?? t.title}
-                          </p>
-                        ) : null}
-                        {t.reason && !sourceReason ? (
-                          <span
-                            className="mt-1.5 inline-flex max-w-full items-start gap-1.5 rounded-md bg-warning/12 px-2 py-1 text-foreground/85 text-xs leading-snug"
-                            data-testid="tool-reason"
-                          >
-                            <Lock className="mt-px size-3 shrink-0 text-warning" aria-hidden />
-                            <span>
-                              {t.granted ? "On, but unavailable: " : ""}
-                              {reasonText(t.reason)}
-                            </span>
-                          </span>
-                        ) : null}
-                      </div>
-                      <Switch
-                        id={id}
-                        checked={t.granted}
-                        onCheckedChange={(v) => toggle(t, v)}
-                        disabled={readOnly || blocked || update.isPending}
-                        aria-label={`Enable ${name}`}
-                        data-testid="tool-switch"
-                        className="mt-0.5"
-                      />
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          );
-        })
+        groups.map((g) => (
+          <ToolSourceBlock key={g.key} view={view} group={g} readOnly={readOnly} onDetails={setDetails} />
+        ))
       )}
+      <ConnectorSetupSheet
+        agentId={view.agentId}
+        serverId={details}
+        serverName={groups.find((g) => g.kind === "mcp" && g.sourceId === details)?.name ?? ""}
+        onOpenChange={(open) => {
+          if (!open) setDetails(null);
+        }}
+      />
     </section>
   );
 }

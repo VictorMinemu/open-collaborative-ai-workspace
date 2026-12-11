@@ -3,6 +3,7 @@
 import type { AgentCard, AgentCardConnectorSetup, AgentCardStatus } from "@ocw/contracts";
 import { ArrowRight, Globe, Settings2 } from "lucide-react";
 import { useState } from "react";
+import { ConnectorSetupSheet } from "@/components/connectors/connector-setup-sheet";
 import { Button } from "@/components/ui/button";
 
 /**
@@ -44,7 +45,7 @@ export function ConnectorSetupCard({
   const agentName = agent?.name ?? "This agent";
   const tools = `${view.toolCount} ${view.toolCount === 1 ? "tool" : "tools"}`;
   return (
-    <div data-testid="connector-setup" data-state={view.state} data-open={open} className="min-w-0">
+    <div data-testid="connector-setup" data-state={view.state} className="min-w-0">
       <div className="grid min-w-0 gap-2 px-3.5 pb-3.5">
         <p className="break-words text-[13px] text-muted-foreground leading-5">
           {`${agentName} can use ${view.serverName} with each person's own account, or with one fixed account you connect for everyone who talks to it.`}
@@ -78,6 +79,12 @@ export function ConnectorSetupCard({
           </Button>
         </div>
       ) : null}
+      <ConnectorSetupSheet
+        agentId={view.agentId}
+        serverId={open ? view.serverId : null}
+        serverName={view.serverName}
+        onOpenChange={setOpen}
+      />
     </div>
   );
 }
