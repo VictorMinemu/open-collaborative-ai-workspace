@@ -1,7 +1,13 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/channel-core";
 import { type CellSnapshot, POOL_TOKEN_ENV_PREFIX } from "./agent-channel-protocol.js";
 import { type AgentDeleter, createAgentDeleter } from "./agent-delete.js";
-import { type OpenClawPort, TurnRanError, type TurnRun } from "./bridge.js";
+import {
+  MODEL_PATCH_FAILED_REPLY,
+  type OpenClawPort,
+  TerminalTurnError,
+  TurnRanError,
+  type TurnRun,
+} from "./bridge.js";
 import {
   applyCellAccountPool,
   type CellPoolDriver,
@@ -16,6 +22,13 @@ import {
   providerKeyEnvName,
   type ReconcilePlan,
 } from "./reconciler.js";
+import {
+  applyTurnModel,
+  createSessionModelPatcher,
+  type SessionModel,
+  type SessionModelPatcher,
+  turnModelRef,
+} from "./session-model.js";
 import { type TaskTurnOutcome, type ToolGuard, toolGuard } from "./tool-guard.js";
 
 /**
@@ -100,6 +113,18 @@ export type RealPortOptions = {
   sessionStore?: () => Promise<SessionStoreModule>;
   /** Test seam (07.18): the auth store driver the account pool is applied through. */
   poolDriver?: CellPoolDriver;
+  /**
+   * 07.24-26 (D-15, D-24): how a run's chosen model is applied to its session before the turn. `patcher` defaults to
+   * `createSessionModelPatcher` (OpenClaw's `sessions.patch`); `refFor` (OpenClaw ref for the agent and the catalog
+   * model, or null) defaults to `turnModelRef` over the snapshot this port last reconciled; `refresh` (the bridge's
+   * `refreshCell`) is asked once when the model is not among the agent's refs yet (an automation saved since the last
+   * snapshot), so its reconcile declares and allows it first.
+   */
+  sessionModel?: {
+    patcher?: SessionModelPatcher;
+    refFor?: (openClawAgentId: string, model: SessionModel) => string | null;
+    refresh?: () => Promise<unknown>;
+  };
 };
 
 /** The part of OpenClaw's public session store runtime the port uses (see openclaw-sdk.d.ts). */
@@ -130,6 +155,13 @@ export function createOpenClawPort(opts: RealPortOptions): OpenClawPort {
   const guard = opts.guard ?? toolGuard;
   const poolDriver = opts.poolDriver ?? createOpenClawPoolDriver({ runtime });
   const deleter = opts.deleter ?? createAgentDeleter({ log: opts.log });
+  const modelPatcher = opts.sessionModel?.patcher ?? createSessionModelPatcher({ log: opts.log });
+  /** 07.24-26: the snapshot (and signed-in subscriptions) this port last reconciled OpenClaw with. */
+  let reconciled: { cell: CellSnapshot; ready: ReadonlySet<string> } | undefined;
+  const refFor =
+    opts.sessionModel?.refFor ??
+    ((agentId: string, model: SessionModel) =>
+      turnModelRef(reconciled?.cell, reconciled?.ready ?? new Set(), agentId, model));
   /**
    * One run at a time per OpenClaw session: the tool gate keys the active turn by session key, so two turns of
    * one session must never overlap (the event stream processes events concurrently).
@@ -216,6 +248,7 @@ export function createOpenClawPort(opts: RealPortOptions): OpenClawPort {
       const applyPool = () =>
         applyCellAccountPool(pool, poolDriver, { envChanged: poolEnvChanged, log: opts.log });
       if (!plan.changed) {
+        reconciled = { cell, ready: reconcileOpts.readySubscriptions ?? new Set() };
         await applyPool();
         return { changed: false, results: plan.results };
       }
@@ -239,6 +272,8 @@ export function createOpenClawPort(opts: RealPortOptions): OpenClawPort {
           },
         });
       }
+      // 07.24-26: a run's model is looked up only in what OpenClaw was just told to allow.
+      reconciled = { cell, ready: reconcileOpts.readySubscriptions ?? new Set() };
       let removed = 0;
       for (const id of plan.removeAgents) if (await deleter.delete(id)) removed++;
       // A removed MCP server's credentials leave the gateway env too (`OCW_MCP_<SAFE>_<i>`).
@@ -295,6 +330,30 @@ export function createOpenClawPort(opts: RealPortOptions): OpenClawPort {
     deliver: (text: string) => Promise<void>,
     signal: AbortSignal,
   ): Promise<TurnRun> {
+    // 07.24-26 (D-15, D-24): a run with a chosen model runs on it or not at all. Its session (its own: a new chat per
+    // run) is switched before anything is dispatched; a model the snapshot lacks gets one fresh snapshot first.
+    if (m.model) {
+      const applied = await applyTurnModel({
+        model: m.model,
+        sessionKey,
+        patcher: modelPatcher,
+        refFor: async (model) => {
+          const known = refFor(m.openClawAgentId, model);
+          if (known !== null || !opts.sessionModel?.refresh) return known;
+          await opts.sessionModel.refresh().catch(() => undefined);
+          return refFor(m.openClawAgentId, model);
+        },
+      });
+      if (!applied.ok) {
+        // Ids only: never the model or the session's other parts.
+        opts.log?.warn?.(`turn ${m.eventId}: the run's model was not applied for ${m.openClawAgentId}`);
+        throw new TerminalTurnError(
+          "the run's model could not be applied",
+          MODEL_PATCH_FAILED_REPLY,
+          "model_patch_failed",
+        );
+      }
+    }
     const cfg = runtime.config.current();
 
     const ingress = await runtime.channel.inbound.ingress.resolveStable({

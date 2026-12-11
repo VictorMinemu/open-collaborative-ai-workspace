@@ -28,7 +28,8 @@ import { and, count, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import type { AgentMention } from "../../lib/chat-agent-bridge";
 import { findAgent } from "../agent";
-import { createConversationAccess } from "../chat";
+import { agentChatOf, cardDateLine, createConversationAccess } from "../chat";
+import type { ReadableKind } from "../chat/readable-kinds";
 import type { MemoryService } from "../memory";
 import { memberDirectory, type PermissionService } from "../organization";
 import { ACTIVE_STATES, loadBotProfile } from "../work-session";
@@ -42,7 +43,9 @@ import { buildMentionEvents } from "./mentions";
  * 1. locks the item row (`automation_conversations`); no row (RLS hides another organization's, or it was deleted) or
  *    a row that is not `queued` any more → nothing happens (a retry never makes a second turn, E11);
  * 2. the checks in order, each a skip with its reason (`skipped`, `automation.item_skipped`, E12): the automation is not
- *    `active` → `paused`; the bot is gone or disabled → `agent_disabled`; it is no longer a member where the item is →
+ *    `active` → `paused`; the bot is gone or disabled → `agent_disabled`; the item is not in a channel, or (07.24 D-34)
+ *    in an agent chat that is not a board-date item's chat of this bot with the run-as person → `target_not_postable`
+ *    (the item then runs flat in that chat, `dm` delivery); it is no longer a member where the item is →
  *    `agent_not_member`; the run-as person cannot read the conversation → `bot_not_readable`; the root is gone →
  *    `target_not_postable`;
  * 3. the event is built like a mention of the bot on the root (`buildMentionEvents`): the run-as person is the
@@ -53,7 +56,7 @@ import { buildMentionEvents } from "./mentions";
  *    event id is derived from the item (`eventId`, the 07.16 WR-09 construction); no event means the bot's daily limit
  *    (`agent_daily_limit`, its usual notice in the thread);
  * 4. the item travels only in `automationItem.item`, read from the root (a board card's title and description, a
- *    channel message's body), bounded; the row becomes `delivered` with the event id, the event is appended to
+ *    channel message's body; 07.24: a board-date item's text starts with its date line), bounded; the row becomes `delivered` with the event id, the event is appended to
  *    `cell:<org>` and `automation.item_delivered` audited with ids only (P1: never the title or the text).
  */
 
@@ -62,6 +65,12 @@ type StoredAutomationItem = Omit<AgentAutomationItemEvent, "seq">;
 
 /** Opened items live in channels and boards (a board is a `channel` with `layout = 'board'`). */
 const ITEM_KINDS = ["channel"] as const;
+/**
+ * 07.24 (D-34): a personal bot's board-date item lives in a new agent chat of the automation's person with that bot
+ * (the board is only its date source), accepted only for a `board_date` automation and only in a chat whose row names
+ * this bot as its agent and the run-as person as its owner.
+ */
+const OWNER_CHAT_KIND = "agent_chat" as const;
 
 type AutomationRow = typeof automations.$inferSelect;
 
@@ -341,9 +350,22 @@ export async function deliverAutomationItem(
   const [conv] = await tx
     .select()
     .from(conversations)
-    .where(and(eq(conversations.id, item.conversationId), inArray(conversations.kind, [...ITEM_KINDS])))
+    .where(
+      and(
+        eq(conversations.id, item.conversationId),
+        inArray(conversations.kind, [...ITEM_KINDS, OWNER_CHAT_KIND]),
+      ),
+    )
     .limit(1);
   if (!conv || conv.archivedAt) return skip("target_not_postable");
+  // D-34: an agent chat takes only a board-date item of this bot for this person, checked before anything is read.
+  const ownerChat = conv.kind === OWNER_CHAT_KIND;
+  if (ownerChat) {
+    const chat = a.scheduleKind === "board_date" ? await agentChatOf(tx, conv.id) : null;
+    if (!chat || chat.agentId !== bot.id || chat.ownerUserId !== a.runAsUserId)
+      return skip("target_not_postable");
+  }
+  const kinds: ReadableKind[] = ownerChat ? [OWNER_CHAT_KIND] : [...ITEM_KINDS];
   const [membership] = await tx
     .select({ id: conversationMembers.memberId })
     .from(conversationMembers)
@@ -358,10 +380,7 @@ export async function deliverAutomationItem(
   if (!membership) return skip("agent_not_member");
   // The confused-deputy rule at delivery (every reply re-checks it): the bot acts for a person who reads here.
   const person = (await memberDirectory(tx)).get(a.runAsUserId);
-  if (
-    !person ||
-    !(await createConversationAccess(core).isReadable(tx, a.runAsUserId, conv.id, { kinds: [...ITEM_KINDS] }))
-  ) {
+  if (!person || !(await createConversationAccess(core).isReadable(tx, a.runAsUserId, conv.id, { kinds }))) {
     return skip("bot_not_readable");
   }
   const [root] = item.rootMessageId
@@ -379,14 +398,25 @@ export async function deliverAutomationItem(
   if (!root || root.deletedAt || root.conversationId !== conv.id) return skip("target_not_postable");
 
   // The item as the platform posted it (bot-written, defused at open time): a card's title and description, or the
-  // channel message's body (its bold first line as the title).
+  // channel message's (or, D-34, the owner chat's composed message's) body, its bold first line as the title.
   const [card] = await tx
     .select({ title: boardCards.title, description: boardCards.description })
     .from(boardCards)
     .where(eq(boardCards.messageId, root.id))
     .limit(1);
+  // 07.24 (D-17, D-27): a board-date item is a person's existing card; its text starts with the date that woke the bot
+  // ("Inspection: 2026-12-15"), read from the card now (still outside content, still bounded below).
+  const dateLine =
+    card && a.scheduleKind === "board_date" && a.boardDateField
+      ? await cardDateLine(tx, { messageId: root.id, fieldKey: a.boardDateField })
+      : null;
   const itemView = card
-    ? { title: card.title.slice(0, FAN_OUT_LIMITS.titleMax), text: card.description }
+    ? {
+        title: card.title.slice(0, FAN_OUT_LIMITS.titleMax),
+        text: dateLine
+          ? `${dateLine.label}: ${dateLine.date}${card.description ? `\n\n${card.description}` : ""}`
+          : card.description,
+      }
     : { title: firstLine(root.body), text: root.body };
 
   const mention: AgentMention = {
@@ -398,7 +428,8 @@ export async function deliverAutomationItem(
     author: { kind: "user", id: a.runAsUserId, displayName: person.displayName },
     body: automationItemSentence(a.name),
     createdAt: new Date().toISOString(),
-    delivery: "thread",
+    // An agent chat is flat (the bot answers after the item's message); a channel item runs in its thread.
+    delivery: ownerChat ? "dm" : "thread",
     trigger: "automation_item",
     // 07.23 (D-07): the item's turn and its replies say which automation opened it.
     origin: { kind: "automation_item", ref: a.id },

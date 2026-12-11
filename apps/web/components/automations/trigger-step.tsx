@@ -20,11 +20,15 @@ import {
   type MailboxValue,
 } from "@/lib/automation-trigger-queries";
 import { cn } from "@/lib/utils";
+import { type BoardDateErrors, BoardDateFields, type BoardDateValue } from "./board-date-fields";
+import { EndsOnField, lastRunDay } from "./ends-on-field";
 import { InboundMapping } from "./inbound-mapping";
 import { MailboxPanel } from "./mailbox-panel";
+import { type OnceErrors, OnceFields, type OnceValue } from "./once-fields";
 import { ScheduleBuilder, type ScheduleErrors } from "./schedule-builder";
 import { SecretRevealDialog } from "./secret-reveal-dialog";
 import { WebhookEndpointPanel } from "./webhook-endpoint-panel";
+import { WhenKind, type WhenKindValue } from "./when-kind";
 
 /** What the editor hands its WHEN step: the values it owns, how to change them, and their errors. */
 export interface TriggerForm {
@@ -52,6 +56,32 @@ export interface TriggerForm {
   botName?: string;
   /** 07.6-18: called when the reveal dialog is done, so the editor drops the secret from its state. */
   dropSecret?: () => void;
+  /**
+   * 07.24 (D-13, D-14, UI-SPEC § 8.2): Once or Repeats under the Schedule card, for every schedule automation. Absent =
+   * the 07.6 form (the schedule builder alone).
+   */
+  whenKind?: WhenKindValue;
+  setWhenKind?: (kind: WhenKindValue) => void;
+  once?: OnceValue;
+  setOnce?: (once: OnceValue) => void;
+  onceErrors?: OnceErrors;
+  /** Repeats' optional inclusive end day (`YYYY-MM-DD`, "" = none). */
+  endsOn?: string;
+  setEndsOn?: (endsOn: string) => void;
+  endsOnError?: string | undefined;
+  /** 07.24 (D-16): a reminder is always a schedule, so the Webhook and Mail cards are not offered. */
+  reminder?: boolean;
+  /**
+   * 07.24 (D-17, D-34): Before a date's fields, the bot whose target options list the boards, and whether it is a
+   * personal agent (its board is only the source). Absent = no Before a date fields.
+   */
+  boardDate?: BoardDateValue;
+  setBoardDate?: (boardDate: BoardDateValue) => void;
+  boardDateErrors?: BoardDateErrors;
+  agentId?: string | null;
+  personal?: boolean;
+  /** Tests fix the clock (the sentences read the year from it). */
+  now?: Date;
 }
 
 const TRIGGERS = [
@@ -91,59 +121,54 @@ export function TriggerStep({
 
   return (
     <div className="grid gap-4" data-testid="trigger-step" data-last-save={lastSave ? "yes" : undefined}>
-      <fieldset className="grid gap-2">
-        <legend className="sr-only">When</legend>
-        <div className="grid gap-2 sm:grid-cols-3">
-          {TRIGGERS.map((t) => {
-            const selected = form.triggerKind === t.kind;
-            const noRight = t.kind === "webhook" && !canWebhook && !selected;
-            const off = locked || noRight;
-            const Icon = t.icon;
-            return (
-              <label
-                key={t.kind}
-                data-testid={`trigger-kind-${t.kind}`}
-                className={cn(
-                  "flex cursor-pointer items-start gap-2.5 rounded-lg border bg-card p-2.5 transition-colors max-md:min-h-11 sm:flex-col sm:gap-1",
-                  selected && "border-primary/50 bg-brand-soft/40 ring-1 ring-primary/30",
-                  off && "cursor-not-allowed opacity-60",
-                  "has-[:focus-visible]:ring-[3px] has-[:focus-visible]:ring-ring/40",
-                )}
-              >
-                <input
-                  type="radio"
-                  name="automation-trigger-kind"
-                  value={t.kind}
-                  checked={selected}
-                  disabled={off}
-                  onChange={() => form.setTriggerKind(t.kind)}
-                  className="mt-0.5 size-4 shrink-0 accent-primary sm:sr-only"
-                />
-                <span className="min-w-0">
-                  <span className="flex items-center gap-1.5 font-medium text-[13px]">
-                    <Icon className="size-3.5 text-muted-foreground" aria-hidden />
-                    {t.label}
+      {form.reminder ? null : (
+        <fieldset className="grid gap-2">
+          <legend className="sr-only">When</legend>
+          <div className="grid gap-2 sm:grid-cols-3">
+            {TRIGGERS.map((t) => {
+              const selected = form.triggerKind === t.kind;
+              const noRight = t.kind === "webhook" && !canWebhook && !selected;
+              const off = locked || noRight;
+              const Icon = t.icon;
+              return (
+                <label
+                  key={t.kind}
+                  data-testid={`trigger-kind-${t.kind}`}
+                  className={cn(
+                    "flex cursor-pointer items-start gap-2.5 rounded-lg border bg-card p-2.5 transition-colors max-md:min-h-11 sm:flex-col sm:gap-1",
+                    selected && "border-primary/50 bg-brand-soft/40 ring-1 ring-primary/30",
+                    off && "cursor-not-allowed opacity-60",
+                    "has-[:focus-visible]:ring-[3px] has-[:focus-visible]:ring-ring/40",
+                  )}
+                >
+                  <input
+                    type="radio"
+                    name="automation-trigger-kind"
+                    value={t.kind}
+                    checked={selected}
+                    disabled={off}
+                    onChange={() => form.setTriggerKind(t.kind)}
+                    className="mt-0.5 size-4 shrink-0 accent-primary sm:sr-only"
+                  />
+                  <span className="min-w-0">
+                    <span className="flex items-center gap-1.5 font-medium text-[13px]">
+                      <Icon className="size-3.5 text-muted-foreground" aria-hidden />
+                      {t.label}
+                    </span>
+                    {/* A disabled option's reason replaces its hint, so it is read with the option. */}
+                    <span className="block text-[11.5px] text-muted-foreground leading-snug">
+                      {noRight ? "Only team leads and admins can create webhooks." : t.hint}
+                    </span>
                   </span>
-                  {/* A disabled option's reason replaces its hint, so it is read with the option. */}
-                  <span className="block text-[11.5px] text-muted-foreground leading-snug">
-                    {noRight ? "Only team leads and admins can create webhooks." : t.hint}
-                  </span>
-                </span>
-              </label>
-            );
-          })}
-        </div>
-      </fieldset>
+                </label>
+              );
+            })}
+          </div>
+        </fieldset>
+      )}
 
       {form.triggerKind === "schedule" ? (
-        <ScheduleBuilder
-          value={form.schedule}
-          onChange={form.setSchedule}
-          preview={form.preview}
-          errors={form.scheduleErrors}
-          disabled={locked}
-          minMinutes={form.minMinutes}
-        />
+        <ScheduleWhen form={form} locked={locked} />
       ) : form.triggerKind === "webhook" ? (
         webhookSaved ? (
           <WebhookEndpointPanel
@@ -195,6 +220,75 @@ export function TriggerStep({
           form.dropSecret?.();
         }}
       />
+    </div>
+  );
+}
+
+/**
+ * The Schedule trigger's fields (07.24 UI-SPEC § 8.2): Once · Repeats · Before a date, then the Once fields, Before a
+ * date's board fields, or the existing schedule builder followed by Ends on. A form without `whenKind` (the 07.6
+ * callers) shows the builder alone.
+ */
+function ScheduleWhen({ form, locked }: { form: TriggerForm; locked: boolean }) {
+  const builder = (
+    <ScheduleBuilder
+      value={form.schedule}
+      onChange={form.setSchedule}
+      preview={form.preview}
+      errors={form.scheduleErrors}
+      disabled={locked}
+      minMinutes={form.minMinutes}
+    />
+  );
+  if (!form.whenKind) return builder;
+  const endsOn = form.endsOn ?? "";
+  return (
+    <div className="grid gap-4">
+      <WhenKind value={form.whenKind} onChange={form.setWhenKind ?? (() => undefined)} disabled={locked} />
+      {form.whenKind === "once" && form.once ? (
+        <OnceFields
+          value={form.once}
+          onChange={form.setOnce ?? (() => undefined)}
+          errors={form.onceErrors ?? {}}
+          disabled={locked}
+          reminder={form.reminder}
+          now={form.now}
+        />
+      ) : form.whenKind === "board_date" && form.boardDate ? (
+        <>
+          <BoardDateFields
+            value={form.boardDate}
+            onChange={form.setBoardDate ?? (() => undefined)}
+            agentId={form.agentId ?? null}
+            agentName={form.botName ?? "The bot"}
+            personal={!!form.personal}
+            errors={form.boardDateErrors ?? {}}
+            reminder={form.reminder}
+            disabled={locked}
+          />
+          {/* A date trigger checks every day, so its last run is on the end day itself (D-14). */}
+          <EndsOnField
+            value={endsOn}
+            onChange={form.setEndsOn ?? (() => undefined)}
+            error={form.endsOnError}
+            disabled={locked}
+            lastRun={endsOn || null}
+            now={form.now}
+          />
+        </>
+      ) : (
+        <>
+          {builder}
+          <EndsOnField
+            value={endsOn}
+            onChange={form.setEndsOn ?? (() => undefined)}
+            error={form.endsOnError}
+            disabled={locked}
+            lastRun={endsOn ? lastRunDay(form.schedule, endsOn) : null}
+            now={form.now}
+          />
+        </>
+      )}
     </div>
   );
 }

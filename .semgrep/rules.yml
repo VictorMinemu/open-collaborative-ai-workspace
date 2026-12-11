@@ -479,3 +479,26 @@ rules:
       # Fixture: .semgrep/tests/desktop-updater-class.ts.
       include:
         - /apps/desktop/
+
+  - id: ocw.notices-direct-write
+    languages: [typescript]
+    severity: ERROR
+    message: >-
+      Notices are written only through NoticeWriter (apps/api/src/lib/notices.ts → app.insert_notice): mute, digest and
+      dedupe are decided there (07.24 D-29). Call `core.notices.write(tx, …)` (or `createNoticeWriter({ realtime })`)
+      in the transaction of the fact instead of inserting into app.notices or calling app.insert_notice yourself.
+    pattern-either:
+      # Drizzle: `tx.insert(notices)` (the table object of @ocw/db).
+      - pattern: $TX.insert(notices)
+      # Raw SQL in a string or a tagged template, on any line that is not a comment.
+      - pattern-regex: (?im)^(?![ \t]*(?://|/?\*)).*?\binsert\s+into\s+(?:app\.)?notices\b
+      - pattern-regex: (?im)^(?![ \t]*(?://|/?\*)).*?\bapp\.insert_notice\s*\(
+    paths:
+      # Fixtures: .semgrep/tests/rules.ts.
+      exclude:
+        - /apps/api/src/lib/notices.ts
+        - /packages/db/
+        - "*.test.ts"
+        # The e2e seed calls the same DEFINER function as the writer, as the superuser of the isolated test stack
+        # (07.24-42 `seedNotice`); it is not product code and runs only against ephemeral e2e databases.
+        - /e2e/support/notices.ts

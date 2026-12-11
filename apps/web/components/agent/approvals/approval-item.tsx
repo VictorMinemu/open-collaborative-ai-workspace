@@ -1,0 +1,373 @@
+"use client";
+
+import type { ApprovalSummary, InboxItem, InboxWhere } from "@ocw/contracts";
+import {
+  ArrowUpRight,
+  Globe,
+  Hand,
+  type LucideIcon,
+  MessageCircleQuestionMark,
+  NotebookPen,
+  Package,
+  Plug,
+  SquareTerminal,
+  TriangleAlert,
+  Wallet,
+  Workflow,
+} from "lucide-react";
+import Link from "next/link";
+import { type ReactNode, useEffect, useRef } from "react";
+import { toast } from "sonner";
+import { expiringMinutes } from "@/components/approvals/approval-review";
+import { UntrustedText } from "@/components/approvals/untrusted-text";
+import { PrincipalAvatar } from "@/components/chat/principal-avatar";
+import { QuestionCard } from "@/components/chat/question-card";
+import { useMinuteClock } from "@/components/chat/views/all-view";
+import { Badge } from "@/components/ui/badge";
+import { buttonVariants } from "@/components/ui/button";
+import { useIsDesktop } from "@/hooks/use-media-query";
+import { usePersonalAgents } from "@/lib/agent-queries";
+import { useApproval } from "@/lib/approval-queries";
+import { cn } from "@/lib/utils";
+import { useDevices } from "@/lib/workzone-queries";
+import { AgentColorDot } from "../agent-color-dot";
+import {
+  ApprovalItemDecision,
+  type ItemDecisionResult,
+  ItemOutcome,
+  type ItemOutcomeKind,
+  OUTCOME_WORDS,
+} from "./approval-item-decision";
+
+/** What a kind is called on an item, with its glyph (UI-SPEC § 3.2 "Kind"). Unknown kinds read "Request". */
+export function kindMeta(kind: string): { label: string; icon: LucideIcon } {
+  if (kind === "tool.call") return { label: "Action", icon: Hand };
+  if (kind === "memory.write") return { label: "Memory", icon: NotebookPen };
+  if (kind === "automation.create") return { label: "Automation", icon: Workflow };
+  if (kind === "work_zone.start") return { label: "Work Zone", icon: SquareTerminal };
+  if (kind === "question") return { label: "Question", icon: MessageCircleQuestionMark };
+  if (kind.startsWith("hr.")) return { label: "HR", icon: Wallet };
+  return { label: "Request", icon: Hand };
+}
+
+/**
+ * Where the item was raised (UI-SPEC § 3.2 "Where raised"): "in «Supplier contract»", "in #ops", "in your DM with Nova",
+ * "in a group DM", "in an AI chat". Only ever called with the pointer the server sent for a conversation the viewer can
+ * read (D-36): without one the item names no conversation.
+ */
+export function whereText(where: InboxWhere): string {
+  switch (where.kind) {
+    case "agent_chat":
+      return where.name ? `in «${where.name}»` : "in a chat";
+    case "channel":
+    case "thread":
+      return where.name ? `in #${where.name}` : "in a channel";
+    case "dm":
+      return where.name ? `in your DM with ${where.name}` : "in a DM";
+    case "group":
+      return "in a group DM";
+    case "ai_chat":
+      return "in an AI chat";
+  }
+}
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+/** The item's age, short (UI-SPEC Copywriting › Approvals item): "just now", "5 min ago", "2 h ago", "3 days ago". */
+export function itemAge(iso: string, now: number): string {
+  const ms = Math.max(0, now - new Date(iso).getTime());
+  if (ms < MINUTE) return "just now";
+  if (ms < HOUR) return `${Math.floor(ms / MINUTE)} min ago`;
+  if (ms < DAY) return `${Math.floor(ms / HOUR)} h ago`;
+  const days = Math.floor(ms / DAY);
+  return `${days} ${days === 1 ? "day" : "days"} ago`;
+}
+
+const fullFmt = new Intl.DateTimeFormat("en", { dateStyle: "full", timeStyle: "short" });
+
+/** A question was posted `expiryDays` before it expires (D-11); the view carries only its expiry. */
+const QUESTION_LIFETIME_MS = 7 * DAY;
+
+/** The facts every item shows, from either kind of entry. */
+function itemFacts(item: InboxItem) {
+  if (item.type === "question") {
+    const q = item.question;
+    return {
+      id: q.id,
+      kind: "question",
+      title: q.question,
+      context: null,
+      agent: { id: item.agent.id, name: item.agent.name, color: item.agent.color },
+      createdAt: new Date(new Date(q.expiresAt).getTime() - QUESTION_LIFETIME_MS).toISOString(),
+      expiresAt: q.expiresAt,
+      chips: [] as NonNullable<NonNullable<ApprovalSummary["headline"]>["chips"]>,
+    };
+  }
+  const a = item.approval;
+  const h = a.headline ?? null;
+  const agentName = h?.agent?.displayName ?? (a.requestedBy.agentId ? a.requestedBy.displayName : null);
+  return {
+    id: a.id,
+    kind: a.kind,
+    title: h?.title ?? "Approval request",
+    context: h?.context ?? null,
+    agent:
+      a.requestedBy.agentId && agentName ? { id: a.requestedBy.agentId, name: agentName, color: null } : null,
+    createdAt: a.createdAt,
+    expiresAt: a.expiresAt,
+    chips: h?.chips ?? [],
+  };
+}
+
+/** The item's title as the page announces it ("New: {title}"). */
+export const itemTitle = (item: InboxItem): string => itemFacts(item).title;
+
+const CHIP_ICON: Record<string, LucideIcon> = { plug: Plug, globe: Globe, package: Package };
+
+type ItemChip = ReturnType<typeof itemFacts>["chips"][number];
+
+/**
+ * A Work Zone item's device chip (the only kind with one): the server's word when the list was read, replaced by the
+ * live device (`useDevices`, the list Start's reason reads) once it is loaded, so the chip never says Online beside
+ * "is offline" (07.24-40). Reads the proposal the item's decision already reads (same query, no extra request).
+ */
+function DeviceChip({ chip, approvalId }: { chip: ItemChip; approvalId: string | null }) {
+  const detail = useApproval(approvalId);
+  const devices = useDevices();
+  const view = detail.data?.view.type === "work_zone_proposal" ? detail.data.view : null;
+  const live = view ? devices.data?.find((d) => d.id === view.device.id) : undefined;
+  const online = live ? live.status === "online" : chip.state !== "offline";
+  return (
+    <Badge variant="outline" className="h-5 max-w-full px-1.5">
+      <span
+        aria-hidden
+        className={cn(
+          "inline-flex size-1.5 shrink-0 rounded-full",
+          online ? "bg-emerald-500" : "bg-muted-foreground/50",
+        )}
+      />
+      <span className="truncate">
+        {chip.label} · {online ? "Online" : "Offline"}
+      </span>
+    </Badge>
+  );
+}
+
+/** The headline chips with the 07.5 inbox row's Badge markup: source, device with its state, outside content. */
+function ItemChips({ chips, approvalId }: { chips: ItemChip[]; approvalId: string | null }) {
+  if (chips.length === 0) return null;
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-1">
+      {chips.map((chip) => {
+        if (chip.kind === "tainted") {
+          return (
+            <Badge key={`t-${chip.label}`} variant="warning" className="h-5 px-1.5">
+              <TriangleAlert aria-hidden /> Outside content
+            </Badge>
+          );
+        }
+        if (chip.kind === "device") {
+          return <DeviceChip key={`d-${chip.label}`} chip={chip} approvalId={approvalId} />;
+        }
+        const Icon = chip.icon ? CHIP_ICON[chip.icon] : Plug;
+        return (
+          <Badge key={`s-${chip.label}`} variant="outline" className="h-5 max-w-full px-1.5">
+            {Icon ? <Icon aria-hidden /> : null}
+            <span className="truncate">{chip.label}</span>
+          </Badge>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * One entry of the Approvals page (07.24 D-02, D-03; UI-SPEC § 3.2): who asked and what kind, where it was raised (only
+ * with a pointer, D-36), how long it has waited or that it expires within the hour, the title as plain text (never
+ * Markdown or HTML: it was composed from what an agent asked), the headline's chips, then the actions.
+ *
+ * Deciding (D-03, 07.24-27): `ApprovalItemDecision` offers the kind's own decisions through its card's route; on success
+ * the item leaves (`onLeave`) and the page announces it. A refused decision (`outcome`, held by the page) replaces the
+ * decisions with its words: Already decided, Expired and "You can't decide this anymore." until the page lets the item
+ * go 3 s later, a changed request with Open (and never Approve) until it is reviewed. Focus moves to that line when it
+ * came from this item's own decision. `decision: "open"` is never upgraded: the item offers only Open, to the 07.5
+ * review.
+ *
+ * A question (07.24-32, D-11; UI-SPEC § 5.4 Inbox variant) is answered in place by the same `QuestionCard` and the same
+ * `useAnswerQuestion` as its card in the conversation: the question is the item's title, its options replace the
+ * decisions, and Go to message stays. Answered here: the toast "Answer sent." and the item leaves. Answered first
+ * elsewhere: "Already answered" for 3 s, then the item leaves; expired: the card says so, then the item leaves. Without
+ * a pointer (a conversation the viewer can no longer read) the question shows as text only: there is no card to answer.
+ */
+export function ApprovalItem({
+  item,
+  onLeave,
+  announce,
+  outcome = null,
+  onOutcome,
+  onActive,
+  leaving = false,
+}: {
+  item: InboxItem;
+  onLeave: (id: string) => void;
+  announce: (text: string) => void;
+  /** The outcome of a refused decision, kept by the page while the item shows it. */
+  outcome?: ItemOutcomeKind | null;
+  onOutcome?: (outcome: ItemOutcomeKind) => void;
+  /** True while a confirmation is open or a decision is in flight: the page keeps the item on screen meanwhile. */
+  onActive?: (active: boolean) => void;
+  /** The item is leaving (a 150 ms fade, none under reduced motion). */
+  leaving?: boolean;
+}) {
+  const now = useMinuteClock();
+  const facts = itemFacts(item);
+  const personal = usePersonalAgents();
+  const meta = kindMeta(facts.kind);
+  const KindIcon = meta.icon;
+  const color =
+    facts.agent?.color ?? personal.data?.bots.find((b) => b.id === facts.agent?.id)?.color ?? null;
+  const minutes = expiringMinutes(facts.expiresAt, now);
+  const titleId = `${facts.id}-title`;
+  const pointer = item.pointer;
+  // Phones put the decisions first, in the DOM too (focus follows what is seen; never CSS `order`).
+  const desktop = useIsDesktop();
+
+  // D-36: Go to message only with the pointer the server sent for a conversation the viewer reads; nothing else (no
+  // other item, field or cached conversation) ever names or links one.
+  const goToMessage = pointer ? (
+    <Link
+      href={pointer.route}
+      data-testid="approval-item-go"
+      className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "max-lg:h-11 max-md:w-full")}
+    >
+      <ArrowUpRight />
+      Go to message
+    </Link>
+  ) : null;
+  // Focus lands on the outcome line when this item's own decision was refused (the pressed button is gone).
+  const outcomeRef = useRef<HTMLDivElement>(null);
+  const focusOutcome = useRef(false);
+  useEffect(() => {
+    if (outcome && focusOutcome.current) {
+      focusOutcome.current = false;
+      outcomeRef.current?.focus();
+    }
+  }, [outcome]);
+  const onDecision = (result: ItemDecisionResult) => {
+    if (result === "decided") {
+      onLeave(facts.id);
+      announce(`Decided: ${facts.title}`);
+      return;
+    }
+    focusOutcome.current = true;
+    if (onOutcome) onOutcome(result);
+    else announce(OUTCOME_WORDS[result]);
+  };
+
+  // A question with a card the viewer reads is answered in place; the page keeps the item on screen while an answer
+  // is in flight (`onBusy`) and while its outcome shows (the card reports `onSettled` after its 3 s).
+  const answerable = item.type === "question" && pointer !== null;
+
+  let decisions: ReactNode = null;
+  if (item.type === "approval") {
+    decisions =
+      outcome === "changed" ? (
+        <ItemOutcome ref={outcomeRef} outcome="changed" id={facts.id} />
+      ) : (
+        <ApprovalItemDecision item={item} desktop={desktop} onOutcome={onDecision} onActive={onActive} />
+      );
+  }
+  // Already decided, Expired, not yours any more: the whole actions row is that line until the item leaves.
+  const settled = item.type === "approval" && outcome !== null && outcome !== "changed";
+
+  return (
+    <li
+      className={cn(
+        "transition-opacity duration-150 motion-reduce:transition-none",
+        leaving && "pointer-events-none opacity-0",
+      )}
+    >
+      <article
+        aria-labelledby={titleId}
+        data-testid="approval-item"
+        data-id={facts.id}
+        data-kind={facts.kind}
+        data-type={item.type}
+        className="grid gap-3 rounded-lg border bg-card p-4 shadow-xs"
+      >
+        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[12px] text-muted-foreground">
+          {facts.agent ? (
+            <span className="flex min-w-0 items-center gap-1.5">
+              <PrincipalAvatar kind="agent" name={facts.agent.name} className="size-5" />
+              {color ? <AgentColorDot color={color} /> : null}
+              <span className="min-w-0 truncate font-medium text-foreground">{facts.agent.name}</span>
+            </span>
+          ) : (
+            <span className="font-medium text-foreground">System</span>
+          )}
+          <span aria-hidden>·</span>
+          <span className="flex shrink-0 items-center gap-1">
+            <KindIcon aria-hidden className="size-3" />
+            {meta.label}
+          </span>
+          {pointer ? (
+            <span
+              data-testid="approval-item-where"
+              className="min-w-0 truncate max-md:basis-full max-md:order-last"
+            >
+              {whereText(pointer.where)}
+            </span>
+          ) : null}
+          <span className="ml-auto shrink-0 tabular-nums">
+            {minutes !== null ? (
+              <span className="text-amber-800 dark:text-amber-300">Expires in {minutes} min</span>
+            ) : (
+              <time dateTime={facts.createdAt} title={fullFmt.format(new Date(facts.createdAt))}>
+                {itemAge(facts.createdAt, now)}
+              </time>
+            )}
+          </span>
+        </div>
+
+        {answerable && item.type === "question" && pointer ? (
+          <QuestionCard
+            messageId={pointer.cardMessageId}
+            question={item.question}
+            variant="inbox"
+            titleId={titleId}
+            onBusy={(busy) => onActive?.(busy)}
+            onAnswered={() => {
+              toast.success("Answer sent.");
+              onLeave(facts.id);
+              announce(`Answered: ${facts.title}`);
+            }}
+            onSettled={() => onLeave(facts.id)}
+          />
+        ) : (
+          <div className="grid gap-1">
+            <h2 id={titleId} className="line-clamp-2 break-words font-semibold text-[14px] leading-5">
+              {item.type === "question" ? <UntrustedText text={facts.title} /> : facts.title}
+            </h2>
+            {facts.context ? <p className="text-[13px] text-muted-foreground">{facts.context}</p> : null}
+          </div>
+        )}
+
+        <ItemChips chips={facts.chips} approvalId={item.type === "approval" ? item.approval.id : null} />
+
+        {settled && outcome ? (
+          <div className="flex flex-wrap items-center gap-2 border-t pt-3">
+            <ItemOutcome ref={outcomeRef} outcome={outcome} id={facts.id} />
+          </div>
+        ) : goToMessage || decisions ? (
+          <div className="flex flex-wrap items-center gap-2 border-t pt-3">
+            {desktop ? goToMessage : null}
+            {decisions}
+            {desktop ? null : goToMessage}
+          </div>
+        ) : null}
+      </article>
+    </li>
+  );
+}

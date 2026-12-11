@@ -36,6 +36,7 @@ import {
   LockKeyhole,
   LogIn,
   type LucideIcon,
+  MessageCircleQuestionMark,
   Package,
   Play,
   Plug,
@@ -95,6 +96,7 @@ import { useMe } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import { useDevices, useWorkZoneOrgSync } from "@/lib/workzone-queries";
 import { HrCard } from "./hr-card";
+import { QuestionCard, questionPillOf, useAskedViewer } from "./question-card";
 import { TaskCard } from "./task-card";
 import { WorkSessionCard, WorkSessionCardHeading, workSessionStatusWord } from "./work-session-card";
 
@@ -121,6 +123,8 @@ const KIND: Record<AgentCardKind, { label: string; icon: ComponentType<{ classNa
   task: { label: "Task", icon: ListChecks },
   // Phase 07.19 (D-39): the platform-owned pay-run card (body: `HrCard`, 07.19-19).
   hr: { label: "HR", icon: Wallet },
+  // Phase 07.24 (D-10, UI-SPEC § 5.1): the platform-owned question card an agent asks through `ocw_ask`.
+  question: { label: "Question", icon: MessageCircleQuestionMark },
 };
 
 /** Status pill colours: text at AA contrast on its tint in light and dark. */
@@ -2028,15 +2032,27 @@ export function AgentCardView({
   // 07.19-19 (D-39, PD-23): a platform `hr` step card with its server-composed rows renders as `HrCard`; the month card
   // (an approval link, no rows) keeps its approval footer, and an `hr` card without `card.hr` stays generic.
   const hr = platform && card.kind === "hr" && !link && !signIn && !live && !task ? (card.hr ?? null) : null;
-  const pillStatus = task ? taskCardStatus(task.status) : card.status;
+  // 07.24-32 (D-10, UI-SPEC § 5): a platform `question` card with its per-viewer view renders as `QuestionCard`: the pill
+  // and the title from the view (the question through `UntrustedText`), the buttons only for the person asked. Without
+  // the view (an older API) it stays the generic card with the server's plain-text fallback.
+  const question =
+    platform && card.kind === "question" && !link && !signIn && !live && !task && !hr
+      ? (card.question ?? null)
+      : null;
+  const { asked } = useAskedViewer(question ?? { askedUserId: "", canAnswer: false });
+  const questionNow = useNow(question?.state === "pending" ? question.expiresAt : null);
+  const questionPill = question ? questionPillOf(question, asked, questionNow) : null;
+  const pillStatus = questionPill ? questionPill.status : task ? taskCardStatus(task.status) : card.status;
   const statusLabel = platform
-    ? live
-      ? workSessionStatusWord(card.status, card.statusLabel)
-      : task
-        ? taskStatusLabel(task.status, task.outcome)
-        : card.statusLabel
+    ? questionPill
+      ? questionPill.label
+      : live
+        ? workSessionStatusWord(card.status, card.statusLabel)
+        : task
+          ? taskStatusLabel(task.status, task.outcome)
+          : card.statusLabel
     : undefined;
-  const notices = platform && !linkedKind && !signIn ? (card.notices ?? []) : [];
+  const notices = platform && !linkedKind && !signIn && !question ? (card.notices ?? []) : [];
 
   return (
     <article
@@ -2055,7 +2071,7 @@ export function AgentCardView({
         className={
           signIn
             ? "grid gap-2.5 px-3.5 pt-3"
-            : linkedKind || live || task || hr
+            : linkedKind || live || task || hr || question
               ? "grid gap-2.5 px-3.5 pt-3 pb-3"
               : "grid gap-2.5 px-3.5 pt-3 pb-3.5"
         }
@@ -2063,9 +2079,10 @@ export function AgentCardView({
         <div
           className={cn(
             "flex min-w-0 items-center justify-between gap-2",
-            // The sign-in pill is long ("Sign-in needed"), and so is a proposal's ("Created with changes"): on a narrow
-            // card it drops under the kind and badge instead of covering the badge.
-            (signIn || linkedKind === "automation") && "flex-wrap gap-y-1.5",
+            // The sign-in pill is long ("Sign-in needed"), and so are a proposal's ("Created with changes") and a
+            // question's ("Waiting for you", 07.24-40): on a narrow card it drops under the kind and badge instead of
+            // covering the badge.
+            (signIn || linkedKind === "automation" || question) && "flex-wrap gap-y-1.5",
           )}
         >
           <span
@@ -2100,7 +2117,7 @@ export function AgentCardView({
             data-testid="agent-card-title"
             className="break-words font-semibold text-[15px] leading-snug"
           >
-            {card.title}
+            {question ? <UntrustedText text={question.question} /> : card.title}
           </h3>
         )}
         {notices.map((n, i) => (
@@ -2118,7 +2135,7 @@ export function AgentCardView({
             </span>
           </p>
         ) : null}
-        {card.fields.length > 0 && !linkedKind && !signIn && !live && !task && !hr ? (
+        {card.fields.length > 0 && !linkedKind && !signIn && !live && !task && !hr && !question ? (
           <dl
             data-testid="agent-card-fields"
             className="grid grid-cols-1 gap-x-4 gap-y-2 @[26rem]:grid-cols-2"
@@ -2173,6 +2190,8 @@ export function AgentCardView({
         <TaskCard messageId={messageId} card={card} task={task} />
       ) : hr ? (
         <HrCard messageId={messageId} card={card} hr={hr} summary={summary} />
+      ) : question ? (
+        <QuestionCard messageId={messageId} question={question} variant="chat" />
       ) : hasActions || card.decision ? (
         <div
           data-testid="agent-card-actions"

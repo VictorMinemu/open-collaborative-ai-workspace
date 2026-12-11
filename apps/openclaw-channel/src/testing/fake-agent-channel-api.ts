@@ -121,6 +121,27 @@
  *                                          /__test/chats {answer?, status?} replaces the knobs ({} resets them; the
  *                                          records stay); `status` makes the route answer that status with an error
  *                                          body carrying FAKE_ERROR_CANARY
+ *   POST /agent-channel/v1/questions      (07.24) records every body (`questions`, refused ones included) and answers
+ *                                          `question.answer`, else `{ok: true, questionId: FAKE_QUESTION_ID,
+ *                                          cardMessageId: FAKE_QUESTION_CARD}`; 400 for any key beyond the contract's (a
+ *                                          person, a conversation), 404 `unknown_turn` for a turn ended with `endTurn`.
+ *                                          POST /__test/questions {answer?, status?} replaces the knobs ({} resets them)
+ *   POST /agent-channel/v1/notices        (07.24) records every body (`notices`, refused ones included) and answers
+ *                                          `notice.answer`, else `{ok: true, noticeId: FAKE_NOTICE_ID, delivered:
+ *                                          true}`; 400 for any key beyond the contract's (an owner, a title, a kind), 404
+ *                                          `unknown_turn` for an ended turn. POST /__test/notices {answer?, status?}
+ *                                          replaces the knobs ({} resets them); `status` (both routes) makes the route
+ *                                          answer that status with an error body carrying FAKE_ERROR_CANARY
+ *   POST /agent-channel/v1/reminders{,/list,/cancel}  (07.24) records every body (`reminderCreates`, `reminderLists`,
+ *                                          `reminderCancels`, refused ones included) and answers `reminders.answers[route]`,
+ *                                          else create `{ok: true, status: "created", automationId: FAKE_REMINDER_ID}` for
+ *                                          a notice and `{ok: true, status: "proposed", approvalId:
+ *                                          FAKE_REMINDER_APPROVAL_ID}` for an agent run (the real API decides that, never
+ *                                          the plugin), list `{ok: true, items: []}` and cancel `{ok: true}`; 400 for any
+ *                                          key beyond the contract's (a person, a conversation, a model), 404
+ *                                          `unknown_turn` for an ended turn. POST /__test/reminders {answers?, status?}
+ *                                          replaces the knobs ({} resets them); `status` makes every reminder route answer
+ *                                          that status with an error body carrying FAKE_ERROR_CANARY
  *   POST /agent-channel/v1/tasks/{start,continue,finish}  (07.17.1.1.2) records every body (`taskCalls`, `{route,
  *                                          body}`, refused ones included) and answers `tasks.answers[route]`, else start
  *                                          `{ok: true, taskId: FAKE_TASK_ID, maxTurns: 40, deadlineAt}`, continue `{ok:
@@ -577,6 +598,40 @@ export type FakeChatOpen = {
 export const FAKE_OPENED_CHAT = "0199a6f0-0000-7000-8000-00000000c0a7";
 /** The keys a chat-open body may carry (contracts `AgentChannelChatOpen`, a strict object). */
 const CHAT_OPEN_KEYS: readonly string[] = ["eventId", "agentId", "key", "title", "emoji", "message"];
+/** 07.24: the question and notice routes' knobs (`POST /__test/questions`, `/__test/notices` replace them). */
+export type FakeAskNotice = {
+  /** What the route answers instead of its default (any body, e.g. `{ok: false, code, sentence}`). */
+  answer?: unknown;
+  /** When set, the route answers this HTTP status with an error body (FAKE_ERROR_CANARY). */
+  status?: number;
+};
+/** The question every default ask answer names, and its card. */
+export const FAKE_QUESTION_ID = "0199a6f0-0000-7000-8000-00000000a5c1";
+export const FAKE_QUESTION_CARD = "0199a6f0-0000-7000-8000-00000000a5c2";
+/** The notice every default notice answer names. */
+export const FAKE_NOTICE_ID = "0199a6f0-0000-7000-8000-00000000a7e1";
+/** The keys an ask body may carry (contracts `AgentChannelAsk`, a strict object). */
+const ASK_KEYS: readonly string[] = ["eventId", "agentId", "question", "options", "allowOther"];
+/** The keys a notice body may carry (contracts `AgentChannelNotice`, a strict object). */
+const NOTICE_KEYS: readonly string[] = ["eventId", "agentId", "text"];
+/** 07.24: the three reminder routes (`create` is `POST /reminders`). */
+export type FakeReminderRoute = "create" | "list" | "cancel";
+/** 07.24: the reminder routes' knobs (`POST /__test/reminders` replaces them). */
+export type FakeReminders = {
+  /** What a route answers instead of its default (any body, e.g. `{ok: false, code, sentence}`). */
+  answers?: Partial<Record<FakeReminderRoute, unknown>>;
+  /** When set, every reminder route answers this HTTP status with an error body (FAKE_ERROR_CANARY). */
+  status?: number;
+};
+/** The automation a default notice reminder answer names, and the approval of a default agent-run answer. */
+export const FAKE_REMINDER_ID = "0199a6f0-0000-7000-8000-00000000a0e1";
+export const FAKE_REMINDER_APPROVAL_ID = "0199a6f0-0000-7000-8000-00000000a0e2";
+/** The keys each reminder body may carry (contracts `AgentChannelReminderCreate|List|Cancel`, strict objects). */
+const REMINDER_KEYS: Readonly<Record<FakeReminderRoute, readonly string[]>> = {
+  create: ["eventId", "agentId", "kind", "name", "note", "prompt", "when", "boardId"],
+  list: ["eventId", "agentId"],
+  cancel: ["eventId", "agentId", "automationId"],
+};
 /** 07.17.1.1.2: the three task routes. */
 export type FakeTaskRoute = "start" | "continue" | "finish";
 /** 07.17.1.1.2: the task routes' knobs (`POST /__test/tasks` replaces them). */
@@ -779,6 +834,22 @@ export type FakeAgentChannelApi = {
   chatOpens: Array<Record<string, unknown>>;
   /** The chat-open route's knobs (07.23). */
   chatOpen: FakeChatOpen;
+  /** Every POST /questions body, in order (refused ones included; 07.24). */
+  questions: Array<Record<string, unknown>>;
+  /** The question route's knobs (07.24). */
+  question: FakeAskNotice;
+  /** Every POST /notices body, in order (refused ones included; 07.24). */
+  notices: Array<Record<string, unknown>>;
+  /** The notice route's knobs (07.24). */
+  notice: FakeAskNotice;
+  /** Every POST /reminders body, in order (refused ones included; 07.24). */
+  reminderCreates: Array<Record<string, unknown>>;
+  /** Every POST /reminders/list body, in order (07.24). */
+  reminderLists: Array<Record<string, unknown>>;
+  /** Every POST /reminders/cancel body, in order (07.24). */
+  reminderCancels: Array<Record<string, unknown>>;
+  /** The reminder routes' knobs (07.24). */
+  reminders: FakeReminders;
   /** Every POST /tasks/{start,continue,finish} body, in order (refused ones included; 07.17.1.1.2). */
   taskCalls: Array<{ route: FakeTaskRoute; body: Record<string, unknown> }>;
   /** The task routes' knobs (07.17.1.1.2). */
@@ -1028,6 +1099,14 @@ export async function startFakeAgentChannelApi(
     conversationOpen: {} as FakeConversationOpen,
     chatOpens: [] as Array<Record<string, unknown>>,
     chatOpen: {} as FakeChatOpen,
+    questions: [] as Array<Record<string, unknown>>,
+    question: {} as FakeAskNotice,
+    notices: [] as Array<Record<string, unknown>>,
+    notice: {} as FakeAskNotice,
+    reminderCreates: [] as Array<Record<string, unknown>>,
+    reminderLists: [] as Array<Record<string, unknown>>,
+    reminderCancels: [] as Array<Record<string, unknown>>,
+    reminders: {} as FakeReminders,
     taskCalls: [] as Array<{ route: FakeTaskRoute; body: Record<string, unknown> }>,
     tasks: {} as FakeTasks,
     consultations: [] as Array<Record<string, unknown>>,
@@ -1186,6 +1265,29 @@ export async function startFakeAgentChannelApi(
           };
           return json(res, 200, { ok: true });
         }
+        if (
+          req.method === "POST" &&
+          (url.pathname === "/__test/questions" || url.pathname === "/__test/notices")
+        ) {
+          // 07.24: replace the question or notice route's knobs ({} resets them; the records stay).
+          const body = ((await readJson(req)) ?? {}) as FakeAskNotice;
+          const knobs: FakeAskNotice = {
+            ...(body.answer !== undefined ? { answer: body.answer } : {}),
+            ...(typeof body.status === "number" ? { status: body.status } : {}),
+          };
+          if (url.pathname === "/__test/questions") state.question = knobs;
+          else state.notice = knobs;
+          return json(res, 200, { ok: true });
+        }
+        if (req.method === "POST" && url.pathname === "/__test/reminders") {
+          // 07.24: replace the reminder routes' knobs ({} resets them; the records stay).
+          const body = ((await readJson(req)) ?? {}) as FakeReminders;
+          state.reminders = {
+            ...(body.answers && typeof body.answers === "object" ? { answers: body.answers } : {}),
+            ...(typeof body.status === "number" ? { status: body.status } : {}),
+          };
+          return json(res, 200, { ok: true });
+        }
         if (req.method === "POST" && url.pathname === "/__test/tasks") {
           // 07.17.1.1.2: replace the task routes' knobs ({} resets them; the records stay).
           const body = ((await readJson(req)) ?? {}) as FakeTasks;
@@ -1265,6 +1367,11 @@ export async function startFakeAgentChannelApi(
             workSessions: state.workSessions,
             conversationOpens: state.conversationOpens,
             chatOpens: state.chatOpens,
+            questions: state.questions,
+            notices: state.notices,
+            reminderCreates: state.reminderCreates,
+            reminderLists: state.reminderLists,
+            reminderCancels: state.reminderCancels,
             taskCalls: state.taskCalls,
             consultations: state.consultations,
             turnsDone: state.turnsDone,
@@ -1658,6 +1765,99 @@ export async function startFakeAgentChannelApi(
           });
         }
         return json(res, 200, knobs.answer ?? { ok: true, conversationId: FAKE_OPENED_CHAT, created: true });
+      }
+      if (req.method === "POST" && (route === "/questions" || route === "/notices")) {
+        // 07.24 (D-10, D-05): only the turn's ids and the model's own fields; the real API takes the person asked (or
+        // the owner) from the stored turn and decides.
+        const asking = route === "/questions";
+        const body = ((await readJson(req)) ?? {}) as Record<string, unknown>;
+        (asking ? state.questions : state.notices).push(structuredClone(body));
+        const valid = asking
+          ? typeof body.question === "string" &&
+            Array.isArray(body.options) &&
+            body.options.every((o) => typeof o === "string") &&
+            (body.allowOther === undefined || typeof body.allowOther === "boolean")
+          : typeof body.text === "string";
+        if (
+          typeof body.eventId !== "string" ||
+          typeof body.agentId !== "string" ||
+          !valid ||
+          Object.keys(body).some((k) => !(asking ? ASK_KEYS : NOTICE_KEYS).includes(k))
+        ) {
+          return json(res, 400, { error: { code: "bad_request", message: `bad body ${FAKE_ERROR_CANARY}` } });
+        }
+        const knobs = asking ? state.question : state.notice;
+        if (knobs.status !== undefined) {
+          return json(res, knobs.status, {
+            error: { code: "internal", message: `failed by test ${FAKE_ERROR_CANARY}` },
+          });
+        }
+        if (state.endedTurns.has(body.eventId)) {
+          return json(res, 404, {
+            error: { code: "unknown_turn", message: `turn ended ${FAKE_ERROR_CANARY}` },
+          });
+        }
+        const fallback = asking
+          ? { ok: true, questionId: FAKE_QUESTION_ID, cardMessageId: FAKE_QUESTION_CARD }
+          : { ok: true, noticeId: FAKE_NOTICE_ID, delivered: true };
+        return json(res, 200, knobs.answer ?? fallback);
+      }
+      const reminderRoute: FakeReminderRoute | undefined =
+        route === "/reminders"
+          ? "create"
+          : route === "/reminders/list"
+            ? "list"
+            : route === "/reminders/cancel"
+              ? "cancel"
+              : undefined;
+      if (req.method === "POST" && reminderRoute) {
+        // 07.24 (D-19): only the turn's ids and the reminder's own fields; the real API takes the owner from the stored
+        // turn and decides everything (created or proposed included).
+        const body = ((await readJson(req)) ?? {}) as Record<string, unknown>;
+        const records = {
+          create: state.reminderCreates,
+          list: state.reminderLists,
+          cancel: state.reminderCancels,
+        }[reminderRoute];
+        records.push(structuredClone(body));
+        const valid =
+          reminderRoute === "create"
+            ? (body.kind === "notice" || body.kind === "agent_run") &&
+              typeof body.name === "string" &&
+              !!body.when &&
+              typeof body.when === "object" &&
+              [body.note, body.prompt, body.boardId].every((v) => v === undefined || typeof v === "string")
+            : reminderRoute === "cancel"
+              ? typeof body.automationId === "string"
+              : true;
+        if (
+          typeof body.eventId !== "string" ||
+          typeof body.agentId !== "string" ||
+          !valid ||
+          Object.keys(body).some((k) => !REMINDER_KEYS[reminderRoute].includes(k))
+        ) {
+          return json(res, 400, { error: { code: "bad_request", message: `bad body ${FAKE_ERROR_CANARY}` } });
+        }
+        const knobs = state.reminders;
+        if (knobs.status !== undefined) {
+          return json(res, knobs.status, {
+            error: { code: "internal", message: `failed by test ${FAKE_ERROR_CANARY}` },
+          });
+        }
+        if (state.endedTurns.has(body.eventId)) {
+          return json(res, 404, {
+            error: { code: "unknown_turn", message: `turn ended ${FAKE_ERROR_CANARY}` },
+          });
+        }
+        const fallback =
+          reminderRoute === "list"
+            ? { ok: true, items: [] }
+            : reminderRoute === "cancel"
+              ? { ok: true }
+              : body.kind === "agent_run"
+                ? { ok: true, status: "proposed", approvalId: FAKE_REMINDER_APPROVAL_ID }
+                : { ok: true, status: "created", automationId: FAKE_REMINDER_ID };
+        return json(res, 200, knobs.answers?.[reminderRoute] ?? fallback);
       }
       const taskRoute = /^\/tasks\/(start|continue|finish)$/u.exec(route)?.[1] as FakeTaskRoute | undefined;
       if (req.method === "POST" && taskRoute) {
@@ -2302,6 +2502,39 @@ export async function startFakeAgentChannelApi(
     },
     set chatOpen(value: FakeChatOpen) {
       state.chatOpen = value;
+    },
+    get questions() {
+      return state.questions;
+    },
+    get question() {
+      return state.question;
+    },
+    set question(value: FakeAskNotice) {
+      state.question = value;
+    },
+    get notices() {
+      return state.notices;
+    },
+    get notice() {
+      return state.notice;
+    },
+    set notice(value: FakeAskNotice) {
+      state.notice = value;
+    },
+    get reminderCreates() {
+      return state.reminderCreates;
+    },
+    get reminderLists() {
+      return state.reminderLists;
+    },
+    get reminderCancels() {
+      return state.reminderCancels;
+    },
+    get reminders() {
+      return state.reminders;
+    },
+    set reminders(value: FakeReminders) {
+      state.reminders = value;
     },
     get taskCalls() {
       return state.taskCalls;

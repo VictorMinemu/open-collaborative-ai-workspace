@@ -71,7 +71,10 @@ export {
   listPersonalAgents,
   type PersonalBotInput,
   personalAgentsSummary,
+  personalModels,
 } from "./personal";
+// 07.24-26 (D-24): the cell's `<provider id>/<model id>` for a bot catalog model (the /cell snapshot's extra refs).
+export { modelRef } from "./providers";
 export {
   agentDirectory,
   agentFacts,

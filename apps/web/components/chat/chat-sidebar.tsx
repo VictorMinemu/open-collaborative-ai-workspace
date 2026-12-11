@@ -22,6 +22,7 @@ import Link from "next/link";
 import { useParams, usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { useModule } from "@/components/shell/module-gate";
+import { NeedsYouMarker } from "@/components/shell/needs-you-marker";
 import { SectionSidebar, sectionItemClass } from "@/components/shell/section-sidebar";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -50,6 +51,7 @@ import {
   useReadHold,
   useThreadList,
 } from "@/lib/chat-queries";
+import { useInboxByConversation } from "@/lib/inbox-queries";
 import { withoutBotDms, withoutPersonalAgentDms } from "@/lib/modules";
 import {
   applyNotificationCreated,
@@ -264,8 +266,25 @@ function ListSync({
   return null;
 }
 
-/** One row of Direct messages: a bot (as in 3.1), a person or a group. */
-function DmRow({ d, active }: { d: DmSummary; active: boolean }) {
+/**
+ * One row of Direct messages: a bot (as in 3.1), a person or a group. A team bot's DM reads the viewer's inbox and
+ * shows "Needs you" (icon) before its badge while something there waits for them (07.24 D-04, UI-SPEC § 4.2); people
+ * and groups never read it (the card is the signal there).
+ */
+export function DmRow(props: { d: DmSummary; active: boolean }) {
+  return props.d.counterpart.kind === "agent" ? (
+    <AgentDmRow {...props} />
+  ) : (
+    <DmRowView {...props} needsYou={false} />
+  );
+}
+
+function AgentDmRow(props: { d: DmSummary; active: boolean }) {
+  const needsYou = (useInboxByConversation()[props.d.id] ?? 0) > 0;
+  return <DmRowView {...props} needsYou={needsYou} />;
+}
+
+function DmRowView({ d, active, needsYou }: { d: DmSummary; active: boolean; needsYou: boolean }) {
   const held = useReadHold(d.id) !== null;
   const { input, style } = rowBadge(d, (!active || held) && hasUnread(d));
   const unread = style !== "none";
@@ -307,7 +326,12 @@ function DmRow({ d, active }: { d: DmSummary; active: boolean }) {
         </span>
       ) : null}
       {d.muted ? <MutedIcon /> : null}
-      <ConversationBadge {...input} className={d.muted ? "ml-1" : undefined} />
+      {needsYou ? (
+        <span className={cn("flex shrink-0", d.muted ? "ml-1" : "ml-auto")}>
+          <NeedsYouMarker variant="icon" />
+        </span>
+      ) : null}
+      <ConversationBadge {...input} className={d.muted || needsYou ? "ml-1" : undefined} />
     </Link>
   );
 }

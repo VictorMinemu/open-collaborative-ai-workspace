@@ -547,6 +547,11 @@ describe("capabilities in the cell (D-08 layer 1, D-09)", () => {
         "ocw_work_session_download",
         "ocw_conversation_open",
         "ocw_chat_open",
+        "ocw_ask",
+        "ocw_notice",
+        "ocw_reminder_create",
+        "ocw_reminder_list",
+        "ocw_reminder_cancel",
         "ocw_task_start",
         "ocw_task_continue",
         "ocw_task_finish",
@@ -896,3 +901,134 @@ describe("dangerous-tool parity (contracts ↔ render-config ↔ reconciler)", (
     for (const t of DANGEROUS_TOOLS) expect(contracts.isDangerousToolName(t)).toBe(true);
   });
 });
+
+describe("07.24-26 (D-15, D-24): the models an agent's automations may run on", () => {
+  const OPENAI_A: CellProvider = { ...OPENAI_KEY, models: ["gpt-a"] };
+  const extraBot = (extraModelRefs?: string[]) =>
+    agent("x", {
+      modelRef: "openai/gpt-a",
+      model: { provider: "openai", providerId: "openai", id: "gpt-a" },
+      ...(extraModelRefs ? { extraModelRefs } : {}),
+    });
+
+  it("an agent's extraModelRefs are declared as provider models / extraModels in the OpenClaw config", () => {
+    const plan = planReconcile(
+      {},
+      { agents: [extraBot(["openai/gpt-b", "anthropic/claude-c"])], providers: [OPENAI_A, ANTHROPIC] },
+    );
+    expect(plan.upsertProviders.openai?.models).toEqual([
+      { id: "gpt-a", name: "gpt-a" },
+      { id: "gpt-b", name: "gpt-b" },
+    ]);
+    expect(plan.upsertProviders.anthropic?.models).toEqual([
+      { id: "claude-sonnet-5-5", name: "claude-sonnet-5-5" },
+      { id: "claude-c", name: "claude-c" },
+    ]);
+    const entry = plan.upsertAgents["ocw-x"];
+    // The primary stays the bot's model; the extras are only what a session may switch to.
+    expect(entry?.model).toEqual({ primary: "openai/gpt-a", fallbacks: [] });
+    expect(entry?.modelPolicy).toEqual({ allow: ["openai/gpt-a", "openai/gpt-b", "anthropic/claude-c"] });
+    expect(entry?.models).toBeUndefined();
+    expect(plan.results).toEqual([{ agentId: "x", status: "ready" }]);
+  });
+
+  it("every agent gets an allowlist: without extraModelRefs it holds only the primary (OpenClaw allows any model otherwise)", () => {
+    const plan = planReconcile({}, { agents: [extraBot(), agent("a")], providers: [OPENAI_A, ANTHROPIC] });
+    expect(plan.upsertAgents["ocw-x"]?.modelPolicy).toEqual({ allow: ["openai/gpt-a"] });
+    expect(plan.upsertAgents["ocw-a"]?.modelPolicy).toEqual({ allow: ["anthropic/claude-sonnet-5-5"] });
+    // The providers are exactly today's.
+    expect(plan.upsertProviders.openai).toEqual(desiredProviderEntry(OPENAI_A));
+    expect(plan.upsertProviders.anthropic).toEqual(desiredProviderEntry(ANTHROPIC));
+    // An empty list reads like none.
+    expect(
+      planReconcile({}, { agents: [extraBot([])], providers: [OPENAI_A] }).upsertAgents["ocw-x"],
+    ).toEqual(plan.upsertAgents["ocw-x"]);
+  });
+
+  it("a ref whose provider is not configured is not declared (no provider entry is invented) and stays off the allowlist", () => {
+    const plan = planReconcile(
+      {},
+      {
+        agents: [extraBot(["openrouter/some-model", "openai/gpt-b", "no-slash", "/x", "openai/"])],
+        providers: [OPENAI_A],
+      },
+    );
+    expect(Object.keys(plan.upsertProviders)).toEqual(["openai"]);
+    expect(plan.upsertAgents["ocw-x"]?.modelPolicy).toEqual({ allow: ["openai/gpt-a", "openai/gpt-b"] });
+  });
+
+  it("follows the cell's provider naming: the renamed API-key OpenAI provider, and a ready ChatGPT subscription pinned to the embedded runtime", () => {
+    const bot = extraBot(["openai/gpt-b", "openai-codex/gpt-6-astra"]);
+    const ready = planReconcile(
+      {},
+      { agents: [bot], providers: [OPENAI_A], subscriptions: [CODEX] },
+      { readySubscriptions: new Set(["openai-codex"]) },
+    );
+    const entry = ready.upsertAgents["ocw-x"];
+    expect(entry?.model).toEqual({ primary: `${RENAMED_OPENAI_PROVIDER}/gpt-a`, fallbacks: [] });
+    expect(entry?.modelPolicy).toEqual({
+      allow: [`${RENAMED_OPENAI_PROVIDER}/gpt-a`, `${RENAMED_OPENAI_PROVIDER}/gpt-b`, "openai/gpt-6-astra"],
+    });
+    // Only the subscription model is pinned; it is never declared on a provider entry (OpenClaw owns that catalog).
+    expect(entry?.models).toEqual({ "openai/gpt-6-astra": { agentRuntime: { id: "openclaw" } } });
+    expect(modelIdsOf(ready.upsertProviders[RENAMED_OPENAI_PROVIDER])).toEqual(["gpt-a", "gpt-b"]);
+    // Not signed in: the subscription model is neither allowed nor pinned.
+    const notReady = planReconcile({}, { agents: [bot], providers: [OPENAI_A], subscriptions: [CODEX] });
+    expect(notReady.upsertAgents["ocw-x"]?.modelPolicy).toEqual({
+      allow: [`${RENAMED_OPENAI_PROVIDER}/gpt-a`, `${RENAMED_OPENAI_PROVIDER}/gpt-b`],
+    });
+    expect(notReady.upsertAgents["ocw-x"]?.models).toBeUndefined();
+    // A subscription bot's extras sit next to its own pin.
+    const codex = planReconcile(
+      {},
+      {
+        agents: [{ ...codexBot("c"), extraModelRefs: ["openai-codex/gpt-6-mini", "anthropic/claude-c"] }],
+        providers: [ANTHROPIC],
+        subscriptions: [CODEX],
+      },
+      { readySubscriptions: new Set(["openai-codex"]) },
+    );
+    expect(codex.upsertAgents["ocw-c"]?.modelPolicy).toEqual({
+      allow: ["openai/gpt-6-astra", "openai/gpt-6-mini", "anthropic/claude-c"],
+    });
+    expect(codex.upsertAgents["ocw-c"]?.models).toEqual({
+      "openai/gpt-6-astra": { agentRuntime: { id: "openclaw" } },
+      "openai/gpt-6-mini": { agentRuntime: { id: "openclaw" } },
+    });
+  });
+
+  it("modelPolicy is the plugin's: a foreign allowlist is rewritten, a matching one (in any order) is left alone", () => {
+    const cell = { agents: [extraBot(["openai/gpt-b"])], providers: [OPENAI_A] };
+    const draft: MutableConfig = {
+      agents: { entries: { "ocw-x": { modelPolicy: { allow: ["openai/gpt-z"] }, workspace: "/w" } } },
+    };
+    applyPlanToDraft(draft, planReconcile({ agents: draft.agents?.entries }, cell));
+    expect(draft.agents?.entries?.["ocw-x"]?.modelPolicy).toEqual({
+      allow: ["openai/gpt-a", "openai/gpt-b"],
+    });
+    expect(draft.agents?.entries?.["ocw-x"]?.workspace).toBe("/w");
+    const steady = { agents: draft.agents?.entries, providers: draft.models?.providers };
+    expect(planReconcile(steady, cell).changed).toBe(false);
+    // OpenClaw's runtime view may list the same refs in another order: still the same allowlist.
+    const entry = draft.agents?.entries?.["ocw-x"] ?? {};
+    const reordered = { ...entry, modelPolicy: { allow: ["openai/gpt-b", "openai/gpt-a"] } };
+    expect(planReconcile({ ...steady, agents: { "ocw-x": reordered } }, cell).changed).toBe(false);
+    // An automation's model gone from the snapshot leaves the allowlist on the next reconcile.
+    const fewer = planReconcile(steady, { agents: [extraBot()], providers: [OPENAI_A] });
+    expect(fewer.upsertAgents["ocw-x"]?.modelPolicy).toEqual({ allow: ["openai/gpt-a"] });
+  });
+
+  it("a disabled bot keeps its entry, and the extra models it names stay declared on their providers", () => {
+    const plan = planReconcile(
+      { agents: { "ocw-x": { name: "Bot x" } } },
+      { agents: [{ ...extraBot(["openai/gpt-b"]), status: "disabled" }], providers: [OPENAI_A] },
+    );
+    expect(plan.upsertAgents).toEqual({});
+    expect(plan.removeAgents).toEqual([]);
+    expect(modelIdsOf(plan.upsertProviders.openai)).toEqual(["gpt-a", "gpt-b"]);
+  });
+});
+
+function modelIdsOf(entry: Record<string, unknown> | undefined): string[] {
+  return ((entry?.models as Array<{ id: string }> | undefined) ?? []).map((m) => m.id);
+}

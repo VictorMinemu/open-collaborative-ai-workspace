@@ -11,15 +11,19 @@ import {
   AutomationRunList,
   type AutomationRunReason,
   type AutomationRunStatus,
-  AutomationSchedule,
+  type AutomationSchedule,
   Automation as AutomationSchema,
   AutomationTargetOptions,
   type AutomationTargetView,
   type CreateAutomationRequest,
   CreateAutomationResponse,
+  CronSchedule,
   DigestTestResponse,
   EventTypes,
+  isCronSchedule,
   isKnownTimeZone,
+  ONCE_MIN_LEAD_MINUTES,
+  REMINDER_CAP_PER_BOT,
   RunAutomationResponse,
   SchedulePreviewResponse,
   topic,
@@ -148,7 +152,7 @@ export function useSchedulePreview(
 ): SchedulePreviewState {
   const settled = useDebounced(schedule ? `${schedule.cron}\u0000${schedule.timeZone}` : "", 400);
   const [cron = "", timeZone = ""] = settled.split("\u0000");
-  const shape = settled ? AutomationSchedule.safeParse({ cron, timeZone }) : null;
+  const shape = settled ? CronSchedule.safeParse({ cron, timeZone }) : null;
   const query = useQuery({
     queryKey: automationKeys.preview(cron, timeZone),
     queryFn: ({ signal }) =>
@@ -642,6 +646,11 @@ export function runReasonSentence(
       return "Sent without the AI summary: your AI chat limit was reached.";
     case "summary_failed":
       return "Sent without the AI summary: it couldn't be written.";
+    // 07.24 (D-15, D-17; UI-SPEC § 7.3 reason line).
+    case "model_not_allowed":
+      return "Last run skipped: its model is no longer allowed. Edit it to pick another.";
+    case "board_not_readable":
+      return `You can no longer read ${ctx.conversation}.`;
   }
 }
 
@@ -703,14 +712,26 @@ export function resumedText(a: Automation): string {
     : `Resumed “${a.name}”.`;
 }
 
+/**
+ * An automation's full schedule (07.24): `schedule` (cron with its end date, once or board date) from a 07.24 server,
+ * else the 07.6 `trigger.schedule` (cron); null for webhook and mail triggers.
+ */
+export function scheduleOf(a: Pick<Automation, "schedule" | "trigger">): AutomationSchedule | null {
+  return a.schedule ?? a.trigger.schedule ?? null;
+}
+
 /** An automation's status word (Active · Paused · Needs attention). */
 export function statusWord(status: Automation["status"]): string {
   return status === "active" ? "Active" : status === "paused" ? "Paused" : "Needs attention";
 }
 
-/** The trigger's summary for the list and the editor (`Fridays at 5:00 PM`, `Webhook · 41 today`). */
-export function triggerSummary(a: Automation, summary: (cron: string) => string): string {
-  if (a.trigger.kind === "schedule" && a.trigger.schedule) return summary(a.trigger.schedule.cron);
+/**
+ * The trigger's summary for the list and the editor (`Fridays at 5:00 PM`, `Once on Tue 16 Dec, 09:00`, `Webhook · 41
+ * today`); `summary` words the schedule (07.24: `scheduleSummary` of `components/agent/time`, in the person's zone).
+ */
+export function triggerSummary(a: Automation, summary: (schedule: AutomationSchedule) => string): string {
+  const schedule = a.trigger.kind === "schedule" ? scheduleOf(a) : null;
+  if (schedule) return summary(schedule);
   if (a.trigger.kind === "webhook") return `Webhook · ${a.inboundToday} today`;
   const m = a.trigger.mailbox;
   return m ? `${m.vaultItemName} · every ${m.pollIntervalMinutes} min` : "Mail";
@@ -772,6 +793,31 @@ export function automationErrorText(
     case "escalation_not_allowed":
       // The editor shows it under "When it needs people" (07.17, PD-15); the API names no one.
       return `Someone here can't read ${ctx.conversation} or left the workspace.`;
+    // 07.24 (D-13, D-14, D-16, D-23, D-26; UI-SPEC § 7.5, § 8.2). The editor shows the time ones under their field.
+    case "once_too_soon":
+      return `Pick a time at least ${ONCE_MIN_LEAD_MINUTES} minutes from now.`;
+    case "once_too_far":
+      return "Pick a date within a year.";
+    case "ends_before_first_run":
+      return "Pick a day after the first run.";
+    case "reminder_cap":
+      return `You have ${detail(err, "max") ?? REMINDER_CAP_PER_BOT} active reminders and tasks for ${ctx.bot}. Cancel one to add another.`;
+    case "reminder_not_allowed":
+      return "Reminders are only for your personal agent.";
+    case "automation_ended":
+      return "This automation has ended. Create a new one.";
+    // 07.24 (D-15, D-24; UI-SPEC § 8.3): the editor shows `model_not_allowed` under the Model field.
+    case "model_not_allowed":
+      return "Pick another model or use the agent's model.";
+    case "model_needs_new_chat":
+      return "A model of its own needs its own chat. Choose A new chat each run, or use the agent's model.";
+    case "model_per_automation_off":
+      return "This workspace doesn't offer a model per automation. Use the agent's model.";
+    // 07.24 (D-17): the editor shows these under Before a date's fields.
+    case "board_not_readable":
+      return "You can't read that board. Pick a board you can open.";
+    case "board_date_field_unknown":
+      return "That board has no such date field. Pick one of its date fields.";
     default:
       return "Couldn't save the automation. Try again.";
   }
@@ -784,6 +830,17 @@ export interface AutomationDraftDefaults {
   name: string;
   agentId: string;
   instructions: string;
+  /** 07.24 (D-16, D-19): a proposed reminder opens as Remind me, with its note. */
+  action: "agent_turn" | "reminder";
+  reminderNote: string;
+  /**
+   * 07.24 (D-13, D-14, D-17): a proposed run-once opens on Once; a date trigger on Before a date with its board and
+   * field; a repeating one on Repeats with its end day ("" = none).
+   */
+  whenKind: "once" | "repeats" | "board_date";
+  once: { date: string; time: string; timeZone: string } | null;
+  boardDate: { boardId: string; fieldKey: string; offsetDays: string; time: string; timeZone: string } | null;
+  endsOn: string;
   schedule: ScheduleValue;
   target: {
     kind: AutomationTargetView["kind"];
@@ -823,17 +880,37 @@ export function automationDraftOf(detail: ApprovalDetail): Exclude<AutomationDra
   if (detail.status !== "pending" || d.status !== "pending")
     return { state: "gone", automationId: d.automationId };
   const t = d.target;
+  const s = d.schedule;
   return {
     state: "ready",
     defaults: {
       name: d.name,
       agentId: d.agent.id,
       instructions: d.instructions,
-      schedule: cronToSchedule(d.schedule.cron, d.schedule.timeZone),
+      action: d.actionKind === "reminder" ? "reminder" : "agent_turn",
+      reminderNote: d.reminderNote ?? "",
+      whenKind: s.kind === "once" ? "once" : s.kind === "board_date" ? "board_date" : "repeats",
+      once:
+        s.kind === "once"
+          ? { date: s.runAt.slice(0, 10), time: s.runAt.slice(11, 16), timeZone: s.timeZone }
+          : null,
+      // A date draft names its board as the target (D-27); the form keeps it with the field and the offset.
+      boardDate:
+        s.kind === "board_date"
+          ? {
+              boardId: "conversationId" in t ? t.conversationId : "",
+              fieldKey: s.fieldKey,
+              offsetDays: String(s.offsetDays),
+              time: s.time,
+              timeZone: s.timeZone,
+            }
+          : null,
+      endsOn: s.kind !== "once" ? (s.endsOn ?? "") : "",
+      schedule: isCronSchedule(s) ? cronToSchedule(s.cron, s.timeZone) : defaultSchedule(s.timeZone),
       target: {
         kind: t.kind,
         conversationId: "conversationId" in t ? t.conversationId : "",
-        columnId: t.kind === "board" ? t.columnId : "",
+        columnId: t.kind === "board" ? (t.columnId ?? "") : "",
         threadRootMessageId: t.kind === "thread" ? t.threadRootMessageId : "",
         label: t.label,
       },

@@ -2241,6 +2241,62 @@ Plans:
 - [x] 07.23-35-PLAN.md — W8: e2e regression: personal-bot journeys through the Agent section, untouched suites green (evidence: `07.23-35-SUMMARY.md`, merged `06faff01d`)
 - [x] 07.23-36-PLAN.md — W9: ADR-0059, AGENTS.md row, STATUS, CODEOWNERS, local gate + real-cell Stop proof, then STOP for the owner's review (evidence: `07.23-36-SUMMARY.md`, merged `a30bce090`)
 
+### Phase 07.24: Approvals, notices and questions: a pinned Approvals entry with every decision that is the viewer's (tool calls, memory, Work Zone proposals, questions), a Notices chat with seen, snooze, done and mute, question cards with buttons, one-off and end-dated automations with a model each, and date reminders (INSERTED)
+
+**Goal:** In the Agent section a person sees, at the top of the chat list, everything that waits for them: an **Approvals** entry with every pending decision that is theirs (per-tool approvals, memory proposals, Work Zone session proposals, the agent's questions), decided inline through the existing server paths, and a **Notices** entry that collects notices from the agent, automations, tasks and the system with Seen, Snooze, Done and Mute. The agent asks with buttons (a typed question card only the asked person answers, once, on every device), automations can run once or until an end date with a model of their own, and "remind me Tuesday at 9" or "5 days before each inspection" become reminders. Wave 1, group 2 of the "Agentes OCW" report (A4, E3, B4, E1, E2); context in `07.24-CONTEXT.md`.
+**Requirements**: AGS2-01, AGS2-02, AGS2-03, AGS2-04, AGS2-05, AGS2-06
+**Depends on:** Phase 07.23
+**Plans:** 46 plans (10 waves; the group stops for the owner's review after plan 45, nothing merged)
+
+Plans:
+
+- [x] 07.24-01-PLAN.md — W1: contracts: notices, questions, approvals inbox, time zone, realtime events (evidence: `07.24-01-SUMMARY.md`, merged `ab3ddb217`)
+- [x] 07.24-02-PLAN.md — W1: contracts: `question` card, `question_answer` origin, five tool names, mention/snapshot fields (evidence: `07.24-02-SUMMARY.md`, merged `8b84a82d3`)
+- [x] 07.24-03-PLAN.md — W1: contracts: once, end date, reminder action, board date, model, Scheduled, reminder tool bodies (evidence: `07.24-03-SUMMARY.md`, merged `58850b565`)
+- [x] 07.24-04-PLAN.md — W1: the one migration [BLOCKING] (notices, preferences, mutes, questions, automation columns) (evidence: `07.24-04-SUMMARY.md`, merged `64165795a`)
+- [x] 07.24-05-PLAN.md — W1: spike D-24: session model switch through `sessions.patch` (verdict line) (evidence: `07.24-05-SUMMARY.md`, merged `6a5d6d654`)
+- [x] 07.24-06-PLAN.md — W1: web pure: person-zone time, Needs you marker, agent routes (evidence: `07.24-06-SUMMARY.md`, merged `d1702688e`)
+- [x] 07.24-07-PLAN.md — W2: RLS, SECURITY DEFINER functions, four queues (evidence: `07.24-07-SUMMARY.md`, merged `0fa0a9950`)
+- [x] 07.24-08-PLAN.md — W2: TRACER ask → question card → answer → the person's next turn (evidence: `07.24-08-SUMMARY.md`, merged `4c9a2ee8d`)
+- [x] 07.24-09-PLAN.md — W2: TRACER the viewer's approvals inbox API (evidence: `07.24-09-SUMMARY.md`, merged `cdf147c5c`)
+- [x] 07.24-10-PLAN.md — W2: TRACER run once, end date, ended at the tick, caps (evidence: `07.24-10-SUMMARY.md`, merged `40c5ef264`)
+- [x] 07.24-11-PLAN.md — W2: time zone API (evidence: `07.24-11-SUMMARY.md`, merged `bf0428c9e`)
+- [x] 07.24-12-PLAN.md — W2: e2e fake-cell directives and support helpers (evidence: `07.24-12-SUMMARY.md`, merged `3ac7f259a`)
+- [x] 07.24-13-PLAN.md — W2: plugin protocol mirror, `ocw_ask`, `ocw_notice`, answer context block (evidence: `07.24-13-SUMMARY.md`, merged `f1272a9f2`)
+- [x] 07.24-14-PLAN.md — W3: TRACER notices: writer, owner API, `ocw_notice` (evidence: `07.24-14-SUMMARY.md`, merged `9120b3412`)
+- [x] 07.24-15-PLAN.md — W3: questions: caps, race, expiry, Other…, per-viewer view (evidence: `07.24-15-SUMMARY.md`, merged `1b6253967`)
+- [x] 07.24-16-PLAN.md — W4: inbox: questions, pointers, per-conversation counts, decision race (evidence: `07.24-16-SUMMARY.md`, merged `18a654bf5`)
+- [x] 07.24-17-PLAN.md — W3: model per automation API, checked at every fire (spike branch) (evidence: `07.24-17-SUMMARY.md`, merged `8d49c5c3e`)
+- [x] 07.24-18-PLAN.md — W3: Scheduled list and cancel API (evidence: `07.24-18-SUMMARY.md`, merged `9b2c1ebbf`)
+- [x] 07.24-19-PLAN.md — W3: WEB TRACER Approvals entry → page → decide (evidence: `07.24-19-SUMMARY.md`, merged `4219fd245`)
+- [x] 07.24-20-PLAN.md — W3: web time zone (silent first set, profile field) (evidence: `07.24-20-SUMMARY.md`, merged `bb79b1114`)
+- [x] 07.24-21-PLAN.md — W3: plugin `ocw_reminder_create/list/cancel` (evidence: `07.24-21-SUMMARY.md`, merged `40eb575c4`)
+- [x] 07.24-22-PLAN.md — W4: notices: snooze, unsnooze job, Move back, Clear all (evidence: `07.24-22-SUMMARY.md`, merged `bd07629ea`)
+- [x] 07.24-23-PLAN.md — W4: producers: tasks, subscription accounts, agent opened a chat; direct-write guard (evidence: `07.24-23-SUMMARY.md`, merged `9c233d3df`)
+- [x] 07.24-24-PLAN.md — W4: automation notices (failed, missed, paused, budget, model refused, done) (evidence: `07.24-24-SUMMARY.md`, merged `90c8bf36c`)
+- [x] 07.24-25-PLAN.md — W4: reminder action, drafts and caps (evidence: `07.24-25-SUMMARY.md`, merged `f079ef642`)
+- [x] 07.24-26-PLAN.md — W4: model in the cell (extra models, switch before dispatch, proof m2; spike branch) (evidence: `07.24-26-SUMMARY.md`, merged `b1036e0e1`)
+- [x] 07.24-27-PLAN.md — W5: web decisions per kind, item states, race (evidence: `07.24-27-SUMMARY.md`, merged `f5be5573d`)
+- [x] 07.24-28-PLAN.md — W5: web Needs you on chat rows and the Agent nav dot (evidence: `07.24-28-SUMMARY.md`, merged `f4276063b`)
+- [x] 07.24-29-PLAN.md — W5: notices: mutes, preferences, daily digest, purge (evidence: `07.24-29-SUMMARY.md`, merged `80e118d06`)
+- [x] 07.24-30-PLAN.md — W5: "N days before a date" on a board (evidence: `07.24-30-SUMMARY.md`, merged `8e357fb60`)
+- [x] 07.24-31-PLAN.md — W6: reminder tools API and the person's zone in turns (evidence: `07.24-31-SUMMARY.md`, merged `9e28abb30`)
+- [x] 07.24-32-PLAN.md — W6: web question card in chats and Approvals (evidence: `07.24-32-SUMMARY.md`, merged `19f1392be`)
+- [x] 07.24-33-PLAN.md — W5: web Notices page and entry (evidence: `07.24-33-SUMMARY.md`, merged `b19feb230`)
+- [x] 07.24-34-PLAN.md — W5: web form Action, Once/Repeats, Ends on; Ended group (evidence: `07.24-34-SUMMARY.md`, merged `895ce6fee`)
+- [x] 07.24-35-PLAN.md — W6: web Snooze menu, pick dialog, row menu (Mute) (evidence: `07.24-35-SUMMARY.md`, merged `2b1936233`)
+- [x] 07.24-36-PLAN.md — W6: web notice toasts and the notice-driven OS popup (evidence: `07.24-36-SUMMARY.md`, merged `88f89b53f`)
+- [x] 07.24-37-PLAN.md — W6: web Scheduled page and entry (evidence: `07.24-37-SUMMARY.md`, merged `f591fa41e`)
+- [x] 07.24-38-PLAN.md — W6: web form Before a date and Model (spike branch) (evidence: `07.24-38-SUMMARY.md`, merged `bbd46f9f9`)
+- [x] 07.24-39-PLAN.md — W7: web Clear all and notice settings sheet (evidence: `07.24-39-SUMMARY.md`, merged `c0d3aa072`)
+- [x] 07.24-40-PLAN.md — W7: e2e `approvals-notices.spec` (16 `0724-*` shots) (evidence: `07.24-40-SUMMARY.md`, merged `649012ea1`)
+- [x] 07.24-41-PLAN.md — W7: e2e `scheduled.spec` (12 `0724-*` shots) (evidence: `07.24-41-SUMMARY.md`, merged `754a0453d`)
+- [x] 07.24-42-PLAN.md — W8: e2e `notices.spec` (11 `0724-*` shots) (evidence: `07.24-42-SUMMARY.md`, merged `f5a0ee552`)
+- [x] 07.24-43-PLAN.md — W9: regression A (approvals, questions, notifications, agent section) (evidence: `07.24-43-SUMMARY.md`, merged `e0c45eab6`)
+- [x] 07.24-44-PLAN.md — W9: regression B (automations, digest, tasks, boards, pool) (evidence: `07.24-44-SUMMARY.md`, merged `e6a9fc37c`)
+- [x] 07.24-45-PLAN.md — W10: ADR-0060, AGENTS.md row, STATUS, CODEOWNERS, local gate, then STOP for the owner's review (evidence: `07.24-45-SUMMARY.md`, merged `66ecd5722`)
+- [x] 07.24-46-PLAN.md — W6: D-34 personal-agent board-date runs: one owner chat per due card, the board only as source (evidence: `07.24-46-SUMMARY.md`, merged `1bf651ff5`)
+
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
 
 **Goal**: The MVP 0 device link becomes a trusted, versioned protocol — session events, Device Link frames and runtime capabilities live in `packages/protocol`, devices carry a signed Ed25519 identity paired through RFC 8628, users and admins see and revoke devices with their active sessions, and Work Zone permission grains exist in the resolver before the WorkSession is completed

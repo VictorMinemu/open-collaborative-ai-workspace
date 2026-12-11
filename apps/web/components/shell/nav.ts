@@ -36,6 +36,11 @@ export interface NavItem {
    */
   badge?: "pendingMemoryProposals" | "pendingActionApprovals" | "agentUnreadChats";
   /**
+   * A dot on the icon beside the badge, never in its place (07.24 D-01, D-04; UI-SPEC § 4.3): `agentNeedsYou` shows
+   * while the person's Approvals inbox holds anything (decisions and questions waiting for them, from any agent).
+   */
+  dot?: "agentNeedsYou";
+  /**
    * Shown only when this answers true for the signed-in member (decided from `/me` on the first paint, so the entry
    * never flashes in or out). The rail, the drawer and the top-bar title filter by it.
    */
@@ -59,6 +64,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
     href: "/agent",
     icon: BotMessageSquare,
     badge: "agentUnreadChats",
+    dot: "agentNeedsYou",
     visible: hasOrMayHaveAgent,
   },
   // Phase 07.22 (D-13): every member sees who works with whom and who leads each team; no permission.
@@ -111,4 +117,14 @@ export function isVisible(item: NavItem, me: MeResponse): boolean {
 export function agentUnreadLabel(label: string, n: number): string {
   if (n <= 0) return label;
   return `${label}, ${n > 99 ? "99+" : String(n)} unread ${n === 1 ? "chat" : "chats"}`;
+}
+
+/**
+ * The Agent entry's name with its dot (07.24 D-01; UI-SPEC § 4.3): "Agent, 3 unread chats, 2 waiting for you" ·
+ * "Agent, 1 waiting for you" · the unread name alone with nothing waiting; each count 99+ like the badge.
+ */
+export function agentNavName(label: string, unread: number, waiting: number): string {
+  const name = agentUnreadLabel(label, unread);
+  if (waiting <= 0) return name;
+  return `${name}, ${waiting > 99 ? "99+" : String(waiting)} waiting for you`;
 }

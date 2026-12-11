@@ -242,6 +242,15 @@ export const EventTypes = {
    * Sent ephemeral (the same name is `EphemeralTypes.agentTurnStopped`).
    */
   agentTurnStopped: "agent.turn_stopped",
+  // Phase 07.24: user stream only, ids and state only (D-09). Never a title, body, question or answer.
+  /** Durable on `user:<owner>`: a notice was written (NoticeCreatedEvent: id, kind, silent). */
+  noticeCreated: "notice.created",
+  /** Durable on `user:<owner>`: a notice changed state (NoticeUpdatedEvent). */
+  noticeUpdated: "notice.updated",
+  /** Durable on `user:<owner>`: Clear all marked the person's open and seen notices done (NoticesClearedEvent). */
+  noticesCleared: "notices.cleared",
+  /** Durable on `user:<asked person>`: a question was answered or expired (QuestionUpdatedEvent). */
+  questionUpdated: "question.updated",
 } as const;
 
 export const MemberUpdatedPayload = z.object({ userId: z.uuid(), changed: z.array(z.string()) });

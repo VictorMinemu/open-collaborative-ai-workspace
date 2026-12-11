@@ -1,9 +1,10 @@
-import { DEFAULT_NOTIFICATION_PREFS } from "@ocw/contracts";
+import { DEFAULT_NOTIFICATION_PREFS, type Notice } from "@ocw/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   dndPresetUntil,
   focusedConversationOf,
   formatDndUntil,
+  noticePopupOf,
   notificationPath,
   notificationPermission,
   osNotificationTitle,
@@ -45,6 +46,77 @@ describe("shouldPopup (the client applies only its own toggle and focus; the ser
     // In front but the tab is hidden: it pops.
     expect(shouldPopup({ ...base, focusedConversationId: conv, visible: false })).toBe(true);
     expect(shouldPopup({ ...base, focusedConversationId: null })).toBe(true);
+  });
+});
+
+describe("shouldPopup for a notice without a conversation (07.24-36: a reminder)", () => {
+  it("null never equals the conversation in front, so the other gates decide", () => {
+    expect(shouldPopup({ ...base, conversationId: null, focusedConversationId: conv })).toBe(true);
+    expect(shouldPopup({ ...base, conversationId: null, focusedConversationId: null })).toBe(true);
+    expect(shouldPopup({ ...base, conversationId: null, popup: false })).toBe(false);
+    const webOff = { ...DEFAULT_NOTIFICATION_PREFS, webEnabled: false };
+    expect(shouldPopup({ ...base, conversationId: null, prefs: webOff })).toBe(false);
+  });
+});
+
+describe("noticePopupOf (07.24 D-30, UI-SPEC § 9.3, R13)", () => {
+  const notice = (over: Partial<Notice>): Notice => ({
+    id: "7a1e2b3c-4d5e-4f60-8a71-000000000001",
+    kind: "system.agent_chat_opened",
+    source: "system",
+    agentId: other,
+    title: "Nova opened «Q1 launch plan»",
+    body: null,
+    link: { kind: "conversation", conversationId: conv },
+    state: "open",
+    silent: false,
+    snoozedUntil: null,
+    seenAt: null,
+    doneAt: null,
+    createdAt: "2026-12-10T11:00:00.000Z",
+    ...over,
+  });
+
+  it("an agent-opened chat pops its server-composed title, no body, and opens the chat", () => {
+    expect(noticePopupOf(notice({}))).toEqual({
+      title: "Nova opened «Q1 launch plan»",
+      body: undefined,
+      path: `/agent/c/${conv}`,
+      conversationId: conv,
+    });
+  });
+
+  it("a reminder pops its title and the note's first 120 characters, with no conversation", () => {
+    const note = "x".repeat(300);
+    expect(
+      noticePopupOf(
+        notice({
+          kind: "reminder",
+          source: "reminder",
+          agentId: null,
+          title: "Reminder «Call the accountant»",
+          body: note,
+          link: null,
+        }),
+      ),
+    ).toEqual({
+      title: "Reminder «Call the accountant»",
+      body: note.slice(0, 120),
+      path: undefined,
+      conversationId: null,
+    });
+  });
+
+  it("any other kind, or a silent notice, never pops up", () => {
+    expect(noticePopupOf(notice({ silent: true }))).toBeNull();
+    expect(
+      noticePopupOf(notice({ kind: "agent.notice", source: "agent", title: "Note from Nova", body: "Hi" })),
+    ).toBeNull();
+    expect(
+      noticePopupOf(
+        notice({ kind: "task.finished", source: "task", title: "Nova finished «Draft»", link: null }),
+      ),
+    ).toBeNull();
   });
 });
 

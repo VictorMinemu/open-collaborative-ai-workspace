@@ -196,11 +196,18 @@ export async function decideConversation(
  * see it (`bot.read`); a personal bot delivers only to its owner's DM; a channel target is a text channel, a board
  * target a board channel with one of its own columns, a thread target a top-level message of the conversation; and the
  * conversation passes `decideConversation`. A DM target is the creator's own DM with the bot, resolved per run.
+ *
+ * Phase 07.24 (D-27, D-34): `boardDateSource` = the board is the date source of "N days before a date" (a board target
+ * without a column). For a team bot nothing changes (its items run in the cards' threads, so the full conversation
+ * decision applies). For a personal bot, whose runs never land in the board, it is the one non-DM target allowed: a live
+ * board channel its owner reads (`channel.read` for the person only; nothing is asked of the bot, which is never a
+ * member and never posts there), else `target_not_postable`. Every other personal non-DM target stays
+ * `personal_bot_target`.
  */
 export async function decideTarget(
   tx: Tx,
   perms: PermissionService,
-  a: { agentId: string; userId: string; target: AutomationTarget },
+  a: { agentId: string; userId: string; target: AutomationTarget; boardDateSource?: boolean | undefined },
 ): Promise<TargetDecision> {
   const bot = await botWithUnit(tx, a.agentId);
   if (!bot || bot.agent.status === "disabled") return { ok: false, code: "agent_unavailable" };
@@ -214,7 +221,12 @@ export async function decideTarget(
   if (!reads.allowed) return { ok: false, code: "bot_not_readable" };
   if (bot.agent.scope === "personal") {
     if (bot.agent.ownerUserId !== a.userId) return { ok: false, code: "bot_not_readable" };
-    if (a.target.kind !== "dm") return { ok: false, code: "personal_bot_target" };
+    if (a.target.kind !== "dm") {
+      if (!a.boardDateSource || a.target.kind !== "board" || a.target.columnId !== undefined) {
+        return { ok: false, code: "personal_bot_target" };
+      }
+      return personalBoardSource(tx, perms, { userId: a.userId, conversationId: a.target.conversationId });
+    }
   }
   const target = a.target;
   const personal = bot.agent.scope === "personal";
@@ -232,12 +244,15 @@ export async function decideTarget(
   if (target.kind === "channel" && conv.layout !== "text") return { ok: false, code: "target_not_postable" };
   if (target.kind === "board") {
     if (conv.layout !== "board") return { ok: false, code: "target_not_postable" };
-    const [column] = await tx
-      .select({ id: boardColumns.id })
-      .from(boardColumns)
-      .where(and(eq(boardColumns.id, target.columnId), eq(boardColumns.conversationId, conv.id)))
-      .limit(1);
-    if (!column) return { ok: false, code: "target_not_postable" };
+    // 07.24 (D-27): a date trigger's board has no column (the service refuses one until plan 07.24-30 serves it).
+    if (target.columnId !== undefined) {
+      const [column] = await tx
+        .select({ id: boardColumns.id })
+        .from(boardColumns)
+        .where(and(eq(boardColumns.id, target.columnId), eq(boardColumns.conversationId, conv.id)))
+        .limit(1);
+      if (!column) return { ok: false, code: "target_not_postable" };
+    }
   }
   if (target.kind === "thread") {
     const [root] = await tx
@@ -255,6 +270,22 @@ export async function decideTarget(
     if (!root) return { ok: false, code: "target_not_postable" };
   }
   return { ok: true, conversationId: conv.id, personal };
+}
+
+/** D-34: a personal bot's board date source: a live board channel its owner reads, nothing asked of the bot. */
+async function personalBoardSource(
+  tx: Tx,
+  perms: PermissionService,
+  p: { userId: string; conversationId: string },
+): Promise<TargetDecision> {
+  const [conv] = await tx.select().from(conversations).where(eq(conversations.id, p.conversationId)).limit(1);
+  if (conv?.kind !== "channel" || conv.layout !== "board" || conv.archivedAt !== null) {
+    return { ok: false, code: "target_not_postable" };
+  }
+  const humanRes = channelResource(await channelFacts(tx, conv, { kind: "user", id: p.userId }));
+  const reads = await perms.decide(tx, { kind: "user", userId: p.userId }, "channel.read", humanRes);
+  if (!reads.allowed) return { ok: false, code: "target_not_postable" };
+  return { ok: true, conversationId: conv.id, personal: true };
 }
 
 /**

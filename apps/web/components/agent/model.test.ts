@@ -4,6 +4,7 @@ import {
   agentChatPath,
   agentEmptyCase,
   agentPath,
+  approvalsPath,
   canStopTurn,
   chatTitle,
   createRefusal,
@@ -11,11 +12,13 @@ import {
   newAgentChatPath,
   newestChat,
   newestFirst,
+  noticesPath,
   pickAgent,
   readLastAgent,
   resolveAgentRoute,
   rowAccessibleName,
   rowTime,
+  scheduledPath,
   splitPinned,
   writeLastAgent,
 } from "./model";
@@ -55,6 +58,37 @@ describe("resolveAgentRoute", () => {
     expect(agentPath(BOT)).toBe(`/agent/${BOT}`);
     expect(agentChatPath(BOT, CHAT)).toBe(`/agent/${BOT}/c/${CHAT}`);
     expect(newAgentChatPath(BOT)).toBe(`/agent/${BOT}/new`);
+  });
+
+  /** 07.24-06 Task 3 (D-01, D-20; UI-SPEC § Routes): the three fixed pages resolve before the bot-id branch. */
+  it("/agent/approvals → approvals; /agent/notices → notices", () => {
+    expect(resolveAgentRoute(["approvals"])).toEqual({ kind: "approvals" });
+    expect(resolveAgentRoute(["notices"])).toEqual({ kind: "notices" });
+  });
+
+  it("/agent/<botId>/scheduled → scheduled with botId, matched before the id branch", () => {
+    expect(resolveAgentRoute([BOT, "scheduled"])).toEqual({ kind: "scheduled", botId: BOT });
+    expect(resolveAgentRoute([encodeURIComponent(BOT), "scheduled"])).toEqual({
+      kind: "scheduled",
+      botId: BOT,
+    });
+    expect(resolveAgentRoute(["not-a-uuid", "scheduled"])).toEqual({ kind: "unknown" });
+    expect(resolveAgentRoute(["scheduled"])).toEqual({ kind: "unknown" });
+  });
+
+  it("anything else around the fixed pages stays unknown", () => {
+    expect(resolveAgentRoute([BOT, "other"])).toEqual({ kind: "unknown" });
+    expect(resolveAgentRoute([BOT, "scheduled", "x"])).toEqual({ kind: "unknown" });
+    expect(resolveAgentRoute(["approvals", "x"])).toEqual({ kind: "unknown" });
+    expect(resolveAgentRoute(["notices", CHAT])).toEqual({ kind: "unknown" });
+    expect(resolveAgentRoute([BOT, "approvals"])).toEqual({ kind: "unknown" });
+    expect(resolveAgentRoute(["Approvals"])).toEqual({ kind: "unknown" });
+  });
+
+  it("builds the fixed pages' paths", () => {
+    expect(approvalsPath).toBe("/agent/approvals");
+    expect(noticesPath).toBe("/agent/notices");
+    expect(scheduledPath(BOT)).toBe(`/agent/${BOT}/scheduled`);
   });
 });
 

@@ -14,6 +14,9 @@ export type AgentRoute =
   | { kind: "chat"; botId: string; chatId: string }
   | { kind: "new"; botId: string }
   | { kind: "chatById"; chatId: string }
+  | { kind: "approvals" }
+  | { kind: "notices" }
+  | { kind: "scheduled"; botId: string }
   | { kind: "unknown" };
 
 /** A route segment as an id, or null (Next hands segments percent-encoded; a malformed escape is not an id). */
@@ -30,11 +33,15 @@ function idOf(segment: string | undefined): string | null {
 
 /**
  * `/agent` → home, `/agent/<botId>`, `/agent/<botId>/c/<chatId>`, `/agent/<botId>/new`, `/agent/c/<chatId>` (the chat's
- * agent comes from the API). Everything else, and every non-uuid id, is `unknown`.
+ * agent comes from the API), and 07.24's fixed pages (D-01, D-20): `/agent/approvals`, `/agent/notices` (viewer-wide)
+ * and `/agent/<botId>/scheduled`. The literal segments are matched before a segment is read as an id. Everything else,
+ * and every non-uuid id, is `unknown`.
  */
 export function resolveAgentRoute(slug: readonly string[] | undefined): AgentRoute {
   const parts = slug ?? [];
   if (parts.length === 0) return { kind: "home" };
+  if (parts.length === 1 && parts[0] === "approvals") return { kind: "approvals" };
+  if (parts.length === 1 && parts[0] === "notices") return { kind: "notices" };
   if (parts[0] === "c") {
     const chatId = parts.length === 2 ? idOf(parts[1]) : null;
     return chatId ? { kind: "chatById", chatId } : { kind: "unknown" };
@@ -43,6 +50,7 @@ export function resolveAgentRoute(slug: readonly string[] | undefined): AgentRou
   if (!botId) return { kind: "unknown" };
   if (parts.length === 1) return { kind: "agent", botId };
   if (parts.length === 2 && parts[1] === "new") return { kind: "new", botId };
+  if (parts.length === 2 && parts[1] === "scheduled") return { kind: "scheduled", botId };
   if (parts.length === 3 && parts[1] === "c") {
     const chatId = idOf(parts[2]);
     return chatId ? { kind: "chat", botId, chatId } : { kind: "unknown" };
@@ -54,6 +62,9 @@ export const agentPath = (botId: string) => `/agent/${encodeURIComponent(botId)}
 export const agentChatPath = (botId: string, chatId: string) =>
   `${agentPath(botId)}/c/${encodeURIComponent(chatId)}`;
 export const newAgentChatPath = (botId: string) => `${agentPath(botId)}/new`;
+export const approvalsPath = "/agent/approvals";
+export const noticesPath = "/agent/notices";
+export const scheduledPath = (botId: string) => `${agentPath(botId)}/scheduled`;
 
 const byName = <T extends { id: string; name: string }>(a: T, b: T) =>
   a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.id.localeCompare(b.id);

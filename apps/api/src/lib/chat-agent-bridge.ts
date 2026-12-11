@@ -8,6 +8,9 @@ import type {
   ApprovalRequestStatus,
   ApprovalSummary,
   BotTaskWakeReason,
+  QuestionAnswerRequest,
+  QuestionState,
+  QuestionView,
   TaskProcessFact,
   TurnOriginKind,
 } from "@ocw/contracts";
@@ -112,9 +115,16 @@ export interface AgentMention {
    * Phase 07.23 (D-07, R8): where the delivered turn came from, recorded on its `agent_turns` row and on every post of
    * that turn: the kind and the stable id of its source (the automation, the consult chain, the bot work session, the
    * task). Set only by agent-channel's delivery code, from server state (ledger rows), never from message text; chat
-   * never sets it. Absent = a person's turn, derived from `trigger` (`mention` or `reply_mode`, no ref).
+   * sets it only for a person's answer to a question card (Phase 07.24 D-12: `question_answer`, ref = the question,
+   * from the question row). Absent = a person's turn, derived from `trigger` (`mention` or `reply_mode`, no ref).
    */
   origin?: { kind: TurnOriginKind; ref: string | null };
+  /**
+   * Phase 07.24 (D-12): the question card this person's message answers (`origin: question_answer`), carried to the cell
+   * event as `answersQuestion`. Set only by chat's answer path, from the question row (never from message text); the
+   * delivery goes to exactly the question's agent.
+   */
+  answersQuestion?: { questionId: string; question: string };
 }
 
 /**
@@ -261,6 +271,63 @@ export interface HrCards {
   canMark(tx: Tx, messageIds: readonly string[], viewerId: string): Promise<Set<string>>;
 }
 
+/**
+ * Phase 07.24 (D-10, D-11, D-12): the one answer claim of a question card. `ok: true` = this viewer's answer is now
+ * recorded on the question (answered, by the viewer) in the caller's transaction; the caller posts the answer message
+ * as the viewer and then calls `recordAnswer`. `label` is the chosen option's label (null for an "Other…" answer);
+ * `outsideContent` is the asking turn's taint, which the answer turn inherits (D-35).
+ */
+export type QuestionAnswerClaim =
+  | {
+      ok: true;
+      questionId: string;
+      agentId: string;
+      conversationId: string;
+      threadRootMessageId: string | null;
+      question: string;
+      label: string | null;
+      outsideContent: boolean;
+    }
+  | { ok: false; status: 400 | 403 | 404 | 409; code: string };
+
+/** Phase 07.24 (D-11): one of the viewer's unanswered questions, for the Approvals inbox (plan 16). */
+export interface PendingQuestion {
+  view: QuestionView;
+  conversationId: string;
+  cardMessageId: string;
+}
+
+/**
+ * Phase 07.24 (D-10, D-11, D-12): registered by agent-channel, so chat shows a `question` card's question and records its
+ * one answer without importing agent-channel. No registration = no question view and no answer (fail closed).
+ */
+export interface QuestionCards {
+  /**
+   * The question each `question` card among `messageIds` mirrors, as `viewerId` sees it: `canAnswer` only for the asked
+   * person while it is pending (null viewer = a realtime frame: never `canAnswer`).
+   */
+  linkOf(tx: Tx, messageIds: readonly string[], viewerId: string | null): Promise<Map<string, QuestionView>>;
+  /**
+   * The viewer's answer on the card's question: only the asked person (403 `not_asked`), only once (409
+   * `question_already_answered`), never after it expired (409 `question_expired`), an existing option (400
+   * `option_out_of_range`) or "Other…" where allowed (400 `other_not_allowed`), under the question's row lock.
+   */
+  answer(
+    tx: Tx,
+    input: { cardMessageId: string; viewerId: string; request: QuestionAnswerRequest },
+  ): Promise<QuestionAnswerClaim>;
+  /** Links the posted answer message to its claimed question and brings the card in line (same transaction). */
+  recordAnswer(tx: Tx, input: { questionId: string; messageId: string }): Promise<void>;
+  /** The viewer's open questions (asked of them, unanswered, not expired), expiring soonest first. */
+  pendingFor(tx: Tx, viewerId: string, opts: { limit: number }): Promise<PendingQuestion[]>;
+  /**
+   * 07.24-15 (D-11): expires the question now, with the `question.expire` job's effects (card, `question.updated`,
+   * audit) but without its due check; for the NODE_ENV=test route only. The question's state afterwards (an answered
+   * one stays answered); null when the caller's transaction sees no such question.
+   */
+  expire(tx: Tx, questionId: string): Promise<QuestionState | null>;
+}
+
 /** The approval a platform-owned card mirrors, as chat shows it (no viewer fields): the 07.2 link. */
 interface LinkedCardBase {
   id: string;
@@ -377,6 +444,9 @@ export interface ChatAgentBridge {
   registerHrCards(provider: HrCards): void;
   /** The HR module's pay-run step cards, or null (no `hr` link is shown, nobody may mark a row from a card). */
   hrCards(): HrCards | null;
+  registerQuestionCards(provider: QuestionCards): void;
+  /** Agent-channel's question cards, or null (no question view is shown, nobody may answer). */
+  questionCards(): QuestionCards | null;
 }
 
 export function createChatAgentBridge(): ChatAgentBridge {
@@ -388,6 +458,7 @@ export function createChatAgentBridge(): ChatAgentBridge {
   let signIns: SignInCards | null = null;
   let tasks: TaskCards | null = null;
   let hrSteps: HrCards | null = null;
+  let questions: QuestionCards | null = null;
   let context: ThreadContextProvider | undefined;
   let typing: AgentTyping | undefined;
   return {
@@ -446,5 +517,9 @@ export function createChatAgentBridge(): ChatAgentBridge {
       hrSteps = provider;
     },
     hrCards: () => hrSteps,
+    registerQuestionCards(provider) {
+      questions = provider;
+    },
+    questionCards: () => questions,
   };
 }

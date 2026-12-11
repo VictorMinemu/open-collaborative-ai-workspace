@@ -2,11 +2,16 @@ import {
   AUTOMATION_LIMITS,
   type AutomationRunReason,
   type AutomationRunStatus,
+  composeNoticeTitle,
   EventTypes,
+  type NoticeKind,
+  type NoticeLink,
 } from "@ocw/contracts";
 import { automationRuns, automations, orgMembers, type Tx } from "@ocw/db";
 import { and, count, eq, gte, ne, sql } from "drizzle-orm";
 import type { Core } from "../../core";
+import type { WrittenNotice } from "../../lib/notices";
+import { findAgent } from "../agent";
 import type { PermissionService } from "../organization";
 import { canCreate, canWebhook, decideTarget, type TargetCode } from "./access";
 import type { AutomationRow, RunRow } from "./actions";
@@ -34,6 +39,8 @@ const ACCESS_REASONS: ReadonlySet<AutomationRunReason> = new Set<AutomationRunRe
   "run_as_not_allowed",
   "bot_not_readable",
   "delivery_failed",
+  // 07.24 (D-17): the person lost the board of "N days before a date".
+  "board_not_readable",
 ]);
 
 export function outcomeOf(status: AutomationRunStatus, reason: AutomationRunReason | null): RunOutcome {
@@ -94,6 +101,16 @@ export function localDayStart(now: Date, timeZone: string): Date {
   const midnight = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate());
   const atMidnight = offsetMs(new Date(midnight - off), timeZone);
   return new Date(midnight - atMidnight);
+}
+
+/** The local date (`YYYY-MM-DD`) of `now` in `timeZone`: the automation's day, as `localDayStart` counts it. */
+export function localDate(now: Date, timeZone: string): string {
+  const parts = Object.fromEntries(
+    PARTS(timeZone)
+      .formatToParts(now)
+      .map((p) => [p.type, p.value]),
+  );
+  return `${parts.year}-${parts.month}-${parts.day}`;
 }
 
 /** Runs of `a` that count against its daily budget today (in its zone): every run but skipped ones and `exceptRunId`. */
@@ -179,6 +196,8 @@ export async function decideAccess(
     agentId: a.agentId,
     userId: a.runAsUserId,
     target: targetOf(a),
+    // 07.24 (D-34): a board-date automation's board is its date source (a personal bot's only non-DM target).
+    boardDateSource: a.scheduleKind === "board_date",
   });
   if (!target.ok) return { ok: false, reason: TARGET_REASONS[target.code] };
   return { ok: true };
@@ -194,7 +213,7 @@ export async function decideAccess(
 export async function recordOutcome(
   tx: Tx,
   deps: { core: Core },
-  a: Pick<AutomationRow, "id" | "runAsUserId" | "agentId">,
+  a: NoticeAutomation,
   outcome: RunOutcome,
   reason: AutomationRunReason | null = null,
 ): Promise<{ tripped: boolean }> {
@@ -221,7 +240,11 @@ export async function recordOutcome(
       updatedAt: sql`now()`,
     })
     .where(and(eq(automations.id, a.id), eq(automations.status, "active")))
-    .returning({ id: automations.id });
+    .returning({
+      id: automations.id,
+      // The trip's instant (whole seconds), so each trip tells its person once.
+      pausedAtEpoch: sql<string>`floor(extract(epoch from ${automations.pausedAt}))::bigint::text`,
+    });
   if (!paused) return { tripped: false };
   await deps.core.audit.record(tx, {
     action: "automation.needs_attention",
@@ -240,5 +263,48 @@ export async function recordOutcome(
   await deps.core.realtime.appendEvent(tx, `user:${a.runAsUserId}`, EventTypes.automationUpdated, {
     automationId: a.id,
   });
+  // 07.24 (D-06): its person hears why it stopped, once per trip.
+  await writeAutomationNotice(tx, deps.core, a, {
+    kind: "automation.paused",
+    dedupeKey: `automation:${a.id}:paused:${paused.pausedAtEpoch}`,
+  });
   return { tripped: true };
+}
+
+/** What an automation notice reads of its automation. */
+export type NoticeAutomation = Pick<AutomationRow, "id" | "name" | "runAsUserId" | "agentId" | "triggerKind">;
+
+/** The automation kinds of notice, every one written by `writeAutomationNotice` but `automation.done`. */
+export type AutomationNoticeKind = Exclude<Extract<NoticeKind, `automation.${string}`>, "automation.done">;
+
+/**
+ * Phase 07.24 (D-06, D-15, D-26; T-0724-24-D, -I, -T): one automation notice, for the person it runs as only, in the
+ * transaction that settled the fact (a failed or missed run, the breaker's trip, the daily limit, a refused model).
+ * `dedupeKey` makes each fact tell its person once. The link goes where it can be fixed: a personal agent's
+ * schedule-triggered automation → that agent's Scheduled page, anything else → the automation. The title is the kind's
+ * fixed sentence with the automation's name as plain text (`composeNoticeTitle`; `missed` picks the one-off's "missed
+ * its time" sentence). The source is the run when there is one, else the automation. Nothing about the run changes; no
+ * writer (a hand-built core) → nothing is written.
+ */
+export async function writeAutomationNotice(
+  tx: Tx,
+  core: Pick<Core, "notices">,
+  a: NoticeAutomation,
+  n: { kind: AutomationNoticeKind; dedupeKey: string; runId?: string; missed?: boolean },
+): Promise<WrittenNotice | null> {
+  if (!core.notices) return null;
+  const agent = await findAgent(tx, a.agentId);
+  const link: NoticeLink =
+    agent?.scope === "personal" && a.triggerKind === "schedule"
+      ? { kind: "scheduled", automationId: a.id, agentId: a.agentId }
+      : { kind: "automation", automationId: a.id };
+  return core.notices.write(tx, {
+    userId: a.runAsUserId,
+    kind: n.kind,
+    agentId: a.agentId,
+    sourceRef: n.runId ? { type: "automation_run", id: n.runId } : { type: "automation", id: a.id },
+    title: composeNoticeTitle(n.kind, { automation: a.name, missed: n.missed === true }),
+    link,
+    dedupeKey: n.dedupeKey,
+  });
 }

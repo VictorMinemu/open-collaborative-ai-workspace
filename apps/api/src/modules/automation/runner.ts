@@ -1,4 +1,4 @@
-import { AUTOMATION_LIMITS, type AutomationRunReason, EventTypes } from "@ocw/contracts";
+import { AUTOMATION_LIMITS, type AutomationRunReason, EventTypes, ONCE_MISSED_HOURS } from "@ocw/contracts";
 import { automationConversations, automationRuns, automations, messageCards, type Tx } from "@ocw/db";
 import { and, count, eq, gte, sql } from "drizzle-orm";
 import type { Core } from "../../core";
@@ -12,11 +12,20 @@ import type {
   RunRow,
   SettledFireResult,
 } from "./actions";
-import { decideFire, localDayStart, outcomeOf, recordOutcome } from "./budget";
+import { boardDateFire, decideBoardDate } from "./board-date";
+import {
+  decideFire,
+  localDate,
+  localDayStart,
+  outcomeOf,
+  recordOutcome,
+  writeAutomationNotice,
+} from "./budget";
 import { escalationFor } from "./escalation";
 import { requeueDayWaitingItem } from "./fan-out";
 import { inboundDelivery } from "./inbound";
-import { missedPolicy, nextRunAfter } from "./schedule";
+import { checkAutomationModel, noticeModelRefused, storedModel } from "./model";
+import { endReasonOf, missedPolicy, nextInstant, storedSchedule } from "./schedule";
 import { isRefusal, postAnchor, reasonSentence, refusalReason, runCardFields, runPeople } from "./targets";
 
 /**
@@ -27,12 +36,15 @@ import { isRefusal, postAnchor, reasonSentence, refusalReason, runCardFields, ru
  *   handled in its own organization's transaction under its row lock: re-checked (still active, still due), a missed
  *   instant older than 6 hours is recorded `skipped`/`missed`, a newer one becomes one `queued` run (unique per
  *   scheduled instant), `next_run_at` advances in the automation's zone past now (no catch-up burst), and one ids-only
- *   `automation.fire` job is enqueued in that same transaction. The same tick turns runs still unanswered after 15
- *   minutes (`app.stale_automation_runs`) into `no_reply`.
+ *   `automation.fire` job is enqueued in that same transaction. 07.24 (D-26): when the schedule has no next instant (a
+ *   once fired, an end date passed, a one-off missed by more than 6 hours, which then gets no run) the same update ends
+ *   the automation (`ended_at`, `end_reason`, `next_run_at` null; `status` untouched), audited `automation.ended`.
+ *   The same tick turns runs still unanswered after 15 minutes (`app.stale_automation_runs`) into `no_reply`.
  * - `automation.fire` (one job per run, scheduled or Run now): opens the run-as person's transaction, locks the run
  *   (a run that is no longer `queued` is a no-op, so a retried job never posts twice), re-decides everything
- *   (`decideFire`), then runs the action kind (`agent_turn`: the run card, then 06's `deliverAutomationRun`, whose turn
- *   is unattended: sandbox under 07.8's limits, never a browser). A skip posts nothing.
+ *   (`decideFire`; 07.24: an own model no longer allowed skips it `model_not_allowed`, no other model tried), then
+ *   runs the action kind (`agent_turn`: the run card, then 06's `deliverAutomationRun`, whose turn is unattended:
+ *   sandbox under 07.8's limits, never a browser). A skip posts nothing.
  *
  * Every settled run is audited with ids and codes only, its person hears `automation_run.updated`, and its outcome feeds
  * the breaker.
@@ -51,7 +63,7 @@ const FIRE_CONCURRENCY = 3;
 export interface TickResult {
   /** Runs queued (fire jobs enqueued). */
   fired: number;
-  /** Missed instants recorded as skipped. */
+  /** Missed instants: recorded as skipped runs, or a one-off missed by more than 6 hours ended without a run. */
   skipped: number;
   /** Delivered runs turned `no_reply`. */
   noReply: number;
@@ -80,14 +92,49 @@ async function tickAutomation(
     if (a?.status !== "active" || a.triggerKind !== "schedule" || !a.nextRunAt) return null;
     const scheduledFor = new Date(a.nextRunAt);
     if (scheduledFor.getTime() > now.getTime()) return null; // Another tick already advanced it.
-    const schedule = { cron: a.scheduleCron as string, timeZone: a.timeZone as string };
+    const schedule = storedSchedule(a);
+    if (!schedule) return null;
+    // 07.24 (D-13, D-26): a one-off missed by more than 6 hours (the server was down) never runs; it ends `missed`.
+    const onceMissed =
+      schedule.kind === "once" && now.getTime() - scheduledFor.getTime() > ONCE_MISSED_HOURS * 3_600_000;
     // The grid is kept (next from the scheduled instant, never from now); a late tick jumps past now once.
-    let next = nextRunAfter(schedule, scheduledFor);
-    if (next.getTime() <= now.getTime()) next = nextRunAfter(schedule, now);
+    let next = nextInstant(schedule, scheduledFor);
+    if (next && next.getTime() <= now.getTime()) next = nextInstant(schedule, now);
+    // 07.24 (D-26): no next instant (a once fired or missed, an end date passed) ends the automation in this same row
+    // lock; `status` keeps its value, so every existing query (lists, pause, due_automations) works unchanged.
+    const endReason = next === null ? endReasonOf(schedule, onceMissed) : null;
     await tx
       .update(automations)
-      .set({ nextRunAt: next.toISOString(), updatedAt: sql`now()` })
+      .set({
+        nextRunAt: next ? next.toISOString() : null,
+        ...(endReason ? { endedAt: sql`now()`, endReason, version: sql`${automations.version} + 1` } : {}),
+        updatedAt: sql`now()`,
+      })
       .where(eq(automations.id, a.id));
+    if (endReason) {
+      await core.audit.record(tx, {
+        action: "automation.ended",
+        resourceType: "automation",
+        resourceId: a.id,
+        actorKind: "system",
+        userId: a.runAsUserId,
+        agentId: a.agentId,
+        // The automation id and the reason code only.
+        metadata: { automationId: a.id, endReason },
+      });
+      await core.realtime.appendEvent(tx, `user:${a.runAsUserId}`, EventTypes.automationUpdated, {
+        automationId: a.id,
+      });
+    }
+    if (endReason === "missed") {
+      // 07.24 (D-06, D-26): the one-off that will never run tells its person, once.
+      await writeAutomationNotice(tx, core, a, {
+        kind: "automation.run_failed",
+        dedupeKey: `automation:${a.id}:missed`,
+        missed: true,
+      });
+    }
+    if (onceMissed) return "skipped";
 
     const missed = missedPolicy(scheduledFor, now) === "skip";
     const [run] = await tx
@@ -183,6 +230,12 @@ async function markNoReply(
       metadata: { automationId: a.id, runId: run.id, agentId: a.agentId, reason: "no_reply" },
     });
     await announceRun(core, tx, a, run.id);
+    // 07.24 (D-06): an unanswered run is a failed run for its person.
+    await writeAutomationNotice(tx, core, a, {
+      kind: "automation.run_failed",
+      dedupeKey: `run:${run.id}:failed`,
+      runId: run.id,
+    });
     await recordOutcome(tx, { core }, a, "failure", "no_reply");
     return true;
   });
@@ -280,6 +333,8 @@ export async function tickOnce(core: Core, now: Date = new Date()): Promise<Tick
 /**
  * Settles a run that did not reach the cell: `skipped` (decided before anything was posted: no card) or `failed` (the
  * card was posted; it now says Failed with the reason). Audited with ids and the code, announced, fed to the breaker.
+ * 07.24 (D-06): a failed run and the daily run limit (once per local day of `now` in the automation's zone) tell the
+ * person it runs as, after everything else about the run is settled.
  */
 async function settleRun(
   core: Core,
@@ -287,6 +342,7 @@ async function settleRun(
   a: AutomationRow,
   run: RunRow,
   result: { status: "skipped" | "failed"; reason: AutomationRunReason; anchorMessageId?: string },
+  now: Date = new Date(),
 ) {
   await tx
     .update(automationRuns)
@@ -324,6 +380,19 @@ async function settleRun(
     metadata: { automationId: a.id, runId: run.id, trigger: run.trigger, reason: result.reason },
   });
   await announceRun(core, tx, a, run.id);
+  if (result.status === "failed") {
+    await writeAutomationNotice(tx, core, a, {
+      kind: "automation.run_failed",
+      dedupeKey: `run:${run.id}:failed`,
+      runId: run.id,
+    });
+  } else if (result.reason === "runs_per_day") {
+    await writeAutomationNotice(tx, core, a, {
+      kind: "automation.budget_hit",
+      dedupeKey: `automation:${a.id}:budget:${localDate(now, a.timeZone ?? "UTC")}`,
+      runId: run.id,
+    });
+  }
   await recordOutcome(tx, { core }, a, outcomeOf(result.status, result.reason), result.reason);
 }
 
@@ -377,16 +446,44 @@ export async function fireRun(
         .where(eq(automations.id, run.automationId))
         .for("update");
       if (!a) return null;
-      const decision = await decideFire(tx, deps.perms, a, run, now);
+      // 07.24 (D-17, D-22): a board-date run re-decides its board's readability too, before any card is read.
+      const boardDate = a.scheduleKind === "board_date";
+      const decision = boardDate
+        ? await decideBoardDate(tx, { core, perms: deps.perms }, { automation: a, run, now })
+        : await decideFire(tx, deps.perms, a, run, now);
       if (!decision.ok) {
-        await settleRun(core, tx, a, run, { status: "skipped", reason: decision.reason });
+        await settleRun(core, tx, a, run, { status: "skipped", reason: decision.reason }, now);
+        // 07.24 (D-06, D-34): a date run that could not read its board (the person lost it) read nothing from it and
+        // tells the person it runs as, once per run.
+        if (boardDate && decision.reason === "board_not_readable") {
+          await writeAutomationNotice(tx, core, a, {
+            kind: "automation.run_failed",
+            dedupeKey: `run:${run.id}:failed`,
+            runId: run.id,
+          });
+        }
+        return null;
+      }
+      // 07.24 (D-15; T-0724-17-E): the automation's own model, re-checked as the run-as person at every fire. A model the
+      // organization (or the personal bot policy) no longer allows stops the run: no other model is tried.
+      const model = storedModel(a);
+      if (model && !(await checkAutomationModel(core, tx, { agentId: a.agentId, model })).ok) {
+        await settleRun(core, tx, a, run, { status: "skipped", reason: "model_not_allowed" });
+        await noticeModelRefused(tx, core, a, run.id);
         return null;
       }
       await tx.update(automations).set({ lastRunAt: sql`now()` }).where(eq(automations.id, a.id));
-      const handler = deps.service.actionKind(a.actionKind);
-      const result: FireResult = handler
-        ? await handler.fire(tx, { run, automation: a })
-        : { status: "failed", reason: "delivery_failed" };
+      // 07.24 (D-17, D-27): "N days before a date" acts on the board's due cards instead of the action kind's run.
+      const handler = boardDate ? null : deps.service.actionKind(a.actionKind);
+      const result: FireResult = boardDate
+        ? await boardDateFire(
+            tx,
+            { core, perms: deps.perms, service: deps.service },
+            { run, automation: a, now },
+          )
+        : handler
+          ? await handler.fire(tx, { run, automation: a })
+          : { status: "failed", reason: "delivery_failed" };
       if (result.status === "continue") return result.after;
       if (result.status === "skipped" || result.status === "failed") {
         await settleRun(core, tx, a, run, result);
@@ -478,7 +575,7 @@ export function agentTurnAction(core: Core, deps: AutomationSeamDeps): ActionKin
           conversationId: anchor.conversationId,
           threadRootId: anchor.threadRootId,
           delivery: anchor.delivery,
-          automation: { id: a.id, name: a.name, instructions: a.instructions },
+          automation: { id: a.id, name: a.name, instructions: a.instructions, model: storedModel(a) },
           trigger: run.trigger,
           inbound: inbound?.inbound ?? null,
           taintedAtStart: inbound?.taintedAtStart ?? false,

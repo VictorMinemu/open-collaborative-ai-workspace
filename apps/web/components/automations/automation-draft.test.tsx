@@ -111,6 +111,46 @@ describe("automationDraftOf: a proposal's approval view as the editor's form (R5
     });
   });
 
+  it("07.24: a proposed run-once opens on Once at its local time; a repeating one keeps its end day", () => {
+    const once = automationDraftOf(
+      detailOf({ schedule: { kind: "once", runAt: "2026-12-16T09:00", timeZone: "Europe/Madrid" } }),
+    );
+    expect(once.state === "ready" && once.defaults).toMatchObject({
+      whenKind: "once",
+      once: { date: "2026-12-16", time: "09:00", timeZone: "Europe/Madrid" },
+      endsOn: "",
+      action: "agent_turn",
+    });
+    const ending = automationDraftOf(
+      detailOf({ schedule: { cron: "0 8 * * 1-5", timeZone: "Europe/Madrid", endsOn: "2026-12-31" } }),
+    );
+    expect(ending.state === "ready" && ending.defaults).toMatchObject({
+      whenKind: "repeats",
+      once: null,
+      endsOn: "2026-12-31",
+    });
+    expect(ending.state === "ready" && ending.defaults.schedule).toMatchObject({
+      preset: "weekdays",
+      time: "08:00",
+    });
+  });
+
+  it("07.24: a proposed reminder opens as Remind me with its note", () => {
+    const d = automationDraftOf(
+      detailOf({
+        actionKind: "reminder",
+        instructions: "",
+        reminderNote: "Bring the invoices",
+        schedule: { kind: "once", runAt: "2026-12-16T09:00", timeZone: "Europe/Madrid" },
+        target: { kind: "dm", label: "Your DM with Scout" },
+      }),
+    );
+    expect(d.state === "ready" && d.defaults).toMatchObject({
+      action: "reminder",
+      reminderNote: "Bring the invoices",
+    });
+  });
+
   it("a thread keeps its root; the DM keeps the bot's DM", () => {
     const thread = automationDraftOf(
       detailOf({

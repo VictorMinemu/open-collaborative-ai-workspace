@@ -13,9 +13,10 @@ import {
   usePendingActionApprovalCount,
   usePendingApprovalCount,
 } from "@/lib/approval-queries";
+import { useAgentNeedsYou } from "@/lib/inbox-queries";
 import { usePermissionCheck } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
-import { agentUnreadLabel, isActive, isVisible, NAV_ITEMS, type NavItem } from "./nav";
+import { agentNavName, agentUnreadLabel, isActive, isVisible, NAV_ITEMS, type NavItem } from "./nav";
 
 /** The count of a nav item that declares a badge (07.2-13, 07.5, 07.23): live, `Badge brand`, hidden at 0. */
 export function useNavCount(item: NavItem): number {
@@ -42,25 +43,54 @@ export const countedName = (item: NavItem, n: number) =>
       ? agentUnreadLabel(item.label, n)
       : pendingLabel(item.label, n);
 
-function NavLink(props: { item: NavItem; collapsed: boolean; onNavigate?: () => void }) {
-  return props.item.badge ? <CountedNavLink {...props} /> : <NavLinkView {...props} count={0} />;
+/**
+ * A counted entry's name with its dot: the Agent entry says what is unread and what waits for the person (07.24
+ * UI-SPEC § 4.3); every other entry keeps `countedName`.
+ */
+const linkName = (item: NavItem, count: number, waiting: number) =>
+  item.dot === "agentNeedsYou" ? agentNavName(item.label, count, waiting) : countedName(item, count);
+
+type NavLinkProps = { item: NavItem; collapsed: boolean; onNavigate?: () => void };
+
+function NavLink(props: NavLinkProps) {
+  return props.item.badge || props.item.dot ? (
+    <CountedNavLink {...props} />
+  ) : (
+    <NavLinkView {...props} count={0} waiting={0} />
+  );
 }
 
-function CountedNavLink(props: { item: NavItem; collapsed: boolean; onNavigate?: () => void }) {
+function CountedNavLink(props: NavLinkProps) {
   const count = useNavCount(props.item);
-  return <NavLinkView {...props} count={count} />;
+  return props.item.dot ? (
+    <WaitingNavLink {...props} count={count} />
+  ) : (
+    <NavLinkView {...props} count={count} waiting={0} />
+  );
 }
 
-function NavLinkView({
+/** The entry that declares a dot (Agent, 07.24 D-01): the only one that reads the person's Approvals inbox. */
+function WaitingNavLink(props: NavLinkProps & { count: number }) {
+  const waiting = useAgentNeedsYou();
+  return <NavLinkView {...props} waiting={waiting} />;
+}
+
+/**
+ * One rail or drawer entry: icon, label, its live count (`Badge brand`, hidden at 0) and, on an entry that declares
+ * one, the amber dot on the icon while something waits for the person (07.24 UI-SPEC § 4.3: never in the count's
+ * place; the name says it, so colour is not the only carrier). On the collapsed rail the count sits on the icon's top
+ * right, so there the dot moves to its bottom right rather than hide under the count.
+ */
+export function NavLinkView({
   item,
   collapsed,
   onNavigate,
   count,
-}: {
-  item: NavItem;
-  collapsed: boolean;
-  onNavigate?: () => void;
+  waiting,
+}: NavLinkProps & {
   count: number;
+  /** How many decisions and questions wait for the person; the dot shows above 0 (only the Agent entry passes one). */
+  waiting: number;
 }) {
   const pathname = usePathname();
   const active = isActive(item, pathname);
@@ -70,10 +100,12 @@ function NavLinkView({
       href={item.href}
       data-testid={`nav-${item.id}`}
       aria-current={active ? "page" : undefined}
-      aria-label={count > 0 ? countedName(item, count) : collapsed ? item.label : undefined}
+      aria-label={
+        count > 0 || waiting > 0 ? linkName(item, count, waiting) : collapsed ? item.label : undefined
+      }
       onClick={onNavigate}
       className={cn(
-        "group relative flex h-9 items-center gap-3 rounded-lg px-2.5 font-medium text-[13.5px] outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-sidebar-ring/40",
+        "group relative flex h-9 items-center gap-3 rounded-lg px-2.5 font-medium max-lg:h-11 text-[13.5px] outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-sidebar-ring/40",
         active
           ? "bg-sidebar-accent text-sidebar-accent-foreground"
           : "text-sidebar-foreground hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground",
@@ -86,15 +118,27 @@ function NavLinkView({
           className="absolute top-2 bottom-2 -left-2 w-[3px] rounded-r-full bg-sidebar-primary"
         />
       ) : null}
-      <Icon
-        className={cn(
-          "size-[18px] shrink-0 transition-colors",
-          active
-            ? "text-sidebar-primary"
-            : "text-muted-foreground group-hover:text-sidebar-accent-foreground",
-        )}
-        strokeWidth={1.9}
-      />
+      <span className="relative flex shrink-0">
+        <Icon
+          className={cn(
+            "size-[18px] shrink-0 transition-colors",
+            active
+              ? "text-sidebar-primary"
+              : "text-muted-foreground group-hover:text-sidebar-accent-foreground",
+          )}
+          strokeWidth={1.9}
+        />
+        {waiting > 0 ? (
+          <span
+            aria-hidden
+            data-testid={`nav-${item.id}-needs-you`}
+            className={cn(
+              "absolute -right-0.5 size-2 rounded-full bg-amber-600 ring-2 ring-sidebar dark:bg-amber-400",
+              collapsed && count > 0 ? "-bottom-0.5" : "-top-0.5",
+            )}
+          />
+        ) : null}
+      </span>
       {collapsed ? null : <span className="truncate">{item.label}</span>}
       {count > 0 ? (
         <Badge

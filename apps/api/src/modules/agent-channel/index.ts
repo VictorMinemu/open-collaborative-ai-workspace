@@ -36,7 +36,12 @@ import {
   findAgent,
 } from "../agent";
 import { linkTurnAttachments, type ObjectStorage } from "../artifact";
-import type { AutomationFanOut, AutomationProposals } from "../automation";
+import type {
+  AutomationFanOut,
+  AutomationProposals,
+  AutomationReminders,
+  AutomationScheduled,
+} from "../automation";
 import { cellAgentCapabilities, loadPolicy } from "../bot-capabilities";
 import type { HrAgentService } from "../hr";
 import { cellMcpServers } from "../mcp";
@@ -60,6 +65,7 @@ import {
   replyTargetOrThrow,
   resolveReplyTarget,
 } from "./cards";
+import { cellExtraModelRefs } from "./cell-models";
 import { applyCellTokenHealth, cellAccountPool } from "./cell-pool";
 import { registerChainUserRoutes } from "./chain-routes";
 import { recordChainReply, registerChainCellRoutes } from "./chains";
@@ -75,10 +81,13 @@ import { registerMcpCellRoutes } from "./mcp";
 import { registerMemoryRoutes } from "./memories";
 import { registerMemoryFileRoutes } from "./memory-files";
 import { registerMentionHandler } from "./mentions";
+import { registerNoticeRoutes } from "./notices";
 import { registerPluginCellRoutes } from "./plugins";
 import { createCellPresence } from "./presence";
 import { createProviderAuth } from "./provider-auth";
+import { registerQuestionRoutes } from "./questions";
 import { registerRecordRoutes } from "./records";
+import { registerReminderRoutes } from "./reminders";
 import { registerSandboxRoutes, type SandboxBudgets } from "./sandbox";
 import { onProcessEvent } from "./task-process-wakes";
 import { registerTaskRoutes, registerTaskUserRoutes } from "./task-routes";
@@ -232,6 +241,15 @@ export function createAgentChannelModule(
      * not served.
      */
     fanOut?: AutomationFanOut | null;
+    /**
+     * The reminder tools (07.24-31, D-16, D-19): the automation module's reminder create and the owner's Scheduled list
+     * and Cancel; absent (or without `automations`) = the `/reminders*` routes are not served.
+     */
+    reminders?: {
+      create: AutomationReminders["create"];
+      list: AutomationScheduled["list"];
+      cancel: AutomationScheduled["cancel"];
+    } | null;
     /**
      * Watched-record writes (07.6-14): the watched module's compare-and-set; absent = the `/records/update` route is not
      * served.
@@ -470,10 +488,17 @@ export function createAgentChannelModule(
                   // Per-agent tool sets (D-08 layer 2) and the org's search provider (D-09).
                   const capabilities = await cellAgentCapabilities(tx, core.env);
                   const policy = await loadPolicy(tx);
-                  const agents = (await cellAgents(tx)).map((a) => ({
-                    ...a,
-                    capabilities: capabilities.get(a.id) ?? { tools: [] },
-                  }));
+                  // 07.24-26 (D-15, D-24): the models each bot's automations may run on (none while
+                  // MODEL_PER_AUTOMATION_ENABLED is off), so the cell allows exactly those and its own.
+                  const extraModels = await cellExtraModelRefs(core, tx);
+                  const agents = (await cellAgents(tx)).map((a) => {
+                    const extraModelRefs = extraModels.get(a.id);
+                    return {
+                      ...a,
+                      capabilities: capabilities.get(a.id) ?? { tools: [] },
+                      ...(extraModelRefs && extraModelRefs.length > 0 ? { extraModelRefs } : {}),
+                    };
+                  });
                   // MCP servers (D-13): header values are revealed only here, for this authenticated cell.
                   const mcpServers = await cellMcpServers(core, tx);
                   // Marketplace plugins (D-14): the approved tuples the cell's executor may act on.
@@ -769,6 +794,18 @@ export function createAgentChannelModule(
           // Agent chats (07.23-26, D-03, D-12, D-14): a personal agent opens a new chat with its owner for new work, on a
           // turn run for that owner, capped per day, idempotent per turn and key, audited with ids only.
           registerChatOpenRoute(scope, core);
+          // Question cards (07.24-08, D-10, D-11, D-12, D-31, D-35): any bot asks its turn's human one structured
+          // question; the platform posts the card, and the provider shows it per reader and records the one answer.
+          registerQuestionRoutes(scope, core);
+          // Notices (07.24-14, D-05, D-06, D-29, D-31): a personal agent leaves its owner a note in their notices, on a
+          // turn run for that owner, capped per day, through the one notice writer, audited with ids only.
+          registerNoticeRoutes(scope, core);
+          // Reminders (07.24-31, D-16, D-19, D-31, D-34): a personal agent's reminders and scheduled tasks for its owner,
+          // on a turn run for that owner; a notice reminder is created, anything that runs later is an automation.create
+          // proposal the owner approves; list and cancel only that owner's items with this bot; ids-only audit.
+          if (opts.reminders && opts.automations) {
+            registerReminderRoutes(scope, core, { reminders: opts.reminders, proposals: opts.automations });
+          }
           // Long bot tasks (07.17.1.1.2-08, D-02, PD-08): start, continue and finish the bot's own task in its thread,
           // re-decided on the stored turn and the task row under its lock; outside the cap of 8 (D-13).
           registerTaskRoutes(scope, core);

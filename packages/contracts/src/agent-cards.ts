@@ -10,6 +10,7 @@ import {
 import { AgentCardTaskLink } from "./bot-tasks";
 import { BrowserEndReason, BrowserHost, BrowserSignInStatus } from "./browser";
 import { Id, IsoDateTime, PrincipalKind } from "./common";
+import { QuestionView } from "./questions";
 import { WorkZoneStartBlock } from "./work-zone-proposals";
 
 // The route primitives live in a leaf module (Phase 07.5: `tool-approvals.ts` needs `AgentCardRoute` and
@@ -21,7 +22,7 @@ export * from "./browser";
 
 /**
  * Phase 6 Agent Cards (AGENT-04, D-07, P-11): a typed card an agent posts with a message and updates in place.
- * Imports `common`, `approvals`, `agent-card-route`, `work-zone-proposals`, `browser` and `bot-tasks` only: `chat.ts` imports this file for `Message.card`, so importing `chat.ts` here
+ * Imports `common`, `approvals`, `agent-card-route`, `work-zone-proposals`, `browser`, `bot-tasks` and `questions` only: `chat.ts` imports this file for `Message.card`, so importing `chat.ts` here
  * would be a cycle (`approvals` never imports `chat.ts` or this file).
  * Actions are server-decided; an Open action can only point to an internal app route (`AgentCardRoute`).
  */
@@ -50,6 +51,8 @@ export const AgentCardKind = z.enum([
   "task",
   // Phase 07.19 (D-39, ADR-0054): a platform card per pay-run route step (funding and payout rows); agents never post it.
   "hr",
+  // Phase 07.24 (D-10): the platform-owned question card an agent asks through `ocw_ask`; agents never post it.
+  "question",
 ]);
 export type AgentCardKind = z.infer<typeof AgentCardKind>;
 
@@ -268,6 +271,11 @@ export const AgentCard = z.object({
   /** Phase 07.19 (D-39, PD-23): the pay-run step this `hr` card mirrors. Absent on every other card. */
   hr: AgentCardHrLink.nullable().optional(),
   /**
+   * Phase 07.24 (D-10, D-11): the question this `question` card mirrors, as the reader sees it (`canAnswer` only for the
+   * asked person while it is pending; false on realtime events). Absent on every other card.
+   */
+  question: QuestionView.nullable().optional(),
+  /**
    * Phase 07.6 (R1, P-12): the pill's word instead of the generic status label, and up to three notices. Honoured by the
    * API only for platform-owned cards (set through `updatePlatformCard`); absent on older cards, which render as before.
    */
@@ -279,7 +287,8 @@ export type AgentCard = z.infer<typeof AgentCard>;
 /**
  * What an agent posts; `summary` becomes the plain-text message body (search and notifications keep working). A
  * `browser` (sign-in) card is platform-owned (Phase 07.8, UI-SPEC R1), and so are a `task` card (Phase 07.17.1.1.2,
- * D-05) and an `hr` card (Phase 07.19, D-39): never an agent's, so none is a postable kind.
+ * D-05), an `hr` card (Phase 07.19, D-39) and a `question` card (Phase 07.24, D-10): never an agent's, so none is a
+ * postable kind.
  */
 export const AgentCardInput = AgentCard.pick({
   kind: true,
@@ -288,13 +297,21 @@ export const AgentCardInput = AgentCard.pick({
   status: true,
   actions: true,
 }).extend({
-  kind: AgentCardKind.exclude(["browser", "task", "hr"]),
+  // 07.24 D-10: `question` is posted only by the platform through ocw_ask.
+  kind: AgentCardKind.exclude(["browser", "task", "hr", "question"]),
   summary: z.string().trim().min(1).max(AGENT_CARD_SUMMARY_MAX),
   /** Phase 07.6 (R1, P-12): stored only with `cardPlatformOwned: true`; an agent's values are not honoured. */
   statusLabel: AgentCardStatusLabel.optional(),
   notices: AgentCardNotices.optional(),
 });
 export type AgentCardInput = z.infer<typeof AgentCardInput>;
+
+/**
+ * Phase 07.24 (D-10, D-11): the stored payload of a `question` card, the question's stable id only. The question, its
+ * options and its answer live in the question record; the per-viewer view of a card is composed by the API.
+ */
+export const QuestionCardPayload = z.strictObject({ questionId: Id });
+export type QuestionCardPayload = z.infer<typeof QuestionCardPayload>;
 
 export const AgentCardPatch = z
   .object({

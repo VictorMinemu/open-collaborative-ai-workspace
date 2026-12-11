@@ -254,7 +254,20 @@ test("home: the grouped list with unread and working rows, an open chat with its
     await expect(groupOf(page, "week").locator(`[data-chat-id="${home.invoice}"]`)).toBeVisible();
     await expect(groupOf(page, "older").locator(`[data-chat-id="${nova.dmId}"]`)).toBeVisible();
     await expect(rowOf(page, home.retro)).toHaveCount(0);
-    await expect(page.getByTestId("agent-fixed-entries")).toHaveCount(0);
+    // The fixed-entries slot between New chat and Pinned (07.23 § 4.2) now holds the 07.24 shortcuts (D-01, D-05,
+    // D-20): Approvals and Notices (viewer-wide), then this agent's Scheduled; the chat groups follow them.
+    const shortcuts = page.getByTestId("agent-fixed-entries");
+    await expect(shortcuts).toHaveCount(1);
+    await expect(shortcuts.getByRole("link")).toHaveText([/^Approvals/, /^Notices/, /^Scheduled$/]);
+    await expect(shortcuts.getByTestId("agent-entry-approvals")).toHaveAttribute("href", "/agent/approvals");
+    await expect(shortcuts.getByTestId("agent-entry-notices")).toHaveAttribute("href", "/agent/notices");
+    await expect(shortcuts.getByTestId("agent-entry-scheduled")).toHaveAttribute(
+      "href",
+      `/agent/${nova.id}/scheduled`,
+    );
+    const shortcutsBox = await shortcuts.boundingBox();
+    const pinnedBox = await groupOf(page, "pinned").boundingBox();
+    expect(shortcutsBox && pinnedBox && shortcutsBox.y + shortcutsBox.height <= pinnedBox.y).toBe(true);
     await expect(rowOf(page, home.supplier).getByRole("link")).toHaveAccessibleName(
       /^Supplier contract, unread, /,
     );
@@ -648,7 +661,7 @@ test("search finds titles and messages (archived on request), an empty search sa
   }
 });
 
-test("the agent opens a chat: a new row at the top of Today, the notification, and the chat's intro", async ({
+test("the agent opens a chat: a new row at the top of Today, the notice, and the chat's intro", async ({
   browser,
 }, info) => {
   test.setTimeout(180_000);
@@ -684,30 +697,37 @@ test("the agent opens a chat: a new row at the top of Today, the notification, a
     await expect(first).toContainText(title);
     await expect(first).toContainText("🤝");
 
-    // ---- The notification: "{Agent} opened «title»" in the inbox, at the default level, to /agent/c/<id>
+    // ---- The notice (07.24 D-30): "{Agent} opened «title»" in Sam's Notices, linking to the opened chat; no bell row
     await expect
       .poll(
         async () => {
-          const res = await api.get("/api/v1/notifications?filter=all");
+          const res = await api.get("/api/v1/me/notices?tab=open");
           const { items } = (await res.json()) as {
-            items: Array<{ kind: string; conversation: { id: string; label: string } }>;
+            items: Array<{
+              kind: string;
+              title: string;
+              link: { kind: string; conversationId?: string } | null;
+            }>;
           };
-          return items.find((n) => n.kind === "agent_chat_opened" && n.conversation.id === openedId)
-            ?.conversation.label;
+          return items.find(
+            (n) =>
+              n.kind === "system.agent_chat_opened" &&
+              n.link?.kind === "conversation" &&
+              n.link.conversationId === openedId,
+          )?.title;
         },
-        { timeout: 15_000, message: "the agent_chat_opened notification" },
+        { timeout: 15_000, message: "the system.agent_chat_opened notice" },
       )
-      .toBe(title);
-    await page.goto(`${BASE_URL}/chat/mentions`);
-    await page.getByTestId("inbox-filter-all").click();
-    // This chat's notification (the other project's run left one with the same title in Sam's inbox).
-    const item = page.locator(`[data-testid="inbox-item"][href$="/agent/c/${openedId}"]`);
-    await expect(item).toContainText(`opened «${title}»`, { timeout: 10_000 });
-    await expect(item).toBeVisible({ timeout: 10_000 });
-    await expect(item.getByTestId("inbox-actor")).toHaveText("Nova");
+      .toContain(`opened «${title}»`);
+    const bell = (await (await api.get("/api/v1/notifications?filter=all")).json()) as {
+      items: Array<{ kind: string; conversation: { id: string } }>;
+    };
+    expect(bell.items.some((n) => n.kind === "agent_chat_opened" && n.conversation.id === openedId)).toBe(
+      false,
+    );
 
     // ---- The opened chat: "Nova opened this chat." and the agent's first message
-    await item.click();
+    await rowOf(page, openedId).click();
     await expect(page).toHaveURL(new RegExp(`/agent/(${nova.id}/)?c/${openedId}`), { timeout: 15_000 });
     await expect(page.getByTestId("agent-chat-title")).toHaveText(title);
     await expect(page.getByTestId("agent-chat-emoji")).toHaveText("🤝");

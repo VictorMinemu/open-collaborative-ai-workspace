@@ -188,6 +188,26 @@ export const AgentTurnOrigin = z.object({
 });
 export type AgentTurnOrigin = z.infer<typeof AgentTurnOrigin>;
 
+/**
+ * Phase 07.24 (D-15, D-24): the model an automation chose for its run turn, from the bot catalog (`{provider, modelId}`,
+ * the bot form's picker data, re-checked by the API at every fire). Never an AI SDK `ModelRef`.
+ */
+export const MentionModel = z.strictObject({
+  provider: z.string().min(1).max(64),
+  modelId: z.string().min(1).max(200),
+});
+export type MentionModel = z.infer<typeof MentionModel>;
+
+/**
+ * Phase 07.24 (D-12): the question card a turn answers, by stable id, with the question the agent asked (the answer is
+ * the turn's message, authored by the person asked).
+ */
+export const AnsweredQuestion = z.strictObject({
+  questionId: Id,
+  question: z.string().min(1).max(500),
+});
+export type AnsweredQuestion = z.infer<typeof AnsweredQuestion>;
+
 export const AgentMentionEvent = z.object({
   eventId: Id,
   /** Seq of this event on `cell:<cellId>` (the plugin's resume cursor). */
@@ -219,6 +239,13 @@ export const AgentMentionEvent = z.object({
    * plugins ignore it.
    */
   origin: AgentTurnOrigin.optional(),
+  /**
+   * Phase 07.24 (D-15, D-24): the automation's chosen model for this turn; absent = the agent's own. Older plugins
+   * ignore it.
+   */
+  model: MentionModel.optional(),
+  /** Phase 07.24 (D-12): present when the turn answers this question card (origin `question_answer`). */
+  answersQuestion: AnsweredQuestion.optional(),
 });
 export type AgentMentionEvent = z.infer<typeof AgentMentionEvent>;
 
@@ -836,6 +863,11 @@ export const CellAgent = z.object({
    * configured ∩ grants ∩ not dangerous); the reconciler renders it as the agent's `alsoAllow`.
    */
   capabilities: z.object({ tools: z.array(z.string()) }).default({ tools: [] }),
+  /**
+   * Additive (Phase 07.24, D-24): the bot's other allowed models the cell must know so a session can switch to them
+   * (an automation's chosen model), in the same `<provider id>/<model id>` format as `modelRef`. Absent = none.
+   */
+  extraModelRefs: z.array(z.string().min(3).max(260)).max(20).optional(),
 });
 export type CellAgent = z.infer<typeof CellAgent>;
 

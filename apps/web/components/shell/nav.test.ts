@@ -1,7 +1,16 @@
 import type { MeResponse } from "@ocw/contracts";
 import { BotMessageSquare } from "lucide-react";
-import { describe, expect, it } from "vitest";
-import { activeItem, agentUnreadLabel, isActive, isVisible, NAV_ITEMS } from "./nav";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import { activeItem, agentNavName, agentUnreadLabel, isActive, isVisible, NAV_ITEMS } from "./nav";
+import { NavLinkView } from "./nav-list";
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
+  usePathname: () => "/chat",
+  useSearchParams: () => new URLSearchParams(),
+}));
 
 /** The primary navigation (07.22 D-13): Teams is one tap away for every member, directly after Chat. */
 describe("NAV_ITEMS", () => {
@@ -68,5 +77,90 @@ describe("the Agent entry", () => {
   it("every other entry stays visible regardless of personal agents", () => {
     const off = me({ count: 0, max: 0, canCreate: false, unreadChats: 0 });
     for (const item of NAV_ITEMS.filter((i) => i.id !== "agent")) expect(isVisible(item, off)).toBe(true);
+  });
+});
+
+/**
+ * 07.24 D-01, D-04 (UI-SPEC § 4.3, R12): the Agent entry keeps its unread-chats count and adds a dot while something
+ * waits for the person's decision; its name says both in words.
+ */
+describe("the Agent entry › waiting for you", () => {
+  const agent = NAV_ITEMS.find((i) => i.id === "agent");
+  if (!agent) throw new Error("agent entry missing");
+  const view = (p: { count: number; waiting: number; collapsed?: boolean }) =>
+    renderToStaticMarkup(
+      createElement(NavLinkView, {
+        item: agent,
+        collapsed: p.collapsed ?? false,
+        count: p.count,
+        waiting: p.waiting,
+      }),
+    );
+  const linkOf = (html: string) => html.match(/<a [^>]*data-testid="nav-agent"[^>]*>/)?.[0] ?? "";
+
+  it("declares the needs-you dot beside its unread badge; no other entry has a dot", () => {
+    expect(agent).toMatchObject({ dot: "agentNeedsYou", badge: "agentUnreadChats" });
+    expect(NAV_ITEMS.filter((i) => i.dot).map((i) => i.id)).toEqual(["agent"]);
+  });
+
+  it("names unread chats and waiting items in words, each capped at 99+", () => {
+    expect(agentNavName("Agent", 3, 2)).toBe("Agent, 3 unread chats, 2 waiting for you");
+    expect(agentNavName("Agent", 0, 1)).toBe("Agent, 1 waiting for you");
+    expect(agentNavName("Agent", 1, 0)).toBe(agentUnreadLabel("Agent", 1));
+    expect(agentNavName("Agent", 0, 0)).toBe("Agent");
+    expect(agentNavName("Agent", 120, 150)).toBe("Agent, 99+ unread chats, 99+ waiting for you");
+  });
+
+  it("shows the dot, hidden from screen readers, next to the unchanged count", () => {
+    const out = view({ count: 3, waiting: 2 });
+    expect(out).toMatch(
+      /<span [^>]*aria-hidden="true"[^>]*data-testid="nav-agent-needs-you"|data-testid="nav-agent-needs-you"[^>]*aria-hidden="true"/,
+    );
+    expect(out).toContain("bg-amber-600");
+    expect(out).toContain("dark:bg-amber-400");
+    expect(out).toMatch(/data-testid="nav-agent-count"[^>]*>3</);
+    expect(linkOf(out)).toContain('aria-label="Agent, 3 unread chats, 2 waiting for you"');
+  });
+
+  it("shows no dot with nothing waiting, and the name is the unread one", () => {
+    const out = view({ count: 3, waiting: 0 });
+    expect(out).not.toContain("nav-agent-needs-you");
+    expect(linkOf(out)).toContain('aria-label="Agent, 3 unread chats"');
+  });
+
+  it("names the waiting items alone when nothing is unread, with no count badge", () => {
+    const out = view({ count: 0, waiting: 1 });
+    expect(out).toContain('data-testid="nav-agent-needs-you"');
+    expect(out).not.toContain("nav-agent-count");
+    expect(linkOf(out)).toContain('aria-label="Agent, 1 waiting for you"');
+  });
+
+  it("keeps the dot on the collapsed rail, below the count when both show", () => {
+    const dotOf = (html: string) =>
+      html.match(/<span [^>]*data-testid="nav-agent-needs-you"[^>]*>/)?.[0] ?? "";
+    const alone = view({ count: 0, waiting: 2, collapsed: true });
+    expect(dotOf(alone)).toContain("-top-0.5");
+    expect(linkOf(alone)).toContain('aria-label="Agent, 2 waiting for you"');
+    const both = view({ count: 3, waiting: 2, collapsed: true });
+    expect(dotOf(both)).toContain("-bottom-0.5");
+    expect(both).toContain('data-testid="nav-agent-count"');
+    expect(linkOf(both)).toContain('aria-label="Agent, 3 unread chats, 2 waiting for you"');
+    expect(dotOf(view({ count: 3, waiting: 2 }))).toContain("-top-0.5");
+  });
+
+  it("is a 44 px target below 1024, where the drawer and the tablet rail are touched (07.24-40)", () => {
+    for (const collapsed of [false, true]) {
+      expect(linkOf(view({ count: 1, waiting: 1, collapsed }))).toMatch(/class="[^"]*\bmax-lg:h-11\b/);
+    }
+  });
+
+  it("leaves every other entry's name and badge as they were", () => {
+    const memory = NAV_ITEMS.find((i) => i.id === "memory");
+    if (!memory) throw new Error("memory entry missing");
+    const out = renderToStaticMarkup(
+      createElement(NavLinkView, { item: memory, collapsed: false, count: 2, waiting: 0 }),
+    );
+    expect(out).not.toContain("needs-you");
+    expect(out).toContain('aria-label="Memory, 2 proposals to review"');
   });
 });

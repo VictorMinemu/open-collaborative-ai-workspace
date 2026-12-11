@@ -1,6 +1,7 @@
 import {
   type ConversationNotifyLevel,
   type ConversationRef,
+  composeNoticeTitle,
   DEFAULT_NOTIFICATION_PREFS,
   decideNotify,
   EphemeralTypes,
@@ -27,7 +28,15 @@ import {
 import { and, asc, count, eq, inArray, isNull, ne, or, type SQL, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import type { ConversationReadInput, MessageEditedInput, MessagePostedInput } from "../../lib/chat-events";
-import { agentChatOf, authorOf, type ConversationAccess, conversationRefs, loadDirectory } from "../chat";
+import { createNoticeWriter } from "../../lib/notices";
+import {
+  type AgentChatRow,
+  agentChatOf,
+  authorOf,
+  type ConversationAccess,
+  conversationRefs,
+  loadDirectory,
+} from "../chat";
 import { READABLE_KINDS, type ReadableKind } from "../chat/readable-kinds";
 import type { OnlineSet } from "../realtime";
 import { computeRecipients } from "./recipients";
@@ -74,26 +83,26 @@ function ruleKindOf(kind: string): MessagePostedInput["conv"]["kind"] {
 }
 
 /**
- * Phase 07.23 (D-13): `messageId` is the first message of an agent chat its agent opened, by `ocw_chat_open` or for an
- * automation run. Only direct-rule conversations are looked at (an agent chat posts as `dm`); the agent's DM (its first
- * chat, `dm` origin) and a person-started chat never qualify. One chat-row read, then the conversation's first message
- * by `seq` (indexed).
+ * Phase 07.23 (D-13): the chat row when `messageId` is the first message of an agent chat its agent opened, by
+ * `ocw_chat_open` or for an automation run; null otherwise. Only direct-rule conversations are looked at (an agent chat
+ * posts as `dm`); the agent's DM (its first chat, `dm` origin) and a person-started chat never qualify. One chat-row
+ * read, then the conversation's first message by `seq` (indexed).
  */
 async function openedChatFirst(
   tx: Tx,
   conv: MessagePostedInput["conv"],
   messageId: string,
-): Promise<boolean> {
-  if (conv.kind !== "dm") return false;
+): Promise<AgentChatRow | null> {
+  if (conv.kind !== "dm") return null;
   const chat = await agentChatOf(tx, conv.id);
-  if (!chat || (chat.originKind !== "chat_open" && chat.originKind !== "automation")) return false;
+  if (!chat || (chat.originKind !== "chat_open" && chat.originKind !== "automation")) return null;
   const [first] = await tx
     .select({ id: messages.id })
     .from(messages)
     .where(eq(messages.conversationId, conv.id))
     .orderBy(asc(messages.seq))
     .limit(1);
-  return first?.id === messageId;
+  return first?.id === messageId ? chat : null;
 }
 
 /** What the notification writers need outside the module's own service (`notifyUsers`, 06-08). */
@@ -500,14 +509,30 @@ export function createNotificationService(
         teamMentions,
       });
       // Phase 07.23 (D-13, U-6): the agent reaching out with a chat it opened. The first message of an agent chat the
-      // agent opened (`ocw_chat_open`) or an automation opened for a run ("a new chat each run") is `agent_chat_opened`
-      // for its owner instead of `dm`, so it pops at the default level; every later message follows the DM rules.
-      if (
-        input.author.kind === "agent" &&
-        threadRootId === null &&
-        (await openedChatFirst(tx, conv, message.id))
-      ) {
-        for (const [id, kind] of recipients) if (kind === "dm") recipients.set(id, "agent_chat_opened");
+      // agent opened (`ocw_chat_open`) or an automation opened for a run ("a new chat each run") tells its owner; every
+      // later message follows the DM rules. 07.24 (D-30, UI-SPEC R13): it is a `system.agent_chat_opened` notice, no
+      // longer an `agent_chat_opened` bell row (old rows of that kind still list and render).
+      const opened =
+        input.author.kind === "agent" && threadRootId === null
+          ? await openedChatFirst(tx, conv, message.id)
+          : null;
+      if (opened && recipients.get(opened.ownerUserId) === "dm") {
+        recipients.delete(opened.ownerUserId);
+        if ((await eligible(tx, nd, conv.id, [opened.ownerUserId])).length > 0) {
+          const agent = dir.agents.get(input.author.id)?.displayName;
+          await (core.notices ?? createNoticeWriter(core)).write(tx, {
+            userId: opened.ownerUserId,
+            kind: "system.agent_chat_opened",
+            agentId: input.author.id,
+            sourceRef: { type: "conversation", id: conv.id },
+            title: composeNoticeTitle("system.agent_chat_opened", {
+              ...(agent ? { agent } : {}),
+              title: opened.title,
+            }),
+            link: { kind: "conversation", conversationId: conv.id },
+            dedupeKey: `chat_opened:${conv.id}`,
+          });
+        }
       }
       const actor = message.author ?? authorOf(dir, input.author.kind, input.author.id);
       if (recipients.size > 0) {

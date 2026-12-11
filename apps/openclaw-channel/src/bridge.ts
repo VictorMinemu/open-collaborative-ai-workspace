@@ -250,6 +250,13 @@ export const PROVIDER_MISSING_REPLY =
 /** 07.13.1.1.1 (D-03): a bot in `error` for any other (or an unknown) reason. */
 export const UNAVAILABLE_REPLY = "I can't answer right now. An admin needs to check me in Settings › Bots.";
 
+/**
+ * 07.24-26 (D-15, D-24): the run's chosen model could not be applied to its session (`model_patch_failed`). The turn is
+ * not run on any other model; the API's run settles unanswered and the owner sees it there.
+ */
+export const MODEL_PATCH_FAILED_REPLY =
+  "I couldn't switch to the model chosen for this run, so I didn't run it. Pick another model for it, or use the agent's model.";
+
 /** A bot in `error` re-syncs the cell before answering with its status at most once in this window. */
 export const STATUS_RESYNC_MS = 60_000;
 
@@ -363,13 +370,17 @@ class TurnStoppedError extends Error {
   }
 }
 
-/** A turn that failed for a reason retrying cannot fix; `reply` is what the bot posts instead. */
-class TerminalTurnError extends Error {
+/**
+ * A turn that failed for a reason retrying cannot fix; `reply` is what the bot posts instead. The port throws one too
+ * (07.24-26: `model_patch_failed`, the run's model could not be applied); `code` is logged with the message, ids only.
+ */
+export class TerminalTurnError extends Error {
   constructor(
     message: string,
     readonly reply: string,
+    readonly code?: string,
   ) {
-    super(message);
+    super(code ? `${message} (${code})` : message);
     this.name = "TerminalTurnError";
   }
 }

@@ -724,6 +724,13 @@ const CASES: Record<string, Case> = {
     (a) => `/api/v1/automations/${a.scheduleAutomationId}/run`,
     () => ({}),
   ),
+  // ---- the Scheduled page (07.24-18, D-20, D-26): A's agent and A's automations are B's missing ones
+  "GET /api/v1/agents/:agentId/scheduled": notFound("GET", (a) => `/api/v1/agents/${a.botId}/scheduled`),
+  "POST /api/v1/automations/:id/cancel": notFound(
+    "POST",
+    (a) => `/api/v1/automations/${a.scheduleAutomationId}/cancel`,
+    () => ({}),
+  ),
   "GET /api/v1/automations/:id/runs": notFound(
     "GET",
     (a) => `/api/v1/automations/${a.scheduleAutomationId}/runs`,
@@ -833,7 +840,7 @@ const CASES: Record<string, Case> = {
 };
 
 const PHASE_ROUTE =
-  /^[A-Z]+ (\/api\/v1\/(automations|hooks|mailboxes|digest|watched-records|me\/preferences)(\/|$)|\/api\/v1\/work-sessions\/:id\/memory|\/agent-channel\/v1\/(automations|records|conversations)(\/|$))/u;
+  /^[A-Z]+ (\/api\/v1\/(automations|hooks|mailboxes|digest|watched-records|me\/preferences)(\/|$)|\/api\/v1\/work-sessions\/:id\/memory|\/api\/v1\/agents\/:agentId\/scheduled$|\/agent-channel\/v1\/(automations|records|conversations)(\/|$))/u;
 
 /** Everything of organization A that organization B must never change. */
 const snapshotA = async () =>

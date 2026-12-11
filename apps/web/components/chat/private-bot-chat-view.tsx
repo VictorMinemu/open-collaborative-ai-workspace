@@ -141,6 +141,12 @@ export interface DirectChatBodyProps {
   stopInHeader?: boolean;
 }
 
+/**
+ * The message scroll is a named region keyboard users can reach, as the thread panel's (axe
+ * scrollable-region-focusable): on a touch screen a chat of plain messages has nothing focusable inside it (07.24-40).
+ */
+export const DM_SCROLL_A11Y = { role: "region", "aria-label": "Messages", tabIndex: 0 } as const;
+
 export function DirectChatBody({
   conversationId,
   header,
@@ -435,7 +441,8 @@ export function DirectChatBody({
               <div
                 ref={scroll.ref}
                 onScroll={onScroll}
-                className="scrollbar-thin flex min-h-0 flex-1 flex-col overflow-y-auto"
+                {...DM_SCROLL_A11Y}
+                className="scrollbar-thin flex min-h-0 flex-1 flex-col overflow-y-auto outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40 focus-visible:ring-inset"
                 data-testid="dm-scroll"
                 data-detached={detached ? "true" : undefined}
               >

@@ -1,5 +1,5 @@
 #!/bin/sh
-# One run per CI slot at a time. Every heavy workflow (and each e2e viewport) owns a slot, OCW_CI_SLOT: its compose
+# One run per CI slot at a time. Every heavy workflow (and each e2e shard) owns a slot, OCW_CI_SLOT: its compose
 # projects, port block, label namespaces and directories under /home/ocw-ci (table in infra/ci/README.md, checked by
 # infra/ci/slots.test.mjs). Workflows of different slots run side by side; two pipelines (two open pull requests) never
 # run the SAME slot at once, because they would share its ports and names and its reset would remove the other's

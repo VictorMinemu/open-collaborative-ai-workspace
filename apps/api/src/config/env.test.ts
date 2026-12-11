@@ -702,6 +702,33 @@ describe("OCW_JOBS_WORKER (07.6-03, AUTO-01)", () => {
   });
 });
 
+describe("OCW_TEST_ROUTES (07.24-40: the e2e stack's test-only routes)", () => {
+  const base = {
+    DATABASE_URL: "postgres://app:x@localhost:5432/ocw",
+    AUTH_DATABASE_URL: "postgres://auth:x@localhost:5432/ocw",
+    REDIS_URL: "redis://localhost:6379",
+    BETTER_AUTH_SECRET: "b".repeat(32),
+    OCW_SETUP_TOKEN: "s".repeat(16),
+    OCW_ENCRYPTION_KEY: "a".repeat(64),
+  };
+
+  it("defaults to off, and to on when NODE_ENV is test", () => {
+    expect(loadEnv(base).OCW_TEST_ROUTES).toBe("off");
+    expect(loadEnv({ ...base, OCW_TEST_ROUTES: "" }).OCW_TEST_ROUTES).toBe("off");
+    expect(loadEnv({ ...base, NODE_ENV: "production" }).OCW_TEST_ROUTES).toBe("off");
+    expect(loadEnv({ ...base, NODE_ENV: "test" }).OCW_TEST_ROUTES).toBe("on");
+  });
+
+  it("is on only when asked outside tests, never in production, and rejects anything else", () => {
+    expect(loadEnv({ ...base, OCW_TEST_ROUTES: "on" }).OCW_TEST_ROUTES).toBe("on");
+    expect(() => loadEnv({ ...base, NODE_ENV: "production", OCW_TEST_ROUTES: "on" })).toThrow(
+      /OCW_TEST_ROUTES: is test-only and refused when NODE_ENV is production/,
+    );
+    expect(loadEnv({ ...base, NODE_ENV: "production", OCW_TEST_ROUTES: "off" }).OCW_TEST_ROUTES).toBe("off");
+    expect(() => loadEnv({ ...base, OCW_TEST_ROUTES: "yes" })).toThrow(/OCW_TEST_ROUTES/);
+  });
+});
+
 describe("OCW_BUNDLED_PLUGINS (D-06, D-09)", () => {
   const base = {
     DATABASE_URL: "postgres://app:x@localhost:5432/ocw",

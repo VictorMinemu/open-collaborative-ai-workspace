@@ -2,17 +2,22 @@ import type { AgentChatListResponse, AgentChatSummary } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Bell } from "lucide-react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { agentKeys } from "@/lib/agent-queries";
+import { inboxKeys } from "@/lib/inbox-queries";
+import { noticeKeys } from "@/lib/notice-queries";
 import { AgentChatList, agentChatSections } from "./agent-chat-list";
-import { AGENT_ROW_LINK_CLASS, AgentChatRow } from "./agent-chat-row";
-import { AGENT_FIXED_ENTRIES, FixedEntries } from "./fixed-entries";
+import { AGENT_ROW_LINK_CLASS, AgentChatRow, agentRowClass } from "./agent-chat-row";
+import { agentSearch } from "./agent-chat-search";
+import { FixedEntries } from "./fixed-entries";
 import { rowAccessibleName, rowTime } from "./model";
 
+// The page the list sits beside (the fixed rows are active on their own page), set per case.
+const nav = vi.hoisted(() => ({ pathname: "/agent" }));
 // Each row carries its options menu (plan 28), which navigates when the open chat is archived.
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
-  usePathname: () => "/agent",
+  usePathname: () => nav.pathname,
   useSearchParams: () => new URLSearchParams(),
 }));
 vi.mock("@/lib/api", async (importOriginal) => {
@@ -21,9 +26,9 @@ vi.mock("@/lib/api", async (importOriginal) => {
 });
 
 /**
- * The chat list as the product (07.23 D-05, D-11; UI-SPEC § 4.1-4.3, § 4.6): New chat, the fixed-entries slot (empty in
- * 07.23), Pinned, then Today / Previous 7 days / Older over the unpinned chats, then Load more. Rendered to static markup
- * from a seeded query cache, as the web project's component tests do.
+ * The chat list as the product (07.23 D-05, D-11; UI-SPEC § 4.1-4.3, § 4.6): New chat, the fixed entries (07.24 D-01:
+ * Approvals), Pinned, then Today / Previous 7 days / Older over the unpinned chats, then Load more. Rendered to static
+ * markup from a seeded query cache, as the web project's component tests do.
  */
 
 const AGENT = "0b5f0d8e-6c1e-4d6b-9a52-0d6f1c1d2e3f";
@@ -52,12 +57,30 @@ function chat(n: number, over: Partial<AgentChatSummary> = {}): AgentChatSummary
   };
 }
 
-function render(pages: AgentChatListResponse[], activeChatId: string | null = null): string {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  qc.setQueryData(agentKeys.list(AGENT, false), {
-    pages,
-    pageParams: pages.map((_, i) => (i ? `c${i}` : null)),
-  });
+/**
+ * The list over seeded pages (`null`: the chats still load; `"error"`: they failed), the viewer's inbox total (the
+ * Approvals count) and unseen notices (the Notices count); `null`: not loaded yet.
+ */
+function render(
+  pages: AgentChatListResponse[] | null | "error",
+  activeChatId: string | null = null,
+  approvals: number | null = 0,
+  notices: number | null = 0,
+): string {
+  // `retryOnMount: false`: a seeded error stays an error on this first render instead of reading as a new load.
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false } } });
+  if (pages === "error") {
+    qc.getQueryCache()
+      .build(qc, { queryKey: agentKeys.list(AGENT, false) })
+      .setState({ status: "error", error: new Error("boom"), fetchStatus: "idle", data: undefined });
+  } else if (pages) {
+    qc.setQueryData(agentKeys.list(AGENT, false), {
+      pages,
+      pageParams: pages.map((_, i) => (i ? `c${i}` : null)),
+    });
+  }
+  if (approvals !== null) qc.setQueryData(inboxKeys.all, { items: [], total: approvals, byConversation: {} });
+  if (notices !== null) qc.setQueryData(noticeKeys.count, { unseen: notices });
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
       <AgentChatList agent={agent} activeChatId={activeChatId} />
@@ -83,6 +106,18 @@ beforeAll(() => {
 afterAll(() => {
   vi.useRealTimers();
 });
+afterEach(() => {
+  nav.pathname = "/agent";
+  agentSearch.reset();
+});
+
+/** The Approvals row: its wrapping surface and its link. */
+const approvalsRowOf = (html: string) => {
+  const link = html.indexOf('data-testid="agent-entry-approvals"');
+  return html.slice(html.lastIndexOf("<div", link), html.indexOf("</a>", link));
+};
+const approvalsLinkOf = (html: string) =>
+  html.match(/<a [^>]*data-testid="agent-entry-approvals"[^>]*>/)?.[0] ?? "";
 
 describe("AgentChatList: groups (UI-SPEC § 4.1, § 4.2)", () => {
   const pinned = chat(1, {
@@ -106,16 +141,10 @@ describe("AgentChatList: groups (UI-SPEC § 4.1, § 4.2)", () => {
     expect(rowIdsOf(out)).toEqual([pinned.id, today1.id, today2.id, older.id]);
   });
 
-  it("renders nothing for the empty fixed-entries slot (no gap, no divider)", () => {
-    const out = html();
-    expect(AGENT_FIXED_ENTRIES).toEqual([]);
-    expect(out).not.toContain("agent-fixed-entries");
-    expect(out).not.toContain('aria-label="Shortcuts"');
-  });
-
   it("puts every group's rows in one nav named for the agent, each group labelled by its heading", () => {
     const out = html();
-    expect(out.match(/<nav /g)).toHaveLength(1);
+    // The Shortcuts nav (the fixed entries, 07.24 D-01) sits apart, above the groups.
+    expect(out.match(/<nav aria-label="Chats with /g)).toHaveLength(1);
     expect(out).toContain('aria-label="Chats with Nova"');
     const labelled = [...out.matchAll(/<section aria-labelledby="([^"]+)"/g)].map((m) => m[1]);
     expect(labelled).toHaveLength(3);
@@ -136,6 +165,121 @@ describe("AgentChatList: groups (UI-SPEC § 4.1, § 4.2)", () => {
 
   it("shows no Load more on the last page", () => {
     expect(html()).not.toContain("agent-chats-more");
+  });
+});
+
+describe("AgentChatList: the Approvals row (07.24 D-01, UI-SPEC § 1)", () => {
+  const pinned = chat(1, { title: "Q1 launch plan", pinnedAt: "2026-12-01T10:00:00.000Z" });
+  const today = chat(2, { title: "Morning summary" });
+  const page = [{ pinned: [pinned], chats: [today], nextCursor: null }];
+
+  it("the Approvals row is first, above Pinned", () => {
+    const out = render(page, null, 2);
+    const entries = [...out.matchAll(/data-testid="(agent-entry-[a-z]+)"/g)].map((m) => m[1]);
+    expect(entries[0]).toBe("agent-entry-approvals");
+    expect(out.indexOf('data-testid="agent-entry-approvals"')).toBeGreaterThan(
+      out.indexOf('data-testid="agent-new-chat"'),
+    );
+    expect(out.indexOf('data-testid="agent-entry-approvals"')).toBeLessThan(out.indexOf("data-group="));
+    expect(approvalsLinkOf(out)).toContain('href="/agent/approvals"');
+    // The shortcuts sit in their own nav, then the divider, then the groups.
+    expect(out.indexOf('aria-label="Shortcuts"')).toBeLessThan(out.indexOf('aria-label="Chats with Nova"'));
+  });
+
+  it("the Approvals row is active on /agent/approvals", () => {
+    nav.pathname = "/agent/approvals";
+    const out = render(page, null, 2);
+    expect(approvalsLinkOf(out)).toContain('aria-current="page"');
+    expect(approvalsRowOf(out)).toContain(`class="${agentRowClass(true)}"`);
+    expect(out.match(/aria-current="page"/g)).toHaveLength(1);
+
+    nav.pathname = "/agent";
+    const home = render(page, null, 2);
+    expect(approvalsLinkOf(home)).not.toContain("aria-current");
+    expect(approvalsRowOf(home)).toContain(`class="${agentRowClass(false)}"`);
+    expect(home).not.toContain('aria-current="page"');
+  });
+
+  it("names the count and hides it at 0", () => {
+    expect(approvalsLinkOf(render(page, null, 3))).toContain('aria-label="Approvals, 3 waiting for you"');
+    expect(approvalsLinkOf(render(page, null, 1))).toContain('aria-label="Approvals, 1 waiting for you"');
+
+    const none = render(page, null, 0);
+    expect(approvalsLinkOf(none)).toContain('aria-label="Approvals"');
+    expect(approvalsRowOf(none)).not.toContain('data-testid="unread-badge"');
+
+    const many = approvalsRowOf(render(page, null, 100));
+    expect(many).toContain('data-count="99+"');
+    expect(many).toMatch(
+      /<span aria-hidden="true" class="ml-auto flex shrink-0"><span data-testid="unread-badge"/,
+    );
+    // Not loaded yet: the label alone, never a guessed count.
+    expect(approvalsLinkOf(render(page, null, null))).toContain('aria-label="Approvals"');
+  });
+
+  it("keeps the row while the chats load or fail", () => {
+    const loading = render(null);
+    expect(loading).toContain('data-testid="agent-entry-approvals"');
+    // Above the list's row skeletons (the New chat skeleton above the scroller stays first).
+    expect(loading.indexOf('data-testid="agent-entry-approvals"')).toBeLessThan(
+      loading.indexOf('class="grid gap-px pt-2"'),
+    );
+
+    const failed = render("error");
+    expect(failed).toContain("Couldn&#x27;t load your chats.");
+    expect(failed.indexOf('data-testid="agent-entry-approvals"')).toBeGreaterThan(-1);
+    expect(failed.indexOf('data-testid="agent-entry-approvals"')).toBeLessThan(
+      failed.indexOf("Couldn&#x27;t load your chats."),
+    );
+
+    const empty = render([{ pinned: [], chats: [], nextCursor: null }]);
+    expect(empty.indexOf('data-testid="agent-entry-approvals"')).toBeLessThan(
+      empty.indexOf('data-testid="agent-chats-empty"'),
+    );
+  });
+
+  it("lists Approvals then Notices; Notices is named with its new count and active on /agent/notices", () => {
+    const out = render(page, null, 2, 5);
+    const entries = [...out.matchAll(/data-testid="(agent-entry-[a-z]+)"/g)].map((m) => m[1]);
+    expect(entries.slice(0, 2)).toEqual(["agent-entry-approvals", "agent-entry-notices"]);
+    const notices = (html: string) =>
+      html.match(/<a [^>]*data-testid="agent-entry-notices"[^>]*>/)?.[0] ?? "";
+    expect(notices(out)).toContain('href="/agent/notices"');
+    expect(notices(out)).toContain('aria-label="Notices, 5 new"');
+    expect(notices(render(page, null, 2, 1))).toContain('aria-label="Notices, 1 new"');
+    expect(notices(render(page, null, 2, 0))).toContain('aria-label="Notices"');
+    expect(notices(render(page, null, 2, null))).toContain('aria-label="Notices"');
+    expect(notices(out)).not.toContain("aria-current");
+
+    nav.pathname = "/agent/notices";
+    const active = render(page, null, 2, 5);
+    expect(notices(active)).toContain('aria-current="page"');
+    expect(active.match(/aria-current="page"/g)).toHaveLength(1);
+  });
+
+  it("lists Approvals, Notices, Scheduled; Scheduled has no count and opens this agent's page", () => {
+    const out = render(page, null, 2, 5);
+    const entries = [...out.matchAll(/data-testid="(agent-entry-[a-z]+)"/g)].map((m) => m[1]);
+    expect(entries).toEqual(["agent-entry-approvals", "agent-entry-notices", "agent-entry-scheduled"]);
+    const link = (html: string) => html.match(/<a [^>]*data-testid="agent-entry-scheduled"[^>]*>/)?.[0] ?? "";
+    expect(link(out)).toContain(`href="/agent/${AGENT}/scheduled"`);
+    expect(link(out)).toContain('aria-label="Scheduled"');
+    expect(link(out)).not.toContain("aria-current");
+    // No count: nothing waits for the person (N2).
+    const start = out.indexOf('data-testid="agent-entry-scheduled"');
+    const row = out.slice(start, out.indexOf("</a>", start));
+    expect(row).toContain(">Scheduled<");
+    expect(row).not.toContain('data-testid="unread-badge"');
+
+    nav.pathname = `/agent/${AGENT}/scheduled`;
+    const active = render(page, null, 2, 5);
+    expect(link(active)).toContain('aria-current="page"');
+    expect(active.match(/aria-current="page"/g)).toHaveLength(1);
+  });
+
+  it("hides the shortcuts while search is open (the results replace the list)", () => {
+    agentSearch.open(AGENT);
+    expect(render(page, null, 2)).not.toContain("agent-entry-approvals");
   });
 });
 
@@ -165,7 +309,7 @@ describe("AgentChatList: empty (UI-SPEC § 4.6)", () => {
     const out = render([{ pinned: [], chats: [], nextCursor: null }]);
     expect(out).toContain('data-testid="agent-chats-empty"');
     expect(out).toContain("No chats yet. Start one with New chat — only you can read it.");
-    expect(out).not.toContain("<nav");
+    expect(out).not.toContain('aria-label="Chats with');
   });
 });
 
@@ -290,10 +434,9 @@ describe("AgentChatRow (UI-SPEC § 4.3)", () => {
   });
 });
 
-describe("FixedEntries (D-11, UI-SPEC § 4.2)", () => {
-  it("renders nothing for the empty 07.23 list", () => {
-    expect(renderToStaticMarkup(<FixedEntries entries={AGENT_FIXED_ENTRIES} />)).toBe("");
-    expect(renderToStaticMarkup(<FixedEntries />)).toBe("");
+describe("FixedEntries (D-11, UI-SPEC § 4.2; 07.24 UI-SPEC § 1)", () => {
+  it("renders nothing for an empty list", () => {
+    expect(renderToStaticMarkup(<FixedEntries entries={[]} />)).toBe("");
   });
 
   it("renders a Shortcuts nav whose rows have a chat row's rhythm, then a divider", () => {
@@ -306,6 +449,8 @@ describe("FixedEntries (D-11, UI-SPEC § 4.2)", () => {
             icon: Bell,
             href: "/agent/approvals",
             count: 3,
+            countWords: "waiting for you",
+            active: false,
             testId: "agent-entry-approvals",
           },
         ]}
@@ -316,7 +461,7 @@ describe("FixedEntries (D-11, UI-SPEC § 4.2)", () => {
     expect(out).toContain('href="/agent/approvals"');
     expect(out).toContain(AGENT_ROW_LINK_CLASS);
     expect(out).toContain("Approvals");
-    expect(out).toContain('aria-label="Approvals, 3"');
+    expect(out).toContain('aria-label="Approvals, 3 waiting for you"');
     expect(out).toMatch(/<span aria-hidden="true" class="[^"]*\bsize-6\b[^"]*\bbg-muted\b/);
     expect(out).toContain("mx-2.5 my-2 border-b");
   });

@@ -2,7 +2,7 @@ import type { AgentChatSummary } from "@ocw/contracts";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { type PrivateBot, privateBotChatParts } from "./private-bot-chat-view";
+import { DM_SCROLL_A11Y, type PrivateBot, privateBotChatParts } from "./private-bot-chat-view";
 
 /**
  * 07.23-23 (UI-SPEC § 1.3, § 5.4): what a private bot chat says around its messages. The DM route (no `chat`) is exactly
@@ -142,5 +142,15 @@ describe("an agent chat in the Agent section (§ 5.4)", () => {
     expect(html(parts.inactiveLine)).toContain("Nova is turned off. Its chats stay readable here.");
     expect(parts.readOnly).toBe(true);
     expect(parts.canAttach).toBe(false);
+  });
+});
+
+describe("the message scroll (07.24-40)", () => {
+  it("is a named region keyboard users can reach, as the thread panel's (axe scrollable-region-focusable)", () => {
+    // On a touch screen a chat of plain messages has nothing focusable inside the scroll (no hover toolbar).
+    const out = html(<div data-testid="dm-scroll" {...DM_SCROLL_A11Y} />);
+    expect(out).toContain('role="region"');
+    expect(out).toContain('aria-label="Messages"');
+    expect(out).toContain('tabindex="0"');
   });
 });

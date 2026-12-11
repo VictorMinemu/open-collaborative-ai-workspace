@@ -59,7 +59,7 @@ import { type PostHumanMessageIn, registerAgentChatRoutes } from "./agent-chat-r
 import { touchAgentChat } from "./agent-chats";
 import { type AfterHumanPost, registerBoardRoutes } from "./board/routes";
 import { registerRecordTemplateRoutes } from "./board/templates";
-import { registerCardActionRoutes } from "./card-actions";
+import { type PostHumanMessageWith, type QuestionAnswerPost, registerCardActionRoutes } from "./card-actions";
 import {
   agentFactsOf,
   authorOf,
@@ -134,6 +134,8 @@ export {
 } from "./agent-chats";
 /** Board channels (Phase 07.1): the route guards and the board service, for 07.1-05/06/07/10. */
 export { readableBoard, writableBoard } from "./board/access";
+/** Phase 07.24 (D-17, D-34): the due cards of a board's date field, for "N days before a date" automations. */
+export { boardDateFieldDefs, cardDateLine, type DueBoardCard, dueBoardCards } from "./board/due-cards";
 export {
   type AgentBoardActor,
   type BoardAuthor,
@@ -171,6 +173,8 @@ export {
   listDms,
   setAgentDmsArchived,
 } from "./dm";
+/** Phase 07.24 (D-02, D-04, D-36): the Approvals inbox's "Go to message", for readable conversations only. */
+export { inboxAgentsOf, pointersFor } from "./inbox-pointers";
 export { resolveMentions } from "./mentions";
 export { BOT_TURN_KINDS } from "./readable-kinds";
 export { REPLY_MODE_PER_MINUTE, replyModeCandidates } from "./reply-mode";
@@ -584,6 +588,44 @@ export function createChatModule(core: Core): ApiModule {
   }
 
   /**
+   * Phase 07.24 (D-12, D-35): a person's answer to a question card goes to exactly the bot that asked, as that person's
+   * next turn (origin `question_answer`, ref = the question), whatever the message mentions and without reply mode: in
+   * the card's thread in a channel, flat in a direct conversation. Only while the bot is live and the author may still
+   * use it (`bot.read`). The turn starts tainted when the question was asked after outside content (sticky taint; the
+   * thread rules of delivery still apply on top). Inside the message transaction.
+   */
+  async function dispatchQuestionAnswer(
+    tx: Tx,
+    dir: Directory,
+    conv: ConversationRow,
+    result: PostResult,
+    author: { id: string; clientTimeZone?: string },
+    answer: QuestionAnswerPost,
+  ): Promise<string | null> {
+    const bot = dir.agents.get(answer.agentId);
+    if (!bot || bot.deleted || bot.status === "disabled") return null;
+    if (!(await authorReads(tx, bot, author.id))) return null;
+    const flat = isDirect(conv.kind);
+    const mention: AgentMention = {
+      organizationId: conv.organizationId,
+      conversationId: conv.id,
+      threadRootId: flat ? result.row.id : (result.root?.id ?? result.row.id),
+      messageId: result.row.id,
+      agentIds: [bot.id],
+      author: { kind: "user", id: author.id, displayName: authorOf(dir, "user", author.id).displayName },
+      body: result.row.body,
+      createdAt: result.message.createdAt,
+      delivery: flat ? "dm" : "thread",
+      origin: { kind: "question_answer", ref: answer.questionId },
+      answersQuestion: { questionId: answer.questionId, question: answer.question },
+      taintedAtStart: answer.outsideContent,
+      ...zoneOf(author),
+    };
+    await core.chatAgent.emitAgentMention(tx, mention, tenantOf(tx).afterCommit);
+    return bot.id;
+  }
+
+  /**
    * The side effects of a fresh human post, in its transaction: observers (notifications, CHAT-08) through the seam,
    * then the bot deliveries — the DM's bot, a group's mentioned bots, or a channel's mentioned bots and, when none was
    * addressed, its reply-mode bots. Shared by the message route and board cards (07.1-03), so a card notifies and wakes
@@ -616,7 +658,7 @@ export function createChatModule(core: Core): ApiModule {
    * `POST /conversations/:id/messages`, shared with the agent chat create route (07.23 D-02: a chat is created by its
    * first message, which is posted exactly like any later one).
    */
-  const postHumanMessageIn: PostHumanMessageIn = async (req, tx, conv, facts, body) => {
+  const postHumanMessageWith: PostHumanMessageWith = async (req, tx, conv, facts, body, answer) => {
     const auth = authOf(req);
     if (conv.archivedAt) throw gone("This conversation is archived", "channel_archived");
     await perms.assertCan(req, tx, "channel.post", channelResource(facts));
@@ -654,14 +696,42 @@ export function createChatModule(core: Core): ApiModule {
       clientKind: auth.clientKind,
       sessionId: auth.sessionId,
       attachmentIds: body.attachmentIds,
+      // 07.24 (D-12): an answer carries its question structurally (never a text prefix) and its origin.
+      ...(answer
+        ? {
+            answersQuestionId: answer.questionId,
+            origin: { kind: "question_answer" as const, refId: answer.questionId, turnEventId: null },
+          }
+        : {}),
     });
     if (result.created) {
       // The zone only travels with this message's deliveries (turn context); it is never stored.
       const author = { id: auth.userId, clientTimeZone: body.clientTimeZone };
-      await afterHumanPost(tx, conv, dir, result, author, mentionAll);
+      if (answer) {
+        // The observers as for any post; the one delivery goes to the asking bot (no mention, reply-mode or DM
+        // dispatch: the answer never wakes another bot).
+        await core.chatEvents.messagePosted(tx, {
+          conv: { id: conv.id, kind: messageKindOf(conv), organizationId: conv.organizationId },
+          message: result.message,
+          author: { kind: "user", id: author.id },
+          mentions: result.row.mentions,
+          mentionAll,
+          threadRootId: result.root?.id ?? null,
+        });
+        if (isPrivateBotChat(conv.kind)) {
+          await touchAgentChat(tx, deps, { conversationId: conv.id, by: "user", messageId: result.row.id });
+        }
+        await dispatchQuestionAnswer(tx, dir, conv, result, author, answer);
+      } else {
+        await afterHumanPost(tx, conv, dir, result, author, mentionAll);
+      }
     }
     return result.message;
   };
+
+  /** A person's post (`postHumanMessageWith` without an answer): its type and behaviour are unchanged. */
+  const postHumanMessageIn: PostHumanMessageIn = (req, tx, conv, facts, body) =>
+    postHumanMessageWith(req, tx, conv, facts, body);
 
   /**
    * An agent's post in the caller's transaction (the Agent Channel API through `postAgentMessage`, the approval module's
@@ -1462,7 +1532,7 @@ export function createChatModule(core: Core): ApiModule {
       // ---------------------------------------------------------------- the Threads view (CHAT-02)
       registerThreadRoutes(app, routeCtx);
       // ---------------------------------------------------------------- Agent Cards (AGENT-04, P-11)
-      registerCardActionRoutes(app, routeCtx);
+      registerCardActionRoutes(app, { ...routeCtx, postHumanMessageWith });
       // ---------------------------------------------------------------- board channels (Phase 07.1)
       registerBoardRoutes(app, { ...routeCtx, afterHumanPost });
       // ---------------------------------------------------------------- record templates (Phase 07.1, BOARD-06)

@@ -253,3 +253,22 @@ await tx.execute(sql`select set_config('app.hr_lens', 'manage', true)`);
 const lensSetting = "app.hr_lens";
 // ok: ocw.hr-lens-outside-access
 await withHrLens(tx, perms, userId, () => listPeople(tx));
+
+// ruleid: ocw.notices-direct-write
+await tx.insert(notices).values(row);
+// ruleid: ocw.notices-direct-write
+await db.insert(notices).values([row]).onConflictDoNothing();
+// ruleid: ocw.notices-direct-write
+await tx.execute(sql`insert into app.notices (organization_id, user_id, kind) values (${org}, ${userId}, ${kind})`);
+// ruleid: ocw.notices-direct-write
+await client.query("INSERT INTO app.notices (user_id, kind) VALUES ($1, $2)", [userId, kind]);
+// ruleid: ocw.notices-direct-write
+await tx.execute(sql`select id, silent from app.insert_notice(${userId}::uuid, ${kind})`);
+// ok: ocw.notices-direct-write
+await tx.insert(noticeMutes).values(row);
+// ok: ocw.notices-direct-write
+await tx.select().from(notices);
+// ok: ocw.notices-direct-write
+await (core.notices ?? createNoticeWriter(core)).write(tx, input);
+// ok: ocw.notices-direct-write
+// every notice insert goes through app.insert_notice(...) in lib/notices.ts

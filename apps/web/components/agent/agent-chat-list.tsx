@@ -19,7 +19,7 @@ import {
   onSearchShortcut,
   useAgentSearch,
 } from "./agent-chat-search";
-import { FixedEntries } from "./fixed-entries";
+import { FixedEntries, useAgentFixedEntries } from "./fixed-entries";
 import { newAgentChatPath, newestFirst, splitPinned } from "./model";
 
 /** One group of the list: Pinned, then the date groups, then Archived while search browses the archive. */
@@ -49,8 +49,8 @@ export function agentChatSections(
 }
 
 /**
- * The chat list of one agent (UI-SPEC § 4.1-4.3, § 4.6; D-05, D-11): New chat, the fixed-entries slot (nothing in
- * 07.23), Pinned, the date groups, then Load more while the API has older chats. The rows of all groups live in one
+ * The chat list of one agent (UI-SPEC § 4.1-4.3, § 4.6; D-05, D-11): New chat, the fixed entries (07.24 D-01: Approvals
+ * first, above the list's loading, error and empty states, hidden only while search is open), Pinned, the date groups, then Load more while the API has older chats. The rows of all groups live in one
  * `<nav aria-label="Chats with {Agent}">`, each group a `<section>` labelled by its heading; the open chat is
  * `aria-current="page"`. Live updates come from the section's `useAgentChatsLive` (`agent_chat.updated` refetches the
  * pages), and the focused row keeps focus when it moves group. The row menu is plan 28.
@@ -82,6 +82,7 @@ export function AgentChatList({
   const baseId = useId();
   const navRef = useRef<HTMLElement>(null);
   const keepFocus = useKeepRowFocus(navRef);
+  const fixedEntries = useAgentFixedEntries(agent.id);
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: `/` from the column's own controls (rows, buttons) opens search; the container itself does nothing
@@ -111,6 +112,8 @@ export function AgentChatList({
       ) : null}
 
       <div className="scrollbar-thin relative min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+        {/* The shortcuts sit above whatever the chats query shows (UI-SPEC § 1, R2); search results replace them. */}
+        {search.open ? null : <FixedEntries entries={fixedEntries} />}
         {searching ? (
           <AgentChatSearchResults agent={agent} activeChatId={activeChatId} now={now} />
         ) : query.isPending ? (
@@ -128,7 +131,6 @@ export function AgentChatList({
           </div>
         ) : (
           <>
-            <FixedEntries />
             {sections.length === 0 ? (
               <p
                 data-testid="agent-chats-empty"

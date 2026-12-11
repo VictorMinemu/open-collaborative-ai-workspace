@@ -1,5 +1,6 @@
 import {
   Automation,
+  AutomationCancelResponse,
   AutomationList,
   AutomationListQuery,
   AutomationOptions,
@@ -9,20 +10,27 @@ import {
   AutomationTargetOptionsQuery,
   CreateAutomationRequest,
   CreateAutomationResponse,
+  Id,
   IdParams,
   RunAutomationResponse,
+  ScheduledList,
+  ScheduledListQuery,
   SchedulePreviewRequest,
   SchedulePreviewResponse,
   UpdateAutomationRequest,
 } from "@ocw/contracts";
 import type { FastifyRequest } from "fastify";
+import { z } from "zod";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { HttpError } from "../../lib/errors";
 import type { PermissionService } from "../organization";
 import { type AutomationActor, canCreate } from "./access";
+import { cancelAutomation, listScheduled } from "./scheduled";
 import type { AutomationService } from "./service";
 
 const tags = ["automations"];
+
+const AgentParams = z.object({ agentId: Id });
 
 const actorOf = (req: FastifyRequest): AutomationActor => ({ userId: authOf(req).userId, req });
 
@@ -37,6 +45,7 @@ export function registerAutomationRoutes(
   perms: PermissionService,
 ) {
   const user = { config: { authz: "user" as const }, preHandler: [core.identity.requireUser] };
+  const scheduled = { core, perms, service };
 
   app.get(
     "/automations",
@@ -150,6 +159,34 @@ export function registerAutomationRoutes(
       );
       return reply.code(202).send(run);
     },
+  );
+
+  // 07.24 (D-20): the Scheduled page of one agent, the caller's own items only.
+  app.get(
+    "/agents/:agentId/scheduled",
+    {
+      ...user,
+      schema: {
+        tags,
+        params: AgentParams,
+        querystring: ScheduledListQuery,
+        response: { 200: ScheduledList },
+      },
+    },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return core.db.withTenant(tenant(req), (tx) =>
+        listScheduled(scheduled, tx, actorOf(req), req.params.agentId, req.query.tab),
+      );
+    },
+  );
+
+  // 07.24 (D-26): the person it runs as ends it; it stays listed under Done.
+  app.post(
+    "/automations/:id/cancel",
+    { ...user, schema: { tags, params: IdParams, response: { 200: AutomationCancelResponse } } },
+    async (req) =>
+      core.db.withTenant(tenant(req), (tx) => cancelAutomation(scheduled, tx, actorOf(req), req.params.id)),
   );
 
   app.get(

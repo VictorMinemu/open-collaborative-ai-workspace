@@ -11,6 +11,16 @@
 # own `aborted_by_user` line is printed when the image logs it); after the 10 s no bot message of that event id may be
 # stored, the turn row must be stopped, and audit.tsv must hold `agent.turn.stop`.
 #
+# Step m (07.24-05, the D-24 spike; needs only a and b, so `PROOF_GREP=' (a|b|m)\. '` runs it on its own): one DM
+# session of Sam's bot switches model through OpenClaw's `sessions.patch`, called by the plugin's own
+# `createSessionModelPatcher` inside the cell (docker exec into $CELL only, as its user `node`, with the gateway token
+# read from the cell's secret file there, never from a command line). `[[echo-model]]` turns prove the serving model
+# before and after the patch; a model outside the bot's allowlist is refused by OpenClaw. The step ends by resetting
+# the session to the default model. Its verdict is recorded in .planning/phases/07.24-approvals-notices/07.24-05-SUMMARY.md.
+# Step m2 (07.24-26; needs a and b, `PROOF_GREP=' (a|b|m|m2)\. '`): an automation saved on a second catalog model runs
+# on it through the plugin itself (fresh snapshot, allowlist, `sessions.patch` before the turn); its verdict is recorded
+# in .planning/phases/07.24-approvals-notices/07.24-26-SUMMARY.md.
+#
 #   OCW_BUNDLED_PLUGINS=none OCW_E2E_API_HOST=0.0.0.0 OCW_E2E_CLAWHUB_URL=https://clawhub.ai \
 #     OCW_MOCK_MODEL_BASE_URL=http://fake-model:18999/v1 PROOF_BUILD=1 \
 #     bash scripts/e2e-isolated.sh --cmd "bash scripts/cell-proof.sh"
@@ -98,6 +108,9 @@ trap cleanup EXIT
 
 umask 022
 printf '%s' "$OCW_CELL_TOKEN" >"$SECRETS/cell_token"
+# Step m calls the cell's loopback gateway from `docker exec`: a known operator token (random per run) read from this
+# file inside the cell, the same token the entrypoint gives the gateway (OPENCLAW_GATEWAY_TOKEN_FILE).
+node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))' >"$SECRETS/gateway_token"
 
 # ---------------------------------------------------------------- network (with egress), fake model + MCP, cell
 echo "== network $NET (egress allowed: real ClawHub and DuckDuckGo are part of the proof)"
@@ -135,8 +148,10 @@ docker run -d --name "$CELL" "${OOM[@]}" ${CELL_LIMIT[@]+"${CELL_LIMIT[@]}"} --n
   --add-host host.docker.internal:host-gateway \
   -v "$VOL:/home/node/.openclaw" \
   -v "$SECRETS/cell_token:/run/secrets/ocw_cell_token:ro" \
+  -v "$SECRETS/gateway_token:/run/secrets/ocw_gateway_token:ro" \
   -e OCW_API_URL="http://host.docker.internal:$API_PORT" \
   -e OCW_CELL_TOKEN_FILE=/run/secrets/ocw_cell_token \
+  -e OPENCLAW_GATEWAY_TOKEN_FILE=/run/secrets/ocw_gateway_token \
   -e OCW_BUNDLED_PLUGINS=none \
   -e OCW_CLAWHUB_URL="$OCW_CLAWHUB_URL" \
   -e NODE_OPTIONS=--max-old-space-size=512 \
@@ -156,7 +171,7 @@ grep -E "base config rendered|agent channel connected" <<<"$logs" | sed 's/^/   
 # ---------------------------------------------------------------- the proof (Playwright, real browser)
 status=0
 started="$(date +%s)"
-OCW_PROOF_DB_URL="$MIGRATE_SUPERUSER_URL" OCW_PROOF_MCP_URL="http://fake-model:18999/mcp" \
+OCW_PROOF_DB_URL="$MIGRATE_SUPERUSER_URL" OCW_PROOF_MCP_URL="http://fake-model:18999/mcp" OCW_PROOF_CELL="$CELL" \
   OCW_PROOF_MCP_TOKEN="$MCP_TOKEN" pnpm exec playwright test -c e2e/playwright.proof.config.ts --project proof --no-deps \
   ${PROOF_GREP:+--grep "$PROOF_GREP"} || status=$?
 echo "== proof run: exit $status in $(($(date +%s) - started)) s"

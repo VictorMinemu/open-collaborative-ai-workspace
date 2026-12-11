@@ -1,0 +1,299 @@
+"use client";
+
+import type { InboxItem } from "@ocw/contracts";
+import { Hand, RotateCcw } from "lucide-react";
+import { type ReactNode, useCallback, useEffect, useMemo, useReducer, useRef } from "react";
+import { EmptyState } from "@/components/common/empty-state";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useInbox } from "@/lib/inbox-queries";
+import { AgentPagePane } from "../agent-page-pane";
+import { ApprovalItem, itemTitle } from "./approval-item";
+import { type ItemOutcomeKind, OUTCOME_WORDS } from "./approval-item-decision";
+
+const itemId = (i: InboxItem) => (i.type === "approval" ? i.approval.id : i.question.id);
+
+/** How long an item shows Already decided, Expired or "You can't decide this anymore." before it leaves (UI-SPEC § 3.4). */
+export const OUTCOME_HOLD_MS = 3_000;
+/** The optional fade of a leaving item (none under reduced motion). */
+const FADE_MS = 150;
+
+/** The outcomes after which the item leaves by itself; a changed request stays until it is reviewed. */
+const LEAVES: ReadonlySet<ItemOutcomeKind> = new Set(["already", "expired", "not_yours"]);
+
+/** An item kept on screen although the server no longer lists it, with the item it came after. */
+type Held = { item: InboxItem; after: string | null };
+
+/**
+ * What the page adds to the server's list: items that left (decided here, or after their outcome), items fading out,
+ * items held on screen while their decision runs or their outcome shows (a live refetch must not pull them away
+ * mid-decision), each item's outcome, and the status node's text.
+ */
+export interface PageState {
+  left: ReadonlySet<string>;
+  leaving: ReadonlySet<string>;
+  held: ReadonlyMap<string, Held>;
+  outcomes: ReadonlyMap<string, ItemOutcomeKind>;
+  status: string;
+}
+
+export type PageAction =
+  | { type: "hold"; item: InboxItem; after: string | null }
+  | { type: "release"; id: string }
+  | { type: "outcome"; item: InboxItem; outcome: ItemOutcomeKind; after: string | null }
+  | { type: "leaving"; id: string }
+  | { type: "left"; id: string }
+  | { type: "announce"; text: string };
+
+export const initialPageState = (): PageState => ({
+  left: new Set(),
+  leaving: new Set(),
+  held: new Map(),
+  outcomes: new Map(),
+  status: "",
+});
+
+const without = <K, V>(m: ReadonlyMap<K, V>, k: K): ReadonlyMap<K, V> => {
+  if (!m.has(k)) return m;
+  const next = new Map(m);
+  next.delete(k);
+  return next;
+};
+
+export function approvalsPageReducer(s: PageState, a: PageAction): PageState {
+  switch (a.type) {
+    case "hold": {
+      const id = itemId(a.item);
+      if (s.left.has(id)) return s;
+      return { ...s, held: new Map(s.held).set(id, { item: a.item, after: a.after }) };
+    }
+    case "release": {
+      // An item showing Already decided (and the like) stays until its 3 s are over.
+      const outcome = s.outcomes.get(a.id);
+      if (outcome && LEAVES.has(outcome)) return s;
+      return { ...s, held: without(s.held, a.id) };
+    }
+    case "outcome": {
+      const id = itemId(a.item);
+      if (s.left.has(id)) return s;
+      return {
+        ...s,
+        outcomes: new Map(s.outcomes).set(id, a.outcome),
+        held: LEAVES.has(a.outcome) ? new Map(s.held).set(id, { item: a.item, after: a.after }) : s.held,
+        status: OUTCOME_WORDS[a.outcome],
+      };
+    }
+    case "leaving":
+      return { ...s, leaving: new Set(s.leaving).add(a.id) };
+    case "left": {
+      const leaving = new Set(s.leaving);
+      leaving.delete(a.id);
+      return {
+        ...s,
+        left: new Set(s.left).add(a.id),
+        leaving,
+        held: without(s.held, a.id),
+        outcomes: without(s.outcomes, a.id),
+      };
+    }
+    case "announce":
+      return { ...s, status: a.text };
+  }
+}
+
+/**
+ * The list on screen: the server's items in its order without those that left, plus every held item the server no
+ * longer sends, put back after the item it followed (first when it followed none, or that one is gone too).
+ */
+export function visibleItems(
+  served: readonly InboxItem[],
+  held: ReadonlyMap<string, Held>,
+  left: ReadonlySet<string>,
+): InboxItem[] {
+  const out = served.filter((i) => !left.has(itemId(i)));
+  for (const [id, h] of held) {
+    if (left.has(id) || out.some((i) => itemId(i) === id)) continue;
+    const at = h.after === null ? 0 : out.findIndex((i) => itemId(i) === h.after) + 1;
+    out.splice(at, 0, h.item);
+  }
+  return out;
+}
+
+/** The first control of an item (its first link or enabled button), where focus goes when its neighbour leaves. */
+const firstControl = (li: Element | undefined): HTMLElement | null =>
+  li?.querySelector<HTMLElement>("a[href], button:not([disabled])") ?? null;
+
+/**
+ * `/agent/approvals` (07.24 D-01, D-02; UI-SPEC § 3): everything that waits for the viewer, from any agent and any
+ * conversation, in the order the server sends (expiring soonest first), at most 100. No filter, no bulk action. An item
+ * decided here leaves at once (before the refetch confirms it) and the page's live region says so; one decided elsewhere
+ * leaves with the live refetch, silently, unless the viewer is deciding it right then: it then stays until their
+ * decision ends and shows its outcome (07.24-27, UI-SPEC § 3.4). A new item is announced ("New: {title}").
+ *
+ * When an item leaves while focus is in it (or right after it was decided here), focus moves to the next item's first
+ * control, else the previous item's, else the page's h1.
+ */
+export function ApprovalsPage({ backHref }: { backHref: string | null }) {
+  const inbox = useInbox();
+  const [state, dispatch] = useReducer(approvalsPageReducer, undefined, initialPageState);
+  const listRef = useRef<HTMLUListElement>(null);
+  const timers = useRef(new Set<number>());
+  useEffect(() => {
+    const pending = timers.current;
+    return () => {
+      for (const t of pending) window.clearTimeout(t);
+    };
+  }, []);
+  const later = useCallback((fn: () => void, ms: number) => {
+    const t = window.setTimeout(() => {
+      timers.current.delete(t);
+      fn();
+    }, ms);
+    timers.current.add(t);
+  }, []);
+
+  const leave = useCallback(
+    (id: string, force: boolean) => {
+      const list = listRef.current;
+      const rows = list ? Array.from(list.children) : [];
+      const index = rows.findIndex(
+        (li) => li.querySelector('[data-testid="approval-item"]')?.getAttribute("data-id") === id,
+      );
+      const row = rows[index];
+      const moveFocus = !!row && (force || row.contains(document.activeElement));
+      const heading = list?.closest('[data-testid="agent-page"]')?.querySelector<HTMLElement>("h1") ?? null;
+      dispatch({ type: "leaving", id });
+      const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+      later(
+        () => {
+          dispatch({ type: "left", id });
+          if (!moveFocus) return;
+          const next = rows.slice(index + 1).find((li) => li.isConnected);
+          const previous = rows
+            .slice(0, Math.max(0, index))
+            .reverse()
+            .find((li) => li.isConnected);
+          const target = firstControl(next) ?? firstControl(previous) ?? heading;
+          if (target === heading && heading && !heading.hasAttribute("tabindex")) heading.tabIndex = -1;
+          // After the row is gone from the DOM (the next frame).
+          window.requestAnimationFrame(() => target?.focus());
+        },
+        reduced ? 0 : FADE_MS,
+      );
+    },
+    [later],
+  );
+
+  const data = inbox.data;
+  const shown = useMemo(
+    () => (data ? visibleItems(data.items, state.held, state.left) : []),
+    [data, state.held, state.left],
+  );
+  const leftOfServed = data ? data.items.filter((i) => state.left.has(itemId(i))).length : 0;
+  const total = data ? Math.max(0, data.total - leftOfServed) : 0;
+
+  // "New: {title}" for an item that arrives while the page is open (never for the first load).
+  const seen = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (!data) return;
+    if (seen.current === null) {
+      seen.current = new Set(data.items.map(itemId));
+      return;
+    }
+    const known = seen.current;
+    const fresh = data.items.filter((i) => !known.has(itemId(i)));
+    for (const i of data.items) known.add(itemId(i));
+    if (fresh.length > 0) {
+      dispatch({ type: "announce", text: fresh.map((i) => `New: ${itemTitle(i)}`).join(". ") });
+    }
+  }, [data]);
+
+  const announce = useCallback((text: string) => dispatch({ type: "announce", text }), []);
+  const onLeave = useCallback((id: string) => leave(id, true), [leave]);
+
+  let body: ReactNode;
+  if (inbox.isPending) {
+    body = (
+      <div data-testid="approvals-loading" aria-busy className="grid gap-3">
+        {[0, 1, 2].map((i) => (
+          <div key={i} data-skeleton="" className="grid gap-3 rounded-lg border p-4">
+            <Skeleton className="h-3 w-1/3" />
+            <Skeleton className="h-4 w-4/5" />
+            <Skeleton className="h-8 w-40 justify-self-end" />
+          </div>
+        ))}
+      </div>
+    );
+  } else if (inbox.isError || !data) {
+    body = (
+      <div
+        data-testid="approvals-error"
+        className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed px-4 py-3"
+      >
+        <span className="text-[13px] text-muted-foreground">Couldn't load your approvals.</span>
+        <Button size="sm" variant="outline" className="max-lg:h-11" onClick={() => void inbox.refetch()}>
+          <RotateCcw />
+          Try again
+        </Button>
+      </div>
+    );
+  } else if (shown.length === 0) {
+    body = (
+      <div data-testid="approvals-empty">
+        <EmptyState
+          icon={Hand}
+          title="Nothing waits for you"
+          description="When an agent needs your approval or asks you something, it shows up here."
+        />
+      </div>
+    );
+  } else {
+    body = (
+      <>
+        <ul ref={listRef} aria-label="Waiting for you" data-testid="approvals-list" className="grid gap-3">
+          {shown.map((item, index) => {
+            const id = itemId(item);
+            const prev = shown[index - 1];
+            const after = prev ? itemId(prev) : null;
+            return (
+              <ApprovalItem
+                key={id}
+                item={item}
+                onLeave={onLeave}
+                announce={announce}
+                outcome={state.outcomes.get(id) ?? null}
+                leaving={state.leaving.has(id)}
+                onActive={(active) =>
+                  dispatch(active ? { type: "hold", item, after } : { type: "release", id })
+                }
+                onOutcome={(outcome) => {
+                  dispatch({ type: "outcome", item, outcome, after });
+                  if (LEAVES.has(outcome)) later(() => leave(id, false), OUTCOME_HOLD_MS);
+                }}
+              />
+            );
+          })}
+        </ul>
+        {data.total > data.items.length ? (
+          <p data-testid="approvals-cap" className="mt-3 text-[12px] text-muted-foreground">
+            Showing the first {data.items.length}. Decide some to see more.
+          </p>
+        ) : null}
+      </>
+    );
+  }
+
+  return (
+    <AgentPagePane
+      page="approvals"
+      icon={Hand}
+      title="Approvals"
+      count={total}
+      countWords="waiting for you"
+      backHref={backHref}
+      status={state.status}
+    >
+      {body}
+    </AgentPagePane>
+  );
+}

@@ -689,10 +689,12 @@ describe("probe results become policy-capped bot capabilities (BOT-10, SC6)", ()
       "ocw_start_work_zone",
       "ocw_automation_propose",
       noteName,
-      // 07.17.1.1.2 (PD-07): the task tools come last, after every catalog tool.
+      // 07.17.1.1.2 (PD-07): the task tools come after every catalog tool.
       "ocw_task_start",
       "ocw_task_continue",
       "ocw_task_finish",
+      // 07.24-08 (D-10, D-31): then `ocw_ask`, on every turn with a human to ask.
+      "ocw_ask",
     ]);
     expect(turn.toolFlags[noteName]).toEqual({ untrustedOutput: true, sideEffecting: true });
 

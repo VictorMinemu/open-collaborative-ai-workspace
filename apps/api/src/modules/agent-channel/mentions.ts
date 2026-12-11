@@ -38,6 +38,7 @@ import {
 } from "../bot-capabilities";
 import { agentChatOf, REPLY_MODE_PER_MINUTE } from "../chat";
 import type { HrAgentService } from "../hr";
+import { personTimeZone } from "../identity";
 import type { MemoryService } from "../memory";
 import { createPermissionService, memberDirectory, type PermissionService } from "../organization";
 import { workZoneOfferFor } from "../work-session";
@@ -252,10 +253,12 @@ export async function buildMentionEvents(
     .from(messages)
     .where(eq(messages.id, mention.messageId));
   // A reply-mode turn carries the message's own mentions only: it never claims the bot was mentioned. Phase 07.17 (P4,
-  // ADR-0027): only people and bots cross to the cell; a team mention never enters the event.
+  // ADR-0027): only people and bots cross to the cell; a team mention never enters the event. Phase 07.24 (D-12): nor
+  // does a question's answer, which reaches the asking bot without naming it.
   const principals = stored ? principalMentions(stored.mentions) : [];
+  const answersQuestion = mention.answersQuestion ?? null;
   const mentions: Mention[] =
-    stored && (principals.length > 0 || replyMode)
+    stored && (principals.length > 0 || replyMode || answersQuestion)
       ? principals
       : agentIds.map((id) => ({ kind: "agent" as const, id }));
 
@@ -391,6 +394,9 @@ export async function buildMentionEvents(
       personTurn && deps.hr
         ? await deps.hr.offerFor(tx, { agentId: a.id, askerUserId: mention.author.id })
         : null;
+    // 07.24 (D-18, D-32): the turn's `now` is the person's own zone (stored once, from their browser), else the zone their
+    // client sent with this message. One read per turn; the zone is never logged or audited.
+    const zone = (await personTimeZone(tx, mention.author.id)) ?? mention.clientTimeZone ?? null;
     const decision = await turnPolicy(
       tx,
       deps.core,
@@ -402,8 +408,8 @@ export async function buildMentionEvents(
         conversationKind: conv.kind,
         messageId: mention.messageId,
         eventId,
-        // The asking human's zone (D-12); turnPolicy re-validates it and falls back to UTC.
-        clientTimeZone: mention.clientTimeZone ?? null,
+        // The asking human's zone (D-12, D-32); turnPolicy re-validates it and falls back to UTC.
+        clientTimeZone: zone,
         taintedAtStart,
         unattended,
         chain: chain
@@ -461,6 +467,8 @@ export async function buildMentionEvents(
       threadHistory,
       roster,
       turn: decision.turn,
+      // Phase 07.24 (D-12): the question this person's message answers (set by chat's answer path from the row).
+      ...(answersQuestion ? { answersQuestion } : {}),
     });
   }
   return events;

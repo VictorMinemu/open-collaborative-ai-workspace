@@ -47,6 +47,9 @@ const KINDS = [
 
 const TOUCH = "max-md:h-11";
 
+/** Why Always the same chat is off with a model of its own (07.24 D-24, UI-SPEC § 8.3): each run needs its own chat. */
+export const MODEL_FORCES_NEW_CHAT = "Not with a model of its own: each run needs its own chat.";
+
 /** The kind and delivery cards share the 07.4 Transport markup (UI-SPEC § 9.5). */
 const CARD =
   "flex cursor-pointer items-start gap-2.5 rounded-lg border bg-card p-2.5 transition-colors max-md:min-h-11";
@@ -60,7 +63,9 @@ const CARD_FOCUS = "has-[:focus-visible]:ring-[3px] has-[:focus-visible]:ring-ri
  * bot or the person cannot use stays listed, disabled, with its reason in its text. A personal agent delivers only to the
  * person's chats with it, so Channel and Board are disabled and say why, and its "Agent chats" card asks where each run
  * goes (07.23 D-03, D-15, UI-SPEC § 9.5): a new chat titled after the automation, or always the first chat. The choice
- * is offered only when the editor passes `dmDelivery` and `onDmDeliveryChange` (a bot turn, not a digest).
+ * is offered only when the editor passes `dmDelivery` and `onDmDeliveryChange` (a bot turn, not a digest). 07.24
+ * (D-24, UI-SPEC § 8.3): a model of its own passes `forcedNewChat`, its reason: A new chat each run is then the choice
+ * and Always the same chat is disabled with that reason.
  */
 export function TargetPicker({
   agent,
@@ -71,6 +76,7 @@ export function TargetPicker({
   automationName = "",
   dmDelivery,
   onDmDeliveryChange,
+  forcedNewChat = null,
 }: {
   agent: { id: string; displayName: string; personal: boolean } | null;
   value: TargetValue;
@@ -81,6 +87,8 @@ export function TargetPicker({
   automationName?: string;
   dmDelivery?: AutomationDmDelivery;
   onDmDeliveryChange?: (next: AutomationDmDelivery) => void;
+  /** Why only a new chat each run is possible (a model of its own, D-24); null = the person's choice. */
+  forcedNewChat?: string | null | undefined;
 }) {
   const options = useTargetOptions(disabled ? null : (agent?.id ?? null));
   const bot = agent?.displayName ?? "The bot";
@@ -246,6 +254,7 @@ export function TargetPicker({
           value={dmDelivery}
           onChange={onDmDeliveryChange}
           disabled={disabled}
+          forcedNewChat={forcedNewChat}
         />
       ) : selectedKind === "dm" ? (
         <p className="text-[13px] text-muted-foreground" data-testid="target-dm">
@@ -263,12 +272,14 @@ function DmDeliveryChoice({
   value,
   onChange,
   disabled,
+  forcedNewChat,
 }: {
   agent: string;
   automationName: string;
   value: AutomationDmDelivery;
   onChange: (next: AutomationDmDelivery) => void;
   disabled?: boolean;
+  forcedNewChat: string | null;
 }) {
   const name = automationName.trim();
   const options: { value: AutomationDmDelivery; label: string; hint: string }[] = [
@@ -289,20 +300,23 @@ function DmDeliveryChoice({
     <fieldset className="grid gap-2" data-testid="target-dm-delivery">
       <legend className="mb-2 font-medium text-[13px]">Where each run goes</legend>
       {options.map((o) => {
-        const selected = value === o.value;
+        const selected = forcedNewChat ? o.value === "new_chat" : value === o.value;
+        // A disabled option's reason replaces its hint, so it is read with the option.
+        const blocked = !!forcedNewChat && o.value === "same";
+        const off = disabled || blocked;
         const hintId = `automation-dm-delivery-${o.value}-hint`;
         return (
           <label
             key={o.value}
             data-value={o.value}
-            className={cn(CARD, selected && CARD_SELECTED, disabled && CARD_OFF, CARD_FOCUS)}
+            className={cn(CARD, selected && CARD_SELECTED, off && CARD_OFF, CARD_FOCUS)}
           >
             <input
               type="radio"
               name="automation-dm-delivery"
               value={o.value}
               checked={selected}
-              disabled={disabled}
+              disabled={off}
               onChange={() => onChange(o.value)}
               aria-describedby={hintId}
               className="mt-0.5 size-4 shrink-0 accent-primary"
@@ -310,7 +324,7 @@ function DmDeliveryChoice({
             <span className="min-w-0">
               <span className="block font-medium text-[13px]">{o.label}</span>
               <span id={hintId} className="block text-[12px] text-muted-foreground leading-snug">
-                {o.hint}
+                {blocked ? forcedNewChat : o.hint}
               </span>
             </span>
           </label>

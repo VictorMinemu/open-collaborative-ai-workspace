@@ -10,8 +10,10 @@ import { type AutomationProposals, registerAutomationApprovalKind } from "./appr
 import { type AutomationFanOut, createAutomationFanOut, registerFanOutWorker } from "./fan-out";
 import { registerInbound } from "./inbound";
 import { registerMailboxRoutes } from "./mailboxes";
+import { type AutomationReminders, createReminder, reminderAction } from "./reminder";
 import { registerAutomationRoutes } from "./routes";
 import { registerRunner } from "./runner";
+import { type AutomationScheduled, createScheduled } from "./scheduled";
 import { type AutomationService, createAutomationService } from "./service";
 import { registerWebhookRoutes } from "./webhook-routes";
 
@@ -36,11 +38,26 @@ export type {
 export {
   AUTOMATION_CREATE_KIND,
   type AutomationProposals,
+  type AutomationProposeInput,
   type ProposalRefusal,
   type ProposingTurn,
 } from "./approval-kind";
 export { type AutomationFanOut, externalKeyHash, type FanOutOpenInput, itemEventId } from "./fan-out";
+export {
+  type AutomationReminders,
+  createReminder,
+  type ReminderInput,
+  reminderAction,
+  reminderDedupeKey,
+} from "./reminder";
 export { firstRunAt, missedPolicy, nextRunAfter, nextRuns, validateSchedule } from "./schedule";
+export {
+  type AutomationScheduled,
+  cancelAutomation,
+  createScheduled,
+  listScheduled,
+  type ScheduledDeps,
+} from "./scheduled";
 export {
   type AutomationCaps,
   type AutomationService,
@@ -49,7 +66,7 @@ export {
 } from "./service";
 export { refusalReason } from "./targets";
 
-export type AutomationActionKind = "agent_turn" | "digest";
+export type AutomationActionKind = "agent_turn" | "digest" | "reminder";
 
 export interface AutomationDeps {
   perms: PermissionService;
@@ -68,6 +85,10 @@ export function createAutomationModule(
   proposals: AutomationProposals;
   /** 07.17 (PD-07): the open call of a fan-out run, served by the Agent Channel's `/conversations/open`. */
   fanOut: AutomationFanOut;
+  /** 07.24 (D-19, D-20, D-26): one person's scheduled items on one agent, listed and cancelled. */
+  scheduled: AutomationScheduled;
+  /** 07.24 (D-16, D-19): reminders created for a person (the reminder tools of plan 07.24-31). */
+  reminders: AutomationReminders;
 } {
   const service = createAutomationService(core, deps.perms, createConversationAccess(core), deps.approvals);
   const seams: AutomationSeamDeps = { ...deps, service };
@@ -75,10 +96,19 @@ export function createAutomationModule(
   // kind, 21 inbound) and never edits this index (P-01). 12 also returns the proposal entry point the Agent Channel serves.
   const proposals = registerAutomationApprovalKind(deps.approvals, service, { core, perms: deps.perms });
   const fanOut = createAutomationFanOut(core, { perms: deps.perms });
+  // 07.24 (D-20, D-26): the Scheduled page's list and Cancel, also served to the reminder tools (plan 07.24-31).
+  const scheduled = createScheduled({ core, perms: deps.perms, service });
+  // 07.24 (D-16, D-25): a reminder's run lands one notice for its owner and starts no agent run.
+  service.registerActionKind("reminder", reminderAction(core, service));
+  const reminders = {
+    create: (tx, actor, input) => createReminder(service, tx, actor, input),
+  } satisfies AutomationReminders;
   return {
     service,
     proposals,
     fanOut,
+    scheduled,
+    reminders,
     module: {
       name: "automation",
       register(app) {

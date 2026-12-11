@@ -148,8 +148,9 @@ export function useDeleteAgent() {
 
 // ---- models & providers ----
 
-export function useModels() {
+export function useModels(enabled = true) {
   return useQuery({
+    enabled,
     queryKey: botKeys.models,
     queryFn: ({ signal }) => api.get("/api/v1/models", { schema: AllowedModelList, signal }),
     retry: noRetryOn4xx,

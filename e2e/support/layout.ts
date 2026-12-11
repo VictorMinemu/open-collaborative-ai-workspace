@@ -54,7 +54,8 @@ export async function expectNoSidewaysScroll(page: Page, label = "page"): Promis
 /**
  * Below 1024 px every visible button, link, tab, radio and checkbox under `root` is at least 44 × 44. A native radio or
  * checkbox counts by its `<label>` (the hit area a finger uses); visually hidden (sr-only) elements are skipped. An
- * absolutely positioned `::after` with negative insets widens the hit area (a small control over a thumbnail) and counts.
+ * absolutely positioned `::after` with negative insets widens the hit area (a small control over a thumbnail) and counts,
+ * as does the `::after` of a stretched link (an unpositioned control whose `::after` fills its positioned row, 07.24-42).
  */
 export async function expectTouchTargets(page: Page, root: string | Locator): Promise<void> {
   const width = page.viewportSize()?.width ?? 1440;
@@ -77,8 +78,25 @@ export async function expectTouchTargets(page: Page, root: string | Locator): Pr
         const px = Number.parseFloat(v);
         return after.content !== "none" && after.position === "absolute" && px < 0 ? -px : 0;
       };
-      const w = r.width + reach(after.left) + reach(after.right);
-      const h = r.height + reach(after.top) + reach(after.bottom);
+      let w = r.width + reach(after.left) + reach(after.right);
+      let h = r.height + reach(after.top) + reach(after.bottom);
+      // A stretched link: the control is not positioned, so its absolute `::after` is placed against the nearest
+      // positioned ancestor (a row's `relative` frame with `after:inset-0`), and that box is the hit area a finger uses.
+      const insets = [after.top, after.right, after.bottom, after.left].map((v) => Number.parseFloat(v));
+      if (
+        after.content !== "none" &&
+        after.position === "absolute" &&
+        s.position === "static" &&
+        insets.every((v) => Number.isFinite(v))
+      ) {
+        let block = c.parentElement;
+        while (block && getComputedStyle(block).position === "static") block = block.parentElement;
+        if (block) {
+          const [top, right, bottom, left] = insets as [number, number, number, number];
+          w = Math.max(w, block.clientWidth - left - right);
+          h = Math.max(h, block.clientHeight - top - bottom);
+        }
+      }
       if (w < 43.5 || h < 43.5) {
         out.push(`${Math.round(w)}×${Math.round(h)} ${c.outerHTML.slice(0, 140)}`);
       }

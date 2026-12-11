@@ -128,7 +128,8 @@ export type ReactionSummary = z.infer<typeof ReactionSummary>;
  * Why a bot turn ran (07.23 D-07), recorded on `agent_turns.origin_kind`: `mention` and `reply_mode` (a person asked
  * here), `automation` / `automation_item` (an automation's run or one fan-out item), `consult` (another agent asked,
  * ADR-0027), `work_session` (a Work Zone session the bot started woke it), `task` (a long task's next turn, ADR-0042),
- * `chat_open` (reserved for a turn in a chat the agent opened; the opening turn's own origin is shown instead).
+ * `chat_open` (reserved for a turn in a chat the agent opened; the opening turn's own origin is shown instead),
+ * `question_answer` (07.24 D-12: a person answered the agent's question card; the answer message and its turn).
  */
 export const TurnOriginKind = z.enum([
   "mention",
@@ -139,6 +140,7 @@ export const TurnOriginKind = z.enum([
   "work_session",
   "task",
   "chat_open",
+  "question_answer",
 ]);
 export type TurnOriginKind = z.infer<typeof TurnOriginKind>;
 

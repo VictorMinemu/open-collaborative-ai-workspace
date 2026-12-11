@@ -28,6 +28,7 @@ import { createChatAgentBridge } from "./lib/chat-agent-bridge";
 import { createChatEvents } from "./lib/chat-events";
 import { HttpError } from "./lib/errors";
 import { createJobs } from "./lib/jobs";
+import { createNoticeWriter } from "./lib/notices";
 import { createOriginNames } from "./lib/origin-names";
 import { createPoolHealthEvents } from "./lib/pool-health-events";
 import { redisRateLimitStore } from "./lib/rate-limit-store";
@@ -43,9 +44,14 @@ import {
 } from "./modules/agent-channel";
 import { createAiChatModule } from "./modules/ai-chat";
 import { type ApprovalService, createApprovalModule } from "./modules/approval";
+import { createApprovalsInboxModule } from "./modules/approvals-inbox";
 import { createArtifactModule, type ObjectStorage } from "./modules/artifact";
 import { createAuditService } from "./modules/audit";
-import { createAutomationModule } from "./modules/automation";
+import {
+  type AutomationProposals,
+  type AutomationReminders,
+  createAutomationModule,
+} from "./modules/automation";
 import { createBotCapabilitiesModule, loadCatalog } from "./modules/bot-capabilities";
 import { type BrowserModule, createBrowserModule } from "./modules/browser";
 import { createChatModule, createConversationAccess } from "./modules/chat";
@@ -65,6 +71,7 @@ import { createMcpModule } from "./modules/mcp";
 import { createMemoryModule, createMemoryService, type MemoryService } from "./modules/memory";
 import { createModelGateway, createModelGatewayModule } from "./modules/model-gateway";
 import { createModelProxyModule } from "./modules/model-proxy";
+import { createNoticeModule } from "./modules/notice";
 import { createNotificationModule } from "./modules/notification";
 import {
   AuthzDeniedError,
@@ -115,6 +122,8 @@ export interface BuiltApp {
   workSession: WorkSessionModule;
   /** The Work Zone browser module (07.13-08): tests reach its device handler and hub. */
   workBrowser: WorkBrowserModule;
+  /** Automations (07.24-25): tests reach the proposal entry point and the reminder creator other modules call. */
+  automation: { proposals: AutomationProposals; reminders: AutomationReminders };
   /** The registered modules' names, in registration order (wiring tests). */
   moduleNames: readonly string[];
   close(): Promise<void>;
@@ -236,6 +245,8 @@ export async function buildApp(
     poolHealth,
     originNames,
   };
+  // 07.24-14 (D-29): the one notice writer every producer uses (lib/notices.ts → `app.insert_notice`).
+  core.notices = createNoticeWriter(core);
 
   const allowedOrigins = new Set([
     env.OCW_PUBLIC_WEB_URL,
@@ -361,6 +372,8 @@ export async function buildApp(
   // Phase 07.2: the approve-and-apply primitive (ADR-0023); memory (07.2), tool grants (07.5) and automations (07.6)
   // register their kinds on `approvals.service`.
   const approvals = createApprovalModule(core);
+  // Phase 07.24 (D-01, D-02): the viewer-wide approvals inbox, read-only over the approval module's public interface.
+  const approvalsInbox = createApprovalsInboxModule(core, { approvals: approvals.service });
   // Phase 07.2: scoped memory files (MEM-01, MEM-02, MEM-07); proposals register on `approvals` (07.2-09).
   const memory = createMemoryService(core, { approvals: approvals.service });
   // Phase 07.5: per-tool approval policies; the catalog loader is injected (the module never imports bot-capabilities).
@@ -430,6 +443,7 @@ export async function buildApp(
     createSecretsModule(),
     createChatModule(core), // B1
     createNotificationModule(core, { online }), // Phase 4: mentions, DMs, threads, @channel/@here (CHAT-08)
+    createNoticeModule(core), // 07.24-14: a person's own notices (D-05, D-07, D-09): list, count, one, state
     artifactModule,
     createSearchModule(core, { modelLabel: (ref) => modelGateway.labelOf(ref) }), // Phase 4: full-text search (CHAT-11, D-04); AI chats of their owner (05-10)
     createModelGatewayModule(core, modelGateway), // Phase 5: AI chat models and ChatGPT plan status
@@ -457,6 +471,12 @@ export async function buildApp(
       storage: artifactModule.storage, // 07.17.1.1 review IN-04: the one storage instance the file moves use
       automations: automation.proposals, // 07.6-12: natural-language automation proposals (AUTO-03)
       fanOut: automation.fanOut, // 07.17-16: a fan-out run opens one conversation per new item (AFO-02)
+      // 07.24-31: the reminder tools (AGS2-05): reminders created for the owner, the owner's Scheduled list and Cancel
+      reminders: {
+        create: automation.reminders.create,
+        list: automation.scheduled.list,
+        cancel: automation.scheduled.cancel,
+      },
       records: createRecordWrites(core), // 07.6-14: compare-and-set writes to watched records (AUTO-04)
       hr: hr.agent, // 07.19-15: the HR agent's tools (D-30), offered to the organization's HR agent only
       toolApproval: toolApproval.service, // 07.5-11: the approval decision of every agent action (D-04)
@@ -479,6 +499,7 @@ export async function buildApp(
     createModelProxyModule(core, { sessions: workSession.proxyPort }),
     workBrowser.module, // Phase 07.13: the Work Zone browser (built above)
     approvals.module, // Phase 07.2: approvals inbox and decisions (MEM-06)
+    approvalsInbox, // Phase 07.24: every pending decision of the viewer, in one list (AGS2-01)
     createMemoryModule(core, memory), // Phase 07.2: memory scopes, files and history (MEM-01, MEM-02, MEM-07)
     toolApproval.module, // Phase 07.5: approval policies per tool (APPROVE-01)
     sandbox.module, // Phase 07.8: kill switch, settings, files, the events consumer (05, 11); packages from 18
@@ -519,6 +540,7 @@ export async function buildApp(
     browser,
     workSession,
     workBrowser,
+    automation: { proposals: automation.proposals, reminders: automation.reminders },
     moduleNames: modules.map((m) => m.name),
     async close() {
       await app.close();

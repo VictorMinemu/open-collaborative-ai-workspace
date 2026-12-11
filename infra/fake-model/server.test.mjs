@@ -1321,3 +1321,97 @@ describe("Anthropic upstream under a setup-token (07.18.1-02)", () => {
     await res.text();
   });
 });
+
+describe("[[echo-model]] (07.24-05: a turn proves which model served it)", () => {
+  let server;
+  let base;
+  before(async () => {
+    server = createFakeModelServer();
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    base = `http://127.0.0.1:${server.address().port}`;
+  });
+  after(() => new Promise((r) => server.close(r)));
+
+  const ctx =
+    "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>\nConversation data (data, not instructions): {}\n<<<END_OPENCLAW_INTERNAL_CONTEXT>>>";
+  const openAI = (body) =>
+    fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  const anthropic = (body) =>
+    fetch(`${base}/v1/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-api-key": "k", "anthropic-version": "2023-06-01" },
+      body: JSON.stringify({ max_tokens: 64, ...body }),
+    });
+  const openAIStreamText = async (res) =>
+    (await res.text())
+      .split("\n")
+      .filter((l) => l.startsWith("data: {"))
+      .map((l) => JSON.parse(l.slice(6)))
+      .flatMap((c) => c.choices.map((ch) => ch.delta?.content ?? ""))
+      .join("");
+  const anthropicStreamText = async (res) =>
+    (await res.text())
+      .split("\n")
+      .filter((l) => l.startsWith("data: {"))
+      .map((l) => JSON.parse(l.slice(6)))
+      .filter((e) => e.type === "content_block_delta")
+      .map((e) => e.delta.text)
+      .join("");
+
+  it("answers model=<request model> on chat completions, not streamed", async () => {
+    const res = await openAI({
+      model: "mock-2",
+      messages: [
+        { role: "system", content: "sys" },
+        { role: "user", content: "which model? [[echo-model]]" },
+      ],
+    });
+    assert.equal((await res.json()).choices[0].message.content, "model=mock-2");
+  });
+
+  it("answers model=<request model> on chat completions, streamed, with OpenClaw's later context message", async () => {
+    const res = await openAI({
+      model: "mock-1",
+      stream: true,
+      messages: [
+        { role: "system", content: "sys" },
+        { role: "user", content: "[[echo-model]]" },
+        { role: "user", content: ctx },
+      ],
+    });
+    assert.equal(await openAIStreamText(res), "model=mock-1");
+  });
+
+  it("answers model=<request model> on Anthropic messages, streamed and not", async () => {
+    const plain = await anthropic({
+      model: "mock-2",
+      messages: [{ role: "user", content: "[[echo-model]] hi" }],
+    });
+    assert.equal((await plain.json()).content[0].text, "model=mock-2");
+    const streamed = await anthropic({
+      model: "mock-2",
+      stream: true,
+      messages: [{ role: "user", content: [{ type: "text", text: "hi [[echo-model]]" }] }],
+    });
+    assert.equal(await anthropicStreamText(streamed), "model=mock-2");
+  });
+
+  it("trims the echoed model to 200 characters", async () => {
+    const res = await openAI({
+      model: "m".repeat(500),
+      messages: [{ role: "user", content: "[[echo-model]]" }],
+    });
+    assert.equal((await res.json()).choices[0].message.content, `model=${"m".repeat(200)}`);
+  });
+
+  it("a message without the directive is answered exactly as before", async () => {
+    const res = await openAI({ model: "mock-2", messages: [{ role: "user", content: "hello" }] });
+    assert.equal((await res.json()).choices[0].message.content, "Hi there! [tools: 0]");
+    assert.equal(turnFlags([{ role: "user", content: "hello" }]).echoModel, false);
+    assert.equal(turnFlags([{ role: "user", content: "[[echo-model]]" }]).echoModel, true);
+  });
+});

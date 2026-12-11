@@ -9,10 +9,13 @@ import {
   type AutomationRunUpdatedEvent,
   BUILTIN_TOOLS,
   cellTopic,
+  composeNoticeTitle,
   type EscalationTargetView,
   EventTypes,
   FAN_OUT_LIMITS,
   isPrivateBotChat,
+  type MentionModel,
+  MODEL_PER_AUTOMATION_ENABLED,
   type ModelRef,
 } from "@ocw/contracts";
 import {
@@ -93,7 +96,12 @@ export interface DeliverAutomationRunInput {
   /** The thread the reply goes to: the anchor itself at channel level, the thread root (or board card) otherwise. */
   threadRootId: string;
   delivery: "thread" | "dm";
-  automation: { id: string; name: string; instructions: string };
+  /**
+   * Phase 07.24 (D-15, D-24): `model` is the automation's own (bot catalog `{provider, modelId}`, already re-checked
+   * at this fire by the runner); null or absent = the agent's. It reaches the cell only while
+   * `MODEL_PER_AUTOMATION_ENABLED`.
+   */
+  automation: { id: string; name: string; instructions: string; model?: MentionModel | null };
   trigger: AutomationRunTrigger;
   inbound: AgentAutomationRunInbound | null;
   /** Webhook and mail runs (D-02): the turn is tainted from its first call. */
@@ -267,8 +275,11 @@ export async function deliverAutomationRun(
       },
     });
   }
+  // 07.24 (D-24): the run's own model travels with its turn (the plugin switches the run's session before dispatch).
+  const model = MODEL_PER_AUTOMATION_ENABLED ? (p.automation.model ?? null) : null;
   const payload: StoredAutomationRun = {
     ...ev,
+    ...(model ? { model: { provider: model.provider, modelId: model.modelId } } : {}),
     type: AgentChannelEventTypes.automationRun,
     automationRun: {
       automationId: p.automation.id,
@@ -381,7 +392,8 @@ export async function lockRunAndAutomation(tx: Tx, runId: string): Promise<void>
  * The first accepted reply to a run's anchor (P-03), in the reply's transaction: `queued | delivered → answered` (once:
  * any other state is left as it is), the automation's failure streak reset (the breaker counts only failures in a
  * row), the run card set to `succeeded` / "Done", `automation_run.updated` to the run-as person and
- * `automation.run_answered` audited with ids only.
+ * `automation.run_answered` audited with ids only. 07.24 (D-26): when this run is the one its automation ended with,
+ * the run-as person hears that it finished (`finishedNotice`).
  */
 export async function markRunAnswered(tx: Tx, deps: { core: Core }, runId: string): Promise<void> {
   const [run] = await tx
@@ -398,7 +410,15 @@ export async function markRunAnswered(tx: Tx, deps: { core: Core }, runId: strin
     .update(automations)
     .set({ consecutiveFailures: 0 })
     .where(eq(automations.id, run.automationId))
-    .returning({ runAsUserId: automations.runAsUserId, agentId: automations.agentId });
+    .returning({
+      id: automations.id,
+      name: automations.name,
+      runAsUserId: automations.runAsUserId,
+      agentId: automations.agentId,
+      triggerKind: automations.triggerKind,
+      actionKind: automations.actionKind,
+      endedAt: automations.endedAt,
+    });
   if (!automation) return;
   if (run.anchorMessageId) {
     const [card] = await tx
@@ -430,5 +450,51 @@ export async function markRunAnswered(tx: Tx, deps: { core: Core }, runId: strin
     agentId: automation.agentId,
     userId: automation.runAsUserId,
     metadata: { runId: run.id, automationId: run.automationId, agentId: automation.agentId },
+  });
+  if (automation.actionKind === "agent_turn" && automation.endedAt !== null) {
+    await finishedNotice(tx, deps.core, automation, run.id);
+  }
+}
+
+/**
+ * Phase 07.24 (D-06, D-26; T-0724-24-I): "«{automation}» finished its last run", once (`run:<runId>:done`), for the
+ * person the automation runs as, when the answered run is the one its automation ended with: the scheduled run the tick
+ * created in the very transaction that ended it (`created_at = ended_at`, one transaction instant). A Run now after
+ * the end, or a run answered after a resume ended it, did not end it and says nothing. Only an `agent_turn` gets it
+ * (a reminder never). The link follows `writeAutomationNotice`'s rule (automation/budget.ts, which this module cannot
+ * import): a personal agent's schedule-triggered automation → its agent's Scheduled page, else the automation.
+ */
+async function finishedNotice(
+  tx: Tx,
+  core: Core,
+  a: { id: string; name: string; runAsUserId: string; agentId: string; triggerKind: string },
+  runId: string,
+): Promise<void> {
+  if (!core.notices) return;
+  const [ending] = await tx
+    .select({ id: automationRuns.id })
+    .from(automationRuns)
+    .innerJoin(automations, eq(automations.id, automationRuns.automationId))
+    .where(
+      and(
+        eq(automationRuns.id, runId),
+        eq(automationRuns.trigger, "schedule"),
+        eq(automationRuns.createdAt, automations.endedAt),
+      ),
+    )
+    .limit(1);
+  if (!ending) return;
+  const agent = await findAgent(tx, a.agentId);
+  await core.notices.write(tx, {
+    userId: a.runAsUserId,
+    kind: "automation.done",
+    agentId: a.agentId,
+    sourceRef: { type: "automation_run", id: runId },
+    title: composeNoticeTitle("automation.done", { automation: a.name }),
+    link:
+      agent?.scope === "personal" && a.triggerKind === "schedule"
+        ? { kind: "scheduled", automationId: a.id, agentId: a.agentId }
+        : { kind: "automation", automationId: a.id },
+    dedupeKey: `run:${runId}:done`,
   });
 }

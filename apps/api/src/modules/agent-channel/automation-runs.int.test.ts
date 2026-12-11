@@ -1110,11 +1110,15 @@ describe("07.17-11: a fan-out run turn offers ocw_conversation_open with its cap
     // E9: the offer only adds the tool; the rest of the turn is the one the same delivery gets without it.
     const direct = await turnWithoutOffer(ev);
     expect(direct.tools).not.toContain(BUILTIN_TOOLS.conversationOpen);
+    // 07.24-08: platform offers that come after it (ocw_ask) keep their places, so compare the list without it.
+    const offered = ev.turn.tools as string[];
+    expect(offered.filter((t) => t === BUILTIN_TOOLS.conversationOpen)).toHaveLength(1);
     expect(withoutClock(ev.turn)).toEqual({
       ...withoutClock(direct),
-      tools: [...(direct.tools as string[]), BUILTIN_TOOLS.conversationOpen],
+      tools: offered,
       toolFlags: { ...direct.toolFlags, [BUILTIN_TOOLS.conversationOpen]: CONVERSATION_OPEN_FLAGS },
     });
+    expect(offered.filter((t) => t !== BUILTIN_TOOLS.conversationOpen)).toEqual(direct.tools);
   });
 
   it("remainingRun is capped by what is left of the day; a spent day still offers the tool with { perRun, 0, 0 }", async () => {

@@ -1,4 +1,4 @@
-# Woodpecker port of the `e2e` job in .github/workflows/ci.yml, one workflow per viewport, each on its own fresh stack.
+# Woodpecker port of the `e2e` job in .github/workflows/ci.yml, two shards per viewport, each on its own fresh stack.
 # Postgres/Redis/Garage come from compose; the fake, the API and the web run inside the `e2e` step (background
 # processes end with the step). The step keeps its own network namespace (no host networking): in the dind's, every
 # container another workflow starts or stops (testcontainers in verify, sandbox networks, step containers) adds or
@@ -7,9 +7,13 @@
 # infra/ci/tcp-forward.mjs serves the slot's postgres/redis/Garage ports on its own loopback, so every .env URL stays.
 # The checkout is copied under /home/ocw-ci so compose bind mounts (./infra/garage/...) resolve on the dind daemon
 # (see verify.yaml). Failure reports are kept in /home/ocw-ci/artifacts for 7 days.
-# Both viewports run at once next to the other workflows (infra/ci/README.md): each is its own slot e2e-<viewport>,
-# with its own compose project, workspace and port block PORT_BLOCK (web NN00, API NN01, postgres NN02, redis NN03,
-# Garage NN04 from `pnpm setup:env --ports`, the fake on NN91), which infra/ci/slots.test.mjs keeps disjoint.
+# The serial suite outgrew one workflow per viewport (each ran into its 80-minute cap from pipeline 445 on), so each
+# viewport runs as Playwright shards SHARD/2 (`--shard`; the `setup` project is a dependency and runs in every shard,
+# on every shard's own fresh database). All four run next to the other workflows (infra/ci/README.md): each is its own
+# slot e2e-<viewport><shard> (never "e2e-<viewport>-…", so the retired per-viewport slots of an older pipeline never
+# match it), with its own compose project, workspace and port block PORT_BLOCK (web NN00, API NN01, postgres NN02,
+# redis NN03, Garage NN04 from `pnpm setup:env --ports`, the fake on NN91), which infra/ci/slots.test.mjs keeps disjoint
+# from each other and from the retired blocks 21 and 22.
 # Pull requests and manual runs only: a push to main re-tests the tree its pull request already passed.
 when:
   - event: [pull_request, manual]
@@ -17,18 +21,26 @@ when:
 matrix:
   include:
     - PROJECT: desktop
-      PORT_BLOCK: 21
+      SHARD: 1
+      PORT_BLOCK: 25
+    - PROJECT: desktop
+      SHARD: 2
+      PORT_BLOCK: 26
     - PROJECT: mobile
-      PORT_BLOCK: 22
+      SHARD: 1
+      PORT_BLOCK: 27
+    - PROJECT: mobile
+      SHARD: 2
+      PORT_BLOCK: 28
 
 variables:
   - &docker_sock /var/run/docker.sock:/var/run/docker.sock
   - &shared /home/ocw-ci:/home/ocw-ci
   - &env
-    OCW_CI_SLOT: e2e-${PROJECT}
-    W: /home/ocw-ci/ws/e2e-${PROJECT}
+    OCW_CI_SLOT: e2e-${PROJECT}${SHARD}
+    W: /home/ocw-ci/ws/e2e-${PROJECT}${SHARD}
     PNPM_STORE: /home/ocw-ci/cache/pnpm-store
-    COMPOSE_PROJECT_NAME: ocw-ci-e2e-${PROJECT}
+    COMPOSE_PROJECT_NAME: ocw-ci-e2e-${PROJECT}${SHARD}
     # This stack's web and API (`pnpm setup:env --ports` writes the same URLs into .env).
     OCW_E2E_BASE_URL: http://localhost:${PORT_BLOCK}00
     OCW_E2E_API_URL: http://localhost:${PORT_BLOCK}01
@@ -53,6 +65,9 @@ variables:
     # 07.13.1.1.5 D-10 (as scripts/e2e-isolated.sh): Groq and OpenAI dictation answer from the fake. TEST-ONLY: the API
     # refuses this variable when NODE_ENV is production.
     OCW_DICTATION_API_BASE_URL: http://127.0.0.1:${PORT_BLOCK}91/v1
+    # 07.24-40 (as scripts/e2e-isolated.sh): the test-only routes the specs call (`POST /test/questions/:id/expire`).
+    # TEST-ONLY: refused in production.
+    OCW_TEST_ROUTES: "on"
     # 07.19 (D-07, as scripts/e2e-isolated.sh): the HR FX sources answer from the fake model server's /fx/ (fake-fx,
     # through the API's egress guard). TEST-ONLY: refused in production.
     OCW_HR_FX_AIRWALLEX_URL: http://fake-fx:${PORT_BLOCK}91/fx/airwallex/liveRate
@@ -77,7 +92,7 @@ variables:
     # (D-10) adds dictation, 07.13.1.1.6 (D-09) work-zone-timeline, 07.19 (HRC-10) hr-month, 07.20 (HRT-07) hr-time and
     # 07.21 (HRO-05) hr-onboarding beside it, and 07.22 (WZE-06) work-zone-for-everyone and teams (as
     # .github/workflows/ci.yml).
-    OCW_E2E_SCREENSHOT_DIR: /home/ocw-ci/ws/e2e-${PROJECT}/review-screenshots
+    OCW_E2E_SCREENSHOT_DIR: /home/ocw-ci/ws/e2e-${PROJECT}${SHARD}/review-screenshots
     OCW_E2E_SCREENSHOT_SPECS: work-zone-steer,work-zone-timeline,dictation,hr-month,hr-time,hr-onboarding,work-zone-for-everyone,teams
 
 steps:
@@ -104,7 +119,7 @@ steps:
       - pnpm exec playwright install chromium
       # 07.13-22 (PD-19): the device's pinned browser (Chrome for Testing headless shell), downloaded and verified
       # against the sha256 in apps/local-runtime/src/browser/pins.ts; a cache that holds the build answers at once.
-      # One install at a time per cache (.install.lock), so both viewports may run this together.
+      # One install at a time per cache (.install.lock), so every shard may run this together.
       - OCW_BROWSERS_DIR=/home/ocw-ci/cache/e2e-browsers apps/local-runtime/bin/ocw-runtime browser install
 
   - name: e2e
@@ -137,11 +152,12 @@ steps:
       - (cd apps/web && nohup node --env-file-if-exists=../../.env ./node_modules/next/dist/bin/next start -p ${PORT_BLOCK}00 > ../../web.log 2>&1 &)
       - for i in $$(seq 1 60); do curl -sf localhost:${PORT_BLOCK}01/health && curl -sf -o /dev/null localhost:${PORT_BLOCK}00/login && break; sleep 2; done
       - curl -sf -o /dev/null localhost:${PORT_BLOCK}01/health && curl -sf -o /dev/null localhost:${PORT_BLOCK}00/login
-      # e2e/playwright.config.ts caps a CI run at 15 minutes (sized for a 30-minute GitHub job); the serial suite now
-      # needs ~30 minutes of test time on this agent (07.4/07.5 specs), so the cap is raised to 50 minutes here. It
-      # still fails well inside the workflow's 120-minute timeout, with its report.
+      # e2e/playwright.config.ts caps a CI run at 15 minutes (sized for a 30-minute GitHub job). One shard is half the
+      # viewport's serial suite: ~20-25 minutes locally, ~35-45 on this agent (about 1.7x slower). The cap is 60 minutes
+      # per shard: room for retries and growth, and a stuck run still fails with its report well inside the workflow's
+      # 120-minute timeout (install and stack start take ~15 minutes before it).
       - mkdir -p "$${OCW_E2E_SCREENSHOT_DIR}"
-      - pnpm e2e --project=${PROJECT} --global-timeout=4800000
+      - pnpm e2e --project=${PROJECT} --shard=${SHARD}/2 --global-timeout=3600000
       - cat e2e/test-results/realtime-latency.json || true
 
   # 07.13.1.1-08 (D-09; 07.13.1.1.4 D-10; 07.13.1.1.5 D-10; 07.13.1.1.6 D-09; 07.19 HRC-10; 07.20 HRT-07; 07.21
@@ -155,7 +171,7 @@ steps:
     volumes: [*shared]
     environment: *env
     commands:
-      - out="/home/ocw-ci/artifacts/$${CI_PIPELINE_NUMBER}-e2e-${PROJECT}/review-screenshots" && mkdir -p "$${out}"
+      - out="/home/ocw-ci/artifacts/$${CI_PIPELINE_NUMBER}-e2e-${PROJECT}${SHARD}/review-screenshots" && mkdir -p "$${out}"
       - find "$${OCW_E2E_SCREENSHOT_DIR}" -maxdepth 1 -type f \( -name '07131114-*.png' -o -name '07131115-*.png' -o -name '07131116-*.png' -o -name '0719-*.png' -o -name '0720-*.png' -o -name '0721-*.png' -o -name '0722-*.png' \) -exec cp {} "$${out}/" \; 2>/dev/null || true
       - echo "$$(ls "$${out}" | wc -l) review screenshots kept on woodpecker-dind at $${out}"
     when:
@@ -170,7 +186,7 @@ steps:
       - cd "$${W}"
       - tail -n 200 api.log web.log fake.log forward.log || true
       - docker compose logs --tail 50 garage || true
-      - out="/home/ocw-ci/artifacts/$${CI_PIPELINE_NUMBER}-e2e-${PROJECT}" && mkdir -p "$${out}"
+      - out="/home/ocw-ci/artifacts/$${CI_PIPELINE_NUMBER}-e2e-${PROJECT}${SHARD}" && mkdir -p "$${out}"
       - cp -r e2e/playwright-report e2e/test-results "$${out}/" 2>/dev/null || true
       - echo "Playwright report kept on woodpecker-dind at $${out} (7 days)"
     when:

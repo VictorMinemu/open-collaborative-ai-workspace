@@ -340,13 +340,20 @@ test("Ana's long job: one card goes Turn 1 → 4 of 4 by itself, quiet turns pos
     await expect(panel.locator(`[data-message-id="${benMessageId}"]`).first()).toBeVisible();
 
     // The platform scheduled turns 2 to 4; the quiet turns 2 and 3 posted nothing, the fourth said its continue was
-    // refused at the budget. No person mentioned the bot again in this thread (Ana never re-prompted it).
+    // refused at the budget. No person mentioned the bot again in this thread (Ana never re-prompted it). The card
+    // reads Stopped as soon as the API refuses the fourth turn's continue, while that turn is still posting its reply;
+    // the cell records a turn only once it has answered, so wait for the record instead of racing it.
+    await expect
+      .poll(() => cell.taskTurns.filter((t) => t.taskId === taskId).map((t) => [t.turn, t.posted]), {
+        timeout: 15_000,
+        message: "the cell answered turns 2 to 4",
+      })
+      .toEqual([
+        [2, false],
+        [3, false],
+        [4, true],
+      ]);
     const turns = cell.taskTurns.filter((t) => t.taskId === taskId);
-    expect(turns.map((t) => [t.turn, t.posted])).toEqual([
-      [2, false],
-      [3, false],
-      [4, true],
-    ]);
     expect(turns.at(-1)?.lines).toEqual(["Tool ocw_task_continue: refused (budget_turns)"]);
     const mentions = cell.events.filter(
       (e) =>

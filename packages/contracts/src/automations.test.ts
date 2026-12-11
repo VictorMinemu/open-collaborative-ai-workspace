@@ -6,35 +6,66 @@ import {
   AgentChannelEventTypes,
 } from "./agent-channel";
 import {
+  AgentChannelReminderCancel,
+  AgentChannelReminderCancelResponse,
+  AgentChannelReminderCreate,
+  AgentChannelReminderCreateResponse,
+  AgentChannelReminderList,
+  AgentChannelReminderListResponse,
   AUTOMATION_LIMITS,
   Automation,
+  AutomationCancelResponse,
   AutomationDmDelivery,
+  AutomationEndReason,
   AutomationErrorCode,
   AutomationList,
+  AutomationModel,
   AutomationOptions,
   AutomationRun,
+  AutomationRunReason,
   AutomationRunUpdatedEvent,
   AutomationSchedule,
+  AutomationScheduleKind,
   AutomationTarget,
   AutomationTargetOptions,
   AutomationUpdatedEvent,
+  BOARD_DATE_CARDS_PER_RUN,
+  BOARD_DATE_OFFSET_MAX,
+  BoardDateSchedule,
   CreateAutomationRequest,
   CreateAutomationResponse,
+  CronSchedule,
   DigestPreview,
   DigestSaveRequest,
   DigestSettings,
   DigestTestResponse,
   DigestView,
   digestCron,
+  isCronSchedule,
   JsonPointer,
   Mailbox,
   MailboxConfigInput,
   MailboxTestRequest,
   MailboxTestResult,
+  MODEL_PER_AUTOMATION_ENABLED,
+  ONCE_MAX_DAYS,
+  ONCE_MIN_LEAD_MINUTES,
+  ONCE_MISSED_HOURS,
+  OnceSchedule,
+  onceInstant,
+  REMINDER_CAP_PER_BOT,
+  REMINDER_NOTE_MAX,
+  REMINDER_TOOL_SENTENCES,
+  ReminderRefusal,
   RotateWebhookSecretResponse,
   resolveJsonPointer,
+  ScheduledItem,
+  ScheduledList,
+  ScheduledListQuery,
+  SchedulePreviewRequest,
   SchedulePreviewResponse,
   scheduleSummary,
+  scheduleTimeCheck,
   UpdateAutomationRequest,
   WebhookEndpoint,
 } from "./automations";
@@ -118,7 +149,11 @@ describe("automation create request (07.6-01 tracer, D-01, P-07, P-08)", () => {
       AutomationTarget.parse({ kind: "thread", conversationId: ID, threadRootMessageId: ID2 }).kind,
     ).toBe("thread");
     expect(AutomationTarget.safeParse({ kind: "channel", conversationId: "#sales" }).success).toBe(false);
-    expect(AutomationTarget.safeParse({ kind: "board", conversationId: ID2 }).success).toBe(false);
+    // 07.24 (D-27): a board without a column is a target shape, but a request takes it only with a date trigger.
+    expect(
+      CreateAutomationRequest.safeParse({ ...weekly, target: { kind: "board", conversationId: ID2 } })
+        .success,
+    ).toBe(false);
     // A label exists only on the response DTO.
     expect(AutomationTarget.parse({ kind: "dm", label: "x" })).toEqual({ kind: "dm" });
   });
@@ -886,5 +921,605 @@ describe("delivery into agent chats (07.23 D-03, D-15, R12)", () => {
     expect(Automation.parse({ ...view, dmDelivery: "new_chat" }).dmDelivery).toBe("new_chat");
     expect(Automation.safeParse({ ...view, dmDelivery: "maybe" }).success).toBe(false);
     expect(Automation.parse(view).dmDelivery).toBeUndefined();
+  });
+});
+
+describe("run once, end date and board date schedules (07.24 D-13, D-14, D-17, D-26, D-27)", () => {
+  const MADRID = "Europe/Madrid";
+  // 2026-12-10 10:00 in Madrid (CET, UTC+1).
+  const now = new Date("2026-12-10T09:00:00.000Z");
+  const once = (runAt: string) => ({ kind: "once", runAt, timeZone: MADRID }) as const;
+
+  it("the limits are the phase's constants", () => {
+    expect(AutomationScheduleKind.options).toEqual(["cron", "once", "board_date"]);
+    expect(REMINDER_CAP_PER_BOT).toBe(100);
+    expect(ONCE_MIN_LEAD_MINUTES).toBe(5);
+    expect(ONCE_MAX_DAYS).toBe(365);
+    expect(ONCE_MISSED_HOURS).toBe(6);
+    expect(BOARD_DATE_OFFSET_MAX).toBe(60);
+    expect(BOARD_DATE_CARDS_PER_RUN).toBe(50);
+    expect(REMINDER_NOTE_MAX).toBe(500);
+    for (const code of [
+      "once_too_soon",
+      "once_too_far",
+      "ends_before_first_run",
+      "reminder_cap",
+      "reminder_not_allowed",
+      "model_not_allowed",
+      "model_needs_new_chat",
+      "model_per_automation_off",
+      "board_not_readable",
+      "board_date_field_unknown",
+      "automation_ended",
+    ]) {
+      expect(AutomationErrorCode.options, code).toContain(code);
+    }
+  });
+
+  it("a cron schedule without kind still parses as cron", () => {
+    const old = AutomationSchedule.parse({ cron: "0 9 * * 1", timeZone: MADRID });
+    expect(old).toEqual({ cron: "0 9 * * 1", timeZone: MADRID });
+    expect(isCronSchedule(old)).toBe(true);
+    const tagged = AutomationSchedule.parse({ kind: "cron", cron: "0 9 * * 1", timeZone: MADRID });
+    expect(isCronSchedule(tagged)).toBe(true);
+    expect(isCronSchedule(AutomationSchedule.parse(once("2026-12-11T09:00")))).toBe(false);
+    // The preview stays cron-only; an end date travels with a cron schedule.
+    expect(SchedulePreviewRequest.safeParse(once("2026-12-11T09:00")).success).toBe(false);
+    expect(CronSchedule.parse({ cron: "0 9 * * 1", timeZone: MADRID, endsOn: "2027-01-31" }).endsOn).toBe(
+      "2027-01-31",
+    );
+    expect(
+      CronSchedule.safeParse({ cron: "0 9 * * 1", timeZone: MADRID, endsOn: "2027-02-30" }).success,
+    ).toBe(false);
+    expect(
+      CronSchedule.safeParse({ cron: "0 9 * * 1", timeZone: MADRID, endsOn: "31/01/2027" }).success,
+    ).toBe(false);
+  });
+
+  it("a once is a local YYYY-MM-DDTHH:mm in a known zone, never free text", () => {
+    expect(OnceSchedule.parse(once("2026-12-11T09:00"))).toEqual(once("2026-12-11T09:00"));
+    for (const runAt of [
+      "tuesday 9",
+      "2026-02-30T09:00",
+      "2026-12-11T24:00",
+      "2026-12-11T09:60",
+      "2026-12-11 09:00",
+      "2026-12-11T09:00:00",
+      "2026-12-11T09:00Z",
+      "",
+    ]) {
+      expect(AutomationSchedule.safeParse(once(runAt)).success, runAt).toBe(false);
+    }
+    expect(
+      AutomationSchedule.safeParse({ ...once("2026-12-11T09:00"), timeZone: "Mars/Olympus" }).success,
+    ).toBe(false);
+    // Strict: no end date and no cron on a once.
+    expect(OnceSchedule.safeParse({ ...once("2026-12-11T09:00"), endsOn: "2026-12-12" }).success).toBe(false);
+    expect(AutomationSchedule.safeParse({ ...once("2026-12-11T09:00"), cron: "0 9 * * *" }).success).toBe(
+      false,
+    );
+  });
+
+  it("onceInstant turns a local wall time in a zone into one instant, DST included", () => {
+    expect(onceInstant("2026-12-10T09:00", MADRID).toISOString()).toBe("2026-12-10T08:00:00.000Z");
+    expect(onceInstant("2026-07-01T09:00", MADRID).toISOString()).toBe("2026-07-01T07:00:00.000Z");
+    expect(onceInstant("2026-12-10T09:00", "UTC").toISOString()).toBe("2026-12-10T09:00:00.000Z");
+    expect(onceInstant("2026-12-10T09:00", "America/New_York").toISOString()).toBe(
+      "2026-12-10T14:00:00.000Z",
+    );
+    // Spring forward: 02:00-02:59 does not exist on 2026-03-29 in Madrid; it moves to the first valid minute (03:00 CEST).
+    expect(onceInstant("2026-03-29T02:30", MADRID).toISOString()).toBe("2026-03-29T01:00:00.000Z");
+    // Fall back: 02:30 happens twice on 2026-10-25; the earlier one (CEST) wins.
+    expect(onceInstant("2026-10-25T02:30", MADRID).toISOString()).toBe("2026-10-25T00:30:00.000Z");
+    expect(() => onceInstant("tuesday 9", MADRID)).toThrow();
+    expect(() => onceInstant("2026-02-30T09:00", MADRID)).toThrow();
+  });
+
+  it("once at 4 min ahead refused once_too_soon", () => {
+    expect(scheduleTimeCheck(OnceSchedule.parse(once("2026-12-10T10:04")), now, null)).toBe("once_too_soon");
+    expect(scheduleTimeCheck(OnceSchedule.parse(once("2026-12-10T09:00")), now, null)).toBe("once_too_soon");
+    expect(scheduleTimeCheck(OnceSchedule.parse(once("2026-12-10T10:05")), now, null)).toBeNull();
+  });
+
+  it("once 366 days ahead refused once_too_far", () => {
+    expect(scheduleTimeCheck(OnceSchedule.parse(once("2027-12-11T10:00")), now, null)).toBe("once_too_far");
+    expect(scheduleTimeCheck(OnceSchedule.parse(once("2027-12-10T10:00")), now, null)).toBeNull();
+  });
+
+  it("endsOn before the first run refused ends_before_first_run", () => {
+    const daily = (endsOn?: string) =>
+      CronSchedule.parse({ cron: "0 9 * * *", timeZone: MADRID, ...(endsOn ? { endsOn } : {}) });
+    const tomorrowNine = new Date("2026-12-11T08:00:00.000Z");
+    // Yesterday in the schedule's zone.
+    expect(scheduleTimeCheck(daily("2026-12-09"), now, null)).toBe("ends_before_first_run");
+    // Today, but the first run is tomorrow.
+    expect(scheduleTimeCheck(daily("2026-12-10"), now, tomorrowNine)).toBe("ends_before_first_run");
+    // Inclusive: the first run's own day passes.
+    expect(scheduleTimeCheck(daily("2026-12-11"), now, tomorrowNine)).toBeNull();
+    expect(scheduleTimeCheck(daily(), now, tomorrowNine)).toBeNull();
+    // The day is read in the schedule's zone: 23:30Z on the 10th is already the 11th in Madrid.
+    expect(scheduleTimeCheck(daily("2026-12-10"), now, new Date("2026-12-10T23:30:00.000Z"))).toBe(
+      "ends_before_first_run",
+    );
+    const board = BoardDateSchedule.parse({
+      kind: "board_date",
+      fieldKey: "inspection_date",
+      offsetDays: 5,
+      time: "09:00",
+      timeZone: MADRID,
+      endsOn: "2026-12-09",
+    });
+    expect(scheduleTimeCheck(board, now, null)).toBe("ends_before_first_run");
+  });
+
+  it("board_date offset 61 refused", () => {
+    const base = {
+      kind: "board_date",
+      fieldKey: "inspection_date",
+      time: "09:00",
+      timeZone: MADRID,
+    } as const;
+    expect(AutomationSchedule.safeParse({ ...base, offsetDays: 0 }).success).toBe(true);
+    expect(AutomationSchedule.safeParse({ ...base, offsetDays: 60 }).success).toBe(true);
+    for (const offsetDays of [61, -1, 1.5]) {
+      expect(AutomationSchedule.safeParse({ ...base, offsetDays }).success, String(offsetDays)).toBe(false);
+    }
+    expect(AutomationSchedule.safeParse({ ...base, offsetDays: 5, time: "8:00" }).success).toBe(false);
+    expect(AutomationSchedule.safeParse({ ...base, offsetDays: 5, fieldKey: "" }).success).toBe(false);
+    expect(
+      AutomationSchedule.safeParse({ ...base, offsetDays: 5, fieldKey: "Inspection Date" }).success,
+    ).toBe(false);
+    expect(AutomationSchedule.safeParse({ ...base, offsetDays: 5, cron: "0 9 * * *" }).success).toBe(false);
+    expect(isCronSchedule(AutomationSchedule.parse({ ...base, offsetDays: 5 }))).toBe(false);
+  });
+
+  it("a schedule trigger carries any of the three kinds", () => {
+    const parsed = CreateAutomationRequest.parse({
+      ...weekly,
+      target: { kind: "dm" },
+      trigger: { kind: "schedule", schedule: once("2026-12-11T09:00") },
+    });
+    expect(parsed.trigger).toEqual({ kind: "schedule", schedule: once("2026-12-11T09:00") });
+  });
+});
+
+describe("reminders, models and ended automations (07.24 D-15, D-16, D-24, D-26)", () => {
+  const onceTomorrow = { kind: "once", runAt: "2026-12-11T09:00", timeZone: "Europe/Madrid" } as const;
+  const reminder = {
+    name: "Call the accountant",
+    agentId: ID,
+    actionKind: "reminder",
+    trigger: { kind: "schedule", schedule: onceTomorrow },
+    target: { kind: "dm" },
+  } as const;
+  const model = { provider: "openai", modelId: "gpt-5.2" } as const;
+  const dmTask = { ...weekly, target: { kind: "dm" }, dmDelivery: "new_chat" } as const;
+  const boardDate = {
+    kind: "board_date",
+    fieldKey: "inspection_date",
+    offsetDays: 5,
+    time: "09:00",
+    timeZone: "Europe/Madrid",
+  } as const;
+  const messages = (r: { success: boolean; error?: { issues: { message: string }[] } }) =>
+    r.error?.issues.map((i) => i.message) ?? [];
+
+  it("a reminder is a schedule with a note into the person's DM: no instructions needed", () => {
+    const parsed = CreateAutomationRequest.parse({ ...reminder, reminderNote: "  Bring the Q4 invoices.  " });
+    expect(parsed.actionKind).toBe("reminder");
+    expect(parsed.instructions).toBe("");
+    expect(parsed.reminderNote).toBe("Bring the Q4 invoices.");
+    expect(CreateAutomationRequest.safeParse({ ...reminder, reminderNote: "x".repeat(501) }).success).toBe(
+      false,
+    );
+    // A 07.6 body has no actionKind: it is an agent turn, and the parse adds nothing.
+    const old = CreateAutomationRequest.parse(weekly);
+    expect("actionKind" in old).toBe(false);
+    expect(CreateAutomationRequest.safeParse({ ...weekly, actionKind: "digest" }).success).toBe(false);
+  });
+
+  it("a reminder with a model refused", () => {
+    expect(CreateAutomationRequest.safeParse({ ...reminder, model }).success).toBe(false);
+  });
+
+  it("a reminder with fan-out refused", () => {
+    expect(
+      CreateAutomationRequest.safeParse({ ...reminder, fanOut: { enabled: true, perRun: 5, perDay: 20 } })
+        .success,
+    ).toBe(false);
+    expect(
+      CreateAutomationRequest.safeParse({ ...reminder, escalation: [{ kind: "user", id: ID2 }] }).success,
+    ).toBe(false);
+  });
+
+  it("a reminder never carries a prompt, another trigger or another target", () => {
+    expect(
+      CreateAutomationRequest.safeParse({ ...reminder, instructions: "Email the accountant." }).success,
+    ).toBe(false);
+    expect(
+      CreateAutomationRequest.safeParse({
+        ...reminder,
+        trigger: { kind: "webhook" },
+        inbound: { action: "post", askBot: true, config: {} },
+      }).success,
+    ).toBe(false);
+    expect(
+      CreateAutomationRequest.safeParse({ ...reminder, target: { kind: "channel", conversationId: ID2 } })
+        .success,
+    ).toBe(false);
+    expect(
+      CreateAutomationRequest.safeParse({
+        ...reminder,
+        target: { kind: "board", conversationId: ID2, columnId: ID },
+      }).success,
+    ).toBe(false);
+    // "N days before a date" reminds per card: a board without a column, only with the board_date schedule.
+    expect(
+      CreateAutomationRequest.safeParse({
+        ...reminder,
+        trigger: { kind: "schedule", schedule: boardDate },
+        target: { kind: "board", conversationId: ID2 },
+      }).success,
+    ).toBe(true);
+    // A note belongs to reminders only.
+    expect(CreateAutomationRequest.safeParse({ ...weekly, reminderNote: "Hi" }).success).toBe(false);
+  });
+
+  it("an agent_turn request without instructions still fails", () => {
+    const { instructions: _instructions, ...noInstructions } = weekly;
+    expect(CreateAutomationRequest.safeParse(noInstructions).success).toBe(false);
+    expect(CreateAutomationRequest.safeParse({ ...weekly, instructions: "   " }).success).toBe(false);
+    expect(CreateAutomationRequest.safeParse({ ...weekly, actionKind: "agent_turn" }).success).toBe(true);
+  });
+
+  it("a model with a non-dm target refused model_needs_new_chat", () => {
+    expect(CreateAutomationRequest.parse({ ...dmTask, model }).model).toEqual(model);
+    const channel = CreateAutomationRequest.safeParse({ ...weekly, model });
+    expect(channel.success).toBe(false);
+    expect(messages(channel)).toContain("model_needs_new_chat");
+    const same = CreateAutomationRequest.safeParse({ ...dmTask, dmDelivery: "same", model });
+    expect(same.success).toBe(false);
+    expect(messages(same)).toContain("model_needs_new_chat");
+    const unsaid = CreateAutomationRequest.safeParse({ ...weekly, target: { kind: "dm" }, model });
+    expect(messages(unsaid)).toContain("model_needs_new_chat");
+    // A model is only the bot catalog's {provider, modelId}.
+    expect(AutomationModel.safeParse({ ...model, ref: "x" }).success).toBe(false);
+    expect(AutomationModel.safeParse({ provider: "", modelId: "gpt-5.2" }).success).toBe(false);
+    expect(AutomationModel.safeParse({ provider: "openai", modelId: "x".repeat(201) }).success).toBe(false);
+  });
+
+  it("a board target without a column only with a board_date schedule, never a column with one", () => {
+    const board = { kind: "board", conversationId: ID2 } as const;
+    expect(CreateAutomationRequest.safeParse({ ...weekly, target: board }).success).toBe(false);
+    expect(
+      CreateAutomationRequest.safeParse({
+        ...weekly,
+        target: board,
+        trigger: { kind: "schedule", schedule: boardDate },
+      }).success,
+    ).toBe(true);
+    expect(
+      CreateAutomationRequest.safeParse({
+        ...weekly,
+        target: { ...board, columnId: ID },
+        trigger: { kind: "schedule", schedule: boardDate },
+      }).success,
+    ).toBe(false);
+    expect(
+      CreateAutomationRequest.safeParse({
+        ...weekly,
+        target: { kind: "dm" },
+        trigger: { kind: "schedule", schedule: boardDate },
+      }).success,
+    ).toBe(false);
+    expect(CreateAutomationRequest.safeParse({ ...weekly, target: { ...board, columnId: ID } }).success).toBe(
+      true,
+    );
+  });
+
+  it("an update follows the same rules on the fields it carries", () => {
+    expect(UpdateAutomationRequest.parse({ expectedVersion: 2, model: null }).model).toBeNull();
+    expect(UpdateAutomationRequest.parse({ expectedVersion: 2, reminderNote: "Later" }).reminderNote).toBe(
+      "Later",
+    );
+    expect(
+      messages(
+        UpdateAutomationRequest.safeParse({
+          expectedVersion: 2,
+          model,
+          target: { kind: "channel", conversationId: ID2 },
+        }),
+      ),
+    ).toContain("model_needs_new_chat");
+    expect(
+      messages(UpdateAutomationRequest.safeParse({ expectedVersion: 2, model, dmDelivery: "same" })),
+    ).toContain("model_needs_new_chat");
+    expect(
+      UpdateAutomationRequest.safeParse({ expectedVersion: 2, actionKind: "reminder", instructions: "Do it" })
+        .success,
+    ).toBe(false);
+    expect(
+      UpdateAutomationRequest.safeParse({ expectedVersion: 2, actionKind: "reminder", model }).success,
+    ).toBe(false);
+  });
+
+  it("endReason is one of once|end_date|missed|cancelled", () => {
+    expect(AutomationEndReason.options).toEqual(["once", "end_date", "missed", "cancelled"]);
+    expect(AutomationEndReason.safeParse("deleted").success).toBe(false);
+    for (const reason of ["model_not_allowed", "missed", "board_not_readable"]) {
+      expect(AutomationRunReason.options, reason).toContain(reason);
+    }
+  });
+
+  it("the DTO may carry the full schedule, the end, the model and the note; a 07.23 one still parses", () => {
+    const view = {
+      id: ID,
+      name: "Call the accountant",
+      actionKind: "reminder",
+      agent: { id: ID2, displayName: "Nova", personal: true },
+      runAs: { id: ID, displayName: "Víctor Ruiz" },
+      instructions: "",
+      trigger: { kind: "schedule", schedule: null, webhook: null, mailbox: null },
+      target: { kind: "dm", label: "Your first chat with Nova" },
+      inbound: null,
+      maxRunsPerDay: 1,
+      status: "active",
+      pausedBy: null,
+      pausedAt: null,
+      consecutiveFailures: 0,
+      nextRunAt: null,
+      lastRun: null,
+      inboundToday: 0,
+      version: 3,
+      createdAt: NOW,
+      updatedAt: NOW,
+      viewerCan: ["pause", "delete"],
+    } as const;
+    expect(Automation.parse(view).endedAt).toBeUndefined();
+    const ended = Automation.parse({
+      ...view,
+      schedule: onceTomorrow,
+      endedAt: NOW,
+      endReason: "once",
+      model: null,
+      reminderNote: "Bring the invoices.",
+    });
+    expect(ended.schedule).toEqual(onceTomorrow);
+    expect(ended.endReason).toBe("once");
+    expect(Automation.safeParse({ ...view, endReason: "deleted" }).success).toBe(false);
+    // The trigger's schedule stays the repeating (cron) one.
+    expect(
+      Automation.safeParse({ ...view, trigger: { ...view.trigger, schedule: onceTomorrow } }).success,
+    ).toBe(false);
+  });
+
+  it("the per-automation model ships on: the D-24 spike passed (plan 17; plan 26 may turn it off)", () => {
+    expect(MODEL_PER_AUTOMATION_ENABLED).toBe(true);
+  });
+
+  it("options may say whether the model field shows; board target options may list date fields", () => {
+    const options = {
+      canCreate: true,
+      canWebhook: false,
+      bots: [],
+      caps: {
+        maxAutomationsPerUser: 10,
+        used: 0,
+        minScheduleMinutes: 5,
+        maxInboundPerHour: 30,
+        maxRunsPerDayCap: 288,
+      },
+      botDailyLimit: {},
+    };
+    expect(AutomationOptions.parse(options).modelPerAutomation).toBeUndefined();
+    expect(AutomationOptions.parse({ ...options, modelPerAutomation: false }).modelPerAutomation).toBe(false);
+    const parsed = AutomationTargetOptions.parse({
+      conversations: [
+        {
+          conversationId: ID,
+          name: "inspections",
+          layout: "board",
+          disabledReason: null,
+          columns: [],
+          dateFields: [{ key: "inspection_date", label: "Inspection date" }],
+        },
+      ],
+    });
+    expect(parsed.conversations[0]?.dateFields).toEqual([
+      { key: "inspection_date", label: "Inspection date" },
+    ]);
+  });
+});
+
+describe("Scheduled list and cancel (07.24 D-20, D-26)", () => {
+  const item = {
+    id: ID,
+    actionKind: "reminder",
+    name: "Call the accountant",
+    reminderNote: null,
+    schedule: { kind: "once", runAt: "2026-12-16T09:00", timeZone: "Europe/Madrid" },
+    target: { kind: "dm", label: "Your first chat with Nova" },
+    nextRunAt: NOW,
+    endedAt: null,
+    endReason: null,
+    status: "active",
+    canCancel: true,
+  } as const;
+
+  it("lists upcoming or done items with their schedule and end", () => {
+    expect(ScheduledListQuery.parse({}).tab).toBe("upcoming");
+    expect(ScheduledListQuery.parse({ tab: "done" }).tab).toBe("done");
+    expect(ScheduledListQuery.safeParse({ tab: "all" }).success).toBe(false);
+    expect(ScheduledItem.parse(item).schedule).toEqual(item.schedule);
+    expect(
+      ScheduledItem.parse({
+        ...item,
+        actionKind: "agent_turn",
+        endedAt: NOW,
+        endReason: "cancelled",
+        canCancel: false,
+      }).endReason,
+    ).toBe("cancelled");
+    expect(ScheduledItem.safeParse({ ...item, actionKind: "digest" }).success).toBe(false);
+    // The row's model label and its "skipped: model no longer allowed" line (UI-SPEC § 7.3); absent from an older server.
+    const withRun = ScheduledItem.parse({
+      ...item,
+      actionKind: "agent_turn",
+      model: { provider: "openai", modelId: "gpt-5.2" },
+      lastRun: { status: "skipped", reason: "model_not_allowed", at: NOW },
+    });
+    expect(withRun.model).toEqual({ provider: "openai", modelId: "gpt-5.2" });
+    expect(withRun.lastRun?.reason).toBe("model_not_allowed");
+    expect(ScheduledItem.parse({ ...item, model: null, lastRun: null }).model).toBeNull();
+    expect(ScheduledItem.parse(item).lastRun).toBeUndefined();
+    expect(ScheduledList.parse({ items: [item] }).items).toHaveLength(1);
+    expect(ScheduledList.safeParse({ items: Array.from({ length: 201 }, () => item) }).success).toBe(false);
+  });
+
+  it("a cancel answers the end it recorded", () => {
+    expect(
+      AutomationCancelResponse.parse({ automationId: ID, endedAt: NOW, endReason: "cancelled" }).endReason,
+    ).toBe("cancelled");
+    expect(
+      AutomationCancelResponse.safeParse({ automationId: ID, endedAt: NOW, endReason: "once" }).success,
+    ).toBe(false);
+  });
+});
+
+describe("reminder tool bodies (07.24 D-18, D-19)", () => {
+  const once = { kind: "once", runAt: "2026-12-11T09:00", timeZone: "Europe/Madrid" } as const;
+  const create = {
+    eventId: ID,
+    agentId: ID2,
+    kind: "notice",
+    name: "Call the accountant",
+    when: once,
+  } as const;
+  const boardDate = {
+    kind: "board_date",
+    fieldKey: "inspection_date",
+    offsetDays: 5,
+    time: "09:00",
+    timeZone: "Europe/Madrid",
+  } as const;
+
+  it("a reminder create with a local date-time and zone parses; free text like 'tuesday 9' is refused", () => {
+    expect(AgentChannelReminderCreate.parse({ ...create, note: "Ask about Q4" }).when).toEqual(once);
+    expect(
+      AgentChannelReminderCreate.safeParse({ ...create, when: { ...once, runAt: "tuesday 9" } }).success,
+    ).toBe(false);
+    expect(AgentChannelReminderCreate.safeParse({ ...create, when: "tuesday at 9" }).success).toBe(false);
+    expect(
+      AgentChannelReminderCreate.parse({
+        ...create,
+        when: { cron: "0 9 * * 1", timeZone: "Europe/Madrid", endsOn: "2027-01-31" },
+      }).when,
+    ).toEqual({ cron: "0 9 * * 1", timeZone: "Europe/Madrid", endsOn: "2027-01-31" });
+  });
+
+  it("a notice never carries a prompt; an agent run always does", () => {
+    expect(AgentChannelReminderCreate.safeParse({ ...create, prompt: "Email the accountant." }).success).toBe(
+      false,
+    );
+    expect(AgentChannelReminderCreate.safeParse({ ...create, kind: "agent_run" }).success).toBe(false);
+    expect(
+      AgentChannelReminderCreate.parse({ ...create, kind: "agent_run", prompt: "Draft the Q4 email." })
+        .prompt,
+    ).toBe("Draft the Q4 email.");
+    expect(
+      AgentChannelReminderCreate.safeParse({ ...create, kind: "agent_run", prompt: "Draft it.", note: "x" })
+        .success,
+    ).toBe(false);
+  });
+
+  it("a board_date when names its board, and only a board_date when does", () => {
+    expect(AgentChannelReminderCreate.safeParse({ ...create, when: boardDate }).success).toBe(false);
+    expect(AgentChannelReminderCreate.parse({ ...create, when: boardDate, boardId: ID }).boardId).toBe(ID);
+    expect(AgentChannelReminderCreate.safeParse({ ...create, boardId: ID }).success).toBe(false);
+  });
+
+  it("bodies are strict: a person, a conversation or a model is refused, not stripped", () => {
+    expect(AgentChannelReminderCreate.safeParse({ ...create, userId: ID }).success).toBe(false);
+    expect(
+      AgentChannelReminderCreate.safeParse({ ...create, model: { provider: "openai", modelId: "x" } })
+        .success,
+    ).toBe(false);
+    expect(AgentChannelReminderList.parse({ eventId: ID, agentId: ID2 })).toEqual({
+      eventId: ID,
+      agentId: ID2,
+    });
+    expect(AgentChannelReminderList.safeParse({ eventId: ID, agentId: ID2, userId: ID }).success).toBe(false);
+    expect(
+      AgentChannelReminderCancel.parse({ eventId: ID, agentId: ID2, automationId: ID }).automationId,
+    ).toBe(ID);
+    expect(AgentChannelReminderCancel.safeParse({ eventId: ID, agentId: ID2 }).success).toBe(false);
+  });
+
+  it("answers created, proposed or a refusal with one fixed sentence per code", () => {
+    expect(
+      AgentChannelReminderCreateResponse.parse({ ok: true, status: "created", automationId: ID }).ok,
+    ).toBe(true);
+    expect(
+      AgentChannelReminderCreateResponse.parse({ ok: true, status: "proposed", approvalId: ID }).ok,
+    ).toBe(true);
+    const refused = {
+      ok: false,
+      code: "reminder_cap",
+      sentence: REMINDER_TOOL_SENTENCES.reminder_cap,
+    } as const;
+    expect(AgentChannelReminderCreateResponse.parse(refused)).toEqual(refused);
+    expect(AgentChannelReminderCreateResponse.safeParse({ ...refused, code: "whatever" }).success).toBe(
+      false,
+    );
+    for (const code of [
+      "not_in_turn",
+      "not_personal",
+      "not_owner_turn",
+      "agent_off",
+      "reminder_cap",
+      "automation_cap",
+      "tainted",
+      "once_too_soon",
+      "once_too_far",
+      "ends_before_first_run",
+      "board_not_readable",
+      "board_date_field_unknown",
+      "not_found",
+      "automation_ended",
+    ]) {
+      expect(ReminderRefusal.options, code).toContain(code);
+    }
+    for (const code of ReminderRefusal.options) {
+      const sentence = REMINDER_TOOL_SENTENCES[code];
+      expect(sentence.length, code).toBeGreaterThan(0);
+      expect(sentence.length, code).toBeLessThanOrEqual(300);
+      expect(sentence, code).not.toMatch(/[{}]/);
+    }
+    expect(Object.keys(REMINDER_TOOL_SENTENCES).sort()).toEqual([...ReminderRefusal.options].sort());
+  });
+
+  it("lists at most 100 items; a cancel answers ok or a refusal", () => {
+    const listItem = {
+      automationId: ID,
+      kind: "notice",
+      name: "Call the accountant",
+      when: once,
+      nextRunAt: NOW,
+    };
+    expect(AgentChannelReminderListResponse.parse({ ok: true, items: [listItem] }).ok).toBe(true);
+    expect(
+      AgentChannelReminderListResponse.safeParse({
+        ok: true,
+        items: Array.from({ length: 101 }, () => listItem),
+      }).success,
+    ).toBe(false);
+    expect(AgentChannelReminderCancelResponse.parse({ ok: true })).toEqual({ ok: true });
+    expect(
+      AgentChannelReminderCancelResponse.parse({
+        ok: false,
+        code: "automation_ended",
+        sentence: REMINDER_TOOL_SENTENCES.automation_ended,
+      }).ok,
+    ).toBe(false);
   });
 });

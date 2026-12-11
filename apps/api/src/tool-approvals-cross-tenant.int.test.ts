@@ -323,6 +323,12 @@ describe("organization B never reaches what 07.5 added for organization A (C-02)
       "GET /api/v1/approvals/:p": async () => {
         for (const id of aIds) clean(await status(eve.request("GET", `/api/v1/approvals/${id}`), 404));
       },
+      // ---- the viewer-wide inbox over every kind (07.24-09, D-02): A's pending requests are never B's to decide
+      "GET /api/v1/approvals-inbox": async () => {
+        const list = await status(eve.request("GET", "/api/v1/approvals-inbox"), 200);
+        expect(list).toEqual({ items: [], total: 0, byConversation: {} });
+        clean(list);
+      },
       "POST /api/v1/approvals/:p/decision": async () => {
         const hashes = (
           await su.query("select id, action_hash from app.approval_requests where id = any($1::uuid[])", [

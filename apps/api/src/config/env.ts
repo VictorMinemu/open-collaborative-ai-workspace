@@ -398,6 +398,15 @@ export const EnvSchema = z
       (v) => (v === "" ? undefined : v),
       z.enum(["on", "off"], "must be on or off").optional(),
     ),
+    /**
+     * TEST-ONLY (07.24-40): mounts the test-only routes the e2e stack calls (`POST /test/questions/:id/expire`) in a
+     * development process, which `scripts/e2e-isolated.sh` runs. Default `on` when NODE_ENV is test, else `off`;
+     * `on` is refused when NODE_ENV is production.
+     */
+    OCW_TEST_ROUTES: z.preprocess(
+      (v) => (v === "" ? undefined : v),
+      z.enum(["on", "off"], "must be on or off").optional(),
+    ),
     OCW_PRESIDIO_TIMEOUT_MS: z.preprocess(
       (v) => (v === "" ? undefined : v),
       z.coerce.number().int().min(100).max(10_000).default(2000),
@@ -442,6 +451,13 @@ export const EnvSchema = z
           });
         }
       }
+      if (v.OCW_TEST_ROUTES === "on") {
+        ctx.addIssue({
+          code: "custom",
+          path: ["OCW_TEST_ROUTES"],
+          message: "is test-only and refused when NODE_ENV is production",
+        });
+      }
       if (v.OCW_EGRESS_TEST_HOSTS.size > 0) {
         ctx.addIssue({
           code: "custom",
@@ -454,6 +470,7 @@ export const EnvSchema = z
   .transform((v) => ({
     ...v,
     OCW_JOBS_WORKER: v.OCW_JOBS_WORKER ?? (v.NODE_ENV === "test" ? ("off" as const) : ("on" as const)),
+    OCW_TEST_ROUTES: v.OCW_TEST_ROUTES ?? (v.NODE_ENV === "test" ? ("on" as const) : ("off" as const)),
     OCW_S3_PUBLIC_URL: v.OCW_S3_PUBLIC_URL ?? v.OCW_S3_ENDPOINT,
     OCW_AI_MOCK_BASE_URL: v.OCW_AI_MOCK_BASE_URL ?? v.OCW_MOCK_MODEL_BASE_URL,
     OCW_AI_SEARXNG_URL: v.OCW_AI_SEARXNG_URL ?? v.OCW_SEARXNG_URL,

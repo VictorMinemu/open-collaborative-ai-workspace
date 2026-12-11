@@ -8,6 +8,15 @@ import {
   ChatOpenRefusal,
 } from "../../packages/contracts/src/agent-chats";
 import {
+  AgentChannelReminderCancel,
+  AgentChannelReminderCancelResponse,
+  AgentChannelReminderCreate,
+  AgentChannelReminderCreateResponse,
+  AgentChannelReminderList,
+  AgentChannelReminderListResponse,
+  REMINDER_TOOL_SENTENCES,
+} from "../../packages/contracts/src/automations";
+import {
   BROWSER_TOOL_NAMES,
   BUILTIN_TOOLS,
   HR_TOOL_NAMES,
@@ -19,6 +28,16 @@ import {
   WORK_SESSION_TOOL_NAMES,
 } from "../../packages/contracts/src/bot-capabilities";
 import { BrowserRefusal } from "../../packages/contracts/src/browser";
+import {
+  AgentChannelNotice,
+  AgentChannelNoticeResponse,
+  NOTICE_SENTENCES,
+} from "../../packages/contracts/src/notices";
+import {
+  AgentChannelAsk,
+  AgentChannelAskResponse,
+  ASK_SENTENCES,
+} from "../../packages/contracts/src/questions";
 import { SandboxRefusal } from "../../packages/contracts/src/sandbox";
 
 /**
@@ -67,6 +86,16 @@ import { SandboxRefusal } from "../../packages/contracts/src/sandbox";
  * since 07.23-06. A held turn (`holdAgents`) with `afterStop` types for its turn and, on `agent.turn_stop.v1`, tries one
  * tool call and one post for it (the API must refuse both), records the answers (`stopProbes()`), types off and reports
  * done `stopped`; without `afterStop` a stop of a held turn only reports done `stopped` (with `autoDone`).
+ *
+ * Approvals and notices (07.24-12, D-10, D-19): `[[call ocw_ask {"question":"…","options":["…","…"]}]]`,
+ * `[[call ocw_notice {"text":"…"}]]`, `[[call ocw_reminder_create {"kind":"notice","name":"…","when":{…}}]]`,
+ * `[[call ocw_reminder_list {}]]` and `[[call ocw_reminder_cancel {"automationId":"…"}]]` each post exactly the plugin's
+ * body (the tool's own keys, any other key of the model dropped, plus the turn's `eventId` and `agentId`) to
+ * `POST /agent-channel/v1/questions`, `/notices`, `/reminders`, `/reminders/list` and `/reminders/cancel`, so the real
+ * API decides; a body the contracts' schema refuses is not sent (`refused (bad_args)`). They read `Asked: <question>`,
+ * `Noticed.` (`Not delivered.` when nothing was written), `created <automationId>` or `proposed <approvalId>`, `<n> reminders` and `Cancelled.`, the contracts'
+ * fixed sentence for an in-band refusal (never the API's text), else `refused (<code>)`. Logs: `askRequests`,
+ * `noticeRequests`, `reminderRequests`.
  */
 
 export interface FakeCellEvent {
@@ -475,6 +504,93 @@ const FLAT_KINDS: ReadonlySet<string> = new Set(["dm", "agent_chat", "ai_chat"])
 
 /** The keys `ocw_chat_open` takes from the model (the plugin's closed schema; the turn's ids and the key are added). */
 const CHAT_OPEN_KEYS: ReadonlySet<string> = new Set(["title", "emoji", "message"]);
+
+/** 07.24-12: the keys each new tool takes from the model (the plugin's closed schemas); the turn's ids are added. */
+const ASK_KEYS: ReadonlySet<string> = new Set(["question", "options", "allowOther"]);
+const NOTICE_KEYS: ReadonlySet<string> = new Set(["text"]);
+const REMINDER_CREATE_KEYS: ReadonlySet<string> = new Set([
+  "kind",
+  "name",
+  "note",
+  "prompt",
+  "when",
+  "boardId",
+]);
+const REMINDER_CANCEL_KEYS: ReadonlySet<string> = new Set(["automationId"]);
+
+/** A contracts schema, structurally (this file stays free of a direct `zod` dependency). */
+interface Parses<T> {
+  safeParse(value: unknown): { success: true; data: T } | { success: false };
+}
+
+/** One 07.24 tool: its route, the model's keys, the body and answer schemas, the log, the line on success. */
+interface TurnTool {
+  path: string;
+  keys: ReadonlySet<string>;
+  body: Parses<Record<string, unknown>>;
+  answer: Parses<Loose>;
+  log: "askRequests" | "noticeRequests" | "reminderRequests";
+  done: (answer: Loose, sent: Record<string, unknown>) => string;
+  sentences: Readonly<Record<string, string>>;
+}
+
+const TURN_TOOLS: Readonly<Record<string, TurnTool>> = {
+  [BUILTIN_TOOLS.ask]: {
+    path: "/questions",
+    keys: ASK_KEYS,
+    body: AgentChannelAsk,
+    answer: AgentChannelAskResponse,
+    log: "askRequests",
+    done: (_a, sent) => `Asked: ${String(sent.question)}`,
+    sentences: ASK_SENTENCES,
+  },
+  [BUILTIN_TOOLS.notice]: {
+    path: "/notices",
+    keys: NOTICE_KEYS,
+    body: AgentChannelNotice,
+    answer: AgentChannelNoticeResponse,
+    log: "noticeRequests",
+    // 07.24-14 (D-07): nothing written (muted kind, duplicate, no longer a member) reads apart, as in the plugin.
+    done: (a) => (a.delivered === false ? "Not delivered." : "Noticed."),
+    sentences: NOTICE_SENTENCES,
+  },
+  [BUILTIN_TOOLS.reminderCreate]: {
+    path: "/reminders",
+    keys: REMINDER_CREATE_KEYS,
+    body: AgentChannelReminderCreate,
+    answer: AgentChannelReminderCreateResponse,
+    log: "reminderRequests",
+    done: (a) => (a.status === "proposed" ? `proposed ${a.approvalId}` : `created ${a.automationId}`),
+    sentences: REMINDER_TOOL_SENTENCES,
+  },
+  [BUILTIN_TOOLS.reminderList]: {
+    path: "/reminders/list",
+    keys: new Set(),
+    body: AgentChannelReminderList,
+    answer: AgentChannelReminderListResponse,
+    log: "reminderRequests",
+    done: (a) => `${(a.items as unknown[]).length} reminders`,
+    sentences: REMINDER_TOOL_SENTENCES,
+  },
+  [BUILTIN_TOOLS.reminderCancel]: {
+    path: "/reminders/cancel",
+    keys: REMINDER_CANCEL_KEYS,
+    body: AgentChannelReminderCancel,
+    answer: AgentChannelReminderCancelResponse,
+    log: "reminderRequests",
+    done: () => "Cancelled.",
+    sentences: REMINDER_TOOL_SENTENCES,
+  },
+};
+
+/** A 07.24 tool route call: the route, the body sent exactly, the status and the answer. */
+export interface TurnToolRequest {
+  eventId: string;
+  path: string;
+  sent: Record<string, unknown>;
+  status: number;
+  body: Loose | null;
+}
 
 const normalizedForKey = (value: string) => value.normalize("NFC").replace(/\s+/gu, " ").trim().toLowerCase();
 
@@ -1460,7 +1576,9 @@ export class FakeCellPlugin {
    * (`sandbox` / `browser`, 07.8-08); `ocw_consult_agent` calls `/agent-channel/v1/consultations` (`consultCall`,
    * 07.7-10); `ocw_attachment_read` calls `/agent-channel/v1/attachments/read` (`attachmentRead`, 07.15-09);
    * `ocw_task_start|continue|finish` call `/agent-channel/v1/tasks/<verb>` (`taskCall`, 07.17.1.1.2-13); `ocw_hr_*`
-   * call `/agent-channel/v1/hr/<verb>` and relay the API's text (`hrCall`, 07.19-10); any other
+   * call `/agent-channel/v1/hr/<verb>` and relay the API's text (`hrCall`, 07.19-10); `ocw_ask`, `ocw_notice` and
+   * `ocw_reminder_create|list|cancel` call `/agent-channel/v1/questions`, `/notices` and `/reminders[/list|/cancel]`
+   * (`turnToolCall`, 07.24-12); any other
    * tool asks `/agent-channel/v1/tool-calls` (with the call's `arguments` only when
    * its delivered flags carry `approval`, 07.5 D-01) and, when allowed, reports a result. Before any of that, a
    * `{{attachment:N}}` argument becomes the turn's N-th file id (`withAttachmentIds`; outside the list the call is not
@@ -1517,6 +1635,11 @@ export class FakeCellPlugin {
       }
       if (name === BUILTIN_TOOLS.chatOpen) {
         lines.push(`Tool ${call.tool}: ${await this.chatOpen(m, call.args)}`);
+        continue;
+      }
+      const turnTool = TURN_TOOLS[name];
+      if (turnTool) {
+        lines.push(`Tool ${call.tool}: ${await this.turnToolCall(m, turnTool, call.args)}`);
         continue;
       }
       if (isSandboxTool(name)) {
@@ -2118,6 +2241,41 @@ export class FakeCellPlugin {
     if (res.status === 200 && b?.ok === true) return `Opened chat «${built.body.title}».`;
     const known = ChatOpenRefusal.safeParse(b?.code);
     if (b?.ok === false && known.success) return CHAT_OPEN_SENTENCES[known.data];
+    return `refused (${b?.code ?? b?.error?.code ?? res.status})`;
+  }
+
+  /** Every `POST /questions` this cell made (07.24-12): the body sent exactly, the status and the answer. */
+  readonly askRequests: TurnToolRequest[] = [];
+  /** Every `POST /notices` this cell made (07.24-12). */
+  readonly noticeRequests: TurnToolRequest[] = [];
+  /** Every `POST /reminders`, `/reminders/list` and `/reminders/cancel` this cell made (07.24-12). */
+  readonly reminderRequests: TurnToolRequest[] = [];
+
+  /**
+   * `ocw_ask`, `ocw_notice` and `ocw_reminder_create|list|cancel` the way apps/openclaw-channel sends them (07.24-12,
+   * D-10, D-19): the tool's own keys from the model (any other key is dropped: never a person or a conversation, the API
+   * takes them from the stored turn) plus the turn's `eventId` and `agentId`, parsed by the contracts' body schema (a
+   * failure sends nothing: `refused (bad_args)`), posted to the tool's route and logged. Answers the tool's line on an
+   * answer the contracts' schema accepts, the contracts' sentence for an in-band refusal of a known code (never the
+   * API's own text), else `refused (<code>)` (the in-band code, the error envelope's code, else the HTTP status).
+   */
+  private async turnToolCall(m: MentionPayload, tool: TurnTool, args: Record<string, unknown>) {
+    const own = Object.fromEntries(Object.entries(args).filter(([key]) => tool.keys.has(key)));
+    const body = tool.body.safeParse({ eventId: m.eventId, agentId: m.agent.id, ...own });
+    if (!body.success) return "refused (bad_args)";
+    const res = await this.request<Loose | null>("POST", tool.path, body.data);
+    this[tool.log].push({
+      eventId: m.eventId,
+      path: tool.path,
+      sent: body.data,
+      status: res.status,
+      body: res.body,
+    });
+    const answer = res.status === 200 ? tool.answer.safeParse(res.body) : { success: false as const };
+    if (answer.success && answer.data.ok === true) return tool.done(answer.data, body.data);
+    const sentence = answer.success ? tool.sentences[String(answer.data.code)] : undefined;
+    if (sentence !== undefined) return sentence;
+    const b = res.body;
     return `refused (${b?.code ?? b?.error?.code ?? res.status})`;
   }
 

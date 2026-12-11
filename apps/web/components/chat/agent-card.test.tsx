@@ -1344,3 +1344,98 @@ describe("AgentCardView: the automation proposal card (07.6-15, AUTO-03, UI-SPEC
     }
   });
 });
+
+describe("AgentCardView: the question card (07.24 D-10, UI-SPEC § 5.1)", () => {
+  const SAM = "01a11635-d6e7-7c87-9f17-b6b1dc048a10";
+  const LEE = "01a11635-d6e7-7c87-9f17-b6b1dc048a11";
+  const question = (over: Partial<NonNullable<AgentCard["question"]>> = {}): AgentCard["question"] => ({
+    id: "01a11635-d6e7-7c87-9f17-b6b1dc048a20",
+    agentId: "01a11635-d6e7-7c87-9f17-b6b1dc048a21",
+    askedUserId: SAM,
+    question: "Which supplier should I contact first?",
+    options: ["Acme", "Globex", "Initech"],
+    allowOther: true,
+    state: "pending",
+    answer: null,
+    answeredBy: null,
+    answeredAt: null,
+    expiresAt: new Date(Date.now() + 7 * 24 * 3_600_000).toISOString(),
+    canAnswer: true,
+    ...over,
+  });
+  // The server's card row: the plain-text fallback (options as fields, the pill word) plus the per-viewer view.
+  const questionCard = (q: AgentCard["question"]): AgentCard => ({
+    kind: "question",
+    title: "Which supplier should I contact first?",
+    fields: [
+      { label: "Option 1", value: "Acme" },
+      { label: "Option 2", value: "Globex" },
+      { label: "Option 3", value: "Initech" },
+    ],
+    status: "pending",
+    statusLabel: "Waiting",
+    actions: [],
+    version: 1,
+    decision: null,
+    updatedAt: "2026-12-10T09:00:00.000Z",
+    platformOwned: true,
+    following: false,
+    viewerCan: [],
+    question: q,
+  });
+
+  it("on a narrow card the long pill drops under the kind and the workspace badge instead of covering it (07.24-40)", () => {
+    // At 390 px "Waiting for you" overlapped "Created by the workspace": a header with the badge wraps.
+    const html = render(questionCard(question()), "q", { me: SAM });
+    expect(html).toContain('data-testid="agent-card-workspace"');
+    // The header row (kind + badge, then the pill) is the one `justify-between` row of the frame.
+    expect(html).toContain('class="flex min-w-0 items-center justify-between gap-2 flex-wrap gap-y-1.5"');
+  });
+
+  it("renders QuestionCard inside the Agent Card frame, with the asked person's pill and no fallback fields", () => {
+    const html = render(questionCard(question()), "Which supplier should I contact first?", { me: SAM });
+    expect(html).toContain('data-testid="agent-card"');
+    expect(html).toContain('data-kind="question"');
+    expect(html).toContain('data-testid="question-card"');
+    expect(html).toContain(">Question<");
+    expect(html).toContain('aria-label="Status: Waiting for you"');
+    expect(html).toContain('data-status="pending"');
+    expect(html).toMatch(
+      /data-testid="agent-card-title"[^>]*>[\s\S]*Which supplier should I contact first\?/,
+    );
+    expect(html).not.toContain("agent-card-fields");
+    expect(html).not.toContain("Option 1");
+    expect(buttons(html)).toEqual(["Acme", "Globex", "Initech", "Other…"]);
+  });
+
+  it("everyone else reads Waiting; answered and expired read Answered and Expired", () => {
+    const other = render(questionCard(question({ canAnswer: false })), "q", { me: LEE });
+    expect(other).toContain('aria-label="Status: Waiting"');
+    expect(buttons(other)).toEqual([]);
+    const done = render(
+      questionCard(
+        question({
+          state: "answered",
+          canAnswer: false,
+          answer: { option: 0, label: "Acme", messageId: "01a11635-d6e7-7c87-9f17-b6b1dc048a30" },
+          answeredBy: SAM,
+          answeredAt: "2026-12-10T09:05:00.000Z",
+        }),
+      ),
+      "q",
+      { me: LEE },
+    );
+    expect(done).toContain('aria-label="Status: Answered"');
+    expect(done).toContain('data-status="succeeded"');
+    const gone = render(questionCard(question({ state: "expired", canAnswer: false })), "q", { me: SAM });
+    expect(gone).toContain('aria-label="Status: Expired"');
+    expect(gone).toContain('data-testid="question-expired"');
+  });
+
+  it("a question card without its view (an older API) stays the generic card with its fallback fields", () => {
+    const html = render(questionCard(null), "q", { me: SAM });
+    expect(html).not.toContain('data-testid="question-card"');
+    expect(html).toContain("agent-card-fields");
+    expect(html).toContain('aria-label="Status: Waiting"');
+  });
+});
