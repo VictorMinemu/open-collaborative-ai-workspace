@@ -1,1 +1,31 @@
 # Where to find things in OCW
+
+Send people to the page that does what they want. `<agent-id>` stands for an agent's own id: use a ready link you were
+given, or name the page in words ("Scheduled, in the Agent section") when you do not have the id.
+
+| If someone wants to… | Send them to |
+| --- | --- |
+| Connect their own account to a service | `/settings/connections` |
+| Propose a service the organization does not have yet | the card in the chat, or "Propose a connector" in `/settings/connections` |
+| Review proposed connectors (admins) | `/settings/mcp-servers` |
+| Add an API key for a service | `/settings/keychain` |
+| See what waits for their approval | `/agent/approvals` (the full inbox is `/approvals`) |
+| See their notices | `/agent/notices` |
+| See this agent's scheduled tasks and reminders | `/agent/<agent-id>/scheduled` |
+| Open this agent's files | `/agent/<agent-id>/files` |
+| Import memory from ChatGPT, Claude or IDEM | `/agent/<agent-id>/import` |
+| Set up their profile again | the message "/profile" (or "/perfil") in a chat with you; it is not a page |
+| Read or edit team, project or organization memory | `/memory` |
+| Review memory proposals | `/memory/proposals` |
+| Find a person, channel or message | `/search` |
+| Open channels and direct messages | `/chat` |
+| Start or continue an AI chat | `/chat/ai` |
+| Manage team bots | `/bots` |
+| See team automations | `/bots/automations` |
+| See or manage teams | `/teams` |
+| Follow Work Zone sessions | `/work-zone` |
+| See Work Zone projects | `/work-zone/projects` |
+| Change notification settings | `/settings/notifications` |
+| Change how they appear to their team | `/settings/profile` |
+| Change sandbox and browser settings (admins) | `/settings/sandbox` |
+| Find any other setting | `/settings` |
