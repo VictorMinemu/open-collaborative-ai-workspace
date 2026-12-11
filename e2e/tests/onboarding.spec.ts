@@ -256,6 +256,18 @@ const profileCards = (page: Page) => page.locator('[data-testid="agent-card"][da
 const strip = (page: Page) => page.getByTestId("interview-strip");
 
 /** The message row holding `inner` (the touch root of a card screen's checks). */
+/** Nothing inside `root` is cut sideways: every clipping or scrolling box fits its content's width (a full-width
+ * area that bleeds past its scroll container is clipped on both sides, which the page-level sideways check misses). */
+async function expectNothingCutSideways(root: Locator): Promise<void> {
+  const cut = await root.evaluate((el) =>
+    [el, ...el.querySelectorAll("*")]
+      .filter((x) => ["auto", "scroll", "hidden", "clip"].includes(getComputedStyle(x).overflowX))
+      .filter((x) => x.scrollWidth > x.clientWidth + 1)
+      .map((x) => `${x.className}`.slice(0, 60)),
+  );
+  expect(cut, "regions cut sideways").toEqual([]);
+}
+
 async function rowOf(inner: Locator): Promise<string> {
   const id = await inner.locator("xpath=ancestor::*[@data-message-id][1]").getAttribute("data-message-id");
   expect(id, "the card's message").toBeTruthy();
@@ -448,13 +460,12 @@ test.describe("the interview", () => {
         .last();
       await expect(autoCard.getByTestId("agent-card-create")).toBeVisible(WAIT);
       await expect(page.getByTestId("agent-card").filter({ hasText: "Holded" }).last()).toBeVisible(WAIT);
+      // Ana's automations are the ones she had before this turn (an earlier project's run may have left one by this name).
+      const before = automationsBefore.automations.map((a) => a.id).sort();
       const listedBefore = (await (await ana.get("/api/v1/automations")).json()) as {
-        automations: Array<{ name: string }>;
+        automations: Array<{ id: string }>;
       };
-      expect(listedBefore.automations.map((a) => a.name)).toEqual(
-        automationsBefore.automations.map((a) => a.name),
-      );
-      expect(listedBefore.automations.some((a) => a.name === SUMMARY)).toBe(false);
+      expect(listedBefore.automations.map((a) => a.id).sort()).toEqual(before);
 
       // Ana confirms the automation: it exists; Holded stays unconnected until she connects it herself.
       await autoCard.getByTestId("agent-card-create").click();
@@ -465,11 +476,11 @@ test.describe("the interview", () => {
       await expect
         .poll(async () => {
           const listed = (await (await ana.get("/api/v1/automations")).json()) as {
-            automations: Array<{ name: string }>;
+            automations: Array<{ id: string; name: string }>;
           };
-          return listed.automations.some((a) => a.name === SUMMARY);
+          return listed.automations.filter((a) => !before.includes(a.id)).map((a) => a.name);
         }, WAIT)
-        .toBe(true);
+        .toEqual([SUMMARY]);
       const personFind = await ana.post("/api/v1/connectors/find", { data: { query: "Holded" } });
       expect(personFind.ok(), `find as Ana: ${personFind.status()}`).toBe(true);
       const mine = (await personFind.json()) as {
@@ -871,6 +882,10 @@ test.describe("profile card states", () => {
       await expect(
         profileCards(page).last().locator('[data-testid="profile-card"][data-state="blocked"]'),
       ).toBeVisible();
+      // The frame's pill reads the same state as the body (UI-SPEC § 2.1: blocked, secret or size, "Needs a fix").
+      const pill = profileCards(page).last().getByTestId("agent-card-status");
+      await expect(pill).toHaveText("Needs a fix");
+      await expect(pill).toHaveAttribute("data-status", "failed");
       await expect(body.getByTestId("profile-card-save")).toBeDisabled();
       await expect(body.getByTestId("profile-card-edit")).toBeEnabled();
       expect(await profileFile(ana, await personalScopeId(ana, nova.id))).toBeNull();
@@ -888,6 +903,7 @@ test.describe("profile card states", () => {
     browser,
   }, info) => {
     test.setTimeout(300_000);
+    const mobile = info.project.name === "mobile";
     const { admin, ana, anaId } = await anaSetup();
     const nova = await freshNova(ana, anaId);
     const SECOND: ProfileSectionsValue = { ...SECTIONS, goals: "Close every month by the 3rd." };
@@ -925,6 +941,7 @@ test.describe("profile card states", () => {
         WAIT,
       );
       await expect(newer).toHaveAttribute("data-state", "stale");
+      await expect(profileCards(page).nth(1).getByTestId("agent-card-status")).toHaveText("Changed");
       await expect(newer.getByTestId("profile-card-save")).toHaveCount(0);
       expect((await profileFile(ana, scopeId))?.content).toBe(MINE);
       await newer.scrollIntoViewIfNeeded();
@@ -937,10 +954,18 @@ test.describe("profile card states", () => {
       const conflict = dialog.getByTestId("profile-edit-conflict");
       await expect(conflict).toBeVisible(WAIT);
       await expect(conflict).toContainText("Your profile changed since Nova wrote this.");
-      await expect(conflict).toContainText("Current profile");
-      await expect(conflict).toContainText("This card");
+      // Side by side on a wide dialog (the two column labels), one stacked diff on a phone (named by both sides).
+      const diff = conflict.getByTestId("memory-diff");
+      await expect(diff).toHaveAttribute("data-layout", mobile ? "unified" : "split", WAIT);
+      if (mobile) {
+        await expect(diff.getByRole("textbox", { name: "Current profile to This card" })).toBeVisible();
+      } else {
+        await expect(diff).toContainText("Current profile");
+        await expect(diff).toContainText("This card");
+      }
       await expect(conflict).toContainText("Saves this card's text, with your edits, as your profile.");
       await expect(conflict).toContainText("Keeps your current profile and shows it here to edit.");
+      await expectNothingCutSideways(dialog);
       await reviewScreen(page, "0726-profile-edit-conflict", {
         root: '[data-testid="profile-edit-dialog"]',
         touch: '[data-testid="profile-edit-dialog"]',
@@ -1018,6 +1043,7 @@ test.describe("profile card states", () => {
       await expect(editor).toBeVisible(WAIT);
       await expect(editor).toContainText("## Who you are");
       await expect(dialog).toContainText(/[\d.]+ KB of 4 KB/);
+      await expectNothingCutSideways(dialog);
       await reviewScreen(page, "0726-profile-edit", {
         root: '[data-testid="profile-edit-dialog"]',
         touch: '[data-testid="profile-edit-dialog"]',
