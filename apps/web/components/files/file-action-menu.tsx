@@ -40,6 +40,12 @@ import {
   type FileItem,
   fileActions,
 } from "@/lib/file-actions";
+import { memoryRefParts } from "@/lib/file-mutations";
+import { DeleteFileDialog } from "./delete-file-dialog";
+import { MoveFileDialog } from "./move-file-dialog";
+import { RenameFileDialog } from "./rename-file-dialog";
+import { SaveToMemoryDialog } from "./save-to-memory-dialog";
+import { SendToChatDialog } from "./send-to-chat-dialog";
 
 /**
  * The one file menu (07.25 D-21, D-23; UI-SPEC § 11.1-11.3, Menu interaction): every host (Files, the chat card and
@@ -222,6 +228,94 @@ function assignRef<T>(ref: Ref<T> | undefined, node: T | null): void {
   else if (ref && typeof ref === "object") (ref as { current: T | null }).current = node;
 }
 
+// ---------------------------------------------------------------- dialogs
+
+/**
+ * The dialog the runner has open (plan 12's dialogs, UI-SPEC § 11.5-11.9), each closing through the runner with focus
+ * back on the menu's opener. Rendered beside the menu's popup, never inside it, so closing the menu keeps the dialog.
+ */
+export function FileActionDialogs({
+  runner,
+  item,
+  returnFocus,
+}: {
+  runner: FileActionRunner;
+  item: FileItem;
+  returnFocus?: RefObject<HTMLElement | null>;
+}) {
+  const fallbackFocus = useRef<HTMLElement | null>(null);
+  const focus = returnFocus ?? fallbackFocus;
+  const onOpenChange = (open: boolean) => {
+    if (!open) runner.closeDialog();
+  };
+  const { root, ref } = item.locator;
+  switch (runner.dialog?.kind) {
+    case "rename":
+      return (
+        <RenameFileDialog
+          open
+          name={item.name}
+          validate={runner.validateName}
+          onSubmit={runner.rename}
+          onOpenChange={onOpenChange}
+          returnFocus={focus}
+        />
+      );
+    case "move":
+      return (
+        <MoveFileDialog
+          open
+          name={item.name}
+          rootLabel={runner.rootLabel}
+          folders={runner.moveFolders}
+          current={runner.currentFolder}
+          onSubmit={runner.move}
+          onOpenChange={onOpenChange}
+          onExpand={root === "sandbox" ? runner.expandFolder : undefined}
+          returnFocus={focus}
+        />
+      );
+    case "delete":
+      if (root === "attachment") return null;
+      return (
+        <DeleteFileDialog
+          open
+          root={root}
+          name={item.name}
+          path={root === "memory" ? memoryRefParts(ref).path : undefined}
+          scopeLabel={runner.scopeLabel ?? undefined}
+          agentName={item.agent?.name}
+          onConfirm={runner.remove}
+          onOpenChange={onOpenChange}
+          returnFocus={focus}
+        />
+      );
+    case "memory":
+      return (
+        <SaveToMemoryDialog
+          open
+          name={item.name}
+          folders={runner.memoryFolders}
+          onSubmit={runner.saveToMemory}
+          onOpenChange={onOpenChange}
+          returnFocus={focus}
+        />
+      );
+    case "send":
+      return (
+        <SendToChatDialog
+          open
+          size={item.size}
+          onPick={runner.sendTo}
+          onOpenChange={onOpenChange}
+          returnFocus={focus}
+        />
+      );
+    default:
+      return null;
+  }
+}
+
 // ---------------------------------------------------------------- the ⋯ menu
 
 export interface FileActionMenuProps {
@@ -297,6 +391,7 @@ export function FileActionMenu({
           />
         </MenuBody>
       </AiChatMenu>
+      <FileActionDialogs runner={runner} item={item} returnFocus={opener} />
     </>
   );
 }
@@ -346,6 +441,7 @@ export function FileActionContextMenu({
           </MenuBody>
         </ContextMenuContent>
       </ContextMenu>
+      <FileActionDialogs runner={runner} item={item} returnFocus={opener} />
     </>
   );
 }

@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +7,7 @@ import type { FileHostContext, FileItem } from "@/lib/file-actions";
 import {
   FILE_ACTION_GROUPS,
   FileActionContextMenu,
+  FileActionDialogs,
   FileActionMenu,
   nextTypeaheadIndex,
   typeaheadKeyDown,
@@ -27,6 +29,7 @@ const h = vi.hoisted(() => ({
   menus: [] as Array<Record<string, unknown>>,
   contextContents: [] as Array<Record<string, unknown>>,
   runner: null as unknown,
+  dialogs: new Map<string, Record<string, unknown>>(),
 }));
 
 vi.mock("@/hooks/use-media-query", async (importOriginal) => ({
@@ -63,6 +66,75 @@ vi.mock("@/components/ui/context-menu", async () => {
   };
 });
 vi.mock("@/lib/file-action-runner", () => ({ useFileActionRunner: () => h.runner }));
+// The dialogs render in place (their portals render nothing on a server); plan 12's five dialogs record their props.
+vi.mock("@/components/ui/dialog", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/ui/dialog")>();
+  const { createElement } = await import("react");
+  return {
+    ...actual,
+    Dialog: (props: { open?: boolean; children: ReactNode }) =>
+      props.open ? createElement("div", { "data-dialog": "open" }, props.children) : null,
+    DialogContent: ({ children, ...p }: Record<string, unknown> & { children: ReactNode }) =>
+      createElement("div", { role: "dialog", "data-testid": p["data-testid"] }, children),
+    DialogTitle: ({ children }: { children: ReactNode }) => createElement("h2", null, children),
+    DialogDescription: ({ children }: { children: ReactNode }) => createElement("p", null, children),
+  };
+});
+vi.mock("./rename-file-dialog", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./rename-file-dialog")>();
+  const { createElement } = await import("react");
+  return {
+    ...actual,
+    RenameFileDialog: (p: Parameters<typeof actual.RenameFileDialog>[0]) => {
+      h.dialogs.set("rename", p as unknown as Record<string, unknown>);
+      return createElement(actual.RenameFileDialog, p);
+    },
+  };
+});
+vi.mock("./move-file-dialog", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./move-file-dialog")>();
+  const { createElement } = await import("react");
+  return {
+    ...actual,
+    MoveFileDialog: (p: Parameters<typeof actual.MoveFileDialog>[0]) => {
+      h.dialogs.set("move", p as unknown as Record<string, unknown>);
+      return createElement(actual.MoveFileDialog, p);
+    },
+  };
+});
+vi.mock("./delete-file-dialog", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./delete-file-dialog")>();
+  const { createElement } = await import("react");
+  return {
+    ...actual,
+    DeleteFileDialog: (p: Parameters<typeof actual.DeleteFileDialog>[0]) => {
+      h.dialogs.set("delete", p as unknown as Record<string, unknown>);
+      return createElement(actual.DeleteFileDialog, p);
+    },
+  };
+});
+vi.mock("./save-to-memory-dialog", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./save-to-memory-dialog")>();
+  const { createElement } = await import("react");
+  return {
+    ...actual,
+    SaveToMemoryDialog: (p: Parameters<typeof actual.SaveToMemoryDialog>[0]) => {
+      h.dialogs.set("memory", p as unknown as Record<string, unknown>);
+      return createElement(actual.SaveToMemoryDialog, p);
+    },
+  };
+});
+vi.mock("./send-to-chat-dialog", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./send-to-chat-dialog")>();
+  const { createElement } = await import("react");
+  return {
+    ...actual,
+    SendToChatDialog: (p: Parameters<typeof actual.SendToChatDialog>[0]) => {
+      h.dialogs.set("send", p as unknown as Record<string, unknown>);
+      return createElement(actual.SendToChatDialog, p);
+    },
+  };
+});
 
 const NOVA = "01a11635-d6e7-7c87-9f17-0000000000b1";
 const ATT = "01a11635-d6e7-7c87-9f17-0000000000f1";
@@ -160,6 +232,7 @@ beforeEach(() => {
   h.menus.length = 0;
   h.contextContents.length = 0;
   h.runner = fakeRunner();
+  h.dialogs.clear();
 });
 
 describe("FileActionMenu (UI-SPEC § 11.1-11.3)", () => {
@@ -336,5 +409,110 @@ describe("Menu keys (D-23, UI-SPEC Menu interaction)", () => {
     doc.activeElement = items[3];
     typeaheadKeyDown(event("o") as never, state, 2000);
     expect(focused).toEqual([2, 3, 0]);
+  });
+});
+
+describe("the menu's dialogs (UI-SPEC § 11.5-11.9)", () => {
+  const withQuery = (node: ReactNode) =>
+    renderToStaticMarkup(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        {node}
+      </QueryClientProvider>,
+    );
+  const dialog = (kind: string) => {
+    const d = h.dialogs.get(kind);
+    if (!d) throw new Error(`no ${kind} dialog`);
+    return d;
+  };
+
+  it("the menu renders the runner's dialog", () => {
+    const runner = fakeRunner({
+      dialog: { kind: "rename" },
+      moveFolders: ["contracts/", "contracts/2026/"],
+      memoryFolders: ["inbox/"],
+      currentFolder: "contracts/",
+    });
+
+    let out = withQuery(<FileActionDialogs runner={runner} item={saved()} />);
+    expect(out).toContain('data-testid="file-rename-dialog"');
+    expect(out).toContain("Rename “q3.md”");
+    expect(dialog("rename").name).toBe("q3.md");
+    expect(dialog("rename").validate).toBe(runner.validateName);
+    expect(dialog("rename").onSubmit).toBe(runner.rename);
+
+    out = withQuery(<FileActionDialogs runner={{ ...runner, dialog: { kind: "delete" } }} item={saved()} />);
+    expect(out).toContain('data-testid="file-delete-dialog"');
+    expect(out).toContain("Delete “q3.md”?");
+    expect(dialog("delete").onConfirm).toBe(runner.remove);
+    out = withQuery(
+      <FileActionDialogs runner={{ ...runner, dialog: { kind: "delete" } }} item={sandbox()} />,
+    );
+    expect(out).toContain("It&#x27;s removed from Nova&#x27;s sandbox.");
+    out = withQuery(
+      <FileActionDialogs
+        runner={{ ...runner, dialog: { kind: "delete" }, scopeLabel: "Personal" }}
+        item={memory()}
+      />,
+    );
+    expect(out).toContain("Delete notes/a.md?");
+    expect(out).toContain("Everyone with access to Personal memory loses this file");
+
+    out = withQuery(
+      <FileActionDialogs runner={{ ...runner, dialog: { kind: "send" } }} item={saved({ size: 4096 })} />,
+    );
+    expect(out).toContain('data-testid="file-send-dialog"');
+    expect(dialog("send").size).toBe(4096);
+    expect(dialog("send").onPick).toBe(runner.sendTo);
+
+    out = withQuery(
+      <FileActionDialogs runner={{ ...runner, dialog: { kind: "memory" } }} item={attachment()} />,
+    );
+    expect(out).toContain('data-testid="file-memory-dialog"');
+    expect(dialog("memory").folders).toEqual(["inbox/"]);
+    expect(dialog("memory").onSubmit).toBe(runner.saveToMemory);
+
+    out = withQuery(<FileActionDialogs runner={{ ...runner, dialog: { kind: "move" } }} item={saved()} />);
+    expect(out).toContain('data-testid="file-move-dialog"');
+    expect(dialog("move").folders).toEqual(["contracts/", "contracts/2026/"]);
+    expect(dialog("move").rootLabel).toBe("Saved");
+    expect(dialog("move").current).toBe("contracts/");
+    expect(dialog("move").onSubmit).toBe(runner.move);
+    expect(dialog("move").onExpand).toBeUndefined();
+    withQuery(
+      <FileActionDialogs
+        runner={{ ...runner, dialog: { kind: "move" }, rootLabel: "Sandbox (/workspace)" }}
+        item={sandbox()}
+      />,
+    );
+    expect(dialog("move").onExpand).toBe(runner.expandFolder);
+
+    // Every dialog closes through the runner, and focus goes back to the menu's opener.
+    for (const kind of ["rename", "delete", "send", "memory", "move"]) {
+      const d = dialog(kind) as { onOpenChange: (open: boolean) => void; returnFocus?: unknown };
+      vi.mocked(runner.closeDialog).mockClear();
+      d.onOpenChange(false);
+      expect(runner.closeDialog).toHaveBeenCalledTimes(1);
+      expect(d.returnFocus).toHaveProperty("current");
+    }
+
+    // No dialog open: nothing rendered.
+    h.dialogs.clear();
+    expect(withQuery(<FileActionDialogs runner={{ ...runner, dialog: null }} item={saved()} />)).toBe("");
+  });
+
+  it("both menus render the dialogs beside their popup", () => {
+    h.runner = fakeRunner({ dialog: { kind: "rename" } });
+    let out = withQuery(<FileActionMenu item={saved()} ctx={ctx()} trigger={trigger} />);
+    expect(out).toContain('data-testid="file-rename-dialog"');
+    // Outside the menu surface, so closing the menu never unmounts the dialog.
+    expect(out.indexOf('data-testid="file-rename-dialog"')).toBeGreaterThan(
+      out.indexOf("file-action-delete"),
+    );
+    out = withQuery(
+      <FileActionContextMenu item={saved()} ctx={ctx()}>
+        <span>row</span>
+      </FileActionContextMenu>,
+    );
+    expect(out).toContain('data-testid="file-rename-dialog"');
   });
 });
