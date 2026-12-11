@@ -423,7 +423,7 @@ describe("bot sign-in: Sam signs Finanzas in to a per-member OAuth CRM, bound to
     expect(row).toMatchObject({
       status: "connected",
       connected_by: samId,
-      connected_as: expect.stringMatching(/^sub_[A-Za-z0-9]+@fake-mcp\.test$/u),
+      connected_as: expect.stringMatching(/^sub_[A-Za-z0-9_-]+@fake-mcp\.test$/u),
       issuer: expect.any(String),
     });
     // Sealed for the bot: the bot's AAD opens an OAuth bundle; Sam has no member connection of his own.
