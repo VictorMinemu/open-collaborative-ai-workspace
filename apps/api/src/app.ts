@@ -349,9 +349,12 @@ export async function buildApp(
         ),
       ]);
       const status = dbOk === "ok" && redisOk === "ok" ? "ok" : "error";
-      return reply
-        .status(status === "ok" ? 200 : 503)
-        .send({ status, version: API_VERSION, checks: { db: dbOk, redis: redisOk } });
+      return reply.status(status === "ok" ? 200 : 503).send({
+        status,
+        version: API_VERSION,
+        checks: { db: dbOk, redis: redisOk },
+        filePreviewOrigin: env.OCW_FILE_PREVIEW_ORIGIN,
+      });
     },
   );
 
