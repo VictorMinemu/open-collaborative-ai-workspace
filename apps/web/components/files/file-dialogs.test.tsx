@@ -1,13 +1,23 @@
+import type { AgentChatSummary, ChannelSummary, DmSummary } from "@ocw/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { createRef } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiRequestError } from "@/lib/api";
+import { chatKeys } from "@/lib/chat-queries";
 import { DeleteFileDialog, deleteWords } from "./delete-file-dialog";
 import { InlineError, rejectionText } from "./dialog-shared";
 import { FolderPicker, folderTree } from "./folder-picker";
 import { MoveFileDialog, moveReducer, moveSubmission } from "./move-file-dialog";
 import { fileNameError, RenameFileDialog, stemRange } from "./rename-file-dialog";
+import {
+  memoryDialogError,
+  memoryFileName,
+  memoryTargetError,
+  SaveToMemoryDialog,
+} from "./save-to-memory-dialog";
+import { type SendTarget, SendToChatDialog, SendToChatView, sendTargets } from "./send-to-chat-dialog";
 
 /**
  * The file dialogs (07.25-12, D-22, D-38, UI-SPEC § 11.5, § 11.6, § 11.9). Rendered to static markup in node (the web
@@ -324,5 +334,316 @@ describe("Delete always confirms (UI-SPEC § 11.9)", () => {
     expect(out).toContain('role="alert"');
     expect(out).toContain("Couldn&#x27;t delete it. Try again.");
     expect(render(<InlineError message={null} />)).toBe("");
+  });
+});
+
+describe("Save to memory (D-32, UI-SPEC § 11.7)", () => {
+  it("proposes {base}.md", () => {
+    expect(memoryFileName("notes.txt")).toBe("notes.md");
+    expect(memoryFileName("plan.md")).toBe("plan.md");
+    expect(memoryFileName("Q3 plan.final.txt")).toBe("Q3 plan.final.md");
+    expect(memoryFileName("README")).toBe("README.md");
+    expect(memoryFileName("Plan.MD")).toBe("Plan.md");
+  });
+
+  it("checks the target path with memory's grammar and words", () => {
+    expect(memoryTargetError("notes/", "a b.md")).toBeNull();
+    expect(memoryTargetError("", "plan.md")).toBeNull();
+    expect(memoryTargetError("notes/", " a.md")).toBe("Remove spaces at the start or end of a name.");
+    expect(memoryTargetError("notes/", "a.txt")).toBe("File names end in .md (lowercase).");
+    expect(memoryTargetError("notes/", "")).toBe("Enter a name.");
+  });
+
+  it("shows memory's refusals as memory says them", () => {
+    const secret = new ApiRequestError(422, "secret_detected", "Secret detected", {
+      findings: [
+        { kind: "secret", severity: "block", source: "builtin", count: 1, samples: ["sk-…9f"], lines: [4] },
+      ],
+    });
+    expect(memoryDialogError(secret)).toEqual({
+      kind: "secret",
+      headline: "This looks like a secret on line 4.",
+      detail: "Secrets can't be stored in memory. Remove it first.",
+    });
+    expect(memoryDialogError(new ApiRequestError(409, "memory_path_exists", "x"))).toEqual({
+      kind: "text",
+      message: "A file with this name already exists.",
+    });
+    expect(memoryDialogError(new ApiRequestError(422, "memory_scope_full", "x"))).toEqual({
+      kind: "text",
+      message: "This memory holds 2,000 files, the most it can. Delete or merge files first.",
+    });
+    expect(memoryDialogError(new ApiRequestError(0, "network_error", "x"))).toEqual({
+      kind: "text",
+      message: "You're offline. Try again when you're back online.",
+    });
+    expect(memoryDialogError(new ApiRequestError(500, "internal", "x"))).toEqual({
+      kind: "text",
+      message: "Couldn't save it to memory. Try again.",
+    });
+  });
+
+  it("renders its intro, the Personal picker and the prefilled Markdown name", () => {
+    const out = render(
+      <SaveToMemoryDialog
+        open
+        name="notes.txt"
+        folders={["clients/"]}
+        onSubmit={async () => {}}
+        onOpenChange={() => {}}
+      />,
+    );
+    expect(out).toContain('data-testid="file-memory-dialog"');
+    expect(out).toContain("Save to memory");
+    expect(out).toContain("Saved in your personal memory. Only you can see this. Admins can&#x27;t.");
+    expect(out).toContain('data-testid="folder-picker"');
+    expect(out).toContain('aria-label="Folders in Personal"');
+    expect(out.indexOf(">Personal<")).toBeLessThan(out.indexOf(">clients<"));
+    expect(out).toMatch(/<input[^>]*value="notes.md"/);
+    expect(out).toContain("Memory files are Markdown. The text is saved as is.");
+    expect(button("Save to memory").disabled).toBeFalsy();
+    expect(out).not.toContain('role="alert"');
+    // The field takes the first focus.
+    expect(h.contents.get("file-memory-dialog")?.initialFocus).toBeTruthy();
+  });
+});
+
+const ORG = "00000000-0000-4000-8000-0000000000aa";
+const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+function channel(n: number, over: Partial<ChannelSummary> = {}): ChannelSummary {
+  return {
+    id: uuid(n),
+    organizationId: ORG,
+    kind: "channel",
+    name: `chan-${n}`,
+    slug: `chan-${n}`,
+    topic: null,
+    visibility: "public",
+    parentConversationId: null,
+    rootMessageId: null,
+    createdBy: null,
+    archivedAt: null,
+    createdAt: "2026-12-01T09:00:00.000Z",
+    isMember: true,
+    memberCount: 3,
+    latestMessageSeq: 1,
+    lastReadSeq: 1,
+    lastMessageAt: "2026-12-01T09:00:00.000Z",
+    isDefault: false,
+    ...over,
+  } as ChannelSummary;
+}
+
+function dm(n: number, over: Partial<DmSummary> = {}): DmSummary {
+  return {
+    id: uuid(n),
+    organizationId: ORG,
+    kind: "dm",
+    name: null,
+    slug: null,
+    topic: null,
+    visibility: "private",
+    parentConversationId: null,
+    rootMessageId: null,
+    createdBy: null,
+    archivedAt: null,
+    createdAt: "2026-12-01T09:00:00.000Z",
+    counterpart: {
+      kind: "user",
+      id: uuid(900 + n),
+      name: `Person ${n}`,
+      handle: `p${n}`,
+      avatarUrl: null,
+      deactivated: false,
+    },
+    latestMessageSeq: 1,
+    lastReadSeq: 1,
+    lastMessageAt: "2026-12-01T09:00:00.000Z",
+    ...over,
+  } as DmSummary;
+}
+
+function agentChat(n: number, over: Partial<AgentChatSummary> = {}): AgentChatSummary {
+  return {
+    id: uuid(n),
+    agentId: uuid(500),
+    title: `Chat ${n}`,
+    titleSource: "user",
+    emoji: "chat",
+    pinnedAt: null,
+    archived: false,
+    lastActivityAt: "2026-12-01T09:00:00.000Z",
+    unread: false,
+    running: false,
+    openedByAgent: false,
+    isFirstChat: false,
+    ...over,
+  } as AgentChatSummary;
+}
+
+describe("Send to a chat (UI-SPEC § 11.8, R18)", () => {
+  const lists = () => ({
+    channels: [
+      channel(1, { name: "ventas", lastMessageAt: "2026-12-05T10:00:00.000Z" }),
+      channel(2, { name: "not-mine", isMember: false, lastMessageAt: "2026-12-09T10:00:00.000Z" }),
+      channel(3, { name: "old", archivedAt: "2026-12-02T10:00:00.000Z" }),
+      channel(4, {
+        name: "announcements",
+        viewerCan: ["channel.read"],
+        lastMessageAt: "2026-12-08T10:00:00.000Z",
+      }),
+      channel(5, {
+        name: "support",
+        viewerCan: ["channel.read", "channel.post"],
+        lastMessageAt: "2026-12-07T10:00:00.000Z",
+      }),
+    ],
+    dms: [
+      dm(10, {
+        lastMessageAt: "2026-12-06T10:00:00.000Z",
+        counterpart: {
+          kind: "user",
+          id: uuid(910),
+          name: "Íñigo Supervía",
+          handle: "inigo",
+          avatarUrl: null,
+          deactivated: false,
+        },
+      }),
+      dm(11, {
+        kind: "group",
+        lastMessageAt: null,
+        createdAt: "2026-11-01T09:00:00.000Z",
+        counterpart: {
+          kind: "group",
+          name: "Ana, Bo",
+          members: [
+            { kind: "user", id: uuid(920), name: "Ana", avatarUrl: null },
+            { kind: "user", id: uuid(921), name: "Bo", avatarUrl: null },
+          ],
+        },
+      }),
+    ],
+    agentChats: [
+      {
+        agentName: "Nova",
+        chats: [
+          agentChat(20, { title: "Q3 plan", lastActivityAt: "2026-12-10T10:00:00.000Z" }),
+          agentChat(21, { title: "Archived", archived: true, lastActivityAt: "2026-12-11T10:00:00.000Z" }),
+          // The agent's first chat is its DM: listed once, as the agent chat.
+          agentChat(12, { title: "Nova", isFirstChat: true, lastActivityAt: "2026-12-04T10:00:00.000Z" }),
+        ],
+      },
+    ],
+  });
+
+  it("lists only postable conversations, newest first", () => {
+    const withBotDm = lists();
+    withBotDm.dms.push(
+      dm(12, {
+        lastMessageAt: "2026-12-04T10:00:00.000Z",
+        counterpart: {
+          kind: "agent",
+          id: uuid(500),
+          name: "Nova",
+          username: "nova",
+          avatarUrl: null,
+          status: "ready",
+          scope: "personal",
+        },
+      } as Partial<DmSummary>),
+    );
+    const out = sendTargets(withBotDm, "");
+    expect(out.map((t) => [t.kind, t.title])).toEqual([
+      ["agent_chat", "Q3 plan"],
+      ["channel", "support"],
+      ["dm", "Íñigo Supervía"],
+      ["channel", "ventas"],
+      ["agent_chat", "Nova"],
+      ["group", "Ana, Bo"],
+    ]);
+    const q3 = out[0] as SendTarget;
+    expect(q3).toMatchObject({ conversationId: uuid(20), agentId: uuid(500), agentName: "Nova" });
+  });
+
+  it("filters as they type, case and accents folded", () => {
+    expect(sendTargets(lists(), "sup").map((t) => t.title)).toEqual(["support", "Íñigo Supervía"]);
+    expect(sendTargets(lists(), "INIGO").map((t) => t.title)).toEqual(["Íñigo Supervía"]);
+    expect(sendTargets(lists(), "nova").map((t) => t.title)).toEqual(["Q3 plan", "Nova"]);
+    expect(sendTargets(lists(), "zzz")).toEqual([]);
+  });
+
+  it("its states: loading, empty, error, too large; a labelled listbox of options", () => {
+    const base = {
+      query: "",
+      onQueryChange: () => {},
+      onRetry: () => {},
+      onPick: () => {},
+      pendingId: null,
+      error: null,
+      tooLarge: null,
+    };
+    const loading = render(<SendToChatView {...base} status="loading" targets={[]} />);
+    expect(loading.match(/data-testid="send-target-skeleton"/g)?.length).toBe(5);
+    expect(loading).toContain('aria-busy="true"');
+
+    const empty = render(<SendToChatView {...base} query="sup" status="ready" targets={[]} />);
+    expect(empty).toContain("No chats match “sup”.");
+
+    const failed = render(<SendToChatView {...base} status="error" targets={[]} />);
+    expect(failed).toContain("Couldn&#x27;t load your chats.");
+    expect(failed).toContain("Try again");
+
+    const big = render(
+      <SendToChatView
+        {...base}
+        status="ready"
+        targets={sendTargets(lists(), "")}
+        tooLarge="This file is larger than 25 MB, the most a message can carry."
+      />,
+    );
+    expect(big).toContain("This file is larger than 25 MB, the most a message can carry.");
+    expect(big).not.toContain('role="option"');
+
+    const ready = render(<SendToChatView {...base} status="ready" targets={sendTargets(lists(), "")} />);
+    expect(ready).toContain('role="combobox"');
+    expect(ready).toContain('aria-label="Search chats and people"');
+    expect(ready).toMatch(/role="listbox"[^>]*aria-label="Chats"|aria-label="Chats"[^>]*role="listbox"/);
+    expect(ready.match(/role="option"/g)?.length).toBe(6);
+    expect(ready).toContain("# support");
+    expect(ready).toContain(">Nova<");
+    expect(ready).toMatch(/aria-activedescendant="[^"]+"/);
+
+    const rejected = render(
+      <SendToChatView {...base} status="ready" targets={[]} error="Couldn't add the file. Try again." />,
+    );
+    expect(rejected).toContain('role="alert"');
+  });
+
+  it("the dialog: loading while the lists load; with them, the rows, titled and introduced", () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrap = (node: ReactNode) => render(<QueryClientProvider client={qc}>{node}</QueryClientProvider>);
+    const loading = wrap(<SendToChatDialog open size={10} onPick={async () => {}} onOpenChange={() => {}} />);
+    expect(loading).toContain('data-testid="file-send-dialog"');
+    expect(loading).toContain("Send to a chat");
+    expect(loading).toContain("It&#x27;s added to a message you can still edit before sending.");
+    expect(loading).toContain('data-testid="send-target-skeleton"');
+
+    const l = lists();
+    qc.setQueryData(chatKeys.channels, { channels: l.channels });
+    qc.setQueryData(chatKeys.dms, { dms: l.dms });
+    qc.setQueryData(["agents", "personal"], { bots: [], max: 1, canCreate: true });
+    qc.setQueryData(["attachments", "config"], {
+      enabled: true,
+      maxBytes: 1024,
+      maxPerMessage: 10,
+      reason: null,
+    });
+    const ready = wrap(<SendToChatDialog open size={10} onPick={async () => {}} onOpenChange={() => {}} />);
+    expect(ready).toContain("# support");
+    expect(ready).not.toContain("send-target-skeleton");
+    const big = wrap(<SendToChatDialog open size={4096} onPick={async () => {}} onOpenChange={() => {}} />);
+    expect(big).toContain("This file is larger than 1 KB, the most a message can carry.");
   });
 });
