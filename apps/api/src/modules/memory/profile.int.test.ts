@@ -302,3 +302,213 @@ describe("Ana saves it (D-47, D-54)", () => {
     expect(f).toEqual({ version: 2, content: edited });
   });
 });
+
+/**
+ * 07.26-23 Task 1 (AGS4-01; D-06, D-07, D-47, D-61): Ana's edited save is re-checked (sections, 4 KiB, secrets), never
+ * lands over a newer profile, and the card says where it stands. Every case starts from a fresh proposal made by a
+ * Nova DM turn; the live `PROFILE.md` version is read from the database (07.26-10's cases above leave it at 2).
+ */
+
+/** A detector-blocked key, assembled so no scanner reads it as a real one. */
+const SECRET = ["sk", "ant", "api03", "Zq7Lm2Np9Rt4Vx8Bc1Df6Gh3Jk5"].join("-");
+
+const liveVersion = async (): Promise<number | null> =>
+  (
+    await q(
+      "select version from app.memory_files where scope_id = $1 and lower(path) = 'profile.md' and deleted_at is null",
+      [scopeId],
+    )
+  )[0]?.version ?? null;
+
+/**
+ * A fresh proposal from a new Nova DM turn. Earlier proposals are moved to yesterday and the turn budget is cleared
+ * first, so this file never meets the daily cap (07.26-23 Task 2 tests the cap itself).
+ */
+async function freshProposal(
+  sections: ProfileSectionsValue = SECTIONS,
+  agentName?: string,
+): Promise<{ id: string; messageId: string; content: string; baseVersion: number | null }> {
+  await s.su.query(
+    "update app.approval_requests set created_at = created_at - interval '1 day' where kind = 'memory.profile'",
+  );
+  await s.su.query("delete from app.agent_usage_daily");
+  const turn = await s.turnOf(s.sam, novaDm, novaId);
+  const res = await propose({ eventId: turn.eventId, sections, ...(agentName ? { agentName } : {}) });
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+  expect(res.body?.ok, JSON.stringify(res.body)).toBe(true);
+  const id = res.body!.approvalId as string;
+  const [p] = await q(
+    "select p.content, p.base_version from app.memory_proposals p join app.approval_requests r on r.resource_id = p.id where r.id = $1",
+    [id],
+  );
+  return { id, messageId: res.body!.messageId, content: p!.content, baseVersion: p!.base_version };
+}
+
+/** The profile card's view of `approvalId` as the provider composes it for `viewer` (no DM read needed). */
+async function viewOf(approvalId: string, viewer = anaId()): Promise<Json | null> {
+  const r = await requestOf(approvalId);
+  const provider = core().chatAgent.cardViews().get("profile");
+  const views = await core().db.withTenant({ organizationId: s.orgA, userId: viewer }, (tx) =>
+    provider!.viewsOf(tx, [r.card_message_id], viewer),
+  );
+  return (views.get(r.card_message_id) ?? null) as Json | null;
+}
+
+describe("Ana's edited save (07.26-23: D-06, D-07, D-47)", () => {
+  it("save with {content, baseVersion} re-parses the seven sections, re-checks 4 KiB and secrets: her exact text, edited: true", async () => {
+    const p = await freshProposal();
+    const base = await liveVersion();
+    expect(p.baseVersion).toBe(base);
+    const mine = `A note of my own.\n\n${p.content.replace(SECTIONS.goals!, "Close Q4 renewals and open Portugal.")}`;
+    const res = await save(s.sam, p.id, { content: mine, baseVersion: base });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toEqual({ scopeId, path: "PROFILE.md", version: base! + 1 });
+    const [f] = await q("select content from app.memory_files where id = $1", [fileId]);
+    expect(f!.content).toBe(mine);
+
+    const saved = await q(
+      "select metadata from app.audit_events where action = 'memory.profile_saved' order by occurred_at desc limit 1",
+    );
+    expect(saved[0]!.metadata).toEqual({ agentId: novaId, scopeId, version: base! + 1, edited: true });
+    const view = await viewOf(p.id);
+    expect(view).toMatchObject({ state: "saved", decided: { by: "Sam Lee", edited: true } });
+    expect(view?.refusal).toBeUndefined();
+  });
+
+  it("an edit holding a secret → 422 secret_detected with {section, lines, kinds}, never values; nothing written", async () => {
+    const p = await freshProposal();
+    const base = await liveVersion();
+    const withKey = p.content.replace(SECTIONS.toolsYouUse!, `${SECTIONS.toolsYouUse}\napi_key = ${SECRET}`);
+    const line = withKey.split("\n").findIndex((l) => l.includes(SECRET)) + 1;
+    const res = await save(s.sam, p.id, { content: withKey, baseVersion: base });
+    expect(res.status, JSON.stringify(res.body)).toBe(422);
+    expect(res.body?.error?.code).toBe("secret_detected");
+    expect(res.body?.error?.details).toEqual({ section: "toolsYouUse", lines: [line], kinds: ["secret"] });
+    const text = JSON.stringify(res.body);
+    expect(text).not.toContain(SECRET);
+    expect(text).not.toContain("samples");
+    expect(await liveVersion()).toBe(base);
+    expect((await requestOf(p.id)).status).toBe("pending");
+  });
+
+  it("an edit over 4 KiB → 422 profile_too_large {bytes: 4097}; exactly 4,096 bytes saves", async () => {
+    const p = await freshProposal();
+    const base = await liveVersion();
+    const head = "## Who you are\n";
+    const over = head + "a".repeat(4_097 - head.length);
+    const res = await save(s.sam, p.id, { content: over, baseVersion: base });
+    expect(res.status, JSON.stringify(res.body)).toBe(422);
+    expect(res.body?.error?.code).toBe("profile_too_large");
+    expect(res.body?.error?.details).toEqual({ bytes: 4_097 });
+    expect((await requestOf(p.id)).status).toBe("pending");
+
+    const exact = head + "a".repeat(4_096 - head.length);
+    const fits = await save(s.sam, p.id, { content: exact, baseVersion: base });
+    expect(fits.status, JSON.stringify(fits.body)).toBe(200);
+    expect(fits.body?.version).toBe(base! + 1);
+  });
+
+  it("a version mismatch → 409 memory_version_conflict with the current text and the card view becomes stale", async () => {
+    const p = await freshProposal({ goals: "Close Q1 renewals." });
+    const base = await liveVersion();
+    expect(p.baseVersion).toBe(base);
+    const hers = "## Who you are\nAna, written by hand.\n";
+    const put = await ok(
+      s.sam.request("PUT", `/api/v1/memory/files/${fileId}`, {
+        content: hers,
+        expectedVersion: base,
+      }) as Promise<Res>,
+    );
+    expect(put.version).toBe(base! + 1);
+
+    const first = await save(s.sam, p.id, { baseVersion: base });
+    expect(first.status, JSON.stringify(first.body)).toBe(409);
+    expect(first.body?.error?.code).toBe("memory_version_conflict");
+    expect(first.body?.error?.details).toEqual({ currentVersion: base! + 1, current: hers });
+    // A one-tap Save writes only over the base it was proposed on, even when it names the live version.
+    const second = await save(s.sam, p.id, { baseVersion: base! + 1 });
+    expect(second.status, JSON.stringify(second.body)).toBe(409);
+    expect(second.body?.error?.code).toBe("memory_version_conflict");
+    expect(second.body?.error?.details).toEqual({ currentVersion: base! + 1, current: hers });
+    expect((await requestOf(p.id)).status).toBe("pending");
+    expect((await viewOf(p.id))?.state).toBe("stale");
+
+    const merged = `${hers}\n${p.content}`;
+    const res = await save(s.sam, p.id, { content: merged, baseVersion: base! + 1 });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body?.version).toBe(base! + 2);
+    expect((await viewOf(p.id))?.decided?.edited).toBe(true);
+  });
+
+  it("Not now through POST /cards/:messageId/decision denies the request and the view becomes not_saved", async () => {
+    const p = await freshProposal();
+    const r = await requestOf(p.id);
+    const denied = await s.sam.request("POST", `/api/v1/cards/${p.messageId}/decision`, {
+      outcome: "denied",
+      actionHash: r.action_hash,
+    });
+    expect(denied.status, JSON.stringify(denied.body)).toBe(200);
+    expect((await viewOf(p.id))?.state).toBe("not_saved");
+    const res = await save(s.sam, p.id, { baseVersion: await liveVersion() });
+    expect(res.status, JSON.stringify(res.body)).toBe(409);
+    expect(res.body?.error?.code).toBe("already_decided");
+  });
+
+  it("after 14 days the view is expired and a save → 409 already_decided", async () => {
+    const p = await freshProposal();
+    await s.su.query(
+      "update app.approval_requests set expires_at = now() - interval '1 minute' where id = $1",
+      [p.id],
+    );
+    expect((await viewOf(p.id))?.state).toBe("expired");
+    const res = await save(s.sam, p.id, { baseVersion: p.baseVersion });
+    expect(res.status, JSON.stringify(res.body)).toBe(409);
+    expect(res.body?.error?.code).toBe("already_decided");
+  });
+
+  it("the save body has no agentName: 400 and the agent is still Nova", async () => {
+    const p = await freshProposal(SECTIONS, "Nora");
+    const res = await save(s.sam, p.id, { baseVersion: p.baseVersion, agentName: "Nora" });
+    expect(res.status, JSON.stringify(res.body)).toBe(400);
+    expect((await q("select name from app.agents where id = $1", [novaId]))[0]!.name).toBe("Nova");
+    expect((await requestOf(p.id)).status).toBe("pending");
+  });
+
+  it("the inbox lists memory.profile with decision 'open', never inline; Mia's and Sam's inboxes do not list it", async () => {
+    const p = await freshProposal();
+    const mine = await ok(s.sam.request("GET", "/api/v1/approvals-inbox") as Promise<Res>);
+    const item = (mine.items as Json[]).find((i) => i.type === "approval" && i.approval.id === p.id);
+    expect(item?.decision).toBe("open");
+    expect(item?.approval.kind).toBe("memory.profile");
+    for (const who of [s.alex, s.victor]) {
+      const theirs = await ok(who.request("GET", "/api/v1/approvals-inbox") as Promise<Res>);
+      expect((theirs.items as Json[]).some((i) => i.type === "approval" && i.approval.id === p.id)).toBe(
+        false,
+      );
+    }
+  });
+
+  it("the generic approve path re-checks too: a proposal holding a secret ends failed secret_detected, nothing written", async () => {
+    const p = await freshProposal({ ...SECTIONS, toolsYouUse: `Holded.\napi_key = ${SECRET}` });
+    const base = await liveVersion();
+    const r = await requestOf(p.id);
+    const res = await s.sam.request("POST", `/api/v1/approvals/${p.id}/decision`, {
+      outcome: "approved",
+      actionHash: r.action_hash,
+    });
+    expect([200, 409, 422], JSON.stringify(res.body)).toContain(res.status);
+    expect(await requestOf(p.id)).toMatchObject({ status: "failed", result_code: "secret_detected" });
+    expect(await liveVersion()).toBe(base);
+  });
+
+  it("a deleted Nova makes the request gone: failed bot_deleted, the view expired, a save → 409 already_decided", async () => {
+    const p = await freshProposal();
+    const del = await s.sam.request("DELETE", `/api/v1/agents/${novaId}`);
+    expect([200, 204], JSON.stringify(del.body)).toContain(del.status);
+    expect(await requestOf(p.id)).toMatchObject({ status: "failed", result_code: "bot_deleted" });
+    expect((await viewOf(p.id))?.state).toBe("expired");
+    const res = await save(s.sam, p.id, { baseVersion: p.baseVersion });
+    expect(res.status, JSON.stringify(res.body)).toBe(409);
+    expect(res.body?.error?.code).toBe("already_decided");
+  });
+});
