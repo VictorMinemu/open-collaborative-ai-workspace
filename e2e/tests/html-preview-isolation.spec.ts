@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import AxeBuilder from "@axe-core/playwright";
 import {
   type APIRequestContext,
   type BrowserContext,
@@ -19,10 +20,11 @@ import {
   seedChatAttachment,
   seedSandboxFiles,
 } from "../support/agent-files";
-import { type AgentRef, freshNamedAgent, samApi, startCell } from "../support/agent-section";
+import { type AgentRef, freshNamedAgent, reviewScreen, samApi, startCell } from "../support/agent-section";
 import { ANA } from "../support/approvals-notices";
 import { cellToken, openPersonalAgentChat } from "../support/bot-tools";
 import type { FakeCellPlugin } from "../support/fake-cell-plugin";
+import { expectNoSidewaysScroll, expectTouchTargets, unnamedControls } from "../support/layout";
 import { enableBotSandbox, enableSandboxOrg, resume } from "../support/sandbox";
 import { asSuperuser } from "../support/superuser";
 import { ADMIN } from "./env";
@@ -538,9 +540,40 @@ test("a preview token is dead 120 s after its mint: 410 preview_token_expired", 
   expect(res.code).toBe("preview_token_expired");
 });
 
-// ---------------------------------------------------------------- chart.html
+// ---------------------------------------------------------------- chart.html and the review screens
 
-test("chart.html draws its inline chart in the frame with the note; View code shows its source", async ({
+/**
+ * One HTML review screen in light and dark: axe on the page with the untrusted frame excluded (serious or critical
+ * fail), every visible control named, no sideways scroll, and 44 px targets below 1024 under `touch` (the dialog).
+ */
+async function htmlScreenChecks(page: Page, label: string, touch: Locator): Promise<void> {
+  for (const theme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: theme });
+    await page.evaluate(() =>
+      Promise.all(
+        document
+          .getAnimations()
+          .filter((a) => a.effect?.getComputedTiming().iterations !== Number.POSITIVE_INFINITY)
+          .map((a) => a.finished.catch(() => undefined)),
+      ),
+    );
+    const results = await new AxeBuilder({ page })
+      .include("body")
+      .exclude('[data-testid="html-preview"]')
+      .analyze();
+    const blocking = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
+    const report = blocking
+      .map((v) => `${v.id} [${v.impact}] ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`)
+      .join("\n");
+    expect(blocking, `${label} (${theme}): serious or critical axe violations\n${report}`).toEqual([]);
+    expect.soft(await unnamedControls(page), `${label} (${theme}): controls without a name`).toEqual([]);
+    await expectNoSidewaysScroll(page, `${label} (${theme})`);
+    await expectTouchTargets(page, touch);
+  }
+  await page.emulateMedia({ colorScheme: "light" });
+}
+
+test("chart.html draws its inline chart in the frame with the note; View code shows its source (0725-html, 0725-html-code)", async ({
   browser,
 }, info) => {
   test.setTimeout(150_000);
@@ -572,6 +605,9 @@ test("chart.html draws its inline chart in the frame with the note; View code sh
   await expect(note.getByTestId("html-reload")).toHaveAccessibleName("Reload preview");
   await expect(dialog.getByTestId("file-mode-code")).toBeVisible();
 
+  await htmlScreenChecks(page, "0725-html", dialog);
+  await reviewScreen(page, "0725-html", { skipChecks: true });
+
   // ---- View code: the source, read only and highlighted, in place of the frame
   await dialog.getByTestId("file-mode-code").click();
   const code = dialog.getByTestId("code-view");
@@ -580,4 +616,7 @@ test("chart.html draws its inline chart in the frame with the note; View code sh
   await expect(code).toContainText('getElementById("chart")');
   await expect(dialog.locator(PREVIEW)).toHaveCount(0);
   await expect(dialog.getByTestId("file-mode-preview")).toBeVisible();
+
+  await htmlScreenChecks(page, "0725-html-code", dialog);
+  await reviewScreen(page, "0725-html-code", { skipChecks: true });
 });
