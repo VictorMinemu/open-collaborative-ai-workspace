@@ -6,7 +6,8 @@ import type { ReactNode, Ref } from "react";
 import { ConversationBadge } from "@/components/chat/conversation-badge";
 
 /**
- * The frame of the Agent section's own pages (07.24 UI-SPEC § 2.1): Approvals, Notices, Scheduled and 07.25's Files. One
+ * The frame of the Agent section's own pages (07.24 UI-SPEC § 2.1): Approvals, Notices, Scheduled, 07.25's Files and
+ * 07.26's Import. One
  * `h-14 border-b` band (it lines up with the list column's header, so the two read as one top bar) with the page's icon
  * tile, its `<h1>` and count, and the page's actions at the right; below 768 a 44 × 44 back link first when the page has
  * somewhere to go back to (`backHref`, named "All chats" unless `backLabel` names the Files page's parent level). Optional
@@ -34,7 +35,7 @@ export function AgentPagePane({
   band = true,
   children,
 }: {
-  page: "approvals" | "notices" | "scheduled" | "files";
+  page: "approvals" | "notices" | "scheduled" | "files" | "import";
   icon: LucideIcon;
   title: string;
   count?: number;
