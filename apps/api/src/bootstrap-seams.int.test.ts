@@ -18,7 +18,7 @@ import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "./
  * Phase 07.26-07 (D-34, D-36, D-37, D-45, D-57; outline § 3.7): every API seam later plans of the phase fill exists in its
  * final file with its final signature, is called exactly once at boot, and serves nothing yet. The API boots on real
  * PostgreSQL + Redis, its existing routes answer as before, the new routes are 404, the `assistant-import` module is
- * mounted and answers no review, and the card view registry starts empty.
+ * mounted and answers no review, and the card view registry holds only the kinds a later plan already filled.
  *
  * `vi.mock` only spies on the registrar modules: every exported `register*` keeps its real (empty) implementation.
  */
@@ -172,10 +172,10 @@ describe("07.26 bootstrap seams (07.26-07)", () => {
   it("the new routes are not served yet", async () => {
     const eventId = randomUUID();
     const agentId = randomUUID();
-    for (const path of ["/profile/propose", "/skills/read", "/connectors/find"]) {
+    // 07.26-14 filled the connector find (cell and person routes): `connector-find.int.test.ts` covers them.
+    for (const path of ["/profile/propose", "/skills/read"]) {
       expect((await cell(path, { eventId, agentId })).status, path).toBe(404);
     }
-    expect((await member.request("POST", "/api/v1/connectors/find", { query: "github" })).status).toBe(404);
     expect((await member.request("GET", `/api/v1/agents/${randomUUID()}/onboarding`)).status).toBe(404);
   });
 
@@ -187,8 +187,9 @@ describe("07.26 bootstrap seams (07.26-07)", () => {
     expect(review).toBeNull();
   });
 
-  it("the card view registry starts empty", () => {
-    expect(stack.built.core.chatAgent.cardViews().size).toBe(0);
+  it("the card view registry holds only the kinds whose plans filled them", () => {
+    // 07.26-14 registered the `connector_offer` view; `profile` and `connector_setup` stay empty until their plans.
+    expect([...stack.built.core.chatAgent.cardViews().keys()]).toEqual(["connector_offer"]);
     expect(stack.built.memory.profile).toBeDefined();
   });
 });
