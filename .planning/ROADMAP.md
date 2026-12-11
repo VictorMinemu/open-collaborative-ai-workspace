@@ -2348,6 +2348,13 @@ Plans:
 - [x] 07.25-40-PLAN.md — W5: regression B (dock/window, agent section, approvals/notices/scheduled, chats) (evidence: `07.25-40-SUMMARY.md`, merged `b87fb8035`)
 - [x] 07.25-41-PLAN.md — W6: ADR-0061, AGENTS.md row, STATUS, CODEOWNERS, deferred items, local gate, then STOP for the owner's review (evidence: `07.25-41-SUMMARY.md`, merged `23217a66e`)
 
+### Phase 07.26: Bootstrap and connect: the personal agent's onboarding interview with a confirmed profile, import from IDEM, ChatGPT and Claude as data, the read-only system skill "sobre-ocw", connecting any service from the chat (catalog, official MCP registry, curated directory, REST keys; member proposals an admin approves with the URL pinned and a test) and a fixed connector account per bot (INSERTED)
+
+**Goal:** A new personal agent sets itself up: it starts from what OCW already knows about its owner, asks at most six skippable questions, shows the profile it understood for Save or Edit, keeps it in private memory for every later turn and proposes the first tasks; `/perfil` re-runs it. People bring what IDEM, ChatGPT or Claude knew about them through a bounded, previewed import that lands as flagged files the agent reads only as data. Every bot knows what OCW is and where things are through a read-only system skill. "Connect me to X" finds the service in the organization catalog, the official MCP registry, a curated OCW directory or as a REST API with a key, and posts the right card; members propose new MCP servers and admins approve them with the URL pinned and a test; a bot can carry a fixed account with a guided setup sheet. Wave 1, group 4 of the "Agentes OCW" report (A10, A11, F1 `sobre-ocw`, G1 steps 1–2, G3); context in `07.26-CONTEXT.md`.
+**Requirements**: AGS4-01, AGS4-02, AGS4-03, AGS4-04, AGS4-05, AGS4-06, AGS4-07
+**Depends on:** Phase 07.25
+**Plans:** TBD (planning)
+
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
 
 **Goal**: The MVP 0 device link becomes a trusted, versioned protocol — session events, Device Link frames and runtime capabilities live in `packages/protocol`, devices carry a signed Ed25519 identity paired through RFC 8628, users and admins see and revoke devices with their active sessions, and Work Zone permission grains exist in the resolver before the WorkSession is completed
