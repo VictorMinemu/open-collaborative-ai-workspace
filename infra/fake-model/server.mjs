@@ -192,6 +192,14 @@ try {
   if (error?.code !== "ERR_MODULE_NOT_FOUND") throw error;
   console.warn("fake-model: fake-fx.mjs not found, /fx routes disabled");
 }
+// And the fake official MCP registry (07.26-08).
+let createFakeMcpRegistry = null;
+try {
+  ({ createFakeMcpRegistry } = await import("./fake-mcp-registry.mjs"));
+} catch (error) {
+  if (error?.code !== "ERR_MODULE_NOT_FOUND") throw error;
+  console.warn("fake-model: fake-mcp-registry.mjs not found, /registry routes disabled");
+}
 // And the fake Responses API (Phase 5).
 let fakeResponses = null;
 try {
@@ -913,7 +921,9 @@ function handleBeacon(beacons, req, res, url) {
  * `opts.sandboxToken` overrides `FAKE_SANDBOX_TOKEN` (empty = no `/__sandboxd`);
  * `opts.mcpToken` overrides `FAKE_MCP_TOKEN` (empty = no token); `opts.erpToken` overrides `OCW_FAKE_ERP_TOKEN`
  * (empty = the default `e2e-erp-token`; the ERP always needs a bearer); `opts.clawhubArtifactDir` overrides
- * `FAKE_CLAWHUB_ARTIFACT_DIR`; `opts.onRequest({kind, path, headers, body})` sees every model request.
+ * `FAKE_CLAWHUB_ARTIFACT_DIR`; `opts.onRequest({kind, path, headers, body})` sees every model request;
+ * `opts.registryFakeMcpUrl` overrides the fake MCP registry's `io.github.ocw-e2e/fake-mcp` remote (default
+ * `http://fake-mcp:<PORT>/mcp`, this server's own port reached as the declared e2e test host, 07.26-08).
  */
 export function createFakeModelServer(opts = {}) {
   /** Reports one model request and returns the reported object (a held request flips its `aborted` later). */
@@ -986,6 +996,8 @@ export function createFakeModelServer(opts = {}) {
   const beacons = new Map();
   const transcription = createFakeTranscription?.({ report }) ?? null;
   const fx = createFakeFx?.() ?? null;
+  const registry =
+    createFakeMcpRegistry?.({ fakeMcpUrl: opts.registryFakeMcpUrl ?? `http://fake-mcp:${PORT}/mcp` }) ?? null;
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     try {
@@ -1002,6 +1014,7 @@ export function createFakeModelServer(opts = {}) {
       if (clawhub?.(req, res, url)) return;
       if (siwc?.(req, res, url)) return;
       if (fx?.(req, res, url)) return;
+      if (registry?.(req, res, url)) return;
       if (req.method === "GET" && (url.pathname === "/health" || url.pathname === "/healthz"))
         return sendJson(res, 200, { ok: true });
       if (url.pathname === "/__fake/upstream-behaviour" && behaviours) {
