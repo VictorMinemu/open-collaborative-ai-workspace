@@ -212,14 +212,47 @@ export const SandboxdFilesRead = z.strictObject({
 });
 export type SandboxdFilesRead = z.infer<typeof SandboxdFilesRead>;
 
-export const SandboxdFilesWrite = z.strictObject({
-  target: SandboxdTarget,
-  path: SandboxFilePath,
-  content: z.string().max(Math.ceil(SANDBOX_LIMITS.writeMaxBytes / 3) * 4),
-  encoding: SandboxFileEncoding,
-  mode: SandboxWriteMode,
-});
+export const SandboxdFilesWrite = z
+  .strictObject({
+    target: SandboxdTarget,
+    path: SandboxFilePath,
+    content: z.string().max(Math.ceil(SANDBOX_LIMITS.writeMaxBytes / 3) * 4),
+    encoding: SandboxFileEncoding,
+    mode: SandboxWriteMode,
+    /**
+     * A person's conditional replace (07.25-04, D-27): the version they read, the sha256 of the bytes. The file is
+     * replaced only when its current bytes still hash to it, else `version_conflict` (409) and the file is untouched.
+     * Only with `overwrite`.
+     */
+    ifSha: Sha256Hex.optional(),
+  })
+  .refine((w) => w.ifSha === undefined || w.mode === "overwrite", {
+    message: "ifSha is only valid with mode overwrite",
+    path: ["ifSha"],
+  });
 export type SandboxdFilesWrite = z.infer<typeof SandboxdFilesWrite>;
+
+/** The version of one regular file (07.25-04): a folder is `invalid_path`, a missing file `not_found`. */
+export const SandboxdFilesSha = z.strictObject({ target: SandboxdTarget, path: SandboxFilePath });
+export type SandboxdFilesSha = z.infer<typeof SandboxdFilesSha>;
+
+export const SandboxdFilesShaResponse = z.strictObject({ sha256: Sha256Hex });
+export type SandboxdFilesShaResponse = z.infer<typeof SandboxdFilesShaResponse>;
+
+/**
+ * A person's rename or move inside the workspace (07.25-04, D-38): never over an existing entry (`target_exists`,
+ * 409), never out of the workspace or into its own subtree (`invalid_path`); a symlink is moved itself.
+ */
+export const SandboxdFilesMove = z.strictObject({
+  target: SandboxdTarget,
+  from: SandboxFilePath,
+  to: SandboxFilePath,
+});
+export type SandboxdFilesMove = z.infer<typeof SandboxdFilesMove>;
+
+/** The moved entry's new workspace-relative path. */
+export const SandboxdFilesMoveResponse = z.strictObject({ path: SandboxFilePath });
+export type SandboxdFilesMoveResponse = z.infer<typeof SandboxdFilesMoveResponse>;
 
 export const SandboxdFilesDelete = z.strictObject({
   target: SandboxdTarget,
@@ -359,6 +392,12 @@ export const SandboxdErrorCode = z.enum([
   "paused",
   "digest_mismatch",
   "tree_changed",
+  /** A conditional write whose version is stale: the file changed since it was read (07.25-04, D-27). */
+  "version_conflict",
+  /** A move onto an existing entry (07.25-04, D-38). */
+  "target_exists",
+  /** The bot's shell runs an image whose `ocw-files` predates the command; it is re-created on drift (ADR-0043). */
+  "update_pending",
 ]);
 export type SandboxdErrorCode = z.infer<typeof SandboxdErrorCode>;
 
@@ -780,6 +819,8 @@ export const SandboxdOp = z.enum([
   "filesUpload",
   "filesDownload",
   "filesImport",
+  "filesSha",
+  "filesMove",
   "events",
   "browserEnsure",
   "contextOpen",
@@ -870,6 +911,18 @@ export const SANDBOXD_ROUTES = {
     output: SandboxdFilesDownload,
   },
   filesImport: { method: "POST", path: "/v1/files/import", input: SandboxdFilesUpload, output: PathSize },
+  filesSha: {
+    method: "POST",
+    path: "/v1/files/sha",
+    input: SandboxdFilesSha,
+    output: SandboxdFilesShaResponse,
+  },
+  filesMove: {
+    method: "POST",
+    path: "/v1/files/move",
+    input: SandboxdFilesMove,
+    output: SandboxdFilesMoveResponse,
+  },
   events: { method: "GET", path: "/v1/events", input: SandboxdEventsQuery, output: SandboxdEventsResponse },
   browserEnsure: {
     method: "POST",

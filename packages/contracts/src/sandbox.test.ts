@@ -159,6 +159,12 @@ describe("Agent Channel sandbox exec (D-02, T-07.8-01-01)", () => {
     expect(SANDBOX_REFUSAL_STATUS.service_unavailable).toBe(503);
     expect(SANDBOX_REFUSAL_STATUS.starting).toBe(503);
   });
+
+  it("version_conflict and target_exists answer 409, update_pending 503 (07.25-04, D-27, D-38)", () => {
+    expect(SANDBOX_REFUSAL_STATUS.version_conflict).toBe(409);
+    expect(SANDBOX_REFUSAL_STATUS.target_exists).toBe(409);
+    expect(SANDBOX_REFUSAL_STATUS.update_pending).toBe(503);
+  });
 });
 
 describe("sandbox timeouts (CI p142/p164/p178): a cold start fits one call, and the API answers before the cell gives up", () => {
@@ -384,6 +390,8 @@ describe("sandboxd protocol (D-11, Pattern 1)", () => {
     "filesUpload",
     "filesDownload",
     "filesImport",
+    "filesSha",
+    "filesMove",
     "events",
     "browserEnsure",
     "contextOpen",
@@ -515,6 +523,9 @@ describe("sandboxd policy, events, errors and frame framing", () => {
       "paused",
       "digest_mismatch",
       "tree_changed",
+      "version_conflict",
+      "target_exists",
+      "update_pending",
     ]);
   });
 

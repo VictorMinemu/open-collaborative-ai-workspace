@@ -355,7 +355,7 @@ function confinedRefusalStatus(code: string): number {
   if (code === "not_found" || code === "no_context" || code === "screenshot_unavailable") return 404;
   if (code === "too_large") return 413;
   if (code === "invalid_path") return 422;
-  if (code === "service_unavailable" || code === "timeout") return 503;
+  if (code === "service_unavailable" || code === "timeout" || code === "update_pending") return 503;
   if (
     code.startsWith("approval_") ||
     [
@@ -366,6 +366,8 @@ function confinedRefusalStatus(code: string): number {
       "paused",
       "signin_pending",
       "element_gone",
+      "version_conflict",
+      "target_exists",
     ].includes(code)
   ) {
     return 409;

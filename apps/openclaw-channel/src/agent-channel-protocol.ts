@@ -3522,6 +3522,9 @@ export const SANDBOX_REFUSALS = [
   "invalid_path",
   "busy",
   "starting",
+  "version_conflict",
+  "target_exists",
+  "update_pending",
 ] as const;
 export const SandboxRefusal = z.enum(SANDBOX_REFUSALS);
 export type SandboxRefusal = z.infer<typeof SandboxRefusal>;

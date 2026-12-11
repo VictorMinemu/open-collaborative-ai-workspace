@@ -121,6 +121,9 @@ export const SANDBOX_REFUSAL_SENTENCE: Record<SandboxRefusal, string> = {
   invalid_path: "That path is not valid. Use a path relative to /workspace, without .. or a leading /.",
   busy: "My sandbox is busy with another call. Try again in a moment.",
   starting: "My sandbox is still starting. Try the same call again in a moment.",
+  version_conflict: "The file changed since it was read. Read it again before writing.",
+  target_exists: "Something with that name is already there. Pick another name.",
+  update_pending: "The sandbox is updating. Try again in a minute.",
 };
 
 /** A refusal family: its codes and their fixed sentences. */

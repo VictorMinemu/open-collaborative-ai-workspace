@@ -150,6 +150,10 @@ const MESSAGES: Record<SandboxCallRefusal, string> = {
   invalid_path: "That path is not inside the workspace",
   busy: "The sandbox is busy",
   starting: "The sandbox is still starting",
+  // People's conditional writes and moves (07.25-04); plan 15 maps them on the people's routes.
+  version_conflict: "The file changed since it was read",
+  target_exists: "An entry with that name is already there",
+  update_pending: "The sandbox image is updating",
 };
 
 /**

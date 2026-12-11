@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { SANDBOX_LIMITS, SandboxFileList } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
 import { createFiles, OCW_FILES } from "./files";
@@ -21,6 +22,8 @@ class MiniWorkspace {
   dirs = new Set<string>();
   /** Paths whose `realpath` resolves outside /workspace (a symlink to /etc/passwd, say). */
   escapes = new Set<string>();
+  /** An image older than 07.25-04: `sha`, `mv` and `write … overwrite-if` are unknown commands (exit 2). */
+  oldHelper = false;
   calls: { cmd: string[]; stdin?: Buffer }[] = [];
 
   run = async (_h: WorkspaceHandle, cmd: string[], opts: RunOptions = {}): Promise<RunResult> => {
@@ -34,7 +37,36 @@ class MiniWorkspace {
     const [, sub, path = "", a, b] = cmd;
     if (this.escapes.has(path)) return { code: 3 };
     const out = (s: string | Buffer) => ({ code: 0, out: Buffer.from(s) });
+    const isNew = sub === "sha" || sub === "mv" || (sub === "write" && a === "overwrite-if");
+    if (this.oldHelper && isNew) return { code: 2 };
     switch (sub) {
+      case "sha": {
+        if (this.dirs.has(path)) return { code: 6 };
+        const f = this.files.get(path);
+        return f ? out(sha256(f)) : { code: 4 };
+      }
+      case "mv": {
+        const to = a ?? "";
+        if (this.escapes.has(to)) return { code: 3 };
+        const isDir = this.dirs.has(path);
+        if (!isDir && !this.files.has(path)) return { code: 4 };
+        if (to.startsWith(`${path}/`)) return { code: 3 };
+        const parent = to.includes("/") ? to.slice(0, to.lastIndexOf("/")) : "";
+        if (parent !== "" && !this.dirs.has(parent)) return { code: this.files.has(parent) ? 6 : 4 };
+        if (this.files.has(to) || this.dirs.has(to)) return { code: 5 };
+        const moved = (p: string) => (p === path ? to : `${to}/${p.slice(path.length + 1)}`);
+        for (const [f, data] of [...this.files]) {
+          if (f !== path && !f.startsWith(`${path}/`)) continue;
+          this.files.delete(f);
+          this.files.set(moved(f), data);
+        }
+        for (const d of [...this.dirs]) {
+          if (d !== path && !d.startsWith(`${path}/`)) continue;
+          this.dirs.delete(d);
+          this.dirs.add(moved(d));
+        }
+        return out(to);
+      }
       case "list": {
         if (path !== "" && !this.dirs.has(path)) return { code: this.files.has(path) ? 6 : 4 };
         const prefix = path === "" ? "" : `${path}/`;
@@ -67,6 +99,13 @@ class MiniWorkspace {
         return f ? out(f) : { code: 4 };
       }
       case "write": {
+        if (a === "overwrite-if") {
+          const current = this.files.get(path);
+          if (!current) return { code: this.dirs.has(path) ? 6 : 4 };
+          if (sha256(current) !== b) return { code: 9 };
+          this.files.set(path, stdin);
+          return out(String(stdin.length));
+        }
         if (this.dirs.has(path)) return { code: 6 };
         if (a === "create" && this.files.has(path)) return { code: 5 };
         const prev = a === "append" ? (this.files.get(path) ?? Buffer.alloc(0)) : Buffer.alloc(0);
@@ -89,6 +128,10 @@ class MiniWorkspace {
   }
 }
 
+function sha256(bytes: Buffer | string): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
 function setup(ws = new MiniWorkspace()) {
   const room: { incoming: number[]; recorded: number[]; full: boolean } = {
     incoming: [],
@@ -96,13 +139,27 @@ function setup(ws = new MiniWorkspace()) {
     full: false,
   };
   const changed: string[] = [];
+  /** What ran, in order: `room` (the quota check), `run:<subcommand>`, `lock` / `unlock` (the edit lock). */
+  const log: string[] = [];
   const files = createFiles({
     sandboxes: {
       workspace: async () => ({ containerId: "c1", kind: "sbx" }),
-      run: ws.run,
+      run: (h, cmd, opts) => {
+        log.push(`run:${cmd[1]}`);
+        return ws.run(h, cmd, opts);
+      },
+      async withFileLock(_t, fn) {
+        log.push("lock");
+        try {
+          return await fn();
+        } finally {
+          log.push("unlock");
+        }
+      },
     },
     quota: {
       async assertRoom(_t, incoming) {
+        log.push("room");
         room.incoming.push(incoming);
         if (room.full) {
           const { SandboxdFailure } = await import("./sandboxes");
@@ -118,7 +175,7 @@ function setup(ws = new MiniWorkspace()) {
       },
     },
   });
-  return { ws, files, room, changed };
+  return { ws, files, room, changed, log };
 }
 
 async function refusal(p: Promise<unknown>) {
@@ -485,6 +542,274 @@ describe("files through sandboxd's containers (D-01, D-04, D-09, T-07.8-09-02)",
       code: "label_mismatch",
     });
     expect(seen).toHaveLength(0);
+  });
+});
+
+describe("files: hash, move and the conditional write (07.25-04, D-09, D-27, D-31, D-38)", () => {
+  const conditional = (path: string, content: string, ifSha: string) =>
+    ({ target, path, content, encoding: "utf8", mode: "overwrite", ifSha }) as const;
+
+  it("sha answers the sha256 of the file the helper hashed, inside the edit lock", async () => {
+    const { ws, files, log } = setup();
+    ws.files.set("notes/a.md", Buffer.from("héllo"));
+    expect(await files.sha({ target, path: "notes/a.md" })).toEqual({ sha256: sha256("héllo") });
+    expect(ws.calls.map((c) => c.cmd)).toEqual([[OCW_FILES, "sha", "notes/a.md"]]);
+    expect(log).toEqual(["lock", "run:sha", "unlock"]);
+  });
+
+  it("sha of a folder → invalid_path; of a missing file → not_found; malformed helper output → 500", async () => {
+    const { ws, files } = setup();
+    ws.dirs.add("d");
+    expect(await refusal(files.sha({ target, path: "d" }))).toMatchObject({
+      code: "invalid_path",
+      status: 422,
+    });
+    expect(await refusal(files.sha({ target, path: "nope" }))).toMatchObject({
+      code: "not_found",
+      status: 404,
+    });
+    ws.run = async () => ({ exitCode: 0, stdout: Buffer.from("not-a-hash"), overflow: false });
+    const { files: files2 } = setup(ws);
+    expect(await refusal(files2.sha({ target, path: "x" }))).toMatchObject({ status: 500 });
+  });
+
+  it("a stale ifSha answers version_conflict and the file is unchanged", async () => {
+    const { ws, files } = setup();
+    ws.files.set("a.md", Buffer.from("old"));
+    expect(await refusal(files.write(conditional("a.md", "mine", sha256("other"))))).toMatchObject({
+      code: "version_conflict",
+      status: 409,
+    });
+    expect(ws.files.get("a.md")?.toString()).toBe("old");
+  });
+
+  it("a fresh ifSha writes and counts the quota like an overwrite", async () => {
+    const { ws, files, room, log } = setup();
+    ws.files.set("a.md", Buffer.from("old"));
+    const sha = sha256("old");
+    const content = Buffer.from("nouveau ✓");
+    const res = await files.write({
+      target,
+      path: "a.md",
+      content: content.toString("base64"),
+      encoding: "base64",
+      mode: "overwrite",
+      ifSha: sha,
+    });
+    expect(res).toEqual({ path: "a.md", size: content.length });
+    expect(ws.calls.map((c) => c.cmd)).toEqual([[OCW_FILES, "write", "a.md", "overwrite-if", sha]]);
+    expect(ws.calls[0]?.stdin?.equals(content)).toBe(true);
+    expect(room.incoming).toEqual([content.length]);
+    expect(room.recorded).toEqual([100 + content.length]);
+    expect(log).toEqual(["lock", "room", "run:write", "unlock"]);
+    expect(ws.files.get("a.md")?.equals(content)).toBe(true);
+  });
+
+  it("a conditional write on a full workspace is refused before the helper runs", async () => {
+    const { ws, files, room } = setup();
+    ws.files.set("a.md", Buffer.from("old"));
+    room.full = true;
+    expect(await refusal(files.write(conditional("a.md", "new", sha256("old"))))).toMatchObject({
+      code: "disk_full",
+    });
+    expect(ws.calls).toHaveLength(0);
+  });
+
+  it("filesMove renames inside the edit lock and answers the new path", async () => {
+    const { ws, files, log } = setup();
+    ws.dirs.add("notes");
+    ws.dirs.add("archive");
+    ws.files.set("notes/a.md", Buffer.from("a"));
+    expect(await files.move({ target, from: "notes", to: "archive/notes" })).toEqual({
+      path: "archive/notes",
+    });
+    expect(ws.calls.map((c) => c.cmd)).toEqual([[OCW_FILES, "mv", "notes", "archive/notes"]]);
+    expect(ws.files.get("archive/notes/a.md")?.toString()).toBe("a");
+    expect(log).toEqual(["lock", "run:mv", "unlock"]);
+  });
+
+  it("filesMove onto an existing path answers target_exists, and both entries keep their content", async () => {
+    const { ws, files } = setup();
+    ws.files.set("a.md", Buffer.from("a"));
+    ws.files.set("b.md", Buffer.from("b"));
+    expect(await refusal(files.move({ target, from: "a.md", to: "b.md" }))).toMatchObject({
+      code: "target_exists",
+      status: 409,
+    });
+    expect([ws.files.get("a.md")?.toString(), ws.files.get("b.md")?.toString()]).toEqual(["a", "b"]);
+  });
+
+  it("a move of a missing file answers not_found; a move out of the workspace answers invalid_path", async () => {
+    const { ws, files } = setup();
+    ws.files.set("a.md", Buffer.from("a"));
+    ws.escapes.add("link/out.md");
+    expect(await refusal(files.move({ target, from: "nope.md", to: "x.md" }))).toMatchObject({
+      code: "not_found",
+      status: 404,
+    });
+    expect(await refusal(files.move({ target, from: "a.md", to: "link/out.md" }))).toMatchObject({
+      code: "invalid_path",
+      status: 422,
+    });
+    expect(ws.files.has("a.md")).toBe(true);
+  });
+
+  it("an old helper's exit 2 answers update_pending for sha, move and a conditional write, never a 500", async () => {
+    const { ws, files } = setup();
+    ws.files.set("a.md", Buffer.from("a"));
+    ws.oldHelper = true;
+    for (const op of [
+      files.sha({ target, path: "a.md" }),
+      files.move({ target, from: "a.md", to: "b.md" }),
+      files.write(conditional("a.md", "b", sha256("a"))),
+    ]) {
+      expect(await refusal(op)).toMatchObject({ code: "update_pending", status: 503 });
+    }
+    // The commands every image knows keep working on the old helper.
+    expect(
+      await files.write({ target, path: "a.md", content: "c", encoding: "utf8", mode: "overwrite" }),
+    ).toEqual({ path: "a.md", size: 1 });
+  });
+
+  it("exit 2 of list keeps today's 500 docker_unavailable", async () => {
+    const ws = new MiniWorkspace();
+    ws.run = async () => ({ exitCode: 2, stdout: Buffer.alloc(0), overflow: false });
+    const { files } = setup(ws);
+    expect(await refusal(files.list({ target, path: "", hidden: true }))).toMatchObject({
+      code: "docker_unavailable",
+      status: 500,
+    });
+  });
+
+  it("upload and create keep exists for exit 5 (the move-only mapping does not leak)", async () => {
+    const { ws, files } = setup();
+    ws.files.set("a.bin", Buffer.from("a"));
+    expect(
+      await refusal(
+        files.upload({ target, path: "a.bin", data: Buffer.from("b").toString("base64"), overwrite: false }),
+      ),
+    ).toMatchObject({ code: "exists", status: 409 });
+    expect(
+      await refusal(files.write({ target, path: "a.bin", content: "b", encoding: "utf8", mode: "create" })),
+    ).toMatchObject({ code: "exists", status: 409 });
+  });
+
+  it("unconditional writes and uploads stay outside the edit lock", async () => {
+    const { files, log } = setup();
+    await files.write({ target, path: "a.md", content: "a", encoding: "utf8", mode: "overwrite" });
+    await files.upload({ target, path: "b.bin", data: "Yg==", overwrite: true });
+    expect(log).not.toContain("lock");
+  });
+});
+
+describe("files: the per-target edit lock and a sleeping sandbox (07.25-04, D-31, T-0725-04-T, T-0725-04-D)", () => {
+  const OTHER = { orgId: ORG, agentId: "0199f0a0-2222-7000-8000-00000000000c" };
+
+  function heldDocker() {
+    const docker = new FakeDocker();
+    const seen: ExecCall[] = [];
+    const releases: Array<() => void> = [];
+    let hold = false;
+    docker.onExec = async (call) => {
+      seen.push(call);
+      if (call.cmd[1] === "write" && hold) await new Promise<void>((resolve) => releases.push(resolve));
+      if (call.cmd[1] === "write") return { exitCode: 0, stdout: String(call.stdin.length) };
+      if (call.cmd[1] === "sha") return { exitCode: 0, stdout: sha256("x") };
+      if (call.cmd[1] === "mv") return { exitCode: 0, stdout: call.cmd[3] ?? "" };
+      return { exitCode: 0 };
+    };
+    return {
+      docker,
+      seen,
+      holdWrites: () => {
+        hold = true;
+      },
+      release: () => {
+        hold = false;
+        for (const r of releases.splice(0)) r();
+      },
+    };
+  }
+
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+  async function boot(d: ReturnType<typeof heldDocker>) {
+    const sandboxes = createSandboxes({ docker: d.docker, ns: NS, runtime: "auto", image: "sbx:test" });
+    sandboxes.setPolicy(testPolicy(ORG));
+    const files = createFiles({
+      sandboxes,
+      quota: { assertRoom: async () => 0, afterWrite: () => {}, afterChange: async () => {} },
+    });
+    return { sandboxes, files };
+  }
+
+  it("two conditional writes on one target run one after the other; a write on another bot does not wait", async () => {
+    const d = heldDocker();
+    const { sandboxes, files } = await boot(d);
+    await sandboxes.ensure(target);
+    await sandboxes.ensure(OTHER);
+    d.holdWrites();
+    const first = files.write({
+      target,
+      path: "a.md",
+      content: "1",
+      encoding: "utf8",
+      mode: "overwrite",
+      ifSha: sha256("x"),
+    });
+    await tick();
+    const second = files.write({
+      target,
+      path: "a.md",
+      content: "2",
+      encoding: "utf8",
+      mode: "overwrite",
+      ifSha: sha256("x"),
+    });
+    const elsewhere = files.move({ target: OTHER, from: "a.md", to: "b.md" });
+    await tick();
+    const writesOf = (agentId: string) =>
+      d.seen.filter(
+        (c) => c.cmd[1] === "write" && d.docker.container(nameFor("sbx", NS, agentId))?.Id === c.containerId,
+      );
+    expect(writesOf(AGENT)).toHaveLength(1);
+    expect(await elsewhere).toEqual({ path: "b.md" });
+    d.release();
+    await first;
+    await tick();
+    d.release();
+    await second;
+    const order = writesOf(AGENT).map((c) => c.stdin.toString());
+    expect(order).toEqual(["1", "2"]);
+  });
+
+  it("the ops never start the sbx: on a stopped sandbox they run in the network-none files helper", async () => {
+    const d = heldDocker();
+    const { sandboxes, files } = await boot(d);
+    await sandboxes.ensure(target);
+    await sandboxes.stop({ target, reason: "idle" });
+    const sbx = d.docker.container(nameFor("sbx", NS, AGENT));
+    const startsBefore = d.docker.calls.filter((c) => c.path.endsWith(`${sbx?.Id}/start`)).length;
+    expect(await files.sha({ target, path: "a.md" })).toEqual({ sha256: sha256("x") });
+    expect(await files.move({ target, from: "a.md", to: "b.md" })).toEqual({ path: "b.md" });
+    expect(
+      await files.write({
+        target,
+        path: "b.md",
+        content: "y",
+        encoding: "utf8",
+        mode: "overwrite",
+        ifSha: sha256("x"),
+      }),
+    ).toEqual({ path: "b.md", size: 1 });
+    const helper = d.docker.container(nameFor("files", NS, AGENT));
+    expect(d.seen.map((c) => [c.containerId, c.cmd[1]])).toEqual([
+      [helper?.Id, "sha"],
+      [helper?.Id, "mv"],
+      [helper?.Id, "write"],
+    ]);
+    expect(d.docker.container(nameFor("sbx", NS, AGENT))?.Running).toBe(false);
+    expect(d.docker.calls.filter((c) => c.path.endsWith(`${sbx?.Id}/start`))).toHaveLength(startsBefore);
   });
 });
 

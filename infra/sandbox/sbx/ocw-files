@@ -9,16 +9,24 @@
 #   ocw-files stat <rel>                             `d|f/size/mtime`
 #   ocw-files read <rel> <offset> <limit>            the file size and a newline, then at most <limit> bytes
 #   ocw-files cat <rel>                              the whole file
+#   ocw-files sha <rel>                              the sha256 of a regular file's bytes (64 lowercase hex)
 #   ocw-files write <rel> <create|overwrite|append>  content on stdin; prints the new size
+#   ocw-files write <rel> overwrite-if <sha>         content on stdin; replaces the file only when its current bytes
+#                                                    hash to <sha> (exit 9 otherwise, the file untouched); prints the
+#                                                    new size
+#   ocw-files mv <from> <to>                         renames or moves an entry, never over an existing one; prints the
+#                                                    new workspace-relative path
 #   ocw-files rm <rel> <recursive 0|1>               prints the number of entries removed
 #   ocw-files du                                     the workspace's apparent size in bytes
 #
 # <rel> is workspace-relative (sandboxd already refused `/`, `.`, `..`, NUL and `\`). Every path is resolved with
 # `realpath -m` under /workspace and refused when it lands outside, including through a symlink: exit 3. A file
-# operation follows a symlink only when its target is inside the workspace; `rm` removes the link itself.
+# operation follows a symlink only when its target is inside the workspace; `rm` and `mv` act on the link itself.
 #
-# Exit codes: 0 ok, 2 usage, 3 outside the workspace, 4 not found, 5 exists, 6 wrong kind (a folder where a file is
-# needed, a file in the way, not a regular file), 7 folder not empty, 8 failed (e.g. no space left).
+# Exit codes: 0 ok, 2 usage (also an older helper's answer to a command it does not know), 3 outside the workspace (or
+# a folder moved into itself), 4 not found, 5 exists, 6 wrong kind (a folder where a file is needed, a file in the way,
+# not a regular file), 7 folder not empty, 8 failed (e.g. no space left), 9 version mismatch: the file changed since it
+# was read.
 set -eu
 
 W=/workspace
@@ -42,6 +50,33 @@ resolve() {
     "$W" | "$W"/*) ;;
     *) exit 3 ;;
   esac
+}
+
+# split <rel>: resolves the parent of <rel> into P and keeps the last name literal in B, so a symlink is acted on itself
+# and never its target. A last name of `..` leaves the folder (exit 3); an empty or `.` one names the folder itself,
+# never an entry of it (exit 6).
+split() {
+  case "$1" in
+    */*)
+      resolve "${1%/*}"
+      B="${1##*/}"
+      ;;
+    *)
+      R="$W"
+      B="$1"
+      ;;
+  esac
+  P="$R"
+  case "$B" in
+    ..) exit 3 ;;
+    "" | .) exit 6 ;;
+  esac
+}
+
+# sha256 <abs>: sets H to the sha256 of the file's bytes, read on stdin so the file name never reaches the output.
+sha256() {
+  H="$(sha256sum <"$1")" || exit 8
+  H="${H%% *}"
 }
 
 # entries <dir> <hidden> <find predicates…>: the direct children of <dir>, dot entries only when <hidden> is 1.
@@ -112,10 +147,35 @@ case "$cmd" in
     cat -- "$R"
     ;;
 
+  sha)
+    [ "$#" -eq 1 ] || exit 2
+    resolve "$1"
+    [ -e "$R" ] || exit 4
+    [ -f "$R" ] || exit 6
+    sha256 "$R"
+    printf '%s' "$H"
+    ;;
+
   write)
-    [ "$#" -eq 2 ] || exit 2
+    case "$#" in
+      2) ;;
+      3)
+        # The conditional replace: `overwrite-if` and exactly 64 lowercase hex characters, nothing else.
+        [ "$2" = overwrite-if ] || exit 2
+        case "$3" in
+          *[!0-9a-f]*) exit 2 ;;
+        esac
+        [ "${#3}" -eq 64 ] || exit 2
+        ;;
+      *) exit 2 ;;
+    esac
     resolve "$1"
     [ "$R" != "$W" ] || exit 6
+    if [ "$#" -eq 3 ]; then
+      # A conditional replace needs the file it was read from: never creates one, nor its folders.
+      [ -e "$R" ] || exit 4
+      [ -f "$R" ] || exit 6
+    fi
     if [ -d "$R" ]; then exit 6; fi
     dir="${R%/*}"
     if [ -e "$dir" ] && [ ! -d "$dir" ]; then exit 6; fi
@@ -146,9 +206,62 @@ case "$cmd" in
           exit 6
         fi
         ;;
+      overwrite-if)
+        # The content goes to a fresh name first (as overwrite does); the version is compared right before the rename,
+        # so a stale version never replaces anything and leaves no temp file behind. sandboxd serialises people's
+        # calls per sandbox; only the bot's own shell could write between the two steps (ADR-0061).
+        tmp="$dir/.ocw-write-$$"
+        if ! (set -C && cat >"$tmp") 2>/dev/null; then
+          rm -f -- "$tmp"
+          exit 8
+        fi
+        if [ ! -f "$R" ]; then
+          rm -f -- "$tmp"
+          exit 4
+        fi
+        H="$(sha256sum <"$R")" || {
+          rm -f -- "$tmp"
+          exit 8
+        }
+        if [ "${H%% *}" != "$3" ]; then
+          rm -f -- "$tmp"
+          exit 9
+        fi
+        if ! mv -f -T -- "$tmp" "$R" 2>/dev/null; then
+          rm -f -- "$tmp"
+          exit 6
+        fi
+        ;;
       *) exit 2 ;;
     esac
     stat -c '%s' -- "$R"
+    ;;
+
+  mv)
+    [ "$#" -eq 2 ] || exit 2
+    split "$1"
+    [ -d "$P" ] || exit 4
+    FROM="$P/$B"
+    if [ ! -e "$FROM" ] && [ ! -L "$FROM" ]; then exit 4; fi
+    split "$2"
+    [ -e "$P" ] || exit 4
+    [ -d "$P" ] || exit 6
+    TO="$P/$B"
+    # A folder never moves into its own subtree (the target's parent is resolved, so a symlink back into it counts).
+    case "$TO" in
+      "$FROM"/*) exit 3 ;;
+    esac
+    if [ -e "$TO" ] || [ -L "$TO" ]; then exit 5; fi
+    # -n: the kernel's no-replace rename, so a target that appears in between is never overwritten; the source still
+    # being there afterwards means nothing moved.
+    mv -n -T -- "$FROM" "$TO" 2>/dev/null || true
+    if [ -e "$FROM" ] || [ -L "$FROM" ]; then
+      if [ -e "$TO" ] || [ -L "$TO" ]; then exit 5; fi
+      exit 8
+    fi
+    if [ ! -e "$TO" ] && [ ! -L "$TO" ]; then exit 8; fi
+    rel="${TO#"$W"}"
+    printf '%s' "${rel#/}"
     ;;
 
   rm)
