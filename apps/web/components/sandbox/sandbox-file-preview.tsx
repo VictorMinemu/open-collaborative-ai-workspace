@@ -1,38 +1,36 @@
 "use client";
 
-import type { SandboxFileEntry } from "@ocw/contracts";
-import {
-  ArrowLeft,
-  ChevronDown,
-  Download,
-  Ellipsis,
-  File,
-  FolderOpen,
-  RotateCcw,
-  Trash2,
-} from "lucide-react";
-import { type ReactNode, useEffect, useRef } from "react";
-import { formatBytes } from "@/components/chat/attachments/files";
+import { FILE_SENTENCES, type SandboxFileEntry } from "@ocw/contracts";
+import { useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft, ChevronDown, Download, FolderOpen, RotateCcw } from "lucide-react";
+import type { ReactNode } from "react";
 import { EmptyState } from "@/components/common/empty-state";
+import { AskAboutFile } from "@/components/files/ask-about-file";
+import { FileActionMenu } from "@/components/files/file-action-menu";
+import { FileViewer } from "@/components/files/file-viewer";
+import { useModule } from "@/components/shell/module-gate";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
-import { Tooltip } from "@/components/ui/tooltip";
-import { useSandboxImage, useSandboxPreview } from "@/lib/sandbox-queries";
-import { cn, relativeTime } from "@/lib/utils";
+import { useIsDesktop } from "@/hooks/use-media-query";
+import { usePersonalAgents } from "@/lib/agent-queries";
+import { askTarget, type FileHostContext } from "@/lib/file-actions";
+import { fileKeys } from "@/lib/file-query-keys";
+import type { FileLocator } from "@/lib/file-refs";
+import { useFileSource } from "@/lib/file-sources";
+import { sandboxKeys } from "@/lib/sandbox-queries";
+import { cn } from "@/lib/utils";
+import { type DeleteTarget, deleteTargetOf } from "./sandbox-dialogs";
 
 /**
- * A sandbox file's preview (07.8-15, UI-SPEC §3.1 "Preview", §3.2 file sheet; T-07.8-15-01). Text the server detected
- * as UTF-8 renders as one plain text node in a `<pre>` (Markdown, HTML and SVG show their source, never rendered); a
- * raster image comes from the API's bytes as a local object URL; anything else, or anything too large, offers Download.
- * A file the bot changed while it is open shows "This file changed. Reload" instead of swapping the content.
+ * A sandbox file opened on the bot page's Sandbox tab (07.8-15; 07.25 D-09, D-11, D-12, D-21, D-41; UI-SPEC § 3.3.4,
+ * R20). The pane and the phone sheet render the shared `FileViewer host="sandbox-tab"`: Markdown rendered, HTML only in
+ * the isolated frame, PDF in the viewer, text editable with the one conflict protocol by the people who may manage the
+ * sandbox (the source decides from `viewerCan.files`; the API decides every write again). The visible Download stays
+ * this tab's own button (`sandbox-download`); Delete is the shared menu's item, still `sandbox-delete` here, and opens
+ * the tab's own delete dialog. The Ask composer shows only for the viewer's own personal agent (`askTarget`).
+ * A file the bot changed while it is open shows the viewer's "This file changed." and Reload, never a silent swap.
  */
 
 export interface PreviewFile {
@@ -46,240 +44,240 @@ export function previewFileOf(entry: SandboxFileEntry): PreviewFile {
   return { path: entry.path, name: entry.name, size: entry.size ?? 0, modifiedAt: entry.modifiedAt };
 }
 
-const folderOfPath = (path: string) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
-
-function NoPreview({ text, onDownload }: { text: string; onDownload: () => void }) {
-  return (
-    <div className="grid justify-items-start gap-3 py-2">
-      <File aria-hidden className="size-6 text-muted-foreground" />
-      <p className="text-muted-foreground text-sm">{text}</p>
-      <Button variant="outline" size="sm" className="max-md:h-11" onClick={onDownload}>
-        <Download /> Download
-      </Button>
-    </div>
-  );
+/** The bot the sandbox belongs to, as the tab knows it (seeds the file's agent for a team bot). */
+export interface SandboxAgent {
+  id: string;
+  name: string;
+  enabled: boolean;
 }
 
-function ImagePreview({ agentId, path, name }: { agentId: string; path: string; name: string }) {
-  const { url, error } = useSandboxImage(agentId, path);
-  if (error) return <p className="text-muted-foreground text-sm">Couldn't open this file.</p>;
-  if (!url) return <Skeleton className="h-48 w-full rounded-lg motion-reduce:animate-none" />;
-  return (
-    <div className="flex justify-center rounded-lg bg-muted p-3">
-      {/* biome-ignore lint/performance/noImgElement: a local object URL of the API's bytes; next/image cannot load it */}
-      <img src={url} alt={name} className="max-h-[60vh] max-w-full object-contain" />
-    </div>
-  );
+/** Where the shared menu sits on this tab: inside the viewer of that file, never in a message or the dock's view. */
+export function sandboxFileContext(p: {
+  windows: boolean;
+  memoryOn: boolean;
+  hasPersonalAgent: boolean;
+}): FileHostContext {
+  return {
+    host: "sandbox-tab",
+    inViewer: true,
+    dockShowsIt: false,
+    windows: p.windows,
+    messageId: null,
+    memoryOn: p.memoryOn,
+    // Save to Files never applies to a sandbox file (its own reason comes first).
+    savedFull: false,
+    hasPersonalAgent: p.hasPersonalAgent,
+    openedFrom: null,
+  };
 }
 
-/** The preview body: the region a keyboard user scrolls (`role="region"`, focusable). */
-export function SandboxPreviewBody({
-  agentId,
-  file,
-  changed,
-  onReload,
+function DownloadButton({
+  downloading,
   onDownload,
+  className,
 }: {
-  agentId: string;
-  file: PreviewFile;
-  changed: boolean;
-  onReload: () => void;
+  downloading: boolean;
   onDownload: () => void;
+  className?: string;
 }) {
-  const q = useSandboxPreview(agentId, file.path);
-  let body: ReactNode;
-  if (q.isPending) {
-    body = (
-      <div aria-busy className="grid gap-2">
-        {["w-[70%]", "w-[55%]", "w-[80%]", "w-[40%]"].map((w) => (
-          <Skeleton key={w} className={cn("h-3.5 motion-reduce:animate-none", w)} />
-        ))}
+  return (
+    <Button
+      variant="outline"
+      size="sm"
+      onClick={onDownload}
+      disabled={downloading}
+      data-testid="sandbox-download"
+      className={className}
+    >
+      {downloading ? <Spinner /> : <Download />} Download
+    </Button>
+  );
+}
+
+/** Until the file's source answers: the header at once (name, back, Download), then the body's state. */
+function Placeholder({
+  name,
+  back,
+  download,
+  state,
+  onRetry,
+}: {
+  name: string;
+  back?: ReactNode;
+  download: ReactNode;
+  state: "loading" | "error" | "unavailable";
+  onRetry: () => void;
+}) {
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="flex h-12 shrink-0 items-center gap-2 border-b pr-2 pl-2 max-md:h-14 sm:pr-4 sm:pl-4">
+        {back}
+        <h2 className="min-w-0 flex-1 truncate font-semibold text-sm leading-5" title={name}>
+          {name}
+        </h2>
+        {download}
       </div>
-    );
-  } else if (q.isError) {
-    body = (
-      <div role="alert" className="grid justify-items-start gap-2 text-sm">
-        <p className="text-muted-foreground">Couldn't open this file.</p>
-        <Button variant="outline" size="sm" className="max-md:h-11" onClick={() => void q.refetch()}>
-          <RotateCcw /> Try again
-        </Button>
-      </div>
-    );
-  } else {
-    const p = q.data;
-    body =
-      p.kind === "text" ? (
-        <pre className="whitespace-pre-wrap break-all rounded-lg border bg-muted/40 px-4 py-3 font-mono text-xs leading-5 dark:bg-white/[0.03]">
-          {p.text}
-        </pre>
-      ) : p.kind === "image" ? (
-        <ImagePreview agentId={agentId} path={file.path} name={file.name} />
-      ) : p.kind === "too_large" ? (
-        <NoPreview
-          text={`This file is too large to preview (${formatBytes(p.size)}).`}
-          onDownload={onDownload}
-        />
+      {state === "loading" ? (
+        <div aria-busy className="grid gap-2 px-6 py-6">
+          {["w-[70%]", "w-[55%]", "w-[80%]", "w-[40%]", "w-[65%]", "w-[50%]"].map((w) => (
+            <Skeleton key={w} className={cn("h-3 motion-reduce:animate-none", w)} />
+          ))}
+        </div>
+      ) : state === "error" ? (
+        <div role="alert" className="grid justify-items-start gap-2 px-6 py-6 text-[13px]">
+          <p className="text-muted-foreground">Couldn't open this file.</p>
+          <Button variant="outline" size="sm" className="max-md:h-11" onClick={onRetry}>
+            <RotateCcw aria-hidden /> Try again
+          </Button>
+        </div>
       ) : (
-        <NoPreview text="No preview for this file type." onDownload={onDownload} />
-      );
-  }
+        <p role="status" className="px-6 py-6 text-[13px] text-muted-foreground">
+          {FILE_SENTENCES.file_not_found}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The viewer of one sandbox file with the tab's Download and the shared menu, inside the `sandbox-preview` region the
+ * tab's locators and keyboard users already know.
+ */
+function SandboxFileView({
+  agent,
+  file,
+  autoFocusName,
+  back,
+  download,
+  onDelete,
+}: {
+  agent: SandboxAgent;
+  file: PreviewFile;
+  autoFocusName: boolean;
+  back?: ReactNode;
+  /** The visible Download, in the viewer's header (pane) or nowhere (the sheet keeps it at the bottom). */
+  download: ReactNode;
+  onDelete: (target: DeleteTarget) => void;
+}) {
+  const qc = useQueryClient();
+  const locator: FileLocator = { root: "sandbox", agentId: agent.id, ref: file.path };
+  const { source, adapters, status } = useFileSource(locator, { agent });
+  const personal = usePersonalAgents();
+  const memoryOn = useModule("memory") !== "off";
+  const windows = useIsDesktop();
+  const ctx = sandboxFileContext({
+    windows,
+    memoryOn,
+    hasPersonalAgent: (personal.data?.bots.length ?? 0) > 0,
+  });
+
+  const retry = () => {
+    void qc.invalidateQueries({ queryKey: fileKeys.sandboxText(agent.id, file.path) });
+    void qc.invalidateQueries({ queryKey: sandboxKeys.status(agent.id) });
+  };
+
   return (
     <div
       role="region"
       aria-label={`Preview of ${file.name}`}
-      // biome-ignore lint/a11y/noNoninteractiveTabindex: the preview scrolls by keyboard (UI-SPEC Accessibility › Preview)
-      tabIndex={0}
       data-testid="sandbox-preview"
-      className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-4 py-4 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40 focus-visible:ring-inset sm:px-6"
+      className="flex min-h-0 min-w-0 flex-1 flex-col"
     >
-      {changed ? (
-        <p data-testid="sandbox-preview-changed" className="mb-3 text-sm">
-          <span className="text-muted-foreground">This file changed.</span>{" "}
-          <Button variant="link" size="sm" className="h-auto p-0 text-sm max-md:min-h-11" onClick={onReload}>
-            Reload
-          </Button>
-        </p>
-      ) : null}
-      {body}
+      {source ? (
+        <FileViewer
+          source={source}
+          adapters={adapters}
+          host="sandbox-tab"
+          back={back}
+          autoFocusName={autoFocusName}
+          menu={(trigger) => (
+            <>
+              {download}
+              <FileActionMenu
+                item={source.item}
+                ctx={ctx}
+                trigger={trigger}
+                handlers={{ delete: () => onDelete(deleteTargetOf(source.item)) }}
+                testIds={{ delete: "sandbox-delete" }}
+              />
+            </>
+          )}
+          ask={<AskAboutFile source={source} target={askTarget(source.item, ctx)} />}
+        />
+      ) : (
+        <Placeholder
+          name={file.name}
+          back={back}
+          download={download}
+          state={status === "ready" ? "loading" : status}
+          onRetry={retry}
+        />
+      )}
     </div>
-  );
-}
-
-function MetaLine({ file, withFolder = false }: { file: PreviewFile; withFolder?: boolean }) {
-  const folder = folderOfPath(file.path);
-  return (
-    <p className="truncate text-muted-foreground text-xs">
-      {withFolder && folder ? (
-        <>
-          <span className="font-mono">{folder}/</span> ·{" "}
-        </>
-      ) : null}
-      <span className="font-mono">{formatBytes(file.size)}</span> ·{" "}
-      <Tooltip content={new Date(file.modifiedAt).toLocaleString()}>
-        <span>
-          {withFolder ? "" : "modified "}
-          {relativeTime(file.modifiedAt)}
-        </span>
-      </Tooltip>
-    </p>
   );
 }
 
 /** Desktop pane (≥ 1024) and the in-place preview (768–1023, with "All files"). */
 export function SandboxFilePane({
-  agentId,
+  agent,
   file,
-  changed,
   focusHeading,
   downloading,
-  onReload,
   onDownload,
   onDelete,
   onBack,
 }: {
-  agentId: string;
+  agent: SandboxAgent;
   file: PreviewFile;
-  changed: boolean;
   /** Opened from the keyboard: the file name heading takes focus. */
   focusHeading: boolean;
   downloading: boolean;
-  onReload: () => void;
   onDownload: () => void;
-  onDelete: () => void;
+  onDelete: (target: DeleteTarget) => void;
   /** In place (768–1023): back to the tree. */
   onBack?: () => void;
 }) {
-  const heading = useRef<HTMLHeadingElement>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: focus once per opened file
-  useEffect(() => {
-    if (focusHeading) heading.current?.focus();
-  }, [file.path]);
-  const segments = file.path.split("/");
   return (
     <div data-testid="sandbox-file-pane" className="flex min-h-0 min-w-0 flex-1 flex-col">
-      {onBack ? (
-        <div className="border-b px-2">
-          <Button variant="ghost" className="h-11" onClick={onBack} data-testid="sandbox-all-files">
-            <ArrowLeft /> All files
-          </Button>
-        </div>
-      ) : null}
-      <div className="flex h-12 shrink-0 items-center gap-2 border-b px-4 sm:px-6">
-        <nav aria-label="Breadcrumb" className="min-w-0 flex-1">
-          <ol className="flex min-w-0 items-center gap-1 text-muted-foreground text-xs">
-            {segments.slice(0, -1).map((s, i) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: path segments repeat; the position is the identity
-              <li key={i} className="flex shrink-0 items-center gap-1 font-mono">
-                {s}
-                <span aria-hidden>›</span>
-              </li>
-            ))}
-            <li className="min-w-0">
-              <h2
-                ref={heading}
-                tabIndex={-1}
-                className="truncate font-mono font-semibold text-[15px] text-foreground leading-5 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
-              >
-                {file.name}
-              </h2>
-            </li>
-          </ol>
-        </nav>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={onDownload}
-          disabled={downloading}
-          data-testid="sandbox-download"
-          className="max-lg:h-11"
-        >
-          {downloading ? <Spinner /> : <Download />} Download
-        </Button>
-        <Tooltip content="Delete">
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            onClick={onDelete}
-            aria-label={`Delete ${file.name}`}
-            data-testid="sandbox-delete"
-            className="max-lg:size-11"
-          >
-            <Trash2 />
-          </Button>
-        </Tooltip>
-      </div>
-      <div className="flex h-10 shrink-0 items-center border-b px-4 sm:px-6">
-        <MetaLine file={file} />
-      </div>
-      <SandboxPreviewBody
-        agentId={agentId}
+      <SandboxFileView
+        agent={agent}
         file={file}
-        changed={changed}
-        onReload={onReload}
-        onDownload={onDownload}
+        autoFocusName={focusHeading}
+        back={
+          onBack ? (
+            <Button
+              variant="ghost"
+              className="h-11 shrink-0"
+              onClick={onBack}
+              data-testid="sandbox-all-files"
+            >
+              <ArrowLeft /> All files
+            </Button>
+          ) : undefined
+        }
+        download={
+          <DownloadButton downloading={downloading} onDownload={onDownload} className="max-lg:h-11" />
+        }
+        onDelete={onDelete}
       />
     </div>
   );
 }
 
-/** The phone file sheet (< 768, UI-SPEC §3.2): full height, actions at the bottom. */
+/** The phone file sheet (< 768, UI-SPEC §3.2): full height, the viewer, Download at the bottom. */
 export function SandboxFileSheet({
-  agentId,
+  agent,
   file,
-  changed,
   downloading,
-  onReload,
   onDownload,
   onDelete,
   onClose,
 }: {
-  agentId: string;
+  agent: SandboxAgent;
   file: PreviewFile | null;
-  changed: boolean;
   downloading: boolean;
-  onReload: () => void;
   onDownload: () => void;
-  onDelete: () => void;
+  onDelete: (target: DeleteTarget) => void;
   onClose: () => void;
 }) {
   return (
@@ -292,67 +290,28 @@ export function SandboxFileSheet({
       >
         {file ? (
           <>
-            <div className="flex h-14 shrink-0 items-center gap-1 border-b px-1">
-              <Button
-                variant="ghost"
-                size="icon"
-                className="size-11"
-                aria-label="Close file"
-                onClick={onClose}
-              >
-                <ChevronDown />
-              </Button>
-              <SheetTitle className="min-w-0 flex-1 truncate font-mono font-semibold text-[15px]">
-                {file.name}
-              </SheetTitle>
-              <DropdownMenu>
-                <DropdownMenuTrigger
-                  render={
-                    <Button variant="ghost" size="icon" className="size-11" aria-label="File actions" />
-                  }
-                >
-                  <Ellipsis />
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem className="min-h-11" onClick={onDownload}>
-                    <Download />
-                    Download
-                  </DropdownMenuItem>
-                  <DropdownMenuItem variant="destructive" className="min-h-11" onClick={onDelete}>
-                    <Trash2 />
-                    Delete…
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
-            <div className="shrink-0 px-4 pt-2">
-              <MetaLine file={file} withFolder />
-            </div>
-            <SandboxPreviewBody
-              agentId={agentId}
+            {/* The dialog's name; the viewer's own heading shows it. */}
+            <SheetTitle className="sr-only">{file.name}</SheetTitle>
+            <SandboxFileView
+              agent={agent}
               file={file}
-              changed={changed}
-              onReload={onReload}
-              onDownload={onDownload}
+              autoFocusName={false}
+              back={
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-11 shrink-0"
+                  aria-label="Close file"
+                  onClick={onClose}
+                >
+                  <ChevronDown />
+                </Button>
+              }
+              download={null}
+              onDelete={onDelete}
             />
             <div className="flex shrink-0 gap-2 border-t px-4 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))]">
-              <Button
-                variant="outline"
-                className="h-11 flex-1"
-                onClick={onDownload}
-                disabled={downloading}
-                data-testid="sandbox-download"
-              >
-                {downloading ? <Spinner /> : <Download />} Download
-              </Button>
-              <Button
-                variant="outline"
-                className="h-11 flex-1 text-destructive hover:text-destructive"
-                onClick={onDelete}
-                data-testid="sandbox-delete"
-              >
-                <Trash2 /> Delete
-              </Button>
+              <DownloadButton downloading={downloading} onDownload={onDownload} className="h-11 flex-1" />
             </div>
           </>
         ) : null}

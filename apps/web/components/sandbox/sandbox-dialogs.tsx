@@ -12,6 +12,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
+import type { FileItem } from "@/lib/file-actions";
 
 /**
  * The Sandbox tab's confirmations (07.8-15, UI-SPEC §3.4, §3.5): delete a file or a folder, stop and restart the
@@ -101,6 +102,14 @@ export interface DeleteTarget {
   folder: boolean;
   /** Files under a folder (counted before asking). */
   files?: number;
+}
+
+/**
+ * The delete target of a file the shared viewer shows (07.25-33, D-21): its menu's Delete opens this tab's own
+ * `DeleteDialog` (its copy and test ids), never the Files dialog. A viewer only ever shows files, never folders.
+ */
+export function deleteTargetOf(item: Pick<FileItem, "locator" | "name">): DeleteTarget {
+  return { path: item.locator.ref, name: item.name, folder: false };
 }
 
 export function DeleteDialog({

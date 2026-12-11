@@ -11,7 +11,12 @@ import type { FileLocator } from "@/lib/file-refs";
 import type { FileSource } from "@/lib/file-source";
 import { QuotaMeter, quotaTone } from "./quota-meter";
 import { deleteTargetOf } from "./sandbox-dialogs";
-import { type PreviewFile, SandboxFilePane, SandboxFileSheet, sandboxFileContext } from "./sandbox-file-preview";
+import {
+  type PreviewFile,
+  SandboxFilePane,
+  SandboxFileSheet,
+  sandboxFileContext,
+} from "./sandbox-file-preview";
 import { presentState, SandboxStatusCard } from "./sandbox-status-card";
 import { sandboxTabVisible } from "./sandbox-tab";
 import { checkFiles } from "./upload-dialog";
@@ -55,7 +60,11 @@ vi.mock("@/components/ui/sheet", async () => {
   return {
     Sheet: (p: P) => (p.open ? createElement("div", { "data-sheet-root": "" }, p.children) : null),
     SheetContent: ({ children, ...p }: P) =>
-      createElement("div", { role: "dialog", "data-testid": p["data-testid"], className: p.className }, children),
+      createElement(
+        "div",
+        { role: "dialog", "data-testid": p["data-testid"], className: p.className },
+        children,
+      ),
     SheetTitle: ({ children, className }: P) => createElement("h2", { className }, children),
   };
 });

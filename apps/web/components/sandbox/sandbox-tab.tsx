@@ -9,6 +9,7 @@ import type { TreeOpenVia } from "@/components/common/tree-row";
 import { Button } from "@/components/ui/button";
 import { useIsDesktop, useMediaQuery } from "@/hooks/use-media-query";
 import { errorMessage } from "@/lib/api";
+import { fileKeys } from "@/lib/file-query-keys";
 import {
   downloadSandboxFile,
   fetchSandboxFolder,
@@ -21,6 +22,7 @@ import {
   PickAFile,
   type PreviewFile,
   previewFileOf,
+  type SandboxAgent,
   SandboxFilePane,
   SandboxFileSheet,
 } from "./sandbox-file-preview";
@@ -33,6 +35,7 @@ import { UploadDialog } from "./upload-dialog";
  * 1024 px the tree (320) sits next to the preview; from 768 a file opens in place of the tree ("All files" goes back);
  * on phones it opens a full-height sheet. Upload, download, delete, stop and restart run through the API's people's
  * routes; the tab exists only for people the API lets manage this bot's sandbox (the page decides from the status).
+ * An open file shows in the shared viewer with the shared menu (07.25-33, UI-SPEC § 3.3.4).
  */
 
 const SPLIT_QUERY = "(min-width: 1024px)";
@@ -131,6 +134,7 @@ function TabFrame({ children }: { children: React.ReactNode }) {
 function LoadedSandboxTab({ agent, status }: { agent: Agent; status: SandboxStatusView }) {
   const bot = agent.name;
   const agentId = agent.id;
+  const fileAgent: SandboxAgent = { id: agentId, name: bot, enabled: agent.status !== "disabled" };
   const qc = useQueryClient();
   const split = useMediaQuery(SPLIT_QUERY, true);
   const desktop = useIsDesktop();
@@ -141,8 +145,6 @@ function LoadedSandboxTab({ agent, status }: { agent: Agent; status: SandboxStat
   const [openedVia, setOpenedVia] = useState<TreeOpenVia>("pointer");
   /** Phones: the file sheet; closing it keeps the file selected in the tree (its ⋯ stays at hand). */
   const [sheetOpen, setSheetOpen] = useState(false);
-  /** A newer version the bot wrote while the file is open (from the 10 s refresh). */
-  const [newer, setNewer] = useState<PreviewFile | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [deleting, setDeleting] = useState<DeleteTarget | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -160,22 +162,21 @@ function LoadedSandboxTab({ agent, status }: { agent: Agent; status: SandboxStat
 
   const open = (entry: SandboxFileEntry, via: TreeOpenVia) => {
     setOpenedVia(via);
-    setNewer(null);
     setSelected(previewFileOf(entry));
     setSheetOpen(true);
   };
 
+  /**
+   * The bot wrote a newer version of the open file (the 10 s refresh): the file's source reads its version again, and
+   * the viewer shows "This file changed." with Reload instead of swapping the text.
+   */
   const onEntries = (entries: readonly SandboxFileEntry[]) => {
     const current = selectedRef.current;
     if (!current) return;
     const entry = entries.find((e) => e.path === current.path && e.kind === "file");
-    if (entry && entry.modifiedAt !== current.modifiedAt) setNewer(previewFileOf(entry));
-  };
-
-  const reload = () => {
-    if (newer) setSelected(newer);
-    setNewer(null);
-    if (selected) void qc.invalidateQueries({ queryKey: sandboxKeys.content(agentId, selected.path) });
+    if (!entry || entry.modifiedAt === current.modifiedAt) return;
+    setSelected(previewFileOf(entry));
+    void qc.invalidateQueries({ queryKey: fileKeys.sandboxText(agentId, entry.path) });
   };
 
   const download = (path: string, name: string) => {
@@ -185,14 +186,15 @@ function LoadedSandboxTab({ agent, status }: { agent: Agent; status: SandboxStat
       .finally(() => setDownloading(false));
   };
 
-  const askDelete = (entry: { path: string; name: string; kind: "file" | "dir" }) => {
+  /** The tab's one delete question: a file at once, a folder after counting what it holds. */
+  const askDelete = (target: DeleteTarget) => {
     setDeleteError(null);
-    if (entry.kind === "file") {
-      setDeleting({ path: entry.path, name: entry.name, folder: false });
+    if (!target.folder) {
+      setDeleting({ path: target.path, name: target.name, folder: false });
       return;
     }
-    countFiles(qc, agentId, entry.path).then(
-      (files) => setDeleting({ path: entry.path, name: entry.name, folder: true, files }),
+    countFiles(qc, agentId, target.path).then(
+      (files) => setDeleting({ path: target.path, name: target.name, folder: true, files }),
       (err) => toast.error(errorMessage(err)),
     );
   };
@@ -309,7 +311,7 @@ function LoadedSandboxTab({ agent, status }: { agent: Agent; status: SandboxStat
                 onOpen={open}
                 onEntries={onEntries}
                 onDownload={(e) => download(e.path, e.name)}
-                onDelete={askDelete}
+                onDelete={(e) => askDelete({ path: e.path, name: e.name, folder: e.kind === "dir" })}
                 onUploadHere={(folder) => openUpload(folder)}
                 onDropFiles={(folder, files) => openUpload(folder, files)}
                 onEmptyChange={setEmpty}
@@ -321,14 +323,12 @@ function LoadedSandboxTab({ agent, status }: { agent: Agent; status: SandboxStat
           selected ? (
             <SandboxFilePane
               key={selected.path}
-              agentId={agentId}
+              agent={fileAgent}
               file={selected}
-              changed={newer !== null}
               focusHeading={openedVia === "keyboard"}
               downloading={downloading}
-              onReload={reload}
               onDownload={() => download(selected.path, selected.name)}
-              onDelete={() => askDelete({ path: selected.path, name: selected.name, kind: "file" })}
+              onDelete={askDelete}
             />
           ) : (
             <div className="flex min-w-0 flex-1 items-center justify-center">
@@ -338,14 +338,12 @@ function LoadedSandboxTab({ agent, status }: { agent: Agent; status: SandboxStat
         ) : inPlace && selected ? (
           <SandboxFilePane
             key={selected.path}
-            agentId={agentId}
+            agent={fileAgent}
             file={selected}
-            changed={newer !== null}
             focusHeading
             downloading={downloading}
-            onReload={reload}
             onDownload={() => download(selected.path, selected.name)}
-            onDelete={() => askDelete({ path: selected.path, name: selected.name, kind: "file" })}
+            onDelete={askDelete}
             onBack={() => {
               const path = selected.path;
               setSelected(null);
@@ -357,13 +355,11 @@ function LoadedSandboxTab({ agent, status }: { agent: Agent; status: SandboxStat
 
       {!desktop ? (
         <SandboxFileSheet
-          agentId={agentId}
+          agent={fileAgent}
           file={sheetOpen ? selected : null}
-          changed={newer !== null}
           downloading={downloading}
-          onReload={reload}
           onDownload={() => selected && download(selected.path, selected.name)}
-          onDelete={() => selected && askDelete({ path: selected.path, name: selected.name, kind: "file" })}
+          onDelete={askDelete}
           onClose={() => setSheetOpen(false)}
         />
       ) : null}
