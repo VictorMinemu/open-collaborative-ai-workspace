@@ -28,6 +28,12 @@ export const NoticeKind = z.enum([
   "system.agent_chat_opened",
   "digest.daily",
   "follow_up.due",
+  // Phase 07.26 (UI-SPEC § 7.6): appended, so every earlier position stays.
+  "onboarding.paused",
+  "connector.proposed",
+  "connector.approved",
+  "connector.rejected",
+  "connector.expired",
 ]);
 export type NoticeKind = z.infer<typeof NoticeKind>;
 
@@ -35,7 +41,10 @@ export interface NoticeKindTraits {
   readonly source: NoticeSource;
   /** Whether the person may mute it (D-07): reminders, security system kinds and the daily summary may not. */
   readonly mutable: boolean;
-  /** Whether a daily digest swallows it (D-08): non-digestible kinds always arrive live. */
+  /**
+   * Whether a daily digest swallows it (D-08): non-digestible kinds always arrive live. A digestible kind is always
+   * mutable; a mutable kind may still arrive live (07.26: a connector decision).
+   */
   readonly digestible: boolean;
   /** The kind's name in the mute menu and the notice settings sheet. */
   readonly label: string;
@@ -85,6 +94,12 @@ export const NOTICE_KINDS = {
   },
   "digest.daily": { source: "system", mutable: false, digestible: false, label: "Daily summary" },
   "follow_up.due": { source: "follow_up", mutable: false, digestible: false, label: "Follow-ups" },
+  // Phase 07.26 (UI-SPEC § 7.6, D-03, D-28).
+  "onboarding.paused": { source: "system", mutable: true, digestible: true, label: "Interview reminders" },
+  "connector.proposed": { source: "system", mutable: true, digestible: true, label: "Connector proposals" },
+  "connector.approved": { source: "system", mutable: true, digestible: false, label: "Connector decisions" },
+  "connector.rejected": { source: "system", mutable: true, digestible: false, label: "Connector decisions" },
+  "connector.expired": { source: "system", mutable: true, digestible: true, label: "Connector decisions" },
 } as const satisfies Readonly<Record<NoticeKind, NoticeKindTraits>>;
 
 /** A kind the person may mute, derived from `NOTICE_KINDS` (never typed by hand). */
@@ -120,13 +135,18 @@ export type NoticeState = z.infer<typeof NoticeState>;
 export const NoticeTab = z.enum(["open", "snoozed", "done"]);
 export type NoticeTab = z.infer<typeof NoticeTab>;
 
-/** Where a notice leads, by stable ids only; the web derives the route (outline § 3.4). */
+/**
+ * Where a notice leads, by stable ids only; the web derives the route (outline § 3.4). 07.26 (D-28): a connector
+ * proposal (the admins' review, or the proposer's list) and a registered MCP server, never its URL or host.
+ */
 export const NoticeLink = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("conversation"), conversationId: Id }),
   z.strictObject({ kind: z.literal("message"), conversationId: Id, messageId: Id }),
   z.strictObject({ kind: z.literal("automation"), automationId: Id }),
   z.strictObject({ kind: z.literal("scheduled"), automationId: Id, agentId: Id }),
   z.strictObject({ kind: z.literal("account_pool") }),
+  z.strictObject({ kind: z.literal("connector_proposal"), proposalId: Id }),
+  z.strictObject({ kind: z.literal("connector"), serverId: Id }),
 ]);
 export type NoticeLink = z.infer<typeof NoticeLink>;
 
@@ -307,13 +327,17 @@ export interface NoticeTitleNames {
   title?: string;
   /** A reminder's name. */
   name?: string;
+  /** A person's display name (07.26: who proposed a connector). */
+  person?: string;
+  /** A connector's host name, never a URL or a path (07.26). */
+  host?: string;
   account?: PoolProvider;
   days?: number;
   count?: number;
   missed?: boolean;
 }
 
-type TitleTextKey = "agent" | "automation" | "goal" | "title" | "name";
+type TitleTextKey = "agent" | "automation" | "goal" | "title" | "name" | "person" | "host";
 type TitleParts = Readonly<Record<TitleTextKey, string | null>>;
 
 interface TitleSentence {
@@ -385,6 +409,28 @@ const NOTICE_TITLES: Readonly<Record<ComposableNoticeKind, TitleSentence>> = {
         : `Daily summary: ${count} ${count === 1 ? "notice" : "notices"}`;
     },
   },
+  // Phase 07.26 (UI-SPEC § 7.6).
+  "onboarding.paused": {
+    uses: ["agent"],
+    compose: (p) => `Your interview with ${p.agent ?? "your agent"} is paused`,
+  },
+  "connector.proposed": {
+    uses: ["person", "host"],
+    // Without a host the sentence stops at "a connector" rather than repeating it.
+    compose: (p) => `${p.person ?? "Someone"} proposed a connector${p.host === null ? "" : `: ${p.host}`}`,
+  },
+  "connector.approved": {
+    uses: ["host"],
+    compose: (p) => `${p.host ?? "A connector"} was added. You can connect it now.`,
+  },
+  "connector.rejected": {
+    uses: ["host"],
+    compose: (p) => `Your proposal for ${p.host ?? "a connector"} wasn't approved`,
+  },
+  "connector.expired": {
+    uses: ["host"],
+    compose: (p) => `Your proposal for ${p.host ?? "a connector"} expired without a decision`,
+  },
 };
 
 /** Markdown and HTML control characters: a name never carries markup into a title. */
@@ -429,6 +475,8 @@ export function composeNoticeTitle(kind: ComposableNoticeKind, names: NoticeTitl
     goal: cleanName(names.goal),
     title: cleanName(names.title),
     name: cleanName(names.name),
+    person: cleanName(names.person),
+    host: cleanName(names.host),
   };
   const max = NOTICE_LIMITS.titleMax;
   const shown = sentence.uses.filter((key) => parts[key] !== null);

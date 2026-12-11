@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { Id } from "./common";
 
 /**
  * Realtime envelope for `GET /ws` (browser, cookie auth) — research Pattern 5.
@@ -258,6 +259,16 @@ export const EventTypes = {
   savedFileUpdated: "saved_file.updated",
   /** Durable on `user:<owner>`: a Saved file was deleted (SavedFileEvent). */
   savedFileDeleted: "saved_file.deleted",
+  // 07.26: owner streams only, ids only (never a name, host, note or content).
+  /** Durable on `user:<owner>`: an agent's onboarding interview changed (OnboardingUpdatedEvent). */
+  onboardingUpdated: "onboarding.updated",
+  /** Durable on `user:<owner>`: an assistant import changed status (AssistantImportUpdatedEvent). */
+  assistantImportUpdated: "assistant_import.updated",
+  /**
+   * Durable on `user:<proposer>` and on each `mcp.manage` holder's `user:` stream: a connector proposal changed
+   * (ConnectorProposalUpdatedEvent).
+   */
+  connectorProposalUpdated: "connector_proposal.updated",
 } as const;
 
 export const MemberUpdatedPayload = z.object({ userId: z.uuid(), changed: z.array(z.string()) });
@@ -268,6 +279,13 @@ export type UnitsUpdatedPayload = z.infer<typeof UnitsUpdatedPayload>;
 
 export const PermissionRulesUpdatedPayload = z.object({ ruleId: z.uuid(), action: z.string() });
 export type PermissionRulesUpdatedPayload = z.infer<typeof PermissionRulesUpdatedPayload>;
+
+/**
+ * `EventTypes.connectorProposalUpdated` (07.26, D-27, D-28): the proposal's id only; the proposer and the admins
+ * refetch it through their own lens (D-58). Payload lives here because `connectors.ts` belongs to the connector plans.
+ */
+export const ConnectorProposalUpdatedEvent = z.strictObject({ proposalId: Id });
+export type ConnectorProposalUpdatedEvent = z.infer<typeof ConnectorProposalUpdatedEvent>;
 
 /** Well-known ephemeral event types. */
 export const EphemeralTypes = {

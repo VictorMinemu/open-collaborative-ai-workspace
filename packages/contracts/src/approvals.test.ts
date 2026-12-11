@@ -119,6 +119,19 @@ describe("approval contract (MEM-06, D-05, D-08)", () => {
     for (const k of KNOWN_APPROVAL_KINDS) expect(ApprovalKindId.safeParse(k).success, k).toBe(true);
   });
 
+  it("KNOWN_APPROVAL_KINDS includes memory.profile and connector.add", () => {
+    // Appended after the existing three (append-only, 07.26 D-06, D-28).
+    expect(KNOWN_APPROVAL_KINDS).toEqual([
+      "memory.write",
+      "tool.call",
+      "work_zone.start",
+      "memory.profile",
+      "connector.add",
+    ]);
+    expect(ApprovalKindId.safeParse("memory.profile").success).toBe(true);
+    expect(ApprovalKindId.safeParse("connector.add").success).toBe(true);
+  });
+
   it("a detail carries a memory-proposal view or the generic fields view; unknown views fail", () => {
     const memory = { ...summary, view: { type: "memory_proposal", proposal } };
     expect(ApprovalDetail.parse(memory)).toEqual(memory);
