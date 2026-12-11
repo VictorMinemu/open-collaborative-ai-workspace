@@ -28,10 +28,15 @@ import {
 } from "../../testing-workzone";
 import { turnPolicy } from "../bot-capabilities";
 import { createPermissionService } from "../organization";
+import { systemSkills } from "../skills";
 import { loadBotProfile, profileStatus, workZoneOfferFor } from "../work-session";
 import { consultTargets } from "./agent-message";
 import { conversationAudience } from "./memory-files";
 import { buildMentionEvents } from "./mentions";
+
+/** The listed system skills as `buildMentionEvents` passes them to `turnPolicy` (07.26-27, D-22). */
+const listedSkills = async () =>
+  (await systemSkills()).listed().map(({ name, description }) => ({ name, description }));
 
 /**
  * Phase 07.16-11 (D-05, D-21, PD-17; BWZ-02, BWZ-06): which turns are offered the `ocw_work_session_*` tools and
@@ -495,6 +500,8 @@ describe("BWZ-06: a bot without a profile gets the turn it got before the phase"
             attachments: [],
             // 07.17.1.1.2 (PD-07): the delivery's task offer for a person's mention in a thread without a task.
             task: { offer: "start", task: null, taskId: null },
+            // 07.26-27 (D-22): the listing `buildMentionEvents` passes on every delivery.
+            skills: await listedSkills(),
           },
           {
             audience: null,

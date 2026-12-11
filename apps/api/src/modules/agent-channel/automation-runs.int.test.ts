@@ -28,11 +28,16 @@ import { startTestStorage, type TestStorage } from "../../testing-storage";
 import { turnPolicy } from "../bot-capabilities";
 import { ensureAgentDm, updatePlatformCard } from "../chat";
 import { createPermissionService, type PermissionService } from "../organization";
+import { systemSkills } from "../skills";
 import { consultTargets } from "./agent-message";
 import { type DeliverAutomationRunResult, deliverAutomationRun } from "./automation-runs";
 import { updatePlatformCardNotified } from "./card-followers";
 import { conversationAudience } from "./memory-files";
 import { buildMentionEvents } from "./mentions";
+
+/** The listed system skills as `buildMentionEvents` passes them to `turnPolicy` (07.26-27, D-22). */
+const listedSkills = async () =>
+  (await systemSkills()).listed().map(({ name, description }) => ({ name, description }));
 
 /**
  * 07.6-06 (AUTO-01, AUTO-02; D-02, D-03, D-07, D-08, D-12; P-03, P-08, P-11, P-12, P-22): the proactive-delivery
@@ -1041,6 +1046,8 @@ describe("07.17-11: a fan-out run turn offers ocw_conversation_open with its cap
           consultTargets: targets,
           attachments: [],
           workZone: null,
+          // 07.26-27 (D-22): the listing `buildMentionEvents` passes on every delivery.
+          skills: await listedSkills(),
         },
         {
           audience: null,
