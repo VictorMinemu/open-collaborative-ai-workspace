@@ -53,6 +53,12 @@ import {
 import { applyBody, importKeys, useApplyImport, useDiscardImport } from "@/lib/import-queries";
 import { cn } from "@/lib/utils";
 
+/**
+ * A preview checkbox's hit area: the native box stays 16/20 px, its label is 44 × 44 on phones (touch targets below
+ * 1024) and gives the 24 px back through negative margins, so rows keep their layout.
+ */
+const CHECK_TARGET = "flex shrink-0 cursor-pointer items-center justify-center max-lg:-m-3 max-lg:size-11";
+
 const GROUP_ICON: Readonly<Record<ImportItemGroup, LucideIcon>> = {
   memory: NotebookText,
   instructions: ListChecks,
@@ -320,16 +326,18 @@ export function PreviewGroup({
       className="rounded-xl border bg-card"
     >
       <div className="flex min-h-11 items-center gap-2.5 px-3">
-        <input
-          ref={checkbox}
-          type="checkbox"
-          checked={state === "all"}
-          aria-checked={state === "mixed" ? "mixed" : state === "all"}
-          aria-label={IMPORT_SENTENCES.bringOverAll(meta.label)}
-          disabled={disabled}
-          onChange={() => onToggle(ids, state !== "all")}
-          className="size-4 shrink-0 accent-primary max-lg:size-5"
-        />
+        <label className={CHECK_TARGET}>
+          <input
+            ref={checkbox}
+            type="checkbox"
+            checked={state === "all"}
+            aria-checked={state === "mixed" ? "mixed" : state === "all"}
+            aria-label={IMPORT_SENTENCES.bringOverAll(meta.label)}
+            disabled={disabled}
+            onChange={() => onToggle(ids, state !== "all")}
+            className="size-4 shrink-0 accent-primary max-lg:size-5"
+          />
+        </label>
         <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
         <h3 id={headingId} className="min-w-0 flex-1 truncate font-semibold text-sm">
           {meta.label}
@@ -394,14 +402,16 @@ export function PreviewItem({
       className="grid min-h-11 gap-2 px-3 py-2"
     >
       <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
-        <input
-          type="checkbox"
-          checked={checked}
-          disabled={disabled}
-          aria-label={IMPORT_SENTENCES.bringOverItem(item.title)}
-          onChange={(e) => onToggle(e.currentTarget.checked)}
-          className="size-4 shrink-0 accent-primary max-lg:size-5"
-        />
+        <label className={CHECK_TARGET}>
+          <input
+            type="checkbox"
+            checked={checked}
+            disabled={disabled}
+            aria-label={IMPORT_SENTENCES.bringOverItem(item.title)}
+            onChange={(e) => onToggle(e.currentTarget.checked)}
+            className="size-4 shrink-0 accent-primary max-lg:size-5"
+          />
+        </label>
         <span className="block min-w-0 flex-1 truncate font-medium text-[13px]" title={item.title}>
           <UntrustedText text={item.title} className="whitespace-nowrap" />
         </span>

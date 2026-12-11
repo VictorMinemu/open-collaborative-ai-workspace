@@ -751,6 +751,26 @@ describe("preview (§ 4.8, D-17, U-9, U-10)", () => {
     expect(shut).not.toContain('data-testid="import-item"');
   });
 
+  it("every group and item checkbox sits in a 44 px label on phones (touch targets below 1024)", () => {
+    const two = [item(1), item(2)];
+    const html = renderToStaticMarkup(
+      <PreviewGroup
+        group="memory"
+        items={two}
+        selection={new Set(["item-1"])}
+        disabled={false}
+        onToggle={() => {}}
+      />,
+    );
+    const boxes = [...html.matchAll(/<label class="([^"]*)"><input type="checkbox"/g)].map((m) => m[1] ?? "");
+    expect(boxes).toHaveLength(3);
+    for (const cls of boxes) {
+      expect(cls).toContain("max-lg:size-11");
+      expect(cls).toContain("max-lg:-m-3");
+    }
+    expect(count(html, 'type="checkbox"')).toBe(3);
+  });
+
   it("a group partly chosen reads mixed", () => {
     const two = [item(1), item(2)];
     const html = renderToStaticMarkup(
