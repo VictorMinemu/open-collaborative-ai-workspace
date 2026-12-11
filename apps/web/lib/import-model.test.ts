@@ -33,7 +33,12 @@ import {
 const MiB = 1024 * 1024;
 const HASH = "a".repeat(64);
 
-function item(id: string, group: ImportItem["group"], bytes = 1024, over: Partial<ImportItem> = {}): ImportItem {
+function item(
+  id: string,
+  group: ImportItem["group"],
+  bytes = 1024,
+  over: Partial<ImportItem> = {},
+): ImportItem {
   return { id, group, title: `Item ${id}`, bytes, flag: null, text: `text ${id}`, ...over };
 }
 
@@ -170,11 +175,17 @@ describe("checkImportFile and pasteMeter", () => {
       ok: false,
       code: "too_large",
     });
-    expect(checkImportFile({ name: "export.zip", size: 64 * MiB }, 64 * MiB)).toEqual({ ok: true, kind: "archive" });
+    expect(checkImportFile({ name: "export.zip", size: 64 * MiB }, 64 * MiB)).toEqual({
+      ok: true,
+      kind: "archive",
+    });
   });
 
   it("accepts ZIP, JSON, Markdown and text, case-insensitive; refuses the rest", () => {
-    expect(checkImportFile({ name: "Export.ZIP", size: 10 }, 64 * MiB)).toEqual({ ok: true, kind: "archive" });
+    expect(checkImportFile({ name: "Export.ZIP", size: 10 }, 64 * MiB)).toEqual({
+      ok: true,
+      kind: "archive",
+    });
     expect(checkImportFile({ name: "conversations.json", size: 10 }, 64 * MiB)).toEqual({
       ok: true,
       kind: "archive",
@@ -185,7 +196,10 @@ describe("checkImportFile and pasteMeter", () => {
       ok: false,
       code: "unknown_archive",
     });
-    expect(checkImportFile({ name: "zip", size: 10 }, 64 * MiB)).toEqual({ ok: false, code: "unknown_archive" });
+    expect(checkImportFile({ name: "zip", size: 10 }, 64 * MiB)).toEqual({
+      ok: false,
+      code: "unknown_archive",
+    });
   });
 
   it("text files are pastes: 256 KB at most, and they work without storage", () => {
@@ -261,12 +275,17 @@ describe("cut lines, counts, the folder and the routine prefill", () => {
     expect(
       routinePrefill({ name: "Morning", cron: "0 8 * * *", scheduleText: "every day", instructions: "x" }),
     ).toEqual({ name: "Morning", cron: "0 8 * * *", instructions: "x" });
-    expect(routinePrefill({ name: "Morning", scheduleText: "every weekday at 8:00", instructions: "x" })).toEqual({
+    expect(
+      routinePrefill({ name: "Morning", scheduleText: "every weekday at 8:00", instructions: "x" }),
+    ).toEqual({
       name: "Morning",
       scheduleText: "every weekday at 8:00",
       instructions: "x",
     });
-    expect(routinePrefill({ name: "Morning", instructions: "x" })).toEqual({ name: "Morning", instructions: "x" });
+    expect(routinePrefill({ name: "Morning", instructions: "x" })).toEqual({
+      name: "Morning",
+      instructions: "x",
+    });
   });
 
   it("labels: sources and groups", () => {
