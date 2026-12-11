@@ -20,6 +20,7 @@ import {
   utf8Bytes,
 } from "@/lib/memory-edit";
 import { memoryKeys, useUpdateMemoryFile } from "@/lib/memory-queries";
+import { refKey } from "@/lib/text-file-adapter";
 import { goToLine, setSecretLines, useCodeMirror } from "@/lib/use-codemirror";
 import { cn } from "@/lib/utils";
 import { MemoryDiff } from "./memory-diff";
@@ -74,6 +75,7 @@ export function MemoryEditor({ file, compact, actionsSlot, onSaved, onLeave }: M
     const current = useMemoryDraft.getState().draft;
     if (current?.fileId === file.id) return;
     start({
+      key: refKey({ root: "memory", ref: file.id }),
       scopeId: file.scopeId,
       path: file.path,
       fileId: file.id,

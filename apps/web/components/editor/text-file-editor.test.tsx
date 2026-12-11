@@ -189,7 +189,7 @@ describe("secrets: warn elsewhere, refuse in memory", () => {
     );
     expect(html).toContain("bg-red-50");
     expect(html).not.toContain("bg-amber-50");
-    expect(html).toContain("Secrets can't be saved here. Remove it and save again.");
+    expect(html).toContain("Secrets can&#x27;t be saved here. Remove it and save again.");
     expect(html).not.toContain("file-save-anyway");
     expect(html).not.toContain("Save anyway");
 

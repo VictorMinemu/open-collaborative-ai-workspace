@@ -17,16 +17,19 @@ import {
   EditorView,
   highlightActiveLine,
   keymap,
+  lineNumbers,
   ViewPlugin,
   type ViewUpdate,
 } from "@codemirror/view";
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 
 /**
- * A plain CodeMirror 6 Markdown editor for memory files (Phase 07.2, 07.2-12, D-03, UI-SPEC "Desktop Edit mode"): no
+ * A plain CodeMirror 6 editor for text files (Phase 07.2, 07.2-12, D-03, UI-SPEC "Desktop Edit mode"; 07.25 D-08): no
  * wrapper library. History, the default and history keymaps (neither binds Tab, so keyboard users can always leave),
- * Markdown, line wrapping, Mod-S to save, and a theme built only from the app's CSS variables so one theme serves
- * light and dark. Only imported by lazy components (`memory-editor`, `memory-diff`): reading never loads it.
+ * line wrapping, Mod-S to save, and a theme built only from the app's CSS variables so one theme serves light and dark.
+ * `language: "markdown"` (the default, memory's editor) adds Markdown and its highlighting; `"plain"` (code and text
+ * files) shows line numbers in a 13/20 mono face instead. Only imported by lazy components (`text-file-editor`,
+ * `memory-diff`): reading never loads it.
  */
 
 /**
@@ -188,12 +191,23 @@ export function goToLine(view: EditorView, line: number): void {
   view.focus();
 }
 
+/** Code and text files: 13/20 text (the host sets `font-mono`) and a muted line-number gutter (UI-SPEC § 4.1). */
+const plainTheme: Extension = EditorView.theme({
+  "&": { fontSize: "13px" },
+  ".cm-scroller": { lineHeight: "20px" },
+  ".cm-gutters": { backgroundColor: "transparent", border: "none", color: "var(--muted-foreground)" },
+  ".cm-lineNumbers .cm-gutterElement": { padding: "0 4px 0 12px" },
+  ".cm-activeLineGutter": { backgroundColor: "transparent", color: "var(--foreground)" },
+});
+
 // ---------------------------------------------------------------- hook
 
 export interface UseCodeMirrorOptions {
   doc: string;
   /** The editor's accessible name ("Markdown source of clients/acme.md"). */
   label: string;
+  /** Read at mount: "markdown" (default) highlights Markdown; "plain" shows line numbers. */
+  language?: "markdown" | "plain";
   readOnly?: boolean;
   onChange?: (doc: string) => void;
   onSave?: () => void;
@@ -217,6 +231,8 @@ export function useCodeMirror(
     const host = parent.current;
     if (!host) return;
     const ro = latest.current.readOnly === true;
+    const language: Extension[] =
+      latest.current.language === "plain" ? [lineNumbers()] : [markdown(), markdownHighlight];
     const v = new EditorView({
       parent: host,
       state: EditorState.create({
@@ -235,11 +251,11 @@ export function useCodeMirror(
             ...defaultKeymap,
             ...historyKeymap,
           ]),
-          markdown(),
-          markdownHighlight,
+          ...language,
           EditorView.lineWrapping,
           highlightActiveLine(),
           memoryTheme,
+          ...(latest.current.language === "plain" ? [plainTheme] : []),
           secretLines,
           readOnly.current.of([EditorState.readOnly.of(ro), EditorView.editable.of(!ro)]),
           EditorView.contentAttributes.of({ "aria-label": latest.current.label, "aria-multiline": "true" }),
