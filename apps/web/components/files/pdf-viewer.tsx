@@ -2,11 +2,12 @@
 
 import "pdfjs-dist/web/pdf_viewer.css";
 import { ChevronLeft, ChevronRight, Download, FileWarning, Search } from "lucide-react";
-import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatBytes } from "@/components/chat/attachments/files";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
+import { type PdfKeyArea, type PdfZoom, pdfKeyAction, stepZoom, zoomScaleValue } from "@/lib/pdf-keys";
 import { PDF_VIEWER_OPTIONS, PDFJS_WORKER_SRC, pdfDocumentOptions, pdfLinkHref } from "@/lib/pdf-options";
 
 /**
@@ -80,7 +81,14 @@ export interface PdfRuntime {
   open(bytes: Uint8Array): Promise<PdfDocument>;
   find(query: string, options?: { again?: boolean; previous?: boolean }): void;
   clearFind(): void;
+  /** Jumps to a page, clamped to the document. */
   goToPage(page: number): void;
+  /** The page shown, and how many there are (0 before a document). */
+  currentPage(): number;
+  pageCount(): number;
+  /** The viewer's actual scale (also under a fit mode) and a new level. */
+  scale(): number;
+  setZoom(zoom: PdfZoom): void;
   onPage(listener: (page: number) => void): void;
   onMatch(listener: (state: MatchState) => void): void;
   destroy(): Promise<void>;
@@ -191,7 +199,20 @@ export function createPdfRuntime(
       eventBus.dispatch("findbarclose", { source: null });
     },
     goToPage(page) {
-      linkService.page = page;
+      const count = pdfViewer.pagesCount;
+      if (count > 0) pdfViewer.currentPageNumber = Math.min(count, Math.max(1, Math.round(page)));
+    },
+    currentPage() {
+      return pdfViewer.currentPageNumber;
+    },
+    pageCount() {
+      return pdfViewer.pagesCount;
+    },
+    scale() {
+      return pdfViewer.currentScale;
+    },
+    setZoom(zoom) {
+      pdfViewer.currentScaleValue = zoomScaleValue(zoom);
     },
     onPage(listener) {
       on<{ pageNumber: number }>("pagechanging", ({ pageNumber }) => listener(pageNumber));
@@ -247,6 +268,101 @@ function guardLinkAttributes(linkService: PdfLinkService): void {
   };
 }
 
+// ---------------------------------------------------------------------------------------------- keyboard
+
+/** The parts of a keydown the region's handler reads (a React or DOM keyboard event). */
+export interface KeyEventLike {
+  key: string;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+  target: EventTarget | null;
+  preventDefault(): void;
+  stopPropagation(): void;
+}
+
+export interface PdfKeyContext {
+  runtime(): PdfRuntime | null;
+  query(): string;
+  searchInput(): HTMLInputElement | null;
+  pagesArea(): HTMLElement | null;
+  /** Makes the search field visible (the compact toolbar opens its search row) before it takes focus. */
+  showSearch(): void;
+  /** Closes the compact search row and clears the query. */
+  hideSearch(): void;
+}
+
+/**
+ * The PDF region's one keydown handler (UI-SPEC § 7.4): it reads where focus is, asks `pdfKeyAction`, and applies the
+ * action to the runtime. It lives on the region element, so ⌘/Ctrl+F replaces the browser's find only while focus is
+ * inside the PDF.
+ */
+export function createPdfKeyHandler(ctx: PdfKeyContext): (event: KeyEventLike) => void {
+  const areaOf = (target: EventTarget | null): PdfKeyArea => {
+    if (target !== null && target === ctx.searchInput()) return "search";
+    const pages = ctx.pagesArea();
+    if (pages && target !== null && pages.contains(target as Node)) return "pages";
+    return "viewer";
+  };
+  return (event) => {
+    const runtime = ctx.runtime();
+    if (!runtime) return;
+    const action = pdfKeyAction(event.key, {
+      meta: event.metaKey,
+      ctrl: event.ctrlKey,
+      shift: event.shiftKey,
+      alt: event.altKey,
+      area: areaOf(event.target),
+    });
+    if (action === null) return;
+    event.preventDefault();
+    switch (action) {
+      case "openSearch": {
+        ctx.showSearch();
+        const input = ctx.searchInput();
+        input?.focus();
+        input?.select();
+        return;
+      }
+      case "nextMatch":
+      case "previousMatch": {
+        const query = ctx.query();
+        if (query.trim() !== "") runtime.find(query, { again: true, previous: action === "previousMatch" });
+        return;
+      }
+      case "closeSearch":
+        // Escape belongs to the search here, not to a dialog or dock around the viewer.
+        event.stopPropagation();
+        runtime.clearFind();
+        ctx.hideSearch();
+        ctx.pagesArea()?.focus();
+        return;
+      case "zoomIn":
+      case "zoomOut": {
+        const percent = stepZoom(runtime.scale(), action === "zoomIn" ? 1 : -1);
+        if (percent !== null) runtime.setZoom(percent);
+        return;
+      }
+      case "zoomReset":
+        runtime.setZoom("page-width");
+        return;
+      case "firstPage":
+        runtime.goToPage(1);
+        return;
+      case "lastPage":
+        runtime.goToPage(runtime.pageCount());
+        return;
+      case "previousPage":
+        runtime.goToPage(runtime.currentPage() - 1);
+        return;
+      case "nextPage":
+        runtime.goToPage(runtime.currentPage() + 1);
+        return;
+    }
+  };
+}
+
 function saveBytes(bytes: ArrayBuffer, name: string): void {
   const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
   try {
@@ -272,7 +388,8 @@ export interface PdfCoreToolbarProps {
   disabled: boolean;
   onPage(page: number): void;
   onQuery(query: string): void;
-  onFindAgain(previous: boolean): void;
+  /** The search field, for the region's keys (⌘/Ctrl+F focuses it; Enter steps through matches). */
+  searchRef?: RefObject<HTMLInputElement | null>;
 }
 
 /** The core toolbar (UI-SPEC § 7.1, reduced): previous/next page, the page position, search and its match count. */
@@ -284,13 +401,8 @@ export function PdfCoreToolbar({
   disabled,
   onPage,
   onQuery,
-  onFindAgain,
+  searchRef,
 }: PdfCoreToolbarProps) {
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key !== "Enter" || query.trim() === "") return;
-    event.preventDefault();
-    onFindAgain(event.shiftKey);
-  };
   return (
     <div
       data-testid="pdf-toolbar"
@@ -326,6 +438,7 @@ export function PdfCoreToolbar({
             className="-translate-y-1/2 pointer-events-none absolute top-1/2 left-2.5 size-3.5 text-muted-foreground"
           />
           <Input
+            ref={searchRef}
             data-testid="pdf-search"
             type="search"
             value={query}
@@ -334,7 +447,6 @@ export function PdfCoreToolbar({
             aria-label="Search in this PDF"
             className="h-8 w-48 max-w-full pl-8 max-lg:h-11 max-lg:text-base"
             onChange={(event) => onQuery(event.currentTarget.value)}
-            onKeyDown={onKeyDown}
           />
         </div>
         <span
@@ -375,6 +487,7 @@ export function PdfViewer({ name, load, sizeLimit, size, onDownload }: PdfViewer
   const runtimeRef = useRef<PdfRuntime | null>(null);
   const bytesRef = useRef<ArrayBuffer | null>(null);
   const queryRef = useRef("");
+  const searchRef = useRef<HTMLInputElement>(null);
   const loadRef = useRef(load);
   loadRef.current = load;
   const [state, setState] = useState<ViewState>(knownTooLarge ? { kind: "too_large" } : { kind: "loading" });
@@ -442,13 +555,26 @@ export function PdfViewer({ name, load, sizeLimit, size, onDownload }: PdfViewer
     runtime?.find(next);
   }, []);
 
-  const onFindAgain = useCallback((previous: boolean) => {
-    runtimeRef.current?.find(queryRef.current, { again: true, previous });
-  }, []);
-
   const onPage = useCallback((next: number) => {
     runtimeRef.current?.goToPage(next);
   }, []);
+
+  const onKeyDown = useMemo(
+    () =>
+      createPdfKeyHandler({
+        runtime: () => runtimeRef.current,
+        query: () => queryRef.current,
+        searchInput: () => searchRef.current,
+        pagesArea: () => containerRef.current,
+        showSearch: () => {},
+        hideSearch: () => {
+          setQuery("");
+          queryRef.current = "";
+          setMatch({ status: "idle" });
+        },
+      }),
+    [],
+  );
 
   const download = bytesRef.current
     ? () => {
@@ -457,7 +583,13 @@ export function PdfViewer({ name, load, sizeLimit, size, onDownload }: PdfViewer
     : onDownload;
 
   return (
-    <div data-testid="pdf-viewer" className="flex h-full min-h-0 flex-col">
+    <div
+      data-testid="pdf-viewer"
+      role="region"
+      aria-label={`PDF ${name}`}
+      className="flex h-full min-h-0 flex-col"
+      onKeyDown={onKeyDown}
+    >
       <PdfCoreToolbar
         page={page}
         pages={pages}
@@ -466,7 +598,7 @@ export function PdfViewer({ name, load, sizeLimit, size, onDownload }: PdfViewer
         disabled={state.kind !== "ready"}
         onPage={onPage}
         onQuery={onQuery}
-        onFindAgain={onFindAgain}
+        searchRef={searchRef}
       />
       <div
         className="relative min-h-0 flex-1 bg-muted/50 dark:bg-muted/40"
@@ -475,7 +607,15 @@ export function PdfViewer({ name, load, sizeLimit, size, onDownload }: PdfViewer
         {/* pdf.js requires an absolutely positioned scroll container around the `.pdfViewer` element. */}
         <div
           ref={containerRef}
-          className={state.kind === "ready" ? "absolute inset-0 overflow-auto" : "invisible absolute inset-0"}
+          // Focusable: the pages scroll with the keyboard and take Home / End / [ / ] (UI-SPEC § 7.4).
+          role="group"
+          tabIndex={state.kind === "ready" ? 0 : -1}
+          aria-label={`Pages of ${name}`}
+          className={
+            state.kind === "ready"
+              ? "absolute inset-0 overflow-auto outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40 focus-visible:ring-inset"
+              : "invisible absolute inset-0"
+          }
         >
           <div ref={viewerRef} className="pdfViewer" />
         </div>

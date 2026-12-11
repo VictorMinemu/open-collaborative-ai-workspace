@@ -2,7 +2,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { pdfDocumentOptions } from "@/lib/pdf-options";
 import {
+  createPdfKeyHandler,
   createPdfRuntime,
+  type KeyEventLike,
   loadPdfBytes,
   matchCountLabel,
   PdfCoreToolbar,
@@ -52,6 +54,8 @@ interface FakeWorld {
   viewerInstance:
     | {
         currentScaleValue?: string;
+        currentScale: number;
+        currentPageNumber: number;
         pagesCount: number;
         scaleWrites: string[];
         setDocument: ReturnType<typeof vi.fn>;
@@ -157,6 +161,7 @@ function fakeWorld(): FakeWorld {
         this.scaleWrites.push(value);
       }
       currentPageNumber = 1;
+      currentScale = 1;
       setDocument = vi.fn();
       constructor(options: unknown) {
         record("PDFViewer", options);
@@ -227,7 +232,6 @@ describe("PdfViewer", () => {
           disabled={false}
           onPage={() => {}}
           onQuery={() => {}}
-          onFindAgain={() => {}}
         />,
       ),
     );
@@ -254,7 +258,6 @@ describe("PdfViewer", () => {
           disabled={false}
           onPage={() => {}}
           onQuery={() => {}}
-          onFindAgain={() => {}}
         />,
       );
     expect(toolbar(1)).toMatch(
@@ -474,5 +477,123 @@ describe("PdfViewer", () => {
       { status: "found", current: 1, total: 14 },
       { status: "none" },
     ]);
+  });
+
+  it("the region's keys drive the runtime", () => {
+    const world = fakeWorld();
+    const runtime = createPdfRuntime(world.libs, fakeElements());
+    const viewer = world.viewerInstance;
+    if (!viewer) throw new Error("not wired");
+    viewer.pagesCount = 12;
+    viewer.currentPageNumber = 3;
+
+    const elsewhere = { tagName: "BUTTON" };
+    const search = { focus: vi.fn(), select: vi.fn() };
+    const pages = { focus: vi.fn(), contains: (node: unknown) => node === pages };
+    const showSearch = vi.fn();
+    const hideSearch = vi.fn();
+    let query = "revenue";
+    const handle = createPdfKeyHandler({
+      runtime: () => runtime,
+      query: () => query,
+      searchInput: () => search as unknown as HTMLInputElement,
+      pagesArea: () => pages as unknown as HTMLElement,
+      showSearch,
+      hideSearch,
+    });
+    const press = (key: string, mods: Partial<KeyEventLike> = {}, target: unknown = elsewhere) => {
+      const event = {
+        key,
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+        target: target as EventTarget,
+        preventDefault: vi.fn(),
+        stopPropagation: vi.fn(),
+        ...mods,
+      };
+      handle(event);
+      return event;
+    };
+
+    // ⌘F: the PDF search opens and takes focus; the browser's find is prevented (only here, in the region).
+    const find = press("f", { metaKey: true });
+    expect(find.preventDefault).toHaveBeenCalled();
+    expect(showSearch).toHaveBeenCalled();
+    expect(search.focus).toHaveBeenCalled();
+    // A plain "f" is typing.
+    expect(press("f").preventDefault).not.toHaveBeenCalled();
+
+    // Enter / Shift+Enter in the field step through the matches, highlighting every one.
+    world.dispatched.length = 0;
+    press("Enter", {}, search);
+    press("Enter", { shiftKey: true }, search);
+    expect(world.dispatched).toEqual([
+      {
+        name: "find",
+        payload: expect.objectContaining({
+          type: "again",
+          query: "revenue",
+          highlightAll: true,
+          findPrevious: false,
+        }),
+      },
+      {
+        name: "find",
+        payload: expect.objectContaining({
+          type: "again",
+          query: "revenue",
+          highlightAll: true,
+          findPrevious: true,
+        }),
+      },
+    ]);
+    // Enter outside the field does nothing.
+    world.dispatched.length = 0;
+    press("Enter", {}, pages);
+    expect(world.dispatched).toEqual([]);
+
+    // Escape closes the search, clears the highlights and returns focus to the pages.
+    const close = press("Escape", {}, search);
+    expect(world.dispatched).toEqual([{ name: "findbarclose", payload: expect.anything() }]);
+    expect(hideSearch).toHaveBeenCalled();
+    expect(pages.focus).toHaveBeenCalled();
+    expect(close.stopPropagation).toHaveBeenCalled();
+
+    // ⌘= steps to the next preset above the actual scale; ⌘- below; ⌘0 back to Fit width.
+    const zoomIn = press("=", { metaKey: true });
+    expect(zoomIn.preventDefault).toHaveBeenCalled();
+    expect(viewer.currentScaleValue).toBe("1.25");
+    viewer.currentScale = 1.25;
+    press("-", { ctrlKey: true });
+    expect(viewer.currentScaleValue).toBe("1");
+    press("0", { metaKey: true });
+    expect(viewer.currentScaleValue).toBe("page-width");
+    // At 400 % there is nothing above: no write.
+    viewer.currentScale = 4;
+    viewer.scaleWrites.length = 0;
+    press("=", { metaKey: true });
+    expect(viewer.scaleWrites).toEqual([]);
+
+    // Home / End / [ / ] move pages while the pages area has focus, and only there.
+    press("]", {}, pages);
+    expect(viewer.currentPageNumber).toBe(4);
+    press("[", {}, pages);
+    expect(viewer.currentPageNumber).toBe(3);
+    press("End", {}, pages);
+    expect(viewer.currentPageNumber).toBe(12);
+    press("]", {}, pages);
+    expect(viewer.currentPageNumber).toBe(12);
+    press("Home", {}, pages);
+    expect(viewer.currentPageNumber).toBe(1);
+    press("End", {}, search);
+    expect(viewer.currentPageNumber).toBe(1);
+
+    // An empty query never searches.
+    query = "";
+    world.dispatched.length = 0;
+    press("Enter", {}, search);
+    expect(world.dispatched).toEqual([]);
   });
 });
