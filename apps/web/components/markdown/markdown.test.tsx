@@ -340,6 +340,18 @@ describe("Markdown: in-app links (resolveHref, 07.2-10)", () => {
     expect(html).not.toMatch(/<a[^>]*data-in-app/);
   });
 
+  it("each resolver decides its own links (streamdown's processor cache never shares one between resolvers)", () => {
+    // streamdown keys its processor cache on the plugin's name and its JSON options, and a function serialises to
+    // nothing: without a per-resolver key, the first resolver seen would answer for every later one.
+    const first = render("[a](same.md)", { variant: "document", resolveHref: () => "/first/same.md" });
+    const second = render("[a](same.md)", { variant: "document", resolveHref: () => "/second/same.md" });
+    const none = render("[a](same.md)", { variant: "document", resolveHref: () => null });
+    expect(first).toMatch(/<a[^>]*href="\/first\/same\.md"/);
+    expect(second).toMatch(/<a[^>]*href="\/second\/same\.md"/);
+    expect(second).not.toContain("/first/");
+    expect(none).not.toMatch(/<a[^>]*>a<\/a>/);
+  });
+
   it("the chat variant ignores resolveHref", () => {
     expect(render(LINKS, { variant: "chat", resolveHref })).toEqual(render(LINKS, { variant: "chat" }));
   });

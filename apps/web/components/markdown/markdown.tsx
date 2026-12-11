@@ -91,7 +91,7 @@ const isRelative = (href: string) => !/^[a-z][a-z0-9+.-]*:/i.test(href) && !/^[/
  * goes through the hardening plugin and `safeUrl` like any other link; null renders the link text as plain text.
  * External, root-relative and fragment links are left to the usual rules.
  */
-function rehypeInAppLinks(options: { resolve: (href: string) => string | null }) {
+function rehypeInAppLinks(options: { resolve: (href: string) => string | null; cacheKey: number }) {
   const visit = (node: HastNode) => {
     for (const child of node.children ?? []) {
       const props = child.properties ?? {};
@@ -110,6 +110,24 @@ function rehypeInAppLinks(options: { resolve: (href: string) => string | null })
     }
   };
   return visit;
+}
+
+/**
+ * streamdown caches its processors by plugin name plus `JSON.stringify` of the plugin options, and a function
+ * serialises to nothing: every resolver would share the processor of the first one seen. Each resolver gets its own
+ * number, carried in the options so the cache key differs (the plugin ignores it).
+ */
+const resolverKeys = new WeakMap<(href: string) => string | null, number>();
+let lastResolverKey = 0;
+
+function resolverKey(resolve: (href: string) => string | null): number {
+  let key = resolverKeys.get(resolve);
+  if (key === undefined) {
+    lastResolverKey += 1;
+    key = lastResolverKey;
+    resolverKeys.set(resolve, key);
+  }
+  return key;
 }
 
 /** streamdown's hardening plugin with our policy (it ships it; no second copy of rehype-harden). */
@@ -452,7 +470,7 @@ export const Markdown = memo(function Markdown({
       variant === "document" && resolveHref
         ? [
             rehypeImagesAsLinksAndPlainLargeCode,
-            [rehypeInAppLinks, { resolve: resolveHref }],
+            [rehypeInAppLinks, { resolve: resolveHref, cacheKey: resolverKey(resolveHref) }],
             HARDEN,
             rehypeMentions,
           ]
