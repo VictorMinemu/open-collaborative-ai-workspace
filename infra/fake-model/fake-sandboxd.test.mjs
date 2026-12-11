@@ -408,6 +408,210 @@ describe("fake sandboxd", () => {
     });
   });
 
+  describe("files: bytes, not strings (07.25-19)", () => {
+    // A PNG signature and IHDR start, then bytes that are not UTF-8 (0xff, a lone continuation byte, a NUL).
+    const PNG = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0xff,
+      0x80, 0xc3,
+    ]);
+    const PDF = Buffer.concat([
+      Buffer.from("%PDF-1.7\n%"),
+      Buffer.from([0xe2, 0xe3, 0xcf, 0xd3]),
+      Buffer.from("\n%%EOF\n"),
+    ]);
+    const b64 = (bytes) => bytes.toString("base64");
+    const download = async (target, path) => (await op("/v1/files/download", { target, path })).body;
+
+    it("binary files survive write, upload, import, read, list, stat, append and sha", async () => {
+      await ensure(A);
+      const w = await op("/v1/files/write", {
+        target: A,
+        path: "img/a.png",
+        content: b64(PNG),
+        encoding: "base64",
+        mode: "overwrite",
+      });
+      assert.deepEqual(w.body, { path: "img/a.png", size: PNG.length });
+      const png = await download(A, "img/a.png");
+      assert.equal(png.data, b64(PNG));
+      assert.equal(png.size, PNG.length);
+      for (const route of ["/v1/files/upload", "/v1/files/import"]) {
+        const path = `docs/${route.endsWith("upload") ? "up" : "in"}.pdf`;
+        const r = await op(route, { target: A, path, data: b64(PDF) });
+        assert.deepEqual(r.body, { path, size: PDF.length }, route);
+        const d = await download(A, path);
+        assert.equal(d.data, b64(PDF), route);
+        assert.equal(d.size, PDF.length, route);
+      }
+      const stat = await op("/v1/files/stat", { target: A, path: "img/a.png" });
+      assert.equal(stat.body.size, PNG.length);
+      const list = await op("/v1/files/list", { target: A, path: "docs" });
+      assert.deepEqual(
+        list.body.entries.map((e) => [e.name, e.size]),
+        [
+          ["in.pdf", PDF.length],
+          ["up.pdf", PDF.length],
+        ],
+      );
+      const readPng = await op("/v1/files/read", { target: A, path: "img/a.png" });
+      assert.equal(readPng.body.encoding, "base64");
+      assert.equal(readPng.body.content, b64(PNG));
+      assert.equal(readPng.body.size, PNG.length);
+      const text = "héllo ✓";
+      await op("/v1/files/write", {
+        target: A,
+        path: "t.txt",
+        content: text,
+        encoding: "utf8",
+        mode: "overwrite",
+      });
+      const readText = await op("/v1/files/read", { target: A, path: "t.txt" });
+      assert.equal(readText.body.encoding, "utf8");
+      assert.equal(readText.body.content, text);
+      assert.equal(readText.body.size, Buffer.byteLength(text, "utf8"));
+      const head = PNG.subarray(0, 8);
+      const rest = PNG.subarray(8);
+      await op("/v1/files/write", {
+        target: A,
+        path: "b.bin",
+        content: b64(head),
+        encoding: "base64",
+        mode: "overwrite",
+      });
+      const appended = await op("/v1/files/write", {
+        target: A,
+        path: "b.bin",
+        content: b64(rest),
+        encoding: "base64",
+        mode: "append",
+      });
+      assert.deepEqual(appended.body, { path: "b.bin", size: PNG.length });
+      assert.equal((await download(A, "b.bin")).data, b64(PNG));
+      const sha = await op("/v1/files/sha", { target: A, path: "img/a.png" });
+      assert.equal(sha.body.sha256, createHash("sha256").update(PNG).digest("hex"));
+      const status = await ensure(A);
+      assert.equal(status.body.diskBytes, PNG.length * 2 + PDF.length * 2 + Buffer.byteLength(text, "utf8"));
+    });
+
+    it("a conditional write over a binary file checks its bytes' hash", async () => {
+      await ensure(A);
+      await op("/v1/files/write", {
+        target: A,
+        path: "a.png",
+        content: b64(PNG),
+        encoding: "base64",
+        mode: "overwrite",
+      });
+      const fresh = await op("/v1/files/write", {
+        target: A,
+        path: "a.png",
+        content: b64(PDF),
+        encoding: "base64",
+        mode: "overwrite",
+        ifSha: createHash("sha256").update(PNG).digest("hex"),
+      });
+      assert.equal(fresh.status, 200);
+      assert.equal((await download(A, "a.png")).data, b64(PDF));
+    });
+
+    it("the shell's cat reads the stored bytes as text", async () => {
+      await ensure(A);
+      await op("/v1/files/write", {
+        target: A,
+        path: "n.txt",
+        content: b64(Buffer.from("ñ\n")),
+        encoding: "base64",
+        mode: "overwrite",
+      });
+      assert.equal((await exec(A, ["cat", "n.txt"])).body.stdout, "ñ\n");
+      await exec(A, ["sh", "-c", "echo more >> n.txt"]);
+      assert.equal((await download(A, "n.txt")).data, b64(Buffer.from("ñ\nmore\n")));
+    });
+  });
+
+  describe("the seed control (07.25-19)", () => {
+    const seed = (body) =>
+      fetch(`${base}/__control/files/seed`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }).then(async (res) => ({ status: res.status, body: await res.json() }));
+    const PDF = Buffer.from("%PDF-1.7\n\xe2\n%%EOF\n", "latin1");
+    const HTML = Buffer.from("<!doctype html><p>hi</p>", "utf8");
+
+    it("writes several files in one call, without a token, into a running sandbox", async () => {
+      const target = { orgId: ORG, agentId: randomUUID() };
+      const r = await seed({
+        target,
+        files: [
+          { path: "reports/q3.pdf", base64: PDF.toString("base64") },
+          { path: "site/a.html", base64: HTML.toString("base64") },
+        ],
+      });
+      assert.equal(r.status, 200);
+      assert.deepEqual(r.body, { sizes: [PDF.length, HTML.length] });
+      assert.equal(fake.stateOf(target), "running");
+      const pdf = await op("/v1/files/download", { target, path: "reports/q3.pdf" });
+      assert.equal(pdf.body.data, PDF.toString("base64"));
+      const html = await op("/v1/files/download", { target, path: "site/a.html" });
+      assert.equal(html.body.data, HTML.toString("base64"));
+      // A second seed overwrites.
+      const again = await seed({ target, files: [{ path: "site/a.html", base64: PDF.toString("base64") }] });
+      assert.deepEqual(again.body, { sizes: [PDF.length] });
+      assert.equal(
+        (await op("/v1/files/download", { target, path: "site/a.html" })).body.data,
+        PDF.toString("base64"),
+      );
+    });
+
+    it("a bad path writes nothing at all (422); a malformed body is 400", async () => {
+      const target = { orgId: ORG, agentId: randomUUID() };
+      await ensure(target);
+      const r = await seed({
+        target,
+        files: [
+          { path: "ok.txt", base64: HTML.toString("base64") },
+          { path: "../x", base64: HTML.toString("base64") },
+        ],
+      });
+      assert.equal(r.status, 422);
+      assert.equal(r.body.error.code, "invalid_path");
+      assert.equal((await op("/v1/files/stat", { target, path: "ok.txt" })).status, 404);
+      for (const bad of [
+        { target, files: [] },
+        { target, files: [{ path: "a" }] },
+        { files: [{ path: "a", base64: "" }] },
+      ]) {
+        const refused = await seed(bad);
+        assert.equal(refused.status, 400, JSON.stringify(bad));
+        assert.equal(refused.body.error.code, "invalid_request");
+      }
+    });
+
+    it("an organization without a policy gets the permissive version 0; a later version-1 push wins", async () => {
+      const orgId = randomUUID();
+      const target = { orgId, agentId: randomUUID() };
+      assert.equal(fake.policyOf(orgId), null);
+      const r = await seed({ target, files: [{ path: "a.txt", base64: HTML.toString("base64") }] });
+      assert.equal(r.status, 200);
+      assert.deepEqual(fake.policyOf(orgId), { killed: false });
+      // The workspace ops the policy gates now pass for that organization.
+      const w = await op("/v1/files/write", {
+        target,
+        path: "b.txt",
+        content: "b",
+        encoding: "utf8",
+        mode: "overwrite",
+      });
+      assert.equal(w.status, 200);
+      assert.equal((await op("/v1/policy", policy(orgId, true, 1))).status, 200);
+      assert.deepEqual(fake.policyOf(orgId), { killed: true });
+      // A later seed never replaces the held (newer) policy.
+      await seed({ target, files: [{ path: "c.txt", base64: HTML.toString("base64") }] });
+      assert.deepEqual(fake.policyOf(orgId), { killed: true });
+    });
+  });
+
   it("events: an emitted event is returned after its seq", async () => {
     const ev = { type: "state", target: A, kind: "sbx", state: "stopped", reason: "idle" };
     assert.equal(

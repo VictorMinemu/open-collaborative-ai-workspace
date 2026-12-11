@@ -93,6 +93,13 @@ export interface FakeSandboxd {
   packagesOf(target: FakeSandboxdTarget): string[];
   /** The organization policy held now (only `killed` is shown), or null when none was pushed since the last boot. */
   policyOf(orgId: string): { killed: boolean } | null;
+  /**
+   * 07.25-19: writes every file (base64 bytes) into one bot's workspace in one call, all or nothing; the sandbox runs
+   * afterwards and an organization without a policy gets the permissive version 0 (`POST /__control/files/seed`).
+   */
+  seedFiles(body: { target: FakeSandboxdTarget; files: Array<{ path: string; base64: string }> }): {
+    sizes: number[];
+  };
 }
 
 export function createFakeSandboxd(opts?: FakeSandboxdOptions): FakeSandboxd;
