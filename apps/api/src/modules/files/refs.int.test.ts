@@ -262,6 +262,7 @@ describe("core.fileRefs (07.25-14)", () => {
       contentType: "text/markdown",
       version: "2",
       agentId: null,
+      locator: { root: "memory", scopeId: expect.any(String), path: "notes/plan.md" },
     });
     const saved = await refs.describe(sam(), { root: "saved", savedFileId: ids.savedPdf });
     expect(saved).toEqual({
@@ -280,6 +281,7 @@ describe("core.fileRefs (07.25-14)", () => {
       contentType: "application/pdf",
       version: sha256(PDF),
       agentId: null,
+      locator: { root: "attachment", conversationId: novaDm, messageId: expect.any(String) },
     });
     const sandbox = await refs.describe(sam(), { root: "sandbox", agentId: nova, path: "notes/big.txt" });
     expect(sandbox?.version).toBe(sha256(BIG_TEXT));

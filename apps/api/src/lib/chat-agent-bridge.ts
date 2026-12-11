@@ -1,4 +1,5 @@
 import type {
+  AboutFile,
   AgentCardApprovalLink,
   AgentCardBrowserSignInLink,
   AgentCardHrLink,
@@ -125,6 +126,13 @@ export interface AgentMention {
    * delivery goes to exactly the question's agent.
    */
   answersQuestion?: { questionId: string; question: string };
+  /**
+   * Phase 07.25-29 (D-20, D-30): the file this person's question is about, carried to the cell event as `aboutFile` so
+   * the bot reads it with its own decided tool (`ocw_attachment_read`, `ocw_sandbox_read`, the memory read tool). Set
+   * only by chat from the stored reference row (`message_file_refs`); never from message text, never the file's content.
+   * A sandbox file is named only on the delivery to the bot whose sandbox holds it.
+   */
+  aboutFile?: AboutFile;
 }
 
 /**

@@ -33,6 +33,7 @@ import type {
 import { badRequest, conflict, forbidden, gone, HttpError, notFound } from "../../lib/errors";
 import { type ChannelFacts, channelResource, type PermissionService } from "../organization";
 import { authorOf, type Directory, loadDirectory } from "./directory";
+import type { ResolvedFileRef } from "./file-refs";
 import type { ChatRouteCtx } from "./index";
 import { type ResolveMentionOptions, resolveMentions } from "./mentions";
 import { AGENT_POSTABLE_KINDS } from "./readable-kinds";
@@ -720,6 +721,8 @@ export type PostHumanMessageWith = (
   facts: ChannelFacts,
   body: PostMessageRequest,
   answer?: QuestionAnswerPost,
+  /** Phase 07.25-29 (D-30): the question's file, decided by the route before its transaction (`body.fileRef`). */
+  file?: ResolvedFileRef,
 ) => Promise<Message>;
 
 /** The answer route's refusals, each with its fixed sentence (UI-SPEC § 5 "Question errors"). */

@@ -33,7 +33,18 @@ export interface FileDescription {
   version: string | null;
   /** The bot whose sandbox holds the file (`sandbox` root); null for the other roots. */
   agentId: string | null;
+  /**
+   * 07.25-29 (D-20, D-30): where the file sits, ids and root-relative paths only, for the reference a question records
+   * and for deciding whether it needs a copy: an attachment's conversation and message (null while unsent), a memory
+   * file's scope and scope-relative path. Absent for the other roots (a sandbox ref already names its bot and path).
+   */
+  locator?: FileLocator;
 }
+
+/** See `FileDescription.locator`. */
+export type FileLocator =
+  | { root: "attachment"; conversationId: string; messageId: string | null }
+  | { root: "memory"; scopeId: string; path: string };
 
 /**
  * The object a server-side copy starts from (D-03): attachments and Saved files only. Memory and sandbox files are
