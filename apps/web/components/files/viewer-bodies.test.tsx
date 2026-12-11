@@ -140,8 +140,10 @@ describe("CodeView (D-12, UI-SPEC § 3.2)", () => {
       /<[a-z]+ [^>]*role="region"[^>]*aria-label="Contents of config.json"[^>]*tabindex="0"/,
     );
     for (const n of [1, 2, 3]) expect(html).toMatch(new RegExp(`<span aria-hidden="true"[^>]*>${n}</span>`));
-    // The gutter is the plain muted colour (UI-SPEC § 5.1): 4.5:1 on white, where /70 read 2.97:1 (07.25-37).
-    expect(html).toMatch(/<span aria-hidden="true"[^>]*class="[^"]* text-muted-foreground [^"]*"[^>]*>1<\/span>/);
+    // The gutter is the plain muted colour (UI-SPEC § 4.1): 4.5:1 on white, where /70 read 2.97:1 (07.25-37).
+    expect(html).toMatch(
+      /<span aria-hidden="true"[^>]*class="[^"]* text-muted-foreground [^"]*"[^>]*>1<\/span>/,
+    );
     expect(html).not.toContain("text-muted-foreground/70");
     expect(html).not.toMatch(/<span aria-hidden="true"[^>]*>4<\/span>/);
     // One coloured span per token: `{` · ` `, ` `, `"a": `, `1` · `}` (the fake splits after each space).
