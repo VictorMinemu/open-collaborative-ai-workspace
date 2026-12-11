@@ -5,6 +5,7 @@ import type {
   ChatgptLoopbackResult,
   DesktopStatus,
   OpenChatWindowResult,
+  OpenFileWindowResult,
   PublicProject,
 } from "./ipc";
 
@@ -26,4 +27,13 @@ export interface OcwDesktopApi {
    * before 07.23.
    */
   openChatWindow?(conversationId: string): Promise<OpenChatWindowResult>;
+  /**
+   * Open (or focus) one file's own window (07.25, D-24, D-48): the route's root and root-relative ref, never a URL; the
+   * main process checks them and builds the URL. Absent in desktop builds before 07.25.
+   */
+  openFileWindow?(args: {
+    agentId: string;
+    root: "memory" | "sandbox" | "uploads" | "saved" | "attachment";
+    ref: string;
+  }): Promise<OpenFileWindowResult>;
 }

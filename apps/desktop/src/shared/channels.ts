@@ -21,6 +21,12 @@ export const Channels = {
    * builds the same-origin URL itself and opens (or focuses) one window per chat.
    */
   openChatWindow: "ocw:open-chat-window",
+  /**
+   * 07.25 (D-24, D-48): "Open in window" for one file. The renderer passes only `{ agentId, root, ref }` (the route's
+   * root and root-relative tail); the main process checks them, builds the same-origin URL itself and opens (or
+   * focuses) one window per file.
+   */
+  openFileWindow: "ocw:open-file-window",
   // window.ocwOnboarding (bundled local page)
   onboardingDefaults: "ocw-onboarding:defaults",
   onboardingStatus: "ocw-onboarding:status",

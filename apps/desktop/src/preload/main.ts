@@ -42,6 +42,14 @@ const api = Object.freeze({
     typeof conversationId === "string"
       ? ipcRenderer.invoke(Channels.openChatWindow, conversationId)
       : Promise.reject(new TypeError("openChatWindow expects a conversation id")),
+  /**
+   * 07.25 (D-24, D-48): open (or focus) the desktop window for one file. Only `{ agentId, root, ref }` crosses; the main
+   * process checks every key and builds the same-origin URL itself.
+   */
+  openFileWindow: (args: unknown): Promise<unknown> =>
+    typeof args === "object" && args !== null && !Array.isArray(args)
+      ? ipcRenderer.invoke(Channels.openFileWindow, args)
+      : Promise.reject(new TypeError("openFileWindow expects { agentId, root, ref }")),
   /** Subscribe to status changes; returns an unsubscribe function. */
   onStatus: (callback: Listener): (() => void) => {
     if (typeof callback !== "function") throw new TypeError("onStatus expects a function");
