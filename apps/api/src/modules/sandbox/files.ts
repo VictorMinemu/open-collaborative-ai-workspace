@@ -46,9 +46,9 @@ import {
 
 const tags = ["sandbox"];
 /** A plain JSON op (list, stat, delete, lifecycle). */
-const CALL_TIMEOUT_MS = 30_000;
+export const CALL_TIMEOUT_MS = 30_000;
 /** A transfer of up to 50 MiB (base64 on the wire to sandboxd). */
-const TRANSFER_TIMEOUT_MS = 120_000;
+export const TRANSFER_TIMEOUT_MS = 120_000;
 /** A restart may create the container. */
 const RESTART_TIMEOUT_MS = 60_000;
 const MIB = 1024 * 1024;
@@ -121,7 +121,7 @@ export interface FilesBot {
 /**
  * The bot whose sandbox the caller wants, decided by the resolver inside the request's tenant: an unknown id and a
  * refused `sandbox.files` answer the same 404 (`hideAs404`). The precondition that makes it "configurers only" is the
- * resolver's (policy.ts), never this module's.
+ * resolver's (policy.ts), never this module's. `filesBotFor` below is the same rule for callers without a request.
  */
 export async function filesBot(
   perms: PermissionService,
@@ -135,6 +135,30 @@ export async function filesBot(
     hideAs404: true,
   });
   return { id: bot.id, scope: bot.facts.scope };
+}
+
+/**
+ * The request-less twin of `filesBot` (07.25-05; D-02, D-03): the same rule in a second call shape, for modules that
+ * read a bot's sandbox as a person without a request (the Files page's file references, plan 14). Same `loadSandboxBot`
+ * under the transaction's tenant and the same resolver permission `sandbox.files` on the same `agentResource`, decided
+ * for `userId`; an unknown bot and a refusal both answer null (what `hideAs404` is to the routes). `tx` must be the
+ * actor's own `withTenant` transaction, never a system context.
+ */
+export async function filesBotFor(
+  perms: PermissionService,
+  tx: Tx,
+  userId: string,
+  agentId: string,
+): Promise<FilesBot | null> {
+  const bot = await loadSandboxBot(tx, agentId);
+  if (!bot) return null;
+  const { allowed } = await perms.decide(
+    tx,
+    { kind: "user", userId },
+    "sandbox.files",
+    agentResource(bot.facts, userId),
+  );
+  return allowed ? { id: bot.id, scope: bot.facts.scope } : null;
 }
 
 /**
