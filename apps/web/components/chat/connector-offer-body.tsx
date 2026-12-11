@@ -126,7 +126,8 @@ export function SourceBadge({ checked }: { checked: boolean }) {
 /**
  * One candidate (UI-SPEC § 6.1): name and source badge, the description (clamped to 2 lines), the meta line (host,
  * sign-in, and Docs for a directory entry) and the registry's repository as plain text. `radio` makes it a row of the
- * "Which {service} server" group: the name labels the radio and the description describes it.
+ * "Which {service} server" group: the whole row is the radio's `<label>` (the 44 px target a finger taps, 07.26-37),
+ * the name alone names the radio (`aria-labelledby`) and the description describes it.
  */
 export function CandidateBlock({
   candidate: c,
@@ -136,7 +137,7 @@ export function CandidateBlock({
   radio?: { name: string; checked: boolean; disabled: boolean; onSelect: () => void } | undefined;
 }) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
-  const inputId = `cand-${uid}`;
+  const nameId = `cand-${uid}-name`;
   const descId = `cand-${uid}-desc`;
   const registry = c.source === "registry";
   const docs = c.source === "directory" ? safeUrl(c.docsUrl) : undefined;
@@ -145,38 +146,36 @@ export function CandidateBlock({
   ) : (
     <span className="font-semibold text-sm">{c.name}</span>
   );
+  // A radio row is one label (no label inside it); a read-only row is a plain block.
+  const Row = radio ? "label" : "div";
   return (
-    <div
+    <Row
       data-testid="connector-candidate"
       data-source={c.source}
       data-selected={radio ? String(radio.checked) : undefined}
       className={cn(
         "flex min-w-0 items-start gap-2.5 rounded-lg border bg-background px-3 py-2.5",
-        radio && "min-h-11",
+        radio && "min-h-11 cursor-pointer",
         radio?.checked && "border-primary/50 ring-1 ring-primary/30",
       )}
     >
       {radio ? (
         <input
-          id={inputId}
           type="radio"
           name={radio.name}
           checked={radio.checked}
           disabled={radio.disabled}
           onChange={radio.onSelect}
+          aria-labelledby={nameId}
           aria-describedby={c.description ? descId : undefined}
           className="mt-0.5 size-4 shrink-0 accent-primary"
         />
       ) : null}
       <div className="grid min-w-0 flex-1 gap-1">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          {radio ? (
-            <label htmlFor={inputId} className="min-w-0 cursor-pointer break-words">
-              {nameNode}
-            </label>
-          ) : (
-            <span className="min-w-0 break-words">{nameNode}</span>
-          )}
+          <span id={nameId} className="min-w-0 break-words">
+            {nameNode}
+          </span>
           <SourceBadge checked={c.checked} />
         </div>
         {c.description ? (
@@ -199,7 +198,8 @@ export function CandidateBlock({
                 href={docs}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-0.5 text-primary hover:underline"
+                // Below 1024 its ::after reaches 44 px (a finger's target), without moving the line.
+                className="relative inline-flex items-center gap-0.5 text-primary hover:underline max-lg:after:absolute max-lg:after:-inset-x-2 max-lg:after:-inset-y-4 max-lg:after:content-['']"
               >
                 Docs <ArrowUpRight className="size-3" aria-hidden />
               </a>
@@ -212,7 +212,7 @@ export function CandidateBlock({
           </p>
         ) : null}
       </div>
-    </div>
+    </Row>
   );
 }
 

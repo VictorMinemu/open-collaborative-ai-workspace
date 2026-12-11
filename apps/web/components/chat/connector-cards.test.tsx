@@ -299,6 +299,24 @@ describe("connector offer: untrusted text (U-7, C1)", () => {
     expect(text(out)).toContain("Sign-in not stated");
   });
 
+  it("below 1024 a finger hits the whole candidate row and the Docs link's 44 px area (07.26-37, D-61)", () => {
+    const out = renderOffer(view());
+    // Each radio row is one label (the 44 px row a finger taps) and the radio is named by the candidate's name only.
+    const rows = out.match(/<label [^>]*data-testid="connector-candidate"[^>]*>/g) ?? [];
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toContain("min-h-11");
+    const radio = out.match(/<input [^>]*type="radio"[^>]*>/)?.[0] ?? "";
+    const named = radio.match(/aria-labelledby="([^"]+)"/)?.[1];
+    expect(named).toBeTruthy();
+    expect(out).toMatch(new RegExp(`id="${named}"[^>]*>(<span[^>]*>)?Holded<`));
+    // No label inside a label: the name is a plain span.
+    expect(out.match(/<label /g)).toHaveLength(rows.length);
+    // The Docs link reaches 44 px through its ::after below 1024.
+    const docs = out.match(/<a [^>]*href="https:\/\/developers\.holded\.com\/docs\/mcp"[^>]*>/)?.[0] ?? "";
+    expect(docs).toContain("max-lg:after:absolute");
+    expect(docs).toContain("max-lg:after:-inset-y-4");
+  });
+
   it("every sign-in kind has its words", () => {
     expect(AUTH_WORDS).toEqual({
       oauth: "Sign-in (OAuth)",
