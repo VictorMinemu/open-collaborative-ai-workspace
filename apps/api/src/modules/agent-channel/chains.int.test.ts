@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { AgentConsultReplyEvent, BUILTIN_TOOLS } from "@ocw/contracts";
+import { AgentConsultReplyEvent, BOOTSTRAP_TOOL_NAMES, BUILTIN_TOOLS } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sha256Hex } from "../../lib/crypto";
@@ -15,6 +15,9 @@ import { markSessionOutputRead } from "./claim";
  * completes the chain. Task 2 adds taint, who pays, limits, memory, card turns and automation roots. Real PostgreSQL +
  * Redis. Organization B (Mallory) has its own cell token.
  */
+
+/** 07.26 (D-36): the bootstrap tools are decided by their own routes on a tainted turn, like ocw_ask. */
+const ROUTE_DECIDED: ReadonlySet<string> = new Set(BOOTSTRAP_TOOL_NAMES);
 
 const CELL_TOKEN = "ocw-test-cell-token-chains-0123456789abcdef";
 const QUESTION = "Is the pump order confirmed?";
@@ -821,7 +824,10 @@ describe("taint flows forward (Task 2; D-09, P-11, Pitfall 2)", () => {
       // 07.25-16 (D-06): so does ocw_file_send (a file of the bot's own is like the reply it posts).
       .filter(
         ([tool, f]) =>
-          f.sideEffecting === true && tool !== BUILTIN_TOOLS.ask && tool !== BUILTIN_TOOLS.fileSend,
+          f.sideEffecting === true &&
+          tool !== BUILTIN_TOOLS.ask &&
+          tool !== BUILTIN_TOOLS.fileSend &&
+          !ROUTE_DECIDED.has(tool),
       )
       .map(([tool]) => tool);
     expect(sideEffecting.length).toBeGreaterThan(0);
@@ -867,7 +873,8 @@ describe("taint flows forward (Task 2; D-09, P-11, Pitfall 2)", () => {
           f.sideEffecting === true &&
           tool !== "ocw_consult_agent" &&
           tool !== BUILTIN_TOOLS.ask &&
-          tool !== BUILTIN_TOOLS.fileSend,
+          tool !== BUILTIN_TOOLS.fileSend &&
+          !ROUTE_DECIDED.has(tool),
       )
       .map(([tool]) => tool);
     expect(sideEffecting.length).toBeGreaterThan(0);
@@ -915,7 +922,8 @@ describe("taint flows forward (Task 2; D-09, P-11, Pitfall 2)", () => {
             f.sideEffecting === true &&
             tool !== "ocw_consult_agent" &&
             tool !== BUILTIN_TOOLS.ask &&
-            tool !== BUILTIN_TOOLS.fileSend,
+            tool !== BUILTIN_TOOLS.fileSend &&
+            !ROUTE_DECIDED.has(tool),
         )
         .map(([tool]) => tool);
       expect(sideEffecting.length).toBeGreaterThan(0);

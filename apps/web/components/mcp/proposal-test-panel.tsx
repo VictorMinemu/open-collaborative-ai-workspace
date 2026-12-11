@@ -12,6 +12,7 @@ import {
   type ProposalTestFailure,
   type ProposalTestRequest,
   type ProposalTestResult,
+  rendersInCell,
 } from "@ocw/contracts";
 import { CircleCheck, CircleX, Stethoscope, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -105,11 +106,13 @@ export function typedClient(
 
 /** The chosen mode's settings only (values typed in a hidden block are never sent). */
 export function proposalSettings(form: ProposalForm): ProposalAuthSettings {
+  // The organization's headers mode, asked through the contracts predicate (ocw.raw-auth-mode, ADR-0036).
+  if (rendersInCell(form.authMode)) {
+    return form.headers.length > 0
+      ? { headers: form.headers.map((h) => ({ name: h.name.trim(), value: h.value })) }
+      : {};
+  }
   switch (form.authMode) {
-    case "org_secret":
-      return form.headers.length > 0
-        ? { headers: form.headers.map((h) => ({ name: h.name.trim(), value: h.value })) }
-        : {};
     case "per_member_secret":
       return {
         memberHeaderName: form.memberHeader.trim(),
@@ -138,6 +141,8 @@ export function proposalSettings(form: ProposalForm): ProposalAuthSettings {
       };
     }
   }
+  // The headers mode returned above; nothing else reaches here.
+  return {};
 }
 
 /** `POST /connector-proposals/:id/test`'s body: no URL (the proposal's is used), the name when there is one. */
