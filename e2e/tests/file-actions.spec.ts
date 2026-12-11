@@ -681,9 +681,17 @@ test("Saved near full reads Almost full in amber, and a Save to Files over the l
     const refusal = toast(page, `Your saved files are full (${limit}). Delete some to save this one.`);
     await expect(refusal).toBeVisible({ timeout: 15_000 });
     if (mobile) {
+      // The sheet finishes closing first: a clock paused mid-exit keeps its backdrop over the whole page.
+      await expect(page.getByTestId("file-action-surface")).toBeHidden();
       await holdToasts(page);
-      await page.getByRole("link", { name: "Back to Uploads", exact: true }).click();
-      await levelRow(page, "saved", "group", "").click();
+      // On a phone the held toast sits over the header (top-center), back link included, so a tap there lands on the
+      // toast; the back link and the Saved row are taken from the keyboard instead.
+      const back = page.getByRole("link", { name: "Back to Uploads", exact: true });
+      await back.focus();
+      await page.keyboard.press("Enter");
+      const savedGroup = levelRow(page, "saved", "group", "");
+      await savedGroup.focus();
+      await page.keyboard.press("Enter");
       await expect(page.getByTestId("files-level")).toHaveAttribute("data-level", "group:saved");
       await expect(quota).toBeVisible();
       await expect(quota).toHaveAttribute("data-near", "true");
