@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createFakeMcp } from "../../../infra/fake-model/fake-mcp.mjs";
 import {
   A2A_LIMITS,
+  AboutFile,
   AGENT_CHANNEL_TOOL_REFUSALS,
   AgentAutomationRunEvent,
   AgentCardActionEvent,
@@ -23,6 +24,8 @@ import {
   type AgentChannelConsultRequest,
   AgentChannelConsultResponse,
   AgentChannelEventTypes,
+  AgentChannelFileSend,
+  AgentChannelFileSendResponse,
   AgentChannelNotice,
   AgentChannelNoticeResponse,
   type AgentChannelProviderAuthReport,
@@ -53,6 +56,12 @@ import {
   type CellMcpServer,
   type CellProvider,
   type CellSnapshot,
+  FILE_SEND_EXTENSIONS,
+  FILE_SEND_FLAGS,
+  FILE_SEND_LIMITS,
+  FILE_SEND_SENTENCES,
+  FILE_SEND_TOOL,
+  FileSendRefusal,
   MentionModel,
   NOTICE_DAILY_CAP,
   NOTICE_FLAGS,
@@ -2330,6 +2339,8 @@ const PLUGIN_TOOLS = [
   // 07.24 (D-10, D-05, D-31): a bot asks the turn's human with buttons; a personal bot leaves its owner a notice.
   "ocw_ask",
   "ocw_notice",
+  // 07.25 (D-06, D-46): any bot attaches a text file it wrote to its reply, turn-scoped.
+  "ocw_file_send",
   // 07.24 (D-19): a personal bot sets, lists and cancels its owner's reminders and scheduled tasks.
   "ocw_reminder_create",
   "ocw_reminder_list",
@@ -2457,6 +2468,7 @@ describe("board tool (07.1-13, BOARD-02): a board turn → ocw_board_card → PO
         "ocw_chat_open",
         "ocw_ask",
         "ocw_notice",
+        "ocw_file_send",
         "ocw_reminder_create",
         "ocw_reminder_list",
         "ocw_reminder_cancel",
@@ -5895,6 +5907,229 @@ describe("questions and notices mirror parity (07.24-13: plugin ↔ packages/con
       type: "question_answer",
       payload: { questionId: "q-130", question, answer: "Pro", untrusted: true },
     });
+  });
+});
+
+describe("file send and aboutFile mirror parity (07.25-18 ↔ files.ts, agent-channel.ts, bot-capabilities.ts)", () => {
+  const contracts = (file: string) =>
+    new URL(`../../../packages/contracts/src/${file}`, import.meta.url).href;
+  type Schema = { safeParse: (v: unknown) => { success: boolean; data?: unknown } };
+  const U = (n: number) => `0199a6f0-0000-7000-8000-${String(n).padStart(12, "0")}`;
+  const load = async () => ({
+    files: (await import(contracts("files.ts"))) as {
+      FILE_SEND_LIMITS: Record<string, number>;
+      FILE_SEND_EXTENSIONS: readonly string[];
+      AgentChannelFileSend: Schema;
+      AgentChannelFileSendResponse: Schema;
+      FileSendRefusal: { options: string[] };
+      FILE_SEND_SENTENCES: Record<string, string>;
+    },
+    channel: (await import(contracts("agent-channel.ts"))) as {
+      AgentMentionEvent: Schema;
+      AgentCardActionEvent: Schema;
+      AboutFile: Schema;
+    },
+    caps: (await import(contracts("bot-capabilities.ts"))) as {
+      BUILTIN_TOOLS: Record<string, string>;
+      FILE_SEND_FLAGS: unknown;
+    },
+  });
+  /** Both copies accept or refuse `v` alike; when both accept, they read the same value. */
+  const same = (mine: Schema, theirs: Schema, v: unknown) => {
+    const a = mine.safeParse(v);
+    const b = theirs.safeParse(v);
+    const label = JSON.stringify(v).slice(0, 160);
+    expect(a.success, label).toBe(b.success);
+    if (a.success && b.success) expect(a.data, label).toEqual(b.data);
+    return a.success;
+  };
+
+  it("the limits, the extensions, the refusal codes and their sentences, the tool name and its flags are the contracts'", async () => {
+    const { files, caps } = await load();
+    expect({ ...FILE_SEND_LIMITS }).toEqual({ ...files.FILE_SEND_LIMITS });
+    expect([...FILE_SEND_EXTENSIONS]).toEqual([...files.FILE_SEND_EXTENSIONS]);
+    expect([...FileSendRefusal.options]).toEqual(files.FileSendRefusal.options);
+    expect({ ...FILE_SEND_SENTENCES }).toEqual({ ...files.FILE_SEND_SENTENCES });
+    expect(FILE_SEND_TOOL).toBe(caps.BUILTIN_TOOLS.fileSend);
+    expect({ ...FILE_SEND_FLAGS }).toEqual(caps.FILE_SEND_FLAGS);
+  });
+
+  it("the file-send request and every answer variant parse alike (the conversation and the message are never fields)", async () => {
+    const { files } = await load();
+    const request = { eventId: U(1), agentId: U(2), name: "report.md", content: "# Q3\n\nRevenue up." };
+    expect(same(AgentChannelFileSend, files.AgentChannelFileSend, request)).toBe(true);
+    const variants: Array<[unknown, boolean]> = [
+      [{ ...request, name: "  padded.md  " }, true],
+      [{ ...request, name: `${"n".repeat(252)}.md` }, true],
+      [{ ...request, content: "" }, true],
+      [{ ...request, content: "a".repeat(FILE_SEND_LIMITS.maxBytes) }, true],
+      // The extension is the route's decision (a refusal code, not a 400), in both copies.
+      [{ ...request, name: "report.pdf" }, true],
+      [{ ...request, name: "" }, false],
+      [{ ...request, name: "   " }, false],
+      [{ ...request, name: `${"n".repeat(253)}.md` }, false],
+      [{ ...request, name: "reports/q3.md" }, false],
+      [{ ...request, name: "..\\q3.md" }, false],
+      [{ ...request, content: "a".repeat(FILE_SEND_LIMITS.maxBytes + 1) }, false],
+      [{ ...request, content: 42 }, false],
+      [{ ...request, conversationId: U(3) }, false],
+      [{ ...request, messageId: U(4) }, false],
+      [{ eventId: U(1), agentId: U(2), name: "report.md" }, false],
+      [{ agentId: U(2), name: "report.md", content: "x" }, false],
+    ];
+    for (const [v, ok] of variants) {
+      expect(same(AgentChannelFileSend, files.AgentChannelFileSend, v), JSON.stringify(v).slice(0, 120)).toBe(
+        ok,
+      );
+    }
+    const answers: unknown[] = [
+      { ok: true, attachmentId: U(5), name: "report.md", size: 18 },
+      { ok: true, attachmentId: U(5), name: "empty.txt", size: 0 },
+      ...Object.entries(files.FILE_SEND_SENTENCES).map(([code, sentence]) => ({ ok: false, code, sentence })),
+    ];
+    for (const answer of answers) {
+      expect(same(AgentChannelFileSendResponse, files.AgentChannelFileSendResponse, answer)).toBe(true);
+    }
+    for (const bad of [
+      { ok: true, attachmentId: U(5), name: "report.md" },
+      { ok: true, attachmentId: U(5), size: 18 },
+      { ok: true, name: "report.md", size: 18 },
+      { ok: true, attachmentId: U(5), name: "", size: 18 },
+      { ok: true, attachmentId: U(5), name: "report.md", size: -1 },
+      { ok: true, attachmentId: U(5), name: "report.md", size: 1.5 },
+      { ok: false, code: "turn_limit" },
+      { ok: false, code: "turn_limit", sentence: "s".repeat(301) },
+    ]) {
+      expect(same(AgentChannelFileSendResponse, files.AgentChannelFileSendResponse, bad)).toBe(false);
+    }
+    // The one intended difference (the notices precedent): a refusal code from a newer API still reads, so its one-line
+    // sentence reaches the model; a known code always renders from the fixed sentences.
+    const newer = { ok: false, code: "brand_new", sentence: "Not now." };
+    expect(AgentChannelFileSendResponse.safeParse(newer).success).toBe(true);
+    expect(files.AgentChannelFileSendResponse.safeParse(newer).success).toBe(false);
+  });
+
+  it("aboutFile names each root with exactly its own locator in both copies; a base event without it still parses", async () => {
+    const { channel } = await load();
+    const valid: unknown[] = [
+      { root: "attachment", name: "contract.pdf", attachmentId: U(10) },
+      { root: "saved", name: "plan.md", attachmentId: U(11) },
+      { root: "sandbox", name: "q3.html", path: "reports/q3.html" },
+      { root: "memory", name: "notes.md", scopeId: U(12), path: "projects/notes.md" },
+      { root: "saved", name: "n".repeat(255), attachmentId: U(11) },
+    ];
+    for (const v of valid) expect(same(AboutFile, channel.AboutFile, v)).toBe(true);
+    const invalid: unknown[] = [
+      // A sandbox file with an attachment id, a memory file without its scope: refused, never guessed.
+      { root: "sandbox", name: "q3.html", path: "reports/q3.html", attachmentId: U(10) },
+      { root: "memory", name: "notes.md", path: "projects/notes.md" },
+      { root: "attachment", name: "contract.pdf" },
+      { root: "attachment", name: "contract.pdf", attachmentId: U(10), path: "x.md" },
+      { root: "saved", name: "plan.md", attachmentId: U(11), content: "the plan" },
+      { root: "sandbox", name: "q3.html", path: "" },
+      { root: "sandbox", name: "q3.html", path: "/etc/passwd" },
+      { root: "sandbox", name: "q3.html", path: "reports/../../q3.html" },
+      { root: "sandbox", name: "q3.html", path: "reports\\q3.html" },
+      { root: "sandbox", name: "q3.html", path: `${"p/".repeat(512)}x` },
+      { root: "memory", name: "notes.md", scopeId: U(12), path: "../notes.md" },
+      { root: "saved", name: "", attachmentId: U(11) },
+      { root: "saved", name: "n".repeat(256), attachmentId: U(11) },
+      { root: "uploads", name: "plan.md", attachmentId: U(11) },
+      { name: "plan.md", attachmentId: U(11) },
+    ];
+    for (const v of invalid) expect(same(AboutFile, channel.AboutFile, v)).toBe(false);
+
+    const base = {
+      eventId: U(1),
+      seq: 4,
+      type: "agent.mention.v1",
+      organizationId: U(2),
+      cellId: U(2),
+      agent: { id: U(3), handle: "nova", displayName: "Nova" },
+      conversation: { id: U(4), kind: "dm", name: null },
+      thread: { rootMessageId: U(5) },
+      message: {
+        id: U(5),
+        text: "What does this file say about the deadline?",
+        createdAt: "2026-12-11T10:00:00.000Z",
+        author: { kind: "user", id: U(6), displayName: "Sam" },
+        mentions: [],
+      },
+      threadHistory: [],
+      roster: [{ kind: "user", id: U(6), displayName: "Sam", role: "member" }],
+    };
+    expect(same(AgentMentionEvent, channel.AgentMentionEvent, base)).toBe(true);
+    expect(AgentMentionEvent.parse(base)).not.toHaveProperty("aboutFile");
+    for (const aboutFile of valid) {
+      expect(same(AgentMentionEvent, channel.AgentMentionEvent, { ...base, aboutFile })).toBe(true);
+      expect(AgentMentionEvent.parse({ ...base, aboutFile }).aboutFile).toEqual(aboutFile);
+    }
+    // A malformed block fails the event in both (no `.catch`, like answersQuestion).
+    for (const aboutFile of invalid.slice(0, 4)) {
+      expect(same(AgentMentionEvent, channel.AgentMentionEvent, { ...base, aboutFile })).toBe(false);
+    }
+    // A card action is built on the mention (the field is inherited in both copies).
+    const action = {
+      ...base,
+      type: "agent.card_action.v1",
+      aboutFile: valid[1],
+      cardAction: { messageId: U(8), kind: "approval", title: "Ship it", outcome: "approved" },
+    };
+    expect(channel.AgentCardActionEvent.safeParse(action).success).toBe(true);
+    expect(AgentCardActionEvent.parse(action)).toMatchObject({ aboutFile: valid[1] });
+  });
+
+  it("the tool is turn-scoped, declared once in the manifest and registered; through the real gate a tainted turn still reaches /files/send (D-06), never /tool-calls", async () => {
+    const { caps } = await load();
+    expect(withTurnScopedTools(["ocw_agent_card"])).toContain(caps.BUILTIN_TOOLS.fileSend);
+    expect(withTurnScopedTools(["web_search"])).toEqual(["web_search"]);
+    const manifest = JSON.parse(
+      readFileSync(path.join(import.meta.dirname, "..", "openclaw.plugin.json"), "utf8"),
+    ) as { contracts?: { tools?: string[] } };
+    expect(manifest.contracts?.tools?.filter((t) => t === FILE_SEND_TOOL)).toEqual([FILE_SEND_TOOL]);
+
+    const client = createAgentChannelClient({ apiUrl: api.url, token: () => api.token });
+    const guard = createToolGuard({ client: () => client });
+    type Factory = (ctx: Record<string, unknown>) => {
+      execute: (id: string, p: unknown) => Promise<{ content: Array<{ text: string }> }>;
+    };
+    const registered: Array<{ factory: Factory; name: string }> = [];
+    registerFull(
+      {
+        on: () => undefined,
+        registerTool: (factory: Factory, opts: { name: string }) =>
+          registered.push({ factory, name: opts.name }),
+      } as never,
+      guard,
+      () => client,
+    );
+    const SIDE = { untrustedOutput: false, sideEffecting: true };
+    guard.beginTurn("s-file", {
+      eventId: U(1),
+      agentId: U(2),
+      turn: {
+        tools: ["ocw_agent_card", FILE_SEND_TOOL],
+        toolFlags: { ocw_agent_card: SIDE, [FILE_SEND_TOOL]: SIDE },
+        memory: [],
+        now: null,
+        maxToolCalls: 8,
+        maxWebCalls: 5,
+      },
+      conversationId: U(3),
+      tainted: true,
+    });
+    const ctx = { sessionKey: "s-file" };
+    const file = { name: "summary.md", content: "# Summary\n" };
+    expect(
+      await guard.beforeToolCall({ toolName: FILE_SEND_TOOL, toolCallId: "tc-1", params: file }, ctx),
+    ).toBeUndefined();
+    const entry = registered.find((x) => x.name === FILE_SEND_TOOL);
+    if (!entry) throw new Error(`${FILE_SEND_TOOL} is not registered`);
+    expect((await entry.factory(ctx).execute("tc-1", file)).content[0]?.text).toBe(
+      "Attached summary.md (10 bytes) to your reply.",
+    );
+    expect(api.fileSends).toEqual([{ eventId: U(1), agentId: U(2), ...file }]);
+    expect(api.toolCalls).toEqual([]);
   });
 });
 

@@ -549,6 +549,7 @@ describe("capabilities in the cell (D-08 layer 1, D-09)", () => {
         "ocw_chat_open",
         "ocw_ask",
         "ocw_notice",
+        "ocw_file_send",
         "ocw_reminder_create",
         "ocw_reminder_list",
         "ocw_reminder_cancel",
