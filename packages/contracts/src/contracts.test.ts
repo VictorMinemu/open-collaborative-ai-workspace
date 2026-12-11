@@ -765,7 +765,11 @@ describe("Phase 6 Agent Cards, message fields, event types and notification kind
       "/approvals",
       // Phase 07.19 (D-09): the HR panel.
       "/hr",
+      // Phase 07.26 (D-48): the agent section.
+      "/agent",
     ]);
+    expect(AgentCardRoute.safeParse("/agent/import").success).toBe(true);
+    expect(AgentCardRoute.safeParse("/agents").success).toBe(false);
     for (const ok of [`/chat/ai/${id}`, "/work-zone", `/bots/${id}?tab=tools`, "/settings#models"]) {
       expect(AgentCardRoute.safeParse(ok).success, ok).toBe(true);
     }

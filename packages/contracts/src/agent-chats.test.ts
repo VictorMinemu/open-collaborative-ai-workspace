@@ -12,6 +12,7 @@ import {
   AgentChatEmojiKey,
   AgentChatListQuery,
   AgentChatListResponse,
+  AgentChatOriginKind,
   AgentChatSearchQuery,
   AgentChatSearchResponse,
   AgentChatSummary,
@@ -97,7 +98,7 @@ const message = {
 };
 
 describe("agent chat emoji (07.23 D-04, UI-SPEC § 6, R10)", () => {
-  it("is the closed list of 24, in display order", () => {
+  it("is the closed list of 25, in display order (07.26 D-52: inbox last)", () => {
     expect(AGENT_CHAT_EMOJI.map((e) => [e.key, e.glyph, e.label])).toEqual([
       ["chat", "💬", "Chat"],
       ["sparkles", "✨", "Sparkles"],
@@ -123,6 +124,7 @@ describe("agent chat emoji (07.23 D-04, UI-SPEC § 6, R10)", () => {
       ["package", "📦", "Package"],
       ["brain", "🧠", "Brain"],
       ["art", "🎨", "Palette"],
+      ["inbox", "📥", "Inbox"],
     ]);
   });
 
@@ -132,15 +134,15 @@ describe("agent chat emoji (07.23 D-04, UI-SPEC § 6, R10)", () => {
       expect([...e.glyph], e.key).toHaveLength(1);
       expect(e.glyph).not.toContain("️");
     }
-    expect(new Set(AGENT_CHAT_EMOJI.map((e) => e.key)).size).toBe(24);
-    expect(new Set(AGENT_CHAT_EMOJI.map((e) => e.glyph)).size).toBe(24);
+    expect(new Set(AGENT_CHAT_EMOJI.map((e) => e.key)).size).toBe(25);
+    expect(new Set(AGENT_CHAT_EMOJI.map((e) => e.glyph)).size).toBe(25);
   });
 
   it("stores keys, never glyphs", () => {
     expect(AgentChatEmojiKey.parse("rocket")).toBe("rocket");
     expect(AgentChatEmojiKey.safeParse("🚀").success).toBe(false);
     expect(AgentChatEmojiKey.safeParse("Rocket").success).toBe(false);
-    expect(AgentChatEmojiKey.options).toHaveLength(24);
+    expect(AgentChatEmojiKey.options).toHaveLength(25);
   });
 
   it("renders a key as its glyph, and anything else as the chat glyph", () => {
@@ -159,9 +161,18 @@ describe("agent chat emoji (07.23 D-04, UI-SPEC § 6, R10)", () => {
       work_session: "laptop",
       notice: "bell",
       chat_open: "sparkles",
+      // 07.26 D-52: the import chat.
+      import: "inbox",
     });
     for (const key of Object.values(ORIGIN_DEFAULT_EMOJI))
       expect(AgentChatEmojiKey.safeParse(key).success).toBe(true);
+  });
+
+  it("agent chat origin kind accepts import (07.26 D-52), whose default emoji is inbox", () => {
+    expect(AgentChatOriginKind.options).toEqual(["human", "dm", "chat_open", "automation", "import"]);
+    expect(AgentChatOriginKind.parse("import")).toBe("import");
+    expect(ORIGIN_DEFAULT_EMOJI.import).toBe("inbox");
+    expect(agentChatEmojiGlyph("inbox")).toBe("📥");
   });
 });
 
@@ -442,7 +453,12 @@ describe("additive fields on existing contracts (07.23 R1, R7, R8, R11, R15)", (
       "chat_open",
       // 07.24 D-12: a person's answer to a question card, and the turn it starts.
       "question_answer",
+      // 07.26 D-37: the onboarding interview's turns ("Interview") and the import turn ("Import").
+      "onboarding",
+      "import",
     ]);
+    expect(MessageOrigin.parse({ kind: "onboarding", refId: A }).kind).toBe("onboarding");
+    expect(MessageOrigin.parse({ kind: "import", refId: A }).kind).toBe("import");
     expect(MessageOrigin.parse({ kind: "question_answer", refId: A }).kind).toBe("question_answer");
     expect(MessageOrigin.parse({ kind: "automation", refId: A, trigger: "schedule" })).toEqual({
       kind: "automation",

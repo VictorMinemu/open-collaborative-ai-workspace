@@ -12,6 +12,8 @@ import {
 } from "./agent-channel";
 import { BUILTIN_TOOLS, isDangerousToolName, TurnContext } from "./bot-capabilities";
 import {
+  AgentChannelProfilePropose,
+  AgentChannelProfileProposeResponse,
   CreateMemoryFileRequest,
   isUnderFolder,
   MEMORY_LIMITS,
@@ -20,14 +22,24 @@ import {
   MemoryChangedEvent,
   MemoryErrorCode,
   MemoryFile,
+  MemoryFileMeta,
   MemoryFolder,
   MemoryPath,
   type MemoryPathError,
   MemoryProposalView,
   maskSample,
   memoryPathKey,
+  PROFILE_FILE_NAME,
+  PROFILE_REFUSAL_CODES,
+  PROFILE_SECTIONS,
+  PROFILE_SENTENCES,
+  ProfileSaveRequest,
+  ProfileSaveResponse,
+  ProfileSections,
   parseMemoryFolder,
   parseMemoryPath,
+  parseProfileMarkdown,
+  renderProfileMarkdown,
   SensitiveFinding,
   SensitiveSpan,
   UpdateMemoryFileRequest,
@@ -293,6 +305,10 @@ describe("sensitive findings and the proposal view (MEM-05, UI-SPEC R5)", () => 
       "memory_scope_full",
       "secret_detected",
       "memory_not_found",
+      // 07.26 (D-49, D-54, D-56).
+      "profile_card_only",
+      "outside_content_root",
+      "profile_too_large",
     ]);
   });
 });
@@ -409,7 +425,8 @@ describe("turn memory files and memory tools (MEM-04, D-02)", () => {
     });
     expect(AgentChannelMemoryListResponse.safeParse({ refused: "nope" }).success).toBe(false);
     expect(MemoryToolRefusal.options).toContain("own_scope_only");
-    expect(MemoryToolRefusal.options).toHaveLength(17);
+    // 18 since 07.26 (D-56): profile_card_only.
+    expect(MemoryToolRefusal.options).toHaveLength(18);
   });
 });
 
@@ -451,5 +468,149 @@ describe("per-folder rules (MEM-07, D-04)", () => {
     };
     expect(PermissionRule.parse(row).pathPrefix).toBeNull();
     expect(PermissionRule.parse({ ...row, pathPrefix: "hr/" }).pathPrefix).toBe("hr/");
+  });
+});
+
+describe("07.26 profile (D-06, D-07, D-17, D-56)", () => {
+  const ana = {
+    whoYouAre: "Ana Pérez, sales lead in Madrid.",
+    toolsYouUse: "- Holded\n- Linear",
+    goals: "Close the Q4 deals.",
+  };
+
+  it("names PROFILE.md, its 4 KiB cap and the seven sections in their fixed order", () => {
+    expect(PROFILE_FILE_NAME).toBe("PROFILE.md");
+    expect(MEMORY_LIMITS.profileBytes).toBe(4_096);
+    expect(PROFILE_SECTIONS.map((s) => [s.key, s.heading])).toEqual([
+      ["whoYouAre", "Who you are"],
+      ["whatYouDo", "What you do"],
+      ["toolsYouUse", "Tools you use"],
+      ["howToTalkToYou", "How to talk to you"],
+      ["onMyOwn", "What I may do on my own"],
+      ["alwaysAskFirst", "What I always ask first"],
+      ["goals", "Goals"],
+    ]);
+  });
+
+  it("renderProfileMarkdown writes the seven sections in the fixed order and omits empty ones; parseProfileMarkdown round-trips it", () => {
+    const md = renderProfileMarkdown(ana);
+    expect(md).toBe(
+      "## Who you are\nAna Pérez, sales lead in Madrid.\n\n## Tools you use\n- Holded\n- Linear\n\n## Goals\nClose the Q4 deals.\n",
+    );
+    expect(parseProfileMarkdown(md)).toEqual({ sections: ana, other: "" });
+    // Key order in the input never changes the output order.
+    expect(
+      renderProfileMarkdown({ goals: ana.goals, whoYouAre: ana.whoYouAre, toolsYouUse: ana.toolsYouUse }),
+    ).toBe(md);
+    // Text before the first known heading and an unknown heading's block land in `other`, never dropped.
+    const edited = `Notes for me.\n\n${md}\n## Hobbies\nClimbing.\n`;
+    const parsed = parseProfileMarkdown(edited);
+    expect(parsed.sections).toEqual(ana);
+    expect(parsed.other).toContain("Notes for me.");
+    expect(parsed.other).toContain("## Hobbies\nClimbing.");
+    // A repeated section keeps the first; headings are exact (case and level).
+    const twice = parseProfileMarkdown(
+      "## Goals\nFirst.\n\n## Goals\nSecond.\n\n### Goals\nsub\n## goals\nlow\n",
+    );
+    expect(twice.sections).toEqual({ goals: "First." });
+    expect(parseProfileMarkdown("")).toEqual({ sections: {}, other: "" });
+  });
+
+  it("a rendered profile over MEMORY_LIMITS.profileBytes (4096) is refused by ProfileSections.superRefine", () => {
+    const seven = Object.fromEntries(PROFILE_SECTIONS.map((s) => [s.key, "x".repeat(600)]));
+    expect(new TextEncoder().encode(renderProfileMarkdown(seven)).length).toBeGreaterThan(4_096);
+    expect(ProfileSections.safeParse(seven).success).toBe(false);
+    expect(ProfileSections.safeParse({ whoYouAre: "x".repeat(1_500) }).success).toBe(true);
+    expect(ProfileSections.safeParse({ whoYouAre: "x".repeat(1_501) }).success).toBe(false);
+    expect(ProfileSections.safeParse({}).success).toBe(false);
+    expect(ProfileSections.safeParse({ whoYouAre: "   " }).success).toBe(false);
+    expect(ProfileSections.safeParse({ hobbies: "climbing" }).success).toBe(false);
+  });
+
+  it("AgentChannelProfilePropose refuses an agentName over 40 chars and a section over 1,500 chars", () => {
+    const body = { eventId: id, agentName: "Nova", sections: ana };
+    expect(AgentChannelProfilePropose.parse(body)).toEqual(body);
+    expect(AgentChannelProfilePropose.parse({ eventId: id, sections: ana }).agentName).toBeUndefined();
+    expect(AgentChannelProfilePropose.safeParse({ ...body, agentName: "x".repeat(41) }).success).toBe(false);
+    expect(AgentChannelProfilePropose.safeParse({ ...body, agentName: "  " }).success).toBe(false);
+    expect(
+      AgentChannelProfilePropose.safeParse({ ...body, sections: { goals: "x".repeat(1_501) } }).success,
+    ).toBe(false);
+    expect(
+      AgentChannelProfilePropose.safeParse({ ...body, sections: { ...ana, hobbies: "x" } }).success,
+    ).toBe(false);
+    expect(AgentChannelProfilePropose.safeParse({ agentName: "Nova", sections: ana }).success).toBe(false);
+    // Strict: the owner is the stored turn's human, never a field.
+    expect(AgentChannelProfilePropose.safeParse({ ...body, userId: id }).success).toBe(false);
+    expect(AgentChannelProfileProposeResponse.parse({ ok: true, messageId: id, approvalId: id })).toEqual({
+      ok: true,
+      messageId: id,
+      approvalId: id,
+    });
+    expect(
+      AgentChannelProfileProposeResponse.parse({
+        ok: false,
+        code: "secret_detected",
+        sentence: PROFILE_SENTENCES.secret_detected,
+      }).ok,
+    ).toBe(false);
+    expect(
+      AgentChannelProfileProposeResponse.safeParse({ ok: false, code: "nope", sentence: "x" }).success,
+    ).toBe(false);
+  });
+
+  it("the memory file DTO carries outsideContent", () => {
+    const meta = {
+      id,
+      scopeId: id,
+      path: "imported/chatgpt/2026-12-11/memory.md",
+      version: 1,
+      bytes: 10,
+      updatedAt: now,
+      updatedBy: { kind: "user", id, displayName: "Ana", onBehalfOf: null },
+    };
+    expect(MemoryFileMeta.parse({ ...meta, outsideContent: true }).outsideContent).toBe(true);
+    expect(MemoryFileMeta.parse(meta).outsideContent).toBeUndefined();
+    const file = { ...meta, content: "x", viewerCan: ["read"] };
+    expect(MemoryFile.parse({ ...file, outsideContent: true }).outsideContent).toBe(true);
+    expect(MemoryFile.parse(file).outsideContent).toBeUndefined();
+    for (const code of ["profile_card_only", "outside_content_root", "profile_too_large"]) {
+      expect(MemoryErrorCode.options, code).toContain(code);
+    }
+    expect([...PROFILE_REFUSAL_CODES]).toEqual([
+      "profile_too_large",
+      "secret_detected",
+      "profile_daily_limit",
+      "profile_not_allowed",
+      "memory_version_conflict",
+      "already_decided",
+    ]);
+    for (const code of PROFILE_REFUSAL_CODES) {
+      expect(PROFILE_SENTENCES[code].length, code).toBeGreaterThan(0);
+      expect(PROFILE_SENTENCES[code], code).not.toMatch(/[{}]/);
+    }
+    expect(Object.keys(PROFILE_SENTENCES).sort()).toEqual([...PROFILE_REFUSAL_CODES].sort());
+    expect(ProfileSaveRequest.parse({ baseVersion: null })).toEqual({ baseVersion: null });
+    expect(ProfileSaveRequest.parse({ content: "## Goals\nX\n", baseVersion: 3 }).baseVersion).toBe(3);
+    expect(ProfileSaveRequest.safeParse({ content: "x".repeat(4_096), baseVersion: null }).success).toBe(
+      true,
+    );
+    expect(ProfileSaveRequest.safeParse({ content: "x".repeat(4_097), baseVersion: null }).success).toBe(
+      false,
+    );
+    expect(ProfileSaveRequest.safeParse({ content: "é".repeat(2_049), baseVersion: null }).success).toBe(
+      false,
+    );
+    expect(ProfileSaveRequest.safeParse({ baseVersion: 0 }).success).toBe(false);
+    expect(ProfileSaveRequest.safeParse({}).success).toBe(false);
+    expect(ProfileSaveRequest.safeParse({ baseVersion: null, agentName: "Nova" }).success).toBe(false);
+    expect(ProfileSaveResponse.parse({ scopeId: id, path: "PROFILE.md", version: 1 })).toEqual({
+      scopeId: id,
+      path: "PROFILE.md",
+      version: 1,
+    });
+    expect(ProfileSaveResponse.safeParse({ scopeId: id, path: "/PROFILE.md", version: 1 }).success).toBe(
+      false,
+    );
   });
 });

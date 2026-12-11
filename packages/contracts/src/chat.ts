@@ -142,6 +142,9 @@ export const TurnOriginKind = z.enum([
   "task",
   "chat_open",
   "question_answer",
+  // 07.26 (D-37): the onboarding interview's turns (chip "Interview") and the import turn (chip "Import").
+  "onboarding",
+  "import",
 ]);
 export type TurnOriginKind = z.infer<typeof TurnOriginKind>;
 
