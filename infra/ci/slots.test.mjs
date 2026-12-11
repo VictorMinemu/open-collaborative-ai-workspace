@@ -19,7 +19,22 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, "../..");
 const WOODPECKER = path.join(ROOT, ".woodpecker");
 const SHA = "0123456789abcdef0123456789abcdef01234567";
-const SLOTS = ["verify", "e2e-desktop", "e2e-mobile", "cell-smoke", "sandbox"];
+const SLOTS = [
+  "verify",
+  "e2e-desktop1",
+  "e2e-desktop2",
+  "e2e-mobile1",
+  "e2e-mobile2",
+  "cell-smoke",
+  "sandbox",
+];
+/**
+ * Slots and port blocks an older pipeline still uses (the e2e workflow ran one slot per viewport, blocks 21 and 22,
+ * before its shards): a pull request not yet rebased runs them next to today's slots, so no slot may fall under their
+ * prefixes and no block may be theirs.
+ */
+const RETIRED_SLOTS = ["e2e-desktop", "e2e-mobile"];
+const RETIRED_BLOCKS = [21, 22];
 /** Keys whose value names Docker objects of the slot (compose projects, label namespaces, name prefixes). */
 const NAME_KEYS = [
   "COMPOSE_PROJECT_NAME",
@@ -122,7 +137,7 @@ const valuesOf = (run, keys) => run.env.filter(([k]) => keys.includes(k)).map(([
 // ---------------------------------------------------------------- tests
 
 describe("CI slots: each parallel workflow run owns its names, ports and directories", () => {
-  it("the heavy workflows (and each e2e viewport) are exactly the slots, each once", () => {
+  it("the heavy workflows (and each e2e shard) are exactly the slots, each once", () => {
     assert.deepEqual(SLOTTED.map((r) => r.slot).sort(), [...SLOTS].sort());
     for (const r of RUNS.filter((x) => !x.slot)) {
       assert.ok(["images.yaml", "housekeeping.yaml"].includes(r.file), `${r.file} has a slot`);
@@ -132,7 +147,9 @@ describe("CI slots: each parallel workflow run owns its names, ports and directo
 
   it("no slot name is another's name followed by a dash (a slot's prefix never matches another slot)", () => {
     for (const a of SLOTS)
-      for (const b of SLOTS) if (a !== b) assert.ok(!ofSlot(b, prefixOf(a)), `${a} vs ${b}`);
+      for (const b of [...SLOTS, ...RETIRED_SLOTS]) {
+        if (a !== b) assert.ok(!ofSlot(b, prefixOf(a)) && !ofSlot(a, prefixOf(b)), `${a} vs ${b}`);
+      }
   });
 
   it("every compose project, label namespace and name prefix a run sets belongs to its slot", () => {
@@ -174,6 +191,7 @@ describe("CI slots: each parallel workflow run owns its names, ports and directo
       assert.equal(blocks.length, 1, `${r.slot} publishes ports, so it owns exactly one block (${blocks})`);
       const [nn] = blocks;
       assert.ok(!owner.has(nn), `block ${nn} is ${owner.get(nn)}'s and ${r.slot}'s`);
+      assert.ok(!RETIRED_BLOCKS.includes(nn), `${r.slot}: block ${nn} is still an older pipeline's`);
       owner.set(nn, r.slot);
       assert.ok(nn * 100 + 99 < EPHEMERAL_FROM, `block ${nn} is below ${EPHEMERAL_FROM}`);
       for (const p of DIND_PORTS) assert.ok(Math.floor(p / 100) !== nn, `block ${nn} holds dind's ${p}`);
@@ -182,8 +200,34 @@ describe("CI slots: each parallel workflow run owns its names, ports and directo
         assert.ok(!BAD_PORTS.has(p), `${r.slot}: port ${p} is refused by browsers and fetch`);
       }
     }
-    // Both e2e viewports and the sandbox proof publish ports.
-    assert.deepEqual([...owner.values()].sort(), ["e2e-desktop", "e2e-mobile", "sandbox"]);
+    // Every e2e shard and the sandbox proof publish ports.
+    assert.deepEqual([...owner.values()].sort(), [
+      "e2e-desktop1",
+      "e2e-desktop2",
+      "e2e-mobile1",
+      "e2e-mobile2",
+      "sandbox",
+    ]);
+  });
+
+  it("each e2e viewport runs as shards 1..N of N, every shard once", () => {
+    const e2e = SLOTTED.filter((r) => r.file === "e2e.yaml");
+    const byProject = new Map();
+    for (const r of e2e) {
+      const m = /pnpm e2e --project=(\w+) --shard=(\d+)\/(\d+) /u.exec(code(r.text));
+      assert.ok(m, `${r.slot}: runs one shard of one project`);
+      assert.equal(r.slot, `e2e-${m[1]}${m[2]}`, "the slot names its viewport and shard");
+      byProject.set(m[1], [...(byProject.get(m[1]) ?? []), [Number(m[2]), Number(m[3])]]);
+    }
+    assert.deepEqual([...byProject.keys()].sort(), ["desktop", "mobile"]);
+    for (const [project, shards] of byProject) {
+      const n = shards.length;
+      assert.deepEqual(
+        shards.map(([i, of]) => `${i}/${of}`).sort(),
+        Array.from({ length: n }, (_, i) => `${i + 1}/${n}`),
+        `${project}: shards 1..${n} of ${n}`,
+      );
+    }
   });
 
   it("a slot is leased before anything of it is touched and released at the end of its cleanup", () => {
@@ -309,6 +353,8 @@ describe("infra/ci/slot-reset.sh removes its own slot's objects and nothing else
       namespace("none", ns);
     }
     project("none", "ocw-e2e-desktop");
+    // An older pipeline's per-viewport e2e stacks (RETIRED_SLOTS) are never a shard's.
+    for (const slot of RETIRED_SLOTS) project("none", prefixOf(slot));
     // A name that merely starts with a slot's prefix (no dash) is not the slot's.
     for (const slot of SLOTS) {
       project("none", `${prefixOf(slot)}x`);
