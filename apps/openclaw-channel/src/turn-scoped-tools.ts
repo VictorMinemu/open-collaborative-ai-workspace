@@ -84,6 +84,12 @@ export const ASK_TOOL = "ocw_ask";
  */
 export const NOTICE_TOOL = "ocw_notice";
 /**
+ * 07.25 (D-06, D-46): `ocw_file_send`, offered by 07.25-16 on every turn of a bot that may post in the conversation
+ * (personal and team, also after outside content, never on the HR-locked turn); never in `GET /cell`. Same value as the mirror's `FILE_SEND_TOOL` (agent-channel-protocol.ts), declared here without
+ * imports for the gate's sets.
+ */
+export const FILE_SEND_TOOL = "ocw_file_send";
+/**
  * 07.24 (D-18, D-19, D-31): `ocw_reminder_create|list|cancel`, offered by 07.24-31 only on a personal bot's turns run for
  * its owner; never in `GET /cell`. Same values as the mirror's `REMINDER_*_TOOL` (agent-channel-protocol.ts), declared
  * here without imports for the gate's sets.
@@ -140,6 +146,7 @@ export function withTurnScopedTools(tools: readonly string[] | undefined): strin
     CHAT_OPEN_TOOL,
     ASK_TOOL,
     NOTICE_TOOL,
+    FILE_SEND_TOOL,
     ...REMINDER_TOOL_NAMES,
     ...TASK_TOOL_NAMES,
     ...HR_TOOL_NAMES,

@@ -5,6 +5,7 @@ import {
   ASK_REQUEST_TIMEOUT_MS,
   ATTACHMENT_READ_TIMEOUT_MS,
   createAgentChannelClient,
+  FILE_SEND_REQUEST_TIMEOUT_MS,
   HR_REQUEST_TIMEOUT_MS,
   isRetryableStatus,
   NOTICE_REQUEST_TIMEOUT_MS,
@@ -1029,6 +1030,74 @@ describe("question and notice calls (07.24 D-10, D-05): one attempt each, the tu
     await expect(
       client([{ status: 200, body: { ok: true, noticeId: NOTICE } }]).c.notice(NOTE),
     ).rejects.toBeDefined();
+  });
+});
+
+describe("file send call (07.25 D-06): one attempt, the turn's ids, the name and the content only", () => {
+  const EVENT = "00000000-0000-7000-8000-000000000041";
+  const AGENT = "00000000-0000-7000-8000-000000000042";
+  const ATTACHMENT = "00000000-0000-7000-8000-000000000043";
+  const client = (responses: Array<{ status: number; body?: unknown }>) => {
+    const scripted = scriptedFetch(responses);
+    return {
+      calls: scripted.calls,
+      c: createAgentChannelClient({
+        apiUrl: "http://api",
+        token: () => "cell-token",
+        fetch: scripted.fetchImpl,
+        backoff: { baseMs: 1, maxMs: 2 },
+      }),
+    };
+  };
+  const FILE = { eventId: EVENT, agentId: AGENT, name: "report.md", content: "# Q3\n\nRevenue up." };
+
+  it("fileSend posts once to /files/send with the bearer token and the 30 s budget, and parses both answers", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    try {
+      const sent = { ok: true, attachmentId: ATTACHMENT, name: "report.md", size: 18 };
+      const refusal = { ok: false, code: "turn_limit", sentence: "You can send up to 5 files in one turn." };
+      const { c, calls } = client([
+        { status: 200, body: sent },
+        { status: 200, body: refusal },
+      ]);
+      await expect(c.fileSend(FILE)).resolves.toEqual(sent);
+      await expect(c.fileSend(FILE)).resolves.toEqual(refusal);
+      expect(calls.map((x) => x.url)).toEqual([
+        "http://api/agent-channel/v1/files/send",
+        "http://api/agent-channel/v1/files/send",
+      ]);
+      expect(calls.map((x) => x.init.method)).toEqual(["POST", "POST"]);
+      expect(calls.map((x) => JSON.parse(String(x.init.body)))).toEqual([FILE, FILE]);
+      expect((calls[0]?.init.headers as Record<string, string> | undefined)?.authorization).toBe(
+        "Bearer cell-token",
+      );
+      expect(FILE_SEND_REQUEST_TIMEOUT_MS).toBe(30_000);
+      expect(timeout).toHaveBeenCalledWith(FILE_SEND_REQUEST_TIMEOUT_MS);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it("a 5xx is never retried; an ended turn throws its code; a malformed answer throws", async () => {
+    const down = client([{ status: 503 }, { status: 200, body: { ok: true } }]);
+    await expect(down.c.fileSend(FILE)).rejects.toBeInstanceOf(AgentChannelHttpError);
+    expect(down.calls).toHaveLength(1);
+    const ended = client([{ status: 404, body: { error: { code: "unknown_turn", message: "gone" } } }]);
+    const err = (await ended.c.fileSend(FILE).catch((e: unknown) => e)) as AgentChannelHttpError;
+    expect(err.status).toBe(404);
+    expect(err.code).toBe("unknown_turn");
+    for (const bad of [
+      { ok: true, attachmentId: ATTACHMENT, name: "report.md" },
+      { ok: true, attachmentId: ATTACHMENT, size: 18 },
+      { ok: true, attachmentId: ATTACHMENT, name: "report.md", size: -1 },
+      { ok: false, code: "turn_limit" },
+      { ok: false, code: "Turn Limit", sentence: "x" },
+    ]) {
+      await expect(
+        client([{ status: 200, body: bad }]).c.fileSend(FILE),
+        JSON.stringify(bad),
+      ).rejects.toBeDefined();
+    }
   });
 });
 

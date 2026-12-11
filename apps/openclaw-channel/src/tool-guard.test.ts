@@ -2092,6 +2092,100 @@ describe("ocw_ask and ocw_notice (07.24 D-10, D-31): self-validated like ocw_cha
   });
 });
 
+describe("ocw_file_send (07.25 D-06, D-46): self-validated like ocw_notice, static flags, the route decides taint", () => {
+  const SEND = "ocw_file_send";
+  const SIDE = { untrustedOutput: false, sideEffecting: true };
+  const MCP_READ = { untrustedOutput: true, sideEffecting: false };
+  const FILE = { name: "report.md", content: "# Q3\n" };
+  const offered = (over: Partial<TurnContext> = {}) =>
+    turn({
+      tools: ["ocw_memory_save", "ocw_consult_agent", "ocw_connector_call", SEND],
+      toolFlags: {
+        ocw_memory_save: MEMORY,
+        ocw_consult_agent: SIDE,
+        ocw_connector_call: SIDE,
+        m1a2b3c4d__list_mail: MCP_READ,
+        [SEND]: SIDE,
+      },
+      ...over,
+    });
+  const begin = (g: ReturnType<typeof createToolGuard>, t: TurnContext = offered(), tainted = false) =>
+    g.beginTurn(SESSION, {
+      eventId: "evt-1",
+      agentId: "a1",
+      turn: t,
+      connectorTools: ["m1a2b3c4d__list_mail"],
+      tainted,
+    });
+
+  it("is validated by its own route: never sent to /tool-calls, counted against the turn's cap, never taints", async () => {
+    const fake = fakeClient();
+    const g = createToolGuard({ client: () => fake.client });
+    begin(g);
+    expect(await g.beforeToolCall(call(SEND, FILE), ctx())).toBeUndefined();
+    expect(fake.requests).toHaveLength(0);
+    expect(g.activeTurn(SESSION)?.calls).toBe(1);
+    expect(g.activeTurn(SESSION)?.tainted).toBe(false);
+  });
+
+  it("D-06: a tainted turn's call is not blocked locally (it reaches /files/send, which decides); memory stays blocked", async () => {
+    const fake = fakeClient();
+    const g = createToolGuard({ client: () => fake.client });
+    begin(g);
+    const read = call("ocw_connector_call", { connector: "m1a2b3c4d", tool: "list_mail", arguments: {} });
+    expect(await g.beforeToolCall(read, ctx())).toBeUndefined();
+    expect(g.activeTurn(SESSION)?.tainted).toBe(true);
+    expect(await g.beforeToolCall(call(SEND, FILE), ctx())).toBeUndefined();
+    expect((await g.beforeToolCall(call("ocw_memory_save", { text: "x" }), ctx()))?.blockReason).toMatch(
+      /read-only after untrusted content/u,
+    );
+    expect(fake.requests).toHaveLength(0);
+    // A turn delivered tainted reaches the route too.
+    begin(g, offered(), true);
+    expect(await g.beforeToolCall(call(SEND, FILE), ctx())).toBeUndefined();
+    expect(fake.requests).toHaveLength(0);
+  });
+
+  it("takes FILE_SEND_FLAGS: a turn saying not side-effecting or approvable changes nothing; one saying untrusted only adds", async () => {
+    const fake = fakeClient();
+    const g = createToolGuard({ client: () => fake.client });
+    begin(
+      g,
+      offered({
+        toolFlags: { [SEND]: { untrustedOutput: false, sideEffecting: false, approval: "always" as const } },
+      }),
+    );
+    expect(await g.beforeToolCall(call(SEND, FILE), ctx())).toBeUndefined();
+    // Never approvable: the name and the content never leave the cell through /tool-calls.
+    expect(fake.requests).toHaveLength(0);
+    const t = g.activeTurn(SESSION);
+    if (!t) throw new Error("no turn");
+    t.sessionOutputRead = true;
+    // Still side-effecting: after a session's output it is refused locally (the claim refuses it too).
+    expect((await g.beforeToolCall(call(SEND, FILE), ctx()))?.blockReason).toMatch(
+      /read-only after untrusted content/u,
+    );
+    begin(g, offered({ toolFlags: { [SEND]: { untrustedOutput: true, sideEffecting: true } } }));
+    expect(await g.beforeToolCall(call(SEND, FILE), ctx())).toBeUndefined();
+    expect(g.activeTurn(SESSION)?.tainted).toBe(true);
+  });
+
+  it("a turn without the tool is blocked as not allowed, and the cap holds", async () => {
+    const fake = fakeClient();
+    const g = createToolGuard({ client: () => fake.client });
+    begin(g, offered({ tools: ["ocw_memory_save", "ocw_notice"] }));
+    expect((await g.beforeToolCall(call(SEND, FILE), ctx()))?.blockReason).toBe(
+      `Tool ${SEND} is not allowed on this turn.`,
+    );
+    begin(g, offered({ maxToolCalls: 1 }));
+    expect(await g.beforeToolCall(call(SEND, FILE), ctx())).toBeUndefined();
+    expect((await g.beforeToolCall(call(SEND, FILE), ctx()))?.blockReason).toBe(
+      `Tool ${SEND} blocked: the turn reached its limit of 1 tool calls.`,
+    );
+    expect(fake.requests).toHaveLength(0);
+  });
+});
+
 describe("ocw_reminder_create, _list and _cancel (07.24 D-19, D-31): self-validated like ocw_notice, static flags, the route decides taint", () => {
   const CREATE = "ocw_reminder_create";
   const LIST = "ocw_reminder_list";

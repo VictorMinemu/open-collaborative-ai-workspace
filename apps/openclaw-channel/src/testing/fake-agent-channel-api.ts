@@ -132,6 +132,13 @@
  *                                          `unknown_turn` for an ended turn. POST /__test/notices {answer?, status?}
  *                                          replaces the knobs ({} resets them); `status` (both routes) makes the route
  *                                          answer that status with an error body carrying FAKE_ERROR_CANARY
+ *   POST /agent-channel/v1/files/send     (07.25) records every body (`fileSends`, refused ones included) and answers
+ *                                          `fileSend.answer`, else `{ok: true, attachmentId: FAKE_FILE_SEND_ID, name,
+ *                                          size: <UTF-8 bytes of content>}`; 400 for any key beyond the contract's (a
+ *                                          conversation, a message, a content type) or a non-string name or content,
+ *                                          404 `unknown_turn` for an ended turn. POST /__test/file-sends {answer?,
+ *                                          status?} replaces the knobs ({} resets them); `status` makes the route answer
+ *                                          that status with an error body carrying FAKE_ERROR_CANARY
  *   POST /agent-channel/v1/reminders{,/list,/cancel}  (07.24) records every body (`reminderCreates`, `reminderLists`,
  *                                          `reminderCancels`, refused ones included) and answers `reminders.answers[route]`,
  *                                          else create `{ok: true, status: "created", automationId: FAKE_REMINDER_ID}` for
@@ -616,6 +623,12 @@ export const FAKE_NOTICE_ID = "0199a6f0-0000-7000-8000-00000000a7e1";
 const ASK_KEYS: readonly string[] = ["eventId", "agentId", "question", "options", "allowOther"];
 /** The keys a notice body may carry (contracts `AgentChannelNotice`, a strict object). */
 const NOTICE_KEYS: readonly string[] = ["eventId", "agentId", "text"];
+/** 07.25: the file-send route's knobs (`POST /__test/file-sends` replaces them); same shape as the notice route's. */
+export type FakeFileSend = FakeAskNotice;
+/** The attachment every default file-send answer names. */
+export const FAKE_FILE_SEND_ID = "0199a6f0-0000-7000-8000-00000000f5e1";
+/** The keys a file-send body may carry (contracts `AgentChannelFileSend`, a strict object). */
+const FILE_SEND_KEYS: readonly string[] = ["eventId", "agentId", "name", "content"];
 /** 07.24: the three reminder routes (`create` is `POST /reminders`). */
 export type FakeReminderRoute = "create" | "list" | "cancel";
 /** 07.24: the reminder routes' knobs (`POST /__test/reminders` replaces them). */
@@ -844,6 +857,10 @@ export type FakeAgentChannelApi = {
   notices: Array<Record<string, unknown>>;
   /** The notice route's knobs (07.24). */
   notice: FakeAskNotice;
+  /** Every POST /files/send body, in order (refused ones included; 07.25). */
+  fileSends: Array<Record<string, unknown>>;
+  /** The file-send route's knobs (07.25). */
+  fileSend: FakeFileSend;
   /** Every POST /reminders body, in order (refused ones included; 07.24). */
   reminderCreates: Array<Record<string, unknown>>;
   /** Every POST /reminders/list body, in order (07.24). */
@@ -1105,6 +1122,8 @@ export async function startFakeAgentChannelApi(
     question: {} as FakeAskNotice,
     notices: [] as Array<Record<string, unknown>>,
     notice: {} as FakeAskNotice,
+    fileSends: [] as Array<Record<string, unknown>>,
+    fileSend: {} as FakeFileSend,
     reminderCreates: [] as Array<Record<string, unknown>>,
     reminderLists: [] as Array<Record<string, unknown>>,
     reminderCancels: [] as Array<Record<string, unknown>>,
@@ -1281,6 +1300,15 @@ export async function startFakeAgentChannelApi(
           else state.notice = knobs;
           return json(res, 200, { ok: true });
         }
+        if (req.method === "POST" && url.pathname === "/__test/file-sends") {
+          // 07.25: replace the file-send route's knobs ({} resets them; the records stay).
+          const body = ((await readJson(req)) ?? {}) as FakeFileSend;
+          state.fileSend = {
+            ...(body.answer !== undefined ? { answer: body.answer } : {}),
+            ...(typeof body.status === "number" ? { status: body.status } : {}),
+          };
+          return json(res, 200, { ok: true });
+        }
         if (req.method === "POST" && url.pathname === "/__test/reminders") {
           // 07.24: replace the reminder routes' knobs ({} resets them; the records stay).
           const body = ((await readJson(req)) ?? {}) as FakeReminders;
@@ -1371,6 +1399,7 @@ export async function startFakeAgentChannelApi(
             chatOpens: state.chatOpens,
             questions: state.questions,
             notices: state.notices,
+            fileSends: state.fileSends,
             reminderCreates: state.reminderCreates,
             reminderLists: state.reminderLists,
             reminderCancels: state.reminderCancels,
@@ -1803,6 +1832,41 @@ export async function startFakeAgentChannelApi(
           ? { ok: true, questionId: FAKE_QUESTION_ID, cardMessageId: FAKE_QUESTION_CARD }
           : { ok: true, noticeId: FAKE_NOTICE_ID, delivered: true };
         return json(res, 200, knobs.answer ?? fallback);
+      }
+      if (req.method === "POST" && route === "/files/send") {
+        // 07.25 (D-06): only the turn's ids, the name and the content; the real API decides the turn, the tool, the caps
+        // and outside content, stores the bytes and attaches them to the turn's reply.
+        const body = ((await readJson(req)) ?? {}) as Record<string, unknown>;
+        state.fileSends.push(structuredClone(body));
+        if (
+          typeof body.eventId !== "string" ||
+          typeof body.agentId !== "string" ||
+          typeof body.name !== "string" ||
+          typeof body.content !== "string" ||
+          Object.keys(body).some((k) => !FILE_SEND_KEYS.includes(k))
+        ) {
+          return json(res, 400, { error: { code: "bad_request", message: `bad body ${FAKE_ERROR_CANARY}` } });
+        }
+        if (state.fileSend.status !== undefined) {
+          return json(res, state.fileSend.status, {
+            error: { code: "internal", message: `failed by test ${FAKE_ERROR_CANARY}` },
+          });
+        }
+        if (state.endedTurns.has(body.eventId)) {
+          return json(res, 404, {
+            error: { code: "unknown_turn", message: `turn ended ${FAKE_ERROR_CANARY}` },
+          });
+        }
+        return json(
+          res,
+          200,
+          state.fileSend.answer ?? {
+            ok: true,
+            attachmentId: FAKE_FILE_SEND_ID,
+            name: body.name,
+            size: Buffer.byteLength(body.content, "utf8"),
+          },
+        );
       }
       const reminderRoute: FakeReminderRoute | undefined =
         route === "/reminders"
@@ -2522,6 +2586,15 @@ export async function startFakeAgentChannelApi(
     },
     set notice(value: FakeAskNotice) {
       state.notice = value;
+    },
+    get fileSends() {
+      return state.fileSends;
+    },
+    get fileSend() {
+      return state.fileSend;
+    },
+    set fileSend(value: FakeFileSend) {
+      state.fileSend = value;
     },
     get reminderCreates() {
       return state.reminderCreates;

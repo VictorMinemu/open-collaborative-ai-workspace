@@ -11,6 +11,7 @@ import { registerChatOpenTool } from "./chat-open-tool.js";
 import { registerConnectorTools } from "./connector-tools.js";
 import { registerConsultTool } from "./consult-tool.js";
 import { registerConversationOpenTool } from "./conversation-open-tool.js";
+import { registerFileSendTool } from "./file-send-tool.js";
 import { registerHrTools } from "./hr-tools.js";
 import { registerMemoryFileTools } from "./memory-files-tool.js";
 import { registerMemoryTool } from "./memory-tool.js";
@@ -35,7 +36,7 @@ import { registerWorkZoneTools } from "./work-zone-tools.js";
  * `ocw_consult_agent` (consult-tool.ts), the 07.17 fan-out tool `ocw_conversation_open` (conversation-open-tool.ts),
  * the 07.23 personal bot's chat-open tool `ocw_chat_open` (chat-open-tool.ts), the 07.24 question tool `ocw_ask`
  * (ask-tool.ts), personal bot's notice tool `ocw_notice` (notice-tool.ts) and reminder tools
- * `ocw_reminder_create|list|cancel` (reminder-tools.ts),
+ * `ocw_reminder_create|list|cancel` (reminder-tools.ts), the 07.25 file tool `ocw_file_send` (file-send-tool.ts),
  * the 07.17.1.1.2 long-task tools `ocw_task_start|continue|finish` (task-tools.ts), the HR agent's fourteen
  * `ocw_hr_*` tools (07.19-07.21, `HR_TOOL_NAMES`, hr-tools.ts), and the restart-loop breaker guard on
  * `gateway_start` (autostart-guard.ts; fired from the boot registry, which is "full"). OpenClaw resolves plugin tools
@@ -68,6 +69,8 @@ export function registerFull(
   // 07.24 (D-10, D-05, D-31): any bot asks the turn's human with buttons; personal bots notify their owner. The API decides.
   registerAskTool(api, { guard, client });
   registerNoticeTool(api, { guard, client });
+  // 07.25 (D-06, D-46): any bot attaches a text file it wrote to its reply. The API decides.
+  registerFileSendTool(api, { guard, client });
   // 07.24 (D-19): personal bots set, list and cancel their owner's reminders and scheduled tasks. The API decides.
   registerReminderTools(api, { guard, client });
   registerTaskTools(api, { guard, client });
