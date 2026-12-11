@@ -1,12 +1,13 @@
 import type { FileRef, Message } from "@ocw/contracts";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { agentChatPath } from "@/components/agent/model";
+import { agentKeys } from "@/lib/agent-queries";
 import { ApiRequestError } from "@/lib/api";
-import { askErrorText, askFileRef, sendQuestion } from "@/lib/ask-queries";
+import { askErrorText, askFileRef, memoryFileLocationKey, sendQuestion } from "@/lib/ask-queries";
 import type { FileItem } from "@/lib/file-actions";
 import type { FileSource } from "@/lib/file-source";
 import { memoryKeys } from "@/lib/memory-queries";
@@ -19,6 +20,7 @@ import {
   INITIAL_ASK_STATE,
   submitQuestion,
 } from "./ask-about-file";
+import { FileRefChip, fileRefChipHref } from "./file-ref-chip";
 
 /**
  * Ask about this file (07.25-24, D-19, D-20, D-30, D-41, UI-SPEC § 9.1-9.3). The pure parts (the target line, the
@@ -87,7 +89,18 @@ function textOf(html: string, testId: string): string {
   if (!tag) return "";
   const name = /^<([a-z0-9]+)/.exec(tag)?.[1] ?? "";
   const from = html.indexOf(tag) + tag.length;
-  const end = html.indexOf(`</${name}>`, from);
+  // The matching close tag: same-name tags nest (a chip's spans hold spans).
+  const tokens = new RegExp(`<${name}[\\s>]|</${name}>`, "g");
+  tokens.lastIndex = from;
+  let depth = 1;
+  let end = html.length;
+  for (let m = tokens.exec(html); m; m = tokens.exec(html)) {
+    depth += m[0].startsWith("</") ? -1 : 1;
+    if (depth === 0) {
+      end = m.index;
+      break;
+    }
+  }
   return html
     .slice(from, end)
     .replace(/<[^>]+>/g, "")
@@ -374,5 +387,158 @@ describe("failures", () => {
     expect(html).not.toContain('data-testid="ask-send"');
     // Typing can't bring it back.
     expect(askReducer(off, { type: "type", text: "x" })).toBe(off);
+  });
+});
+
+describe("FileRefChip (07.25-24 Task 2, D-20, UI-SPEC § 9.4)", () => {
+  const ATT = "0199a000-0000-7000-8000-00000000b001";
+  const SCOPE = "0199a000-0000-7000-8000-00000000d001";
+  const MEMFILE = "0199a000-0000-7000-8000-00000000e001";
+  const OTHER_BOT = "0199a000-0000-7000-8000-00000000a002";
+
+  const saved = {
+    readable: true,
+    root: "saved",
+    name: "contract-v2.pdf",
+    ref: { root: "saved", savedFileId: SAVED },
+    agentId: null,
+  } as const;
+
+  function chip(props: Parameters<typeof FileRefChip>[0], seed?: (qc: QueryClient) => void): string {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    seed?.(qc);
+    return renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <FileRefChip {...props} />
+      </QueryClientProvider>,
+    );
+  }
+
+  describe("a readable chip links to the file in Files", () => {
+    it("links a Saved file under the given agent with its name and root", () => {
+      const html = chip({ fileRef: saved, agentId: NOVA });
+      const tag = tagOf(html, "file-ref-chip");
+      expect(tag).toMatch(/^<a /);
+      expect(tag).toContain(`href="/agent/${NOVA}/files/saved/${SAVED}"`);
+      expect(tag).toContain('aria-label="Open contract-v2.pdf, the file this question is about"');
+      expect(textOf(html, "file-ref-chip")).toBe("About «contract-v2.pdf» · Uploads");
+    });
+
+    it("uses a sandbox ref's own agent and its path segments", () => {
+      const view = {
+        readable: true,
+        root: "sandbox",
+        name: "q3 plan.md",
+        ref: { root: "sandbox", agentId: OTHER_BOT, path: "reports/q3 plan.md" },
+        agentId: null,
+      } as const;
+      expect(fileRefChipHref(view, NOVA)).toBe(`/agent/${OTHER_BOT}/files/sandbox/reports/q3%20plan.md`);
+      const html = chip({ fileRef: view, agentId: NOVA });
+      expect(tagOf(html, "file-ref-chip")).toContain(
+        `href="/agent/${OTHER_BOT}/files/sandbox/reports/q3%20plan.md"`,
+      );
+      expect(textOf(html, "file-ref-chip")).toBe("About «q3 plan.md» · Sandbox");
+    });
+
+    it("links a chat attachment under Uploads", () => {
+      const view = {
+        readable: true,
+        root: "attachment",
+        name: "deck.pdf",
+        ref: { root: "attachment", attachmentId: ATT },
+        agentId: NOVA,
+      } as const;
+      expect(fileRefChipHref(view, null)).toBe(`/agent/${NOVA}/files/uploads/${ATT}`);
+    });
+
+    it("links a memory file by its scope and path, once they are fetched", () => {
+      const view = {
+        readable: true,
+        root: "memory",
+        name: "plan.md",
+        ref: { root: "memory", fileId: MEMFILE },
+        agentId: NOVA,
+      } as const;
+      expect(fileRefChipHref(view, null, { scopeId: SCOPE, path: "notes/plan.md" })).toBe(
+        `/agent/${NOVA}/files/memory/${SCOPE}/notes/plan.md`,
+      );
+      expect(fileRefChipHref(view, null)).toBeNull();
+      const html = chip({ fileRef: view }, (qc) =>
+        qc.setQueryData(memoryFileLocationKey(MEMFILE), {
+          id: MEMFILE,
+          scopeId: SCOPE,
+          path: "notes/plan.md",
+        }),
+      );
+      expect(tagOf(html, "file-ref-chip")).toContain(
+        `href="/agent/${NOVA}/files/memory/${SCOPE}/notes/plan.md"`,
+      );
+      expect(textOf(html, "file-ref-chip")).toBe("About «plan.md» · Memory");
+    });
+  });
+
+  describe("an unreadable chip has no name", () => {
+    it("says About a file you can't open, with no link", () => {
+      expect(fileRefChipHref({ readable: false }, NOVA)).toBeNull();
+      const html = chip({ fileRef: { readable: false }, agentId: NOVA, conversationId: CHAT });
+      const tag = tagOf(html, "file-ref-chip");
+      expect(tag).toMatch(/^<span /);
+      expect(textOf(html, "file-ref-chip")).toBe("About a file you can't open");
+      expect(html).not.toContain("<a ");
+      expect(html).not.toContain("href=");
+      expect(html).not.toContain("contract-v2.pdf");
+    });
+  });
+
+  describe("the chip's agent", () => {
+    it("is the agent of the DM the question is in when nothing else names one", () => {
+      const html = chip({ fileRef: saved, conversationId: CHAT }, (qc) =>
+        qc.setQueryData(agentKeys.personal, {
+          bots: [
+            {
+              id: OTHER_BOT,
+              name: "Ivy",
+              avatarUrl: null,
+              color: "blue",
+              status: "active",
+              dmId: null,
+              unreadChats: 0,
+            },
+            {
+              id: NOVA,
+              name: "Nova",
+              avatarUrl: null,
+              color: "blue",
+              status: "active",
+              dmId: CHAT,
+              unreadChats: 0,
+            },
+          ],
+          max: 3,
+          canCreate: true,
+        }),
+      );
+      expect(tagOf(html, "file-ref-chip")).toContain(`href="/agent/${NOVA}/files/saved/${SAVED}"`);
+    });
+
+    it("is the agent of the agent chat the question is in", () => {
+      const html = chip({ fileRef: saved, conversationId: NEW_CHAT }, (qc) => {
+        qc.setQueryData(agentKeys.personal, { bots: [], max: 3, canCreate: true });
+        qc.setQueryData(agentKeys.chat(NEW_CHAT), { id: NEW_CHAT, agentId: OTHER_BOT });
+      });
+      expect(tagOf(html, "file-ref-chip")).toContain(`href="/agent/${OTHER_BOT}/files/saved/${SAVED}"`);
+    });
+
+    it("prefers the reference's own agent over the prop", () => {
+      const html = chip({ fileRef: { ...saved, agentId: OTHER_BOT }, agentId: NOVA });
+      expect(tagOf(html, "file-ref-chip")).toContain(`href="/agent/${OTHER_BOT}/files/saved/${SAVED}"`);
+    });
+
+    it("renders as text without a link when no agent is known", () => {
+      const html = chip({ fileRef: saved });
+      expect(tagOf(html, "file-ref-chip")).toMatch(/^<span /);
+      expect(textOf(html, "file-ref-chip")).toBe("About «contract-v2.pdf» · Uploads");
+      expect(html).not.toContain("href=");
+    });
   });
 });

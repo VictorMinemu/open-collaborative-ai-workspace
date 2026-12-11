@@ -8,7 +8,7 @@ import {
   type Message,
   Message as MessageSchema,
 } from "@ocw/contracts";
-import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useState } from "react";
 import { useCreateAgentChat } from "./agent-queries";
 import { api, isApiError } from "./api";
@@ -180,4 +180,25 @@ export function useAskAboutFile(source: FileSource, target: AskDestination) {
   );
 
   return { send, pending };
+}
+
+/** The cache of a memory file looked up by id for a chip (under `memoryKeys.all`, so memory changes refresh it). */
+export const memoryFileLocationKey = (fileId: string) => [...memoryKeys.all, "by-id", fileId] as const;
+
+/**
+ * Where a memory file a question is about lives (`GET /memory/files/:fileId` → `scopeId` and `path`), for the chip's
+ * link. Only for references the viewer may open (`fileId` non-null); an unreadable one is never looked up
+ * (T-0725-24-I). A 4xx is the API's decision and is not retried.
+ */
+export function useMemoryFileLocation(fileId: string | null) {
+  return useQuery({
+    enabled: !!fileId,
+    queryKey: memoryFileLocationKey(fileId ?? ""),
+    queryFn: ({ signal }) =>
+      api.get(`/api/v1/memory/files/${encodeURIComponent(fileId ?? "")}`, { schema: MemoryFile, signal }),
+    select: (file: Pick<MemoryFile, "scopeId" | "path">) => ({ scopeId: file.scopeId, path: file.path }),
+    retry: (failureCount, err) =>
+      !(isApiError(err) && err.status >= 400 && err.status < 500) && failureCount < 1,
+    staleTime: 60_000,
+  });
 }
