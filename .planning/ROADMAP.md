@@ -2292,8 +2292,8 @@ Plans:
 - [x] 07.24-40-PLAN.md — W7: e2e `approvals-notices.spec` (16 `0724-*` shots) (evidence: `07.24-40-SUMMARY.md`, merged `649012ea1`)
 - [x] 07.24-41-PLAN.md — W7: e2e `scheduled.spec` (12 `0724-*` shots) (evidence: `07.24-41-SUMMARY.md`, merged `754a0453d`)
 - [x] 07.24-42-PLAN.md — W8: e2e `notices.spec` (11 `0724-*` shots) (evidence: `07.24-42-SUMMARY.md`, merged `f5a0ee552`)
-- [ ] 07.24-43-PLAN.md — W9: regression A (approvals, questions, notifications, agent section)
-- [ ] 07.24-44-PLAN.md — W9: regression B (automations, digest, tasks, boards, pool)
+- [x] 07.24-43-PLAN.md — W9: regression A (approvals, questions, notifications, agent section) (evidence: `07.24-43-SUMMARY.md`, merged `e0c45eab6`)
+- [x] 07.24-44-PLAN.md — W9: regression B (automations, digest, tasks, boards, pool) (evidence: `07.24-44-SUMMARY.md`, merged `e6a9fc37c`)
 - [ ] 07.24-45-PLAN.md — W10: ADR-0060, AGENTS.md row, STATUS, CODEOWNERS, local gate, then STOP for the owner's review
 - [x] 07.24-46-PLAN.md — W6: D-34 personal-agent board-date runs: one owner chat per due card, the board only as source (evidence: `07.24-46-SUMMARY.md`, merged `1bf651ff5`)
 
