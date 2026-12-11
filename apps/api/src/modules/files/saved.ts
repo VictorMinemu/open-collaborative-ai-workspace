@@ -1,9 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   type AttachmentLink,
+  detectSensitive,
   EventTypes,
   extensionOf,
+  FILE_LIMITS,
   FILE_SENTENCES,
+  isTextFile,
   parseSavedPath,
   SAVED_FILES_MAX_BYTES,
   SAVED_FILES_MAX_COUNT,
@@ -128,17 +131,18 @@ function formatLimit(bytes: number): string {
   return `${text} ${units[unit]}`;
 }
 
+const fullBytes = (maxBytes: number) =>
+  new HttpError(
+    409,
+    "saved_files_full_bytes",
+    FILE_SENTENCES.saved_files_full_bytes.replace("{limit}", formatLimit(maxBytes)),
+    { maxBytes },
+  );
+
 /** 409 when one more file of `size` bytes does not fit; checked under the lock. */
 async function assertRoom(tx: Tx, userId: string, size: number, maxBytes: number): Promise<void> {
   const q = await savedQuota(tx, userId, maxBytes);
-  if (q.usedBytes + size > q.maxBytes) {
-    throw new HttpError(
-      409,
-      "saved_files_full_bytes",
-      FILE_SENTENCES.saved_files_full_bytes.replace("{limit}", formatLimit(q.maxBytes)),
-      { maxBytes: q.maxBytes },
-    );
-  }
+  if (q.usedBytes + size > q.maxBytes) throw fullBytes(q.maxBytes);
   if (q.usedCount >= q.maxCount) {
     throw new HttpError(409, "saved_files_full_count", FILE_SENTENCES.saved_files_full_count, {
       maxCount: q.maxCount,
@@ -433,9 +437,10 @@ async function announce(
 }
 
 /**
- * Rename and/or move one of the viewer's Saved files (D-07, D-38): under the person's lock, never onto a place another
- * of their files holds (409 `saved_name_taken`). Audited `file.renamed` / `file.moved` (ids only) and announced as
- * `saved_file.updated` on the owner's stream. The same place again changes and records nothing.
+ * Rename, move and/or edit one of the viewer's Saved files (D-07, D-09, D-38). A place change runs under the person's
+ * lock and never lands on a place another of their files holds (409 `saved_name_taken`), audited `file.renamed` /
+ * `file.moved` (ids only); the same place again changes and records nothing. New content goes through
+ * `updateSavedText`. Every change is announced as `saved_file.updated` on the owner's stream.
  */
 export async function updateSaved(
   ctx: FilesRouteCtx,
@@ -443,6 +448,15 @@ export async function updateSaved(
   id: string,
   input: UpdateSavedFileRequest,
 ): Promise<SavedFile> {
+  if (input.content !== undefined) {
+    // The request schema guarantees it; a caller without one must not reach a write.
+    if (input.expectedVersion === undefined) throw badRequest("content needs expectedVersion");
+    return updateSavedText(ctx, viewer, id, {
+      ...input,
+      content: input.content,
+      expectedVersion: input.expectedVersion,
+    });
+  }
   return ctx.core.db.withTenant(tenantOf(viewer), async (tx) => {
     await lockSaved(tx, viewer.userId);
     const row = await ownRow(tx, viewer.userId, id);
@@ -450,23 +464,289 @@ export async function updateSaved(
     const change = { renamed: place.name !== row.name, moved: place.folder !== row.folder };
     if (!change.renamed && !change.moved) return toSavedFile(row);
     await assertPlaceFree(tx, viewer.userId, place, row.id);
-    let updated: SavedRow | undefined;
-    try {
-      [updated] = await tx
+    const updated = await guardName(() =>
+      tx
         .update(savedFiles)
         .set({ folder: place.folder, name: place.name, updatedAt: sql`now()` })
         .where(and(eq(savedFiles.id, row.id), eq(savedFiles.ownerUserId, viewer.userId)))
-        .returning();
-    } catch (err) {
-      // The backstop of the check above; Drizzle's own message would list the parameters (a name).
-      if (nameIndexViolation(err)) throw nameTaken();
-      throw err;
-    }
+        .returning(),
+    );
     if (!updated) throw fileNotFound();
     await auditPlaceChange(ctx, tx, viewer.userId, row.id, change);
     await announce(ctx, tx, viewer.userId, EventTypes.savedFileUpdated, row.id);
     return toSavedFile(updated);
   });
+}
+
+/** Runs a write whose only expected failure is the place index (the backstop of `assertPlaceFree`). */
+async function guardName<T>(write: () => Promise<T[]>): Promise<T | undefined> {
+  try {
+    return (await write())[0];
+  } catch (err) {
+    // Drizzle's own message would list the parameters (a name): never let it reach a log or an answer.
+    if (nameIndexViolation(err)) throw nameTaken();
+    throw err;
+  }
+}
+
+// ---------------------------------------------------------------- Saved text (07.25-26 Task 2; D-09, D-10, D-26, D-27)
+
+/** 413 `text_too_large`: a person's text over `FILE_LIMITS.textEditMaxBytes` UTF-8 bytes (D-09). */
+export const textTooLarge = () => new HttpError(413, "text_too_large", FILE_SENTENCES.text_too_large);
+const notTextFile = () => badRequest("Only text files can be edited here", "not_text_file");
+const versionConflict = (currentVersion: number) =>
+  new HttpError(409, "saved_version_conflict", FILE_SENTENCES.saved_version_conflict, { currentVersion });
+
+/** The UTF-8 bytes of a person's text, at most `FILE_LIMITS.textEditMaxBytes` (413 `text_too_large`). */
+export function savedTextBytes(content: string): Buffer {
+  if (Buffer.byteLength(content, "utf8") > FILE_LIMITS.textEditMaxBytes) throw textTooLarge();
+  return Buffer.from(content, "utf8");
+}
+
+/** True when the request body's `content` is over the Saved text limit (the routes' check before the schema). */
+export function savedTextTooLarge(body: unknown): boolean {
+  const content = (body as { content?: unknown } | null | undefined)?.content;
+  return typeof content === "string" && Buffer.byteLength(content, "utf8") > FILE_LIMITS.textEditMaxBytes;
+}
+
+/**
+ * D-10, D-26 (warn mode): the block findings of the one detector (`detectSensitive`, the function memory's
+ * `assertNoSecret` calls). Without the acknowledgement: 422 `secret_detected { findings, acknowledgeable: true }`
+ * (kinds, 1-based lines, masked samples, never a value). Returns whether a finding was acknowledged.
+ */
+function secretsAcknowledged(content: string, acknowledged: boolean | undefined): boolean {
+  const findings = detectSensitive(content).findings.filter((f) => f.severity === "block");
+  if (findings.length === 0) return false;
+  if (acknowledged !== true) {
+    throw new HttpError(422, "secret_detected", FILE_SENTENCES.secret_detected, {
+      findings,
+      acknowledgeable: true,
+    });
+  }
+  return true;
+}
+
+/** 409 when growing one file by `delta` bytes would pass the bytes limit (shrinking is always allowed). */
+async function assertGrowth(tx: Tx, userId: string, delta: number, maxBytes: number): Promise<void> {
+  if (delta <= 0) return;
+  const q = await savedQuota(tx, userId, maxBytes);
+  if (q.usedBytes + delta > q.maxBytes) throw fullBytes(q.maxBytes);
+}
+
+/**
+ * The object key of an edit: the version plus a write id, so two writers racing for the same version never write the
+ * same object (the loser removes only its own).
+ */
+function savedEditKey(organizationId: string, userId: string, savedFileId: string, version: number): string {
+  return `${savedKey(organizationId, userId, savedFileId, version)}-${randomUUID()}`;
+}
+
+/** A text object, outside any transaction; a store failure is 503 `save_failed` (nothing recorded). */
+async function putText(
+  ctx: FilesRouteCtx,
+  key: string,
+  bytes: Uint8Array,
+  contentType: string,
+): Promise<void> {
+  if (!ctx.storage) throw saveFailed();
+  try {
+    await ctx.storage.put(key, bytes, contentType);
+  } catch (err) {
+    ctx.core.log.warn({ err: { name: (err as Error)?.name } }, "saved text write failed");
+    throw saveFailed();
+  }
+}
+
+const sha256Hex = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+
+/** The content type a text copy is stored with (advisory only: viewers pick by extension, D-14). */
+const textContentType = (contentType: string | null | undefined) =>
+  contentType?.startsWith("text/") ? contentType : "text/plain";
+
+/**
+ * New text for one of the viewer's Saved text files, only over the version they read (D-09, D-27):
+ * (A) under the person's lock: the file is the viewer's (404), a text file before and after (400 `not_text_file`), at
+ * `expectedVersion` (else 409 `saved_version_conflict { currentVersion }`), the place free, room for the growth; then
+ * the secret warning (422 unless acknowledged); (B) the bytes under a key of their own, outside any transaction; (C)
+ * under the same lock, the conditional update `where version = expectedVersion` (a writer that raced past (A) gets the
+ * 409 and its object is removed), audited `file.saved { savedFileId, size, version, secretsAcknowledged? }` (plus
+ * `file.renamed` / `file.moved` when the place changed too); the previous version's object is removed after commit.
+ */
+async function updateSavedText(
+  ctx: FilesRouteCtx,
+  viewer: SavedViewer,
+  id: string,
+  input: UpdateSavedFileRequest & { content: string; expectedVersion: number },
+): Promise<SavedFile> {
+  const bytes = savedTextBytes(input.content);
+  const maxBytes = savedMaxBytes(ctx);
+  const tenantCtx = tenantOf(viewer);
+
+  const prep = await ctx.core.db.withTenant(tenantCtx, async (tx) => {
+    await lockSaved(tx, viewer.userId);
+    const row = await ownRow(tx, viewer.userId, id);
+    const place = placeOf(input.folder ?? row.folder, input.name ?? row.name);
+    if (!isTextFile(row.name) || !isTextFile(place.name)) throw notTextFile();
+    if (row.version !== input.expectedVersion) throw versionConflict(row.version);
+    const change = { renamed: place.name !== row.name, moved: place.folder !== row.folder };
+    if (change.renamed || change.moved) await assertPlaceFree(tx, viewer.userId, place, row.id);
+    await assertGrowth(tx, viewer.userId, bytes.length - row.sizeBytes, maxBytes);
+    return { row, place, change };
+  });
+  const acknowledged = secretsAcknowledged(input.content, input.acknowledgeSecrets);
+
+  const { row, place, change } = prep;
+  const key = savedEditKey(viewer.organizationId, viewer.userId, row.id, input.expectedVersion + 1);
+  await putText(ctx, key, bytes, row.contentType);
+
+  try {
+    return await ctx.core.db.withTenant(tenantCtx, async (tx, afterCommit) => {
+      await lockSaved(tx, viewer.userId);
+      await assertGrowth(tx, viewer.userId, bytes.length - row.sizeBytes, maxBytes);
+      if (change.renamed || change.moved) await assertPlaceFree(tx, viewer.userId, place, row.id);
+      const updated = await guardName(() =>
+        tx
+          .update(savedFiles)
+          .set({
+            folder: place.folder,
+            name: place.name,
+            objectKey: key,
+            sizeBytes: bytes.length,
+            sha256: sha256Hex(bytes),
+            version: sql`${savedFiles.version} + 1`,
+            updatedAt: sql`now()`,
+          })
+          .where(
+            and(
+              eq(savedFiles.id, row.id),
+              eq(savedFiles.ownerUserId, viewer.userId),
+              eq(savedFiles.version, input.expectedVersion),
+            ),
+          )
+          .returning(),
+      );
+      if (!updated) {
+        const [current] = await tx
+          .select({ version: savedFiles.version })
+          .from(savedFiles)
+          .where(and(eq(savedFiles.id, row.id), eq(savedFiles.ownerUserId, viewer.userId)));
+        if (!current) throw fileNotFound();
+        throw versionConflict(current.version);
+      }
+      await ctx.core.audit.record(tx, {
+        action: "file.saved",
+        actorKind: "user",
+        actorId: viewer.userId,
+        userId: viewer.userId,
+        resourceType: "saved_file",
+        resourceId: row.id,
+        metadata: {
+          savedFileId: row.id,
+          size: updated.sizeBytes,
+          version: updated.version,
+          ...(acknowledged ? { secretsAcknowledged: true } : {}),
+        },
+      });
+      await auditPlaceChange(ctx, tx, viewer.userId, row.id, change);
+      await announce(ctx, tx, viewer.userId, EventTypes.savedFileUpdated, row.id);
+      // The version this write replaced (the row was at `expectedVersion`, so this is its object).
+      afterCommit(() => removeObjects(ctx, [row.objectKey], row.id));
+      return toSavedFile(updated);
+    });
+  } catch (err) {
+    await removeObjects(ctx, [key], row.id);
+    throw err;
+  }
+}
+
+/**
+ * Edit a copy (D-09, D-26; UI-SPEC § 11.6): edited text of a chat text attachment the viewer can read becomes a new
+ * Saved file (`folder` or the top, `name` as given). 404 `file_not_found` when the attachment is missing or not
+ * readable (the same answer, decided first), 400 `not_text_file` for a non-text source or name, 409 `saved_name_taken`
+ * or over the cap, 422 for an unacknowledged secret. Audited `file.saved` (with `secretsAcknowledged` when one was
+ * acknowledged) and announced `saved_file.created`; the copy is written before the insert and removed if it fails.
+ */
+export async function createSavedFromText(
+  ctx: FilesRouteCtx,
+  viewer: SavedViewer,
+  input: {
+    fromAttachmentId: string;
+    content: string;
+    name: string;
+    folder?: string | undefined;
+    acknowledgeSecrets?: boolean | undefined;
+  },
+): Promise<SavedFile> {
+  const { core } = ctx;
+  const bytes = savedTextBytes(input.content);
+  const maxBytes = savedMaxBytes(ctx);
+  const tenantCtx = tenantOf(viewer);
+  const savedFileId = randomUUID();
+
+  // (A) The read decision first (the same 404 for missing and unreadable), then the place and the room, under the lock.
+  const { source, place } = await core.db.withTenant(tenantCtx, async (tx) => {
+    const row = await readableAttachment(
+      tx,
+      { conversations: ctx.access, userId: viewer.userId },
+      input.fromAttachmentId,
+    );
+    if (!row) throw fileNotFound();
+    const target = placeOf(input.folder ?? "", input.name);
+    if (!isTextFile(row.filename) || !isTextFile(target.name)) throw notTextFile();
+    await lockSaved(tx, viewer.userId);
+    await assertPlaceFree(tx, viewer.userId, target, savedFileId);
+    await assertRoom(tx, viewer.userId, bytes.length, maxBytes);
+    return { source: row, place: target };
+  });
+  const acknowledged = secretsAcknowledged(input.content, input.acknowledgeSecrets);
+
+  const key = savedKey(viewer.organizationId, viewer.userId, savedFileId, 1);
+  const contentType = textContentType(source.contentType ?? source.declaredType);
+  await putText(ctx, key, bytes, contentType);
+  try {
+    return await core.db.withTenant(tenantCtx, async (tx) => {
+      await lockSaved(tx, viewer.userId);
+      await assertPlaceFree(tx, viewer.userId, place, savedFileId);
+      await assertRoom(tx, viewer.userId, bytes.length, maxBytes);
+      const row = await guardName(() =>
+        tx
+          .insert(savedFiles)
+          .values({
+            id: savedFileId,
+            organizationId: viewer.organizationId,
+            ownerUserId: viewer.userId,
+            folder: place.folder,
+            name: place.name,
+            objectKey: key,
+            sizeBytes: bytes.length,
+            contentType,
+            sha256: sha256Hex(bytes),
+            version: 1,
+          })
+          .returning(),
+      );
+      if (!row) throw new Error("saved file insert returned no row");
+      await core.audit.record(tx, {
+        action: "file.saved",
+        actorKind: "user",
+        actorId: viewer.userId,
+        userId: viewer.userId,
+        resourceType: "saved_file",
+        resourceId: row.id,
+        metadata: {
+          savedFileId: row.id,
+          size: row.sizeBytes,
+          version: row.version,
+          ...(acknowledged ? { secretsAcknowledged: true } : {}),
+        },
+      });
+      await announce(ctx, tx, viewer.userId, EventTypes.savedFileCreated, row.id);
+      return toSavedFile(row);
+    });
+  } catch (err) {
+    await removeObjects(ctx, [key], savedFileId);
+    throw err;
+  }
 }
 
 /**

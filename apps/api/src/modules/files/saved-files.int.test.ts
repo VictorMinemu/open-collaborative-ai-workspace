@@ -513,6 +513,268 @@ describe("a Saved file's own actions (07.25-26 Task 1)", () => {
   });
 });
 
+// ---------------------------------------------------------------- 07.25-26: edit text, Edit a copy
+
+const SECRET = `sk-proj-${"Zq9Xw8Vu7T".repeat(3)}`;
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+  "base64",
+);
+const detailsOf = (r: Res) => (r.body?.error as Json | undefined)?.details as Json | undefined;
+const createText = (who: TestClient, body: Json) =>
+  who.request("POST", "/api/v1/me/saved-files", body) as Promise<Res>;
+
+/** Every object under one of Sam's Saved files (its versions). */
+async function objectsOf(savedFileId: string): Promise<string[]> {
+  const res = await s3.send(
+    new ListObjectsV2Command({
+      Bucket: TEST_BUCKET,
+      Prefix: `org/${s.orgA}/saved/${s.samId}/${savedFileId}/`,
+    }),
+  );
+  return (res.Contents ?? []).map((o) => o.Key!).sort();
+}
+
+/** Sam's used bytes now (every Saved row of his). */
+const samUsedBytes = async () =>
+  Number(
+    (
+      await s.su.query(
+        "select coalesce(sum(size_bytes), 0)::bigint as b from app.saved_files where owner_user_id = $1",
+        [s.samId],
+      )
+    ).rows[0].b,
+  );
+
+describe("editing Saved text and Edit a copy (07.25-26 Task 2)", () => {
+  it("PATCH { content, expectedVersion: 1 } writes v2 over v1: new size and sha256, v1's object gone, audited and announced", async () => {
+    const todo = await savedText("todo.md", "- [ ] one\n");
+    const v1Key = (await objectKeyOf(todo.id))!;
+    const content = "- [x] one\n- [ ] two\n";
+
+    const v2 = SavedFile.parse(await ok(patch(s.sam, todo.id, { content, expectedVersion: 1 })));
+    expect(v2).toMatchObject({
+      id: todo.id,
+      name: "todo.md",
+      folder: "",
+      version: 2,
+      size: Buffer.byteLength(content),
+      sha256: sha256(TEXT(content)),
+    });
+    const v2Key = (await objectKeyOf(todo.id))!;
+    expect(v2Key).not.toBe(v1Key);
+    expect(v2Key.startsWith(`${savedKey(todo.id, 2)}`)).toBe(true);
+    expect(await objectsOf(todo.id)).toEqual([v2Key]);
+    expect((await objectBytes(v2Key))?.toString("utf8")).toBe(content);
+
+    const audit = await auditOf(todo.id, "file.saved");
+    expect(audit.map((r) => r.metadata)).toEqual([
+      { savedFileId: todo.id, size: Buffer.byteLength("- [ ] one\n"), version: 1 },
+      { savedFileId: todo.id, size: Buffer.byteLength(content), version: 2 },
+    ]);
+    expect((await eventsOn(`user:${s.samId}`, todo.id)).map((e) => e.type)).toEqual([
+      "saved_file.created",
+      "saved_file.updated",
+    ]);
+    expect(await eventsOn(`user:${s.alexId}`, todo.id)).toEqual([]);
+
+    // The link serves the new version.
+    const link = await ok(s.sam.request("GET", savedPath(todo.id, "/link")) as Promise<Res>);
+    expect(await (await fetch(link.url as string)).text()).toBe(content);
+  });
+
+  it("a stale expectedVersion → 409 saved_version_conflict { currentVersion } and no new object", async () => {
+    const f = await savedText("stale.md", "v1\n");
+    await ok(patch(s.sam, f.id, { content: "v2\n", expectedVersion: 1 }));
+    const before = await objectsOf(f.id);
+
+    const stale = await patch(s.sam, f.id, { content: "mine\n", expectedVersion: 1 });
+    expect(stale.status).toBe(409);
+    expect(stale.body?.error).toMatchObject({
+      code: "saved_version_conflict",
+      message: FILE_SENTENCES.saved_version_conflict,
+      details: { currentVersion: 2 },
+    });
+    expect(await objectsOf(f.id)).toEqual(before);
+    expect(await ok(s.sam.request("GET", savedPath(f.id)) as Promise<Res>)).toMatchObject({
+      version: 2,
+      sha256: sha256(TEXT("v2\n")),
+    });
+  });
+
+  it("a likely secret → 422 secret_detected { findings, acknowledgeable: true }; acknowledged it saves and the audit says so, never the value", async () => {
+    const f = await savedText("env.md", "# env\n");
+    const content = `# env\nOPENAI_API_KEY=${SECRET}\n`;
+
+    const warned = await patch(s.sam, f.id, { content, expectedVersion: 1 });
+    expect(warned.status).toBe(422);
+    expect(codeOf(warned)).toBe("secret_detected");
+    expect(detailsOf(warned)?.acknowledgeable).toBe(true);
+    expect(detailsOf(warned)?.findings).toEqual([
+      expect.objectContaining({ kind: "secret", severity: "block", lines: [2], samples: expect.any(Array) }),
+    ]);
+    expect(JSON.stringify(warned.body)).not.toContain(SECRET);
+    expect(await ok(s.sam.request("GET", savedPath(f.id)) as Promise<Res>)).toMatchObject({ version: 1 });
+
+    const saved = await ok(patch(s.sam, f.id, { content, expectedVersion: 1, acknowledgeSecrets: true }));
+    expect(saved.version).toBe(2);
+    const last = (await auditOf(f.id, "file.saved")).at(-1);
+    expect(last?.metadata).toEqual({
+      savedFileId: f.id,
+      size: Buffer.byteLength(content),
+      version: 2,
+      secretsAcknowledged: true,
+    });
+    expect(JSON.stringify(last)).not.toContain(SECRET);
+  });
+
+  it("text over 1 MiB → 413 text_too_large; content on a PDF → 400 not_text_file; growing past the quota → 409", async () => {
+    const f = await savedText("grow.md", "small\n");
+    for (const content of ["a".repeat(1_048_577), "é".repeat(600_000), "a".repeat(7 * 1024 * 1024)]) {
+      const big = await patch(s.sam, f.id, { content, expectedVersion: 1 });
+      expect(big.status).toBe(413);
+      expect(big.body?.error).toMatchObject({
+        code: "text_too_large",
+        message: FILE_SENTENCES.text_too_large,
+      });
+    }
+    // Exactly 1 MiB is fine.
+    expect(
+      (await ok(patch(s.sam, f.id, { content: "a".repeat(1_048_576), expectedVersion: 1 }))).version,
+    ).toBe(2);
+    expect((await ok(patch(s.sam, f.id, { content: "small\n", expectedVersion: 2 }))).version).toBe(3);
+
+    const { attachmentId } = await sendFile(s.sam, novaDm, "scan.pdf");
+    const pdf = await ok(save(s.sam, attachmentId));
+    const notText = await patch(s.sam, pdf.id as string, { content: "text", expectedVersion: 1 });
+    expect(notText.status).toBe(400);
+    expect(codeOf(notText)).toBe("not_text_file");
+    // A rename of the PDF to a text name does not make its bytes editable either.
+    expect(
+      codeOf(await patch(s.sam, pdf.id as string, { name: "scan.txt", content: "x", expectedVersion: 1 })),
+    ).toBe("not_text_file");
+
+    const grown = "grown\n".repeat(100);
+    const delta = Buffer.byteLength(grown) - Buffer.byteLength("small\n");
+    await s.su.query(
+      `insert into app.saved_files (organization_id, owner_user_id, folder, name, object_key, size_bytes, content_type, sha256)
+       values ($1, $2, 'filler/', 'big.bin', 'unused', $3, 'application/octet-stream', $4)`,
+      [s.orgA, s.samId, SAVED_FILES_MAX_BYTES - (await samUsedBytes()) - delta + 1, sha256(TEXT("x"))],
+    );
+    try {
+      const before = await objectsOf(f.id);
+      const full = await patch(s.sam, f.id, { content: grown, expectedVersion: 3 });
+      expect(full.status).toBe(409);
+      expect(codeOf(full)).toBe("saved_files_full_bytes");
+      expect(await objectsOf(f.id)).toEqual(before);
+      // Shrinking still works when full.
+      expect((await ok(patch(s.sam, f.id, { content: "s\n", expectedVersion: 3 }))).version).toBe(4);
+    } finally {
+      await s.su.query("delete from app.saved_files where owner_user_id = $1 and folder = 'filler/'", [
+        s.samId,
+      ]);
+    }
+  });
+
+  it("two PATCHes with the same expectedVersion: exactly one wins, the other gets 409, one object is left and it holds the winner's text", async () => {
+    const f = await savedText("race.md", "base\n");
+    const results = await Promise.all([
+      patch(s.sam, f.id, { content: "left\n", expectedVersion: 1 }),
+      patch(s.sam, f.id, { content: "right\n", expectedVersion: 1 }),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    const loser = results.find((r) => r.status === 409)!;
+    expect(loser.body?.error).toMatchObject({
+      code: "saved_version_conflict",
+      details: { currentVersion: 2 },
+    });
+    const winner = results.find((r) => r.status === 200)!.body as Json;
+    const objects = await objectsOf(f.id);
+    expect(objects).toEqual([await objectKeyOf(f.id)]);
+    expect(sha256((await objectBytes(objects[0]!))!)).toBe(winner.sha256);
+  });
+
+  it("Edit a copy saves an edited copy of a readable text attachment as a new Saved file", async () => {
+    const { attachmentId } = await sendFile(s.sam, novaDm, "notes.md", TEXT("# notes\n"), "text/plain");
+    const body = {
+      fromAttachmentId: attachmentId,
+      content: "# notes\nedited\n",
+      name: "notes (edited).md",
+      folder: "drafts/",
+    };
+
+    const copy = SavedFile.parse(await ok(createText(s.sam, body)));
+    expect(copy).toMatchObject({
+      folder: "drafts/",
+      name: "notes (edited).md",
+      version: 1,
+      size: Buffer.byteLength(body.content),
+      sha256: sha256(TEXT(body.content)),
+    });
+    const key = (await objectKeyOf(copy.id))!;
+    expect((await objectBytes(key))?.toString("utf8")).toBe(body.content);
+    expect((await auditOf(copy.id, "file.saved")).map((r) => r.metadata)).toEqual([
+      { savedFileId: copy.id, size: Buffer.byteLength(body.content), version: 1 },
+    ]);
+    expect((await eventsOn(`user:${s.samId}`, copy.id)).map((e) => e.type)).toEqual(["saved_file.created"]);
+
+    // The name taken in that folder: 409, and no stray object.
+    const before = await samSavedObjects();
+    const taken = await createText(s.sam, body);
+    expect(taken.status).toBe(409);
+    expect(codeOf(taken)).toBe("saved_name_taken");
+    expect(await samSavedObjects()).toEqual(before);
+
+    // Without a folder it lands at the top.
+    expect((await ok(createText(s.sam, { ...body, folder: undefined, name: "top-copy.md" }))).folder).toBe(
+      "",
+    );
+  });
+
+  it("Edit a copy: an unreadable attachment → 404 for Ana, a non-text source → 400, a secret → 422 until acknowledged", async () => {
+    const { attachmentId } = await sendFile(s.sam, novaDm, "sam-only.md", TEXT("mine\n"), "text/plain");
+    const anaBefore = await list(s.alex);
+    const denied = await createText(s.alex, { fromAttachmentId: attachmentId, content: "x", name: "x.md" });
+    expect(denied.status).toBe(404);
+    expect(denied.body?.error).toEqual({ code: "file_not_found", message: FILE_SENTENCES.file_not_found });
+    expect(await list(s.alex)).toEqual(anaBefore);
+    expect(
+      codeOf(await createText(s.sam, { fromAttachmentId: randomUUID(), content: "x", name: "x.md" })),
+    ).toBe("file_not_found");
+
+    const photo = await sendFile(s.sam, novaDm, "photo.png", PNG, "image/png");
+    const notText = await createText(s.sam, {
+      fromAttachmentId: photo.attachmentId,
+      content: "x",
+      name: "photo.md",
+    });
+    expect(notText.status).toBe(400);
+    expect(codeOf(notText)).toBe("not_text_file");
+
+    const secret = { fromAttachmentId: attachmentId, content: `token=${SECRET}\n`, name: "secret-copy.md" };
+    const warned = await createText(s.sam, secret);
+    expect(warned.status).toBe(422);
+    expect(detailsOf(warned)).toMatchObject({ acknowledgeable: true });
+    expect(JSON.stringify(warned.body)).not.toContain(SECRET);
+    expect((await list(s.sam)).map((f) => f.name)).not.toContain("secret-copy.md");
+    const kept = await ok(createText(s.sam, { ...secret, acknowledgeSecrets: true }));
+    expect((await auditOf(kept.id as string, "file.saved"))[0]?.metadata).toEqual({
+      savedFileId: kept.id,
+      size: Buffer.byteLength(secret.content),
+      version: 1,
+      secretsAcknowledged: true,
+    });
+
+    const tooBig = await createText(s.sam, {
+      fromAttachmentId: attachmentId,
+      content: "a".repeat(1_048_577),
+      name: "big.md",
+    });
+    expect(tooBig.status).toBe(413);
+    expect(codeOf(tooBig)).toBe("text_too_large");
+  });
+});
+
 describe("the files module mounts its groups (07.25-14 Task 3)", () => {
   it("the module is registered and its Saved routes answer, while the uploads, preview and copy groups hold no route yet", async () => {
     expect(s.stack.built.moduleNames).toContain("files");

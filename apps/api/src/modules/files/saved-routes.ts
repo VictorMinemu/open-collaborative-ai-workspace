@@ -9,10 +9,10 @@ import {
 } from "@ocw/contracts";
 import { markDecided } from "../../authz";
 import { type App, authOf, tenant } from "../../core";
-import { badRequest } from "../../lib/errors";
 import type { FilesRouteCtx } from "./index";
 import {
   createSavedFromAttachment,
+  createSavedFromText,
   deleteSaved,
   getSaved,
   listSaved,
@@ -20,8 +20,29 @@ import {
   savedLink,
   savedMaxBytes,
   savedQuota,
+  savedTextTooLarge,
+  textTooLarge,
   updateSaved,
 } from "./saved";
+
+/**
+ * The JSON body of a text write (07.25-26): 1 MiB of text escapes to at most 6 bytes a byte (`\u00XX`), so these routes
+ * take up to 6 MiB and judge the text itself (`text_too_large` past `FILE_LIMITS.textEditMaxBytes`), as the sandbox's
+ * people's write does.
+ */
+const TEXT_WRITE_BODY_LIMIT = 6 * 1024 * 1024;
+
+/** Over the limit is 413 `text_too_large` before the schema, whether counted in characters, bytes or body size. */
+const textWriteGuards = {
+  bodyLimit: TEXT_WRITE_BODY_LIMIT,
+  preValidation: async (req: { body: unknown }) => {
+    if (savedTextTooLarge(req.body)) throw textTooLarge();
+  },
+  errorHandler: (err: unknown) => {
+    if ((err as { code?: string }).code === "FST_ERR_CTP_BODY_TOO_LARGE") throw textTooLarge();
+    throw err;
+  },
+};
 
 /**
  * Phase 07.25 (D-03, D-07; UI-SPEC R13, § 12): the person's own Saved files, `/me/*` routes for a signed-in member only
@@ -67,20 +88,21 @@ export function registerSavedRoutes(app: App, ctx: FilesRouteCtx): void {
     },
   );
 
-  // Save to Files (`{ attachmentId }`). Edit a copy (`{ fromAttachmentId, content, … }`) is plan 26's branch.
+  // Save to Files (`{ attachmentId }`, the bytes copied server-side) or Edit a copy (`{ fromAttachmentId, content,
+  // name, folder?, acknowledgeSecrets? }`, 07.25-26: the edited text of a readable text attachment as a new file).
   app.post(
     "/me/saved-files",
-    { ...user, schema: { tags, body: CreateSavedFileRequest, response: { 200: SavedFile } } },
+    {
+      ...user,
+      ...textWriteGuards,
+      schema: { tags, body: CreateSavedFileRequest, response: { 200: SavedFile } },
+    },
     async (req) => {
       const body = req.body;
-      if (!("attachmentId" in body))
-        throw badRequest("Saving edited text isn't available yet", "not_supported");
-      const { organizationId, userId, sessionId, clientKind } = authOf(req);
-      const saved = await createSavedFromAttachment(
-        ctx,
-        { organizationId, userId, sessionId, clientKind },
-        { attachmentId: body.attachmentId },
-      );
+      const saved =
+        "attachmentId" in body
+          ? await createSavedFromAttachment(ctx, viewerOf(req), { attachmentId: body.attachmentId })
+          : await createSavedFromText(ctx, viewerOf(req), body);
       markDecided(req);
       return saved;
     },
@@ -114,6 +136,7 @@ export function registerSavedRoutes(app: App, ctx: FilesRouteCtx): void {
     "/me/saved-files/:id",
     {
       ...user,
+      ...textWriteGuards,
       schema: { tags, params: IdParams, body: UpdateSavedFileRequest, response: { 200: SavedFile } },
     },
     async (req, reply) => {
