@@ -80,7 +80,11 @@ describe("Saved events", () => {
 
     const qc = new QueryClient();
     const invalidate = vi.spyOn(qc, "invalidateQueries");
-    for (const type of [EventTypes.savedFileCreated, EventTypes.savedFileUpdated, EventTypes.savedFileDeleted]) {
+    for (const type of [
+      EventTypes.savedFileCreated,
+      EventTypes.savedFileUpdated,
+      EventTypes.savedFileDeleted,
+    ]) {
       onSavedFrame(qc, frame(type));
     }
     expect(invalidate).toHaveBeenCalledTimes(3);
@@ -96,7 +100,13 @@ describe("Saved events", () => {
 describe("SandboxTextContent", () => {
   it("the sandbox text schema accepts a 1 MiB text with its version", () => {
     const text = "x".repeat(900 * 1024);
-    const parsed = SandboxTextContent.parse({ kind: "text", text, version: V, size: text.length, modifiedAt: MODIFIED });
+    const parsed = SandboxTextContent.parse({
+      kind: "text",
+      text,
+      version: V,
+      size: text.length,
+      modifiedAt: MODIFIED,
+    });
     expect(parsed).toMatchObject({ kind: "text", version: V });
 
     expect(() =>
@@ -121,7 +131,9 @@ describe("SandboxTextContent", () => {
     expect(SandboxTextContent.parse({ kind: "binary", size: 10, modifiedAt: MODIFIED })).toMatchObject({
       kind: "binary",
     });
-    expect(SandboxTextContent.parse({ kind: "too_large", size: 5_000_000, modifiedAt: MODIFIED })).toMatchObject({
+    expect(
+      SandboxTextContent.parse({ kind: "too_large", size: 5_000_000, modifiedAt: MODIFIED }),
+    ).toMatchObject({
       kind: "too_large",
     });
     expect(() => SandboxTextContent.parse({ kind: "folder", size: 1, modifiedAt: MODIFIED })).toThrow();
