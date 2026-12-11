@@ -880,8 +880,10 @@ describe("listConversationAttachments (07.25 D-22, UI-SPEC 3.4)", () => {
   const names = (rows: Array<{ filename: string }>) => rows.map((r) => r.filename);
 
   beforeAll(async () => {
-    one = (await ok(admin.request("POST", "/api/v1/channels", { name: "files-one", visibility: "private" }))).id;
-    two = (await ok(admin.request("POST", "/api/v1/channels", { name: "files-two", visibility: "private" }))).id;
+    one = (await ok(admin.request("POST", "/api/v1/channels", { name: "files-one", visibility: "private" })))
+      .id;
+    two = (await ok(admin.request("POST", "/api/v1/channels", { name: "files-two", visibility: "private" })))
+      .id;
     files.notes = (await sendFile(admin, one, "notes.md", "n")).id;
     files.off = (await sendFile(admin, one, "50%_off.txt", "o")).id;
     files.report = (await sendFile(admin, two, "report.txt", "r")).id;

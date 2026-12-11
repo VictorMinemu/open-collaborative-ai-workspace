@@ -18,6 +18,12 @@ import { type AttachmentPart, attachmentKey, createObjectStorage, type ObjectSto
 import { createAttachmentSweeper, purgeAttachmentRow } from "./sweeper";
 
 export type { AttachmentScope, AttachmentScopes, ScopedKind } from "./attachments";
+export {
+  ATTACHMENT_LIST_MAX,
+  type AttachmentListCursor,
+  listConversationAttachments,
+  readableAttachment,
+} from "./attachments";
 export { EXTRACT_LIMITS } from "./extract/limits";
 export {
   type AgentRead,
