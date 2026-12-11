@@ -1,10 +1,12 @@
-import { IdParams, OnboardingActionRequest, OnboardingState } from "@ocw/contracts";
-import type { Tx } from "@ocw/db";
+import { composeNoticeTitle, IdParams, OnboardingActionRequest, OnboardingState } from "@ocw/contracts";
+import { agentOnboarding, agents, type Tx } from "@ocw/db";
+import { and, eq, isNull } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { notFound } from "../../lib/errors";
+import { createNoticeWriter } from "../../lib/notices";
 import { AuthzDeniedError, agentResource, type PermissionService } from "../organization";
-import { onboardingAction, onboardingStateOf } from "./onboarding";
+import { auditSkipped, onboardingAction, onboardingStateOf, publishOnboarding } from "./onboarding";
 import { agentFacts, findAgent } from "./service";
 
 /**
@@ -82,7 +84,72 @@ export function registerOnboardingRoutes(app: App, core: Core, deps: { perms: Pe
   );
 }
 
+/**
+ * The hourly `onboarding.sweep` (D-03; empty payload): `app.expire_onboarding` turns every interview idle for
+ * `ONBOARDING_LIMITS.idleDays` days `skipped` across organizations (SECURITY DEFINER: the tick has no tenant and the
+ * owner-only policy hides every row from a user-less transaction) and answers ids only. Each row is then told to its
+ * owner in the owner's own tenant transaction: one `onboarding.paused` notice saying how to resume (deduplicated per run),
+ * the audit `onboarding.skipped { agentId, reason: "idle" }` and `onboarding.updated`. A row that fails is logged by ids
+ * and the error's name only and the sweep goes on (its row stays skipped). Answers how many interviews were paused. No
+ * name or text reaches a log, a job payload or an audit row.
+ */
+export async function runOnboardingSweep(
+  core: Pick<Core, "db" | "log" | "realtime" | "notices" | "audit">,
+  now: Date = new Date(),
+): Promise<number> {
+  const due = await core.db.pool.query<{
+    organization_id: string;
+    id: string;
+    agent_id: string;
+    owner_user_id: string;
+    conversation_id: string | null;
+  }>("select organization_id, id, agent_id, owner_user_id, conversation_id from app.expire_onboarding($1)", [
+    now,
+  ]);
+  let paused = 0;
+  for (const r of due.rows) {
+    try {
+      await core.db.withTenant({ organizationId: r.organization_id, userId: r.owner_user_id }, async (tx) => {
+        const [row] = await tx
+          .select({ runs: agentOnboarding.runs })
+          .from(agentOnboarding)
+          .where(eq(agentOnboarding.id, r.id))
+          .limit(1);
+        const [agent] = await tx
+          .select({ name: agents.name })
+          .from(agents)
+          .where(and(eq(agents.id, r.agent_id), isNull(agents.deletedAt)))
+          .limit(1);
+        // A deleted agent's interview ends quietly: nothing to resume.
+        if (row && agent) {
+          const name = agent.name.replace(/\s+/g, " ").trim();
+          await (core.notices ?? createNoticeWriter(core)).write(tx, {
+            userId: r.owner_user_id,
+            kind: "onboarding.paused",
+            agentId: r.agent_id,
+            title: composeNoticeTitle("onboarding.paused", { agent: name }),
+            body: `Type /profile in your chat with ${name} to pick it up.`,
+            link: r.conversation_id ? { kind: "conversation", conversationId: r.conversation_id } : null,
+            sourceRef: r.conversation_id ? { type: "conversation", id: r.conversation_id } : null,
+            dedupeKey: `onboarding.paused:${r.id}:${row.runs}`,
+          });
+        }
+        await auditSkipped(tx, core, { agentId: r.agent_id, ownerUserId: r.owner_user_id, reason: "idle" });
+        await publishOnboarding(tx, core, r.owner_user_id, r.agent_id);
+      });
+      paused++;
+    } catch (err) {
+      core.log.warn(
+        { organizationId: r.organization_id, onboardingId: r.id, err: { name: (err as Error)?.name } },
+        "onboarding sweep: pausing an interview failed",
+      );
+    }
+  }
+  return paused;
+}
+
+/** The `onboarding.sweep` tick, hourly at minute 17 (UTC); it runs only where workers are on. */
 export function registerOnboardingJobs(core: Core): void {
-  // Filled by 07.26-22 Task 2 (the idle sweep).
-  void core;
+  core.jobs.schedule("onboarding.sweep", "17 * * * *");
+  core.jobs.work("onboarding.sweep", () => runOnboardingSweep(core).then(() => undefined));
 }

@@ -1,5 +1,7 @@
 import {
   EventTypes,
+  isPrivateBotChat,
+  isProfileCommand,
   ONBOARDING_LIMITS,
   type OnboardingActionRequest,
   OnboardingState,
@@ -7,7 +9,7 @@ import {
   type OnboardingUpdatedEvent,
   type TurnOnboardingBlock,
 } from "@ocw/contracts";
-import { agentOnboarding, agents, type Tx, tenantOf } from "@ocw/db";
+import { agentOnboarding, agents, conversationMembers, conversations, type Tx, tenantOf } from "@ocw/db";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { ensureDm } from "../chat";
@@ -27,7 +29,8 @@ import { buildPersonContext } from "./person-context";
  * - `queueStartOnReady`: the cell reported the agent `ready`; the start job is queued again at once when the running row
  *   has no turn yet (D-44).
  * - `onboardingBlocksFor`: the interview blocks of one owner turn, only in the row's conversation while it runs (D-03,
- *   Pitfall 14), counting the turn.
+ *   Pitfall 14), counting the turn; `/perfil` restarts it first (`restartOnCommand`, D-11) and the 40th turn is the
+ *   last (D-03).
  * - `completeOnboarding`: the owner saved the profile; the row is `done`.
  *
  * This file imports neither `memory`, `identity` nor `agent-channel` (each of them imports `agent`). Audits and events
@@ -139,7 +142,7 @@ export async function beginOnboarding(
       startAfter: new Date(Date.now() + ONBOARDING_LIMITS.startDelaySeconds * 1000),
     },
   );
-  await auditStarted(tx, core, p.agentId, p.ownerUserId, p.trigger);
+  await auditStarted(tx, core, { agentId: p.agentId, ownerUserId: p.ownerUserId, trigger: p.trigger });
   await publishOnboarding(tx, core, p.ownerUserId, p.agentId);
   return row;
 }
@@ -148,19 +151,17 @@ export async function beginOnboarding(
 async function auditStarted(
   tx: Tx,
   core: Pick<Core, "audit">,
-  agentId: string,
-  ownerUserId: string,
-  trigger: OnboardingTrigger,
+  p: { agentId: string; ownerUserId: string; trigger: OnboardingTrigger },
 ): Promise<void> {
   await core.audit.record(tx, {
     action: "onboarding.started",
     resourceType: "agent",
-    resourceId: agentId,
+    resourceId: p.agentId,
     actorKind: "user",
-    actorId: ownerUserId,
-    userId: ownerUserId,
-    agentId,
-    metadata: { agentId, trigger },
+    actorId: p.ownerUserId,
+    userId: p.ownerUserId,
+    agentId: p.agentId,
+    metadata: { agentId: p.agentId, trigger: p.trigger },
   });
 }
 
@@ -357,12 +358,76 @@ async function lockRow(tx: Tx, agentId: string, ownerUserId: string): Promise<On
 }
 
 /**
+ * Whether `conversationId` is one of `ownerId`'s one-human chats with `agentId`: a private bot chat (`isPrivateBotChat`:
+ * the DM or an agent chat) the agent belongs to, whose one and only human member is the owner. The `isOneHumanDm` rule
+ * of agent-channel/memory-files.ts, re-stated here because `agent` must not import `agent-channel`.
+ */
+async function isOwnersChatWith(
+  tx: Tx,
+  conversationId: string,
+  agentId: string,
+  ownerId: string,
+): Promise<boolean> {
+  const [conv] = await tx
+    .select({ kind: conversations.kind })
+    .from(conversations)
+    .where(eq(conversations.id, conversationId))
+    .limit(1);
+  if (!conv || !isPrivateBotChat(conv.kind)) return false;
+  const members = await tx
+    .select({ kind: conversationMembers.memberKind, id: conversationMembers.memberId })
+    .from(conversationMembers)
+    .where(eq(conversationMembers.conversationId, conversationId));
+  const humans = members.filter((m) => m.kind === "user");
+  return (
+    humans.length === 1 &&
+    humans[0]?.id === ownerId &&
+    members.some((m) => m.kind === "agent" && m.id === agentId)
+  );
+}
+
+/**
+ * The `/perfil` (or `/profile`) restart (D-11, D-43): the owner typed the command in one of their one-human chats with
+ * their own live personal agent, so the interview runs again there (`markRunning`: one more run, no turn yet, this
+ * conversation), audited `onboarding.started { agentId, trigger: "command" }` and announced to the owner. No start job:
+ * the person's own message is the anchor and its turn carries the blocks. Anything else (a team bot, someone else's
+ * agent, a group or another kind of chat) does nothing and the message stays a normal message. Runs as the owner.
+ */
+export async function restartOnCommand(
+  tx: Tx,
+  core: Pick<Core, "audit" | "realtime">,
+  p: {
+    agent: { id: string; scope: string; ownerUserId: string | null };
+    ownerId: string;
+    conversationId: string;
+  },
+): Promise<boolean> {
+  if (p.agent.scope !== "personal" || p.agent.ownerUserId !== p.ownerId) return false;
+  if (!(await isOwnersChatWith(tx, p.conversationId, p.agent.id, p.ownerId))) return false;
+  await lockInterview(tx, p.agent.id, p.ownerId);
+  await markRunning(tx, {
+    agentId: p.agent.id,
+    ownerUserId: p.ownerId,
+    conversationId: p.conversationId,
+    locale: null,
+  });
+  await auditStarted(tx, core, { agentId: p.agent.id, ownerUserId: p.ownerId, trigger: "command" });
+  await publishOnboarding(tx, core, p.ownerId, p.agent.id);
+  return true;
+}
+
+/**
  * The interview blocks of one turn of `agentId` for `ownerId` (D-03): only when the agent is a live personal agent of
  * `ownerId` and its row (read through the transaction's own lens: the turn's human is the owner here, anyone else sees
- * no row) is `running`, below `ONBOARDING_LIMITS.maxTurns` interview turns, in this very conversation (an agent chat
- * the owner opens mid-interview carries none, Pitfall 14). The turn is counted (`turns + 1`, `last_turn_at`); a turn the
- * daily limit later refuses still counts (the 40-turn stop is a bound, not a bill). `messageBody` is the seam of the
- * `/perfil` restart (07.26-22). The person's context is built as the owner; without one there is no block.
+ * no row) is `running`, in this very conversation (an agent chat the owner opens mid-interview carries none, Pitfall 14).
+ * The turn is counted (`turns + 1`, `last_turn_at`); a turn the daily limit later refuses still counts (the 40-turn stop
+ * is a bound, not a bill). The person's context is built as the owner; without one there is no block.
+ *
+ * 07.26-22: the owner's own message (`personMessage`: a mention or reply mode, never a delivery the platform built)
+ * that is exactly `/perfil` or `/profile` restarts the interview in this conversation first (`restartOnCommand`), so
+ * this same turn carries the blocks with the current profile (D-11, D-43). A running row that already had
+ * `ONBOARDING_LIMITS.maxTurns` interview turns becomes `skipped` here (audit reason `turn_limit`, no notice) and the
+ * turn carries none (D-03).
  */
 export async function onboardingBlocksFor(
   tx: Tx,
@@ -371,19 +436,34 @@ export async function onboardingBlocksFor(
     ownerId: string;
     conversationId: string;
     messageBody: string;
+    /** The turn answers the person's own message (trigger `mention` or `reply_mode`). */
+    personMessage: boolean;
     perms: Pick<PermissionService, "decide">;
+    core: Pick<Core, "audit" | "realtime">;
   },
 ): Promise<TurnOnboardingBlock | null> {
-  void p.messageBody;
   const [agent] = await tx
     .select({ scope: agents.scope, ownerUserId: agents.ownerUserId })
     .from(agents)
     .where(and(eq(agents.id, p.agentId), isNull(agents.deletedAt)))
     .limit(1);
   if (agent?.scope !== "personal" || agent.ownerUserId !== p.ownerId) return null;
+  if (p.personMessage && isProfileCommand(p.messageBody)) {
+    await restartOnCommand(tx, p.core, {
+      agent: { id: p.agentId, ...agent },
+      ownerId: p.ownerId,
+      conversationId: p.conversationId,
+    });
+  }
   const row = await lockRow(tx, p.agentId, p.ownerId);
   if (row?.status !== "running" || row.conversationId !== p.conversationId) return null;
-  if (row.turns >= ONBOARDING_LIMITS.maxTurns) return null;
+  if (row.turns >= ONBOARDING_LIMITS.maxTurns) {
+    if (await stopRunning(tx, row.id)) {
+      await auditSkipped(tx, p.core, { agentId: p.agentId, ownerUserId: p.ownerId, reason: "turn_limit" });
+      await publishOnboarding(tx, p.core, p.ownerId, p.agentId);
+    }
+    return null;
+  }
   const skill = (await systemSkills()).internal("onboarding");
   if (!skill) return null;
   const personContext = await buildPersonContext(tx, {
