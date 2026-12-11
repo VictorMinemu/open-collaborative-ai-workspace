@@ -2346,7 +2346,7 @@ Plans:
 - [x] 07.25-38-PLAN.md — W4: e2e `file-actions.spec` (12 `0725-*` names) (evidence: `07.25-38-SUMMARY.md`, merged `013c1ccf6`)
 - [x] 07.25-39-PLAN.md — W5: regression A (memory, editor, sandbox, attachments, bot files) (evidence: `07.25-39-SUMMARY.md`, merged `8f4ab0796`)
 - [x] 07.25-40-PLAN.md — W5: regression B (dock/window, agent section, approvals/notices/scheduled, chats) (evidence: `07.25-40-SUMMARY.md`, merged `b87fb8035`)
-- [ ] 07.25-41-PLAN.md — W6: ADR-0061, AGENTS.md row, STATUS, CODEOWNERS, deferred items, local gate, then STOP for the owner's review
+- [x] 07.25-41-PLAN.md — W6: ADR-0061, AGENTS.md row, STATUS, CODEOWNERS, deferred items, local gate, then STOP for the owner's review (evidence: `07.25-41-SUMMARY.md`, merged `23217a66e`)
 
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
 
