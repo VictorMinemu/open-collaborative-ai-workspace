@@ -48,8 +48,14 @@ const savedKey = (savedFileId: string, version = 1) =>
   `org/${s.orgA}/saved/${s.samId}/${savedFileId}/v${version}`;
 
 /** `who` uploads `name` into `conversationId` and sends it with a message; the attachment and the message ids. */
-async function sendFile(who: TestClient, conversationId: string, name: string, bytes: Buffer = PDF) {
-  const attachmentId = await uploadAttachment(who, conversationId, { name, type: "application/pdf", bytes });
+async function sendFile(
+  who: TestClient,
+  conversationId: string,
+  name: string,
+  bytes: Buffer = PDF,
+  type = "application/pdf",
+) {
+  const attachmentId = await uploadAttachment(who, conversationId, { name, type, bytes });
   const msg = await ok(
     who.request("POST", `/api/v1/conversations/${conversationId}/messages`, {
       body: `here is ${name}`,
@@ -337,6 +343,173 @@ describe("Save to Files (07.25-14 tracer)", () => {
         s.samId,
       ]);
     }
+  });
+});
+
+// ---------------------------------------------------------------- 07.25-26: open, fetch, rename, move, delete
+
+const TEXT = (s: string) => Buffer.from(s, "utf8");
+const savedPath = (id: string, suffix = "") => `/api/v1/me/saved-files/${id}${suffix}`;
+const patch = (who: TestClient, id: string, body: Json) =>
+  who.request("PATCH", savedPath(id), body) as Promise<Res>;
+const del = (who: TestClient, id: string) => who.request("DELETE", savedPath(id)) as Promise<Res>;
+
+/** Sam sends `name` (text) in his DM with Nova and saves it; the Saved file. */
+async function savedText(name: string, content: string, who: TestClient = s.sam, dm = novaDm) {
+  const { attachmentId } = await sendFile(who, dm, name, TEXT(content), "text/plain");
+  return SavedFile.parse(await ok(save(who, attachmentId)));
+}
+
+const objectKeyOf = async (id: string) =>
+  (await s.su.query("select object_key from app.saved_files where id = $1", [id])).rows[0]?.object_key as
+    | string
+    | undefined;
+
+const auditOf = async (id: string, action?: string) =>
+  (
+    await s.su.query(
+      `select action, metadata from app.audit_events where resource_id = $1 ${action ? "and action = $2" : ""} order by occurred_at, action desc`,
+      action ? [id, action] : [id],
+    )
+  ).rows as Array<{ action: string; metadata: Json }>;
+
+const eventsOn = async (streamId: string, savedFileId: string) =>
+  (
+    await s.su.query(
+      "select type, payload from app.stream_events where stream_id = $1 and payload->>'savedFileId' = $2 order by seq",
+      [streamId, savedFileId],
+    )
+  ).rows as Array<{ type: string; payload: Json }>;
+
+describe("a Saved file's own actions (07.25-26 Task 1)", () => {
+  it("Sam opens one Saved file and fetches its bytes through a no-store link; neither is audited", async () => {
+    const saved = await savedText("open-me.txt", "hello saved");
+
+    const one = SavedFile.parse(await ok(s.sam.request("GET", savedPath(saved.id)) as Promise<Res>));
+    expect(one).toEqual(saved);
+
+    const res = await rawGet(s.sam, savedPath(saved.id, "/link"));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    const link = (await res.json()) as Json;
+    expect(Object.keys(link).sort()).toEqual(["expiresAt", "url"]);
+    expect(new Date(link.expiresAt).getTime()).toBeGreaterThan(Date.now());
+    const bytes = await fetch(link.url as string);
+    expect(bytes.status).toBe(200);
+    expect(Buffer.from(await bytes.arrayBuffer()).toString("utf8")).toBe("hello saved");
+
+    expect((await auditOf(saved.id)).map((r) => r.action)).toEqual(["file.saved"]);
+  });
+
+  it("rename to an existing name in the folder → 409 `saved_name_taken`, nothing changed; another name works", async () => {
+    const a = await savedText("a.md", "# a");
+    const b = await savedText("b.md", "# b");
+    expect((await ok(patch(s.sam, a.id, { folder: "notes/" }))).folder).toBe("notes/");
+    expect((await ok(patch(s.sam, b.id, { folder: "notes/" }))).folder).toBe("notes/");
+
+    const taken = await patch(s.sam, b.id, { name: "a.md" });
+    expect(taken.status).toBe(409);
+    expect(taken.body?.error).toEqual({ code: "saved_name_taken", message: FILE_SENTENCES.saved_name_taken });
+    const still = await ok(s.sam.request("GET", savedPath(b.id)) as Promise<Res>);
+    expect(still).toMatchObject({ folder: "notes/", name: "b.md" });
+
+    const renamed = SavedFile.parse(await ok(patch(s.sam, b.id, { name: "c.md" })));
+    expect(renamed).toMatchObject({ folder: "notes/", name: "c.md", version: 1, sha256: b.sha256 });
+    expect(new Date(renamed.updatedAt).getTime()).toBeGreaterThanOrEqual(new Date(b.updatedAt).getTime());
+  });
+
+  it("moving to `contracts/2026/` works; an invalid folder → 400 and nothing moves", async () => {
+    const f = await savedText("terms.txt", "terms");
+    const moved = await ok(patch(s.sam, f.id, { folder: "contracts/2026/" }));
+    expect(moved).toMatchObject({ folder: "contracts/2026/", name: "terms.txt" });
+    for (const folder of ["../x/", "x", "/abs/"]) {
+      expect((await patch(s.sam, f.id, { folder })).status).toBe(400);
+    }
+    expect((await patch(s.sam, f.id, {})).status).toBe(400);
+    expect(await ok(s.sam.request("GET", savedPath(f.id)) as Promise<Res>)).toMatchObject({
+      folder: "contracts/2026/",
+    });
+  });
+
+  it("audit file.renamed / file.moved / file.deleted carry ids and size only; a rename that changes the folder writes both", async () => {
+    const f = await savedText("audit-actions.txt", "abc");
+    await ok(patch(s.sam, f.id, { name: "renamed.txt" }));
+    await ok(patch(s.sam, f.id, { folder: "moved/" }));
+    await ok(patch(s.sam, f.id, { name: "both.txt", folder: "both/" }));
+    // The same place again changes nothing and records nothing.
+    await ok(patch(s.sam, f.id, { name: "both.txt", folder: "both/" }));
+    expect((await del(s.sam, f.id)).status).toBe(204);
+
+    const rows = await auditOf(f.id);
+    expect(rows.map((r) => r.action)).toEqual([
+      "file.saved",
+      "file.renamed",
+      "file.moved",
+      "file.renamed",
+      "file.moved",
+      "file.deleted",
+    ]);
+    for (const r of rows.filter((r) => r.action === "file.renamed" || r.action === "file.moved")) {
+      expect(r.metadata).toEqual({ savedFileId: f.id });
+    }
+    expect(rows.at(-1)?.metadata).toEqual({ savedFileId: f.id, size: 3 });
+  });
+
+  it("delete removes the row and then the object", async () => {
+    const f = await savedText("delete-me.txt", "bye");
+    const key = await objectKeyOf(f.id);
+    expect(key).toBe(savedKey(f.id));
+    expect(await objectBytes(key!)).not.toBeNull();
+
+    const res = await del(s.sam, f.id);
+    expect(res.status).toBe(204);
+    expect((await list(s.sam)).map((x) => x.id)).not.toContain(f.id);
+    expect(await objectKeyOf(f.id)).toBeUndefined();
+    expect(await objectBytes(key!)).toBeNull();
+    expect((await s.sam.request("GET", savedPath(f.id))).status).toBe(404);
+    expect((await del(s.sam, f.id)).status).toBe(404);
+  });
+
+  it("events saved_file.updated and saved_file.deleted reach only the owner's stream", async () => {
+    const f = await savedText("events.txt", "e");
+    await ok(patch(s.sam, f.id, { name: "events-2.txt" }));
+    expect((await del(s.sam, f.id)).status).toBe(204);
+
+    expect(await eventsOn(`user:${s.samId}`, f.id)).toEqual([
+      { type: "saved_file.created", payload: { savedFileId: f.id } },
+      { type: "saved_file.updated", payload: { savedFileId: f.id } },
+      { type: "saved_file.deleted", payload: { savedFileId: f.id } },
+    ]);
+    for (const stream of [`user:${s.alexId}`, `user:${s.victorId}`, `org:${s.orgA}`]) {
+      expect(await eventsOn(stream, f.id)).toEqual([]);
+    }
+  });
+
+  it("Ana, the admin and another organization get 404 on every route of Sam's file; a random id → 404", async () => {
+    const f = await savedText("only-sam.txt", "mine");
+    for (const who of [s.alex, s.victor, s.eve]) {
+      for (const r of [
+        await who.request("GET", savedPath(f.id)),
+        await who.request("GET", savedPath(f.id, "/link")),
+        await patch(who, f.id, { name: "stolen.txt" }),
+        await del(who, f.id),
+      ]) {
+        expect(r.status).toBe(404);
+        expect(r.body?.error).toEqual({ code: "file_not_found", message: FILE_SENTENCES.file_not_found });
+      }
+    }
+    const random = randomUUID();
+    expect((await s.sam.request("GET", savedPath(random))).status).toBe(404);
+    expect((await s.sam.request("GET", savedPath(random, "/link"))).status).toBe(404);
+    expect((await patch(s.sam, random, { name: "x.txt" })).status).toBe(404);
+    expect((await del(s.sam, random)).status).toBe(404);
+
+    // Untouched.
+    expect(await ok(s.sam.request("GET", savedPath(f.id)) as Promise<Res>)).toMatchObject({
+      name: "only-sam.txt",
+      folder: "",
+    });
+    expect(await objectBytes((await objectKeyOf(f.id))!)).not.toBeNull();
   });
 });
 

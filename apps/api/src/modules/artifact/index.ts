@@ -21,6 +21,7 @@ export type { AttachmentScope, AttachmentScopes, ScopedKind } from "./attachment
 export {
   ATTACHMENT_LIST_MAX,
   type AttachmentListCursor,
+  GET_TTL_SECONDS,
   listConversationAttachments,
   readableAttachment,
 } from "./attachments";
@@ -30,6 +31,7 @@ export {
   createCopiedAttachment,
   linkCopiedAttachment,
 } from "./copies";
+export { contentDisposition } from "./disposition";
 export { EXTRACT_LIMITS } from "./extract/limits";
 export {
   type AgentRead,

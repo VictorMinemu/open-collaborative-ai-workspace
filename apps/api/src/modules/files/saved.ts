@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+  type AttachmentLink,
   EventTypes,
   extensionOf,
   FILE_SENTENCES,
@@ -8,12 +9,20 @@ import {
   SAVED_FILES_MAX_COUNT,
   type SavedFile,
   type SavedFileEvent,
+  SavedPathError,
   type SavedQuota,
+  type UpdateSavedFileRequest,
 } from "@ocw/contracts";
 import { savedFiles, type TenantCtx, type Tx } from "@ocw/db";
-import { and, count, desc, eq, sql, sum } from "drizzle-orm";
-import { HttpError, notFound } from "../../lib/errors";
-import { attachmentKey, ObjectNotFoundError, readableAttachment } from "../artifact";
+import { and, count, desc, eq, ne, sql, sum } from "drizzle-orm";
+import { badRequest, HttpError, notFound } from "../../lib/errors";
+import {
+  attachmentKey,
+  contentDisposition,
+  GET_TTL_SECONDS,
+  ObjectNotFoundError,
+  readableAttachment,
+} from "../artifact";
 import type { FilesRouteCtx } from "./index";
 
 /**
@@ -30,6 +39,21 @@ import type { FilesRouteCtx } from "./index";
  */
 
 type SavedRow = typeof savedFiles.$inferSelect;
+
+/** The person acting on their own Saved files, with the request's session and client for the audit rows (ORG-05). */
+export type SavedViewer = { organizationId: string; userId: string } & Pick<
+  TenantCtx,
+  "sessionId" | "clientKind"
+>;
+
+function tenantOf(viewer: SavedViewer): TenantCtx {
+  return {
+    organizationId: viewer.organizationId,
+    userId: viewer.userId,
+    sessionId: viewer.sessionId ?? null,
+    clientKind: viewer.clientKind ?? null,
+  };
+}
 
 /** The object key of one version of a Saved file (ids only). */
 export function savedKey(
@@ -190,17 +214,12 @@ async function hashObject(ctx: FilesRouteCtx, key: string, sizeBytes: number): P
  */
 export async function createSavedFromAttachment(
   ctx: FilesRouteCtx,
-  viewer: { organizationId: string; userId: string } & Pick<TenantCtx, "sessionId" | "clientKind">,
+  viewer: SavedViewer,
   input: { attachmentId: string },
 ): Promise<SavedFile> {
   const { core, storage } = ctx;
   // The request's session and client ride along so the audit row carries them (ORG-05).
-  const tenantCtx: TenantCtx = {
-    organizationId: viewer.organizationId,
-    userId: viewer.userId,
-    sessionId: viewer.sessionId ?? null,
-    clientKind: viewer.clientKind ?? null,
-  };
+  const tenantCtx = tenantOf(viewer);
   const maxBytes = savedMaxBytes(ctx);
 
   // (1) The read decision and the first quota check, as the viewer, under the person's lock.
@@ -277,4 +296,201 @@ export async function createSavedFromAttachment(
     });
     throw err;
   }
+}
+
+// ---------------------------------------------------------------- one Saved file's actions (07.25-26)
+
+const nameTaken = () => new HttpError(409, "saved_name_taken", FILE_SENTENCES.saved_name_taken);
+
+/** True for the (owner, folder, name) index's unique violation, direct or wrapped by Drizzle. */
+function nameIndexViolation(err: unknown): boolean {
+  const e = err as { code?: string; constraint?: string; cause?: { code?: string; constraint?: string } };
+  const code = e?.code ?? e?.cause?.code;
+  const constraint = e?.constraint ?? e?.cause?.constraint;
+  return code === "23505" && constraint === "saved_files_owner_folder_name_uq";
+}
+
+/**
+ * `userId`'s Saved file `id`, else 404 `file_not_found` (the same answer for someone else's file, another
+ * organization's and an unknown id): the owner filter here, the owner-only policy as the backstop.
+ */
+async function ownRow(tx: Tx, userId: string, id: string): Promise<SavedRow> {
+  const [row] = await tx
+    .select()
+    .from(savedFiles)
+    .where(and(eq(savedFiles.id, id), eq(savedFiles.ownerUserId, userId)))
+    .limit(1);
+  if (!row) throw fileNotFound();
+  return row;
+}
+
+/** One of `userId`'s Saved files (D-07). Owner reads are not audited (D-37). */
+export async function getSaved(tx: Tx, userId: string, id: string): Promise<SavedFile> {
+  return toSavedFile(await ownRow(tx, userId, id));
+}
+
+/**
+ * D-47: a short-lived presigned GET of the file's current object, the attachment link's shape and lifetime, so a viewer
+ * `fetch`es the bytes itself (`credentials: "omit"`); the file's name is the download name. Not audited (D-37).
+ */
+export async function savedLink(
+  ctx: Pick<FilesRouteCtx, "storage">,
+  tx: Tx,
+  userId: string,
+  id: string,
+): Promise<AttachmentLink> {
+  const row = await ownRow(tx, userId, id);
+  if (!ctx.storage) throw fileNotFound();
+  const url = await ctx.storage.presignGet(row.objectKey, {
+    ttlSeconds: GET_TTL_SECONDS,
+    contentType: row.contentType,
+    disposition: contentDisposition(row.name, "attachment"),
+  });
+  return { url, expiresAt: new Date(Date.now() + GET_TTL_SECONDS * 1000).toISOString() };
+}
+
+/** Best effort after commit: a left-over object is unreachable (no row names it), so a failure is only logged. */
+async function removeObjects(ctx: FilesRouteCtx, keys: string[], savedFileId: string | null): Promise<void> {
+  if (!ctx.storage || keys.length === 0) return;
+  await ctx.storage.remove(keys).catch((e: Error) => {
+    ctx.core.log.warn({ err: { name: e?.name }, savedFileId }, "could not remove a saved file object");
+  });
+}
+
+/** The parsed place, or 400 with the parser's fixed code (the body schema already refuses most bad input). */
+function placeOf(folder: string, name: string): { folder: string; name: string } {
+  try {
+    return parseSavedPath(folder, name);
+  } catch (err) {
+    if (err instanceof SavedPathError) {
+      throw badRequest(
+        err.code === "invalid_folder" ? "This is not a valid folder" : "This is not a valid file name",
+        err.code,
+      );
+    }
+    throw err;
+  }
+}
+
+/** 409 when another of `userId`'s files already has this place (checked under the person's lock). */
+async function assertPlaceFree(
+  tx: Tx,
+  userId: string,
+  place: { folder: string; name: string },
+  exceptId: string,
+): Promise<void> {
+  const [hit] = await tx
+    .select({ id: savedFiles.id })
+    .from(savedFiles)
+    .where(
+      and(
+        eq(savedFiles.ownerUserId, userId),
+        eq(savedFiles.folder, place.folder),
+        eq(savedFiles.name, place.name),
+        ne(savedFiles.id, exceptId),
+      ),
+    )
+    .limit(1);
+  if (hit) throw nameTaken();
+}
+
+/** `file.renamed` and/or `file.moved` (ids only), for a change of name and/or folder. */
+async function auditPlaceChange(
+  ctx: FilesRouteCtx,
+  tx: Tx,
+  userId: string,
+  savedFileId: string,
+  change: { renamed: boolean; moved: boolean },
+): Promise<void> {
+  for (const action of [
+    ...(change.renamed ? ["file.renamed" as const] : []),
+    ...(change.moved ? ["file.moved" as const] : []),
+  ]) {
+    await ctx.core.audit.record(tx, {
+      action,
+      actorKind: "user",
+      actorId: userId,
+      userId,
+      resourceType: "saved_file",
+      resourceId: savedFileId,
+      metadata: { savedFileId },
+    });
+  }
+}
+
+async function announce(
+  ctx: FilesRouteCtx,
+  tx: Tx,
+  userId: string,
+  type:
+    | typeof EventTypes.savedFileUpdated
+    | typeof EventTypes.savedFileDeleted
+    | typeof EventTypes.savedFileCreated,
+  savedFileId: string,
+): Promise<void> {
+  const ev: SavedFileEvent = { savedFileId };
+  await ctx.core.realtime.appendEvent(tx, `user:${userId}`, type, ev);
+}
+
+/**
+ * Rename and/or move one of the viewer's Saved files (D-07, D-38): under the person's lock, never onto a place another
+ * of their files holds (409 `saved_name_taken`). Audited `file.renamed` / `file.moved` (ids only) and announced as
+ * `saved_file.updated` on the owner's stream. The same place again changes and records nothing.
+ */
+export async function updateSaved(
+  ctx: FilesRouteCtx,
+  viewer: SavedViewer,
+  id: string,
+  input: UpdateSavedFileRequest,
+): Promise<SavedFile> {
+  return ctx.core.db.withTenant(tenantOf(viewer), async (tx) => {
+    await lockSaved(tx, viewer.userId);
+    const row = await ownRow(tx, viewer.userId, id);
+    const place = placeOf(input.folder ?? row.folder, input.name ?? row.name);
+    const change = { renamed: place.name !== row.name, moved: place.folder !== row.folder };
+    if (!change.renamed && !change.moved) return toSavedFile(row);
+    await assertPlaceFree(tx, viewer.userId, place, row.id);
+    let updated: SavedRow | undefined;
+    try {
+      [updated] = await tx
+        .update(savedFiles)
+        .set({ folder: place.folder, name: place.name, updatedAt: sql`now()` })
+        .where(and(eq(savedFiles.id, row.id), eq(savedFiles.ownerUserId, viewer.userId)))
+        .returning();
+    } catch (err) {
+      // The backstop of the check above; Drizzle's own message would list the parameters (a name).
+      if (nameIndexViolation(err)) throw nameTaken();
+      throw err;
+    }
+    if (!updated) throw fileNotFound();
+    await auditPlaceChange(ctx, tx, viewer.userId, row.id, change);
+    await announce(ctx, tx, viewer.userId, EventTypes.savedFileUpdated, row.id);
+    return toSavedFile(updated);
+  });
+}
+
+/**
+ * Delete one of the viewer's Saved files (D-07): the row goes in the transaction (audited `file.deleted { savedFileId,
+ * size }`, `saved_file.deleted` on the owner's stream), then its object after commit.
+ */
+export async function deleteSaved(ctx: FilesRouteCtx, viewer: SavedViewer, id: string): Promise<void> {
+  await ctx.core.db.withTenant(tenantOf(viewer), async (tx, afterCommit) => {
+    await lockSaved(tx, viewer.userId);
+    const [gone] = await tx
+      .delete(savedFiles)
+      .where(and(eq(savedFiles.id, id), eq(savedFiles.ownerUserId, viewer.userId)))
+      .returning({ objectKey: savedFiles.objectKey, sizeBytes: savedFiles.sizeBytes });
+    if (!gone) throw fileNotFound();
+    await ctx.core.audit.record(tx, {
+      action: "file.deleted",
+      actorKind: "user",
+      actorId: viewer.userId,
+      userId: viewer.userId,
+      resourceType: "saved_file",
+      resourceId: id,
+      metadata: { savedFileId: id, size: gone.sizeBytes },
+    });
+    await announce(ctx, tx, viewer.userId, EventTypes.savedFileDeleted, id);
+    afterCommit(() => removeObjects(ctx, [gone.objectKey], id));
+  });
 }
