@@ -19,7 +19,7 @@ import { and, count, desc, eq, gt, isNull, sql } from "drizzle-orm";
 import { sha256Hex } from "../../lib/crypto";
 import { type ApprovalService, actionHash } from "../approval";
 import { loadPrincipalFacts } from "../organization";
-import { currentRule, memberName, parseArgs, toolCallHashTuple, waitingForOf } from "./kind";
+import { botAccountInUse, currentRule, memberName, parseArgs, toolCallHashTuple, waitingForOf } from "./kind";
 import type { ResolvedApproval } from "./resolve";
 
 /**
@@ -177,6 +177,13 @@ export async function approvalForCall(
   }
   const argumentsSha256 = sha256Hex(canonical);
   const requesterDecides = c.floor === "always";
+  // 07.26-16 (D-46): whose account runs the call is bound into the hash, read here exactly as `hashInput` reads it
+  // (no input from the caller), so the grant lookup and the stored request use one value.
+  const botAccount = await botAccountInUse(tx, {
+    agentId: turn.agentId,
+    sourceKind: c.source.kind,
+    sourceId: c.source.id,
+  });
   const hash = actionHash(
     TOOL_CALL_KIND,
     toolCallHashTuple({
@@ -186,6 +193,7 @@ export async function approvalForCall(
       tool: c.tool,
       argumentsSha256,
       requesterDecides,
+      botAccount,
     }),
   );
   const toolCallId =

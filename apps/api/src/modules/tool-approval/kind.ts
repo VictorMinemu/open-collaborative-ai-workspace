@@ -18,6 +18,7 @@ import {
   agentTurns,
   approvalRequests,
   cellPlugins,
+  connectorBotConnections,
   conversationMembers,
   conversations,
   mcpServers,
@@ -86,6 +87,13 @@ export interface ToolCallKindDeps {
 /** The action hash's tuple element added for a call under the member-session floor (absent otherwise: 07.5 hashes). */
 export const REQUESTER_DECIDES_ATOM = "requester_decides";
 
+/**
+ * The action hash's tuple element added, last, for a call that runs with the bot's fixed connector account (07.26-16
+ * D-46): a grant given for the asker's account never runs with the bot's, nor the reverse. Absent otherwise, so every
+ * earlier hash (and every grant in flight) is unchanged.
+ */
+export const BOT_ACCOUNT_ATOM = "bot_account";
+
 /** The `tool.call` action hash tuple of a stored or asked call (`kind.hashInput` recomputes it from the stored row). */
 export function toolCallHashTuple(t: {
   agentId: string;
@@ -94,6 +102,7 @@ export function toolCallHashTuple(t: {
   tool: string;
   argumentsSha256: string;
   requesterDecides: boolean;
+  botAccount: boolean;
 }): string[] {
   return [
     t.agentId,
@@ -102,7 +111,34 @@ export function toolCallHashTuple(t: {
     t.tool,
     t.argumentsSha256,
     ...(t.requesterDecides ? [REQUESTER_DECIDES_ATOM] : []),
+    ...(t.botAccount ? [BOT_ACCOUNT_ATOM] : []),
   ];
+}
+
+/**
+ * Whether a call runs with the bot's fixed account (07.26-16 D-46), read live in the caller's tenant transaction: an MCP
+ * source on a per-member server with a `connector_bot_connections` row of this bot that is a credential (`connected`
+ * or `needs_reconnect`), exactly as the connector proxy chooses it. Read from the tables, never through the connectors
+ * module. The request and `hashInput` both derive the atom from it, so a change of account changes the hash.
+ */
+export async function botAccountInUse(
+  tx: Tx,
+  t: { agentId: string; sourceKind: string; sourceId: string | null },
+): Promise<boolean> {
+  if (t.sourceKind !== "mcp" || !t.sourceId) return false;
+  const [hit] = await tx
+    .select({ authMode: mcpServers.authMode })
+    .from(connectorBotConnections)
+    .innerJoin(mcpServers, eq(mcpServers.id, connectorBotConnections.serverId))
+    .where(
+      and(
+        eq(connectorBotConnections.agentId, t.agentId),
+        eq(connectorBotConnections.serverId, t.sourceId),
+        inArray(connectorBotConnections.status, ["connected", "needs_reconnect"]),
+      ),
+    )
+    .limit(1);
+  return hit !== undefined && isPerMemberMode(hit.authMode);
 }
 
 /** The stored action of a request (null when it is gone or belongs to another organization). */
@@ -162,15 +198,18 @@ export async function agentName(tx: Tx, agentId: string): Promise<string> {
 export interface SourceInfo {
   kind: ApprovalToolSourceKind;
   name: string;
-  /** Whose account runs it: the requester's (connector, personal key) or the organization's. */
-  account: "requester" | "org" | null;
+  /**
+   * Whose account runs it: the requester's (connector, personal key), the organization's, or the bot's fixed account
+   * on a per-member connector (07.26-16).
+   */
+  account: "requester" | "org" | "bot" | null;
   keyName: string | null;
 }
 
 /** Where the stored call's tool comes from, for people (names only, never a secret or a full URL). */
 export async function sourceOf(
   tx: Tx,
-  t: Pick<ToolCallRow, "sourceKind" | "sourceId"> & Partial<Pick<ToolCallRow, "tool">>,
+  t: Pick<ToolCallRow, "sourceKind" | "sourceId"> & Partial<Pick<ToolCallRow, "tool" | "agentId">>,
 ): Promise<SourceInfo> {
   // 07.8-14 (WINDOWS #234): the bot's own sandbox and browser are their own sources, never "Web request".
   if (t.sourceKind === "builtin" && t.tool?.startsWith("ocw_sandbox_")) {
@@ -188,10 +227,15 @@ export async function sourceOf(
     // 07.14 D-04, PD-09: member modes are the requester's own account; organization modes, like organization
     // headers, are the organization's (never "your account").
     const connector = !!s?.authMode && isPerMemberMode(s.authMode);
+    // 07.26-16 (D-46): a bot with a fixed account on a member-mode server runs it with that account, never the asker's.
+    const fixed =
+      connector &&
+      !!t.agentId &&
+      (await botAccountInUse(tx, { agentId: t.agentId, sourceKind: t.sourceKind, sourceId: t.sourceId }));
     return {
       kind: connector ? "connector" : "mcp",
       name: s?.name ?? "A removed server",
-      account: connector ? "requester" : "org",
+      account: fixed ? "bot" : connector ? "requester" : "org",
       keyName: null,
     };
   }
@@ -566,8 +610,12 @@ export function createToolCallKind(deps: ToolCallKindDeps): ApprovalKind {
       const t = await loadToolCall(tx, row);
       if (!t) throw new Error("tool call approval without its stored action");
       // From the stored row only, the arguments' hash recomputed from the canonical text itself (P-05); the
-      // member-session floor is bound into it (07.8, ADR-0029).
-      return toolCallHashTuple({ ...t, argumentsSha256: sha256Hex(t.argumentsCanonical) });
+      // member-session floor is bound into it (07.8, ADR-0029), and so is the bot's fixed account, read live (07.26-16).
+      return toolCallHashTuple({
+        ...t,
+        argumentsSha256: sha256Hex(t.argumentsCanonical),
+        botAccount: await botAccountInUse(tx, t),
+      });
     },
 
     async canDecide(tx, deciderUserId, row) {

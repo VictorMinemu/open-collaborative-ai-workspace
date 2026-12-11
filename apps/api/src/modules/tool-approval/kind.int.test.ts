@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { AgentCard, AgentCardActionEvent, ApprovalDetail } from "@ocw/contracts";
+import { AgentCard, AgentCardActionEvent, ApprovalDetail, TOOL_CALL_KIND } from "@ocw/contracts";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { sha256Hex } from "../../lib/crypto";
 import type { TestClient } from "../../testing";
 import {
   approvalRow,
@@ -19,7 +20,9 @@ import {
   storedAction,
   TOOL,
 } from "../../testing-tool-approvals";
+import { actionHash } from "../approval";
 import { HIDDEN_WARNING, MASKED_WARNING, TAINT_WARNING, TRUNCATED_WARNING } from "./card";
+import { BOT_ACCOUNT_ATOM, toolCallHashTuple } from "./kind";
 import { NO_APPROVER } from "./view";
 
 /**
@@ -448,4 +451,110 @@ describe("whose account an MCP tool runs with, by the server's mode (07.14 D-04,
       }
     });
   }
+});
+
+describe("a bot's fixed account is bound into the action hash and named on the card (07.26-16 D-46)", () => {
+  const A = "00000000-0000-4000-8000-0000000000a1";
+  const B = "00000000-0000-4000-8000-0000000000b2";
+  const C = "00000000-0000-4000-8000-0000000000c3";
+  const ARGS = sha256Hex('{"text":"hi"}');
+  const base = { agentId: A, requestedForUserId: B, conversationId: C, tool: TOOL, argumentsSha256: ARGS };
+
+  const addBotAccount = () =>
+    f.su.query(
+      "insert into app.connector_bot_connections (organization_id, agent_id, server_id, status) values ($1, $2, $3, 'connected')",
+      [f.orgA, f.keeperId, f.notesId],
+    );
+  const dropBotAccount = () =>
+    f.su.query("delete from app.connector_bot_connections where agent_id = $1 and server_id = $2", [
+      f.keeperId,
+      f.notesId,
+    ]);
+
+  /** Notes as a per-member key server, so a bot account can apply; restored (and the bot row gone) after. */
+  async function asPerMember(run: () => Promise<void>): Promise<void> {
+    await setRule(f, { mode: "always", approverKind: "requester" });
+    await f.su.query("update app.mcp_servers set auth_mode = 'per_member_secret' where id = $1", [f.notesId]);
+    try {
+      await run();
+    } finally {
+      await dropBotAccount();
+      await f.su.query("update app.mcp_servers set auth_mode = 'org_secret' where id = $1", [f.notesId]);
+    }
+  }
+
+  it("an ordinary call's tuple and hash are byte-identical to before (pinned)", () => {
+    const plain = toolCallHashTuple({ ...base, requesterDecides: false, botAccount: false });
+    expect(plain).toEqual([A, B, C, TOOL, ARGS]);
+    expect(actionHash(TOOL_CALL_KIND, plain)).toBe(
+      "031d85bd4cfdc15d0c3cab7f3aed8505d532fc82d36681ffeade1856f41a1886",
+    );
+    const floor = toolCallHashTuple({ ...base, requesterDecides: true, botAccount: false });
+    expect(floor).toEqual([A, B, C, TOOL, ARGS, "requester_decides"]);
+    expect(actionHash(TOOL_CALL_KIND, floor)).toBe(
+      "ff6ef825b09d39cbaf22d2b6b49203ff7c8c3e46ea9639d299a31d88b06e729c",
+    );
+  });
+
+  it("the atom only with the fixed account, last, after any requester_decides", () => {
+    expect(BOT_ACCOUNT_ATOM).toBe("bot_account");
+    expect(toolCallHashTuple({ ...base, requesterDecides: false, botAccount: true })).toEqual([
+      A,
+      B,
+      C,
+      TOOL,
+      ARGS,
+      "bot_account",
+    ]);
+    expect(toolCallHashTuple({ ...base, requesterDecides: true, botAccount: true })).toEqual([
+      A,
+      B,
+      C,
+      TOOL,
+      ARGS,
+      "requester_decides",
+      "bot_account",
+    ]);
+  });
+
+  it("a request through a bot with a fixed account: source account bot, the card names it, the hash differs", async () => {
+    await asPerMember(async () => {
+      const plain = await requestFor({ text: "fixed" });
+      const plainHash = (await storedAction(f, plain.id)).action_hash as string;
+      await clearRequests(f);
+      await addBotAccount();
+      const { id, cardMessageId } = await requestFor({ text: "fixed" });
+      const detail = ApprovalDetail.parse(await ok(get(f.sam, id)));
+      if (detail.view.type !== "tool_call") throw new Error("not a tool_call view");
+      expect(detail.view.source).toEqual({ kind: "connector", name: "Notes", account: "bot", keyName: null });
+      const card = await cardOf(f.sam, cardMessageId);
+      expect(card.fields.find((x) => x.label === "Source")?.value).toBe("Notes · this bot's fixed account");
+      expect(JSON.stringify(card)).not.toContain("your account");
+      const stored = (await storedAction(f, id)).action_hash as string;
+      expect(stored).not.toBe(plainHash);
+      expect((await approvalRow(f, id)).action_hash).toBe(stored);
+    });
+  });
+
+  it("fails closed when the account changes: removed after the request → approval_action_changed; a grant without one is not used once one is added", async () => {
+    await asPerMember(async () => {
+      await addBotAccount();
+      const { id } = await requestFor({ text: "swap" });
+      await dropBotAccount();
+      await expectStatus(decideAs(f, f.sam, id, "approved"), 409, "approval_action_changed");
+
+      await clearRequests(f);
+      const asked = await seedTurn(f);
+      const granted = requiredId(await callFor(f, asked, { text: "grant" }));
+      await expectStatus(decideAs(f, f.sam, granted, "approved"), 200);
+      await addBotAccount();
+      const withBot = await callFor(f, await seedTurn(f), { text: "grant" });
+      expect(withBot.kind).toBe("required");
+      expect((await approvalRow(f, granted)).consumed_at).toBeNull();
+      // The same call on the account the grant was given for still uses it.
+      await dropBotAccount();
+      const plain = await callFor(f, await seedTurn(f), { text: "grant" });
+      expect(plain).toEqual({ kind: "grant", approvalId: granted });
+    });
+  });
 });
