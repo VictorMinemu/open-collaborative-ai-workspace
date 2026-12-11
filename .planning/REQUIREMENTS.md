@@ -610,14 +610,14 @@ Deferred to later milestones. Tracked but not in the current roadmap.
 
 ### Files (AGS3) — added 2026-12-10 by the owner
 
-- [ ] **AGS3-01** (C1): A "Files" entry per personal agent in the Agent section opens one view with three roots, each keeping its own rules: Memory (the scopes the viewer can read, ADR-0023: personal edits direct, shared edits as proposals, read-only where not writable), Sandbox (the bot's sandbox, only for the people who may manage it, ADR-0029/0043; asleep or off shown plainly) and Uploads (the attachments of the viewer's chats with that agent, read through the conversation's read decision, plus the viewer's own Saved files); every listing is restricted to what the viewer can read and has cross-tenant and other-member tests
-- [ ] **AGS3-02** (C2): Files a bot hands over arrive as normal attachments with previews (images, PDF, Markdown, HTML, text) and "Save to Files", both from `ocw_sandbox_share` and from a new decided `ocw_file_send` for generated text files (Markdown, plain text, CSV, JSON, HTML), capped and audited with ids only; "Save to Files" copies a readable attachment into the person's Saved files (owner-only records, per-person quota)
-- [ ] **AGS3-03** (C3): The memory editor's engine (highlighting, version-conflict handling with a diff and "keep mine / take theirs", the secret warning) is shared by memory files, sandbox text files (written by people who manage the sandbox, conflict-checked against the version they opened) and Saved text files; a message attachment is never edited in place (Edit makes a Saved copy); memory keeps working exactly as today
-- [ ] **AGS3-04** (C4, C5): Markdown files render by default with the shared `<Markdown>` (ADR-0016) with an Edit button; HTML files preview in a sandboxed frame whose document has an opaque origin (`Content-Security-Policy: sandbox` on the response plus the iframe `sandbox` attribute, no network, no cookies or session reachable, served by a capability token that never relies on the session cookie), with "View code"; no untrusted HTML ever runs with the app's origin
-- [ ] **AGS3-05** (C6, C7): PDFs open in an in-app viewer built on pdf.js (exact pin, self-hosted worker, scripting and eval off) with page navigation, zoom and text search; images open in the existing image viewer from the sandbox, Files and the dock
-- [ ] **AGS3-06** (C11): With a file open, the composer asks the agent about that file: in the chat the file came from, or in a new chat with the agent; the bot reads the file only through the existing decided tools (`ocw_attachment_read`, `ocw_sandbox_read`, memory reads under the audience rule), never through contents pasted by the server
-- [ ] **AGS3-07** (C12): One file action menu everywhere a file appears (chat attachments, the viewer, the dock, the sandbox tab, memory, Files): download, open in panel, open in window, rename, move, delete, ask about this, save to memory, save to Files, send to a chat; actions a root does not allow are shown disabled with the reason; the menu and the file lists are fully keyboard navigable (arrow keys, Home/End, type-ahead)
-- [ ] **AGS3-08**: Proof and docs: real-PostgreSQL tests (Saved files RLS and cross-tenant, uploads listing only readable conversations, preview tokens bound to user and file, `ocw_file_send` refusals and caps), a local e2e with `0725-*` screenshots at 390 and 1440 px in both themes, ADR-0061, AGENTS.md row, STATUS
+- [x] **AGS3-01** (C1): A "Files" entry per personal agent in the Agent section opens one view with three roots, each keeping its own rules: Memory (the scopes the viewer can read, ADR-0023; the root offers what `/memory` offers the person: direct edit, rename, move and delete where they may write, read-only otherwise; person proposals deferred, ADR-0061), Sandbox (the bot's sandbox, only for the people who may manage it, ADR-0029/0043; asleep or off shown plainly) and Uploads (the attachments of the viewer's chats with that agent, read through the conversation's read decision, plus the viewer's own Saved files); every listing is restricted to what the viewer can read and has cross-tenant and other-member tests
+- [x] **AGS3-02** (C2): Files a bot hands over arrive as normal attachments with previews (images, PDF, Markdown, HTML, text) and "Save to Files", both from `ocw_sandbox_share` and from a new decided `ocw_file_send` for generated text files (Markdown, plain text, CSV, JSON, HTML), capped and audited with ids only; "Save to Files" copies a readable attachment into the person's Saved files (owner-only records, per-person quota)
+- [x] **AGS3-03** (C3): The memory editor's engine (highlighting, version-conflict handling with a diff and "keep mine / take theirs", the secret warning) is shared by memory files, sandbox text files (written by people who manage the sandbox, conflict-checked against the version they opened) and Saved text files; a message attachment is never edited in place (Edit makes a Saved copy); memory keeps working exactly as today
+- [x] **AGS3-04** (C4, C5): Markdown files render by default with the shared `<Markdown>` (ADR-0016) with an Edit button; HTML files preview in a sandboxed frame whose document has an opaque origin (`Content-Security-Policy: sandbox` on the response plus the iframe `sandbox` attribute, no network, no cookies or session reachable, served by a capability token that never relies on the session cookie), with "View code"; no untrusted HTML ever runs with the app's origin
+- [x] **AGS3-05** (C6, C7): PDFs open in an in-app viewer built on pdf.js (exact pin, self-hosted worker, scripting and eval off) with page navigation, zoom and text search; images open in the existing image viewer from the sandbox, Files and the dock
+- [x] **AGS3-06** (C11): With a file open, the composer asks the agent about that file: in the chat the file came from, or in a new chat with the agent; the bot reads the file only through the existing decided tools (`ocw_attachment_read`, `ocw_sandbox_read`, memory reads under the audience rule), never through contents pasted by the server
+- [x] **AGS3-07** (C12): One file action menu everywhere a file appears (chat attachments, the viewer, the dock, the sandbox tab, memory, Files): download, open in panel, open in window, rename, move, delete, ask about this, save to memory, save to Files, send to a chat; actions a root does not allow are shown disabled with the reason; the menu and the file lists are fully keyboard navigable (arrow keys, Home/End, type-ahead)
+- [x] **AGS3-08**: Proof and docs: real-PostgreSQL tests (Saved files RLS and cross-tenant, uploads listing only readable conversations, preview tokens bound to user and file, `ocw_file_send` refusals and caps), a local e2e with `0725-*` screenshots at 390 and 1440 px in both themes, ADR-0061, AGENTS.md row, STATUS
 
 ### Operations backlog (from the 2026-10-08 research, not yet scheduled)
 
@@ -1050,14 +1050,14 @@ Phase 1 (the thin part is recorded by the SLICE named in the note) and the mappe
 | AGS2-04 | Phase 07.24 | Complete (local gate green; pending owner review) | New (owner, 2026-12-10) |
 | AGS2-05 | Phase 07.24 | Complete (local gate green; pending owner review) | New (owner, 2026-12-10) |
 | AGS2-06 | Phase 07.24 | Complete (local gate green; pending owner review) | New (owner, 2026-12-10) |
-| AGS3-01 | Phase 07.25 | Planned | New (owner, 2026-12-10) |
-| AGS3-02 | Phase 07.25 | Planned | New (owner, 2026-12-10) |
-| AGS3-03 | Phase 07.25 | Planned | New (owner, 2026-12-10) |
-| AGS3-04 | Phase 07.25 | Planned | New (owner, 2026-12-10) |
-| AGS3-05 | Phase 07.25 | Planned | New (owner, 2026-12-10) |
-| AGS3-06 | Phase 07.25 | Planned | New (owner, 2026-12-10) |
-| AGS3-07 | Phase 07.25 | Planned | New (owner, 2026-12-10) |
-| AGS3-08 | Phase 07.25 | Planned | New (owner, 2026-12-10) |
+| AGS3-01 | Phase 07.25 | Complete (local gate green; pending owner review) | New (owner, 2026-12-10) |
+| AGS3-02 | Phase 07.25 | Complete (local gate green; pending owner review) | New (owner, 2026-12-10) |
+| AGS3-03 | Phase 07.25 | Complete (local gate green; pending owner review) | New (owner, 2026-12-10) |
+| AGS3-04 | Phase 07.25 | Complete (local gate green; pending owner review) | New (owner, 2026-12-10) |
+| AGS3-05 | Phase 07.25 | Complete (local gate green; pending owner review) | New (owner, 2026-12-10) |
+| AGS3-06 | Phase 07.25 | Complete (local gate green; pending owner review) | New (owner, 2026-12-10) |
+| AGS3-07 | Phase 07.25 | Complete (local gate green; pending owner review) | New (owner, 2026-12-10) |
+| AGS3-08 | Phase 07.25 | Complete (local gate green; pending owner review) | New (owner, 2026-12-10) |
 | ART-01 | Phase 12 | Pending | No artifact pipeline |
 | ART-02 | Phase 12 | Pending | No artifact pipeline |
 | ART-03 | Phase 12 | Pending | No artifact policy |
