@@ -399,6 +399,7 @@ function FilesRow({
   ) : node.badge ? (
     <Badge
       aria-hidden
+      data-testid={node.badge.testId}
       variant={node.badge.tone === "warning" ? "warning" : "outline"}
       className="ml-auto font-normal"
     >

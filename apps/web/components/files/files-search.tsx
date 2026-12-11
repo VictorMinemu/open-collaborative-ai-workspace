@@ -2,6 +2,7 @@
 
 import { RotateCcw, Search } from "lucide-react";
 import { type KeyboardEvent, type Ref, useEffect, useMemo, useRef, useState } from "react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
@@ -212,6 +213,16 @@ export function FilesSearch({
                       <span className="min-w-0 flex-1 truncate text-muted-foreground text-xs">
                         {r.folder}
                       </span>
+                    ) : null}
+                    {r.badge ? (
+                      <Badge
+                        aria-hidden
+                        data-testid={r.badge.testId}
+                        variant={r.badge.tone === "warning" ? "warning" : "outline"}
+                        className="ml-auto font-normal text-xs"
+                      >
+                        {r.badge.text}
+                      </Badge>
                     ) : null}
                   </button>
                 );
