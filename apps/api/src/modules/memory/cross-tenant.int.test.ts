@@ -242,6 +242,15 @@ const CASES: Case[] = [
     call: () => eve.request("GET", "/api/v1/approvals?role=requester"),
   },
   {
+    // 07.24: the viewer-wide Approvals list (`approvals-inbox`) sits under the same prefix; org A's pending proposal
+    // never reaches org B's admin (the inbox's own census is apps/api/src/modules/approvals-inbox/inbox.int.test.ts).
+    route: "GET /api/v1/approvals-inbox",
+    name: "the Agent section's Approvals list",
+    status: 200,
+    body: (b) => expect(b).toEqual({ items: [], total: 0, byConversation: {} }),
+    call: () => eve.request("GET", "/api/v1/approvals-inbox"),
+  },
+  {
     route: "GET /api/v1/approvals/:id",
     name: "the pending Ventas proposal",
     status: 404,
