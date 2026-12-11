@@ -803,3 +803,54 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   Limits: stopping a consulted bot's own running turn comes with E9; `ocw_chat_open` starts no turn; group 2 adds the
   fixed entries (Approvals, Notices, Scheduled tasks); ⌘K Messages still lists messages of a deleted agent's chats.
   **Follows:** wave 1 groups 2-4 (Approvals and Notices entries, question cards, Files, interview and import).
+
+- **07.24 Approvals, notices and questions (Phase 07.24):** at the top of the Agent section's chat list a member finds
+  three fixed entries: **Approvals** lists every pending decision that is theirs from any agent and any conversation
+  (per-tool approvals, memory and automation proposals, Work Zone proposals, the agent's questions), decided in place
+  through the same routes as the in-chat cards; **Notices** is a quiet per-person inbox (agent, automations, tasks,
+  reminders, system) with Seen, Snooze, Done, Mute this kind, Clear all and an optional daily summary; **Scheduled**
+  lists the agent's reminders and scheduled tasks. The agent asks with buttons, and "remind me Tuesday at 9" or "5 days
+  before each inspection" become reminders and dated runs (ADR-0060).
+  - **Approvals** (`GET /api/v1/approvals-inbox`, module `approvals-inbox`, page `/agent/approvals`): aggregation only,
+    each item listed when its owning module says the viewer may decide it; inline Approve / Reject (Start / Dismiss,
+    option buttons) for memory writes, exact tool calls, Work Zone starts and automation proposals, Open for the rest,
+    always with the card's `actionHash`; a race with the in-chat card leaves one winner ("Already decided"). An item in
+    a conversation the viewer cannot read is listed without its link, name or marker. "Needs you" on chat rows and a
+    dot on the Agent entry, live. The 07.5 `/approvals` page is unchanged.
+  - **Notices** (`app.notices`, migration `20261210191308_approvals_notices`, module `notice`, page `/agent/notices`):
+    owner-only RLS with a restrictive backstop, every insert through `app.insert_notice` (mute, digest, dedupe; INSERT
+    revoked, Semgrep `ocw.notices-direct-write`); producers: `ocw_notice` (personal agents, 20 a day), automation
+    failed / paused / budget / model refused / done / missed, task finished or stopped, pool sign-in and setup-token
+    expiry, reminders, and "{Agent} opened «title»" (which left the bell). Snooze (1 hour, Tomorrow 9:00, Next Monday
+    9:00, a picked time) returns through the ids-only `notice.unsnooze` job; done notices are purged after 30 days; the
+    daily summary is composed without a model by a 15-minute sweep. Toasts in the app, the OS popup for reminders and
+    opened chats; settings sheet for the summary and muted kinds.
+  - **Questions:** `ocw_ask` on every bot posts a `question` card (2-6 options, optional Other…) only the turn's human
+    answers; the first answer wins on every device (two at once → one 409 "Already answered"), expires after 7 days,
+    and goes back to the agent as that person's own message and turn (origin `question_answer`, taint kept when the
+    question followed outside content). Unanswered questions also show in Approvals.
+  - **Scheduling:** automations gain Run once (5 minutes to 1 year ahead), Ends on, a `reminder` action that lands a
+    notice and starts no run, and "N days before a date" on a board's date field (0-60 days, 50 cards a run, deduped
+    per card × date; a team bot answers in the card's thread, a personal agent opens one new chat with its owner per
+    card and never touches the board). One-offs end at the tick (`once`, `end_date`, `missed`, `cancelled`) and list
+    under Done; reminders and one-offs have their own cap of 100 per person per bot. `ocw_reminder_create/list/cancel`
+    in owner turns; anything that runs later goes through the `automation.create` proposal. Scheduled page
+    (`/agent/<botId>/scheduled`, `GET /api/v1/agents/:agentId/scheduled`, `POST /api/v1/automations/:id/cancel`).
+  - **Model per automation:** chosen from the bot's allowed catalog for a personal agent's DM runs delivered as a new
+    chat, re-checked at every fire (refused → skipped with a notice, never a fallback), switched in the cell by
+    `sessions.patch` before dispatch with every bot's `modelPolicy.allow` written by the reconciler; proven on a real
+    cell (spike steps `m.` and `m2.`), so the Model field ships visible.
+  - **Time zone:** one per person (`PUT /api/v1/me/time-zone`), set silently from the browser once and editable in the
+    profile; every schedule, reminder, snooze, summary and agent turn uses it.
+  - **Tests:** contracts units; real-PostgreSQL integration tests (notice RLS, DEFINER writer and direct-insert refusal,
+    cross-tenant and other-member denial, the inbox and its race, the question one-shot claim and 409, snooze, digest,
+    producers, once and end dates, caps, model checks, reminders, board dates for team and personal agents, Scheduled,
+    the reminder tools, the time zone, the upgrade); plugin tests for the five tools and the session model patcher; web
+    static-markup tests; `approvals-notices.spec.ts`, `notices.spec.ts`, `scheduled.spec.ts` with 156 `0724-*` review
+    screenshots at 390 and 1440 px in both themes, axe clean; regression plans 43 and 44 (`07.24-VALIDATION.md`).
+
+  Limits: a notice back from snooze sits at its creation position in Open, not at the top; on phones the Snoozed tab
+  shows the return time twice; a question in a conversation the person can no longer read is not listed; a model per
+  automation only for a personal agent's new-chat DM runs; test-only routes need `OCW_TEST_ROUTES=on` (refused in
+  production). **Follows:** wave 1 groups 3-4 (Files; interview, import, system skills); E7 follow-ups use the reserved
+  `follow_up` notices.

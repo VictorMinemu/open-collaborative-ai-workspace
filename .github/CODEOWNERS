@@ -204,6 +204,36 @@
 /packages/contracts/src/conversation-kinds.ts               @VictorMinemu
 /apps/desktop/src/main/chat-window.ts                       @VictorMinemu
 
+# Phase 07.24 (ADR-0060): approvals, notices and questions: the phase migration, the one notice writer and the owner-only
+# notice routes and jobs (test routes behind OCW_TEST_ROUTES), the read-only approvals inbox with its readable-only
+# pointers, the answer route, the question, notice, reminder and cell-model routes, due cards, the reminder, board-date,
+# model and Scheduled automation paths, the person's time zone, the new contracts and the cell's tools and model patcher.
+/packages/db/drizzle/20261210191308_approvals_notices/      @VictorMinemu
+/apps/api/src/lib/notices.ts                                @VictorMinemu
+/apps/api/src/modules/notice/                               @VictorMinemu
+/apps/api/src/modules/approvals-inbox/                      @VictorMinemu
+/apps/api/src/modules/chat/inbox-pointers.ts                @VictorMinemu
+/apps/api/src/modules/chat/card-actions.ts                  @VictorMinemu
+/apps/api/src/modules/chat/board/due-cards.ts               @VictorMinemu
+/apps/api/src/modules/agent-channel/questions.ts            @VictorMinemu
+/apps/api/src/modules/agent-channel/question-card.ts        @VictorMinemu
+/apps/api/src/modules/agent-channel/notices.ts              @VictorMinemu
+/apps/api/src/modules/agent-channel/reminders.ts            @VictorMinemu
+/apps/api/src/modules/agent-channel/cell-models.ts          @VictorMinemu
+/apps/api/src/modules/automation/reminder.ts                @VictorMinemu
+/apps/api/src/modules/automation/board-date.ts              @VictorMinemu
+/apps/api/src/modules/automation/model.ts                   @VictorMinemu
+/apps/api/src/modules/automation/scheduled.ts               @VictorMinemu
+/apps/api/src/modules/identity/time-zone.ts                 @VictorMinemu
+/packages/contracts/src/notices.ts                          @VictorMinemu
+/packages/contracts/src/questions.ts                        @VictorMinemu
+/packages/contracts/src/approvals-inbox.ts                  @VictorMinemu
+/packages/contracts/src/automations.ts                      @VictorMinemu
+/apps/openclaw-channel/src/ask-tool.ts                      @VictorMinemu
+/apps/openclaw-channel/src/notice-tool.ts                   @VictorMinemu
+/apps/openclaw-channel/src/reminder-tools.ts                @VictorMinemu
+/apps/openclaw-channel/src/session-model.ts                 @VictorMinemu
+
 # The guardrails themselves and the decisions they enforce.
 /.semgrep/                                         @VictorMinemu
 /scripts/guard/                                    @VictorMinemu
