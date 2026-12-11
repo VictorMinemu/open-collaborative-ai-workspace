@@ -252,6 +252,7 @@ test("bot manager: enable one MCP tool on a team bot and use it; personal bots g
     await boss.page.keyboard.press("Escape");
 
     // ---- Sam asks the team bot to call echo: allowed by the real gate; write_note was never in the turn
+    // 07.25 (D-06, D-46): every bot turn also offers `ocw_file_send` (a reserved platform slot).
     const sam = await openAs(browser, SAM, project);
     await sam.page.goto(`${BASE_URL}/chat/dm/${dmId}`);
     await expect(sam.page.getByTestId("dm-view")).toBeVisible();
@@ -259,7 +260,7 @@ test("bot manager: enable one MCP tool on a team bot and use it; personal bots g
       sam.page,
       'say hi [[call echo {"text":"hi"}]]',
       `Tool ${echo}: allowed`,
-      `[turn tools: ${echo},ocw_agent_card,ocw_ask,ocw_automation_propose,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_work_zone_projects]`,
+      `[turn tools: ${echo},ocw_agent_card,ocw_ask,ocw_automation_propose,ocw_file_send,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_work_zone_projects]`,
     );
 
     // ---- Sam's personal bot: Docs is listed but off for personal bots
