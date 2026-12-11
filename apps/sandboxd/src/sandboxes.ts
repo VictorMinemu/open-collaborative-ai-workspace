@@ -203,6 +203,13 @@ export interface Sandboxes {
   workspace(target: SandboxdTarget, options?: { touch?: boolean }): Promise<WorkspaceHandle>;
   /** Runs one helper argv as 10001 in /workspace of that container; stderr is discarded, never logged. */
   run(handle: WorkspaceHandle, cmd: string[], options?: RunOptions): Promise<RunResult>;
+  /**
+   * People's hashes, moves and conditional writes on one bot's workspace, one at a time (07.25-04, T-0725-04-T): the
+   * per-target edit lock `edit:<targetKey>`. Lock order: the edit lock is always outermost; `workspace()` takes
+   * `files:` inside it and the lifecycle calls take the bot's own key; nothing takes `edit:` while holding another key
+   * (`locked` is not re-entrant), so it never deadlocks with ensure, stop, restart or purge.
+   */
+  withFileLock<T>(target: SandboxdTarget, fn: () => Promise<T>): Promise<T>;
   /** The bot's sandbox as sandboxd sees it now (inspect plus the broker's disk and stop state). */
   status(target: SandboxdTarget): Promise<SandboxdSandboxStatus>;
   /** The bot's packages volume (created with the bot's labels when absent; refused when its labels name another). */
@@ -1451,6 +1458,11 @@ export function createSandboxes(options: SandboxesOptions): Sandboxes {
         filesUsed.set(h.Id, clock.now());
         return { containerId: h.Id, kind: "files" };
       });
+    },
+
+    withFileLock(target, fn) {
+      // Outermost by rule: never called while this module holds another key (see the interface).
+      return locked(`edit:${targetKey(target)}`, fn);
     },
 
     async run(handle, cmd, opts) {

@@ -4,8 +4,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Docker, DockerMethod, DockerRequestOptions, DockerResponse } from "./docker";
 import { createFiles } from "./files";
 import { createSandboxes, type RuntimeSetting, startupRefusal } from "./sandboxes";
-import { createServer, tokenMatches } from "./server";
+import { createServer, POLICY_GATE, tokenMatches } from "./server";
 import { nameFor } from "./spec";
+import { FakeDocker as HelperDocker } from "./testing/fake-docker";
 import { testPolicy } from "./testing/policy";
 
 const TOKEN = "t".repeat(40);
@@ -233,6 +234,110 @@ describe("sandboxd server: token and contract", () => {
     const api = await start(new FakeDocker());
     expect((await api.call("POST", "/v1/nope", {})).status).toBe(404);
     expect((await api.call("GET", "/v1/sandboxes/ensure")).status).toBe(404);
+  });
+});
+
+describe("sandboxd server: hash and move (07.25-04, D-27, D-31, D-38)", () => {
+  const SHA = "c".repeat(64);
+
+  async function serve(withPolicy = true) {
+    const docker = new HelperDocker();
+    const exits: Record<string, number> = {};
+    docker.onExec = (call) => {
+      const sub = call.cmd[1] ?? "";
+      if (exits[sub] !== undefined) return { exitCode: exits[sub] as number };
+      if (sub === "sha") return { exitCode: 0, stdout: SHA };
+      if (sub === "mv") return { exitCode: 0, stdout: call.cmd[3] ?? "" };
+      return { exitCode: 0 };
+    };
+    const sandboxes = createSandboxes({ docker, ns: NS, runtime: "auto", image: "ocw-sandbox-sbx:test" });
+    sandboxes.setPolicy(testPolicy(ORG));
+    await sandboxes.ensure(target);
+    // A sandboxd that restarted holds no policy until the API pushes it again.
+    const fresh = createSandboxes({ docker, ns: NS, runtime: "auto", image: "ocw-sandbox-sbx:test" });
+    const use = withPolicy ? sandboxes : fresh;
+    const files = createFiles({
+      sandboxes: use,
+      quota: { assertRoom: async () => 0, afterWrite: () => {}, afterChange: async () => {} },
+    });
+    const server = createServer({ token: TOKEN, sandboxes: use, files });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    servers.push(server);
+    const { port } = server.address() as AddressInfo;
+    const post = async (path: string, body: unknown, token: string | null = TOKEN) => {
+      const res = await fetch(`http://127.0.0.1:${port}${path}`, {
+        method: "POST",
+        headers: {
+          ...(token === null ? {} : { authorization: `Bearer ${token}` }),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(body),
+      });
+      const text = await res.text();
+      return { status: res.status, text, json: text ? (JSON.parse(text) as Record<string, unknown>) : null };
+    };
+    return { post, exits, docker };
+  }
+
+  it("POST /v1/files/sha and /v1/files/move need the token and answer the contract", async () => {
+    const { post } = await serve();
+    const sha = { target, path: "notes/a.md" };
+    const move = { target, from: "notes/a.md", to: "archive/a.md" };
+    expect((await post("/v1/files/sha", sha, null)).status).toBe(401);
+    expect((await post("/v1/files/move", move, "wrong-token")).status).toBe(401);
+    expect(await post("/v1/files/sha", sha)).toMatchObject({ status: 200, json: { sha256: SHA } });
+    expect(await post("/v1/files/move", move)).toMatchObject({ status: 200, json: { path: "archive/a.md" } });
+    for (const [path, body] of [
+      ["/v1/files/sha", { target, path: `../${SENTINEL}` }],
+      ["/v1/files/move", { ...move, to: `/${SENTINEL}` }],
+      ["/v1/files/move", { ...move, overwrite: true }],
+      [
+        "/v1/files/write",
+        { target, path: "a.md", content: SENTINEL, encoding: "utf8", mode: "create", ifSha: SHA },
+      ],
+    ] as const) {
+      const res = await post(path, body);
+      expect(res.status, path).toBe(400);
+      expect(res.text).not.toContain(SENTINEL);
+    }
+  });
+
+  it("maps the helper's version mismatch, existing target and old-image exits to 409, 409 and 503", async () => {
+    const { post, exits } = await serve();
+    exits.write = 9;
+    expect(
+      await post("/v1/files/write", {
+        target,
+        path: "a.md",
+        content: "x",
+        encoding: "utf8",
+        mode: "overwrite",
+        ifSha: SHA,
+      }),
+    ).toMatchObject({ status: 409, json: { error: { code: "version_conflict" } } });
+    exits.mv = 5;
+    expect(await post("/v1/files/move", { target, from: "a.md", to: "b.md" })).toMatchObject({
+      status: 409,
+      json: { error: { code: "target_exists" } },
+    });
+    exits.sha = 2;
+    expect(await post("/v1/files/sha", { target, path: "a.md" })).toMatchObject({
+      status: 503,
+      json: { error: { code: "update_pending" } },
+    });
+  });
+
+  it("filesSha is gated none and filesMove policy, like read and write", async () => {
+    expect(POLICY_GATE.filesSha).toBe(POLICY_GATE.filesRead);
+    expect(POLICY_GATE.filesSha).toBe("none");
+    expect(POLICY_GATE.filesMove).toBe(POLICY_GATE.filesWrite);
+    expect(POLICY_GATE.filesMove).toBe("policy");
+    const { post } = await serve(false);
+    expect(await post("/v1/files/move", { target, from: "a.md", to: "b.md" })).toMatchObject({
+      status: 409,
+      json: { error: { code: "policy_missing" } },
+    });
+    expect(await post("/v1/files/sha", { target, path: "a.md" })).toMatchObject({ status: 200 });
   });
 });
 
