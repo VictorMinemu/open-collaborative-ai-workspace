@@ -124,7 +124,7 @@ export interface FindGroups {
 }
 
 /** The lowercase host of an https URL we hold (directory entries, catalog servers); null when it has none. */
-function hostOf(raw: string | null): string | null {
+export function hostOf(raw: string | null): string | null {
   if (!raw) return null;
   try {
     return new URL(raw).hostname.toLowerCase().replace(/\.$/u, "") || null;
@@ -350,7 +350,7 @@ function personOfferOf(offer: ConnectorOfferDraft | null, keys: KeyMatch[]): Con
  */
 async function ownKeysOf(
   tx: Tx,
-  perms: PermissionService,
+  perms: PermissionService | null,
   p: { userId: string; agentId: string | null },
 ): Promise<{
   ownKeys: Array<{ id: string; name: string; allowedHosts: string[] }>;
@@ -361,7 +361,7 @@ async function ownKeysOf(
     .from(vaultItems)
     .where(and(eq(vaultItems.scope, "personal"), eq(vaultItems.ownerUserId, p.userId)))
     .orderBy(asc(vaultItems.name));
-  if (ownKeys.length === 0 || p.agentId === null) return { ownKeys, botUsable: new Set() };
+  if (ownKeys.length === 0 || p.agentId === null || perms === null) return { ownKeys, botUsable: new Set() };
   const usable = await effectiveVaultItems(tx, perms, { agentId: p.agentId, humanUserId: p.userId });
   return { ownKeys, botUsable: new Set(usable.map((k) => k.id)) };
 }
@@ -376,6 +376,20 @@ export async function keysForViewer(
   p: { userId: string; agentId: string | null; restHost: string },
 ): Promise<KeyMatch[]> {
   return keyMatchesOf(await ownKeysOf(tx, perms, p), p.restHost);
+}
+
+/**
+ * The first of the viewer's own personal keys (name order) whose allowed hosts include `restHost` exactly, with its id
+ * (the offer card's Add a key, `connector-cards.ts`). Read in the viewer's transaction (owner-only RLS).
+ */
+export async function ownKeyFor(
+  tx: Tx,
+  p: { userId: string; restHost: string },
+): Promise<{ id: string; label: string } | null> {
+  const host = p.restHost.toLowerCase();
+  const { ownKeys } = await ownKeysOf(tx, null, { userId: p.userId, agentId: null });
+  const hit = ownKeys.find((k) => k.allowedHosts.some((h) => h.toLowerCase() === host));
+  return hit ? { id: hit.id, label: hit.name } : null;
 }
 
 /** D-25 step 1: the tenant's proxied, enabled servers whose name or directory host matches, with the asker's state. */
