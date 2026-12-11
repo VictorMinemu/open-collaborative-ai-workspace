@@ -99,6 +99,8 @@ vi.mock("@/components/editor/text-file-editor", async () => {
       h.editor.push(p);
       return createElement("div", { "data-testid": "text-file-editor-stub" }, String(p.text));
     },
+    // The module's other export: the profile card's Edit dialog (reached through the Agent Card, 07.26-32) loads both.
+    ConflictView: () => null,
   };
 });
 vi.mock("@/components/files/code-view", async (importOriginal) => {
