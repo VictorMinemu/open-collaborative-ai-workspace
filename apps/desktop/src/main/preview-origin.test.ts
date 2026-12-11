@@ -87,6 +87,9 @@ describe("previewOrigin", () => {
       () => new Response(null, { status: 302, headers: { location: "https://evil.example" } }),
     );
     expect(await previewOrigin(API, redirect.fn)).toBeNull();
+    // A redirect is never read, even with a body that names an origin.
+    const redirectWithBody = fakeFetch(() => json(307, { filePreviewOrigin: "https://evil.example" }));
+    expect(await previewOrigin(API, redirectWithBody.fn)).toBeNull();
   });
 
   it("a timeout leaves web and API origins only", async () => {
