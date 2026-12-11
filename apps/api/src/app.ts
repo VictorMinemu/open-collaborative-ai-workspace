@@ -60,7 +60,7 @@ import { createConnectorsModule } from "./modules/connectors";
 import { createDeviceModule, type DeviceHub } from "./modules/device";
 import { createDictationModule } from "./modules/dictation";
 import { createDigestModule } from "./modules/digest";
-import { createFilesModule } from "./modules/files";
+import { createFileRefResolver, createFilesModule } from "./modules/files";
 import { createHrModule } from "./modules/hr";
 import {
   createAuth,
@@ -414,6 +414,14 @@ export async function buildApp(
   // Phase 07.8: bot sandboxes (D-02 (b), D-09, D-11); built before the Agent Channel, which serves the bots' sandbox
   // routes with its sandboxd client.
   const sandbox = createSandboxModule(core);
+  // 07.25-14 (D-02, D-20): the one FileRef resolver; each root is decided by its owner module as the viewer.
+  core.fileRefs = createFileRefResolver({
+    core,
+    memory,
+    sandbox,
+    storage: artifactModule.storage,
+    access: createConversationAccess(core),
+  });
   // 07.8-14: the bots' browser contexts; sandboxd's `browser` events update them (host, crash, close).
   // 07.8-16: and serves the people's live view (frames from sandboxd, the gateway's origins, the activity phrase).
   const browser = createBrowserModule(core, {

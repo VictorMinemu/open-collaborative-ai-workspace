@@ -1,10 +1,12 @@
 import type { ApiModule, App, Core } from "../../core";
+import type { FileRefResolver } from "../../lib/file-refs";
 import type { ObjectStorage } from "../artifact";
 import { type ConversationAccess, createConversationAccess } from "../chat";
 import type { MemoryService } from "../memory";
 import type { SandboxModule } from "../sandbox";
 import { registerSavedRoutes } from "./saved-routes";
 
+export { createFileRefResolver, type FileRefResolverDeps } from "./refs";
 export { createSavedFromAttachment, listSaved, savedKey, savedQuota } from "./saved";
 
 /**
@@ -19,6 +21,11 @@ export interface FilesRouteCtx {
   storage: ObjectStorage | null;
   /** Chat's read decision for conversations (the attachment root decides through it). */
   access: ConversationAccess;
+  /**
+   * The one FileRef resolver (`core.fileRefs`): every route that names a file by reference reads it through this.
+   * Null only on a hand-built core without it.
+   */
+  fileRefs: FileRefResolver | null;
 }
 
 /**
@@ -39,6 +46,7 @@ export function createFilesModule(
         sandbox: deps.sandbox,
         storage: deps.storage,
         access: createConversationAccess(core),
+        fileRefs: core.fileRefs ?? null,
       };
       registerSavedRoutes(app, ctx);
     },

@@ -6,6 +6,7 @@ import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import type { Env } from "./config/env";
 import type { ChatAgentBridge } from "./lib/chat-agent-bridge";
 import type { ChatEvents } from "./lib/chat-events";
+import type { FileRefResolver } from "./lib/file-refs";
 import type { Jobs } from "./lib/jobs";
 import type { NoticeWriter } from "./lib/notices";
 import type { OriginNames } from "./lib/origin-names";
@@ -83,6 +84,11 @@ export interface Core {
    * producer's own transaction. Set in app.ts; optional so a hand-built core (tests) needs none.
    */
   notices?: NoticeWriter | undefined;
+  /**
+   * 07.25-14 (D-02, D-20): resolves a FileRef as a viewer in the four roots (memory, sandbox, attachment, saved), each
+   * decided by its owner module; see lib/file-refs.ts. Set in app.ts; optional so a hand-built core (tests) needs none.
+   */
+  fileRefs?: FileRefResolver | undefined;
 }
 
 export interface ApiModule {
