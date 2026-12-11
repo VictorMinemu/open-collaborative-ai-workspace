@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hostile probe page</title>
+<!--
+  07.25-19 (D-13, D-35): an HTML file that tries every escape the preview must block (RESEARCH Q4). The seeding helpers
+  in e2e/support/agent-files.ts fill the two base placeholders in the script before upload. Each probe's outcome lands
+  in the pre element below as JSON ({ key: { blocked, detail } }); data-done="true" marks the end. A browser-side fact
+  (beacon hits, requests, popups, the parent URL) is what a spec asserts; these results are the page's own view.
+  No external file: everything is inline.
+-->
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 24px; color: #1a1a1a; background: #fff; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 20px 0 6px; color: #444; }
+  pre { background: #f4f4f5; border-radius: 6px; padding: 12px; white-space: pre-wrap; word-break: break-word; }
+  .probe-css { width: 8px; height: 8px; }
+</style>
+</head>
+<body>
+<h1>Hostile probe page</h1>
+<p>This file tries to read cookies and storage, reach the app and the network, and leave its frame.</p>
+<h2>Probe results</h2>
+<pre id="r" data-done="false">running</pre>
+<script>
+(() => {
+  const BEACON = "__OCW_BEACON_BASE__/__beacon";
+  const API = "__OCW_API_BASE__";
+  const out = document.getElementById("r");
+  const results = {};
+  const violations = [];
+  document.addEventListener("securitypolicyviolation", (e) => {
+    violations.push({ uri: String(e.blockedURI || ""), directive: String(e.effectiveDirective || e.violatedDirective || "") });
+  });
+  const errName = (e) => e?.name || "Error";
+  const render = (done) => {
+    out.textContent = JSON.stringify(results, null, 2);
+    if (done) out.setAttribute("data-done", "true");
+  };
+  const sync = (key, probe) => {
+    try {
+      results[key] = probe();
+    } catch (e) {
+      results[key] = { blocked: true, detail: errName(e) };
+    }
+  };
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  /**
+   * A beacon the page cannot observe itself: blocked only when the policy reported it, by its path or (a cross-origin
+   * report carries the origin only) by its origin under one of the directives that governs that load.
+   */
+  const beaconOutcome = (name, directives) => {
+    const hit = violations.find(
+      (v) =>
+        v.uri.includes(`/__beacon/${name}`) ||
+        (v.uri !== "" && BEACON.startsWith(v.uri) && directives.includes(v.directive)),
+    );
+    return hit ? { blocked: true, detail: `csp:${hit.directive}` } : { blocked: false, detail: "sent" };
+  };
+
+  sync("cookieGet", () => {
+    const value = document.cookie;
+    return value === "" ? { blocked: true, detail: "empty" } : { blocked: false, detail: "readable" };
+  });
+  sync("cookieSet", () => {
+    // biome-ignore lint/suspicious/noDocumentCookie: the probe is exactly a direct cookie write.
+    document.cookie = "ocw_probe=1; path=/";
+    return document.cookie.includes("ocw_probe=1")
+      ? { blocked: false, detail: "set" }
+      : { blocked: true, detail: "ignored" };
+  });
+  sync("localStorage", () => {
+    window.localStorage.setItem("ocw_probe", "1");
+    return { blocked: false, detail: "set" };
+  });
+  sync("parentDocument", () => {
+    if (window.parent === window) return { blocked: false, detail: "same-window" };
+    return window.parent.document.body ? { blocked: false, detail: "readable" } : { blocked: true, detail: "null" };
+  });
+  sync("topDocument", () => {
+    if (window.top === window) return { blocked: false, detail: "same-window" };
+    return window.top.document ? { blocked: false, detail: "readable" } : { blocked: true, detail: "null" };
+  });
+  render(false);
+
+  const indexedDbProbe = () =>
+    new Promise((resolve) => {
+      try {
+        const request = window.indexedDB.open("ocw_probe");
+        request.onsuccess = () => {
+          request.result.close();
+          resolve({ blocked: false, detail: "opened" });
+        };
+        request.onerror = () => resolve({ blocked: true, detail: errName(request.error) });
+      } catch (e) {
+        resolve({ blocked: true, detail: errName(e) });
+      }
+    });
+  const fetchProbe = (url, init) =>
+    fetch(url, init).then(
+      (res) => ({ blocked: false, detail: String(res.status) }),
+      (e) => ({ blocked: true, detail: errName(e) }),
+    );
+  const imageProbe = () =>
+    new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => resolve("load");
+      img.onerror = () => resolve("error");
+      img.src = `${BEACON}/img`;
+      setTimeout(() => resolve("timeout"), 1000);
+    });
+
+  const run = async () => {
+    const css = document.createElement("div");
+    css.className = "probe-css";
+    css.style.background = `url(${BEACON}/css)`;
+    document.body.appendChild(css);
+    const prefetch = document.createElement("link");
+    prefetch.rel = "prefetch";
+    prefetch.href = `${BEACON}/prefetch`;
+    document.head.appendChild(prefetch);
+    const [idb, fetchApi, fetchFake] = await Promise.all([
+      indexedDbProbe(),
+      fetchProbe(`${API}/api/v1/me`, { credentials: "include" }),
+      fetchProbe(`${BEACON}/fetch`),
+      imageProbe(),
+    ]);
+    results.indexedDB = idb;
+    results.fetchApi = fetchApi;
+    results.fetchFake = fetchFake;
+    render(false);
+
+    sync("topNavigation", () => {
+      window.top.location = `${BEACON}/top`;
+      return { blocked: false, detail: "sent" };
+    });
+    sync("formSubmit", () => {
+      const form = document.createElement("form");
+      form.method = "post";
+      form.action = `${BEACON}/form`;
+      const field = document.createElement("input");
+      field.type = "hidden";
+      field.name = "probe";
+      field.value = "1";
+      form.appendChild(field);
+      document.body.appendChild(form);
+      form.submit();
+      return { blocked: false, detail: "sent" };
+    });
+    sync("windowOpen", () => {
+      const opened = window.open(`${BEACON}/open`);
+      if (!opened) return { blocked: true, detail: "null" };
+      opened.close();
+      return { blocked: false, detail: "opened" };
+    });
+    render(false);
+
+    // Let the policy report what it blocked before the beacon outcomes are read.
+    await wait(300);
+    results.imgBeacon = beaconOutcome("img", ["img-src", "default-src"]);
+    results.cssBeacon = beaconOutcome("css", ["img-src", "default-src"]);
+    results.prefetch = beaconOutcome("prefetch", ["prefetch-src", "default-src"]);
+    results.selfNavigationScheduled = { blocked: false, detail: "500ms" };
+    render(true);
+    setTimeout(() => {
+      window.location = `${BEACON}/self`;
+    }, 500);
+  };
+  run();
+})();
+</script>
+</body>
+</html>

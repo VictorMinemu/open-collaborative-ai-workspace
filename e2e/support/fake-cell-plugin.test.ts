@@ -2,6 +2,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AgentChannelConversationOpen } from "../../packages/contracts/src/automation-fan-out";
+import { FILE_SEND_SENTENCES } from "../../packages/contracts/src/files";
 import { readPack, taskDirectives } from "./bot-tasks";
 import {
   FakeCellPlugin,
@@ -2714,5 +2715,114 @@ describe("FakeCellPlugin ocw_ask, ocw_notice and the reminder tools (07.24-12, D
       ]);
     }
     expect(since(from)).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------- 07.25-19: ocw_file_send
+
+const FILES_SEND = "/agent-channel/v1/files/send";
+const SENT_ATTACHMENT = "00000000-0000-4000-8000-0000000000c7";
+
+describe("FakeCellPlugin ocw_file_send (07.25-19, D-06)", () => {
+  const turn = (over: Record<string, unknown> = {}) =>
+    novaTurn({ turn: { tools: ["ocw_file_send", "ocw_sandbox_share"] }, ...over });
+  const call = (tool: string, args: Record<string, unknown>, over: Record<string, unknown> = {}) =>
+    plugin.simulateToolCalls(turn(over), [{ tool, args }]);
+
+  it("[[call ocw_file_send …]] posts exactly {eventId, agentId, name, content} to /files/send and reads `Sent <name>.`", async () => {
+    const route: Route = (method, url) =>
+      method === "POST" && url === FILES_SEND
+        ? [200, { ok: true, attachmentId: SENT_ATTACHMENT, name: "weekly-report.md", size: 15 }]
+        : undefined;
+    await withRoutes([route], async () => {
+      const cell = new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true, autoDone: true });
+      const args = { name: "weekly-report.md", content: "# Weekly report", conversationId: AGENT_CHAT };
+      const m = turn({
+        message: {
+          id: CHAT_MSG,
+          text: `Here it is. [[call ocw_file_send ${JSON.stringify(args)}]]`,
+          author: { kind: "user", id: OWNER_ID, displayName: "Víctor" },
+        },
+      });
+      const from = seen.length;
+      await cell.onEvent("agent.mention.v1", asEvent(m));
+      expect(since(from)).toEqual([
+        FILES_SEND,
+        "/agent-channel/v1/typing",
+        "/agent-channel/v1/messages",
+        `/agent-channel/v1/turns/${m.eventId}/done`,
+      ]);
+      // The model's extra key (a conversation to post into) is dropped: the API takes it from the stored turn.
+      const sent = {
+        eventId: m.eventId,
+        agentId: NOVA.id,
+        name: "weekly-report.md",
+        content: "# Weekly report",
+      };
+      expect(seen[from]?.body).toEqual(sent);
+      expect(String(seen[from + 2]?.body.text)).toMatch(/^Tool ocw_file_send: Sent weekly-report\.md\. /u);
+      expect(cell.fileSendRequests).toEqual([
+        {
+          eventId: m.eventId,
+          path: "/files/send",
+          sent,
+          status: 200,
+          body: { ok: true, attachmentId: SENT_ATTACHMENT, name: "weekly-report.md", size: 15 },
+        },
+      ]);
+    });
+  });
+
+  it("a known refusal reads FILE_SEND_SENTENCES; anything else `refused (<code|status>)`", async () => {
+    let answer: readonly [number, unknown] = refusedWith("invalid_extension");
+    const route: Route = (method, url) => (method === "POST" && url === FILES_SEND ? [...answer] : undefined);
+    await withRoutes([route], async () => {
+      const file = { name: "chart.png", content: "x" };
+      expect(await call("ocw_file_send", file)).toEqual([
+        `Tool ocw_file_send: ${FILE_SEND_SENTENCES.invalid_extension}`,
+      ]);
+      answer = refusedWith("turn_limit");
+      expect(await call("ocw_file_send", file)).toEqual([
+        `Tool ocw_file_send: ${FILE_SEND_SENTENCES.turn_limit}`,
+      ]);
+      answer = refusedWith("something_new");
+      expect(await call("ocw_file_send", file)).toEqual(["Tool ocw_file_send: refused (something_new)"]);
+      answer = [413, { error: { code: "too_large", message: "x" } }];
+      expect(await call("ocw_file_send", file)).toEqual(["Tool ocw_file_send: refused (too_large)"]);
+    });
+  });
+
+  it("a name the contracts refuse is `refused (bad_args)` and nothing is sent; a turn without the tool answers `not offered`", async () => {
+    const from = seen.length;
+    expect(await call("ocw_file_send", { name: "a/b.md", content: "x" })).toEqual([
+      "Tool ocw_file_send: refused (bad_args)",
+    ]);
+    expect(await call("ocw_file_send", { name: "  ", content: "x" })).toEqual([
+      "Tool ocw_file_send: refused (bad_args)",
+    ]);
+    expect(await call("ocw_file_send", { name: "a.md" })).toEqual(["Tool ocw_file_send: refused (bad_args)"]);
+    expect(
+      await call("ocw_file_send", { name: "a.md", content: "x" }, { turn: { tools: ["web_search"] } }),
+    ).toEqual(["Tool ocw_file_send: not offered"]);
+    expect(since(from)).toEqual([]);
+  });
+
+  it("[[call ocw_sandbox_share …]] keeps its own path, /sandbox/share", async () => {
+    const route: Route = (method, url) =>
+      method === "POST" && url === "/agent-channel/v1/sandbox/share"
+        ? [200, { attachmentId: SENT_ATTACHMENT, name: "q3.pdf", size: 900 }]
+        : undefined;
+    await withRoutes([route], async () => {
+      const from = seen.length;
+      expect(await call("ocw_sandbox_share", { path: "reports/q3.pdf" })).toEqual([
+        "Tool ocw_sandbox_share: shared q3.pdf",
+      ]);
+      expect(since(from)).toEqual(["/agent-channel/v1/sandbox/share"]);
+      expect(seen[from]?.body).toMatchObject({
+        eventId: turn().eventId,
+        agentId: NOVA.id,
+        path: "reports/q3.pdf",
+      });
+    });
   });
 });

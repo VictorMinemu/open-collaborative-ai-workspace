@@ -29,6 +29,11 @@ import {
 } from "../../packages/contracts/src/bot-capabilities";
 import { BrowserRefusal } from "../../packages/contracts/src/browser";
 import {
+  AgentChannelFileSend,
+  AgentChannelFileSendResponse,
+  FILE_SEND_SENTENCES,
+} from "../../packages/contracts/src/files";
+import {
   AgentChannelNotice,
   AgentChannelNoticeResponse,
   NOTICE_SENTENCES,
@@ -96,6 +101,12 @@ import { SandboxRefusal } from "../../packages/contracts/src/sandbox";
  * `Noticed.` (`Not delivered.` when nothing was written), `created <automationId>` or `proposed <approvalId>`, `<n> reminders` and `Cancelled.`, the contracts'
  * fixed sentence for an in-band refusal (never the API's text), else `refused (<code>)`. Logs: `askRequests`,
  * `noticeRequests`, `reminderRequests`.
+ *
+ * Files (07.25-19, D-06): `[[call ocw_file_send {"name":"report.md","content":"…"}]]` posts exactly the plugin's body
+ * (`{ eventId, agentId, name, content }`, any other key of the model dropped) to `POST /agent-channel/v1/files/send`
+ * and reads `Sent <name>.` (the name the API stored), the contracts' `FILE_SEND_SENTENCES` for an in-band refusal, else
+ * `refused (<code>)`; a name the contracts refuse (`a/b.md`) is `refused (bad_args)` and nothing is sent. Log:
+ * `fileSendRequests`. `[[call ocw_sandbox_share …]]` keeps its own route (`/sandbox/share`).
  */
 
 export interface FakeCellEvent {
@@ -517,6 +528,7 @@ const REMINDER_CREATE_KEYS: ReadonlySet<string> = new Set([
   "boardId",
 ]);
 const REMINDER_CANCEL_KEYS: ReadonlySet<string> = new Set(["automationId"]);
+const FILE_SEND_KEYS: ReadonlySet<string> = new Set(["name", "content"]);
 
 /** A contracts schema, structurally (this file stays free of a direct `zod` dependency). */
 interface Parses<T> {
@@ -529,7 +541,7 @@ interface TurnTool {
   keys: ReadonlySet<string>;
   body: Parses<Record<string, unknown>>;
   answer: Parses<Loose>;
-  log: "askRequests" | "noticeRequests" | "reminderRequests";
+  log: "askRequests" | "noticeRequests" | "reminderRequests" | "fileSendRequests";
   done: (answer: Loose, sent: Record<string, unknown>) => string;
   sentences: Readonly<Record<string, string>>;
 }
@@ -580,6 +592,15 @@ const TURN_TOOLS: Readonly<Record<string, TurnTool>> = {
     log: "reminderRequests",
     done: () => "Cancelled.",
     sentences: REMINDER_TOOL_SENTENCES,
+  },
+  [BUILTIN_TOOLS.fileSend]: {
+    path: "/files/send",
+    keys: FILE_SEND_KEYS,
+    body: AgentChannelFileSend,
+    answer: AgentChannelFileSendResponse,
+    log: "fileSendRequests",
+    done: (a) => `Sent ${String(a.name)}.`,
+    sentences: FILE_SEND_SENTENCES,
   },
 };
 
@@ -2250,6 +2271,8 @@ export class FakeCellPlugin {
   readonly noticeRequests: TurnToolRequest[] = [];
   /** Every `POST /reminders`, `/reminders/list` and `/reminders/cancel` this cell made (07.24-12). */
   readonly reminderRequests: TurnToolRequest[] = [];
+  /** Every `POST /files/send` this cell made (07.25-19, `ocw_file_send`). */
+  readonly fileSendRequests: TurnToolRequest[] = [];
 
   /**
    * `ocw_ask`, `ocw_notice` and `ocw_reminder_create|list|cancel` the way apps/openclaw-channel sends them (07.24-12,
