@@ -2306,19 +2306,19 @@ Plans:
 
 Plans:
 
-- [ ] 07.25-01-PLAN.md — W1: contracts: file refs, viewer kinds, Saved files, preview, ask, `ocw_file_send`, events
-- [ ] 07.25-02-PLAN.md — W1: the one migration [BLOCKING] (Saved files, message file refs, copies, sweep, purge, RLS)
-- [ ] 07.25-03-PLAN.md — W1: artifact + chat owner reads (`storage.copy`, attachment link, conversation list, agent conversation ids)
-- [ ] 07.25-04-PLAN.md — W1: sandboxd + `ocw-files` helper (`sha`, `mv`, conditional write)
-- [ ] 07.25-05-PLAN.md — W1: the person sandbox reader (`personFiles`)
-- [ ] 07.25-06-PLAN.md — W1: env, health, preview-host guard, Caddy objects headers, INSTALL
-- [ ] 07.25-07-PLAN.md — W1: pdf.js pinned install, self-hosted assets, core viewer (T-0725-SC)
-- [ ] 07.25-08-PLAN.md — W1: `TextFileEditor` extraction (memory unchanged)
-- [ ] 07.25-09-PLAN.md — W1: viewer bodies (Markdown, code, image, no preview) + lightbox for any images
-- [ ] 07.25-10-PLAN.md — W1: `HtmlPreview` + web `frame-src` (`proxy.ts`)
-- [ ] 07.25-11-PLAN.md — W1: web pure model (`fileActions`, `askTarget`, refs/routes, dock `file`, file window, keys)
-- [ ] 07.25-12-PLAN.md — W1: dialogs (Rename, Move, Delete, Save to memory, Send to a chat) + composer handoff
-- [ ] 07.25-13-PLAN.md — W1: desktop preview subframe allowlist, `openFileWindow` IPC, preview origin
+- [x] 07.25-01-PLAN.md — W1: contracts: file refs, viewer kinds, Saved files, preview, ask, `ocw_file_send`, events (evidence: `07.25-01-SUMMARY.md`, merged `46cc53224`)
+- [x] 07.25-02-PLAN.md — W1: the one migration [BLOCKING] (Saved files, message file refs, copies, sweep, purge, RLS) (evidence: `07.25-02-SUMMARY.md`, merged `4b6ea8812`)
+- [x] 07.25-03-PLAN.md — W1: artifact + chat owner reads (`storage.copy`, attachment link, conversation list, agent conversation ids) (evidence: `07.25-03-SUMMARY.md`, merged `3e56c7770`)
+- [x] 07.25-04-PLAN.md — W1: sandboxd + `ocw-files` helper (`sha`, `mv`, conditional write) (evidence: `07.25-04-SUMMARY.md`, merged `8f7938d37`)
+- [x] 07.25-05-PLAN.md — W1: the person sandbox reader (`personFiles`) (evidence: `07.25-05-SUMMARY.md`, merged `18359f506`)
+- [x] 07.25-06-PLAN.md — W1: env, health, preview-host guard, Caddy objects headers, INSTALL (evidence: `07.25-06-SUMMARY.md`, merged `250ebf206`)
+- [x] 07.25-07-PLAN.md — W1: pdf.js pinned install, self-hosted assets, core viewer (T-0725-SC) (evidence: `07.25-07-SUMMARY.md`, merged `6f648734b`)
+- [x] 07.25-08-PLAN.md — W1: `TextFileEditor` extraction (memory unchanged) (evidence: `07.25-08-SUMMARY.md`, merged `ec91d821a`)
+- [x] 07.25-09-PLAN.md — W1: viewer bodies (Markdown, code, image, no preview) + lightbox for any images (evidence: `07.25-09-SUMMARY.md`, merged `4ca764bb8`)
+- [x] 07.25-10-PLAN.md — W1: `HtmlPreview` + web `frame-src` (`proxy.ts`) (evidence: `07.25-10-SUMMARY.md`, merged `88454f997`)
+- [x] 07.25-11-PLAN.md — W1: web pure model (`fileActions`, `askTarget`, refs/routes, dock `file`, file window, keys) (evidence: `07.25-11-SUMMARY.md`, merged `832a7de3e`)
+- [x] 07.25-12-PLAN.md — W1: dialogs (Rename, Move, Delete, Save to memory, Send to a chat) + composer handoff (evidence: `07.25-12-SUMMARY.md`, merged `239a4b907`)
+- [x] 07.25-13-PLAN.md — W1: desktop preview subframe allowlist, `openFileWindow` IPC, preview origin (evidence: `07.25-13-SUMMARY.md`, merged `fd0121b34`)
 - [ ] 07.25-14-PLAN.md — W2: TRACER save an attachment → Saved list; files module, ref resolver, chat seam
 - [ ] 07.25-15-PLAN.md — W2: sandbox people's routes (version, conditional write, move, secret warning)
 - [ ] 07.25-16-PLAN.md — W2: TRACER `ocw_file_send` in the Agent Channel API
