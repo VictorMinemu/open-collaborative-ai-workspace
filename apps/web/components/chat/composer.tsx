@@ -32,6 +32,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useAttachmentsConfig } from "@/lib/attachment-queries";
+import { takeHandoff, useHandoffCount } from "@/lib/composer-handoff";
 import { useDictation } from "@/lib/use-dictation";
 import { cn } from "@/lib/utils";
 import { AttachmentTray, useAttachmentQueue } from "./attachments/attachment-tray";
@@ -68,6 +69,11 @@ export interface ComposerApi {
   insertMention(): void;
   /** Queue files for upload (a drop on the conversation pane); ignored when attachments are off. */
   addFiles(files: File[]): void;
+  /**
+   * Put a file the server already holds for this conversation (a Send to a chat copy, 07.25-12) in the tray, ready to
+   * go with the next message; ignored when attachments are off. Nothing is posted until the person presses Send.
+   */
+  addServerAttachment(attachment: Attachment): void;
 }
 
 /** "Up to 10 files, 25 MB each": the limits line under the drop overlay. */
@@ -438,7 +444,24 @@ export function Composer({
     ref.current?.focus({ preventScroll: true });
   };
 
-  if (apiRef) apiRef.current = { insertMention: insertAt, addFiles };
+  const addServerAttachment = (attachment: Attachment) => {
+    if (!canAttach) return;
+    queue.addReady?.(attachment);
+    ref.current?.focus({ preventScroll: true });
+  };
+
+  if (apiRef) apiRef.current = { insertMention: insertAt, addFiles, addServerAttachment };
+
+  // Send to a chat (07.25-12, D-22): a copy left for this conversation joins the tray once attachments are on. It runs
+  // after the queue's reset on a conversation change, so the copy survives the navigation that brought the person here.
+  const handoffs = useHandoffCount(conversationId);
+  const addReady = queue.addReady;
+  useEffect(() => {
+    if (!canAttach || !conversationId || handoffs === 0 || !addReady) return;
+    const taken = takeHandoff(conversationId);
+    for (const attachment of taken) addReady(attachment);
+    if (taken.length > 0) ref.current?.focus({ preventScroll: true });
+  }, [canAttach, conversationId, handoffs, addReady]);
 
   // Text, files or both; never while a file is still uploading or one failed (it must be removed or retried).
   const canSend =
