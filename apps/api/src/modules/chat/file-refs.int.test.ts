@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { DeleteObjectCommand, ListObjectsV2Command, type S3Client } from "@aws-sdk/client-s3";
+import { FILE_SENTENCES } from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
-import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
+import { codeOf, type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
 import { startTestStorage, TEST_BUCKET, type TestStorage, uploadAttachment } from "../../testing-storage";
 import { s3Client } from "../artifact";
 
@@ -85,6 +86,64 @@ async function convObjects(conversationId: string): Promise<string[]> {
     new ListObjectsV2Command({ Bucket: TEST_BUCKET, Prefix: `org/${s.orgA}/conv/${conversationId}/` }),
   );
   return (res.Contents ?? []).map((o) => o.Key!).sort();
+}
+
+/** How many messages `conversationId` holds (superuser read). */
+async function messageCount(conversationId: string): Promise<number> {
+  return Number(
+    (
+      await s.su.query("select count(*)::int as n from app.messages where conversation_id = $1", [
+        conversationId,
+      ])
+    ).rows[0].n,
+  );
+}
+
+/** Every reference row of the organization (superuser read). */
+async function allRefCount(): Promise<number> {
+  return Number((await s.su.query("select count(*)::int as n from app.message_file_refs")).rows[0].n);
+}
+
+/** `who` asks in `conversationId` with a file reference (the raw response). */
+const ask = (who: TestClient, conversationId: string, body: string, fileRef: Json, extra: Json = {}) =>
+  who.request("POST", `/api/v1/conversations/${conversationId}/messages`, {
+    body,
+    fileRef,
+    ...extra,
+  }) as Promise<Res>;
+
+/** A file written straight into the fake sandboxd (the bot's workspace), as the bot would have. */
+async function seed(agentId: string, path: string, content: string) {
+  const res = await fetch(`${s.sandboxd.url}/v1/files/write`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${s.sandboxd.token}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      target: { orgId: s.orgA, agentId },
+      path,
+      content,
+      encoding: "utf8",
+      mode: "overwrite",
+    }),
+  });
+  expect(res.status).toBe(200);
+}
+
+/** `who`'s personal memory file with `agentId` at `path`: its id and scope id. */
+async function memo(who: TestClient, agentId: string, path: string, content: string) {
+  const scope = await ok(
+    who.request("POST", "/api/v1/memory/scopes", { kind: "personal", agentId }) as Promise<Res>,
+  );
+  const file = await ok(
+    who.request("POST", `/api/v1/memory/scopes/${scope.id}/files`, { path, content }) as Promise<Res>,
+  );
+  return { fileId: file.id as string, scopeId: scope.id as string };
+}
+
+/** A public channel Víctor creates; `members` join it. */
+async function channel(name: string, members: TestClient[]): Promise<string> {
+  const id = (await ok(s.victor.request("POST", "/api/v1/channels", { name }) as Promise<Res>)).id as string;
+  for (const m of members) await ok(m.request("POST", `/api/v1/channels/${id}/join`) as Promise<Res>);
+  return id;
 }
 
 beforeAll(async () => {
@@ -195,6 +254,233 @@ describe("Ask about a file in a new chat (07.25-29 tracer)", () => {
   });
 });
 
-// Keep helpers referenced while later tasks add their cases.
-void randomUUID;
-void convObjects;
+describe("Ask in an existing conversation: the other roots and the refusals (07.25-29)", () => {
+  it("an attachment already in the chat is referenced without a copy", async () => {
+    const notes = Buffer.from("# Notes\n\nShip on Friday.\n");
+    const attachmentId = await uploadAttachment(s.sam, novaDm, {
+      name: "notes.md",
+      type: "text/markdown",
+      bytes: notes,
+    });
+    await ok(
+      s.sam.request("POST", `/api/v1/conversations/${novaDm}/messages`, {
+        body: "my notes",
+        attachmentIds: [attachmentId],
+      }) as Promise<Res>,
+    );
+    const before = await attachmentRows(novaDm);
+
+    const message = await ok(ask(s.sam, novaDm, "When do we ship?", { root: "attachment", attachmentId }));
+    expect(message.attachments ?? []).toEqual([]);
+    expect(await attachmentRows(novaDm)).toEqual(before);
+    expect(await refRows(message.id as string)).toEqual([
+      expect.objectContaining({ root: "attachment", attachment_id: attachmentId, saved_file_id: null }),
+    ]);
+    const ev = (await eventsFor(message.id as string)).get(nova);
+    expect(ev?.aboutFile).toEqual({ root: "attachment", name: "notes.md", attachmentId });
+  });
+
+  it("an attachment from Sam's channel, asked in his DM with Nova, becomes a copy linked to the question", async () => {
+    const deals = await channel("deals", [s.sam]);
+    const { attachmentId } = await sendFile(s.sam, deals, "offer.pdf");
+
+    const message = await ok(ask(s.sam, novaDm, "Is this offer fair?", { root: "attachment", attachmentId }));
+    const copy = (message.attachments as Json[])[0]!;
+    expect(copy.id).not.toBe(attachmentId);
+    expect(copy.filename).toBe("offer.pdf");
+    expect((await attachmentRows(novaDm)).find((r) => r.id === copy.id)).toEqual({
+      id: copy.id,
+      message_id: message.id,
+      filename: "offer.pdf",
+      status: "ready",
+      copied_from_kind: "attachment",
+    });
+    expect(await refRows(message.id as string)).toEqual([
+      expect.objectContaining({ root: "attachment", attachment_id: copy.id }),
+    ]);
+    const ev = (await eventsFor(message.id as string)).get(nova);
+    expect(ev?.aboutFile).toEqual({ root: "attachment", name: "offer.pdf", attachmentId: copy.id });
+    expect(JSON.stringify(ev)).not.toContain(MARKER);
+  });
+
+  it("a sandbox ref → aboutFile { root: 'sandbox', path }, no copy; in a channel only the sandbox's own bot is told", async () => {
+    await seed(nova, "reports/q3.md", "# Q3\n\nRevenue up.\n");
+    const before = await attachmentRows(novaDm);
+    const message = await ok(
+      ask(s.sam, novaDm, "What does the Q3 report say?", {
+        root: "sandbox",
+        agentId: nova,
+        path: "reports/q3.md",
+      }),
+    );
+    expect(await attachmentRows(novaDm)).toEqual(before);
+    expect(await refRows(message.id as string)).toEqual([
+      expect.objectContaining({ root: "sandbox", agent_id: nova, path: "reports/q3.md", name: "q3.md" }),
+    ]);
+    const ev = (await eventsFor(message.id as string)).get(nova);
+    expect(ev?.aboutFile).toEqual({ root: "sandbox", name: "q3.md", path: "reports/q3.md" });
+    expect(JSON.stringify(ev)).not.toContain("Revenue up");
+
+    // A channel where Víctor (who configures both team bots) asks Scout and Echo about a file in Scout's sandbox.
+    const echo = await s.newBot("Echo");
+    const ops = await channel("ops", [s.alex]);
+    for (const id of [s.scoutId, echo.id]) {
+      await ok(
+        s.victor.request("POST", `/api/v1/channels/${ops}/members`, { kind: "agent", id }) as Promise<Res>,
+      );
+    }
+    await seed(s.scoutId, "out/summary.md", "# Summary\n");
+    const q = await ok(
+      ask(s.victor, ops, "@scout @echo what is in this summary?", {
+        root: "sandbox",
+        agentId: s.scoutId,
+        path: "out/summary.md",
+      }),
+    );
+    const events = await eventsFor(q.id as string);
+    expect([...events.keys()].sort()).toEqual([s.scoutId, echo.id].sort());
+    expect(events.get(s.scoutId)?.aboutFile).toEqual({
+      root: "sandbox",
+      name: "summary.md",
+      path: "out/summary.md",
+    });
+    expect(events.get(echo.id)).not.toHaveProperty("aboutFile");
+  });
+
+  it("a memory ref → { root: 'memory', scopeId, path }, no copy", async () => {
+    const { fileId, scopeId } = await memo(s.sam, nova, "notes/plan.md", "# Plan\n\nship it\n");
+    const before = await attachmentRows(novaDm);
+    const message = await ok(ask(s.sam, novaDm, "Is my plan realistic?", { root: "memory", fileId }));
+    expect(await attachmentRows(novaDm)).toEqual(before);
+    expect(await refRows(message.id as string)).toEqual([
+      expect.objectContaining({
+        root: "memory",
+        memory_file_id: fileId,
+        memory_scope_id: scopeId,
+        path: "notes/plan.md",
+        name: "plan.md",
+        attachment_id: null,
+      }),
+    ]);
+    const ev = (await eventsFor(message.id as string)).get(nova);
+    expect(ev?.aboutFile).toEqual({ root: "memory", name: "plan.md", scopeId, path: "notes/plan.md" });
+    expect(JSON.stringify(ev)).not.toContain("ship it");
+  });
+
+  it("unreadable → 404 file_not_found, nothing posted", async () => {
+    // Ana's own files, readable for her alone.
+    const anaDm = (await ok(s.alex.request("POST", "/api/v1/agents/personal", {}) as Promise<Res>))
+      .dmId as string;
+    const { attachmentId: anaPdf } = await sendFile(s.alex, anaDm, "ana.pdf");
+    const anaSaved = await saveFile(s.alex, anaPdf);
+    const samMemo = await memo(s.sam, nova, "notes/private.md", "# Sam only\n");
+    await seed(s.scoutId, "notes/plan.md", "# Scout plan\n");
+
+    const refused: [TestClient, string, Json][] = [
+      [s.sam, novaDm, { root: "saved", savedFileId: anaSaved }],
+      [s.sam, novaDm, { root: "attachment", attachmentId: anaPdf }],
+      // A team bot Sam may not manage, with a file in its sandbox.
+      [s.sam, novaDm, { root: "sandbox", agentId: s.scoutId, path: "notes/plan.md" }],
+      [s.sam, novaDm, { root: "attachment", attachmentId: randomUUID() }],
+      [s.sam, novaDm, { root: "saved", savedFileId: randomUUID() }],
+      // And Sam's files are just as unreadable for Ana.
+      [s.alex, anaDm, { root: "sandbox", agentId: nova, path: "reports/q3.md" }],
+      [s.alex, anaDm, { root: "memory", fileId: samMemo.fileId }],
+    ];
+    for (const [who, conv, fileRef] of refused) {
+      const counts = {
+        messages: await messageCount(conv),
+        attachments: (await attachmentRows(conv)).length,
+        refs: await allRefCount(),
+        objects: await convObjects(conv),
+      };
+      const res = await ask(who, conv, "What is this?", fileRef);
+      expect(res.status, JSON.stringify(fileRef)).toBe(404);
+      expect(codeOf(res)).toBe("file_not_found");
+      expect(res.body?.error?.message).toBe(FILE_SENTENCES.file_not_found);
+      expect({
+        messages: await messageCount(conv),
+        attachments: (await attachmentRows(conv)).length,
+        refs: await allRefCount(),
+        objects: await convObjects(conv),
+      }).toEqual(counts);
+    }
+
+    // The new-chat route refuses the same way, and no chat is created.
+    const chats = async () =>
+      Number(
+        (
+          await s.su.query(
+            "select count(*)::int as n from app.conversations where kind = 'agent_chat' and organization_id = $1",
+            [s.orgA],
+          )
+        ).rows[0].n,
+      );
+    const before = await chats();
+    const res = (await s.sam.request("POST", `/api/v1/agents/${nova}/chats`, {
+      body: "What is this?",
+      fileRef: { root: "saved", savedFileId: anaSaved },
+    })) as Res;
+    expect(res.status).toBe(404);
+    expect(codeOf(res)).toBe("file_not_found");
+    expect(await chats()).toBe(before);
+  });
+
+  it("the per-message limit holds: 10 files plus a reference that needs a copy → 409 attachment_not_linkable, nothing posted, the copy's objects removed", async () => {
+    const { attachmentId: original } = await sendFile(s.sam, novaDm, "quote.pdf");
+    const savedFileId = await saveFile(s.sam, original);
+    const uploads: string[] = [];
+    for (let i = 0; i < 10; i++) {
+      uploads.push(
+        await uploadAttachment(s.sam, novaDm, { name: `f${i}.pdf`, type: "application/pdf", bytes: PDF }),
+      );
+    }
+    const counts = {
+      messages: await messageCount(novaDm),
+      attachments: (await attachmentRows(novaDm)).length,
+      refs: await allRefCount(),
+      objects: await convObjects(novaDm),
+    };
+    const res = await ask(
+      s.sam,
+      novaDm,
+      "All of these",
+      { root: "saved", savedFileId },
+      { attachmentIds: uploads },
+    );
+    expect(res.status).toBe(409);
+    expect(codeOf(res)).toBe("attachment_not_linkable");
+    expect({
+      messages: await messageCount(novaDm),
+      attachments: (await attachmentRows(novaDm)).length,
+      refs: await allRefCount(),
+      objects: await convObjects(novaDm),
+    }).toEqual(counts);
+
+    // Nine files and the reference fit.
+    const fits = await ok(
+      ask(
+        s.sam,
+        novaDm,
+        "These nine",
+        { root: "saved", savedFileId },
+        { attachmentIds: uploads.slice(0, 9) },
+      ),
+    );
+    expect((fits.attachments as Json[]).length).toBe(10);
+  });
+
+  it("cross-tenant: Eve's question in her own DM with an Acme attachment id → 404 file_not_found", async () => {
+    const eveDm = (await ok(s.eve.request("POST", "/api/v1/agents/personal", {}) as Promise<Res>))
+      .dmId as string;
+    const { attachmentId } = await sendFile(s.sam, novaDm, "acme.pdf");
+    for (const fileRef of [
+      { root: "attachment", attachmentId },
+      { root: "sandbox", agentId: nova, path: "reports/q3.md" },
+    ]) {
+      const res = await ask(s.eve, eveDm, "What is this?", fileRef);
+      expect(res.status).toBe(404);
+      expect(codeOf(res)).toBe("file_not_found");
+    }
+  });
+});
