@@ -2297,6 +2297,17 @@ Plans:
 - [x] 07.24-45-PLAN.md — W10: ADR-0060, AGENTS.md row, STATUS, CODEOWNERS, local gate, then STOP for the owner's review (evidence: `07.24-45-SUMMARY.md`, merged `66ecd5722`)
 - [x] 07.24-46-PLAN.md — W6: D-34 personal-agent board-date runs: one owner chat per due card, the board only as source (evidence: `07.24-46-SUMMARY.md`, merged `1bf651ff5`)
 
+### Phase 07.25: Files: an Agent section Files view over memory, the sandbox and uploads (each with its own rules), bot files as normal attachments with Save to Files, one editor with version conflicts and secret warnings, rendered Markdown, an isolated HTML preview, an in-app PDF viewer, the image viewer everywhere, "Ask about this file" and one file action menu (INSERTED)
+
+**Goal:** Each personal agent gets a **Files** entry in the Agent section that shows three roots side by side, each keeping the rules it already has: **Memory** (ADR-0023 scopes, proposals for shared scopes), **Sandbox** (the bot's own sandbox, for the people who manage it, ADR-0029/0043) and **Uploads** (the files in the person's chats with that agent, plus the person's own **Saved** files). A bot can hand the person a file as a normal attachment with a preview and "Save to Files". Text files open in the memory editor's engine (version conflicts, secret warning) wherever they live; Markdown renders with the shared `<Markdown>`; HTML previews in a sandboxed, network-less frame with an opaque origin and "View code"; PDFs open in a self-hosted pdf.js viewer with pages, zoom and search; images open in the existing viewer. With a file open, the composer asks the agent about that file, and every file everywhere has the same action menu (download, open in panel or window, rename, move, delete, ask about this, save to memory, send to a chat) navigable with the arrow keys. Wave 1, group 3 of the "Agentes OCW" report (C1–C7, C11, C12); context in `07.25-CONTEXT.md`.
+**Requirements**: AGS3-01, AGS3-02, AGS3-03, AGS3-04, AGS3-05, AGS3-06, AGS3-07, AGS3-08
+**Depends on:** Phase 07.24
+**Plans:** TBD (planning)
+
+Plans:
+
+- [ ] TBD
+
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
 
 **Goal**: The MVP 0 device link becomes a trusted, versioned protocol — session events, Device Link frames and runtime capabilities live in `packages/protocol`, devices carry a signed Ed25519 identity paired through RFC 8628, users and admins see and revoke devices with their active sessions, and Work Zone permission grains exist in the resolver before the WorkSession is completed
