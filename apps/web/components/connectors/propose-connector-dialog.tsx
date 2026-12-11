@@ -2,8 +2,10 @@
 
 import {
   CONNECTOR_PROPOSAL_LIMITS,
+  type ConnectorFindCandidate,
   type ConnectorOfferCandidate,
   type ConnectorProposal,
+  type CreateConnectorProposalRequest,
   normalizeConnectorUrl,
   PROPOSAL_REFUSAL_CODES,
   type ProposalRefusalCode,
@@ -35,7 +37,8 @@ import { cn } from "@/lib/utils";
  * dialog shows a read-only summary of the chosen candidate and sends only the card's id, the candidate's index and the
  * note (the server reads the URL from the card it stored); from Settings › Connections the person types the address,
  * which is checked here (https, a real URL) before any request and again by the server (the member URL rule and
- * egress). The note and every registry text are plain text. Nothing is optimistic: Send waits for the server.
+ * egress); from the person's own search (07.26-33, the import result) it shows the card's summary and sends the found
+ * candidate's address and source. The note and every registry text are plain text. Nothing is optimistic: Send waits for the server.
  */
 
 /** 44 px touch targets below 1024 (UI-SPEC § Touch). */
@@ -55,7 +58,42 @@ export type ProposeDialogMode =
       candidate: number;
       summary: Pick<ConnectorOfferCandidate, "name" | "source" | "host" | "auth"> & { serviceName: string };
     }
-  | { kind: "url" };
+  | { kind: "url" }
+  /**
+   * 07.26-33: a candidate of the person's own search (the import result's Find a connector, R10). The summary is the
+   * card's; Send posts the candidate's address and source to the proposals route as the person, for the agent, and the
+   * server decides it like any proposal (the member URL rule, egress, the caps).
+   */
+  | { kind: "find"; agentId: string; serviceName: string; candidate: ConnectorFindCandidate };
+
+/** The read-only summary a card or a find shows (C4: the same words wherever the dialog opens). */
+function summaryOf(mode: ProposeDialogMode): Extract<ProposeDialogMode, { kind: "card" }>["summary"] | null {
+  if (mode.kind === "card") return mode.summary;
+  if (mode.kind === "find") {
+    const c = mode.candidate;
+    return { serviceName: mode.serviceName, name: c.name, source: c.source, host: c.host, auth: c.auth };
+  }
+  return null;
+}
+
+/** The proposals route's body for a found candidate, or null when it has no address to propose. */
+export function findProposalBody(
+  mode: Extract<ProposeDialogMode, { kind: "find" }>,
+  note: string | undefined,
+): CreateConnectorProposalRequest | null {
+  const c = mode.candidate;
+  if (!c.url) return null;
+  const source = c.source === "registry" ? "registry" : c.source === "directory" ? "directory" : "url";
+  return {
+    url: c.url,
+    source,
+    ...(source === "registry" && c.registryName ? { registryName: c.registryName } : {}),
+    ...(source === "registry" && c.registryVersion ? { registryVersion: c.registryVersion } : {}),
+    ...(source === "directory" && c.directoryId ? { directoryId: c.directoryId } : {}),
+    agentId: mode.agentId,
+    ...(note ? { note } : {}),
+  };
+}
 
 /** A card-mode refusal the card shows itself, after the dialog closed (UI-SPEC § 6.4). */
 export type ProposeCardOutcome = "already_proposed" | "already_available";
@@ -145,7 +183,12 @@ export function ProposeConnectorDialog({
   /** Card mode: an already proposed or already available service closes the dialog and the card says so. */
   onRefused?: ((outcome: ProposeCardOutcome) => void) | undefined;
 }) {
-  const formKey = mode.kind === "card" ? `card:${mode.messageId}:${mode.candidate}` : "url";
+  const formKey =
+    mode.kind === "card"
+      ? `card:${mode.messageId}:${mode.candidate}`
+      : mode.kind === "find"
+        ? `find:${mode.serviceName}:${mode.candidate.url ?? mode.candidate.name}`
+        : "url";
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -211,6 +254,18 @@ function ProposeForm({
         onDone();
         return;
       }
+      if (mode.kind === "find") {
+        const body = findProposalBody(mode, note);
+        if (!body) {
+          setRefusal({ code: "error", text: FAILED });
+          return;
+        }
+        const proposal = await create.mutateAsync(body);
+        toast.success("Proposal sent to your admins.");
+        onSent?.(proposal);
+        onDone();
+        return;
+      }
       const res = await offer.mutateAsync({
         action: "propose",
         candidate: mode.candidate,
@@ -221,8 +276,8 @@ function ProposeForm({
       onDone();
     } catch (err) {
       const r = refusalOf(err);
-      // From a card, an already proposed or already available service is the card's to say (§ 6.4).
-      if (mode.kind === "card" && (r.code === "already_proposed" || r.code === "already_available")) {
+      // From a card (or a find), an already proposed or already available service is the card's to say (§ 6.4).
+      if (mode.kind !== "url" && (r.code === "already_proposed" || r.code === "already_available")) {
         onRefused?.(r.code);
         onDone();
         return;
@@ -236,8 +291,8 @@ function ProposeForm({
     void send();
   }
 
-  const title =
-    mode.kind === "card" ? `Propose ${mode.summary.serviceName} to your admins` : "Propose a connector";
+  const summary = summaryOf(mode);
+  const title = summary ? `Propose ${summary.serviceName} to your admins` : "Propose a connector";
 
   return (
     <form onSubmit={submit} noValidate className="flex min-h-0 flex-1 flex-col gap-5">
@@ -248,7 +303,7 @@ function ProposeForm({
         </DialogDescription>
       </DialogHeader>
       <div className="grid min-h-0 flex-1 content-start gap-4 overflow-y-auto">
-        {mode.kind === "card" ? (
+        {summary ? (
           <div
             data-testid="propose-summary"
             className="grid min-w-0 gap-1 rounded-lg border bg-muted/30 px-3 py-2.5"
@@ -257,20 +312,20 @@ function ProposeForm({
               <span
                 className={cn(
                   "min-w-0 break-words",
-                  mode.summary.source === "registry"
+                  summary.source === "registry"
                     ? "font-mono font-semibold text-[13px]"
                     : "font-semibold text-sm",
                 )}
               >
-                {mode.summary.name}
+                {summary.name}
               </span>
-              <SourceBadge checked={mode.summary.source !== "registry"} />
+              <SourceBadge checked={summary.source !== "registry"} />
             </div>
             <p className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-muted-foreground text-xs">
               <Globe className="size-3 shrink-0" aria-hidden />
-              <span className="min-w-0 truncate font-mono">{mode.summary.host}</span>
+              <span className="min-w-0 truncate font-mono">{summary.host}</span>
               <span aria-hidden>·</span>
-              <span>{AUTH_WORDS[mode.summary.auth]}</span>
+              <span>{AUTH_WORDS[summary.auth]}</span>
             </p>
           </div>
         ) : (

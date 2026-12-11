@@ -1,13 +1,17 @@
 "use client";
 
 import type {
+  AgentCardConnectorOffer,
   ApplyImportResponse,
+  ConnectorFindCandidate,
+  ConnectorFindOffer,
   ConnectorFindPersonResponse,
   ImportItemGroup,
   ImportRoutine,
   ImportService,
   ImportView,
 } from "@ocw/contracts";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   ArrowUpRight,
   CircleCheck,
@@ -19,9 +23,14 @@ import {
   Workflow,
 } from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { UntrustedText } from "@/components/approvals/untrusted-text";
 import { AutomationEditorSheet } from "@/components/automations/automation-editor-sheet";
+import { ConnectorOfferBody, type ConnectorOfferOutcome } from "@/components/chat/connector-offer-body";
+import { type ConnectorOfferDialog, ConnectorOfferDialogs } from "@/components/chat/connector-offer-card";
+import { ProposeConnectorDialog } from "@/components/connectors/propose-connector-dialog";
+import type { McpServerPrefill } from "@/components/mcp/mcp-server-dialog";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { filesPath } from "@/lib/file-refs";
@@ -35,15 +44,21 @@ import {
   routinePrefill,
   undoUntil,
 } from "@/lib/import-model";
-import { useServiceConnectorFind } from "@/lib/import-queries";
+import { connectorFindKey, useServiceConnectorFind } from "@/lib/import-queries";
+import { useKeychain } from "@/lib/keychain-queries";
 import { useMemoryScopes } from "@/lib/memory-queries";
+import { useCan } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
 
-/** Plan 33's connector offer body under a service row; without it the row shows the search's plain-text outcome. */
+/**
+ * What renders under a service row once its search answered. The default is `ServiceConnectorOffer` (07.26-33: the
+ * chat card's offer body, C4); a caller may pass its own.
+ */
 export type ServiceOfferRenderer = (p: {
   service: ImportService;
   result: ConnectorFindPersonResponse;
   agentId: string;
+  agentName?: string | undefined;
 }) => ReactNode;
 
 const TOUCH = "max-lg:h-11";
@@ -213,6 +228,7 @@ export function ImportResult({
                 key={i}
                 service={s}
                 agentId={agent.id}
+                agentName={agent.name}
                 renderServiceOffer={renderServiceOffer}
               />
             ))}
@@ -360,12 +376,204 @@ export function ServiceOutcome({ name, result }: { name: string; result: Connect
           <UntrustedText text={IMPORT_SENTENCES.noConnector(name)} />
         </p>
       )}
-      {registryDown ? (
-        <p className="flex items-start gap-1.5 text-[12px] text-amber-700 dark:text-amber-400">
-          <TriangleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-          {IMPORT_SENTENCES.registryFailed}
-        </p>
+      {registryDown ? <RegistryLine /> : null}
+    </div>
+  );
+}
+
+/** The amber line when the public registry was off or failed (§ 4.12); it never blocks the other groups. */
+function RegistryLine() {
+  return (
+    <p className="flex items-start gap-1.5 text-[12px] text-amber-700 dark:text-amber-400">
+      <TriangleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+      {IMPORT_SENTENCES.registryFailed}
+    </p>
+  );
+}
+
+// ---------------------------------------------------------------- the offer body under a service (07.26-33)
+
+/** https only: a candidate's Docs link reaches the body only as an https address (the card contract's rule). */
+const isHttps = (url: string) => {
+  try {
+    return new URL(url).protocol === "https:";
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * The person's own search answer as the card's view (R10: "the same offer view as the card"): ready, for this person
+ * (no asker line), or the state their own act left it in. Registry texts stay the publisher's: the body renders them
+ * as plain text.
+ */
+export function offerViewOf(
+  offer: ConnectorFindOffer,
+  local: { state?: AgentCardConnectorOffer["state"] } = {},
+): AgentCardConnectorOffer {
+  return {
+    serviceName: offer.serviceName,
+    variant: offer.variant,
+    candidates: offer.candidates.map((c) => ({
+      source: c.source,
+      name: c.name.slice(0, 120),
+      description: c.description,
+      host: c.host,
+      auth: c.auth,
+      ...(c.docsUrl && isHttps(c.docsUrl) ? { docsUrl: c.docsUrl } : {}),
+      ...(c.repository ? { repository: c.repository } : {}),
+      checked: c.checked,
+    })),
+    selectedIndex: offer.selectedIndex,
+    state: local.state ?? "ready",
+    ...(offer.key ? { key: { label: offer.key.label.slice(0, 80), botAllowed: offer.key.botAllowed } } : {}),
+    askerName: null,
+  };
+}
+
+/** Add to the organization (an admin): the MCP server dialog prefilled from the found candidate; null without a URL. */
+export function addPrefillOf(c: ConnectorFindCandidate): McpServerPrefill | null {
+  if (!c.url) return null;
+  return { name: c.name, url: c.url, transport: c.transport ?? "streamable-http" };
+}
+
+/**
+ * Add a key: the keychain dialog prefilled as a personal API key for the service's host with this agent checked (U-8),
+ * the header and scheme the keychain form starts with. The person types the key and saves; the API decides again.
+ */
+export function keyDialogOf(
+  offer: ConnectorFindOffer,
+  ctx: { agentId: string; agentName: string },
+): Extract<ConnectorOfferDialog, { kind: "vault" }> | null {
+  const c = offer.candidates[offer.selectedIndex ?? 0] ?? offer.candidates[0];
+  if (!c) return null;
+  return {
+    kind: "vault",
+    mode: {
+      kind: "new",
+      scope: "personal",
+      prefill: {
+        name: `${offer.serviceName} API`,
+        hosts: [c.host],
+        header: "Authorization",
+        scheme: "bearer",
+        agentIds: [ctx.agentId],
+      },
+    },
+    context: { service: offer.serviceName, agent: ctx.agentName, host: c.host },
+  };
+}
+
+/**
+ * The connector offer under a service row (07.26-33, D-18, D-25, C4; UI-SPEC § 4.12): the chat card's body, without
+ * the card frame, for the person's own search. Its acts open the same dialogs as the card: Propose (the Propose dialog
+ * with the card's summary, sent as the person for this agent), Add to the organization (the MCP server dialog, admins),
+ * Add a key (the keychain dialog) and Let it use your key (that key's dialog). Nothing is saved until the person saves
+ * there, and the API decides every act again. A search with no offer keeps the plain outcome (nothing found, names).
+ */
+export function ServiceConnectorOffer({
+  service,
+  result,
+  agentId,
+  agentName,
+}: {
+  service: ImportService;
+  result: ConnectorFindPersonResponse;
+  agentId: string;
+  agentName?: string | undefined;
+}) {
+  if (!result.offer) return <ServiceOutcome name={service.name} result={result} />;
+  return (
+    <OfferWithActs
+      service={service}
+      result={result}
+      offer={result.offer}
+      agentId={agentId}
+      agentName={agentName}
+    />
+  );
+}
+
+function OfferWithActs({
+  service,
+  result,
+  offer,
+  agentId,
+  agentName,
+}: {
+  service: ImportService;
+  result: ConnectorFindPersonResponse;
+  offer: ConnectorFindOffer;
+  agentId: string;
+  agentName?: string | undefined;
+}) {
+  const qc = useQueryClient();
+  const router = useRouter();
+  const canAdd = useCan("mcp.manage");
+  const keys = useKeychain(offer.variant === "key" && offer.key !== undefined).data;
+  const [dialog, setDialog] = useState<ConnectorOfferDialog | null>(null);
+  const [proposing, setProposing] = useState<number | null>(null);
+  const [proposedAt, setProposedAt] = useState<string | null>(null);
+  const [outcome, setOutcome] = useState<ConnectorOfferOutcome | null>(null);
+
+  const name = agentName ?? "This agent";
+  const registryDown = result.result.registryState === "failed" || result.result.registryState === "off";
+  const proposed = proposing === null ? null : (offer.candidates[proposing] ?? null);
+  /** A dialog that may have changed what the search finds (a server, a key): the search runs again. */
+  const closeDialog = () => {
+    setDialog(null);
+    void qc.invalidateQueries({ queryKey: connectorFindKey(agentId, service.name) });
+  };
+
+  return (
+    <div data-testid="import-service-offer" className="grid min-w-0 gap-1.5">
+      {/* The card's body without its frame (no header or pill): a plain box holds its candidates and footer. */}
+      <div className="min-w-0 overflow-hidden rounded-lg border bg-card pt-3">
+        <ConnectorOfferBody
+          view={offerViewOf(offer, proposedAt ? { state: "proposed" } : {})}
+          agentName={name}
+          canAct
+          canAdd={canAdd}
+          busy={false}
+          proposedAt={proposedAt}
+          outcome={outcome}
+          onPropose={(i) => {
+            setOutcome(null);
+            setProposing(i);
+          }}
+          onAdd={(i) => {
+            const c = offer.candidates[i];
+            const prefill = c ? addPrefillOf(c) : null;
+            if (prefill) setDialog({ kind: "mcp", prefill });
+          }}
+          onAddKey={() => setDialog(keyDialogOf(offer, { agentId, agentName: name }))}
+          onLetAgentUse={() => {
+            const label = offer.key?.label;
+            const item = keys?.personal.find((k) => k.name === label);
+            if (item) setDialog({ kind: "vault_item", itemId: item.id });
+            else router.push("/settings/keychain");
+          }}
+        />
+      </div>
+      {registryDown ? <RegistryLine /> : null}
+      {proposed ? (
+        <ProposeConnectorDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setProposing(null);
+          }}
+          mode={{ kind: "find", agentId, serviceName: offer.serviceName, candidate: proposed }}
+          onSent={(p) => setProposedAt(p.createdAt)}
+          onRefused={setOutcome}
+        />
       ) : null}
+      <ConnectorOfferDialogs
+        dialog={dialog}
+        messageId=""
+        view={offerViewOf(offer)}
+        canAdd={canAdd}
+        onClose={closeDialog}
+      />
     </div>
   );
 }
@@ -378,10 +586,12 @@ export function ServiceOutcome({ name, result }: { name: string; result: Connect
 export function ServiceRow({
   service,
   agentId,
+  agentName,
   renderServiceOffer,
 }: {
   service: ImportService;
   agentId: string;
+  agentName?: string | undefined;
   renderServiceOffer?: ServiceOfferRenderer | undefined;
 }) {
   const [asked, setAsked] = useState(false);
@@ -427,9 +637,9 @@ export function ServiceRow({
       ) : null}
       {result ? (
         renderServiceOffer ? (
-          renderServiceOffer({ service, result, agentId })
+          renderServiceOffer({ service, result, agentId, agentName })
         ) : (
-          <ServiceOutcome name={service.name} result={result} />
+          <ServiceConnectorOffer service={service} result={result} agentId={agentId} agentName={agentName} />
         )
       ) : null}
     </li>
