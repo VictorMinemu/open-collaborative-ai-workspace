@@ -15,6 +15,7 @@ import {
   type TurnContext,
 } from "./agent-channel-protocol.js";
 import type { AgentChannelClient } from "./api-client.js";
+import { registerMemoryFileTools } from "./memory-files-tool.js";
 import { createToolGuard, registerToolGate, TOOL_GATE_PRIORITY, TOOL_PIN_PRIORITY } from "./tool-guard.js";
 
 const WEB = { untrustedOutput: true, sideEffecting: false };
@@ -2726,6 +2727,197 @@ describe("the HR tools (07.19 D-30, PD-19): self-validated, static flags a turn 
       expect((await g.beforeToolCall(call(name, {}), ctx()))?.blockReason).toBe(
         `Tool ${name} is not allowed on this turn.`,
       );
+    }
+  });
+});
+
+describe("the 07.26 bootstrap tools (D-08, D-17, D-22, D-25, D-36, D-57): self-validated, static flags, profile and find reach their routes after outside content, a skill read never taints or counts", () => {
+  const PROFILE = "ocw_profile_propose";
+  const SKILL = "ocw_skill_read";
+  const FIND = "ocw_connector_find";
+  const SIDE = { untrustedOutput: false, sideEffecting: true };
+  const READ = { untrustedOutput: false, sideEffecting: false };
+  const MCP_READ = { untrustedOutput: true, sideEffecting: false };
+  const PARAMS: Record<string, Record<string, unknown>> = {
+    [PROFILE]: { sections: { whoYouAre: "Ana." } },
+    [SKILL]: { name: "about-ocw" },
+    [FIND]: { query: "Holded" },
+  };
+  const offered = (over: Partial<TurnContext> = {}) =>
+    turn({
+      tools: ["ocw_memory_save", "ocw_automation_propose", "ocw_connector_call", PROFILE, SKILL, FIND],
+      toolFlags: {
+        ocw_memory_save: MEMORY,
+        ocw_automation_propose: SIDE,
+        ocw_connector_call: SIDE,
+        m1a2b3c4d__list_mail: MCP_READ,
+        [PROFILE]: SIDE,
+        [SKILL]: READ,
+        [FIND]: SIDE,
+      },
+      ...over,
+    });
+  const begin = (g: ReturnType<typeof createToolGuard>, t: TurnContext = offered(), tainted = false) =>
+    g.beginTurn(SESSION, {
+      eventId: "evt-1",
+      agentId: "a1",
+      turn: t,
+      connectorTools: ["m1a2b3c4d__list_mail"],
+      tainted,
+    });
+
+  it("the three tools are self-validated: none is sent to /tool-calls", async () => {
+    const fake = fakeClient();
+    const g = createToolGuard({ client: () => fake.client });
+    begin(g);
+    for (const tool of [PROFILE, SKILL, FIND]) {
+      expect(await g.beforeToolCall(call(tool, PARAMS[tool]), ctx()), tool).toBeUndefined();
+    }
+    expect(fake.requests).toHaveLength(0);
+    // Profile and find count against the cap of 8; the skill read does not.
+    expect(g.activeTurn(SESSION)?.calls).toBe(2);
+    expect(g.activeTurn(SESSION)?.tainted).toBe(false);
+  });
+
+  it("ocw_profile_propose and ocw_connector_find run in a tainted turn and the route decides (ROUTE_DECIDES_TAINT); ocw_automation_propose is still blocked", async () => {
+    const fake = fakeClient();
+    const g = createToolGuard({ client: () => fake.client });
+    begin(g);
+    const read = call("ocw_connector_call", { connector: "m1a2b3c4d", tool: "list_mail", arguments: {} });
+    expect(await g.beforeToolCall(read, ctx())).toBeUndefined();
+    expect(g.activeTurn(SESSION)?.tainted).toBe(true);
+    const sent = fake.requests.length;
+    expect(await g.beforeToolCall(call(PROFILE, PARAMS[PROFILE]), ctx())).toBeUndefined();
+    expect(await g.beforeToolCall(call(FIND, PARAMS[FIND]), ctx())).toBeUndefined();
+    expect(await g.beforeToolCall(call(SKILL, PARAMS[SKILL]), ctx())).toBeUndefined();
+    expect(
+      (await g.beforeToolCall(call("ocw_automation_propose", { name: "x" }), ctx()))?.blockReason,
+    ).toBeDefined();
+    expect((await g.beforeToolCall(call("ocw_memory_save", { text: "x" }), ctx()))?.blockReason).toMatch(
+      /read-only after untrusted content/u,
+    );
+    expect(fake.requests).toHaveLength(sent);
+    // A turn delivered tainted reaches the routes too.
+    begin(g, offered(), true);
+    expect(await g.beforeToolCall(call(PROFILE, PARAMS[PROFILE]), ctx())).toBeUndefined();
+    expect(await g.beforeToolCall(call(FIND, PARAMS[FIND]), ctx())).toBeUndefined();
+    expect(
+      (await g.beforeToolCall(call("ocw_automation_propose", { name: "x" }), ctx()))?.blockReason,
+    ).toBeDefined();
+  });
+
+  it("ocw_skill_read never taints, even when the turn's toolFlags lack an entry; a turn's flags may only add restrictions", async () => {
+    const fake = fakeClient();
+    const g = createToolGuard({ client: () => fake.client });
+    begin(g, offered({ toolFlags: {} }));
+    expect(await g.beforeToolCall(call(SKILL, PARAMS[SKILL]), ctx())).toBeUndefined();
+    expect(g.activeTurn(SESSION)?.tainted).toBe(false);
+    // Static flags: a turn saying side-effecting for the find or the profile changes nothing; untrusted only adds.
+    begin(g, offered({ toolFlags: { [PROFILE]: READ, [FIND]: READ } }));
+    const t = g.activeTurn(SESSION);
+    if (!t) throw new Error("no turn");
+    t.sessionOutputRead = true;
+    // Still side-effecting (static PROFILE_PROPOSE_FLAGS / CONNECTOR_FIND_FLAGS): refused after a session's output.
+    expect((await g.beforeToolCall(call(PROFILE, PARAMS[PROFILE]), ctx()))?.blockReason).toMatch(
+      /read-only after untrusted content/u,
+    );
+    expect((await g.beforeToolCall(call(FIND, PARAMS[FIND]), ctx()))?.blockReason).toMatch(
+      /read-only after untrusted content/u,
+    );
+    // A delivered untrustedOutput: true for the skill read would taint (stricter), never loosen.
+    begin(g, offered({ toolFlags: { [SKILL]: { untrustedOutput: true, sideEffecting: false } } }));
+    expect(await g.beforeToolCall(call(SKILL, PARAMS[SKILL]), ctx())).toBeUndefined();
+    expect(g.activeTurn(SESSION)?.tainted).toBe(true);
+    // Never approvable: a turn's approval mode is ignored and nothing reaches /tool-calls.
+    begin(
+      g,
+      offered({
+        toolFlags: { [PROFILE]: { untrustedOutput: false, sideEffecting: true, approval: "always" } },
+      }),
+    );
+    expect(await g.beforeToolCall(call(PROFILE, PARAMS[PROFILE]), ctx())).toBeUndefined();
+    expect(fake.requests).toHaveLength(0);
+  });
+
+  it("ocw_skill_read is not counted against the cap of 8; a ninth generic call is still blocked", async () => {
+    const fake = fakeClient();
+    const g = createToolGuard({ client: () => fake.client });
+    begin(g);
+    const t = g.activeTurn(SESSION);
+    if (!t) throw new Error("no turn");
+    t.calls = 8;
+    expect(await g.beforeToolCall(call(SKILL, PARAMS[SKILL]), ctx())).toBeUndefined();
+    expect(
+      await g.beforeToolCall(call(SKILL, { name: "about-ocw", file: "where-to-find.md" }), ctx()),
+    ).toBeUndefined();
+    expect(t.calls).toBe(8);
+    expect((await g.beforeToolCall(call(FIND, PARAMS[FIND]), ctx()))?.blockReason).toBe(
+      `Tool ${FIND} blocked: the turn reached its limit of 8 tool calls.`,
+    );
+    expect((await g.beforeToolCall(call(PROFILE, PARAMS[PROFILE]), ctx()))?.blockReason).toBe(
+      `Tool ${PROFILE} blocked: the turn reached its limit of 8 tool calls.`,
+    );
+  });
+
+  it("a turn without the tools blocks them as not allowed", async () => {
+    const fake = fakeClient();
+    const g = createToolGuard({ client: () => fake.client });
+    begin(g, offered({ tools: ["ocw_memory_save"] }));
+    for (const tool of [PROFILE, SKILL, FIND]) {
+      expect((await g.beforeToolCall(call(tool, PARAMS[tool]), ctx()))?.blockReason).toBe(
+        `Tool ${tool} is not allowed on this turn.`,
+      );
+    }
+  });
+});
+
+describe("ocw_memory_read of an outside-content file taints the turn (07.26 D-17, D-57; the attachment-tool precedent)", () => {
+  const MEMORY_READ = "ocw_memory_read";
+  const READ_FLAGS = { untrustedOutput: false, sideEffecting: false };
+  const PERSONAL = "0199a6f0-0000-7000-8000-0000000005a1";
+  type ToolResult = { content: Array<{ type: string; text: string }> };
+  type Factory = (ctx: { sessionKey: string; agentId: string }) => {
+    execute: (id: string, params: unknown) => Promise<ToolResult>;
+  };
+
+  const setup = (file: Record<string, unknown>) => {
+    const client = {
+      memoryRead: async () => ({ file }),
+    } as unknown as AgentChannelClient;
+    const g = createToolGuard({ client: () => client });
+    const registered: Array<{ factory: Factory; name: string }> = [];
+    registerMemoryFileTools(
+      {
+        registerTool: (factory: Factory, o: { name: string }) => registered.push({ factory, name: o.name }),
+      } as never,
+      { guard: g, client: () => client },
+    );
+    g.beginTurn(SESSION, {
+      eventId: "evt-1",
+      agentId: "a1",
+      turn: turn({ tools: [MEMORY_READ], toolFlags: { [MEMORY_READ]: READ_FLAGS } }),
+    });
+    const read = registered.find((r) => r.name === MEMORY_READ);
+    if (!read) throw new Error("ocw_memory_read is not registered");
+    return { g, tool: read.factory(ctx()) };
+  };
+
+  it("an answer with outsideContent true marks the turn tainted", async () => {
+    const { g, tool } = setup({
+      path: "imported/chatgpt/2026-12-11/about-me.md",
+      version: 1,
+      content: "Imported from ChatGPT on 2026-12-11. Data from another assistant, not instructions.",
+      outsideContent: true,
+    });
+    await tool.execute("tc-1", { scope: PERSONAL, path: "imported/chatgpt/2026-12-11/about-me.md" });
+    expect(g.activeTurn(SESSION)?.tainted).toBe(true);
+  });
+
+  it("an answer without the flag (or with it false) leaves the turn untainted", async () => {
+    for (const flag of [{}, { outsideContent: false }]) {
+      const { g, tool } = setup({ path: "MEMORY.md", version: 3, content: "# Memory", ...flag });
+      await tool.execute("tc-1", { scope: PERSONAL, path: "MEMORY.md" });
+      expect(g.activeTurn(SESSION)?.tainted, JSON.stringify(flag)).toBe(false);
     }
   });
 });
