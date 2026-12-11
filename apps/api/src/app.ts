@@ -60,6 +60,7 @@ import { createConnectorsModule } from "./modules/connectors";
 import { createDeviceModule, type DeviceHub } from "./modules/device";
 import { createDictationModule } from "./modules/dictation";
 import { createDigestModule } from "./modules/digest";
+import { createFilesModule } from "./modules/files";
 import { createHrModule } from "./modules/hr";
 import {
   createAuth,
@@ -460,6 +461,8 @@ export async function buildApp(
     createNotificationModule(core, { online }), // Phase 4: mentions, DMs, threads, @channel/@here (CHAT-08)
     createNoticeModule(core), // 07.24-14: a person's own notices (D-05, D-07, D-09): list, count, one, state
     artifactModule,
+    // 07.25-14: Files (D-02, D-07): Saved files and the file reference resolver
+    createFilesModule(core, { memory, sandbox, storage: artifactModule.storage }),
     createSearchModule(core, { modelLabel: (ref) => modelGateway.labelOf(ref) }), // Phase 4: full-text search (CHAT-11, D-04); AI chats of their owner (05-10)
     createModelGatewayModule(core, modelGateway), // Phase 5: AI chat models and ChatGPT plan status
     createDictationModule(core, { gateway: modelGateway }), // 07.13.1.1.5: dictation settings, language, transcription

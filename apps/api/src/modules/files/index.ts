@@ -1,0 +1,46 @@
+import type { ApiModule, App, Core } from "../../core";
+import type { ObjectStorage } from "../artifact";
+import { type ConversationAccess, createConversationAccess } from "../chat";
+import type { MemoryService } from "../memory";
+import type { SandboxModule } from "../sandbox";
+import { registerSavedRoutes } from "./saved-routes";
+
+export { createSavedFromAttachment, listSaved, savedKey, savedQuota } from "./saved";
+
+/**
+ * What every Files route group receives (07.25-14): built once by `createFilesModule`, so later plans add routes to
+ * their group file without touching this module or app.ts.
+ */
+export interface FilesRouteCtx {
+  core: Core;
+  memory: MemoryService;
+  sandbox: SandboxModule;
+  /** The one object store client (`artifactModule.storage`); null when storage is not configured. */
+  storage: ObjectStorage | null;
+  /** Chat's read decision for conversations (the attachment root decides through it). */
+  access: ConversationAccess;
+}
+
+/**
+ * Files (Phase 07.25, D-02, D-07; ADR-0061; AGS3-01, AGS3-02): a person's Saved files (private copies of files they can
+ * read, capped per person). Every other root (memory, a bot's sandbox, chat attachments) stays owned and decided by
+ * its own module; this module never reads another module's tables.
+ */
+export function createFilesModule(
+  core: Core,
+  deps: { memory: MemoryService; sandbox: SandboxModule; storage: ObjectStorage | null },
+): ApiModule {
+  return {
+    name: "files",
+    register(app: App) {
+      const ctx: FilesRouteCtx = {
+        core,
+        memory: deps.memory,
+        sandbox: deps.sandbox,
+        storage: deps.storage,
+        access: createConversationAccess(core),
+      };
+      registerSavedRoutes(app, ctx);
+    },
+  };
+}
