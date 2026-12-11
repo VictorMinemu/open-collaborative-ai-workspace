@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  type MemoryScope,
   type OnboardingActionRequest,
   OnboardingLocale,
   OnboardingState,
@@ -19,7 +20,7 @@ import {
 import { api, isApiError } from "./api";
 import { refreshCard } from "./card-queries";
 import { inboxKeys } from "./inbox-queries";
-import { memoryKeys } from "./memory-queries";
+import { memoryKeys, useMemoryScopes } from "./memory-queries";
 
 /**
  * Phase 07.26 (D-01, D-02, D-06, D-11, D-60; UI-SPEC § 1, § 2.2, § 9): the owner's interview with a personal agent and
@@ -153,3 +154,23 @@ export function useProfileSave(messageId: string) {
     onSuccess: (saved) => void afterProfileSaved(qc, messageId, saved),
   });
 }
+
+/** The viewer's personal memory scope with `agentId` (where `PROFILE.md` lives), from the scopes they can read. */
+export function personalScopeIdOf(
+  scopes: readonly Pick<MemoryScope, "id" | "kind" | "agentId">[] | undefined,
+  agentId: string | null | undefined,
+): string | null {
+  if (!scopes || !agentId) return null;
+  return scopes.find((s) => s.kind === "personal" && s.agentId === agentId)?.id ?? null;
+}
+
+/** `personalScopeIdOf` over `GET /memory/scopes` (null while it loads or when there is none yet). */
+export function usePersonalScopeId(agentId: string | null | undefined): string | null {
+  const scopes = useMemoryScopes();
+  return personalScopeIdOf(scopes.data?.scopes, agentId);
+}
+
+/** The Edit dialog's read of the current `PROFILE.md` for the conflict view (never the card's text). */
+export const profileEditKeys = {
+  current: (approvalId: string) => ["profile-edit", approvalId, "current"] as const,
+};
