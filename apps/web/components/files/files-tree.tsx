@@ -19,6 +19,7 @@ import {
   Folder,
   FolderDown,
   FolderOpen,
+  Import,
   type LucideIcon,
   MessagesSquare,
   NotebookText,
@@ -397,13 +398,15 @@ function FilesRow({
       {scopeTag(node.scope)}
     </Badge>
   ) : node.badge ? (
+    // The badge gives way before the name (imported files sit five levels down): it shrinks first, down to its icon.
     <Badge
       aria-hidden
       data-testid={node.badge.testId}
       variant={node.badge.tone === "warning" ? "warning" : "outline"}
-      className="ml-auto font-normal"
+      className="ml-auto min-w-6 shrink-[100] overflow-hidden font-normal [&>svg]:shrink-0"
     >
-      {node.badge.text}
+      {node.badge.testId === "file-imported" ? <Import aria-hidden /> : null}
+      <span className="truncate">{node.badge.text}</span>
     </Badge>
   ) : node.trailing ? (
     <span
@@ -442,7 +445,7 @@ function FilesRow({
       menuOpen={menuOpen}
       menuPushRight={!trailing}
     >
-      <TruncatedName className={cn("flex-1", node.hidden && "text-muted-foreground")}>
+      <TruncatedName className={cn("flex-[1_1_auto]", node.hidden && "text-muted-foreground")}>
         {node.label}
       </TruncatedName>
     </TreeRowView>

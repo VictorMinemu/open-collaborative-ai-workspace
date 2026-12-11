@@ -321,6 +321,13 @@ describe("the export prompt (§ 4.4, D-16)", () => {
     expect(html).toMatch(/data-testid="export-prompt"[^>]*>|aria-label="Export prompt"/);
     expect(html).toContain('aria-label="Export prompt"');
   });
+
+  it("the title keeps a 12rem basis so on a phone the controls wrap below it instead of squeezing it to a word a line", () => {
+    const html = renderPage({ search: "source=paste" });
+    const title = html.match(/<span class="([^"]*)">Prompt for your old assistant<\/span>/);
+    expect(title?.[1]).toContain("flex-[1_1_12rem]");
+    expect(title?.[1]).not.toMatch(/(^| )flex-1( |$)/);
+  });
 });
 
 describe("dropzone validation by size (§ 4.5, D-15)", () => {
@@ -751,6 +758,48 @@ describe("preview (§ 4.8, D-17, U-9, U-10)", () => {
     expect(shut).not.toContain('data-testid="import-item"');
   });
 
+  it("every group and item checkbox sits in a 44 px label and Show / Hide is 44 px wide on phones (touch targets below 1024)", () => {
+    const two = [item(1), item(2)];
+    const html = renderToStaticMarkup(
+      <PreviewGroup
+        group="memory"
+        items={two}
+        selection={new Set(["item-1"])}
+        disabled={false}
+        onToggle={() => {}}
+      />,
+    );
+    const boxes = [...html.matchAll(/<label class="([^"]*)"><input type="checkbox"/g)].map((m) => m[1] ?? "");
+    expect(boxes).toHaveLength(3);
+    for (const cls of boxes) {
+      expect(cls).toContain("max-lg:size-11");
+      expect(cls).toContain("max-lg:-m-3");
+    }
+    expect(count(html, 'type="checkbox"')).toBe(3);
+    // Show / Hide is at least 44 px wide on phones too ("Hide" alone is narrower).
+    const toggles = [...html.matchAll(/<button[^>]*data-testid="import-item-toggle"[^>]*>/g)].map(
+      (m) => m[0],
+    );
+    expect(toggles).toHaveLength(2);
+    for (const t of toggles) expect(t).toMatch(/max-lg:h-11 max-lg:min-w-11/);
+  });
+
+  it("an item's title keeps a 10rem basis so on a phone its badges wrap below it instead of squeezing it to a letter", () => {
+    const html = renderToStaticMarkup(
+      <PreviewGroup
+        group="conversations"
+        items={[item(1, { group: "conversations", flag: "secret_removed" })]}
+        selection={new Set(["item-1"])}
+        disabled={false}
+        onToggle={() => {}}
+      />,
+    );
+    const title = html.match(/<span class="([^"]*)" title="[^"]*"><span/);
+    expect(title?.[1]).toContain("flex-[1_1_10rem]");
+    expect(title?.[1]).not.toMatch(/(^| )flex-1( |$)/);
+    expect(html).toContain('data-testid="import-item-secret"');
+  });
+
   it("a group partly chosen reads mixed", () => {
     const two = [item(1), item(2)];
     const html = renderToStaticMarkup(
@@ -924,6 +973,8 @@ describe("result (§ 4.10, D-18)", () => {
     const done = row(false, id(500));
     expect(done).toContain('data-testid="import-routine-done"');
     expect(done).toContain(`href="/bots/automations?edit=${id(500)}"`);
+    // Its Open link is a 44 × 44 target on phones.
+    expect(done).toMatch(/<a [^>]*max-lg:min-h-11 max-lg:min-w-11[^>]*href="\/bots\/automations/);
   });
 
   it("services → Find a connector calls POST /connectors/find", async () => {

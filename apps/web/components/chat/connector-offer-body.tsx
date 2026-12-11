@@ -157,16 +157,20 @@ export function CandidateBlock({
       )}
     >
       {radio ? (
-        <input
-          id={inputId}
-          type="radio"
-          name={radio.name}
-          checked={radio.checked}
-          disabled={radio.disabled}
-          onChange={radio.onSelect}
-          aria-describedby={c.description ? descId : undefined}
-          className="mt-0.5 size-4 shrink-0 accent-primary"
-        />
+        // The radio's hit area: a 44 × 44 label on phones (touch targets below 1024) that gives the room back through
+        // negative margins, so the row keeps its layout; the name's own label still names it.
+        <label className="mt-0.5 flex shrink-0 cursor-pointer items-center justify-center max-lg:-m-3.5 max-lg:size-11">
+          <input
+            id={inputId}
+            type="radio"
+            name={radio.name}
+            checked={radio.checked}
+            disabled={radio.disabled}
+            onChange={radio.onSelect}
+            aria-describedby={c.description ? descId : undefined}
+            className="size-4 shrink-0 accent-primary"
+          />
+        </label>
       ) : null}
       <div className="grid min-w-0 flex-1 gap-1">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
