@@ -343,6 +343,10 @@ describe("ProposalsTab", () => {
     expect(html).toContain("Expired · 5 Dec");
     expect(html).toContain("Withdrawn · 6 Dec");
     expect(html).toContain("mcp.notion.com");
+    // The approved host opens its server: a 44 px tall target below 1024 (07.26-38's 390 review).
+    const serverLink = html.match(/<a [^>]*>mcp\.notion\.com<\/a>/)?.[0] ?? "";
+    expect(serverLink).toContain("max-lg:min-h-11");
+    expect(serverLink).toContain("max-lg:inline-flex");
     // Only the pending row has a Review button.
     expect(count(html, 'data-testid="proposal-review"')).toBe(1);
     expect(count(html, 'data-testid="proposal-row"')).toBe(1);
