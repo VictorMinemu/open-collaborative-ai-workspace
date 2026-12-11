@@ -134,11 +134,15 @@ describe("CodeView (D-12, UI-SPEC § 3.2)", () => {
     );
     expect(calls).toHaveLength(1);
     expect(calls[0]?.language).toBe("json");
-    expect(calls[0]?.themes).toEqual(["github-light", "github-dark"]);
+    // github-dark's comments (#6A737D) read 4.05:1 on the dark viewer; github-dark-default's (#8B949E) are AA (07.25-37).
+    expect(calls[0]?.themes).toEqual(["github-light", "github-dark-default"]);
     expect(html).toMatch(
       /<[a-z]+ [^>]*role="region"[^>]*aria-label="Contents of config.json"[^>]*tabindex="0"/,
     );
     for (const n of [1, 2, 3]) expect(html).toMatch(new RegExp(`<span aria-hidden="true"[^>]*>${n}</span>`));
+    // The gutter is the plain muted colour (UI-SPEC § 5.1): 4.5:1 on white, where /70 read 2.97:1 (07.25-37).
+    expect(html).toMatch(/<span aria-hidden="true"[^>]*class="[^"]* text-muted-foreground [^"]*"[^>]*>1<\/span>/);
+    expect(html).not.toContain("text-muted-foreground/70");
     expect(html).not.toMatch(/<span aria-hidden="true"[^>]*>4<\/span>/);
     // One coloured span per token: `{` · ` `, ` `, `"a": `, `1` · `}` (the fake splits after each space).
     const tokens = html.match(/<span class="[^"]*sdm-c[^"]*" style="--sdm-c:#005CC5;--shiki-dark:#79B8FF">/g);

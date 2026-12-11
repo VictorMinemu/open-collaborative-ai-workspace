@@ -15,6 +15,13 @@ import { cn } from "@/lib/utils";
  */
 export type CodeViewKind = "code" | "text" | "markdown" | "html";
 
+/**
+ * The view's shiki themes [light, dark]. Dark is `github-dark-default`, not streamdown's `github-dark`: the latter's
+ * comment colour (#6A737D) reads 4.05:1 on the viewer's dark background, under WCAG AA; the default variant's (#8B949E)
+ * passes. Light stays `github-light` (its comments read 4.8:1 on white).
+ */
+export const CODE_VIEW_THEMES: HighlightOptions["themes"] = ["github-light", "github-dark-default"];
+
 /** The part of `@streamdown/code`'s plugin the view uses (tests pass a synchronous fake). */
 export type CodeViewHighlighter = Pick<CodeHighlighterPlugin, "highlight" | "getThemes" | "supportsLanguage">;
 
@@ -126,7 +133,7 @@ export function CodeView({
     if (kind === "text" || text.length > HIGHLIGHT_MAX_CHARS) return null;
     const language = shikiLanguageFor(name, kind);
     if (!language || !highlighter.supportsLanguage(language)) return null;
-    return { code: text, language, themes: highlighter.getThemes() };
+    return { code: text, language, themes: CODE_VIEW_THEMES };
   }, [text, kind, name, highlighter]);
   // The plugin answers from its cache at once, or null while shiki loads and later through the callback.
   const [late, setLate] = useState<{ request: HighlightOptions; result: HighlightResult } | null>(null);
@@ -160,7 +167,7 @@ export function CodeView({
             <span
               aria-hidden="true"
               style={{ minWidth: gutter }}
-              className="box-content shrink-0 select-none pr-4 pl-4 text-right text-muted-foreground/70 tabular-nums"
+              className="box-content shrink-0 select-none pr-4 pl-4 text-right text-muted-foreground tabular-nums"
             >
               {i + 1}
             </span>
