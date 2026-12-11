@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { Composer, slashKeyResult } from "./composer";
+import { Composer, slashFieldAria, slashKeyResult } from "./composer";
 import { SlashCommandMenu } from "./slash-command-menu";
 
 vi.mock("@/lib/api", async (importOriginal) => {
@@ -65,6 +65,18 @@ describe("Enter on /import navigates to the Import page and sends nothing", () =
     expect(key("Enter", "/importar")).toEqual({ handled: true, navigate: "import" });
     expect(key("Enter", "/", 1)).toEqual({ handled: true, navigate: "import" });
     expect(key("Escape", "/import")).toEqual({ handled: true, dismiss: true });
+  });
+});
+
+describe("the field names the open menu with attributes a textarea supports", () => {
+  it("open: aria-controls and the active row's aria-activedescendant, never aria-expanded (invalid on a textbox)", () => {
+    expect(slashFieldAria("profile")).toEqual({
+      "aria-controls": "slash-menu",
+      "aria-activedescendant": "slash-menu-profile",
+    });
+  });
+  it("closed: nothing", () => {
+    expect(slashFieldAria(null)).toEqual({});
   });
 });
 

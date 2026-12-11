@@ -258,7 +258,13 @@ export function useCodeMirror(
           ...(latest.current.language === "plain" ? [plainTheme] : []),
           secretLines,
           readOnly.current.of([EditorState.readOnly.of(ro), EditorView.editable.of(!ro)]),
-          EditorView.contentAttributes.of({ "aria-label": latest.current.label, "aria-multiline": "true" }),
+          // `tabindex` makes the content a tab stop in read-only mode too (CodeMirror's way to focus a non-editable view),
+          // so a text longer than its box can always be scrolled by keyboard (axe scrollable-region-focusable, 07.26-35).
+          EditorView.contentAttributes.of({
+            "aria-label": latest.current.label,
+            "aria-multiline": "true",
+            tabindex: "0",
+          }),
           EditorView.updateListener.of((u) => {
             if (u.docChanged) latest.current.onChange?.(u.state.doc.toString());
           }),

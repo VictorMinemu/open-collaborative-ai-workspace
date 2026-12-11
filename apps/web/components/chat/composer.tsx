@@ -83,6 +83,19 @@ export interface ComposerApi {
 /** The Commands listbox's id, named by the field's `aria-controls` while it is open (UI-SPEC § 3). */
 const SLASH_MENU_ID = "slash-menu";
 
+/**
+ * The field's attributes for the slash menu (UI-SPEC § 3): while it is open (`active` = the active row's command), the
+ * textarea names the listbox and its active row. Never `aria-expanded`: a textarea's role is textbox, which does not
+ * support it (axe `aria-allowed-attr`, critical), and a textarea may not take the combobox role (07.26-35). Closed: none.
+ */
+export function slashFieldAria(active: string | null): {
+  "aria-controls"?: string;
+  "aria-activedescendant"?: string;
+} {
+  if (active === null) return {};
+  return { "aria-controls": SLASH_MENU_ID, "aria-activedescendant": `${SLASH_MENU_ID}-${active}` };
+}
+
 /** What a key does to the slash menu (07.26 D-11, D-35, U-13): nothing, a move, a close, a send or a navigation. */
 export type SlashKeyResult =
   | { handled: false }
@@ -610,13 +623,7 @@ export function Composer({
             placeholder={placeholder}
             aria-label={placeholder}
             // The mention pattern (UI-SPEC § 3): the field keeps the focus and names the open menu and its active row.
-            {...(slashOpen
-              ? {
-                  "aria-controls": SLASH_MENU_ID,
-                  "aria-expanded": true,
-                  "aria-activedescendant": `${SLASH_MENU_ID}-${slashMatches[slashActive]?.command ?? ""}`,
-                }
-              : {})}
+            {...slashFieldAria(slashOpen ? (slashMatches[slashActive]?.command ?? "") : null)}
             onChange={(e) => {
               setValue(e.target.value);
               detect(e.target.value, e.target.selectionStart ?? e.target.value.length);

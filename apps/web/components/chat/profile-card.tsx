@@ -94,6 +94,22 @@ export function profileExpiresIn(iso: string, now: number): string {
   return `Expires in ${days} ${days === 1 ? "day" : "days"}`;
 }
 
+/** What the viewer's own Save just learned (a content refusal or a newer version), until the server's copy says it. */
+export type ProfileLocal = { stale?: boolean; refusal?: AgentCardProfileView["refusal"] } | null;
+
+/**
+ * The view to show: the server's, with `local` laid over it while the server still says pending. The frame's pill and
+ * the body both read it, so they never disagree (07.26-35).
+ */
+export function withProfileLocal(view: AgentCardProfileView, local: ProfileLocal): AgentCardProfileView {
+  if (!local || view.state !== "pending") return view;
+  return {
+    ...view,
+    ...(local.stale ? { state: "stale" as const } : {}),
+    ...(local.refusal ? { refusal: local.refusal } : {}),
+  };
+}
+
 /** The frame's pill (UI-SPEC § 2.1 Kind row), for plan 32. */
 export function profilePillOf(
   view: Pick<AgentCardProfileView, "state" | "expiresAt" | "refusal">,
@@ -436,11 +452,16 @@ export function ProfileCard({
   card,
   view,
   agent,
+  local: frameLocal,
+  onLocal,
 }: {
   messageId: string;
   card: AgentCard;
   view: AgentCardProfileView;
   agent: { id: string; name: string } | null;
+  /** With `onLocal`, the frame holds what this viewer's Save learned (its pill reads it too); else the card does. */
+  local?: ProfileLocal;
+  onLocal?: (local: ProfileLocal) => void;
 }) {
   const qc = useQueryClient();
   const link = card.approval ?? null;
@@ -458,20 +479,13 @@ export function ProfileCard({
   const [renameChecked, setRenameChecked] = useState(true);
   const [editOpen, setEditOpen] = useState(false);
   // What this viewer's own act just learned, until the card's copy from the server catches up.
-  const [local, setLocal] = useState<{ stale?: boolean; refusal?: AgentCardProfileView["refusal"] } | null>(
-    null,
-  );
+  const [ownLocal, setOwnLocal] = useState<ProfileLocal>(null);
+  const local = onLocal ? (frameLocal ?? null) : ownLocal;
+  const setLocal = onLocal ?? setOwnLocal;
   const [savedScope, setSavedScope] = useState<string | null>(null);
   const listedScope = usePersonalScopeId(isOwner ? agent?.id : null);
 
-  const shownView: AgentCardProfileView =
-    local && view.state === "pending"
-      ? {
-          ...view,
-          ...(local.stale ? { state: "stale" as const } : {}),
-          ...(local.refusal ? { refusal: local.refusal } : {}),
-        }
-      : view;
+  const shownView = withProfileLocal(view, local);
   const now = useClock(
     shownView.state === "pending" || shownView.state === "blocked" || shownView.state === "stale",
   );

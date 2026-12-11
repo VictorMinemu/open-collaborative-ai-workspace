@@ -101,7 +101,7 @@ import { connectorOfferPillOf } from "./connector-offer-body";
 import { ConnectorOfferCard } from "./connector-offer-card";
 import { ConnectorSetupCard, connectorSetupPillOf } from "./connector-setup-card";
 import { HrCard } from "./hr-card";
-import { ProfileCard, profilePillOf } from "./profile-card";
+import { ProfileCard, type ProfileLocal, profilePillOf, withProfileLocal } from "./profile-card";
 import { QuestionCard, questionPillOf, useAskedViewer } from "./question-card";
 import { TaskCard } from "./task-card";
 import { WorkSessionCard, WorkSessionCardHeading, workSessionStatusWord } from "./work-session-card";
@@ -2077,8 +2077,14 @@ export function AgentCardView({
   const profileOpen =
     profile?.state === "pending" || profile?.state === "blocked" || profile?.state === "stale";
   const profileNow = useNow(profileOpen ? profile.expiresAt : null);
+  // What the viewer's own Save learned (a refusal, a newer version): held here so the pill and the body agree.
+  const [profileLocal, setProfileLocal] = useState<ProfileLocal>(null);
   const ownPill = profile
-    ? profilePillOf(profile, viewerId !== null && viewerId === (link?.requestedForUserId ?? null), profileNow)
+    ? profilePillOf(
+        withProfileLocal(profile, profileLocal),
+        viewerId !== null && viewerId === (link?.requestedForUserId ?? null),
+        profileNow,
+      )
     : connectorOffer
       ? connectorOfferPillOf(connectorOffer)
       : connectorSetup
@@ -2236,7 +2242,14 @@ export function AgentCardView({
       ) : link && linkedKind === "automation" ? (
         <AutomationProposalCard messageId={messageId} card={card} link={link} bot={bot} />
       ) : profile ? (
-        <ProfileCard messageId={messageId} card={card} view={profile} agent={agent} />
+        <ProfileCard
+          messageId={messageId}
+          card={card}
+          view={profile}
+          agent={agent}
+          local={profileLocal}
+          onLocal={setProfileLocal}
+        />
       ) : link ? (
         <LinkedFooter messageId={messageId} card={card} link={link} openTarget={openTarget} />
       ) : live ? (

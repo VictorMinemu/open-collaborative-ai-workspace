@@ -13,6 +13,7 @@ import {
   type ProfileCardViewProps,
   profileExpiresIn,
   profilePillOf,
+  withProfileLocal,
 } from "./profile-card";
 
 /**
@@ -376,6 +377,31 @@ describe("ProfileCard: Save and Not now", () => {
     expect(toast.success).not.toHaveBeenCalled();
   });
 
+  it("a save refused for its content or answered stale hands the frame what it learned (onLocal)", async () => {
+    vi.mocked(api.get).mockResolvedValue(card(profile()));
+    const onLocal = vi.fn();
+    const qc = client(ANA);
+    wrap(
+      qc,
+      <ProfileCard
+        messageId={MESSAGE_ID}
+        card={card(profile())}
+        view={profile()}
+        agent={{ id: NOVA, name: "Nova" }}
+        local={null}
+        onLocal={onLocal}
+      />,
+    );
+    vi.mocked(api.post).mockRejectedValueOnce(
+      new ApiRequestError(422, "profile_too_large", "Too big", { bytes: 5_600 }),
+    );
+    press("profile-card-save");
+    await vi.waitFor(() => expect(onLocal).toHaveBeenCalledWith({ refusal: { kind: "size", bytes: 5_600 } }));
+    vi.mocked(api.post).mockRejectedValueOnce(new ApiRequestError(409, "memory_version_conflict", "Changed"));
+    press("profile-card-save");
+    await vi.waitFor(() => expect(onLocal).toHaveBeenCalledWith({ stale: true }));
+  });
+
   it("Not now posts the card decision denied with the action hash, and no toast", async () => {
     vi.mocked(api.post).mockResolvedValue(card(profile({ state: "not_saved" })));
     vi.mocked(api.get).mockResolvedValue(card(profile({ state: "not_saved" })));
@@ -540,6 +566,23 @@ describe("profilePillOf", () => {
       status: "failed",
       label: "Needs a fix",
     });
+  });
+
+  it("what the owner's own Save just learned shows in the pill too (the frame and the body read one state)", () => {
+    const size = { kind: "size" as const, bytes: 5_600 };
+    expect(profilePillOf(withProfileLocal(profile(), { refusal: size }), true, NOW)).toEqual({
+      status: "failed",
+      label: "Needs a fix",
+    });
+    expect(profilePillOf(withProfileLocal(profile(), { stale: true }), true, NOW)).toEqual({
+      status: "pending",
+      label: "Changed",
+    });
+    expect(withProfileLocal(profile(), null)).toEqual(profile());
+    // Once the server's copy says anything but pending, it wins.
+    expect(withProfileLocal(profile({ state: "saved" }), { refusal: size })).toEqual(
+      profile({ state: "saved" }),
+    );
   });
 
   it("a pending view past expiresAt reads expired", () => {
