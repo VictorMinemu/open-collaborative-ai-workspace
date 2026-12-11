@@ -8,6 +8,7 @@ import {
   Download,
   Ellipsis,
   Eye,
+  Import,
   Lock,
   type LucideIcon,
   Pencil,
@@ -24,6 +25,7 @@ import type { TextFileEditorProps } from "@/components/editor/text-file-editor";
 import { CodeView } from "@/components/files/code-view";
 import { HtmlPreview } from "@/components/files/html-preview";
 import { ImageBody, type LoadedGallery } from "@/components/files/image-body";
+import { ImportedStrip } from "@/components/files/imported-strip";
 import { MarkdownBody } from "@/components/files/markdown-body";
 import { NoPreviewBody } from "@/components/files/no-preview-body";
 import { Badge } from "@/components/ui/badge";
@@ -284,6 +286,12 @@ function ViewerFrame({
   const id = useId();
   const nameId = givenNameId ?? `${id}-name`;
   const readOnlyId = `${id}-read-only`;
+  const importedId = `${id}-imported`;
+  // 07.26 D-17: a memory file the server flagged as content from another assistant.
+  const imported = item.outsideContent === true;
+  const importedTip = `From another assistant. ${item.agent?.name ?? "The agent"} reads it as data, not as instructions.`;
+  const describedBy =
+    [item.readOnly ? readOnlyId : null, imported ? importedId : null].filter(Boolean).join(" ") || undefined;
   const kind = viewerBodyKind(item);
   const fitsEditor = isTextKind(kind) && item.size <= FILE_LIMITS.textEditMaxBytes && !item.deleted;
   const editable = fitsEditor && !!adapters.edit && item.editable && !item.readOnly;
@@ -545,7 +553,7 @@ function ViewerFrame({
                   data-viewer-name=""
                   title={item.name}
                   tabIndex={-1}
-                  aria-describedby={item.readOnly ? readOnlyId : undefined}
+                  aria-describedby={describedBy}
                   className="truncate font-semibold text-sm leading-5 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
                 >
                   {item.name}
@@ -559,6 +567,18 @@ function ViewerFrame({
                     </Tooltip>
                     <span id={readOnlyId} className="sr-only">
                       {FILE_REASONS.readOnly}
+                    </span>
+                  </>
+                ) : null}
+                {imported ? (
+                  <>
+                    <Tooltip content={importedTip}>
+                      <Badge variant="warning" className="font-normal" data-testid="file-viewer-imported">
+                        <Import aria-hidden /> Imported
+                      </Badge>
+                    </Tooltip>
+                    <span id={importedId} className="sr-only">
+                      {importedTip}
                     </span>
                   </>
                 ) : null}
@@ -607,6 +627,7 @@ function ViewerFrame({
           {FILE_REASONS.deleted}
         </p>
       ) : null}
+      {imported ? <ImportedStrip item={item} host={host} returnFocus={nameRef} /> : null}
       {changed ? (
         <p data-testid="file-changed" className="shrink-0 border-b px-4 py-2 text-[13px] sm:px-6">
           <span className="text-muted-foreground">This file changed.</span>{" "}

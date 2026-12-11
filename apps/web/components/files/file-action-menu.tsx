@@ -43,6 +43,7 @@ import {
 } from "@/lib/file-actions";
 import { memoryRefParts } from "@/lib/file-mutations";
 import { DeleteFileDialog } from "./delete-file-dialog";
+import { MarkReviewedDialog } from "./mark-reviewed-dialog";
 import { MoveFileDialog } from "./move-file-dialog";
 import { RenameFileDialog } from "./rename-file-dialog";
 import { SaveToMemoryDialog } from "./save-to-memory-dialog";
@@ -289,6 +290,17 @@ export function FileActionDialogs({
           scopeLabel={runner.scopeLabel ?? undefined}
           agentName={item.agent?.name}
           onConfirm={runner.remove}
+          onOpenChange={onOpenChange}
+          returnFocus={focus}
+        />
+      );
+    case "review":
+      return (
+        <MarkReviewedDialog
+          open
+          name={item.name}
+          agentName={item.agent?.name}
+          onConfirm={runner.markReviewed}
           onOpenChange={onOpenChange}
           returnFocus={focus}
         />

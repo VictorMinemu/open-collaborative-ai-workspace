@@ -397,6 +397,65 @@ describe("FileViewer: states (D-28, UI-SPEC § 3.4)", () => {
   });
 });
 
+describe("FileViewer: imported memory files (07.26 D-17; UI-SPEC § 5.1)", () => {
+  const SCOPE = "5f1d2c3b-4a5e-4f60-8a71-0000000000bb";
+  const memoryItem = (overrides: Partial<FileItem> = {}) =>
+    item("notes.md", {
+      locator: locator("memory", `${SCOPE}/imported/notes.md`),
+      location: ["Memory", "Personal", "imported"],
+      editable: true,
+      canChange: true,
+      outsideContent: true,
+      ...overrides,
+    });
+  const STRIP = "Imported from another assistant. Nova reads it as data, not as instructions.";
+  const TIP = "From another assistant. Nova reads it as data, not as instructions.";
+
+  it("the strip on an open flagged file: header badge, tooltip words in the name's description, Mark as reviewed", () => {
+    const { html } = render(source(memoryItem()), { text: { text: "# Notes", version: "a1" } });
+    expect(html).toMatch(/<span[^>]*data-slot="badge"[^>]*bg-amber-100[^>]*>.*?Imported<\/span>/u);
+    const described = attrOf(html, "file-viewer-name", "aria-describedby");
+    expect(described).toBeTruthy();
+    const ids = (described ?? "").split(" ");
+    expect(ids.some((d) => new RegExp(`id="${d}"[^>]*>${TIP.replaceAll(".", "\\.")}<`).test(html))).toBe(
+      true,
+    );
+    expect(html).toContain('data-testid="imported-strip"');
+    expect(html).toMatch(
+      new RegExp(`data-testid="imported-strip"[^>]*>.*${STRIP.replaceAll(".", "\\.")}`, "u"),
+    );
+    expect(html).toContain("bg-amber-50");
+    expect(html).toMatch(/data-testid="imported-strip-review"[^>]*>Mark as reviewed<\/button>/u);
+    // The strip sits under the header, above the body.
+    expect(html.indexOf("</header>")).toBeLessThan(html.indexOf('data-testid="imported-strip"'));
+    const body = html.indexOf('<div class="flex min-h-0 flex-1 flex-col">');
+    expect(body).toBeGreaterThan(-1);
+    expect(html.indexOf('data-testid="imported-strip"')).toBeLessThan(body);
+  });
+
+  it("read-only: the strip without the button, both badges described", () => {
+    const { html } = render(source(memoryItem({ canChange: false, readOnly: true, editable: false })), {
+      text: { text: "# Notes", version: "a1" },
+    });
+    expect(html).toContain('data-testid="imported-strip"');
+    expect(html).toContain(STRIP);
+    expect(html).not.toContain('data-testid="imported-strip-review"');
+    expect(html).toContain("Read only");
+    const described = (attrOf(html, "file-viewer-name", "aria-describedby") ?? "").split(" ");
+    expect(described).toHaveLength(2);
+  });
+
+  it("an unflagged file shows neither badge nor strip", () => {
+    const { html } = render(source(memoryItem({ outsideContent: false })), {
+      text: { text: "# Notes", version: "a1" },
+    });
+    expect(html).not.toContain('data-testid="imported-strip"');
+    expect(html).not.toContain(">Imported<");
+    expect(html).not.toContain("Imported");
+    expect(attrOf(html, "file-viewer-name", "aria-describedby")).toBeNull();
+  });
+});
+
 describe("FileViewer: PDF and images (D-17, D-18)", () => {
   it("a PDF renders the lazily loaded viewer with the attachment limit", () => {
     const pdf = item("contract.pdf", { size: 90_000 });
