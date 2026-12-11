@@ -12,6 +12,7 @@ import {
   type LiveActivityRow,
   stepViewerOf,
 } from "@/components/browser/bot-activity";
+import { FileRefChip } from "@/components/files/file-ref-chip";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
@@ -35,6 +36,7 @@ import {
 import { cn, relativeTime } from "@/lib/utils";
 import { AgentCardView } from "./agent-card";
 import { MessageAttachments } from "./attachments/attachment-grid";
+import { ChatLightboxMenu } from "./attachments/file-card";
 import { Lightbox } from "./attachments/lightbox";
 import { ConsultChip } from "./consult-chip";
 import { EmojiPicker } from "./emoji-picker";
@@ -332,6 +334,12 @@ const MessageRow = memo(function MessageRow({
   const [pickerOpen, setPickerOpen] = useState(false);
   // The image viewer (CHAT-12), opened on one of this message's images.
   const [lightbox, setLightbox] = useState<number | null>(null);
+  const images = (message.attachments ?? []).filter((a) => a.isImage && a.previewUrl);
+  // 07.25 D-42: this chat hosts the shared file viewer and menu (the Ask target when the viewer may post, D-41).
+  const viewer = useMemo(
+    () => ({ conversationId: message.conversationId, canPost: !readOnly }),
+    [message.conversationId, readOnly],
+  );
   const qc = useQueryClient();
   const { copy } = useCopy();
   const deleted = !!message.deletedAt;
@@ -571,6 +579,12 @@ const MessageRow = memo(function MessageRow({
             }
           />
         ) : null}
+        {/* 07.25 D-19 (§ 9.4): the file a question is about, above its text, only as this reader may see it. */}
+        {!deleted && message.fileRef ? (
+          <div className="mt-0.5 mb-1 flex max-w-full">
+            <FileRefChip fileRef={message.fileRef} conversationId={message.conversationId} />
+          </div>
+        ) : null}
         {deleted ? (
           <p
             data-testid="message-tombstone"
@@ -600,7 +614,9 @@ const MessageRow = memo(function MessageRow({
         ) : message.body ? (
           <Markdown body={message.body} />
         ) : null}
-        {deleted ? null : <MessageAttachments attachments={message.attachments} onOpenImage={setLightbox} />}
+        {deleted ? null : (
+          <MessageAttachments attachments={message.attachments} onOpenImage={setLightbox} viewer={viewer} />
+        )}
         {editing ? null : <ReactionBar message={message} meId={meId} canReact={reactable} onToggle={react} />}
         {showThreadSummary && onOpenThread ? (
           <ThreadSummary message={message} typers={typers} onOpen={() => onOpenThread(message.id)} />
@@ -618,9 +634,20 @@ const MessageRow = memo(function MessageRow({
       {pickerOpen ? <EmojiPicker open onOpenChange={setPickerOpen} onPick={react} /> : null}
       {lightbox !== null && !deleted ? (
         <Lightbox
-          images={(message.attachments ?? []).filter((a) => a.isImage && a.previewUrl)}
+          images={images}
           index={lightbox}
           onClose={() => setLightbox(null)}
+          menu={({ image, trigger }) => {
+            const attachment = images.find((a) => a.id === image.id);
+            return attachment ? (
+              <ChatLightboxMenu
+                attachment={attachment}
+                viewer={viewer}
+                trigger={trigger}
+                onClose={() => setLightbox(null)}
+              />
+            ) : null;
+          }}
         />
       ) : null}
       {confirmUsed ? (

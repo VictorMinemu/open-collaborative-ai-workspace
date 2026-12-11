@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { NoticeToasts } from "@/components/agent/notices/notice-toasts";
 import { LiveViewProvider } from "@/components/browser/live-view-provider";
+import { FileViewerHost } from "@/components/files/file-viewer-host";
 import { OsNotifier } from "@/components/notifications/os-notifier";
 import { SearchPalette, SearchPaletteProvider, useSearchPalette } from "@/components/search/search-palette";
 import { useIsDesktop } from "@/hooks/use-media-query";
@@ -99,6 +100,8 @@ export function AppShell({ me, children }: { me: MeResponse; children: ReactNode
               <RightDock />
             </div>
             <SearchPalette />
+            {/* 07.25 D-42: the shared file viewer for chat files (the dialog, or the lightbox for an image). */}
+            <FileViewerHost />
           </RightDockProvider>
         </LiveViewProvider>
       </SearchPaletteProvider>
