@@ -71,6 +71,8 @@ export interface TextFileEditorProps<V = unknown> {
   onSaved?: (result: TextWriteResult<V>) => void;
   /** Leaves Edit (already confirmed when the draft was dirty). */
   onLeave: () => void;
+  /** Use theirs in a conflict: the current text the person chose, so the host shows it (then `onLeave`). */
+  onUseTheirs?: ((theirs: TextReadResult) => void) | undefined;
   /** Escape outside the text leaves Edit (asking first when dirty). Memory never had it. */
   escapeLeaves?: boolean;
   /** A strip under the actions (Edit a copy's "You're editing a copy…"). */
@@ -115,6 +117,7 @@ export function TextFileEditor<V = unknown>({
   actionsSlot = null,
   onSaved,
   onLeave,
+  onUseTheirs,
   escapeLeaves = true,
   notice,
 }: TextFileEditorProps<V>) {
@@ -234,8 +237,10 @@ export function TextFileEditor<V = unknown>({
     void persist(conflict.version);
   };
   const useTheirs = () => {
+    const theirs = conflict;
     drafts.getState().clear();
     setProblem(null);
+    if (theirs) onUseTheirs?.(theirs);
     onLeave();
   };
 

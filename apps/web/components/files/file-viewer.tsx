@@ -35,7 +35,12 @@ import { FILE_REASONS, type FileItem } from "@/lib/file-actions";
 import { type FileLocator, filesPath, locatorKey } from "@/lib/file-refs";
 import type { FileSource, FileText } from "@/lib/file-source";
 import { isDirty, useFileDraft } from "@/lib/memory-draft";
-import { isNewerVersion, type TextFileAdapter, type TextWriteResult } from "@/lib/text-file-adapter";
+import {
+  isNewerVersion,
+  type TextFileAdapter,
+  type TextReadResult,
+  type TextWriteResult,
+} from "@/lib/text-file-adapter";
 import { cn } from "@/lib/utils";
 
 /**
@@ -367,6 +372,10 @@ function ViewerFrame({
     queryClient.setQueryData<FileText>(textKey, { text: result.text, version: result.version });
     setMode(returnTo);
   };
+  // Use theirs shows the current file the conflict read, never the text shown before the edit (UI-SPEC § 4.2).
+  const onUseTheirs = (theirs: TextReadResult) => {
+    queryClient.setQueryData<FileText>(textKey, { text: theirs.text, version: theirs.version });
+  };
   const onCopyWritten = (result: TextWriteResult) => {
     setMode(returnTo);
     const savedId = savedIdOf(result);
@@ -407,6 +416,7 @@ function ViewerFrame({
             actionsSlot={wide ? actionsSlot : null}
             onSaved={mode === "edit" ? onEditSaved : onCopyWritten}
             onLeave={leaveEditor}
+            onUseTheirs={mode === "edit" ? onUseTheirs : undefined}
             notice={mode === "copy" ? <CopyNotice /> : undefined}
           />
         ))
