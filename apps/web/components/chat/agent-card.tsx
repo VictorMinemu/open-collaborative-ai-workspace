@@ -97,7 +97,11 @@ import { decideCard, followCard, refreshCard, useAgentCard } from "@/lib/card-qu
 import { useMe } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import { useDevices, useWorkZoneOrgSync } from "@/lib/workzone-queries";
+import { connectorOfferPillOf } from "./connector-offer-body";
+import { ConnectorOfferCard } from "./connector-offer-card";
+import { ConnectorSetupCard, connectorSetupPillOf } from "./connector-setup-card";
 import { HrCard } from "./hr-card";
+import { ProfileCard, profilePillOf } from "./profile-card";
 import { QuestionCard, questionPillOf, useAskedViewer } from "./question-card";
 import { TaskCard } from "./task-card";
 import { WorkSessionCard, WorkSessionCardHeading, workSessionStatusWord } from "./work-session-card";
@@ -2048,17 +2052,60 @@ export function AgentCardView({
   const { asked } = useAskedViewer(question ?? { askedUserId: "", canAnswer: false });
   const questionNow = useNow(question?.state === "pending" ? question.expiresAt : null);
   const questionPill = question ? questionPillOf(question, asked, questionNow) : null;
-  const pillStatus = questionPill ? questionPill.status : task ? taskCardStatus(task.status) : card.status;
+  // 07.26-32 (D-34, CD-5, UI-SPEC § 2.1): a platform `profile` card with its per-viewer view renders as `ProfileCard`.
+  // It mirrors its `memory.profile` approval, so it always carries a link: it is guarded by `linkedKind === null` (never
+  // a 07.5 kind), and its body then says everything the approval parts would (pill, preview, warnings, failed reason).
+  // Without the view (an older API) it stays the approval-link card.
+  const profile =
+    platform &&
+    card.kind === "profile" &&
+    linkedKind === null &&
+    !signIn &&
+    !live &&
+    !task &&
+    !hr &&
+    !question
+      ? (card.profile ?? null)
+      : null;
+  // 07.26-32 (D-25, D-33): the connector offer and setup cards carry no approval; with their per-viewer views they
+  // render as `ConnectorOfferCard` / `ConnectorSetupCard`, else the generic card.
+  const plain = platform && !link && !signIn && !live && !task && !hr && !question && !profile;
+  const connectorOffer = plain && card.kind === "connector_offer" ? (card.connectorOffer ?? null) : null;
+  const connectorSetup = plain && card.kind === "connector_setup" ? (card.connectorSetup ?? null) : null;
+  const viewerId = useMe({ enabled: false }).data?.user.id ?? null;
+  // An open profile (pending, blocked, stale) reads Expired on its own at its expiry, like a question.
+  const profileOpen =
+    profile?.state === "pending" || profile?.state === "blocked" || profile?.state === "stale";
+  const profileNow = useNow(profileOpen ? profile.expiresAt : null);
+  const ownPill = profile
+    ? profilePillOf(profile, viewerId !== null && viewerId === (link?.requestedForUserId ?? null), profileNow)
+    : connectorOffer
+      ? connectorOfferPillOf(connectorOffer)
+      : connectorSetup
+        ? connectorSetupPillOf(connectorSetup)
+        : null;
+  // One body of the 07.26 kinds: it shows its own lines, so the frame's notices, fields and approval parts stay out.
+  const own = !!ownPill;
+  const pillStatus = questionPill
+    ? questionPill.status
+    : ownPill
+      ? ownPill.status
+      : task
+        ? taskCardStatus(task.status)
+        : card.status;
   const statusLabel = platform
     ? questionPill
       ? questionPill.label
-      : live
-        ? workSessionStatusWord(card.status, card.statusLabel)
-        : task
-          ? taskStatusLabel(task.status, task.outcome)
-          : card.statusLabel
+      : ownPill
+        ? ownPill.label
+        : live
+          ? workSessionStatusWord(card.status, card.statusLabel)
+          : task
+            ? taskStatusLabel(task.status, task.outcome)
+            : card.statusLabel
     : undefined;
-  const notices = platform && !linkedKind && !signIn && !question ? (card.notices ?? []) : [];
+  const notices = platform && !linkedKind && !signIn && !question && !own ? (card.notices ?? []) : [];
+  const agent = author ? { id: author.id, name: author.name } : null;
 
   return (
     <article
@@ -2077,7 +2124,7 @@ export function AgentCardView({
         className={
           signIn
             ? "grid gap-2.5 px-3.5 pt-3"
-            : linkedKind || live || task || hr || question
+            : linkedKind || live || task || hr || question || own
               ? "grid gap-2.5 px-3.5 pt-3 pb-3"
               : "grid gap-2.5 px-3.5 pt-3 pb-3.5"
         }
@@ -2086,9 +2133,9 @@ export function AgentCardView({
           className={cn(
             "flex min-w-0 items-center justify-between gap-2",
             // The sign-in pill is long ("Sign-in needed"), and so are a proposal's ("Created with changes") and a
-            // question's ("Waiting for you", 07.24-40): on a narrow card it drops under the kind and badge instead of
-            // covering the badge.
-            (signIn || linkedKind === "automation" || question) && "flex-wrap gap-y-1.5",
+            // question's ("Waiting for you", 07.24-40), a profile's or a connector setup's ("Each person's account",
+            // 07.26-32): on a narrow card it drops under the kind and badge instead of covering the badge.
+            (signIn || linkedKind === "automation" || question || own) && "flex-wrap gap-y-1.5",
           )}
         >
           <span
@@ -2109,7 +2156,7 @@ export function AgentCardView({
             <SignInPillNow key={signIn.status} link={signIn} />
           ) : link && linkedKind ? (
             <LinkedApprovalPillNow key={link.status} link={link} />
-          ) : link ? (
+          ) : link && !own ? (
             <ApprovalStatusPill key={link.status} status={link.status} />
           ) : (
             <StatusPill key={`${pillStatus}:${statusLabel ?? ""}`} status={pillStatus} label={statusLabel} />
@@ -2130,7 +2177,7 @@ export function AgentCardView({
           // biome-ignore lint/suspicious/noArrayIndexKey: notices have no id and are replaced as a whole
           <NoticeLine key={i} notice={n} />
         ))}
-        {link?.status === "failed" && !linkedKind ? (
+        {link?.status === "failed" && !linkedKind && !own ? (
           <p
             data-testid="agent-card-failed-reason"
             className="flex min-w-0 items-start gap-1.5 text-[13px] text-red-800 leading-5 dark:text-red-300"
@@ -2141,7 +2188,7 @@ export function AgentCardView({
             </span>
           </p>
         ) : null}
-        {card.fields.length > 0 && !linkedKind && !signIn && !live && !task && !hr && !question ? (
+        {card.fields.length > 0 && !linkedKind && !signIn && !live && !task && !hr && !question && !own ? (
           <dl
             data-testid="agent-card-fields"
             className="grid grid-cols-1 gap-x-4 gap-y-2 @[26rem]:grid-cols-2"
@@ -2170,10 +2217,10 @@ export function AgentCardView({
             )}
           </dl>
         ) : null}
-        {link && !linkedKind && summary.trim() && summary !== card.title ? (
+        {link && !linkedKind && !own && summary.trim() && summary !== card.title ? (
           <ChangePreview text={summary} />
         ) : null}
-        {linkedKind ? null : link?.warnings.map((w) => <WarningLine key={w} text={w} />)}
+        {linkedKind || own ? null : link?.warnings.map((w) => <WarningLine key={w} text={w} />)}
       </div>
       {signIn ? (
         <SignInCardBody
@@ -2188,6 +2235,8 @@ export function AgentCardView({
         <WorkZoneProposalCard messageId={messageId} card={card} link={link} bot={bot} />
       ) : link && linkedKind === "automation" ? (
         <AutomationProposalCard messageId={messageId} card={card} link={link} bot={bot} />
+      ) : profile ? (
+        <ProfileCard messageId={messageId} card={card} view={profile} agent={agent} />
       ) : link ? (
         <LinkedFooter messageId={messageId} card={card} link={link} openTarget={openTarget} />
       ) : live ? (
@@ -2198,6 +2247,10 @@ export function AgentCardView({
         <HrCard messageId={messageId} card={card} hr={hr} summary={summary} />
       ) : question ? (
         <QuestionCard messageId={messageId} question={question} variant="chat" />
+      ) : connectorOffer ? (
+        <ConnectorOfferCard messageId={messageId} card={card} view={connectorOffer} agent={agent} />
+      ) : connectorSetup ? (
+        <ConnectorSetupCard messageId={messageId} card={card} view={connectorSetup} agent={agent} />
       ) : hasActions || card.decision ? (
         <div
           data-testid="agent-card-actions"

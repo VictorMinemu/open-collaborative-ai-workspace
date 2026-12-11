@@ -5,6 +5,7 @@ import {
   ArrowUpRight,
   Globe,
   Hand,
+  IdCard,
   type LucideIcon,
   MessageCircleQuestionMark,
   NotebookPen,
@@ -33,6 +34,7 @@ import { useDevices } from "@/lib/workzone-queries";
 import { AgentColorDot } from "../agent-color-dot";
 import {
   ApprovalItemDecision,
+  type InboxApprovalItem,
   type ItemDecisionResult,
   ItemOutcome,
   type ItemOutcomeKind,
@@ -46,6 +48,9 @@ export function kindMeta(kind: string): { label: string; icon: LucideIcon } {
   if (kind === "automation.create") return { label: "Automation", icon: Workflow };
   if (kind === "work_zone.start") return { label: "Work Zone", icon: SquareTerminal };
   if (kind === "question") return { label: "Question", icon: MessageCircleQuestionMark };
+  // 07.26 (D-61, UI-SPEC § 2.5, § 7.5).
+  if (kind === "memory.profile") return { label: "Profile", icon: IdCard };
+  if (kind === "connector.add") return { label: "Connector", icon: Plug };
   if (kind.startsWith("hr.")) return { label: "HR", icon: Wallet };
   return { label: "Request", icon: Hand };
 }
@@ -208,6 +213,7 @@ export function ApprovalItem({
   outcome = null,
   onOutcome,
   onActive,
+  onReview,
   leaving = false,
 }: {
   item: InboxItem;
@@ -218,6 +224,8 @@ export function ApprovalItem({
   onOutcome?: (outcome: ItemOutcomeKind) => void;
   /** True while a confirmation is open or a decision is in flight: the page keeps the item on screen meanwhile. */
   onActive?: (active: boolean) => void;
+  /** 07.26-32: opens a `connector.add` item's review sheet in place over the page (U-14). */
+  onReview?: ((item: InboxApprovalItem) => void) | undefined;
   /** The item is leaving (a 150 ms fade, none under reduced motion). */
   leaving?: boolean;
 }) {
@@ -235,17 +243,18 @@ export function ApprovalItem({
   const desktop = useIsDesktop();
 
   // D-36: Go to message only with the pointer the server sent for a conversation the viewer reads; nothing else (no
-  // other item, field or cached conversation) ever names or links one.
-  const goToMessage = pointer ? (
-    <Link
-      href={pointer.route}
-      data-testid="approval-item-go"
-      className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "max-lg:h-11 max-md:w-full")}
-    >
-      <ArrowUpRight />
-      Go to message
-    </Link>
-  ) : null;
+  // other item, field or cached conversation) ever names or links one. A profile's Open is that message already (U-4).
+  const goToMessage =
+    pointer && facts.kind !== "memory.profile" ? (
+      <Link
+        href={pointer.route}
+        data-testid="approval-item-go"
+        className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "max-lg:h-11 max-md:w-full")}
+      >
+        <ArrowUpRight />
+        Go to message
+      </Link>
+    ) : null;
   // Focus lands on the outcome line when this item's own decision was refused (the pressed button is gone).
   const outcomeRef = useRef<HTMLDivElement>(null);
   const focusOutcome = useRef(false);
@@ -276,7 +285,13 @@ export function ApprovalItem({
       outcome === "changed" ? (
         <ItemOutcome ref={outcomeRef} outcome="changed" id={facts.id} />
       ) : (
-        <ApprovalItemDecision item={item} desktop={desktop} onOutcome={onDecision} onActive={onActive} />
+        <ApprovalItemDecision
+          item={item}
+          desktop={desktop}
+          onOutcome={onDecision}
+          onActive={onActive}
+          onReview={onReview}
+        />
       );
   }
   // Already decided, Expired, not yours any more: the whole actions row is that line until the item leaves.

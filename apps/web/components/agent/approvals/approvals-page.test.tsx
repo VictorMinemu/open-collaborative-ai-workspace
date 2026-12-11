@@ -1,6 +1,8 @@
 import {
   type ApprovalDetail,
   type ApprovalSummary,
+  type ConnectorProposalAdminList,
+  type ConnectorProposalAdminView,
   type Device,
   type InboxItem,
   type InboxList,
@@ -18,8 +20,9 @@ import { Dialog } from "@/components/ui/dialog";
 import { ApiRequestError, api } from "@/lib/api";
 import { approvalKeys, useDecideApproval } from "@/lib/approval-queries";
 import { inboxKeys } from "@/lib/inbox-queries";
+import { proposalKeys } from "@/lib/proposal-queries";
 import { wzKeys } from "@/lib/workzone-queries";
-import { ApprovalItem } from "./approval-item";
+import { ApprovalItem, kindMeta } from "./approval-item";
 import {
   type CopyContext,
   confirmCopyOf,
@@ -29,9 +32,70 @@ import {
   decisionLabelsOf,
   ItemOutcome,
   inboxDecisionTarget,
+  itemOpenHref,
   itemOutcomeOf,
 } from "./approval-item-decision";
-import { ApprovalsPage, approvalsPageReducer, initialPageState, visibleItems } from "./approvals-page";
+import {
+  ApprovalsPage,
+  approvalsPageReducer,
+  ConnectorReviewHost,
+  initialPageState,
+  proposalForItem,
+  visibleItems,
+} from "./approvals-page";
+
+type Recorded = Record<string, unknown>;
+
+const h = vi.hoisted(() => ({
+  /** Every button with a test id, by that id: the props of its last render (a test runs what pressing it runs). */
+  controls: new Map<string, Record<string, unknown>>(),
+  /** Every value a component's `useState` setter received, in order (a static render never re-renders). */
+  sets: [] as unknown[],
+  /** The props of the last review sheet rendered. */
+  sheet: null as Record<string, unknown> | null,
+}));
+
+// Transparent recorders (07.26-32): a setter still sets and a button still renders exactly as before.
+vi.mock("react", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("react")>();
+  const useState = ((init: unknown) => {
+    const [value, set] = actual.useState(init);
+    return [
+      value,
+      (next: unknown) => {
+        h.sets.push(next);
+        set(next);
+      },
+    ];
+  }) as unknown as typeof actual.useState;
+  return { ...actual, default: { ...actual, useState }, useState };
+});
+vi.mock("@/components/ui/button", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/ui/button")>();
+  const { createElement } = await import("react");
+  return {
+    ...actual,
+    Button: (props: Parameters<typeof actual.Button>[0]) => {
+      const testId = (props as Recorded)["data-testid"];
+      if (typeof testId === "string") h.controls.set(testId, props as Recorded);
+      return createElement(actual.Button, props);
+    },
+  };
+});
+// Plan 21's sheet has its own tests (components/mcp/proposals.test.tsx): here only which proposal it opens and its props.
+vi.mock("@/components/mcp/proposal-review-sheet", async () => {
+  const { createElement } = await import("react");
+  return {
+    ProposalReviewSheet: (props: Recorded) => {
+      h.sheet = props;
+      return createElement("div", {
+        "data-testid": "proposal-sheet",
+        "data-proposal": props.proposalId ?? undefined,
+        "data-open": props.proposalId !== null ? "true" : "false",
+      });
+    },
+  };
+});
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
@@ -723,5 +787,235 @@ describe("Confirmations show the card's copy and the exact values (07.24-27, U-2
     vi.mocked(api.post).mockRejectedValueOnce(new ApiRequestError(409, "approval_already_decided", "x"));
     await expect(decide.mutateAsync({ id: id(1), outcome: "denied", actionHash: HASH })).rejects.toThrow();
     expect(spy).toHaveBeenCalledWith({ queryKey: inboxKeys.all });
+  });
+});
+
+// ---------------------------------------------------------------- 07.26-32: the Profile and Connector rows (D-61)
+
+describe("07.26 kinds: Profile opens the card, Connector reviews in place (D-61, U-4, U-14, UI-SPEC § 2.5, § 7.5)", () => {
+  const ANA_CHAT = id(800);
+  const PROFILE_MESSAGE = id(801);
+  const PROPOSAL = id(810);
+
+  const profileItem = (pointer: InboxPointer | null): Extract<InboxItem, { type: "approval" }> => ({
+    type: "approval",
+    decision: "open",
+    pointer,
+    approval: approval(20, {
+      kind: "memory.profile",
+      mode: "server_apply",
+      headline: {
+        title: "Your profile for Nova",
+        context: "7 sections",
+        requester: "Nova for Ana García",
+        tags: [],
+        agent: { id: AGENT, displayName: "Nova" },
+      },
+    }),
+  });
+  const anaPointer: InboxPointer = {
+    conversationId: ANA_CHAT,
+    cardMessageId: PROFILE_MESSAGE,
+    route: `/agent/c/${ANA_CHAT}?m=${PROFILE_MESSAGE}`,
+    where: { kind: "agent_chat", name: "Nova" },
+  };
+  const connectorItem = (): Extract<InboxItem, { type: "approval" }> => ({
+    type: "approval",
+    decision: "open",
+    pointer: null,
+    approval: approval(21, {
+      kind: "connector.add",
+      mode: "server_apply",
+      requestedBy: { agentId: null, userId: id(901), displayName: "Ana García" },
+      headline: {
+        title: "Add mcp.holded.com?",
+        context: "Proposed by Ana García",
+        requester: "Ana García",
+        tags: [],
+        chips: [{ kind: "source", label: "Directory", icon: "plug" }],
+      },
+    }),
+  });
+  const proposal = (over: Partial<ConnectorProposalAdminView> = {}): ConnectorProposalAdminView => ({
+    id: PROPOSAL,
+    url: "https://mcp.holded.com/mcp",
+    host: "mcp.holded.com",
+    note: null,
+    source: "directory",
+    registryName: null,
+    registryVersion: null,
+    directoryId: null,
+    authHint: null,
+    status: "pending",
+    reason: null,
+    serverId: null,
+    conversationId: null,
+    agentId: null,
+    agentName: null,
+    createdAt: at(-60),
+    decidedAt: null,
+    expiresAt: at(60 * 24 * 30),
+    proposer: { id: id(901), name: "Ana García" },
+    decidedBy: null,
+    approvalRequestId: id(21),
+    ...over,
+  });
+  const pendingList = (proposals: ConnectorProposalAdminView[]): ConnectorProposalAdminList => ({
+    proposals,
+    pendingCount: proposals.length,
+  });
+
+  it("kindMeta: memory.profile is Profile with IdCard, connector.add is Connector with Plug", () => {
+    expect(kindMeta("memory.profile").label).toBe("Profile");
+    expect(kindMeta("connector.add").label).toBe("Connector");
+    const icon = (kind: string) => {
+      const Icon = kindMeta(kind).icon;
+      return renderToStaticMarkup(<Icon />);
+    };
+    expect(icon("memory.profile")).toContain("lucide-id-card");
+    expect(icon("connector.add")).toContain("lucide-plug");
+  });
+
+  it("Ana's memory.profile row reads Profile and offers only Open, to the card's message, with no Go to message", () => {
+    const entry = profileItem(anaPointer);
+    const out = render({ data: list([entry]) });
+    const row = itemOf(out, 20);
+    expect(row).toContain('data-kind="memory.profile"');
+    expect(row).toMatch(/lucide-id-card[^>]*>[\s\S]*?Profile</);
+    expect(row).toContain("Your profile for Nova");
+    expect(row.match(/data-testid="approval-item-open"/g)).toHaveLength(1);
+    expect(tagOf(row, "approval-item-open")).toContain(`href="/agent/c/${ANA_CHAT}?m=${PROFILE_MESSAGE}"`);
+    expect(row).not.toContain("approval-item-go");
+    expect(row).not.toContain("approval-item-approve");
+    expect(row).not.toContain("approval-item-deny");
+    expect(row).not.toContain("approval-item-review");
+    // Without a pointer (a chat the viewer no longer reads) Open goes to the review, fail closed.
+    const bare = render({ data: list([profileItem(null)]) });
+    expect(tagOf(bare, "approval-item-open")).toContain(`href="/approvals/${id(20)}"`);
+  });
+
+  it("itemOpenHref: a profile's pointer route, else /approvals/<id> for every kind", () => {
+    expect(itemOpenHref(profileItem(anaPointer))).toBe(`/agent/c/${ANA_CHAT}?m=${PROFILE_MESSAGE}`);
+    expect(itemOpenHref(profileItem(null))).toBe(`/approvals/${id(20)}`);
+    const tool = toolCall(3, pointerOf(3, { kind: "agent_chat", name: "Supplier contract" }));
+    expect(itemOpenHref(tool as Extract<InboxItem, { type: "approval" }>)).toBe(`/approvals/${id(3)}`);
+  });
+
+  it("Sam's connector.add row reads Connector and offers only Review; pressing it opens the review host, never a GET before", () => {
+    h.controls.clear();
+    h.sets.length = 0;
+    h.sheet = null;
+    vi.mocked(api.get).mockClear();
+    vi.mocked(api.post).mockClear();
+    const entry = connectorItem();
+    let qc: QueryClient | null = null;
+    const out = render({ data: list([entry]) }, (c) => {
+      qc = c;
+    });
+    const row = itemOf(out, 21);
+    expect(row).toContain('data-kind="connector.add"');
+    expect(row).toMatch(/lucide-plug[^>]*>[\s\S]*?Connector</);
+    expect(row).toContain("Add mcp.holded.com?");
+    expect(row.match(/data-testid="approval-item-review"/g)).toHaveLength(1);
+    const review = tagOf(row, "approval-item-review");
+    expect(review).toContain("max-lg:h-11");
+    expect(row).toMatch(/data-testid="approval-item-review"[^>]*>[\s\S]*?Review[\s\S]*?lucide-arrow-right/);
+    for (const absent of ["approval-item-approve", "approval-item-deny", "approval-item-open"]) {
+      expect(row).not.toContain(absent);
+    }
+    // Nothing is mounted (or asked for) before an approver presses Review.
+    expect(out).not.toContain("proposal-sheet");
+    expect(h.sheet).toBeNull();
+    const cache = (qc as QueryClient | null)?.getQueryCache();
+    expect(cache?.find({ queryKey: proposalKeys.list("pending") })).toBeUndefined();
+    expect(api.get).not.toHaveBeenCalled();
+
+    // Press Review: the page holds the item for review (the host mounts on the next render).
+    const press = h.controls.get("approval-item-review")?.onClick as (() => void) | undefined;
+    expect(press).toBeTypeOf("function");
+    press?.();
+    expect(h.sets).toContainEqual(entry);
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it("the review host opens ProposalReviewSheet on the proposal whose approval request is the item's", () => {
+    h.sheet = null;
+    const entry = connectorItem();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(
+      proposalKeys.list("pending"),
+      pendingList([proposal({ id: id(811), approvalRequestId: id(99) }), proposal()]),
+    );
+    const out = renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <ConnectorReviewHost item={entry} onLeave={() => {}} announce={() => {}} onEnd={() => {}} />
+      </QueryClientProvider>,
+    );
+    expect(out).toContain(`data-proposal="${PROPOSAL}"`);
+    // `h.sheet` was reset above; the render set it again (TypeScript cannot see that).
+    expect((h.sheet as Recorded | null)?.proposalId).toBe(PROPOSAL);
+    // No match yet (the list is still loading): the sheet stays closed.
+    const loading = renderToStaticMarkup(
+      <QueryClientProvider client={new QueryClient()}>
+        <ConnectorReviewHost item={entry} onLeave={() => {}} announce={() => {}} onEnd={() => {}} />
+      </QueryClientProvider>,
+    );
+    expect(loading).toContain('data-open="false"');
+  });
+
+  it("deciding in the sheet removes the row and announces it, with no toast of the page; closing keeps the row", () => {
+    h.sheet = null;
+    const entry = connectorItem();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(proposalKeys.list("pending"), pendingList([proposal()]));
+    const onLeave = vi.fn();
+    const announce = vi.fn();
+    const onEnd = vi.fn();
+    renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <ConnectorReviewHost item={entry} onLeave={onLeave} announce={announce} onEnd={onEnd} />
+      </QueryClientProvider>,
+    );
+    const sheet = h.sheet as { onDecided: (o: string) => void; onOpenChange: (open: boolean) => void } | null;
+    sheet?.onOpenChange(false);
+    expect(onEnd).toHaveBeenCalledTimes(1);
+    expect(onLeave).not.toHaveBeenCalled();
+    sheet?.onDecided("approved");
+    expect(onLeave).toHaveBeenCalledWith(id(21));
+    expect(announce).toHaveBeenCalledWith("Decided: Add mcp.holded.com?");
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it("proposalForItem: only the pending proposal of the item's approval request, else null (fail closed)", () => {
+    const entry = connectorItem();
+    expect(proposalForItem([proposal()], entry)?.id).toBe(PROPOSAL);
+    expect(proposalForItem([proposal({ approvalRequestId: id(99) })], entry)).toBeNull();
+    expect(proposalForItem([proposal({ approvalRequestId: null })], entry)).toBeNull();
+    for (const status of ["approved", "rejected", "withdrawn", "expired"] as const) {
+      expect(proposalForItem([proposal({ status })], entry), status).toBeNull();
+    }
+    expect(proposalForItem([], entry)).toBeNull();
+  });
+
+  it("neither kind decides inline: no labels, and rendering sends nothing", () => {
+    expect(decisionLabelsOf("memory.profile")).toBeNull();
+    expect(decisionLabelsOf("connector.add")).toBeNull();
+    vi.mocked(api.post).mockClear();
+    render({ data: list([profileItem(anaPointer), connectorItem()]) });
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it("without onReview (an item outside the page) a connector.add row falls back to Open, fail closed", () => {
+    const entry = connectorItem();
+    const qc = new QueryClient();
+    const out = renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <ul>
+          <ApprovalItem item={entry} onLeave={() => {}} announce={() => {}} />
+        </ul>
+      </QueryClientProvider>,
+    );
+    expect(tagOf(out, "approval-item-open")).toContain(`href="/approvals/${id(21)}"`);
+    expect(out).not.toContain("approval-item-review");
   });
 });
