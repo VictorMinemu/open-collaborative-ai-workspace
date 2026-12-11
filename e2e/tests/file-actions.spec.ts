@@ -860,7 +860,13 @@ test("files Nova sends through ocw_file_send and ocw_sandbox_share show as norma
   await expect
     .poll(() => img.evaluate((el) => (el as HTMLImageElement).naturalWidth), { timeout: 15_000 })
     .toBeGreaterThan(0);
-  await reply.scrollIntoViewIfNeeded();
+  // A reply taller than the screen scrolls inside the message list: the composer stays on screen (1440 too).
+  const composer = page.getByRole("textbox", { name: "Message Nova" });
+  await expect(composer).toBeInViewport();
+  // The last card into view: it fits the message list, so only the list scrolls (never the page shell).
+  await cards.last().scrollIntoViewIfNeeded();
+  expect(await page.getByTestId("app-shell").evaluate((el) => el.scrollTop)).toBe(0);
+  await expect(composer).toBeInViewport();
   await reviewScreen(page, "0725-bot-attachments", { touch: reply.getByTestId("message-attachments") });
 
   // ---- Save to Files from the bot's file: toast, and the API lists it in Saved
