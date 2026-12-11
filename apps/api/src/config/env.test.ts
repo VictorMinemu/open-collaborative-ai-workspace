@@ -966,3 +966,112 @@ describe("Files variables (07.25-06, D-07, D-15, D-34)", () => {
     }
   });
 });
+
+describe("MCP registry and import size (07.26, D-25, D-50, D-51)", () => {
+  const base = {
+    DATABASE_URL: "postgres://app:x@localhost:5432/ocw",
+    AUTH_DATABASE_URL: "postgres://auth:x@localhost:5432/ocw",
+    REDIS_URL: "redis://localhost:6379",
+    BETTER_AUTH_SECRET: "b".repeat(32),
+    OCW_SETUP_TOKEN: "s".repeat(16),
+    OCW_ENCRYPTION_KEY: "a".repeat(64),
+  };
+  const MiB = 1024 * 1024;
+
+  it("OCW_MCP_REGISTRY_URL defaults to https://registry.modelcontextprotocol.io", () => {
+    expect(loadEnv(base).mcpRegistryUrl).toBe("https://registry.modelcontextprotocol.io");
+    expect(loadEnv({ ...base, OCW_MCP_REGISTRY_URL: undefined }).mcpRegistryUrl).toBe(
+      "https://registry.modelcontextprotocol.io",
+    );
+  });
+
+  it("'' and 'off' disable it", () => {
+    for (const value of ["", "  ", "off", "OFF", " Off "]) {
+      expect(loadEnv({ ...base, OCW_MCP_REGISTRY_URL: value }).mcpRegistryUrl, value).toBeNull();
+    }
+  });
+
+  it("a trailing slash is dropped and a path is kept", () => {
+    expect(loadEnv({ ...base, OCW_MCP_REGISTRY_URL: "https://registry.example.org/" }).mcpRegistryUrl).toBe(
+      "https://registry.example.org",
+    );
+    expect(loadEnv({ ...base, OCW_MCP_REGISTRY_URL: "https://r.example.org/registry" }).mcpRegistryUrl).toBe(
+      "https://r.example.org/registry",
+    );
+    expect(
+      loadEnv({ ...base, OCW_MCP_REGISTRY_URL: "https://R.Example.org:8443/registry/" }).mcpRegistryUrl,
+    ).toBe("https://r.example.org:8443/registry");
+  });
+
+  it("a non-https value outside the test hosts fails", () => {
+    for (const value of [
+      "http://registry.example.org",
+      "ftp://registry.example.org",
+      "https://user:pass@registry.example.org",
+      "https://registry.example.org/?q=1",
+      "https://registry.example.org/#top",
+      "https://registry.example.org/?",
+      "not a url",
+    ]) {
+      expect(() => loadEnv({ ...base, OCW_MCP_REGISTRY_URL: value }), value).toThrow(/OCW_MCP_REGISTRY_URL/);
+    }
+    // http to a declared test host is accepted outside production only (D-51).
+    const testHost = {
+      ...base,
+      OCW_MCP_REGISTRY_URL: "http://fake-registry:4291/registry",
+      OCW_EGRESS_TEST_HOSTS: "fake-mcp=127.0.0.1,fake-registry=127.0.0.1",
+    };
+    expect(loadEnv(testHost).mcpRegistryUrl).toBe("http://fake-registry:4291/registry");
+    expect(loadEnv({ ...testHost, NODE_ENV: "test" }).mcpRegistryUrl).toBe(
+      "http://fake-registry:4291/registry",
+    );
+    expect(() => loadEnv({ ...testHost, NODE_ENV: "production" })).toThrow(/OCW_MCP_REGISTRY_URL/);
+    // A test host that is not the registry's host does not make http acceptable.
+    expect(() => loadEnv({ ...testHost, OCW_EGRESS_TEST_HOSTS: "fake-mcp=127.0.0.1" })).toThrow(
+      /OCW_MCP_REGISTRY_URL: must be https \(http only for a test host outside production\)/,
+    );
+  });
+
+  it("OCW_IMPORT_MAX_BYTES unset with OCW_ATTACHMENT_MAX_BYTES 10 MiB is clamped to 40 MiB (D-50)", () => {
+    expect(loadEnv({ ...base, OCW_ATTACHMENT_MAX_BYTES: String(10 * MiB) }).importMaxBytes).toBe(41943040);
+    expect(loadEnv(base).importMaxBytes).toBe(67108864);
+    expect(loadEnv({ ...base, OCW_IMPORT_MAX_BYTES: "" }).importMaxBytes).toBe(67108864);
+    expect(loadEnv({ ...base, OCW_ATTACHMENT_MAX_BYTES: String(1024 ** 3) }).importMaxBytes).toBe(64 * MiB);
+    expect(loadEnv(base).OCW_IMPORT_MAX_BYTES).toBeNull();
+  });
+
+  it("an explicit OCW_IMPORT_MAX_BYTES above attachment × 4 or 256 MiB fails validation (D-50)", () => {
+    expect(() =>
+      loadEnv({
+        ...base,
+        OCW_ATTACHMENT_MAX_BYTES: String(10 * MiB),
+        OCW_IMPORT_MAX_BYTES: String(50 * MiB),
+      }),
+    ).toThrow(/OCW_IMPORT_MAX_BYTES: .*41943040/);
+    expect(() =>
+      loadEnv({
+        ...base,
+        OCW_ATTACHMENT_MAX_BYTES: String(1024 ** 3),
+        OCW_IMPORT_MAX_BYTES: String(300 * MiB),
+      }),
+    ).toThrow(/OCW_IMPORT_MAX_BYTES: .*268435456/);
+    expect(
+      loadEnv({
+        ...base,
+        OCW_ATTACHMENT_MAX_BYTES: String(10 * MiB),
+        OCW_IMPORT_MAX_BYTES: String(30 * MiB),
+      }).importMaxBytes,
+    ).toBe(30 * MiB);
+    // Above the 64 MiB default is allowed when both caps permit it.
+    expect(
+      loadEnv({
+        ...base,
+        OCW_ATTACHMENT_MAX_BYTES: String(1024 ** 3),
+        OCW_IMPORT_MAX_BYTES: String(256 * MiB),
+      }).importMaxBytes,
+    ).toBe(256 * MiB);
+    for (const value of ["0", "-1", "abc", "1.5"]) {
+      expect(() => loadEnv({ ...base, OCW_IMPORT_MAX_BYTES: value }), value).toThrow(/OCW_IMPORT_MAX_BYTES/);
+    }
+  });
+});
