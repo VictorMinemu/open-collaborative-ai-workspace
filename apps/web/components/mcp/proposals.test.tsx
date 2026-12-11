@@ -343,6 +343,10 @@ describe("ProposalsTab", () => {
     expect(html).toContain("Expired · 5 Dec");
     expect(html).toContain("Withdrawn · 6 Dec");
     expect(html).toContain("mcp.notion.com");
+    // The approved host opens its server: a 44 px tall target below 1024 (07.26-38's 390 review).
+    const serverLink = html.match(/<a [^>]*>mcp\.notion\.com<\/a>/)?.[0] ?? "";
+    expect(serverLink).toContain("max-lg:min-h-11");
+    expect(serverLink).toContain("max-lg:inline-flex");
     // Only the pending row has a Review button.
     expect(count(html, 'data-testid="proposal-review"')).toBe(1);
     expect(count(html, 'data-testid="proposal-row"')).toBe(1);
@@ -376,6 +380,8 @@ describe("ProposalReviewSheet: reading a proposal", () => {
   it("shows the pinned URL read-only, source, hint, AuthModeCards", () => {
     const { html } = renderSheet(holded);
     expect(html).toContain('data-testid="proposal-sheet"');
+    // The Reject dialog opened over it is nested: the sheet dims under it (07.26-38's 1440 review).
+    expect(elementOf(html, "proposal-sheet")).toContain("data-nested-dialog-open:after:opacity-100");
     expect(html).toContain("Review proposal");
     expect(html).toContain("mcp.holded.com");
     expect(html).toContain("Ana García proposed it 2 hours ago · from a chat with Nova");

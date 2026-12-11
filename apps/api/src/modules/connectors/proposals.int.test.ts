@@ -199,6 +199,12 @@ describe("Ana proposes, Sam tests and approves (tracer)", () => {
       link_kind: "connector_proposal",
       link_ref_id: proposal.id,
     });
+    // Sam reads it with its link, so the notice opens the proposal (07.26-38).
+    const samList = await ok(sam.request("GET", "/api/v1/me/notices"));
+    expect((samList.items as Json[]).find((n) => n.id === notices[0]?.id)?.link).toEqual({
+      kind: "connector_proposal",
+      proposalId: proposal.id,
+    });
     expect(await noticesOf(anaId, "connector.proposed")).toEqual([]);
     expect(await noticesOf(miaId, "connector.proposed")).toEqual([]);
     const detail = await ok(sam.request("GET", `/api/v1/approvals/${items[0]?.approval.id}`));
@@ -274,6 +280,11 @@ describe("Ana proposes, Sam tests and approves (tracer)", () => {
       title: "fake-mcp was added. You can connect it now.",
       link_kind: "connector",
       link_ref_id: server.id,
+    });
+    const anaList = await ok(ana.request("GET", "/api/v1/me/notices"));
+    expect((anaList.items as Json[]).find((n) => n.id === notices[0]?.id)?.link).toEqual({
+      kind: "connector",
+      serverId: server.id,
     });
     expect(await redis().get(`connector-test:${testId}`)).toBeNull();
     // Decided once: approving again is refused and nothing more is created.

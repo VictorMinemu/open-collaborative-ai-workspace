@@ -204,7 +204,8 @@ export function ProposalReviewSheet({
     <Sheet open={proposalId !== null} onOpenChange={onOpenChange}>
       <SheetContent
         side="right"
-        className="w-full max-w-full sm:w-[34rem]"
+        // The Reject dialog opened from inside the sheet is nested (no backdrop of its own): dim the sheet too.
+        className="w-full max-w-full after:pointer-events-none after:absolute after:inset-0 after:bg-black/40 after:opacity-0 after:transition-opacity after:duration-200 data-nested-dialog-open:after:opacity-100 sm:w-[34rem]"
         data-testid="proposal-sheet"
         data-proposal={proposalId ?? undefined}
       >

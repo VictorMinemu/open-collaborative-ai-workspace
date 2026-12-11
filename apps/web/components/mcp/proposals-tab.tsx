@@ -105,7 +105,7 @@ export function ProposalsTab({ onReview }: { onReview: (id: string) => void }) {
                 {p.status === "approved" && p.serverId ? (
                   <Link
                     href={serverHref(p.serverId)}
-                    className="font-mono text-foreground underline-offset-2 hover:underline"
+                    className="font-mono text-foreground underline-offset-2 hover:underline max-lg:inline-flex max-lg:min-h-11 max-lg:items-center max-lg:align-middle"
                   >
                     {p.host}
                   </Link>
