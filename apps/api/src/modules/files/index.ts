@@ -10,7 +10,14 @@ import { registerSavedRoutes } from "./saved-routes";
 import { registerUploadsRoutes } from "./uploads";
 
 export { createFileRefResolver, type FileRefResolverDeps } from "./refs";
-export { createSavedFromAttachment, listSaved, savedKey, savedQuota } from "./saved";
+export {
+  createSavedFromAttachment,
+  listSaved,
+  purgeSavedFilesOf,
+  type SavedPurge,
+  savedKey,
+  savedQuota,
+} from "./saved";
 
 /**
  * What every Files route group receives (07.25-14): built once by `createFilesModule`, so later plans add routes to
