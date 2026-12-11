@@ -1,6 +1,6 @@
 import { type APIRequestContext, expect, type Locator, type Page, test } from "@playwright/test";
 import { type Actor, apiAs, ensureMember, openAs } from "../support/actors";
-import { messagesOf, startCell } from "../support/agent-section";
+import { messagesOf, reviewScreen, startCell } from "../support/agent-section";
 import { ensureUnit, ensureUnitRole, listApprovalPolicies, setApprovalPolicy } from "../support/approvals";
 import { ANA } from "../support/approvals-notices";
 import { waitBotReady } from "../support/automations";
@@ -369,6 +369,7 @@ test("Sam's G3 sheet: Holded's tools and rules, a fixed key used whoever asks; N
       await expect(radio(sheet, "setup-account-fixed")).not.toBeChecked();
       await expect(sheet.getByTestId("setup-account-fixed")).toContainText("A fixed account for this bot");
       await expect(sheet.getByTestId("setup-shared-sentence")).toHaveCount(0);
+      await reviewScreen(page, "0726-bot-connector-sheet", { root: SHEET });
 
       // ---- (c) connect: the fixed choice, the key (the fake MCP's token), then Test lists both tools with it
       await sheet.getByTestId("setup-account-fixed").click();
@@ -389,6 +390,7 @@ test("Sam's G3 sheet: Holded's tools and rules, a fixed key used whoever asks; N
       // The stored key never comes back into the page.
       await expect(sheet).not.toContainText(FAKE_MCP_TOKEN);
       await sheet.getByTestId("setup-test").scrollIntoViewIfNeeded();
+      await reviewScreen(page, "0726-bot-connector-fixed", { root: SHEET });
     } finally {
       await sam.context.close();
     }
@@ -433,6 +435,7 @@ test("Mia, who leads Finanzas's team without mcp.manage: the fixed option is dis
       await expect(radio(sheet, "setup-account-fixed")).toHaveAttribute("aria-disabled", "true");
       await expect(fixed).toContainText(LEAD_REFUSAL);
       await sheet.getByTestId("setup-account").scrollIntoViewIfNeeded();
+      await reviewScreen(page, "0726-bot-connector-disabled", { root: SHEET });
       // Choosing it anyway from the keyboard (an `aria-disabled` card stays focusable so its reason is read) sends nothing.
       const writes: string[] = [];
       page.on("request", (r) => {
