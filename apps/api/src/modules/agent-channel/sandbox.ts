@@ -1190,6 +1190,7 @@ export function registerSandboxRoutes(
             eventId: turn.eventId,
             name: file.name,
             bytes: file.bytes,
+            log: core.log,
           });
           return {
             response: { attachmentId: row.id, name: row.filename, size: row.sizeBytes },

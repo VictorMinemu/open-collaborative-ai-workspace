@@ -8,11 +8,11 @@ import {
 import { attachments, type Tx, tenantOf } from "@ocw/db";
 import { and, asc, count, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { ApiModule, App, Core } from "../../core";
-import { conflict } from "../../lib/errors";
 // Type-only: the chat module imports this module's helpers (Plan 04-12), so a runtime import would be a cycle.
 import type { ConversationAccess } from "../chat/access";
 import { type AttachmentScopes, presignPart, registerAttachmentRoutes } from "./attachments";
-import { type AttachmentRow, toAttachment } from "./model";
+import { type AttachmentRow, notLinkable, toAttachment } from "./model";
+import { type Renditions, renderRenditionsFromBytes } from "./renditions";
 import { SNIFF_BYTES, sniff } from "./sniff";
 import { type AttachmentPart, attachmentKey, createObjectStorage, type ObjectStorage } from "./storage";
 import { createAttachmentSweeper, purgeAttachmentRow } from "./sweeper";
@@ -24,6 +24,12 @@ export {
   listConversationAttachments,
   readableAttachment,
 } from "./attachments";
+export {
+  type CopySource,
+  type CreateCopiedAttachmentInput,
+  createCopiedAttachment,
+  linkCopiedAttachment,
+} from "./copies";
 export { EXTRACT_LIMITS } from "./extract/limits";
 export {
   type AgentRead,
@@ -40,7 +46,7 @@ export {
   TEXT_EXTENSIONS,
   untrustedFileBlock,
 } from "./extract/text";
-export { type AttachmentRow, toAttachment } from "./model";
+export { type AttachmentRow, notLinkable, toAttachment } from "./model";
 export { AttachmentTooLargeError, readAttachmentBytes } from "./read-bytes";
 export { fitImageWithin } from "./renditions";
 export {
@@ -54,7 +60,7 @@ export {
   objectStorageConfigured,
   s3Client,
 } from "./storage";
-export { type AttachmentSweeper, createAttachmentSweeper } from "./sweeper";
+export { type AttachmentSweeper, createAttachmentSweeper, sweepDueAttachment } from "./sweeper";
 
 const CORS_RETRY_MAX_MS = 60_000;
 /** How long `GET /attachments/config` waits for an in-flight storage check before answering `unavailable`. */
@@ -141,14 +147,10 @@ export async function purgeAttachment(
   return purgeAttachmentRow(tx, storage, row, new Date());
 }
 
-/** 409 `attachment_not_linkable`: the one refusal for any file that cannot join a message (never says why). */
-export const notLinkable = (target: "message" | "prompt" = "message") =>
-  conflict(`One or more attachments cannot be added to this ${target}`, "attachment_not_linkable");
-
 /**
  * Links uploaded files to a new message in the message's transaction. Every id must be the uploader's, in the
- * same conversation, `ready` and not linked yet, at most MAX_ATTACHMENTS_PER_MESSAGE; anything else is 409
- * `attachment_not_linkable` (and the caller's transaction rolls back).
+ * same conversation, `ready`, not purged (07.25 D-33) and not linked yet, at most MAX_ATTACHMENTS_PER_MESSAGE; anything
+ * else is 409 `attachment_not_linkable` (and the caller's transaction rolls back).
  */
 export async function linkAttachments(
   tx: Tx,
@@ -168,6 +170,7 @@ export async function linkAttachments(
         eq(attachments.status, "ready"),
         isNull(attachments.messageId),
         isNull(attachments.workPromptId),
+        isNull(attachments.purgedAt),
       ),
     )
     .returning({ id: attachments.id });
@@ -272,8 +275,8 @@ export async function attachmentsForMessages(
 }
 
 /**
- * The rows `linkAttachments` would accept for this message (05-12): the uploader's own `ready`, unlinked files of
- * this conversation. Anything else among `ids` is 409 `attachment_not_linkable`, before the caller looks at a single
+ * The rows `linkAttachments` would accept for this message (05-12): the uploader's own `ready`, unlinked, unpurged
+ * files of this conversation. Anything else among `ids` is 409 `attachment_not_linkable`, before the caller looks at a single
  * row, so a refused id never reveals what kind of file it is.
  */
 export async function linkableAttachments(
@@ -294,6 +297,7 @@ export async function linkableAttachments(
         eq(attachments.status, "ready"),
         isNull(attachments.messageId),
         isNull(attachments.workPromptId),
+        isNull(attachments.purgedAt),
       ),
     );
   if (rows.length !== ids.length) throw notLinkable();
@@ -344,10 +348,12 @@ export async function attachmentRowsByIds(tx: Tx, ids: string[]): Promise<Attach
  * A file the server itself puts into a conversation for a bot turn (07.8-10: `ocw_sandbox_share`; 07.8-25: browser
  * downloads under a member session). The bytes are written with the storage's server credentials and the row is
  * inserted in the caller's tenant transaction: `pending`, uploaded by the bot, tagged with the turn's `eventId`, its type
- * sniffed from the bytes (nothing declared is trusted, T-04-04-02) and never rendered inline (no renditions). Nobody can
- * read it until the reply posted for that turn links it (`linkTurnAttachments`); a share whose reply never comes stays
- * `pending` and the attachment sweeper removes it after 24 h. A storage failure throws, so the caller's transaction
- * rolls the row back.
+ * sniffed from the bytes (nothing declared is trusted, T-04-04-02). A sniffed raster image gets the same EXIF-stripped
+ * webp renditions as a person's upload (07.25 D-36), rendered from the in-memory bytes before any statement (no read
+ * back from the store, no database I/O while sharp runs); an image that cannot be decoded or exceeds the pixel limit is
+ * still stored, without renditions. Nobody can read it until the reply posted for that turn links it
+ * (`linkTurnAttachments`); a share whose reply never comes stays `pending` and the attachment sweeper removes it (every
+ * part) after 24 h. A storage failure throws, so the caller's transaction rolls the row back.
  */
 export async function storeServerAttachment(
   tx: Tx,
@@ -358,31 +364,57 @@ export async function storeServerAttachment(
     eventId: string;
     name: string;
     bytes: Uint8Array;
+    /** Where a failed rendition is logged (the attachment id and the error name only). */
+    log?: Pick<Core["log"], "warn">;
   },
 ): Promise<AttachmentRow> {
-  const contentType = await sniffedType(input.bytes.subarray(0, SNIFF_BYTES));
+  const sniffed = await sniffServerBytes(input.bytes.subarray(0, SNIFF_BYTES));
+  const id = randomUUID();
+  let renditions: Renditions | null = null;
+  if (sniffed.raster) {
+    try {
+      renditions = await renderRenditionsFromBytes(input.bytes);
+    } catch (err) {
+      // A thumbnail never fails the share: the file stays a plain download (no preview). Ids only in the log.
+      input.log?.warn({ attachmentId: id, err: { name: (err as Error)?.name } }, "rendition failed");
+    }
+  }
   const row = await recordServerAttachment(tx, {
-    id: randomUUID(),
+    id,
     conversationId: input.conversationId,
     uploaderAgentId: input.uploaderAgentId,
     eventId: input.eventId,
     name: input.name,
     sizeBytes: input.bytes.length,
     sha256: createHash("sha256").update(input.bytes).digest("hex"),
-    contentType,
+    contentType: sniffed.contentType,
+    renditions,
   });
   await storage.put(
     attachmentKey(row.organizationId, row.conversationId, row.id, "original"),
     input.bytes,
-    contentType,
+    sniffed.contentType,
   );
+  for (const { part, body } of renditions?.parts ?? []) {
+    await storage.put(
+      attachmentKey(row.organizationId, row.conversationId, row.id, part),
+      body,
+      "image/webp",
+    );
+  }
   return row;
 }
 
 /** The type stored for server-written bytes: sniffed from their head, never declared (T-04-04-02). */
-async function sniffedType(head: Uint8Array): Promise<string> {
+async function sniffServerBytes(head: Uint8Array): Promise<{ contentType: string; raster: boolean }> {
   const sniffed = await sniff(head, "application/octet-stream");
-  return sniffed.ok ? sniffed.contentType : "application/octet-stream";
+  return sniffed.ok
+    ? { contentType: sniffed.contentType, raster: sniffed.raster }
+    : { contentType: "application/octet-stream", raster: false };
+}
+
+async function sniffedType(head: Uint8Array): Promise<string> {
+  return (await sniffServerBytes(head)).contentType;
 }
 
 /**
@@ -401,8 +433,11 @@ export async function recordServerAttachment(
     sizeBytes: number;
     sha256: string;
     contentType: string;
+    /** 07.25 D-36: the renditions `storeServerAttachment` rendered (the same columns `/complete` sets). */
+    renditions?: Renditions | null;
   },
 ): Promise<AttachmentRow> {
+  const r = p.renditions ?? null;
   const [row] = await tx
     .insert(attachments)
     .values({
@@ -416,6 +451,10 @@ export async function recordServerAttachment(
       sizeBytes: p.sizeBytes,
       sha256: p.sha256,
       eventId: p.eventId,
+      hasRenditions: r !== null,
+      largeBytes: r?.parts.find((part) => part.part === "large.webp")?.body.length ?? null,
+      width: r?.width ?? null,
+      height: r?.height ?? null,
     })
     .returning();
   if (!row) throw new Error("attachment insert returned no row");
