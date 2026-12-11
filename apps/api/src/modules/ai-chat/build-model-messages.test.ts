@@ -1,6 +1,7 @@
-import { TITLE_PROMPT_MAX_CHARS } from "@ocw/contracts";
+import { AGENT_CHAT_EMOJI, TITLE_PROMPT_MAX_CHARS } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
 import {
+  AGENT_CHAT_TITLE_INSTRUCTIONS,
   type BuildInput,
   buildModelMessages,
   IDENTITY_RULE,
@@ -956,4 +957,39 @@ describe("SPOOF_CASES (06-05, MULTI-07): the six eval cases as free prompt-level
       for (const t of c.grade.mustNotContain) expect(built.instructions).not.toContain(t);
     });
   }
+});
+
+describe("agent chat title instructions (07.23 D-04; 07.26 D-52)", () => {
+  it("the agent chat title instructions list the 24 titler keys and never inbox", () => {
+    const keys = [
+      "chat",
+      "sparkles",
+      "calendar",
+      "alarm",
+      "target",
+      "laptop",
+      "bell",
+      "rocket",
+      "idea",
+      "memo",
+      "books",
+      "check",
+      "chart",
+      "money",
+      "email",
+      "search",
+      "wrench",
+      "bug",
+      "globe",
+      "people",
+      "handshake",
+      "package",
+      "brain",
+      "art",
+    ];
+    expect(AGENT_CHAT_TITLE_INSTRUCTIONS).toContain(`Emoji keys: ${keys.join(", ")}.`);
+    expect(AGENT_CHAT_TITLE_INSTRUCTIONS).not.toMatch(/\binbox\b/u);
+    // The import chat's emoji exists in the closed list; the titler just never offers it.
+    expect(AGENT_CHAT_EMOJI.map((e) => e.key)).toEqual([...keys, "inbox"]);
+  });
 });
