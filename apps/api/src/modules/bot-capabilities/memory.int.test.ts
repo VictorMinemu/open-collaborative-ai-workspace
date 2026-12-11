@@ -534,3 +534,157 @@ describe("memory is private by construction (D-10, T-03.1-07-01/03/04)", () => {
     expect((await notesFile(samBotId, samId))?.content).not.toContain("Does not fit");
   });
 });
+
+// ---------------------------------------------------------------- 07.26-10 Task 3: the profile rides first (D-08, D-49)
+
+describe("07.26 (D-08, D-49, D-53): a turn of Nova for its owner carries PROFILE.md first", () => {
+  let novaId: string;
+  let novaDm: string;
+  let personalScope: string;
+  let notebookScope: string;
+  let profileId: string;
+  let rootId: string;
+  let tessId: string;
+  const PROFILE = "## Who you are\nAlex, platform engineer.\n\n## How to talk to you\nShort answers.\n";
+
+  const fileRow = async (id: string) =>
+    (await su.query("select id, version, content from app.memory_files where id = $1", [id])).rows[0] as Json;
+  const turnFiles = (ev: Json) => (ev.turn.memoryFiles ?? []) as Json[];
+
+  beforeAll(async () => {
+    const nova = await ok(alex.request("POST", "/api/v1/agents/personal", { name: "Nova" }));
+    novaId = nova.agent.id;
+    novaDm = nova.dmId;
+    await ok(alex.request("PATCH", `/api/v1/agents/${novaId}/capabilities`, { dailyLimit: 100 }));
+    personalScope = (
+      await ok(alex.request("POST", "/api/v1/memory/scopes", { kind: "personal", agentId: novaId }))
+    ).id;
+    const root = await ok(alex.request("GET", `/api/v1/memory/scopes/${personalScope}/file?path=MEMORY.md`));
+    rootId = root.id;
+    await ok(
+      alex.request("PUT", `/api/v1/memory/files/${rootId}`, {
+        content: "# Memory\n\n- Likes green tea\n",
+        expectedVersion: root.version,
+      }),
+    );
+    profileId = (
+      await ok(
+        alex.request("POST", `/api/v1/memory/scopes/${personalScope}/files`, {
+          path: "PROFILE.md",
+          content: PROFILE,
+        }),
+      )
+    ).id;
+    notebookScope = (
+      await ok(alex.request("POST", "/api/v1/memory/scopes", { kind: "agent", agentId: novaId }))
+    ).id;
+    const nb = await alex.request("GET", `/api/v1/memory/scopes/${notebookScope}/file?path=MEMORY.md`);
+    if (nb.status === 404) {
+      await ok(
+        alex.request("POST", `/api/v1/memory/scopes/${notebookScope}/files`, {
+          path: "MEMORY.md",
+          content: "# Notebook\n",
+        }),
+      );
+    } else expect(nb.status).toBe(200);
+
+    tessId = (
+      await ok(
+        admin.request("POST", "/api/v1/agents", {
+          name: "Tess",
+          instructions: "You are Tess.",
+          modelProvider: "mock",
+          modelId: "mock-1",
+        }),
+      )
+    ).id;
+    await ok(admin.request("PATCH", `/api/v1/agents/${tessId}/capabilities`, { memory: true }));
+  });
+
+  it("carries PROFILE.md first with role 'profile', then MEMORY.md, then the notebook: at most three files", async () => {
+    const ev = await say(alex, novaDm, novaId, "what do you know about me?");
+    const files = turnFiles(ev);
+    expect(files).toHaveLength(3);
+    expect(files[0]).toEqual({
+      scopeKind: "personal",
+      scopeId: personalScope,
+      path: "PROFILE.md",
+      version: 1,
+      content: PROFILE,
+      truncated: false,
+      role: "profile",
+    });
+    expect(files[1]).toMatchObject({ scopeKind: "personal", scopeId: personalScope, path: "MEMORY.md" });
+    expect(files[1]).not.toHaveProperty("role");
+    expect(files[2]).toMatchObject({ scopeKind: "agent", scopeId: notebookScope, path: "MEMORY.md" });
+    expect(files[2]).not.toHaveProperty("role");
+    expect(ev.turn.memory.map((i: Json) => i.text)).toEqual(["Likes green tea"]);
+  });
+
+  it("a flagged PROFILE.md is skipped, and a flagged MEMORY.md too (no notes from it either)", async () => {
+    await su.query("update app.memory_files set outside_content = true where id = $1", [profileId]);
+    try {
+      const ev = await say(alex, novaDm, novaId, "and now?");
+      expect(turnFiles(ev).map((f) => [f.scopeKind, f.path, f.role])).toEqual([
+        ["personal", "MEMORY.md", undefined],
+        ["agent", "MEMORY.md", undefined],
+      ]);
+      await su.query("update app.memory_files set outside_content = true where id = $1", [rootId]);
+      const next = await say(alex, novaDm, novaId, "and after the import?");
+      expect(turnFiles(next).map((f) => [f.scopeKind, f.path])).toEqual([["agent", "MEMORY.md"]]);
+      expect(next.turn.memory).toEqual([]);
+    } finally {
+      await su.query("update app.memory_files set outside_content = false where id in ($1, $2)", [
+        profileId,
+        rootId,
+      ]);
+    }
+  });
+
+  it("a PROFILE.md over the turn budget is cut with truncated", async () => {
+    const big = `## Who you are\n${"é".repeat(5_000)}\n`;
+    await su.query("update app.memory_files set content = $2, bytes = octet_length($2) where id = $1", [
+      profileId,
+      big,
+    ]);
+    const ev = await say(alex, novaDm, novaId, "still there?");
+    const [first] = turnFiles(ev);
+    expect(first).toMatchObject({ path: "PROFILE.md", role: "profile", truncated: true });
+    expect(Buffer.byteLength(first?.content as string, "utf8")).toBeLessThanOrEqual(8_192);
+    expect(big.startsWith(first?.content as string)).toBe(true);
+    await su.query("update app.memory_files set content = $2, bytes = octet_length($2) where id = $1", [
+      profileId,
+      PROFILE,
+    ]);
+  });
+
+  it("a group conversation and a team bot's turn carry none of it; after a delete MEMORY.md comes first", async () => {
+    const group = await ok(
+      alex.request("POST", "/api/v1/dms", {
+        participants: [
+          { kind: "user", id: samId },
+          { kind: "agent", id: tessId },
+        ],
+      }),
+    );
+    const inGroup = await say(alex, group.id, tessId, "@tess what about me?", [
+      { kind: "agent", id: tessId },
+    ]);
+    expect(inGroup.conversation.kind).toBe("group");
+    expect(turnFiles(inGroup).map((f) => f.path)).not.toContain("PROFILE.md");
+    const tessDm = (await ok(alex.request("POST", `/api/v1/agents/${tessId}/dm`))).dmId;
+    const inTess = await say(alex, tessDm, tessId, "what do you know about me?");
+    expect(turnFiles(inTess).map((f) => f.path)).not.toContain("PROFILE.md");
+    expect(JSON.stringify(inTess.turn)).not.toContain("platform engineer");
+
+    const { version } = await fileRow(profileId);
+    expect(
+      (await alex.request("DELETE", `/api/v1/memory/files/${profileId}?expectedVersion=${version}`)).status,
+    ).toBe(200);
+    const ev = await say(alex, novaDm, novaId, "and without a profile?");
+    expect(turnFiles(ev).map((f) => [f.scopeKind, f.path, f.role])).toEqual([
+      ["personal", "MEMORY.md", undefined],
+      ["agent", "MEMORY.md", undefined],
+    ]);
+  });
+});
