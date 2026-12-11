@@ -1504,3 +1504,83 @@ export async function disconnectOrg(
     "The organization's connection changed while disconnecting it. Try Disconnect again.",
   );
 }
+
+/** A bot's fixed-account row of a server in any status (a `pending` choice included; tenant RLS), optionally locked. */
+async function anyBotConnection(
+  tx: Tx,
+  agentId: string,
+  serverId: string,
+  lock = false,
+): Promise<BotConnectionRow | null> {
+  const q = tx
+    .select()
+    .from(connectorBotConnections)
+    .where(and(eq(connectorBotConnections.agentId, agentId), eq(connectorBotConnections.serverId, serverId)))
+    .limit(1);
+  const [row] = lock ? await q.for("update") : await q;
+  return row ?? null;
+}
+
+/**
+ * Disconnect of a bot's fixed account (07.26 D-30), mirroring `disconnectOrg`: the bundle and the confidential client's
+ * secret are read in one tenant transaction, the OAuth grant is revoked at the authorization server outside any
+ * transaction (RFC 7009, best effort: the refresh token, else the access token; a key has nothing to revoke), then the
+ * row and its sealed secret are deleted and `connector.bot_account_disconnected { agentId, serverId }` is audited in a
+ * second one. The second transaction locks the row and deletes only the version that was revoked: a reconnect or a
+ * refresh that committed while the revocation was in flight is read and revoked in turn; after `DISCONNECT_ATTEMPTS`
+ * changes in a row it answers 409 `bot_connection_changed` and deletes nothing. A `pending` choice is removed the same
+ * way (nothing to revoke). Null when the bot has no row for the server (nothing is sent then). The caller decides D-30.
+ */
+export async function disconnectBotConnection(
+  core: Core,
+  key: BotConnectionKey,
+): Promise<{ revoked: boolean } | null> {
+  const store = storeOf(key);
+  const sameVersion = (
+    a: Pick<BotConnectionRow, "id" | "secretId" | "updatedAt">,
+    b: Pick<BotConnectionRow, "id" | "secretId" | "updatedAt">,
+  ) => a.id === b.id && a.secretId === b.secretId && a.updatedAt === b.updatedAt;
+  for (let attempt = 0; attempt < DISCONNECT_ATTEMPTS; attempt++) {
+    const found = await core.db.withTenant(store.tenant, async (tx) => {
+      const row = await anyBotConnection(tx, key.agentId, key.serverId);
+      if (!row) return null;
+      const version = { id: row.id, secretId: row.secretId, updatedAt: row.updatedAt };
+      const bundle =
+        row.status === "pending" ? null : await openBundle(tx, core, store, { ...row, status: row.status });
+      if (bundle?.kind !== "oauth") return { version, revoke: null, clientSecret: undefined };
+      return {
+        version,
+        revoke: tokenBundleOf(bundle),
+        clientSecret: await clientSecretFor(tx, core, key.serverId, bundle.issuer, bundle.clientId),
+      };
+    });
+    if (!found) return null;
+    const revoked = found.revoke
+      ? await revokeToken(egressFor(core.env), found.revoke, found.clientSecret)
+      : false;
+    const done = await core.db.withTenant(store.tenant, async (tx) => {
+      const row = await anyBotConnection(tx, key.agentId, key.serverId, true);
+      if (!row) return null;
+      if (!sameVersion(row, found.version)) return "changed" as const;
+      await tx.delete(connectorBotConnections).where(eq(connectorBotConnections.id, row.id));
+      if (row.secretId) await core.secrets.remove(tx, row.secretId);
+      await core.audit.record(tx, {
+        action: "connector.bot_account_disconnected",
+        resourceType: "connector_bot_connection",
+        resourceId: row.id,
+        metadata: { agentId: key.agentId, serverId: key.serverId },
+      });
+      return { revoked };
+    });
+    if (done !== "changed") return done;
+    core.log.info(
+      { serverId: key.serverId, agentId: key.agentId, attempt },
+      "bot connection changed during Disconnect",
+    );
+  }
+  throw new HttpError(
+    409,
+    "bot_connection_changed",
+    "This bot's fixed account changed while disconnecting it. Try Disconnect again.",
+  );
+}

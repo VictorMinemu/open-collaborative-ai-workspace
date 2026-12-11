@@ -57,7 +57,7 @@ import {
 import { createBotCapabilitiesModule, loadCatalog } from "./modules/bot-capabilities";
 import { type BrowserModule, createBrowserModule } from "./modules/browser";
 import { createChatModule, createConversationAccess } from "./modules/chat";
-import { createConnectorsModule } from "./modules/connectors";
+import { createConnectorsModule, onBotDeleted } from "./modules/connectors";
 import { createDeviceModule, type DeviceHub } from "./modules/device";
 import { createDictationModule } from "./modules/dictation";
 import { createDigestModule } from "./modules/digest";
@@ -486,8 +486,14 @@ export async function buildApp(
     createDictationModule(core, { gateway: modelGateway }), // 07.13.1.1.5: dictation settings, language, transcription
     hr.module, // Phase 07.19: HR (built above)
     createAiChatModule(core, { gateway: modelGateway, storage: artifactModule.storage }), // Phase 5: direct AI chat (AICHAT-02/03/07/08)
-    // B2; 07.2: a bot deletion closes its pending approvals; 07.8-11: and purges its sandbox; 07.8-28: its sessions
-    createAgentModule(core, { approvals: approvals.service, sandbox: sandbox.service, browser }),
+    // B2; 07.2: a bot deletion closes its pending approvals; 07.8-11: and purges its sandbox; 07.8-28: its sessions;
+    // 07.26-30 (D-45): and its fixed connector accounts with their secrets
+    createAgentModule(core, {
+      approvals: approvals.service,
+      sandbox: sandbox.service,
+      browser,
+      connectors: { onBotDeleted: (tx, id) => onBotDeleted(core, tx, id) },
+    }),
     // Phase 3.1: capabilities, bot policy, governance; 07.2-11: notes on files; 07.8-11: the Sandbox and Browser rows
     createBotCapabilitiesModule(core, { memory, sandbox: sandbox.service }),
     createMcpModule(core), // Phase 3.1: MCP server registry (D-13)

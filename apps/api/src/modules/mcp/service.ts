@@ -31,6 +31,7 @@ import {
 import {
   agents,
   botToolGrants,
+  connectorBotConnections,
   connectorOAuthClients,
   connectorOrgConnections,
   mcpServers,
@@ -527,9 +528,38 @@ function connectionsExist(count: number, what: string): HttpError {
 }
 
 /**
+ * Deletes every bot's fixed account of a server and its sealed credential (07.26 D-45), in the caller's transaction:
+ * the rows through `app.clear_connector_bot_connections(serverId, null)` (the caller's organization only), each
+ * returned secret removed with them, one `connector.bot_account_disconnected { agentId, serverId }` per account. Tokens
+ * are destroyed locally, never revoked (no egress inside a transaction; mcp does not depend on the connectors module).
+ */
+async function clearBotConnections(core: Core, tx: Tx, serverId: string): Promise<void> {
+  const bots = await tx
+    .select({ id: connectorBotConnections.id, agentId: connectorBotConnections.agentId })
+    .from(connectorBotConnections)
+    .where(eq(connectorBotConnections.serverId, serverId))
+    .for("update");
+  const res = await tx.execute(
+    sql`select secret_id from app.clear_connector_bot_connections(${serverId}::uuid, null::uuid)`,
+  );
+  for (const r of res.rows as Array<{ secret_id: string | null }>) {
+    if (r.secret_id) await core.secrets.remove(tx, r.secret_id);
+  }
+  for (const bot of bots) {
+    await core.audit.record(tx, {
+      action: "connector.bot_account_disconnected",
+      resourceType: "connector_bot_connection",
+      resourceId: bot.id,
+      metadata: { agentId: bot.agentId, serverId },
+    });
+  }
+}
+
+/**
  * Deletes every member connection of a server and its sealed credential, in the caller's transaction, and audits the
- * count. Tokens are destroyed locally; nothing is revoked at the provider (mcp does not depend on the connectors
- * module; a member's own disconnect revokes there).
+ * count; then every bot's fixed account of the server and its secret (07.26 D-45, `clearBotConnections`). Tokens are
+ * destroyed locally; nothing is revoked at the provider (mcp does not depend on the connectors module; a member's own
+ * disconnect revokes there).
  */
 async function clearConnections(core: Core, tx: Tx, serverId: string, reason: ClearReason): Promise<number> {
   // Every member's row, past the owner-only policy, through the `mcp.manage` path (WINDOWS #186): the function deletes
@@ -545,6 +575,7 @@ async function clearConnections(core: Core, tx: Tx, serverId: string, reason: Cl
       metadata: { serverId, count: removed.length, reason },
     });
   }
+  await clearBotConnections(core, tx, serverId);
   return removed.length;
 }
 
@@ -1075,7 +1106,9 @@ export async function updateMcpServer(
     .set({ ...patch, updatedAt: new Date().toISOString() })
     .where(eq(mcpServers.id, id));
   for (const secretId of orphaned) await core.secrets.remove(tx, secretId);
-  if (connectionCount > 0) await clearConnections(core, tx, id, reason);
+  // Every credential change of a per-member server clears its members (confirmed above) and its bots' fixed accounts
+  // (07.26 D-45: no confirmation, a bot's account is re-set on the sheet), whatever the member count.
+  if (isPerMemberMode(from) && credentialChange) await clearConnections(core, tx, id, reason);
   if (orgMethod !== null) await clearOrgConnection(core, tx, id, reason);
 
   await core.audit.record(tx, {
