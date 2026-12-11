@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import type { FileRootKey } from "./file-refs";
 
 /**
  * Feature detection of the Electron desktop shell (`window.ocwDesktop`, exposed by its preload). Mirrors
@@ -57,10 +58,24 @@ export interface OcwDesktopApi {
    * opens a popup).
    */
   openChatWindow?(conversationId: string): Promise<DesktopOpenChatWindowResult>;
+  /**
+   * 07.25 (D-48): opens a file of an agent's Files view in its own window, or focuses the one already open. Only the
+   * agent id, the root and the root-relative ref cross; the main process validates them and builds the same-origin
+   * `/agent/<agentId>/files/<root>/<ref…>?window=1` URL. Optional: desktop builds before 07.25 lack it (the web then
+   * opens a popup).
+   */
+  openFileWindow?(target: {
+    agentId: string;
+    root: FileRootKey;
+    ref: string;
+  }): Promise<DesktopOpenFileWindowResult>;
 }
 
 /** Mirrors apps/desktop/src/shared/ipc.ts `OpenChatWindowResult`. */
 export type DesktopOpenChatWindowResult = { ok: true; focused: boolean } | { ok: false; reason: "no_server" };
+
+/** Mirrors apps/desktop/src/shared/ipc.ts `OpenFileWindowResult` (the chat result's shape). */
+export type DesktopOpenFileWindowResult = { ok: true; focused: boolean } | { ok: false; reason: "no_server" };
 
 declare global {
   interface Window {

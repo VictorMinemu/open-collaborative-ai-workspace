@@ -1,4 +1,12 @@
 import { Id } from "@ocw/contracts";
+import {
+  FILE_ROOT_KEYS,
+  type FileRootKey,
+  fileInPath,
+  isFolderRef,
+  isValidFileRef,
+  locatorKey,
+} from "./file-refs";
 
 /**
  * The right dock's pure rules (07.23 D-06, UI-SPEC § 7.1-7.5). One dock in the app shell holds one typed item at a time;
@@ -8,11 +16,14 @@ import { Id } from "@ocw/contracts";
  */
 
 /**
- * What the dock holds. Group 1 (07.23): a personal agent's chat. Reserved kinds, not rendered yet: `file` (group 3, a
- * file preview) and `work_session` (group K, a Work Zone session). `dock-content.tsx` switches over `kind` exhaustively,
- * so adding a kind here fails the type check until the dock renders it.
+ * What the dock holds. Group 1 (07.23): a personal agent's chat. Group 3 (07.25 D-24): a file of an agent's Files view
+ * (`root` + a root-relative `ref`, never a host path; a file, never a folder). Reserved, not rendered yet:
+ * `work_session` (group K, a Work Zone session). `dock-content.tsx` switches over `kind` exhaustively, so adding a kind
+ * here fails the type check until the dock renders it.
  */
-export type DockItem = { kind: "agent_chat"; conversationId: string; agentId: string };
+export type DockItem =
+  | { kind: "agent_chat"; conversationId: string; agentId: string }
+  | { kind: "file"; root: FileRootKey; ref: string; agentId: string };
 
 export type DockItemKind = DockItem["kind"];
 
@@ -86,13 +97,26 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
 
 const isId = (v: unknown): v is string => Id.safeParse(v).success;
 
-/** A stored item, rebuilt from its known fields only; anything else (unknown kind, bad ids) is null. */
+const isRootKey = (v: unknown): v is FileRootKey => FILE_ROOT_KEYS.includes(v as FileRootKey);
+
+/**
+ * A stored item, rebuilt from its known fields only; anything else (unknown kind, bad ids, a file ref that is not a
+ * well-formed root-relative file reference, T-0725-11-T) is null.
+ */
 export function parseDockItem(raw: unknown): DockItem | null {
   if (!isRecord(raw)) return null;
   switch (raw.kind) {
     case "agent_chat":
       return isId(raw.conversationId) && isId(raw.agentId)
         ? { kind: "agent_chat", conversationId: raw.conversationId, agentId: raw.agentId }
+        : null;
+    case "file":
+      return isId(raw.agentId) &&
+        isRootKey(raw.root) &&
+        typeof raw.ref === "string" &&
+        isValidFileRef(raw.root, raw.ref) &&
+        !isFolderRef(raw.ref)
+        ? { kind: "file", root: raw.root, ref: raw.ref, agentId: raw.agentId }
         : null;
     default:
       return null;
@@ -131,14 +155,18 @@ export function agentChatInPath(pathname: string): string | null {
 }
 
 /**
- * The same-chat rule (§ 7.1, U-2): the main view already shows the dock's chat (the Agent section with that chat open),
- * so the dock is not rendered and no screen shows one chat twice.
+ * The same-item rule (§ 7.1, U-2; 07.25 R4): the main view already shows the dock's item (the Agent section with that
+ * chat open, or the Files page with that file open), so the dock is not rendered and no screen shows it twice.
  */
 export function dockShownInMain(pathname: string, item: DockItem | null): boolean {
   if (!item) return false;
   switch (item.kind) {
     case "agent_chat":
       return agentChatInPath(pathname) === item.conversationId.toLowerCase();
+    case "file": {
+      const shown = fileInPath(pathname);
+      return shown !== null && locatorKey(shown) === locatorKey(item);
+    }
   }
 }
 

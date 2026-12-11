@@ -62,9 +62,12 @@ export function DockContent({ item, children }: { item: DockItem; children: (vie
   switch (item.kind) {
     case "agent_chat":
       return <AgentChatDock item={item}>{children}</AgentChatDock>;
+    case "file":
+      // 07.25-11 interim: the kind is real (validated in `right-dock.ts`); plan 32 replaces this with `FileDock`.
+      return children(interimFileDock);
     default: {
-      // `file` (group 3) and `work_session` (group K) are reserved; a new kind must render before it type-checks.
-      const unhandled: never = item.kind;
+      // `work_session` (group K) is reserved; a new kind must render before it type-checks.
+      const unhandled: never = item;
       return unhandled;
     }
   }
@@ -266,14 +269,44 @@ function AgentChatDock({
   return children({ title, accent, soft, glyph, unread: row?.unread === true, header, body });
 }
 
+/**
+ * A pinned file until the file viewer lands in the dock (07.25 plan 32): only Close in the header, and the § 3.3.2
+ * unavailable body with Close, which clears the item.
+ */
+const interimFileDock: DockView = {
+  title: "",
+  accent: null,
+  soft: null,
+  glyph: "📄",
+  unread: false,
+  header: (chrome) => (
+    <div className="flex h-12 shrink-0 items-center justify-end gap-1 px-2" data-testid="dock-header">
+      <button
+        ref={chrome.closeRef}
+        type="button"
+        aria-label="Close pinned file"
+        title="Close pinned file"
+        data-testid="dock-close"
+        className={iconButton}
+        onClick={chrome.onClose}
+      >
+        <X />
+      </button>
+    </div>
+  ),
+  body: (chrome) => (
+    <DockUnavailable onClose={chrome.onUnpin}>This file isn't available anymore.</DockUnavailable>
+  ),
+};
+
 /** The dock's chat is gone or no longer the person's (§ 7.3): one sentence and Close, which clears the item. */
-function DockUnavailable({ onClose }: { onClose: () => void }) {
+function DockUnavailable({ onClose, children }: { onClose: () => void; children?: ReactNode }) {
   return (
     <div
       className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center"
       data-testid="dock-unavailable"
     >
-      <p className="text-[13px] text-muted-foreground">This chat isn't available anymore.</p>
+      <p className="text-[13px] text-muted-foreground">{children ?? "This chat isn't available anymore."}</p>
       <Button
         variant="outline"
         size="sm"

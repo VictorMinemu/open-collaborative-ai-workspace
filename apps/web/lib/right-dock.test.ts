@@ -21,6 +21,7 @@ import {
 const CHAT = "01a11635-d6e7-7c87-9f17-0000000000c1";
 const BOT = "01a11635-d6e7-7c87-9f17-0000000000b1";
 const ITEM = { kind: "agent_chat", conversationId: CHAT, agentId: BOT } as const;
+const FILE_ITEM = { kind: "file", root: "sandbox", ref: "reports/q3.md", agentId: BOT } as const;
 
 describe("parseDockPrefs (persisted values are untrusted)", () => {
   it("falls back to the default without a value", () => {
@@ -75,6 +76,43 @@ describe("parseDockPrefs (persisted values are untrusted)", () => {
   it("never keeps an automatic collapse without a collapse", () => {
     expect(parseDockPrefs({ item: ITEM, collapsed: false, autoCollapsed: true }, 1440).autoCollapsed).toBe(
       false,
+    );
+  });
+});
+
+/** 07.25-11 Task 3 (D-24, R4; T-0725-11-T): the `file` item, validated on read like the chat item. */
+describe("parseDockItem (file)", () => {
+  it("keeps a well-formed file item of every root", () => {
+    expect(parseDockItem(FILE_ITEM)).toEqual(FILE_ITEM);
+    const ID = "01a11635-d6e7-7c87-9f17-0000000000f1";
+    const SCOPE = "01a11635-d6e7-7c87-9f17-0000000000a1";
+    for (const [root, ref] of [
+      ["attachment", ID],
+      ["saved", ID],
+      ["memory", `${SCOPE}/notes/a.md`],
+    ] as const) {
+      const item = { kind: "file", root, ref, agentId: BOT } as const;
+      expect(parseDockItem(item)).toEqual(item);
+    }
+    expect(parseDockPrefs({ item: FILE_ITEM, width: 480 }, 1440).item).toEqual(FILE_ITEM);
+  });
+
+  it("refuses an unknown root, a foreign agent id and a ref that is not root-relative", () => {
+    expect(parseDockItem({ ...FILE_ITEM, root: "secrets" })).toBeNull();
+    expect(parseDockItem({ ...FILE_ITEM, root: "uploads" })).toBeNull();
+    expect(parseDockItem({ ...FILE_ITEM, agentId: "nova" })).toBeNull();
+    expect(parseDockItem({ ...FILE_ITEM, agentId: undefined })).toBeNull();
+    expect(parseDockItem({ ...FILE_ITEM, ref: "../x" })).toBeNull();
+    expect(parseDockItem({ ...FILE_ITEM, ref: "/abs" })).toBeNull();
+    expect(parseDockItem({ ...FILE_ITEM, ref: "a".repeat(1025) })).toBeNull();
+    expect(parseDockItem({ ...FILE_ITEM, ref: 42 })).toBeNull();
+    expect(parseDockItem({ ...FILE_ITEM, ref: "reports/" })).toBeNull();
+    expect(parseDockItem({ ...FILE_ITEM, root: "attachment", ref: "reports/q3.md" })).toBeNull();
+  });
+
+  it("rebuilds a file item from its four known fields only", () => {
+    expect(parseDockItem({ ...FILE_ITEM, url: "https://evil.example", conversationId: CHAT })).toEqual(
+      FILE_ITEM,
     );
   });
 });
@@ -149,6 +187,24 @@ describe("dockShownInMain (same-chat rule, U-2)", () => {
     expect(dockShownInMain("/chat", ITEM)).toBe(false);
     expect(dockShownInMain(`/chat/dm/${CHAT}`, ITEM)).toBe(false);
     expect(dockShownInMain(`/agent/${BOT}/c/${CHAT}`, null)).toBe(false);
+  });
+});
+
+describe("dockShownInMain (same-file rule, R4)", () => {
+  it("is true while the Files page shows the dock's file", () => {
+    expect(dockShownInMain(`/agent/${BOT}/files/sandbox/reports/q3.md`, FILE_ITEM)).toBe(true);
+    expect(dockShownInMain(`/agent/${BOT.toUpperCase()}/files/sandbox/reports/q3.md`, FILE_ITEM)).toBe(true);
+  });
+
+  it("is false for another path, another bot or another root", () => {
+    const otherBot = "01a11635-d6e7-7c87-9f17-0000000000b2";
+    expect(dockShownInMain(`/agent/${BOT}/files/sandbox/reports/q4.md`, FILE_ITEM)).toBe(false);
+    expect(dockShownInMain(`/agent/${otherBot}/files/sandbox/reports/q3.md`, FILE_ITEM)).toBe(false);
+    expect(dockShownInMain(`/agent/${BOT}/files/saved/reports/q3.md`, FILE_ITEM)).toBe(false);
+    expect(dockShownInMain(`/agent/${BOT}/files/sandbox/reports/`, FILE_ITEM)).toBe(false);
+    expect(dockShownInMain(`/agent/${BOT}/files`, FILE_ITEM)).toBe(false);
+    expect(dockShownInMain(`/agent/${BOT}/c/${CHAT}`, FILE_ITEM)).toBe(false);
+    expect(dockShownInMain(`/agent/${BOT}/files/sandbox/reports/q3.md`, ITEM)).toBe(false);
   });
 });
 
