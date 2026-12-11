@@ -4,6 +4,7 @@ import type { KeyboardEvent } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { expandOrDownHotkey, type TreeOpenVia } from "@/components/common/tree-row";
+import { MemoryRowTrailing, MemoryTree, memoryRowLabel } from "@/components/memory/memory-tree";
 import type { FileAction } from "@/lib/file-actions";
 import {
   buildFilesTree,
@@ -13,6 +14,7 @@ import {
   filesLevel,
   type UploadsSearchAnswer,
 } from "@/lib/files-tree";
+import { buildMemoryTree } from "@/lib/memory-tree";
 import { FilesLevelList } from "./files-level-list";
 import { FilesSearch } from "./files-search";
 import { FilesTree, filesTreeConfig, useFilesTreeKeys } from "./files-tree";
@@ -418,6 +420,107 @@ describe("FilesTree markup", () => {
     const sentence = status.match(/<span class="([^"]*)">[^<]+<\/span>/u)?.[1] ?? "";
     expect(sentence).toContain("min-w-0");
     expect(sentence).not.toContain("truncate");
+  });
+});
+
+describe("Imported badge (07.26 D-17; UI-SPEC § 5.1)", () => {
+  const flaggedInput = (expanded: string[]): FilesTreeInput => {
+    const base = makeInput(expanded);
+    return {
+      ...base,
+      memory: {
+        status: "ready",
+        scopes: [PERSONAL],
+        files: {
+          [PERSONAL.id]: [
+            { ...memFile(PERSONAL.id, "notes.md", 510), outsideContent: true },
+            memFile(PERSONAL.id, "plan.md", 511),
+          ],
+        },
+      },
+    };
+  };
+  const expanded = ["root:memory", `memory:${PERSONAL.id}/`];
+  const rowOf = (html: string, ref: string) => {
+    const start = html.indexOf(`data-ref="${ref}"`);
+    expect(start).toBeGreaterThan(-1);
+    const open = html.lastIndexOf("<div", start);
+    const end = html.indexOf('data-testid="files-tree-row"', start);
+    return html.slice(open, end < 0 ? undefined : end);
+  };
+
+  it("Imported badge (warning tone) on flagged files, aria-hidden, the row's label gains ', imported'", () => {
+    const m = buildFilesTree(flaggedInput(expanded));
+    const html = renderToStaticMarkup(
+      <FilesTree
+        model={m}
+        agentName="Nova"
+        expanded={expanded}
+        onExpandedChange={noop}
+        selectedId={null}
+        onOpen={noop}
+        rowAction={() => null}
+        onRowAction={noop}
+        onAnnounce={noop}
+        stacked={false}
+      />,
+    );
+    const flagged = rowOf(html, `${PERSONAL.id}/notes.md`);
+    expect(flagged).toContain('aria-label="notes.md, imported"');
+    expect(flagged).toMatch(
+      /<span[^>]*aria-hidden="true"[^>]*data-testid="file-imported"[^>]*>Imported<\/span>/u,
+    );
+    expect(flagged).toContain("bg-amber-100");
+    const plain = rowOf(html, `${PERSONAL.id}/plan.md`);
+    expect(plain).toContain('aria-label="plan.md"');
+    expect(plain).not.toContain("file-imported");
+    expect(html.match(/data-testid="file-imported"/gu)).toHaveLength(1);
+  });
+
+  it("the FilesSearch option of the flagged file shows the same badge after its folder; others none", () => {
+    const m = buildFilesTree(flaggedInput([]));
+    const html = renderToStaticMarkup(
+      <FilesSearch model={m} onUploadsQuery={noop} onOpen={noop} onEscape={noop} defaultQuery=".md" />,
+    );
+    const options = html.split('data-testid="files-search-option"').slice(1);
+    const notes = options.find((o) => o.includes(`${PERSONAL.id}/notes.md`)) ?? "";
+    const plan = options.find((o) => o.includes(`${PERSONAL.id}/plan.md`)) ?? "";
+    expect(notes).toMatch(
+      /Personal<\/span><span[^>]*aria-hidden="true"[^>]*data-testid="file-imported"[^>]*>Imported</u,
+    );
+    expect(notes).toContain("bg-amber-100");
+    expect(plan).not.toContain("file-imported");
+    expect(html.match(/data-testid="file-imported"/gu)).toHaveLength(1);
+  });
+
+  it("the /memory tree shows the same badge on the flagged file row only", () => {
+    // A static render never expands the memory tree (its rows rebuild in an effect), so its row pieces are rendered.
+    const files = [
+      { ...memFile(PERSONAL.id, "notes.md", 510), outsideContent: true },
+      memFile(PERSONAL.id, "plan.md", 511),
+    ];
+    const [scopeNode] = buildMemoryTree([PERSONAL], new Map([[PERSONAL.id, files]]));
+    const [notes, plan] = scopeNode?.children ?? [];
+    if (!scopeNode || !notes || !plan) throw new Error("no memory nodes");
+    expect(memoryRowLabel(notes)).toBe("notes.md, imported");
+    expect(memoryRowLabel(plan)).toBe("plan.md");
+    const badge = renderToStaticMarkup(<MemoryRowTrailing node={notes} />);
+    expect(badge).toMatch(
+      /^<span[^>]*aria-hidden="true"[^>]*data-testid="file-imported"[^>]*>Imported<\/span>$/u,
+    );
+    expect(badge).toContain("bg-amber-100");
+    expect(renderToStaticMarkup(<MemoryRowTrailing node={plan} />)).toBe("");
+    expect(renderToStaticMarkup(<MemoryRowTrailing node={scopeNode} />)).toContain(">Private<");
+    // The tree itself names its rows with the same label.
+    const html = renderToStaticMarkup(
+      <MemoryTree
+        scopes={[PERSONAL]}
+        filesByScope={new Map([[PERSONAL.id, files]])}
+        selected={null}
+        onOpen={noop}
+      />,
+    );
+    expect(html).toContain('aria-label="You and Personal, private memory"');
   });
 });
 

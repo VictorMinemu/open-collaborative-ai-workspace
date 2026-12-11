@@ -33,6 +33,20 @@ export interface MemoryNode {
   fileCount?: number;
 }
 
+/** The Imported badge every name surface shows (07.26 D-17; UI-SPEC § 5.1). */
+export interface ImportedBadge {
+  text: "Imported";
+  tone: "warning";
+}
+
+/**
+ * The Imported badge of a memory file the server flagged as content from another assistant, else null. Labels only:
+ * the API decides taint and loading from `outside_content` on its own.
+ */
+export function importedBadgeOf(file?: MemoryFileMeta): ImportedBadge | null {
+  return file?.outsideContent === true ? { text: "Imported", tone: "warning" } : null;
+}
+
 const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
 const byName = (a: MemoryNode, b: MemoryNode) => collator.compare(a.name, b.name);
 

@@ -3,6 +3,7 @@
 import {
   AppWindow,
   ArrowUpRight,
+  BadgeCheck,
   Copy,
   Download,
   FolderInput,
@@ -42,6 +43,7 @@ import {
 } from "@/lib/file-actions";
 import { memoryRefParts } from "@/lib/file-mutations";
 import { DeleteFileDialog } from "./delete-file-dialog";
+import { MarkReviewedDialog } from "./mark-reviewed-dialog";
 import { MoveFileDialog } from "./move-file-dialog";
 import { RenameFileDialog } from "./rename-file-dialog";
 import { SaveToMemoryDialog } from "./save-to-memory-dialog";
@@ -70,6 +72,7 @@ export const FILE_ACTION_GROUPS: Readonly<Record<FileActionId, FileActionGroup>>
   memory: "share",
   send: "share",
   "copy-path": "share",
+  review: "change",
   rename: "change",
   move: "change",
   delete: "change",
@@ -89,6 +92,7 @@ const ITEMS: Readonly<Record<FileActionId, { label: string; icon: ComponentType 
   memory: { label: "Save to memory…", icon: NotebookPen },
   send: { label: "Send to a chat…", icon: Send },
   "copy-path": { label: "Copy path", icon: Copy },
+  review: { label: "Mark as reviewed", icon: BadgeCheck },
   rename: { label: "Rename…", icon: Pencil },
   move: { label: "Move…", icon: FolderInput },
   delete: { label: "Delete…", icon: Trash2 },
@@ -286,6 +290,17 @@ export function FileActionDialogs({
           scopeLabel={runner.scopeLabel ?? undefined}
           agentName={item.agent?.name}
           onConfirm={runner.remove}
+          onOpenChange={onOpenChange}
+          returnFocus={focus}
+        />
+      );
+    case "review":
+      return (
+        <MarkReviewedDialog
+          open
+          name={item.name}
+          agentName={item.agent?.name}
+          onConfirm={runner.markReviewed}
           onOpenChange={onOpenChange}
           returnFocus={focus}
         />

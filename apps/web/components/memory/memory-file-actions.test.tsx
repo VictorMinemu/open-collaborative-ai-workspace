@@ -88,6 +88,7 @@ function fakeRunner(): FileActionRunner {
     remove: vi.fn(async () => {}),
     saveToMemory: vi.fn(async () => {}),
     sendTo: vi.fn(async () => {}),
+    markReviewed: vi.fn(async () => {}),
     validateName: vi.fn(() => null),
     dialog: null,
     closeDialog: vi.fn(),

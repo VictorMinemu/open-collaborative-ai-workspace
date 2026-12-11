@@ -17,7 +17,7 @@ import { agentKeys } from "./agent-queries";
 import type { FileViewerKind } from "./file-actions";
 import { fileKeys } from "./file-query-keys";
 import type { FileLocator, FileRootKey } from "./file-refs";
-import { type FileSeed, type FileSourceState, useFileSource } from "./file-sources";
+import { type FileSeed, type FileSourceState, memoryItemOf, useFileSource } from "./file-sources";
 import { fetchLinkedBytes, linkFreshFor, onSavedFrame, SandboxTextContent } from "./files-queries";
 import { memoryKeys } from "./memory-queries";
 import { sandboxKeys } from "./sandbox-queries";
@@ -261,6 +261,72 @@ function sourceOf(locator: FileLocator | null, seed?: FileSeed, qc: QueryClient 
   if (!out) throw new Error("the harness did not render");
   return out;
 }
+
+describe("memoryItemOf (07.26 D-17; UI-SPEC § 5.1, R11)", () => {
+  const AGENT = { id: NOVA, name: "Nova", personal: true, enabled: true };
+  const locator: FileLocator = { root: "memory", agentId: NOVA, ref: `${SCOPE}/notes/a.md` };
+  const itemOf = (file: MemoryFile) =>
+    memoryItemOf({ locator, path: file.path, memoryFile: file, scopeLabel: "Personal", agent: AGENT });
+
+  it("memory items carry outsideContent from the server's answer only", () => {
+    expect(itemOf(memoryFile({ outsideContent: true })).outsideContent).toBe(true);
+    expect(itemOf(memoryFile({ outsideContent: false })).outsideContent).toBe(false);
+    expect(itemOf(memoryFile()).outsideContent).toBe(false);
+  });
+
+  it("the other fields equal today's memory item", () => {
+    expect(itemOf(memoryFile())).toEqual({
+      locator,
+      name: "a.md",
+      size: 12,
+      contentType: "text/markdown",
+      viewerKind: "markdown",
+      version: 3,
+      location: ["Memory", "Personal", "notes"],
+      editable: true,
+      canChange: true,
+      readOnly: false,
+      rootFile: false,
+      agent: AGENT,
+      outsideContent: false,
+    });
+    expect(itemOf(memoryFile({ viewerCan: ["read"] }))).toMatchObject({
+      editable: false,
+      canChange: false,
+      readOnly: true,
+    });
+    expect(
+      memoryItemOf({
+        locator,
+        path: "MEMORY.md",
+        memoryFile: memoryFile({ path: "MEMORY.md" }),
+        agent: null,
+      }),
+    ).toMatchObject({ rootFile: true, location: ["Memory"], agent: null });
+    expect(itemOf(memoryFile({ bytes: 262_145 })).editable).toBe(false);
+  });
+
+  it("useFileSource's memory item is memoryItemOf's", () => {
+    const qc = client();
+    const file = memoryFile({ outsideContent: true });
+    qc.setQueryData(memoryKeys.file(SCOPE, file.path), file);
+    qc.setQueryData(memoryKeys.scopes, {
+      scopes: [
+        {
+          id: SCOPE,
+          kind: "personal",
+          label: "Personal",
+          agentId: NOVA,
+          unitId: null,
+          unitKind: null,
+          viewerCan: file.viewerCan,
+        },
+      ],
+    });
+    const state = sourceOf(locator, undefined, qc);
+    expect(state.source?.item.outsideContent).toBe(true);
+  });
+});
 
 describe("useFileSource", () => {
   it("an attachment reads bytes through /attachments/:id/link with credentials omit", async () => {

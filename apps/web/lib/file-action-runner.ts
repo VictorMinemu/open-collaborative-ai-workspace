@@ -22,6 +22,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useRef, useState } from "react";
 import { toast as sonner } from "sonner";
 import { OFFLINE } from "@/components/files/dialog-shared";
+import { REVIEW_FAILED } from "@/components/files/mark-reviewed-dialog";
 import { fileNameError } from "@/components/files/rename-file-dialog";
 import { memoryTargetError } from "@/components/files/save-to-memory-dialog";
 import type { SendTarget } from "@/components/files/send-to-chat-dialog";
@@ -69,7 +70,7 @@ import { sandboxKeys, useDeleteSandboxPath } from "./sandbox-queries";
  */
 
 /** The menu items that open a dialog. */
-export type FileDialogKind = "memory" | "send" | "rename" | "move" | "delete";
+export type FileDialogKind = "memory" | "send" | "rename" | "move" | "delete" | "review";
 
 export interface FileDialogState {
   kind: FileDialogKind;
@@ -81,6 +82,7 @@ const DIALOG_IDS: ReadonlySet<FileActionId> = new Set<FileDialogKind>([
   "rename",
   "move",
   "delete",
+  "review",
 ]);
 
 export interface RunnerToast {
@@ -106,6 +108,8 @@ export interface FileOps {
     path: string;
     expectedVersion: number;
   }): Promise<unknown>;
+  /** 07.26 D-17: clears the file's imported flag (`POST /memory/files/:id/reviewed`, owner only, audited). */
+  markMemoryReviewed(fileId: string): Promise<unknown>;
   ensurePersonalScope(agentId: string): Promise<{ id: string }>;
   createMemoryFile(v: { scopeId: string; path: string; content: string }): Promise<unknown>;
   readText(item: FileItem): Promise<string>;
@@ -147,6 +151,8 @@ export interface FileActionRunnerActions {
   rename(name: string): Promise<void>;
   move(folder: string): Promise<void>;
   remove(): Promise<void>;
+  /** Mark as reviewed, after its confirm dialog (07.26 D-17, U-11). */
+  markReviewed(): Promise<void>;
   saveToMemory(target: { folder: string; name: string }): Promise<void>;
   sendTo(target: SendTarget): Promise<void>;
   validateName(name: string): string | null;
@@ -420,6 +426,21 @@ export function createFileActionRunner(deps: FileActionRunnerDeps): FileActionRu
       }
     },
 
+    async markReviewed() {
+      try {
+        if (root !== "memory") throw new Error(REVIEW_FAILED);
+        const { file } = await memoryTarget();
+        await ops.markMemoryReviewed(file.id);
+      } catch (err) {
+        if (isApiError(err) && err.isNetwork) throw new Error(OFFLINE);
+        if (isApiError(err) && (err.status === 404 || err.code === "file_not_found")) {
+          throw new Error(FILE_SENTENCES.file_not_found);
+        }
+        throw new Error(REVIEW_FAILED);
+      }
+      toast.success("Marked as reviewed");
+    },
+
     async saveToMemory({ folder, name }) {
       const agentId = await ownAgent();
       if (!agentId) throw new Error(FILE_REASONS.saveNoAgent);
@@ -527,6 +548,19 @@ async function cachedOrFetched<T>(
     queryFn: ({ signal }) => api.get(path, { schema, signal }),
     staleTime: 30_000,
   });
+}
+
+/**
+ * Clears a memory file's imported flag (07.26 D-17): `POST /api/v1/memory/files/:id/reviewed` answers the file, then
+ * the scope's list and the file refresh (badge and strip leave once the new answer arrives, after the dialog closed).
+ */
+export async function markMemoryFileReviewed(qc: QueryClient, fileId: string): Promise<MemoryFile> {
+  const file = await api.post(`/api/v1/memory/files/${encodeURIComponent(fileId)}/reviewed`, {
+    schema: MemoryFile,
+  });
+  void qc.invalidateQueries({ queryKey: memoryKeys.files(file.scopeId) });
+  void qc.invalidateQueries({ queryKey: memoryKeys.file(file.scopeId, file.path) });
+  return file;
 }
 
 /** Focuses the viewer's Ask field once it is on screen (the viewer may still be opening). */
@@ -724,6 +758,7 @@ export function useFileActionRunner(item: FileItem, ctx: FileHostContext): FileA
       },
       renameMemory: (v) => renameMemory.mutateAsync(v),
       deleteMemory: (v) => deleteMemory.mutateAsync(v),
+      markMemoryReviewed: (fileId) => markMemoryFileReviewed(qc, fileId),
       ensurePersonalScope: (id) => ensureScope.mutateAsync({ kind: "personal", agentId: id }),
       createMemoryFile: (v) => createMemory.mutateAsync(v),
       readText: readFileText,

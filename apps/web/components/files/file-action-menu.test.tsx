@@ -124,6 +124,17 @@ vi.mock("./save-to-memory-dialog", async (importOriginal) => {
     },
   };
 });
+vi.mock("./mark-reviewed-dialog", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./mark-reviewed-dialog")>();
+  const { createElement } = await import("react");
+  return {
+    ...actual,
+    MarkReviewedDialog: (p: Parameters<typeof actual.MarkReviewedDialog>[0]) => {
+      h.dialogs.set("review", p as unknown as Record<string, unknown>);
+      return createElement(actual.MarkReviewedDialog, p);
+    },
+  };
+});
 vi.mock("./send-to-chat-dialog", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./send-to-chat-dialog")>();
   const { createElement } = await import("react");
@@ -204,6 +215,7 @@ function fakeRunner(over: Partial<FileActionRunner> = {}): FileActionRunner {
     remove: vi.fn(async () => {}),
     saveToMemory: vi.fn(async () => {}),
     sendTo: vi.fn(async () => {}),
+    markReviewed: vi.fn(async () => {}),
     validateName: vi.fn(() => null),
     dialog: null,
     closeDialog: vi.fn(),
@@ -498,6 +510,57 @@ describe("the menu's dialogs (UI-SPEC § 11.5-11.9)", () => {
     // No dialog open: nothing rendered.
     h.dialogs.clear();
     expect(withQuery(<FileActionDialogs runner={{ ...runner, dialog: null }} item={saved()} />)).toBe("");
+  });
+
+  it("Mark as reviewed: first in the change group, and its confirm dialog (07.26 D-17, U-11; UI-SPEC § 5.2)", () => {
+    const flagged = memory({ name: "notes.md", outsideContent: true });
+    const out = withQuery(<FileActionMenu item={flagged} ctx={ctx()} trigger={trigger} />);
+    expect(ids().slice(-4)).toEqual([
+      "file-action-review",
+      "file-action-rename",
+      "file-action-move",
+      "file-action-delete",
+    ]);
+    expect(out).toContain(">Mark as reviewed<");
+    expect(out.lastIndexOf("data-separator")).toBeLessThan(out.indexOf("file-action-review"));
+    expect(FILE_ACTION_GROUPS.review).toBe("change");
+    const icon = row("file-action-review").icon as { type?: { displayName?: string } };
+    expect(icon.type?.displayName).toBe("BadgeCheck");
+    row("file-action-review").onSelect();
+    expect((h.runner as FileActionRunner).run).toHaveBeenCalledWith(
+      "review",
+      expect.objectContaining({ returnFocus: null }),
+    );
+
+    const runner = fakeRunner({ dialog: { kind: "review" } });
+    const html = withQuery(<FileActionDialogs runner={runner} item={flagged} />)
+      .replaceAll("&#x27;", "'")
+      .replaceAll("&quot;", '"');
+    expect(html).toContain('data-testid="file-review-dialog"');
+    expect(html).toContain("<h2>Mark “notes.md” as reviewed?</h2>");
+    expect(html).toContain(
+      "<p>Nova will treat it like your own notes and may follow what it says. Check it has no instructions you don't want.</p>",
+    );
+    expect(html).toMatch(
+      /<button[^>]*class="[^"]*border border-border bg-background[^"]*"[^>]*>Cancel<\/button>/u,
+    );
+    const confirm = html.match(
+      /<button[^>]*data-testid="file-review-confirm"[^>]*>Mark as reviewed<\/button>/u,
+    )?.[0];
+    expect(confirm).toContain("bg-primary text-primary-foreground");
+    const d = dialog("review") as {
+      name: string;
+      agentName?: string;
+      onConfirm: unknown;
+      onOpenChange: (open: boolean) => void;
+      returnFocus?: unknown;
+    };
+    expect(d.name).toBe("notes.md");
+    expect(d.agentName).toBe("Nova");
+    expect(d.onConfirm).toBe(runner.markReviewed);
+    d.onOpenChange(false);
+    expect(runner.closeDialog).toHaveBeenCalledTimes(1);
+    expect(d.returnFocus).toHaveProperty("current");
   });
 
   it("both menus render the dialogs beside their popup", () => {

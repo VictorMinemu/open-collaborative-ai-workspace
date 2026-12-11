@@ -7,6 +7,7 @@ import {
   type FileHostContext,
   type FileItem,
   fileActions,
+  viewerActionContext,
 } from "./file-actions";
 import { ROOT_FILE_NOTE } from "./memory-edit";
 
@@ -211,6 +212,80 @@ describe("fileActions › Sandbox and Memory (D-44: only Garage objects are copi
       if (a.id === "send") continue;
       expect(a).toEqual({ id: a.id, ...enabled });
     }
+  });
+});
+
+describe("fileActions › Mark as reviewed (07.26 D-17; UI-SPEC § 5.2, R11)", () => {
+  const change = (actions: readonly FileAction[]) =>
+    ids(actions).filter((id) => ["review", "rename", "move", "delete"].includes(id));
+
+  it("review is first in the change group only for an owner's flagged memory file", () => {
+    const flagged = fileActions(memory({ outsideContent: true }), ctx());
+    expect(change(flagged)).toEqual(["review", "rename", "move", "delete"]);
+    expect(ids(flagged).slice(-4)).toEqual(["review", "rename", "move", "delete"]);
+    expect(find(flagged, "review")).toEqual({ id: "review", ...enabled });
+
+    expect(find(fileActions(memory(), ctx()), "review")).toBeUndefined();
+    expect(find(fileActions(memory({ outsideContent: false }), ctx()), "review")).toBeUndefined();
+  });
+
+  it("a flagged file the viewer can only read: review disabled with You can read this memory but not change it.", () => {
+    const reader = memory({ outsideContent: true, canChange: false, readOnly: true, editable: false });
+    expect(find(fileActions(reader, ctx()), "review")).toEqual({
+      id: "review",
+      ...off("You can read this memory but not change it."),
+    });
+    expect(FILE_REASONS.reviewReadOnly).toBe("You can read this memory but not change it.");
+  });
+
+  it("the flagged root file can be reviewed (it is never renamed, moved or deleted)", () => {
+    const root = memory({
+      locator: { root: "memory", agentId: BOT, ref: `${SCOPE}/MEMORY.md` },
+      name: "MEMORY.md",
+      rootFile: true,
+      outsideContent: true,
+    });
+    const actions = fileActions(root, ctx());
+    expect(find(actions, "review")).toEqual({ id: "review", ...enabled });
+    expect(find(actions, "rename")).toEqual({ id: "rename", ...off(ROOT_FILE_NOTE) });
+  });
+
+  it("Saved, sandbox and attachment items never offer review, even when flagged", () => {
+    for (const item of [
+      saved({ outsideContent: true }),
+      sandbox({ outsideContent: true }),
+      attachment({ outsideContent: true }),
+    ]) {
+      expect(find(fileActions(item, ctx()), "review")).toBeUndefined();
+    }
+  });
+
+  it("a deleted flagged file: review disabled with the deleted reason", () => {
+    expect(find(fileActions(memory({ outsideContent: true, deleted: true }), ctx()), "review")).toEqual({
+      id: "review",
+      ...off("This file was deleted."),
+    });
+  });
+
+  it("viewerActionContext is the context of an act that reads only the item", () => {
+    expect(viewerActionContext("files")).toEqual({
+      host: "files",
+      inViewer: true,
+      dockShowsIt: true,
+      windows: false,
+      messageId: null,
+      memoryOn: true,
+      savedFull: false,
+      hasPersonalAgent: true,
+      openedFrom: null,
+    });
+    expect(viewerActionContext("dock").host).toBe("dock");
+    expect(
+      find(fileActions(memory({ outsideContent: true }), viewerActionContext("window")), "review"),
+    ).toEqual({
+      id: "review",
+      ...enabled,
+    });
   });
 });
 

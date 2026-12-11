@@ -268,6 +268,106 @@ describe("ProposeConnectorDialog: card mode (UI-SPEC § 6.4)", () => {
   });
 });
 
+describe("ProposeConnectorDialog: find mode (07.26-33, the import result's own search, C4)", () => {
+  const AGENT = "7a1e2b3c-4d5e-4f60-8a71-000000000401";
+  const findMode = (
+    over: Partial<Extract<ProposeDialogMode, { kind: "find" }>["candidate"]> = {},
+  ): ProposeDialogMode => ({
+    kind: "find",
+    agentId: AGENT,
+    serviceName: "Holded",
+    candidate: {
+      source: "registry",
+      name: "io.github.someone/holded",
+      description: null,
+      host: "mcp.holded.example",
+      url: "https://mcp.holded.example/mcp",
+      auth: "key",
+      checked: false,
+      registryName: "io.github.someone/holded",
+      registryVersion: "1.2.0",
+      ...over,
+    },
+  });
+
+  it("shows the same read-only summary as a card, never a URL field", () => {
+    const out = render(findMode());
+    expect(text(out)).toContain("Propose Holded to your admins");
+    const summary = text(out.slice(out.indexOf('data-testid="propose-summary"')));
+    expect(summary).toContain("io.github.someone/holded");
+    expect(summary).toContain("Not reviewed");
+    expect(summary).toContain("mcp.holded.example");
+    expect(summary).toContain("API key");
+    expect(out).not.toContain('data-testid="propose-url"');
+  });
+
+  it("Send posts the candidate's address and source to the proposals route as the person, for the agent", async () => {
+    vi.mocked(api.post).mockResolvedValueOnce(proposal);
+    const onSent = vi.fn();
+    const onOpenChange = vi.fn();
+    render(findMode(), { onSent, onOpenChange });
+    type("propose-note", " For invoices. ");
+    press("propose-send");
+    await vi.waitFor(() => expect(onSent).toHaveBeenCalledWith(proposal));
+    expect(api.post).toHaveBeenCalledWith(
+      "/api/v1/connector-proposals",
+      expect.objectContaining({
+        body: {
+          url: "https://mcp.holded.example/mcp",
+          source: "registry",
+          registryName: "io.github.someone/holded",
+          registryVersion: "1.2.0",
+          agentId: AGENT,
+          note: "For invoices.",
+        },
+      }),
+    );
+    expect(vi.mocked(toast.success)).toHaveBeenCalledWith("Proposal sent to your admins.");
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+
+    vi.mocked(api.post).mockResolvedValueOnce(proposal);
+    render(
+      findMode({
+        source: "directory",
+        directoryId: "holded",
+        registryName: undefined,
+        registryVersion: undefined,
+      }),
+    );
+    press("propose-send");
+    await vi.waitFor(() =>
+      expect(api.post).toHaveBeenLastCalledWith(
+        "/api/v1/connector-proposals",
+        expect.objectContaining({
+          body: {
+            url: "https://mcp.holded.example/mcp",
+            source: "directory",
+            directoryId: "holded",
+            agentId: AGENT,
+          },
+        }),
+      ),
+    );
+  });
+
+  it("already proposed or already available closes and lets the result say it, like a card", async () => {
+    vi.mocked(api.post).mockRejectedValueOnce(new ApiRequestError(409, "already_proposed", "x"));
+    const onOpenChange = vi.fn();
+    const onRefused = vi.fn();
+    render(findMode(), { onOpenChange }, { onRefused });
+    press("propose-send");
+    await vi.waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(onRefused).toHaveBeenCalledWith("already_proposed");
+  });
+
+  it("a candidate without an address sends nothing and says it couldn't send", async () => {
+    render(findMode({ url: null }));
+    press("propose-send");
+    await vi.waitFor(() => expect(lastRefusal()).toMatchObject({ code: "error" }));
+    expect(api.post).not.toHaveBeenCalled();
+  });
+});
+
 describe("ProposeConnectorDialog: URL mode (UI-SPEC § 7.1)", () => {
   it("shows the address field with its hint, 16 px below 1024", () => {
     const out = render({ kind: "url" });
