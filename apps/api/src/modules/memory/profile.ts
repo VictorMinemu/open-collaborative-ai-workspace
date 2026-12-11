@@ -323,6 +323,9 @@ export function registerProfile(deps: {
         });
         const live = await liveProfile(tx, scope.id);
         const content = renderProfileMarkdown(input.sections);
+        // D-06, D-07: a secret in the text does not stop the card (the person removes it with Edit); its block
+        // findings (masked by the detector) make the card `blocked`, and Save refuses it until then.
+        const findings = detectSensitive(content).findings.filter((f) => f.severity === "block");
         const [proposal] = await tx
           .insert(memoryProposals)
           .values({
@@ -334,7 +337,7 @@ export function registerProfile(deps: {
             baseVersion: live?.version ?? null,
             content,
             contentSha256: sha256Hex(content),
-            findings: [],
+            findings: findings as unknown as Array<Record<string, unknown>>,
             readerCount: 1,
             tainted: input.tainted,
             reason: input.agentName?.trim() || null,
