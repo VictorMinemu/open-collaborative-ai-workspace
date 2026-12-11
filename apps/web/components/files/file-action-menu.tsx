@@ -3,6 +3,7 @@
 import {
   AppWindow,
   ArrowUpRight,
+  BadgeCheck,
   Copy,
   Download,
   FolderInput,
@@ -70,6 +71,7 @@ export const FILE_ACTION_GROUPS: Readonly<Record<FileActionId, FileActionGroup>>
   memory: "share",
   send: "share",
   "copy-path": "share",
+  review: "change",
   rename: "change",
   move: "change",
   delete: "change",
@@ -89,6 +91,7 @@ const ITEMS: Readonly<Record<FileActionId, { label: string; icon: ComponentType 
   memory: { label: "Save to memory…", icon: NotebookPen },
   send: { label: "Send to a chat…", icon: Send },
   "copy-path": { label: "Copy path", icon: Copy },
+  review: { label: "Mark as reviewed", icon: BadgeCheck },
   rename: { label: "Rename…", icon: Pencil },
   move: { label: "Move…", icon: FolderInput },
   delete: { label: "Delete…", icon: Trash2 },

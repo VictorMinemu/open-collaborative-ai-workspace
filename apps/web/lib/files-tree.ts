@@ -9,7 +9,7 @@ import {
 } from "@ocw/contracts";
 import { formatBytes, middleEllipsis } from "@/components/chat/attachments/files";
 import type { FileLocator, FileRootKey } from "@/lib/file-refs";
-import { buildMemoryTree, type MemoryNode, scopeAccessibleName } from "@/lib/memory-tree";
+import { buildMemoryTree, importedBadgeOf, type MemoryNode, scopeAccessibleName } from "@/lib/memory-tree";
 
 /**
  * The Files tree's pure model (Phase 07.25, D-02, D-04, D-31, D-45, UI-SPEC § 2.2-2.5): one description of every
@@ -46,6 +46,12 @@ export type FilesIcon =
 /** `loading`: a placeholder bar; `progress`: a spinner and the sentence; `muted`: a quiet sentence; `error`: dashed. */
 export type FilesStatusTone = "loading" | "progress" | "muted" | "error";
 
+export interface FilesBadge {
+  text: string;
+  tone: "outline" | "warning";
+  testId?: string;
+}
+
 export interface FilesNode {
   /** Stable: `root:memory`, `root:sandbox`, `root:uploads`, `group:attachment`, `group:saved`, then `{root}:{ref}`. */
   id: string;
@@ -65,7 +71,8 @@ export interface FilesNode {
   children?: string[];
   /** After the name: a size or a short date. */
   trailing?: string;
-  badge?: { text: string; tone: "outline" | "warning" };
+  /** A trailing badge (`aria-hidden`; its words are in `accessibleName`); `testId` names it for tests. */
+  badge?: FilesBadge;
   icon: FilesIcon;
   /** Dot files in the sandbox (dimmed). */
   hidden?: boolean;
@@ -264,13 +271,15 @@ function addMemory(b: Builder, memory: NonNullable<FilesTreeInput["memory"]>): v
         walk(m.children ?? [], folder, scopeId);
       } else {
         const ref = `${scopeId}/${path}`;
+        const imported = importedBadgeOf(m.file);
         b.add({
           id: `memory:${ref}`,
           kind: "file",
           root: "memory",
           label: m.name,
           name: m.name,
-          accessibleName: m.name,
+          accessibleName: imported ? `${m.name}, imported` : m.name,
+          ...(imported ? { badge: { ...imported, testId: "file-imported" } } : {}),
           ref,
           locator: b.locator("memory", ref),
           parent: parent.id,
@@ -588,6 +597,8 @@ export interface FilesSearchResult {
   folder: string;
   icon: FilesIcon;
   locator: FileLocator;
+  /** The node's badge (07.26 D-17: Imported), shown after the folder. */
+  badge?: FilesBadge;
 }
 
 export interface FilesSearchGroup {
@@ -668,6 +679,7 @@ export function searchFilesTree(
         folder: folder(n),
         icon: n.icon,
         locator: n.locator,
+        ...(n.badge ? { badge: n.badge } : {}),
       });
     }
     return out;
