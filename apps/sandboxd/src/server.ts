@@ -38,6 +38,8 @@ export const IMPLEMENTED_OPS = [
   "filesUpload",
   "filesDownload",
   "filesImport",
+  "filesSha",
+  "filesMove",
   "browserEnsure",
   "contextOpen",
   "contextNavigate",
@@ -91,6 +93,9 @@ export const POLICY_GATE: Record<SandboxdOp, "run" | "policy" | "none"> = {
   filesUpload: "policy",
   filesDownload: "none",
   filesImport: "policy",
+  // 07.25-04: a hash is a read; a move changes the workspace like a write (no new bytes, so no quota check).
+  filesSha: "none",
+  filesMove: "policy",
   events: "none",
   browserEnsure: "run",
   contextOpen: "run",
@@ -294,6 +299,9 @@ export function createServer(options: ServerOptions): http.Server {
     filesUpload: (input) => files.upload(input),
     filesDownload: (input) => files.download(input),
     filesImport: (input) => files.upload(input),
+    // 07.25-04 (D-31): through `workspace()` like every files op, so they work asleep and never start the sbx.
+    filesSha: (input) => files.sha(input),
+    filesMove: (input) => files.move(input),
     browserEnsure: (input) => b().ensure(input.target),
     contextOpen: (input) => b().open(input),
     contextNavigate: (input) => b().navigate(input),

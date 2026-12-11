@@ -35,6 +35,7 @@ import {
   BOARD_TOOL_NAME,
   CHAT_OPEN_TOOL,
   CONVERSATION_OPEN_TOOL,
+  FILE_SEND_TOOL,
   HR_TOOL_NAMES,
   NOTICE_TOOL,
   REMINDER_CANCEL_TOOL,
@@ -257,6 +258,10 @@ const SELF_VALIDATED_TOOLS: ReadonlySet<string> = new Set([
   // never `/tool-calls` (it would count twice).
   ASK_TOOL,
   NOTICE_TOOL,
+  // 07.25 (D-06, D-46): `/files/send` re-decides the turn, the tool on it, the caps (5 a turn, 50 a day, 10 files a
+  // message) and the file, claims the call and audits it; never `/tool-calls` (it would count twice, and the name and
+  // the content would leave the cell for a decision the route makes anyway).
+  FILE_SEND_TOOL,
   // 07.24 (D-19): `/reminders`, `/reminders/list` and `/reminders/cancel` re-decide the turn, the tool on it, the
   // personal bot, the owner turn, the cap of 100 and created vs proposed, claim the call and audit it; never
   // `/tool-calls` (it would count twice).
@@ -322,6 +327,9 @@ const ROUTE_DECIDES_TAINT: ReadonlySet<string> = new Set([
   // its answer turn start tainted.
   ASK_TOOL,
   NOTICE_TOOL,
+  // 07.25 (D-06): the route allows sending a file on a tainted turn (it lands in the turn's own reply, like posting a
+  // message; never a target the model names) and claims with `outsideContent`.
+  FILE_SEND_TOOL,
   // 07.24 (D-19, D-31): the route decides outside content (notice reminders allowed, run-starting ones refused
   // `tainted`); it claims with `outsideContent`. The list and a cancel only narrow, so the route allows them.
   REMINDER_CREATE_TOOL,
@@ -368,6 +376,13 @@ const CHAT_OPEN_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: 
 const ASK_NOTICE_FLAGS: Readonly<Record<string, TurnToolFlags>> = {
   [ASK_TOOL]: { untrustedOutput: false, sideEffecting: true },
   [NOTICE_TOOL]: { untrustedOutput: false, sideEffecting: true },
+};
+/**
+ * Contracts `FILE_SEND_FLAGS` (07.25 D-06, D-46): it posts a file into the conversation, so it is side-effecting; the
+ * answer is the platform's own attachment id, never outside content. A turn's flags only add restrictions.
+ */
+const FILE_SEND_TOOL_FLAGS: Readonly<Record<string, TurnToolFlags>> = {
+  [FILE_SEND_TOOL]: { untrustedOutput: false, sideEffecting: true },
 };
 /**
  * Contracts `REMINDER_CREATE_FLAGS`, `REMINDER_LIST_FLAGS` and `REMINDER_CANCEL_FLAGS` (07.24 D-19): creating schedules
@@ -551,9 +566,9 @@ function callFlags(
       sideEffecting: CHAT_OPEN_FLAGS.sideEffecting || delivered?.sideEffecting === true,
     };
   }
-  const askNotice = ASK_NOTICE_FLAGS[tool] ?? REMINDER_FLAGS[tool];
+  const askNotice = ASK_NOTICE_FLAGS[tool] ?? REMINDER_FLAGS[tool] ?? FILE_SEND_TOOL_FLAGS[tool];
   if (askNotice) {
-    // 07.24 (D-10, D-05, D-19): the static flags, made stricter (never looser) by the turn's. Never approvable, so a
+    // 07.24 (D-10, D-05, D-19) and 07.25 (D-06): the static flags, made stricter (never looser) by the turn's. Never approvable, so a
     // turn's approval mode is ignored.
     const delivered = t.turn.toolFlags[tool];
     return {

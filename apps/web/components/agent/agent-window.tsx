@@ -8,6 +8,7 @@ import { AiChatTitleInput } from "@/components/ai-chat/ai-chat-header";
 import { LiveViewProvider } from "@/components/browser/live-view-provider";
 import { PrivateBotChatView } from "@/components/chat/private-bot-chat-view";
 import type { Typer } from "@/components/chat/typing";
+import { FileViewerHost } from "@/components/files/file-viewer-host";
 import { buttonVariants } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import {
@@ -120,6 +121,8 @@ export function AgentWindow({ conversationId }: { conversationId: string }) {
         className="flex h-dvh w-full min-w-0 flex-col overflow-hidden border-t-2 bg-background *:min-h-0"
       >
         {body}
+        {/* 07.25 D-42: chat files open in the shared viewer here too (no dock in a window). */}
+        <FileViewerHost inWindow />
       </main>
     </LiveViewProvider>
   );

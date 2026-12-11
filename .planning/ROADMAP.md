@@ -2297,6 +2297,57 @@ Plans:
 - [x] 07.24-45-PLAN.md — W10: ADR-0060, AGENTS.md row, STATUS, CODEOWNERS, local gate, then STOP for the owner's review (evidence: `07.24-45-SUMMARY.md`, merged `66ecd5722`)
 - [x] 07.24-46-PLAN.md — W6: D-34 personal-agent board-date runs: one owner chat per due card, the board only as source (evidence: `07.24-46-SUMMARY.md`, merged `1bf651ff5`)
 
+### Phase 07.25: Files: an Agent section Files view over memory, the sandbox and uploads (each with its own rules), bot files as normal attachments with Save to Files, one editor with version conflicts and secret warnings, rendered Markdown, an isolated HTML preview, an in-app PDF viewer, the image viewer everywhere, "Ask about this file" and one file action menu (INSERTED)
+
+**Goal:** Each personal agent gets a **Files** entry in the Agent section that shows three roots side by side, each keeping the rules it already has: **Memory** (ADR-0023 scopes, proposals for shared scopes), **Sandbox** (the bot's own sandbox, for the people who manage it, ADR-0029/0043) and **Uploads** (the files in the person's chats with that agent, plus the person's own **Saved** files). A bot can hand the person a file as a normal attachment with a preview and "Save to Files". Text files open in the memory editor's engine (version conflicts, secret warning) wherever they live; Markdown renders with the shared `<Markdown>`; HTML previews in a sandboxed, network-less frame with an opaque origin and "View code"; PDFs open in a self-hosted pdf.js viewer with pages, zoom and search; images open in the existing viewer. With a file open, the composer asks the agent about that file, and every file everywhere has the same action menu (download, open in panel or window, rename, move, delete, ask about this, save to memory, send to a chat) navigable with the arrow keys. Wave 1, group 3 of the "Agentes OCW" report (C1–C7, C11, C12); context in `07.25-CONTEXT.md`.
+**Requirements**: AGS3-01, AGS3-02, AGS3-03, AGS3-04, AGS3-05, AGS3-06, AGS3-07, AGS3-08
+**Depends on:** Phase 07.24
+**Plans:** 41 plans (6 waves; the group stops for the owner's review after plan 41, nothing merged)
+
+Plans:
+
+- [x] 07.25-01-PLAN.md — W1: contracts: file refs, viewer kinds, Saved files, preview, ask, `ocw_file_send`, events (evidence: `07.25-01-SUMMARY.md`, merged `46cc53224`)
+- [x] 07.25-02-PLAN.md — W1: the one migration [BLOCKING] (Saved files, message file refs, copies, sweep, purge, RLS) (evidence: `07.25-02-SUMMARY.md`, merged `4b6ea8812`)
+- [x] 07.25-03-PLAN.md — W1: artifact + chat owner reads (`storage.copy`, attachment link, conversation list, agent conversation ids) (evidence: `07.25-03-SUMMARY.md`, merged `3e56c7770`)
+- [x] 07.25-04-PLAN.md — W1: sandboxd + `ocw-files` helper (`sha`, `mv`, conditional write) (evidence: `07.25-04-SUMMARY.md`, merged `8f7938d37`)
+- [x] 07.25-05-PLAN.md — W1: the person sandbox reader (`personFiles`) (evidence: `07.25-05-SUMMARY.md`, merged `18359f506`)
+- [x] 07.25-06-PLAN.md — W1: env, health, preview-host guard, Caddy objects headers, INSTALL (evidence: `07.25-06-SUMMARY.md`, merged `250ebf206`)
+- [x] 07.25-07-PLAN.md — W1: pdf.js pinned install, self-hosted assets, core viewer (T-0725-SC) (evidence: `07.25-07-SUMMARY.md`, merged `6f648734b`)
+- [x] 07.25-08-PLAN.md — W1: `TextFileEditor` extraction (memory unchanged) (evidence: `07.25-08-SUMMARY.md`, merged `ec91d821a`)
+- [x] 07.25-09-PLAN.md — W1: viewer bodies (Markdown, code, image, no preview) + lightbox for any images (evidence: `07.25-09-SUMMARY.md`, merged `4ca764bb8`)
+- [x] 07.25-10-PLAN.md — W1: `HtmlPreview` + web `frame-src` (`proxy.ts`) (evidence: `07.25-10-SUMMARY.md`, merged `88454f997`)
+- [x] 07.25-11-PLAN.md — W1: web pure model (`fileActions`, `askTarget`, refs/routes, dock `file`, file window, keys) (evidence: `07.25-11-SUMMARY.md`, merged `832a7de3e`)
+- [x] 07.25-12-PLAN.md — W1: dialogs (Rename, Move, Delete, Save to memory, Send to a chat) + composer handoff (evidence: `07.25-12-SUMMARY.md`, merged `239a4b907`)
+- [x] 07.25-13-PLAN.md — W1: desktop preview subframe allowlist, `openFileWindow` IPC, preview origin (evidence: `07.25-13-SUMMARY.md`, merged `fd0121b34`)
+- [x] 07.25-14-PLAN.md — W2: TRACER save an attachment → Saved list; files module, ref resolver, chat seam (evidence: `07.25-14-SUMMARY.md`, merged `05406592a`)
+- [x] 07.25-15-PLAN.md — W2: sandbox people's routes (version, conditional write, move, secret warning) (evidence: `07.25-15-SUMMARY.md`, merged `af6bfb527`)
+- [x] 07.25-16-PLAN.md — W2: TRACER `ocw_file_send` in the Agent Channel API (evidence: `07.25-16-SUMMARY.md`, merged `9173233a5`)
+- [x] 07.25-17-PLAN.md — W2: copies into conversations, renditions for bot images, sweep of unsent copies (evidence: `07.25-17-SUMMARY.md`, merged `d0905b848`)
+- [x] 07.25-18-PLAN.md — W2: plugin `ocw_file_send`, mirror, guard, the "asking about" block (evidence: `07.25-18-SUMMARY.md`, merged `ee8ed1d2a`)
+- [x] 07.25-19-PLAN.md — W2: e2e harness (beacon, hostile/chart HTML, PDF fixtures, fake-cell directives, helpers) (evidence: `07.25-19-SUMMARY.md`, merged `9b97b2929`)
+- [x] 07.25-20-PLAN.md — W2: `FileViewer` shell and `FileViewerDialog` (evidence: `07.25-20-SUMMARY.md`, merged `f5f8107c3`)
+- [x] 07.25-21-PLAN.md — W2: sources, read hooks, text adapters (sandbox, Saved, Edit a copy) (evidence: `07.25-21-SUMMARY.md`, merged `d8aebed65`)
+- [x] 07.25-22-PLAN.md — W2: `FileActionMenu`, runner, mutations, viewer request store (evidence: `07.25-22-SUMMARY.md`, merged `a52f41db3`)
+- [x] 07.25-23-PLAN.md — W2: `FilesTree`, phone levels, name search (evidence: `07.25-23-SUMMARY.md`, merged `c9cb4b7c3`)
+- [x] 07.25-24-PLAN.md — W2: Ask about this file composer + `FileRefChip` (evidence: `07.25-24-SUMMARY.md`, merged `8dc95e5a7`)
+- [x] 07.25-25-PLAN.md — W2: `PdfViewer` complete (toolbar, pages, zoom, keyboard, states) (evidence: `07.25-25-SUMMARY.md`, merged `70d4e2b86`)
+- [x] 07.25-26-PLAN.md — W3: Saved files complete (edit, conflicts, secrets, Edit a copy, delete, purge on deactivation) (evidence: `07.25-26-SUMMARY.md`, merged `b90a09d91`)
+- [x] 07.25-27-PLAN.md — W3: TRACER HTML preview token + route, hardened (evidence: `07.25-27-SUMMARY.md`, merged `77cf966ec`)
+- [x] 07.25-28-PLAN.md — W3: uploads listing + Send to a chat (evidence: `07.25-28-SUMMARY.md`, merged `d6a5a72cc`)
+- [x] 07.25-29-PLAN.md — W3: TRACER ask about a file → reference → decided tool (evidence: `07.25-29-SUMMARY.md`, merged `2495effe4`)
+- [x] 07.25-30-PLAN.md — W3: WEB TRACER Files entry and Files page (evidence: `07.25-30-SUMMARY.md`, merged `d6fab57d5`)
+- [x] 07.25-31-PLAN.md — W3: WEB TRACER chat attachments in the shared viewer (PDF with search), bot files (evidence: `07.25-31-SUMMARY.md`, merged `6bd190fe7`)
+- [x] 07.25-32-PLAN.md — W3: dock `file` item and the file window (evidence: `07.25-32-SUMMARY.md`, merged `3cfccb2be`)
+- [x] 07.25-33-PLAN.md — W3: Sandbox tab on the shared viewer and menu (evidence: `07.25-33-SUMMARY.md`, merged `bb07ed119`)
+- [x] 07.25-34-PLAN.md — W3: `/memory` menus adopt `FileActionMenu` (D-43) (evidence: `07.25-34-SUMMARY.md`, merged `2da08c7f3`)
+- [x] 07.25-35-PLAN.md — W4: e2e `files.spec` (13 `0725-*` names) (evidence: `07.25-35-SUMMARY.md`, merged `26dc0b36b`)
+- [x] 07.25-36-PLAN.md — W4: e2e `file-viewers.spec` (15 `0725-*` names) (evidence: `07.25-36-SUMMARY.md`, merged `afba2b7c0`)
+- [x] 07.25-37-PLAN.md — W4: e2e `html-preview-isolation.spec` (probe table, 2 `0725-*` names) (evidence: `07.25-37-SUMMARY.md`, merged `7711cf7c6`)
+- [x] 07.25-38-PLAN.md — W4: e2e `file-actions.spec` (12 `0725-*` names) (evidence: `07.25-38-SUMMARY.md`, merged `013c1ccf6`)
+- [x] 07.25-39-PLAN.md — W5: regression A (memory, editor, sandbox, attachments, bot files) (evidence: `07.25-39-SUMMARY.md`, merged `8f4ab0796`)
+- [x] 07.25-40-PLAN.md — W5: regression B (dock/window, agent section, approvals/notices/scheduled, chats) (evidence: `07.25-40-SUMMARY.md`, merged `b87fb8035`)
+- [x] 07.25-41-PLAN.md — W6: ADR-0061, AGENTS.md row, STATUS, CODEOWNERS, deferred items, local gate, then STOP for the owner's review (evidence: `07.25-41-SUMMARY.md`, merged `23217a66e`)
+
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
 
 **Goal**: The MVP 0 device link becomes a trusted, versioned protocol — session events, Device Link frames and runtime capabilities live in `packages/protocol`, devices carry a signed Ed25519 identity paired through RFC 8628, users and admins see and revoke devices with their active sessions, and Work Zone permission grains exist in the resolver before the WorkSession is completed

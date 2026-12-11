@@ -741,6 +741,12 @@ export const BUILTIN_TOOLS = {
    */
   notice: "ocw_notice",
   /**
+   * 07.25 D-06: a bot writes one small text file (≤ 1 MiB, closed extension list) as an attachment of its reply, decided
+   * in agent-channel/file-send.ts; offered on every turn the bot replies in, tainted included, never on the HR-locked
+   * turn. Turn-scoped, self-validated in the cell, never approvable.
+   */
+  fileSend: "ocw_file_send",
+  /**
    * 07.24 (D-16, D-19, D-31): a personal bot's reminders and scheduled tasks for its owner, through
    * `POST /reminders`, `/reminders/list` and `/reminders/cancel`, decided as the asker (personal bots, owner turns only,
    * 100 active per person per bot, ids-only audit). A notice-only reminder is created directly; anything that starts an
@@ -945,6 +951,11 @@ export type AskNoticeReminderToolName = (typeof ASK_NOTICE_REMINDER_TOOL_NAMES)[
 export const ASK_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 /** 07.24 (D-05): a notice lands in the owner's notices, so it is side-effecting; the answer is the platform's own id. */
 export const NOTICE_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+/**
+ * 07.25 (D-06): sending a file posts it on the bot's reply, so it is side-effecting; the answer is the platform's own
+ * attachment id, never outside content. Allowed after outside content (sending a file is like posting a message).
+ */
+export const FILE_SEND_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 /** 07.24 (D-19): creating a reminder or a task schedules something for the owner; the answer is the platform's ids. */
 export const REMINDER_CREATE_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 /**
@@ -1020,7 +1031,8 @@ export const TURN_PLATFORM_RESERVE =
   TASK_TOOL_NAMES.length +
   3 +
   // 07.24 D-19, D-31: question, notice and reminder tools.
-  ASK_NOTICE_REMINDER_TOOL_NAMES.length;
+  ASK_NOTICE_REMINDER_TOOL_NAMES.length +
+  1; // 07.25 D-46: ocw_file_send
 
 /** The most turn tools once the bot's MCP and plugin tools are added: the rest of `TURN_TOOLS_MAX` is reserved. */
 export const TURN_CATALOG_TOOLS_MAX = TURN_TOOLS_MAX - TURN_PLATFORM_RESERVE;

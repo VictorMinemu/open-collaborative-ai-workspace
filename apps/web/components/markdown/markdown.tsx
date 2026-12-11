@@ -4,7 +4,7 @@ import { isReservedHandle } from "@ocw/contracts";
 import { code } from "@streamdown/code";
 import { Users } from "lucide-react";
 import Link from "next/link";
-import { createContext, memo, useContext, useMemo } from "react";
+import { createContext, memo, type RefObject, useContext, useEffect, useMemo, useRef } from "react";
 import {
   type Components,
   type ControlsConfig,
@@ -91,7 +91,7 @@ const isRelative = (href: string) => !/^[a-z][a-z0-9+.-]*:/i.test(href) && !/^[/
  * goes through the hardening plugin and `safeUrl` like any other link; null renders the link text as plain text.
  * External, root-relative and fragment links are left to the usual rules.
  */
-function rehypeInAppLinks(options: { resolve: (href: string) => string | null }) {
+function rehypeInAppLinks(options: { resolve: (href: string) => string | null; cacheKey: number }) {
   const visit = (node: HastNode) => {
     for (const child of node.children ?? []) {
       const props = child.properties ?? {};
@@ -110,6 +110,24 @@ function rehypeInAppLinks(options: { resolve: (href: string) => string | null })
     }
   };
   return visit;
+}
+
+/**
+ * streamdown caches its processors by plugin name plus `JSON.stringify` of the plugin options, and a function
+ * serialises to nothing: every resolver would share the processor of the first one seen. Each resolver gets its own
+ * number, carried in the options so the cache key differs (the plugin ignores it).
+ */
+const resolverKeys = new WeakMap<(href: string) => string | null, number>();
+let lastResolverKey = 0;
+
+function resolverKey(resolve: (href: string) => string | null): number {
+  let key = resolverKeys.get(resolve);
+  if (key === undefined) {
+    lastResolverKey += 1;
+    key = lastResolverKey;
+    resolverKeys.set(resolve, key);
+  }
+  return key;
 }
 
 /** streamdown's hardening plugin with our policy (it ships it; no second copy of rehype-harden). */
@@ -419,6 +437,32 @@ const ROOT_CLASS: Record<MarkdownVariant, string> = {
   document: "ocw-markdown min-w-0 break-words text-[14px]",
 };
 
+const CODE_BLOCK_BODY = '[data-streamdown="code-block-body"]:not([tabindex])';
+
+/**
+ * streamdown's code block body scrolls (long lines sideways, tall blocks down) but is a plain div: each one becomes a
+ * focusable region named after its language, so a keyboard reaches and scrolls it (WCAG 2.1.1, axe
+ * `scrollable-region-focusable`). The body is streamdown's own markup, so it is marked after each render, never rebuilt.
+ */
+function useFocusableCodeBlocks(root: RefObject<HTMLDivElement | null>) {
+  useEffect(() => {
+    const el = root.current;
+    if (!el) return;
+    const mark = () => {
+      for (const body of el.querySelectorAll<HTMLElement>(CODE_BLOCK_BODY)) {
+        const language = body.dataset.language;
+        body.tabIndex = 0;
+        body.setAttribute("role", "region");
+        body.setAttribute("aria-label", language ? `Code, ${language}` : "Code");
+      }
+    };
+    mark();
+    const observer = new MutationObserver(mark);
+    observer.observe(el, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [root]);
+}
+
 /**
  * `variant` "chat": compact (headings as bold paragraphs, tight spacing, 14.5 px). "document": the Work Zone
  * styles (real headings, wider spacing). `streaming`: the text is a partial answer still arriving (unterminated
@@ -452,18 +496,20 @@ export const Markdown = memo(function Markdown({
       variant === "document" && resolveHref
         ? [
             rehypeImagesAsLinksAndPlainLargeCode,
-            [rehypeInAppLinks, { resolve: resolveHref }],
+            [rehypeInAppLinks, { resolve: resolveHref, cacheKey: resolverKey(resolveHref) }],
             HARDEN,
             rehypeMentions,
           ]
         : REHYPE_PLUGINS,
     [variant, resolveHref],
   );
+  const rootRef = useRef<HTMLDivElement>(null);
+  useFocusableCodeBlocks(rootRef);
   const top = variant === "document" && headingLevel ? topHeadingDepth(text) : null;
   const components =
     top !== null && headingLevel ? documentComponentsAt(headingLevel, top) : COMPONENTS[variant];
   return (
-    <div className={cn(ROOT_CLASS[variant], className)} data-variant={variant}>
+    <div ref={rootRef} className={cn(ROOT_CLASS[variant], className)} data-variant={variant}>
       <Streamdown
         mode={streaming ? "streaming" : "static"}
         parseIncompleteMarkdown={streaming}

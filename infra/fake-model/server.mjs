@@ -80,6 +80,12 @@
 //                     `aborted: true` (it is `false` while held)
 //     The registry keys on the SHA-256 of the bearer; the fake never logs, stores or echoes a bearer.
 //
+// Beacon tracer (07.25-19, test-only; loopback in the harness): any method on `/__beacon/<name>` (name
+//   `[a-z0-9-]{1,40}`, else 400; query ignored) counts one hit and answers 204 with `access-control-allow-origin: *`
+//   and `cache-control: no-store`; `GET /__beacon?name=<name>` answers `{ name, hits }` (400 without a valid name);
+//   `DELETE /__beacon` resets every count (204). A hostile fixture's probes aim here, so a spec proves a probe that
+//   should be blocked made zero requests.
+//
 // Fake MCP server (fake-mcp.mjs): `/mcp` (streamable HTTP) and `/sse` + `/sse/messages` (HTTP+SSE), tools
 // `echo` (read-only) and `write_note` (destructive).
 //
@@ -875,6 +881,33 @@ async function anthropicMessages(res, body, opts = {}) {
 }
 
 const SANDBOXD_PREFIX = "/__sandboxd";
+const BEACON_PATH = "/__beacon";
+const BEACON_NAME = /^[a-z0-9-]{1,40}$/u;
+
+/**
+ * The beacon tracer (07.25-19): any method on `/__beacon/<name>` counts a hit, `GET /__beacon?name=` reads it,
+ * `DELETE /__beacon` resets every count. A request body is drained, never read.
+ */
+function handleBeacon(beacons, req, res, url) {
+  req.resume();
+  const refuse = (message) => sendJson(res, 400, { error: { message: `fake-model: ${message}` } });
+  if (url.pathname === BEACON_PATH) {
+    if (req.method === "DELETE") {
+      beacons.clear();
+      res.writeHead(204);
+      return void res.end();
+    }
+    if (req.method !== "GET") return refuse("beacon: GET ?name= or DELETE");
+    const name = url.searchParams.get("name") ?? "";
+    if (!BEACON_NAME.test(name)) return refuse("beacon: name must match [a-z0-9-]{1,40}");
+    return sendJson(res, 200, { name, hits: beacons.get(name) ?? 0 }, { "cache-control": "no-store" });
+  }
+  const name = url.pathname.slice(BEACON_PATH.length + 1);
+  if (!BEACON_NAME.test(name)) return refuse("beacon: name must match [a-z0-9-]{1,40}");
+  beacons.set(name, (beacons.get(name) ?? 0) + 1);
+  res.writeHead(204, { "access-control-allow-origin": "*", "cache-control": "no-store" });
+  return void res.end();
+}
 
 /**
  * `opts.sandboxToken` overrides `FAKE_SANDBOX_TOKEN` (empty = no `/__sandboxd`);
@@ -949,6 +982,8 @@ export function createFakeModelServer(opts = {}) {
     sandboxToken && createFakeSandboxd
       ? createFakeSandboxd({ token: sandboxToken, namespace: "ocw-e2e-fake" })
       : null;
+  // Beacon hit counts by name (07.25-19), one registry per fake.
+  const beacons = new Map();
   const transcription = createFakeTranscription?.({ report }) ?? null;
   const fx = createFakeFx?.() ?? null;
   const server = createServer(async (req, res) => {
@@ -959,6 +994,8 @@ export function createFakeModelServer(opts = {}) {
         req.url = `${url.pathname.slice(SANDBOXD_PREFIX.length) || "/"}${url.search}`;
         return void (await sandboxd.handle(req, res));
       }
+      if (url.pathname === BEACON_PATH || url.pathname.startsWith(`${BEACON_PATH}/`))
+        return handleBeacon(beacons, req, res, url);
       if (mcpOAuth?.handle(req, res, url)) return;
       if (erp?.handle(req, res, url)) return;
       if (mcp?.(req, res, url)) return;

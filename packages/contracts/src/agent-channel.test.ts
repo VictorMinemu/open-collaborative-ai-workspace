@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  AboutFile,
   AccountPoolKeepAliveEvent,
   AgentAutomationItemEvent,
   AgentChannelAttachmentRead,
@@ -565,5 +566,61 @@ describe("the turn's model and the answered question on a mention (07.24 D-12, D
     );
     expect(CellAgent.safeParse({ ...agent, extraModelRefs: ["ab"] }).success).toBe(false);
     expect(CellAgent.safeParse({ ...agent, extraModelRefs: ["x".repeat(261)] }).success).toBe(false);
+  });
+});
+
+describe("the file a question is about on a mention (07.25 D-20)", () => {
+  const MSG = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a81";
+  const PERSON = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a82";
+  const SCOPE = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a83";
+  const mention = {
+    eventId: EVENT,
+    seq: 4,
+    type: "agent.mention.v1",
+    organizationId: FILE,
+    cellId: FILE,
+    agent: { id: AGENT, handle: "nova", displayName: "Nova" },
+    conversation: { id: FILE, kind: "dm", name: null },
+    thread: { rootMessageId: MSG },
+    message: {
+      id: MSG,
+      text: "What does clause 4 say?",
+      createdAt: "2026-12-11T10:00:00.000Z",
+      author: { kind: "user", id: PERSON, displayName: "Sam" },
+      mentions: [],
+    },
+    threadHistory: [],
+    roster: [],
+  };
+
+  it("aboutFile names root and name and exactly its root's locator: attachmentId for attachment and saved, path for sandbox, scopeId + path for memory", () => {
+    for (const about of [
+      { root: "attachment", name: "offer.pdf", attachmentId: FILE },
+      { root: "saved", name: "offer.pdf", attachmentId: FILE },
+      { root: "sandbox", name: "report.md", path: "out/report.md" },
+      { root: "memory", name: "notes.md", scopeId: SCOPE, path: "projects/notes.md" },
+    ]) {
+      expect(AboutFile.safeParse(about).success, JSON.stringify(about)).toBe(true);
+      expect(AgentMentionEvent.parse({ ...mention, aboutFile: about }).aboutFile).toEqual(about);
+    }
+    for (const wrong of [
+      { root: "sandbox", name: "report.md", attachmentId: FILE },
+      { root: "memory", name: "notes.md", path: "projects/notes.md" },
+      { root: "saved", name: "offer.pdf", path: "offer.pdf" },
+      { root: "attachment", name: "offer.pdf", attachmentId: FILE, path: "x" },
+      { root: "sandbox", name: "report.md", path: "/etc/passwd" },
+      { root: "sandbox", name: "report.md", path: "../x" },
+      { root: "attachment", name: "x".repeat(256), attachmentId: FILE },
+      { root: "disk", name: "x", attachmentId: FILE },
+    ]) {
+      expect(AboutFile.safeParse(wrong).success, JSON.stringify(wrong)).toBe(false);
+      expect(AgentMentionEvent.safeParse({ ...mention, aboutFile: wrong }).success).toBe(false);
+    }
+  });
+
+  it("an event without aboutFile still parses (optional, additive)", () => {
+    const parsed = AgentMentionEvent.parse(mention);
+    expect(parsed).toEqual(mention);
+    expect("aboutFile" in parsed).toBe(false);
   });
 });

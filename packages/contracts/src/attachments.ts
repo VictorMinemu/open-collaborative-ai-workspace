@@ -93,6 +93,13 @@ export const PresignUploadResponse = z.object({
 });
 export type PresignUploadResponse = z.infer<typeof PresignUploadResponse>;
 
+/**
+ * `GET /api/v1/attachments/:id/link` (07.25 R12, D-47): the viewer fetches bytes itself; same decision and audit as
+ * the download redirect. `url` is a short-lived presigned GET (a bearer credential: never log or persist it).
+ */
+export const AttachmentLink = z.strictObject({ url: z.url(), expiresAt: IsoDateTime });
+export type AttachmentLink = z.infer<typeof AttachmentLink>;
+
 /** `GET /api/v1/attachments/config`: unconfigured storage hides the paperclip. */
 export const AttachmentsConfig = z.object({
   enabled: z.boolean(),

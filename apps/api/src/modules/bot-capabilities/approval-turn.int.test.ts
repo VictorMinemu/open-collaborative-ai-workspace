@@ -151,8 +151,9 @@ describe("turn flags for tools with an approval rule (07.5-11, D-01)", () => {
     );
     // 07.17.1.1.2: the task tools are turn-scoped (the task offer at delivery, like consult or the Work Zone), so the
     // call-time re-decision of the computed tools does not list them; every other tool and flag is the same. 07.24-08:
-    // `ocw_ask` is turn-scoped the same way (offered at delivery to the turn's person).
-    const taskTools = new Set<string>([...TASK_TOOL_NAMES, BUILTIN_TOOLS.ask]);
+    // `ocw_ask` is turn-scoped the same way (offered at delivery to the turn's person), and so is 07.25-16's
+    // `ocw_file_send` (offered at delivery on the turn the bot replies in).
+    const taskTools = new Set<string>([...TASK_TOOL_NAMES, BUILTIN_TOOLS.ask, BUILTIN_TOOLS.fileSend]);
     expect(now).toEqual({
       tools: (ev.turn.tools as string[]).filter((t) => !taskTools.has(t)),
       toolFlags: Object.fromEntries(

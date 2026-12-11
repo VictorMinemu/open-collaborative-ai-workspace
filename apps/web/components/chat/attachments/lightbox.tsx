@@ -2,8 +2,17 @@
 
 import { Dialog } from "@base-ui/react/dialog";
 import type { Attachment } from "@ocw/contracts";
-import { ChevronLeft, ChevronRight, Download, X } from "lucide-react";
-import { type KeyboardEvent, type SyntheticEvent, useRef, useState } from "react";
+import { ChevronLeft, ChevronRight, Download, Ellipsis, X } from "lucide-react";
+import {
+  type ComponentPropsWithRef,
+  type KeyboardEvent,
+  type ReactElement,
+  type ReactNode,
+  type SyntheticEvent,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Spinner } from "@/components/ui/spinner";
 import { useRuntimeConfig } from "@/lib/config";
 import { cn } from "@/lib/utils";
@@ -15,20 +24,118 @@ const iconButton =
   "inline-flex size-10 shrink-0 items-center justify-center rounded-full text-white/85 outline-none transition-colors hover:bg-white/15 hover:text-white focus-visible:ring-[3px] focus-visible:ring-white/40";
 
 /**
- * Full-screen image viewer (CHAT-12): the large webp rendition (never the original), previous/next with the arrow keys,
- * the buttons or a swipe, a download through the API, and Escape or × to close. Events never bubble to the message row
- * behind it (a tap there opens the thread on phones).
+ * An image from any root (07.25 D-18): chat attachments go through `toLightboxImage`; the sandbox and Saved pass their
+ * own source (an object URL or a presigned GET) and either a download URL or a download action.
+ */
+export interface LightboxImage {
+  id: string;
+  name: string;
+  src: string;
+  /** Download as a link (absolute, or same-origin). Takes precedence over `onDownload`. */
+  downloadHref?: string;
+  /** Download as an action (the root's own fetch), when there is no link. */
+  onDownload?: () => void;
+  size?: number;
+  width?: number | null;
+  height?: number | null;
+}
+
+/** The host's file menu in the lightbox header: it renders `trigger` (or its own trigger rendering it) before Download. */
+export type LightboxMenu = (args: {
+  image: LightboxImage;
+  index: number;
+  trigger: ReactElement;
+}) => ReactNode;
+
+const isAttachment = (image: Attachment | LightboxImage): image is Attachment => "filename" in image;
+
+/**
+ * A chat attachment as a lightbox image: the large webp rendition (else the preview), never the original, and the API
+ * download. Any other image is used as given.
+ */
+export function toLightboxImage(image: Attachment | LightboxImage, apiUrl: string): LightboxImage {
+  if (!isAttachment(image)) return image;
+  return {
+    id: image.id,
+    name: image.filename,
+    src: `${apiUrl}${image.largeUrl ?? image.previewUrl ?? ""}`,
+    downloadHref: `${apiUrl}${image.downloadUrl}`,
+    size: image.size,
+    width: image.width,
+    height: image.height,
+  };
+}
+
+/**
+ * The white file-menu button of the lightbox header (UI-SPEC § 8). Props and ref are forwarded, so a Base UI menu
+ * trigger can render it.
+ */
+export function LightboxMenuButton({ className, ...props }: ComponentPropsWithRef<"button">) {
+  return (
+    <button
+      type="button"
+      aria-label="File actions"
+      title="File actions"
+      data-testid="lightbox-menu"
+      {...props}
+      className={cn(iconButton, className)}
+    >
+      <Ellipsis className="size-5" />
+    </button>
+  );
+}
+
+/** Download: a link when the image has one, else a button calling its action, else nothing. */
+export function LightboxDownload({ image }: { image: LightboxImage }) {
+  const label = `Download ${image.name}`;
+  if (image.downloadHref) {
+    return (
+      <a
+        href={image.downloadHref}
+        data-testid="lightbox-download"
+        aria-label={label}
+        title="Download"
+        rel="noopener"
+        className={iconButton}
+      >
+        <Download className="size-5" />
+      </a>
+    );
+  }
+  if (!image.onDownload) return null;
+  const onDownload = image.onDownload;
+  return (
+    <button
+      type="button"
+      data-testid="lightbox-download"
+      aria-label={label}
+      title="Download"
+      onClick={() => onDownload()}
+      className={iconButton}
+    >
+      <Download className="size-5" />
+    </button>
+  );
+}
+
+/**
+ * Full-screen image viewer (CHAT-12, 07.25 D-18): the one image viewer for chats, Files, the dock and the sandbox.
+ * Previous/next with the arrow keys, the buttons or a swipe, the host's file menu (`menu`) and Download, and Escape or
+ * × to close. Events never bubble to the message row behind it (a tap there opens the thread on phones).
  */
 export function Lightbox({
-  images,
+  images: sources,
   index,
   onClose,
+  menu,
 }: {
-  images: Attachment[];
+  images: ReadonlyArray<Attachment | LightboxImage>;
   index: number;
   onClose: () => void;
+  menu?: LightboxMenu;
 }) {
   const { apiUrl } = useRuntimeConfig();
+  const images = useMemo(() => sources.map((image) => toLightboxImage(image, apiUrl)), [sources, apiUrl]);
   const [current, setCurrent] = useState(() => Math.min(Math.max(0, index), images.length - 1));
   const [loaded, setLoaded] = useState<string | null>(null);
   const swipe = useRef<{ x: number; id: number } | null>(null);
@@ -63,31 +170,27 @@ export function Lightbox({
           />
           <Dialog.Popup
             data-testid="lightbox"
-            aria-label={image.filename}
+            aria-label={image.name}
             onKeyDown={onKeyDown}
             className="fixed inset-0 z-50 flex flex-col text-white outline-none transition-opacity duration-200 data-ending-style:opacity-0 data-starting-style:opacity-0"
           >
             <header className="flex shrink-0 items-center gap-2 px-3 pt-[max(env(safe-area-inset-top),8px)] pb-2 sm:px-4">
               <div className="min-w-0 flex-1 px-1">
                 <Dialog.Title className="truncate font-medium text-[14px] leading-5">
-                  {image.filename}
+                  {image.name}
                 </Dialog.Title>
                 <p className="text-[12px] text-white/60 tabular-nums">
-                  {many ? `${current + 1} of ${images.length} · ` : ""}
-                  {image.width && image.height ? `${image.width} × ${image.height} · ` : ""}
-                  {formatBytes(image.size)}
+                  {[
+                    many ? `${current + 1} of ${images.length}` : null,
+                    image.width && image.height ? `${image.width} × ${image.height}` : null,
+                    image.size === undefined ? null : formatBytes(image.size),
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
                 </p>
               </div>
-              <a
-                href={`${apiUrl}${image.downloadUrl}`}
-                data-testid="lightbox-download"
-                aria-label={`Download ${image.filename}`}
-                title="Download"
-                rel="noopener"
-                className={iconButton}
-              >
-                <Download className="size-5" />
-              </a>
+              {menu ? menu({ image, index: current, trigger: <LightboxMenuButton /> }) : null}
+              <LightboxDownload image={image} />
               <Dialog.Close aria-label="Close" data-testid="lightbox-close" className={iconButton}>
                 <X className="size-5" />
               </Dialog.Close>
@@ -115,8 +218,8 @@ export function Lightbox({
               {/* biome-ignore lint/performance/noImgElement: an authorized API redirect to a short-lived URL */}
               <img
                 key={image.id}
-                src={`${apiUrl}${image.largeUrl ?? image.previewUrl}`}
-                alt={image.filename}
+                src={image.src}
+                alt={image.name}
                 draggable={false}
                 data-testid="lightbox-image"
                 onLoad={() => setLoaded(image.id)}

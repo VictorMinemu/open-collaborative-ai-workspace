@@ -7,6 +7,9 @@ import { AgentChatHeader } from "@/components/agent/agent-chat-header";
 import { agentChatMenuItems, agentChatMenuTestId } from "@/components/agent/agent-chat-menu";
 import type { Typer } from "@/components/chat/typing";
 import { agentKeys } from "@/lib/agent-queries";
+import type { FileItem } from "@/lib/file-actions";
+import { filesPath } from "@/lib/file-refs";
+import type { FileSourceState } from "@/lib/file-sources";
 import { DEFAULT_DOCK_PREFS, type DockItem, dockOnLoad } from "@/lib/right-dock";
 import {
   applyDockSeparatorKey,
@@ -50,6 +53,15 @@ vi.mock("@/components/chat/private-bot-chat-view", () => ({
         data-bot={p.bot.name}
       />
     </>
+  ),
+}));
+
+// 07.25-32: a pinned file's source (the hook has its own tests) and the shared viewer (its own suite) are stubbed.
+const files = vi.hoisted(() => ({ state: { source: null, adapters: {}, status: "loading" } as unknown }));
+vi.mock("@/lib/file-sources", () => ({ useFileSource: () => files.state }));
+vi.mock("@/components/files/file-viewer", () => ({
+  FileViewer: (p: { host: string; source: { item: { name: string } } }) => (
+    <section data-testid="file-viewer" data-host={p.host} data-name={p.source.item.name} />
   ),
 }));
 
@@ -478,5 +490,110 @@ describe("the dock's activity strip (07.23-32, § 7.3)", () => {
   it("idle: no strip", () => {
     pin();
     expect(render(<RightDock />, { pathname: "/chat" })).not.toContain("agent-activity");
+  });
+});
+
+// ---------------------------------------------------------------- 07.25-32: a pinned file (D-24, UI-SPEC § 3.3.2)
+
+describe("a pinned file: the frame's labels per § 3.3.2, the chat's unchanged", () => {
+  const SAVED = "01a11635-d6e7-7c87-9f17-0000000000f1";
+  const FILE_ITEM: DockItem = { kind: "file", root: "saved", ref: SAVED, agentId: BOT };
+  const fileItem: FileItem = {
+    locator: { root: "saved", agentId: BOT, ref: SAVED },
+    name: "contract-v2.pdf",
+    size: 48_000,
+    contentType: "application/pdf",
+    viewerKind: "pdf",
+    version: 1,
+    location: ["Uploads", "Saved"],
+    editable: false,
+    canChange: true,
+    readOnly: false,
+    agent: { id: BOT, name: "Nova", personal: true, enabled: true },
+  };
+  const ready: FileSourceState = {
+    status: "ready",
+    adapters: {},
+    source: {
+      item: fileItem,
+      readText: async () => ({ text: "", version: 1 }),
+      readBytes: async () => new Blob([]),
+    },
+  };
+  const pinFile = (over: Partial<typeof DEFAULT_DOCK_PREFS> = {}) =>
+    useShellPrefs.setState({ dock: { ...DEFAULT_DOCK_PREFS, item: FILE_ITEM, ...over } });
+
+  afterEach(() => {
+    files.state = { source: null, adapters: {}, status: "loading" };
+  });
+
+  it("chat labels unchanged: region, separator, strip, close and the phone button still read chat", () => {
+    pin();
+    const open = render(<RightDock />);
+    expect(open).toMatch(/<aside[^>]*aria-label="Pinned chat: Morning summary"/);
+    expect(open).toContain('aria-label="Resize pinned chat"');
+    expect(open).toMatch(/aria-label="Close pinned chat"[^>]*data-testid="dock-close"/);
+    pin({ collapsed: true });
+    const strip = render(<RightDock />);
+    expect(strip).toMatch(/aria-label="Show pinned chat: Morning summary"/);
+    expect(strip).toMatch(/aria-label="Close pinned chat"[^>]*data-testid="dock-close"/);
+    pin();
+    expect(render(<PinnedChatButton />, { viewport: 390 })).toMatch(
+      /aria-label="Open pinned chat: Morning summary"/,
+    );
+  });
+
+  it("file labels per § 3.3.2: the push dock, its separator and its header", () => {
+    files.state = ready;
+    pinFile();
+    const html = render(<RightDock />, { pathname: "/chat" });
+    expect(html).toMatch(/<aside[^>]*aria-label="Pinned file: contract-v2.pdf"/);
+    expect(html).toContain('data-kind="file"');
+    expect(html).toContain("border-top-color:var(--agent-violet, var(--muted-foreground))");
+    expect(html).toContain('aria-label="Resize pinned file"');
+    expect(html).toMatch(/aria-label="Close pinned file"[^>]*data-testid="dock-close"/);
+    expect(html).toMatch(/data-testid="file-viewer" data-host="dock" data-name="contract-v2.pdf"/);
+    expect(html).not.toContain("Pinned chat");
+  });
+
+  it("the collapsed strip shows the type tile, its own name and no unread dot", () => {
+    files.state = ready;
+    pinFile({ collapsed: true });
+    const html = render(<RightDock />);
+    expect(html).toMatch(
+      /aria-label="Show pinned file: contract-v2.pdf"[^>]*aria-expanded="false"[^>]*data-testid="dock-expand"/,
+    );
+    expect(html).toMatch(/data-testid="dock-expand"[^>]*class="[^"]*\bbg-muted\b/);
+    expect(html).toContain('data-testid="dock-tile"');
+    expect(html).not.toContain("dock-unread");
+    expect(html).not.toContain("📄");
+    expect(html).toMatch(/aria-label="Close pinned file"[^>]*data-testid="dock-close"/);
+  });
+
+  it("the phone top bar button opens the pinned file", () => {
+    files.state = ready;
+    pinFile();
+    expect(render(<PinnedChatButton />, { viewport: 390 })).toMatch(
+      /aria-label="Open pinned file: contract-v2.pdf"[^>]*data-testid="pinned-chat-button"/,
+    );
+  });
+
+  it("same item: the dock and the phone button hide while the Files page shows that file (R4)", () => {
+    files.state = ready;
+    pinFile();
+    const page = filesPath(BOT, "saved", SAVED);
+    expect(render(<RightDock />, { pathname: page })).toBe("");
+    expect(render(<PinnedChatButton />, { viewport: 390, pathname: page })).toBe("");
+    expect(render(<RightDock />, { pathname: filesPath(BOT, "saved") })).toContain('data-kind="file"');
+  });
+
+  it("a pinned file that is gone or no longer readable says so, with Close", () => {
+    files.state = { source: null, adapters: {}, status: "unavailable" };
+    pinFile();
+    const html = render(<RightDock />);
+    expect(html).toMatch(/<aside[^>]*aria-label="Pinned file"/);
+    expect(html).toContain("This file isn&#x27;t available anymore.");
+    expect(html).toMatch(/data-testid="dock-unavailable-close"[^>]*>Close<\/button>/);
+    expect(html).not.toContain('data-testid="file-viewer"');
   });
 });

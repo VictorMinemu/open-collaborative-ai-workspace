@@ -1,11 +1,12 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { ClientKind } from "@ocw/contracts";
-import type { TenantCtx, TenantDb } from "@ocw/db";
+import type { TenantCtx, TenantDb, Tx } from "@ocw/db";
 import type { FastifyBaseLogger, FastifyInstance, FastifyRequest, RawServerDefault } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import type { Env } from "./config/env";
 import type { ChatAgentBridge } from "./lib/chat-agent-bridge";
 import type { ChatEvents } from "./lib/chat-events";
+import type { FileRefResolver } from "./lib/file-refs";
 import type { Jobs } from "./lib/jobs";
 import type { NoticeWriter } from "./lib/notices";
 import type { OriginNames } from "./lib/origin-names";
@@ -83,6 +84,22 @@ export interface Core {
    * producer's own transaction. Set in app.ts; optional so a hand-built core (tests) needs none.
    */
   notices?: NoticeWriter | undefined;
+  /**
+   * 07.25-14 (D-02, D-20): resolves a FileRef as a viewer in the four roots (memory, sandbox, attachment, saved), each
+   * decided by its owner module; see lib/file-refs.ts. Set in app.ts; optional so a hand-built core (tests) needs none.
+   */
+  fileRefs?: FileRefResolver | undefined;
+  /**
+   * 07.25-26 (D-07, D-38): deactivation removes the member's Saved files; set in app.ts because the organization module
+   * holds no object store client. Called in the deactivation transaction once the member is marked deactivated; the
+   * returned `removeObjects` runs after commit. Optional so a hand-built core (tests) needs none.
+   */
+  savedFilesPurge?:
+    | ((
+        tx: Tx,
+        targetUserId: string,
+      ) => Promise<{ count: number; bytes: number; removeObjects(): Promise<void> }>)
+    | undefined;
 }
 
 export interface ApiModule {

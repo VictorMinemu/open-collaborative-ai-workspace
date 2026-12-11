@@ -1,4 +1,4 @@
-import type { Readable } from "node:stream";
+import { Readable } from "node:stream";
 import sharp from "sharp";
 
 /** libvips' default pixel limit (~16384²): larger declared dimensions are a decompression bomb (T-04-04-04). */
@@ -51,6 +51,15 @@ export async function renderRenditions(source: Readable): Promise<Renditions> {
       throw new ImageTooLargeError("image exceeds the pixel limit");
     throw err;
   }
+}
+
+/**
+ * 07.25 D-36: the same renditions from bytes already in memory (a file the server writes itself: a bot's share or
+ * download). One rendering path, two entry points: the bytes go through `renderRenditions` unchanged, with its pixel
+ * limit and errors.
+ */
+export async function renderRenditionsFromBytes(bytes: Uint8Array): Promise<Renditions> {
+  return renderRenditions(Readable.from([bytes]));
 }
 
 /**

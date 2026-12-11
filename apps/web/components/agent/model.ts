@@ -1,5 +1,6 @@
 import { Id } from "@ocw/contracts";
 import { ApiRequestError } from "@/lib/api";
+import { type FileRouteRoot, isFileRouteRoot } from "@/lib/file-refs";
 
 /**
  * Pure helpers of the Agent section (07.23, D-01, UI-SPEC § Routes). The route segments come from the URL, so they are
@@ -17,6 +18,7 @@ export type AgentRoute =
   | { kind: "approvals" }
   | { kind: "notices" }
   | { kind: "scheduled"; botId: string }
+  | { kind: "files"; botId: string; root: FileRouteRoot | null; ref: string[] }
   | { kind: "unknown" };
 
 /** A route segment as an id, or null (Next hands segments percent-encoded; a malformed escape is not an id). */
@@ -34,8 +36,10 @@ function idOf(segment: string | undefined): string | null {
 /**
  * `/agent` → home, `/agent/<botId>`, `/agent/<botId>/c/<chatId>`, `/agent/<botId>/new`, `/agent/c/<chatId>` (the chat's
  * agent comes from the API), and 07.24's fixed pages (D-01, D-20): `/agent/approvals`, `/agent/notices` (viewer-wide)
- * and `/agent/<botId>/scheduled`. The literal segments are matched before a segment is read as an id. Everything else,
- * and every non-uuid id, is `unknown`.
+ * and `/agent/<botId>/scheduled`; 07.25's Files page (D-01, D-24): `/agent/<botId>/files[/<root>[/<ref…>]]`, with the
+ * root one of `memory`, `sandbox`, `uploads`, `saved` and the ref segments decoded (whether they name a readable file is
+ * the page's job, through `decodeFileRoute`). The literal segments are matched before a segment is read as an id.
+ * Everything else, a malformed escape, and every non-uuid id, is `unknown`.
  */
 export function resolveAgentRoute(slug: readonly string[] | undefined): AgentRoute {
   const parts = slug ?? [];
@@ -51,11 +55,28 @@ export function resolveAgentRoute(slug: readonly string[] | undefined): AgentRou
   if (parts.length === 1) return { kind: "agent", botId };
   if (parts.length === 2 && parts[1] === "new") return { kind: "new", botId };
   if (parts.length === 2 && parts[1] === "scheduled") return { kind: "scheduled", botId };
+  if (parts[1] === "files") return filesRoute(botId, parts.slice(2));
   if (parts.length === 3 && parts[1] === "c") {
     const chatId = idOf(parts[2]);
     return chatId ? { kind: "chat", botId, chatId } : { kind: "unknown" };
   }
   return { kind: "unknown" };
+}
+
+/** `[root?, ...ref]` after `/agent/<botId>/files`: the root literal, every ref segment decoded once. */
+function filesRoute(botId: string, rest: readonly string[]): AgentRoute {
+  const [root, ...segments] = rest;
+  if (root === undefined) return { kind: "files", botId, root: null, ref: [] };
+  if (!isFileRouteRoot(root)) return { kind: "unknown" };
+  const ref: string[] = [];
+  for (const segment of segments) {
+    try {
+      ref.push(decodeURIComponent(segment));
+    } catch {
+      return { kind: "unknown" };
+    }
+  }
+  return { kind: "files", botId, root, ref };
 }
 
 export const agentPath = (botId: string) => `/agent/${encodeURIComponent(botId)}`;

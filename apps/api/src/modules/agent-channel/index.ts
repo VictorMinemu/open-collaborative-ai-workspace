@@ -74,6 +74,7 @@ import { registerConnectorRoutes } from "./connectors";
 import { registerConsultRoutes } from "./consult";
 import { registerConsultTick } from "./consult-tick";
 import { registerConversationOpenRoute } from "./conversations-open";
+import { registerFileSendRoutes } from "./file-send";
 import { registerCellGateway } from "./gateway";
 import { registerHrRoutes } from "./hr";
 import { registerHttpRequestRoutes } from "./http-requests";
@@ -800,6 +801,9 @@ export function createAgentChannelModule(
           // Notices (07.24-14, D-05, D-06, D-29, D-31): a personal agent leaves its owner a note in their notices, on a
           // turn run for that owner, capped per day, through the one notice writer, audited with ids only.
           registerNoticeRoutes(scope, core);
+          // Bot files (07.25-16, D-06, D-46): any bot hands its turn's human one small text file of its own as an
+          // attachment of its reply, decided like every cell tool, capped per turn, per day and per message, ids-only audit.
+          registerFileSendRoutes(scope, core, { storage: opts.storage ?? null });
           // Reminders (07.24-31, D-16, D-19, D-31, D-34): a personal agent's reminders and scheduled tasks for its owner,
           // on a turn run for that owner; a notice reminder is created, anything that runs later is an automation.create
           // proposal the owner approves; list and cancel only that owner's items with this bot; ids-only audit.

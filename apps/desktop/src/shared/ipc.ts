@@ -60,6 +60,38 @@ export const ChatgptLoopbackCancelArgs = z.object({ flowToken: ChatgptFlowToken 
  */
 export const OpenChatWindowArgs = z.uuid();
 
+/** C0 controls and DEL: never in a file ref. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: the point is to refuse control characters.
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/u;
+
+/**
+ * A root-relative file ref (07.25, UI-SPEC § Routes): 1-1024 characters of non-empty `/`-separated segments, none `.`
+ * or `..`, no leading `/` (an empty first segment), no backslash, `?`, `#` or control character. Each segment becomes one
+ * encoded path segment in main, so the ref can never leave the agent's files route or add a query.
+ */
+const FileRef = z
+  .string()
+  .min(1)
+  .max(1024)
+  .refine(
+    (ref) =>
+      !/[\\?#]/u.test(ref) &&
+      !CONTROL_CHARS.test(ref) &&
+      ref.split("/").every((segment) => segment !== "" && segment !== "." && segment !== ".."),
+  );
+
+/**
+ * 07.25 (D-24, D-48): `openFileWindow({ agentId, root, ref })`: an agent id, a files root and a root-relative ref, and
+ * nothing else. `attachment` is the dock's name for the uploads root, accepted so the web can pass either. No URL, path
+ * or query crosses this call: the main process builds the window's URL from the configured web origin.
+ */
+export const OpenFileWindowArgs = z.strictObject({
+  agentId: z.uuid(),
+  root: z.enum(["memory", "sandbox", "uploads", "saved", "attachment"]),
+  ref: FileRef,
+});
+export type OpenFileWindowArgs = z.infer<typeof OpenFileWindowArgs>;
+
 /**
  * 07.13.1 (D-09): what the onboarding window may ask of the app update. The release link stays an `<a>` the
  * window-open guard checks, so it is not an action.
@@ -275,6 +307,9 @@ export type ChatgptLoopbackResult =
 
 /** 07.23 (D-18): `focused` = that chat's window was already open; `no_server` = no web origin yet, nothing opened. */
 export type OpenChatWindowResult = { ok: true; focused: boolean } | { ok: false; reason: "no_server" };
+
+/** 07.25 (D-24): `focused` = that file's window was already open; `no_server` = no web origin yet, nothing opened. */
+export type OpenFileWindowResult = OpenChatWindowResult;
 
 export type AddProjectResult =
   /** `notice`: a short note for the user (e.g. the folder has no git repository); folder names only, never a path. */

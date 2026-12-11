@@ -31,6 +31,7 @@ import { createJobs } from "./lib/jobs";
 import { createNoticeWriter } from "./lib/notices";
 import { createOriginNames } from "./lib/origin-names";
 import { createPoolHealthEvents } from "./lib/pool-health-events";
+import { isPreviewHostAllowed } from "./lib/preview-host";
 import { redisRateLimitStore } from "./lib/rate-limit-store";
 import { RedisBus } from "./lib/redis";
 import { createEnvFileSecretStore, type SecretStore } from "./lib/secret-store";
@@ -59,6 +60,7 @@ import { createConnectorsModule } from "./modules/connectors";
 import { createDeviceModule, type DeviceHub } from "./modules/device";
 import { createDictationModule } from "./modules/dictation";
 import { createDigestModule } from "./modules/digest";
+import { createFileRefResolver, createFilesModule, purgeSavedFilesOf } from "./modules/files";
 import { createHrModule } from "./modules/hr";
 import {
   createAuth,
@@ -259,6 +261,17 @@ export async function buildApp(
     contentSecurityPolicy: false,
     crossOriginResourcePolicy: { policy: "same-site" },
   });
+  // 07.25-06 (D-35): with OCW_FILE_PREVIEW_ORIGIN set, its host reaches only `GET /api/v1/files/preview` (the files
+  // module serves it, plan 27) and the app's hosts lose that route. This hook is why the preview host can never reach
+  // another route: it answers 404 before CORS (whose own onRequest hook answers preflights), any session lookup or any
+  // handler, and after helmet so the 404 still carries its headers. It logs nothing (the serializer strips queries).
+  app.addHook("onRequest", async (req, reply) => {
+    if (
+      !isPreviewHostAllowed(req.host, req.method, req.url, env.OCW_FILE_PREVIEW_ORIGIN, req.routeOptions.url)
+    ) {
+      return reply.status(404).send({ error: { code: "not_found", message: "Not found" } });
+    }
+  });
   await app.register(cors, {
     origin: (origin, cb) => cb(null, !origin || allowedOrigins.has(origin)),
     credentials: true,
@@ -349,9 +362,12 @@ export async function buildApp(
         ),
       ]);
       const status = dbOk === "ok" && redisOk === "ok" ? "ok" : "error";
-      return reply
-        .status(status === "ok" ? 200 : 503)
-        .send({ status, version: API_VERSION, checks: { db: dbOk, redis: redisOk } });
+      return reply.status(status === "ok" ? 200 : 503).send({
+        status,
+        version: API_VERSION,
+        checks: { db: dbOk, redis: redisOk },
+        filePreviewOrigin: env.OCW_FILE_PREVIEW_ORIGIN,
+      });
     },
   );
 
@@ -398,6 +414,17 @@ export async function buildApp(
   // Phase 07.8: bot sandboxes (D-02 (b), D-09, D-11); built before the Agent Channel, which serves the bots' sandbox
   // routes with its sandboxd client.
   const sandbox = createSandboxModule(core);
+  // 07.25-14 (D-02, D-20): the one FileRef resolver; each root is decided by its owner module as the viewer.
+  core.fileRefs = createFileRefResolver({
+    core,
+    memory,
+    sandbox,
+    storage: artifactModule.storage,
+    access: createConversationAccess(core),
+  });
+  // 07.25-26 (D-07, D-38): a deactivation removes the member's Saved files (rows in its transaction, objects after).
+  core.savedFilesPurge = (tx, targetUserId) =>
+    purgeSavedFilesOf(tx, { core, storage: artifactModule.storage }, targetUserId);
   // 07.8-14: the bots' browser contexts; sandboxd's `browser` events update them (host, crash, close).
   // 07.8-16: and serves the people's live view (frames from sandboxd, the gateway's origins, the activity phrase).
   const browser = createBrowserModule(core, {
@@ -445,6 +472,8 @@ export async function buildApp(
     createNotificationModule(core, { online }), // Phase 4: mentions, DMs, threads, @channel/@here (CHAT-08)
     createNoticeModule(core), // 07.24-14: a person's own notices (D-05, D-07, D-09): list, count, one, state
     artifactModule,
+    // 07.25-14: Files (D-02, D-07): Saved files and the file reference resolver
+    createFilesModule(core, { memory, sandbox, storage: artifactModule.storage }),
     createSearchModule(core, { modelLabel: (ref) => modelGateway.labelOf(ref) }), // Phase 4: full-text search (CHAT-11, D-04); AI chats of their owner (05-10)
     createModelGatewayModule(core, modelGateway), // Phase 5: AI chat models and ChatGPT plan status
     createDictationModule(core, { gateway: modelGateway }), // 07.13.1.1.5: dictation settings, language, transcription

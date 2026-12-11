@@ -12,6 +12,7 @@ import {
   DmSummary,
   EphemeralTypes,
   EventTypes,
+  type FileRef,
   IdParams,
   isFlatKind,
   isPrivateBotChat,
@@ -45,7 +46,7 @@ import { z } from "zod";
 import { type ApiModule, authOf, type Core, tenant } from "../../core";
 import type { AgentMention, AgentPosterIn, ThreadContext } from "../../lib/chat-agent-bridge";
 import { badRequest, conflict, forbidden, gone, HttpError, notFound } from "../../lib/errors";
-import { objectStorageConfigured } from "../artifact";
+import { createObjectStorage, objectStorageConfigured } from "../artifact";
 import {
   AuthzDeniedError,
   agentResource,
@@ -69,6 +70,14 @@ import {
   loadDirectory,
 } from "./directory";
 import { dmAgentOf, ensureDm, ensureGroup, ensureHumanDm, listDms } from "./dm";
+import {
+  dropCopiedObjects,
+  fileNotFound,
+  prepareFileRef,
+  type ResolvedFileRef,
+  resolveQuestionFile,
+  withFileRefs,
+} from "./file-refs";
 import { claimMentionAll, isOwnRetry } from "./mention-all";
 import { resolveMentions, unitMentionGate } from "./mentions";
 import { type MessageActionsContext, registerMessageActionRoutes } from "./message-actions";
@@ -114,8 +123,11 @@ import { registerChatTestRoutes } from "./test-routes";
 import { registerThreadRoutes } from "./threads";
 
 export { type ConversationAccess, createConversationAccess } from "./access";
-/** Phase 07.23 (R3): the chat list's row builder (unread, pinned, running), for search (plan 12). */
-export { agentChatSummaries } from "./agent-chat-list";
+/**
+ * Phase 07.23 (R3): the chat list's row builder (unread, pinned, running), for search (plan 12). 07.25 (D-22): the
+ * viewer's conversations with one personal agent, for Files › Uploads.
+ */
+export { agentChatSummaries, agentConversationIds } from "./agent-chat-list";
 /** Phase 07.23 (D-05, R15): the caller's own personal agent or 404, for the per-agent chat search (plan 12). */
 export { ownPersonalAgent } from "./agent-chat-routes";
 /**
@@ -279,6 +291,11 @@ export function createChatModule(core: Core): ApiModule {
   const access = createConversationAccess(core);
   /** Object storage (ADR-0015) is optional: without it no file can be uploaded, so none can be attached (P-10). */
   const storageConfigured = objectStorageConfigured(core.env, core.secretStore);
+  /**
+   * Phase 07.25-29 (D-30): the module's own store client, for the copy a question about a file carries and for removing
+   * it when the post fails (null without object storage), built like agent-channel's.
+   */
+  const storage = createObjectStorage(core.env, core.secretStore);
 
   /** The channel permissions the web needs per channel (header menu, composer, members panel, message actions). */
   const VIEWER_CAN = [
@@ -408,9 +425,30 @@ export function createChatModule(core: Core): ApiModule {
 
   // ---------------------------------------------------------------- bridge: chat → agent-channel
   /**
+   * Hands one delivery of a fresh human post to agent-channel, telling the bots which file the question is about when it
+   * carries one (07.25-29, D-20: `aboutFile` from the reference row written with it). A sandbox file is named only to
+   * the bot whose sandbox holds it: when the delivery reaches other bots too, it is split in two, the same mention for
+   * each part and `aboutFile` on that bot's part alone.
+   */
+  async function emitHumanMention(tx: Tx, mention: AgentMention, result: PostResult): Promise<void> {
+    const after = tenantOf(tx).afterCommit;
+    const q = result.aboutFile;
+    if (!q) return core.chatAgent.emitAgentMention(tx, mention, after);
+    if (q.onlyAgentId === null) {
+      return core.chatAgent.emitAgentMention(tx, { ...mention, aboutFile: q.about }, after);
+    }
+    const told = mention.agentIds.filter((id) => id === q.onlyAgentId);
+    const others = mention.agentIds.filter((id) => id !== q.onlyAgentId);
+    if (told.length > 0) {
+      await core.chatAgent.emitAgentMention(tx, { ...mention, agentIds: told, aboutFile: q.about }, after);
+    }
+    if (others.length > 0) await core.chatAgent.emitAgentMention(tx, { ...mention, agentIds: others }, after);
+  }
+
+  /**
    * Agent mentions in a fresh human message: an agent that is not a member yet is auto-added when the
    * resolver lets the poster add members (otherwise it is skipped and not delivered), disabled agents are
-   * ignored, then ONE `emitAgentMention` carries every addressed agent. Runs inside the message
+   * ignored, then ONE delivery (`emitHumanMention`) carries every addressed agent. Runs inside the message
    * transaction, so a rolled-back message is never delivered.
    */
   async function dispatchAgentMentions(
@@ -458,7 +496,7 @@ export function createChatModule(core: Core): ApiModule {
       delivery: "thread",
       ...zoneOf(author),
     };
-    await core.chatAgent.emitAgentMention(tx, mention, tenantOf(tx).afterCommit);
+    await emitHumanMention(tx, mention, result);
     return agentIds;
   }
 
@@ -513,7 +551,7 @@ export function createChatModule(core: Core): ApiModule {
       trigger: "reply_mode",
       ...zoneOf(author),
     };
-    await core.chatAgent.emitAgentMention(tx, mention, tenantOf(tx).afterCommit);
+    await emitHumanMention(tx, mention, result);
     return agentIds;
   }
 
@@ -545,7 +583,7 @@ export function createChatModule(core: Core): ApiModule {
       delivery: "dm",
       ...zoneOf(author),
     };
-    await core.chatAgent.emitAgentMention(tx, mention, tenantOf(tx).afterCommit);
+    await emitHumanMention(tx, mention, result);
     return bot.id;
   }
 
@@ -583,7 +621,7 @@ export function createChatModule(core: Core): ApiModule {
       delivery: "dm",
       ...zoneOf(author),
     };
-    await core.chatAgent.emitAgentMention(tx, mention, tenantOf(tx).afterCommit);
+    await emitHumanMention(tx, mention, result);
     return agentIds;
   }
 
@@ -658,8 +696,10 @@ export function createChatModule(core: Core): ApiModule {
    * `POST /conversations/:id/messages`, shared with the agent chat create route (07.23 D-02: a chat is created by its
    * first message, which is posted exactly like any later one).
    */
-  const postHumanMessageWith: PostHumanMessageWith = async (req, tx, conv, facts, body, answer) => {
+  const postHumanMessageWith: PostHumanMessageWith = async (req, tx, conv, facts, body, answer, file) => {
     const auth = authOf(req);
+    // 07.25-29 (D-30): every route decides a question's file as the asker before its transaction (`questionFile`).
+    if (body.fileRef && !file) throw new Error("a question's fileRef must be resolved by its route first");
     if (conv.archivedAt) throw gone("This conversation is archived", "channel_archived");
     await perms.assertCan(req, tx, "channel.post", channelResource(facts));
     if (isDirect(conv.kind) && body.threadRootId) {
@@ -686,6 +726,26 @@ export function createChatModule(core: Core): ApiModule {
       humanUserId: auth.userId,
       agentAuthor: false,
     });
+    // 07.25-29 (D-20, D-30): the question's file, once every refusal above is past. A retry of a question already posted
+    // copies nothing again (its reference was written with it).
+    const retried =
+      file !== undefined &&
+      body.clientMessageId !== undefined &&
+      (await isOwnRetry(tx, auth.userId, body.clientMessageId));
+    const fileRef =
+      file && !retried
+        ? await prepareFileRef(
+            tx,
+            { db: core.db, storage },
+            {
+              conv,
+              file,
+              viewerId: auth.userId,
+              threadRootId: body.threadRootId ?? null,
+              attachmentIds: body.attachmentIds ?? [],
+            },
+          )
+        : undefined;
     const result = await postMessage(tx, deps, dir, {
       conv,
       author: { kind: "user", id: auth.userId },
@@ -696,6 +756,7 @@ export function createChatModule(core: Core): ApiModule {
       clientKind: auth.clientKind,
       sessionId: auth.sessionId,
       attachmentIds: body.attachmentIds,
+      ...(fileRef ? { fileRef } : {}),
       // 07.24 (D-12): an answer carries its question structurally (never a text prefix) and its origin.
       ...(answer
         ? {
@@ -729,9 +790,53 @@ export function createChatModule(core: Core): ApiModule {
     return result.message;
   };
 
-  /** A person's post (`postHumanMessageWith` without an answer): its type and behaviour are unchanged. */
-  const postHumanMessageIn: PostHumanMessageIn = (req, tx, conv, facts, body) =>
-    postHumanMessageWith(req, tx, conv, facts, body);
+  /** A person's post (`postHumanMessageWith` without an answer), with the file its question is about, if any. */
+  const postHumanMessageIn: PostHumanMessageIn = (req, tx, conv, facts, body, file) =>
+    postHumanMessageWith(req, tx, conv, facts, body, undefined, file);
+
+  /**
+   * Phase 07.25-29 (D-30): a post's `fileRef` decided as the poster, before any transaction opens: 404 `file_not_found`
+   * (nothing written) when they may not read it. No reference = undefined.
+   */
+  async function questionFile(
+    req: FastifyRequest,
+    ref: FileRef | undefined,
+  ): Promise<ResolvedFileRef | undefined> {
+    if (!ref) return undefined;
+    const auth = authOf(req);
+    const file = await resolveQuestionFile(
+      core,
+      { organizationId: auth.organizationId, userId: auth.userId },
+      ref,
+    );
+    if (!file) throw fileNotFound();
+    return file;
+  }
+
+  /**
+   * Runs a post that may carry a question's file: the copy's objects are removed when the transaction fails (its row
+   * rolled back with it).
+   */
+  async function withQuestionFile<T>(file: ResolvedFileRef | undefined, post: () => Promise<T>): Promise<T> {
+    try {
+      return await post();
+    } catch (err) {
+      await dropCopiedObjects(core, storage, file);
+      throw err;
+    }
+  }
+
+  /**
+   * The poster's own view of the message they just posted with a file (07.25-29, D-20), read after the commit (the
+   * resolver decides in its own transactions); a post without one is answered as it is.
+   */
+  async function posterView(req: FastifyRequest, file: ResolvedFileRef | undefined, message: Message) {
+    if (!file) return message;
+    const [mine] = await core.db.withTenant(tenant(req), (tx) =>
+      withFileRefs(tx, core, authOf(req).userId, [message]),
+    );
+    return mine ?? message;
+  }
 
   /**
    * An agent's post in the caller's transaction (the Agent Channel API through `postAgentMessage`, the approval module's
@@ -1300,20 +1405,22 @@ export function createChatModule(core: Core): ApiModule {
               if (!anchor || anchor.conversationId !== conv.id) throw notFound("Message not found");
               const page = await listMessagesAround(tx, conv.id, dir, anchor, q.limit, me);
               // 07.23-20 (D-07, R8): origin names for this viewer, REST only.
-              const named = await withOrigin(tx, core, me, page.messages);
+              const named = await withFileRefs(tx, core, me, await withOrigin(tx, core, me, page.messages));
               return { ...page, messages: named, threadRootId: target.threadId ? anchor.id : null, lastSeq };
             }
             if (q.after !== undefined) {
               const page = await listMessagesAfter(tx, conv.id, dir, q.after, q.limit, me);
               return {
                 ...page,
-                messages: await withOrigin(tx, core, me, page.messages),
+                messages: await withFileRefs(tx, core, me, await withOrigin(tx, core, me, page.messages)),
                 nextBefore: null,
                 lastSeq,
               };
             }
             const page = await listMessages(tx, conv.id, dir, q, me);
-            return { ...page, messages: await withOrigin(tx, core, me, page.messages), lastSeq };
+            // 07.25-29 (D-20): each question's file as this viewer may open it, REST only.
+            const listed = await withFileRefs(tx, core, me, await withOrigin(tx, core, me, page.messages));
+            return { ...page, messages: listed, lastSeq };
           }),
       );
 
@@ -1324,16 +1431,22 @@ export function createChatModule(core: Core): ApiModule {
           preHandler: requireUser,
           schema: { tags, params: IdParams, body: PostMessageRequest, response: { 200: Message } },
         },
-        async (req) =>
-          core.db.withTenant(tenant(req), async (tx) => {
-            const { conv, facts } = await readableChannel(
-              req,
-              tx,
-              await getConversation(tx, req.params.id, MESSAGE_KINDS),
-              "Conversation not found",
-            );
-            return postHumanMessageIn(req, tx, conv, facts, req.body);
-          }),
+        async (req) => {
+          // 07.25-29 (D-30): the question's file is decided before anything is written.
+          const file = await questionFile(req, req.body.fileRef);
+          const message = await withQuestionFile(file, () =>
+            core.db.withTenant(tenant(req), async (tx) => {
+              const { conv, facts } = await readableChannel(
+                req,
+                tx,
+                await getConversation(tx, req.params.id, MESSAGE_KINDS),
+                "Conversation not found",
+              );
+              return postHumanMessageIn(req, tx, conv, facts, req.body, file);
+            }),
+          );
+          return posterView(req, file, message);
+        },
       );
 
       // ---------------------------------------------------------------- direct conversations (D-03)
@@ -1501,15 +1614,23 @@ export function createChatModule(core: Core): ApiModule {
               everyone.set(`${a.kind}:${a.id}`, a);
             }
             const me = authOf(req).userId;
-            // 07.23-20 (D-07, R8): origin names for this viewer, REST only.
-            const [root, ...replies] = await withOrigin(
+            // 07.23-20 (D-07, R8): origin names for this viewer, REST only; 07.25-29 (D-20): each question's file.
+            const [root, ...replies] = await withFileRefs(
               tx,
               core,
               me,
-              await hydrateViewer(
+              await withOrigin(
                 tx,
-                [toMessage(thread.root, dir, participants), ...thread.replies.map((r) => toMessage(r, dir))],
+                core,
                 me,
+                await hydrateViewer(
+                  tx,
+                  [
+                    toMessage(thread.root, dir, participants),
+                    ...thread.replies.map((r) => toMessage(r, dir)),
+                  ],
+                  me,
+                ),
               ),
             );
             return {
@@ -1538,7 +1659,12 @@ export function createChatModule(core: Core): ApiModule {
       // ---------------------------------------------------------------- record templates (Phase 07.1, BOARD-06)
       registerRecordTemplateRoutes(app, routeCtx);
       // ---------------------------------------------------------------- agent chats (Phase 07.23, D-02)
-      registerAgentChatRoutes(app, { ...routeCtx, postHumanMessageIn, moveReadCursor });
+      registerAgentChatRoutes(app, {
+        ...routeCtx,
+        postHumanMessageIn,
+        moveReadCursor,
+        questions: { questionFile, withQuestionFile, posterView },
+      });
       // ---------------------------------------------------------------- origin chip names (07.23-20, R8)
       registerOriginRoutes(app, { core, access });
 

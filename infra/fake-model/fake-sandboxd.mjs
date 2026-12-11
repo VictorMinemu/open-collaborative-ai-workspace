@@ -30,9 +30,22 @@
 // `after: true` the op runs at once and only its answer waits, e.g. a `contextClose` whose frame streams and `closed`
 // event go out before the caller hears back, as with the real broker).
 //
+// Files (07.25-04, D-09, D-27, D-31, D-38): `filesSha` hashes the stored bytes, `filesMove` renames a file or a folder
+// with its content and never over an existing entry (409 `target_exists`), and `filesWrite` with `ifSha` replaces the
+// file only when its bytes still hash to it (409 `version_conflict`, the content kept); like the other files ops they
+// work whatever the sandbox's state. Control: POST /__control/files/old-helper {old: boolean} — while `old` is true,
+// `filesSha`, `filesMove` and conditional writes answer 503 `update_pending`, like sandboxd over an sbx whose image
+// predates the helper's new commands; `/__control/reset` clears it.
+//
+// Files are bytes (07.25-19): every op stores and returns exactly the bytes it was given (`filesWrite` decodes base64,
+// upload and import keep the decoded bytes, `filesDownload` answers them as base64 with their byte length) and
+// `filesRead` answers `utf8` for valid UTF-8 without NUL, else `base64`, like sandboxd. Control: POST
+// /__control/files/seed {target, files: [{path, base64}]} → {sizes}: writes every file in one call (all or nothing,
+// overwrite), leaves the sandbox running and gives an organization without a policy the permissive version 0.
+//
 // Like sandboxd, it holds no default policy: until the API pushes an organization's policy, `ensure`, `restart`,
 // `exec`, the browser context ops and the package ops (they would start or run a container) and `filesWrite`,
-// `filesUpload` and `filesImport` (they need the quota)
+// `filesUpload`, `filesImport` and `filesMove` (they change the workspace; sandboxd's `policy` gate)
 // answer 409 `policy_missing`; with `killed` pushed, the first three answer 409 `killed`. A push older than the held
 // one (lower `version`) is ignored.
 //
@@ -86,8 +99,8 @@ const RUN_OPS = new Set([
   "packageInstall",
   "packageRemove",
 ]);
-/** Ops that write into the workspace and need the quota: no policy → policy_missing. */
-const QUOTA_OPS = new Set(["filesWrite", "filesUpload", "filesImport"]);
+/** Ops that change the workspace (sandboxd's `policy` gate): no policy → policy_missing. */
+const QUOTA_OPS = new Set(["filesWrite", "filesUpload", "filesImport", "filesMove"]);
 
 /** Route path → op name (the counters' keys). */
 const OPS = {
@@ -110,6 +123,8 @@ const OPS = {
   "POST /v1/files/upload": "filesUpload",
   "POST /v1/files/download": "filesDownload",
   "POST /v1/files/import": "filesImport",
+  "POST /v1/files/sha": "filesSha",
+  "POST /v1/files/move": "filesMove",
   "GET /v1/events": "events",
   "POST /v1/browsers/ensure": "browserEnsure",
   "POST /v1/browsers/contexts/open": "contextOpen",
@@ -229,7 +244,17 @@ function pathOf(value, { file = false } = {}) {
   return value;
 }
 
-const utf8Len = (s) => Buffer.byteLength(s, "utf8");
+const utf8Strict = new TextDecoder("utf-8", { fatal: true });
+
+/** Like sandboxd's `asText`: valid UTF-8 without NUL is text; anything else goes as base64 (null). */
+function asText(bytes) {
+  if (bytes.includes(0)) return null;
+  try {
+    return utf8Strict.decode(bytes);
+  } catch {
+    return null;
+  }
+}
 
 /** The last `max` bytes of `text`, cut on a character boundary. */
 function tail(text, max = OUTPUT_TAIL_BYTES) {
@@ -308,7 +333,7 @@ export function createFakeSandboxd(opts = {}) {
   const namespace = opts.namespace ?? "ocw-fake";
   let down = false;
   let bootId = randomUUID();
-  /** `${org}/${agent}` → { target, state, startedAt, lastActiveAt, files: Map<path, {content, modifiedAt}>, dirs: Set } */
+  /** `${org}/${agent}` → { target, state, startedAt, lastActiveAt, files: Map<path, {bytes: Buffer, modifiedAt}>, dirs: Set } */
   let sandboxes = new Map();
   /**
    * process id → { key, target, endsAt, result, started, reported }: a command answered `running`. `reported` once its
@@ -329,6 +354,8 @@ export function createFakeSandboxd(opts = {}) {
   let streams = new Set();
   let leakNext = false;
   let failLockNext = false;
+  /** 07.25-04: the bot's sbx runs an image whose helper lacks `sha`, `mv` and `overwrite-if` (`/__control/files/old-helper`). */
+  let oldHelper = false;
   /**
    * op → { ms, after }: the next call of that context op waits this long before it runs, or (after) between running and
    * answering (`/__control/browser/delay`).
@@ -386,7 +413,7 @@ export function createFakeSandboxd(opts = {}) {
 
   function diskOf(box) {
     let n = 0;
-    for (const f of box.files.values()) n += utf8Len(f.content);
+    for (const f of box.files.values()) n += f.bytes.length;
     return n;
   }
 
@@ -408,7 +435,8 @@ export function createFakeSandboxd(opts = {}) {
     return out;
   }
 
-  function writeFile(box, path, content, mode) {
+  /** Stores `bytes` (a Buffer) at `path`; `append` concatenates bytes. Returns the stored length. */
+  function writeFile(box, path, bytes, mode) {
     if (box.dirs.has(path)) throw new OpError(422, "invalid_path", "a folder is there");
     const existing = box.files.get(path);
     if (mode === "create" && existing) throw new OpError(409, "exists", "the file exists");
@@ -416,9 +444,42 @@ export function createFakeSandboxd(opts = {}) {
       if (box.files.has(dir)) throw new OpError(422, "invalid_path", "a file is in the way");
       box.dirs.add(dir);
     }
-    const next = mode === "append" && existing ? existing.content + content : content;
-    box.files.set(path, { content: next, modifiedAt: now() });
-    return utf8Len(next);
+    const next = mode === "append" && existing ? Buffer.concat([existing.bytes, bytes]) : Buffer.from(bytes);
+    box.files.set(path, { bytes: next, modifiedAt: now() });
+    return next.length;
+  }
+
+  const sha256Of = (bytes) => createHash("sha256").update(bytes).digest("hex");
+  const updatePending = () =>
+    new OpError(503, "update_pending", "the sandbox image is updating; try again shortly");
+
+  /** A file or a folder with everything under it moves; never over an existing entry, never into its own subtree. */
+  function movePath(box, from, to) {
+    const isDir = box.dirs.has(from);
+    if (!isDir && !box.files.has(from)) throw new OpError(404, "not_found", "no such file or folder");
+    if (to.startsWith(`${from}/`)) throw new OpError(422, "invalid_path", "a folder cannot move into itself");
+    const parent = to.includes("/") ? to.slice(0, to.lastIndexOf("/")) : "";
+    if (parent !== "" && box.files.has(parent))
+      throw new OpError(422, "invalid_path", "a file is in the way");
+    if (parent !== "" && !box.dirs.has(parent)) throw new OpError(404, "not_found", "no such folder");
+    if (box.files.has(to) || box.dirs.has(to))
+      throw new OpError(409, "target_exists", "an entry with that name exists");
+    if (!isDir) {
+      box.files.set(to, box.files.get(from));
+      box.files.delete(from);
+      return;
+    }
+    const prefix = `${from}/`;
+    for (const [p, f] of [...box.files]) {
+      if (!p.startsWith(prefix)) continue;
+      box.files.delete(p);
+      box.files.set(`${to}/${p.slice(prefix.length)}`, f);
+    }
+    for (const d of [...box.dirs]) {
+      if (d !== from && !d.startsWith(prefix)) continue;
+      box.dirs.delete(d);
+      box.dirs.add(d === from ? to : `${to}/${d.slice(prefix.length)}`);
+    }
   }
 
   function entriesOf(box, dir) {
@@ -428,7 +489,7 @@ export function createFakeSandboxd(opts = {}) {
       if (!p.startsWith(prefix)) continue;
       const rest = p.slice(prefix.length);
       if (rest.includes("/")) continue;
-      names.set(rest, { kind: "file", size: utf8Len(f.content), modifiedAt: f.modifiedAt });
+      names.set(rest, { kind: "file", size: f.bytes.length, modifiedAt: f.modifiedAt });
     }
     for (const d of box.dirs) {
       if (!d.startsWith(prefix)) continue;
@@ -495,7 +556,7 @@ export function createFakeSandboxd(opts = {}) {
         let code = 0;
         for (const p of rest) {
           const f = box.files.get(p);
-          if (f) out += f.content;
+          if (f) out += f.bytes.toString("utf8");
           else {
             err += `cat: ${p}: No such file or directory\n`;
             code = 1;
@@ -541,7 +602,7 @@ export function createFakeSandboxd(opts = {}) {
     if (redirect) {
       try {
         const path = pathOf(redirect.path, { file: true });
-        writeFile(box, path, result.out, redirect.append ? "append" : "overwrite");
+        writeFile(box, path, Buffer.from(result.out, "utf8"), redirect.append ? "append" : "overwrite");
         result.out = "";
       } catch {
         result = { code: 1, out: "", err: `sh: cannot create ${redirect.path}\n` };
@@ -1096,14 +1157,15 @@ export function createFakeSandboxd(opts = {}) {
         const path = pathOf(body.path, { file: true });
         const f = box?.files.get(path);
         if (!f) throw new OpError(404, "not_found", "no such file");
-        const bytes = Buffer.from(f.content, "utf8");
+        const bytes = f.bytes;
         const offset = Number.isInteger(body.offset) ? body.offset : 0;
         const limit = Number.isInteger(body.limit) ? body.limit : 262_144;
         const slice = bytes.subarray(offset, offset + limit);
+        const text = asText(slice);
         return {
           path,
-          content: slice.toString("utf8"),
-          encoding: "utf8",
+          content: text ?? slice.toString("base64"),
+          encoding: text === null ? "base64" : "utf8",
           size: bytes.length,
           truncated: offset + limit < bytes.length,
         };
@@ -1112,10 +1174,45 @@ export function createFakeSandboxd(opts = {}) {
         const box = boxOf(targetOf(body), { create: true });
         const path = pathOf(body.path, { file: true });
         if (typeof body.content !== "string") throw invalid("content");
-        const content =
-          body.encoding === "base64" ? Buffer.from(body.content, "base64").toString("utf8") : body.content;
-        const size = writeFile(box, path, content, body.mode ?? "overwrite");
+        const bytes =
+          body.encoding === "base64"
+            ? Buffer.from(body.content, "base64")
+            : Buffer.from(body.content, "utf8");
+        if (body.ifSha !== undefined) {
+          // A person's conditional replace (07.25-04): only `overwrite`, only over the version they read.
+          if (
+            typeof body.ifSha !== "string" ||
+            !/^[0-9a-f]{64}$/.test(body.ifSha) ||
+            body.mode !== "overwrite"
+          )
+            throw invalid("ifSha");
+          if (oldHelper) throw updatePending();
+          if (box.dirs.has(path)) throw new OpError(422, "invalid_path", "a folder is there");
+          const existing = box.files.get(path);
+          if (!existing) throw new OpError(404, "not_found", "no such file");
+          if (sha256Of(existing.bytes) !== body.ifSha)
+            throw new OpError(409, "version_conflict", "the file changed since it was read");
+        }
+        const size = writeFile(box, path, bytes, body.mode ?? "overwrite");
         return { path, size };
+      }
+      case "filesSha": {
+        const box = boxOf(targetOf(body));
+        const path = pathOf(body.path, { file: true });
+        if (oldHelper) throw updatePending();
+        if (box?.dirs.has(path)) throw new OpError(422, "invalid_path", "the path names a folder");
+        const f = box?.files.get(path);
+        if (!f) throw new OpError(404, "not_found", "no such file");
+        return { sha256: sha256Of(f.bytes) };
+      }
+      case "filesMove": {
+        const box = boxOf(targetOf(body));
+        const from = pathOf(body.from, { file: true });
+        const to = pathOf(body.to, { file: true });
+        if (oldHelper) throw updatePending();
+        if (!box) throw new OpError(404, "not_found", "no such file or folder");
+        movePath(box, from, to);
+        return { path: to };
       }
       case "filesDelete": {
         const box = boxOf(targetOf(body));
@@ -1130,7 +1227,7 @@ export function createFakeSandboxd(opts = {}) {
         if (typeof body.data !== "string") throw invalid("data");
         if (box.files.has(path) && body.overwrite !== true)
           throw new OpError(409, "exists", "the file exists");
-        const size = writeFile(box, path, Buffer.from(body.data, "base64").toString("utf8"), "overwrite");
+        const size = writeFile(box, path, Buffer.from(body.data, "base64"), "overwrite");
         return { path, size };
       }
       case "filesDownload": {
@@ -1141,8 +1238,8 @@ export function createFakeSandboxd(opts = {}) {
         return {
           path,
           name: path.split("/").at(-1),
-          size: utf8Len(f.content),
-          data: Buffer.from(f.content, "utf8").toString("base64"),
+          size: f.bytes.length,
+          data: f.bytes.toString("base64"),
         };
       }
       case "browserEnsure": {
@@ -1409,6 +1506,14 @@ export function createFakeSandboxd(opts = {}) {
         api.setPackage(body, body);
         return send(res, 200, { ok: true });
       }
+      case "POST /__control/files/seed":
+        return send(res, 200, api.seedFiles(await readJson(req)));
+      case "POST /__control/files/old-helper": {
+        const body = await readJson(req);
+        if (!isObject(body) || typeof body.old !== "boolean") return send(res, 400, { error: "old" });
+        oldHelper = body.old;
+        return send(res, 200, { ok: true });
+      }
       case "POST /__control/browser/leak":
         leakNext = true;
         return send(res, 200, { ok: true });
@@ -1573,6 +1678,7 @@ export function createFakeSandboxd(opts = {}) {
       streams = new Set();
       leakNext = false;
       failLockNext = false;
+      oldHelper = false;
       delayNext = new Map();
       packageSpecs = new Map();
       installs = new Map();
@@ -1622,6 +1728,40 @@ export function createFakeSandboxd(opts = {}) {
       }
       for (const k of ["license", "publisher"]) if (patch[k] !== undefined) next[k] = patch[k];
       packageSpecs.set(specKey(c), next);
+    },
+    /**
+     * 07.25-19: writes `files` (`[{ path, base64 }]`, 1-100) into one bot's workspace in one call and answers `{ sizes }`.
+     * All or nothing: every path is checked first and a failed write restores the workspace. The sandbox is running
+     * afterwards (like `ensure`, without the policy gate); an organization with no policy gets the permissive version 0
+     * the e2e seed helpers push, so the API's own push (version ≥ 1) still wins.
+     */
+    seedFiles(body) {
+      if (!isObject(body)) throw invalid("body");
+      const target = targetOf(body);
+      if (!Array.isArray(body.files) || body.files.length === 0 || body.files.length > 100)
+        throw invalid("files");
+      const files = body.files.map((f) => {
+        if (!isObject(f) || typeof f.base64 !== "string") throw invalid("file");
+        return { path: pathOf(f.path, { file: true }), bytes: Buffer.from(f.base64, "base64") };
+      });
+      if (!policies.has(target.orgId)) policies.set(target.orgId, { killed: false, version: 0 });
+      const box = boxOf(target, { create: true });
+      const saved = { files: new Map(box.files), dirs: new Set(box.dirs) };
+      let sizes;
+      try {
+        sizes = files.map((f) => writeFile(box, f.path, f.bytes, "overwrite"));
+      } catch (err) {
+        box.files = saved.files;
+        box.dirs = saved.dirs;
+        throw err;
+      }
+      if (box.state !== "running") {
+        box.state = "running";
+        box.startedAt = now();
+        pushEvent({ type: "state", target, kind: "sbx", state: "running", reason: null });
+      }
+      box.lastActiveAt = now();
+      return { sizes };
     },
     /** The package ids installed in one bot's packages volume. */
     packagesOf(target) {

@@ -1415,3 +1415,64 @@ describe("[[echo-model]] (07.24-05: a turn proves which model served it)", () =>
     assert.equal(turnFlags([{ role: "user", content: "[[echo-model]]" }]).echoModel, true);
   });
 });
+
+describe("/__beacon (07.25-19: the hostile-content tracer)", () => {
+  let server;
+  let base;
+  before(async () => {
+    server = createFakeModelServer();
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    base = `http://127.0.0.1:${server.address().port}`;
+  });
+  after(() => new Promise((r) => server.close(r)));
+
+  const hits = async (name) => {
+    const res = await fetch(`${base}/__beacon?name=${name}`);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.name, name);
+    return body.hits;
+  };
+
+  it("a beacon hit counts, reads and resets", async () => {
+    await fetch(`${base}/__beacon`, { method: "DELETE" });
+    for (const [method, name, body] of [
+      ["GET", "img?x=1", undefined],
+      ["POST", "form", "a=1&b=2"],
+      ["OPTIONS", "fetch", undefined],
+    ]) {
+      const res = await fetch(`${base}/__beacon/${name}`, { method, body });
+      assert.equal(res.status, 204, `${method} ${name}`);
+      assert.equal(res.headers.get("access-control-allow-origin"), "*");
+      assert.equal(res.headers.get("cache-control"), "no-store");
+    }
+    assert.equal(await hits("img"), 1);
+    assert.equal(await hits("form"), 1);
+    assert.equal(await hits("fetch"), 1);
+    assert.equal(await hits("never-seen"), 0);
+    await fetch(`${base}/__beacon/img`);
+    assert.equal(await hits("img"), 2);
+    const reset = await fetch(`${base}/__beacon`, { method: "DELETE" });
+    assert.equal(reset.status, 204);
+    for (const name of ["img", "form", "fetch"]) assert.equal(await hits(name), 0);
+  });
+
+  it("a malformed beacon name is refused and counts nothing", async () => {
+    await fetch(`${base}/__beacon`, { method: "DELETE" });
+    for (const name of ["UPPER", "a%2Fb", "x".repeat(41), "a/b", "under_score"]) {
+      const res = await fetch(`${base}/__beacon/${name}`);
+      assert.equal(res.status, 400, name);
+      await res.arrayBuffer();
+    }
+    assert.equal((await fetch(`${base}/__beacon`)).status, 400);
+    assert.equal((await fetch(`${base}/__beacon?name=UPPER`)).status, 400);
+    assert.equal(await hits("upper"), 0);
+    assert.equal(await hits("x".repeat(40)), 0);
+  });
+
+  it("the other fake routes are unchanged", async () => {
+    assert.deepEqual(await (await fetch(`${base}/health`)).json(), { ok: true });
+    const res = await fetch(`${base}/__fake/upstream-behaviour`, { method: "DELETE" });
+    assert.equal(res.status, 204);
+  });
+});

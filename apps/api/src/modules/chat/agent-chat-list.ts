@@ -117,6 +117,32 @@ export async function agentChatSummaries(
 }
 
 /**
+ * 07.25 D-22: what Files › Uploads lists from; the resolver decides readability, this only narrows to one bot's chats
+ * owned by the viewer. `ownerUserId`'s DM with `agentId` (its first chat) and every agent chat with it, archived
+ * included, each with its title. The same scope as `listAgentChats` (`access.readableIds` with `includeArchived` ∩
+ * `agent_chats` of that agent and owner), unpaged: one person's chats with one bot are bounded by the chat list itself.
+ * A team bot (no `agent_chats` rows) and anyone else's chats give nothing.
+ */
+export async function agentConversationIds(
+  tx: Tx,
+  access: ConversationAccess,
+  p: { agentId: string; ownerUserId: string },
+): Promise<Array<{ conversationId: string; title: string }>> {
+  const readable = await access.readableIds(tx, p.ownerUserId, { kinds: CHAT_KINDS, includeArchived: true });
+  if (readable.length === 0) return [];
+  return tx
+    .select({ conversationId: agentChats.conversationId, title: agentChats.title })
+    .from(agentChats)
+    .where(
+      and(
+        eq(agentChats.agentId, p.agentId),
+        eq(agentChats.ownerUserId, p.ownerUserId),
+        inArray(agentChats.conversationId, readable),
+      ),
+    );
+}
+
+/**
  * `GET /agents/:id/chats` (D-05, R3, R6): `ownerUserId`'s chats with their personal agent `agentId` (the caller decided
  * that the agent is theirs), the DM included as its first chat. Not archived: the pinned chats in full in `pinned`,
  * newest pin first (first page only), then the others newest activity first, in keyset pages of

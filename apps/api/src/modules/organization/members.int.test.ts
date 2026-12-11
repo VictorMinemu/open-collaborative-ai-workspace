@@ -1,10 +1,16 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { GetObjectCommand, PutObjectCommand, type S3Client } from "@aws-sdk/client-s3";
 import type { OrgRole } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import { startTestStorage, TEST_BUCKET, type TestStorage } from "../../testing-storage";
+import { s3Client } from "../artifact";
 
 let stack: TestStack;
+// 07.25-26: deactivation removes the member's Saved files and their objects, so this stack has object storage.
+let storage: TestStorage;
+let s3: S3Client;
 let su: pg.Client;
 let admin: TestClient;
 let adminId: string;
@@ -52,7 +58,17 @@ const permissionsOf = async (c: TestClient) =>
   (await c.request("GET", "/api/v1/me/permissions")).body as { role: string; permissions: string[] };
 
 beforeAll(async () => {
-  stack = await startTestStack();
+  storage = await startTestStorage();
+  try {
+    stack = await startTestStack({ env: storage.env });
+  } catch (err) {
+    await storage.stop();
+    throw err;
+  }
+  s3 = s3Client(storage.endpoint, "garage", {
+    accessKeyId: storage.env.OCW_S3_ACCESS_KEY_ID!,
+    secretAccessKey: storage.env.OCW_S3_SECRET_ACCESS_KEY!,
+  });
   su = new pg.Client({ connectionString: stack.db.superuserUrl });
   await su.connect();
   admin = new TestClient(stack.baseUrl);
@@ -62,8 +78,13 @@ beforeAll(async () => {
   orgId = (setup.body!.organization as { id: string }).id;
 });
 afterAll(async () => {
+  s3?.destroy();
   await su?.end();
-  await stack?.stop();
+  try {
+    await stack?.stop();
+  } finally {
+    await storage?.stop();
+  }
 });
 
 describe("members: role assignment (ORG-02, D-06)", () => {
@@ -372,5 +393,120 @@ describe("members: directory, profiles, deactivation (ORG-04, ORG-06)", () => {
       admin = new TestClient(stack.baseUrl);
       expect((await signIn(admin, { ...ADMIN, client: admin, userId: adminId })).status).toBe(200);
     }
+  });
+});
+
+describe("members: deactivation leaves no Saved files behind (07.25-26, D-07, D-38)", () => {
+  const signIn = (c: TestClient, m: Joined) =>
+    c.request("POST", "/api/auth/sign-in/email", { email: m.email, password: m.password });
+
+  /** A Saved file of `userId` with a real object (rows are owner-only, so they are seeded as the superuser). */
+  async function seedSaved(userId: string, name: string, bytes: Buffer) {
+    const id = randomUUID();
+    const key = `org/${orgId}/saved/${userId}/${id}/v1`;
+    await s3.send(
+      new PutObjectCommand({ Bucket: TEST_BUCKET, Key: key, Body: bytes, ContentType: "text/plain" }),
+    );
+    await su.query(
+      `insert into app.saved_files (id, organization_id, owner_user_id, folder, name, object_key, size_bytes, content_type, sha256)
+       values ($1, $2, $3, '', $4, $5, $6, 'text/plain', $7)`,
+      [id, orgId, userId, name, key, bytes.length, createHash("sha256").update(bytes).digest("hex")],
+    );
+    return { id, key };
+  }
+
+  async function objectExists(key: string): Promise<boolean> {
+    try {
+      await s3.send(new GetObjectCommand({ Bucket: TEST_BUCKET, Key: key }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  const savedRowsOf = async (userId: string) =>
+    (await su.query("select id from app.saved_files where owner_user_id = $1", [userId])).rows;
+  const purgedFor = async (userId: string) =>
+    (await auditRows("file.purged")).filter((r) => r.resource_id === userId);
+
+  it("a deactivated member's Saved rows and objects are gone, recorded once as file.purged; others' are untouched", async () => {
+    const pat = await join("standard", "Pat Departing");
+    const sam = await join("standard", "Sam Staying");
+    const patFiles = [
+      await seedSaved(pat.userId, "a.md", Buffer.from("alpha\n")),
+      await seedSaved(pat.userId, "b.md", Buffer.from("bravo bravo\n")),
+    ];
+    const samFile = await seedSaved(sam.userId, "keep.md", Buffer.from("keep\n"));
+
+    const res = await admin.request("POST", `/api/v1/members/${pat.userId}/deactivate`);
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ userId: pat.userId, status: "deactivated" });
+
+    expect(await savedRowsOf(pat.userId)).toEqual([]);
+    for (const f of patFiles) expect(await objectExists(f.key)).toBe(false);
+
+    const purged = await purgedFor(pat.userId);
+    expect(purged).toHaveLength(1);
+    expect(purged[0]).toMatchObject({ user_id: adminId, resource_type: "user", resource_id: pat.userId });
+    expect(purged[0].metadata).toEqual({
+      targetUserId: pat.userId,
+      count: 2,
+      bytes: "alpha\n".length + "bravo bravo\n".length,
+    });
+    expect((await auditRows("member.deactivated")).filter((r) => r.resource_id === pat.userId)).toHaveLength(
+      1,
+    );
+
+    expect((await savedRowsOf(sam.userId)).map((r) => r.id)).toEqual([samFile.id]);
+    expect(await objectExists(samFile.key)).toBe(true);
+    expect(await purgedFor(sam.userId)).toEqual([]);
+  });
+
+  it("an active member cannot be purged: the function raises for the app role and deletes nothing", async () => {
+    const sam = await join("standard", "Sam Active");
+    const f = await seedSaved(sam.userId, "mine.md", Buffer.from("mine\n"));
+    const app = new pg.Client({ connectionString: stack.db.appUrl });
+    await app.connect();
+    try {
+      await app.query("begin");
+      await app.query(
+        "select set_config('app.organization_id', $1, true), set_config('app.user_id', $2, true)",
+        [orgId, adminId],
+      );
+      await expect(app.query("select * from app.purge_saved_files_of($1)", [sam.userId])).rejects.toThrow(
+        /purge_saved_files_member_active/,
+      );
+      await app.query("rollback");
+    } finally {
+      await app.end();
+    }
+    expect((await savedRowsOf(sam.userId)).map((r) => r.id)).toEqual([f.id]);
+    expect(await objectExists(f.key)).toBe(true);
+  });
+
+  it("a reactivated member starts with an empty Saved space", async () => {
+    const pat = await join("standard", "Pat Returning");
+    await seedSaved(pat.userId, "old.md", Buffer.from("old\n"));
+    expect((await admin.request("POST", `/api/v1/members/${pat.userId}/deactivate`)).status).toBe(200);
+    expect((await admin.request("POST", `/api/v1/members/${pat.userId}/reactivate`)).status).toBe(200);
+
+    const back = new TestClient(stack.baseUrl);
+    expect((await signIn(back, pat)).status).toBe(200);
+    expect((await back.request("GET", "/api/v1/me/saved-files")).body).toEqual({ items: [] });
+    expect((await back.request("GET", "/api/v1/me/saved-files/quota")).body).toMatchObject({
+      usedBytes: 0,
+      usedCount: 0,
+    });
+  });
+
+  it("a member with no Saved files is deactivated exactly as before, with no file.purged row", async () => {
+    const dee = await join("developer", "Dee Nothing Saved");
+    const res = await admin.request("POST", `/api/v1/members/${dee.userId}/deactivate`);
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ userId: dee.userId, status: "deactivated" });
+    expect(await purgedFor(dee.userId)).toEqual([]);
+    const deactivated = (await auditRows("member.deactivated")).filter((r) => r.resource_id === dee.userId);
+    expect(deactivated).toHaveLength(1);
+    expect(deactivated[0].metadata).toEqual({ userId: dee.userId });
   });
 });

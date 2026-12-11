@@ -27,6 +27,7 @@ import {
   DANGEROUS_TOOL_NAMES,
   DEFAULT_BOT_POLICY,
   DEFAULT_CAPABILITIES,
+  FILE_SEND_FLAGS,
   HR_TOOL_FLAGS,
   HR_TOOL_NAMES,
   isApprovableTool,
@@ -384,18 +385,19 @@ describe("agent channel additions are backward compatible", () => {
 
   it("a turn's catalog tools leave room for every turn-scoped platform tool (TURN_PLATFORM_RESERVE)", () => {
     // Sandbox, browser, Work Zone sessions and long tasks, plus the attachment read, the consult and the conversation
-    // open, plus the 07.24 question, notice and reminder tools.
+    // open, plus the 07.24 question, notice and reminder tools, plus 07.25's ocw_file_send (D-46).
     expect(TURN_PLATFORM_RESERVE).toBe(
       SANDBOX_TOOL_NAMES.length +
         BROWSER_TOOL_NAMES.length +
         WORK_SESSION_TOOL_NAMES.length +
         TASK_TOOL_NAMES.length +
         3 +
-        ASK_NOTICE_REMINDER_TOOL_NAMES.length,
+        ASK_NOTICE_REMINDER_TOOL_NAMES.length +
+        1,
     );
-    expect(TURN_PLATFORM_RESERVE).toBe(32);
+    expect(TURN_PLATFORM_RESERVE).toBe(33);
     expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - TURN_PLATFORM_RESERVE);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(96);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(95);
   });
 
   it("cell agents default to no tools and the snapshot to DuckDuckGo", () => {
@@ -1043,9 +1045,9 @@ describe("the chat open tool (07.23 D-03, D-12)", () => {
     expect(CHAT_OPEN_TOOL_DESCRIPTION).not.toMatch(/[{}]/);
   });
 
-  it("takes no reserved slot of its own: only the five 07.24 tools grew the reserve since", () => {
-    expect(TURN_PLATFORM_RESERVE).toBe(27 + ASK_NOTICE_REMINDER_TOOL_NAMES.length);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(101 - ASK_NOTICE_REMINDER_TOOL_NAMES.length);
+  it("takes no reserved slot of its own: only the five 07.24 tools and 07.25's ocw_file_send grew the reserve since", () => {
+    expect(TURN_PLATFORM_RESERVE).toBe(28 + ASK_NOTICE_REMINDER_TOOL_NAMES.length);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(100 - ASK_NOTICE_REMINDER_TOOL_NAMES.length);
   });
 
   it("a turn can offer it with its flags", () => {
@@ -1085,7 +1087,8 @@ describe("the question, notice and reminder tools (07.24 D-10, D-19, D-31)", () 
 
   it("TURN_PLATFORM_RESERVE grows by 5 and the offered list never exceeds TURN_TOOLS_MAX", () => {
     expect(ASK_NOTICE_REMINDER_TOOL_NAMES).toHaveLength(5);
-    expect(TURN_PLATFORM_RESERVE).toBe(32);
+    // 33 since 07.25 (D-46): ocw_file_send keeps its own slot.
+    expect(TURN_PLATFORM_RESERVE).toBe(33);
     expect(TURN_PLATFORM_RESERVE + TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX);
     expect(TURN_CATALOG_TOOLS_MAX).toBeGreaterThan(0);
   });
@@ -1333,8 +1336,36 @@ describe("07.19 hr: the fourteen HR agent tools (D-30, PD-19; 07.20 D-32; 07.21 
     }
   });
 
-  it("take no reserved slot of their own: only the five 07.24 tools grew the reserve since", () => {
-    expect(TURN_PLATFORM_RESERVE).toBe(27 + ASK_NOTICE_REMINDER_TOOL_NAMES.length);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(101 - ASK_NOTICE_REMINDER_TOOL_NAMES.length);
+  it("take no reserved slot of their own: only the five 07.24 tools and 07.25's ocw_file_send grew the reserve since", () => {
+    expect(TURN_PLATFORM_RESERVE).toBe(28 + ASK_NOTICE_REMINDER_TOOL_NAMES.length);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(100 - ASK_NOTICE_REMINDER_TOOL_NAMES.length);
+  });
+});
+
+describe("ocw_file_send (07.25 D-06, D-46)", () => {
+  it("is a builtin, so the words file and send never refuse it", () => {
+    expect(BUILTIN_TOOLS.fileSend).toBe("ocw_file_send");
+    expect(isDangerousToolName("ocw_file_send")).toBe(false);
+    expect(isDangerousToolName("ocw_file_send", "sandbox")).toBe(false);
+    // The exemption is the builtin name only: the same words from any other source stay refused.
+    expect(isDangerousToolName("acme_file_send")).toBe(true);
+    const names = Object.values(BUILTIN_TOOLS) as string[];
+    expect(names.filter((n) => n === "ocw_file_send")).toHaveLength(1);
+  });
+
+  it("acts with trusted output, like a notice (it writes; its answer is the platform's own ids)", () => {
+    expect(FILE_SEND_FLAGS).toEqual(NOTICE_FLAGS);
+    expect(FILE_SEND_FLAGS).toEqual({ untrustedOutput: false, sideEffecting: true });
+  });
+
+  it("is never approvable and never a catalog pattern", () => {
+    expect(isApprovableTool(BUILTIN_TOOLS.fileSend)).toBe(false);
+    expect(ToolPattern.safeParse(BUILTIN_TOOLS.fileSend).success).toBe(false);
+  });
+
+  it("the reserve grows by one", () => {
+    expect(TURN_PLATFORM_RESERVE).toBe(33);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(95);
+    expect(TURN_PLATFORM_RESERVE + TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX);
   });
 });

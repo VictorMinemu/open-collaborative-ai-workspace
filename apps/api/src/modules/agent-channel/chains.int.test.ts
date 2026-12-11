@@ -817,8 +817,12 @@ describe("taint flows forward (Task 2; D-09, P-11, Pitfall 2)", () => {
     expect(forced.status).toBe(403);
     expect(forced.body.code).toBe("tainted");
     const sideEffecting = Object.entries(reply.turn.toolFlags as Record<string, Json>)
-      // 07.24-08 (D-31): ocw_ask stays open on a tainted turn (asking is not acting) and is decided by its own route.
-      .filter(([tool, f]) => f.sideEffecting === true && tool !== BUILTIN_TOOLS.ask)
+      // 07.24-08 (D-31): ocw_ask stays open on a tainted turn (asking is not acting) and is decided by its own route;
+      // 07.25-16 (D-06): so does ocw_file_send (a file of the bot's own is like the reply it posts).
+      .filter(
+        ([tool, f]) =>
+          f.sideEffecting === true && tool !== BUILTIN_TOOLS.ask && tool !== BUILTIN_TOOLS.fileSend,
+      )
       .map(([tool]) => tool);
     expect(sideEffecting.length).toBeGreaterThan(0);
     const refused = await askTool(reply, sideEffecting[0] as string);
@@ -859,7 +863,11 @@ describe("taint flows forward (Task 2; D-09, P-11, Pitfall 2)", () => {
     // Its side effects are refused like the asking turn's (the same per-thread session holds the output).
     const sideEffecting = Object.entries(reply.turn.toolFlags as Record<string, Json>)
       .filter(
-        ([tool, f]) => f.sideEffecting === true && tool !== "ocw_consult_agent" && tool !== BUILTIN_TOOLS.ask,
+        ([tool, f]) =>
+          f.sideEffecting === true &&
+          tool !== "ocw_consult_agent" &&
+          tool !== BUILTIN_TOOLS.ask &&
+          tool !== BUILTIN_TOOLS.fileSend,
       )
       .map(([tool]) => tool);
     expect(sideEffecting.length).toBeGreaterThan(0);
@@ -904,7 +912,10 @@ describe("taint flows forward (Task 2; D-09, P-11, Pitfall 2)", () => {
       const sideEffecting = Object.entries(reply.turn.toolFlags as Record<string, Json>)
         .filter(
           ([tool, f]) =>
-            f.sideEffecting === true && tool !== "ocw_consult_agent" && tool !== BUILTIN_TOOLS.ask,
+            f.sideEffecting === true &&
+            tool !== "ocw_consult_agent" &&
+            tool !== BUILTIN_TOOLS.ask &&
+            tool !== BUILTIN_TOOLS.fileSend,
         )
         .map(([tool]) => tool);
       expect(sideEffecting.length).toBeGreaterThan(0);

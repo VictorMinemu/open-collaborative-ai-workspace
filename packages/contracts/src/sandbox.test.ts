@@ -39,6 +39,8 @@ import {
   SandboxFilePath,
   SandboxFilePreview,
   SandboxIsolationInfo,
+  SandboxMove,
+  SandboxMoveResponse,
   SandboxPackage,
   SandboxPackageList,
   SandboxPackageReview,
@@ -47,6 +49,8 @@ import {
   SandboxSettings,
   SandboxSettingsView,
   SandboxStatusView,
+  SandboxTextWrite,
+  SandboxTextWriteResponse,
   TurnActivityEvent,
   UpdateSandboxPackageRequest,
   UpdateSandboxSettingsRequest,
@@ -55,6 +59,7 @@ import {
 const ID = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
 const ID2 = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5c";
 const NOW = "2026-10-15T10:00:00.000Z";
+const SHA = "a".repeat(64);
 
 describe("sandbox relative paths (T-07.8-01-02)", () => {
   it.each(["", "a/b.txt", "reports/q3.csv", ".hidden", "a/.env.example", "x..y"])("accepts %j", (p) => {
@@ -159,6 +164,12 @@ describe("Agent Channel sandbox exec (D-02, T-07.8-01-01)", () => {
     expect(SANDBOX_REFUSAL_STATUS.service_unavailable).toBe(503);
     expect(SANDBOX_REFUSAL_STATUS.starting).toBe(503);
   });
+
+  it("version_conflict and target_exists answer 409, update_pending 503 (07.25-04, D-27, D-38)", () => {
+    expect(SANDBOX_REFUSAL_STATUS.version_conflict).toBe(409);
+    expect(SANDBOX_REFUSAL_STATUS.target_exists).toBe(409);
+    expect(SANDBOX_REFUSAL_STATUS.update_pending).toBe(503);
+  });
 });
 
 describe("sandbox timeouts (CI p142/p164/p178): a cold start fits one call, and the API answers before the cell gives up", () => {
@@ -242,7 +253,7 @@ describe("the other Agent Channel sandbox bodies are strict and bounded", () => 
       }).success,
     ).toBe(false);
     for (const p of [
-      { kind: "text", text: "hi", size: 2, modifiedAt: NOW },
+      { kind: "text", text: "hi", size: 2, modifiedAt: NOW, version: SHA },
       { kind: "image", mimeType: "image/png", size: 2, modifiedAt: NOW },
       { kind: "binary", size: 2, modifiedAt: NOW },
       { kind: "too_large", size: 9e9, modifiedAt: NOW },
@@ -253,6 +264,72 @@ describe("the other Agent Channel sandbox bodies are strict and bounded", () => 
       SandboxFilePreview.safeParse({ kind: "image", mimeType: "image/svg+xml", size: 2, modifiedAt: NOW })
         .success,
     ).toBe(false);
+  });
+
+  it("a text preview carries its version (the sha256 of the bytes) and holds a whole editable file (07.25-15, D-09)", () => {
+    expect(SandboxFilePreview.safeParse({ kind: "text", text: "hi", size: 2, modifiedAt: NOW }).success).toBe(
+      false,
+    );
+    expect(
+      SandboxFilePreview.safeParse({ kind: "text", text: "hi", size: 2, modifiedAt: NOW, version: "abc" })
+        .success,
+    ).toBe(false);
+    const whole = "a".repeat(SANDBOX_LIMITS.writeMaxBytes);
+    expect(
+      SandboxFilePreview.safeParse({
+        kind: "text",
+        text: whole,
+        size: whole.length,
+        modifiedAt: NOW,
+        version: SHA,
+      }).success,
+    ).toBe(true);
+    expect(
+      SandboxFilePreview.safeParse({
+        kind: "text",
+        text: `${whole}a`,
+        size: whole.length + 1,
+        modifiedAt: NOW,
+        version: SHA,
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe("people's text writes and moves (07.25-15; D-09, D-27, D-38)", () => {
+  const write = { path: "notes/todo.md", content: "- buy milk", expectedVersion: SHA };
+
+  it("a text write names a workspace file, the version read and nothing else", () => {
+    expect(SandboxTextWrite.safeParse(write).success).toBe(true);
+    expect(SandboxTextWrite.safeParse({ ...write, acknowledgeSecrets: true }).success).toBe(true);
+    expect(SandboxTextWrite.safeParse({ ...write, content: "" }).success).toBe(true);
+    for (const path of ["../etc/passwd", "notes/../x.md", "/notes/todo.md", "", "a\\b"]) {
+      expect(SandboxTextWrite.safeParse({ ...write, path }).success, path).toBe(false);
+    }
+    const { expectedVersion: _drop, ...noVersion } = write;
+    expect(SandboxTextWrite.safeParse(noVersion).success).toBe(false);
+    expect(SandboxTextWrite.safeParse({ ...write, expectedVersion: "ABC" }).success).toBe(false);
+    expect(SandboxTextWrite.safeParse({ ...write, expectedVersion: SHA.toUpperCase() }).success).toBe(false);
+    expect(SandboxTextWrite.safeParse({ ...write, mode: "append" }).success).toBe(false);
+    expect(SandboxTextWrite.safeParse({ ...write, acknowledgeSecrets: "yes" }).success).toBe(false);
+    expect(
+      SandboxTextWrite.safeParse({ ...write, content: "a".repeat(SANDBOX_LIMITS.writeMaxBytes + 1) }).success,
+    ).toBe(false);
+  });
+
+  it("the write answers the new version and size", () => {
+    expect(SandboxTextWriteResponse.safeParse({ version: SHA, size: 10 }).success).toBe(true);
+    expect(SandboxTextWriteResponse.safeParse({ version: "x", size: 10 }).success).toBe(false);
+  });
+
+  it("a move names two workspace paths and nothing else", () => {
+    expect(SandboxMove.safeParse({ from: "notes/todo.md", to: "done/todo.md" }).success).toBe(true);
+    expect(SandboxMove.safeParse({ from: "notes/todo.md", to: "/done/todo.md" }).success).toBe(false);
+    expect(SandboxMove.safeParse({ from: "notes/todo.md", to: "../todo.md" }).success).toBe(false);
+    expect(SandboxMove.safeParse({ from: "", to: "todo.md" }).success).toBe(false);
+    expect(SandboxMove.safeParse({ from: "a.md", to: "b.md", overwrite: true }).success).toBe(false);
+    expect(SandboxMoveResponse.safeParse({ path: "done/todo.md" }).success).toBe(true);
+    expect(SandboxMoveResponse.safeParse({ path: "" }).success).toBe(false);
   });
 });
 
@@ -384,6 +461,8 @@ describe("sandboxd protocol (D-11, Pattern 1)", () => {
     "filesUpload",
     "filesDownload",
     "filesImport",
+    "filesSha",
+    "filesMove",
     "events",
     "browserEnsure",
     "contextOpen",
@@ -515,6 +594,9 @@ describe("sandboxd policy, events, errors and frame framing", () => {
       "paused",
       "digest_mismatch",
       "tree_changed",
+      "version_conflict",
+      "target_exists",
+      "update_pending",
     ]);
   });
 

@@ -131,7 +131,8 @@ export function registerMemberRoutes(app: App, core: Core, perms: PermissionServ
 
   /**
    * Deactivation keeps the member's history but ends access: authenticate and the resolver reject them from
-   * the commit on; their sessions are deleted and the revocation is fanned out after the commit.
+   * the commit on; their sessions are deleted and the revocation is fanned out after the commit. Their Saved files
+   * (07.25-26) are deleted in the same transaction and their objects removed after it (the Core seam set in app.ts).
    */
   app.post(
     "/members/:userId/deactivate",
@@ -151,6 +152,9 @@ export function registerMemberRoutes(app: App, core: Core, perms: PermissionServ
         if (target.deactivatedAt) throw conflict("This member is already deactivated", "already_deactivated");
         if (target.role === GOVERNING_ROLE) await assertNotLastAdmin(tx, userId);
         await tx.update(orgMembers).set({ deactivatedAt: sql`now()` }).where(eq(orgMembers.userId, userId));
+        // 07.25-26 (D-07, D-38): their Saved files go with them, rows now, objects once this commits.
+        const purged = await core.savedFilesPurge?.(tx, userId);
+        if (purged && purged.count > 0) afterCommit(purged.removeObjects);
         await core.audit.record(tx, {
           action: "member.deactivated",
           resourceType: "member",

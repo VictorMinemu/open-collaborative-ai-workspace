@@ -24,6 +24,8 @@ import {
   AgentChannelConsultResponse,
   type AgentChannelConversationOpen,
   AgentChannelConversationOpenResponse,
+  type AgentChannelFileSend,
+  AgentChannelFileSendResponse,
   type AgentChannelHttpRequest,
   AgentChannelHttpResponse,
   type AgentChannelMcpProbeResult,
@@ -282,6 +284,12 @@ export const ASK_REQUEST_TIMEOUT_MS = 15_000;
 
 /** 07.24 (D-05): one `/notices` call writes at most one notice (and its realtime event) in one transaction. */
 export const NOTICE_REQUEST_TIMEOUT_MS = 15_000;
+
+/**
+ * 07.25 (D-06): one `/files/send` call stores up to 1 MiB in object storage and attaches it to the reply inside its
+ * transaction: twice the notice budget, still under OpenClaw's per-tool budget.
+ */
+export const FILE_SEND_REQUEST_TIMEOUT_MS = 30_000;
 
 /**
  * 07.24 (D-19): one `/reminders`, `/reminders/list` or `/reminders/cancel` call is one short transaction (a create or a
@@ -952,6 +960,16 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
     async notice(body: AgentChannelNotice, signal?: AbortSignal): Promise<AgentChannelNoticeResponse> {
       const raw = await request("POST", "/notices", body, signal, 1, NOTICE_REQUEST_TIMEOUT_MS);
       return AgentChannelNoticeResponse.parse(raw);
+    },
+    /**
+     * `ocw_file_send` (07.25 D-06, D-46): the turn's ids, the file's name and its text; the API re-decides the turn, the
+     * tool on it, the caps (5 a turn, 50 a day, 10 files a message) and outside content, stores the bytes and attaches
+     * them to the turn's reply. One attempt (the route claims a tool call each time). Refusals are a 200 `{ok: false,
+     * code, sentence}`; an ended turn throws (404 `unknown_turn`). Never logs the name or the content.
+     */
+    async fileSend(body: AgentChannelFileSend, signal?: AbortSignal): Promise<AgentChannelFileSendResponse> {
+      const raw = await request("POST", "/files/send", body, signal, 1, FILE_SEND_REQUEST_TIMEOUT_MS);
+      return AgentChannelFileSendResponse.parse(raw);
     },
     /**
      * `ocw_reminder_create|list|cancel` (07.24 D-18, D-19, D-31): the turn's ids and the reminder's own fields (a local

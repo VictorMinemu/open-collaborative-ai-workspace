@@ -876,3 +876,93 @@ describe("OCW_MODEL_PROXY_RATE_PER_MINUTE (07.18.1-10)", () => {
     }
   });
 });
+
+describe("Files variables (07.25-06, D-07, D-15, D-34)", () => {
+  const base = {
+    DATABASE_URL: "postgres://app:x@localhost:5432/ocw",
+    AUTH_DATABASE_URL: "postgres://auth:x@localhost:5432/ocw",
+    REDIS_URL: "redis://localhost:6379",
+    BETTER_AUTH_SECRET: "b".repeat(32),
+    OCW_SETUP_TOKEN: "s".repeat(16),
+    OCW_ENCRYPTION_KEY: "a".repeat(64),
+  };
+
+  it("OCW_FILE_PREVIEW_ORIGIN unset or empty is null", () => {
+    expect(loadEnv(base).OCW_FILE_PREVIEW_ORIGIN).toBeNull();
+    expect(loadEnv({ ...base, OCW_FILE_PREVIEW_ORIGIN: "" }).OCW_FILE_PREVIEW_ORIGIN).toBeNull();
+  });
+
+  it("an https origin is kept and normalised (lower-cased host, trailing slash and default port dropped)", () => {
+    const origin = (value: string) =>
+      loadEnv({ ...base, OCW_FILE_PREVIEW_ORIGIN: value }).OCW_FILE_PREVIEW_ORIGIN;
+    expect(origin("https://Preview.Example.com/")).toBe("https://preview.example.com");
+    expect(origin("https://preview.example.com")).toBe("https://preview.example.com");
+    expect(origin("https://preview.example.com:443")).toBe("https://preview.example.com");
+    expect(origin("http://preview.localhost:4998")).toBe("http://preview.localhost:4998");
+  });
+
+  it("a path, query, fragment, credentials or a non-http scheme is refused naming OCW_FILE_PREVIEW_ORIGIN", () => {
+    for (const value of [
+      "https://preview.example.com/files",
+      "https://preview.example.com/?a=1",
+      "https://preview.example.com/?",
+      "https://preview.example.com/#top",
+      "https://user:pass@preview.example.com",
+      "https://user@preview.example.com",
+      "ftp://preview.example.com",
+      "javascript:alert(1)",
+      "preview.example.com",
+      "not a url",
+    ]) {
+      expect(() => loadEnv({ ...base, OCW_FILE_PREVIEW_ORIGIN: value }), value).toThrow(EnvError);
+      expect(() => loadEnv({ ...base, OCW_FILE_PREVIEW_ORIGIN: value }), value).toThrow(
+        /OCW_FILE_PREVIEW_ORIGIN/,
+      );
+    }
+  });
+
+  it("an origin equal to OCW_PUBLIC_WEB_URL's or OCW_PUBLIC_API_URL's origin is refused", () => {
+    const urls = {
+      ...base,
+      OCW_PUBLIC_WEB_URL: "https://app.example.com/",
+      OCW_PUBLIC_API_URL: "https://api.example.com/base",
+    };
+    for (const value of ["https://APP.example.com", "https://api.example.com:443/"]) {
+      expect(() => loadEnv({ ...urls, OCW_FILE_PREVIEW_ORIGIN: value }), value).toThrow(
+        /OCW_FILE_PREVIEW_ORIGIN: must be a separate origin from the web and API URLs/,
+      );
+    }
+    // The defaults count too (http://localhost:3000 and http://localhost:4000).
+    expect(() => loadEnv({ ...base, OCW_FILE_PREVIEW_ORIGIN: "http://localhost:3000" })).toThrow(
+      /OCW_FILE_PREVIEW_ORIGIN/,
+    );
+    // A trusted browser origin serves the app too (07.25-06 deviation, Rule 2).
+    expect(() =>
+      loadEnv({
+        ...urls,
+        OCW_TRUSTED_ORIGINS: "http://192.168.1.10:3000, https://lan.example.com",
+        OCW_FILE_PREVIEW_ORIGIN: "https://lan.example.com",
+      }),
+    ).toThrow(/OCW_FILE_PREVIEW_ORIGIN/);
+    // Another host, or the same host on another port, is a separate origin.
+    expect(
+      loadEnv({ ...urls, OCW_FILE_PREVIEW_ORIGIN: "https://preview.example.com" }).OCW_FILE_PREVIEW_ORIGIN,
+    ).toBe("https://preview.example.com");
+    expect(
+      loadEnv({ ...urls, OCW_FILE_PREVIEW_ORIGIN: "https://app.example.com:8443" }).OCW_FILE_PREVIEW_ORIGIN,
+    ).toBe("https://app.example.com:8443");
+  });
+
+  it("OCW_SAVED_FILES_MAX_BYTES unset or empty is null; a positive safe integer is a number; anything else is refused", () => {
+    expect(loadEnv(base).OCW_SAVED_FILES_MAX_BYTES).toBeNull();
+    expect(loadEnv({ ...base, OCW_SAVED_FILES_MAX_BYTES: "" }).OCW_SAVED_FILES_MAX_BYTES).toBeNull();
+    expect(loadEnv({ ...base, OCW_SAVED_FILES_MAX_BYTES: "5368709120" }).OCW_SAVED_FILES_MAX_BYTES).toBe(
+      5368709120,
+    );
+    for (const value of ["0", "-1", "1.5", "abc", "9007199254740993"]) {
+      expect(() => loadEnv({ ...base, OCW_SAVED_FILES_MAX_BYTES: value }), value).toThrow(
+        /OCW_SAVED_FILES_MAX_BYTES/,
+      );
+    }
+  });
+});

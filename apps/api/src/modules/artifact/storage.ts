@@ -2,6 +2,7 @@ import type { Readable } from "node:stream";
 import {
   AbortMultipartUploadCommand,
   CompleteMultipartUploadCommand,
+  CopyObjectCommand,
   CreateMultipartUploadCommand,
   DeleteObjectCommand,
   GetObjectCommand,
@@ -63,6 +64,12 @@ export interface ObjectStorage {
     body: AsyncIterable<Uint8Array>,
     opts: { contentType: string; maxBytes: number; onChunk?: (chunk: Uint8Array) => void },
   ): Promise<{ bytes: number }>;
+  /**
+   * 07.25 D-03: a server-side copy, no bytes through the API; keys are ids only. The copy is an object of its own
+   * (deleting either never touches the other) stored with `contentType`. A missing source throws
+   * `ObjectNotFoundError` and writes nothing.
+   */
+  copy(srcKey: string, dstKey: string, contentType: string): Promise<void>;
   /** Deletes the keys; missing keys are not an error. */
   remove(keys: string[]): Promise<void>;
   /** Browser uploads and downloads from these origins only (PUT/GET, signed content-type, ETag exposed). */
@@ -74,6 +81,14 @@ export class ObjectTooLargeError extends Error {
   constructor(readonly maxBytes: number) {
     super(`object larger than ${maxBytes} bytes`);
     this.name = "ObjectTooLargeError";
+  }
+}
+
+/** The object a store call named does not exist (`copy` from a missing source); nothing was written. */
+export class ObjectNotFoundError extends Error {
+  constructor() {
+    super("object not found");
+    this.name = "ObjectNotFoundError";
   }
 }
 
@@ -304,6 +319,24 @@ export function createObjectStorage(env: ObjectStorageEnv, secrets: SecretStore)
             .send(new AbortMultipartUploadCommand({ Bucket, Key: key, UploadId: uploadId }))
             .catch(() => undefined);
         }
+        throw err;
+      }
+    },
+
+    async copy(srcKey, dstKey, contentType) {
+      try {
+        await s3.send(
+          new CopyObjectCommand({
+            Bucket,
+            Key: dstKey,
+            // `<bucket>/<key>`, each key segment URL-encoded (the separators stay).
+            CopySource: `${Bucket}/${srcKey.split("/").map(encodeURIComponent).join("/")}`,
+            MetadataDirective: "REPLACE",
+            ContentType: contentType,
+          }),
+        );
+      } catch (err) {
+        if (isNotFound(err)) throw new ObjectNotFoundError();
         throw err;
       }
     },

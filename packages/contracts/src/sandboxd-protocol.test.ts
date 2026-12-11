@@ -14,6 +14,11 @@ import {
   SandboxdEvent,
   SandboxdEventsResponse,
   SandboxdExportStateResult,
+  SandboxdFilesMove,
+  SandboxdFilesMoveResponse,
+  SandboxdFilesSha,
+  SandboxdFilesShaResponse,
+  SandboxdFilesWrite,
   SandboxdPackageInstall,
   SandboxdPackageInstallResult,
   SandboxdPackageReviewResult,
@@ -350,5 +355,62 @@ describe("the process event (07.17.1.1.2 D-03, PD-13, T-07.17.1.1.2-01-04)", () 
     for (const e of events) expect(SandboxdEvent.parse(e)).toEqual(e);
     const response = { bootId: ID, events, nextSeq: 6 };
     expect(SandboxdEventsResponse.parse(response)).toEqual(response);
+  });
+});
+
+describe("files: hash, move and the conditional write (07.25-04, D-09, D-27, D-38)", () => {
+  const write = { target, path: "notes/a.md", content: "aGk=", encoding: "base64" };
+
+  it("filesSha and filesMove are routed at POST /v1/files/sha and /v1/files/move with their schemas", () => {
+    expect(SANDBOXD_ROUTES.filesSha).toMatchObject({ method: "POST", path: "/v1/files/sha" });
+    expect(SANDBOXD_ROUTES.filesSha.input).toBe(SandboxdFilesSha);
+    expect(SANDBOXD_ROUTES.filesSha.output).toBe(SandboxdFilesShaResponse);
+    expect(SANDBOXD_ROUTES.filesMove).toMatchObject({ method: "POST", path: "/v1/files/move" });
+    expect(SANDBOXD_ROUTES.filesMove.input).toBe(SandboxdFilesMove);
+    expect(SANDBOXD_ROUTES.filesMove.output).toBe(SandboxdFilesMoveResponse);
+    expect(SANDBOXD_ROUTES.filesWrite.input).toBe(SandboxdFilesWrite);
+  });
+
+  it("a hash names one file and answers 64 lowercase hex", () => {
+    expect(SandboxdFilesSha.parse({ target, path: "a.txt" })).toEqual({ target, path: "a.txt" });
+    expect(SandboxdFilesSha.safeParse({ target, path: "" }).success).toBe(false);
+    expect(SandboxdFilesSha.safeParse({ target, path: "../a" }).success).toBe(false);
+    expect(SandboxdFilesSha.safeParse({ target, path: "a", extra: 1 }).success).toBe(false);
+    expect(SandboxdFilesShaResponse.parse({ sha256: SHA256 }).sha256).toBe(SHA256);
+    expect(SandboxdFilesShaResponse.safeParse({ sha256: SHA256.toUpperCase() }).success).toBe(false);
+    expect(SandboxdFilesShaResponse.safeParse({ sha256: SHA256.slice(1) }).success).toBe(false);
+  });
+
+  it("ifSha is 64 lowercase hex and only with mode overwrite", () => {
+    expect(SandboxdFilesWrite.parse({ ...write, mode: "overwrite", ifSha: SHA256 }).ifSha).toBe(SHA256);
+    expect(SandboxdFilesWrite.parse({ ...write, mode: "overwrite" }).ifSha).toBeUndefined();
+    expect(SandboxdFilesWrite.parse({ ...write, mode: "create" }).ifSha).toBeUndefined();
+    expect(SandboxdFilesWrite.safeParse({ ...write, mode: "create", ifSha: SHA256 }).success).toBe(false);
+    expect(SandboxdFilesWrite.safeParse({ ...write, mode: "append", ifSha: SHA256 }).success).toBe(false);
+    expect(
+      SandboxdFilesWrite.safeParse({ ...write, mode: "overwrite", ifSha: "ABC".padEnd(64, "A") }).success,
+    ).toBe(false);
+    expect(SandboxdFilesWrite.safeParse({ ...write, mode: "overwrite", ifSha: "a".repeat(63) }).success).toBe(
+      false,
+    );
+    expect(SandboxdFilesWrite.safeParse({ ...write, mode: "overwrite", ifSha: "a".repeat(65) }).success).toBe(
+      false,
+    );
+    expect(SandboxdFilesWrite.safeParse({ ...write, mode: "overwrite", ifSha: "g".repeat(64) }).success).toBe(
+      false,
+    );
+  });
+
+  it("a move takes two workspace-relative paths and nothing else", () => {
+    const move = { target, from: "notes/a.md", to: "archive/a.md" };
+    expect(SandboxdFilesMove.parse(move)).toEqual(move);
+    expect(SandboxdFilesMove.safeParse({ ...move, overwrite: true }).success).toBe(false);
+    expect(SandboxdFilesMove.safeParse({ ...move, to: "../a.md" }).success).toBe(false);
+    expect(SandboxdFilesMove.safeParse({ ...move, from: "notes/../../etc" }).success).toBe(false);
+    expect(SandboxdFilesMove.safeParse({ ...move, to: "/etc/a.md" }).success).toBe(false);
+    expect(SandboxdFilesMove.safeParse({ ...move, from: "" }).success).toBe(false);
+    expect(SandboxdFilesMove.safeParse({ target, from: "a" }).success).toBe(false);
+    expect(SandboxdFilesMoveResponse.parse({ path: "archive/a.md" })).toEqual({ path: "archive/a.md" });
+    expect(SandboxdFilesMoveResponse.safeParse({ path: "/abs" }).success).toBe(false);
   });
 });

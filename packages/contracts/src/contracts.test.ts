@@ -62,6 +62,7 @@ import {
   RequestPasswordResetRequest,
   ResetPasswordRequest,
   RevokeCause,
+  SavedFileEvent,
   ServerFrame,
   SessionEvent,
   SessionInfo,
@@ -1154,5 +1155,21 @@ describe("Phase 07.24 time zone, notice and question events (07.24-01, D-09, D-1
     expect(composeNoticeTitle("agent.notice", { agent: "Nova" })).toBe("Note from Nova");
     expect(ASK_LIMITS.optionsMax).toBe(6);
     expect(INBOX_LIMIT).toBe(100);
+  });
+});
+
+describe("Phase 07.25 Saved file event types (07.25-01, D-07)", () => {
+  const SAVED = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a91";
+
+  it("the three saved_file events carry only savedFileId", () => {
+    expect(EventTypes.savedFileCreated).toBe("saved_file.created");
+    expect(EventTypes.savedFileUpdated).toBe("saved_file.updated");
+    expect(EventTypes.savedFileDeleted).toBe("saved_file.deleted");
+    expect(SavedFileEvent.safeParse({ savedFileId: SAVED }).success).toBe(true);
+    expect(SavedFileEvent.safeParse({ savedFileId: SAVED, name: "offer.pdf" }).success).toBe(false);
+    expect(SavedFileEvent.safeParse({ savedFileId: SAVED, folder: "contracts/" }).success).toBe(false);
+    for (const values of [Object.values(EventTypes), Object.values(EphemeralTypes)]) {
+      expect(new Set(values).size).toBe(values.length);
+    }
   });
 });

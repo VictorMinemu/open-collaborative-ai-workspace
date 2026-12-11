@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { Readable } from "node:stream";
 import { ATTACHMENT_READ_FLAGS, ATTACHMENT_READ_LIMITS, TURN_ATTACHMENT_NOTES } from "@ocw/contracts";
 import sharp from "sharp";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { TestClient } from "../../testing";
+import { type TestClient, WEB_ORIGIN } from "../../testing";
 import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
 import { startTestStorage, type TestStorage, uploadAttachment } from "../../testing-storage";
 
@@ -319,5 +321,169 @@ describe("per bot: what its model and its sandbox let it do with each file (D-04
       access: "import",
       note: TURN_ATTACHMENT_NOTES.cannotReadImport,
     });
+  });
+});
+
+describe("images a bot shares get renditions like a person's upload (D-36, UI-SPEC R18)", () => {
+  /** Bytes the fake sandboxd hands out for `<agentId>:<path>` (it keeps file contents as UTF-8 text). */
+  const binaries = new Map<string, Buffer>();
+  let original: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
+
+  beforeAll(() => {
+    // The in-memory sandboxd stores files as UTF-8 strings, which no PNG survives. Its `filesDownload` answers these
+    // seeded files byte-for-byte; every other request (the seed's stat, the API's other ops) goes to the fake as is.
+    original = s.sandboxd.fake.handle;
+    s.sandboxd.fake.handle = async (req, res) => {
+      if (req.method !== "POST" || req.url !== "/v1/files/download") return original(req, res);
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      const raw = Buffer.concat(chunks);
+      const body = JSON.parse(raw.toString("utf8") || "{}") as Json;
+      const bytes = binaries.get(`${body.target?.agentId}:${body.path}`);
+      if (!bytes || req.headers.authorization !== `Bearer ${s.sandboxd.token}`) {
+        const replay = Object.assign(Readable.from([raw]), {
+          method: req.method,
+          url: req.url,
+          headers: req.headers,
+        });
+        return original(replay as unknown as IncomingMessage, res);
+      }
+      const text = JSON.stringify({
+        path: body.path,
+        name: String(body.path).split("/").at(-1),
+        size: bytes.length,
+        data: bytes.toString("base64"),
+      });
+      res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(text) });
+      res.end(text);
+    };
+  });
+
+  afterAll(() => {
+    if (original) s.sandboxd.fake.handle = original;
+  });
+
+  /** A file in Scout's sandbox: a placeholder for its stat, the real bytes for its download. */
+  async function seed(path: string, bytes: Buffer) {
+    const res = await fetch(`${s.sandboxd.url}/v1/files/write`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${s.sandboxd.token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        target: { orgId: s.orgA, agentId: s.scoutId },
+        path,
+        content: "placeholder",
+        encoding: "utf8",
+        mode: "overwrite",
+      }),
+    });
+    expect(res.status).toBe(200);
+    binaries.set(`${s.scoutId}:${path}`, bytes);
+  }
+
+  /** Scout shares `path` on a fresh turn in Sam's DM and replies; returns the attachment id and the reply's id. */
+  async function shareAndReply(path: string): Promise<{ id: string; messageId: string }> {
+    const ev = await s.turnOf(s.sam, s.samDm);
+    const shared = await ok(
+      s.cell("/sandbox/share", { eventId: ev.eventId, agentId: s.scoutId, path }) as Promise<Res>,
+    );
+    const posted = await ok(
+      s.cell("/messages", {
+        agentId: s.scoutId,
+        conversationId: s.samDm,
+        threadRootMessageId: null,
+        eventId: ev.eventId,
+        text: "Here it is.",
+        idempotencyKey: `reply-${randomUUID()}`,
+      }) as Promise<Res>,
+    );
+    return { id: shared.attachmentId as string, messageId: posted.messageId as string };
+  }
+
+  const row = async (id: string) =>
+    (
+      await s.su.query(
+        "select status, message_id, content_type, has_renditions, width, height, large_bytes from app.attachments where id = $1",
+        [id],
+      )
+    ).rows[0] as Json;
+
+  const asSam = (path: string) =>
+    fetch(`${s.stack.baseUrl}${path}`, {
+      redirect: "manual",
+      headers: { origin: WEB_ORIGIN, cookie: s.sam.cookieHeader },
+    });
+
+  it("a 1200x800 PNG shared with ocw_sandbox_share has renditions and a thumbnail route", async () => {
+    const png = await sharp({ create: { width: 1200, height: 800, channels: 3, background: "#36a" } })
+      .png()
+      .toBuffer();
+    await seed("charts/q3.png", png);
+    const { id, messageId } = await shareAndReply("charts/q3.png");
+    const stored = await row(id);
+    expect(stored).toMatchObject({
+      status: "ready",
+      message_id: messageId,
+      content_type: "image/png",
+      has_renditions: true,
+      width: 1200,
+      height: 800,
+    });
+    expect(stored.large_bytes).toBeGreaterThan(0);
+
+    const list = (await ok(s.sam.request("GET", `/api/v1/conversations/${s.samDm}/messages?limit=50`)))
+      .messages as Json[];
+    expect(list.find((m) => m.id === messageId)?.attachments).toEqual([
+      expect.objectContaining({
+        id,
+        isImage: true,
+        width: 1200,
+        height: 800,
+        previewUrl: `/api/v1/attachments/${id}/preview`,
+      }),
+    ]);
+
+    const preview = await asSam(`/api/v1/attachments/${id}/preview`);
+    expect(preview.status).toBe(302);
+    const location = preview.headers.get("location") as string;
+    expect(new URL(location).pathname).toMatch(new RegExp(`/att/${id}/thumb\\.webp$`, "u"));
+    const thumb = await fetch(location);
+    expect(thumb.status).toBe(200);
+    const meta = await sharp(Buffer.from(await thumb.arrayBuffer())).metadata();
+    expect(meta).toMatchObject({ format: "webp", width: 720, height: 480 });
+  });
+
+  it("a shared text file has no renditions and its preview answers 404", async () => {
+    await seed("notes.md", Buffer.from("# Notes\n\nShip on Friday.\n"));
+    const { id } = await shareAndReply("notes.md");
+    expect(await row(id)).toMatchObject({
+      status: "ready",
+      has_renditions: false,
+      width: null,
+      height: null,
+    });
+    expect((await asSam(`/api/v1/attachments/${id}/preview`)).status).toBe(404);
+  });
+
+  it("a corrupt PNG (valid magic, broken body) is still stored and linked, without renditions", async () => {
+    const png = await sharp({ create: { width: 64, height: 48, channels: 3, background: "#a63" } })
+      .png()
+      .toBuffer();
+    const corrupt = Buffer.concat([png.subarray(0, 33), Buffer.alloc(512, 0x5a)]);
+    await seed("broken.png", corrupt);
+    const { id, messageId } = await shareAndReply("broken.png");
+    expect(await row(id)).toMatchObject({
+      status: "ready",
+      message_id: messageId,
+      content_type: "image/png",
+      has_renditions: false,
+      width: null,
+      height: null,
+      large_bytes: null,
+    });
+    expect((await asSam(`/api/v1/attachments/${id}/preview`)).status).toBe(404);
+    const download = await asSam(`/api/v1/attachments/${id}/download`);
+    expect(download.status).toBe(302);
+    const bytes = Buffer.from(await (await fetch(download.headers.get("location") as string)).arrayBuffer());
+    expect(bytes.equals(corrupt)).toBe(true);
   });
 });

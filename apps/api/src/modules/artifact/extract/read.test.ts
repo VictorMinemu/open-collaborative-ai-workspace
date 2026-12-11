@@ -69,6 +69,7 @@ function memoryStorage(
     head: unused("head"),
     put: unused("put"),
     putStream: unused("putStream"),
+    copy: unused("copy"),
     remove: unused("remove"),
     ensureBucketCors: unused("ensureBucketCors"),
     async rangeGet(key, bytes) {

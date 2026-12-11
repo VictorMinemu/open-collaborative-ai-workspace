@@ -60,6 +60,7 @@ import {
   NoArgs,
   type OnboardingStatus,
   OpenChatWindowArgs,
+  OpenFileWindowArgs,
   type PublicProject,
   parseArgs,
   SetBadgeCountArgs,
@@ -69,7 +70,13 @@ import {
 import { ProjectPathError, validateProjectDir } from "../shared/project-path";
 import { runtimeUpdateLines, runtimeUpdatesMenuModel } from "../shared/runtime-updates";
 import { type DaemonProcessState, deriveStatus, sameStatus } from "../shared/status";
-import { deriveApiUrl, isSafeExternalUrl, normalizeServerUrl, UrlError } from "../shared/urls";
+import {
+  deriveApiUrl,
+  isAllowedPreviewFrame,
+  isSafeExternalUrl,
+  normalizeServerUrl,
+  UrlError,
+} from "../shared/urls";
 import {
   AppUpdateController,
   type AppUpdateMenuAction,
@@ -98,6 +105,7 @@ import {
   resolveDaemonCommand,
 } from "./daemon-launch";
 import { checkServer, EnrollError, enrollDevice } from "./enroll";
+import { createFileWindows, FILE_WINDOW_OPTIONS } from "./file-window";
 import {
   createAdhocMacUpdater,
   macInstallTarget,
@@ -107,6 +115,7 @@ import {
 } from "./mac-update";
 import { pidfilePath, reapStaleDaemon, removePidfile, removePidfileIfOwner, writePidfile } from "./pidfile";
 import { createPlatformUpdater, type UpdaterMode, updaterMode } from "./platform-updater";
+import { previewOrigin } from "./preview-origin";
 import {
   checkProjectsFolder,
   readDaemonBrowser,
@@ -188,6 +197,13 @@ let polling = false;
 let quitting = false;
 let cleanedUp = false;
 let pidChain: Promise<void> = Promise.resolve();
+/**
+ * 07.25 (D-34): the server's optional HTML preview origin, from its `/health`; `null` until read, when unset or when the
+ * read fails (then only the web and API origins may serve the preview frame).
+ */
+let filePreviewOrigin: string | null = null;
+/** Bumped on every refresh, so a slow answer about a server that has since changed is dropped. */
+let previewOriginRead = 0;
 
 function pidOp(fn: () => Promise<void>): void {
   pidChain = pidChain.then(fn).catch(() => undefined);
@@ -199,6 +215,32 @@ function log(msg: string): void {
 
 function webOrigin(): string | null {
   return store?.config.webUrl ?? null;
+}
+
+/**
+ * 07.25 (D-34): re-read the preview origin from the configured API (at start and after the server changes). The old
+ * value is dropped at once; until the answer arrives only the web and API origins are allowed. Not awaited by windows.
+ */
+function refreshPreviewOrigin(): void {
+  const read = ++previewOriginRead;
+  filePreviewOrigin = null;
+  const apiUrl = store?.config.apiUrl;
+  if (!apiUrl) return;
+  void previewOrigin(apiUrl).then((origin) => {
+    if (read === previewOriginRead) filePreviewOrigin = origin;
+  });
+}
+
+/**
+ * 07.25 (D-34): the one subframe an app window (main, chat and file windows; never onboarding) may load off the web
+ * origin: the exact preview route on the web, API or preview origin. Read on every navigation.
+ */
+function previewFrameOk(url: string): boolean {
+  return isAllowedPreviewFrame(url, {
+    webOrigin: webOrigin(),
+    apiOrigin: store?.config.apiUrl ?? null,
+    previewOrigin: filePreviewOrigin,
+  });
 }
 
 // ---- daemon ---------------------------------------------------------------------------------
@@ -802,7 +844,7 @@ function openMain(): void {
     webPreferences: hardenedPreferences(join(DIST, "preload", "main.cjs")),
   });
   mainWindow = win;
-  restrictNavigation(win.webContents, webOrigin);
+  restrictNavigation(win.webContents, webOrigin, previewFrameOk);
   win.once("ready-to-show", () => win.show());
   win.webContents.on("did-fail-load", (_e, code, _desc, failedUrl, isMainFrame) => {
     // -3 = aborted (a redirect or a newer navigation); not an outage.
@@ -834,7 +876,31 @@ const chatWindows = createChatWindows({
       show: false,
       webPreferences: hardenedPreferences(join(DIST, "preload", "main.cjs")),
     });
-    restrictNavigation(win.webContents, webOrigin);
+    restrictNavigation(win.webContents, webOrigin, previewFrameOk);
+    win.once("ready-to-show", () => win.show());
+    void win.loadURL(url);
+    return win;
+  },
+});
+
+/**
+ * 07.25 (D-24, D-48): one window per file, on the web origin only, exactly like the chat windows. The URL is built in
+ * file-window.ts from the configured origin, checked ids and an encoded root-relative ref; the window is hardened,
+ * navigation-pinned (the preview frame is its one subframe exception) and reuses the main preload, whose privileged
+ * calls fail closed there because `fromWeb` trusts only `mainWindow`'s top frame.
+ */
+const fileWindows = createFileWindows({
+  origin: webOrigin,
+  create: (url) => {
+    const win = new BrowserWindow({
+      ...FILE_WINDOW_OPTIONS,
+      title: "OCW",
+      ...windowIcon(),
+      backgroundColor: BG,
+      show: false,
+      webPreferences: hardenedPreferences(join(DIST, "preload", "main.cjs")),
+    });
+    restrictNavigation(win.webContents, webOrigin, previewFrameOk);
     win.once("ready-to-show", () => win.show());
     void win.loadURL(url);
     return win;
@@ -892,6 +958,9 @@ function registerIpc(): void {
   // 07.23 (D-18, T-07.23-04-01/02): trusted web sender only (a chat window or a subframe is refused), a conversation id
   // only; the URL is built here, never taken from the renderer.
   handle(Channels.openChatWindow, fromWeb, (arg) => chatWindows.open(parseArgs(OpenChatWindowArgs, arg)));
+  // 07.25 (D-24, D-48, T-0725-13-T): the same checks for a file window: trusted web sender only, `{ agentId, root, ref }`
+  // only (strict); the URL is built here from the configured origin, never taken from the renderer.
+  handle(Channels.openFileWindow, fromWeb, (arg) => fileWindows.open(parseArgs(OpenFileWindowArgs, arg)));
 
   // window.ocwOnboarding
   handle(Channels.onboardingDefaults, fromOnboarding, (arg) => {
@@ -915,7 +984,10 @@ function registerIpc(): void {
       const webUrl = normalizeServerUrl(input.webUrl);
       const apiUrl = input.apiUrl?.trim() ? normalizeServerUrl(input.apiUrl) : deriveApiUrl(webUrl);
       const res = await checkServer(webUrl, apiUrl);
-      if (res.web && res.api) await store.update({ webUrl, apiUrl });
+      if (res.web && res.api) {
+        await store.update({ webUrl, apiUrl });
+        refreshPreviewOrigin();
+      }
       return { ok: res.web && res.api, webUrl, apiUrl, message: res.message };
     } catch (err) {
       return { ok: false, message: err instanceof UrlError ? err.message : "Could not check that server." };
@@ -928,6 +1000,7 @@ function registerIpc(): void {
       const apiUrl = normalizeServerUrl(input.apiUrl);
       const res = await enrollDevice({ apiUrl, code: input.code, deviceName: input.deviceName });
       await store.update({ webUrl, apiUrl });
+      refreshPreviewOrigin();
       await store.setDevice({
         deviceId: res.deviceId,
         organizationId: res.organizationId ?? null,
@@ -1334,6 +1407,7 @@ async function main(): Promise<void> {
     decrypt: (b) => safeStorage.decryptString(b),
   });
   await store.load();
+  refreshPreviewOrigin();
   await readLocalFullAccess();
   await readLocalBrowser();
   await readLocalUpdatesLevel();
@@ -1392,6 +1466,7 @@ async function main(): Promise<void> {
   app.on("before-quit", (event) => {
     cancelAllChatgptLoopbacks();
     chatWindows.closeAll();
+    fileWindows.closeAll();
     if (cleanedUp) return;
     event.preventDefault();
     if (quitting) return;

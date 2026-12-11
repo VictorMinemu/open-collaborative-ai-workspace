@@ -257,6 +257,8 @@ export async function buildMentionEvents(
   // does a question's answer, which reaches the asking bot without naming it.
   const principals = stored ? principalMentions(stored.mentions) : [];
   const answersQuestion = mention.answersQuestion ?? null;
+  // Phase 07.25-29 (D-20): the file the question is about, set by chat from its reference row (never message text).
+  const aboutFile = mention.aboutFile ?? null;
   const mentions: Mention[] =
     stored && (principals.length > 0 || replyMode || answersQuestion)
       ? principals
@@ -469,6 +471,8 @@ export async function buildMentionEvents(
       turn: decision.turn,
       // Phase 07.24 (D-12): the question this person's message answers (set by chat's answer path from the row).
       ...(answersQuestion ? { answersQuestion } : {}),
+      // Phase 07.25-29 (D-20): which file the question is about; the bot reads it only with its decided tools.
+      ...(aboutFile ? { aboutFile } : {}),
     });
   }
   return events;

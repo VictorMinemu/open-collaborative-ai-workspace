@@ -34,6 +34,7 @@ import {
 import {
   AgentTurnStoppedEvent,
   AgentTypingEvent,
+  EMPTY_MESSAGE_ISSUE,
   Message,
   MessageBody,
   MessageOrigin,
@@ -540,5 +541,50 @@ describe("additive fields on existing contracts (07.23 R1, R7, R8, R11, R15)", (
     expect(EventTypes.agentChatUpdated).toBe("agent_chat.updated");
     expect(EventTypes.agentTurnStopped).toBe("agent.turn_stopped");
     expect(EphemeralTypes.agentTurnStopped).toBe("agent.turn_stopped");
+  });
+});
+
+describe("a question carries a file reference (07.25 D-19, D-30)", () => {
+  const fileRef = { root: "saved", savedFileId: A } as const;
+
+  it("a create request with a fileRef still needs the question text", () => {
+    const alone = CreateAgentChatRequest.safeParse({ fileRef });
+    expect(alone.success).toBe(false);
+    // EMPTY_MESSAGE_ISSUE's own `message` is consumed by zod when the refine is built (it becomes `error`), so the
+    // sentence and path are asserted as written in chat.ts.
+    expect(EMPTY_MESSAGE_ISSUE.path).toEqual(["body"]);
+    expect(alone.error?.issues).toContainEqual(
+      expect.objectContaining({ message: "Write a message or attach a file", path: ["body"] }),
+    );
+    expect(CreateAgentChatRequest.parse({ body: "What does clause 4 say?", fileRef })).toMatchObject({
+      body: "What does clause 4 say?",
+      fileRef,
+    });
+    expect(
+      CreateAgentChatRequest.safeParse({ body: "What is this?", fileRef: { root: "saved", fileId: A } })
+        .success,
+    ).toBe(false);
+    expect(
+      CreateAgentChatRequest.safeParse({
+        body: "What is this?",
+        fileRef: { root: "sandbox", agentId: A, path: "../etc/passwd" },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("the message DTO carries the per-viewer file view, or nothing", () => {
+    expect(Message.parse(message).fileRef).toBeUndefined();
+    expect(Message.parse({ ...message, fileRef: { readable: false } }).fileRef).toEqual({ readable: false });
+    const view = {
+      readable: true,
+      root: "attachment",
+      name: "offer.pdf",
+      ref: { root: "attachment", attachmentId: E },
+      agentId: null,
+    } as const;
+    expect(Message.parse({ ...message, fileRef: view }).fileRef).toEqual(view);
+    expect(Message.safeParse({ ...message, fileRef: { readable: false, name: "offer.pdf" } }).success).toBe(
+      false,
+    );
   });
 });

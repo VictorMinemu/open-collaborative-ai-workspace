@@ -7,12 +7,17 @@ import {
   type SandboxdFilesDelete,
   type SandboxdFilesDownload,
   type SandboxdFilesList,
+  type SandboxdFilesMove,
+  type SandboxdFilesMoveResponse,
   type SandboxdFilesRead,
+  type SandboxdFilesSha,
+  type SandboxdFilesShaResponse,
   type SandboxdFilesUpload,
   type SandboxdFilesWrite,
   type SandboxdTarget,
   type SandboxFileEntry,
   type SandboxFileList,
+  SandboxFilePath,
 } from "@ocw/contracts";
 import { type RunOptions, type RunResult, SandboxdFailure, type Sandboxes } from "./sandboxes";
 import { OCW_FILES } from "./spec";
@@ -27,6 +32,10 @@ export { OCW_FILES };
  * refuses anything outside `/workspace`, including through a symlink. There is no Docker archive API here (it writes
  * as root with the tar's uid and follows bot-controlled symlinks). Paths go as one argv item, content only on stdin
  * and stdout; nothing here logs a path or a byte of content.
+ *
+ * People's hashes, moves and conditional writes (07.25-04, D-27, D-31, D-38) run one at a time per bot under
+ * sandboxd's edit lock (`withFileLock`), so a version read by one person cannot be replaced by another between the
+ * helper's compare and its rename; unconditional writes, uploads and the bot's own calls stay as they are.
  */
 
 export interface FilesQuota {
@@ -42,7 +51,7 @@ export interface FilesQuota {
 }
 
 export interface FilesDeps {
-  sandboxes: Pick<Sandboxes, "workspace" | "run">;
+  sandboxes: Pick<Sandboxes, "workspace" | "run" | "withFileLock">;
   quota: FilesQuota;
 }
 
@@ -50,7 +59,12 @@ export interface Files {
   list(input: SandboxdFilesList): Promise<SandboxFileList>;
   stat(input: SandboxdFilePathRequest): Promise<SandboxFileEntry>;
   read(input: SandboxdFilesRead): Promise<AgentChannelSandboxReadResponse>;
+  /** With `ifSha`, replaces the file only when its bytes still hash to it (`version_conflict` otherwise). */
   write(input: SandboxdFilesWrite): Promise<AgentChannelSandboxWriteResponse>;
+  /** The sha256 of a regular file's bytes: the version a person's conditional write carries. */
+  sha(input: SandboxdFilesSha): Promise<SandboxdFilesShaResponse>;
+  /** Renames or moves an entry inside the workspace, never over an existing one (`target_exists`). */
+  move(input: SandboxdFilesMove): Promise<SandboxdFilesMoveResponse>;
   remove(input: SandboxdFilesDelete): Promise<AgentChannelSandboxDeleteResponse>;
   /** People's upload and the F-8 import: the decoded bytes stream into the helper's stdin, no temp file here. */
   upload(input: SandboxdFilesUpload): Promise<{ path: string; size: number }>;
@@ -67,7 +81,11 @@ export const HELPER_EXIT = {
   wrongKind: 6,
   notEmpty: 7,
   failed: 8,
+  /** The file changed since it was read (`write … overwrite-if`, 07.25-04). */
+  versionMismatch: 9,
 } as const;
+
+type FailureMap = (code: number) => SandboxdFailure;
 
 /** Upload, import and download may take longer than a listing. */
 const TRANSFER_TIMEOUT_MS = 300_000;
@@ -88,6 +106,25 @@ function helperFailure(code: number): SandboxdFailure {
       return new SandboxdFailure("docker_unavailable", 500, "the file operation failed");
   }
 }
+
+/**
+ * The commands an older `ocw-files` does not know (`sha`, `mv`, `write … overwrite-if`; 07.25-04): its exit 2 means the
+ * bot's shell still runs the previous image, re-created from the new one on drift (ADR-0043). Exit 9 is a stale
+ * version; for `mv` only, exit 5 is the target already there. Every other code keeps `helperFailure`'s meaning.
+ */
+function newCommandFailure(command: "sha" | "mv" | "write"): FailureMap {
+  return (code) => {
+    if (code === HELPER_EXIT.usage)
+      return new SandboxdFailure("update_pending", 503, "the sandbox image is updating; try again shortly");
+    if (code === HELPER_EXIT.versionMismatch)
+      return new SandboxdFailure("version_conflict", 409, "the file changed since it was read");
+    if (command === "mv" && code === HELPER_EXIT.exists)
+      return new SandboxdFailure("target_exists", 409, "an entry with that name exists");
+    return helperFailure(code);
+  };
+}
+
+const SHA256_HEX = /^[0-9a-f]{64}$/;
 
 const tooLarge = () => new SandboxdFailure("too_large", 413, "the content is too large");
 
@@ -152,10 +189,15 @@ function decodeContent(content: string, encoding: "utf8" | "base64"): Buffer {
 export function createFiles(deps: FilesDeps): Files {
   const { sandboxes, quota } = deps;
 
-  async function helper(target: SandboxdTarget, args: string[], opts?: RunOptions): Promise<RunResult> {
+  async function helper(
+    target: SandboxdTarget,
+    args: string[],
+    opts?: RunOptions,
+    failure: FailureMap = helperFailure,
+  ): Promise<RunResult> {
     const handle = await sandboxes.workspace(target);
     const res = await sandboxes.run(handle, [OCW_FILES, ...args], opts);
-    if (res.exitCode !== HELPER_EXIT.ok) throw helperFailure(res.exitCode);
+    if (res.exitCode !== HELPER_EXIT.ok) throw failure(res.exitCode);
     return res;
   }
 
@@ -165,10 +207,19 @@ export function createFiles(deps: FilesDeps): Files {
     bytes: Buffer,
     mode: "create" | "overwrite" | "append",
     timeoutMs?: number,
+    ifSha?: string,
   ) {
     // The soft quota is checked with the decoded size before the helper starts: a refused write leaves no file.
     const used = await quota.assertRoom(target, bytes.length);
-    const res = await helper(target, ["write", path, mode], { stdin: bytes, timeoutMs });
+    const res =
+      ifSha === undefined
+        ? await helper(target, ["write", path, mode], { stdin: bytes, timeoutMs })
+        : await helper(
+            target,
+            ["write", path, "overwrite-if", ifSha],
+            { stdin: bytes, timeoutMs },
+            newCommandFailure("write"),
+          );
     quota.afterWrite(target, used + bytes.length);
     const size = Number.parseInt(res.stdout.toString("utf8").trim(), 10);
     return { path, size: Number.isFinite(size) && size >= 0 ? size : bytes.length };
@@ -229,7 +280,43 @@ export function createFiles(deps: FilesDeps): Files {
     async write(input) {
       const bytes = decodeContent(input.content, input.encoding);
       if (bytes.length > SANDBOX_LIMITS.writeMaxBytes) throw tooLarge();
-      return writeBytes(input.target, input.path, bytes, input.mode);
+      const { ifSha } = input;
+      if (ifSha === undefined) return writeBytes(input.target, input.path, bytes, input.mode);
+      // The contract allows a version only with `overwrite`; refused here too, never written another way.
+      if (input.mode !== "overwrite")
+        throw new SandboxdFailure("invalid_request", 400, "a version needs mode overwrite");
+      return sandboxes.withFileLock(input.target, () =>
+        writeBytes(input.target, input.path, bytes, "overwrite", undefined, ifSha),
+      );
+    },
+
+    async sha(input) {
+      return sandboxes.withFileLock(input.target, async () => {
+        const res = await helper(
+          input.target,
+          ["sha", input.path],
+          { maxStdout: 128 },
+          newCommandFailure("sha"),
+        );
+        const sha256 = res.stdout.toString("latin1").trim();
+        if (!SHA256_HEX.test(sha256)) throw helperFailure(HELPER_EXIT.failed);
+        return { sha256 };
+      });
+    },
+
+    async move(input) {
+      return sandboxes.withFileLock(input.target, async () => {
+        const res = await helper(
+          input.target,
+          ["mv", input.from, input.to],
+          { maxStdout: SANDBOX_LIMITS.pathMaxChars * 4 + 64 },
+          newCommandFailure("mv"),
+        );
+        // The helper prints the resolved path (a symlinked parent resolved); kept when it is a valid workspace path.
+        const printed = asText(res.stdout);
+        const path = printed !== null && SandboxFilePath.safeParse(printed).success ? printed : input.to;
+        return { path };
+      });
     },
 
     async remove(input) {

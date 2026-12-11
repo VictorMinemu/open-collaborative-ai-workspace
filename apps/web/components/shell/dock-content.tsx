@@ -9,6 +9,7 @@ import { AgentColorDot } from "@/components/agent/agent-color-dot";
 import { agentChatPath, agentColorVar, chatTitle } from "@/components/agent/model";
 import { TurnActivityLine } from "@/components/agent/turn-activity-line";
 import { PrivateBotChatView } from "@/components/chat/private-bot-chat-view";
+import { FileDock } from "@/components/files/file-dock";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { SheetTitle } from "@/components/ui/sheet";
 import { Spinner } from "@/components/ui/spinner";
@@ -45,6 +46,11 @@ export interface DockChrome {
 }
 
 export interface DockView {
+  /**
+   * What the frame calls the item in its labels ("Pinned {noun}: {title}", "Resize pinned {noun}", "Show pinned
+   * {noun}", "Close pinned {noun}", "Open pinned {noun}"), so the chat's labels stay exactly the 07.23 ones.
+   */
+  noun: "chat" | "file";
   /** The item's title ("" while it loads): the region's and the strip's names. */
   title: string;
   /** The agent colour (CSS value) for the 2 px top border and the unread dot, or null. */
@@ -52,6 +58,8 @@ export interface DockView {
   /** The tile's soft background (CSS value), or null. */
   soft: string | null;
   glyph: string;
+  /** The collapsed strip shows this tile (on `bg-muted`) instead of the glyph: a file's type tile. */
+  tile?: ReactNode;
   /** Something new arrived the person has not read (the collapsed strip's dot). */
   unread: boolean;
   header: (chrome: DockChrome) => ReactNode;
@@ -62,9 +70,11 @@ export function DockContent({ item, children }: { item: DockItem; children: (vie
   switch (item.kind) {
     case "agent_chat":
       return <AgentChatDock item={item}>{children}</AgentChatDock>;
+    case "file":
+      return <FileDock item={item}>{children}</FileDock>;
     default: {
-      // `file` (group 3) and `work_session` (group K) are reserved; a new kind must render before it type-checks.
-      const unhandled: never = item.kind;
+      // `work_session` (group K) is reserved; a new kind must render before it type-checks.
+      const unhandled: never = item;
       return unhandled;
     }
   }
@@ -263,7 +273,7 @@ function AgentChatDock({
     );
   };
 
-  return children({ title, accent, soft, glyph, unread: row?.unread === true, header, body });
+  return children({ noun: "chat", title, accent, soft, glyph, unread: row?.unread === true, header, body });
 }
 
 /** The dock's chat is gone or no longer the person's (§ 7.3): one sentence and Close, which clears the item. */

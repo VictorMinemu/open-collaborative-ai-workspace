@@ -91,3 +91,56 @@ describe("live bot turns", () => {
     expect(liveTurnsOf(qc.getQueryData(chatKeys.turnActivity(CONV)), null, Date.now())).toEqual([]);
   });
 });
+
+describe("a question's file chip (07.25 D-30)", () => {
+  const QUESTION = "01a11635-d6e7-7c87-9f17-b6b1dc048950";
+  const ROOT = "01a11635-d6e7-7c87-9f17-b6b1dc048951";
+  const fileRef = { root: "saved", name: "notes.txt", fileId: QUESTION } as unknown as Message["fileRef"];
+  const question = (over: Partial<Message> = {}) =>
+    ({
+      id: QUESTION,
+      organizationId: "01a11635-d6e7-7c87-9f17-b6b1dc048944",
+      conversationId: CONV,
+      seq: 3,
+      authorKind: "user",
+      authorId: "01a11635-d6e7-7c87-9f17-b6b1dc048952",
+      body: "What does this decide?",
+      mentions: [],
+      status: "sent",
+      threadId: null,
+      replyCount: 0,
+      lastReplyAt: null,
+      clientKind: null,
+      createdAt: new Date().toISOString(),
+      editedAt: null,
+      ...over,
+    }) as unknown as Message;
+
+  it("the poster's response adds its fileRef to the copy the realtime frame (which never carries it) put first", () => {
+    const qc = new QueryClient();
+    qc.setQueryData(chatKeys.messages(CONV), { messages: [question()], nextCursor: null });
+    applyMessage(qc, question({ fileRef }));
+    const page = qc.getQueryData<{ messages: Message[] }>(chatKeys.messages(CONV));
+    expect(page?.messages).toHaveLength(1);
+    expect(page?.messages[0]?.fileRef).toEqual(fileRef);
+    // A later frame without it leaves the chip in place.
+    applyMessage(qc, question());
+    expect(qc.getQueryData<{ messages: Message[] }>(chatKeys.messages(CONV))?.messages[0]?.fileRef).toEqual(
+      fileRef,
+    );
+  });
+
+  it("the same holds for a question asked in a thread", () => {
+    const qc = new QueryClient();
+    const reply = question({ threadId: ROOT });
+    qc.setQueryData(chatKeys.thread(ROOT), {
+      root: question({ id: ROOT }),
+      replies: [reply],
+      participants: [],
+    });
+    applyMessage(qc, question({ threadId: ROOT, fileRef }));
+    const thread = qc.getQueryData<{ replies: Message[] }>(chatKeys.thread(ROOT));
+    expect(thread?.replies).toHaveLength(1);
+    expect(thread?.replies[0]?.fileRef).toEqual(fileRef);
+  });
+});

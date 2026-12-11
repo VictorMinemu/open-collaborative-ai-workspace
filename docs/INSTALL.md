@@ -126,6 +126,43 @@ from Let's Encrypt. It also republishes api and web on loopback only and trusts 
 
 Details and the trusted-proxy caveat: [reverse-proxy.md](self-hosting/reverse-proxy.md).
 
+## A separate origin for HTML previews (optional)
+
+HTML files open in a preview that runs the page's own scripts. The default single-domain install already isolates it:
+the preview frame has an opaque origin (no cookies, no storage, no access to the app) and no network (its policy
+refuses every fetch, image beacon and form). Nothing needs configuring for that.
+
+A separate origin adds defence in depth: if a browser bug ever broke opaque-origin isolation, the page would still be on
+another host than the app. We recommend it for internet-facing installs.
+
+1. Point a DNS name at the server that is not the app's own, e.g. `preview.example.com`. A domain of its own is best:
+   a subdomain separates the origin, a separate domain also separates the site (the browser then keeps the preview
+   in another process).
+2. Paste the block of [`infra/caddy/preview-host.example.caddy`](../infra/caddy/preview-host.example.caddy) at the end
+   of `infra/caddy/Caddyfile` and replace `{$OCW_FILE_PREVIEW_HOST}` with that name. Caddy gets its certificate the
+   same way as the main site (Let's Encrypt, or `--tls internal`), so port 443 must reach it too. The block forwards
+   only `GET /api/v1/files/preview` to the API and answers 404 to everything else.
+3. Set the same origin in `.env` and recreate the services:
+
+   ```bash
+   OCW_FILE_PREVIEW_ORIGIN=https://preview.example.com
+   ```
+
+   ```bash
+   docker compose up -d --wait && docker compose restart caddy
+   ```
+
+   `up` recreates the api and web with the new value; the restart makes Caddy read the edited Caddyfile (its admin
+   endpoint is off, so it never reloads on its own).
+
+The API refuses a value equal to the web or API URL, answers 404 to every other route on the preview host, and stops
+serving the preview on the app's own hosts. `/health` reports the origin as `filePreviewOrigin`, which is how the
+desktop app learns it. Unset or empty keeps previews on the app's domain.
+
+Residual risks, with or without the separate origin: a preview page can still leak its own content, and what you type
+into it, through WebRTC or DNS prefetch, and learn your IP address. It cannot read anything of the app or your session.
+A browser bug in opaque-origin handling is the risk the separate origin reduces.
+
 ## Observe it
 
 ```bash

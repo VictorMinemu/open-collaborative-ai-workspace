@@ -1,12 +1,73 @@
 import type { SandboxStatusView } from "@ocw/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { FileText, Folder } from "lucide-react";
+import type { ReactElement, ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { TreeRowView } from "@/components/common/tree-row";
+import { viewerTextKey } from "@/components/files/file-viewer";
+import { FILE_REASONS, type FileItem, fileActions } from "@/lib/file-actions";
+import type { FileLocator } from "@/lib/file-refs";
+import type { FileSource } from "@/lib/file-source";
 import { QuotaMeter, quotaTone } from "./quota-meter";
+import { deleteTargetOf } from "./sandbox-dialogs";
+import {
+  type PreviewFile,
+  SandboxFilePane,
+  SandboxFileSheet,
+  sandboxFileContext,
+} from "./sandbox-file-preview";
 import { presentState, SandboxStatusCard } from "./sandbox-status-card";
 import { sandboxTabVisible } from "./sandbox-tab";
 import { checkFiles } from "./upload-dialog";
+
+type Props = Record<string, unknown>;
+
+/** The file source and the menu the Sandbox tab's viewer gets, recorded (07.25-33). */
+const h = vi.hoisted(() => ({
+  source: null as { source: unknown; adapters: Record<string, unknown>; status: string } | null,
+  locators: [] as unknown[],
+  seeds: [] as unknown[],
+  menus: [] as Record<string, unknown>[],
+}));
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
+  usePathname: () => "/bots/scout",
+  useSearchParams: () => new URLSearchParams(),
+}));
+vi.mock("@/lib/file-sources", () => ({
+  useFileSource: (locator: unknown, seed: unknown) => {
+    h.locators.push(locator);
+    h.seeds.push(seed);
+    return h.source ?? { source: null, adapters: {}, status: "loading" };
+  },
+}));
+// The menu's own suite covers its items; here only what the tab hands it (the trigger, ids and handlers) matters.
+vi.mock("@/components/files/file-action-menu", async () => {
+  const { createElement, Fragment } = await import("react");
+  return {
+    FileActionMenu: (p: Props & { trigger?: ReactElement }) => {
+      h.menus.push(p);
+      return createElement(Fragment, null, p.trigger ?? null);
+    },
+  };
+});
+// The sheet in place (its portal renders nothing on a server).
+vi.mock("@/components/ui/sheet", async () => {
+  const { createElement } = await import("react");
+  type P = Props & { children?: ReactNode };
+  return {
+    Sheet: (p: P) => (p.open ? createElement("div", { "data-sheet-root": "" }, p.children) : null),
+    SheetContent: ({ children, ...p }: P) =>
+      createElement(
+        "div",
+        { role: "dialog", "data-testid": p["data-testid"], className: p.className },
+        children,
+      ),
+    SheetTitle: ({ children, className }: P) => createElement("h2", { className }, children),
+  };
+});
 
 /**
  * The Sandbox tab's building blocks as static markup (07.8-15; UI-SPEC §3.1, R4): the shared tree row, the status card
@@ -286,5 +347,166 @@ describe("checkFiles (upload dialog)", () => {
     expect(states[4] && "message" in states[4] ? states[4].message : "").toMatch(
       /^Not enough space \(.+ free\)$/,
     );
+  });
+});
+
+describe("SandboxFilePane on the shared viewer", () => {
+  const SCOUT = "0e4b6f9a-1c2d-4e3f-8a5b-6c7d8e9f0a1b";
+  const agent = { id: SCOUT, name: "Scout", enabled: true };
+  const file = (path: string): PreviewFile => ({
+    path,
+    name: path.slice(path.lastIndexOf("/") + 1),
+    size: 48,
+    modifiedAt: "2026-12-11T08:00:00.000Z",
+  });
+
+  const itemOf = (path: string, personal: boolean, over: Partial<FileItem> = {}): FileItem => {
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    const locator: FileLocator = { root: "sandbox", agentId: SCOUT, ref: path };
+    return {
+      locator,
+      name,
+      size: 48,
+      contentType: "text/plain",
+      viewerKind: "markdown",
+      version: "a".repeat(64),
+      location: ["Sandbox", "reports"],
+      editable: true,
+      canChange: true,
+      readOnly: false,
+      agent: { id: SCOUT, name: "Scout", personal, enabled: true },
+      ...over,
+    };
+  };
+
+  const ready = (it: FileItem) => {
+    const source: FileSource = {
+      item: it,
+      readText: vi.fn(async () => ({ text: "# Q3 summary", version: it.version })),
+      readBytes: vi.fn(async () => new Blob(["x"])),
+    };
+    h.source = { source, adapters: {}, status: "ready" };
+    return source;
+  };
+
+  const markup = (node: ReactElement, it?: FileItem) => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    if (it) client.setQueryData(viewerTextKey(it.locator), { text: "# Q3 summary\n", version: it.version });
+    return decode(renderToStaticMarkup(<QueryClientProvider client={client}>{node}</QueryClientProvider>));
+  };
+
+  const pane = (path: string, onDelete = vi.fn()) => (
+    <SandboxFilePane
+      agent={agent}
+      file={file(path)}
+      focusHeading={false}
+      downloading={false}
+      onDownload={() => {}}
+      onDelete={onDelete}
+    />
+  );
+
+  beforeEach(() => {
+    h.source = null;
+    h.locators.length = 0;
+    h.seeds.length = 0;
+    h.menus.length = 0;
+  });
+
+  it("renders reports/summary.md in the shared viewer: Markdown, the visible Download, Delete only in the menu", () => {
+    const it = itemOf("reports/summary.md", true);
+    ready(it);
+    const out = markup(pane("reports/summary.md"), it);
+    expect(out).toContain('data-testid="sandbox-file-pane"');
+    expect(out).toContain('data-testid="sandbox-preview"');
+    expect(out).toContain('data-testid="file-viewer"');
+    expect(out).toContain('data-host="sandbox-tab"');
+    expect(out).toContain('data-type="markdown"');
+    expect(out).toContain('data-testid="sandbox-download"');
+    expect(out).toContain('data-testid="file-viewer-menu"');
+    // No standalone delete icon button outside the menu.
+    expect(out).not.toContain('data-testid="sandbox-delete"');
+    expect(out).not.toContain("Delete summary.md");
+    // The viewer's own Download is not shown twice in this host.
+    expect(out).not.toContain('data-testid="file-download"');
+    expect(h.locators[0]).toEqual({ root: "sandbox", agentId: SCOUT, ref: "reports/summary.md" });
+    expect(h.seeds[0]).toEqual({ agent });
+  });
+
+  it("the menu's Delete keeps sandbox-delete and opens the tab's own delete dialog", () => {
+    const it = itemOf("reports/q3.csv", true, { viewerKind: "text" });
+    ready(it);
+    const onDelete = vi.fn();
+    markup(pane("reports/q3.csv", onDelete), it);
+    const menu = h.menus.at(-1) as {
+      ctx: { host: string; inViewer: boolean };
+      testIds: Record<string, string>;
+      handlers: Record<string, () => void>;
+    };
+    expect(menu.ctx.host).toBe("sandbox-tab");
+    expect(menu.ctx.inViewer).toBe(true);
+    expect(menu.testIds.delete).toBe("sandbox-delete");
+    menu.handlers.delete?.();
+    expect(onDelete).toHaveBeenCalledWith({ path: "reports/q3.csv", name: "q3.csv", folder: false });
+  });
+
+  it("the sheet keeps its wrapper, the viewer in host sandbox-tab and the visible Download", () => {
+    const it = itemOf("reports/summary.md", true);
+    ready(it);
+    const out = markup(
+      <SandboxFileSheet
+        agent={agent}
+        file={file("reports/summary.md")}
+        downloading={false}
+        onDownload={() => {}}
+        onDelete={() => {}}
+        onClose={() => {}}
+      />,
+      it,
+    );
+    expect(out).toContain('data-testid="sandbox-file-sheet"');
+    expect(out).toContain('data-testid="sandbox-preview"');
+    expect(out).toContain('data-host="sandbox-tab"');
+    expect(out).toContain('data-testid="sandbox-download"');
+    expect(out).toContain('aria-label="Close file"');
+    expect(out).not.toContain('data-testid="sandbox-delete"');
+  });
+
+  it("Ask only for the viewer's personal agent; a team bot's menu says why", () => {
+    const own = itemOf("reports/summary.md", true);
+    ready(own);
+    expect(markup(pane("reports/summary.md"), own)).toContain('data-testid="ask-input"');
+
+    const team = itemOf("reports/summary.md", false);
+    ready(team);
+    expect(markup(pane("reports/summary.md"), team)).not.toContain('data-testid="ask-input"');
+    const ctx = sandboxFileContext({ windows: true, memoryOn: true, hasPersonalAgent: true });
+    expect(fileActions(team, ctx).find((a) => a.id === "ask")).toEqual({
+      id: "ask",
+      enabled: false,
+      reason: FILE_REASONS.askNotOwn,
+    });
+  });
+
+  it("text files are editable only when the source allows it (viewerCan.files)", () => {
+    const it = itemOf("reports/q3.csv", true, { viewerKind: "text" });
+    const source = ready(it);
+    h.source = {
+      source,
+      adapters: { edit: { key: "k", secrets: "warn", read: vi.fn(), write: vi.fn() } },
+      status: "ready",
+    };
+    expect(markup(pane("reports/q3.csv"), it)).toContain('data-testid="file-mode-edit"');
+    const readOnly = itemOf("reports/q3.csv", true, { viewerKind: "text", editable: false, readOnly: true });
+    h.source = { source: { ...source, item: readOnly }, adapters: {}, status: "ready" };
+    expect(markup(pane("reports/q3.csv"), readOnly)).not.toContain('data-testid="file-mode-edit"');
+  });
+
+  it("deleteTargetOf: a file maps to the delete target the tab already builds for its path", () => {
+    expect(deleteTargetOf(itemOf("reports/q3.csv", false))).toEqual({
+      path: "reports/q3.csv",
+      name: "q3.csv",
+      folder: false,
+    });
   });
 });

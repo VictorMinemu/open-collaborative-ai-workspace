@@ -15,16 +15,19 @@ const FILL = {
 /**
  * A 6 px quota bar (07.8-15; UsageMeter's markup, which stays unchanged): `role="progressbar"` with its values and a
  * label ("Disk used", "CPU minutes today"). The fill never drops under 4 % once something is used, so it stays visible.
+ * `valueText` (optional) is read instead of the raw number ("512 MB of 1 GB", 07.25 UI-SPEC § 12).
  */
 export function QuotaMeter({
   used,
   max,
   label,
+  valueText,
   className,
 }: {
   used: number;
   max: number;
   label: string;
+  valueText?: string;
   className?: string;
 }) {
   const tone = quotaTone(used, max);
@@ -37,6 +40,7 @@ export function QuotaMeter({
       aria-valuemin={0}
       aria-valuemax={Math.max(0, Math.round(max))}
       aria-valuenow={Math.round(Math.min(used, max))}
+      aria-valuetext={valueText}
       data-tone={tone}
     >
       <div

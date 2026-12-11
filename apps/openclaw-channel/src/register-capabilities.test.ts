@@ -128,16 +128,31 @@ describe("the five 07.24 tools in both plugin modes (D-10, D-05, D-19, D-31): as
         ).toEqual([name]);
       }
     }
-    // registerFull registers them together, right after ocw_chat_open (the manifest's order).
+    // registerFull registers them together, right after ocw_chat_open (the manifest's order); 07.25's ocw_file_send
+    // sits right after ocw_notice.
     const tools: string[] = [];
     registerFull(
       { on: () => {}, registerTool: (_f: unknown, o: { name: string }) => tools.push(o.name) } as never,
       createToolGuard({ client: () => null }),
     );
+    const order = [CHAT_OPEN_TOOL, "ocw_ask", "ocw_notice", "ocw_file_send", ...TOOLS_0724.slice(2)];
     const at = tools.indexOf(CHAT_OPEN_TOOL);
-    expect(tools.slice(at, at + 6)).toEqual([CHAT_OPEN_TOOL, ...TOOLS_0724]);
+    expect(tools.slice(at, at + order.length)).toEqual(order);
     const declared = manifest.contracts?.tools ?? [];
     const from = declared.indexOf(CHAT_OPEN_TOOL);
-    expect(declared.slice(from, from + 6)).toEqual([CHAT_OPEN_TOOL, ...TOOLS_0724]);
+    expect(declared.slice(from, from + order.length)).toEqual(order);
+  });
+});
+
+describe("ocw_file_send in both plugin modes (07.25 D-06, D-46): the API decides", () => {
+  it("the manifest declares it once and the real entry registers it once in the full and tool-discovery registries", () => {
+    expect(manifest.contracts?.tools?.filter((t) => t === "ocw_file_send")).toEqual(["ocw_file_send"]);
+    for (const mode of ["full", "tool-discovery"] as const) {
+      const names = loadRegistry(entry, manifest, { mode }).tools.flatMap((t) => t.names);
+      expect(
+        names.filter((n) => n === "ocw_file_send"),
+        mode,
+      ).toEqual(["ocw_file_send"]);
+    }
   });
 });

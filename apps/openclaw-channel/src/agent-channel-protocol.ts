@@ -56,6 +56,9 @@
  *   POST /attachments/read     ← AgentChannelAttachmentRead → AgentChannelAttachmentReadResponse (ocw_attachment_read,
  *                                07.15: one file of the turn's conversation as text, an image or a refusal with its
  *                                sentence; always 200 except 403 `no_trigger` when the turn ended)
+ *   POST /files/send           ← AgentChannelFileSend → AgentChannelFileSendResponse (ocw_file_send, 07.25: one text
+ *                                file the bot wrote, attached to the turn's reply; refusals are a 200 `{ok: false, code,
+ *                                sentence}`, an ended turn a 404 `unknown_turn`)
  *   POST /mcp/probe-results    ← AgentChannelMcpProbeResult (the tools an `mcp.probe` discovered; D-13)
  *   POST /plugins/report       ← AgentChannelPluginReport (a marketplace install / uninstall outcome; D-14)
  *   POST /plugins/verify-install, GET /plugins: used by infra/openclaw (install gate, boot render), not here
@@ -1356,6 +1359,26 @@ export const AnsweredQuestion = z.strictObject({
 });
 export type AnsweredQuestion = z.infer<typeof AnsweredQuestion>;
 
+/** The file's display name: untrusted (a person or a bot chose it), shown only as data. */
+const AboutFileName = z.string().min(1).max(255);
+
+/**
+ * Phase 07.25 (D-20): contracts `AboutFile`, the file a question is about, by its root and exactly that root's locator:
+ * the attachment the bot reads with `ocw_attachment_read` (an attachment, or a Saved file copied onto the question), a
+ * path in the bot's own sandbox (`ocw_sandbox_read`), or a memory scope and path (`ocw_memory_read`). Never content.
+ */
+export const AboutFile = z.discriminatedUnion("root", [
+  z.strictObject({ root: z.literal("attachment"), name: AboutFileName, attachmentId: Id }),
+  z.strictObject({ root: z.literal("saved"), name: AboutFileName, attachmentId: Id }),
+  z.strictObject({
+    root: z.literal("sandbox"),
+    name: AboutFileName,
+    path: z.string().refine((p) => isSandboxPath(p, false), { message: "a path is required" }),
+  }),
+  z.strictObject({ root: z.literal("memory"), name: AboutFileName, scopeId: Id, path: MemoryPath }),
+]);
+export type AboutFile = z.infer<typeof AboutFile>;
+
 export const AgentMentionEvent = z.object({
   eventId: Id,
   seq: z.number().int().positive(),
@@ -1397,6 +1420,12 @@ export const AgentMentionEvent = z.object({
    * block fails the event, so an answer never arrives without the question it answers.
    */
   answersQuestion: AnsweredQuestion.optional(),
+  /**
+   * 07.25 (D-20): set only by the API from the question's stored file reference, never from message text; the bot reads
+   * the file only through the decided tool the mapper names. No `.catch`, like `answersQuestion`: a malformed block
+   * fails the event. Older events without it still parse.
+   */
+  aboutFile: AboutFile.optional(),
 });
 export type AgentMentionEvent = z.infer<typeof AgentMentionEvent>;
 
@@ -1810,6 +1839,104 @@ export const AgentChannelNoticeResponse = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(false), code: OpenCode, sentence: z.string().max(300) }),
 ]);
 export type AgentChannelNoticeResponse = z.infer<typeof AgentChannelNoticeResponse>;
+
+// ---------------------------------------------------------------- file send (Phase 07.25)
+
+/**
+ * Phase 07.25 (D-06, D-46): mirror of the contracts' `files.ts` (`FILE_SEND_LIMITS`, `FILE_SEND_EXTENSIONS`,
+ * `AgentChannelFileSend`, `AgentChannelFileSendResponse`, `FileSendRefusal`, `FILE_SEND_SENTENCES`) and
+ * `bot-capabilities.ts` (`BUILTIN_TOOLS.fileSend`, `FILE_SEND_FLAGS`); parity: plugin-contract.test.ts. A bot attaches a
+ * small text file it wrote to the turn's reply through `ocw_file_send`; the route (`POST /files/send`) decides the turn,
+ * the tool on it, the caps and outside content, stores the bytes and attaches them. Binary formats come from the
+ * sandbox (`ocw_sandbox_share`).
+ */
+export const FILE_SEND_LIMITS = {
+  perTurn: 5,
+  perDay: 50,
+  /** UTF-8 bytes of one file. */
+  maxBytes: 1_048_576,
+  /** The route's body limit: 1 MiB of text can take up to 6 bytes a byte as escaped JSON. */
+  bodyLimitBytes: 6_291_456,
+} as const;
+
+/** Contracts `FILE_SEND_EXTENSIONS`: the closed list a bot may send as text, lower-cased, without the dot. */
+export const FILE_SEND_EXTENSIONS = ["md", "markdown", "txt", "csv", "tsv", "json", "html", "htm"] as const;
+
+/** Contracts `BUILTIN_TOOLS.fileSend`. */
+export const FILE_SEND_TOOL = "ocw_file_send";
+/** Contracts `FILE_SEND_FLAGS`: it posts a file into the conversation; the answer is the platform's own id. */
+export const FILE_SEND_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+/** Plugin-local: what the model is told about the tool. */
+export const FILE_SEND_TOOL_DESCRIPTION =
+  "Attach a text file you wrote (Markdown, plain text, CSV, TSV, JSON or HTML, up to 1 MB) to your reply in this conversation. For PDFs, spreadsheets or images, make them in your sandbox and use ocw_sandbox_share.";
+
+/** Contracts `MAX_ATTACHMENTS_PER_MESSAGE` (attachments.ts), read only by the sentence below. */
+const FILE_SEND_MESSAGE_ATTACHMENTS_MAX = 10;
+/** Contracts `SAVED_NAME_MAX`: a file name, in characters after trimming. */
+const FILE_SEND_NAME_MAX = 255;
+
+/**
+ * `POST /files/send`: strict, the turn's event and bot, the file's name and its text. Name and content are untrusted
+ * model output; `content` is capped in UTF-16 units here (the tool checks UTF-8 bytes before sending, the route again).
+ */
+export const AgentChannelFileSend = z.strictObject({
+  eventId: Id,
+  agentId: Id,
+  name: z
+    .string()
+    .trim()
+    .min(1)
+    .max(FILE_SEND_NAME_MAX)
+    .refine((s) => !s.includes("/") && !s.includes("\\"), { message: "a plain file name, without / or \\" }),
+  content: z.string().max(FILE_SEND_LIMITS.maxBytes),
+});
+export type AgentChannelFileSend = z.infer<typeof AgentChannelFileSend>;
+
+/** The contracts' refusal codes, in their order. */
+export const FileSendRefusal = z.enum([
+  "not_in_turn",
+  "turn_stopped",
+  "not_offered",
+  "invalid_name",
+  "invalid_extension",
+  "not_utf8",
+  "too_large",
+  "turn_limit",
+  "daily_limit",
+  "message_attachment_limit",
+  "service_unavailable",
+]);
+export type FileSendRefusal = z.infer<typeof FileSendRefusal>;
+
+/** The contracts' one fixed sentence per refusal; the tool shows these, never the API's own text, for a known code. */
+export const FILE_SEND_SENTENCES: Readonly<Record<FileSendRefusal, string>> = {
+  not_in_turn: "Sending a file is not available on this turn.",
+  turn_stopped: "This turn was stopped, so the file was not sent.",
+  not_offered: "Sending files is not available to you here.",
+  invalid_name: "Give the file a plain name of up to 255 characters, without / or \\, such as report.md.",
+  invalid_extension: `Only text files can be sent this way: ${FILE_SEND_EXTENSIONS.map((e) => `.${e}`).join(", ")}. Other formats come from your sandbox.`,
+  not_utf8: "The file content must be plain UTF-8 text.",
+  too_large: "A file can be up to 1 MB. Send a shorter file.",
+  turn_limit: `You can send up to ${FILE_SEND_LIMITS.perTurn} files in one turn.`,
+  daily_limit: `You already sent ${FILE_SEND_LIMITS.perDay} files today. Put the content in your reply instead.`,
+  message_attachment_limit: `Your reply already carries ${FILE_SEND_MESSAGE_ATTACHMENTS_MAX} files, the most one message can.`,
+  service_unavailable: "Files can't be sent right now. Try again later.",
+};
+
+/**
+ * The attached file (the platform's own attachment id, the stored name and its UTF-8 size) or a refusal. A refusal
+ * code from a newer API stays a string, so its one-line sentence reaches the model (the notices precedent).
+ */
+export const AgentChannelFileSendResponse = z.discriminatedUnion("ok", [
+  z.object({
+    ok: z.literal(true),
+    attachmentId: Id,
+    name: z.string().min(1).max(FILE_SEND_NAME_MAX),
+    size: z.number().int().nonnegative(),
+  }),
+  z.object({ ok: z.literal(false), code: OpenCode, sentence: z.string().max(300) }),
+]);
+export type AgentChannelFileSendResponse = z.infer<typeof AgentChannelFileSendResponse>;
 
 // ---------------------------------------------------------------- reminders (Phase 07.24)
 
@@ -3522,6 +3649,9 @@ export const SANDBOX_REFUSALS = [
   "invalid_path",
   "busy",
   "starting",
+  "version_conflict",
+  "target_exists",
+  "update_pending",
 ] as const;
 export const SandboxRefusal = z.enum(SANDBOX_REFUSALS);
 export type SandboxRefusal = z.infer<typeof SandboxRefusal>;

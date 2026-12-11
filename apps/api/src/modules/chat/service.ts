@@ -7,6 +7,7 @@ import {
   type ConversationNotifyLevel,
   EventTypes,
   isDirectKind,
+  MAX_ATTACHMENTS_PER_MESSAGE,
   MENTION_KINDS,
   type Message,
   type MessageAuthor,
@@ -29,7 +30,7 @@ import { and, asc, desc, eq, gt, inArray, isNull, lt, type SQL, sql } from "driz
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import type { PlatformCardInput } from "../../lib/chat-agent-bridge";
 import { badRequest, conflict, notFound } from "../../lib/errors";
-import { attachmentsForMessages, linkAttachments } from "../artifact";
+import { attachmentsForMessages, linkAttachments, linkCopiedAttachment, notLinkable } from "../artifact";
 import type { AuditService } from "../audit";
 import type { ChannelFacts } from "../organization";
 import type { RealtimeService } from "../realtime";
@@ -39,6 +40,7 @@ import { templateForChannel } from "./board/templates";
 import { cardOf, insertCard, withCards } from "./card-actions";
 import { withConsults } from "./consults";
 import { authorOf, type Directory } from "./directory";
+import { type PreparedFileRef, type QuestionFile, writeMessageFileRef } from "./file-refs";
 import { pinnedFor } from "./pins";
 import { reactionsFor } from "./reactions";
 import { savedFor } from "./saves";
@@ -951,6 +953,12 @@ export interface PostInput {
    * (`answers_question_id`, unique: a question never gets a second answer message). Set only by the answer route.
    */
   answersQuestionId?: string | undefined;
+  /**
+   * Phase 07.25-29 (D-20, D-30; people only): the file this question is about, already decided as the author and
+   * prepared in this transaction (`prepareFileRef`): its server-made copy is linked to the new message (counted against
+   * the per-message file limit) and its reference row written with it. Ignored on an idempotent retry.
+   */
+  fileRef?: PreparedFileRef | undefined;
 }
 
 export interface PostResult {
@@ -958,6 +966,8 @@ export interface PostResult {
   message: Message;
   created: boolean;
   root: MessageRow | null;
+  /** Phase 07.25-29 (D-20): what the question tells its bot, from the reference row written with it; never content. */
+  aboutFile?: QuestionFile;
 }
 
 /**
@@ -1041,6 +1051,10 @@ export async function postMessage(
     if (!hydrated) throw new Error("message DTO missing");
     message = hydrated;
   }
+  // 07.25-29 (D-30): a question's copy is one more file of the message, within the same per-message limit.
+  const copied = input.fileRef?.copiedAttachmentId ?? null;
+  if ((input.attachmentIds?.length ?? 0) + (copied ? 1 : 0) > MAX_ATTACHMENTS_PER_MESSAGE)
+    throw notLinkable();
   if (input.attachmentIds?.length) {
     await linkAttachments(tx, {
       conversationId: conv.id,
@@ -1051,6 +1065,22 @@ export async function postMessage(
     const [hydrated] = await withAttachments(tx, [message]);
     if (!hydrated) throw new Error("message DTO missing");
     message = hydrated;
+  }
+  if (input.fileRef) {
+    if (author.kind !== "user") throw new Error("only people's questions carry a file reference");
+    if (copied) {
+      await linkCopiedAttachment(tx, copied, row.id);
+      const [hydrated] = await withAttachments(tx, [message]);
+      if (!hydrated) throw new Error("message DTO missing");
+      message = hydrated;
+    }
+    await writeMessageFileRef(tx, {
+      ...input.fileRef.row,
+      organizationId: conv.organizationId,
+      conversationId: conv.id,
+      messageId: row.id,
+      createdBy: author.id,
+    });
   }
   if (input.card) {
     if (author.kind !== "agent") throw new Error("only agents post cards");
@@ -1089,5 +1119,11 @@ export async function postMessage(
       await deps.realtime.appendEvent(tx, topic, EventTypes.threadUpdated, ev);
     }
   }
-  return { row, message, created: true, root };
+  return {
+    row,
+    message,
+    created: true,
+    root,
+    ...(input.fileRef ? { aboutFile: input.fileRef.question } : {}),
+  };
 }
