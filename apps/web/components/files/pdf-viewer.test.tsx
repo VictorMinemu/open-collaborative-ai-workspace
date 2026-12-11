@@ -1,0 +1,478 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { pdfDocumentOptions } from "@/lib/pdf-options";
+import {
+  createPdfRuntime,
+  loadPdfBytes,
+  matchCountLabel,
+  PdfCoreToolbar,
+  type PdfLibs,
+  PdfViewer,
+  pdfTooLarge,
+} from "./pdf-viewer";
+
+/** Records whether pdf.js itself was ever evaluated: the viewer must import it only after mount. */
+const factoryRuns = vi.hoisted(() => ({ pdfjs: 0, viewer: 0 }));
+vi.mock("pdfjs-dist", () => {
+  factoryRuns.pdfjs += 1;
+  return { GlobalWorkerOptions: { workerSrc: "" }, getDocument: vi.fn(), AnnotationMode: { ENABLE: 1 } };
+});
+vi.mock("pdfjs-dist/web/pdf_viewer.mjs", () => {
+  factoryRuns.viewer += 1;
+  return {};
+});
+vi.mock("pdfjs-dist/web/pdf_viewer.css", () => ({}));
+
+const decode = (s: string) =>
+  s
+    .replace(/&#x27;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, "&");
+
+const MIB = 1024 * 1024;
+
+// ---------------------------------------------------------------------------------------------- fake pdf.js
+
+type Listener = (event: Record<string, unknown>) => void;
+
+interface FakeWorld {
+  libs: PdfLibs;
+  calls: string[];
+  constructed: Record<string, unknown[]>;
+  workerSrcAtGetDocument: string | undefined;
+  getDocumentArgs: unknown[];
+  listeners: Map<string, Listener[]>;
+  dispatched: { name: string; payload: Record<string, unknown> }[];
+  scriptingTouched: () => boolean;
+  doc: { numPages: number; destroy: ReturnType<typeof vi.fn> };
+  task: { promise: Promise<unknown>; destroy: ReturnType<typeof vi.fn> };
+  linkService:
+    | { addLinkAttributes: (link: FakeAnchor, url: string, newWindow?: boolean) => void }
+    | undefined;
+  viewerInstance:
+    | {
+        currentScaleValue?: string;
+        pagesCount: number;
+        scaleWrites: string[];
+        setDocument: ReturnType<typeof vi.fn>;
+      }
+    | undefined;
+}
+
+class FakeAnchor {
+  attrs = new Map<string, string>();
+  title = "";
+  target = "";
+  rel = "";
+  set href(value: string) {
+    this.attrs.set("href", value);
+  }
+  removeAttribute(name: string) {
+    this.attrs.delete(name);
+  }
+  getAttribute(name: string) {
+    return this.attrs.get(name) ?? null;
+  }
+  closest(selector: string) {
+    return selector === "a[href]" && this.attrs.has("href") ? this : null;
+  }
+}
+
+function fakeWorld(): FakeWorld {
+  const world = {
+    calls: [] as string[],
+    constructed: {} as Record<string, unknown[]>,
+    workerSrcAtGetDocument: undefined as string | undefined,
+    getDocumentArgs: [] as unknown[],
+    listeners: new Map<string, Listener[]>(),
+    dispatched: [] as { name: string; payload: Record<string, unknown> }[],
+  } as FakeWorld;
+  let scripting = false;
+  const record = (name: string, options: unknown) => {
+    world.calls.push(`new ${name}`);
+    world.constructed[name] = [...(world.constructed[name] ?? []), options];
+  };
+  const doc = { numPages: 14, destroy: vi.fn(async () => {}) };
+  world.doc = doc;
+  const task = { promise: Promise.resolve(doc), destroy: vi.fn(async () => {}) };
+  world.task = task;
+  const pdfjs = {
+    GlobalWorkerOptions: { workerSrc: "" },
+    AnnotationMode: { DISABLE: 0, ENABLE: 1, ENABLE_FORMS: 2, ENABLE_STORAGE: 3 },
+    getDocument: (options: unknown) => {
+      world.calls.push("getDocument");
+      world.workerSrcAtGetDocument = pdfjs.GlobalWorkerOptions.workerSrc;
+      world.getDocumentArgs.push(options);
+      return task;
+    },
+  };
+  const viewer = {
+    LinkTarget: { NONE: 0, SELF: 1, BLANK: 2, PARENT: 3, TOP: 4 },
+    FindState: { FOUND: 0, NOT_FOUND: 1, WRAPPED: 2, PENDING: 3 },
+    EventBus: class {
+      constructor() {
+        record("EventBus", undefined);
+      }
+      on(name: string, listener: Listener) {
+        world.listeners.set(name, [...(world.listeners.get(name) ?? []), listener]);
+      }
+      off(name: string, listener: Listener) {
+        world.listeners.set(
+          name,
+          (world.listeners.get(name) ?? []).filter((l) => l !== listener),
+        );
+      }
+      dispatch(name: string, payload: Record<string, unknown>) {
+        world.dispatched.push({ name, payload });
+      }
+    },
+    PDFLinkService: class {
+      setViewer = vi.fn();
+      setDocument = vi.fn();
+      page = 1;
+      constructor(options: unknown) {
+        record("PDFLinkService", options);
+        world.linkService = this;
+      }
+      addLinkAttributes(link: FakeAnchor, url: string, _newWindow?: boolean) {
+        link.href = url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer nofollow";
+      }
+    },
+    PDFFindController: class {
+      constructor(options: unknown) {
+        record("PDFFindController", options);
+      }
+    },
+    PDFViewer: class {
+      #scale = "auto";
+      scaleWrites: string[] = [];
+      pagesCount = 0;
+      get currentScaleValue() {
+        return this.#scale;
+      }
+      set currentScaleValue(value: string) {
+        this.#scale = value;
+        this.scaleWrites.push(value);
+      }
+      currentPageNumber = 1;
+      setDocument = vi.fn();
+      constructor(options: unknown) {
+        record("PDFViewer", options);
+        world.viewerInstance = this;
+      }
+    },
+    get PDFScriptingManager() {
+      scripting = true;
+      return class {};
+    },
+  };
+  world.scriptingTouched = () => scripting;
+  world.libs = { pdfjs, viewer } as unknown as PdfLibs;
+  return world;
+}
+
+function fakeElements() {
+  const listeners: { type: string; capture: boolean }[] = [];
+  const element = () =>
+    ({
+      tagName: "DIV",
+      addEventListener: (type: string, _l: unknown, capture?: boolean) =>
+        listeners.push({ type, capture: capture === true }),
+      removeEventListener: () => {},
+      contains: () => true,
+    }) as unknown as HTMLDivElement;
+  return { container: element(), viewer: element(), listeners };
+}
+
+function fire(world: FakeWorld, name: string, payload: Record<string, unknown>) {
+  for (const listener of world.listeners.get(name) ?? []) listener(payload);
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+// ---------------------------------------------------------------------------------------------- tests
+
+/** 07.25 D-17 / D-29: the core PDF viewer (plan 07; plan 25 completes the toolbar and states). Node, no DOM. */
+describe("PdfViewer", () => {
+  it("pdf.js is not imported before mount", () => {
+    const load = vi.fn(async () => new ArrayBuffer(8));
+    const html = decode(renderToStaticMarkup(<PdfViewer name="q3.pdf" load={load} sizeLimit={50 * MIB} />));
+
+    expect(html).toContain('data-testid="pdf-viewer"');
+    expect(html).toContain("Loading PDF…");
+    expect(html).toContain('data-testid="pdf-toolbar"');
+    expect(html).toContain('data-testid="pdf-search"');
+    expect(load).not.toHaveBeenCalled();
+    expect(factoryRuns.pdfjs).toBe(0);
+    expect(factoryRuns.viewer).toBe(0);
+  });
+
+  it("the find controller's match count shows '1 of 14'", () => {
+    expect(matchCountLabel({ status: "found", current: 1, total: 14 })).toBe("1 of 14");
+    expect(matchCountLabel({ status: "searching" })).toBe("Searching…");
+    expect(matchCountLabel({ status: "none" })).toBe("No matches");
+    expect(matchCountLabel({ status: "idle" })).toBe("");
+
+    const html = decode(
+      renderToStaticMarkup(
+        <PdfCoreToolbar
+          page={3}
+          pages={12}
+          query="revenue"
+          match={{ status: "found", current: 1, total: 14 }}
+          disabled={false}
+          onPage={() => {}}
+          onQuery={() => {}}
+          onFindAgain={() => {}}
+        />,
+      ),
+    );
+    expect(html).toContain('data-testid="pdf-toolbar"');
+    expect(html).toMatch(/<[^>]*data-testid="pdf-match-count"[^>]*>1 of 14</);
+    expect(html).toMatch(
+      /<[^>]*role="status"[^>]*data-testid="pdf-match-count"|data-testid="pdf-match-count"[^>]*role="status"/,
+    );
+    expect(html).toContain('placeholder="Search in this PDF"');
+    expect(html).toContain('aria-label="Search in this PDF"');
+    expect(html).toContain('aria-label="Previous page"');
+    expect(html).toContain('aria-label="Next page"');
+    expect(html).toContain("Page 3 of 12");
+  });
+
+  it("the page buttons are disabled at the ends", () => {
+    const toolbar = (page: number) =>
+      renderToStaticMarkup(
+        <PdfCoreToolbar
+          page={page}
+          pages={2}
+          query=""
+          match={{ status: "idle" }}
+          disabled={false}
+          onPage={() => {}}
+          onQuery={() => {}}
+          onFindAgain={() => {}}
+        />,
+      );
+    expect(toolbar(1)).toMatch(
+      /<button[^>]*disabled=""[^>]*aria-label="Previous page"|aria-label="Previous page"[^>]*disabled=""/,
+    );
+    expect(toolbar(1)).not.toMatch(
+      /<button[^>]*disabled=""[^>]*aria-label="Next page"|aria-label="Next page"[^>]*disabled=""/,
+    );
+    expect(toolbar(2)).toMatch(
+      /<button[^>]*disabled=""[^>]*aria-label="Next page"|aria-label="Next page"[^>]*disabled=""/,
+    );
+  });
+
+  it("no PDFScriptingManager is constructed", async () => {
+    const world = fakeWorld();
+    const elements = fakeElements();
+    const runtime = createPdfRuntime(world.libs, elements);
+
+    expect(world.calls).toEqual([
+      "new EventBus",
+      "new PDFLinkService",
+      "new PDFFindController",
+      "new PDFViewer",
+    ]);
+    expect(world.scriptingTouched()).toBe(false);
+    expect(world.constructed.PDFLinkService?.[0]).toMatchObject({
+      externalLinkTarget: 2,
+      externalLinkRel: "noopener noreferrer nofollow",
+    });
+    const viewerOptions = world.constructed.PDFViewer?.[0] as Record<string, unknown>;
+    expect(viewerOptions).toMatchObject({
+      container: elements.container,
+      viewer: elements.viewer,
+      annotationMode: 1,
+    });
+    expect("scriptingManager" in viewerOptions).toBe(false);
+    expect(viewerOptions.findController).toBeDefined();
+    expect(viewerOptions.linkService).toBe(world.linkService);
+    expect(world.libs.pdfjs.GlobalWorkerOptions.workerSrc).toBe("/pdfjs/6.5.438/pdf.worker.min.mjs");
+
+    const bytes = new Uint8Array([37, 80, 68, 70]);
+    const doc = await runtime.open(bytes);
+    expect(doc).toBe(world.doc);
+    expect(world.workerSrcAtGetDocument).toBe("/pdfjs/6.5.438/pdf.worker.min.mjs");
+    expect(world.getDocumentArgs).toEqual([pdfDocumentOptions(bytes)]);
+    expect(world.viewerInstance?.setDocument).toHaveBeenCalledWith(world.doc);
+    expect(world.scriptingTouched()).toBe(false);
+
+    // Fit width once the pages exist.
+    fire(world, "pagesinit", {});
+    expect(world.viewerInstance?.currentScaleValue).toBe("page-width");
+
+    // Search goes through the find controller's event, highlighting every match.
+    runtime.find("revenue");
+    runtime.find("revenue", { again: true, previous: true });
+    expect(world.dispatched).toEqual([
+      {
+        name: "find",
+        payload: expect.objectContaining({
+          type: "",
+          query: "revenue",
+          highlightAll: true,
+          findPrevious: false,
+        }),
+      },
+      {
+        name: "find",
+        payload: expect.objectContaining({
+          type: "again",
+          query: "revenue",
+          highlightAll: true,
+          findPrevious: true,
+        }),
+      },
+    ]);
+
+    await runtime.destroy();
+    expect(world.task.destroy).toHaveBeenCalled();
+  });
+
+  it("listens for link clicks in the capture phase, mouse and middle button", () => {
+    const world = fakeWorld();
+    const elements = fakeElements();
+    createPdfRuntime(world.libs, elements);
+    expect(elements.listeners).toEqual(
+      expect.arrayContaining([
+        { type: "click", capture: true },
+        { type: "auxclick", capture: true },
+      ]),
+    );
+  });
+
+  it("a file over sizeLimit shows the too-large state with Download and never calls load", async () => {
+    expect(pdfTooLarge(50 * MIB + 1, 50 * MIB)).toBe(true);
+    expect(pdfTooLarge(50 * MIB, 50 * MIB)).toBe(false);
+    expect(pdfTooLarge(undefined, 50 * MIB)).toBe(false);
+
+    const load = vi.fn(async () => new ArrayBuffer(8));
+    const html = decode(
+      renderToStaticMarkup(
+        <PdfViewer name="atlas.pdf" load={load} size={60 * MIB} sizeLimit={50 * MIB} onDownload={() => {}} />,
+      ),
+    );
+    expect(html).toContain("This PDF is larger than 50 MB, the most the viewer opens.");
+    expect(html).toMatch(/<button[^>]*>.*Download<\/button>/s);
+    expect(html).not.toContain("Loading PDF…");
+    expect(load).not.toHaveBeenCalled();
+
+    // Bytes that turn out larger than the limit never reach pdf.js either.
+    const tooBig = await loadPdfBytes(async () => new ArrayBuffer(2048), 1024);
+    expect(tooBig.kind).toBe("too_large");
+    const fine = await loadPdfBytes(async () => new ArrayBuffer(1024), 1024);
+    expect(fine.kind).toBe("ok");
+  });
+
+  it("a link click goes through pdfLinkHref", () => {
+    const world = fakeWorld();
+    const openWindow = vi.fn();
+    const runtime = createPdfRuntime(world.libs, fakeElements(), { openWindow });
+
+    const click = (href: string) => {
+      const anchor = new FakeAnchor();
+      anchor.href = href;
+      const event = { target: anchor, preventDefault: vi.fn(), stopPropagation: vi.fn() };
+      runtime.handleLinkClick(event as unknown as MouseEvent);
+      return event;
+    };
+
+    const allowed = click("https://example.com/report");
+    expect(allowed.preventDefault).toHaveBeenCalled();
+    expect(openWindow).toHaveBeenCalledWith("https://example.com/report", "_blank", "noopener,noreferrer");
+
+    openWindow.mockClear();
+    const script = click("javascript:alert(1)");
+    expect(script.preventDefault).toHaveBeenCalled();
+    const data = click("data:text/html,<script>alert(1)</script>");
+    expect(data.preventDefault).toHaveBeenCalled();
+    expect(openWindow).not.toHaveBeenCalled();
+
+    // Internal destinations are the link service's: untouched.
+    const internal = click("#page=3");
+    expect(internal.preventDefault).not.toHaveBeenCalled();
+    expect(openWindow).not.toHaveBeenCalled();
+  });
+
+  it("a link pdf.js draws carries only a safe href", () => {
+    const world = fakeWorld();
+    createPdfRuntime(world.libs, fakeElements());
+    const linkService = world.linkService;
+    if (!linkService) throw new Error("no link service");
+
+    const good = new FakeAnchor();
+    linkService.addLinkAttributes(good, "https://example.com/a");
+    expect(good.getAttribute("href")).toBe("https://example.com/a");
+    expect(good.rel).toBe("noopener noreferrer nofollow");
+
+    for (const url of ["javascript:alert(1)", "data:text/html,x", "file:///etc/passwd", "tel:+1"]) {
+      const bad = new FakeAnchor();
+      linkService.addLinkAttributes(bad, url);
+      expect(bad.getAttribute("href")).toBeNull();
+    }
+  });
+
+  it("a fit preset is applied again when the container's width changes", () => {
+    let callback: ((entries: { contentRect: { width: number } }[]) => void) | undefined;
+    const disconnect = vi.fn();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(cb: typeof callback) {
+          callback = cb;
+        }
+        observe() {}
+        disconnect = disconnect;
+      },
+    );
+    try {
+      const world = fakeWorld();
+      const runtime = createPdfRuntime(world.libs, fakeElements());
+      const viewer = world.viewerInstance;
+      if (!viewer || !callback) throw new Error("not wired");
+
+      callback([{ contentRect: { width: 1200 } }]);
+      expect(viewer.scaleWrites).toEqual([]); // no pages yet
+
+      viewer.pagesCount = 2;
+      viewer.currentScaleValue = "page-width";
+      viewer.scaleWrites.length = 0;
+      callback([{ contentRect: { width: 390 } }]);
+      callback([{ contentRect: { width: 390 } }]); // same width: nothing to do
+      expect(viewer.scaleWrites).toEqual(["page-width"]);
+
+      viewer.currentScaleValue = "1.25";
+      viewer.scaleWrites.length = 0;
+      callback([{ contentRect: { width: 600 } }]);
+      expect(viewer.scaleWrites).toEqual([]); // an explicit zoom stays
+
+      void runtime.destroy();
+      expect(disconnect).toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("the find events drive the match count", () => {
+    const world = fakeWorld();
+    const states: unknown[] = [];
+    const runtime = createPdfRuntime(world.libs, fakeElements());
+    runtime.onMatch((state) => states.push(state));
+
+    fire(world, "updatefindcontrolstate", { state: 3, matchesCount: { current: 0, total: 0 } });
+    fire(world, "updatefindmatchescount", { matchesCount: { current: 1, total: 14 } });
+    fire(world, "updatefindcontrolstate", { state: 1, matchesCount: { current: 0, total: 0 } });
+
+    expect(states).toEqual([
+      { status: "searching" },
+      { status: "found", current: 1, total: 14 },
+      { status: "none" },
+    ]);
+  });
+});
