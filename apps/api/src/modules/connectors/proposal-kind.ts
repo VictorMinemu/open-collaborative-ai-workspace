@@ -8,12 +8,12 @@ import {
   composeNoticeTitle,
   EventTypes,
 } from "@ocw/contracts";
-import { connectorProposals, orgMembers, type Tx } from "@ocw/db";
+import { approvalRequests, connectorProposals, orgMembers, type Tx, tenantOf } from "@ocw/db";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { conflict } from "../../lib/errors";
 import { createNoticeWriter } from "../../lib/notices";
-import type { ApprovalKind, ApprovalRow } from "../approval";
+import type { ApprovalKind, ApprovalRow, ApprovalService } from "../approval";
 import { orgResource, type PermissionService } from "../organization";
 
 /**
@@ -21,7 +21,9 @@ import { orgResource, type PermissionService } from "../organization";
  * people the resolver allows `mcp.manage`. It is a `server_apply` kind whose `apply` only records the decision: the
  * server itself is created by the proposal's approve route (`createMcpServer` with the pinned URL, after a fresh
  * passing test), which stages its id on the proposal BEFORE deciding. The generic decision route stages nothing, so
- * an approval there ends `failed` with `test_required` and creates nothing.
+ * an approval there ends `failed` with `test_required` and creates nothing; `settled` then requests again, so the
+ * proposal stays reviewable (07.26-29). A denial (the reject route or the generic decision) rejects the proposal in
+ * `settled`; a withdrawn, expired or otherwise decided proposal closes its request through `gone`.
  *
  * `connector_proposals` is proposer-only for every session (D-58). The hooks read and write the row under the
  * proposer's lens (`withProposer`), and only once the primitive has authorised the decision through `canDecide`. No
@@ -148,10 +150,114 @@ export function proposalDeciders(tx: Tx, perms: PermissionService): Promise<stri
   });
 }
 
+/**
+ * Lock order of every proposal outcome (approve, reject, withdraw, expire), the order a decision already takes: the
+ * `connector.add` request row first (`approvals.decide` locks it), then the `user:` streams the outcome appends to
+ * (the proposer and the deciders, ascending, before the first append), then the proposal row.
+ */
+export async function lockRequestRow(tx: Tx, requestId: string | null): Promise<void> {
+  if (!requestId) return;
+  await tx
+    .select({ id: approvalRequests.id })
+    .from(approvalRequests)
+    .where(eq(approvalRequests.id, requestId))
+    .for("update");
+}
+
+/** Locks the `user:` streams of a proposal's outcome: its proposer, these deciders and anyone else named, ascending. */
+export async function lockOutcomeStreams(core: Core, tx: Tx, userIds: readonly string[]): Promise<void> {
+  await core.realtime.lockStreams(
+    tx,
+    [...new Set(userIds)].sort().map((id) => `user:${id}`),
+  );
+}
+
+/**
+ * Records a rejection (D-28) of a pending proposal: status `rejected` with the reason (≤ 280, plain text), decided by
+ * `deciderUserId`; audit `connector.rejected { proposalId }` (never the reason), the proposer's `connector.rejected`
+ * notice (the reason as its body) and `connector_proposal.updated` on their stream. Written under the proposer's lens,
+ * only once a decider was allowed (`canDecide` or the reject route's resolver check); false when it was no longer
+ * pending (nothing written). The caller holds the outcome's locks (`lockOutcomeStreams`).
+ */
+export async function recordRejection(
+  core: Core,
+  tx: Tx,
+  p: ProposalRow,
+  input: { deciderUserId: string; reason: string | null },
+): Promise<boolean> {
+  const reason = input.reason?.trim().slice(0, CONNECTOR_PROPOSAL_LIMITS.notes) || null;
+  const updated = await withProposer(tx, p.proposerUserId, () =>
+    tx
+      .update(connectorProposals)
+      .set({
+        status: "rejected",
+        reason,
+        decidedBy: input.deciderUserId,
+        decidedAt: sql`now()`,
+        updatedAt: sql`now()`,
+      })
+      .where(and(eq(connectorProposals.id, p.id), eq(connectorProposals.status, "pending")))
+      .returning({ id: connectorProposals.id }),
+  );
+  if (updated.length === 0) return false;
+  await core.audit.record(tx, {
+    action: "connector.rejected",
+    resourceType: CONNECTOR_PROPOSAL_RESOURCE,
+    resourceId: p.id,
+    metadata: { proposalId: p.id },
+  });
+  await (core.notices ?? createNoticeWriter(core)).write(tx, {
+    userId: p.proposerUserId,
+    kind: "connector.rejected",
+    title: composeNoticeTitle("connector.rejected", { host: hostOfUrl(p.url) }),
+    body: reason,
+    link: { kind: "connector_proposal", proposalId: p.id },
+    dedupeKey: `connector.rejected:${p.id}`,
+  });
+  await core.realtime.appendEvent(tx, `user:${p.proposerUserId}`, EventTypes.connectorProposalUpdated, {
+    proposalId: p.id,
+  });
+  return true;
+}
+
+/**
+ * A fresh `connector.add` request for a pending proposal whose request was closed without a decision on it (a
+ * generic approval without a test, D-47): made for the proposer, by no agent, expiring with the proposal (never
+ * later), stored on the proposal. No notice: the admins were told when it was proposed.
+ */
+export async function requestAgain(
+  tx: Tx,
+  approvals: ApprovalService,
+  p: ProposalRow,
+): Promise<string | null> {
+  const left = new Date(p.expiresAt).getTime() - Date.now();
+  if (left <= 0) return null;
+  const request = await approvals.request(tx, {
+    kind: CONNECTOR_ADD,
+    resourceId: p.id,
+    requestedByAgentId: null,
+    requestedForUserId: p.proposerUserId,
+    eventId: null,
+    ttlMs: left,
+  });
+  await withProposer(tx, p.proposerUserId, () =>
+    tx
+      .update(connectorProposals)
+      .set({ approvalRequestId: request.id, updatedAt: sql`now()` })
+      .where(and(eq(connectorProposals.id, p.id), eq(connectorProposals.status, "pending"))),
+  );
+  return request.id;
+}
+
 // ---------------------------------------------------------------- the kind
 
-export function createConnectorAddKind(deps: { core: Core; perms: PermissionService }): ApprovalKind {
-  const { core, perms } = deps;
+export function createConnectorAddKind(deps: {
+  core: Core;
+  perms: PermissionService;
+  /** The service this kind is registered on (a generic approval without a test requests again through it). */
+  approvals: ApprovalService;
+}): ApprovalKind {
+  const { core, perms, approvals } = deps;
   const notices = () => core.notices ?? createNoticeWriter(core);
 
   return {
@@ -261,7 +367,43 @@ export function createConnectorAddKind(deps: { core: Core; perms: PermissionServ
       await core.realtime.appendEvent(tx, `user:${proposer}`, EventTypes.connectorProposalUpdated, {
         proposalId: p.id,
       });
+      // The follow-up (the Connect card in the chat it came from, plan 28): ids only, once per proposal.
+      await core.jobs.sendInTx(
+        tx,
+        "connector_proposal.approved",
+        { organizationId: tenantOf(tx).organizationId, proposalId: p.id },
+        { singletonKey: p.id },
+      );
       return { ok: true };
+    },
+
+    /**
+     * After a decision that left the request `denied` or `failed` (D-28, D-47), on the proposal's current request only:
+     * a denial (the reject route, or the generic decision) rejects the proposal with the note as its reason; a generic
+     * approval without a test (`test_required`) requests again, so the proposal stays reviewable.
+     */
+    async settled(tx, row, { deciderUserId }) {
+      const p = await proposalOfRequest(tx, row);
+      if (p?.status !== "pending" || p.approvalRequestId !== row.id) return;
+      if (row.status === "denied") {
+        await lockOutcomeStreams(core, tx, [
+          p.proposerUserId,
+          deciderUserId,
+          ...(await proposalDeciders(tx, perms)),
+        ]);
+        await recordRejection(core, tx, p, { deciderUserId, reason: row.decisionNote });
+      } else if (row.status === "failed" && row.resultCode === "test_required") {
+        await requestAgain(tx, approvals, p);
+      }
+    },
+
+    /** A request whose proposal was withdrawn, expired or decided elsewhere can never be applied again. */
+    async gone(tx, row) {
+      const p = await proposalOfRequest(tx, row);
+      if (!p || p.status === "withdrawn") return "proposal_withdrawn";
+      if (p.status === "expired") return "proposal_expired";
+      if (p.status !== "pending") return "already_decided";
+      return null;
     },
   };
 }

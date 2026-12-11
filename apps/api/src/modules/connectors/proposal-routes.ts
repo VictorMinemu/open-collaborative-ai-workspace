@@ -1,6 +1,9 @@
 import {
   ConnectorProposal,
+  ConnectorProposalAdminList,
   ConnectorProposalAdminView,
+  ConnectorProposalList,
+  ConnectorProposalStatus,
   CreateConnectorProposalRequest,
   CreateMcpServerRequest,
   IdParams,
@@ -8,6 +11,7 @@ import {
   PROPOSAL_SENTENCES,
   ProposalApproveRequest,
   ProposalRefusalCode,
+  ProposalRejectRequest,
   ProposalTestRequest,
   ProposalTestResponse,
 } from "@ocw/contracts";
@@ -21,10 +25,20 @@ import { badRequest, conflict, HttpError, notFound } from "../../lib/errors";
 import type { ApprovalService } from "../approval";
 import { createMcpServer } from "../mcp";
 import { orgResource, type PermissionService } from "../organization";
-import { memberNames, type ProposalRow, withProposer } from "./proposal-kind";
+import { lockRequestRow, type ProposalRow, withProposer } from "./proposal-kind";
 import { proposalRegistryClient, verifyProposalLabels } from "./proposal-source";
 import { consumeTestRecord, runProposalTest } from "./proposal-test";
-import { agentNameOf, createConnectorProposal, proposalView } from "./proposals";
+import {
+  adminRow,
+  adminViews,
+  agentNameOf,
+  createConnectorProposal,
+  listMyProposals,
+  listProposalsForAdmin,
+  proposalView,
+  rejectProposal,
+  withdrawProposal,
+} from "./proposals";
 
 const tags = ["connectors"];
 /** Proposals per member per minute (each one reaches the proposed server once, through discovery). */
@@ -35,58 +49,11 @@ const ADMIN_PER_MINUTE = 10;
 const proposalNotFound = () => notFound("Proposal not found", "proposal_not_found");
 const refusal = (code: ProposalRefusalCode) => conflict(PROPOSAL_SENTENCES[code], code);
 
-/** One `app.connector_proposals_for_admin` row (snake_case, as the function returns it) as the table's row shape. */
-function rowFromRaw(r: Record<string, unknown>): ProposalRow {
-  const s = (k: string) => (r[k] === null || r[k] === undefined ? null : String(r[k]));
-  const t = (k: string) =>
-    r[k] === null || r[k] === undefined ? null : new Date(r[k] as string).toISOString();
-  return {
-    id: String(r.id),
-    organizationId: String(r.organization_id),
-    proposerUserId: String(r.proposer_user_id),
-    url: String(r.url),
-    urlKey: String(r.url_key),
-    note: s("note"),
-    source: r.source as ProposalRow["source"],
-    registryName: s("registry_name"),
-    registryVersion: s("registry_version"),
-    directoryId: s("directory_id"),
-    conversationId: s("conversation_id"),
-    agentId: s("agent_id"),
-    authHint: (r.auth_hint ?? null) as ProposalRow["authHint"],
-    status: r.status as ProposalRow["status"],
-    serverId: s("server_id"),
-    decidedBy: s("decided_by"),
-    decidedAt: t("decided_at"),
-    reason: s("reason"),
-    approvalRequestId: s("approval_request_id"),
-    expiresAt: t("expires_at") as string,
-    createdAt: t("created_at") as string,
-    updatedAt: t("updated_at") as string,
-  };
-}
-
-/**
- * The admins' lens (D-58): the caller's organization's proposal `id` through the SECURITY DEFINER function. Call ONLY
- * after the resolver allowed `mcp.manage` for this request (every request decides again; nothing is cached).
- */
-async function adminRow(tx: Tx, id: string): Promise<ProposalRow | null> {
-  const res = await tx.execute(
-    sql`select * from app.connector_proposals_for_admin(null) where id = ${id}::uuid`,
-  );
-  const raw = res.rows[0] as Record<string, unknown> | undefined;
-  return raw ? rowFromRaw(raw) : null;
-}
-
-/** The admin view of a row (proposer and decider names). */
+/** The admin view of one row (proposer and decider names). */
 async function adminView(tx: Tx, p: ProposalRow): Promise<ConnectorProposalAdminView> {
-  const names = await memberNames(tx, [p.proposerUserId, ...(p.decidedBy ? [p.decidedBy] : [])]);
-  return {
-    ...proposalView(p, await agentNameOf(tx, p.agentId)),
-    proposer: { id: p.proposerUserId, name: names.get(p.proposerUserId) ?? "A member" },
-    decidedBy: p.decidedBy ? { id: p.decidedBy, name: names.get(p.decidedBy) ?? "A member" } : null,
-    approvalRequestId: p.approvalRequestId,
-  };
+  const [view] = await adminViews(tx, [p]);
+  if (!view) throw new Error("admin view of a proposal returned nothing");
+  return view;
 }
 
 /** A pending, unexpired proposal of the caller's organization, through the admin lens; 404 / 409 otherwise. */
@@ -107,9 +74,15 @@ async function pendingForAdmin(tx: Tx, id: string): Promise<ProposalRow> {
  *   view through the DEFINER lens; otherwise the proposer's own row (RLS); else 404.
  * - `POST /connector-proposals/:id/test` (`mcp.manage`): the pinned URL with the admin's settings (headers for that
  *   request only); a pass answers a test id valid 15 minutes.
- * - `POST /connector-proposals/:id/approve` (`mcp.manage`): consumes the fresh test id, creates the server with the
- *   proposal's URL (`url: row.url`; the body has none), stages it on the proposal and decides the `connector.add`
- *   request, all in one transaction (any refusal rolls the server back).
+ * - `POST /connector-proposals/:id/approve` (`mcp.manage`): consumes the fresh test id (a missing, foreign or used one
+ *   is `test_stale`), creates the server with the proposal's URL (`url: row.url`; the body has none), stages it on the
+ *   proposal and decides the `connector.add` request, all in one transaction (any refusal rolls the server back).
+ * - `POST /connector-proposals/:id/reject` (`mcp.manage`): `rejectProposal`, with the optional reason (≤ 280).
+ * - `GET /connector-proposals?status=` (`mcp.manage`): the organization's proposals through the DEFINER lens.
+ * - the member's own list (under `/me`) and `POST /connector-proposals/:id/withdraw` (any member): the caller's own
+ *   proposals; the proposer-only RLS decides (anyone else's is 404).
+ *
+ * Nothing here writes a note, a reason or a URL into a log line.
  */
 export function registerProposalRoutes(
   app: App,
@@ -122,7 +95,7 @@ export function registerProposalRoutes(
    * A rate-limited route counted per signed-in person after its permission (the 07.14 `limitedAdmin` shape). Each
    * route gets a COPY of the preHandler array: the rate-limit plugin appends its hook to the route's own array.
    */
-  const limited = (bucket: string, permission: "connector.connect" | "mcp.manage", max: number) => ({
+  const limited = (bucket: string, permission: "connector.connect" | "mcp.manage" | null, max: number) => ({
     config: {
       authz: "user" as const,
       rateLimit: {
@@ -132,8 +105,90 @@ export function registerProposalRoutes(
         keyGenerator: (r: FastifyRequest) => `${bucket}:${r.auth?.userId ?? r.ip}`,
       },
     },
-    preHandler: [core.identity.requireUser, perms.requirePermission(permission)],
+    preHandler:
+      permission === null
+        ? [core.identity.requireUser]
+        : [core.identity.requireUser, perms.requirePermission(permission)],
   });
+
+  app.get(
+    "/me/connector-proposals",
+    {
+      config: { authz: "user" as const },
+      preHandler: [core.identity.requireUser],
+      schema: { tags, response: { 200: ConnectorProposalList } },
+    },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return core.db.withTenant(tenant(req), async (tx) => {
+        // The caller's own proposals: the proposer-only RLS of this session is the decision.
+        markDecided(req);
+        return listMyProposals(tx, authOf(req).userId);
+      });
+    },
+  );
+
+  app.post(
+    "/connector-proposals/:id/withdraw",
+    {
+      ...limited("proposal-withdraw", null, CREATE_PER_MINUTE),
+      logLevel: "info",
+      schema: { tags, params: IdParams, response: { 200: ConnectorProposal } },
+    },
+    async (req) =>
+      core.db.withTenant(tenant(req), async (tx) => {
+        // The proposer lens decides: anyone else's proposal is not found.
+        markDecided(req);
+        return withdrawProposal(core, tx, { proposalId: req.params.id, userId: authOf(req).userId });
+      }),
+  );
+
+  app.get(
+    "/connector-proposals",
+    {
+      config: { authz: "user" as const },
+      preHandler: [core.identity.requireUser, perms.requirePermission("mcp.manage")],
+      schema: {
+        tags,
+        querystring: z.strictObject({ status: ConnectorProposalStatus.optional() }),
+        response: { 200: ConnectorProposalAdminList },
+      },
+    },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return core.db.withTenant(tenant(req), (tx) => listProposalsForAdmin(tx, { status: req.query.status }));
+    },
+  );
+
+  app.post(
+    "/connector-proposals/:id/reject",
+    {
+      ...limited("proposal-reject", "mcp.manage", ADMIN_PER_MINUTE),
+      logLevel: "info",
+      schema: {
+        tags,
+        params: IdParams,
+        body: ProposalRejectRequest,
+        response: { 200: ConnectorProposalAdminView },
+      },
+    },
+    async (req) => {
+      const auth = authOf(req);
+      const view = await core.db.withTenant(tenant(req), async (tx) =>
+        adminView(
+          tx,
+          await rejectProposal(core, tx, {
+            proposalId: req.params.id,
+            deciderUserId: auth.userId,
+            reason: req.body.reason ?? null,
+          }),
+        ),
+      );
+      // Ids only: never the reason.
+      req.log.info({ proposalId: view.id }, "connector proposal rejected");
+      return view;
+    },
+  );
 
   app.post(
     "/connector-proposals",
@@ -229,6 +284,8 @@ export function registerProposalRoutes(
       const auth = authOf(req);
       const body = req.body;
       const server = await core.db.withTenant(tenant(req), async (tx) => {
+        // Lock order of every outcome (`lockRequestRow`): the request first, then read the proposal again.
+        await lockRequestRow(tx, (await pendingForAdmin(tx, req.params.id)).approvalRequestId);
         const row = await pendingForAdmin(tx, req.params.id);
         const test = await consumeTestRecord(core, body.testId, {
           proposalId: row.id,
