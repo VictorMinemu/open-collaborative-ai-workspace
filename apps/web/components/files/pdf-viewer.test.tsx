@@ -1,13 +1,15 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { PdfZoom } from "@/lib/pdf-keys";
 import { pdfDocumentOptions } from "@/lib/pdf-options";
+import { PdfPagesPanel } from "./pdf-pages-panel";
+import { PdfToolbar, type PdfToolbarProps } from "./pdf-toolbar";
 import {
   createPdfKeyHandler,
   createPdfRuntime,
   type KeyEventLike,
   loadPdfBytes,
   matchCountLabel,
-  PdfCoreToolbar,
   type PdfLibs,
   PdfViewer,
   pdfTooLarge,
@@ -221,54 +223,6 @@ describe("PdfViewer", () => {
     expect(matchCountLabel({ status: "searching" })).toBe("Searching…");
     expect(matchCountLabel({ status: "none" })).toBe("No matches");
     expect(matchCountLabel({ status: "idle" })).toBe("");
-
-    const html = decode(
-      renderToStaticMarkup(
-        <PdfCoreToolbar
-          page={3}
-          pages={12}
-          query="revenue"
-          match={{ status: "found", current: 1, total: 14 }}
-          disabled={false}
-          onPage={() => {}}
-          onQuery={() => {}}
-        />,
-      ),
-    );
-    expect(html).toContain('data-testid="pdf-toolbar"');
-    expect(html).toMatch(/<[^>]*data-testid="pdf-match-count"[^>]*>1 of 14</);
-    expect(html).toMatch(
-      /<[^>]*role="status"[^>]*data-testid="pdf-match-count"|data-testid="pdf-match-count"[^>]*role="status"/,
-    );
-    expect(html).toContain('placeholder="Search in this PDF"');
-    expect(html).toContain('aria-label="Search in this PDF"');
-    expect(html).toContain('aria-label="Previous page"');
-    expect(html).toContain('aria-label="Next page"');
-    expect(html).toContain("Page 3 of 12");
-  });
-
-  it("the page buttons are disabled at the ends", () => {
-    const toolbar = (page: number) =>
-      renderToStaticMarkup(
-        <PdfCoreToolbar
-          page={page}
-          pages={2}
-          query=""
-          match={{ status: "idle" }}
-          disabled={false}
-          onPage={() => {}}
-          onQuery={() => {}}
-        />,
-      );
-    expect(toolbar(1)).toMatch(
-      /<button[^>]*disabled=""[^>]*aria-label="Previous page"|aria-label="Previous page"[^>]*disabled=""/,
-    );
-    expect(toolbar(1)).not.toMatch(
-      /<button[^>]*disabled=""[^>]*aria-label="Next page"|aria-label="Next page"[^>]*disabled=""/,
-    );
-    expect(toolbar(2)).toMatch(
-      /<button[^>]*disabled=""[^>]*aria-label="Next page"|aria-label="Next page"[^>]*disabled=""/,
-    );
   });
 
   it("no PDFScriptingManager is constructed", async () => {
@@ -595,5 +549,131 @@ describe("PdfViewer", () => {
     world.dispatched.length = 0;
     press("Enter", {}, search);
     expect(world.dispatched).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------- toolbar, panel
+
+const toolbar = (over: Partial<PdfToolbarProps> = {}) =>
+  decode(
+    renderToStaticMarkup(
+      <PdfToolbar
+        page={3}
+        pageCount={12}
+        zoom={125}
+        scale={1.25}
+        pagesOpen={false}
+        searchOpen={false}
+        query=""
+        matchLabel=""
+        hasMatches={false}
+        onPage={() => {}}
+        onZoom={() => {}}
+        onQuery={() => {}}
+        onFind={() => {}}
+        onTogglePages={() => {}}
+        onSearchOpen={() => {}}
+        onSearchClose={() => {}}
+        {...over}
+      />,
+    ),
+  );
+
+/** The opening tag of the element carrying `marker` (an attribute string). */
+const tagWith = (html: string, marker: string): string => {
+  const at = html.indexOf(marker);
+  if (at < 0) throw new Error(`no ${marker}`);
+  return html.slice(html.lastIndexOf("<", at), html.indexOf(">", at) + 1);
+};
+const isDisabled = (html: string, marker: string) => /\sdisabled=""/.test(tagWith(html, marker));
+
+/** 07.25 D-17, UI-SPEC § 7.1-7.2: the full toolbar and the pages panel, as static markup. */
+describe("PdfToolbar", () => {
+  it("renders every control with its name at page 3 of 12, zoom 125", () => {
+    const html = toolbar();
+    expect(html).toContain('data-testid="pdf-toolbar"');
+    const toggle = tagWith(html, 'data-testid="pdf-pages-toggle"');
+    expect(toggle).toContain('aria-label="Show pages"');
+    expect(toggle).toContain('aria-pressed="false"');
+    expect(html).toContain('aria-label="Previous page"');
+    expect(html).toContain('aria-label="Next page"');
+    const input = tagWith(html, 'data-testid="pdf-page-input"');
+    expect(input).toContain('aria-label="Page number, 12 pages"');
+    expect(input).toContain('inputMode="numeric"');
+    expect(input).toContain('value="3"');
+    expect(html).toMatch(/>of 12</);
+    expect(html).toMatch(/>\/ 12</);
+    expect(html).toContain('aria-label="Zoom out"');
+    expect(html).toContain('aria-label="Zoom in"');
+    expect(tagWith(html, 'data-testid="pdf-zoom"')).toContain('aria-label="Zoom, 125%"');
+    expect(html).toContain(">125%<");
+    expect(tagWith(html, 'data-testid="pdf-search"')).toContain('placeholder="Search in this PDF"');
+    expect(html).toContain('aria-label="Previous match"');
+    expect(html).toContain('aria-label="Next match"');
+    expect(tagWith(html, 'data-testid="pdf-match-count"')).toContain('role="status"');
+    // One search field, one count: the test ids stay unique.
+    expect(html.split('data-testid="pdf-search"').length).toBe(2);
+    expect(html.split('data-testid="pdf-match-count"').length).toBe(2);
+
+    const open = toolbar({ pagesOpen: true, zoom: "page-width", scale: 0.9 });
+    const pressed = tagWith(open, 'data-testid="pdf-pages-toggle"');
+    expect(pressed).toContain('aria-label="Hide pages"');
+    expect(pressed).toContain('aria-pressed="true"');
+    expect(tagWith(open, 'data-testid="pdf-zoom"')).toContain('aria-label="Zoom, Fit width"');
+  });
+
+  it("the ends disable their buttons", () => {
+    expect(isDisabled(toolbar({ page: 1 }), 'aria-label="Previous page"')).toBe(true);
+    expect(isDisabled(toolbar({ page: 1 }), 'aria-label="Next page"')).toBe(false);
+    expect(isDisabled(toolbar({ page: 12 }), 'aria-label="Next page"')).toBe(true);
+    expect(isDisabled(toolbar({ page: 12 }), 'aria-label="Previous page"')).toBe(false);
+    const zoom = (z: PdfZoom, scale: number) => toolbar({ zoom: z, scale });
+    expect(isDisabled(zoom(50, 0.5), 'aria-label="Zoom out"')).toBe(true);
+    expect(isDisabled(zoom(50, 0.5), 'aria-label="Zoom in"')).toBe(false);
+    expect(isDisabled(zoom(400, 4), 'aria-label="Zoom in"')).toBe(true);
+    expect(isDisabled(zoom(400, 4), 'aria-label="Zoom out"')).toBe(false);
+    expect(isDisabled(toolbar(), 'aria-label="Previous match"')).toBe(true);
+    expect(isDisabled(toolbar(), 'aria-label="Next match"')).toBe(true);
+    const found = toolbar({ query: "revenue", matchLabel: "2 of 14", hasMatches: true });
+    expect(isDisabled(found, 'aria-label="Previous match"')).toBe(false);
+    expect(isDisabled(found, 'aria-label="Next match"')).toBe(false);
+    expect(found).toMatch(/data-testid="pdf-match-count"[^>]*>2 of 14</);
+  });
+
+  it("the compact search replaces the row", () => {
+    const closed = toolbar();
+    // Below 560 the Search button opens the search row; there is no Close search yet.
+    expect(closed).toContain('aria-label="Search in this PDF"');
+    expect(closed).not.toContain('aria-label="Close search"');
+    expect(closed).toMatch(/data-pdf-search-row="closed"/);
+
+    const open = toolbar({ searchOpen: true, query: "revenue", matchLabel: "2 of 14", hasMatches: true });
+    expect(open).toContain('aria-label="Close search"');
+    expect(open).toMatch(/data-pdf-search-row="open"/);
+    expect(tagWith(open, 'data-testid="pdf-search"')).toContain('value="revenue"');
+    // The page controls step aside on a narrow container while the search row is open.
+    expect(tagWith(open, 'data-pdf-nav=""')).toContain("@max-[35rem]:hidden");
+    expect(tagWith(closed, 'data-pdf-nav=""')).not.toContain("@max-[35rem]:hidden");
+  });
+});
+
+describe("PdfPagesPanel", () => {
+  it("the pages panel marks page 3 current", () => {
+    const html = decode(
+      renderToStaticMarkup(
+        <PdfPagesPanel pageCount={12} current={3} renderThumbnail={async () => {}} onJump={() => {}} />,
+      ),
+    );
+    const nav = tagWith(html, 'data-testid="pdf-pages"');
+    expect(nav.startsWith("<nav")).toBe(true);
+    expect(nav).toContain('aria-label="Pages"');
+    const buttons = html.match(/<button[^>]*>/g) ?? [];
+    expect(buttons).toHaveLength(12);
+    for (let n = 1; n <= 12; n++) expect(html).toContain(`aria-label="Page ${n}"`);
+    const current = buttons.filter((b) => b.includes('aria-current="page"'));
+    expect(current).toHaveLength(1);
+    expect(current[0]).toContain('aria-label="Page 3"');
+    // Each thumbnail is a skeleton until it renders.
+    expect(html.split('data-slot="skeleton"').length - 1).toBe(12);
   });
 });

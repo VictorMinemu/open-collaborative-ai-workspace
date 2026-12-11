@@ -1,14 +1,23 @@
 "use client";
 
 import "pdfjs-dist/web/pdf_viewer.css";
-import { ChevronLeft, ChevronRight, Download, FileWarning, Search } from "lucide-react";
-import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Download, FileWarning } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { formatBytes } from "@/components/chat/attachments/files";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
-import { type PdfKeyArea, type PdfZoom, pdfKeyAction, stepZoom, zoomScaleValue } from "@/lib/pdf-keys";
+import {
+  type PdfKeyArea,
+  type PdfZoom,
+  pdfKeyAction,
+  stepZoom,
+  zoomFromScale,
+  zoomScaleValue,
+} from "@/lib/pdf-keys";
 import { PDF_VIEWER_OPTIONS, PDFJS_WORKER_SRC, pdfDocumentOptions, pdfLinkHref } from "@/lib/pdf-options";
+import { PdfPagesPanel } from "./pdf-pages-panel";
+import { PdfToolbar } from "./pdf-toolbar";
 
 /**
  * The PDF viewer core (07.25 D-17, D-29, AGS3-05; UI-SPEC § 7): the document's bytes, handed to pdf.js as data,
@@ -90,6 +99,8 @@ export interface PdfRuntime {
   scale(): number;
   setZoom(zoom: PdfZoom): void;
   onPage(listener: (page: number) => void): void;
+  /** pdf.js's `scalechanging`: the actual scale and the preset that set it ("page-width", "1.25", …). */
+  onScale(listener: (event: { scale: number; presetValue?: string }) => void): void;
   onMatch(listener: (state: MatchState) => void): void;
   destroy(): Promise<void>;
 }
@@ -216,6 +227,11 @@ export function createPdfRuntime(
     },
     onPage(listener) {
       on<{ pageNumber: number }>("pagechanging", ({ pageNumber }) => listener(pageNumber));
+    },
+    onScale(listener) {
+      on<{ scale: number; presetValue?: string }>("scalechanging", ({ scale, presetValue }) =>
+        listener(presetValue === undefined ? { scale } : { scale, presetValue }),
+      );
     },
     onMatch(listener) {
       const { FindState } = components;
@@ -378,89 +394,6 @@ function saveBytes(bytes: ArrayBuffer, name: string): void {
   }
 }
 
-// ---------------------------------------------------------------------------------------------- toolbar
-
-export interface PdfCoreToolbarProps {
-  page: number;
-  pages: number;
-  query: string;
-  match: MatchState;
-  disabled: boolean;
-  onPage(page: number): void;
-  onQuery(query: string): void;
-  /** The search field, for the region's keys (⌘/Ctrl+F focuses it; Enter steps through matches). */
-  searchRef?: RefObject<HTMLInputElement | null>;
-}
-
-/** The core toolbar (UI-SPEC § 7.1, reduced): previous/next page, the page position, search and its match count. */
-export function PdfCoreToolbar({
-  page,
-  pages,
-  query,
-  match,
-  disabled,
-  onPage,
-  onQuery,
-  searchRef,
-}: PdfCoreToolbarProps) {
-  return (
-    <div
-      data-testid="pdf-toolbar"
-      className="flex h-11 shrink-0 items-center gap-1 border-b bg-background px-2"
-    >
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        className="max-lg:size-11"
-        aria-label="Previous page"
-        disabled={disabled || page <= 1}
-        onClick={() => onPage(page - 1)}
-      >
-        <ChevronLeft />
-      </Button>
-      <span className="min-w-0 shrink-0 text-muted-foreground text-xs tabular-nums">
-        {pages > 0 ? `Page ${page} of ${pages}` : ""}
-      </span>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        className="max-lg:size-11"
-        aria-label="Next page"
-        disabled={disabled || page >= pages}
-        onClick={() => onPage(page + 1)}
-      >
-        <ChevronRight />
-      </Button>
-      <div className="ml-auto flex min-w-0 items-center gap-2">
-        <div className="relative min-w-0">
-          <Search
-            aria-hidden
-            className="-translate-y-1/2 pointer-events-none absolute top-1/2 left-2.5 size-3.5 text-muted-foreground"
-          />
-          <Input
-            ref={searchRef}
-            data-testid="pdf-search"
-            type="search"
-            value={query}
-            disabled={disabled}
-            placeholder="Search in this PDF"
-            aria-label="Search in this PDF"
-            className="h-8 w-48 max-w-full pl-8 max-lg:h-11 max-lg:text-base"
-            onChange={(event) => onQuery(event.currentTarget.value)}
-          />
-        </div>
-        <span
-          role="status"
-          data-testid="pdf-match-count"
-          className="min-w-0 shrink-0 text-muted-foreground text-xs tabular-nums"
-        >
-          {matchCountLabel(match)}
-        </span>
-      </div>
-    </div>
-  );
-}
-
 // ---------------------------------------------------------------------------------------------- viewer
 
 export interface PdfViewerProps {
@@ -480,11 +413,34 @@ export interface PdfViewerProps {
 
 type ViewState = { kind: "loading" } | { kind: "ready" } | { kind: "too_large" } | { kind: "error" };
 
+/** The pages panel's open state is remembered for the session (UI-SPEC § 7.1). */
+const PAGES_PANEL_KEY = "ocw.pdf.pages";
+
+/** Thumbnails are 96 px wide (UI-SPEC § 7.2). */
+const THUMBNAIL_WIDTH = 96;
+
+function readPagesPanel(): boolean {
+  try {
+    return window.sessionStorage.getItem(PAGES_PANEL_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writePagesPanel(open: boolean): void {
+  try {
+    window.sessionStorage.setItem(PAGES_PANEL_KEY, open ? "1" : "0");
+  } catch {
+    // Storage refused (private window, blocked site data): the panel just isn't remembered.
+  }
+}
+
 export function PdfViewer({ name, load, sizeLimit, size, onDownload }: PdfViewerProps) {
   const knownTooLarge = pdfTooLarge(size, sizeLimit);
   const containerRef = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<HTMLDivElement>(null);
   const runtimeRef = useRef<PdfRuntime | null>(null);
+  const docRef = useRef<PdfDocument | null>(null);
   const bytesRef = useRef<ArrayBuffer | null>(null);
   const queryRef = useRef("");
   const searchRef = useRef<HTMLInputElement>(null);
@@ -493,8 +449,17 @@ export function PdfViewer({ name, load, sizeLimit, size, onDownload }: PdfViewer
   const [state, setState] = useState<ViewState>(knownTooLarge ? { kind: "too_large" } : { kind: "loading" });
   const [page, setPage] = useState(1);
   const [pages, setPages] = useState(0);
+  const [zoom, setZoom] = useState<PdfZoom>("page-width");
+  const [scale, setScale] = useState(1);
+  const [pagesOpen, setPagesOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [match, setMatch] = useState<MatchState>({ status: "idle" });
+
+  // Read after mount: the server render and the first client render agree (off).
+  useEffect(() => {
+    setPagesOpen(readPagesPanel());
+  }, []);
 
   useEffect(() => {
     if (knownTooLarge) return;
@@ -523,12 +488,17 @@ export function PdfViewer({ name, load, sizeLimit, size, onDownload }: PdfViewer
       runtime = createPdfRuntime(loaded, { container, viewer });
       runtimeRef.current = runtime;
       runtime.onPage(setPage);
+      runtime.onScale(({ scale: next, presetValue }) => {
+        setScale(next);
+        setZoom(zoomFromScale(next, presetValue));
+      });
       runtime.onMatch((next) => {
         if (queryRef.current.trim() !== "") setMatch(next);
       });
       // pdf.js transfers the buffer it is given to its worker; hand it a copy so Download keeps the original.
       const doc = await runtime.open(new Uint8Array(result.bytes.slice(0)));
       if (cancelled) return;
+      docRef.current = doc;
       setPages(doc.numPages);
       setPage(1);
       setState({ kind: "ready" });
@@ -538,6 +508,7 @@ export function PdfViewer({ name, load, sizeLimit, size, onDownload }: PdfViewer
     return () => {
       cancelled = true;
       runtimeRef.current = null;
+      docRef.current = null;
       void runtime?.destroy().catch(() => {});
     };
   }, [sizeLimit, knownTooLarge]);
@@ -555,8 +526,63 @@ export function PdfViewer({ name, load, sizeLimit, size, onDownload }: PdfViewer
     runtime?.find(next);
   }, []);
 
+  const onFind = useCallback((direction: "next" | "previous") => {
+    const current = queryRef.current;
+    if (current.trim() !== "")
+      runtimeRef.current?.find(current, { again: true, previous: direction === "previous" });
+  }, []);
+
   const onPage = useCallback((next: number) => {
     runtimeRef.current?.goToPage(next);
+  }, []);
+
+  const onZoom = useCallback((next: PdfZoom) => {
+    runtimeRef.current?.setZoom(next);
+  }, []);
+
+  const onTogglePages = useCallback(() => {
+    setPagesOpen((open) => {
+      writePagesPanel(!open);
+      return !open;
+    });
+  }, []);
+
+  const showSearch = useCallback(() => {
+    // The compact row must exist before its field can take focus.
+    flushSync(() => setSearchOpen(true));
+  }, []);
+
+  const hideSearch = useCallback(() => {
+    setSearchOpen(false);
+    setQuery("");
+    queryRef.current = "";
+    setMatch({ status: "idle" });
+  }, []);
+
+  const onSearchOpen = useCallback(() => {
+    showSearch();
+    searchRef.current?.focus();
+  }, [showSearch]);
+
+  const onSearchClose = useCallback(() => {
+    runtimeRef.current?.clearFind();
+    hideSearch();
+    containerRef.current?.focus();
+  }, [hideSearch]);
+
+  const renderThumbnail = useCallback(async (pageNumber: number, canvas: HTMLCanvasElement) => {
+    const doc = docRef.current;
+    if (!doc) throw new Error("no document");
+    const pdfPage = await doc.getPage(pageNumber);
+    const base = pdfPage.getViewport({ scale: 1 });
+    const fit = THUMBNAIL_WIDTH / base.width;
+    const ratio = window.devicePixelRatio || 1;
+    const viewport = pdfPage.getViewport({ scale: fit * ratio });
+    canvas.width = Math.floor(viewport.width);
+    canvas.height = Math.floor(viewport.height);
+    canvas.style.width = `${THUMBNAIL_WIDTH}px`;
+    canvas.style.height = `${Math.floor(base.height * fit)}px`;
+    await pdfPage.render({ canvas, viewport }).promise;
   }, []);
 
   const onKeyDown = useMemo(
@@ -566,14 +592,10 @@ export function PdfViewer({ name, load, sizeLimit, size, onDownload }: PdfViewer
         query: () => queryRef.current,
         searchInput: () => searchRef.current,
         pagesArea: () => containerRef.current,
-        showSearch: () => {},
-        hideSearch: () => {
-          setQuery("");
-          queryRef.current = "";
-          setMatch({ status: "idle" });
-        },
+        showSearch,
+        hideSearch,
       }),
-    [],
+    [showSearch, hideSearch],
   );
 
   const download = bytesRef.current
@@ -581,49 +603,71 @@ export function PdfViewer({ name, load, sizeLimit, size, onDownload }: PdfViewer
         if (bytesRef.current) saveBytes(bytesRef.current, name);
       }
     : onDownload;
+  const ready = state.kind === "ready";
 
   return (
     <div
       data-testid="pdf-viewer"
       role="region"
       aria-label={`PDF ${name}`}
-      className="flex h-full min-h-0 flex-col"
+      className="@container flex h-full min-h-0 flex-col"
       onKeyDown={onKeyDown}
     >
-      <PdfCoreToolbar
+      <PdfToolbar
         page={page}
-        pages={pages}
+        pageCount={pages}
+        zoom={zoom}
+        scale={scale}
+        pagesOpen={pagesOpen}
+        searchOpen={searchOpen}
         query={query}
-        match={match}
-        disabled={state.kind !== "ready"}
-        onPage={onPage}
-        onQuery={onQuery}
+        matchLabel={matchCountLabel(match)}
+        hasMatches={match.status === "found"}
+        disabled={!ready}
         searchRef={searchRef}
+        onPage={onPage}
+        onZoom={onZoom}
+        onQuery={onQuery}
+        onFind={onFind}
+        onTogglePages={onTogglePages}
+        onSearchOpen={onSearchOpen}
+        onSearchClose={onSearchClose}
       />
-      <div
-        className="relative min-h-0 flex-1 bg-muted/50 dark:bg-muted/40"
-        aria-busy={state.kind === "loading"}
-      >
-        {/* pdf.js requires an absolutely positioned scroll container around the `.pdfViewer` element. */}
+      <div className="flex min-h-0 flex-1">
+        {ready && pagesOpen && pages > 0 ? (
+          <PdfPagesPanel
+            className="hidden @[37.5rem]:block"
+            pageCount={pages}
+            current={page}
+            renderThumbnail={renderThumbnail}
+            onJump={onPage}
+          />
+        ) : null}
         <div
-          ref={containerRef}
-          // Focusable: the pages scroll with the keyboard and take Home / End / [ / ] (UI-SPEC § 7.4).
-          role="group"
-          tabIndex={state.kind === "ready" ? 0 : -1}
-          aria-label={`Pages of ${name}`}
-          className={
-            state.kind === "ready"
-              ? "absolute inset-0 overflow-auto outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40 focus-visible:ring-inset"
-              : "invisible absolute inset-0"
-          }
+          className="relative min-w-0 flex-1 bg-muted/50 dark:bg-muted/40"
+          aria-busy={state.kind === "loading"}
         >
-          <div ref={viewerRef} className="pdfViewer" />
-        </div>
-        {state.kind !== "ready" && (
-          <div className="absolute inset-0 grid place-items-center p-6 text-center">
-            <PdfStateBody state={state} sizeLimit={sizeLimit} onDownload={download} />
+          {/* pdf.js requires an absolutely positioned scroll container around the `.pdfViewer` element. */}
+          <div
+            ref={containerRef}
+            // Focusable: the pages scroll with the keyboard and take Home / End / [ / ] (UI-SPEC § 7.4).
+            role="group"
+            tabIndex={ready ? 0 : -1}
+            aria-label={`Pages of ${name}`}
+            className={
+              ready
+                ? "absolute inset-0 overflow-auto outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40 focus-visible:ring-inset"
+                : "invisible absolute inset-0"
+            }
+          >
+            <div ref={viewerRef} className="pdfViewer" />
           </div>
-        )}
+          {state.kind !== "ready" && (
+            <div className="absolute inset-0 grid place-items-center p-6 text-center">
+              <PdfStateBody state={state} sizeLimit={sizeLimit} onDownload={download} />
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
