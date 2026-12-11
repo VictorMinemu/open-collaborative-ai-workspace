@@ -90,7 +90,9 @@ export function ExportPrompt() {
   return (
     <div className="min-w-0 rounded-xl border bg-card">
       <div className="flex min-h-11 flex-wrap items-center gap-2 border-b px-3 py-1.5">
-        <span className="min-w-0 flex-1 font-medium text-[13px]">{IMPORT_SENTENCES.promptTitle}</span>
+        <span className="min-w-0 flex-[1_1_12rem] font-medium text-[13px]">
+          {IMPORT_SENTENCES.promptTitle}
+        </span>
         <Tabs value={language} onValueChange={(v) => setPromptLanguage(v === "es" ? "es" : "en")}>
           <TabsList aria-label={IMPORT_SENTENCES.promptLanguage} data-testid="export-prompt-language">
             <TabsTrigger value="en">English</TabsTrigger>

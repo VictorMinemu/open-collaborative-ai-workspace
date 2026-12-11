@@ -321,6 +321,13 @@ describe("the export prompt (§ 4.4, D-16)", () => {
     expect(html).toMatch(/data-testid="export-prompt"[^>]*>|aria-label="Export prompt"/);
     expect(html).toContain('aria-label="Export prompt"');
   });
+
+  it("the title keeps a 12rem basis so on a phone the controls wrap below it instead of squeezing it to a word a line", () => {
+    const html = renderPage({ search: "source=paste" });
+    const title = html.match(/<span class="([^"]*)">Prompt for your old assistant<\/span>/);
+    expect(title?.[1]).toContain("flex-[1_1_12rem]");
+    expect(title?.[1]).not.toMatch(/(^| )flex-1( |$)/);
+  });
 });
 
 describe("dropzone validation by size (§ 4.5, D-15)", () => {
