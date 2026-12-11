@@ -41,6 +41,7 @@ export {
   type AttachmentPart,
   attachmentKey,
   createObjectStorage,
+  ObjectNotFoundError,
   type ObjectStorage,
   type ObjectStorageEnv,
   ObjectTooLargeError,

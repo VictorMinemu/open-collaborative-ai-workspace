@@ -6,8 +6,8 @@ import { startTestStorage, type TestStorage } from "../../testing-storage";
 import {
   attachmentKey,
   createObjectStorage,
-  type ObjectStorage,
   ObjectNotFoundError,
+  type ObjectStorage,
   type ObjectStorageEnv,
   s3Client,
 } from "./storage";
