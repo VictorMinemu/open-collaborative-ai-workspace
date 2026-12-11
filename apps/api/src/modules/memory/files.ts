@@ -71,7 +71,17 @@ export interface FilesDeps {
 }
 
 export type WriteFileOp =
-  | { op: "create"; scopeId: string; path: string; content: string }
+  | {
+      op: "create";
+      scopeId: string;
+      path: string;
+      content: string;
+      /**
+       * 07.26 (D-17, D-57): the content came from outside the workspace (an assistant import); stored on the file and on
+       * its version-1 revision. Plan 24 keeps it across updates and renames.
+       */
+      outsideContent?: true;
+    }
   | { op: "update"; fileId: string; content: string; expectedVersion: number }
   | { op: "rename"; fileId: string; path: string; expectedVersion: number }
   | { op: "delete"; fileId: string; expectedVersion: number }
@@ -513,6 +523,8 @@ export function createFileOps(d: FilesDeps) {
   ): Promise<void> {
     await guarded(() =>
       tx.insert(memoryFileRevisions).values({
+        // 07.26 (D-17): each revision keeps the file's outside-content flag as of that version.
+        outsideContent: f.outsideContent,
         organizationId: f.organizationId,
         fileId: f.id,
         scopeId: f.scopeId,
@@ -537,6 +549,7 @@ export function createFileOps(d: FilesDeps) {
     scope: LoadedScope,
     path: string,
     content: string,
+    opts: { outsideContent?: true } = {},
   ): Promise<FileRow> {
     const bytes = assertSize(content);
     assertNoSecret(content);
@@ -554,6 +567,7 @@ export function createFileOps(d: FilesDeps) {
           content,
           version: 1,
           bytes,
+          outsideContent: opts.outsideContent === true,
           updatedByKind: a.kind,
           updatedById: a.id,
           onBehalfOfUserId: a.onBehalfOf,
@@ -628,7 +642,9 @@ export function createFileOps(d: FilesDeps) {
         const scope = await loadScope(tx, op.scopeId);
         await requireRead(tx, actor, scope);
         await requireWrite(tx, actor, scope, path);
-        const file = await createFile(tx, actor, scope, path, op.content);
+        const file = await createFile(tx, actor, scope, path, op.content, {
+          ...(op.outsideContent === true ? { outsideContent: true as const } : {}),
+        });
         return toFile(tx, actor, scope, file);
       }
 

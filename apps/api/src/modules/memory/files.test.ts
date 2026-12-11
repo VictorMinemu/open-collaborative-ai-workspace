@@ -75,7 +75,9 @@ describe("assertNoSecret", () => {
   });
 
   it("the import redaction marker passes the secret check (07.26 D-17)", () => {
-    expect(() => assertNoSecret("Uses the CRM login [removed: looked like a secret] every morning")).not.toThrow();
+    expect(() =>
+      assertNoSecret("Uses the CRM login [removed: looked like a secret] every morning"),
+    ).not.toThrow();
   });
 });
 
