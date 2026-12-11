@@ -86,3 +86,53 @@ export function checkMcpUrl(raw: string): McpUrlCheck {
   }
   return { ok: true };
 }
+
+// ---------------------------------------------------------------- member-chosen URLs (07.26 D-51)
+
+const CGNAT_V4 = new BlockList();
+CGNAT_V4.addSubnet("100.64.0.0", 10, "ipv4"); // shared address space (carrier-grade NAT)
+
+const ULA_V6 = new BlockList();
+ULA_V6.addSubnet("fc00::", 7, "ipv6"); // unique local addresses
+
+const LOCAL_SUFFIXES = [".local", ".internal", ".lan", ".home.arpa"] as const;
+
+export interface MemberUrlOptions {
+  /** `NODE_ENV === "production"`; test hosts count only when this is exactly `false`. */
+  production?: boolean;
+  /** `OCW_EGRESS_TEST_HOSTS` (lowercase names). */
+  testHosts?: ReadonlyMap<string, string>;
+}
+
+/**
+ * Member-chosen URLs (proposals, registry remotes) must be https to a public host; only the admin's own test may reach
+ * a private host (07.26 D-51). Test hosts count only when `production === false`.
+ *
+ * On top of `checkMcpUrl` (never loopback, link-local, metadata or credentials): https only, and never an RFC 1918,
+ * CGNAT (100.64/10) or unique-local (fc00::/7) literal, a single-label name (a compose service) or a name under
+ * `.local`, `.internal`, `.lan` or `.home.arpa`. A DNS name that resolves privately is refused later by the egress
+ * guard, which every probe of such a URL goes through without `privateAllow`.
+ */
+export function isMemberProposableUrl(raw: string, opts?: MemberUrlOptions): McpUrlCheck {
+  const base = checkMcpUrl(raw);
+  if (!base.ok) return base;
+  const url = new URL(raw);
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (opts?.production === false && opts.testHosts?.has(host)) return { ok: true };
+  if (url.protocol !== "https:") return refuse("Only https addresses can be proposed");
+  const literal = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+  const family = isIP(literal);
+  if (family === 4 && (PRIVATE_V4.check(literal, "ipv4") || CGNAT_V4.check(literal, "ipv4"))) {
+    return refuse("Private and shared network addresses can't be proposed");
+  }
+  if (family === 6 && ULA_V6.check(literal, "ipv6")) {
+    return refuse("Private network addresses can't be proposed");
+  }
+  if (family === 0 && SINGLE_LABEL.test(host)) {
+    return refuse("A host name without a domain can't be proposed");
+  }
+  if (family === 0 && LOCAL_SUFFIXES.some((suffix) => host.endsWith(suffix))) {
+    return refuse("Local network names can't be proposed");
+  }
+  return { ok: true };
+}
