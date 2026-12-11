@@ -3,10 +3,10 @@ import {
   type AttachmentLink,
   detectSensitive,
   EventTypes,
-  extensionOf,
   FILE_LIMITS,
   FILE_SENTENCES,
   isTextFile,
+  nextFreeName,
   parseSavedPath,
   SAVED_FILES_MAX_BYTES,
   SAVED_FILES_MAX_COUNT,
@@ -152,23 +152,6 @@ async function assertRoom(tx: Tx, userId: string, size: number, maxBytes: number
 
 export const fileNotFound = () => notFound(FILE_SENTENCES.file_not_found, "file_not_found");
 const saveFailed = () => new HttpError(503, "save_failed", FILE_SENTENCES.save_failed);
-
-/**
- * `name`, else `stem (2).ext`, `stem (3).ext` … : the first name not in `taken`, never longer than a Saved name may be
- * (the stem is shortened, the extension kept).
- */
-export function nextFreeName(name: string, taken: ReadonlySet<string>): string {
-  if (!taken.has(name)) return name;
-  const ext = extensionOf(name);
-  const cut = ext && name.length > ext.length + 1 ? name.length - ext.length - 1 : name.length;
-  const stem = name.slice(0, cut);
-  const tail = name.slice(cut);
-  for (let n = 2; ; n++) {
-    const suffix = ` (${n})${tail}`;
-    const candidate = `${stem.slice(0, Math.max(1, 255 - suffix.length)).trimEnd()}${suffix}`;
-    if (!taken.has(candidate)) return candidate;
-  }
-}
 
 /**
  * The top folder and the attachment's stored name, through the one Saved parser. Every stored attachment name parses
