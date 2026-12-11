@@ -21,15 +21,22 @@ import { READABLE_KINDS } from "./readable-kinds";
  * (Pitfall 10): `message.created` / `message.updated` are built without this.
  */
 
-/** Kinds whose source has a name the owning module may show a reader. */
+/**
+ * Kinds whose source has a name the owning module may show a reader. 07.26 (D-37, UI-SPEC R3): `import` is named by the
+ * assistant-import module (the source's label, "ChatGPT", for the import's owner only).
+ */
 const NAMED_KINDS: ReadonlySet<TurnOriginKind> = new Set([
   "automation",
   "automation_item",
   "task",
   "work_session",
+  "import",
 ]);
-/** Kinds whose chip is fixed text ("Asked by another agent"): resolved, never named. */
-const UNNAMED_KINDS: ReadonlySet<TurnOriginKind> = new Set(["consult", "chat_open"]);
+/**
+ * Kinds whose chip is fixed text ("Asked by another agent"): resolved, never named. 07.26 (D-37): `onboarding` chips
+ * are fixed text too ("Interview"); no resolver is ever asked for them.
+ */
+const UNNAMED_KINDS: ReadonlySet<TurnOriginKind> = new Set(["consult", "chat_open", "onboarding"]);
 
 /**
  * Chat's own resolver, for `task` origins: a long task's goal when the viewer reads the task's conversation (the

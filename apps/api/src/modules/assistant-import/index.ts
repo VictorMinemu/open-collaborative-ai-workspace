@@ -1,7 +1,8 @@
 import { TURN_IMPORT_REVIEW_FILES_MAX, TurnImportReview } from "@ocw/contracts";
 import { assistantImportFiles, assistantImports, type Tx } from "@ocw/db";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import type { ApiModule, App, Core } from "../../core";
+import type { OriginNameResolver, OriginNameResult } from "../../lib/origin-names";
 import type { ObjectStorage } from "../artifact";
 import type { MemoryService } from "../memory";
 import { registerImportJobs } from "./jobs";
@@ -44,10 +45,28 @@ export function createAssistantImportModule(
   return {
     name: "assistant-import",
     register(app: App) {
-      // 07.26-11: create, uploaded, get and apply (R9), and the bounded parse worker.
+      // 07.26-11: create, uploaded, get and apply (R9), and the bounded parse worker; 07.26-26: paste, discard, the
+      // list, undo and the hourly retention sweep.
       registerImportRoutes(app, ctx);
       registerImportJobs(ctx);
+      // 07.26-26 (D-37, UI-SPEC R3): the `import` origin chip is named with its source only for the import's owner.
+      core.originNames?.register("import", importOriginNames());
     },
+  };
+}
+
+/**
+ * The `import` origin chips' names (D-20, D-37): per import id, its source's label ("ChatGPT") when the viewer owns
+ * the import, read in the viewer's own transaction (the explicit owner filter, the owner-only policy as the backstop);
+ * any other id is not answered, so another reader's chip shows its kind only. Never the import's content.
+ */
+export function importOriginNames(): OriginNameResolver {
+  return async (tx, viewerUserId, refIds) => {
+    const rows = await tx
+      .select({ id: assistantImports.id, source: assistantImports.source })
+      .from(assistantImports)
+      .where(and(inArray(assistantImports.id, refIds), eq(assistantImports.ownerUserId, viewerUserId)));
+    return new Map<string, OriginNameResult>(rows.map((r) => [r.id, { name: SOURCE_LABELS[r.source] }]));
   };
 }
 

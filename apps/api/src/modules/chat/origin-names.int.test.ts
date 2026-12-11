@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { TestClient } from "../../testing";
 import type { FakeDevice } from "../../testing-device";
 import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
@@ -420,6 +420,100 @@ describe("GET /api/v1/origins: a live message's chip gets its name with one smal
       expect(await ok(origins(s.alex, [made.channelTaskReply, made.consultReply]))).toEqual({ origins: {} });
     } finally {
       await s.su.query("update app.conversations set visibility = 'public' where id = $1", [engId]);
+    }
+  });
+});
+
+// ---------------------------------------------------------------- 07.26-26 (D-20, D-37; UI-SPEC R3): import and onboarding
+
+/** The origin-names registry, which every app built by the test stack has. */
+const registry = () => {
+  const names = core().originNames;
+  if (!names) throw new Error("origin names are not wired");
+  return names;
+};
+
+describe("an import chip is named with its source only for the import's owner (D-20, D-37)", () => {
+  let importId: string;
+  let chatId: string;
+  let summaryId: string;
+
+  it("Sam's import from ChatGPT: his agent's message in the import chat reads «ChatGPT» for him over REST and /origins", async () => {
+    const botId = (await ok(s.sam.request("POST", "/api/v1/agents/personal", {}) as Promise<Res>)).agent
+      .id as string;
+    importId = (
+      await ok(
+        s.sam.request("POST", `/api/v1/agents/${botId}/imports`, {
+          source: "paste",
+          text: "## About me\nSam, support lead.\nEND OF EXPORT",
+        }) as Promise<Res>,
+      )
+    ).importId as string;
+    const view = await ok(s.sam.request("GET", `/api/v1/imports/${importId}`) as Promise<Res>);
+    const applied = await ok(
+      s.sam.request("POST", `/api/v1/imports/${importId}/apply`, {
+        itemIds: (view.preview.items as Json[]).map((i) => i.id),
+        previewHash: view.preview.hash,
+      }) as Promise<Res>,
+    );
+    chatId = applied.chatId as string;
+    expect(chatId).toBeTruthy();
+    // The pasted answer joined a ChatGPT export (D-14): ChatGPT is the source the chip names.
+    await s.su.query("update app.assistant_imports set source = 'chatgpt' where id = $1", [importId]);
+    summaryId = (
+      await s.su.query("select summary_message_id from app.assistant_imports where id = $1", [importId])
+    ).rows[0].summary_message_id as string;
+
+    expect((await restMessage(s.sam, chatId, summaryId)).origin).toEqual({
+      kind: "import",
+      refId: importId,
+      name: "ChatGPT",
+    });
+    expect(await ok(origins(s.sam, [summaryId]))).toEqual({ origins: { [summaryId]: { name: "ChatGPT" } } });
+    // The realtime frame carries the kind and the id, never the name.
+    expect(Object.keys((await createdFrame(chatId, summaryId)).origin as Json)).not.toContain("name");
+  });
+
+  it("in anyone else's transaction the import resolver answers nothing for it, so the chip shows its kind only", async () => {
+    const ref = [{ kind: "import" as const, refId: importId }];
+    for (const [organizationId, userId] of [
+      [s.orgA, s.victorId],
+      [s.orgA, s.alexId],
+      [s.orgB, s.eveId],
+    ] as const) {
+      const found = await core().db.withTenant({ organizationId, userId }, (tx) =>
+        registry().resolve(tx, userId, ref),
+      );
+      expect(found.get("import")?.size ?? 0, userId).toBe(0);
+    }
+    const mine = await core().db.withTenant({ organizationId: s.orgA, userId: s.samId }, (tx) =>
+      registry().resolve(tx, s.samId, ref),
+    );
+    expect(mine.get("import")?.get(importId)).toEqual({ name: "ChatGPT" });
+    // Víctor (the admin) does not read Sam's agent chat: the lookup omits the message altogether.
+    expect(await ok(origins(s.victor, [summaryId]))).toEqual({ origins: {} });
+  });
+});
+
+describe("an onboarding origin is never named (the chip says “Interview”)", () => {
+  it("`name: null` for every reader, and no resolver is asked", async () => {
+    const ref = randomUUID();
+    const { rootId, replyId } = await stampedReply("onboarding", ref);
+    const resolve = vi.spyOn(registry(), "resolve");
+    try {
+      for (const who of [s.victor, s.sam]) {
+        expect((await threadReply(who, rootId, replyId)).origin).toEqual({
+          kind: "onboarding",
+          refId: ref,
+          name: null,
+        });
+      }
+      expect(await ok(origins(s.victor, [replyId]))).toEqual({ origins: { [replyId]: { name: null } } });
+      for (const call of resolve.mock.calls) {
+        expect(call[2].some((r) => r.kind === "onboarding")).toBe(false);
+      }
+    } finally {
+      resolve.mockRestore();
     }
   });
 });
