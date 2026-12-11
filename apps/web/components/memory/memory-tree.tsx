@@ -9,7 +9,7 @@ import {
 import { useTree } from "@headless-tree/react";
 import { MEMORY_ROOT_FILE, type MemoryFileMeta, type MemoryScope } from "@ocw/contracts";
 import { Bot, FileText, Folder, FolderOpen, Globe, Lock, type LucideIcon, NotebookText } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type MouseEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { create } from "zustand";
 import {
   expandOrDownHotkey,
@@ -260,6 +260,7 @@ export function MemoryTree({
             }) ?? null
           }
           menuOpen={menuFor === item.getId()}
+          onMenu={() => setMenuFor(item.getId())}
         />
       ))}
     </div>
@@ -273,6 +274,7 @@ function TreeRow({
   stacked,
   menu,
   menuOpen,
+  onMenu,
 }: {
   item: ItemInstance<MemoryNode>;
   selected: boolean;
@@ -280,6 +282,8 @@ function TreeRow({
   stacked: boolean;
   menu: ReactNode;
   menuOpen: boolean;
+  /** Opens this row's ⋯ menu (a right-click on a file row that has one, 07.25 D-43). */
+  onMenu: () => void;
 }) {
   const node = item.getItemData();
   const level = item.getItemMeta().level;
@@ -300,11 +304,22 @@ function TreeRow({
   const pad = (stacked ? 4 : 8) + level * TREE_INDENT;
   const showEmpty = isScope && expanded && node.loaded && (node.children?.length ?? 0) === 0;
   const showLoading = isScope && expanded && !node.loaded;
+  const itemProps = item.getProps();
+  const rowProps =
+    node.kind === "file" && menu
+      ? {
+          ...itemProps,
+          onContextMenu: (e: MouseEvent<HTMLDivElement>) => {
+            e.preventDefault();
+            onMenu();
+          },
+        }
+      : itemProps;
 
   return (
     <>
       <TreeRowView
-        itemProps={item.getProps()}
+        itemProps={rowProps}
         // Tab (or a click) landing on a row makes it the tree's focused item, so the arrows start from it.
         onFocus={(e) => {
           if (e.target === e.currentTarget && !item.isFocused()) item.setFocused();

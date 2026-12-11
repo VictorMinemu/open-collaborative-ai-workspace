@@ -1073,15 +1073,15 @@ test("file and folder actions: new folder, new file, rename or move with live va
   await page.goto(`${base}/MEMORY.md`);
   await expect(page.getByTestId("memory-file")).toHaveAttribute("data-path", "MEMORY.md");
 
-  // MEMORY.md: Rename and Delete are disabled with the reason.
+  // MEMORY.md: Rename, Move and Delete are disabled with the reason (the shared file menu, 07.25 D-43).
   await page.getByRole("button", { name: "File actions" }).click();
-  const menu = page.getByRole("menu");
-  for (const name of [/Rename or move/, /Delete/]) {
-    await expect(menu.getByRole("menuitem", { name })).toHaveAttribute("aria-disabled", "true");
+  const menu = page.getByTestId("file-action-menu");
+  for (const id of ["file-action-rename", "file-action-move", "file-action-delete"]) {
+    await expect(menu.getByTestId(id)).toHaveAttribute("aria-disabled", "true");
   }
   if (!mobile) {
-    await menu.getByRole("menuitem", { name: /Rename or move/ }).hover();
-    await expect(page.getByText(ROOT_NOTE, { exact: true })).toBeVisible();
+    // The note is each disabled item's second line.
+    await expect(page.getByText(ROOT_NOTE, { exact: true }).first()).toBeVisible();
   }
   await page.keyboard.press("Escape");
 
@@ -1090,8 +1090,8 @@ test("file and folder actions: new folder, new file, rename or move with live va
     await freshFile(seed.ventasScopeId, "meetings/2026-10-08.md", "# 2026-10-08\n");
     await page.goto(`${base}/meetings/2026-10-08.md`);
     await page.getByRole("button", { name: "File actions" }).click();
-    await page.getByRole("menuitem", { name: /Rename or move/ }).click();
-    const dialog = page.getByRole("dialog", { name: "Rename or move" });
+    await page.getByTestId("file-action-menu").getByTestId("file-action-rename").click();
+    const dialog = page.getByRole("dialog", { name: "Rename “2026-10-08.md”" });
     const field = dialog.getByLabel("Path");
     await expect(field).toBeFocused();
     await field.fill("meetings/kickoff.md");
@@ -1099,7 +1099,7 @@ test("file and folder actions: new folder, new file, rename or move with live va
     await expect(page.getByText("Renamed to kickoff.md")).toBeVisible();
     await expect(page).toHaveURL(`${base}/meetings/kickoff.md`);
     await page.getByRole("button", { name: "File actions" }).click();
-    await page.getByRole("menuitem", { name: /Delete/ }).click();
+    await page.getByTestId("file-action-menu").getByTestId("file-action-delete").click();
     const del = page.getByRole("dialog", { name: "Delete meetings/kickoff.md?" });
     await expect(del.getByRole("button", { name: "Cancel" })).toBeFocused();
     await del.getByRole("button", { name: "Delete file" }).click();
@@ -1145,14 +1145,14 @@ test("file and folder actions: new folder, new file, rename or move with live va
   await page.getByRole("button", { name: "Cancel" }).click();
   await expect(page).toHaveURL(`${base}/meetings/2026-10-08.md`);
 
-  // Rename or move from the tree row's ⋯ menu, with live validation.
+  // Rename… from the tree row's ⋯ menu, with live validation.
   const fileRow = row(page, "2026-10-08.md", seed.ventasScopeId);
   await fileRow.hover();
   await page.getByRole("button", { name: "Actions for 2026-10-08.md" }).click();
   await expect(page.getByRole("menu")).toBeVisible();
   await shot(page, "review-memory-actions-menu-1440");
-  await page.getByRole("menuitem", { name: /Rename or move/ }).click();
-  const renameDialog = page.getByRole("dialog", { name: "Rename or move" });
+  await page.getByTestId("file-action-menu").getByTestId("file-action-rename").click();
+  const renameDialog = page.getByRole("dialog", { name: "Rename “2026-10-08.md”" });
   const renameField = renameDialog.getByLabel("Path");
   await expect(renameField).toHaveValue("meetings/2026-10-08.md");
   await expect
@@ -1180,10 +1180,27 @@ test("file and folder actions: new folder, new file, rename or move with live va
   await expect(row(page, "kickoff.md", seed.ventasScopeId)).toBeVisible();
   await expect(row(page, "2026-10-08.md", seed.ventasScopeId)).toHaveCount(0);
 
+  // Move… from the same menu: the path dialog in move mode, with the folder part selected.
+  await row(page, "kickoff.md", seed.ventasScopeId).hover();
+  await page.getByRole("button", { name: "Actions for kickoff.md" }).click();
+  await page.getByTestId("file-action-menu").getByTestId("file-action-move").click();
+  const moveDialog = page.getByRole("dialog", { name: "Move “kickoff.md”" });
+  const moveField = moveDialog.getByLabel("Path");
+  await expect(moveField).toHaveValue("meetings/kickoff.md");
+  await expect
+    .poll(() =>
+      moveField.evaluate((el: HTMLInputElement) =>
+        el.value.slice(el.selectionStart ?? 0, el.selectionEnd ?? 0),
+      ),
+    )
+    .toBe("meetings/");
+  await page.keyboard.press("Escape");
+  await expect(moveDialog).toHaveCount(0);
+
   // Keyboard: F2 renames the focused row, Delete deletes it (with confirmation).
   await row(page, "kickoff.md", seed.ventasScopeId).focus();
   await page.keyboard.press("F2");
-  await expect(page.getByRole("dialog", { name: "Rename or move" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Rename “kickoff.md”" })).toBeVisible();
   await page.keyboard.press("Escape");
   await row(page, "kickoff.md", seed.ventasScopeId).focus();
   await page.keyboard.press("Delete");
