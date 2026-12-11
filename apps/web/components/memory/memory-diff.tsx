@@ -57,6 +57,9 @@ const marker = (sign: string, color: string) => ({
 
 /** UI-SPEC "Diff colours"; `.dark &` selectors carry the dark alphas and bars. */
 const diffTheme = EditorView.theme({
+  // The host's focusable area is the only scroll region: an editor's own scroller never scrolls (the split view's base
+  // theme does this for its panes; the unified view needs it too, else axe scrollable-region-focusable, 07.26-35).
+  "&.cm-editor .cm-scroller": { overflow: "visible" },
   "&.cm-editor .cm-line": { position: "relative", paddingLeft: LINE_PAD },
   ".cm-activeLine": { backgroundColor: "transparent" },
   // Inserted lines (side b, and the unified view's own lines).
