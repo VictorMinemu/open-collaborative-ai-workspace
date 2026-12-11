@@ -8,6 +8,7 @@ import {
   AgentCardProfileView,
   CONNECTOR_OFFER_STATES,
   ConnectorOfferCandidate,
+  PLATFORM_OWNED_CARD_KINDS,
   PROFILE_CARD_STATES,
   QuestionCardPayload,
 } from "./agent-cards";
@@ -105,6 +106,10 @@ describe("07.26 platform cards (D-34, D-55)", () => {
     decision: null,
     updatedAt: AT,
   };
+
+  it("PLATFORM_OWNED_CARD_KINDS is exactly the platform-owned set the insert guard refuses", () => {
+    expect([...PLATFORM_OWNED_CARD_KINDS]).toEqual(PLATFORM);
+  });
 
   it("every platform-owned kind — browser, task, hr, question, profile, connector_offer, connector_setup — is excluded from AgentCardInput", () => {
     expect(AgentCardKind.options.slice(-3)).toEqual(["profile", "connector_offer", "connector_setup"]);

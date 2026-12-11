@@ -429,6 +429,17 @@ export type AgentCard = z.infer<typeof AgentCard>;
  * and `connector_setup` cards (Phase 07.26, D-34, D-55): never an agent's, so none is a postable kind. The per-viewer
  * views (`profile`, `connectorOffer`, `connectorSetup`, …) are not input fields: this non-strict object strips them.
  */
+/** Every platform-owned card kind (07.26 D-55): never an agent's own, refused at the contract and again on insert. */
+export const PLATFORM_OWNED_CARD_KINDS = [
+  "browser",
+  "task",
+  "hr",
+  "question",
+  "profile",
+  "connector_offer",
+  "connector_setup",
+] as const satisfies readonly AgentCardKind[];
+
 export const AgentCardInput = AgentCard.pick({
   kind: true,
   title: true,
@@ -437,15 +448,7 @@ export const AgentCardInput = AgentCard.pick({
   actions: true,
 }).extend({
   // 07.26 D-55: every platform-owned kind (07.26 added "profile", "connector_offer", "connector_setup").
-  kind: AgentCardKind.exclude([
-    "browser",
-    "task",
-    "hr",
-    "question",
-    "profile",
-    "connector_offer",
-    "connector_setup",
-  ]),
+  kind: AgentCardKind.exclude(PLATFORM_OWNED_CARD_KINDS),
   summary: z.string().trim().min(1).max(AGENT_CARD_SUMMARY_MAX),
   /** Phase 07.6 (R1, P-12): stored only with `cardPlatformOwned: true`; an agent's values are not honoured. */
   statusLabel: AgentCardStatusLabel.optional(),

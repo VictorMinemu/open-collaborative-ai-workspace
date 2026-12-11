@@ -12,6 +12,7 @@ import {
   EventTypes,
   Id,
   type Message,
+  PLATFORM_OWNED_CARD_KINDS,
   type PostMessageRequest,
   QuestionAnswerRequest,
   QuestionAnswerResponse,
@@ -49,6 +50,8 @@ import {
   toMessage,
   withAttachments,
 } from "./service";
+
+const PLATFORM_OWNED_KINDS: ReadonlySet<string> = new Set(PLATFORM_OWNED_CARD_KINDS);
 
 /**
  * Agent Cards in chat (AGENT-04, D-07, P-11). A card lives in `app.message_cards`, keyed by its message; the message body
@@ -370,15 +373,9 @@ export async function insertCard(
     platformOwned?: boolean;
   },
 ): Promise<AgentCard> {
-  // A sign-in card (07.8-21, UI-SPEC R1), a task card (07.17.1.1.2 D-05), an HR card (07.19 D-39) and a question card
-  // (07.24 D-10) are the platform's alone: never stored as an agent's own card.
-  if (
-    (a.input.kind === "browser" ||
-      a.input.kind === "task" ||
-      a.input.kind === "hr" ||
-      a.input.kind === "question") &&
-    a.platformOwned !== true
-  ) {
+  // A sign-in card (07.8-21, UI-SPEC R1), a task card (07.17.1.1.2 D-05), an HR card (07.19 D-39), a question card
+  // (07.24 D-10) and the 07.26 profile / connector cards (D-55) are the platform's alone: never stored as an agent's own.
+  if (PLATFORM_OWNED_KINDS.has(a.input.kind) && a.platformOwned !== true) {
     throw new Error(`a ${a.input.kind} card is platform-owned`);
   }
   const [row] = await tx
