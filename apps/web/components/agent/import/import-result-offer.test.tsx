@@ -146,6 +146,51 @@ describe("ServiceRow › the connector offer body (07.26-33, UI-SPEC § 4.12, C4
     ).toBe(1);
   });
 
+  it("a catalog server not connected: «Holded is available. Connect your own account.» and Connect to Connections", () => {
+    const html = render(
+      found(
+        {
+          catalog: [
+            { name: "Holded", host: "mcp.holded.com", auth: "key", state: "not_connected", checked: true },
+          ],
+        },
+        null,
+      ),
+    );
+    expect(h.bodies).toHaveLength(0);
+    expect(count(html, "Holded is available. Connect your own account.")).toBe(1);
+    const connect = /<a [^>]*data-testid="connector-connect"[^>]*>Connect<\/a>/.exec(html)?.[0] ?? "";
+    expect(connect).toContain('href="/settings/connections"');
+    expect(html).not.toContain('data-testid="import-service-result"');
+  });
+
+  it("a catalog server already connected reads Connected; the organization's account says so; no Connect", () => {
+    const connected = render(
+      found(
+        {
+          catalog: [
+            { name: "Holded", host: "mcp.holded.com", auth: "key", state: "connected", checked: true },
+          ],
+        },
+        null,
+      ),
+    );
+    expect(connected).toContain(">Connected<");
+    expect(connected).not.toContain('data-testid="connector-connect"');
+    const org = render(
+      found(
+        {
+          catalog: [
+            { name: "Holded", host: "mcp.holded.com", auth: "key", state: "organization", checked: true },
+          ],
+        },
+        null,
+      ),
+    );
+    expect(count(org, "Holded uses the organization's account.")).toBe(1);
+    expect(org).not.toContain('data-testid="connector-connect"');
+  });
+
   it("before the search, nothing renders under the row", () => {
     const html = render(null);
     expect(h.bodies).toHaveLength(0);

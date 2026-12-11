@@ -4,6 +4,7 @@ import type {
   AgentCardConnectorOffer,
   ApplyImportResponse,
   ConnectorFindCandidate,
+  ConnectorFindModelItem,
   ConnectorFindOffer,
   ConnectorFindPersonResponse,
   ImportItemGroup,
@@ -382,6 +383,61 @@ export function ServiceOutcome({ name, result }: { name: string; result: Connect
 }
 
 /** The amber line when the public registry was off or failed (§ 4.12); it never blocks the other groups. */
+/** The catalog server a search matched for the person, when it says what to do (§ 4.12); none answers the names. */
+function catalogMatchOf(result: ConnectorFindPersonResponse): ConnectorFindModelItem | null {
+  const order = ["not_connected", "needs_reconnect", "connected", "organization"] as const;
+  for (const state of order) {
+    const hit = result.result.catalog.find((c) => c.state === state);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/**
+ * § 4.12's catalog lines, as on the chat card: a server in the organization's catalog the person has not connected
+ * ("{name} is available. Connect your own account." + Connect to Connections), one they connected (Connected) or one
+ * on the organization's account. The name is admin-entered, shown as text.
+ */
+export function ServiceCatalogLine({ item }: { item: ConnectorFindModelItem }) {
+  if (item.state === "connected") {
+    return (
+      <p
+        data-testid="import-service-catalog"
+        data-state={item.state}
+        className="flex items-center gap-2 text-[13px]"
+      >
+        <CircleCheck aria-hidden className="size-4 text-emerald-700 dark:text-emerald-400" />
+        Connected
+      </p>
+    );
+  }
+  if (item.state === "organization") {
+    return (
+      <p data-testid="import-service-catalog" data-state={item.state} className="text-[13px]">
+        <UntrustedText text={`${item.name} uses the organization's account.`} />
+      </p>
+    );
+  }
+  return (
+    <div
+      data-testid="import-service-catalog"
+      data-state={item.state}
+      className="flex flex-wrap items-center gap-x-3 gap-y-1.5"
+    >
+      <p className="min-w-0 flex-1 text-[13px]">
+        <UntrustedText text={`${item.name} is available. Connect your own account.`} />
+      </p>
+      <Link
+        href="/settings/connections"
+        data-testid="connector-connect"
+        className={cn(buttonVariants({ variant: "outline", size: "sm" }), TOUCH, "max-sm:w-full")}
+      >
+        Connect
+      </Link>
+    </div>
+  );
+}
+
 function RegistryLine() {
   return (
     <p className="flex items-start gap-1.5 text-[12px] text-amber-700 dark:text-amber-400">
@@ -482,7 +538,17 @@ export function ServiceConnectorOffer({
   agentId: string;
   agentName?: string | undefined;
 }) {
-  if (!result.offer) return <ServiceOutcome name={service.name} result={result} />;
+  if (!result.offer) {
+    const catalog = catalogMatchOf(result);
+    if (!catalog) return <ServiceOutcome name={service.name} result={result} />;
+    const registryDown = result.result.registryState === "failed" || result.result.registryState === "off";
+    return (
+      <div className="grid gap-1.5">
+        <ServiceCatalogLine item={catalog} />
+        {registryDown ? <RegistryLine /> : null}
+      </div>
+    );
+  }
   return (
     <OfferWithActs
       service={service}
