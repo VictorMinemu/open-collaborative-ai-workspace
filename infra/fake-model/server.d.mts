@@ -55,5 +55,7 @@ export function createFakeModelServer(opts?: {
   /** The bearer `/erp-mcp` requires (default OCW_FAKE_ERP_TOKEN, else `e2e-erp-token`). */
   erpToken?: string;
   clawhubArtifactDir?: string;
+  /** The fake MCP registry's `io.github.ocw-e2e/fake-mcp` remote (default `http://fake-mcp:<PORT>/mcp`, 07.26-08). */
+  registryFakeMcpUrl?: string;
   onRequest?: (request: FakeModelRequest) => void;
 }): Server;

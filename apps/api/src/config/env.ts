@@ -43,6 +43,66 @@ export const AttachmentMaxBytes = z.preprocess(
     .max(1024 ** 3, "must be at most 1 GiB (1073741824)")
     .default(ATTACHMENT_DEFAULT_MAX_BYTES),
 );
+/** Phase 07.26-08 (D-25): the official MCP registry the connector search reads when nothing else is configured. */
+export const MCP_REGISTRY_DEFAULT_URL = "https://registry.modelcontextprotocol.io";
+/**
+ * Phase 07.26-08 (D-25, D-51): the MCP registry base URL (`{base}/v0.1/servers`). Unset = `MCP_REGISTRY_DEFAULT_URL`;
+ * empty (after trim) or `off` (any case) = null, the registry step is off (self-hosted, air-gapped). Otherwise an
+ * http(s) URL with no credentials, query or fragment, normalised to origin plus path without a trailing slash.
+ * EnvSchema's superRefine accepts `http:` only for an `OCW_EGRESS_TEST_HOSTS` host outside production.
+ */
+export const McpRegistryUrl = z
+  .string()
+  .optional()
+  .transform((raw, ctx): string | null => {
+    if (raw === undefined) return MCP_REGISTRY_DEFAULT_URL;
+    const v = raw.trim();
+    if (v === "" || v.toLowerCase() === "off") return null;
+    let url: URL | null = null;
+    try {
+      url = new URL(v);
+    } catch {
+      url = null;
+    }
+    if (
+      !url ||
+      (url.protocol !== "https:" && url.protocol !== "http:") ||
+      url.username !== "" ||
+      url.password !== "" ||
+      // `?` and `#` with nothing after them parse as empty search/hash; the raw text decides.
+      /[?#@]/.test(v)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        message:
+          "must be an https URL with no credentials, query or fragment (e.g. https://registry.modelcontextprotocol.io), or off",
+      });
+      return z.NEVER;
+    }
+    return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
+  });
+/** Phase 07.26-08 (D-15, D-50): the assistant import's upload limit when none is configured (64 MiB). */
+export const IMPORT_DEFAULT_MAX_BYTES = 64 * 1024 * 1024;
+/** Phase 07.26-08 (D-15, D-50): no import may ever be larger than this (256 MiB), whatever is configured. */
+export const IMPORT_HARD_MAX_BYTES = 256 * 1024 * 1024;
+/**
+ * Phase 07.26-08 (D-15, D-50): an explicit import upload limit in bytes. Empty and unset are the same and give null
+ * (the derived `importMaxBytes` then clamps the default silently). EnvSchema's superRefine refuses an explicit value
+ * above min(`OCW_ATTACHMENT_MAX_BYTES` × 4, 256 MiB).
+ */
+export const ImportMaxBytes = z.preprocess(
+  (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+  z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(Number.MAX_SAFE_INTEGER, "must be a safe integer")
+    .optional()
+    .transform((v) => v ?? null),
+);
+/** The import ceiling D-50 sets for an attachment limit: min(attachment × 4, 256 MiB). */
+const importCeilingFor = (attachmentMaxBytes: number) =>
+  Math.min(attachmentMaxBytes * 4, IMPORT_HARD_MAX_BYTES);
 /**
  * Phase 07.25-06 (D-15, D-34): the optional separate origin of the HTML preview route. Empty and unset are the same
  * (null = the default single-domain install). Otherwise an http(s) origin only: no path, query, fragment or
@@ -330,6 +390,12 @@ export const EnvSchema = z
      */
     OCW_CLAWHUB_URL: Url.default("https://clawhub.ai"),
     /**
+     * Phase 07.26 (D-25, D-51): the official MCP registry `ocw_connector_find` searches (only the searched words leave
+     * the server, through the egress guard). Default https://registry.modelcontextprotocol.io; `off` or empty turns the
+     * registry step off. Read as `mcpRegistryUrl` (see McpRegistryUrl).
+     */
+    OCW_MCP_REGISTRY_URL: McpRegistryUrl,
+    /**
      * S3-compatible object storage for chat attachments (Garage in compose, ADR-0015, P-10). Storage is configured
      * only when the endpoint, the key id and the secret (`OCW_S3_SECRET_ACCESS_KEY` or `_FILE`, resolved through the
      * SecretStore and never part of Env) are all present; otherwise attachments report `enabled: false`.
@@ -346,6 +412,11 @@ export const EnvSchema = z
       .default("")
       .transform((v) => v.trim() || null),
     OCW_ATTACHMENT_MAX_BYTES: AttachmentMaxBytes,
+    /**
+     * Phase 07.26 (D-15, D-50): the assistant import's upload limit; null = unset. Read as `importMaxBytes`, which is
+     * min(this or 64 MiB, OCW_ATTACHMENT_MAX_BYTES × 4, 256 MiB); an explicit value above either cap fails boot.
+     */
+    OCW_IMPORT_MAX_BYTES: ImportMaxBytes,
     /** Saved files quota per person (07.25, D-07); null = the contracts' 1 GiB default. */
     OCW_SAVED_FILES_MAX_BYTES: SavedFilesMaxBytes,
     /**
@@ -499,6 +570,28 @@ export const EnvSchema = z
         });
       }
     }
+    // The registry is a public https host; http only for a declared egress test host outside production (07.26, D-51).
+    if (v.OCW_MCP_REGISTRY_URL?.startsWith("http:")) {
+      const host = new URL(v.OCW_MCP_REGISTRY_URL).hostname.toLowerCase();
+      if (v.NODE_ENV === "production" || !v.OCW_EGRESS_TEST_HOSTS.has(host)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["OCW_MCP_REGISTRY_URL"],
+          message: "must be https (http only for a test host outside production)",
+        });
+      }
+    }
+    // An explicit import limit never exceeds the attachment limit × 4 nor 256 MiB (07.26, D-50).
+    if (v.OCW_IMPORT_MAX_BYTES !== null) {
+      const ceiling = importCeilingFor(v.OCW_ATTACHMENT_MAX_BYTES);
+      if (v.OCW_IMPORT_MAX_BYTES > ceiling) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["OCW_IMPORT_MAX_BYTES"],
+          message: `must be at most ${ceiling} bytes (min(OCW_ATTACHMENT_MAX_BYTES × 4, 256 MiB)); unset it to use the clamped 64 MiB default`,
+        });
+      }
+    }
     if (v.OCW_SMTP_URL === "memory:" && v.NODE_ENV !== "test") {
       ctx.addIssue({
         code: "custom",
@@ -551,6 +644,12 @@ export const EnvSchema = z
     OCW_S3_PUBLIC_URL: v.OCW_S3_PUBLIC_URL ?? v.OCW_S3_ENDPOINT,
     OCW_AI_MOCK_BASE_URL: v.OCW_AI_MOCK_BASE_URL ?? v.OCW_MOCK_MODEL_BASE_URL,
     OCW_AI_SEARXNG_URL: v.OCW_AI_SEARXNG_URL ?? v.OCW_SEARXNG_URL,
+    /** The MCP registry base URL, or null when the registry step is off (07.26, D-25). */
+    mcpRegistryUrl: v.OCW_MCP_REGISTRY_URL,
+    /** The effective import upload limit in bytes (07.26, D-15, D-50). */
+    importMaxBytes:
+      v.OCW_IMPORT_MAX_BYTES ??
+      Math.min(IMPORT_DEFAULT_MAX_BYTES, importCeilingFor(v.OCW_ATTACHMENT_MAX_BYTES)),
   }));
 export type Env = z.infer<typeof EnvSchema>;
 
