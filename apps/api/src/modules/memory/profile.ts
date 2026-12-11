@@ -1,21 +1,34 @@
 import {
   AgentCardProfileView,
+  detectSensitive,
+  MEMORY_LIMITS,
   PROFILE_FILE_NAME,
+  PROFILE_SECTIONS,
   type ProfileCardState,
   ProfileSaveRequest,
   ProfileSaveResponse,
+  type ProfileSectionKey,
   type ProfileSections,
   parseProfileMarkdown,
   renderProfileMarkdown,
+  type SensitiveFindingKind,
 } from "@ocw/contracts";
-import { approvalRequests, memoryFiles, memoryProposals, messages, type Tx, tenantOf } from "@ocw/db";
+import {
+  approvalRequests,
+  memoryFileRevisions,
+  memoryFiles,
+  memoryProposals,
+  messages,
+  type Tx,
+  tenantOf,
+} from "@ocw/db";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { markDecided } from "../../authz";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
 import { conflict, HttpError, notFound } from "../../lib/errors";
-import type { ApprovalRow, ApprovalService } from "../approval";
+import { type ApprovalRow, type ApprovalService, actionHash } from "../approval";
 import type { PermissionService } from "../organization";
 import { withPersonalOwner } from "./access";
 import { loadProposal, type ProposalRow } from "./approval-kind";
@@ -36,7 +49,9 @@ type FileOps = ReturnType<typeof createFileOps>;
  *   `profile` card's per-viewer view, and returns `MemoryService.profile` (`proposeProfile`, `save`).
  * - `registerProfileRoutes`: `POST /memory/profile-proposals/:id/save`, the card's Save.
  *
- * 07.26-23 adds the edited-content checks (sections, 4 KiB, secrets), the stale and blocked card states and dismiss.
+ * 07.26-23: the save re-checks what it writes (`checkProfileText`: 4 KiB, then secrets over the whole text), a one-tap
+ * Save writes only the hashed proposal over its own base, an edit only over the live version; the card view says
+ * `stale` and `blocked` (with the refusal) besides `pending`, `saved`, `not_saved` and `expired`.
  */
 
 export interface ProposeProfileInput {
@@ -51,6 +66,109 @@ export interface ProposeProfileInput {
 }
 
 const NOT_FOUND = "That profile proposal was not found";
+const ALREADY_DECIDED = "This profile was already decided";
+/** How many blocked line numbers a refusal names at most (the card's refusal contract). */
+const REFUSAL_LINES_MAX = 50;
+
+const HEADING_TO_KEY: ReadonlyMap<string, ProfileSectionKey> = new Map(
+  PROFILE_SECTIONS.map((s) => [`## ${s.heading}`, s.key]),
+);
+const LEVEL_TWO_HEADING = /^##\s/u;
+
+/**
+ * Which profile section each line of `content` belongs to (index = line number - 1), by `parseProfileMarkdown`'s rule:
+ * a line equal to a known `## <heading>` (trimmed) opens that section the first time; text before the first known
+ * heading, every unknown `##` block and every repeated section belong to none (null). The heading line belongs to the
+ * section it opens. Lines split like the detector's (`\n`).
+ */
+export function profileSectionOfLines(content: string): (ProfileSectionKey | null)[] {
+  const out: (ProfileSectionKey | null)[] = [];
+  const seen = new Set<ProfileSectionKey>();
+  let open: ProfileSectionKey | null = null;
+  for (const raw of content.split("\n")) {
+    const line = raw.replace(/\r$/u, "");
+    const key = HEADING_TO_KEY.get(line.trim());
+    if (key !== undefined && !seen.has(key) && open !== key) {
+      seen.add(key);
+      open = key;
+    } else if (key !== undefined || LEVEL_TWO_HEADING.test(line)) {
+      open = null;
+    }
+    out.push(open);
+  }
+  return out;
+}
+
+export type ProfileTextCheck =
+  | { ok: true; bytes: number }
+  | { ok: false; code: "profile_too_large"; bytes: number }
+  | {
+      ok: false;
+      code: "secret_detected";
+      section: ProfileSectionKey | null;
+      lines: number[];
+      kinds: SensitiveFindingKind[];
+    };
+
+/**
+ * What a profile save may write (D-07): at most `MEMORY_LIMITS.profileBytes` UTF-8 bytes, then no `block` finding of the
+ * detector over the whole text. A secret answers the section of its first line (null outside the seven), the blocked
+ * line numbers (at most 50) and the finding kinds, never a sample or a value: the card says what to remove.
+ */
+export function checkProfileText(content: string): ProfileTextCheck {
+  const bytes = Buffer.byteLength(content, "utf8");
+  if (bytes > MEMORY_LIMITS.profileBytes) return { ok: false, code: "profile_too_large", bytes };
+  const { findings } = detectSensitive(content);
+  const block = findings.filter((f) => f.severity === "block");
+  if (block.length === 0) return { ok: true, bytes };
+  const lines = [...new Set(block.flatMap((f) => f.lines))].sort((a, b) => a - b).slice(0, REFUSAL_LINES_MAX);
+  const first = lines[0];
+  return {
+    ok: false,
+    code: "secret_detected",
+    section: first === undefined ? null : (profileSectionOfLines(content)[first - 1] ?? null),
+    lines,
+    kinds: [...new Set(block.map((f) => f.kind))],
+  };
+}
+
+/** The 422 a refused profile text answers (ids, numbers and kinds only). */
+function refusedText(check: Exclude<ProfileTextCheck, { ok: true }>): HttpError {
+  return check.code === "profile_too_large"
+    ? new HttpError(422, "profile_too_large", "Profiles can be up to 4 KB. Shorten it and save again.", {
+        bytes: check.bytes,
+      })
+    : new HttpError(422, "secret_detected", "This looks like a secret. Secrets can't be stored in memory.", {
+        section: check.section,
+        lines: check.lines,
+        kinds: check.kinds,
+      });
+}
+
+/** The stored block findings of a proposal (the detector's, masked; only `lines` and `severity` are read here). */
+function blockLinesOf(p: ProposalRow): number[] {
+  const lines = new Set<number>();
+  for (const f of p.findings) {
+    if (f.severity !== "block" || !Array.isArray(f.lines)) continue;
+    for (const l of f.lines) if (typeof l === "number" && Number.isInteger(l) && l >= 1) lines.add(l);
+  }
+  return [...lines].sort((a, b) => a - b);
+}
+
+/** The card's secret refusal: the first section holding a blocked line, and that section's blocked lines. */
+function secretRefusalOf(p: ProposalRow, blocked: number[]) {
+  const sectionOf = profileSectionOfLines(p.content);
+  const section = blocked.map((l) => sectionOf[l - 1] ?? null).find((k) => k !== null);
+  if (!section) return undefined;
+  const lines = blocked.filter((l) => sectionOf[l - 1] === section).slice(0, REFUSAL_LINES_MAX);
+  return { kind: "secret" as const, section, lines };
+}
+
+const versionConflict = (live: { version: number; content: string } | null) =>
+  new HttpError(409, "memory_version_conflict", "Your profile changed since you opened it", {
+    currentVersion: live?.version ?? null,
+    current: live?.content ?? null,
+  });
 
 /** The live root `PROFILE.md` of a scope (case-insensitive, not deleted), through the transaction's lens. */
 async function liveProfile(tx: Tx, scopeId: string) {
@@ -68,10 +186,26 @@ async function liveProfile(tx: Tx, scopeId: string) {
   return f ?? null;
 }
 
-function stateOf(row: ApprovalRow): ProfileCardState {
+/** Whether the request is still open: pending and not past its expiry. */
+const isOpen = (row: ApprovalRow) =>
+  row.status === "pending" && new Date(row.expiresAt).getTime() > Date.now();
+
+/**
+ * The card's state (D-06, UI-SPEC § 2.3), in this order: `expired` (past its expiry, or closed as failed: the agent
+ * deleted, the scope gone), `saved`, `not_saved` (Not now), then for an open request `stale` (the live profile is no
+ * longer the version it was written against), `blocked` (it holds a secret), else `pending`.
+ */
+function stateOf(
+  row: ApprovalRow,
+  live: { version: number } | null,
+  p: ProposalRow,
+  blocked: boolean,
+): ProfileCardState {
   switch (row.status) {
     case "pending":
-      return new Date(row.expiresAt).getTime() > Date.now() ? "pending" : "expired";
+      if (!isOpen(row)) return "expired";
+      if ((live?.version ?? null) !== p.baseVersion) return "stale";
+      return blocked ? "blocked" : "pending";
     case "applied":
     case "approved":
       return "saved";
@@ -80,6 +214,28 @@ function stateOf(row: ApprovalRow): ProfileCardState {
     default:
       return "expired";
   }
+}
+
+/**
+ * Whether the person saved their own words: the `PROFILE.md` revision the decision wrote (authored by the decider in
+ * the decision's own transaction, so at its `decided_at`) differs from the proposal. No such revision: false.
+ */
+async function savedEdited(tx: Tx, row: ApprovalRow, p: ProposalRow): Promise<boolean> {
+  if (!row.decidedBy) return false;
+  const [rev] = await tx
+    .select({ content: memoryFileRevisions.content })
+    .from(memoryFileRevisions)
+    .where(
+      and(
+        eq(memoryFileRevisions.scopeId, p.scopeId),
+        sql`lower(${memoryFileRevisions.path}) = lower(${PROFILE_FILE_NAME})`,
+        eq(memoryFileRevisions.authorKind, "user"),
+        eq(memoryFileRevisions.authorId, row.decidedBy),
+        sql`${memoryFileRevisions.createdAt} = (select decided_at from app.approval_requests where id = ${row.id})`,
+      ),
+    )
+    .limit(1);
+  return rev ? sha256Hex(rev.content) !== p.contentSha256 : false;
 }
 
 /**
@@ -92,26 +248,32 @@ export async function profileViewOf(
   row: ApprovalRow,
 ): Promise<AgentCardProfileView | null> {
   if (row.kind !== MEMORY_PROFILE || row.requestedForUserId !== viewerUserId) return null;
-  const p = await withPersonalOwner(tx, viewerUserId, () => loadProposal(tx, row));
-  if (!p || p.requestedForUserId !== viewerUserId) return null;
-  const decided =
-    row.decidedBy && row.decidedAt
-      ? {
-          by: (await personNameOf(tx, row.decidedBy)).slice(0, 200),
-          at: new Date(row.decidedAt).toISOString(),
-          edited: false,
-        }
-      : undefined;
-  const parsed = AgentCardProfileView.safeParse({
-    sections: parseProfileMarkdown(p.content).sections,
-    agentName: p.reason,
-    state: stateOf(row),
-    tainted: p.tainted,
-    baseVersion: p.baseVersion,
-    expiresAt: new Date(row.expiresAt).toISOString(),
-    ...(decided ? { decided } : {}),
+  return withPersonalOwner(tx, viewerUserId, async () => {
+    const p = await loadProposal(tx, row);
+    if (!p || p.requestedForUserId !== viewerUserId) return null;
+    const blocked = blockLinesOf(p);
+    const live = row.status === "pending" ? await liveProfile(tx, p.scopeId) : null;
+    const decided =
+      row.decidedBy && row.decidedAt
+        ? {
+            by: (await personNameOf(tx, row.decidedBy)).slice(0, 200),
+            at: new Date(row.decidedAt).toISOString(),
+            edited: await savedEdited(tx, row, p),
+          }
+        : undefined;
+    const refusal = blocked.length > 0 ? secretRefusalOf(p, blocked) : undefined;
+    const parsed = AgentCardProfileView.safeParse({
+      sections: parseProfileMarkdown(p.content).sections,
+      agentName: p.reason,
+      state: stateOf(row, live, p, blocked.length > 0),
+      tainted: p.tainted,
+      ...(refusal ? { refusal } : {}),
+      baseVersion: p.baseVersion,
+      expiresAt: new Date(row.expiresAt).toISOString(),
+      ...(decided ? { decided } : {}),
+    });
+    return parsed.success ? parsed.data : null;
   });
-  return parsed.success ? parsed.data : null;
 }
 
 export function registerProfile(deps: {
@@ -122,7 +284,8 @@ export function registerProfile(deps: {
 }) {
   const { core, files, approvals } = deps;
   const kindDeps = { core, files };
-  approvals.register(createMemoryProfileKind(kindDeps));
+  const kind = createMemoryProfileKind(kindDeps);
+  approvals.register(kind);
   core.chatAgent.registerCardView("profile", {
     async viewsOf(tx, messageIds, viewerId) {
       const out = new Map<string, unknown>();
@@ -160,6 +323,9 @@ export function registerProfile(deps: {
         });
         const live = await liveProfile(tx, scope.id);
         const content = renderProfileMarkdown(input.sections);
+        // D-06, D-07: a secret in the text does not stop the card (the person removes it with Edit); its block
+        // findings (masked by the detector) make the card `blocked`, and Save refuses it until then.
+        const findings = detectSensitive(content).findings.filter((f) => f.severity === "block");
         const [proposal] = await tx
           .insert(memoryProposals)
           .values({
@@ -171,7 +337,7 @@ export function registerProfile(deps: {
             baseVersion: live?.version ?? null,
             content,
             contentSha256: sha256Hex(content),
-            findings: [],
+            findings: findings as unknown as Array<Record<string, unknown>>,
             readerCount: 1,
             tainted: input.tainted,
             reason: input.agentName?.trim() || null,
@@ -208,10 +374,12 @@ export function registerProfile(deps: {
     },
 
     /**
-     * The card's Save (D-47, D-54): the person writes their profile themselves, as they saw it (`baseVersion` = the
-     * version of `PROFILE.md` on their screen, null = none yet), and the request closes as applied by them. 404 for a
-     * request that is not theirs (never revealed); 409 `already_decided` once decided; 409 `memory_version_conflict`
-     * with the live text when the profile changed since.
+     * The card's Save and Edit (D-47, D-54): the person writes their profile themselves and the request closes as
+     * applied by them. 404 for a request that is not theirs (never revealed); 409 `already_decided` once decided or
+     * expired. A one-tap Save (no `content`) writes exactly the hashed proposal, only over the version it was proposed
+     * on, which must still be the live one; an edit (`content`) writes the person's text, only over the live version
+     * (`baseVersion`). Either mismatch: 409 `memory_version_conflict` with the live text. What is written is re-checked
+     * (`checkProfileText`): 422 `profile_too_large { bytes }` or `secret_detected { section, lines, kinds }`.
      */
     async save(
       tx: Tx,
@@ -225,40 +393,51 @@ export function registerProfile(deps: {
       if (!row || row.kind !== MEMORY_PROFILE || row.requestedForUserId !== a.userId) {
         throw notFound(NOT_FOUND, "not_found");
       }
+      // Theirs: a closed (decided, gone or expired) request says so before anything of its proposal is read.
+      if (!isOpen(row)) throw conflict(ALREADY_DECIDED, "already_decided");
       const proposal: ProposalRow | null = await withPersonalOwner(tx, a.userId, () => loadProposal(tx, row));
       if (!proposal || proposal.requestedForUserId !== a.userId) throw notFound(NOT_FOUND, "not_found");
-      if (row.status !== "pending") throw conflict("This profile was already decided", "already_decided");
       const live = await withPersonalOwner(tx, a.userId, () => liveProfile(tx, proposal.scopeId));
       const currentVersion = live?.version ?? null;
-      if (currentVersion !== a.body.baseVersion) {
-        throw new HttpError(409, "memory_version_conflict", "Your profile changed since you opened it", {
-          currentVersion,
-          current: live?.content ?? null,
-        });
+      const oneTap = a.body.content === undefined;
+      if (currentVersion !== a.body.baseVersion || (oneTap && proposal.baseVersion !== a.body.baseVersion)) {
+        throw versionConflict(live);
       }
       const content = a.body.content ?? proposal.content;
+      const check = checkProfileText(content);
+      if (!check.ok) throw refusedText(check);
       // `memory.profile_saved.edited` is the profile's real flag; `applyOwn`'s own `approval.decided` audit always
       // says `edited: true` (the person acted instead of approving).
-      const edited = a.body.content !== undefined && a.body.content !== proposal.content;
+      const edited = !oneTap && content !== proposal.content;
       try {
         const file = await approvals.applyOwn(
           tx,
           { id: row.id, kind: MEMORY_PROFILE, userId: a.userId },
-          () =>
-            writeProfileAsOwner(tx, kindDeps, {
+          async (locked) => {
+            // T-0726-23-T: the proposal this Save stands on is still the one hashed when it was requested.
+            const hash = actionHash(
+              MEMORY_PROFILE,
+              await withPersonalOwner(tx, a.userId, () => kind.hashInput(tx, locked)),
+            );
+            if (hash !== locked.actionHash) throw versionConflict(live);
+            return writeProfileAsOwner(tx, kindDeps, {
               agentId: proposal.requestedByAgentId,
               owner: { kind: "user", userId: a.userId },
               scopeId: proposal.scopeId,
               fileId: live?.id ?? null,
-              baseVersion: a.body.baseVersion,
+              baseVersion: currentVersion,
               content,
               edited,
-            }),
+            });
+          },
         );
         return { scopeId: file.scopeId, path: file.path, version: file.version };
       } catch (err) {
-        if (err instanceof HttpError && err.code === "approval_already_decided") {
-          throw conflict("This profile was already decided", "already_decided");
+        if (
+          err instanceof HttpError &&
+          (err.code === "approval_already_decided" || err.code === "approval_expired")
+        ) {
+          throw conflict(ALREADY_DECIDED, "already_decided");
         }
         throw err;
       }
@@ -271,6 +450,26 @@ export type ProfileService = ReturnType<typeof registerProfile>;
 
 const SaveParams = z.object({ id: z.uuid() });
 
+/**
+ * The save body, parsed in the handler (the route's schema checks only `:id`) so an edit over 4 KiB answers 422
+ * `profile_too_large { bytes }` like every other size refusal; any other failure (a field it does not know, such as
+ * `agentName`, D-09) stays 400. Paths and codes only in the details, never the text.
+ */
+function parseSaveBody(body: unknown): ProfileSaveRequest {
+  const parsed = ProfileSaveRequest.safeParse(body);
+  if (parsed.success) return parsed.data;
+  const content = (body as { content?: unknown } | null)?.content;
+  if (
+    typeof content === "string" &&
+    parsed.error.issues.every((i) => i.path[0] === "content" && i.code === "custom")
+  ) {
+    throw refusedText({ ok: false, code: "profile_too_large", bytes: Buffer.byteLength(content, "utf8") });
+  }
+  throw new HttpError(400, "validation_error", "Request validation failed", {
+    issues: parsed.error.issues.map((i) => ({ path: i.path.map(String), code: i.code })),
+  });
+}
+
 export function registerProfileRoutes(app: App, ctx: { core: Core; memory: MemoryService }): void {
   const { core, memory } = ctx;
   const user = { config: { authz: "user" as const }, onRequest: core.identity.requireUser };
@@ -282,7 +481,6 @@ export function registerProfileRoutes(app: App, ctx: { core: Core; memory: Memor
       schema: {
         tags: ["memory"],
         params: SaveParams,
-        body: ProfileSaveRequest,
         response: { 200: ProfileSaveResponse },
       },
     },
@@ -291,7 +489,7 @@ export function registerProfileRoutes(app: App, ctx: { core: Core; memory: Memor
         const saved = await memory.profile.save(tx, {
           approvalId: req.params.id,
           userId: authOf(req).userId,
-          body: req.body,
+          body: parseSaveBody(req.body),
         });
         // Decided by the person's own request row (theirs only) and the owner-only memory write.
         markDecided(req);

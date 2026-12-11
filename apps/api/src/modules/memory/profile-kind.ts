@@ -15,6 +15,7 @@ import type { ApplyResult, ApprovalKind, ApprovalRow } from "../approval";
 import { type MemoryActor, proposalExists } from "./access";
 import { headlineTags, loadProposal, MEMORY_PROPOSAL_RESOURCE, type ProposalRow } from "./approval-kind";
 import type { WriteFileOp } from "./files";
+import { checkProfileText } from "./profile";
 
 /**
  * Phase 07.26 (D-06, D-07, D-47, D-54, D-56; AGS4-01): the `memory.profile` approval kind, a personal agent's proposal
@@ -259,6 +260,9 @@ export function createMemoryProfileKind(deps: MemoryProfileKindDeps): ApprovalKi
       if (!p?.requestedForUserId) return { ok: false, code: "scope_gone" };
       const blocked = await requesterBlock(tx, row);
       if (blocked) return { ok: false, code: blocked };
+      // D-07: the same re-checks as the save route, before anything is written (a blocked card approved here fails).
+      const check = checkProfileText(p.content);
+      if (!check.ok) return { ok: false, code: check.code };
       try {
         await writeProfileAsOwner(tx, deps, {
           agentId: p.requestedByAgentId,
