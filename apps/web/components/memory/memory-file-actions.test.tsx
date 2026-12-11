@@ -9,8 +9,8 @@ import { FILE_REASONS } from "@/lib/file-actions";
 import { ROOT_FILE_NOTE } from "@/lib/memory-edit";
 import type { MemoryNode } from "@/lib/memory-tree";
 import {
-  type MemoryActionRequest,
   MemoryFileMenu,
+  type MemoryPathRequest,
   MemoryRowMenu,
   memoryFileItem,
   memoryHostContext,
@@ -41,7 +41,9 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/memory",
   useSearchParams: () => new URLSearchParams(),
 }));
-vi.mock("sonner", () => ({ toast: h.toast }));
+vi.mock("sonner", () => ({
+  toast: { success: (m: string) => h.toast.success(m), error: (m: string) => h.toast.error(m) },
+}));
 vi.mock("@/hooks/use-media-query", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/use-media-query")>()),
   useMediaQuery: () => false,
@@ -173,7 +175,12 @@ describe("MemoryFileMenu on FileActionMenu (D-21, D-43, UI-SPEC R11)", () => {
     ]);
     expect(out.lastIndexOf("data-separator")).toBeGreaterThan(out.indexOf("file-action-copy-path"));
     expect(out.lastIndexOf("data-separator")).toBeLessThan(out.indexOf("file-action-rename"));
-    for (const id of ["file-action-rename", "file-action-move", "file-action-delete", "file-action-copy-path"])
+    for (const id of [
+      "file-action-rename",
+      "file-action-move",
+      "file-action-delete",
+      "file-action-copy-path",
+    ])
       expect(row(id).disabled).toBe(false);
     expect(out).not.toContain("Rename or move");
     expect(out).toContain('data-root="memory"');
@@ -295,8 +302,8 @@ describe("the item and the host context", () => {
 
 describe("the path dialog's modes (D-43)", () => {
   const scope = ventas();
-  const rename: MemoryActionRequest = { kind: "rename", mode: "rename", scope, file: MEETING };
-  const move: MemoryActionRequest = { kind: "rename", mode: "move", scope, file: MEETING };
+  const rename: MemoryPathRequest = { kind: "rename", mode: "rename", scope, file: MEETING };
+  const move: MemoryPathRequest = { kind: "rename", mode: "move", scope, file: MEETING };
 
   it("pathDialogTitle names the file in rename and move; create titles as today", () => {
     expect(pathDialogTitle(rename)).toBe("Rename “2026-10-08.md”");
@@ -307,14 +314,14 @@ describe("the path dialog's modes (D-43)", () => {
 
   it("pathSelection: rename selects the stem, move the folder part, create the end", () => {
     const value = "meetings/2026-10-08.md";
-    const pick = (r: MemoryActionRequest, v = value) => {
+    const pick = (r: MemoryPathRequest, v = value) => {
       const [start, end] = pathSelection(v, r);
       return v.slice(start, end);
     };
     expect(pick(rename)).toBe("2026-10-08");
     expect(pick(move)).toBe("meetings/");
     // A root-level file in move mode: the caret at 0.
-    const rootLevel: MemoryActionRequest = { kind: "rename", mode: "move", scope, file: meta("notes.md") };
+    const rootLevel: MemoryPathRequest = { kind: "rename", mode: "move", scope, file: meta("notes.md") };
     expect(pathSelection("notes.md", rootLevel)).toEqual([0, 0]);
     expect(pick({ ...rename, file: meta("notes.md") }, "notes.md")).toBe("notes");
     expect(pathSelection("meetings/", { kind: "new-file", scope, folder: "meetings/" })).toEqual([9, 9]);
@@ -351,7 +358,9 @@ describe("MemoryRowMenu", () => {
       wrap(<MemoryRowMenu node={folder} scope={ventas(["read"])} compact={false} open onOpenChange={noop} />),
     ).toBe("");
     expect(
-      wrap(<MemoryRowMenu node={fileNode} scope={ventas(["read"])} compact={false} open onOpenChange={noop} />),
+      wrap(
+        <MemoryRowMenu node={fileNode} scope={ventas(["read"])} compact={false} open onOpenChange={noop} />,
+      ),
     ).toBe("");
   });
 
@@ -366,7 +375,8 @@ describe("MemoryRowMenu", () => {
     expect(ids()).toContain("file-action-rename");
     expect(ids()).toContain("file-action-move");
     expect(h.menus[0]?.open).toBe(true);
-    (h.menus[0]?.onOpenChange as (o: boolean) => void)(false);
+    const setOpen = h.menus[0]?.onOpenChange as ((o: boolean) => void) | undefined;
+    setOpen?.(false);
     expect(onOpenChange).toHaveBeenCalledWith(false);
     row("file-action-open").onSelect();
     expect(h.push).toHaveBeenCalledWith(`/memory/${SCOPE_ID}/meetings/2026-10-08.md`);
