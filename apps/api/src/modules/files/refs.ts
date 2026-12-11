@@ -158,7 +158,11 @@ export function createFileRefResolver(deps: FileRefResolverDeps): FileRefResolve
     return deps.storage;
   }
 
-  async function describeResolved(viewer: FileViewer, r: Resolved): Promise<FileDescription | null> {
+  async function describeResolved(
+    viewer: FileViewer,
+    r: Resolved,
+    opts: { version?: boolean } = {},
+  ): Promise<FileDescription | null> {
     switch (r.root) {
       case "attachment":
         return {
@@ -190,6 +194,19 @@ export function createFileRefResolver(deps: FileRefResolverDeps): FileRefResolve
           locator: { root: "memory", scopeId: r.scopeId, path: r.path },
         };
       case "sandbox": {
+        // No version wanted: a stat decides and names the file, and nothing is downloaded.
+        if (opts.version === false) {
+          const stat = await sandbox.personFiles?.stat(viewer, r.ref);
+          if (!stat) return null;
+          return {
+            root: "sandbox",
+            name: stat.name,
+            size: stat.size,
+            contentType: contentTypeOf(stat.name),
+            version: null,
+            agentId: r.ref.agentId,
+          };
+        }
         // The version is the sha256 of the bytes, so they are read (up to the sandbox download limit; a larger
         // file is described without a version and never fetched).
         const read = await sandbox.personFiles?.read(viewer, r.ref, {
@@ -210,9 +227,9 @@ export function createFileRefResolver(deps: FileRefResolverDeps): FileRefResolve
   }
 
   return {
-    async describe(viewer, ref) {
+    async describe(viewer, ref, opts) {
       const r = await resolve(viewer, ref);
-      return r ? describeResolved(viewer, r) : null;
+      return r ? describeResolved(viewer, r, opts) : null;
     },
 
     async readBytes(viewer, ref, opts) {

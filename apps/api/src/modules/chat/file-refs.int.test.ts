@@ -6,6 +6,7 @@ import type { TestClient } from "../../testing";
 import { codeOf, type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
 import { startTestStorage, TEST_BUCKET, type TestStorage, uploadAttachment } from "../../testing-storage";
 import { s3Client } from "../artifact";
+import { messageFileRefsFor } from "./file-refs";
 
 /**
  * 07.25-29 (AGS3-06, AGS3-08; D-19, D-20, D-30, D-44): asking an agent about a file. A question carries one file
@@ -144,6 +145,28 @@ async function channel(name: string, members: TestClient[]): Promise<string> {
   const id = (await ok(s.victor.request("POST", "/api/v1/channels", { name }) as Promise<Res>)).id as string;
   for (const m of members) await ok(m.request("POST", `/api/v1/channels/${id}/join`) as Promise<Res>);
   return id;
+}
+
+/** `who`'s view of `messageId` in the first page of `conversationId`. */
+async function listed(who: TestClient, conversationId: string, messageId: string): Promise<Json> {
+  const page = await ok(
+    who.request("GET", `/api/v1/conversations/${conversationId}/messages?limit=100`) as Promise<Res>,
+  );
+  const m = (page.messages as Json[]).find((x) => x.id === messageId);
+  if (!m) throw new Error(`message ${messageId} not on the page`);
+  return m;
+}
+
+/** The `message.created` payload of `messageId` on its conversation's stream (superuser read). */
+async function createdFrame(conversationId: string, messageId: string): Promise<Json> {
+  const rows = (
+    await s.su.query(
+      "select payload from app.stream_events where stream_id = $1 and type = 'message.created' and payload->'message'->>'id' = $2",
+      [`conv:${conversationId}`, messageId],
+    )
+  ).rows as { payload: Json }[];
+  expect(rows).toHaveLength(1);
+  return rows[0]!.payload;
 }
 
 beforeAll(async () => {
@@ -482,5 +505,116 @@ describe("Ask in an existing conversation: the other roots and the refusals (07.
       expect(res.status).toBe(404);
       expect(codeOf(res)).toBe("file_not_found");
     }
+  });
+});
+
+describe("Each viewer's own view of the reference (07.25-29)", () => {
+  it("Sam sees his Saved file while it exists, then the copy; the POST answer and the thread read carry his view; the realtime frame carries none", async () => {
+    const { attachmentId: original } = await sendFile(s.sam, novaDm, "brief.pdf");
+    const savedFileId = await saveFile(s.sam, original);
+    const posted = await ok(ask(s.sam, novaDm, "What is the brief about?", { root: "saved", savedFileId }));
+    const copyId = (posted.attachments as Json[])[0]!.id as string;
+    const savedView = {
+      readable: true,
+      root: "saved",
+      name: "brief.pdf",
+      ref: { root: "saved", savedFileId },
+      agentId: null,
+    };
+    expect(posted.fileRef).toEqual(savedView);
+    expect((await listed(s.sam, novaDm, posted.id as string)).fileRef).toEqual(savedView);
+    const thread = await ok(s.sam.request("GET", `/api/v1/messages/${posted.id}/thread`) as Promise<Res>);
+    expect(thread.root.fileRef).toEqual(savedView);
+    // Realtime frames are the same for every reader: never a per-viewer reference.
+    expect((await createdFrame(novaDm, posted.id as string)).message).not.toHaveProperty("fileRef");
+
+    // Sam deletes the Saved file: the view falls back to the copy the question carries.
+    await s.su.query("delete from app.saved_files where id = $1", [savedFileId]);
+    expect((await listed(s.sam, novaDm, posted.id as string)).fileRef).toEqual({
+      readable: true,
+      root: "attachment",
+      name: "brief.pdf",
+      ref: { root: "attachment", attachmentId: copyId },
+      agentId: null,
+    });
+    // A message without a reference carries none.
+    const plain = await ok(
+      s.sam.request("POST", `/api/v1/conversations/${novaDm}/messages`, { body: "thanks" }) as Promise<Res>,
+    );
+    expect(plain).not.toHaveProperty("fileRef");
+    expect(await listed(s.sam, novaDm, plain.id as string)).not.toHaveProperty("fileRef");
+  });
+
+  it("in a channel: the sandbox's configurer and the memory file's owner read their reference; Ana reads the messages but only { readable: false }", async () => {
+    const room = await channel("room", [s.sam, s.alex]);
+    await ok(
+      s.victor.request("POST", `/api/v1/channels/${room}/members`, {
+        kind: "agent",
+        id: s.scoutId,
+      }) as Promise<Res>,
+    );
+    await seed(s.scoutId, "out/plan.md", "# Plan\n");
+    const sandboxQ = await ok(
+      ask(s.victor, room, "@scout is this plan done?", {
+        root: "sandbox",
+        agentId: s.scoutId,
+        path: "out/plan.md",
+      }),
+    );
+    const sandboxView = {
+      readable: true,
+      root: "sandbox",
+      name: "plan.md",
+      ref: { root: "sandbox", agentId: s.scoutId, path: "out/plan.md" },
+      agentId: s.scoutId,
+    };
+    expect(sandboxQ.fileRef).toEqual(sandboxView);
+    expect((await listed(s.victor, room, sandboxQ.id as string)).fileRef).toEqual(sandboxView);
+    expect((await listed(s.alex, room, sandboxQ.id as string)).fileRef).toEqual({ readable: false });
+    expect((await listed(s.sam, room, sandboxQ.id as string)).fileRef).toEqual({ readable: false });
+
+    const { fileId } = await memo(s.sam, nova, "notes/room.md", "# For the room\n");
+    const memoryQ = await ok(ask(s.sam, room, "@scout can you check my note?", { root: "memory", fileId }));
+    expect((await listed(s.sam, room, memoryQ.id as string)).fileRef).toEqual({
+      readable: true,
+      root: "memory",
+      name: "room.md",
+      ref: { root: "memory", fileId },
+      agentId: null,
+    });
+    expect((await listed(s.alex, room, memoryQ.id as string)).fileRef).toEqual({ readable: false });
+
+    // The thread read gives each viewer the same view as the list.
+    const anaThread = await ok(
+      s.alex.request("GET", `/api/v1/messages/${memoryQ.id}/thread`) as Promise<Res>,
+    );
+    expect(anaThread.root.fileRef).toEqual({ readable: false });
+    expect((await createdFrame(room, memoryQ.id as string)).message).not.toHaveProperty("fileRef");
+  });
+
+  it("cross-tenant: Eve cannot list the conversation, and messageFileRefsFor in her tenant finds nothing", async () => {
+    const { attachmentId: original } = await sendFile(s.sam, novaDm, "acme-brief.pdf");
+    const savedFileId = await saveFile(s.sam, original);
+    const posted = await ok(ask(s.sam, novaDm, "And this one?", { root: "saved", savedFileId }));
+
+    const res = (await s.eve.request("GET", `/api/v1/conversations/${novaDm}/messages`)) as Res;
+    expect(res.status).toBe(404);
+
+    const core = s.stack.built.core;
+    for (const viewer of [
+      { organizationId: s.orgB, userId: s.eveId },
+      { organizationId: s.orgB, userId: s.samId },
+    ]) {
+      const views = await core.db.withTenant(viewer, (tx) =>
+        messageFileRefsFor(tx, core.fileRefs!, viewer, [posted.id as string]),
+      );
+      expect(views.size).toBe(0);
+    }
+    // In Sam's own tenant the same call answers his view (the empty map above is the tenant, not the fixture).
+    const sam = { organizationId: s.orgA, userId: s.samId };
+    const mine = await core.db.withTenant(sam, (tx) =>
+      messageFileRefsFor(tx, core.fileRefs!, sam, [posted.id as string]),
+    );
+    expect(mine.get(posted.id as string)).toMatchObject({ readable: true, root: "saved" });
   });
 });

@@ -1,9 +1,16 @@
-import { type AboutFile, FILE_SENTENCES, type FileRef, isFlatKind } from "@ocw/contracts";
-import { messageFileRefs, messages, type TenantDb, type Tx } from "@ocw/db";
-import { eq } from "drizzle-orm";
+import {
+  type AboutFile,
+  FILE_SENTENCES,
+  type FileRef,
+  isFlatKind,
+  type Message,
+  type MessageFileRefView,
+} from "@ocw/contracts";
+import { messageFileRefs, messages, type TenantDb, type Tx, tenantOf } from "@ocw/db";
+import { eq, inArray } from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError, notFound } from "../../lib/errors";
-import type { FileCopySource, FileDescription, FileViewer } from "../../lib/file-refs";
+import type { FileCopySource, FileDescription, FileRefResolver, FileViewer } from "../../lib/file-refs";
 import { createCopiedAttachment, type ObjectStorage } from "../artifact";
 import type { ConversationRow } from "./service";
 
@@ -57,11 +64,17 @@ export interface PreparedFileRef {
   question: QuestionFile;
 }
 
-/** Display names are untrusted text, at most 255 characters wherever they are stored or sent. */
+/**
+ * Display names are untrusted text, at most 255 UTF-16 units wherever they are stored or sent (the contracts count
+ * units, the database characters), cut between characters, never inside one.
+ */
 const NAME_MAX = 255;
 function displayName(name: string): string {
-  const chars = Array.from(name.trim());
-  const cut = chars.slice(0, NAME_MAX).join("");
+  let cut = "";
+  for (const ch of name.trim()) {
+    if (cut.length + ch.length > NAME_MAX) break;
+    cut += ch;
+  }
   return cut.length > 0 ? cut : "file";
 }
 
@@ -229,4 +242,88 @@ export async function dropCopiedObjects(
       "could not remove the copy of a question that was not posted",
     );
   }
+}
+
+type FileRefRecord = typeof messageFileRefs.$inferSelect;
+
+/**
+ * What a stored reference may be opened as, in order: a Saved file, then the copy its question carries (a viewer who is
+ * not the Saved file's owner, or after it was deleted, still opens the message's attachment); any other root as it is.
+ * An inconsistent row (the locator check forbids it) opens as nothing.
+ */
+function openableRefs(row: FileRefRecord): FileRef[] {
+  switch (row.root) {
+    case "saved":
+      return row.savedFileId && row.attachmentId
+        ? [
+            { root: "saved", savedFileId: row.savedFileId },
+            { root: "attachment", attachmentId: row.attachmentId },
+          ]
+        : [];
+    case "attachment":
+      return row.attachmentId ? [{ root: "attachment", attachmentId: row.attachmentId }] : [];
+    case "sandbox":
+      return row.agentId && row.path ? [{ root: "sandbox", agentId: row.agentId, path: row.path }] : [];
+    case "memory":
+      return row.memoryFileId ? [{ root: "memory", fileId: row.memoryFileId }] : [];
+  }
+}
+
+/**
+ * Each question's reference among `messageIds` as `viewer` sees it (D-02, D-20): the first openable ref the owning
+ * module lets them read gives `{ readable: true, root, name, ref, agentId }` (`agentId` is the sandbox's bot, whose
+ * Files view opens it), otherwise `{ readable: false }` with nothing else, so a name never reaches someone who may not
+ * open the file. Rows are read in the caller's tenant transaction (RLS: another tenant's ids find nothing); each
+ * decision runs through `core.fileRefs` in its own short transaction, at most two per question (only questions carry
+ * one), and never downloads a sandbox file (`{ version: false }`).
+ */
+export async function messageFileRefsFor(
+  tx: Tx,
+  refs: FileRefResolver,
+  viewer: FileViewer,
+  messageIds: readonly string[],
+): Promise<Map<string, MessageFileRefView>> {
+  const views = new Map<string, MessageFileRefView>();
+  const ids = [...new Set(messageIds)];
+  if (ids.length === 0) return views;
+  const rows = await tx.select().from(messageFileRefs).where(inArray(messageFileRefs.messageId, ids));
+  for (const row of rows) {
+    let view: MessageFileRefView = { readable: false };
+    for (const ref of openableRefs(row)) {
+      const d = await refs.describe(viewer, ref, { version: false });
+      if (!d) continue;
+      view = {
+        readable: true,
+        root: ref.root,
+        name: displayName(d.name),
+        ref,
+        agentId: ref.root === "sandbox" ? ref.agentId : null,
+      };
+      break;
+    }
+    views.set(row.messageId, view);
+  }
+  return views;
+}
+
+/**
+ * Adds `viewerId`'s own `fileRef` to the live messages of `list` that carry a question's reference (REST snapshots
+ * only, next to `withOrigin`; realtime frames never carry it). Messages without one, and tombstones, are unchanged.
+ */
+export async function withFileRefs(
+  tx: Tx,
+  core: Core,
+  viewerId: string,
+  list: Message[],
+): Promise<Message[]> {
+  const refs = core.fileRefs;
+  const live = list.filter((m) => !m.deletedAt).map((m) => m.id);
+  if (!refs || live.length === 0) return list;
+  const viewer = { organizationId: tenantOf(tx).organizationId, userId: viewerId };
+  const views = await messageFileRefsFor(tx, refs, viewer, live);
+  if (views.size === 0) return list;
+  return list.map((m) => {
+    const fileRef = m.deletedAt ? undefined : views.get(m.id);
+    return fileRef ? { ...m, fileRef } : m;
+  });
 }

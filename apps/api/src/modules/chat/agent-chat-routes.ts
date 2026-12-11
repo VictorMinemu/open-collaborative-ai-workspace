@@ -46,11 +46,14 @@ export type PostHumanMessageIn = (
 /**
  * Phase 07.25-29 (D-30): how a route posts a question that may carry a file (chat/index.ts). `questionFile` decides the
  * post's `fileRef` as the poster before any transaction (`resolveQuestionFile`; 404 `file_not_found`), and
- * `withQuestionFile` runs the post and removes the copy's objects when it fails.
+ * `withQuestionFile` runs the post and removes the copy's objects when it fails, and `posterView` answers the poster's
+ * own view of the reference.
  */
 export interface QuestionFilePosting {
   questionFile(req: FastifyRequest, ref: FileRef | undefined): Promise<ResolvedFileRef | undefined>;
   withQuestionFile<T>(file: ResolvedFileRef | undefined, post: () => Promise<T>): Promise<T>;
+  /** The poster's own view of the reference on the message they posted, read after the commit. */
+  posterView(req: FastifyRequest, file: ResolvedFileRef | undefined, message: Message): Promise<Message>;
 }
 
 const AGENT_NOT_FOUND = "Agent not found";
@@ -134,7 +137,7 @@ export function registerAgentChatRoutes(
     async (req) => {
       // 07.25-29 (D-30): a question about a file decides the file before anything is written.
       const file = await questions.questionFile(req, req.body.fileRef);
-      return questions.withQuestionFile(file, () =>
+      const created = await questions.withQuestionFile(file, () =>
         core.db.withTenant(tenant(req), async (tx) => {
           const me = authOf(req).userId;
           const bot = await ownPersonalAgent(req, tx, perms, req.params.id);
@@ -163,6 +166,7 @@ export function registerAgentChatRoutes(
           };
         }),
       );
+      return { ...created, message: await questions.posterView(req, file, created.message) };
     },
   );
 

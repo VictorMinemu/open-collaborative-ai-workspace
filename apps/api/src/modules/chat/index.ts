@@ -76,6 +76,7 @@ import {
   prepareFileRef,
   type ResolvedFileRef,
   resolveQuestionFile,
+  withFileRefs,
 } from "./file-refs";
 import { claimMentionAll, isOwnRetry } from "./mention-all";
 import { resolveMentions, unitMentionGate } from "./mentions";
@@ -814,7 +815,7 @@ export function createChatModule(core: Core): ApiModule {
 
   /**
    * Runs a post that may carry a question's file: the copy's objects are removed when the transaction fails (its row
-   * rolled back with it), and the answer is the poster's own view of the reference, read after the commit.
+   * rolled back with it).
    */
   async function withQuestionFile<T>(file: ResolvedFileRef | undefined, post: () => Promise<T>): Promise<T> {
     try {
@@ -823,6 +824,18 @@ export function createChatModule(core: Core): ApiModule {
       await dropCopiedObjects(core, storage, file);
       throw err;
     }
+  }
+
+  /**
+   * The poster's own view of the message they just posted with a file (07.25-29, D-20), read after the commit (the
+   * resolver decides in its own transactions); a post without one is answered as it is.
+   */
+  async function posterView(req: FastifyRequest, file: ResolvedFileRef | undefined, message: Message) {
+    if (!file) return message;
+    const [mine] = await core.db.withTenant(tenant(req), (tx) =>
+      withFileRefs(tx, core, authOf(req).userId, [message]),
+    );
+    return mine ?? message;
   }
 
   /**
@@ -1392,20 +1405,22 @@ export function createChatModule(core: Core): ApiModule {
               if (!anchor || anchor.conversationId !== conv.id) throw notFound("Message not found");
               const page = await listMessagesAround(tx, conv.id, dir, anchor, q.limit, me);
               // 07.23-20 (D-07, R8): origin names for this viewer, REST only.
-              const named = await withOrigin(tx, core, me, page.messages);
+              const named = await withFileRefs(tx, core, me, await withOrigin(tx, core, me, page.messages));
               return { ...page, messages: named, threadRootId: target.threadId ? anchor.id : null, lastSeq };
             }
             if (q.after !== undefined) {
               const page = await listMessagesAfter(tx, conv.id, dir, q.after, q.limit, me);
               return {
                 ...page,
-                messages: await withOrigin(tx, core, me, page.messages),
+                messages: await withFileRefs(tx, core, me, await withOrigin(tx, core, me, page.messages)),
                 nextBefore: null,
                 lastSeq,
               };
             }
             const page = await listMessages(tx, conv.id, dir, q, me);
-            return { ...page, messages: await withOrigin(tx, core, me, page.messages), lastSeq };
+            // 07.25-29 (D-20): each question's file as this viewer may open it, REST only.
+            const messages = await withFileRefs(tx, core, me, await withOrigin(tx, core, me, page.messages));
+            return { ...page, messages, lastSeq };
           }),
       );
 
@@ -1419,7 +1434,7 @@ export function createChatModule(core: Core): ApiModule {
         async (req) => {
           // 07.25-29 (D-30): the question's file is decided before anything is written.
           const file = await questionFile(req, req.body.fileRef);
-          return withQuestionFile(file, () =>
+          const message = await withQuestionFile(file, () =>
             core.db.withTenant(tenant(req), async (tx) => {
               const { conv, facts } = await readableChannel(
                 req,
@@ -1430,6 +1445,7 @@ export function createChatModule(core: Core): ApiModule {
               return postHumanMessageIn(req, tx, conv, facts, req.body, file);
             }),
           );
+          return posterView(req, file, message);
         },
       );
 
@@ -1598,15 +1614,23 @@ export function createChatModule(core: Core): ApiModule {
               everyone.set(`${a.kind}:${a.id}`, a);
             }
             const me = authOf(req).userId;
-            // 07.23-20 (D-07, R8): origin names for this viewer, REST only.
-            const [root, ...replies] = await withOrigin(
+            // 07.23-20 (D-07, R8): origin names for this viewer, REST only; 07.25-29 (D-20): each question's file.
+            const [root, ...replies] = await withFileRefs(
               tx,
               core,
               me,
-              await hydrateViewer(
+              await withOrigin(
                 tx,
-                [toMessage(thread.root, dir, participants), ...thread.replies.map((r) => toMessage(r, dir))],
+                core,
                 me,
+                await hydrateViewer(
+                  tx,
+                  [
+                    toMessage(thread.root, dir, participants),
+                    ...thread.replies.map((r) => toMessage(r, dir)),
+                  ],
+                  me,
+                ),
               ),
             );
             return {
@@ -1639,7 +1663,7 @@ export function createChatModule(core: Core): ApiModule {
         ...routeCtx,
         postHumanMessageIn,
         moveReadCursor,
-        questions: { questionFile, withQuestionFile },
+        questions: { questionFile, withQuestionFile, posterView },
       });
       // ---------------------------------------------------------------- origin chip names (07.23-20, R8)
       registerOriginRoutes(app, { core, access });

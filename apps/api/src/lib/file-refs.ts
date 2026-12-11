@@ -28,7 +28,7 @@ export interface FileDescription {
   /**
    * What changes when the content changes, as a string: the memory revision number, the Saved row's version, the
    * attachment's sha256 (it never changes) or the sandbox file's sha256. Null only for a sandbox file larger than the
-   * sandbox download limit, whose bytes are never fetched to hash them.
+   * sandbox download limit, whose bytes are never fetched to hash them, or one described with `{ version: false }`.
    */
   version: string | null;
   /** The bot whose sandbox holds the file (`sandbox` root); null for the other roots. */
@@ -60,8 +60,12 @@ export interface FileCopySource {
 }
 
 export interface FileRefResolver {
-  /** The file's facts as `viewer`, or null when it is missing or unreadable (the same null). */
-  describe(viewer: FileViewer, ref: FileRef): Promise<FileDescription | null>;
+  /**
+   * The file's facts as `viewer`, or null when it is missing or unreadable (the same null). `{ version: false }`: the
+   * caller needs no version (07.25-29: a message list deciding who may open a question's file), so a sandbox file is
+   * only stat'ed, never downloaded to hash it, and is described with `version: null`.
+   */
+  describe(viewer: FileViewer, ref: FileRef, opts?: { version?: boolean }): Promise<FileDescription | null>;
   /**
    * The file's bytes as `viewer`: `"too_large"` when it is larger than `maxBytes` (checked before reading, and again
    * on the bytes read), null exactly where `describe` is null.
