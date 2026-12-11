@@ -66,11 +66,11 @@ export interface CreateAgentChatInput {
   emoji: AgentChatEmojiKey;
   /** How the chat starts (`dm` is reserved for the agent's DM, whose row `ensureDm` writes). */
   originKind: Exclude<AgentChatOriginKind, "dm">;
-  /** The opening turn's event id (`chat_open`) or the automation id (`automation`). */
+  /** The opening turn's event id (`chat_open`), the automation id (`automation`) or the import id (`import`, required). */
   originRef?: string | null;
   /** D-03: a bot-opened chat's idempotency key; the same key for the same agent returns the same chat. */
   openKey?: string | null;
-  /** D-14: the opening turn had read outside content. */
+  /** D-14: the opening turn had read outside content. An `import` chat is tainted whatever this says (07.26 D-52). */
   tainted?: boolean;
 }
 
@@ -94,6 +94,9 @@ export async function createAgentChat(
   if (ctx.userId && ctx.userId !== input.ownerUserId) {
     throw new Error("an agent chat is created by its owner or a user-less transaction");
   }
+  // 07.26 (D-52): an import's chat names its import and is always tainted (its turns read outside content).
+  const importChat = input.originKind === "import";
+  if (importChat && !input.originRef) throw new Error("an import chat needs its import as originRef");
   const [agent] = await tx
     .select({ scope: agents.scope, ownerUserId: agents.ownerUserId, deletedAt: agents.deletedAt })
     .from(agents)
@@ -141,7 +144,7 @@ export async function createAgentChat(
     originKind: input.originKind,
     originRef: input.originRef ?? null,
     openKey,
-    tainted: input.tainted === true,
+    tainted: importChat || input.tainted === true,
   });
   // The owner first (the DM shape: the human `owner`, the bot a plain member).
   await tx.insert(conversationMembers).values([
