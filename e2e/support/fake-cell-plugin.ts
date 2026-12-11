@@ -25,14 +25,30 @@ import {
   TASK_TOOL_NAMES,
   type TaskToolName,
   type TurnAttachment,
+  type TurnImportReview,
+  type TurnMemoryFile,
+  type TurnOnboardingBlock,
+  type TurnSkillSummary,
   WORK_SESSION_TOOL_NAMES,
 } from "../../packages/contracts/src/bot-capabilities";
 import { BrowserRefusal } from "../../packages/contracts/src/browser";
+import {
+  AgentChannelConnectorFind,
+  AgentChannelConnectorFindResponse,
+  CONNECTOR_FIND_SENTENCES,
+  ConnectorFindModelItem,
+  type ConnectorFindModelResult,
+} from "../../packages/contracts/src/connectors";
 import {
   AgentChannelFileSend,
   AgentChannelFileSendResponse,
   FILE_SEND_SENTENCES,
 } from "../../packages/contracts/src/files";
+import {
+  AgentChannelProfilePropose,
+  AgentChannelProfileProposeResponse,
+  PROFILE_SENTENCES,
+} from "../../packages/contracts/src/memory";
 import {
   AgentChannelNotice,
   AgentChannelNoticeResponse,
@@ -44,6 +60,11 @@ import {
   ASK_SENTENCES,
 } from "../../packages/contracts/src/questions";
 import { SandboxRefusal } from "../../packages/contracts/src/sandbox";
+import {
+  AgentChannelSkillRead,
+  AgentChannelSkillReadResponse,
+  SKILL_SENTENCES,
+} from "../../packages/contracts/src/skills";
 
 /**
  * Fake OpenClaw cell plugin — a test double that speaks the Agent Channel API v1 exactly like
@@ -107,6 +128,18 @@ import { SandboxRefusal } from "../../packages/contracts/src/sandbox";
  * and reads `Sent <name>.` (the name the API stored), the contracts' `FILE_SEND_SENTENCES` for an in-band refusal, else
  * `refused (<code>)`; a name the contracts refuse (`a/b.md`) is `refused (bad_args)` and nothing is sent. Log:
  * `fileSendRequests`. `[[call ocw_sandbox_share …]]` keeps its own route (`/sandbox/share`).
+ *
+ * Bootstrap and connect (07.26-17, D-03, D-08, D-22, D-25, D-26, D-36): `[[call ocw_profile_propose {"agentName":"…",
+ * "sections":{…}}]]`, `[[call ocw_skill_read {"name":"about-ocw","file":"SKILL.md"}]]` and `[[call ocw_connector_find
+ * {"query":"Holded"}]]` post exactly the plugin's body (the tool's own keys, any other key of the model dropped, plus the
+ * turn ids each strict body takes: `eventId` for the profile and the skill, `eventId` and `agentId` for the find) to
+ * `POST /agent-channel/v1/profile/propose`, `/skills/read` and `/connectors/find`, so the real API decides. They read
+ * `Proposed profile.`, `Read <name>/<file>.` and `Found: catalog [names] · directory [names] · registry <state> [names] ·
+ * keys [labels]`, the contracts' sentence for an in-band refusal, else `refused (<code>)`. Logs: `profileRequests`,
+ * `skillRequests`, `connectorFindRequests` (the find answer exactly as received, never filtered: D-26's proof surface).
+ * `onboardingAnswer` is the interview persona hook (it runs only on turns carrying `turn.onboarding`; e2e/support/
+ * onboarding.ts's `answerInterview` builds one), and `turnContextSuffix` also prints the 07.26 turn blocks, each only
+ * when present.
  */
 
 export interface FakeCellEvent {
@@ -168,6 +201,17 @@ export interface MentionPayload {
   turn?: {
     tools: string[];
     memory?: Array<{ id: string; text: string; createdAt: string }>;
+    /**
+     * 07.2 memory files injected in the turn (at most three since 07.26, D-53); 07.26 (D-08) marks the owner's confirmed
+     * `PROFILE.md` with `role: "profile"`, listed first.
+     */
+    memoryFiles?: TurnMemoryFile[];
+    /** 07.26 (D-03, D-04): present only on the owner's interview turns: the `onboarding` skill and the person context. */
+    onboarding?: TurnOnboardingBlock;
+    /** 07.26 (D-22): the listed system skills (name and description) `ocw_skill_read` may read. */
+    skills?: TurnSkillSummary[];
+    /** 07.26 (D-18): present only on the import turn: the import, its source label and the files it wrote. */
+    importReview?: TurnImportReview;
     now?: { iso: string; timeZone: string; local: string } | null;
     /**
      * Tools withheld from this turn and why (06-10). `member_account` (07.4 D-03) names the connector or key whose
@@ -501,6 +545,12 @@ export interface FakeCellOptions {
     event: TaskEventPayload,
     ctx: TaskTurnContext,
   ) => SimulatedCall[] | Promise<SimulatedCall[]>;
+  /**
+   * 07.26-17 (D-03, the interview persona): the calls the persona makes on a mention-like turn that carries
+   * `turn.onboarding` (the interview start and each later interview turn), after the message's directives and
+   * `toolCallsFor`. Never called on any other turn. e2e/support/onboarding.ts's `answerInterview` builds one from steps.
+   */
+  onboardingAnswer?: (m: MentionPayload) => SimulatedCall[];
 }
 
 /** 07.7: the consult tool (self-validated by `POST /consultations`, never `/tool-calls`). */
@@ -529,27 +579,80 @@ const REMINDER_CREATE_KEYS: ReadonlySet<string> = new Set([
 ]);
 const REMINDER_CANCEL_KEYS: ReadonlySet<string> = new Set(["automationId"]);
 const FILE_SEND_KEYS: ReadonlySet<string> = new Set(["name", "content"]);
+/** 07.26-17: the keys the three 07.26 tools take from the model (the plugin's closed schemas). */
+const PROFILE_PROPOSE_KEYS: ReadonlySet<string> = new Set(["agentName", "sections"]);
+const SKILL_READ_KEYS: ReadonlySet<string> = new Set(["name", "file"]);
+const CONNECTOR_FIND_KEYS: ReadonlySet<string> = new Set(["query"]);
 
 /** A contracts schema, structurally (this file stays free of a direct `zod` dependency). */
 interface Parses<T> {
   safeParse(value: unknown): { success: true; data: T } | { success: false };
 }
 
-/** One 07.24 tool: its route, the model's keys, the body and answer schemas, the log, the line on success. */
+/**
+ * One turn-scoped tool (07.24 on): its route, the model's keys, the turn ids its body takes (07.26-17: the strict
+ * profile and skill bodies take `eventId` only), the body and answer schemas, the log, the line on success.
+ */
 interface TurnTool {
   path: string;
   keys: ReadonlySet<string>;
+  turnIds: ReadonlyArray<"eventId" | "agentId">;
   body: Parses<Record<string, unknown>>;
   answer: Parses<Loose>;
-  log: "askRequests" | "noticeRequests" | "reminderRequests" | "fileSendRequests";
+  log:
+    | "askRequests"
+    | "noticeRequests"
+    | "reminderRequests"
+    | "fileSendRequests"
+    | "profileRequests"
+    | "skillRequests"
+    | "connectorFindRequests";
   done: (answer: Loose, sent: Record<string, unknown>) => string;
   sentences: Readonly<Record<string, string>>;
 }
+
+const BOTH_TURN_IDS = ["eventId", "agentId"] as const;
+
+/** The fields the model reads of one find result (D-26), from the contracts' strict item. */
+const FIND_ITEM_KEYS: readonly string[] = Object.keys(ConnectorFindModelItem.shape);
+
+/**
+ * The `/connectors/find` answer the way the cell reads it (07.26-17): a refusal as the contracts' schema has it; a
+ * success when `ConnectorFindModelResult` parses `result` with each item cut to the model's fields (D-26), so the done
+ * line names only names, labels and the registry state. The log keeps the answer as received (`connectorFindRequests`):
+ * a spec proves there that the API sent nothing more.
+ */
+const CONNECTOR_FIND_ANSWER: Parses<Loose> = {
+  safeParse(value: unknown) {
+    const v = value as Loose | null;
+    if (v?.ok !== true || typeof v.result !== "object" || v.result === null) {
+      return AgentChannelConnectorFindResponse.safeParse(value);
+    }
+    const cut = (group: unknown) =>
+      Array.isArray(group)
+        ? group.map((item: Loose) => Object.fromEntries(FIND_ITEM_KEYS.map((k) => [k, item?.[k]])))
+        : group;
+    const r = v.result as Loose;
+    return AgentChannelConnectorFindResponse.safeParse({
+      ok: true,
+      result: {
+        ...r,
+        catalog: cut(r.catalog),
+        directory: cut(r.directory),
+        registry: cut(r.registry),
+        keys: cut(r.keys),
+      },
+    });
+  },
+};
+
+const findNames = (group: ConnectorFindModelResult["catalog"]) => `[${group.map((i) => i.name).join(", ")}]`;
 
 const TURN_TOOLS: Readonly<Record<string, TurnTool>> = {
   [BUILTIN_TOOLS.ask]: {
     path: "/questions",
     keys: ASK_KEYS,
+    turnIds: BOTH_TURN_IDS,
     body: AgentChannelAsk,
     answer: AgentChannelAskResponse,
     log: "askRequests",
@@ -559,6 +662,7 @@ const TURN_TOOLS: Readonly<Record<string, TurnTool>> = {
   [BUILTIN_TOOLS.notice]: {
     path: "/notices",
     keys: NOTICE_KEYS,
+    turnIds: BOTH_TURN_IDS,
     body: AgentChannelNotice,
     answer: AgentChannelNoticeResponse,
     log: "noticeRequests",
@@ -569,6 +673,7 @@ const TURN_TOOLS: Readonly<Record<string, TurnTool>> = {
   [BUILTIN_TOOLS.reminderCreate]: {
     path: "/reminders",
     keys: REMINDER_CREATE_KEYS,
+    turnIds: BOTH_TURN_IDS,
     body: AgentChannelReminderCreate,
     answer: AgentChannelReminderCreateResponse,
     log: "reminderRequests",
@@ -578,6 +683,7 @@ const TURN_TOOLS: Readonly<Record<string, TurnTool>> = {
   [BUILTIN_TOOLS.reminderList]: {
     path: "/reminders/list",
     keys: new Set(),
+    turnIds: BOTH_TURN_IDS,
     body: AgentChannelReminderList,
     answer: AgentChannelReminderListResponse,
     log: "reminderRequests",
@@ -587,6 +693,7 @@ const TURN_TOOLS: Readonly<Record<string, TurnTool>> = {
   [BUILTIN_TOOLS.reminderCancel]: {
     path: "/reminders/cancel",
     keys: REMINDER_CANCEL_KEYS,
+    turnIds: BOTH_TURN_IDS,
     body: AgentChannelReminderCancel,
     answer: AgentChannelReminderCancelResponse,
     log: "reminderRequests",
@@ -596,11 +703,51 @@ const TURN_TOOLS: Readonly<Record<string, TurnTool>> = {
   [BUILTIN_TOOLS.fileSend]: {
     path: "/files/send",
     keys: FILE_SEND_KEYS,
+    turnIds: BOTH_TURN_IDS,
     body: AgentChannelFileSend,
     answer: AgentChannelFileSendResponse,
     log: "fileSendRequests",
     done: (a) => `Sent ${String(a.name)}.`,
     sentences: FILE_SEND_SENTENCES,
+  },
+  // 07.26-17 (D-06): the owner's profile proposal; the strict body takes the turn's `eventId` only (plan 01).
+  [BUILTIN_TOOLS.profilePropose]: {
+    path: "/profile/propose",
+    keys: PROFILE_PROPOSE_KEYS,
+    turnIds: ["eventId"],
+    body: AgentChannelProfilePropose,
+    answer: AgentChannelProfileProposeResponse,
+    log: "profileRequests",
+    done: () => "Proposed profile.",
+    sentences: PROFILE_SENTENCES,
+  },
+  // 07.26-17 (D-22): a listed system skill's file; the strict body takes the turn's `eventId` only (plan 02).
+  [BUILTIN_TOOLS.skillRead]: {
+    path: "/skills/read",
+    keys: SKILL_READ_KEYS,
+    turnIds: ["eventId"],
+    body: AgentChannelSkillRead,
+    answer: AgentChannelSkillReadResponse,
+    log: "skillRequests",
+    done: (a) => `Read ${String(a.name)}/${String(a.file)}.`,
+    sentences: SKILL_SENTENCES,
+  },
+  // 07.26-17 (D-25, D-26): the connector search; the body takes `eventId` and `agentId` (plans 03 and 14).
+  [BUILTIN_TOOLS.connectorFind]: {
+    path: "/connectors/find",
+    keys: CONNECTOR_FIND_KEYS,
+    turnIds: BOTH_TURN_IDS,
+    body: AgentChannelConnectorFind,
+    answer: CONNECTOR_FIND_ANSWER,
+    log: "connectorFindRequests",
+    done: (a) => {
+      const r = a.result as ConnectorFindModelResult;
+      return (
+        `Found: catalog ${findNames(r.catalog)} · directory ${findNames(r.directory)} · ` +
+        `registry ${r.registryState} ${findNames(r.registry)} · keys ${findNames(r.keys)}`
+      );
+    },
+    sentences: CONNECTOR_FIND_SENTENCES,
   },
 };
 
@@ -663,9 +810,24 @@ export function turnToolsSuffix(m: MentionPayload): string {
 /**
  * Appended after the turn tools on every simulated reply: ` [memory: <turn.memory.length>] [now: <zone> | none]`.
  * Lets a browser spec see the bot's notes about the asker (D-10) and the asker's time zone (D-12) per turn.
+ *
+ * 07.26-17: then, each only when the turn carries it (so every earlier expected reply is unchanged), ` [onboarding:
+ * <skill name>@<first 8 of its version>]` and ` [person_context: yes]` (D-03, D-04), ` [skills: <names>]` (D-22),
+ * ` [import_review: <n> files]` (D-18) and ` [memory files: <path>(<role>),…]` (D-08: `PROFILE.md(profile)` first).
  */
 export function turnContextSuffix(m: MentionPayload): string {
-  return ` [memory: ${m.turn?.memory?.length ?? 0}] [now: ${m.turn?.now?.timeZone ?? "none"}]`;
+  const t = m.turn;
+  let out = ` [memory: ${t?.memory?.length ?? 0}] [now: ${t?.now?.timeZone ?? "none"}]`;
+  if (t?.onboarding) {
+    out += ` [onboarding: ${t.onboarding.skill.name}@${t.onboarding.skill.version.slice(0, 8)}]`;
+    if (t.onboarding.personContext) out += " [person_context: yes]";
+  }
+  if (t?.skills && t.skills.length > 0) out += ` [skills: ${t.skills.map((s) => s.name).join(",")}]`;
+  if (t?.importReview) out += ` [import_review: ${t.importReview.files.length} files]`;
+  if (t?.memoryFiles && t.memoryFiles.length > 0) {
+    out += ` [memory files: ${t.memoryFiles.map((f) => (f.role ? `${f.path}(${f.role})` : f.path)).join(",")}]`;
+  }
+  return out;
 }
 
 /**
@@ -1236,6 +1398,8 @@ export class FakeCellPlugin {
       const calls = [
         ...(directives ? parseCallDirectives(m.message.text) : []),
         ...(this.opts.toolCallsFor?.(m) ?? []),
+        // 07.26-17 (D-03): the interview persona answers only the turns that carry the interview block.
+        ...(m.turn?.onboarding ? (this.opts.onboardingAnswer?.(m) ?? []) : []),
       ];
       const body =
         calls.length > 0
@@ -1599,7 +1763,8 @@ export class FakeCellPlugin {
    * `ocw_task_start|continue|finish` call `/agent-channel/v1/tasks/<verb>` (`taskCall`, 07.17.1.1.2-13); `ocw_hr_*`
    * call `/agent-channel/v1/hr/<verb>` and relay the API's text (`hrCall`, 07.19-10); `ocw_ask`, `ocw_notice` and
    * `ocw_reminder_create|list|cancel` call `/agent-channel/v1/questions`, `/notices` and `/reminders[/list|/cancel]`
-   * (`turnToolCall`, 07.24-12); any other
+   * (`turnToolCall`, 07.24-12), as do `ocw_file_send` (`/files/send`) and, since 07.26-17, `ocw_profile_propose`,
+   * `ocw_skill_read` and `ocw_connector_find` (`/profile/propose`, `/skills/read`, `/connectors/find`); any other
    * tool asks `/agent-channel/v1/tool-calls` (with the call's `arguments` only when
    * its delivered flags carry `approval`, 07.5 D-01) and, when allowed, reports a result. Before any of that, a
    * `{{attachment:N}}` argument becomes the turn's N-th file id (`withAttachmentIds`; outside the list the call is not
@@ -2273,18 +2438,28 @@ export class FakeCellPlugin {
   readonly reminderRequests: TurnToolRequest[] = [];
   /** Every `POST /files/send` this cell made (07.25-19, `ocw_file_send`). */
   readonly fileSendRequests: TurnToolRequest[] = [];
+  /** Every `POST /profile/propose` this cell made (07.26-17, `ocw_profile_propose`). */
+  readonly profileRequests: TurnToolRequest[] = [];
+  /** Every `POST /skills/read` this cell made (07.26-17, `ocw_skill_read`). */
+  readonly skillRequests: TurnToolRequest[] = [];
+  /** Every `POST /connectors/find` this cell made (07.26-17, `ocw_connector_find`), its answer exactly as received. */
+  readonly connectorFindRequests: TurnToolRequest[] = [];
 
   /**
    * `ocw_ask`, `ocw_notice` and `ocw_reminder_create|list|cancel` the way apps/openclaw-channel sends them (07.24-12,
-   * D-10, D-19): the tool's own keys from the model (any other key is dropped: never a person or a conversation, the API
-   * takes them from the stored turn) plus the turn's `eventId` and `agentId`, parsed by the contracts' body schema (a
+   * D-10, D-19), and since 07.26-17 `ocw_file_send`, `ocw_profile_propose`, `ocw_skill_read` and `ocw_connector_find`:
+   * the tool's own keys from the model (any other key is dropped: never a person or a conversation, the API takes them
+   * from the stored turn) plus the turn ids the tool's body takes (`turnIds`: `eventId` and `agentId`, `eventId` only
+   * for the strict profile and skill bodies), parsed by the contracts' body schema (a
    * failure sends nothing: `refused (bad_args)`), posted to the tool's route and logged. Answers the tool's line on an
    * answer the contracts' schema accepts, the contracts' sentence for an in-band refusal of a known code (never the
    * API's own text), else `refused (<code>)` (the in-band code, the error envelope's code, else the HTTP status).
    */
   private async turnToolCall(m: MentionPayload, tool: TurnTool, args: Record<string, unknown>) {
     const own = Object.fromEntries(Object.entries(args).filter(([key]) => tool.keys.has(key)));
-    const body = tool.body.safeParse({ eventId: m.eventId, agentId: m.agent.id, ...own });
+    const turnIds = { eventId: m.eventId, agentId: m.agent.id };
+    const ids = Object.fromEntries(tool.turnIds.map((key) => [key, turnIds[key]]));
+    const body = tool.body.safeParse({ ...ids, ...own });
     if (!body.success) return "refused (bad_args)";
     const res = await this.request<Loose | null>("POST", tool.path, body.data);
     this[tool.log].push({
