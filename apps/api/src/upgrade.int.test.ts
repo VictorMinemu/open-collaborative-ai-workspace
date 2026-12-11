@@ -131,6 +131,11 @@ const AGENT_SECTION = "20261209173342_agent_section";
 const APPROVALS_NOTICES = "20261210191308_approvals_notices";
 /** Phase 07.25 (D-07, D-20, D-33): Saved files, message file references and server-made copies, chained after 07.24. */
 const FILES = "20261211053537_files";
+/**
+ * Phase 07.26 (D-02, D-17, D-20, D-27, D-29, D-38): onboarding, assistant imports, connector proposals, bots' fixed
+ * accounts and the memory files' `outside_content` flag, chained after 07.25.
+ */
+const BOOTSTRAP = "20261211172926_bootstrap";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -210,6 +215,7 @@ const HEAD_ONLY = [
   AGENT_SECTION,
   APPROVALS_NOTICES,
   FILES,
+  BOOTSTRAP,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -1139,8 +1145,8 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
     it("applies the HR time migration last, opens seven empty time tables, and a 07.19-shaped HR write keeps its values and gets the time defaults (Phase 07.20, D-20 … D-35)", async () => {
       // 07.20's code-review migrations, 07.21's hr_onboarding (with its code-review index), 07.18.1's model_proxy and
       // 07.22's work_zone_for_everyone with its Work Zone-off backfill, 07.23's agent_section, 07.24's
-      // approvals_notices and 07.25's files follow it (the cases below).
-      expect(HEAD_ONLY.at(-14)).toBe("20261208001641_hr_time");
+      // approvals_notices, 07.25's files and 07.26's bootstrap follow it (the cases below).
+      expect(HEAD_ONLY.at(-15)).toBe("20261208001641_hr_time");
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1239,9 +1245,9 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
 
     it("applies the model proxy migration before 07.22's two: every device stays on the 07.18 path, no usage row changes, and a server_chatgpt account and a work_zone usage row are accepted (Phase 07.18.1, D-02, D-03, D-10)", async () => {
       expect(localMigrations().map((m) => m.name)).toContain("20261208232113_model_proxy");
-      // 07.22's work_zone_for_everyone, its Work Zone-off backfill, 07.23's agent_section, 07.24's approvals_notices
-      // and 07.25's files follow it (the cases below).
-      expect(HEAD_ONLY.at(-6)).toBe("20261208232113_model_proxy");
+      // 07.22's work_zone_for_everyone, its Work Zone-off backfill, 07.23's agent_section, 07.24's approvals_notices,
+      // 07.25's files and 07.26's bootstrap follow it (the cases below).
+      expect(HEAD_ONLY.at(-7)).toBe("20261208232113_model_proxy");
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1284,9 +1290,10 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
 
     it("applies the HR onboarding migration, opens four empty tables, and a 07.20-shaped HR write keeps its values and gets the onboarding defaults (Phase 07.21, D-20 … D-25, D-41, D-45)", async () => {
       // 07.21's code review (IN-02) added the profile confirmation index right after it; 07.18.1's model proxy and
-      // 07.22's two migrations, 07.23's agent_section, 07.24's approvals_notices and 07.25's files follow.
+      // 07.22's two migrations, 07.23's agent_section, 07.24's approvals_notices, 07.25's files and 07.26's bootstrap
+      // follow.
       expect(localMigrations().map((m) => m.name)).toContain("20261208173310_hr_profile_confirms_uq");
-      expect(HEAD_ONLY.slice(-8, -6)).toEqual([
+      expect(HEAD_ONLY.slice(-9, -7)).toEqual([
         "20261208151805_hr_onboarding",
         "20261208173310_hr_profile_confirms_uq",
       ]);
@@ -1395,8 +1402,8 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
 
     it("applies the Work Zone for everyone migration, opens two empty tables, and keeps every policy, device and project setting with the new defaults (Phase 07.22, D-04, D-06, D-14, D-17, D-21)", async () => {
       // 07.22-01b's data-only Work Zone-off backfill follows it (the next case), then 07.23's agent_section, 07.24's
-      // approvals_notices and 07.25's files.
-      expect(HEAD_ONLY.at(-5)).toBe("20261209015605_work_zone_for_everyone");
+      // approvals_notices, 07.25's files and 07.26's bootstrap.
+      expect(HEAD_ONLY.at(-6)).toBe("20261209015605_work_zone_for_everyone");
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1479,8 +1486,8 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
     });
 
     it("completes the old Work Zone-off rule sets at org, unit and person scope, so Work Zone reads off and project creation is denied there; a custom set is untouched (Phase 07.22, 07.22-01b, D-01, ADR-0024)", async () => {
-      expect(localMigrations().at(-4)?.name).toBe(WORK_ZONE_BACKFILL);
-      expect(HEAD_ONLY.at(-4)).toBe(WORK_ZONE_BACKFILL);
+      expect(localMigrations().at(-5)?.name).toBe(WORK_ZONE_BACKFILL);
+      expect(HEAD_ONLY.at(-5)).toBe(WORK_ZONE_BACKFILL);
       const db = createTenantDb(urls.app, { max: 1 });
       try {
         const view = (organizationId: string, userId: string) =>
@@ -1557,8 +1564,8 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
     });
 
     it("applies the Agent section migration before 07.24's: the personal agent's DM becomes its first chat, its owner's alone, the team bot's DM does not, and every existing turn, message, automation, member and agent keeps its meaning; post-migrate re-runs idempotently (Phase 07.23, D-02, D-05, D-07, D-08, D-15)", async () => {
-      expect(localMigrations().at(-3)?.name).toBe(AGENT_SECTION);
-      expect(HEAD_ONLY.at(-3)).toBe(AGENT_SECTION);
+      expect(localMigrations().at(-4)?.name).toBe(AGENT_SECTION);
+      expect(HEAD_ONLY.at(-4)).toBe(AGENT_SECTION);
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1698,8 +1705,8 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
     });
 
     it("applies the approvals and notices migration before 07.25's: every automation and proposal keeps its meaning (cron, not ended, no instant, no model, its action), the four new tables start empty and nothing uses the new values; post-migrate re-runs idempotently (Phase 07.24, D-05, D-10, D-13, D-16, D-26)", async () => {
-      expect(localMigrations().at(-2)?.name).toBe(APPROVALS_NOTICES);
-      expect(HEAD_ONLY.at(-2)).toBe(APPROVALS_NOTICES);
+      expect(localMigrations().at(-3)?.name).toBe(APPROVALS_NOTICES);
+      expect(HEAD_ONLY.at(-3)).toBe(APPROVALS_NOTICES);
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1860,9 +1867,9 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
       }
     });
 
-    it("applies the files migration last: the two new tables start empty, every existing attachment keeps working as a browser upload (no copy marker, never swept as a copy) and a 07.24-shaped upload stores none; post-migrate re-runs idempotently (Phase 07.25, D-07, D-20, D-33, D-38)", async () => {
-      expect(localMigrations().at(-1)?.name).toBe(FILES);
-      expect(HEAD_ONLY.at(-1)).toBe(FILES);
+    it("applies the files migration before 07.26's: the two new tables start empty, every existing attachment keeps working as a browser upload (no copy marker, never swept as a copy) and a 07.24-shaped upload stores none; post-migrate re-runs idempotently (Phase 07.25, D-07, D-20, D-33, D-38)", async () => {
+      expect(localMigrations().at(-2)?.name).toBe(FILES);
+      expect(HEAD_ONLY.at(-2)).toBe(FILES);
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1925,6 +1932,109 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         expect(await state()).toEqual(expected);
       } finally {
         await c.end();
+      }
+    });
+
+    it("applies the bootstrap migration last: the five new tables start empty, every existing memory file and revision reads outside_content false, the eight 07.26 queues exist, post-migrate re-runs idempotently (Phase 07.26, D-17, D-38)", async () => {
+      expect(localMigrations().at(-1)?.name).toBe(BOOTSTRAP);
+      expect(HEAD_ONLY.at(-1)).toBe(BOOTSTRAP);
+      const c = new pg.Client({ connectionString: urls.migrator });
+      await c.connect();
+      try {
+        const state = async () =>
+          (
+            await c.query(
+              `select (select count(*)::int from app.agent_onboarding) as onboarding,
+                      (select count(*)::int from app.assistant_imports) as imports,
+                      (select count(*)::int from app.assistant_import_files) as import_files,
+                      (select count(*)::int from app.connector_proposals) as proposals,
+                      (select count(*)::int from app.connector_bot_connections) as bot_accounts,
+                      (select count(*)::int from app.memory_files) as files,
+                      (select count(*)::int from app.memory_files where outside_content) as flagged_files,
+                      (select count(*)::int from app.memory_file_revisions) as revisions,
+                      (select count(*)::int from app.memory_file_revisions where outside_content) as flagged_revisions`,
+            )
+          ).rows[0];
+        const now = await state();
+        // The dump's legacy notes became memory files (07.2) before this migration: they exist, none is flagged.
+        expect(now.files).toBeGreaterThan(0);
+        expect(now).toEqual({
+          onboarding: 0,
+          imports: 0,
+          import_files: 0,
+          proposals: 0,
+          bot_accounts: 0,
+          files: now.files,
+          flagged_files: 0,
+          revisions: now.revisions,
+          flagged_revisions: 0,
+        });
+        // Post-migrate runs on every `migrate`: a second run keeps the five tables forced under the tenant policy, the
+        // owner tables under their two owner policies, the proposals under the proposer policy, and changes no row.
+        const rls = async () =>
+          (
+            await c.query(
+              `select c.relname as tbl, c.relrowsecurity as rls, c.relforcerowsecurity as force,
+                      (select array_agg(p.polname::text order by p.polname::text) from pg_policy p
+                        where p.polrelid = c.oid) as policies
+                 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+                where n.nspname = 'app' and c.relname in ('agent_onboarding','assistant_imports',
+                      'assistant_import_files','connector_proposals','connector_bot_connections')
+                order by 1`,
+            )
+          ).rows;
+        const owner = (tbl: string) => ({
+          tbl,
+          rls: true,
+          force: true,
+          policies: [`${tbl}_owner_only`, `${tbl}_owner_restrict`, "tenant_isolation"],
+        });
+        const forced = [
+          owner("agent_onboarding"),
+          owner("assistant_import_files"),
+          owner("assistant_imports"),
+          { tbl: "connector_bot_connections", rls: true, force: true, policies: ["tenant_isolation"] },
+          {
+            tbl: "connector_proposals",
+            rls: true,
+            force: true,
+            policies: ["connector_proposals_proposer_only", "tenant_isolation"],
+          },
+        ];
+        expect(await rls()).toEqual(forced);
+        await c.query(readFileSync(POST_MIGRATE, "utf8"));
+        expect(await rls()).toEqual(forced);
+        expect(await state()).toEqual(now);
+      } finally {
+        await c.end();
+      }
+      // As the API's role: Max still reads his MEMORY.md (unflagged), Ada (an admin of the same organization) does not.
+      const db = createTenantDb(urls.app, { max: 1 });
+      try {
+        const read = (userId: string) =>
+          db.withTenant({ organizationId: ORG_A, userId }, async (tx) => {
+            const r = await tx.execute(
+              "select path, outside_content from app.memory_files where path = 'MEMORY.md' order by id",
+            );
+            return r.rows;
+          });
+        expect(await read(MAX_MEMBER)).toEqual([{ path: "MEMORY.md", outside_content: false }]);
+        expect(await read(ADA_ADMIN)).toEqual([]);
+      } finally {
+        await db.close();
+      }
+      const queues = await pgbossQueues();
+      for (const q of [
+        "agent.onboarding_start",
+        "onboarding.sweep",
+        "assistant_import.parse",
+        "assistant_import.turn",
+        "assistant_import.sweep",
+        "connector_proposal.discover",
+        "connector_proposal.approved",
+        "connector_proposal.expire",
+      ]) {
+        expect(queues, q).toContain(q);
       }
     });
 
