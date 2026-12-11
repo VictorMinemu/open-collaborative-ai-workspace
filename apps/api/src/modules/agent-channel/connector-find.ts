@@ -22,7 +22,7 @@ import {
   isPerMemberMode,
   normalizeConnectorUrl,
 } from "@ocw/contracts";
-import { agentToolCalls, agentTurns, mcpServers, type Tx, vaultItems } from "@ocw/db";
+import { agents, agentToolCalls, agentTurns, mcpServers, type Tx, vaultItems } from "@ocw/db";
 import { and, asc, count, eq, inArray, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { type App, type Core, tenant } from "../../core";
@@ -34,14 +34,19 @@ import {
   type McpRegistrySearch,
   redisMcpRegistryCache,
 } from "../../lib/mcp-registry";
-import { credentialKeyOf, credentialStatusFor } from "../connectors";
+import {
+  botConnectionFor,
+  credentialKeyOf,
+  credentialStatusFor,
+  mayConfigureBotAccount,
+} from "../connectors";
 import { effectiveVaultItems } from "../keychain";
 import { isMemberProposableUrl } from "../mcp";
 import type { PermissionService } from "../organization";
 import { type CellPrincipal, cellOf } from "./auth";
 import { type AgentTurnRow, auditUnknownTurn, claimToolCall, finishToolCall, liveTurn } from "./claim";
 import { type ConnectCardReason, postConnectCard } from "./connect-card";
-import { type ConnectorOfferDraft, postConnectorOfferCard } from "./connector-cards";
+import { type ConnectorOfferDraft, postConnectorOfferCard, postConnectorSetupCard } from "./connector-cards";
 
 /**
  * Phase 07.26 (D-25, D-26, D-34, D-51, D-59, D-61; AGS4-04, AGS4-07): finding a connector for what the person wants to
@@ -94,11 +99,16 @@ export interface CatalogHit {
   name: string;
   host: string;
   auth: FindAuth;
+  /** What the model reads: the turn's bot's fixed account when it has one (`bot_account`, D-33), else `askerState`. */
   state: ConnectorFindState;
+  /** The asker's own account (or the organization's): what decides the Connect card. */
+  askerState: ConnectorFindState;
   /** A per-member mode: the asker connects their own account (the Connect card). */
   perMember: boolean;
   /** Members can connect it now (a member sign-in that is not refused for a missing client or plain http). */
   usable: boolean;
+  /** Personal agents may be given its tools (a personal agent's fixed account needs it, 07.26-28). */
+  personalAllowed: boolean;
 }
 
 /** A directory entry matched by the query, with the registry record of the same normalised URL (D-25 step 3). */
@@ -124,7 +134,7 @@ export interface FindGroups {
 }
 
 /** The lowercase host of an https URL we hold (directory entries, catalog servers); null when it has none. */
-function hostOf(raw: string | null): string | null {
+export function hostOf(raw: string | null): string | null {
   if (!raw) return null;
   try {
     return new URL(raw).hostname.toLowerCase().replace(/\.$/u, "") || null;
@@ -350,7 +360,7 @@ function personOfferOf(offer: ConnectorOfferDraft | null, keys: KeyMatch[]): Con
  */
 async function ownKeysOf(
   tx: Tx,
-  perms: PermissionService,
+  perms: PermissionService | null,
   p: { userId: string; agentId: string | null },
 ): Promise<{
   ownKeys: Array<{ id: string; name: string; allowedHosts: string[] }>;
@@ -361,7 +371,7 @@ async function ownKeysOf(
     .from(vaultItems)
     .where(and(eq(vaultItems.scope, "personal"), eq(vaultItems.ownerUserId, p.userId)))
     .orderBy(asc(vaultItems.name));
-  if (ownKeys.length === 0 || p.agentId === null) return { ownKeys, botUsable: new Set() };
+  if (ownKeys.length === 0 || p.agentId === null || perms === null) return { ownKeys, botUsable: new Set() };
   const usable = await effectiveVaultItems(tx, perms, { agentId: p.agentId, humanUserId: p.userId });
   return { ownKeys, botUsable: new Set(usable.map((k) => k.id)) };
 }
@@ -378,10 +388,34 @@ export async function keysForViewer(
   return keyMatchesOf(await ownKeysOf(tx, perms, p), p.restHost);
 }
 
-/** D-25 step 1: the tenant's proxied, enabled servers whose name or directory host matches, with the asker's state. */
+/**
+ * The first of the viewer's own personal keys (name order) whose allowed hosts include `restHost` exactly, with its id
+ * (the offer card's Add a key, `connector-cards.ts`). Read in the viewer's transaction (owner-only RLS).
+ */
+export async function ownKeyFor(
+  tx: Tx,
+  p: { userId: string; restHost: string },
+): Promise<{ id: string; label: string } | null> {
+  const host = p.restHost.toLowerCase();
+  const { ownKeys } = await ownKeysOf(tx, null, { userId: p.userId, agentId: null });
+  const hit = ownKeys.find((k) => k.allowedHosts.some((h) => h.toLowerCase() === host));
+  return hit ? { id: hit.id, label: hit.name } : null;
+}
+
+/**
+ * D-25 step 1: the tenant's proxied, enabled servers whose name or directory host matches, with the asker's state; with
+ * a bot, a per-member server the bot holds a fixed account for (connected or needing a reconnect) reads `bot_account`
+ * for the model (D-33), while the asker's own state still decides the Connect card.
+ */
 async function catalogHits(
   tx: Tx,
-  p: { organizationId: string; asker: string; query: string; entries: readonly ConnectorDirectoryEntry[] },
+  p: {
+    organizationId: string;
+    asker: string;
+    agentId: string | null;
+    query: string;
+    entries: readonly ConnectorDirectoryEntry[];
+  },
 ): Promise<CatalogHit[]> {
   const q = p.query.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ").trim();
   const directoryHosts = new Set(p.entries.flatMap((e) => hostOf(e.url) ?? []));
@@ -395,12 +429,16 @@ async function catalogHits(
     const host = hostOf(server.url);
     if (!host) continue;
     if (!server.name.toLowerCase().includes(q) && !directoryHosts.has(host)) continue;
-    const state: ConnectorFindState = isOrgCredentialMode(server.authMode)
+    const askerState: ConnectorFindState = isOrgCredentialMode(server.authMode)
       ? "organization"
       : await credentialStatusFor(
           tx,
           credentialKeyOf(server, { organizationId: p.organizationId, userId: p.asker }),
         );
+    const botAccount =
+      p.agentId !== null && isPerMemberMode(server.authMode)
+        ? await botConnectionFor(tx, p.agentId, server.id)
+        : null;
     const refusedSignIn =
       server.authMode === "per_member_oauth" &&
       (server.oauthStatus === "needs_client" ||
@@ -411,13 +449,40 @@ async function catalogHits(
       name: server.name,
       host,
       auth: server.authMode === "per_member_secret" ? "key" : "oauth",
-      state,
+      state: botAccount ? "bot_account" : askerState,
+      askerState,
       perMember: isPerMemberMode(server.authMode),
       usable: !refusedSignIn,
+      personalAllowed: server.personalAllowed,
     });
     if (hits.length === PER_GROUP) break;
   }
   return hits;
+}
+
+/**
+ * D-33: the Set up card's server for this asker and bot, or null. The first per-member catalog match only, when the bot
+ * may hold a fixed account for it (a personal agent only on a server that allows personal agents, whose tools it could
+ * never be given otherwise) and D-30 allows the asker now (`mayConfigureBotAccount`: a personal agent's owner; for a team
+ * bot `bot.configure` on it and `mcp.manage`).
+ */
+async function setupFor(
+  tx: Tx,
+  perms: PermissionService,
+  p: { asker: string; agentId: string; catalog: readonly CatalogHit[] },
+): Promise<{ serverId: string; name: string } | null> {
+  const target = p.catalog.find((c) => c.perMember);
+  if (!target) return null;
+  if (!target.personalAllowed) {
+    const [bot] = await tx
+      .select({ scope: agents.scope })
+      .from(agents)
+      .where(eq(agents.id, p.agentId))
+      .limit(1);
+    if (bot?.scope !== "team") return null;
+  }
+  const may = await mayConfigureBotAccount(tx, perms, { userId: p.asker, agentId: p.agentId });
+  return may === "allowed" ? { serverId: target.serverId, name: target.name } : null;
 }
 
 export interface FoundConnectors {
@@ -428,6 +493,11 @@ export interface FoundConnectors {
   offer: ConnectorOfferDraft | null;
   /** The catalog server whose Connect card to post: the first usable per-member server the asker has not connected. */
   connect: { serverId: string; name: string; reason: ConnectCardReason } | null;
+  /**
+   * D-33: the catalog server whose Set up card to post instead of any Connect card: the first per-member match, when the
+   * turn's bot may hold a fixed account for it and the asker may configure that account (D-30). Never without a bot.
+   */
+  setup: { serverId: string; name: string } | null;
   /** The asker's keys for the service's REST host (the person's offer view). */
   keys: KeyMatch[];
 }
@@ -453,6 +523,7 @@ export async function findConnectors(
   const catalog = await catalogHits(tx, {
     organizationId: p.organizationId,
     asker: p.asker,
+    agentId: p.agentId,
     query: p.query,
     entries,
   });
@@ -464,8 +535,11 @@ export async function findConnectors(
     : [];
   const groups = mergeGroups({ catalog, entries, registry: p.registry, keys });
   const first = catalog.find(
-    (c) => c.perMember && c.usable && (c.state === "not_connected" || c.state === "needs_reconnect"),
+    (c) =>
+      c.perMember && c.usable && (c.askerState === "not_connected" || c.askerState === "needs_reconnect"),
   );
+  const setup =
+    p.agentId === null ? null : await setupFor(tx, perms, { asker: p.asker, agentId: p.agentId, catalog });
   let offer: ConnectorOfferDraft | null = null;
   if (catalog.length === 0) {
     const principal = { kind: "user" as const, userId: p.asker };
@@ -477,13 +551,15 @@ export async function findConnectors(
     result: modelResultOf(groups),
     groups,
     offer,
-    connect: first
-      ? {
-          serverId: first.serverId,
-          name: first.name,
-          reason: first.state === "needs_reconnect" ? "needs_reconnect" : "not_connected",
-        }
-      : null,
+    connect:
+      first && !setup
+        ? {
+            serverId: first.serverId,
+            name: first.name,
+            reason: first.askerState === "needs_reconnect" ? "needs_reconnect" : "not_connected",
+          }
+        : null,
+    setup,
     keys: keys.map(({ label, botAllowed }) => ({ label, botAllowed })),
   };
 }
@@ -666,7 +742,14 @@ export function registerConnectorFindRoutes(
 
       // At most one card, after the commit (each posts in its own transaction and never throws).
       let card: ConnectorFindModelResult["card"];
-      if (outcome.connect) {
+      if (outcome.setup) {
+        const posted = await postConnectorSetupCard(core, {
+          organizationId: cell.organizationId,
+          turn,
+          server: { id: outcome.setup.serverId, name: outcome.setup.name },
+        });
+        if (posted) card = "setup";
+      } else if (outcome.connect) {
         await postConnectCard(core, {
           organizationId: cell.organizationId,
           turn,

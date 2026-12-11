@@ -194,8 +194,12 @@ describe("07.26 bootstrap seams (07.26-07)", () => {
   });
 
   it("the card view registry holds only the kinds whose plans filled them", () => {
-    // 07.26-10 registered `profile`, 07.26-14 `connector_offer`; `connector_setup` stays empty until its plan.
-    expect([...stack.built.core.chatAgent.cardViews().keys()].sort()).toEqual(["connector_offer", "profile"]);
+    // 07.26-10 registered `profile`, 07.26-14 `connector_offer`, 07.26-28 `connector_setup`.
+    expect([...stack.built.core.chatAgent.cardViews().keys()].sort()).toEqual([
+      "connector_offer",
+      "connector_setup",
+      "profile",
+    ]);
     expect(stack.built.memory.profile).toBeDefined();
   });
 });

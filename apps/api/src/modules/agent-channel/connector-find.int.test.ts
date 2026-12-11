@@ -520,3 +520,167 @@ describe("ids and counts only (D-26)", () => {
     expect(logs.toLowerCase()).not.toContain("holded");
   });
 });
+
+// ---------------------------------------------------------------- 07.26-28 Task 2 (D-30, D-33)
+
+describe("Set up for this bot (07.26-28, D-30, D-33)", () => {
+  let holded: Json;
+  let miaFinanzasDm = "";
+  let samMiaGroup = "";
+  let setupCard = "";
+
+  const setupOf = async (who: TestClient, messageId: string) =>
+    (await ok(readCard(who, messageId))).connectorSetup as Json | null | undefined;
+  const putKey = (as: TestClient) =>
+    as.request("PUT", `/api/v1/agents/${finanzasId}/connectors/${holded.id}/secret`, {
+      value: `fin-key-${randomUUID()}`,
+    });
+
+  beforeAll(async () => {
+    holded = await ok(
+      s.victor.request("POST", "/api/v1/mcp-servers", {
+        name: "Holded",
+        transport: "streamable-http",
+        url: `${s.fakeBase}/mcp-oauth/mcp`,
+        authMode: "per_member_secret",
+        memberHeaderName: "Authorization",
+        memberHeaderPrefix: "Bearer ",
+      }),
+    );
+    // Its catalog, as a first connection's probe fills it.
+    await s.su.query(
+      `insert into app.mcp_server_tools (organization_id, server_id, name, openclaw_name)
+       values ($1, $2, 'echo', $3), ($1, $2, 'write_note', $4)`,
+      [s.orgA, holded.id, `${holded.safeName}__echo`, `${holded.safeName}__write_note`],
+    );
+    miaFinanzasDm = (
+      await ok(mia.request("POST", "/api/v1/dms", { participants: [{ kind: "agent", id: finanzasId }] }))
+    ).id as string;
+    samMiaGroup = (
+      await ok(
+        s.victor.request("POST", "/api/v1/dms", {
+          participants: [
+            { kind: "user", id: miaId },
+            { kind: "agent", id: finanzasId },
+          ],
+        }),
+      )
+    ).id as string;
+  });
+
+  afterAll(async () => {
+    if (holded?.id) await s.su.query("delete from app.mcp_servers where id = $1", [holded.id]);
+  });
+
+  it("Sam (may configure Finanzas) asks for Holded: one platform-owned Set up card and no Connect card; its view is not_set_up and he may set it up", async () => {
+    const connectBefore = (await cardsIn(samFinanzasDm, "generic")).length;
+    const ev = await turnOf(s.victor, samFinanzasDm, finanzasId);
+    const result = await findOk(ev);
+    expect(result.catalog).toEqual([
+      { name: "Holded", host: "fake-mcp", auth: "key", state: "not_connected", checked: true },
+    ]);
+    expect(result.card).toBe("setup");
+    const cards = await cardsIn(samFinanzasDm, "connector_setup");
+    expect(cards).toHaveLength(1);
+    setupCard = cards[0]?.message_id as string;
+    expect(cards[0]).toMatchObject({
+      platform_owned: true,
+      title: "Set up Holded for Finanzas",
+      status: "info",
+      status_label: "Not set up",
+    });
+    expect(cards[0]?.body).toBe(
+      "Finanzas can use Holded with each person's own account, or with one fixed account you connect for everyone who talks to it.",
+    );
+    // Ids only on the stored card.
+    expect(cards[0]?.fields).toEqual([
+      { label: "setup", value: JSON.stringify({ v: 1, agentId: finanzasId, serverId: holded.id }) },
+    ]);
+    const keyed = (await s.su.query("select client_message_id from app.messages where id = $1", [setupCard]))
+      .rows[0] as Json;
+    expect(keyed.client_message_id).toBe(`card:setup:${ev.eventId}:${holded.id}`);
+    expect((await cardsIn(samFinanzasDm, "generic")).length).toBe(connectBefore);
+
+    expect(await setupOf(s.victor, setupCard)).toEqual({
+      agentId: finanzasId,
+      serverId: holded.id,
+      serverName: "Holded",
+      host: "fake-mcp",
+      authLabel: "Member key",
+      toolCount: 2,
+      state: "not_set_up",
+      canSetUp: true,
+    });
+
+    // The person's own search never answers a setup card.
+    const own = await ok(s.victor.request("POST", "/api/v1/connectors/find", { query: "Holded" }));
+    expect(own.result.card).toBeUndefined();
+  });
+
+  it("the card's state follows the bot: fixed with its account, member once only its tool grants remain; canSetUp follows Sam's rights", async () => {
+    await ok(putKey(s.victor));
+    expect(await setupOf(s.victor, setupCard)).toMatchObject({ state: "fixed", canSetUp: true });
+    await ok(
+      s.victor.request("PATCH", `/api/v1/agents/${finanzasId}/capabilities`, {
+        tools: [{ sourceKind: "mcp", sourceId: holded.id, tool: `${holded.safeName}__echo` }],
+      }),
+    );
+    await s.su.query("delete from app.connector_bot_connections where agent_id = $1 and server_id = $2", [
+      finanzasId,
+      holded.id,
+    ]);
+    expect(await setupOf(s.victor, setupCard)).toMatchObject({ state: "member", canSetUp: true });
+    await s.su.query(
+      "insert into app.permission_rules (organization_id, scope_unit_id, subject_kind, subject_id, permission, effect) values ($1, null, 'user', $2, 'mcp.manage', 'deny')",
+      [s.orgA, s.victorId],
+    );
+    try {
+      expect(await setupOf(s.victor, setupCard)).toMatchObject({ state: "member", canSetUp: false });
+    } finally {
+      await s.su.query(
+        "delete from app.permission_rules where organization_id = $1 and subject_id = $2 and permission = 'mcp.manage'",
+        [s.orgA, s.victorId],
+      );
+    }
+  });
+
+  it("Mia (may not configure Finanzas) gets her own Connect card and learns Finanzas uses a fixed account", async () => {
+    await ok(putKey(s.victor));
+    const ev = await turnOf(mia, miaFinanzasDm, finanzasId);
+    const result = await findOk(ev);
+    expect(result.catalog).toEqual([
+      { name: "Holded", host: "fake-mcp", auth: "key", state: "bot_account", checked: true },
+    ]);
+    expect(result.card).toBe("connect");
+    expect(await cardsIn(miaFinanzasDm, "connector_setup")).toEqual([]);
+    const connect = (await cardsIn(miaFinanzasDm, "generic")).filter(
+      (c) => c.title === "Connect your Holded account",
+    );
+    expect(connect).toHaveLength(1);
+  });
+
+  it("in a group DM Sam's find posts the Set up card; Mia reads it without canSetUp; Leo gets 404", async () => {
+    const ev = await turnOf(s.victor, samMiaGroup, finanzasId, {
+      mention: true,
+      text: "@finanzas connect Holded for us",
+    });
+    const result = await findOk(ev);
+    expect(result.card).toBe("setup");
+    const cards = await cardsIn(samMiaGroup, "connector_setup");
+    expect(cards).toHaveLength(1);
+    const card = cards[0]?.message_id as string;
+    expect(await setupOf(s.victor, card)).toMatchObject({ state: "fixed", canSetUp: true });
+    expect(await setupOf(mia, card)).toMatchObject({ agentId: finanzasId, state: "fixed", canSetUp: false });
+    expect((await readCard(s.eve, card)).status).toBe(404);
+  });
+
+  it("tamper: a setup card whose payload names another bot than its own gives no view", async () => {
+    await s.su.query("update app.message_cards set fields = $2 where message_id = $1", [
+      setupCard,
+      JSON.stringify([
+        { label: "setup", value: JSON.stringify({ v: 1, agentId: novaId, serverId: holded.id }) },
+      ]),
+    ]);
+    expect(await setupOf(s.victor, setupCard)).toBeFalsy();
+  });
+});
