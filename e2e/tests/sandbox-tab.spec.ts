@@ -263,7 +263,7 @@ test("files: a changed file asks to reload, upload with a conflict and the 50 MB
     await checkScreen(page, '[data-testid="sandbox-files"]', "files");
   }
   await fake.seedFile(scout.target, "reports/q3.csv", Q3_NEW);
-  await expect(where.getByTestId("sandbox-preview-changed")).toContainText("This file changed. Reload", {
+  await expect(where.getByTestId("file-changed")).toContainText("This file changed. Reload", {
     timeout: 15_000,
   });
   await expect(where.getByTestId("sandbox-preview").locator("pre")).not.toContainText("oct,1702");
@@ -350,7 +350,8 @@ test("files: a changed file asks to reload, upload with a conflict and the 50 MB
 
   // Delete from the preview: a confirmation that opens on Cancel, then the toast, and the row is gone.
   where = await openFile(page, "reports/q3.csv", mobile);
-  await where.getByTestId("sandbox-delete").click();
+  await where.getByTestId("file-viewer-menu").click();
+  await page.getByTestId("sandbox-delete").click();
   dialog = page.getByTestId("sandbox-delete-dialog");
   await expect(dialog.getByRole("heading", { name: "Delete q3.csv?" })).toBeVisible();
   await expect(dialog).toContainText(`It's removed from ${SCOUT}'s sandbox. This can't be undone.`);
@@ -389,11 +390,18 @@ test("lifecycle: restart and stop with confirmations, disk full and the kill swi
   await expect(page.getByTestId("sandbox-isolation")).toHaveText("Isolated with gVisor");
   await row(page, "reports").click();
   if (!mobile) {
-    await openFile(page, "reports/summary.md", false);
+    const summary = await openFile(page, "reports/summary.md", false);
+    // Markdown renders in the shared viewer (07.25 R20): the summary's title is a heading, not source text.
+    await expect(
+      summary.getByTestId("markdown-body").getByRole("heading", { name: "Q3 summary" }),
+    ).toBeVisible();
     await checkScreen(page, '[data-testid="sandbox-status"]', "status");
     await captureReview(page, "bot-sandbox-1440");
   } else {
-    await openFile(page, "reports/summary.md", true);
+    const summary = await openFile(page, "reports/summary.md", true);
+    await expect(
+      summary.getByTestId("markdown-body").getByRole("heading", { name: "Q3 summary" }),
+    ).toBeVisible();
     await page.getByRole("button", { name: "Close file" }).click();
     // The file stays selected in the tree after the sheet closes.
     await expect(row(page, "reports/summary.md")).toHaveAttribute("aria-current", "page");
