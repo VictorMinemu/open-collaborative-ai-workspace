@@ -40,6 +40,8 @@ const PUBLIC_ROUTES = [
   "GET /api/v1/connectors/oauth/client-metadata.json",
   // 07.6-10 (D-02, D-07): another app posts signed webhooks; the Standard Webhooks signature is the authentication.
   "POST /api/v1/hooks/:publicId",
+  // 07.25-27 (D-14, D-35): the HTML preview frame fetch carries no session; its capability token is the credential.
+  "GET /api/v1/files/preview",
 ].sort();
 
 /** Framework documentation routes (Scalar / Swagger) carry no data and are excluded by prefix. */
