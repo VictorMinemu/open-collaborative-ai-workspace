@@ -24,6 +24,7 @@ export * from "./device";
 export * from "./device-link";
 export * from "./device-pairing";
 export * from "./dictation";
+export * from "./files";
 export * from "./health";
 export * from "./hr/index";
 export * from "./hr-agent-channel";
