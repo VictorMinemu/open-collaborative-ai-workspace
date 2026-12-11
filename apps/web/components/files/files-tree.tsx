@@ -403,7 +403,7 @@ function FilesRow({
       aria-hidden
       data-testid={node.badge.testId}
       variant={node.badge.tone === "warning" ? "warning" : "outline"}
-      className="ml-auto min-w-6 shrink-[100] overflow-hidden font-normal"
+      className="ml-auto min-w-6 shrink-[100] overflow-hidden font-normal [&>svg]:shrink-0"
     >
       {node.badge.testId === "file-imported" ? <Import aria-hidden /> : null}
       <span className="truncate">{node.badge.text}</span>

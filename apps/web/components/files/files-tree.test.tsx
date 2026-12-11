@@ -477,7 +477,9 @@ describe("Imported badge (07.26 D-17; UI-SPEC § 5.1)", () => {
     expect(badge).toContain("shrink-[100]");
     expect(badge).toContain("min-w-6");
     expect(badge).toContain("overflow-hidden");
-    expect(badge).not.toContain("shrink-0");
+    expect(badge).not.toMatch(/(^| )shrink-0( |$)/u);
+    // Its icon never shrinks: at its narrowest the badge is the icon, not a clipped letter.
+    expect(badge.replaceAll("&amp;", "&").replaceAll("&gt;", ">")).toContain("[&>svg]:shrink-0");
     const name = flagged.match(/<span[^>]*class="([^"]*)"[^>]*>notes\.md<\/span>/u)?.[1] ?? "";
     expect(name).toContain("flex-[1_1_auto]");
     expect(name).not.toMatch(/(^| )flex-1( |$)/u);
