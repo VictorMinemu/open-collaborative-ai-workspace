@@ -1,0 +1,118 @@
+import { z } from "zod";
+import { Id } from "./common";
+
+/**
+ * Phase 07.26 (D-01 … D-05, D-11, D-35, D-43, D-44): the onboarding interview of a personal agent. The state lives in
+ * the API (`agent_onboarding`, one owner-only row per agent × owner); answers live in the chat and the confirmed
+ * profile lives in memory, never here.
+ *
+ * Pure: no Node APIs (the web, the API and the OpenClaw plugin import it).
+ */
+
+// ---------------------------------------------------------------- state (D-02, D-60)
+
+export const ONBOARDING_STATUSES = ["running", "done", "skipped"] as const;
+export const OnboardingStatus = z.enum(ONBOARDING_STATUSES);
+export type OnboardingStatus = z.infer<typeof OnboardingStatus>;
+
+/** A BCP-47 language tag (subset) from the browser, a hint for the interview's language (D-02 "validated"). */
+export const OnboardingLocale = z
+  .string()
+  .trim()
+  .max(35)
+  .regex(/^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}$/, "a language tag such as es-ES");
+export type OnboardingLocale = z.infer<typeof OnboardingLocale>;
+
+/**
+ * `GET /agents/:id/onboarding` (owner only, UI-SPEC R2). `status` null means there is no row yet: the one-time offer
+ * shows above the composer of the agent's first chat while `offered` is true (D-60).
+ */
+export const OnboardingState = z.strictObject({
+  status: OnboardingStatus.nullable(),
+  conversationId: Id.nullable(),
+  offered: z.boolean(),
+});
+export type OnboardingState = z.infer<typeof OnboardingState>;
+
+/** `POST /agents/:id/onboarding`: start (or restart) the interview, skip it, or decline the one-time offer. */
+export const OnboardingActionRequest = z.strictObject({
+  action: z.enum(["start", "skip", "decline"]),
+  locale: OnboardingLocale.optional(),
+});
+export type OnboardingActionRequest = z.infer<typeof OnboardingActionRequest>;
+
+/** What started an interview (audit `onboarding.started { agentId, trigger }`, D-13). */
+export const ONBOARDING_TRIGGERS = ["created", "offer", "command"] as const;
+export const OnboardingTrigger = z.enum(ONBOARDING_TRIGGERS);
+export type OnboardingTrigger = z.infer<typeof OnboardingTrigger>;
+
+/** The interview's fixed numbers, in one place (D-03, D-05, D-44). */
+export const ONBOARDING_LIMITS = {
+  /** At most six questions, one at a time, every one skippable (D-05). */
+  maxQuestions: 6,
+  /** The interview blocks stop after this many interview turns (D-03). */
+  maxTurns: 40,
+  /** A running interview without a turn for this many days becomes `skipped` (D-03). */
+  idleDays: 14,
+  /** The start job waits about this long for the agent's cell (D-44). */
+  startDelaySeconds: 5,
+  /** Start retries while the agent is still provisioning (D-44: about 10 tries over 5 minutes). */
+  startRetries: 10,
+  /** `ocw_profile_propose` cards a day per agent (D-06). */
+  profileProposalsPerDay: 5,
+} as const;
+
+// ---------------------------------------------------------------- commands (D-11, D-35)
+
+/** Typed alone in a chat with one's own personal agent, (re)starts the interview there (D-11). */
+export const PROFILE_COMMANDS = ["/perfil", "/profile"] as const;
+/** The web composer's menu entries that open the Import page (D-35); never sent as a message. */
+export const IMPORT_COMMANDS = ["/import", "/importar"] as const;
+
+const PROFILE_COMMAND_SET: ReadonlySet<string> = new Set(PROFILE_COMMANDS);
+
+/**
+ * Whether `text` is the profile command, for the API and the web alike: the trimmed text (JavaScript `trim`: spaces,
+ * tabs, line breaks) equals `/perfil` or `/profile` in any case. Never a prefix match: `/perfil now` and `/perfiles`
+ * are ordinary messages.
+ */
+export function isProfileCommand(text: string): boolean {
+  return PROFILE_COMMAND_SET.has(text.trim().toLowerCase());
+}
+
+// ---------------------------------------------------------------- anchor card (D-43)
+
+/** The anchor card's title and the first words of its sentence. */
+export const ONBOARDING_ANCHOR_TEXT = "Getting to know you";
+
+const ANCHOR_NAME_MAX = 40;
+/** Markdown and HTML control characters: a name never carries markup into the card. */
+const MARKUP_CHARS = /[*_`~#[\]<>|\\]/g;
+/** Control and format characters (line breaks, zero-width, bidi overrides, BOM) plus the Unicode line separators. */
+const INVISIBLE_CHARS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+
+function anchorName(name: string): string {
+  const clean = name.replace(INVISIBLE_CHARS, " ").replace(MARKUP_CHARS, "").replace(/\s+/g, " ").trim();
+  let out = "";
+  for (const ch of clean) {
+    if (out.length + ch.length > ANCHOR_NAME_MAX) break;
+    out += ch;
+  }
+  out = out.trimEnd();
+  return out.length > 0 ? out : "your agent";
+}
+
+/**
+ * The platform-owned info card the interview's first turn anchors on (D-43). The agent's name is placed as plain text:
+ * invisible characters and line breaks become spaces, Markdown characters are removed, at most 40 characters; an empty
+ * name reads "your agent".
+ */
+export function onboardingAnchorText(agentName: string): string {
+  return `${ONBOARDING_ANCHOR_TEXT} — ${anchorName(agentName)} will ask a few questions to set itself up. You can skip any of them.`;
+}
+
+// ---------------------------------------------------------------- realtime (D-02)
+
+/** Durable `onboarding.updated` on the owner's `user:` stream: ids only (the client refetches the state). */
+export const OnboardingUpdatedEvent = z.strictObject({ agentId: Id });
+export type OnboardingUpdatedEvent = z.infer<typeof OnboardingUpdatedEvent>;
