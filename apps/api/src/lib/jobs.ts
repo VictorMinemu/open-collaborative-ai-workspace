@@ -174,6 +174,26 @@ export const JOB_QUEUES = {
   // - A question's expiry after 7 days (`startAfter` = `expires_at`; the handler settles it only while still open; the
   //   worker is registered by plan 15).
   "question.expire": z.object({ organizationId: Id, questionId: Id }).strict(),
+  // Phase 07.26 (D-02, D-03, D-19, D-27, D-28). Ids only: never a name, a URL, a note, a locale, a file name or text.
+  // The owner-only tables (`agent_onboarding`, `assistant_imports`) are read only in their owner's own tenant
+  // transaction, so those payloads carry the owner's id (`userId` = the row's owner).
+  // - The interview's first turn (the worker is registered by plan 10).
+  "agent.onboarding_start": z.object({ organizationId: Id, onboardingId: Id, userId: Id }).strict(),
+  // - The hourly idle sweep calling `app.expire_onboarding` (cron tick; plan 22).
+  "onboarding.sweep": Empty,
+  // - One import's parse in the bounded worker (plan 11).
+  "assistant_import.parse": z.object({ organizationId: Id, userId: Id, importId: Id }).strict(),
+  // - The import review turn in the import chat (plan 11).
+  "assistant_import.turn": z.object({ organizationId: Id, userId: Id, importId: Id }).strict(),
+  // - The sweep reading `app.due_assistant_import_sweeps` (cron tick; plan 26).
+  "assistant_import.sweep": Empty,
+  // - A proposal's unauthenticated discovery through egress (plan 15; the proposer comes from its `connector.add`
+  //   request, never from the payload).
+  "connector_proposal.discover": z.object({ organizationId: Id, proposalId: Id }).strict(),
+  // - The follow-up of an approved proposal: the proposer's notice and the Connect card (handler plan 28, enqueue plan 29).
+  "connector_proposal.approved": z.object({ organizationId: Id, proposalId: Id }).strict(),
+  // - The expiry tick calling `app.expire_connector_proposals` (cron tick; plan 29).
+  "connector_proposal.expire": Empty,
 } as const satisfies Record<JobQueueName, z.ZodType>;
 
 export type QueueName = keyof typeof JOB_QUEUES;
@@ -210,7 +230,10 @@ export type TickQueue =
   | "hr.time_tick"
   | "account_pool.server_chatgpt_keepalive_tick"
   | "notice.digest"
-  | "notice.purge";
+  | "notice.purge"
+  | "onboarding.sweep"
+  | "assistant_import.sweep"
+  | "connector_proposal.expire";
 
 export interface JobContext {
   /** Aborted when pg-boss gives up on the job (expiry or shutdown past the grace period). */
