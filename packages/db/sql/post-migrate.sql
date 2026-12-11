@@ -457,6 +457,8 @@ GRANT EXECUTE ON FUNCTION app.lookup_device_enrollment(text) TO ocw_app;
 -- Attachment sweeper (Plan 04-04): ids of attachments whose objects are due for deletion across organizations
 -- (pending/rejected for 24 h, deleted for 30 days). Ids only, like the lookups above; the sweeper re-checks each
 -- row inside its own organization's withTenant() transaction. p_now lets tests inject the clock.
+-- Phase 07.25 (D-33): plus server-made copies never sent (ready, `copied_from_kind` set, no message, no work prompt)
+-- for 24 h; a browser upload (`copied_from_kind` null) keeps the two arms above.
 CREATE OR REPLACE FUNCTION app.due_attachment_sweeps(p_limit integer, p_now timestamptz DEFAULT now())
 RETURNS TABLE (id uuid, organization_id uuid, conversation_id uuid)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
@@ -465,6 +467,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f
     AND (
       (a.status IN ('pending', 'rejected') AND a.created_at < p_now - interval '24 hours')
       OR (a.status = 'deleted' AND coalesce(a.deleted_at, a.created_at) < p_now - interval '30 days')
+      OR (a.status = 'ready' AND a.copied_from_kind IS NOT NULL AND a.message_id IS NULL AND a.work_prompt_id IS NULL
+          AND a.created_at < p_now - interval '24 hours')
     )
   ORDER BY a.created_at
   LIMIT least(greatest(p_limit, 1), 1000)
@@ -2311,3 +2315,47 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS 
 $fn$;
 REVOKE ALL ON FUNCTION app.purge_done_notices(integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.purge_done_notices(integer) TO ocw_app;
+
+-- ---------------------------------------------------------------------------------------------------------------------
+-- 07.25 Files (D-03, D-07, D-20, D-33, D-38; T-0725-02-I, -E). `app.saved_files` and `app.message_file_refs` carry
+-- `organization_id`, so the loop at the top already gave them ENABLE + FORCE RLS and `tenant_isolation`. The policy here
+-- is RESTRICTIVE (it ANDs with `tenant_isolation`, never widens it). The copy arm of `app.due_attachment_sweeps` (D-33)
+-- lives in that function above.
+
+-- A Saved file is its owner's alone (D-07: "admins cannot read them"): only the session whose `app.user_id` is the owner
+-- reads, changes or deletes it, and never hands it to someone else (WITH CHECK). STRICT like `notices_owner_only`: a
+-- user-less transaction reads nothing either; a departed member's rows are removed through `app.purge_saved_files_of`
+-- below, never through a read. Another member and an admin of the same organization read 0 rows.
+DROP POLICY IF EXISTS saved_files_owner_only ON app.saved_files;
+CREATE POLICY saved_files_owner_only ON app.saved_files AS RESTRICTIVE FOR ALL
+  USING (owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+-- TRUNCATE ignores RLS: the app role never truncates either table.
+REVOKE TRUNCATE ON app.saved_files, app.message_file_refs FROM ocw_app;
+
+-- A departed member's Saved files (D-07, D-38; T-0725-02-E), called by the member-deactivation flow in the same
+-- transaction: deletes, in the CALLER's organization only (`app.organization_id`), every Saved row of `p_user`, past the
+-- owner-only policy (the admin deactivating reads none of them), and only once that member is deactivated there; for an
+-- active member, a non-member or no tenant context it raises and deletes nothing. Returns ids, object keys and sizes so
+-- the caller removes the objects after commit and audits counts (never names). SECURITY DEFINER as ocw_migrator
+-- (BYPASSRLS), fixed search_path with pg_temp last, schema-qualified names.
+CREATE OR REPLACE FUNCTION app.purge_saved_files_of(p_user uuid)
+RETURNS TABLE (id uuid, object_key text, size_bytes bigint)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  v_org uuid := nullif(current_setting('app.organization_id', true), '')::uuid;
+BEGIN
+  IF v_org IS NULL OR NOT EXISTS (
+    SELECT 1 FROM app.org_members m
+     WHERE m.organization_id = v_org AND m.user_id = p_user AND m.deactivated_at IS NOT NULL
+  ) THEN
+    RAISE EXCEPTION 'purge_saved_files_member_active' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN QUERY
+    DELETE FROM app.saved_files s
+     WHERE s.organization_id = v_org AND s.owner_user_id = p_user
+    RETURNING s.id, s.object_key, s.size_bytes;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.purge_saved_files_of(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.purge_saved_files_of(uuid) TO ocw_app;

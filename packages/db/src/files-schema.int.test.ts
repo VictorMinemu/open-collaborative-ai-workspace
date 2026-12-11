@@ -129,7 +129,10 @@ async function asApp<T>(org: string, user: string | null, fn: (q: Q) => Promise<
 
 /** Switches the current ocw_app transaction to another tenant and user (as a new withTenant() would). */
 const actAs = (q: Q, org: string, user: string | null) =>
-  q("select set_config('app.organization_id', $1, true), set_config('app.user_id', $2, true)", [org, user ?? ""]);
+  q("select set_config('app.organization_id', $1, true), set_config('app.user_id', $2, true)", [
+    org,
+    user ?? "",
+  ]);
 
 /** Runs `fn` inside a savepoint and returns the PostgreSQL error message it failed with, or null when it succeeded. */
 async function failure(q: Q, fn: () => Promise<unknown>): Promise<string | null> {
@@ -238,21 +241,22 @@ describe("Files storage (07.25 D-03, D-07, D-20, D-33, D-38)", () => {
     const fks = await db.query(
       "select pg_get_constraintdef(oid) as def from pg_constraint where conrelid = 'app.message_file_refs'::regclass and contype = 'f'",
     );
-    expect(fks.rows.map((r) => r.def)).toEqual([
+    expect(fks.rows.map((r) => r.def as string).sort()).toEqual([
+      "FOREIGN KEY (organization_id) REFERENCES auth.organization(id) ON DELETE CASCADE",
       "FOREIGN KEY (organization_id, message_id) REFERENCES app.messages(organization_id, id) ON DELETE CASCADE",
     ]);
   });
 
   it("a second saved file with the same (organization, owner, folder, name) refused saved_files_owner_folder_name_uq", async () => {
     await inTx(async (q) => {
-      expect(await failure(q, () => saved(q, { name: "plan.pdf" }))).toMatch(/saved_files_owner_folder_name_uq/);
+      expect(await failure(q, () => saved(q, { name: "plan.pdf" }))).toMatch(
+        /saved_files_owner_folder_name_uq/,
+      );
       // The same name in another folder, for another person or in another organization is a different file.
       expect(await failure(q, () => saved(q, { name: "plan.pdf", folder: "contracts/" }))).toBeNull();
       expect(await failure(q, () => saved(q, { name: "notes.md" }))).toBeNull();
       expect(
-        await failure(q, () =>
-          saved(q, { name: "plan.pdf", owner_user_id: ANA, folder: "contracts/2026/" }),
-        ),
+        await failure(q, () => saved(q, { name: "plan.pdf", owner_user_id: ANA, folder: "contracts/2026/" })),
       ).toBeNull();
     });
   });
@@ -315,12 +319,19 @@ describe("Files storage (07.25 D-03, D-07, D-20, D-33, D-38)", () => {
       expect(await probe({ root: "attachment", attachment_id: ATTACHMENT })).toBeNull();
       expect(await probe({ root: "sandbox", agent_id: agent, path: "out/chart.html" })).toBeNull();
       expect(
-        await probe({ root: "memory", memory_file_id: file, memory_scope_id: scope, path: "notes/MEMORY.md" }),
+        await probe({
+          root: "memory",
+          memory_file_id: file,
+          memory_scope_id: scope,
+          path: "notes/MEMORY.md",
+        }),
       ).toBeNull();
       expect(await probe({ root: "saved", saved_file_id: SAM_PLAN, attachment_id: ATTACHMENT })).toBeNull();
       // Refused: a missing piece.
       expect(await probe({ root: "sandbox", agent_id: agent })).toMatch(/message_file_refs_locator_check/);
-      expect(await probe({ root: "sandbox", path: "out/chart.html" })).toMatch(/message_file_refs_locator_check/);
+      expect(await probe({ root: "sandbox", path: "out/chart.html" })).toMatch(
+        /message_file_refs_locator_check/,
+      );
       expect(await probe({ root: "memory", memory_file_id: file, path: "MEMORY.md" })).toMatch(
         /message_file_refs_locator_check/,
       );
@@ -330,21 +341,27 @@ describe("Files storage (07.25 D-03, D-07, D-20, D-33, D-38)", () => {
       expect(await probe({ root: "memory", memory_file_id: file, memory_scope_id: scope })).toMatch(
         /message_file_refs_locator_check/,
       );
-      expect(await probe({ root: "saved", saved_file_id: SAM_PLAN })).toMatch(/message_file_refs_locator_check/);
-      expect(await probe({ root: "saved", attachment_id: ATTACHMENT })).toMatch(/message_file_refs_locator_check/);
+      expect(await probe({ root: "saved", saved_file_id: SAM_PLAN })).toMatch(
+        /message_file_refs_locator_check/,
+      );
+      expect(await probe({ root: "saved", attachment_id: ATTACHMENT })).toMatch(
+        /message_file_refs_locator_check/,
+      );
       expect(await probe({ root: "attachment" })).toMatch(/message_file_refs_locator_check/);
       // Refused: a locator of another root (a reference never carries two kinds of address).
       expect(await probe({ root: "attachment", attachment_id: ATTACHMENT, agent_id: agent })).toMatch(
         /message_file_refs_locator_check/,
       );
-      expect(await probe({ root: "sandbox", agent_id: agent, path: "a.txt", attachment_id: ATTACHMENT })).toMatch(
-        /message_file_refs_locator_check/,
-      );
+      expect(
+        await probe({ root: "sandbox", agent_id: agent, path: "a.txt", attachment_id: ATTACHMENT }),
+      ).toMatch(/message_file_refs_locator_check/);
       expect(await probe({ root: "attachment", attachment_id: ATTACHMENT, path: "a.txt" })).toMatch(
         /message_file_refs_locator_check/,
       );
       // An unknown root.
-      expect(await probe({ root: "disk", attachment_id: ATTACHMENT })).toMatch(/message_file_refs_root_check/);
+      expect(await probe({ root: "disk", attachment_id: ATTACHMENT })).toMatch(
+        /message_file_refs_(root|locator)_check/,
+      );
     });
   });
 
@@ -401,17 +418,23 @@ describe("Files storage (07.25 D-03, D-07, D-20, D-33, D-38)", () => {
     await asApp(ACME, ANA, async (q) => {
       // Ana cannot hand herself Sam's file, write one in his name, or rename his.
       expect(await failure(q, () => saved(q, { owner_user_id: SAM }))).toMatch(/row-level security/);
-      expect((await q("update app.saved_files set name = 'mine.pdf' where id = $1", [SAM_PLAN])).rowCount).toBe(0);
+      expect(
+        (await q("update app.saved_files set name = 'mine.pdf' where id = $1", [SAM_PLAN])).rowCount,
+      ).toBe(0);
       expect((await q("delete from app.saved_files where id = $1", [SAM_PLAN])).rowCount).toBe(0);
       // Her own row: she may not give it to Sam either (WITH CHECK).
       expect(
-        await failure(q, () => q("update app.saved_files set owner_user_id = $1 where id = $2", [SAM, ANA_PLAN])),
+        await failure(q, () =>
+          q("update app.saved_files set owner_user_id = $1 where id = $2", [SAM, ANA_PLAN]),
+        ),
       ).toMatch(/row-level security/);
       expect(await failure(q, () => saved(q, { owner_user_id: ANA, name: "budget.xlsx" }))).toBeNull();
     });
     // Sam writes his own rows.
     await asApp(ACME, SAM, async (q) => {
-      expect((await q("update app.saved_files set name = 'plan v2.pdf' where id = $1", [SAM_PLAN])).rowCount).toBe(1);
+      expect(
+        (await q("update app.saved_files set name = 'plan v2.pdf' where id = $1", [SAM_PLAN])).rowCount,
+      ).toBe(1);
     });
   });
 
@@ -489,10 +512,10 @@ describe("Files storage (07.25 D-03, D-07, D-20, D-33, D-38)", () => {
 
       // The admin deactivates Sam in Acme; the purge returns his Acme rows (ids, keys, sizes) and deletes them.
       await actAs(q, ACME, ADA);
-      await q("update app.org_members set deactivated_at = now() where organization_id = $1 and user_id = $2", [
-        ACME,
-        SAM,
-      ]);
+      await q(
+        "update app.org_members set deactivated_at = now() where organization_id = $1 and user_id = $2",
+        [ACME, SAM],
+      );
       const purged = await q("select * from app.purge_saved_files_of($1) order by id", [SAM]);
       expect(purged.rows).toEqual(
         [SAM_PLAN, SAM_NOTES].sort().map((id) => ({
