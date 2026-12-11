@@ -16,10 +16,11 @@ import {
   seedSandboxFiles,
   seedSavedFile,
 } from "../support/agent-files";
-import { type AgentRef, freshNamedAgent, samApi, startCell } from "../support/agent-section";
+import { type AgentRef, freshNamedAgent, reviewScreen, samApi, startCell } from "../support/agent-section";
 import { cellToken, openPersonalAgentChat } from "../support/bot-tools";
 import type { FakeCellPlugin } from "../support/fake-cell-plugin";
 import { png } from "../support/files";
+import { expectTouchTargets } from "../support/layout";
 import { ACME, seedMemory } from "../support/memory";
 import {
   brokenPdf,
@@ -45,6 +46,10 @@ import { ADMIN, API_URL } from "./env";
  * (Save anyway), Edit a copy of a chat attachment, a long rendered Markdown report, the PDF viewer (Fit width, pages,
  * zoom, search, keyboard, password, broken) with scripting off (the OpenAction beacon stays at 0), and the images of a
  * sandbox folder with the lightbox and its menu.
+ *
+ * The 15 review screens (07.25 Task 36-2, UI-SPEC § Screenshots): each `0725-*` screen passes axe, names, no sideways
+ * scroll and 44 px targets under its viewer (the dialog or the lightbox where one hosts it) in light and dark, then
+ * saves `<name>-<1440|390>[-dark].png` when `OCW_E2E_SCREENSHOT_DIR` is set.
  */
 
 test.describe.configure({ mode: "serial" });
@@ -220,6 +225,10 @@ const PHOTOS = [
 const photo = ([r, g, b]: readonly [number, number, number]) =>
   png(480, 320, (_x, y) => (y > 200 && y < 240 ? [255, 255, 255] : [r, g, b]));
 
+/** A screen of the viewer on Nova's Files page: axe and the touch targets under the viewer. */
+const VIEWER = '[data-testid="file-viewer"]';
+const ON_VIEWER = { root: VIEWER, touch: VIEWER };
+
 /** Opens one file of Nova's Files page by its URL and waits for the viewer of `type`. */
 async function openFile(page: Page, root: "memory" | "sandbox" | "saved", ref: string, type: string) {
   await page.goto(`${BASE_URL}${filesUrl(nova.id, root, ref)}`);
@@ -303,6 +312,7 @@ test("a Ventas memory file Sam cannot write opens Read only with View source; a 
   await expect(memo.getByTestId("markdown-body").getByRole("heading", { name: "Acme Corp" })).toBeVisible();
   await expect(memo.getByTestId("file-mode-edit")).toHaveCount(0);
   await expect(memo.getByTestId("file-mode-copy")).toHaveCount(0);
+  await reviewScreen(page, "0725-viewer-readonly", ON_VIEWER);
   await memo.getByTestId("file-mode-source").click();
   const source = memo.getByTestId("code-view");
   await expect(source).toBeVisible();
@@ -331,6 +341,7 @@ test("a Ventas memory file Sam cannot write opens Read only with View source; a 
   await expect(view.locator('[contenteditable="true"], [role="textbox"], textarea, input')).toHaveCount(0);
   await expect(code.getByTestId("file-mode-edit")).toBeVisible();
   await expect(code.getByTestId("text-file-editor")).toHaveCount(0);
+  await reviewScreen(page, "0725-viewer-code", ON_VIEWER);
 });
 
 test("Sam edits report.py and saves; a second session's save makes the next Save a conflict: Keep mine, then Use theirs", async ({
@@ -350,6 +361,7 @@ test("Sam edits report.py and saves; a second session's save makes the next Save
   await typeAtEnd(page, viewer, "# Sam's first change\n");
   await expect(unsaved).toBeVisible();
   await expect(viewer.getByRole("button", { name: "Cancel" })).toBeVisible();
+  await reviewScreen(page, "0725-editor", ON_VIEWER);
   await viewer.getByTestId("file-save").click();
   await expect(toastWith(page, "Saved report.py")).toBeVisible();
   await expect(viewer.getByTestId("text-file-editor")).toHaveCount(0);
@@ -389,6 +401,7 @@ test("Sam edits report.py and saves; a second session's save makes the next Save
   await expect(conflict.getByText("Saves your text over the current file.")).toBeVisible();
   await expect(conflict.getByText("Discards your changes and shows the current file.")).toBeVisible();
   await expect(viewer.getByTestId("file-save")).toBeDisabled();
+  await reviewScreen(page, "0725-editor-conflict", ON_VIEWER);
   await conflict.getByRole("button", { name: "Keep mine" }).click();
   await expect(toastWith(page, "Saved report.py")).toBeVisible();
   await expect(conflict).toHaveCount(0);
@@ -447,6 +460,7 @@ test("a token in a Saved text file warns in amber with Go to line; Save anyway s
   await expect(viewer.locator(".cm-secretLine")).toHaveCount(1);
   await expect(page.getByRole("status").filter({ hasText: "Unsaved changes" })).toBeVisible();
   expect(await savedText(saved.id)).toBe(NOTES);
+  await reviewScreen(page, "0725-editor-secret", ON_VIEWER);
 
   await strip.getByRole("button", { name: `Go to line ${line}` }).click();
   await expect(viewer.getByTestId("text-file-editor").locator(".cm-content")).toBeFocused();
@@ -483,6 +497,8 @@ test("Edit a copy of a chat attachment shows the copy strip and Save copy create
   const save = viewer.getByTestId("file-save");
   await expect(save).toHaveText("Save copy");
   await typeAtEnd(page, viewer, "Second idea.\n");
+  const host = '[data-testid="file-viewer-dialog"]';
+  await reviewScreen(page, "0725-edit-copy", { root: host, touch: host });
   await save.click();
   await expect(toastWith(page, "Saved a copy to Files")).toBeVisible();
   await expect(viewer.getByTestId("text-file-editor")).toHaveCount(0);
@@ -522,6 +538,15 @@ test("a long Markdown report renders headings, a table, a code block and a link"
     await expect(tree.locator('[data-testid="files-tree-row"]').first()).toBeVisible();
     expect(await tree.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   }
+  // The touch targets are the viewer's bars and the code block's Copy; the handbook link sits inside a sentence, an
+  // inline link WCAG 2.5.8 exempts from the target size.
+  await reviewScreen(page, "0725-markdown", { root: VIEWER, touch: false });
+  const bars = viewer.locator(
+    ':scope > :not([data-testid="markdown-body"], :has([data-testid="markdown-body"]))',
+  );
+  expect(await bars.count()).toBeGreaterThan(0);
+  for (const bar of await bars.all()) await expectTouchTargets(page, bar);
+  await expectTouchTargets(page, body.locator('[data-streamdown="code-block"]'));
 });
 
 test("the 12-page PDF: Fit width, search total 1 → 2 of 14 by keyboard, page 3 in the pages panel, zoom steps and [ / ]", async ({
@@ -531,8 +556,20 @@ test("the 12-page PDF: Fit width, search total 1 → 2 of 14 by keyboard, page 3
   const mobile = info.project.name === "mobile";
   await seedSandboxFiles(nova.id, [{ path: "reports/q3-report.pdf", bytes: twelvePagePdf() }]);
   const page = await signIn(browser, info.project.name);
+  // The PDF's bytes are held until the loading screen is reviewed, then they flow.
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/sandbox/files/download**", async (route) => {
+    await held;
+    await route.continue();
+  });
   const viewer = await openFile(page, "sandbox", "reports/q3-report.pdf", "pdf");
   const pdf = viewer.getByTestId("pdf-viewer");
+  await expect(viewer.getByTestId("pdf-loading")).toBeVisible({ timeout: 20_000 });
+  await reviewScreen(page, "0725-pdf-loading", ON_VIEWER);
+  release();
   const pages = pdf.getByRole("group", { name: "Pages of q3-report.pdf" });
   const pageInput = pdf.getByTestId("pdf-page-input");
   const zoom = pdf.getByTestId("pdf-zoom");
@@ -541,6 +578,9 @@ test("the 12-page PDF: Fit width, search total 1 → 2 of 14 by keyboard, page 3
   await expect(pageInput).toHaveAccessibleName("Page number, 12 pages");
   await expect(zoom).toHaveText("Fit width");
   await expect(pdf.getByText(mobile ? "/ 12" : "of 12", { exact: true })).toBeVisible();
+  await expect(viewer.getByTestId("pdf-loading")).toHaveCount(0);
+  await expect(pdf.locator(".pdfViewer canvas").first()).toBeVisible({ timeout: 20_000 });
+  await reviewScreen(page, "0725-pdf", ON_VIEWER);
 
   // ---- ⌘/Ctrl+F from the pages area opens the search; Enter / Shift+Enter step; Escape clears
   await pages.focus();
@@ -552,6 +592,7 @@ test("the 12-page PDF: Fit width, search total 1 → 2 of 14 by keyboard, page 3
   await expect(count).toHaveText("1 of 14", { timeout: 20_000 });
   await search.press("Enter");
   await expect(count).toHaveText("2 of 14");
+  await reviewScreen(page, "0725-pdf-search", ON_VIEWER);
   await search.press("Shift+Enter");
   await expect(count).toHaveText("1 of 14");
   await search.press("Escape");
@@ -572,6 +613,7 @@ test("the 12-page PDF: Fit width, search total 1 → 2 of 14 by keyboard, page 3
     await expect(panel).toBeVisible();
     await expect(panel.getByRole("button", { name: "Page 3" })).toHaveAttribute("aria-current", "page");
     await expect(panel.locator('[aria-current="page"]')).toHaveCount(1);
+    await reviewScreen(page, "0725-pdf-pages", ON_VIEWER);
   } else {
     await expect(pdf.getByTestId("pdf-pages-toggle")).toBeHidden();
   }
@@ -595,6 +637,9 @@ test("the 12-page PDF: Fit width, search total 1 → 2 of 14 by keyboard, page 3
   await zoom.click();
   const menu = page.getByTestId("pdf-zoom-menu");
   await expect(menu).toBeVisible();
+  // On a phone the pages screen is the zoom menu's sheet over page 3.
+  if (mobile)
+    await reviewScreen(page, "0725-pdf-pages", { root: '[data-testid="pdf-zoom-menu"]', touch: menu });
   await menu.getByText("Fit page", { exact: true }).click();
   await expect(zoom).toHaveText("Fit page");
   await zoom.click();
@@ -630,6 +675,7 @@ test("a password PDF refuses a wrong password and opens with the right one; a br
   await card.getByRole("button", { name: "Open" }).click();
   const wrong = locked.getByTestId("pdf-password");
   await expect(wrong.getByText("That password didn't work. Try again.")).toBeVisible({ timeout: 20_000 });
+  await reviewScreen(page, "0725-pdf-password", ON_VIEWER);
   await wrong.getByLabel("Password").fill(PDF_PASSWORD);
   await wrong.getByRole("button", { name: "Open" }).click();
   await expect(locked.getByTestId("pdf-password")).toHaveCount(0, { timeout: 20_000 });
@@ -643,6 +689,7 @@ test("a password PDF refuses a wrong password and opens with the right one; a br
   await expect(state).toContainText("This PDF can't be opened");
   await expect(state).toContainText("It may be damaged or use a format the viewer doesn't support.");
   await expect(state.getByRole("button", { name: "Download" })).toBeVisible();
+  await reviewScreen(page, "0725-pdf-broken", ON_VIEWER);
 });
 
 test("a PDF whose OpenAction runs JavaScript renders and does nothing: its beacon counts 0 hits", async ({
@@ -678,6 +725,8 @@ test("an image opens fitted with View full screen; the lightbox steps through th
   // Fitted: the image never overflows its pane.
   const [imgBox, bodyBox] = await Promise.all([img.boundingBox(), body.boundingBox()]);
   expect(imgBox && bodyBox && imgBox.width <= bodyBox.width && imgBox.height <= bodyBox.height).toBe(true);
+  // From 1440 the viewer pane beside the list; on a phone the viewer is the whole screen.
+  await reviewScreen(page, "0725-image", ON_VIEWER);
 
   await full.click();
   const lightbox = page.getByTestId("lightbox");
@@ -699,6 +748,7 @@ test("an image opens fitted with View full screen; the lightbox steps through th
   const menu = page.getByTestId("file-action-menu").filter({ visible: true }).first();
   await expect(menu).toBeVisible();
   await expect(menu).toHaveAttribute("data-root", "sandbox");
+  await reviewScreen(page, "0725-lightbox", { root: '[data-testid="lightbox"]', touch: lightbox });
   await page.keyboard.press("Escape");
   await expect(menu).toBeHidden();
   await page.keyboard.press("Escape");
