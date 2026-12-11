@@ -54,8 +54,9 @@ variables:
     OCW_E2E_FAKE_MCP_TOKEN: e2e-mcp-token
     # Per-member connectors (07.4): the API reaches the fake OAuth MCP server by the name an admin registers
     # (http://fake-mcp:<fake port>/mcp-oauth/mcp) through its egress guard, as scripts/e2e-isolated.sh; 07.19 (D-07): the
-    # fake FX sources the same way (fake-fx). TEST-ONLY: the API refuses this variable when NODE_ENV is production.
-    OCW_EGRESS_TEST_HOSTS: fake-mcp=127.0.0.1,fake-fx=127.0.0.1
+    # fake FX sources the same way (fake-fx); 07.26 (D-25): the fake MCP registry (fake-registry). TEST-ONLY: the API
+    # refuses this variable when NODE_ENV is production.
+    OCW_EGRESS_TEST_HOSTS: fake-mcp=127.0.0.1,fake-fx=127.0.0.1,fake-registry=127.0.0.1
     # AI chats (Phase 5+, as scripts/e2e-isolated.sh): the ChatGPT plan (Responses API + SIWC), the mock backend and
     # AI web search all point at the fake; the test-only plan seed route exists only with these set.
     OCW_CHATGPT_API_BASE_URL: http://127.0.0.1:${PORT_BLOCK}91/v1
@@ -72,6 +73,9 @@ variables:
     # through the API's egress guard). TEST-ONLY: refused in production.
     OCW_HR_FX_AIRWALLEX_URL: http://fake-fx:${PORT_BLOCK}91/fx/airwallex/liveRate
     OCW_HR_FX_ECB_URL: http://fake-fx:${PORT_BLOCK}91/fx/ecb/eurofxref-daily.xml
+    # 07.26 (D-25, as scripts/e2e-isolated.sh): connector search reads the fake MCP registry (fake-registry, through the
+    # API's egress guard). TEST-ONLY: the API refuses an http registry URL in production.
+    OCW_MCP_REGISTRY_URL: http://fake-registry:${PORT_BLOCK}91/registry
     # One user types, searches and sends many times a minute; production keeps 30/min/user.
     OCW_SEARCH_RATE_LIMIT_PER_MINUTE: "600"
     OCW_AI_SEND_RATE_LIMIT_PER_MINUTE: "600"
