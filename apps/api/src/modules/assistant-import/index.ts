@@ -1,11 +1,15 @@
-import type { Tx } from "@ocw/db";
+import { TURN_IMPORT_REVIEW_FILES_MAX, TurnImportReview } from "@ocw/contracts";
+import { assistantImportFiles, assistantImports, type Tx } from "@ocw/db";
+import { and, asc, eq } from "drizzle-orm";
 import type { ApiModule, App, Core } from "../../core";
 import type { ObjectStorage } from "../artifact";
 import type { MemoryService } from "../memory";
 import { registerImportJobs } from "./jobs";
+import { SOURCE_LABELS } from "./layout";
 import { registerImportRoutes } from "./routes";
 import type { ImportCtx } from "./service";
 
+export { SOURCE_LABELS } from "./layout";
 export {
   countsSentence,
   IMPORT_TURN_WAIT_DAYS,
@@ -48,25 +52,41 @@ export function createAssistantImportModule(
 }
 
 /**
- * What an import review turn carries (07.26-11 switches this to the contracts' `TurnImportReview`, structurally the
- * same): the import, a label of its source and the repo-relative memory paths it wrote. Never file content.
+ * What an import review turn carries: the contracts' `TurnImportReview` (the import, its source's label and the
+ * scope-relative memory paths it wrote, never file content). The 07.26-07 seam's name stays as an alias.
  */
-export interface ImportReviewSeam {
-  importId: string;
-  sourceLabel: string;
-  files: Array<{ path: string }>;
-}
+export type ImportReviewSeam = TurnImportReview;
 
 /**
- * The review an `import` turn of `agentId` for `userId` carries, or null when there is none (an unknown import, another
- * person's, another agent's, or one already reviewed). Read in the caller's transaction, as its tenant.
- *
- * Seam (07.26-07): always null until 07.26-11 fills it.
+ * The review an `import` turn of `agentId` for `userId` carries (D-18), or null when there is none: an unknown import,
+ * another person's (the owner filter, the owner-only policy as the backstop), another agent's, or one not `applied`
+ * (not yet, or undone). Read in the caller's transaction, as its tenant. The files are the paths the import recorded,
+ * in path order, at most 300; never their content (reading one through a memory tool taints the turn).
  */
 export async function importReviewFor(
   tx: Tx,
   p: { agentId: string; userId: string; importId: string },
-): Promise<ImportReviewSeam | null> {
-  void [tx, p];
-  return null;
+): Promise<TurnImportReview | null> {
+  const [row] = await tx
+    .select({
+      status: assistantImports.status,
+      agentId: assistantImports.agentId,
+      source: assistantImports.source,
+    })
+    .from(assistantImports)
+    .where(and(eq(assistantImports.id, p.importId), eq(assistantImports.ownerUserId, p.userId)))
+    .limit(1);
+  if (row?.status !== "applied" || row.agentId !== p.agentId) return null;
+  const files = await tx
+    .select({ path: assistantImportFiles.path })
+    .from(assistantImportFiles)
+    .where(and(eq(assistantImportFiles.importId, p.importId), eq(assistantImportFiles.ownerUserId, p.userId)))
+    .orderBy(asc(assistantImportFiles.path))
+    .limit(TURN_IMPORT_REVIEW_FILES_MAX);
+  if (files.length === 0) return null;
+  return TurnImportReview.parse({
+    importId: p.importId,
+    sourceLabel: SOURCE_LABELS[row.source],
+    files: files.map((f) => ({ path: f.path })),
+  });
 }
