@@ -950,6 +950,8 @@ describe("result (§ 4.10, D-18)", () => {
     const done = row(false, id(500));
     expect(done).toContain('data-testid="import-routine-done"');
     expect(done).toContain(`href="/bots/automations?edit=${id(500)}"`);
+    // Its Open link is a 44 × 44 target on phones.
+    expect(done).toMatch(/<a [^>]*max-lg:min-h-11 max-lg:min-w-11[^>]*href="\/bots\/automations/);
   });
 
   it("services → Find a connector calls POST /connectors/find", async () => {

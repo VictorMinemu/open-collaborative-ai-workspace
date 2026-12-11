@@ -306,7 +306,7 @@ export function RoutineRow({
           {IMPORT_SENTENCES.created}
           <Link
             href={`/bots/automations?edit=${encodeURIComponent(createdId)}`}
-            className="rounded-sm text-primary underline-offset-2 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/40 max-lg:inline-flex max-lg:min-h-11 max-lg:items-center"
+            className="rounded-sm text-primary underline-offset-2 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/40 max-lg:inline-flex max-lg:min-h-11 max-lg:min-w-11 max-lg:items-center max-lg:justify-center"
           >
             {IMPORT_SENTENCES.open}
           </Link>
