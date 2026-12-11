@@ -8,6 +8,7 @@ import {
   canStopTurn,
   chatTitle,
   createRefusal,
+  importPath,
   LAST_AGENT_KEY,
   newAgentChatPath,
   newestChat,
@@ -123,6 +124,35 @@ describe("resolveAgentRoute", () => {
     expect(resolveAgentRoute(["not-a-uuid", "files"])).toEqual({ kind: "unknown" });
     expect(resolveAgentRoute([BOT, "files", "sandbox", "%E0%A4%A"])).toEqual({ kind: "unknown" });
     expect(resolveAgentRoute([BOT, "Files"])).toEqual({ kind: "unknown" });
+  });
+
+  /** 07.26-09 Task 1 (D-18; UI-SPEC R1, CD-1): the Import page, a literal segment after the bot id. */
+  it("resolveAgentRoute([BOT, 'import']) is { kind: 'import', botId: BOT }", () => {
+    expect(resolveAgentRoute([BOT, "import"])).toEqual({ kind: "import", botId: BOT });
+    expect(resolveAgentRoute([encodeURIComponent(BOT), "import"])).toEqual({ kind: "import", botId: BOT });
+    expect(resolveAgentRoute([BOT, "import", "x"])).toEqual({ kind: "unknown" });
+    expect(resolveAgentRoute(["not-a-uuid", "import"])).toEqual({ kind: "unknown" });
+    expect(resolveAgentRoute(["import"])).toEqual({ kind: "unknown" });
+    expect(resolveAgentRoute([BOT, "Import"])).toEqual({ kind: "unknown" });
+  });
+
+  it("importPath(BOT, { source: 'chatgpt', id: I1 }) round-trips", () => {
+    const I1 = "5c2d0b7e-1f3a-4b6c-8d9e-0a1b2c3d4e5f";
+    const href = importPath(BOT, { source: "chatgpt", id: I1 });
+    const [path = "", query = ""] = href.split("?");
+    expect(path).toBe(`/agent/${BOT}/import`);
+    expect(resolveAgentRoute(path.split("/").slice(2))).toEqual({ kind: "import", botId: BOT });
+    const params = new URLSearchParams(query);
+    expect(params.get("source")).toBe("chatgpt");
+    expect(params.get("id")).toBe(I1);
+    expect(importPath(BOT)).toBe(`/agent/${BOT}/import`);
+    expect(importPath(BOT)).not.toContain("?");
+    expect(importPath(BOT, { id: I1 })).toBe(`/agent/${BOT}/import?id=${I1}`);
+    expect(importPath(BOT, { source: "chatgpt" })).toBe(`/agent/${BOT}/import?source=chatgpt`);
+    // Values are URL-encoded: a hostile value never adds a parameter or leaves the path.
+    const odd = importPath(BOT, { source: "a&id=x#y" });
+    expect(new URLSearchParams(odd.split("?")[1]).get("source")).toBe("a&id=x#y");
+    expect(new URLSearchParams(odd.split("?")[1]).get("id")).toBeNull();
   });
 });
 

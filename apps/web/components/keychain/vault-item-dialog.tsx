@@ -15,7 +15,7 @@ import {
 } from "@ocw/contracts";
 import { ChevronRight, KeyRound, Lock, Plus, Save, X } from "lucide-react";
 import Link from "next/link";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, type RefObject, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { describedBy, FormField } from "@/components/ui/form-field";
@@ -70,35 +70,117 @@ export function looksPrivate(pattern: string): boolean {
   return isPrivateLiteral(pattern) || /\.(lan|local|internal)$/.test(h) || !h.includes(".");
 }
 
+/** A personal key filled in for one service (07.26 D-25 step 4, UI-SPEC § 6.6): the asking agent comes checked. */
+export interface VaultPrefill {
+  name: string;
+  hosts: string[];
+  header: string;
+  scheme: "bearer" | "raw";
+  agentIds: string[];
+}
+
 export type VaultDialogMode =
   | { kind: "create"; scope: "personal" | "unit"; unitId: string | null }
-  | { kind: "edit"; item: VaultItem; replace: boolean };
+  | { kind: "edit"; item: VaultItem; replace: boolean }
+  | { kind: "new"; scope: "personal"; prefill: VaultPrefill };
+
+/** What the line under a prefilled key's title names (§ 6.6): the service, the agent that sends the key and the host. */
+export interface VaultDialogContext {
+  service: string;
+  agent: string;
+  host: string;
+}
+
+/**
+ * The form's first values: an edited item's own, a create's empty form for its scope and unit, or (07.26) the `new`
+ * mode's prefill as a personal API key with an empty path. Only initial values: the person reviews and saves, and the
+ * API checks hosts, header and bots again on save.
+ */
+export function vaultFormInitial(mode: VaultDialogMode): {
+  scope: "personal" | "unit";
+  name: string;
+  unitId: string | null;
+  kind: VaultKind;
+  replacing: boolean;
+  tokenUrl: string;
+  hosts: string[];
+  agentIds: string[];
+  header: string;
+  scheme: "bearer" | "raw";
+  path: string;
+} {
+  if (mode.kind === "new") {
+    const p = mode.prefill;
+    return {
+      scope: "personal",
+      name: p.name.slice(0, VAULT_LIMITS.nameChars),
+      unitId: null,
+      kind: "api_key",
+      replacing: true,
+      tokenUrl: "",
+      hosts: p.hosts.slice(0, VAULT_LIMITS.hosts),
+      agentIds: [...p.agentIds],
+      header: p.header,
+      scheme: p.scheme,
+      path: "",
+    };
+  }
+  const editing = mode.kind === "edit" ? mode.item : null;
+  return {
+    scope: mode.kind === "edit" ? mode.item.scope : mode.scope,
+    name: editing?.name ?? "",
+    unitId: editing?.unitId ?? (mode.kind === "create" ? mode.unitId : null),
+    kind: editing?.kind ?? "api_key",
+    replacing: editing === null || (mode.kind === "edit" && mode.replace),
+    tokenUrl: editing?.tokenUrl ?? "",
+    hosts: editing?.allowedHosts ?? [],
+    agentIds: editing?.agentIds ?? [],
+    header: editing?.injection.header ?? "Authorization",
+    scheme: editing?.injection.scheme === "raw" ? "raw" : "bearer",
+    path: editing?.allowedPathPrefix ?? "",
+  };
+}
+
+const formKey = (mode: VaultDialogMode) =>
+  mode.kind === "edit"
+    ? `${mode.item.id}:${mode.replace}`
+    : mode.kind === "new"
+      ? `new:personal:${mode.prefill.name}`
+      : `new:${mode.scope}`;
 
 /**
  * Add or edit a keychain item (07.4-13, UI-SPEC § 3 "Vault item dialog", D-04, R3). Secret fields are write-only: a
  * create takes them, an edit shows only the locked `Value set · updated {date}` line until Replace value, and the form
- * unmounts on close so nothing typed stays in the DOM (T-07.4-13-01). Full screen at 390 with a sticky footer.
+ * unmounts on close so nothing typed stays in the DOM (T-07.4-13-01). Full screen at 390 with a sticky footer. 07.26
+ * (D-25, R13): the `new` mode opens filled in for one service with the secret field empty and focused, and `context`
+ * adds the line that says which agent sends it where.
  */
 export function VaultItemDialog({
   mode,
   units,
+  context,
   onOpenChange,
 }: {
   mode: VaultDialogMode | null;
   units: VaultItemList["manageableUnits"];
+  context?: VaultDialogContext | undefined;
   onOpenChange: (open: boolean) => void;
 }) {
+  const secretRef = useRef<HTMLInputElement>(null);
   return (
     <Dialog open={mode !== null} onOpenChange={onOpenChange}>
       <DialogContent
         data-testid="vault-item-dialog"
         className="sm:max-w-lg max-sm:inset-0 max-sm:h-dvh max-sm:max-h-dvh max-sm:rounded-none max-sm:border-0"
+        {...(mode?.kind === "new" ? { initialFocus: secretRef } : {})}
       >
         {mode ? (
           <VaultForm
-            key={mode.kind === "edit" ? `${mode.item.id}:${mode.replace}` : `new:${mode.scope}`}
+            key={formKey(mode)}
             mode={mode}
             units={units}
+            context={context}
+            secretRef={secretRef}
             onDone={() => onOpenChange(false)}
           />
         ) : null}
@@ -124,27 +206,32 @@ type Errors = Partial<
   >
 >;
 
-function VaultForm({
+/** The dialog's form (exported for tests). Every first value comes from `vaultFormInitial`. */
+export function VaultForm({
   mode,
   units,
+  context,
+  secretRef,
   onDone,
 }: {
   mode: VaultDialogMode;
   units: VaultItemList["manageableUnits"];
+  context?: VaultDialogContext | undefined;
+  /** The secret field a prefilled key focuses first (§ 6.6). */
+  secretRef?: RefObject<HTMLInputElement | null> | undefined;
   onDone: () => void;
 }) {
   const editing = mode.kind === "edit" ? mode.item : null;
-  const scope = editing ? editing.scope : mode.kind === "create" ? mode.scope : "personal";
+  const [init] = useState(() => vaultFormInitial(mode));
+  const scope = init.scope;
   const create = useCreateVaultItem();
   const update = useUpdateVaultItem();
   const setAgents = useSetVaultItemAgents();
   const canOpenMcp = useCan("bot.manage");
-  const [name, setName] = useState(editing?.name ?? "");
-  const [unitId, setUnitId] = useState<string | null>(
-    editing?.unitId ?? (mode.kind === "create" ? mode.unitId : null),
-  );
-  const [kind, setKind] = useState<VaultKind>(editing?.kind ?? "api_key");
-  const [replacing, setReplacing] = useState(editing === null || (mode.kind === "edit" && mode.replace));
+  const [name, setName] = useState(init.name);
+  const [unitId, setUnitId] = useState<string | null>(init.unitId);
+  const [kind, setKind] = useState<VaultKind>(init.kind);
+  const [replacing, setReplacing] = useState(init.replacing);
   const [secret, setSecret] = useState({
     value: "",
     username: "",
@@ -153,17 +240,15 @@ function VaultForm({
     clientSecret: "",
     oauthScope: "",
   });
-  const [tokenUrl, setTokenUrl] = useState(editing?.tokenUrl ?? "");
-  const [hosts, setHosts] = useState<string[]>(editing?.allowedHosts ?? []);
+  const [tokenUrl, setTokenUrl] = useState(init.tokenUrl);
+  const [hosts, setHosts] = useState<string[]>(init.hosts);
   const [hostDraft, setHostDraft] = useState("");
   const [hostError, setHostError] = useState<string | undefined>();
-  const [agentIds, setAgentIds] = useState<string[]>(editing?.agentIds ?? []);
+  const [agentIds, setAgentIds] = useState<string[]>(init.agentIds);
   const [advanced, setAdvanced] = useState(false);
-  const [header, setHeader] = useState(editing?.injection.header ?? "Authorization");
-  const [scheme, setScheme] = useState<"bearer" | "raw">(
-    editing?.injection.scheme === "raw" ? "raw" : "bearer",
-  );
-  const [path, setPath] = useState(editing?.allowedPathPrefix ?? "");
+  const [header, setHeader] = useState(init.header);
+  const [scheme, setScheme] = useState<"bearer" | "raw">(init.scheme);
+  const [path, setPath] = useState(init.path);
   const [errors, setErrors] = useState<Errors>({});
   const pending = create.isPending || update.isPending || setAgents.isPending;
   const clear = (...keys: Array<keyof Errors>) =>
@@ -324,7 +409,12 @@ function VaultForm({
   const secretField = (
     id: "value" | "username" | "password" | "clientId" | "clientSecret" | "oauthScope",
     label: string,
-    opts: { testId: string; plain?: boolean; optional?: boolean } = { testId: "" },
+    opts: {
+      testId: string;
+      plain?: boolean;
+      optional?: boolean;
+      ref?: RefObject<HTMLInputElement | null> | undefined;
+    } = { testId: "" },
   ) => {
     const error = id === "oauthScope" ? undefined : errors[id];
     const hint = opts.optional
@@ -334,6 +424,7 @@ function VaultForm({
     return (
       <FormField key={id} id={fieldId} label={label} error={error} hint={hint}>
         <Input
+          ref={opts.ref}
           id={fieldId}
           type={opts.plain ? "text" : "password"}
           value={secret[id]}
@@ -356,6 +447,11 @@ function VaultForm({
     <form onSubmit={submit} noValidate className="flex min-h-0 flex-1 flex-col">
       <DialogHeader>
         <DialogTitle>{title}</DialogTitle>
+        {context ? (
+          <p className="text-[13px] text-muted-foreground leading-snug" data-testid="vault-context">
+            {`For ${context.service}. ${context.agent} sends it only to ${context.host}.`}
+          </p>
+        ) : null}
         <DialogDescription>
           Bots use it by handle. The value is sent only to the hosts below and never shown again.
         </DialogDescription>
@@ -446,7 +542,7 @@ function VaultForm({
         {replacing ? (
           <div className="grid gap-4">
             {kind === "api_key"
-              ? secretField("value", editing ? "New API key" : "API key", { testId: "value" })
+              ? secretField("value", editing ? "New API key" : "API key", { testId: "value", ref: secretRef })
               : null}
             {kind === "basic" ? (
               <>

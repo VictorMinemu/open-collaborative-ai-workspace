@@ -18,19 +18,7 @@ import {
   usesConnectorProxy,
   usesOAuthSignIn,
 } from "@ocw/contracts";
-import {
-  Check,
-  ChevronRight,
-  Copy,
-  Info,
-  Lock,
-  Plus,
-  Save,
-  ShieldCheck,
-  TriangleAlert,
-  Unplug,
-  X,
-} from "lucide-react";
+import { Lock, Plus, Save, ShieldCheck, Unplug, X } from "lucide-react";
 import { type FormEvent, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -55,8 +43,6 @@ import {
 } from "@/components/ui/panel-dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import { Switch } from "@/components/ui/switch";
-import { useCopy } from "@/hooks/use-copy";
 import { errorMessage, isApiError } from "@/lib/api";
 import {
   CredentialsRefusedError,
@@ -74,6 +60,14 @@ import {
   stepOfFailure,
 } from "@/lib/org-connection-format";
 import { cn } from "@/lib/utils";
+import {
+  AUTH_MODES,
+  AuthModeCards,
+  ClientCredentialsFields,
+  MemberHeaderFields,
+  OAuthClientFields,
+  ScopesField,
+} from "./auth-mode-cards";
 import { AuthTestPanel } from "./auth-test-panel";
 
 export const TRANSPORTS: Array<{ value: McpTransport; label: string; hint: string }> = [
@@ -82,66 +76,43 @@ export const TRANSPORTS: Array<{ value: McpTransport; label: string; hint: strin
   { value: "sandboxed-stdio", label: "Sandboxed stdio", hint: "A vetted local server in the sandbox" },
 ];
 
-interface AuthCard {
-  value: ConnectorAuthMode;
-  label: string;
-  hint: string;
-}
+/** The Authentication cards moved to `auth-mode-cards.tsx` (07.26-09); re-exported so existing imports keep working. */
+export { AUTH_GROUPS, AUTH_MODES } from "./auth-mode-cards";
 
 /**
- * The Authentication radio cards (07.4-UI-SPEC § 1, 07.14 PD-12), same markup as Transport, in two groups in this
- * fixed order: the organization's own account first, then each member's. Card test ids `mcp-auth-mode-<mode>`.
+ * What a connector card's "Add to the organization" fills in for a new server (07.26 D-25, UI-SPEC R14): nothing is
+ * saved until the admin presses Add, and the dialog's validation, test and the API decide as for any add.
  */
-export const AUTH_GROUPS: ReadonlyArray<{
-  key: "org" | "member";
-  testId: string;
-  legend: string;
-  cards: readonly AuthCard[];
-}> = [
-  {
-    key: "org",
-    testId: "mcp-auth-group-org",
-    legend: "For the whole organization",
-    cards: [
-      { value: "org_secret", label: "Organization headers", hint: "Fixed headers, like an API key" },
-      { value: "org_oauth", label: "Organization sign-in", hint: "An admin signs in once for everyone" },
-      {
-        value: "org_client_credentials",
-        label: "Client credentials",
-        hint: "A client ID and secret, no browser sign-in",
-      },
-    ],
-  },
-  {
-    key: "member",
-    testId: "mcp-auth-group-member",
-    legend: "Each member's own account",
-    cards: [
-      {
-        value: "per_member_oauth",
-        label: "Member sign-in",
-        hint: "Each person signs in with their own account",
-      },
-      { value: "per_member_secret", label: "Member key", hint: "Each person pastes their own key" },
-    ],
-  },
-];
+export interface McpServerPrefill {
+  name: string;
+  url: string;
+  transport: McpTransport;
+  authMode?: ConnectorAuthMode | undefined;
+  memberHeaderName?: string | undefined;
+}
 
-export const AUTH_MODES: readonly AuthCard[] = AUTH_GROUPS.flatMap((g) => g.cards);
-
-function modeExplanation(mode: ConnectorAuthMode, server: string): string {
-  switch (mode) {
-    case "per_member_oauth":
-      return "Each member connects in Settings › Connections. Bots act with the account of whoever asks; results stay in that person's private chats unless they allow a conversation.";
-    case "per_member_secret":
-      return "Each member adds a key in Settings › Connections. OCW sends it as the header below; bots never see it.";
-    case "org_oauth":
-      return "An admin signs in once with the organization's account. Every member's bots use it wherever organization tools are allowed. The token stays on the server.";
-    case "org_client_credentials":
-      return `OCW gets tokens from ${server}'s sign-in server with this client ID and secret. Every member's bots use them wherever organization tools are allowed.`;
-    default:
-      return `Bots call ${server} with the headers below, whoever asks. Use it for shared tools.`;
-  }
+/** The form's first values: the server being edited, else the prefill of a new one, else the empty form. */
+export function serverFormInitial(
+  server: McpServer | null,
+  prefill: McpServerPrefill | undefined,
+): {
+  name: string;
+  transport: McpTransport;
+  url: string;
+  authMode: ConnectorAuthMode;
+  memberHeader: string;
+  memberPrefix: string;
+} {
+  // Edit wins: a prefill only ever fills a new server.
+  const p = server ? undefined : prefill;
+  return {
+    name: server?.name ?? p?.name ?? "",
+    transport: server?.transport ?? p?.transport ?? "streamable-http",
+    url: server?.url ?? p?.url ?? "",
+    authMode: server?.authMode ?? p?.authMode ?? "org_secret",
+    memberHeader: server?.memberHeaderName ?? p?.memberHeaderName ?? "Authorization",
+    memberPrefix: server?.memberHeaderPrefix ?? "",
+  };
 }
 
 /** The modes that take Scopes: both sign-in modes and client credentials (the contract's `checkConnectorAuth`). */
@@ -227,11 +198,14 @@ export function McpServerDialog({
   server,
   sandbox,
   oauth,
+  prefill,
   onOpenChange,
 }: {
   open: boolean;
   /** Edit this server; null = add a new one. */
   server: McpServer | null;
+  /** A new server's first values (ignored when editing): 07.26's connector card "Add to the organization". */
+  prefill?: McpServerPrefill | undefined;
   sandbox: McpServerList["sandbox"];
   /** The instance's OAuth URLs (redirect URI, client metadata URL, whether member sign-in is possible here). */
   oauth: McpServerList["oauth"];
@@ -244,6 +218,7 @@ export function McpServerDialog({
           <ServerForm
             key={server?.id ?? "new"}
             server={server}
+            prefill={server ? undefined : prefill}
             sandbox={sandbox}
             oauth={oauth ?? NO_OAUTH}
             onDone={() => onOpenChange(false)}
@@ -256,11 +231,13 @@ export function McpServerDialog({
 
 function ServerForm({
   server,
+  prefill,
   sandbox,
   oauth,
   onDone,
 }: {
   server: McpServer | null;
+  prefill?: McpServerPrefill | undefined;
   sandbox: McpServerList["sandbox"];
   oauth: NonNullable<McpServerList["oauth"]>;
   onDone: () => void;
@@ -275,9 +252,10 @@ function ServerForm({
   const update = useUpdateMcpServer(base?.id ?? "");
   const saveCredentials = useSaveClientCredentials();
   const editing = base !== null;
-  const [name, setName] = useState(server?.name ?? "");
-  const [transport, setTransport] = useState<McpTransport>(server?.transport ?? "streamable-http");
-  const [url, setUrl] = useState(server?.url ?? "");
+  const initial = serverFormInitial(server, prefill);
+  const [name, setName] = useState(initial.name);
+  const [transport, setTransport] = useState<McpTransport>(initial.transport);
+  const [url, setUrl] = useState(initial.url);
   const [sandboxServer, setSandboxServer] = useState(server?.sandboxServer ?? sandbox.servers[0] ?? "");
   const [headers, setHeaders] = useState<HeaderRow[]>(
     (server?.headers ?? []).map((h) => ({
@@ -288,9 +266,9 @@ function ServerForm({
       replace: false,
     })),
   );
-  const [authMode, setAuthMode] = useState<ConnectorAuthMode>(server?.authMode ?? "org_secret");
-  const [memberHeader, setMemberHeader] = useState(server?.memberHeaderName ?? "Authorization");
-  const [memberPrefix, setMemberPrefix] = useState(server?.memberHeaderPrefix ?? "");
+  const [authMode, setAuthMode] = useState<ConnectorAuthMode>(initial.authMode);
+  const [memberHeader, setMemberHeader] = useState(initial.memberHeader);
+  const [memberPrefix, setMemberPrefix] = useState(initial.memberPrefix);
   const storedClient = server?.oauthClients.find((c) => c.method === "pre_registered") ?? null;
   /** `stored` = keep the saved client, `edit` = typing a new one, `removed` = delete it on save. */
   const [clientState, setClientState] = useState<"stored" | "edit" | "removed">(
@@ -652,28 +630,14 @@ function ServerForm({
 
   /** Scopes: one field shared by both sign-in modes and client credentials (only one block renders at a time). */
   const scopesField = (
-    <FormField
-      id="mcp-oauth-scopes"
-      label="Scopes"
-      hint="Optional. Separate with spaces."
+    <ScopesField
+      value={scopes}
+      onChange={(value) => {
+        setScopes(value);
+        clearError("scopes");
+      }}
       error={errors.scopes}
-    >
-      <Input
-        id="mcp-oauth-scopes"
-        value={scopes}
-        placeholder="crm.read crm.write"
-        onChange={(e) => {
-          setScopes(e.target.value);
-          clearError("scopes");
-        }}
-        aria-invalid={!!errors.scopes}
-        aria-describedby={describedBy("mcp-oauth-scopes", errors.scopes, "x")}
-        autoComplete="off"
-        spellCheck={false}
-        className={cn("font-mono text-[13px]", TOUCH)}
-        data-testid="mcp-oauth-scopes"
-      />
-    </FormField>
+    />
   );
 
   /** Test sign-in with the dialog's current values (the saved server fills what the form leaves empty). */
@@ -806,419 +770,101 @@ function ServerForm({
           </FormField>
         )}
 
-        <fieldset className="grid gap-3" data-testid="mcp-auth-modes">
-          <legend className="mb-2 font-medium text-sm">Authentication</legend>
-          {AUTH_GROUPS.map((g) => (
-            <fieldset key={g.key} className="grid min-w-0 gap-1.5" data-testid={g.testId}>
-              <legend className="mb-1.5 font-semibold text-muted-foreground text-xs">{g.legend}</legend>
-              <div className={cn("grid gap-2", g.cards.length === 3 ? "sm:grid-cols-3" : "sm:grid-cols-2")}>
-                {g.cards.map((m) => {
-                  const reason = disabledReason(m.value);
-                  const disabled = reason !== null;
-                  const selected = authMode === m.value;
-                  return (
-                    <label
-                      key={m.value}
-                      className={cn(
-                        "flex cursor-pointer items-start gap-2.5 rounded-lg border bg-card p-2.5 transition-colors max-md:min-h-11 sm:flex-col sm:gap-1",
-                        selected && "border-primary/50 bg-brand-soft/40 ring-1 ring-primary/30",
-                        disabled && "cursor-not-allowed opacity-60",
-                      )}
-                      data-testid={`mcp-auth-mode-${m.value}`}
-                    >
-                      <input
-                        type="radio"
-                        name="mcp-auth-mode"
-                        value={m.value}
-                        checked={selected}
-                        disabled={disabled}
-                        onChange={() => {
-                          setAuthMode(m.value);
-                          clearError(
-                            "memberHeader",
-                            "memberPrefix",
-                            "issuer",
-                            "clientId",
-                            "scopes",
-                            "ccClientId",
-                            "ccSecret",
-                            "ccTokenUrl",
-                            "formFix",
-                          );
-                        }}
-                        className="mt-0.5 size-4 shrink-0 accent-primary sm:sr-only"
-                      />
-                      <span className="min-w-0">
-                        <span className="block font-medium text-[13px]">{m.label}</span>
-                        {/* A disabled option's reason replaces its hint, so it is read with the option. */}
-                        <span className="block text-[11.5px] text-muted-foreground leading-snug">
-                          {reason ?? m.hint}
-                        </span>
-                      </span>
-                    </label>
-                  );
-                })}
-              </div>
-            </fieldset>
-          ))}
-          {!oauth.oauthAvailable ? (
-            <p
-              role="note"
-              className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/8 px-3 py-2 text-[13px] leading-snug"
-              data-testid="mcp-oauth-https-hint"
-            >
-              <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden />
-              <span>
-                Sign-in needs HTTPS. Run <code className="font-mono text-[12px]">pnpm ocw enable proxy</code>{" "}
-                on the server, then reload this page.
-              </span>
-            </p>
-          ) : null}
-          <p
-            className="flex items-start gap-2 rounded-lg bg-muted/40 px-3 py-2 text-[13px] text-muted-foreground leading-snug"
-            data-testid="mcp-auth-explanation"
-          >
-            <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-            <span>{modeExplanation(authMode, serverLabel)}</span>
-          </p>
-        </fieldset>
+        <AuthModeCards
+          value={authMode}
+          onChange={(mode) => {
+            setAuthMode(mode);
+            clearError(
+              "memberHeader",
+              "memberPrefix",
+              "issuer",
+              "clientId",
+              "scopes",
+              "ccClientId",
+              "ccSecret",
+              "ccTokenUrl",
+              "formFix",
+            );
+          }}
+          disabledReason={disabledReason}
+          server={serverLabel}
+          oauthAvailable={oauth.oauthAvailable}
+        />
 
         {usesOAuthSignIn(authMode) ? (
-          <div className="grid gap-4" data-testid="mcp-oauth-fields">
-            {authTest}
-            {oauth.redirectUri ? (
-              <CopyField
-                id="mcp-redirect-uri"
-                label="Redirect URI"
-                value={oauth.redirectUri}
-                hint="Register this at the provider if it asks for one."
-                copyLabel="Copy redirect URI"
-              />
-            ) : null}
-            {oauth.clientMetadataUrl ? (
-              <div className="grid gap-2">
-                <CopyField
-                  id="mcp-client-metadata-url"
-                  label="Client metadata URL"
-                  value={oauth.clientMetadataUrl}
-                  hint="Providers that accept client metadata documents need nothing else."
-                  copyLabel="Copy client metadata URL"
-                />
-                <p className="text-[13px] text-muted-foreground leading-snug" data-testid="mcp-cimd-hint">
-                  If {serverLabel}'s sign-in can't load this address (a firewall, Cloudflare bot protection or
-                  Access in front of this workspace), allow this path or turn off the client metadata URL.
-                </p>
-              </div>
-            ) : null}
-            {oauth.clientMetadataUrl ? (
-              // biome-ignore lint/a11y/noLabelWithoutControl: the Switch renders the control inside the label
-              <label
-                className="flex cursor-pointer items-start justify-between gap-3 rounded-lg border bg-background px-3 py-2 max-md:min-h-11"
-                data-testid="mcp-oauth-cimd"
-              >
-                <span className="min-w-0">
-                  <span className="block font-medium text-[13px]">Use the client metadata URL</span>
-                  <span id="mcp-oauth-cimd-hint" className="block text-muted-foreground text-xs leading-snug">
-                    Turn this off if {serverLabel}'s sign-in can't reach this workspace, for example behind a
-                    private certificate. OCW then uses the pre-registered client or registers itself.
-                  </span>
-                </span>
-                <Switch
-                  checked={useCimd}
-                  onCheckedChange={setUseCimd}
-                  aria-label="Use the client metadata URL"
-                  aria-describedby="mcp-oauth-cimd-hint"
-                  data-testid="mcp-oauth-cimd-switch"
-                />
-              </label>
-            ) : null}
-            <div className="grid gap-3">
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                aria-expanded={clientOpen}
-                aria-controls="mcp-oauth-client"
-                onClick={() => setClientOpen((o) => !o)}
-                className={cn("w-fit -ml-2", TOUCH)}
-                data-testid="mcp-oauth-client-toggle"
-              >
-                <ChevronRight className={cn("transition-transform", clientOpen && "rotate-90")} aria-hidden />
-                Pre-registered client (optional)
-              </Button>
-              {clientOpen ? (
-                <div id="mcp-oauth-client" className="grid gap-4 border-l-2 pl-3">
-                  {clientState === "stored" && storedClient ? (
-                    <div
-                      className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-dashed px-3 py-2 text-xs"
-                      data-testid="mcp-oauth-client-stored"
-                    >
-                      <Lock className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                      <span className="min-w-0 flex-1 break-all text-muted-foreground">
-                        Issuer <span className="font-mono text-foreground">{storedClient.issuer}</span> ·
-                        Client ID <span className="font-mono text-foreground">{storedClient.clientId}</span> ·{" "}
-                        {storedClient.hasSecret ? "Secret set" : "No secret"}
-                      </span>
-                      <span className="flex gap-1">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className={TOUCH}
-                          onClick={() => {
-                            setIssuer(storedClient.issuer);
-                            setClientId(storedClient.clientId);
-                            setClientState("edit");
-                          }}
-                        >
-                          Replace
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className={TOUCH}
-                          onClick={() => setClientState("removed")}
-                          data-testid="mcp-oauth-client-remove"
-                        >
-                          Remove
-                        </Button>
-                      </span>
-                    </div>
-                  ) : clientState === "removed" ? (
-                    <p className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed px-3 py-2 text-muted-foreground text-xs">
-                      <span className="flex-1">The pre-registered client is removed when you save.</span>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className={TOUCH}
-                        onClick={() => setClientState(storedClient ? "stored" : "edit")}
-                      >
-                        Keep it
-                      </Button>
-                    </p>
-                  ) : (
-                    <>
-                      <FormField id="mcp-oauth-issuer" label="Issuer URL" error={errors.issuer}>
-                        <Input
-                          id="mcp-oauth-issuer"
-                          type="url"
-                          inputMode="url"
-                          value={issuer}
-                          placeholder="https://auth.example.com"
-                          onChange={(e) => {
-                            setIssuer(e.target.value);
-                            clearError("issuer");
-                          }}
-                          aria-invalid={!!errors.issuer}
-                          aria-describedby={describedBy("mcp-oauth-issuer", errors.issuer)}
-                          autoComplete="off"
-                          spellCheck={false}
-                          className={cn("font-mono text-[13px]", TOUCH)}
-                          data-testid="mcp-oauth-issuer"
-                        />
-                      </FormField>
-                      <FormField id="mcp-oauth-client-id" label="Client ID" error={errors.clientId}>
-                        <Input
-                          id="mcp-oauth-client-id"
-                          value={clientId}
-                          maxLength={256}
-                          placeholder="ocw-production"
-                          onChange={(e) => {
-                            setClientId(e.target.value);
-                            clearError("clientId");
-                          }}
-                          aria-invalid={!!errors.clientId}
-                          aria-describedby={describedBy("mcp-oauth-client-id", errors.clientId)}
-                          autoComplete="off"
-                          spellCheck={false}
-                          className={cn("font-mono text-[13px]", TOUCH)}
-                          data-testid="mcp-oauth-client-id"
-                        />
-                      </FormField>
-                      <FormField
-                        id="mcp-oauth-client-secret"
-                        label="Client secret"
-                        hint="Optional. Write-only."
-                      >
-                        <Input
-                          id="mcp-oauth-client-secret"
-                          type="password"
-                          value={clientSecret}
-                          maxLength={4096}
-                          onChange={(e) => setClientSecret(e.target.value)}
-                          aria-describedby="mcp-oauth-client-secret-hint"
-                          autoComplete="new-password"
-                          spellCheck={false}
-                          className={cn("font-mono text-[13px]", TOUCH)}
-                          data-testid="mcp-oauth-client-secret"
-                        />
-                      </FormField>
-                    </>
-                  )}
-                  {scopesField}
-                </div>
-              ) : null}
-            </div>
-          </div>
+          <OAuthClientFields
+            server={serverLabel}
+            oauth={oauth}
+            test={authTest}
+            useCimd={useCimd}
+            onUseCimdChange={setUseCimd}
+            clientOpen={clientOpen}
+            onClientOpenChange={setClientOpen}
+            storedClient={storedClient}
+            clientState={clientState}
+            onClientStateChange={setClientState}
+            issuer={issuer}
+            clientId={clientId}
+            clientSecret={clientSecret}
+            onIssuerChange={(value) => {
+              setIssuer(value);
+              clearError("issuer");
+            }}
+            onClientIdChange={(value) => {
+              setClientId(value);
+              clearError("clientId");
+            }}
+            onClientSecretChange={setClientSecret}
+            errors={{ issuer: errors.issuer, clientId: errors.clientId }}
+            scopes={scopesField}
+          />
         ) : null}
 
         {authMode === "org_client_credentials" ? (
-          <div className="grid gap-4" data-testid="mcp-cc-fields">
-            <FormField id="mcp-cc-client-id" label="Client ID" error={errors.ccClientId}>
-              <Input
-                id="mcp-cc-client-id"
-                value={ccClientId}
-                maxLength={256}
-                placeholder="ocw-production"
-                onChange={(e) => {
-                  setCcClientId(e.target.value);
-                  clearError("ccClientId", "ccSecret", "formFix");
-                }}
-                aria-invalid={!!errors.ccClientId}
-                aria-describedby={describedBy("mcp-cc-client-id", errors.ccClientId)}
-                autoComplete="off"
-                spellCheck={false}
-                className={cn("font-mono text-[13px]", TOUCH)}
-                data-testid="mcp-cc-client-id"
-              />
-            </FormField>
-            {keepsStoredSecret ? (
-              <div className="grid gap-2">
-                <span className="font-medium text-sm">Client secret</span>
-                <div
-                  className="flex min-w-0 items-center gap-2 rounded-lg border border-dashed px-3 py-1.5 text-xs max-md:min-h-11"
-                  data-testid="mcp-cc-secret-stored"
-                >
-                  <Lock className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                  <span className="min-w-0 flex-1 truncate text-muted-foreground">Secret set</span>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className={TOUCH}
-                    onClick={() => setCcReplace(true)}
-                    data-testid="mcp-cc-secret-replace"
-                  >
-                    Replace
-                  </Button>
-                </div>
-              </div>
-            ) : (
-              <FormField
-                id="mcp-cc-client-secret"
-                label="Client secret"
-                hint="Write-only. Never shown again."
-                error={errors.ccSecret}
-                action={
-                  ccReplace && savedCc?.hasSecret ? (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className={cn("-my-1", TOUCH)}
-                      onClick={() => {
-                        setCcReplace(false);
-                        setCcSecret("");
-                        clearError("ccSecret");
-                      }}
-                      data-testid="mcp-cc-secret-keep"
-                    >
-                      Keep the saved secret
-                    </Button>
-                  ) : null
-                }
-              >
-                <Input
-                  id="mcp-cc-client-secret"
-                  type="password"
-                  value={ccSecret}
-                  maxLength={4096}
-                  onChange={(e) => {
-                    setCcSecret(e.target.value);
-                    clearError("ccSecret", "formFix");
-                  }}
-                  aria-invalid={!!errors.ccSecret}
-                  aria-describedby={describedBy("mcp-cc-client-secret", errors.ccSecret, "x")}
-                  autoComplete="new-password"
-                  spellCheck={false}
-                  className={cn("font-mono text-[13px]", TOUCH)}
-                  data-testid="mcp-cc-client-secret"
-                />
-              </FormField>
-            )}
-            <FormField
-              id="mcp-cc-token-url"
-              label="Token URL (optional)"
-              hint="Leave empty to use the server's published sign-in information."
-              error={errors.ccTokenUrl}
-            >
-              <Input
-                id="mcp-cc-token-url"
-                type="url"
-                inputMode="url"
-                value={ccTokenUrl}
-                maxLength={2000}
-                placeholder="https://auth.example.com/oauth/token"
-                onChange={(e) => {
-                  setCcTokenUrl(e.target.value);
-                  clearError("ccTokenUrl", "formFix");
-                }}
-                aria-invalid={!!errors.ccTokenUrl}
-                aria-describedby={describedBy("mcp-cc-token-url", errors.ccTokenUrl, "x")}
-                autoComplete="off"
-                spellCheck={false}
-                className={cn("font-mono text-[13px]", TOUCH)}
-                data-testid="mcp-cc-token-url"
-              />
-            </FormField>
-            {scopesField}
-            {authTest}
-          </div>
+          <ClientCredentialsFields
+            clientId={ccClientId}
+            onClientIdChange={(value) => {
+              setCcClientId(value);
+              clearError("ccClientId", "ccSecret", "formFix");
+            }}
+            secret={ccSecret}
+            onSecretChange={(value) => {
+              setCcSecret(value);
+              clearError("ccSecret", "formFix");
+            }}
+            keepsStoredSecret={keepsStoredSecret}
+            onReplaceSecret={() => setCcReplace(true)}
+            canKeepSecret={ccReplace && savedCc?.hasSecret === true}
+            onKeepSecret={() => {
+              setCcReplace(false);
+              setCcSecret("");
+              clearError("ccSecret");
+            }}
+            tokenUrl={ccTokenUrl}
+            onTokenUrlChange={(value) => {
+              setCcTokenUrl(value);
+              clearError("ccTokenUrl", "formFix");
+            }}
+            errors={{ clientId: errors.ccClientId, secret: errors.ccSecret, tokenUrl: errors.ccTokenUrl }}
+            scopes={scopesField}
+            test={authTest}
+          />
         ) : null}
 
         {authMode === "per_member_secret" ? (
-          <div className="grid gap-4 sm:grid-cols-2" data-testid="mcp-member-key-fields">
-            <FormField id="mcp-member-header" label="Header name" error={errors.memberHeader}>
-              <Input
-                id="mcp-member-header"
-                value={memberHeader}
-                maxLength={64}
-                onChange={(e) => {
-                  setMemberHeader(e.target.value);
-                  clearError("memberHeader");
-                }}
-                aria-invalid={!!errors.memberHeader}
-                aria-describedby={describedBy("mcp-member-header", errors.memberHeader)}
-                autoComplete="off"
-                spellCheck={false}
-                className={cn("font-mono text-[13px]", TOUCH)}
-                data-testid="mcp-member-header"
-              />
-            </FormField>
-            <FormField id="mcp-member-prefix" label="Prefix" error={errors.memberPrefix}>
-              <Input
-                id="mcp-member-prefix"
-                value={memberPrefix}
-                maxLength={32}
-                placeholder="Bearer "
-                onChange={(e) => {
-                  setMemberPrefix(e.target.value);
-                  clearError("memberPrefix");
-                }}
-                aria-invalid={!!errors.memberPrefix}
-                aria-describedby={errors.memberPrefix ? "mcp-member-prefix-error" : "mcp-member-key-hint"}
-                autoComplete="off"
-                spellCheck={false}
-                className={cn("font-mono text-[13px]", TOUCH)}
-                data-testid="mcp-member-prefix"
-              />
-            </FormField>
-            <p id="mcp-member-key-hint" className="text-[13px] text-muted-foreground sm:col-span-2">
-              Members paste only the key. The prefix is added for them.
-            </p>
-          </div>
+          <MemberHeaderFields
+            header={memberHeader}
+            prefix={memberPrefix}
+            onHeaderChange={(value) => {
+              setMemberHeader(value);
+              clearError("memberHeader");
+            }}
+            onPrefixChange={(value) => {
+              setMemberPrefix(value);
+              clearError("memberPrefix");
+            }}
+            errors={{ header: errors.memberHeader, prefix: errors.memberPrefix }}
+          />
         ) : null}
 
         {rendersInCell(authMode) ? (
@@ -1365,54 +1011,6 @@ function ServerForm({
         />
       ) : null}
     </form>
-  );
-}
-
-/** A read-only URL the admin copies to the provider; it scrolls inside its input and never widens the dialog. */
-function CopyField({
-  id,
-  label,
-  value,
-  hint,
-  copyLabel,
-}: {
-  id: string;
-  label: string;
-  value: string;
-  hint: string;
-  copyLabel: string;
-}) {
-  const { copy, copied } = useCopy(2000);
-  const done = copied === value;
-  return (
-    <FormField id={id} label={label} hint={hint}>
-      <div className="flex min-w-0 items-center gap-2">
-        <Input
-          id={id}
-          value={value}
-          readOnly
-          aria-describedby={`${id}-hint`}
-          spellCheck={false}
-          onFocus={(e) => e.currentTarget.select()}
-          className={cn("min-w-0 flex-1 bg-muted/40 font-mono text-[13px] dark:bg-input/20", TOUCH)}
-          data-testid={id}
-        />
-        <Button
-          type="button"
-          variant="outline"
-          size="icon-sm"
-          aria-label={copyLabel}
-          onClick={() => void copy(value)}
-          className="shrink-0 max-md:size-11"
-          data-testid={`${id}-copy`}
-        >
-          {done ? <Check /> : <Copy />}
-        </Button>
-        <span className="sr-only" aria-live="polite">
-          {done ? "Copied" : ""}
-        </span>
-      </div>
-    </FormField>
   );
 }
 

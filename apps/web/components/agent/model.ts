@@ -18,6 +18,7 @@ export type AgentRoute =
   | { kind: "approvals" }
   | { kind: "notices" }
   | { kind: "scheduled"; botId: string }
+  | { kind: "import"; botId: string }
   | { kind: "files"; botId: string; root: FileRouteRoot | null; ref: string[] }
   | { kind: "unknown" };
 
@@ -38,7 +39,8 @@ function idOf(segment: string | undefined): string | null {
  * agent comes from the API), and 07.24's fixed pages (D-01, D-20): `/agent/approvals`, `/agent/notices` (viewer-wide)
  * and `/agent/<botId>/scheduled`; 07.25's Files page (D-01, D-24): `/agent/<botId>/files[/<root>[/<ref…>]]`, with the
  * root one of `memory`, `sandbox`, `uploads`, `saved` and the ref segments decoded (whether they name a readable file is
- * the page's job, through `decodeFileRoute`). The literal segments are matched before a segment is read as an id.
+ * the page's job, through `decodeFileRoute`); 07.26's Import page (D-18, CD-1): `/agent/<botId>/import`, its source and
+ * import id carried as `?source=` / `?id=` URL state. The literal segments are matched before a segment is read as an id.
  * Everything else, a malformed escape, and every non-uuid id, is `unknown`.
  */
 export function resolveAgentRoute(slug: readonly string[] | undefined): AgentRoute {
@@ -55,6 +57,7 @@ export function resolveAgentRoute(slug: readonly string[] | undefined): AgentRou
   if (parts.length === 1) return { kind: "agent", botId };
   if (parts.length === 2 && parts[1] === "new") return { kind: "new", botId };
   if (parts.length === 2 && parts[1] === "scheduled") return { kind: "scheduled", botId };
+  if (parts.length === 2 && parts[1] === "import") return { kind: "import", botId };
   if (parts[1] === "files") return filesRoute(botId, parts.slice(2));
   if (parts.length === 3 && parts[1] === "c") {
     const chatId = idOf(parts[2]);
@@ -86,6 +89,18 @@ export const newAgentChatPath = (botId: string) => `${agentPath(botId)}/new`;
 export const approvalsPath = "/agent/approvals";
 export const noticesPath = "/agent/notices";
 export const scheduledPath = (botId: string) => `${agentPath(botId)}/scheduled`;
+
+/**
+ * The agent's Import page (07.26 D-18, UI-SPEC R1, CD-1): `/agent/<botId>/import`, then `?source=` (the picked source)
+ * and/or `?id=` (an import, its status read from the API), each URL-encoded. The page treats both as untrusted.
+ */
+export const importPath = (botId: string, q: { source?: string; id?: string } = {}): string => {
+  const params = new URLSearchParams();
+  if (q.source) params.set("source", q.source);
+  if (q.id) params.set("id", q.id);
+  const query = params.toString();
+  return `${agentPath(botId)}/import${query ? `?${query}` : ""}`;
+};
 
 const byName = <T extends { id: string; name: string }>(a: T, b: T) =>
   a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.id.localeCompare(b.id);
@@ -241,7 +256,14 @@ export function canStopTurn(turn: StoppableTurn, viewer: StopViewer): boolean {
 }
 
 /** The icon of an origin chip (lucide names; the component maps them). */
-export type OriginChipIcon = "CalendarClock" | "Workflow" | "Target" | "SquareTerminal" | "Waypoints";
+export type OriginChipIcon =
+  | "CalendarClock"
+  | "Workflow"
+  | "Target"
+  | "SquareTerminal"
+  | "Waypoints"
+  | "UserRound"
+  | "Import";
 
 /** What an origin chip says (UI-SPEC § 5.6). */
 export interface OriginChipModel {
@@ -268,6 +290,11 @@ const chipName = (name: string) =>
  * per-viewer read (REST or `GET /origins`) gave one; otherwise the chip says the kind only and never links
  * (T-07.23-32-02: a name is never guessed from an id). A task's chip links to its card when the list knows the card's
  * permalink (`taskHref`).
+ *
+ * 07.26 (D-37, UI-SPEC § 1.4): the interview's first message reads the fixed "Interview" (no link: the conversation is
+ * the interview), whatever the origin carries. The import chat's first message reads "Import «{source}»" for the reader
+ * the API named the source for (the owner), linking to the import on the agent's Import page when the caller knows the
+ * agent (`botId`, the message's author) and the origin carries the import id; everyone else reads "Import", no link.
  */
 export function originChipModel(
   origin: {
@@ -276,7 +303,7 @@ export function originChipModel(
     trigger?: string | undefined;
     name?: string | null | undefined;
   },
-  opts: { taskHref?: string | null } = {},
+  opts: { taskHref?: string | null; botId?: string | null } = {},
 ): OriginChipModel | null {
   const name = typeof origin.name === "string" && origin.name.trim() !== "" ? chipName(origin.name) : null;
   const ref = origin.refId ? encodeURIComponent(origin.refId) : null;
@@ -305,6 +332,22 @@ export function originChipModel(
         "From Work Zone session",
         "From a Work Zone session",
         ref ? `/work-zone/${ref}` : null,
+      );
+    case "onboarding":
+      return {
+        text: "Interview",
+        prefix: "Interview",
+        name: null,
+        href: null,
+        icon: "UserRound",
+        readable: false,
+      };
+    case "import":
+      return chip(
+        "Import",
+        "Import",
+        "Import",
+        opts.botId && origin.refId ? importPath(opts.botId, { id: origin.refId }) : null,
       );
     case "consult":
       return {
