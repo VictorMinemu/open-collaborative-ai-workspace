@@ -4,12 +4,15 @@ import {
   AgentChannelHttpError,
   ASK_REQUEST_TIMEOUT_MS,
   ATTACHMENT_READ_TIMEOUT_MS,
+  CONNECTOR_FIND_REQUEST_TIMEOUT_MS,
   createAgentChannelClient,
   FILE_SEND_REQUEST_TIMEOUT_MS,
   HR_REQUEST_TIMEOUT_MS,
   isRetryableStatus,
   NOTICE_REQUEST_TIMEOUT_MS,
+  PROFILE_REQUEST_TIMEOUT_MS,
   REMINDER_REQUEST_TIMEOUT_MS,
+  SKILL_REQUEST_TIMEOUT_MS,
   TASK_REQUEST_TIMEOUT_MS,
   WORK_SESSION_FILE_REQUEST_TIMEOUT_MS,
   WORK_SESSION_REQUEST_TIMEOUT_MS,
@@ -1097,6 +1100,136 @@ describe("file send call (07.25 D-06): one attempt, the turn's ids, the name and
         client([{ status: 200, body: bad }]).c.fileSend(FILE),
         JSON.stringify(bad),
       ).rejects.toBeDefined();
+    }
+  });
+});
+
+describe("bootstrap tool calls (07.26 D-06, D-22, D-25): one attempt each, the turn's ids and the model's fields only", () => {
+  const EVENT = "00000000-0000-7000-8000-000000000051";
+  const AGENT = "00000000-0000-7000-8000-000000000052";
+  const MESSAGE = "00000000-0000-7000-8000-000000000053";
+  const APPROVAL = "00000000-0000-7000-8000-000000000054";
+  const client = (responses: Array<{ status: number; body?: unknown }>) => {
+    const scripted = scriptedFetch(responses);
+    return {
+      calls: scripted.calls,
+      c: createAgentChannelClient({
+        apiUrl: "http://api",
+        token: () => "cell-token",
+        fetch: scripted.fetchImpl,
+        backoff: { baseMs: 1, maxMs: 2 },
+      }),
+    };
+  };
+  type C = ReturnType<typeof client>["c"];
+  const PROFILE = { eventId: EVENT, agentName: "Nova", sections: { whoYouAre: "Ana, sales lead." } };
+  const SKILL = { eventId: EVENT, name: "about-ocw", file: "where-to-find.md" };
+  const FIND = { eventId: EVENT, agentId: AGENT, query: "Holded" };
+  const proposed = { ok: true, messageId: MESSAGE, approvalId: APPROVAL };
+  const read = {
+    ok: true,
+    name: "about-ocw",
+    file: "where-to-find.md",
+    version: "a".repeat(64),
+    text: "# Where",
+    files: ["SKILL.md", "where-to-find.md"],
+  };
+  const found = {
+    ok: true,
+    result: {
+      catalog: [],
+      directory: [
+        { name: "Holded", host: "mcp.holded.com", auth: "oauth", state: "not_in_catalog", checked: true },
+      ],
+      registry: [],
+      keys: [],
+      registryState: "ok",
+    },
+  };
+  const cases: Array<{
+    path: string;
+    timeout: number;
+    body: unknown;
+    ok: unknown;
+    call: (c: C) => Promise<unknown>;
+  }> = [
+    {
+      path: "/profile/propose",
+      timeout: PROFILE_REQUEST_TIMEOUT_MS,
+      body: PROFILE,
+      ok: proposed,
+      call: (c) => c.profilePropose(PROFILE),
+    },
+    {
+      path: "/skills/read",
+      timeout: SKILL_REQUEST_TIMEOUT_MS,
+      body: SKILL,
+      ok: read,
+      call: (c) => c.skillRead(SKILL),
+    },
+    {
+      path: "/connectors/find",
+      timeout: CONNECTOR_FIND_REQUEST_TIMEOUT_MS,
+      body: FIND,
+      ok: found,
+      call: (c) => c.connectorFind(FIND),
+    },
+  ];
+
+  it("each method posts once to its path with the bearer token and its budget, and parses the mirror's answer", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    try {
+      for (const k of cases) {
+        const refusal = { ok: false, code: "some_code", sentence: "Not now." };
+        const { c, calls } = client([
+          { status: 200, body: k.ok },
+          { status: 200, body: refusal },
+        ]);
+        await expect(k.call(c), k.path).resolves.toEqual(k.ok);
+        // A 200 refusal resolves (a code from a newer API too).
+        await expect(k.call(c), k.path).resolves.toEqual(refusal);
+        expect(calls.map((x) => x.url)).toEqual([
+          `http://api/agent-channel/v1${k.path}`,
+          `http://api/agent-channel/v1${k.path}`,
+        ]);
+        expect(calls.map((x) => x.init.method)).toEqual(["POST", "POST"]);
+        expect(JSON.parse(String(calls[0]?.init.body))).toEqual(k.body);
+        expect((calls[0]?.init.headers as Record<string, string> | undefined)?.authorization).toBe(
+          "Bearer cell-token",
+        );
+        expect(timeout).toHaveBeenCalledWith(k.timeout);
+      }
+      expect(PROFILE_REQUEST_TIMEOUT_MS).toBe(15_000);
+      expect(SKILL_REQUEST_TIMEOUT_MS).toBe(10_000);
+      expect(CONNECTOR_FIND_REQUEST_TIMEOUT_MS).toBe(20_000);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it("a 5xx is never retried; a 404 unknown_turn throws AgentChannelHttpError; a 4xx refusal body rides on the error; a malformed 200 is rejected", async () => {
+    for (const k of cases) {
+      const down = client([{ status: 503 }, { status: 200, body: k.ok }]);
+      await expect(k.call(down.c), k.path).rejects.toBeInstanceOf(AgentChannelHttpError);
+      expect(down.calls).toHaveLength(1);
+      const ended = client([{ status: 404, body: { error: { code: "unknown_turn", message: "gone" } } }]);
+      const err = (await k.call(ended.c).catch((e: unknown) => e)) as AgentChannelHttpError;
+      expect(err).toBeInstanceOf(AgentChannelHttpError);
+      expect(err.status).toBe(404);
+      expect(err.code).toBe("unknown_turn");
+      const coded = client([{ status: 429, body: { ok: false, code: "limit_reached", sentence: "Later." } }]);
+      const refused = (await k.call(coded.c).catch((e: unknown) => e)) as AgentChannelHttpError;
+      expect(refused.answer).toEqual({ ok: false, code: "limit_reached", sentence: "Later." });
+      for (const bad of [
+        { ok: true },
+        { ok: false, code: "x" },
+        { ok: false, code: "Bad Code", sentence: "x" },
+      ]) {
+        await expect(
+          k.call(client([{ status: 200, body: bad }]).c),
+          `${k.path} ${JSON.stringify(bad)}`,
+        ).rejects.toBeDefined();
+      }
     }
   });
 });
