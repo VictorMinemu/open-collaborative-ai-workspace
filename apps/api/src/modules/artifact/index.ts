@@ -12,6 +12,7 @@ import type { ApiModule, App, Core } from "../../core";
 import type { ConversationAccess } from "../chat/access";
 import { type AttachmentScopes, presignPart, registerAttachmentRoutes } from "./attachments";
 import { type AttachmentRow, notLinkable, toAttachment } from "./model";
+import { type Renditions, renderRenditionsFromBytes } from "./renditions";
 import { SNIFF_BYTES, sniff } from "./sniff";
 import { type AttachmentPart, attachmentKey, createObjectStorage, type ObjectStorage } from "./storage";
 import { createAttachmentSweeper, purgeAttachmentRow } from "./sweeper";
@@ -347,10 +348,12 @@ export async function attachmentRowsByIds(tx: Tx, ids: string[]): Promise<Attach
  * A file the server itself puts into a conversation for a bot turn (07.8-10: `ocw_sandbox_share`; 07.8-25: browser
  * downloads under a member session). The bytes are written with the storage's server credentials and the row is
  * inserted in the caller's tenant transaction: `pending`, uploaded by the bot, tagged with the turn's `eventId`, its type
- * sniffed from the bytes (nothing declared is trusted, T-04-04-02) and never rendered inline (no renditions). Nobody can
- * read it until the reply posted for that turn links it (`linkTurnAttachments`); a share whose reply never comes stays
- * `pending` and the attachment sweeper removes it after 24 h. A storage failure throws, so the caller's transaction
- * rolls the row back.
+ * sniffed from the bytes (nothing declared is trusted, T-04-04-02). A sniffed raster image gets the same EXIF-stripped
+ * webp renditions as a person's upload (07.25 D-36), rendered from the in-memory bytes before any statement (no read
+ * back from the store, no database I/O while sharp runs); an image that cannot be decoded or exceeds the pixel limit is
+ * still stored, without renditions. Nobody can read it until the reply posted for that turn links it
+ * (`linkTurnAttachments`); a share whose reply never comes stays `pending` and the attachment sweeper removes it (every
+ * part) after 24 h. A storage failure throws, so the caller's transaction rolls the row back.
  */
 export async function storeServerAttachment(
   tx: Tx,
@@ -361,31 +364,57 @@ export async function storeServerAttachment(
     eventId: string;
     name: string;
     bytes: Uint8Array;
+    /** Where a failed rendition is logged (the attachment id and the error name only). */
+    log?: Pick<Core["log"], "warn">;
   },
 ): Promise<AttachmentRow> {
-  const contentType = await sniffedType(input.bytes.subarray(0, SNIFF_BYTES));
+  const sniffed = await sniffServerBytes(input.bytes.subarray(0, SNIFF_BYTES));
+  const id = randomUUID();
+  let renditions: Renditions | null = null;
+  if (sniffed.raster) {
+    try {
+      renditions = await renderRenditionsFromBytes(input.bytes);
+    } catch (err) {
+      // A thumbnail never fails the share: the file stays a plain download (no preview). Ids only in the log.
+      input.log?.warn({ attachmentId: id, err: { name: (err as Error)?.name } }, "rendition failed");
+    }
+  }
   const row = await recordServerAttachment(tx, {
-    id: randomUUID(),
+    id,
     conversationId: input.conversationId,
     uploaderAgentId: input.uploaderAgentId,
     eventId: input.eventId,
     name: input.name,
     sizeBytes: input.bytes.length,
     sha256: createHash("sha256").update(input.bytes).digest("hex"),
-    contentType,
+    contentType: sniffed.contentType,
+    renditions,
   });
   await storage.put(
     attachmentKey(row.organizationId, row.conversationId, row.id, "original"),
     input.bytes,
-    contentType,
+    sniffed.contentType,
   );
+  for (const { part, body } of renditions?.parts ?? []) {
+    await storage.put(
+      attachmentKey(row.organizationId, row.conversationId, row.id, part),
+      body,
+      "image/webp",
+    );
+  }
   return row;
 }
 
 /** The type stored for server-written bytes: sniffed from their head, never declared (T-04-04-02). */
-async function sniffedType(head: Uint8Array): Promise<string> {
+async function sniffServerBytes(head: Uint8Array): Promise<{ contentType: string; raster: boolean }> {
   const sniffed = await sniff(head, "application/octet-stream");
-  return sniffed.ok ? sniffed.contentType : "application/octet-stream";
+  return sniffed.ok
+    ? { contentType: sniffed.contentType, raster: sniffed.raster }
+    : { contentType: "application/octet-stream", raster: false };
+}
+
+async function sniffedType(head: Uint8Array): Promise<string> {
+  return (await sniffServerBytes(head)).contentType;
 }
 
 /**
@@ -404,8 +433,11 @@ export async function recordServerAttachment(
     sizeBytes: number;
     sha256: string;
     contentType: string;
+    /** 07.25 D-36: the renditions `storeServerAttachment` rendered (the same columns `/complete` sets). */
+    renditions?: Renditions | null;
   },
 ): Promise<AttachmentRow> {
+  const r = p.renditions ?? null;
   const [row] = await tx
     .insert(attachments)
     .values({
@@ -419,6 +451,10 @@ export async function recordServerAttachment(
       sizeBytes: p.sizeBytes,
       sha256: p.sha256,
       eventId: p.eventId,
+      hasRenditions: r !== null,
+      largeBytes: r?.parts.find((part) => part.part === "large.webp")?.body.length ?? null,
+      width: r?.width ?? null,
+      height: r?.height ?? null,
     })
     .returning();
   if (!row) throw new Error("attachment insert returned no row");

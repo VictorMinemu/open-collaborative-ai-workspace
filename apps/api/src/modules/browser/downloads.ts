@@ -194,6 +194,7 @@ export async function routeDownload(
           eventId: p.turn.eventId,
           name,
           bytes,
+          log: core.log,
         });
         const result: RoutedDownload = {
           stored: "conversation",
