@@ -477,6 +477,23 @@ describe("Imported badge (07.26 D-17; UI-SPEC § 5.1)", () => {
     expect(html.match(/data-testid="file-imported"/gu)).toHaveLength(1);
   });
 
+  it("the phone level row of the flagged file shows the same badge (UI-SPEC § 5: desktop and phone level rows)", () => {
+    const m = buildFilesTree(flaggedInput(expanded));
+    const html = renderToStaticMarkup(
+      <FilesLevelList level={filesLevel(m, `memory:${PERSONAL.id}/`)} onOpen={noop} onBack={noop} />,
+    );
+    const rows = html.split('data-testid="files-level-row"').slice(1);
+    const notes = rows.find((r) => r.includes(`${PERSONAL.id}/notes.md`)) ?? "";
+    const plan = rows.find((r) => r.includes(`${PERSONAL.id}/plan.md`)) ?? "";
+    expect(notes).toContain('aria-label="notes.md, imported"');
+    expect(notes).toMatch(
+      /<span[^>]*aria-hidden="true"[^>]*data-testid="file-imported"[^>]*>Imported<\/span>/u,
+    );
+    expect(notes).toContain("bg-amber-100");
+    expect(plan).not.toContain("file-imported");
+    expect(html.match(/data-testid="file-imported"/gu)).toHaveLength(1);
+  });
+
   it("the FilesSearch option of the flagged file shows the same badge after its folder; others none", () => {
     const m = buildFilesTree(flaggedInput([]));
     const html = renderToStaticMarkup(

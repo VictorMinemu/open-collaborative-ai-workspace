@@ -134,6 +134,17 @@ function LevelRow({ node, onOpen }: { node: FilesNode; onOpen: () => void }) {
         </span>
         {node.detail ? <span className="truncate text-muted-foreground text-xs">{node.detail}</span> : null}
       </span>
+      {/* A file's trailing badge (07.26 D-17: Imported), as on the desktop tree row; its words are in the label. */}
+      {node.kind === "file" && node.badge ? (
+        <Badge
+          aria-hidden
+          data-testid={node.badge.testId}
+          variant={node.badge.tone === "warning" ? "warning" : "outline"}
+          className="shrink-0 font-normal"
+        >
+          {node.badge.text}
+        </Badge>
+      ) : null}
       {folderish ? <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" /> : null}
     </button>
   );
