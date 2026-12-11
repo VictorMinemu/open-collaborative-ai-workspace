@@ -2366,18 +2366,18 @@ Plans:
 - [x] 07.26-07-PLAN.md — W1: API registration seams [signature owner]: registrars, the card view registry, the new triggers, the assistant-import module (evidence: `07.26-07-SUMMARY.md`, merged `b7a5bfabf`)
 - [x] 07.26-08-PLAN.md — W1: Fake MCP registry, env (`OCW_MCP_REGISTRY_URL`, `OCW_IMPORT_MAX_BYTES`), compose, INSTALL, e2e env (evidence: `07.26-08-SUMMARY.md`, merged `5f8e1319c`)
 - [x] 07.26-09-PLAN.md — W1: Web foundations: Import route, in-app links, agent menu item, `AuthModeCards`, MCP / vault / automation prefill (evidence: `07.26-09-SUMMARY.md`, merged `52c02b9a6`)
-- [ ] 07.26-10-PLAN.md — W2: TRACER (first): the interview end to end — create → onboarding row → anchor card → interview turn with `person_context` + `onboarding` skill → `ocw_profile_propose` → profile card → Save → `PROFILE.md` → the next turn carries it
-- [ ] 07.26-11-PLAN.md — W2: TRACER import: ChatGPT ZIP upload → bounded child → preview → apply → flagged files → import chat + summary card → import turn
-- [ ] 07.26-12-PLAN.md — W2: TRACER skill read: `ocw_skill_read` returns `about-ocw`; skills pinned to contracts; startup load; the drift test
-- [ ] 07.26-13-PLAN.md — W2: Plugin: the three tools, the new blocks, the protocol mirror, guard and manifest
-- [ ] 07.26-14-PLAN.md — W2: TRACER connector find: "Holded" → catalog → registry (fake) → directory → grouped result + offer card
-- [ ] 07.26-15-PLAN.md — W2: TRACER proposals: propose → discovery → admin inbox + notice → test → approve → server with the pinned URL → proposer notice
-- [ ] 07.26-16-PLAN.md — W2: TRACER bot account: a fixed account for Finanzas → a proxied call uses it whoever asks
-- [ ] 07.26-17-PLAN.md — W2: e2e harness: fake cell blocks and tools, onboarding / import / find helpers, ZIP fixtures
-- [ ] 07.26-18-PLAN.md — W2: Web components: interview offer and strip, slash menu, profile card and edit dialog
-- [ ] 07.26-19-PLAN.md — W2: Web components: the Import page
-- [ ] 07.26-20-PLAN.md — W2: Web components: connector offer and setup cards, Propose dialog, G3 sheet, Tools Details button
-- [ ] 07.26-21-PLAN.md — W2: Web components: Proposals tab, review sheet, test panel, My proposals
+- [x] 07.26-10-PLAN.md — W2: TRACER (first): the interview end to end — create → onboarding row → anchor card → interview turn with `person_context` + `onboarding` skill → `ocw_profile_propose` → profile card → Save → `PROFILE.md` → the next turn carries it (evidence: `07.26-10-SUMMARY.md`, merged `66437737c`)
+- [x] 07.26-11-PLAN.md — W2: TRACER import: ChatGPT ZIP upload → bounded child → preview → apply → flagged files → import chat + summary card → import turn (evidence: `07.26-11-SUMMARY.md`, merged `6291d57a8`)
+- [x] 07.26-12-PLAN.md — W2: TRACER skill read: `ocw_skill_read` returns `about-ocw`; skills pinned to contracts; startup load; the drift test (evidence: `07.26-12-SUMMARY.md`, merged `b40aca568`)
+- [x] 07.26-13-PLAN.md — W2: Plugin: the three tools, the new blocks, the protocol mirror, guard and manifest (evidence: `07.26-13-SUMMARY.md`, merged `edca35718`)
+- [x] 07.26-14-PLAN.md — W2: TRACER connector find: "Holded" → catalog → registry (fake) → directory → grouped result + offer card (evidence: `07.26-14-SUMMARY.md`, merged `b45bf7d44`)
+- [x] 07.26-15-PLAN.md — W2: TRACER proposals: propose → discovery → admin inbox + notice → test → approve → server with the pinned URL → proposer notice (evidence: `07.26-15-SUMMARY.md`, merged `07300cef6`)
+- [x] 07.26-16-PLAN.md — W2: TRACER bot account: a fixed account for Finanzas → a proxied call uses it whoever asks (evidence: `07.26-16-SUMMARY.md`, merged `13b3b8376`)
+- [x] 07.26-17-PLAN.md — W2: e2e harness: fake cell blocks and tools, onboarding / import / find helpers, ZIP fixtures (evidence: `07.26-17-SUMMARY.md`, merged `5768bb7f9`)
+- [x] 07.26-18-PLAN.md — W2: Web components: interview offer and strip, slash menu, profile card and edit dialog (evidence: `07.26-18-SUMMARY.md`, merged `f6cfae951`)
+- [x] 07.26-19-PLAN.md — W2: Web components: the Import page (evidence: `07.26-19-SUMMARY.md`, merged `d06e56a65`)
+- [x] 07.26-20-PLAN.md — W2: Web components: connector offer and setup cards, Propose dialog, G3 sheet, Tools Details button (evidence: `07.26-20-SUMMARY.md`, merged `1a3386a10`)
+- [x] 07.26-21-PLAN.md — W2: Web components: Proposals tab, review sheet, test panel, My proposals (evidence: `07.26-21-SUMMARY.md`, merged `88c325c4d`)
 - [ ] 07.26-22-PLAN.md — W3: Interview completion: GET/POST onboarding, the offer for existing agents, `/perfil`, the 40-turn and 14-day stops, audit, realtime
 - [ ] 07.26-23-PLAN.md — W3: Profile completion: edited save, conflicts, refusals, card states, daily cap, tainted flag, Not now, inbox
 - [ ] 07.26-24-PLAN.md — W3: Memory files: the profile cap and secret rule for every actor, the sticky flag, root refusals, Mark as reviewed, read taint, card-only profile
