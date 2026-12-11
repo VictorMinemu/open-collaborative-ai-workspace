@@ -407,6 +407,11 @@ const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
     expected: NO_TRIGGER,
   },
   "POST /attachments/read": { body: (t) => ({ ...turn(t), attachmentId: anyId() }), expected: NO_TRIGGER },
+  // 07.25-16: a stopped turn sends no file (no claim, no attachment row, nothing stored).
+  "POST /files/send": {
+    body: (t) => ({ ...turn(t), name: "report.md", content: "# Q3" }),
+    expected: { status: 200, code: "not_in_turn" },
+  },
 
   // ---------------------------------------------------------------- the sandbox
   "POST /sandbox/exec": { body: (t) => ({ ...turn(t), argv: ["echo", "hi"] }), expected: NO_TRIGGER },

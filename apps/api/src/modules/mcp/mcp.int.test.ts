@@ -695,6 +695,8 @@ describe("probe results become policy-capped bot capabilities (BOT-10, SC6)", ()
       "ocw_task_finish",
       // 07.24-08 (D-10, D-31): then `ocw_ask`, on every turn with a human to ask.
       "ocw_ask",
+      // 07.25-16 (D-06, D-46): then `ocw_file_send`, on every turn the bot replies in.
+      "ocw_file_send",
     ]);
     expect(turn.toolFlags[noteName]).toEqual({ untrustedOutput: true, sideEffecting: true });
 
