@@ -7,7 +7,7 @@ import {
 } from "@aws-sdk/client-s3";
 import { FILE_SENTENCES, SAVED_FILES_MAX_BYTES, SAVED_FILES_MAX_COUNT, SavedFile } from "@ocw/contracts";
 import Fastify from "fastify";
-import type { ZodTypeProvider } from "fastify-type-provider-zod";
+import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { App } from "../../core";
 import { type TestClient, WEB_ORIGIN } from "../../testing";
@@ -341,29 +341,34 @@ describe("Save to Files (07.25-14 tracer)", () => {
 });
 
 describe("the files module mounts its groups (07.25-14 Task 3)", () => {
-  it("the module is registered and its Saved routes answer, while the uploads, preview and copy groups hold no route yet", async () => {
+  it("the module is registered and its Saved routes answer, while the preview and copy groups hold no route yet", async () => {
     expect(s.stack.built.moduleNames).toContain("files");
     expect((await s.sam.request("GET", "/api/v1/me/saved-files")).status).toBe(200);
+    // 07.25-28 filled the uploads group (uploads.int.test.ts covers it).
+    expect((await s.sam.request("GET", `/api/v1/agents/${novaId}/files/uploads`)).status).toBe(200);
     // Plans 27 and 28 fill these groups; until then nothing answers on their paths.
-    expect((await s.sam.request("GET", `/api/v1/agents/${novaId}/files/uploads`)).status).toBe(404);
     expect(
       (await s.sam.request("POST", "/api/v1/files/send-to-chat", { conversationId: novaDm })).status,
     ).toBe(404);
     expect((await s.sam.request("POST", "/api/v1/files/preview-token", {})).status).toBe(404);
   });
 
-  it("each group's registrar takes (app, ctx: FilesRouteCtx) and registers nothing yet", async () => {
+  it("each group's registrar takes (app, ctx: FilesRouteCtx); only the filled groups register routes", async () => {
     const app: App = Fastify().withTypeProvider<ZodTypeProvider>();
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
     const routes: string[] = [];
     app.addHook("onRoute", (r) => {
-      routes.push(`${String(r.method)} ${r.url}`);
+      // Fastify adds a HEAD twin to every GET.
+      if (r.method !== "HEAD") routes.push(`${String(r.method)} ${r.url}`);
     });
-    const ctx = {} as FilesRouteCtx; // the empty groups read nothing from it
+    // Registering reads only the identity guard; nothing is called until a request arrives.
+    const ctx = { core: { identity: { requireUser: async () => {} } } } as unknown as FilesRouteCtx;
     for (const register of [registerUploadsRoutes, registerPreviewRoutes, registerCopyRoutes]) {
       register(app, ctx);
     }
     await app.ready();
-    expect(routes).toEqual([]);
+    expect(routes).toEqual(["GET /agents/:id/files/uploads"]);
     await app.close();
   });
 });
