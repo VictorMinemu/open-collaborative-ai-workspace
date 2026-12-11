@@ -454,6 +454,8 @@ export async function buildApp(
     invitations,
     storage: artifactModule.storage,
   });
+  // Phase 07.4: members' own connector accounts; 07.26 (D-27): its proposals reach the Agent Channel's connector cards.
+  const connectors = createConnectorsModule(core, { approvals: approvals.service });
   const modules: ApiModule[] = [
     createIdentityModule({
       identity,
@@ -484,7 +486,7 @@ export async function buildApp(
     // Phase 3.1: capabilities, bot policy, governance; 07.2-11: notes on files; 07.8-11: the Sandbox and Browser rows
     createBotCapabilitiesModule(core, { memory, sandbox: sandbox.service }),
     createMcpModule(core), // Phase 3.1: MCP server registry (D-13)
-    createConnectorsModule(core), // Phase 07.4: members' own connector accounts (D-01 … D-03, CONN-01 … CONN-03)
+    connectors, // Phase 07.4: members' own connector accounts (D-01 … D-03, CONN-01 … CONN-03); built above
     // Phase 07.4: keys bots use by handle (D-04, CONN-05); 07.8 hardening: a private-host change re-pushes the sandbox
     // policy, as a settings change does.
     createKeychainModule(core, {
@@ -509,6 +511,7 @@ export async function buildApp(
       records: createRecordWrites(core), // 07.6-14: compare-and-set writes to watched records (AUTO-04)
       hr: hr.agent, // 07.19-15: the HR agent's tools (D-30), offered to the organization's HR agent only
       toolApproval: toolApproval.service, // 07.5-11: the approval decision of every agent action (D-04)
+      connectorProposals: connectors.proposals, // 07.26: proposals offered from connector cards (D-27)
       sandbox, // 07.8-05: the sandboxd client of the bots' sandbox routes
       events: sandbox.events, // 07.17.1.1.2-11: sandboxd's `process` events wake the tasks waiting on them
       ...(opts.browserBudgetsMs ? { browserBudgets: opts.browserBudgetsMs } : {}),

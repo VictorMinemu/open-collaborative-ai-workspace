@@ -44,6 +44,7 @@ import {
   unitResource,
 } from "../organization";
 import { createTeamAgent } from "./create";
+import { registerOnboardingJobs, registerOnboardingRoutes } from "./onboarding-routes";
 import { createPersonalBot, listPersonalAgents, personalModels } from "./personal";
 import { keyHint } from "./providers";
 import {
@@ -169,6 +170,11 @@ export interface AgentModuleDeps {
   sandbox?: { onBotDeleted(tx: Tx, agentId: string): Promise<void> };
   /** 07.8-28 (WINDOWS #287): every member's sealed browser sessions with the bot go at its deletion. */
   browser?: { onBotDeleted(tx: Tx, agentId: string): Promise<void> };
+  /**
+   * 07.26 (D-45): the bot's fixed connector accounts (sealed per bot) are cleared at its deletion, in the same
+   * transaction (structural; wired by 07.26-30).
+   */
+  connectors?: { onBotDeleted(tx: Tx, agentId: string): Promise<void> };
 }
 
 export function createAgentModule(core: Core, deps: AgentModuleDeps): ApiModule {
@@ -551,6 +557,9 @@ export function createAgentModule(core: Core, deps: AgentModuleDeps): ApiModule 
 
       // 07.4-08: agent templates (D-05); a started agent is a personal bot made by createPersonalBot.
       registerTemplateRoutes(app, core, isUniqueViolation);
+      // 07.26 (D-01, D-02, D-11): the owner's onboarding interview routes and its sweep (filled by 07.26-22).
+      registerOnboardingRoutes(app, core, { perms });
+      registerOnboardingJobs(core);
 
       // Per-bot decision (D-01/D-02, AGENT-01). A personal bot takes field edits from its owner only
       // (`bot.configure`) and `{enabled}` from its owner or an admin (`bot.manage`, governance); it never takes a unit
@@ -823,6 +832,8 @@ export function createAgentModule(core: Core, deps: AgentModuleDeps): ApiModule 
             await deps.sandbox?.onBotDeleted(tx, row.id);
             // Its members' sealed browser sessions (and their secrets) go now, not at expiry (07.8-28, #287).
             await deps.browser?.onBotDeleted(tx, row.id);
+            // Its fixed connector accounts (sealed per bot) are cleared with it (07.26 D-45, wired by 07.26-30).
+            await deps.connectors?.onBotDeleted(tx, row.id);
             await publishAgentDeleted(core, tx, row);
             await notifyCell(core, tx, "agent.deleted", row.id);
             return { ok: true as const };

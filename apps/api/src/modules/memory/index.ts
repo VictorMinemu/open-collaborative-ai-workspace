@@ -25,6 +25,7 @@ import {
 import { createMemoryWriteKind } from "./approval-kind";
 import type { ChangeScan } from "./detect";
 import { createFileOps, type WriteFileOp } from "./files";
+import { type ProfileService, registerProfile, registerProfileRoutes } from "./profile";
 import {
   type CreateMemoryProposalInput,
   type CreateMemoryProposalResult,
@@ -69,6 +70,7 @@ export {
 } from "./approval-kind";
 export { type ChangeScan, type ChangeScanner, NO_SCANNER, scanChange } from "./detect";
 export { assertNoSecret, isRootPath, lineChanges, parsePathOrThrow, type WriteFileOp } from "./files";
+export * from "./profile";
 export {
   type CreateMemoryProposalInput,
   type CreateMemoryProposalResult,
@@ -80,6 +82,8 @@ export {
 export type { LoadedScope, ScopeKey, ScopeRow, ToolScope } from "./scopes";
 
 export interface MemoryService {
+  /** Phase 07.26 (D-06, D-07, D-56): the person's profile with their personal agent (`registerProfile`). */
+  profile: ProfileService;
   ensureScope(tx: Tx, key: ScopeKey): Promise<ScopeRow>;
   listScopes(tx: Tx, viewerUserId: string): Promise<MemoryScope[]>;
   /** Opens (creating on first use) the viewer's private scope with a bot they may read, or a bot's notebook. */
@@ -171,11 +175,14 @@ export function createMemoryService(core: Core, deps: { approvals: ApprovalServi
   const scans = new Map<string, ChangeScan>();
   // MEM-06: agents' proposals are decided through the approve-and-apply primitive (ADR-0023).
   deps.approvals.register(createMemoryWriteKind({ perms, files, scans }));
+  // 07.26 (D-06, D-56): the profile, written only by its card (the `memory.profile` kind, filled by 07.26-10 and -23).
+  const profile = registerProfile({ core, perms, files, approvals: deps.approvals });
 
   const viewOf = async (tx: Tx, actor: MemoryActor, s: LoadedScope) =>
     toScopeDto(s, await capabilitiesOf(perms, tx, actor, s.facts, undefined));
 
   return {
+    profile,
     ensureScope,
     listScopes: (tx, viewerUserId) => listScopes(perms, tx, viewerUserId),
 
@@ -271,6 +278,8 @@ export function createMemoryModule(core: Core, memory: MemoryService): ApiModule
     name: "memory",
     register(app: App) {
       registerMemoryRoutes(app, { core, memory });
+      // 07.26 (D-06, D-09): the person's profile routes (filled by 07.26-23).
+      registerProfileRoutes(app, { core, memory });
     },
   };
 }
