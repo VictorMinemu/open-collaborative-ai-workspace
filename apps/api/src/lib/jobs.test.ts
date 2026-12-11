@@ -49,7 +49,7 @@ describe("automation.item queue", () => {
  */
 describe("bot task queues", () => {
   it("are in both catalogs (the keep-alive, HR and HR time queues follow them)", () => {
-    expect(JOB_QUEUE_NAMES.slice(-23, -21)).toEqual(["bot_task.continue", "bot_task.tick"]);
+    expect(JOB_QUEUE_NAMES.slice(-31, -29)).toEqual(["bot_task.continue", "bot_task.tick"]);
     expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(["bot_task.continue", "bot_task.tick"]));
   });
 
@@ -83,7 +83,7 @@ describe("keep-alive queues", () => {
   ];
 
   it("are in both catalogs (07.19 appended the HR queues after them, 07.20 the HR time queues after those)", () => {
-    expect(JOB_QUEUE_NAMES.slice(-21, -16)).toEqual(KEEPALIVE);
+    expect(JOB_QUEUE_NAMES.slice(-29, -24)).toEqual(KEEPALIVE);
     expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(KEEPALIVE));
   });
 
@@ -123,7 +123,7 @@ describe("keep-alive queues", () => {
  */
 describe("HR queues", () => {
   it("are in both catalogs, followed by the 07.20 HR time queues", () => {
-    expect(JOB_QUEUE_NAMES.slice(-16, -13)).toEqual(["hr.tick", "hr.month_build", "hr.notify"]);
+    expect(JOB_QUEUE_NAMES.slice(-24, -21)).toEqual(["hr.tick", "hr.month_build", "hr.notify"]);
     expect(Object.keys(JOB_QUEUES)).toEqual(
       expect.arrayContaining(["hr.tick", "hr.month_build", "hr.notify"]),
     );
@@ -177,7 +177,7 @@ describe("HR time queues", () => {
   const TIME = ["hr.time_tick", "hr.time_notify", "hr.time_changed"];
 
   it("are in both catalogs, followed by the 07.21 onboarding queues", () => {
-    expect(JOB_QUEUE_NAMES.slice(-13, -10)).toEqual(TIME);
+    expect(JOB_QUEUE_NAMES.slice(-21, -18)).toEqual(TIME);
     expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(TIME));
   });
 
@@ -246,7 +246,7 @@ describe("HR onboarding queues", () => {
   const ONBOARDING = ["hr.onboarding_start", "hr.onboarding_notify", "hr.receipt_notify"];
 
   it("are in both catalogs, followed by 07.18.1's keep-alive and 07.22's creation expiry queues", () => {
-    expect(JOB_QUEUE_NAMES.slice(-10, -7)).toEqual(ONBOARDING);
+    expect(JOB_QUEUE_NAMES.slice(-18, -15)).toEqual(ONBOARDING);
     expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(ONBOARDING));
   });
 
@@ -341,7 +341,7 @@ describe("HR onboarding queues", () => {
 /** Phase 07.18.1 (D-03, ADR-0048): the server's own ChatGPT pool keep-alive, ids only, appended after the HR queues. */
 describe("server-held ChatGPT keep-alive queues", () => {
   it("are in both catalogs, followed by 07.22's creation expiry queue", () => {
-    expect(JOB_QUEUE_NAMES.slice(-7, -5)).toEqual([
+    expect(JOB_QUEUE_NAMES.slice(-15, -13)).toEqual([
       "account_pool.server_chatgpt_keepalive_tick",
       "account_pool.server_chatgpt_keepalive",
     ]);
@@ -370,7 +370,7 @@ describe("server-held ChatGPT keep-alive queues", () => {
  */
 describe("work project creation expiry queue", () => {
   it("is in both catalogs, followed by 07.24's notice and question queues", () => {
-    expect(JOB_QUEUE_NAMES.at(-5)).toBe("work_project.creation_expire");
+    expect(JOB_QUEUE_NAMES.at(-13)).toBe("work_project.creation_expire");
     expect(Object.keys(JOB_QUEUES)).toContain("work_project.creation_expire");
   });
 
@@ -388,14 +388,14 @@ describe("work project creation expiry queue", () => {
 
 /**
  * Phase 07.24 (D-07, D-08, D-11, D-33; ADR-0060): a snoozed notice's return, the 15-minute digest sweep, the daily
- * done-notice purge and a question's expiry, the catalog's newest queues. Ids only (job tables live outside RLS: never a
+ * done-notice purge and a question's expiry, the four queues before 07.26's. Ids only (job tables live outside RLS: never a
  * notice title or body, a question, its options or an answer, a zone or a digest time).
  */
 describe("notice and question queues", () => {
   const QUEUES = ["notice.unsnooze", "notice.digest", "notice.purge", "question.expire"];
 
-  it("are the catalog's last four, in this order, in both catalogs", () => {
-    expect(JOB_QUEUE_NAMES.slice(-4)).toEqual(QUEUES);
+  it("are the four before 07.26's, in this order, in both catalogs", () => {
+    expect(JOB_QUEUE_NAMES.slice(-12, -8)).toEqual(QUEUES);
     expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(QUEUES));
   });
 
@@ -429,5 +429,92 @@ describe("notice and question queues", () => {
     }
     const ticks: TickQueue[] = ["notice.digest", "notice.purge"];
     expect(ticks).toHaveLength(2);
+  });
+});
+
+/**
+ * Phase 07.26 (D-02, D-03, D-19, D-27, D-28): the interview's first turn and idle sweep, the import parse, review turn
+ * and sweep, the proposal discovery, approval follow-up and expiry, the catalog's newest queues. Ids only (job tables
+ * live outside RLS: never a name, a URL, a note, a locale, a file name or text); the owner's id rides along where the
+ * handler must enter the owner's own tenant transaction (the owner-only tables).
+ */
+describe("bootstrap and connect queues (07.26)", () => {
+  const QUEUES = [
+    "agent.onboarding_start",
+    "onboarding.sweep",
+    "assistant_import.parse",
+    "assistant_import.turn",
+    "assistant_import.sweep",
+    "connector_proposal.discover",
+    "connector_proposal.approved",
+    "connector_proposal.expire",
+  ];
+
+  it("are the catalog's last eight, in this order, in both catalogs", () => {
+    expect(JOB_QUEUE_NAMES.slice(-8)).toEqual(QUEUES);
+    expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(QUEUES));
+    expect(Object.keys(JOB_QUEUES).sort()).toEqual([...JOB_QUEUE_NAMES].sort());
+  });
+
+  it("payloads are ids only", () => {
+    const refusesExtra = (
+      schema: (typeof JOB_QUEUES)[keyof typeof JOB_QUEUES],
+      ids: Record<string, string>,
+      extra: Record<string, unknown>,
+    ) => {
+      for (const [key, value] of Object.entries(extra)) {
+        expect(schema.safeParse({ ...ids, [key]: value }).success, key).toBe(false);
+      }
+      for (const key of Object.keys(ids)) {
+        expect(schema.safeParse({ ...ids, [key]: "not-a-uuid" }).success, `${key} not a uuid`).toBe(false);
+        const { [key]: _, ...missing } = ids;
+        expect(schema.safeParse(missing).success, `${key} missing`).toBe(false);
+      }
+    };
+
+    const onboarding = { organizationId: randomUUID(), onboardingId: randomUUID(), userId: randomUUID() };
+    expect(JOB_QUEUES["agent.onboarding_start"].parse(onboarding)).toEqual(onboarding);
+    refusesExtra(JOB_QUEUES["agent.onboarding_start"], onboarding, {
+      locale: "es-ES",
+      agentName: "Nova",
+      text: "Hi, I am Nova",
+      runs: 2,
+    });
+
+    for (const queue of ["assistant_import.parse", "assistant_import.turn"] as const) {
+      const ids = { organizationId: randomUUID(), userId: randomUUID(), importId: randomUUID() };
+      expect(JOB_QUEUES[queue].parse(ids), queue).toEqual(ids);
+      refusesExtra(JOB_QUEUES[queue], ids, {
+        filename: "conversations.json",
+        source: "chatgpt",
+        path: "imported/chatgpt/2026-12-11/memory.md",
+      });
+    }
+
+    for (const queue of ["connector_proposal.discover", "connector_proposal.approved"] as const) {
+      const ids = { organizationId: randomUUID(), proposalId: randomUUID() };
+      expect(JOB_QUEUES[queue].parse(ids), queue).toEqual(ids);
+      refusesExtra(JOB_QUEUES[queue], ids, {
+        url: "https://mcp.holded.example/mcp",
+        note: "We invoice with Holded",
+        host: "mcp.holded.example",
+        userId: randomUUID(),
+      });
+    }
+  });
+
+  it("the three sweeps accept only {} and are cron tick queues", () => {
+    for (const queue of [
+      "onboarding.sweep",
+      "assistant_import.sweep",
+      "connector_proposal.expire",
+    ] as const) {
+      const schema = JOB_QUEUES[queue];
+      expect(schema.parse({})).toEqual({});
+      expect(schema.safeParse({ organizationId: randomUUID() }).success, queue).toBe(false);
+      expect(schema.safeParse({ proposalId: randomUUID() }).success, queue).toBe(false);
+    }
+    const ticks: TickQueue[] = ["onboarding.sweep", "assistant_import.sweep", "connector_proposal.expire"];
+    expect(ticks).toHaveLength(3);
   });
 });

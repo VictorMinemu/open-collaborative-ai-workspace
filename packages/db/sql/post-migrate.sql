@@ -2359,3 +2359,178 @@ END
 $fn$;
 REVOKE ALL ON FUNCTION app.purge_saved_files_of(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.purge_saved_files_of(uuid) TO ocw_app;
+
+-- ---------------------------------------------------------------------------------------------------------------------
+-- 07.26 Bootstrap and connect (D-02, D-20, D-29, D-45, D-58; T-0726-04-I, -E). `app.agent_onboarding`,
+-- `app.assistant_imports`, `app.assistant_import_files`, `app.connector_proposals` and `app.connector_bot_connections`
+-- carry `organization_id`, so the loop at the top already gave them ENABLE + FORCE RLS and `tenant_isolation`.
+-- `connector_bot_connections` stays tenant-only (D-29, D-31: any asker's proxy transaction reads the bot's account;
+-- writes only through routes that check D-30).
+
+-- An interview, an import and an import's file rows are their owner's alone (D-02, D-20): another member, an admin of the
+-- same organization and a user-less session read 0 rows and cannot write one. Two policies per table:
+-- `<t>_owner_only` (PERMISSIVE) carries the tenant condition AND the owner, so ORing it with `tenant_isolation` can never
+-- widen what that policy admits; `<t>_owner_restrict` (RESTRICTIVE, the `saved_files_owner_only` shape) ANDs the owner
+-- onto every permissive policy. Effective rule: tenant AND owner, strict (a user-less transaction reads nothing; the
+-- sweeps below read across organizations through SECURITY DEFINER functions, ids only). FK cascades are not subject to
+-- them.
+DROP POLICY IF EXISTS agent_onboarding_owner_only ON app.agent_onboarding;
+CREATE POLICY agent_onboarding_owner_only ON app.agent_onboarding AS PERMISSIVE FOR ALL
+  USING (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+         AND owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+         AND owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+DROP POLICY IF EXISTS agent_onboarding_owner_restrict ON app.agent_onboarding;
+CREATE POLICY agent_onboarding_owner_restrict ON app.agent_onboarding AS RESTRICTIVE FOR ALL
+  USING (owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+DROP POLICY IF EXISTS assistant_imports_owner_only ON app.assistant_imports;
+CREATE POLICY assistant_imports_owner_only ON app.assistant_imports AS PERMISSIVE FOR ALL
+  USING (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+         AND owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+         AND owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+DROP POLICY IF EXISTS assistant_imports_owner_restrict ON app.assistant_imports;
+CREATE POLICY assistant_imports_owner_restrict ON app.assistant_imports AS RESTRICTIVE FOR ALL
+  USING (owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+DROP POLICY IF EXISTS assistant_import_files_owner_only ON app.assistant_import_files;
+CREATE POLICY assistant_import_files_owner_only ON app.assistant_import_files AS PERMISSIVE FOR ALL
+  USING (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+         AND owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+         AND owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+DROP POLICY IF EXISTS assistant_import_files_owner_restrict ON app.assistant_import_files;
+CREATE POLICY assistant_import_files_owner_restrict ON app.assistant_import_files AS RESTRICTIVE FOR ALL
+  USING (owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+
+-- A proposal is its proposer's (D-58): only the session whose `app.user_id` is the proposer reads, changes or withdraws
+-- it, and never hands it to someone else (WITH CHECK). STRICT: an admin of the same organization, another member and a
+-- user-less session read 0 rows; admins read the organization's proposals only through
+-- `app.connector_proposals_for_admin` below, after the resolver allowed `mcp.manage`.
+DROP POLICY IF EXISTS connector_proposals_proposer_only ON app.connector_proposals;
+CREATE POLICY connector_proposals_proposer_only ON app.connector_proposals AS RESTRICTIVE FOR ALL
+  USING (proposer_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (proposer_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+-- TRUNCATE ignores RLS: the app role never truncates any of the five tables.
+REVOKE TRUNCATE ON app.agent_onboarding, app.assistant_imports, app.assistant_import_files, app.connector_proposals,
+  app.connector_bot_connections FROM ocw_app;
+
+-- The admins' lens over proposals (D-58, the HR lens pattern): the CALLER's organization's proposals only
+-- (`app.organization_id` of the tenant transaction, never an argument), filtered by status when one is given, newest
+-- first, at most 500. Called only after the resolver allowed `mcp.manage`; a null tenant returns nothing. SECURITY
+-- DEFINER as ocw_migrator (BYPASSRLS), fixed search_path with pg_temp last, schema-qualified names, read-only.
+CREATE OR REPLACE FUNCTION app.connector_proposals_for_admin(p_status text DEFAULT NULL)
+RETURNS SETOF app.connector_proposals
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT p.* FROM app.connector_proposals p
+   WHERE p.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+     AND (p_status IS NULL OR p.status = p_status)
+   ORDER BY p.created_at DESC, p.id DESC
+   LIMIT 500
+$fn$;
+REVOKE ALL ON FUNCTION app.connector_proposals_for_admin(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.connector_proposals_for_admin(text) TO ocw_app;
+
+-- Clearing bots' fixed accounts (D-45), next to `app.clear_connector_connections`: deletes, in the CALLER's
+-- organization only, the bot accounts of one server (a server deleted or its URL or mode changed), of one bot (a bot
+-- deleted), or of that pair, and returns the ids of their sealed secrets (non-null ones) so the API removes them. At
+-- least one key: both null raises and deletes nothing. Never returns a credential, a label or a user id.
+CREATE OR REPLACE FUNCTION app.clear_connector_bot_connections(p_server_id uuid, p_agent_id uuid)
+RETURNS TABLE (secret_id uuid)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  IF p_server_id IS NULL AND p_agent_id IS NULL THEN
+    RAISE EXCEPTION 'clear_connector_bot_connections_needs_a_key' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  RETURN QUERY
+    WITH gone AS (
+      DELETE FROM app.connector_bot_connections b
+       WHERE b.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+         AND (p_server_id IS NULL OR b.server_id = p_server_id)
+         AND (p_agent_id IS NULL OR b.agent_id = p_agent_id)
+      RETURNING b.secret_id AS sid)
+    SELECT g.sid FROM gone g WHERE g.sid IS NOT NULL;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.clear_connector_bot_connections(uuid, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.clear_connector_bot_connections(uuid, uuid) TO ocw_app;
+
+-- The hourly `onboarding.sweep` (D-03): an interview idle for 14 days (no interview turn since, or since its start)
+-- becomes `skipped`. Across organizations by design (the tick has no tenant, and the owner-only policy hides every row
+-- from a user-less transaction), like `app.due_bot_tasks`: at most 500 rows per call, oldest first, rows another sweep
+-- holds skipped; returns ids only (organization, row, agent, owner, chat) so the caller writes each `onboarding.paused`
+-- notice in the owner's own tenant transaction. A second call returns nothing. A null `p_now` is the database's clock.
+CREATE OR REPLACE FUNCTION app.expire_onboarding(p_now timestamptz DEFAULT NULL)
+RETURNS TABLE (organization_id uuid, id uuid, agent_id uuid, owner_user_id uuid, conversation_id uuid)
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  WITH due AS (
+    SELECT o.id FROM app.agent_onboarding o
+     WHERE o.status = 'running'
+       AND coalesce(o.last_turn_at, o.started_at) < coalesce(p_now, now()) - interval '14 days'
+     ORDER BY coalesce(o.last_turn_at, o.started_at), o.id
+     LIMIT 500
+     FOR UPDATE SKIP LOCKED)
+  UPDATE app.agent_onboarding o
+     SET status = 'skipped', updated_at = coalesce(p_now, now())
+    FROM due
+   WHERE o.id = due.id
+  RETURNING o.organization_id, o.id, o.agent_id, o.owner_user_id, o.conversation_id
+$fn$;
+REVOKE ALL ON FUNCTION app.expire_onboarding(timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.expire_onboarding(timestamptz) TO ocw_app;
+
+-- The `assistant_import.sweep` (D-20): what is due, across organizations (same reason as above), read-only: `raw` = an
+-- import whose raw upload is still stored 24 h after it started; `preview` = a `ready` import parsed more than 7 days
+-- ago (its preview expires); `files` = an `applied` import older than 30 days that still lists the files it wrote (the
+-- undo window is over). Oldest first, at most 500, ids only (organization, owner, import, kind): the caller acts on
+-- each in the owner's own tenant transaction.
+CREATE OR REPLACE FUNCTION app.due_assistant_import_sweeps(p_now timestamptz DEFAULT NULL)
+RETURNS TABLE (organization_id uuid, owner_user_id uuid, id uuid, kind text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT d.organization_id, d.owner_user_id, d.id, d.kind FROM (
+    SELECT i.organization_id, i.owner_user_id, i.id, 'raw'::text AS kind, i.created_at AS since
+      FROM app.assistant_imports i
+     WHERE i.raw_object_key IS NOT NULL
+       AND i.created_at < coalesce(p_now, now()) - interval '24 hours'
+    UNION ALL
+    SELECT i.organization_id, i.owner_user_id, i.id, 'preview'::text, coalesce(i.parsed_at, i.created_at)
+      FROM app.assistant_imports i
+     WHERE i.status = 'ready'
+       AND coalesce(i.parsed_at, i.created_at) < coalesce(p_now, now()) - interval '7 days'
+    UNION ALL
+    SELECT i.organization_id, i.owner_user_id, i.id, 'files'::text, i.applied_at
+      FROM app.assistant_imports i
+     WHERE i.status = 'applied'
+       AND i.applied_at < coalesce(p_now, now()) - interval '30 days'
+       AND EXISTS (SELECT 1 FROM app.assistant_import_files f WHERE f.import_id = i.id)
+  ) d
+  ORDER BY d.since, d.id, d.kind
+  LIMIT 500
+$fn$;
+REVOKE ALL ON FUNCTION app.due_assistant_import_sweeps(timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.due_assistant_import_sweeps(timestamptz) TO ocw_app;
+
+-- The `connector_proposal.expire` tick (D-27): a pending proposal past its expiry (30 days) becomes `expired`. Across
+-- organizations (the tick has no tenant and the proposer-only policy hides every row from a user-less transaction): at
+-- most 500 rows per call, oldest expiry first, rows another tick holds skipped; returns the organization, the proposal,
+-- its proposer and its URL (the proposer's own data, for the `connector.expired` notice written in the proposer's
+-- tenant transaction). A second call returns nothing.
+CREATE OR REPLACE FUNCTION app.expire_connector_proposals(p_now timestamptz DEFAULT NULL)
+RETURNS TABLE (organization_id uuid, id uuid, proposer_user_id uuid, url text)
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  WITH due AS (
+    SELECT p.id FROM app.connector_proposals p
+     WHERE p.status = 'pending' AND p.expires_at <= coalesce(p_now, now())
+     ORDER BY p.expires_at, p.id
+     LIMIT 500
+     FOR UPDATE SKIP LOCKED)
+  UPDATE app.connector_proposals p
+     SET status = 'expired', updated_at = coalesce(p_now, now())
+    FROM due
+   WHERE p.id = due.id
+  RETURNING p.organization_id, p.id, p.proposer_user_id, p.url
+$fn$;
+REVOKE ALL ON FUNCTION app.expire_connector_proposals(timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.expire_connector_proposals(timestamptz) TO ocw_app;
