@@ -517,7 +517,7 @@ async function cachedOrFetched<T>(
 }
 
 /** Focuses the viewer's Ask field once it is on screen (the viewer may still be opening). */
-function focusAskField(): void {
+export function focusAskField(): void {
   let tries = 0;
   const attempt = () => {
     const field = document.querySelector<HTMLElement>('[data-testid="ask-input"]');

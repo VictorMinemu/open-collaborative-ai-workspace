@@ -19,6 +19,11 @@ export interface FileViewerOpener {
   openedFrom: { conversationId: string; title: string; canPost: boolean } | null;
   /** The chat attachment itself, the source's seed (no first read of its metadata). */
   attachment?: Attachment;
+  /**
+   * Opened to ask about the file (the menu's Ask about this): the host shows the viewer with its Ask composer even for
+   * an image, which otherwise opens the lightbox (07.25-31).
+   */
+  intent?: "ask";
 }
 
 export interface FileViewerRequest {

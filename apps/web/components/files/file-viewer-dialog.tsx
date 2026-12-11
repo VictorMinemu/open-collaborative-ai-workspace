@@ -28,6 +28,8 @@ export interface FileViewerDialogProps {
   ask?: ReactNode;
   /** The element focus returns to on close (the file card); while it is on the page. */
   returnFocus?: HTMLElement | null;
+  /** After the close finished (its animation and the focus return): the host may drop the file then (07.25-31). */
+  onClosed?: () => void;
 }
 
 export function FileViewerDialog({
@@ -38,6 +40,7 @@ export function FileViewerDialog({
   menu,
   ask,
   returnFocus = null,
+  onClosed,
 }: FileViewerDialogProps) {
   const item = source.item;
   const popup = useRef<HTMLDivElement>(null);
@@ -60,7 +63,13 @@ export function FileViewerDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : requestClose())}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => (next ? onOpenChange(true) : requestClose())}
+      onOpenChangeComplete={(next) => {
+        if (!next) onClosed?.();
+      }}
+    >
       <DialogContent
         showClose={false}
         data-testid="file-viewer-dialog"
