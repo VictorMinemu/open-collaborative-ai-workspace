@@ -101,8 +101,8 @@ describe("ToolsSection", () => {
     expect(html).toContain("12 tools that are on do not fit in a bot turn");
     // Organization tools have a share of the turn, so the platform's own tools always keep their slots (quick 261113-e6s).
     // 07.24 (D-19, D-31): five more platform tools (question, notice, reminders) keep their own slots: 128 - 32.
-    // 07.25 (D-14): `ocw_file_send` takes one more platform slot, so 95.
-    expect(html).toContain("at most 95 tools from MCP servers and plugins");
+    // 07.26 (D-36): `ocw_profile_propose`, `ocw_skill_read` and `ocw_connector_find` take three more slots, so 92.
+    expect(html).toContain("at most 92 tools from MCP servers and plugins");
     expect(html).toContain("own tools always fit");
     // Connectors with a member's or the organization's account are proxied: their tools are never limited (261116-k3p).
     expect(html).toContain(

@@ -2231,7 +2231,8 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS 
          -- Digestible kinds (mirrors NOTICE_KINDS[kind].digestible).
          p_kind = ANY (ARRAY['agent.notice', 'automation.run_failed', 'automation.paused', 'automation.budget_hit',
                              'automation.model_refused', 'automation.done', 'task.finished', 'task.stopped',
-                             'system.agent_chat_opened']::text[])
+                             'system.agent_chat_opened', 'onboarding.paused', 'connector.proposed',
+                             'connector.expired']::text[])
            AND coalesce((SELECT pp.digest_enabled FROM app.person_preferences pp
                           WHERE pp.organization_id = ctx.org AND pp.user_id = p_user), false),
          p_dedupe_key
@@ -2244,7 +2245,8 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS 
     -- Mutable kinds (mirrors NOTICE_KINDS[kind].mutable): only these consult the person's mutes.
     AND NOT (p_kind = ANY (ARRAY['agent.notice', 'automation.run_failed', 'automation.paused', 'automation.budget_hit',
                                  'automation.model_refused', 'automation.done', 'task.finished', 'task.stopped',
-                                 'system.agent_chat_opened']::text[])
+                                 'system.agent_chat_opened', 'onboarding.paused', 'connector.proposed',
+                                 'connector.approved', 'connector.rejected', 'connector.expired']::text[])
              AND EXISTS (SELECT 1 FROM app.notice_mutes nm
                           WHERE nm.organization_id = ctx.org AND nm.user_id = p_user AND nm.kind = p_kind))
   ON CONFLICT (organization_id, user_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
