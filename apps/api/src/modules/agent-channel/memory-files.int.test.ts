@@ -210,6 +210,8 @@ const MEMORY_DM_TOOLS = [
   "ocw_ask",
   // 07.24-14 (D-05, D-31): a personal agent's turn for its owner may leave them a note in their notices.
   "ocw_notice",
+  // 07.25-16 (D-06, D-46): every turn a bot delivers may hand its human a small text file of its own.
+  "ocw_file_send",
   // 07.24-31 (D-18, D-19): a personal agent's turn for its owner, with the time, may set and manage their reminders.
   "ocw_reminder_create",
   "ocw_reminder_list",
@@ -352,6 +354,8 @@ describe("agent reads follow the audience of the conversation (D-08, Pitfall 5)"
       "ocw_task_finish",
       // 07.24-08 (D-10, D-31): a team bot asks its turn's human too.
       "ocw_ask",
+      // 07.25-16 (D-06, D-46): and may send them a small text file of its own.
+      "ocw_file_send",
     ]);
     expect(ev.turn.memory).toEqual([]);
     expect(ev.turn.memoryFiles).toBeUndefined();

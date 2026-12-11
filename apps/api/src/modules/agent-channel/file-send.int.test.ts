@@ -1,5 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { BUILTIN_TOOLS, FILE_SEND_LIMITS, FILE_SEND_SENTENCES, type FileSendRefusal } from "@ocw/contracts";
+import {
+  BUILTIN_TOOLS,
+  FILE_SEND_FLAGS,
+  FILE_SEND_LIMITS,
+  FILE_SEND_SENTENCES,
+  type FileSendRefusal,
+  TURN_CATALOG_TOOLS_MAX,
+  TURN_TOOLS_MAX,
+} from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sha256Hex } from "../../lib/crypto";
 import { type TestClient, WEB_ORIGIN } from "../../testing";
@@ -27,11 +35,16 @@ const REPORT = "# Q3\nAll good.";
 const REPORT_BYTES = Buffer.byteLength(REPORT, "utf8");
 
 /** `who` writes in `conversationId`; `agentId`'s one delivered turn for that message. */
-async function turnIn(who: TestClient, conversationId: string, agentId: string): Promise<Json> {
+async function turnIn(
+  who: TestClient,
+  conversationId: string,
+  agentId: string,
+  body?: string,
+): Promise<Json> {
   await s.su.query("delete from app.agent_usage_daily");
   const msg = await ok(
     who.request("POST", `/api/v1/conversations/${conversationId}/messages`, {
-      body: `send me the report ${randomUUID().slice(0, 6)}`,
+      body: body ?? `send me the report ${randomUUID().slice(0, 6)}`,
     }) as Promise<Res>,
   );
   const rows = (
@@ -450,6 +463,109 @@ describe("the daily cap: 50 a bot in 24 hours, counted under the bot's lock (D-0
     } finally {
       if (seeded.length > 0)
         await s.su.query("delete from app.agent_tool_calls where id = any($1::uuid[])", [seeded]);
+    }
+  });
+});
+
+describe("the offer: every turn the bot replies in, but the HR-locked one (D-06, D-46)", () => {
+  const stored = async (eventId: string) =>
+    (await s.su.query("select tools from app.agent_turns where event_id = $1", [eventId])).rows[0]
+      ?.tools as string[];
+
+  it("Nova's turn for Sam, Scout's turn in a channel and a tainted turn carry ocw_file_send with FILE_SEND_FLAGS; the HR agent's locked turn never does", async () => {
+    const personal = await turnIn(s.sam, novaDm, novaId);
+    expect(personal.turn.tools).toContain(TOOL);
+    expect(personal.turn.toolFlags[TOOL]).toEqual(FILE_SEND_FLAGS);
+    expect(await stored(personal.eventId)).toContain(TOOL);
+
+    const opsId = (
+      await ok(
+        s.victor.request("POST", "/api/v1/channels", {
+          name: `ops-${randomUUID().slice(0, 4)}`,
+        }) as Promise<Res>,
+      )
+    ).id as string;
+    await ok(
+      s.victor.request("POST", `/api/v1/channels/${opsId}/members`, {
+        kind: "agent",
+        id: s.scoutId,
+      }) as Promise<Res>,
+    );
+    await ok(s.sam.request("POST", `/api/v1/channels/${opsId}/join`) as Promise<Res>);
+    const handle = (await s.su.query("select username from app.agents where id = $1", [s.scoutId])).rows[0]
+      .username as string;
+    const team = await turnIn(s.sam, opsId, s.scoutId, `@${handle} the weekly numbers please`);
+    expect(team.conversation.kind).toBe("channel");
+    expect(team.turn.tools).toContain(TOOL);
+    expect(team.turn.toolFlags[TOOL]).toEqual(FILE_SEND_FLAGS);
+
+    // A chat that started tainted (its opening turn read outside content): every turn there starts tainted.
+    const chat = await ok(
+      s.sam.request("POST", `/api/v1/agents/${novaId}/chats`, { body: "Supplier invoice" }) as Promise<Res>,
+    );
+    const chatId = chat.chat.id as string;
+    await s.su.query("update app.agent_chats set tainted = true where conversation_id = $1", [chatId]);
+    const tainted = await turnIn(s.sam, chatId, novaId);
+    expect(tainted.turn.tainted).toBe(true);
+    expect(tainted.turn.tools).toContain(TOOL);
+    expect(tainted.turn.toolFlags[TOOL]).toEqual(FILE_SEND_FLAGS);
+    // And the tainted turn may use it (D-06).
+    await sendOk(tainted);
+
+    await s.su.query(
+      `insert into app.hr_settings (organization_id, agent_id) values ($1, $2)
+       on conflict (organization_id) do update set agent_id = excluded.agent_id`,
+      [s.orgA, novaId],
+    );
+    try {
+      const locked = await turnIn(s.sam, novaDm, novaId);
+      expect(locked.turn.tools).not.toContain(TOOL);
+      expect(locked.turn.toolFlags[TOOL]).toBeUndefined();
+      expect(await stored(locked.eventId)).not.toContain(TOOL);
+    } finally {
+      await s.su.query("update app.hr_settings set agent_id = null where organization_id = $1", [s.orgA]);
+    }
+  });
+
+  it("the catalog leaves one slot less (TURN_PLATFORM_RESERVE): a bot with more organization tools than fit still gets ocw_file_send, nothing evicted", async () => {
+    const bot = await s.newBot(`Bulky ${randomUUID().slice(0, 4)}`);
+    await s.su.query("update app.agents set status = 'ready' where id = $1", [bot.id]);
+    const server = randomUUID();
+    await s.su.query(
+      `insert into app.mcp_servers (id, organization_id, name, safe_name, transport, url, status, auth_mode)
+       values ($1, $2, 'Bulk', 'bulk', 'streamable-http', 'https://bulk.example.test/mcp', 'ready', 'org_secret')`,
+      [server, s.orgA],
+    );
+    const names = Array.from(
+      { length: TURN_TOOLS_MAX + 10 },
+      (_, i) => `bulk__t${String(i).padStart(3, "0")}`,
+    );
+    try {
+      for (const name of names) {
+        await s.su.query(
+          "insert into app.mcp_server_tools (organization_id, server_id, name, openclaw_name, read_only) values ($1, $2, $3, $4, true)",
+          [s.orgA, server, name.slice("bulk__".length), name],
+        );
+      }
+      await ok(
+        s.victor.request("PATCH", `/api/v1/agents/${bot.id}/capabilities`, {
+          tools: names.map((tool) => ({ sourceKind: "mcp", sourceId: server, tool })),
+        }) as Promise<Res>,
+      );
+      const full = await turnIn(s.sam, bot.dm, bot.id);
+      const tools = full.turn.tools as string[];
+      expect(tools.length).toBeLessThanOrEqual(TURN_TOOLS_MAX);
+      expect(tools).toContain(TOOL);
+      expect(full.turn.toolFlags[TOOL]).toEqual(FILE_SEND_FLAGS);
+      const kept = names.filter((name) => tools.includes(name));
+      expect(kept.length).toBeGreaterThan(0);
+      expect(kept.length).toBeLessThan(TURN_CATALOG_TOOLS_MAX);
+      expect(kept).toEqual(names.slice(0, kept.length));
+      expect(full.turn.withheld ?? []).not.toEqual(
+        expect.arrayContaining([expect.objectContaining({ reason: "turn_full" })]),
+      );
+    } finally {
+      await s.su.query("delete from app.mcp_servers where id = $1", [server]);
     }
   });
 });

@@ -15,6 +15,7 @@ import {
   type ConfinedToolName,
   type ConsultTarget,
   capabilityKindOf,
+  FILE_SEND_FLAGS,
   HR_TOOL_FLAGS,
   HR_TOOL_NAMES,
   isConnectorLogicalTool,
@@ -1419,6 +1420,28 @@ export async function turnPolicy(
     if (slotsOf(computed) < MAX_TURN_TOOLS) {
       computed.tools.push(BUILTIN_TOOLS.notice);
       computed.toolFlags[BUILTIN_TOOLS.notice] = NOTICE_FLAGS;
+    }
+  }
+
+  // 07.25 D-06/D-46: the bot's own reply file; reserved slot, so it always fits. `ocw_file_send` on every turn a bot
+  // delivers (it may post its reply there: personal and team bots alike), a tainted turn included (a file of its own is
+  // like the reply it posts), never on the HR agent's locked turn (07.19 D-30: its fixed tool set). Like the chat-open
+  // tool, on a full turn the last organization tool gives its slot and is listed as withheld `turn_full`; a platform tool
+  // is never evicted. The route re-decides every term at call time (the stored turn, the caps, the file).
+  if (!hrLocked && !computed.toolFlags[BUILTIN_TOOLS.fileSend]) {
+    if (slotsOf(computed) >= MAX_TURN_TOOLS) {
+      const evict = computed.tools.findLastIndex(evictable(computed));
+      if (evict >= 0) {
+        const [name] = computed.tools.splice(evict, 1);
+        if (name) {
+          delete computed.toolFlags[name];
+          computed.withheld.push({ tool: name, reason: "turn_full" });
+        }
+      }
+    }
+    if (slotsOf(computed) < MAX_TURN_TOOLS) {
+      computed.tools.push(BUILTIN_TOOLS.fileSend);
+      computed.toolFlags[BUILTIN_TOOLS.fileSend] = FILE_SEND_FLAGS;
     }
   }
 
