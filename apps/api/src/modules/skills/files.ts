@@ -59,8 +59,11 @@ export async function listSkillVersionFiles(tx: Tx, versionId: string): Promise<
 /** True when `b` continues a UTF-8 character (10xxxxxx). */
 const continuation = (b: number | undefined) => b !== undefined && (b & 0xc0) === 0x80;
 
-/** The text page of `buf` from `offset`: whole characters only, at most `limit` bytes. */
-function textPage(buf: Buffer, offset: number, limit: number): { text: string; nextOffset?: number } {
+/**
+ * The text page of `buf` from `offset`: whole characters only, at most `limit` bytes (agents page at `readBytes`, the
+ * Files tab at `textBytes`, 07.27-11).
+ */
+export function textPage(buf: Buffer, offset: number, limit: number): { text: string; nextOffset?: number } {
   let start = Math.min(offset, buf.length);
   // An offset inside a character (only a caller's own arithmetic makes one) starts at the next whole character.
   while (start < buf.length && continuation(buf[start])) start++;
