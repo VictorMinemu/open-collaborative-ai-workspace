@@ -34,7 +34,7 @@ import {
 } from "./drafts";
 import type { SkillsCtx } from "./index";
 import { maintains, type SkillBase } from "./lists";
-import { getSkillObject, SkillStorageUnavailableError, skillObjectKey } from "./objects";
+import { getSkillObject, SkillStorageUnavailableError, skillObjectKey, skillStagingKey } from "./objects";
 import { notFound, readableSkill } from "./skill-detail";
 import { createSkillVersion } from "./store";
 
@@ -673,7 +673,22 @@ export async function startWorkingUpload(
   if (!storage) throw new HttpError(503, "storage_unavailable", "File storage is not configured");
   const s = await loadState(tx, ctx, p, true);
   checkRoom(s.tree, r.path, r.bytes);
-  const key = skillObjectKey(tenantOf(tx).organizationId, p.skillId, r.sha256);
+  // Bytes already stored (under the content key, or staged by this copy) need no upload; anything else goes to a fresh
+  // staging key, never the content key a version reads (security review: a presigned PUT can be replayed).
+  const contentKey = skillObjectKey(tenantOf(tx).organizationId, p.skillId, r.sha256);
+  const staged = [...s.tree.values()].flatMap((e) =>
+    e.kind === "binary" && e.sha256 === r.sha256 && e.objectKey && e.objectKey !== contentKey
+      ? [e.objectKey]
+      : [],
+  );
+  let stored: string | null = null;
+  for (const candidate of [contentKey, ...new Set(staged)]) {
+    if (await holds(storage, candidate, r.bytes, r.sha256)) {
+      stored = candidate;
+      break;
+    }
+  }
+  const key = stored ?? skillStagingKey(tenantOf(tx).organizationId, p.skillId, r.sha256);
   const current = s.tree.get(r.path);
   s.tree.set(r.path, {
     path: r.path,
@@ -685,14 +700,21 @@ export async function startWorkingUpload(
     origin: current?.origin ?? (s.base.has(r.path) ? r.path : null),
   });
   await commitTree(tx, ctx, p, s);
-
-  const head = await storage.head(key);
-  if (head && head.size === r.bytes) {
-    const stored = await storage.rangeGet(key, r.bytes);
-    if (sha256Of(stored) === r.sha256) return { uploadUrl: null, headers: {}, expiresAt: null };
-  }
+  if (stored) return { uploadUrl: null, headers: {}, expiresAt: null };
   const put = await storage.presignPut(key, r.contentType, r.bytes, PUT_TTL_SECONDS);
   return { uploadUrl: put.url, headers: put.headers, expiresAt: put.expiresAt };
+}
+
+/** Whether `key` holds exactly `bytes` bytes hashing to `sha256`. */
+async function holds(
+  storage: NonNullable<SkillsCtx["storage"]>,
+  key: string,
+  bytes: number,
+  sha256: string,
+): Promise<boolean> {
+  const head = await storage.head(key);
+  if (!head || head.size !== bytes) return false;
+  return sha256Of(await storage.rangeGet(key, bytes)) === sha256;
 }
 
 /** `DELETE /skills/:id/working`: Discard every change (a never-saved upload is swept later). */

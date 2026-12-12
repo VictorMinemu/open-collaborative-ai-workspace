@@ -457,7 +457,10 @@ describe("binaries (D-02, D-28)", () => {
     const answer = await ok(upload(s.ana, id, "assets/logo.png", logo));
     const key = `org/${s.orgA}/skills/${id}/${sha(logo)}`;
     const url = new URL(answer.uploadUrl as string);
-    expect(decodeURIComponent(url.pathname)).toBe(`/${TEST_BUCKET}/${key}`);
+    // Security review: the presigned PUT names a one-off staging key, never the immutable content key a version reads.
+    expect(decodeURIComponent(url.pathname)).toMatch(
+      new RegExp(`^/${TEST_BUCKET}/org/${s.orgA}/skills/${id}/staging/[0-9a-f-]{36}/${sha(logo)}$`),
+    );
     expect(answer.uploadUrl).not.toContain("logo");
     expect(answer.uploadUrl).not.toContain(s.anaId);
     await putObject(answer, logo);
@@ -479,6 +482,20 @@ describe("binaries (D-02, D-28)", () => {
     });
 
     expect(await ok(save(s.ana, id, "minor", "Adds the logo"), 201)).toEqual({ seq: 2, version: "1.1.0" });
+    // The saved version's bytes were written by the server under the content key; replaying the old presigned PUT
+    // with other bytes after the save reaches only the dead staging key, never the version's object.
+    const forged = new Uint8Array(logo.byteLength).fill(0x41);
+    await putObject(answer, forged);
+    const storage = s.stack.built.storage;
+    if (!storage) throw new Error("the stack has no object storage");
+    const stored = await storage.rangeGet(key, logo.byteLength);
+    expect(sha(stored)).toBe(sha(logo));
+    // Uploading bytes already stored under the content key needs nothing.
+    expect(await ok(upload(s.ana, id, "assets/again.png", logo))).toEqual({
+      uploadUrl: null,
+      headers: {},
+      expiresAt: null,
+    });
     const files = await filesOf((await versionsOf(id))[1]!.id);
     for (const path of ["assets/copy.png", "assets/logo.png"]) {
       expect(files.find((f) => f.path === path)).toMatchObject({

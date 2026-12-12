@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { ListObjectsV2Command } from "@aws-sdk/client-s3";
 import { sql } from "drizzle-orm";
 import type { Core } from "../../core";
@@ -14,7 +14,8 @@ import type { SkillsCtx } from "./index";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 const SHA256 = /^[0-9a-f]{64}$/u;
-const KEY = /^org\/[0-9a-f-]{36}\/skills\/[0-9a-f-]{36}\/([0-9a-f]{64})$/u;
+/** A content key, or a one-off staging key (`…/staging/<uuid>/<sha256>`) a presigned upload writes before Save. */
+const KEY = /^org\/[0-9a-f-]{36}\/skills\/[0-9a-f-]{36}\/(?:staging\/[0-9a-f-]{36}\/)?([0-9a-f]{64})$/u;
 
 /** Thrown when a skill's binary is needed and no object storage is configured; callers answer their closed code. */
 export class SkillStorageUnavailableError extends Error {
@@ -30,6 +31,17 @@ export function skillObjectKey(organizationId: string, skillId: string, sha256: 
     throw new Error("skills: object keys take uuids only");
   if (!SHA256.test(sha256)) throw new Error("skills: object keys take a hex sha256 only");
   return `org/${organizationId}/skills/${skillId}/${sha256}`;
+}
+
+/**
+ * Security review: where a person's presigned PUT may write a working-copy binary. Never the content key a version reads
+ * (`skillObjectKey`): a presigned URL can be replayed until it expires, so it gets a fresh random key per upload; Save
+ * re-reads and checks those bytes and the server alone writes the content key (`putSkillObject`). The sweep removes a
+ * staging key once no working copy names it.
+ */
+export function skillStagingKey(organizationId: string, skillId: string, sha256: string): string {
+  const content = skillObjectKey(organizationId, skillId, sha256);
+  return content.replace(/\/([0-9a-f]{64})$/u, `/staging/${randomUUID()}/$1`);
 }
 
 function hashOfKey(key: string): string {
