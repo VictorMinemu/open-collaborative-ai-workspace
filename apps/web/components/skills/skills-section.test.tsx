@@ -361,6 +361,18 @@ describe("SkillRow (S1, N2, S2)", () => {
     expect(hidden).toContain(`href="/skills/${id(9)}"`);
     expect(hidden).toContain("Hidden");
 
+    // D-20: a unit's rule names the unit the row view carries.
+    const byUnit = rowHtml(
+      row(10, {
+        title: "Report writer",
+        viewer: {
+          state: "hidden",
+          hiddenBy: { skillId: id(9), title: "Report writer", reason: "required_unit", unitName: "Sales" },
+        },
+      }),
+    );
+    expect(byUnit).toMatch(/Hidden by «<a[^>]*>Report writer<\/a>» \(required by Sales\)/);
+
     const shared = rowHtml(row(6, { viewer: { maintainer: true }, sharedCount: 4 }));
     expect(shared).toContain("by you · Shared with 4");
 

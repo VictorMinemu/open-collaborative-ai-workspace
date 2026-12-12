@@ -85,7 +85,7 @@ export function ModuleOff({ module, className }: { module: ModuleId; className?:
         title={`${MODULE_CATALOG[module].label} ${copy.verb} turned off for you`}
         description={`An admin or your team lead turned this off. Ask them if you need it.${copy.extra}`}
       >
-        <Button variant="outline" render={<Link href="/chat" />}>
+        <Button variant="outline" render={<Link href="/chat" />} className="max-lg:h-11">
           Go to Chat
         </Button>
       </EmptyState>

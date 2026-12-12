@@ -248,8 +248,8 @@ export function SkillRow({
           <HiddenByLine
             winner={{ id: v.hiddenBy.skillId, title: v.hiddenBy.title }}
             reason={v.hiddenBy.reason}
-            // The row view names the winner and the reason, not the winner's unit: "required by a team".
-            unitName={null}
+            // The unit whose rule requires the winner, when the row view names it ("required by Sales").
+            unitName={v.hiddenBy.unitName ?? null}
           />
         ) : null}
         {offerOpen && row.offer ? (

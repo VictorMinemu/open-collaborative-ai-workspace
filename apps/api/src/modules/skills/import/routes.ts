@@ -1,10 +1,10 @@
 import {
   ApplySkillImportRequest,
+  ApplySkillImportResponse,
   Id,
   IdParams,
   IsoDateTime,
   SkillImportView,
-  STORE_SKILL_LIMITS,
 } from "@ocw/contracts";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -31,27 +31,7 @@ const StartSkillImportResponse = z.strictObject({
   upload: z.strictObject({ url: z.string(), expiresAt: IsoDateTime }).optional(),
 });
 
-const Text = z.string().min(1).max(200);
 const Count = z.number().int().min(0);
-
-/** The apply answer (UI-SPEC § 8.5): the new skills, the new version of an updated one, or no change. */
-const ApplySkillImportResponse = z.discriminatedUnion("outcome", [
-  z.strictObject({
-    outcome: z.literal("created"),
-    skills: z
-      .array(z.strictObject({ skillId: Id, name: Text, title: Text }))
-      .max(STORE_SKILL_LIMITS.importSkills),
-  }),
-  z.strictObject({
-    outcome: z.literal("version"),
-    skillId: Id,
-    versionId: Id,
-    seq: Count,
-    semver: Text,
-    title: Text,
-  }),
-  z.strictObject({ outcome: z.literal("unchanged"), skillId: Id }),
-]);
 
 /** Today's count, the daily limit, the allowed Git sites and the upload cap (UI-SPEC § 8.1). */
 const SkillImportsTodayResponse = z.strictObject({

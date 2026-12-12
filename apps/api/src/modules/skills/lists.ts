@@ -305,8 +305,20 @@ export function viewerStateOf(b: SkillBase, f: ViewerFacts, maintainer: boolean)
     }
   }
   const winner = eff?.hiddenBy ? f.effective.get(eff.hiddenBy) : undefined;
-  if (winner)
-    viewer.hiddenBy = { skillId: winner.skillId, title: winner.title, reason: HIDDEN_REASON[winner.reason] };
+  if (winner) {
+    const reason = HIDDEN_REASON[winner.reason];
+    // "required by Sales" (UI-SPEC § 1.4): the unit whose rule requires the winner, when the viewer's facts name it.
+    const unitName =
+      reason === "required_unit" && winner.requiredUnitId
+        ? f.unitNames.get(winner.requiredUnitId)
+        : undefined;
+    viewer.hiddenBy = {
+      skillId: winner.skillId,
+      title: winner.title,
+      reason,
+      ...(unitName ? { unitName: clip(unitName, 200) } : {}),
+    };
+  }
   if (archived) viewer.installReason = "skill_archived";
   else if (atCap && !eff?.mandatory) viewer.installReason = "skill_install_cap";
   return viewer;

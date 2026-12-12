@@ -120,7 +120,10 @@ export const SkillRowViewer = z.strictObject({
   channel: SkillChannel,
   pinnedVersion: SkillVersionRef.optional(),
   requiredBy: SkillRequiredBy.optional(),
-  hiddenBy: z.strictObject({ skillId: Id, title: Title, reason: SkillHiddenReason }).optional(),
+  /** The same-name winner (D-20); `unitName` names the unit whose rule requires it (`required_unit`). */
+  hiddenBy: z
+    .strictObject({ skillId: Id, title: Title, reason: SkillHiddenReason, unitName: UnitName.optional() })
+    .optional(),
   maintainer: z.boolean(),
   canInstall: z.boolean(),
   installReason: SkillInstallReason.optional(),
@@ -938,6 +941,31 @@ export const ApplySkillImportRequest = z.strictObject({
   previewHash: Sha256Hex,
 });
 export type ApplySkillImportRequest = z.infer<typeof ApplySkillImportRequest>;
+
+const ImportText = z.string().min(1).max(200);
+
+/**
+ * The `POST /skill-imports/:id/apply` answer (UI-SPEC § 8.5): the new skills, the new version of the updated one, or no
+ * change. The import view itself is read again afterwards (`GET /skill-imports/:id`), now `applied`.
+ */
+export const ApplySkillImportResponse = z.discriminatedUnion("outcome", [
+  z.strictObject({
+    outcome: z.literal("created"),
+    skills: z
+      .array(z.strictObject({ skillId: Id, name: ImportText, title: ImportText }))
+      .max(STORE_SKILL_LIMITS.importSkills),
+  }),
+  z.strictObject({
+    outcome: z.literal("version"),
+    skillId: Id,
+    versionId: Id,
+    seq: Count,
+    semver: ImportText,
+    title: ImportText,
+  }),
+  z.strictObject({ outcome: z.literal("unchanged"), skillId: Id }),
+]);
+export type ApplySkillImportResponse = z.infer<typeof ApplySkillImportResponse>;
 
 // ---------------------------------------------------------------- bots (R14)
 

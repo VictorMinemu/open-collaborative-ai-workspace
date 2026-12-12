@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  ApplySkillImportResponse,
   BuiltinSkillView,
   type CreateSkillRequest,
   Id,
@@ -511,6 +512,34 @@ export async function runZipImport(
   return api.post(`/api/v1/skill-imports/${enc(started.importId)}/uploaded`, { schema: SkillImportView });
 }
 
+/** Applies the chosen skills of a ready import, bound to the preview the person saw (UI-SPEC § 8.5). */
+export function applySkillImport({
+  importId,
+  names,
+  previewHash,
+}: {
+  importId: string;
+  names: string[];
+  previewHash: string;
+}): Promise<ApplySkillImportResponse> {
+  return api.post(`/api/v1/skill-imports/${enc(importId)}/apply`, {
+    body: { names, previewHash },
+    schema: ApplySkillImportResponse,
+  });
+}
+
+/** After an apply: every list, and each skill it created or gave a new version (the import view refetches apart). */
+export function onSkillImportApplied(qc: QueryClient, res: ApplySkillImportResponse): void {
+  void qc.invalidateQueries({ queryKey: skillQueryKeys.lists });
+  const ids =
+    res.outcome === "created"
+      ? res.skills.map((s) => s.skillId)
+      : res.outcome === "version"
+        ? [res.skillId]
+        : [];
+  for (const id of ids) void qc.invalidateQueries({ queryKey: skillQueryKeys.skill(id) });
+}
+
 /** Start, apply and discard an import (R13); each is one call and refreshes the import and today's count. */
 export function useSkillImport() {
   const qc = useQueryClient();
@@ -539,26 +568,8 @@ export function useSkillImport() {
     onSuccess: (started) => touch(started.importId),
   });
   const apply = useMutation({
-    mutationFn: ({
-      importId,
-      names,
-      previewHash,
-    }: {
-      importId: string;
-      names: string[];
-      previewHash: string;
-    }) =>
-      api.post(`/api/v1/skill-imports/${enc(importId)}/apply`, {
-        body: { names, previewHash },
-        schema: SkillImportView,
-      }),
-    onSuccess: (view) => {
-      qc.setQueryData(skillQueryKeys.import(view.id), view);
-      void qc.invalidateQueries({ queryKey: skillQueryKeys.lists });
-      for (const s of view.skills) {
-        if (s.appliedSkillId) void qc.invalidateQueries({ queryKey: skillQueryKeys.skill(s.appliedSkillId) });
-      }
-    },
+    mutationFn: applySkillImport,
+    onSuccess: (res) => onSkillImportApplied(qc, res),
     onSettled: (_v, _e, { importId }) => touch(importId),
   });
   const discard = useMutation({

@@ -253,10 +253,27 @@ export function SkillsSectionContainer() {
 
   const go = (next: SkillsListState) => router.replace(skillsListHref(next), { scroll: false });
 
+  // § 1.5: My skills › Yours and Explore › Available to you are replaced by the tab's empty state when they list
+  // nothing, while In use and Built in keep listing (the built-in skill at least).
+  const groupEmpty = (key: string): ReactNode | undefined => {
+    const own = url.tab === "mine" && key === "yours";
+    if (!own && !(url.tab === "explore" && key === "available")) return undefined;
+    return (
+      <SkillsEmpty
+        tab={url.tab}
+        reason={own && !canCreate ? "no_create" : "none"}
+        canCreate={canCreate}
+        canPublish={canPublish}
+        onNew={() => router.push("/skills/new")}
+        onExplore={own ? () => go({ tab: "explore", q: "" }) : undefined}
+      />
+    );
+  };
   const groups: SkillListGroupProps[] = list.groups.map((g) => ({
     id: g.key,
     title: g.label,
     rows: g.rows,
+    empty: groupEmpty(g.key),
     onMore: g.cursor ? () => void list.showMore(g.key) : undefined,
     loadingMore: list.loadingMore === g.key,
   }));

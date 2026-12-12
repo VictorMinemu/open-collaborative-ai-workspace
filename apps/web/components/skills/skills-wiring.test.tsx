@@ -519,6 +519,75 @@ describe("Install is one tap with Undo and the row updates on skill.updated", ()
   });
 });
 
+describe("an empty Yours or Available group shows its tab's empty state (UI-SPEC § 1.5)", () => {
+  type Group = { id: string; rows: SkillRowView[]; empty?: ReactNode };
+  const groupsOf = () => (h.skillList as { groups: Group[] }).groups;
+  const html = (node: ReactNode) => renderToStaticMarkup(node as ReactElement).replaceAll("&#x27;", "'");
+  const BUILT_IN = row({ id: null, name: "about-ocw", title: "About OCW", scope: { kind: "builtin" } });
+
+  it("My skills with no own skill: Yours holds the empty state with New skill and Explore, In use still lists", () => {
+    h.permissions = ["skill.use", "skill.create"];
+    h.lists.set("mine", {
+      tab: "mine",
+      groups: [
+        { key: "yours", label: "Yours", rows: [] },
+        { key: "in_use", label: "In use", rows: [BUILT_IN] },
+      ],
+    });
+    render(createElement(SkillsSectionContainer));
+    const [yours, inUse] = groupsOf();
+    expect(yours?.id).toBe("yours");
+    const empty = html(yours?.empty);
+    expect(empty).toContain("No skills of your own yet");
+    expect(empty).toContain("New skill");
+    expect(empty).toContain("Explore");
+    expect(inUse?.empty).toBeUndefined();
+    expect(inUse?.rows).toHaveLength(1);
+  });
+
+  it("without skill.create, Yours says why and offers no New skill", () => {
+    h.lists.set("mine", {
+      tab: "mine",
+      groups: [
+        { key: "yours", label: "Yours", rows: [] },
+        { key: "in_use", label: "In use", rows: [BUILT_IN] },
+      ],
+    });
+    render(createElement(SkillsSectionContainer));
+    const empty = html(groupsOf()[0]?.empty);
+    expect(empty).toContain("Your organization doesn't let you create skills.");
+    expect(empty).not.toContain("New skill");
+  });
+
+  it("Explore with nothing available: Available holds its empty state, Built in still lists", () => {
+    h.search = "tab=explore";
+    h.lists.set("explore", {
+      tab: "explore",
+      groups: [
+        { key: "available", label: "Available to you", rows: [] },
+        { key: "builtin", label: "Built in", rows: [BUILT_IN] },
+      ],
+    });
+    render(createElement(SkillsSectionContainer));
+    const [available, builtin] = groupsOf();
+    expect(html(available?.empty)).toContain("Nothing new to explore");
+    expect(builtin?.empty).toBeUndefined();
+  });
+
+  it("other groups keep no empty state of their own", () => {
+    h.search = "tab=shared";
+    h.lists.set("shared", {
+      tab: "shared",
+      groups: [
+        { key: "offers", label: "Offers", rows: [] },
+        { key: "shared", label: "Shared with you", rows: [] },
+      ],
+    });
+    render(createElement(SkillsSectionContainer));
+    for (const g of groupsOf()) expect(g.empty).toBeUndefined();
+  });
+});
+
 // ---------------------------------------------------------------- Task 3: the page's tabs, dialogs, New and Import
 
 const SHA = "a".repeat(64);

@@ -2,8 +2,15 @@ import { EventTypes } from "@ocw/contracts";
 import type { TopicFrame } from "@ocw/realtime-client";
 import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
+import { api } from "./api";
 import { onBootstrapFrame, onSkillsFrame, onSkillsResync, SKILL_KEYS } from "./realtime";
-import { skillImportQueryOptions, skillImportRefetchInterval, skillQueryKeys } from "./skills-queries";
+import {
+  applySkillImport,
+  onSkillImportApplied,
+  skillImportQueryOptions,
+  skillImportRefetchInterval,
+  skillQueryKeys,
+} from "./skills-queries";
 
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
@@ -151,5 +158,60 @@ describe("skill.updated, skill_offer.updated, skill_review.updated and skill_imp
     expect(options.refetchInterval({ state: { data: { status: "parsing" } as never } })).toBe(3000);
     expect(options.refetchInterval({ state: { data: { status: "ready" } as never } })).toBe(false);
     expect(options.refetchInterval({ state: { data: undefined } })).toBe(false);
+  });
+});
+
+describe("applying an import reads the server's apply answer, not an import view (UI-SPEC § 8.5)", () => {
+  const created = {
+    outcome: "created",
+    skills: [
+      { skillId: A, name: "pdf-forms", title: "PDF forms" },
+      { skillId: B, name: "brand-voice", title: "Brand voice" },
+    ],
+  };
+
+  it("posts the chosen names bound to the preview and parses the created answer", async () => {
+    const post = vi.mocked(api.post);
+    post.mockImplementationOnce(async (_path, opts) =>
+      opts?.schema ? opts.schema.parse(created) : undefined,
+    );
+    const res = await applySkillImport({
+      importId: I,
+      names: ["pdf-forms", "brand-voice"],
+      previewHash: "a".repeat(64),
+    });
+    expect(res).toEqual(created);
+    expect(post).toHaveBeenCalledWith(
+      `/api/v1/skill-imports/${I}/apply`,
+      expect.objectContaining({ body: { names: ["pdf-forms", "brand-voice"], previewHash: "a".repeat(64) } }),
+    );
+  });
+
+  it("an applied import stales every list and each created skill, not another skill", () => {
+    const { qc, stale } = seeded();
+    onSkillImportApplied(qc, created as Parameters<typeof onSkillImportApplied>[1]);
+    const keys = stale();
+    expect(keys).toContainEqual(k.list("mine", ""));
+    expect(keys).toContainEqual(k.detail(A));
+    expect(keys).toContainEqual(k.detail(B));
+    expect(keys).not.toContainEqual(k.review(R));
+  });
+
+  it("a new version stales that skill; no change stales only the lists", () => {
+    const one = seeded();
+    onSkillImportApplied(one.qc, {
+      outcome: "version",
+      skillId: A,
+      versionId: R,
+      seq: 2,
+      semver: "1.1.0",
+      title: "PDF forms",
+    });
+    expect(one.stale()).toContainEqual(k.versions(A));
+    expect(one.stale()).not.toContainEqual(k.detail(B));
+    const none = seeded();
+    onSkillImportApplied(none.qc, { outcome: "unchanged", skillId: A });
+    expect(none.stale()).toContainEqual(k.list("explore", "pdf"));
+    expect(none.stale()).not.toContainEqual(k.detail(B));
   });
 });
