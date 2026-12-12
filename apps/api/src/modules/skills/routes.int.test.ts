@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { SKILL_WARNING_CODES, skillManifestSha256 } from "@ocw/contracts";
+import { SKILL_WARNING_CODES, STORE_SKILL_LIMITS, skillManifestSha256 } from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { TestClient } from "../../testing";
 import {
@@ -16,7 +16,7 @@ import {
   seedUnit,
   startSkillsStack,
 } from "../../testing-skills";
-import { putSkillObject, skillObjectKey } from "./index";
+import { effectiveSkillsForUser, putSkillObject, skillObjectKey } from "./index";
 
 /**
  * 07.27-11 (D-04, D-06, D-15, D-16, D-17, D-20, D-62; T-0727-11-I, -I2, -T): the Skills section's read path and the
@@ -718,5 +718,202 @@ describe("the skill page (D-06, D-16, D-62; T-0727-11-I, -I3)", () => {
       await fails(page(s.ana, `/${randomUUID()}`), 404, "skill_not_found"),
     ].map((b) => JSON.stringify(b));
     expect(new Set(refusals).size).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------- install acts (Task 3)
+
+describe("install, channel, pin and uninstall (D-04, D-17, D-19; T-0727-11-T)", () => {
+  const install = (c: TestClient, skillId: string, body: Json = {}) =>
+    c.request("POST", `/api/v1/skills/${skillId}/install`, body) as Promise<Res>;
+  const patch = (c: TestClient, skillId: string, body: Json) =>
+    c.request("PATCH", `/api/v1/skills/${skillId}/install`, body) as Promise<Res>;
+  const uninstall = (c: TestClient, skillId: string) =>
+    c.request("DELETE", `/api/v1/skills/${skillId}/install`) as Promise<Res>;
+
+  /** Every `skill.updated` frame so far, on any stream. */
+  const frames = async () =>
+    (
+      await s.su.query(
+        "select stream_id, payload from app.stream_events where type = 'skill.updated' order by created_at, stream_id, seq",
+      )
+    ).rows as Json[];
+  /** The frames written since `before` (a `frames()` snapshot). */
+  const newFrames = async (before: Json[]) => (await frames()).slice(before.length);
+  const audits = async (action: string) =>
+    (
+      await s.su.query(
+        "select metadata, user_id from app.audit_events where organization_id = $1 and action = $2 order by occurred_at, id",
+        [s.orgA, action],
+      )
+    ).rows as Json[];
+  const anaInstall = async (skillId: string) =>
+    (
+      await s.su.query(
+        "select channel, pinned_version_id, mandatory from app.skill_installs where skill_id = $1 and subject = 'user' and subject_id = $2",
+        [skillId, s.anaId],
+      )
+    ).rows as Json[];
+  const effectiveFor = (userId: string) =>
+    s.stack.built.core.db.withTenant({ organizationId: s.orgA, userId }, (tx) =>
+      effectiveSkillsForUser(tx, { userId }),
+    );
+
+  it("POST /skills/:id/install installs for Ana (stable), PATCH switches to candidate or pins a seq, DELETE uninstalls; a Required skill answers skill_mandatory; installing an unreadable skill answers skill_not_found; each act audited and pushes skill.updated on user:Ana only", async () => {
+    const team = canary.team.skillId;
+    const anaStream = `user:${s.anaId}`;
+
+    // Install: one row, effective as `installed`, one audit row, one frame on Ana's own stream only.
+    let before = await frames();
+    let auditsBefore = (await audits("skill.installed")).length;
+    const installed = await ok(install(s.ana, team));
+    expect(installed).toMatchObject({ state: "installed", channel: "stable", canInstall: true });
+    expect(await anaInstall(team)).toEqual([
+      { channel: "stable", pinned_version_id: null, mandatory: false },
+    ]);
+    expect((await effectiveFor(s.anaId)).find((e) => e.skillId === team)?.reason).toBe("installed");
+    const installAudit = (await audits("skill.installed")).slice(auditsBefore);
+    expect(installAudit).toEqual([
+      {
+        user_id: s.anaId,
+        metadata: { skillId: team, subject: "user", subjectId: s.anaId, channel: "stable", versionId: null },
+      },
+    ]);
+    expect(await newFrames(before)).toEqual([{ stream_id: anaStream, payload: { skillId: team } }]);
+
+    // Candidate channel, then a pin to version 1; each one audited `skill.pinned` and one frame.
+    before = await frames();
+    auditsBefore = (await audits("skill.pinned")).length;
+    const candidate = await ok(patch(s.ana, team, { channel: "candidate", pinnedVersionId: null }));
+    expect(candidate).toMatchObject({ state: "installed", channel: "candidate" });
+    expect(await anaInstall(team)).toEqual([
+      { channel: "candidate", pinned_version_id: null, mandatory: false },
+    ]);
+    const pinned = await ok(
+      patch(s.ana, team, { channel: "stable", pinnedVersionId: canary.team.versionId }),
+    );
+    expect(pinned).toMatchObject({ channel: "stable", pinnedVersion: { seq: 1, version: "1.0.0" } });
+    expect(await anaInstall(team)).toEqual([
+      { channel: "stable", pinned_version_id: canary.team.versionId, mandatory: false },
+    ]);
+    expect((await audits("skill.pinned")).slice(auditsBefore).map((a) => a.metadata)).toEqual([
+      { skillId: team, subject: "user", subjectId: s.anaId, channel: "candidate", versionId: null },
+      {
+        skillId: team,
+        subject: "user",
+        subjectId: s.anaId,
+        channel: "stable",
+        versionId: canary.team.versionId,
+      },
+    ]);
+    expect(await newFrames(before)).toEqual([
+      { stream_id: anaStream, payload: { skillId: team } },
+      { stream_id: anaStream, payload: { skillId: team } },
+    ]);
+
+    // Nothing changes: no audit row, no frame. Refusals change nothing either.
+    before = await frames();
+    auditsBefore = (await audits("skill.pinned")).length;
+    await ok(patch(s.ana, team, { channel: "stable", pinnedVersionId: canary.team.versionId }));
+    await fails(
+      patch(s.ana, team, { channel: "stable", pinnedVersionId: canary.company.versionId }),
+      404,
+      "skill_not_found",
+    );
+    await fails(
+      patch(s.ana, canary.personal.skillId, { channel: "candidate", pinnedVersionId: null }),
+      400,
+      "skill_invalid",
+    );
+    await fails(install(s.ana, anaNotes.skillId, { channel: "candidate" }), 400, "skill_invalid");
+    await fails(install(s.ana, team, { bogus: true }), 400);
+    expect(await anaInstall(team)).toEqual([
+      { channel: "stable", pinned_version_id: canary.team.versionId, mandatory: false },
+    ]);
+    expect(await anaInstall(anaNotes.skillId)).toEqual([]);
+    expect((await audits("skill.pinned")).length).toBe(auditsBefore);
+    expect(await newFrames(before)).toEqual([]);
+
+    // Uninstall: the row goes, one audit row, one frame; a second one finds nothing.
+    before = await frames();
+    auditsBefore = (await audits("skill.uninstalled")).length;
+    const removed = await ok(uninstall(s.ana, team));
+    expect(removed).toMatchObject({ state: "none", canInstall: true });
+    expect(await anaInstall(team)).toEqual([]);
+    expect((await audits("skill.uninstalled")).slice(auditsBefore).map((a) => a.metadata)).toEqual([
+      { skillId: team, subject: "user", subjectId: s.anaId },
+    ]);
+    await fails(uninstall(s.ana, team), 404, "skill_not_found");
+    expect(await newFrames(before)).toEqual([{ stream_id: anaStream, payload: { skillId: team } }]);
+
+    // The company requires the handbook: the person never installs, re-pins or uninstalls it herself.
+    before = await frames();
+    await fails(install(s.ana, handbook.skillId), 409, "skill_mandatory");
+    await fails(
+      patch(s.ana, handbook.skillId, { channel: "stable", pinnedVersionId: null }),
+      409,
+      "skill_mandatory",
+    );
+    await fails(uninstall(s.ana, handbook.skillId), 409, "skill_mandatory");
+    expect(await anaInstall(handbook.skillId)).toEqual([]);
+
+    // Unreadable is the one 404; archived is 409 for the people who still read it.
+    const missing = [
+      await fails(install(s.mia, canary.personal.skillId), 404, "skill_not_found"),
+      await fails(install(s.sam, canary.personal.skillId), 404, "skill_not_found"),
+      await fails(install(s.ana, oldPolicy.skillId), 404, "skill_not_found"),
+      await fails(install(s.ana, randomUUID()), 404, "skill_not_found"),
+      await fails(install(s.ana, "not-a-uuid"), 404, "skill_not_found"),
+      await fails(install(s.leo, team), 404, "skill_not_found"),
+      await fails(uninstall(s.mia, canary.personal.skillId), 404, "skill_not_found"),
+    ].map((b) => JSON.stringify(b));
+    expect(new Set(missing).size).toBe(1);
+    await fails(install(s.sam, oldPolicy.skillId), 409, "skill_archived");
+    const strangers = await s.su.query(
+      "select count(*)::int as n from app.skill_installs where subject_id = any($1::uuid[])",
+      [[s.leoId, s.samId]],
+    );
+    expect(strangers.rows[0].n).toBe(0);
+    expect(
+      (
+        await s.su.query(
+          "select count(*)::int as n from app.skill_installs where skill_id = $1 and subject = 'user' and subject_id = $2",
+          [canary.personal.skillId, s.miaId],
+        )
+      ).rows[0].n,
+    ).toBe(0);
+    expect(await newFrames(before)).toEqual([]);
+
+    // The cap (D-08): with 50 own installs, the 51st answers skill_install_cap and writes nothing.
+    const own = (
+      await s.su.query(
+        "select count(*)::int as n from app.skill_installs where subject = 'user' and subject_id = $1",
+        [s.anaId],
+      )
+    ).rows[0].n as number;
+    const bulk = (
+      await s.su.query(
+        "select id from app.skills where organization_id = $1 and name like 'zz-bulk-%' order by name limit $2",
+        [s.orgA, STORE_SKILL_LIMITS.installs - own],
+      )
+    ).rows.map((r) => r.id as string);
+    expect(bulk).toHaveLength(STORE_SKILL_LIMITS.installs - own);
+    for (const id of bulk) {
+      await s.su.query(
+        `insert into app.skill_installs (organization_id, skill_id, subject, subject_id, channel, mandatory, installed_by)
+         values ($1, $2, 'user', $3, 'stable', false, $3)`,
+        [s.orgA, id, s.anaId],
+      );
+    }
+    try {
+      await fails(install(s.ana, team), 409, "skill_install_cap");
+      expect(await anaInstall(team)).toEqual([]);
+      expect(await newFrames(before)).toEqual([]);
+    } finally {
+      await s.su.query(
+        "delete from app.skill_installs where subject_id = $1 and skill_id = any($2::uuid[])",
+        [s.anaId, bulk],
+      );
+    }
   });
 });
