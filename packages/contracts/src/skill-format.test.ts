@@ -175,17 +175,19 @@ describe("parseSkillFrontmatter (D-01, D-43)", () => {
   });
 });
 
+/** skills-lock v2 `computedHash` vectors (RESEARCH C-10): SKILL.md=`# hi\n`, and SKILL.md=`a\n` + docs/b.md=`b\n`. */
+const HASH_HI = "93c36952d8843b33e68ae970ebabcc03e1687c9bb0dd1ecaf357060318952f55";
+const HASH_A_B = "b22c4d22aa319d2924312fa18fcbfedc88fa89c74dbd8f298c683e1caf7b7f24";
+
 describe("normalizeSkillText and skillManifestSha256 (D-02, D-51)", () => {
-  it("skillManifestSha256 of SKILL.md=`# hi\\n` is 93c36952d8843b33e68ae970ebabcc03e1687c9bb0dd1ecaf357060318952f55 and of SKILL.md=`a\\n` + docs/b.md=`b\\n` is b22c4d22aa319d2924312fa18fcbfedc88fa89c74dbd8f298c683e1caf7b7f24", async () => {
-    expect(await skillManifestSha256([{ path: "SKILL.md", bytes: enc("# hi\n") }])).toBe(
-      "93c36952d8843b33e68ae970ebabcc03e1687c9bb0dd1ecaf357060318952f55",
-    );
+  it("skillManifestSha256 matches the published skills-lock v2 vectors", async () => {
+    expect(await skillManifestSha256([{ path: "SKILL.md", bytes: enc("# hi\n") }])).toBe(HASH_HI);
     expect(
       await skillManifestSha256([
         { path: "SKILL.md", bytes: enc("a\n") },
         { path: "docs/b.md", bytes: enc("b\n") },
       ]),
-    ).toBe("b22c4d22aa319d2924312fa18fcbfedc88fa89c74dbd8f298c683e1caf7b7f24");
+    ).toBe(HASH_A_B);
     expect(await skillManifestSha256([])).toBe(
       "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     );
@@ -195,7 +197,7 @@ describe("normalizeSkillText and skillManifestSha256 (D-02, D-51)", () => {
         { path: "docs/b.md", bytes: enc("b\n") },
         { path: "SKILL.md", bytes: enc("a\n") },
       ]),
-    ).toBe("b22c4d22aa319d2924312fa18fcbfedc88fa89c74dbd8f298c683e1caf7b7f24");
+    ).toBe(HASH_A_B);
   });
 
   it("CRLF text is normalised to LF before hashing", async () => {
@@ -203,7 +205,7 @@ describe("normalizeSkillText and skillManifestSha256 (D-02, D-51)", () => {
     expect(normalizeSkillText("a\rb\r\nc\n")).toBe("a\nb\nc\n");
     expect(
       await skillManifestSha256([{ path: "SKILL.md", bytes: enc(normalizeSkillText("# hi\r\n")) }]),
-    ).toBe("93c36952d8843b33e68ae970ebabcc03e1687c9bb0dd1ecaf357060318952f55");
+    ).toBe(HASH_HI);
     const lf = "---\nname: a\ndescription: b\n---\n# hi\n";
     const prepared = await prepareSkillVersion(
       [
