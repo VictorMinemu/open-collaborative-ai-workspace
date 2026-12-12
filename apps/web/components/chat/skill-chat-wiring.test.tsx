@@ -1,4 +1,6 @@
-import { type AgentCard, SkillDraftCardView } from "@ocw/contracts";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { type AgentCard, Message, SkillDraftCardView } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement, ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -7,8 +9,26 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiRequestError, api } from "@/lib/api";
 import { cardKeys, keepViewerView, PER_VIEWER_CARD_KINDS } from "@/lib/card-queries";
 import { queryKeys } from "@/lib/queries";
-import { skillDraftDiffFiles } from "@/lib/skill-chat-queries";
+import {
+  compactPendingNext,
+  conversationSkillsQuery,
+  requestCompact,
+  skillDraftDiffFiles,
+  toSlashSkills,
+} from "@/lib/skill-chat-queries";
 import { AgentCardView } from "./agent-card";
+import {
+  Composer,
+  type ComposerCommands,
+  composerSlashContext,
+  composerSlashMatches,
+  opensSlashMenu,
+  slashKeyResult,
+} from "./composer";
+import { MessageList } from "./message-list";
+import { botTurnRunning, CompactPendingNote, privateBotChatParts } from "./private-bot-chat-view";
+import { SlashCommandMenu } from "./slash-command-menu";
+import type { Typer } from "./typing";
 
 /**
  * 07.27-34 (D-11, D-12, D-25, D-31, D-32, D-58, D-61; UI-SPEC § 7, § 10, § 11, U-17, U-18, U-20 … U-23, U-30): the W2
@@ -389,5 +409,280 @@ describe("a skill_draft message renders SkillDraftCard in AgentCardView; Save ca
     expect(files[2]).toMatchObject({ before: "Old.", after: null });
     expect(files[3]).toMatchObject({ binary: true, before: null, after: null, bytesBefore: 900 });
     expect(files[3]?.bytesAfter).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------- Task 2: `/` in agent chats and bot DMs, /compact (§ 11)
+
+const CONV = id(20);
+const SKILLS = [
+  {
+    name: "supplier-emails",
+    title: "Supplier emails",
+    description: "How we write to suppliers.",
+    version: "1.0.0",
+    required: false,
+    scope: "personal" as const,
+    lastUsedAt: null,
+  },
+  {
+    name: "brand-voice",
+    title: "Brand voice",
+    description: "The company's tone.",
+    version: "2.1.0",
+    required: true,
+    scope: "company" as const,
+    lastUsedAt: null,
+  },
+];
+const OWNER: ComposerCommands = {
+  onImport: () => {},
+  personalOwner: true,
+  botChat: true,
+  skills: toSlashSkills({ skills: SKILLS }),
+};
+const TEAM_BOT: ComposerCommands = {
+  personalOwner: false,
+  botChat: true,
+  skills: toSlashSkills({ skills: SKILLS }),
+};
+
+describe("`/` in an agent chat and a bot DM lists Commands (with /compact) and the conversation's skills; choosing inserts '/name '", () => {
+  it("the owner's agent chat: profile, import, compact, then the skills in the decided order (required first)", () => {
+    expect(composerSlashMatches("/", OWNER).map((m) => m.name)).toEqual([
+      "/profile",
+      "/import",
+      "/compact",
+      "/brand-voice",
+      "/supplier-emails",
+    ]);
+  });
+
+  it("a team bot's DM: compact and that bot's skills only", () => {
+    expect(composerSlashMatches("/", TEAM_BOT).map((m) => m.name)).toEqual([
+      "/compact",
+      "/brand-voice",
+      "/supplier-emails",
+    ]);
+  });
+
+  it("choosing brand-voice inserts '/brand-voice ' in the draft and posts nothing", () => {
+    expect(
+      slashKeyResult({ key: "Enter", draft: "/bra", active: 0, ctx: composerSlashContext(TEAM_BOT) }),
+    ).toEqual({ handled: true, insert: "/brand-voice " });
+    expect(
+      slashKeyResult({ key: "Tab", draft: "/", active: 1, ctx: composerSlashContext(TEAM_BOT) }),
+    ).toEqual({
+      handled: true,
+      insert: "/brand-voice ",
+    });
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it("the 07.26 keys are unchanged without a context, and the composer passes none without commands", () => {
+    expect(slashKeyResult({ key: "Enter", draft: "/", active: 0 })).toEqual({
+      handled: true,
+      send: "/profile",
+    });
+    expect(composerSlashMatches("/", undefined)).toEqual([]);
+    // `{ onImport }` alone (the 07.26 shape) is the owner's menu: profile and import, no compact.
+    expect(composerSlashMatches("/", { onImport: () => {} }).map((m) => m.command)).toEqual([
+      "profile",
+      "import",
+    ]);
+  });
+
+  it("the skills request is made once on first open, not on every keystroke", async () => {
+    // The composer reports a slash word; the host turns the query on once and the list is cached a minute.
+    expect(["/", "/b", "/brand-voice"].map(opensSlashMenu)).toEqual([true, true, true]);
+    expect(["", "hello", "/brand voice", " a/"].map(opensSlashMenu)).toEqual([false, false, false, false]);
+    vi.mocked(api.get).mockResolvedValue({ skills: SKILLS });
+    const qc = client();
+    for (let i = 0; i < 3; i++) await qc.fetchQuery(conversationSkillsQuery(CONV));
+    expect(api.get).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(api.get).mock.calls[0]?.[0]).toBe(`/api/v1/conversations/${CONV}/skills`);
+  });
+
+  it("which chats offer the menu: every live bot chat gets /compact; only the owner's agent gets profile and import", () => {
+    const bot = { id: NOVA.id, name: "Nova", avatarUrl: null, status: "active" };
+    const own = privateBotChatParts({ bot: { ...bot, scope: "personal" } });
+    expect([own.commands, own.botChat]).toEqual([true, true]);
+    const team = privateBotChatParts({ bot: { ...bot, scope: "team" } });
+    expect([team.commands, team.botChat]).toEqual([false, true]);
+    expect(privateBotChatParts({ bot: { ...bot, status: "disabled" } }).botChat).toBe(false);
+    expect(privateBotChatParts({ bot, archived: true }).botChat).toBe(false);
+  });
+});
+
+describe("/compact is disabled while a turn runs and posts the compact request", () => {
+  const typer = (over: Partial<Typer> = {}): Typer => ({
+    kind: "agent",
+    id: NOVA.id,
+    name: "Nova",
+    threadRootId: null,
+    expiresAt: NOW + 10_000,
+    ...over,
+  });
+
+  it("with a typer of the bot the row is aria-disabled with its reason, and Enter does nothing", () => {
+    const running = botTurnRunning([typer()], NOVA.id);
+    expect(running).toBe(true);
+    // Someone else typing (a person, another bot) never blocks it.
+    expect(botTurnRunning([typer({ kind: "user", id: ANA }), typer({ id: MIA })], NOVA.id)).toBe(false);
+    const commands = { ...TEAM_BOT, turnRunning: running };
+    const matches = composerSlashMatches("/compact", commands);
+    expect(matches).toEqual([expect.objectContaining({ command: "compact", disabled: true })]);
+    const html = renderToStaticMarkup(
+      <SlashCommandMenu id="slash-menu" matches={matches} active={0} onPick={() => {}} onHover={() => {}} />,
+    );
+    expect(html).toContain('aria-disabled="true"');
+    expect(textOf(html)).toContain("Wait for the current answer to finish.");
+    expect(
+      slashKeyResult({ key: "Enter", draft: "/compact", active: 0, ctx: composerSlashContext(commands) }),
+    ).toEqual({ handled: true, noop: true });
+  });
+
+  it("without a typer Enter compacts (the composer clears the draft); the request posts the compact route", async () => {
+    expect(
+      slashKeyResult({ key: "Enter", draft: "/compact", active: 0, ctx: composerSlashContext(TEAM_BOT) }),
+    ).toEqual({ handled: true, compact: true });
+    vi.mocked(api.post).mockResolvedValue({ compactionId: id(30) });
+    await expect(requestCompact(CONV, "Nova")).resolves.toBe(id(30));
+    expect(vi.mocked(api.post).mock.calls[0]?.[0]).toBe(`/api/v1/conversations/${CONV}/compact`);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("the pending note reads Compacting the context…", () => {
+    const html = renderToStaticMarkup(<CompactPendingNote />);
+    expect(html).toContain('data-testid="compact-pending"');
+    expect(textOf(html)).toBe("Compacting the context…");
+  });
+
+  it("a compact_not_allowed answer toasts who can do it; other failures the generic sentence", async () => {
+    vi.mocked(api.post).mockRejectedValueOnce(new ApiRequestError(403, "compact_not_allowed", "No"));
+    await expect(requestCompact(CONV, "Nova")).resolves.toBeNull();
+    expect(toast.error).toHaveBeenCalledWith("Only people who can message Nova here can do this.");
+    vi.mocked(api.post).mockRejectedValueOnce(new ApiRequestError(409, "compact_busy", "Busy"));
+    await requestCompact(CONV, "Nova");
+    expect(toast.error).toHaveBeenLastCalledWith("Couldn't compact the context. Try again.");
+    vi.mocked(api.post).mockRejectedValueOnce(new ApiRequestError(0, "network", "Failed to fetch"));
+    await requestCompact(CONV, "Nova");
+    expect(toast.error).toHaveBeenLastCalledWith(OFFLINE);
+  });
+
+  it("the note clears on the divider, on compaction.updated for this conversation, or after 10 minutes", () => {
+    const pending = { conversationId: CONV, compactionId: id(30), since: NOW };
+    expect(compactPendingNext(pending, { type: "divider", conversationId: CONV }).pending).toBeNull();
+    expect(compactPendingNext(pending, { type: "divider", conversationId: id(21) }).pending).toBe(pending);
+    const done = { compactionId: id(30), conversationId: CONV, status: "done" as const };
+    expect(compactPendingNext(pending, { type: "updated", event: done })).toEqual({
+      pending: null,
+      toast: null,
+    });
+    expect(compactPendingNext(pending, { type: "updated", event: { ...done, status: "failed" } })).toEqual({
+      pending: null,
+      toast: "Couldn't compact the context. Try again.",
+    });
+    expect(compactPendingNext(pending, { type: "tick", now: NOW + 60_000 }).pending).toBe(pending);
+    expect(compactPendingNext(pending, { type: "tick", now: NOW + 10 * 60_000 }).pending).toBeNull();
+  });
+});
+
+describe("an invoked message shows InvokedSkillChip; a context_compacted message shows CompactedDivider", () => {
+  const base = {
+    organizationId: id(99),
+    conversationId: CONV,
+    mentions: [],
+    status: "sent",
+    threadId: null,
+    replyCount: 0,
+    lastReplyAt: null,
+    clientKind: "web",
+    editedAt: null,
+  };
+  const person = Message.parse({
+    ...base,
+    id: id(40),
+    seq: 1,
+    authorKind: "user",
+    authorId: ANA,
+    author: { kind: "user", id: ANA, displayName: "Ana", handle: "ana", avatarUrl: null },
+    body: "/brand-voice write the launch note",
+    createdAt: new Date(NOW - 60_000).toISOString(),
+    invokedSkill: {
+      skillId: SKILL_ID,
+      name: "brand-voice",
+      title: "Brand voice",
+      version: "2.1.0",
+      state: "used",
+      readable: true,
+    },
+  });
+  const compacted = Message.parse({
+    ...base,
+    id: id(41),
+    seq: 2,
+    authorKind: "agent",
+    authorId: NOVA.id,
+    author: { kind: "agent", id: NOVA.id, displayName: "Nova", handle: "nova", avatarUrl: null },
+    body: "Context compacted",
+    createdAt: new Date(NOW - 30_000).toISOString(),
+    systemEvent: "context_compacted",
+  });
+  const list = (messages: Message[], channel = false) =>
+    wrap(
+      client(),
+      <MessageList
+        messages={messages}
+        pending={[]}
+        me={{ id: ANA, name: "Ana" }}
+        typers={[]}
+        onRetry={() => {}}
+        showThreadSummary={channel}
+        {...(channel ? { onOpenThread: () => {} } : {})}
+      />,
+    );
+
+  it("the person's message shows the chip before the body, which keeps the typed /name", () => {
+    const html = list([person]);
+    const chip = html.indexOf('data-testid="invoked-skill-chip"');
+    const body = html.indexOf("/brand-voice write the launch note");
+    expect(chip).toBeGreaterThan(-1);
+    expect(body).toBeGreaterThan(chip);
+    expect(html).toContain(`href="/skills/${SKILL_ID}"`);
+    // Not readable: plain text, no link.
+    const unreadable = list([{ ...person, invokedSkill: { ...person.invokedSkill!, readable: false } }]);
+    expect(unreadable).toContain('data-testid="invoked-skill-chip"');
+    expect(unreadable).not.toContain(`href="/skills/${SKILL_ID}"`);
+  });
+
+  it("the context_compacted bot line is a divider, never a bubble", () => {
+    const html = list([person, compacted]);
+    expect(html).toContain('data-testid="compacted-divider"');
+    expect(html).not.toContain(`data-message-id="${compacted.id}"`);
+    expect(textOf(html)).not.toMatch(/Nova\s.*Context compacted$/);
+  });
+
+  it("both render in a channel's list too", () => {
+    const html = list([person, compacted], true);
+    expect(html).toContain('data-testid="invoked-skill-chip"');
+    expect(html).toContain('data-testid="compacted-divider"');
+  });
+});
+
+describe("the Work Zone composer is unchanged (D-58)", () => {
+  it("components/work-zone/composer.tsx imports neither skill-chat-queries nor slash-commands", () => {
+    const src = readFileSync(join(__dirname, "../work-zone/composer.tsx"), "utf8");
+    expect(src).not.toContain("skill-chat-queries");
+    expect(src).not.toContain("slash-commands");
+  });
+
+  it("a channel composer (no commands) has no slash menu for '/'", () => {
+    expect(composerSlashMatches("/", undefined)).toEqual([]);
+    const html = wrap(
+      client(),
+      <Composer placeholder="Message #general" candidates={[]} onSend={() => {}} />,
+    );
+    expect(html).not.toContain("slash-menu");
   });
 });

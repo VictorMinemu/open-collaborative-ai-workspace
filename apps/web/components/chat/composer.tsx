@@ -33,7 +33,14 @@ import {
 } from "@/components/ui/dialog";
 import { useAttachmentsConfig } from "@/lib/attachment-queries";
 import { takeHandoff, useHandoffCount } from "@/lib/composer-handoff";
-import { slashAction, slashCommands, slashMenuKey } from "@/lib/slash-commands";
+import {
+  type SlashContext,
+  type SlashMatch,
+  type SlashSkillOption,
+  slashAction,
+  slashCommands,
+  slashMenuKey,
+} from "@/lib/slash-commands";
 import { useDictation } from "@/lib/use-dictation";
 import { cn } from "@/lib/utils";
 import { AttachmentTray, useAttachmentQueue } from "./attachments/attachment-tray";
@@ -96,34 +103,97 @@ export function slashFieldAria(active: string | null): {
   return { "aria-controls": SLASH_MENU_ID, "aria-activedescendant": `${SLASH_MENU_ID}-${active}` };
 }
 
-/** What a key does to the slash menu (07.26 D-11, D-35, U-13): nothing, a move, a close, a send or a navigation. */
+/**
+ * The slash menu's inputs (07.26 D-11, D-35; 07.27 D-31, D-32). `{ onImport }` alone is the 07.26 owner's menu
+ * (`personalOwner` defaults to true). Agent chats and bot DMs add `botChat` (`/compact`), the conversation's `skills`
+ * as the server listed them, `turnRunning` (the bot is answering: `/compact` disabled), `onMenuOpen` (called while the
+ * draft is a slash word, so the host asks for the skills once) and `onCompact`. Without it nothing changes.
+ */
+export interface ComposerCommands {
+  onImport?: () => void;
+  personalOwner?: boolean;
+  botChat?: boolean;
+  turnRunning?: boolean;
+  skills?: readonly SlashSkillOption[];
+  onMenuOpen?: () => void;
+  onCompact?: () => void;
+}
+
+/** The `slashCommands` context of a composer's commands. */
+export function composerSlashContext(commands: ComposerCommands): SlashContext {
+  return {
+    personalOwner: commands.personalOwner ?? true,
+    ...(commands.botChat ? { botChat: true } : {}),
+    ...(commands.turnRunning ? { turnRunning: true } : {}),
+    ...(commands.skills ? { skills: commands.skills } : {}),
+  };
+}
+
+/** The menu's rows for the draft: none without commands (channels, threads, AI chats, the Work Zone). */
+export function composerSlashMatches(draft: string, commands: ComposerCommands | undefined): SlashMatch[] {
+  return commands ? slashCommands(draft, composerSlashContext(commands)) : [];
+}
+
+/** The draft is one slash word (trimmed, starts with `/`, no space): the menu may open, so its skills are wanted. */
+export function opensSlashMenu(draft: string): boolean {
+  const typed = draft.trim();
+  return typed.startsWith("/") && !/\s/u.test(typed);
+}
+
+/**
+ * What a key does to the slash menu (07.26 D-11, D-35, U-13; 07.27 D-31, D-32): nothing, a move, a close, a send, a
+ * navigation, an insertion (a skill), a compaction or a disabled row's nothing.
+ */
 export type SlashKeyResult =
   | { handled: false }
   | { handled: true; active: number }
   | { handled: true; dismiss: true }
   | { handled: true; send: string }
-  | { handled: true; navigate: "import" };
+  | { handled: true; navigate: "import" }
+  | { handled: true; insert: string }
+  | { handled: true; compact: true }
+  | { handled: true; noop: true };
+
+/** A row's action as the composer runs it. */
+function slashResultOf(match: SlashMatch): SlashKeyResult {
+  const action = slashAction(match);
+  switch (action.kind) {
+    case "send":
+      return { handled: true, send: action.text };
+    case "navigate":
+      return { handled: true, navigate: "import" };
+    case "insert":
+      return { handled: true, insert: action.text };
+    case "compact":
+      return { handled: true, compact: true };
+    case "none":
+      return { handled: true, noop: true };
+  }
+}
 
 /**
  * The composer asks this first on every key while it offers commands. The menu is open while the draft matches a
  * command (`slashCommands`) and the person has not dismissed it (Escape, blur) since the draft last changed; then ↑/↓
  * move, Enter and Tab run the active row and Escape dismisses it keeping the draft (`slashMenuKey`). Running the profile
  * command sends the word typed as the person's message; running the import command navigates and sends nothing
- * (`slashAction`). An active row past a list that got shorter runs the first row.
+ * (`slashAction`); a skill inserts `/name `; `/compact` compacts, or does nothing while a turn runs. An active row past
+ * a list that got shorter runs the first row. `ctx` defaults to the 07.26 owner's menu.
  */
 export function slashKeyResult({
   key,
   draft,
   active,
   dismissed = false,
+  ctx = { personalOwner: true },
 }: {
   key: string;
   draft: string;
   active: number;
   dismissed?: boolean;
+  ctx?: SlashContext;
 }): SlashKeyResult {
   if (dismissed) return { handled: false };
-  const matches = slashCommands(draft, { personalOwner: true });
+  const matches = slashCommands(draft, ctx);
   const current = active >= 0 && active < matches.length ? active : 0;
   const k = slashMenuKey(key, { active: current, count: matches.length });
   if (!k) return { handled: false };
@@ -131,10 +201,7 @@ export function slashKeyResult({
   if (k.type === "close") return { handled: true, dismiss: true };
   const match = matches[current];
   if (!match) return { handled: false };
-  const action = slashAction(match);
-  return action.kind === "send"
-    ? { handled: true, send: action.text }
-    : { handled: true, navigate: "import" };
+  return slashResultOf(match);
 }
 
 /** "Up to 10 files, 25 MB each": the limits line under the drop overlay. */
@@ -343,10 +410,11 @@ export function Composer({
    */
   unitMentions?: UnitMentionCandidate[];
   /**
-   * The slash commands (07.26 D-11, D-35): only the owner's chats with a personal agent set it. `/profile` is sent as
-   * the person's message; `/import` calls `onImport` and sends nothing. Without it nothing changes.
+   * The slash commands (07.26 D-11, D-35; 07.27 D-31, D-32): the owner's chats with a personal agent and bot DMs set
+   * it. `/profile` is sent as the person's message; `/import` calls `onImport` and sends nothing; a skill inserts
+   * `/name `; `/compact` calls `onCompact` and clears the draft. Without it nothing changes.
    */
-  commands?: { onImport: () => void };
+  commands?: ComposerCommands;
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const [value, setValue] = useState("");
@@ -373,10 +441,14 @@ export function Composer({
 
   // The slash menu (07.26): its rows for the draft, and the active row and dismissal of the draft they were set on, so
   // both reset whenever the draft changes (typing, dictation, a send).
-  const slashMatches = useMemo(
-    () => (commands ? slashCommands(value, { personalOwner: true }) : []),
-    [commands, value],
-  );
+  const slashMatches = useMemo(() => composerSlashMatches(value, commands), [commands, value]);
+  const slashCtx = useMemo(() => (commands ? composerSlashContext(commands) : null), [commands]);
+  // The host asks for the conversation's skills the first time a slash word is typed (07.27 D-31), never before.
+  const onMenuOpen = useRef(commands?.onMenuOpen);
+  onMenuOpen.current = commands?.onMenuOpen;
+  useEffect(() => {
+    if (opensSlashMenu(value)) onMenuOpen.current?.();
+  }, [value]);
   const [slash, setSlash] = useState<{ draft: string; active: number; dismissed: boolean }>({
     draft: "",
     active: 0,
@@ -482,7 +554,11 @@ export function Composer({
     addFiles(files);
   };
 
-  /** Runs a slash row: the profile command is sent like any draft (D-11), the import command navigates (U-13). */
+  /**
+   * Runs a slash row: the profile command is sent like any draft (D-11), the import command navigates (U-13), a skill
+   * fills the draft with `/name ` and keeps the caret after it (U-21), `/compact` asks for the compaction and clears the
+   * draft (D-32), a disabled row does nothing.
+   */
   const runSlash = (result: SlashKeyResult) => {
     if (!result.handled) return;
     if ("active" in result) {
@@ -492,8 +568,16 @@ export function Composer({
     } else if ("send" in result) {
       if (disabled || queue.busy || queue.blocked) return;
       commit(result.send);
-    } else {
-      commands?.onImport();
+    } else if ("insert" in result) {
+      pendingCaret.current = { pos: result.insert.length, detect: false };
+      setValue(result.insert);
+      setQuery(null);
+    } else if ("compact" in result) {
+      commands?.onCompact?.();
+      setValue("");
+      setQuery(null);
+    } else if ("navigate" in result) {
+      commands?.onImport?.();
       setValue("");
       setQuery(null);
     }
@@ -502,10 +586,7 @@ export function Composer({
   const pickSlash = (index: number) => {
     const match = slashMatches[index];
     if (!match) return;
-    const action = slashAction(match);
-    runSlash(
-      action.kind === "send" ? { handled: true, send: action.text } : { handled: true, navigate: "import" },
-    );
+    runSlash(slashResultOf(match));
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -516,6 +597,7 @@ export function Composer({
         draft: value,
         active: slashActive,
         dismissed: slashDismissed,
+        ...(slashCtx ? { ctx: slashCtx } : {}),
       });
       if (result.handled) {
         e.preventDefault();

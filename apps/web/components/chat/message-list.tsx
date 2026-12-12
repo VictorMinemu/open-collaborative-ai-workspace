@@ -38,8 +38,10 @@ import { AgentCardView } from "./agent-card";
 import { MessageAttachments } from "./attachments/attachment-grid";
 import { ChatLightboxMenu } from "./attachments/file-card";
 import { Lightbox } from "./attachments/lightbox";
+import { CompactedDivider } from "./compacted-divider";
 import { ConsultChip } from "./consult-chip";
 import { EmojiPicker } from "./emoji-picker";
+import { InvokedSkillChip } from "./invoked-skill-chip";
 import { Markdown } from "./markdown";
 import {
   DeleteMessageDialog,
@@ -549,8 +551,18 @@ const MessageRow = memo(function MessageRow({
         {/* 07.7-10: a consult hop's provenance and live status (server side data), also on continuation rows. */}
         {/* 07.23 (D-07, § 5.6): else where an unrequested bot message came from; one provenance chip per message. */}
         {/* 07.23-33: never on the platform's own card (a run card names its automation itself), so a run shows one. */}
+        {/* 07.27 (D-31, § 11.3): the skill a person's `/name` ran with (server data); it links only when readable. */}
         {deleted ? null : message.consult ? (
           <ConsultChip consult={message.consult} meId={meId} canModerate={canDeleteAny} />
+        ) : message.invokedSkill ? (
+          <InvokedSkillChip
+            invoked={message.invokedSkill}
+            href={
+              message.invokedSkill.readable === true && message.invokedSkill.skillId
+                ? `/skills/${message.invokedSkill.skillId}`
+                : null
+            }
+          />
         ) : isBot && message.origin && !message.card?.platformOwned ? (
           <OriginChip
             origin={
@@ -937,6 +949,12 @@ export function MessageList({
     if (newHere) {
       dividerShown = true;
       rows.push(<NewMessagesDivider key={`new-${m.id}`} />);
+    }
+    // 07.27 (D-32, § 11.4): where the context was compacted, a divider every reader sees instead of a bubble.
+    if (m.systemEvent === "context_compacted" && !m.deletedAt) {
+      rows.push(<CompactedDivider key={m.id} at={m.createdAt} />);
+      prev = { key: `system:${m.id}`, at, day };
+      continue;
     }
     // A pinned message always shows its author under its "Pinned" label (and so does the first new one).
     const continuation =

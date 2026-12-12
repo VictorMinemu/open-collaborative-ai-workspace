@@ -3,14 +3,20 @@
 import {
   CompactionUpdatedEvent,
   ConversationSkillsResponse,
+  EventTypes,
   parseSkillFrontmatter,
   SkillDraftCardView,
   SkillFileContentView,
   SkillFileTreeView,
+  topic,
 } from "@ocw/contracts";
 import { queryOptions, useMutation, useQuery } from "@tanstack/react-query";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import type { SkillDraftDiffFile } from "@/components/chat/skill-draft-diff-dialog";
 import { api, isApiError } from "./api";
+import { useMe } from "./queries";
+import { useTopic } from "./realtime";
 import type { SlashSkillOption } from "./slash-commands";
 
 /**
@@ -99,11 +105,6 @@ export function compactErrorText(err: unknown, agentName: string): string {
   return COMPACT_FAILED;
 }
 
-/** A mutation on the compact route; the caller shows the pending note and the error toast. */
-export function useCompactConversation(conversationId: string) {
-  return useMutation({ mutationFn: () => compactConversation(conversationId) });
-}
-
 /** The pending "Compacting the context…" note of one conversation (null = none). */
 export interface CompactPending {
   conversationId: string;
@@ -143,6 +144,81 @@ export function compactPendingNext(
   if (pending.compactionId !== null && e.compactionId !== pending.compactionId)
     return { pending, toast: null };
   return { pending: null, toast: e.status === "done" ? null : COMPACT_FAILED };
+}
+
+/**
+ * Asks for the compaction (D-32): the server decides it like a prompt. Answers the compaction id, or null after toasting
+ * why it was refused or failed (§ 11.4 Errors).
+ */
+export async function requestCompact(conversationId: string, agentName: string): Promise<string | null> {
+  try {
+    return (await compactConversation(conversationId)).compactionId;
+  } catch (err) {
+    toast.error(compactErrorText(err, agentName));
+    return null;
+  }
+}
+
+/**
+ * `/compact` in one conversation (agent chats and bot DMs): `compact()` asks the route, `pending` drives the
+ * "Compacting the context…" note until the `context_compacted` divider arrives (`onDivider`), `compaction.updated`
+ * answers on the viewer's `user:` topic, or 10 minutes pass (`compactPendingNext`).
+ */
+export function useCompactCommand(conversationId: string, agentName: string) {
+  const me = useMe({ enabled: false });
+  const userId = me.data?.user.id ?? null;
+  const { mutateAsync: requestNow } = useCompactConversation(conversationId, agentName);
+  const [pending, setPending] = useState<CompactPending | null>(null);
+  const current = useRef<CompactPending | null>(null);
+  const set = useCallback((next: CompactPending | null) => {
+    current.current = next;
+    setPending(next);
+  }, []);
+  const apply = useCallback(
+    (ev: CompactPendingEvent) => {
+      const next = compactPendingNext(current.current, ev);
+      if (next.pending === current.current) return;
+      set(next.pending);
+      if (next.toast) toast.error(next.toast);
+    },
+    [set],
+  );
+
+  useTopic(pending && userId ? topic("user", userId) : null, (frame) => {
+    if (frame.op !== "ev" || frame.type !== EventTypes.compactionUpdated) return;
+    const parsed = CompactionUpdatedEvent.safeParse(frame.data);
+    if (parsed.success) apply({ type: "updated", event: parsed.data });
+  });
+
+  useEffect(() => {
+    if (!pending) return;
+    const left = Math.max(0, pending.since + COMPACT_PENDING_MS - Date.now());
+    const timer = setTimeout(() => apply({ type: "tick", now: Date.now() }), left);
+    return () => clearTimeout(timer);
+  }, [pending, apply]);
+
+  const compact = useCallback(() => {
+    if (current.current?.conversationId === conversationId) return;
+    const started: CompactPending = { conversationId, compactionId: null, since: Date.now() };
+    set(started);
+    void requestNow().then((compactionId) => {
+      // The divider or the event may have cleared it already; a later request owns the note then.
+      if (current.current !== started) return;
+      set(compactionId ? { ...started, compactionId } : null);
+    });
+  }, [conversationId, requestNow, set]);
+
+  const onDivider = useCallback(
+    (divided: string) => apply({ type: "divider", conversationId: divided }),
+    [apply],
+  );
+
+  return { pending: pending?.conversationId === conversationId, compact, onDivider };
+}
+
+/** A mutation on the compact route (`requestCompact`: the error toast included); the caller shows the pending note. */
+export function useCompactConversation(conversationId: string, agentName: string) {
+  return useMutation({ mutationFn: () => requestCompact(conversationId, agentName) });
 }
 
 // ---------------------------------------------------------------- a drafted skill (the card's Show changes)
