@@ -11,6 +11,7 @@ import {
   NotebookPen,
   Package,
   Plug,
+  Puzzle,
   SquareTerminal,
   TriangleAlert,
   Wallet,
@@ -51,6 +52,8 @@ export function kindMeta(kind: string): { label: string; icon: LucideIcon } {
   // 07.26 (D-61, UI-SPEC § 2.5, § 7.5).
   if (kind === "memory.profile") return { label: "Profile", icon: IdCard };
   if (kind === "connector.add") return { label: "Connector", icon: Plug };
+  // 07.27 (D-27, D-46, UI-SPEC § 6.4): a skill to save (its card) or to publish (its review sheet).
+  if (kind === "skill.save" || kind === "skill.publish") return { label: "Skill", icon: Puzzle };
   if (kind.startsWith("hr.")) return { label: "HR", icon: Wallet };
   return { label: "Request", icon: Hand };
 }
@@ -224,7 +227,7 @@ export function ApprovalItem({
   onOutcome?: (outcome: ItemOutcomeKind) => void;
   /** True while a confirmation is open or a decision is in flight: the page keeps the item on screen meanwhile. */
   onActive?: (active: boolean) => void;
-  /** 07.26-32: opens a `connector.add` item's review sheet in place over the page (U-14). */
+  /** 07.26-32: opens a `connector.add` (07.27: `skill.publish`) item's review sheet in place over the page (U-14). */
   onReview?: ((item: InboxApprovalItem) => void) | undefined;
   /** The item is leaving (a 150 ms fade, none under reduced motion). */
   leaving?: boolean;
@@ -243,9 +246,10 @@ export function ApprovalItem({
   const desktop = useIsDesktop();
 
   // D-36: Go to message only with the pointer the server sent for a conversation the viewer reads; nothing else (no
-  // other item, field or cached conversation) ever names or links one. A profile's Open is that message already (U-4).
+  // other item, field or cached conversation) ever names or links one. A profile's Open is that message already (U-4),
+  // and so is a skill to save (07.27, § 6.4).
   const goToMessage =
-    pointer && facts.kind !== "memory.profile" ? (
+    pointer && facts.kind !== "memory.profile" && facts.kind !== "skill.save" ? (
       <Link
         href={pointer.route}
         data-testid="approval-item-go"

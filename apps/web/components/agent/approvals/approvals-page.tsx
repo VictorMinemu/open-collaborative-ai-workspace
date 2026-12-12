@@ -1,20 +1,35 @@
 "use client";
 
-import type { ConnectorProposalAdminView, InboxItem } from "@ocw/contracts";
+import { type ConnectorProposalAdminView, Id, type InboxItem } from "@ocw/contracts";
+import { useQueryClient } from "@tanstack/react-query";
 import { Hand, RotateCcw } from "lucide-react";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { type ReactNode, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { toast } from "sonner";
 import { EmptyState } from "@/components/common/empty-state";
 import { ProposalReviewSheet } from "@/components/mcp/proposal-review-sheet";
+import { type SkillReviewOutcome, SkillReviewSheet } from "@/components/skills/skill-review-sheet";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useInbox } from "@/lib/inbox-queries";
 import { useConnectorProposals } from "@/lib/proposal-queries";
+import {
+  type DecideSkillReviewInput,
+  refetchSkillReview,
+  reviewDecidedText,
+  reviewDecisionFailure,
+  useDecideSkillReview,
+  useReviewFileTexts,
+  useSkillReview,
+  useSkillReviewDiff,
+  useSkillReviewOfApproval,
+} from "@/lib/skill-surface-queries";
 import { AgentPagePane } from "../agent-page-pane";
 import { ApprovalItem, itemTitle } from "./approval-item";
 import {
   type InboxApprovalItem,
   type ItemOutcomeKind,
+  itemOpenHref,
   OUTCOME_WORDS,
   openHrefOf,
 } from "./approval-item-decision";
@@ -181,6 +196,119 @@ export function ConnectorReviewHost({
   );
 }
 
+/**
+ * 07.27-35 (fail closed): where a `skill.publish` item goes when its review cannot be read (the lookup or the review
+ * itself refused or failed): the item's Open. Arriving by `?review=` there is no item, and the sheet says it couldn't
+ * load the review instead (null).
+ */
+export function skillReviewFallback(item: InboxApprovalItem | null, failed: boolean): string | null {
+  return item && failed ? itemOpenHref(item) : null;
+}
+
+/**
+ * 07.27-35 (D-27, D-46, U-14, UI-SPEC § 6.3, § 6.4): the skill review sheet in place over Approvals, for a
+ * `skill.publish` item (its review found by the item's request id, `useSkillReviewOfApproval`) or for a review reached
+ * by `?review=<id>` (a notice's link). The web decides nothing: the sheet shows the server's per-viewer view, and
+ * Approve or Reject is one `POST /skill-reviews/:id/decision` bound to that view's `manifestSha` (never sent without
+ * it). Decided: the toast says so, the item leaves with the 07.24 "decided here" behaviour and the sheet closes. A
+ * refused decision turns the sheet read-only (decided by someone else, expired, withdrawn) or, for a version that moved,
+ * toasts and reads the review again. A review that cannot be read opens the item's Open instead (fail closed).
+ */
+export function SkillReviewHost({
+  reviewId,
+  item,
+  onLeave,
+  announce,
+  onEnd,
+}: {
+  /** The review, when known (`?review=`); else found from `item`. */
+  reviewId: string | null;
+  item: InboxApprovalItem | null;
+  onLeave: (id: string) => void;
+  announce: (text: string) => void;
+  onEnd: () => void;
+}) {
+  const router = useRouter();
+  const qc = useQueryClient();
+  const lookup = useSkillReviewOfApproval(reviewId === null && item ? item.approval.id : null);
+  const id = reviewId ?? lookup.data ?? null;
+  const review = useSkillReview(id);
+  const files = useReviewFileTexts(review.data);
+  const diff = useSkillReviewDiff(review.data);
+  const decide = useDecideSkillReview(id);
+  const [busy, setBusy] = useState<"approve" | "reject" | null>(null);
+  const [outcome, setOutcome] = useState<SkillReviewOutcome>(null);
+
+  const fallback = skillReviewFallback(item, lookup.isError || review.isError);
+  useEffect(() => {
+    if (!fallback) return;
+    onEnd();
+    router.push(fallback);
+  }, [fallback, onEnd, router]);
+  if (fallback) return null;
+
+  const act = (body: Omit<DecideSkillReviewInput, "manifestSha">) => {
+    const view = review.data;
+    if (!id || !view?.mayDecide || busy) return;
+    setBusy(body.outcome);
+    decide.mutateAsync({ ...body, manifestSha: view.manifestSha }).then(
+      (decided) => {
+        setBusy(null);
+        const text = reviewDecidedText(decided, body.outcome);
+        if (body.outcome === "approve") toast.success(text);
+        else toast(text);
+        if (item) onLeave(item.approval.id);
+        announce(`Decided: ${item ? itemTitle(item) : view.title}`);
+        onEnd();
+      },
+      (err: unknown) => {
+        setBusy(null);
+        const failure = reviewDecisionFailure(err);
+        switch (failure.kind) {
+          case "already":
+            void refetchSkillReview(qc, id).then(
+              (now) => setOutcome({ kind: "already", by: now.decision?.by.name ?? "someone else" }),
+              () => setOutcome({ kind: "already", by: "someone else" }),
+            );
+            return;
+          case "expired":
+          case "withdrawn":
+            setOutcome({ kind: failure.kind });
+            return;
+          case "stale":
+            toast.error(failure.text);
+            void refetchSkillReview(qc, id).catch(() => undefined);
+            return;
+          case "toast":
+            toast.error(failure.text);
+        }
+      },
+    );
+  };
+
+  return (
+    <SkillReviewSheet
+      open
+      onOpenChange={(open) => {
+        if (!open) onEnd();
+      }}
+      review={review.data ?? null}
+      state={review.data ? "ready" : review.isError ? "error" : "loading"}
+      busy={busy}
+      outcome={outcome}
+      fileTexts={files.texts}
+      onLoadFile={files.load}
+      diff={diff.data ?? null}
+      onApprove={({ readScripts }) => act({ outcome: "approve", readScripts })}
+      onReject={(reason) => act({ outcome: "reject", reason })}
+      onRetry={() => {
+        if (lookup.isError) void lookup.refetch();
+        else void review.refetch();
+      }}
+    />
+  );
+}
+
 /** The first control of an item (its first link or enabled button), where focus goes when its neighbour leaves. */
 const firstControl = (li: Element | undefined): HTMLElement | null =>
   li?.querySelector<HTMLElement>("a[href], button:not([disabled])") ?? null;
@@ -197,6 +325,9 @@ const firstControl = (li: Element | undefined): HTMLElement | null =>
  */
 export function ApprovalsPage({ backHref }: { backHref: string | null }) {
   const inbox = useInbox();
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
   const [state, dispatch] = useReducer(approvalsPageReducer, undefined, initialPageState);
   const listRef = useRef<HTMLUListElement>(null);
   const timers = useRef(new Set<number>());
@@ -281,6 +412,31 @@ export function ApprovalsPage({ backHref }: { backHref: string | null }) {
     setReviewing(null);
   }, [reviewingId]);
 
+  // 07.27-35 (D-46, UI-SPEC § 6.4): the skill review in place: a `skill.publish` item's (held on screen while its sheet
+  // is open), or the one a notice links to (`?review=<id>`), read once on arrival; the parameter is then dropped so a
+  // reload or Back does not open it again.
+  const [skillReview, setSkillReview] = useState<{
+    reviewId: string | null;
+    item: InboxApprovalItem | null;
+  } | null>(() => {
+    const arrived = Id.safeParse(searchParams.get("review"));
+    return arrived.success ? { reviewId: arrived.data, item: null } : null;
+  });
+  const arrivedWithReview = useRef(searchParams.has("review"));
+  useEffect(() => {
+    if (!arrivedWithReview.current) return;
+    arrivedWithReview.current = false;
+    const rest = new URLSearchParams(searchParams.toString());
+    rest.delete("review");
+    const query = rest.toString();
+    router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
+  }, [router, pathname, searchParams]);
+  const skillReviewItemId = skillReview?.item?.approval.id ?? null;
+  const endSkillReview = useCallback(() => {
+    if (skillReviewItemId) dispatch({ type: "release", id: skillReviewItemId });
+    setSkillReview(null);
+  }, [skillReviewItemId]);
+
   let body: ReactNode;
   if (inbox.isPending) {
     body = (
@@ -337,12 +493,19 @@ export function ApprovalsPage({ backHref }: { backHref: string | null }) {
                   dispatch(active ? { type: "hold", item, after } : { type: "release", id })
                 }
                 onReview={
-                  item.type === "approval" && item.approval.kind === "connector.add"
-                    ? (target) => {
-                        dispatch({ type: "hold", item, after });
-                        setReviewing(target);
-                      }
-                    : undefined
+                  item.type !== "approval"
+                    ? undefined
+                    : item.approval.kind === "connector.add"
+                      ? (target) => {
+                          dispatch({ type: "hold", item, after });
+                          setReviewing(target);
+                        }
+                      : item.approval.kind === "skill.publish"
+                        ? (target) => {
+                            dispatch({ type: "hold", item, after });
+                            setSkillReview({ reviewId: null, item: target });
+                          }
+                        : undefined
                 }
                 onOutcome={(outcome) => {
                   dispatch({ type: "outcome", item, outcome, after });
@@ -374,6 +537,15 @@ export function ApprovalsPage({ backHref }: { backHref: string | null }) {
       {body}
       {reviewing ? (
         <ConnectorReviewHost item={reviewing} onLeave={onLeave} announce={announce} onEnd={endReview} />
+      ) : null}
+      {skillReview ? (
+        <SkillReviewHost
+          reviewId={skillReview.reviewId}
+          item={skillReview.item}
+          onLeave={onLeave}
+          announce={announce}
+          onEnd={endSkillReview}
+        />
       ) : null}
     </AgentPagePane>
   );
