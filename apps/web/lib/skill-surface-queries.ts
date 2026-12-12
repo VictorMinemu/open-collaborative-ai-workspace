@@ -1,8 +1,14 @@
 "use client";
 
 import {
+  BotSkillCandidate,
+  BotSkillsView,
+  DeviceList,
   type Notice,
+  type PatchInstallRequest,
   type ReviewDecisionRequest,
+  SessionSkillsView,
+  type SkillChannel,
   SkillDetailView,
   SkillDiffView,
   SkillFileContentView,
@@ -10,14 +16,24 @@ import {
   SkillReviewRef,
   SkillReviewView,
 } from "@ocw/contracts";
-import { type QueryClient, skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useState } from "react";
+import {
+  keepPreviousData,
+  QueryClient,
+  QueryClientContext,
+  queryOptions,
+  skipToken,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useCallback, useContext, useState } from "react";
 import { toast } from "sonner";
 import type { ReviewFileText } from "@/components/skills/review-file-list";
 import { api, isApiError } from "./api";
 import { inboxKeys } from "./inbox-queries";
 import { useUpdateNotice } from "./notice-queries";
 import { GENERIC_REFUSAL, OFFLINE_SENTENCE, refusalText, STORE_REFUSAL_SENTENCES } from "./skills-model";
+import { wzKeys } from "./workzone-queries";
 
 /**
  * 07.27-35 (D-17, D-18, D-23, D-24, D-27, D-46; UI-SPEC R10, R12, R14, R18, § 4.2, § 6.3, § 6.4, § 9, § 12): the skill
@@ -326,4 +342,126 @@ export function useDecideSkillReview(reviewId: string | null) {
     onSuccess: (view) => qc.setQueryData(skillSurfaceKeys.review(view.id), view),
     onSettled: () => qc.invalidateQueries({ queryKey: inboxKeys.all }),
   });
+}
+
+// ---------------------------------------------------------------- a bot's Skills section (D-17, D-22, § 9)
+
+/** `GET /agents/:id/skills`: required and installed, and whether the viewer may configure them. */
+export function useBotSkills(agentId: string | null) {
+  return useQuery({
+    queryKey: skillSurfaceKeys.bot(agentId ?? ""),
+    queryFn: agentId
+      ? ({ signal }) => api.get(`/api/v1/agents/${enc(agentId)}/skills`, { schema: BotSkillsView, signal })
+      : skipToken,
+    retry: noRetryOn4xx,
+    staleTime: 30_000,
+  });
+}
+
+const BotSkillCandidates = BotSkillCandidate.array().max(50);
+
+export const botSkillCandidatesQuery = (agentId: string, q: string) =>
+  queryOptions({
+    queryKey: skillSurfaceKeys.botCandidates(agentId, q),
+    queryFn: ({ signal }) =>
+      api.get(`/api/v1/agents/${enc(agentId)}/skills/candidates?q=${enc(q)}`, {
+        schema: BotSkillCandidates,
+        signal,
+      }),
+    retry: noRetryOn4xx,
+    staleTime: 15_000,
+  });
+
+/** `GET /agents/:id/skills/candidates?q=`: the skills the viewer reads, each with whether the bot can take it. */
+export function useBotSkillCandidates(agentId: string, q: string, { enabled }: { enabled: boolean }) {
+  return useQuery({ ...botSkillCandidatesQuery(agentId, q), enabled, placeholderData: keepPreviousData });
+}
+
+/**
+ * Install, version and remove on a bot (`POST`, `PATCH`, `DELETE /agents/:id/skills…`), each one call that
+ * `bot.configure` and the audience rule decide on the server. `busySkillId` is the row in flight; every outcome reads
+ * the bot's lists again.
+ */
+export function useBotSkillMutations(agentId: string, agentName: string) {
+  const qc = useQueryClient();
+  const refresh = () =>
+    Promise.all([
+      qc.invalidateQueries({ queryKey: skillSurfaceKeys.bot(agentId) }),
+      qc.invalidateQueries({ queryKey: ["skills", "bot-candidates", agentId] }),
+    ]);
+  const vars = { agent: agentName };
+  const install = useMutation({
+    mutationFn: ({ skillId }: { skillId: string; title: string }) =>
+      api.post(`/api/v1/agents/${enc(agentId)}/skills`, { body: { skillId } }),
+    onSuccess: (_d, { title }) => toast.success(`Installed «${title}» on ${agentName}.`),
+    onError: (err) => toast.error(skillActError(err, "Couldn't install the skill. Try again.", vars)),
+    onSettled: refresh,
+  });
+  const channel = useMutation({
+    mutationFn: ({ skillId, channel }: { skillId: string; channel: SkillChannel }) => {
+      const body: PatchInstallRequest = { channel, pinnedVersionId: null };
+      return api.patch(`/api/v1/agents/${enc(agentId)}/skills/${enc(skillId)}`, { body });
+    },
+    onSuccess: (_d, { channel }) =>
+      toast(
+        channel === "candidate" ? `${agentName} now tries new versions.` : `${agentName} now follows stable.`,
+      ),
+    onError: (err) => toast.error(skillActError(err, "Couldn't change the version. Try again.", vars)),
+    onSettled: refresh,
+  });
+  const remove = useMutation({
+    mutationFn: ({ skillId }: { skillId: string; title: string }) =>
+      api.del(`/api/v1/agents/${enc(agentId)}/skills/${enc(skillId)}`),
+    onSuccess: (_d, { title }) => toast(`Removed «${title}» from ${agentName}.`),
+    onError: (err) => toast.error(skillActError(err, "Couldn't remove the skill. Try again.", vars)),
+    onSettled: refresh,
+  });
+  const busySkillId =
+    (install.isPending ? install.variables?.skillId : null) ??
+    (channel.isPending ? channel.variables?.skillId : null) ??
+    (remove.isPending ? remove.variables?.skillId : null) ??
+    null;
+  return { install, channel, remove, busySkillId };
+}
+
+// ---------------------------------------------------------------- the Work Zone chip (D-23, D-24, § 12)
+
+/** Stands in when the footer renders outside a QueryClientProvider (static previews and tests): never fetches. */
+const idleClient = new QueryClient();
+
+/**
+ * `GET /work-sessions/:id/skills`: what the session loaded, as this viewer may see it (a per-viewer route, never the
+ * `ws:` session object). An older API (404) or no provider gives no data, so the footer shows no chip.
+ */
+export function useSessionSkills(sessionId: string) {
+  const provided = useContext(QueryClientContext);
+  return useQuery(
+    {
+      enabled: provided !== undefined,
+      queryKey: skillSurfaceKeys.session(sessionId),
+      queryFn: ({ signal }) =>
+        api.get(`/api/v1/work-sessions/${enc(sessionId)}/skills`, { schema: SessionSkillsView, signal }),
+      retry: noRetryOn4xx,
+      staleTime: 30_000,
+    },
+    provided ?? idleClient,
+  );
+}
+
+/**
+ * The name of a session's device owner, for "Ask {owner} to update the runtime on {device}.", from the devices list the
+ * Work Zone already reads (same key and answer as `useDevices`); null while unknown or outside a provider.
+ */
+export function useDeviceOwnerName(deviceId: string): string | null {
+  const provided = useContext(QueryClientContext);
+  const devices = useQuery(
+    {
+      enabled: provided !== undefined,
+      queryKey: wzKeys.devices,
+      queryFn: ({ signal }) => api.get("/api/v1/devices", { schema: DeviceList, signal }),
+      select: (d) => d.devices.find((x) => x.id === deviceId)?.ownerName ?? null,
+    },
+    provided ?? idleClient,
+  );
+  return devices.data ?? null;
 }

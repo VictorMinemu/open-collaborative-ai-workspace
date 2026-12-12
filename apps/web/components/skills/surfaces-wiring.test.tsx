@@ -1,10 +1,15 @@
-import type {
-  ApprovalSummary,
-  InboxItem,
-  InboxList,
-  InboxPointer,
-  Notice,
-  SkillReviewView,
+import {
+  type Agent,
+  type ApprovalSummary,
+  type BotSkillCandidate,
+  BotSkillsView,
+  type InboxItem,
+  type InboxList,
+  type InboxPointer,
+  type Notice,
+  SessionSkillsView,
+  type SkillReviewView,
+  type WorkSession,
 } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -18,9 +23,11 @@ import {
   skillReviewFallback,
 } from "@/components/agent/approvals/approvals-page";
 import { NoticeRow } from "@/components/agent/notices/notice-row";
+import { BotDetailSheet } from "@/components/bots/bot-detail-sheet";
+import { SessionFooter } from "@/components/work-zone/session-footer";
 import { ApiRequestError, api } from "@/lib/api";
 import { inboxKeys } from "@/lib/inbox-queries";
-import { type SkillOfferView, skillSurfaceKeys } from "@/lib/skill-surface-queries";
+import { botSkillCandidatesQuery, type SkillOfferView, skillSurfaceKeys } from "@/lib/skill-surface-queries";
 
 /**
  * 07.27-35 (D-17, D-18, D-23, D-27, D-46; UI-SPEC § 4.2, § 6.4, § 9, § 12, U-14, U-19, U-24, U-33): the W2 skill
@@ -42,7 +49,90 @@ const h = vi.hoisted(() => ({
   search: "",
   replace: [] as string[],
   push: [] as string[],
+  /** The props of the last bot Skills section and Install dialog rendered. */
+  section: null as Record<string, unknown> | null,
+  dialog: null as Record<string, unknown> | null,
 }));
+
+/** Sheets and dialogs render in place (their portals render nothing in node). */
+const inPlace = vi.hoisted(() => async () => {
+  const { createElement, Fragment } = await import("react");
+  const pass =
+    (tag: string) =>
+    ({ children, ...p }: Record<string, unknown> & { children?: import("react").ReactNode }) =>
+      createElement(tag, { "data-testid": p["data-testid"], class: p.className as string }, children);
+  const Root = ({ open, children }: { open: boolean; children: import("react").ReactNode }) =>
+    open ? createElement(Fragment, null, children) : null;
+  return { pass, Root };
+});
+vi.mock("@/components/ui/sheet", async () => {
+  const { pass, Root } = await inPlace();
+  return { Sheet: Root, SheetContent: pass("div"), SheetTitle: pass("h2"), SheetDescription: pass("p") };
+});
+vi.mock("@/components/ui/dialog", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/ui/dialog")>();
+  const { pass, Root } = await inPlace();
+  return {
+    ...actual,
+    Dialog: Root,
+    DialogContent: pass("div"),
+    DialogHeader: pass("div"),
+    DialogBody: pass("div"),
+    DialogFooter: pass("div"),
+    DialogTitle: pass("h2"),
+    DialogDescription: pass("p"),
+  };
+});
+vi.mock("@/components/ui/select", async () => {
+  const { createElement } = await import("react");
+  return {
+    Select: (props: Recorded & { children: import("react").ReactNode }) =>
+      createElement("div", { "data-select-value": props.value as string }, props.children),
+    SelectTrigger: (props: Recorded) =>
+      createElement("button", { type: "button", "data-testid": props["data-testid"] }),
+    SelectValue: () => null,
+    SelectContent: ({ children }: { children: import("react").ReactNode }) =>
+      createElement("div", null, children),
+    SelectItem: ({ children, value }: { children: import("react").ReactNode; value: string }) =>
+      createElement("div", { "data-item": value }, children),
+  };
+});
+// The bot sheet's other sections have their own tests; here they only mark where they sit.
+vi.mock("@/components/bots/capabilities-panel", async () => {
+  const { createElement } = await import("react");
+  return { CapabilitiesPanel: () => createElement("div", { "data-testid": "capabilities-stub" }) };
+});
+vi.mock("@/components/bots/work-zone-profile-section", async () => {
+  const { createElement } = await import("react");
+  return { WorkZoneProfileSection: () => createElement("div", { "data-testid": "work-zone-stub" }) };
+});
+vi.mock("@/components/bots/agent-messaging-section", async () => {
+  const { createElement } = await import("react");
+  return { AgentMessagingSection: () => createElement("div", { "data-testid": "messaging-stub" }) };
+});
+// Plan 24's section and dialog render as built; their props are recorded so a test runs what a pick or a press runs.
+vi.mock("@/components/bots/bot-skills-section", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/bots/bot-skills-section")>();
+  const { createElement } = await import("react");
+  return {
+    ...actual,
+    BotSkillsSection: (props: Parameters<typeof actual.BotSkillsSection>[0]) => {
+      h.section = props as unknown as Recorded;
+      return createElement(actual.BotSkillsSection, props);
+    },
+  };
+});
+vi.mock("@/components/bots/install-on-bot-dialog", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/bots/install-on-bot-dialog")>();
+  const { createElement } = await import("react");
+  return {
+    ...actual,
+    InstallOnBotDialog: (props: Parameters<typeof actual.InstallOnBotDialog>[0]) => {
+      h.dialog = props as unknown as Recorded;
+      return createElement(actual.InstallOnBotDialog, props);
+    },
+  };
+});
 
 // Transparent recorders: a setter still sets and a button still renders exactly as before.
 vi.mock("react", async (importOriginal) => {
@@ -132,6 +222,13 @@ const press = (testId: string) => {
   onClick();
 };
 
+/** A recorded component's callback prop (throws when the component or the prop was not rendered). */
+function propFn<F>(props: Recorded | null, key: string): F {
+  const fn = props?.[key];
+  if (typeof fn !== "function") throw new Error(`no ${key}`);
+  return fn as F;
+}
+
 function seedError(qc: QueryClient, queryKey: readonly unknown[], error: Error) {
   qc.getQueryCache()
     .build(qc, { queryKey })
@@ -152,6 +249,8 @@ beforeEach(() => {
   h.search = "";
   h.replace.length = 0;
   h.push.length = 0;
+  h.section = null;
+  h.dialog = null;
   for (const fn of [api.get, api.post, api.patch, api.del]) vi.mocked(fn).mockReset();
   vi.mocked(toast).mockReset();
   vi.mocked(toast.success).mockReset();
@@ -611,5 +710,254 @@ describe("Skill rows in Approvals (D-27, D-46, UI-SPEC § 6.4, U-14)", () => {
     );
     expect(tagOf(arrival, "skill-review-sheet")).toContain('data-state="error"');
     expect(api.post).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------- a bot's Skills section (D-17, D-22, § 9, U-33)
+
+const BOT = id(100);
+const UNIT = id(101);
+const BRAND = id(110);
+const INVOICE = id(111);
+const CANARY = id(112);
+
+function bot(viewerCan: string[], scope: "team" | "personal" = "team"): Agent {
+  return {
+    id: BOT,
+    organizationId: id(102),
+    name: "Scout",
+    username: "scout",
+    avatarUrl: null,
+    description: null,
+    instructions: "",
+    modelProvider: "mock",
+    modelId: "mock-1",
+    runtime: "openclaw",
+    status: "ready",
+    statusMessage: null,
+    createdBy: null,
+    createdAt: at(-60 * 24),
+    updatedAt: at(-60 * 24),
+    scope,
+    ownerUserId: scope === "personal" ? ANA : null,
+    unitId: scope === "team" ? UNIT : null,
+    unit: null,
+    viewerCan,
+  } as unknown as Agent;
+}
+
+function botView(over: Partial<BotSkillsView> = {}): BotSkillsView {
+  return BotSkillsView.parse({
+    agentId: BOT,
+    personal: false,
+    canConfigure: true,
+    required: [
+      {
+        skillId: id(113),
+        name: "security-basics",
+        title: "Security basics",
+        scope: { kind: "company" },
+        requiredBy: { kind: "org" },
+      },
+    ],
+    installed: [
+      {
+        skillId: BRAND,
+        name: "brand-voice",
+        title: "Brand voice",
+        scope: { kind: "company" },
+        channel: "stable",
+        pinnedVersion: null,
+        archived: false,
+      },
+      {
+        skillId: INVOICE,
+        name: "invoice-check",
+        title: "Invoice check",
+        scope: { kind: "team", unitId: UNIT, unitName: "Sales" },
+        channel: "candidate",
+        pinnedVersion: null,
+        archived: false,
+      },
+    ],
+    installedCount: 2,
+    ...over,
+  });
+}
+
+const candidate: BotSkillCandidate = {
+  skillId: CANARY,
+  name: "canary-team",
+  title: "Canary team",
+  scope: { kind: "company" },
+  owner: { id: ANA, name: "Ana García" },
+  canInstall: true,
+} as BotSkillCandidate;
+
+function renderSheet(agent: Agent, view: BotSkillsView | null, more?: (qc: QueryClient) => void): string {
+  const qc = newClient();
+  if (view) qc.setQueryData(skillSurfaceKeys.bot(BOT), view);
+  more?.(qc);
+  return renderToStaticMarkup(
+    <QueryClientProvider client={qc}>
+      <BotDetailSheet agent={agent} onOpenChange={() => {}} />
+    </QueryClientProvider>,
+  );
+}
+
+describe("BotDetailSheet shows BotSkillsSection after Capabilities (D-17, D-22, UI-SPEC § 9)", () => {
+  it("a team bot with bot.configure: the Skills section right after Capabilities, each act one call", async () => {
+    const html = renderSheet(bot(["bot.read", "bot.configure"]), botView(), (qc) =>
+      qc.setQueryData(skillSurfaceKeys.botCandidates(BOT, ""), [candidate]),
+    );
+    const caps = html.indexOf('data-testid="capabilities-stub"');
+    const section = html.indexOf('data-testid="bot-skills-section"');
+    expect(caps).toBeGreaterThan(-1);
+    expect(section).toBeGreaterThan(caps);
+    // The very next section: one heading between them, and it is Skills.
+    const between = html.slice(caps, section);
+    expect(between.match(/<h3/g)).toHaveLength(1);
+    expect(between).toMatch(/>Skills<\/h3>/);
+    expect(section).toBeLessThan(html.indexOf('data-testid="work-zone-stub"'));
+    expect(html).toContain('data-testid="bot-skills-required"');
+    expect(html.match(/data-testid="bot-skill-row"/g)).toHaveLength(2);
+    expect(html).toContain('data-testid="bot-skill-channel"');
+    expect(html).toContain('aria-label="Remove Brand voice from Scout"');
+
+    // Install a skill… opens the dialog, which shows the server's candidates for the bot.
+    press("bot-skills-install");
+    expect(h.sets).toContain(true);
+    expect(h.dialog?.open).toBe(false);
+    expect(h.dialog?.candidates).toEqual([candidate]);
+    expect(h.dialog?.agentName).toBe("Scout");
+    vi.mocked(api.get).mockResolvedValueOnce([candidate]);
+    await newClient().fetchQuery(botSkillCandidatesQuery(BOT, "canary"));
+    expect(api.get).toHaveBeenCalledWith(
+      `/api/v1/agents/${BOT}/skills/candidates?q=canary`,
+      expect.anything(),
+    );
+
+    vi.mocked(api.post).mockResolvedValueOnce({});
+    propFn<(skillId: string) => void>(h.dialog, "onInstall")(CANARY);
+    await vi.waitFor(() => expect(toast.success).toHaveBeenCalledWith("Installed «Canary team» on Scout."));
+    expect(api.post).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(api.post).mock.calls[0]?.[0]).toBe(`/api/v1/agents/${BOT}/skills`);
+    expect(vi.mocked(api.post).mock.calls[0]?.[1]).toMatchObject({ body: { skillId: CANARY } });
+
+    // The version Select: one PATCH; Remove: one DELETE.
+    const onChannel = h.section?.onChannel as (skillId: string, choice: "stable" | "candidate") => void;
+    vi.mocked(api.patch).mockResolvedValueOnce({});
+    onChannel(INVOICE, "stable");
+    await vi.waitFor(() => expect(api.patch).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.patch).mock.calls[0]?.[0]).toBe(`/api/v1/agents/${BOT}/skills/${INVOICE}`);
+    expect(vi.mocked(api.patch).mock.calls[0]?.[1]).toMatchObject({
+      body: { channel: "stable", pinnedVersionId: null },
+    });
+    vi.mocked(api.del).mockResolvedValueOnce(undefined);
+    propFn<(skillId: string) => void>(h.section, "onRemove")(BRAND);
+    await vi.waitFor(() => expect(toast).toHaveBeenCalledWith("Removed «Brand voice» from Scout."));
+    expect(vi.mocked(api.del).mock.calls[0]?.[0]).toBe(`/api/v1/agents/${BOT}/skills/${BRAND}`);
+  });
+
+  it("a reader without bot.configure sees the lists without Install, Remove or Select", () => {
+    const html = renderSheet(bot(["bot.read"]), botView({ canConfigure: false }));
+    expect(html).toContain('data-testid="bot-skills-section"');
+    expect(html.match(/data-testid="bot-skill-row"/g)).toHaveLength(2);
+    for (const absent of ['data-testid="bot-skills-install"', "bot-skill-channel", 'aria-label="Remove']) {
+      expect(html).not.toContain(absent);
+    }
+    expect(h.dialog).toBeNull();
+    // Fail closed: the sheet's own check wins over a view that says otherwise.
+    const stale = renderSheet(bot(["bot.read"]), botView({ canConfigure: true }));
+    expect(stale).not.toContain('data-testid="bot-skills-install"');
+    expect(stale).not.toContain("bot-skill-channel");
+  });
+
+  it("a personal agent shows the pointer line to Skills, never a list", () => {
+    const html = renderSheet(
+      bot(["bot.read", "bot.configure"], "personal"),
+      botView({
+        personal: true,
+        inUse: 3,
+        canConfigure: false,
+        required: [],
+        installed: [],
+        installedCount: 0,
+      }),
+    );
+    expect(html).toContain('data-testid="bot-skills-personal"');
+    expect(html).toContain('href="/skills"');
+    expect(text(html)).toContain("Scout uses your skills: 3 in use.");
+    expect(html).not.toContain("bot-skill-row");
+  });
+});
+
+// ---------------------------------------------------------------- the Work Zone footer chip (D-23, D-24, § 12, U-24)
+
+const SESSION = id(120);
+
+function workSession(): WorkSession {
+  return {
+    id: SESSION,
+    deviceId: id(121),
+    worktree: true,
+    deviceName: "Ana's Mac",
+    deviceOnline: true,
+    runtime: "claude-code",
+    diffStat: { files: 2, additions: 10, deletions: 3 },
+    branch: "feat/x",
+    browser: { status: "off_device", live: false },
+  } as unknown as WorkSession;
+}
+
+function sessionView(over: Partial<SessionSkillsView> = {}): SessionSkillsView {
+  return SessionSkillsView.parse({
+    state: "loaded",
+    skills: [
+      { id: BRAND, title: "Brand voice", scope: "org", version: "v2", required: false },
+      { id: INVOICE, title: "Invoice check", scope: "unit", version: "v1", required: true },
+    ],
+    hidden: 0,
+    shared: false,
+    deviceOwner: true,
+    ...over,
+  });
+}
+
+function renderFooter(view: SessionSkillsView | null): string {
+  const qc = newClient();
+  if (view) qc.setQueryData(skillSurfaceKeys.session(SESSION), view);
+  return renderToStaticMarkup(
+    <QueryClientProvider client={qc}>
+      <SessionFooter session={workSession()} />
+    </QueryClientProvider>,
+  );
+}
+
+describe("SessionFooter shows SkillsChip after the browser chip (D-23, D-24, UI-SPEC § 12)", () => {
+  it("two loaded skills: the chip right after the browser chip reads 2 skills", () => {
+    const html = renderFooter(sessionView());
+    const browser = html.indexOf('data-testid="browser-status-chip"');
+    const chip = html.indexOf('data-testid="session-skills-chip"');
+    expect(browser).toBeGreaterThan(-1);
+    expect(chip).toBeGreaterThan(browser);
+    expect(tagOf(html, "session-skills-chip")).toContain('data-state="loaded"');
+    expect(text(html.slice(html.indexOf(">", chip) + 1))).toMatch(/^2 skills/);
+    // The rest of the footer is as before: device, diffstat, branch, in that order after the chip.
+    expect(html.indexOf("Ana&#x27;s Mac")).toBeLessThan(browser);
+    expect(html.indexOf('data-testid="footer-diffstat"')).toBeGreaterThan(chip);
+    expect(html.indexOf("feat/x")).toBeGreaterThan(chip);
+  });
+
+  it("an older runtime reads Skills off; none, or not loaded yet, shows no chip", () => {
+    const off = renderFooter(sessionView({ state: "runtime_too_old", skills: [] }));
+    expect(tagOf(off, "session-skills-chip")).toContain('data-state="off"');
+    expect(text(off)).toContain("Skills off");
+    const none = renderFooter(sessionView({ state: "none", skills: [] }));
+    expect(none).not.toContain("session-skills-chip");
+    const loading = renderFooter(null);
+    expect(loading).not.toContain("session-skills-chip");
+    expect(loading).toContain('data-testid="footer-diffstat"');
+    expect(api.get).not.toHaveBeenCalled();
   });
 });

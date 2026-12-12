@@ -3,17 +3,24 @@
 import type { WorkSession } from "@ocw/contracts";
 import { FolderGit2, GitBranch, GitPullRequestArrow, Laptop } from "lucide-react";
 import { Tooltip } from "@/components/ui/tooltip";
+import { useDeviceOwnerName, useSessionSkills } from "@/lib/skill-surface-queries";
 import { BrowserStatusChip } from "./browser/browser-status-chip";
 import { OnlineDot, RUNTIMES } from "./meta";
+import { SkillsChip } from "./skills-chip";
 
 /**
  * The strip under the composer (ref-4, D-17): where the session works (its own worktree or the project's local
  * checkout, on which device), the working tree's diff stat and the branch. Device and runtime details that used to
  * sit in the header live here. 07.13 (D-19): the session's browser state sits next to the device; on a phone the
- * strip is 44 px tall so the chip is a full touch target, and the device shows its icon and name only.
+ * strip is 44 px tall so the chip is a full touch target, and the device shows its icon and name only. 07.27 (D-23,
+ * D-24, U-24): the skills the session loaded follow the browser chip, from the per-viewer `GET
+ * /work-sessions/:id/skills` (never the `ws:` session object); whether the viewer owns the device and whether the
+ * session is shared come from that answer. No chip while it loads or when none were loaded.
  */
 export function SessionFooter({ session }: { session: WorkSession }) {
   const d = session.diffStat;
+  const skills = useSessionSkills(session.id).data;
+  const ownerName = useDeviceOwnerName(session.deviceId);
   return (
     <div
       data-testid="session-footer"
@@ -37,6 +44,7 @@ export function SessionFooter({ session }: { session: WorkSession }) {
         </span>
       </Tooltip>
       <BrowserStatusChip state={session.browser} />
+      <SkillsChip view={skills} ownerName={ownerName ?? "the device owner"} deviceName={session.deviceName} />
       <span className="flex-1" />
       {d && d.files > 0 ? (
         <span
