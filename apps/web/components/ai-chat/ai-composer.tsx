@@ -35,6 +35,7 @@ import {
   slashFieldAria,
   slashKeyResult,
   slashRowKey,
+  slashStateOnBlur,
 } from "@/components/chat/composer";
 import { BotBadge, PrincipalAvatar } from "@/components/chat/principal-avatar";
 import { SlashCommandMenu } from "@/components/chat/slash-command-menu";
@@ -60,7 +61,7 @@ import { cn } from "@/lib/utils";
 import { attachmentGate, readableSummary } from "./attachment-gate";
 import { ModelPicker } from "./model-picker";
 import { PlanUsageLine } from "./plan-usage-line";
-import { ToolsMenu, useWebReason, WebChip } from "./tools-menu";
+import { chatSkillsTool, ToolsMenu, useWebReason, WebChip } from "./tools-menu";
 
 /**
  * The model a chat falls back to: the first of `preferred` that is still available (the chat's last model, the
@@ -259,9 +260,13 @@ export function AiComposer({
   useEffect(() => setActive(0), [query?.q]);
 
   // The `/` menu (07.27 D-31, § 11.1): the chat's skills, asked once the first time a slash word is typed in this chat.
+  // 07.27-40: as they apply once Skills is on (the switch is saved with the next message), read again once shared.
   const chatId = chat?.id ?? null;
   const [skillsFor, setSkillsFor] = useState<string | null>(null);
-  const chatSkills = useConversationSkills(chatId, { enabled: skillsFor === chatId });
+  const chatSkills = useConversationSkills(chatId, {
+    enabled: skillsFor === chatId,
+    aiChat: { shared: chatSkillsTool(chat).shared },
+  });
   useEffect(() => {
     if (chatId && opensSlashMenu(text)) setSkillsFor(chatId);
   }, [chatId, text]);
@@ -578,7 +583,8 @@ export function AiComposer({
             setTimeout(() => {
               setQuery(null);
               // Blur closes the `/` menu like the mention list; typing opens it again.
-              setSlash({ draft: field.value, active: 0, dismissed: true });
+              const next = slashStateOnBlur(field, document.activeElement === field);
+              if (next) setSlash(next);
             }, 120);
           }}
           {...slashFieldAria(

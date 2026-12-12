@@ -163,6 +163,30 @@ export type SlashKeyResult =
   | { handled: true; compact: true }
   | { handled: true; noop: true };
 
+/** The slash menu's state: the active row and dismissal, both for the draft they were set on. */
+export type SlashState = { draft: string; active: number; dismissed: boolean };
+
+/**
+ * The menu state a handled key or click leaves: a move keeps the menu open on the draft, Escape closes it on the draft,
+ * and a skill's insertion closes it on the inserted draft (the row is chosen; `/name ` is still a slash word, so the
+ * menu would otherwise stay open on that one row and swallow the Enter that sends it). Null = the state is unchanged.
+ */
+export function slashStateAfter(result: SlashKeyResult, draft: string): SlashState | null {
+  if (!result.handled) return null;
+  if ("active" in result) return { draft, active: result.active, dismissed: false };
+  if ("dismiss" in result) return { draft, active: 0, dismissed: true };
+  if ("insert" in result) return { draft: result.insert, active: 0, dismissed: true };
+  return null;
+}
+
+/**
+ * The menu state a blur leaves once its short delay ran: closed on the draft the field holds then, unless the field has
+ * focus again (the person clicked back and is typing: closing then would shut the menu they are opening). Null = keep.
+ */
+export function slashStateOnBlur(field: { value: string }, focused: boolean): SlashState | null {
+  return focused ? null : { draft: field.value, active: 0, dismissed: true };
+}
+
 /** A row's action as the composer runs it. */
 function slashResultOf(match: SlashMatch): SlashKeyResult {
   const action = slashAction(match);
@@ -458,7 +482,7 @@ export function Composer({
   useEffect(() => {
     if (opensSlashMenu(value)) onMenuOpen.current?.();
   }, [value]);
-  const [slash, setSlash] = useState<{ draft: string; active: number; dismissed: boolean }>({
+  const [slash, setSlash] = useState<SlashState>({
     draft: "",
     active: 0,
     dismissed: false,
@@ -565,16 +589,14 @@ export function Composer({
 
   /**
    * Runs a slash row: the profile command is sent like any draft (D-11), the import command navigates (U-13), a skill
-   * fills the draft with `/name ` and keeps the caret after it (U-21), `/compact` asks for the compaction and clears the
+   * fills the draft with `/name `, keeps the caret after it and closes the menu (U-21), `/compact` asks for the compaction and clears the
    * draft (D-32), a disabled row does nothing.
    */
   const runSlash = (result: SlashKeyResult) => {
     if (!result.handled) return;
-    if ("active" in result) {
-      setSlash({ draft: value, active: result.active, dismissed: false });
-    } else if ("dismiss" in result) {
-      setSlash({ draft: value, active: 0, dismissed: true });
-    } else if ("send" in result) {
+    const next = slashStateAfter(result, value);
+    if (next) setSlash(next);
+    if ("send" in result) {
       if (disabled || queue.busy || queue.blocked) return;
       commit(result.send);
     } else if ("insert" in result) {
@@ -730,7 +752,8 @@ export function Composer({
               setTimeout(() => {
                 setQuery(null);
                 // Blur closes the slash menu like the mention list; typing opens it again.
-                if (commands) setSlash({ draft: field.value, active: 0, dismissed: true });
+                const next = slashStateOnBlur(field, document.activeElement === field);
+                if (commands && next) setSlash(next);
               }, 120);
             }}
             onKeyDown={onKeyDown}

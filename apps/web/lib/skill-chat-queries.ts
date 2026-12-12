@@ -44,12 +44,20 @@ function noRetryOn4xx(failureCount: number, err: unknown): boolean {
 
 // ---------------------------------------------------------------- the conversation's skills (the `/` menu)
 
-/** One read per conversation, cached a minute: the menu filters the cached list as the person types. */
-export function conversationSkillsQuery(conversationId: string) {
+/**
+ * One read per conversation, cached a minute: the menu filters the cached list as the person types. An AI chat
+ * (07.27-40) asks for the menu as it applies once Skills is on (`?skills=on`): the composer's switch is saved with the
+ * next message, so the menu cannot wait for the stored setting; whether the Skills group shows is the switch's call.
+ * Its key names whether the chat is shared, so sharing reads the shared list again (ADR-0019) instead of the cache.
+ */
+export function conversationSkillsQuery(conversationId: string, opts: { aiChat?: { shared: boolean } } = {}) {
+  const ai = opts.aiChat;
   return queryOptions({
-    queryKey: skillChatKeys.conversation(conversationId),
+    queryKey: ai
+      ? ([...skillChatKeys.conversation(conversationId), "ai", ai.shared ? "shared" : "private"] as const)
+      : skillChatKeys.conversation(conversationId),
     queryFn: ({ signal }) =>
-      api.get(`/api/v1/conversations/${conversationId}/skills`, {
+      api.get(`/api/v1/conversations/${conversationId}/skills${ai ? "?skills=on" : ""}`, {
         schema: ConversationSkillsResponse,
         signal,
       }),
@@ -60,11 +68,14 @@ export function conversationSkillsQuery(conversationId: string) {
 
 /**
  * The skills this conversation offers, for the viewer and every reader (D-21). `enabled` turns true the first time the
- * person types a slash word, so a chat whose menu never opens asks nothing.
+ * person types a slash word, so a chat whose menu never opens asks nothing. `aiChat`: see `conversationSkillsQuery`.
  */
-export function useConversationSkills(conversationId: string | null, { enabled }: { enabled: boolean }) {
+export function useConversationSkills(
+  conversationId: string | null,
+  { enabled, aiChat }: { enabled: boolean; aiChat?: { shared: boolean } },
+) {
   return useQuery({
-    ...conversationSkillsQuery(conversationId ?? ""),
+    ...conversationSkillsQuery(conversationId ?? "", aiChat ? { aiChat } : {}),
     enabled: enabled && !!conversationId,
   });
 }

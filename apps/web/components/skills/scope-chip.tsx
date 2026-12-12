@@ -39,7 +39,8 @@ export function ScopeChip({
     <span className={cn("inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5", className)}>
       <Badge variant="outline" data-testid="skill-scope" data-scope={scope} className="max-w-full">
         <Icon aria-hidden />
-        <span className="truncate">{chip}</span>
+        {/* The badge is leading-none: the padding keeps descenders inside `truncate`'s clip box (07.27-40). */}
+        <span className="truncate py-0.5 -my-0.5">{chip}</span>
       </Badge>
       {owner && key !== "builtin" ? (
         <span className="min-w-0 truncate text-muted-foreground text-xs">{ownerWords(owner)}</span>

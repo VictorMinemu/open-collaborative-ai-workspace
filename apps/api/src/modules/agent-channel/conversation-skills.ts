@@ -36,7 +36,9 @@ import { conversationAudience } from "./memory-files";
  *   reader may read (`skillsForAudience` over `conversationAudience`), plus the listed system skills (`builtin`).
  * - An AI chat with its Skills switch on, for a viewer whose `skill.use` holds: the skills that chat applies to the
  *   viewer's own turns (`aiChatSkillsFor`: private = theirs, shared = company skills and those required for every
- *   reader, ADR-0019). Skills off or `skill.use` denied: none.
+ *   reader, ADR-0019). Skills off or `skill.use` denied: none. `?skills=on` [07.27-40]: the composer's switch is on but
+ *   not saved yet (it is saved with the next message, like Web): the same list as with Skills on, decided the same way
+ *   (never wider than what the chat applies once on); nothing is saved by asking.
  * - Any other conversation the viewer reads (a channel, a group, a person's DM): none (no skill menu there).
  *
  * Each skill carries its scope word, whether a rule requires it and when the viewer last used it; ordered required,
@@ -199,6 +201,7 @@ async function conversationSkills(
   perms: PermissionService,
   req: FastifyRequest,
   conversationId: string,
+  preview: boolean,
 ): Promise<ConversationSkillsResponse> {
   const { userId } = authOf(req);
   let conv: { id: string; kind: string };
@@ -215,7 +218,9 @@ async function conversationSkills(
     throw err;
   }
   const aiSkillsOn = await aiChatSkillsOn(tx, conv.id);
-  if (aiSkillsOn !== null) return { skills: aiSkillsOn ? await aiChatMenu(tx, perms, userId, conv.id) : [] };
+  if (aiSkillsOn !== null) {
+    return { skills: aiSkillsOn || preview ? await aiChatMenu(tx, perms, userId, conv.id) : [] };
+  }
   if (!(await botConversationOf(tx, conv.id))) return { skills: [] };
   // Decided like a prompt (the `/compact` decision): only someone who may prompt the bot here gets its skills.
   const bot = await promptableBotOf(tx, core, perms, req, conv.id);
@@ -240,12 +245,17 @@ export function registerConversationSkillRoutes(
         {
           config: { authz: "user" as const },
           preHandler: core.identity.requireUser,
-          schema: { tags, params: z.object({ id: Id }), response: { 200: ConversationSkillsResponse } },
+          schema: {
+            tags,
+            params: z.object({ id: Id }),
+            querystring: z.strictObject({ skills: z.literal("on").optional() }),
+            response: { 200: ConversationSkillsResponse },
+          },
         },
         async (req) =>
           ConversationSkillsResponse.parse(
             await core.db.withTenant(tenant(req), (tx) =>
-              conversationSkills(tx, core, deps.perms, req, req.params.id),
+              conversationSkills(tx, core, deps.perms, req, req.params.id, req.query.skills === "on"),
             ),
           ),
       );

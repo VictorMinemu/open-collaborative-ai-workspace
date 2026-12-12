@@ -273,9 +273,15 @@ describe("tracer: / and /name in bot conversations (D-21, D-25, D-31, D-55)", ()
     expect(frames[0]!.message.invokedSkill).toEqual(raw);
     expect(frames[0]!.message.body).toBe(body);
 
-    // REST: Ana reads the skill, so she gets its title.
+    // REST: Ana reads the skill, so she gets its title and the label of the version that ran (07.27-40: never the
+    // manifest hash the row keeps, which the chip would show as 64 hex characters).
     const view = await restViewOf(s.sam, chatId, message.id as string);
-    expect(view?.invokedSkill).toEqual({ ...raw, title: "canary-personal", readable: true });
+    expect(view?.invokedSkill).toEqual({
+      ...raw,
+      version: "1.0.0",
+      title: "canary-personal",
+      readable: true,
+    });
     expect(view?.body).toBe(body);
 
     // The menu now lists it as recently used, before the other optional skills.

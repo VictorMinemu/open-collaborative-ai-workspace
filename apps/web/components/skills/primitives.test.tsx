@@ -130,6 +130,12 @@ describe("ScopeChip", () => {
     expect(mine).toContain("lucide-user-round");
   });
 
+  it("the chip's truncated words keep their descenders: the clip box is padded, the layout is not (07.27-40)", () => {
+    const html = renderToStaticMarkup(<ScopeChip scope="company" />);
+    // The badge is leading-none; without the padding `truncate` cuts the "y" of "Company".
+    expect(html).toMatch(/<span class="truncate py-0\.5 -my-0\.5">Company<\/span>/);
+  });
+
   it("names every scope with its icon; built-in has no owner", () => {
     const cases: Array<[Parameters<typeof ScopeChip>[0], string, string]> = [
       [{ scope: "company" }, "Company", "lucide-building-2"],

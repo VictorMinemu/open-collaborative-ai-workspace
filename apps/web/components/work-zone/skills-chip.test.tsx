@@ -91,6 +91,11 @@ describe("SkillsChip (§ 12, U-24)", () => {
     expect(popover).toMatch(/<a[^>]*href="\/skills\/[^"]*0001"[^>]*>Brand voice<\/a>/);
     expect(popover).toMatch(/<a[^>]*href="\/skills\/[^"]*0002"[^>]*>Release notes<\/a>/);
     expect(popover).not.toMatch(/<a[^>]*>Changelog style<\/a>/);
+    // On a phone each name link is a 44 px target (07.27-40, the e2e touch check), and still ellipsizes.
+    for (const link of popover.match(/<a[^>]*href="\/skills\/[^"]*"[^>]*>/g) ?? []) {
+      expect(link).toContain("max-sm:leading-11");
+      expect(link).toContain("truncate");
+    }
     const t = text(popover);
     expect(t).toContain("Changelog style");
     expect(t).toContain("Company");

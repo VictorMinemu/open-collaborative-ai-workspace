@@ -15,6 +15,7 @@ import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiRequestError, api } from "@/lib/api";
 import { cardKeys, keepViewerView, PER_VIEWER_CARD_KINDS } from "@/lib/card-queries";
+import { applyMessageUpdate, chatKeys } from "@/lib/chat-queries";
 import { queryKeys } from "@/lib/queries";
 import {
   compactPendingNext,
@@ -35,6 +36,8 @@ import {
   slashFieldAria,
   slashKeyResult,
   slashRowKey,
+  slashStateAfter,
+  slashStateOnBlur,
 } from "./composer";
 import { MessageList } from "./message-list";
 import { botTurnRunning, CompactPendingNote, privateBotChatParts } from "./private-bot-chat-view";
@@ -502,6 +505,39 @@ describe("`/` in an agent chat and a bot DM lists Commands (with /compact) and t
     expect(api.post).not.toHaveBeenCalled();
   });
 
+  it("once a skill is inserted the menu closes on that draft: Enter then sends it, typing on reopens nothing (07.27-40)", () => {
+    const ctx = composerSlashContext(TEAM_BOT);
+    const inserted = slashKeyResult({ key: "Enter", draft: "/bra", active: 0, ctx });
+    const after = slashStateAfter(inserted, "/bra");
+    expect(after).toEqual({ draft: "/brand-voice ", active: 0, dismissed: true });
+    // The inserted draft is still one slash word with a match, so only the dismissal keeps the menu shut.
+    expect(composerSlashMatches("/brand-voice ", TEAM_BOT).map((m) => m.name)).toEqual(["/brand-voice"]);
+    expect(slashKeyResult({ key: "Enter", draft: "/brand-voice ", active: 0, dismissed: true, ctx })).toEqual(
+      {
+        handled: false,
+      },
+    );
+    // Moves and Escape keep their 07.26 states; a send or compaction leaves the state alone.
+    expect(slashStateAfter({ handled: true, active: 2 }, "/")).toEqual({
+      draft: "/",
+      active: 2,
+      dismissed: false,
+    });
+    expect(slashStateAfter({ handled: true, dismiss: true }, "/b")).toEqual({
+      draft: "/b",
+      active: 0,
+      dismissed: true,
+    });
+    expect(slashStateAfter({ handled: true, compact: true }, "/compact")).toBeNull();
+    expect(slashStateAfter({ handled: false }, "/")).toBeNull();
+  });
+
+  it("a blur closes the menu on the draft it left, unless the field has focus again when the close runs (07.27-40)", () => {
+    expect(slashStateOnBlur({ value: "/" }, false)).toEqual({ draft: "/", active: 0, dismissed: true });
+    // Refocused and typing within the delay: the menu the person is opening stays open.
+    expect(slashStateOnBlur({ value: "/" }, true)).toBeNull();
+  });
+
   it("the field's aria-activedescendant names the active skill row as the menu ids it", () => {
     const matches = composerSlashMatches("/", TEAM_BOT);
     const html = renderToStaticMarkup(
@@ -537,6 +573,24 @@ describe("`/` in an agent chat and a bot DM lists Commands (with /compact) and t
     for (let i = 0; i < 3; i++) await qc.fetchQuery(conversationSkillsQuery(CONV));
     expect(api.get).toHaveBeenCalledTimes(1);
     expect(vi.mocked(api.get).mock.calls[0]?.[0]).toBe(`/api/v1/conversations/${CONV}/skills`);
+  });
+
+  it("an AI chat asks for its menu as it applies once Skills is on, again once the chat is shared (07.27-40)", async () => {
+    // The composer's switch is saved with the next message: the menu must not wait for that send.
+    vi.mocked(api.get).mockResolvedValue({ skills: SKILLS });
+    const qc = client();
+    await qc.fetchQuery(conversationSkillsQuery(CONV, { aiChat: { shared: false } }));
+    await qc.fetchQuery(conversationSkillsQuery(CONV, { aiChat: { shared: false } }));
+    expect(api.get).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(api.get).mock.calls[0]?.[0]).toBe(`/api/v1/conversations/${CONV}/skills?skills=on`);
+    // Shared since: a new read (ADR-0019: nothing personal once shared), never the private list from the cache.
+    await qc.fetchQuery(conversationSkillsQuery(CONV, { aiChat: { shared: true } }));
+    expect(api.get).toHaveBeenCalledTimes(2);
+    // Both stay under the skills prefix, so a skill change refreshes them.
+    expect(conversationSkillsQuery(CONV, { aiChat: { shared: true } }).queryKey.slice(0, 2)).toEqual([
+      "skills",
+      "list",
+    ]);
   });
 
   it("which chats offer the menu: every live bot chat gets /compact; only the owner's agent gets profile and import", () => {
@@ -690,6 +744,45 @@ describe("an invoked message shows InvokedSkillChip; a context_compacted message
     const unreadable = list([{ ...person, invokedSkill: { ...person.invokedSkill!, readable: false } }]);
     expect(unreadable).toContain('data-testid="invoked-skill-chip"');
     expect(unreadable).not.toContain(`href="/skills/${SKILL_ID}"`);
+  });
+
+  it("the chip shows a version only once the viewer's read resolved it; a raw frame's manifest hash never shows (07.27-40)", () => {
+    const html = list([person]);
+    expect(textOf(html)).toMatch(/Used «\s*Brand voice\s*» · 2\.1\.0/u);
+    const hash = "d9".repeat(32);
+    const raw = { skillId: SKILL_ID, name: "brand-voice", version: hash, state: "used" as const };
+    const pending = list([{ ...person, invokedSkill: raw }]);
+    expect(textOf(pending)).toMatch(/Used «\s*brand-voice\s*»/u);
+    expect(pending).not.toContain(hash);
+    const unreadable = list([{ ...person, invokedSkill: { ...raw, readable: false } }]);
+    expect(unreadable).not.toContain(hash);
+    // A built-in skill (no store id) keeps its own version.
+    const builtin = list([
+      {
+        ...person,
+        invokedSkill: { skillId: null, name: "ocw-help", version: "1.2.0", state: "used", readable: false },
+      },
+    ]);
+    expect(textOf(builtin)).toMatch(/Used «\s*ocw-help\s*» · 1\.2\.0/u);
+  });
+
+  it("a raw message.updated keeps the viewer's resolved title and version, or refetches the page to resolve them (07.27-40)", () => {
+    const qc = client();
+    const page = (m: Message) => ({ messages: [m], hasMore: false });
+    const raw = { skillId: SKILL_ID, name: "brand-voice", version: "d9".repeat(32), state: "used" as const };
+    // Already resolved: an edit's frame keeps title, label and readable; nothing is refetched.
+    qc.setQueryData(chatKeys.messages(CONV), page(person));
+    const spy = vi.spyOn(qc, "invalidateQueries");
+    applyMessageUpdate(qc, { ...person, body: "edited", invokedSkill: raw });
+    const kept = qc.getQueryData<{ messages: Message[] }>(chatKeys.messages(CONV))!.messages[0]!;
+    expect(kept.body).toBe("edited");
+    expect(kept.invokedSkill).toEqual(person.invokedSkill);
+    expect(spy).not.toHaveBeenCalled();
+    // First arrival (the turn just stored it): the page is refetched so the REST read resolves it for this viewer.
+    const { invokedSkill: _i, ...plain } = person;
+    qc.setQueryData(chatKeys.messages(CONV), page(plain as Message));
+    applyMessageUpdate(qc, { ...person, invokedSkill: raw });
+    expect(spy).toHaveBeenCalledWith({ queryKey: chatKeys.messages(CONV) });
   });
 
   it("the context_compacted bot line is a divider, never a bubble", () => {

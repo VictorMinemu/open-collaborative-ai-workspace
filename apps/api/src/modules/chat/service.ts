@@ -802,15 +802,18 @@ export async function hydrateViewer(tx: Tx, list: Message[], viewerId: string): 
 /**
  * Phase 07.27-30 (D-21, D-31; UI-SPEC R17), REST only: a `/name` invocation through the viewer's own lens. A viewer who
  * reads the invoked skill (`app.skill_access`, in their own transaction, so RLS hides every personal skill from anyone
- * else) gets its `title` and `readable: true`; everyone else, and every invocation without a store skill (a system
- * skill, a refused or an unknown name), gets `readable: false` and no title. One query for the whole page; realtime
- * frames never come through here (they carry the stored value only).
+ * else) gets its `title`, the version's label instead of the stored manifest hash (07.27-40) and `readable: true`;
+ * everyone else, and every invocation without a store skill (a system skill, a refused or an unknown name), gets
+ * `readable: false` and no title. Two queries for the whole page; realtime frames never come through here (they carry
+ * the stored value only).
  */
 async function withInvokedSkillView(tx: Tx, list: Message[], viewerId: string): Promise<Message[]> {
   const ids = [
     ...new Set(list.map((m) => m.invokedSkill?.skillId).filter((id): id is string => typeof id === "string")),
   ];
   const titles = new Map<string, string>();
+  // The label (semver) of each version that ran, keyed by skill and manifest hash (unique per skill), for readers only.
+  const labels = new Map<string, string>();
   if (ids.length > 0) {
     const res = await tx.execute(sql`
       select s.id, s.title
@@ -818,15 +821,27 @@ async function withInvokedSkillView(tx: Tx, list: Message[], viewerId: string): 
        where s.id = any(${`{${ids.join(",")}}`}::uuid[])
          and app.skill_access(s.id, ${viewerId}::uuid) is not null`);
     for (const r of res.rows as { id: string; title: string }[]) titles.set(r.id, r.title);
+    const readable = [...titles.keys()];
+    if (readable.length > 0) {
+      const versions = await tx.execute(sql`
+        select v.skill_id::text as skill_id, v.manifest_sha256, v.semver
+          from app.skill_versions v
+         where v.skill_id = any(${`{${readable.join(",")}}`}::uuid[])`);
+      for (const r of versions.rows as { skill_id: string; manifest_sha256: string; semver: string }[]) {
+        labels.set(`${r.skill_id}:${r.manifest_sha256}`, r.semver);
+      }
+    }
   }
   return list.map((m) => {
     if (!m.invokedSkill) return m;
     const { title: _title, readable: _readable, ...stored } = m.invokedSkill;
     const title = stored.skillId ? titles.get(stored.skillId) : undefined;
+    if (title === undefined) return { ...m, invokedSkill: { ...stored, readable: false } };
+    // A reader sees the version as the store names it; the row keeps the manifest hash (07.27-40).
+    const label = stored.version ? labels.get(`${stored.skillId}:${stored.version}`) : undefined;
     return {
       ...m,
-      invokedSkill:
-        title !== undefined ? { ...stored, title, readable: true } : { ...stored, readable: false },
+      invokedSkill: { ...stored, ...(label ? { version: label } : {}), title, readable: true },
     };
   });
 }
