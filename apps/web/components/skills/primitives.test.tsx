@@ -305,6 +305,19 @@ describe("HiddenByLine", () => {
       text(renderToStaticMarkup(<HiddenByLine winner={{ id: "s", title: "X" }} reason="required_company" />)),
     ).toBe("Hidden by «X» (required by the company)");
   });
+
+  it("the winner's link is underlined (not told by color alone) and a 44 px target below 1024", () => {
+    const html = renderToStaticMarkup(
+      <HiddenByLine winner={{ id: "s-1", title: "Q" }} reason="more_recent" />,
+    );
+    const cls = /<a[^>]*class="([^"]*)"/.exec(html)?.[1].split(/\s+/) ?? [];
+    // axe link-in-text-block: the link differs from the muted sentence by more than color.
+    expect(cls).toContain("underline");
+    // A one-letter title still gets a 44 × 44 hit area on touch widths (an absolutely positioned ::after).
+    expect(cls).toEqual(
+      expect.arrayContaining(["max-lg:after:absolute", "max-lg:after:-inset-x-5", "max-lg:after:-inset-y-4"]),
+    );
+  });
 });
 
 describe("SkillBadges", () => {

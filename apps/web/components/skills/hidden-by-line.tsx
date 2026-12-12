@@ -25,7 +25,9 @@ export function HiddenByLine({
       {"Hidden by «"}
       <Link
         href={`/skills/${encodeURIComponent(winner.id)}`}
-        className="relative z-10 text-foreground underline-offset-2 hover:underline"
+        // Underlined, so the link reads as one without its color (axe link-in-text-block); below 1024 an ::after makes
+        // even a one-letter title a 44 px target.
+        className="relative z-10 text-foreground underline decoration-foreground/40 underline-offset-2 hover:decoration-foreground max-lg:after:absolute max-lg:after:-inset-x-5 max-lg:after:-inset-y-4 max-lg:after:content-['']"
       >
         {winner.title}
       </Link>
