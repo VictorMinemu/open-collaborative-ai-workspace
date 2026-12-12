@@ -1,5 +1,5 @@
 import { type Tx, tenantOf } from "@ocw/db";
-import { sql } from "drizzle-orm";
+import { type SQL, sql } from "drizzle-orm";
 
 /**
  * Phase 07.27-06 (D-35): one row per use of a skill, ids, the closed surface and the time only (no name, path, prompt or
@@ -58,10 +58,26 @@ export async function skillsLastUsedBy(
   tx: Tx,
   p: { userId: string; skillIds: readonly string[] },
 ): Promise<Map<string, number>> {
-  if (p.skillIds.length === 0) return new Map();
+  return lastUses(tx, sql`user_id = ${p.userId}::uuid`, p.skillIds);
+}
+
+/**
+ * 07.27-29 (D-31): when the bot `agentId` last used each of `skillIds` (its reads, whoever asked), as epoch milliseconds;
+ * the same rules as `skillsLastUsedBy`. A team bot's turn listing orders its installs by it.
+ */
+export async function skillsLastUsedByAgent(
+  tx: Tx,
+  p: { agentId: string; skillIds: readonly string[] },
+): Promise<Map<string, number>> {
+  return lastUses(tx, sql`agent_id = ${p.agentId}::uuid`, p.skillIds);
+}
+
+/** One query: the latest `at` per skill among the uses `who` selects (RLS hides a skill the caller may not read). */
+async function lastUses(tx: Tx, who: SQL, skillIds: readonly string[]): Promise<Map<string, number>> {
+  if (skillIds.length === 0) return new Map();
   const res = await tx.execute(sql`
     select skill_id, max(at) as last_at from app.skill_uses
-     where user_id = ${p.userId}::uuid and skill_id = any(${`{${p.skillIds.join(",")}}`}::uuid[])
+     where ${who} and skill_id = any(${`{${skillIds.join(",")}}`}::uuid[])
      group by skill_id`);
   const out = new Map<string, number>();
   for (const r of res.rows as { skill_id: string; last_at: string | Date }[]) {

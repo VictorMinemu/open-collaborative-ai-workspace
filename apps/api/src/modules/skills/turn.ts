@@ -11,6 +11,7 @@ import {
 } from "./access";
 import { systemSkills } from "./index";
 import { INTERNAL_SKILL_NAMES } from "./loader";
+import { skillsLastUsedBy, skillsLastUsedByAgent } from "./uses";
 
 /**
  * Phase 07.27 (D-21, D-22, D-48; SKL-05): what a bot's turn lists and reads. A turn's skills are OCW's listed system
@@ -67,10 +68,37 @@ async function storeSkillsForTurn(
   return winners.filter((e) => kept.has(e.skillId));
 }
 
+/** Byte order of two store names (`[a-z0-9-]`), the order SQL's `collate "C"` gives. */
+const byName = (a: { name: string }, b: { name: string }) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+
 /**
- * D-22: the turn's `available_skills`: the listed system skills first, then the subject's store skills (mandatory ones
- * marked `required`), descriptions cut to 300 characters, at most `TURN_SKILLS_LISTED_MAX`; the rest are only counted
- * (`moreInstalled`, absent when 0). The remaining order rules (recently used first) are 07.27-29's.
+ * D-31: the subject's store skills in listing order: required (mandatory) first by name, then the installs the subject
+ * used, most recent first, then the rest by name. The subject's uses come from one query: a personal agent's owner's
+ * (any surface), a team bot's own reads.
+ */
+async function inListingOrder(
+  tx: Tx,
+  p: TurnSkillSubject,
+  store: readonly EffectiveSkill[],
+): Promise<EffectiveSkill[]> {
+  const required = store.filter((e) => e.mandatory).sort(byName);
+  const installed = store.filter((e) => !e.mandatory);
+  const skillIds = installed.map((e) => e.skillId);
+  const lastUse = p.personalOwnerId
+    ? await skillsLastUsedBy(tx, { userId: p.personalOwnerId, skillIds })
+    : await skillsLastUsedByAgent(tx, { agentId: p.agentId, skillIds });
+  const used = installed
+    .filter((e) => lastUse.has(e.skillId))
+    .sort((a, b) => (lastUse.get(b.skillId) ?? 0) - (lastUse.get(a.skillId) ?? 0) || byName(a, b));
+  const rest = installed.filter((e) => !lastUse.has(e.skillId)).sort(byName);
+  return [...required, ...used, ...rest];
+}
+
+/**
+ * D-22, D-31: the turn's `available_skills`: the listed system skills first, then the subject's store skills (mandatory
+ * ones marked `required`) in listing order (`inListingOrder`), descriptions cut to 300 characters, at most
+ * `TURN_SKILLS_LISTED_MAX` (a listed system skill takes a place too); the rest are only counted (`moreInstalled`, absent
+ * when 0) and stay readable by name.
  */
 export async function skillListingForTurn(
   tx: Tx,
@@ -78,7 +106,9 @@ export async function skillListingForTurn(
 ): Promise<{ skills: TurnSkillSummary[]; moreInstalled: number }> {
   const system = (await systemSkills()).listed();
   const reserved = reservedNames(system);
-  const store = await storeSkillsForTurn(tx, p, reserved);
+  const store = await inListingOrder(tx, p, await storeSkillsForTurn(tx, p, reserved));
+  // Security review (D-48): a description is listed as written only when the asker wrote it or a reviewer let it
+  // through; otherwise the fixed sentence (kept whatever the order).
   const listable = await listableSkillDescriptions(tx, {
     versionIds: store.map((e) => e.versionId),
     userId: p.askerUserId,

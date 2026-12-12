@@ -170,23 +170,21 @@ describe("the internal skill stays hidden (D-21; T-0726-12-I)", () => {
 });
 
 describe("the per-turn cap of skill reads (D-22, D-36; T-0726-12-D)", () => {
-  it(`the ${SKILL_LIMITS.readsPerTurn + 1}th read in one turn answers skill_turn_limit; refused reads do not count`, async () => {
+  it("system reads stay uncapped (07.27-29, D-48): more than the cap of about-ocw reads in one turn all answer; refused reads are recorded", async () => {
     const ev = await turnIn(s.sam, finanzas.dm, finanzas.id);
-    // A refused read first: only allowed reads count towards the cap.
     expect((await read(ev, { name: "no-such-skill" })).body).toEqual(refusalOf("skill_not_found"));
-    for (let i = 0; i < SKILL_LIMITS.readsPerTurn; i++) {
+    for (let i = 0; i < SKILL_LIMITS.readsPerTurn + 2; i++) {
       const body = await ok(read(ev, i % 2 === 0 ? {} : { file: "where-to-find.md" }));
       expect(body.ok, `read ${i + 1}`).toBe(true);
     }
-    expect((await read(ev)).body).toEqual(refusalOf("skill_turn_limit"));
-    // At the cap even an unknown name answers the cap (it is decided first).
-    expect((await read(ev, { name: "no-such-skill" })).body).toEqual(refusalOf("skill_turn_limit"));
+    // Store reads have the cap (skill-read-paging.int.test.ts); an unknown name is still only not found here.
+    expect((await read(ev, { name: "no-such-skill" })).body).toEqual(refusalOf("skill_not_found"));
 
     const ledger = await toolCalls(ev.eventId);
-    expect(ledger.filter((c) => c.decision === "allowed")).toHaveLength(SKILL_LIMITS.readsPerTurn);
-    expect(ledger.slice(-2)).toEqual([
-      { decision: "denied", reason: "skill_turn_limit" },
-      { decision: "denied", reason: "skill_turn_limit" },
+    expect(ledger.filter((c) => c.decision === "allowed")).toHaveLength(SKILL_LIMITS.readsPerTurn + 2);
+    expect(ledger.filter((c) => c.decision === "denied")).toEqual([
+      { decision: "denied", reason: "skill_not_found" },
+      { decision: "denied", reason: "skill_not_found" },
     ]);
   });
 

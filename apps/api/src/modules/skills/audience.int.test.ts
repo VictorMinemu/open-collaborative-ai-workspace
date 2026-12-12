@@ -426,6 +426,36 @@ describe("a refused read says too wide only to someone who may read the skill (D
   });
 });
 
+describe("toSandbox on an API without sandboxd (07.27-29 Task 2, D-22)", () => {
+  it("a bot without a sandbox answers sandbox_unavailable: no sandbox tool on the turn, and none configured even when the stored turn names one", async () => {
+    const ev = await turnIn(s.ana, novaDm, novaId);
+    expect(ev.turn.tools).not.toContain(BUILTIN_TOOLS.sandboxWrite);
+    const copy = () =>
+      cell("/skills/read", { eventId: ev.eventId, name: "canary-personal", toSandbox: true });
+    expect((await copy()).body).toEqual(refusalOf("sandbox_unavailable"));
+    // The stored turn names the sandbox tool, but this API has no sandboxd client.
+    await s.su.query("update app.agent_turns set tools = array_append(tools, $2) where event_id = $1", [
+      ev.eventId,
+      BUILTIN_TOOLS.sandboxWrite,
+    ]);
+    expect((await copy()).body).toEqual(refusalOf("sandbox_unavailable"));
+    // Refusals are recorded, never counted, and the plain read still answers.
+    const rows = await q(
+      "select decision, reason from app.agent_tool_calls where event_id = $1 order by created_at, id",
+      [ev.eventId],
+    );
+    expect(rows).toEqual([
+      { decision: "denied", reason: "sandbox_unavailable" },
+      { decision: "denied", reason: "sandbox_unavailable" },
+    ]);
+    expect((await read(ev, "canary-personal")).body).toMatchObject({ ok: true, name: "canary-personal" });
+    const [turn] = await q("select tool_calls, sandbox_calls from app.agent_turns where event_id = $1", [
+      ev.eventId,
+    ]);
+    expect(turn).toEqual({ tool_calls: 0, sandbox_calls: 0 });
+  });
+});
+
 describe("no canary token leaves its audience through records (SKL-08)", () => {
   it("no token appears in any audit row or tool-call ledger row, and none in a stream event outside the shared AI chat", async () => {
     for (const name of CANARIES) {
