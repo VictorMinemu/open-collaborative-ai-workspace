@@ -50,6 +50,7 @@ import type { MemoryService } from "../memory";
 import { channelResource, createPermissionService, type ResourceFacts } from "../organization";
 import { cellApprovedPlugins } from "../plugins";
 import type { SandboxdClient, SandboxEventsConsumer } from "../sandbox";
+import type { SkillsModule } from "../skills";
 // Types only: the watched module reaches modules that import this one (a value import would be a cycle).
 import type { RecordWrites } from "../watched";
 import type { WorkSessionModule, WorkZoneProposalService } from "../work-session";
@@ -71,11 +72,13 @@ import { applyCellTokenHealth, cellAccountPool } from "./cell-pool";
 import { registerChainUserRoutes } from "./chain-routes";
 import { recordChainReply, registerChainCellRoutes } from "./chains";
 import { registerChatOpenRoute } from "./chats-open";
+import { registerCompactRoutes, registerConversationCompactRoutes } from "./compact";
 import { registerConnectorCardRoutes, registerConnectorCards } from "./connector-cards";
 import { registerConnectorFindRoutes, registerConnectorFindUserRoutes } from "./connector-find";
 import { registerConnectorRoutes } from "./connectors";
 import { registerConsultRoutes } from "./consult";
 import { registerConsultTick } from "./consult-tick";
+import { registerConversationSkillRoutes } from "./conversation-skills";
 import { registerConversationOpenRoute } from "./conversations-open";
 import { registerFileSendRoutes } from "./file-send";
 import { registerCellGateway } from "./gateway";
@@ -96,6 +99,7 @@ import { registerQuestionRoutes } from "./questions";
 import { registerRecordRoutes } from "./records";
 import { registerReminderRoutes } from "./reminders";
 import { registerSandboxRoutes, type SandboxBudgets } from "./sandbox";
+import { registerSkillDraftRoutes } from "./skill-draft";
 import { registerSkillRoutes } from "./skills";
 import { onProcessEvent } from "./task-process-wakes";
 import { registerTaskRoutes, registerTaskUserRoutes } from "./task-routes";
@@ -288,6 +292,11 @@ export function createAgentChannelModule(
      * absent or null = no proposal is offered from a card.
      */
     connectorProposals?: ConnectorProposals | null;
+    /**
+     * The skills module (07.27-06, D-21, D-22): the bots' skill reads and drafts, `/compact` and the conversation `/`
+     * menu go through it (filled by 07.27-10, -18, -29, -30).
+     */
+    skills: SkillsModule;
     /** Test hook: shorter browser call deadlines (contracts BROWSER_TIMEOUTS_MS otherwise); never read from the environment. */
     browserBudgets?: BrowserBudgets;
     /** Test hook: shorter sandbox call budgets (contracts SANDBOX_TIMEOUTS_MS otherwise); never from the environment. */
@@ -825,8 +834,19 @@ export function createAgentChannelModule(
           registerFileSendRoutes(scope, core, { storage: opts.storage ?? null });
           // 07.26 (D-06, D-07, D-56): the bot proposes the person's profile as a card only they save (07.26-10, -23).
           registerProfileProposeRoutes(scope, core, { memory: opts.memory });
-          // 07.26 (D-21, D-22): a bot reads one of the platform's system skills listed on its turn (07.26-12).
-          registerSkillRoutes(scope, core);
+          // 07.26 (D-21, D-22): a bot reads one of the platform's system skills listed on its turn (07.26-12);
+          // 07.27 (D-22): store skills through the skills module (07.27-10), copies into the bot's sandbox (07.27-29).
+          registerSkillRoutes(scope, core, {
+            skills: opts.skills,
+            perms,
+            toolApproval: opts.toolApproval,
+            sandboxClient: opts.sandbox?.client ?? null,
+            ...(opts.sandboxBudgets ? { sandboxBudgets: opts.sandboxBudgets } : {}),
+          });
+          // 07.27 (D-11, D-12): a bot drafts a skill as a card only its turn's human saves (07.27-10, -25).
+          registerSkillDraftRoutes(scope, core, { skills: opts.skills });
+          // 07.27 (D-60): the cell reports how a `/compact` ended (07.27-18).
+          registerCompactRoutes(scope, core);
           // 07.26 (D-25, D-26): a bot looks for a connector for what its turn's human wants to do (07.26-14).
           registerConnectorFindRoutes(scope, core, { perms });
           // Reminders (07.24-31, D-16, D-19, D-31, D-34): a personal agent's reminders and scheduled tasks for its owner,
@@ -911,6 +931,10 @@ export function createAgentChannelModule(
       // 07.26 (D-25, D-27, D-33): a person's own connector search and their actions on connector cards (07.26-14, -28).
       registerConnectorFindUserRoutes(app, core, { perms });
       registerConnectorCardRoutes(app, core, { perms, proposals: connectorProposals });
+      // 07.27 (D-60, D-21, D-31): a person's `/compact` (07.27-18) and the skills a conversation's `/` menu offers
+      // (07.27-30).
+      registerConversationCompactRoutes(app, core, { perms });
+      registerConversationSkillRoutes(app, core, { perms, skills: opts.skills });
 
       registerCellGateway(app, core, auth, presence, perms);
     },

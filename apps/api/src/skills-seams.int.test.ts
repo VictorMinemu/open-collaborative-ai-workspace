@@ -239,7 +239,8 @@ describe("07.27 skills seams (07.27-06)", () => {
         ),
       ).rejects.toThrow();
       expect(
-        (await s.su.query("select count(*)::int as n from app.approval_requests where kind = $1", [kind])).rows[0],
+        (await s.su.query("select count(*)::int as n from app.approval_requests where kind = $1", [kind]))
+          .rows[0],
       ).toEqual({ n: 0 });
 
       // A pending row of the kind seeded underneath: the kind is known (its requester sees it), nobody may decide it.
@@ -263,12 +264,16 @@ describe("07.27 skills seams (07.27-06)", () => {
             () => null,
             (e: unknown) => e as { statusCode?: number; code?: string },
           );
-        expect(err, `${kind} decided by ${decider === s.samId ? "its requester" : "an admin"}`).not.toBeNull();
+        expect(
+          err,
+          `${kind} decided by ${decider === s.samId ? "its requester" : "an admin"}`,
+        ).not.toBeNull();
         // The requester sees the request (403 not_approver); anyone else is told it does not exist (404).
         expect(err?.statusCode).toBe(decider === s.samId ? 403 : 404);
       }
-      const row = (await s.su.query("select status, decided_by from app.approval_requests where id = $1", [id]))
-        .rows[0] as Json;
+      const row = (
+        await s.su.query("select status, decided_by from app.approval_requests where id = $1", [id])
+      ).rows[0] as Json;
       expect(row).toEqual({ status: "pending", decided_by: null });
       const decided = await s.su.query(
         "select action from app.audit_events where resource_id = $1 and action like 'approval.%'",

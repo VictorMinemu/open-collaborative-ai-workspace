@@ -87,7 +87,7 @@ import { createOnlineSet, createRealtimeModule, createRealtimeService } from "./
 import { createSandboxModule, pushPolicy, type SandboxModule } from "./modules/sandbox";
 import { createSearchModule } from "./modules/search";
 import { createSecretsModule, createSecretsService } from "./modules/secrets";
-import { systemSkills } from "./modules/skills";
+import { createSkillsModule, systemSkills } from "./modules/skills";
 import { createToolApprovalModule, type ToolApprovalService } from "./modules/tool-approval";
 import { createRecordWrites, createWatchedModule } from "./modules/watched";
 import { createWorkBrowserModule, type WorkBrowserModule } from "./modules/work-browser";
@@ -395,6 +395,10 @@ export async function buildApp(
   const approvals = createApprovalModule(core);
   // Phase 07.24 (D-01, D-02): the viewer-wide approvals inbox, read-only over the approval module's public interface.
   const approvalsInbox = createApprovalsInboxModule(core, { approvals: approvals.service });
+  // Phase 07.27 (D-21, D-22, D-36): the skill store, built once the approval module (where `skill.save` and
+  // `skill.publish` register) and the artifact storage exist, and before the work-session module and the Agent Channel,
+  // which both read skills through it.
+  const skills = createSkillsModule(core, { approvals: approvals.service, storage: artifactModule.storage });
   // Phase 07.2: scoped memory files (MEM-01, MEM-02, MEM-07); proposals register on `approvals` (07.2-09).
   const memory = createMemoryService(core, { approvals: approvals.service });
   // Phase 07.5: per-tool approval policies; the catalog loader is injected (the module never imports bot-capabilities).
@@ -407,6 +411,7 @@ export async function buildApp(
     ...(opts.botFileDeadlineMs ? { botFileDeadlineMs: opts.botFileDeadlineMs } : {}),
     ...(opts.botFileTransferIdleMs ? { botFileTransferIdleMs: opts.botFileTransferIdleMs } : {}),
     ...(opts.cloneLookup ? { cloneLookup: opts.cloneLookup } : {}),
+    skills, // 07.27: a session's skill bundle and its skills view (07.27-13, -31)
   });
   // Phase 07.18 (D-09, PD-09): the device's account frames (usage readings now; Codex slots and sign-ins in 07.18-13)
   // go to the account-pool module, next to the work-session handler the hub already has.
@@ -498,6 +503,7 @@ export async function buildApp(
     createBotCapabilitiesModule(core, { memory, sandbox: sandbox.service }),
     createMcpModule(core), // Phase 3.1: MCP server registry (D-13)
     connectors, // Phase 07.4: members' own connector accounts (D-01 … D-03, CONN-01 … CONN-03); built above
+    skills, // Phase 07.27: the skill store (SKL-01 … SKL-07); built above
     // Phase 07.4: keys bots use by handle (D-04, CONN-05); 07.8 hardening: a private-host change re-pushes the sandbox
     // policy, as a settings change does.
     createKeychainModule(core, {
@@ -523,6 +529,7 @@ export async function buildApp(
       hr: hr.agent, // 07.19-15: the HR agent's tools (D-30), offered to the organization's HR agent only
       toolApproval: toolApproval.service, // 07.5-11: the approval decision of every agent action (D-04)
       connectorProposals: connectors.proposals, // 07.26: proposals offered from connector cards (D-27)
+      skills, // 07.27: skill reads and drafts, `/compact`, the conversation `/` menu (D-21, D-22)
       sandbox, // 07.8-05: the sandboxd client of the bots' sandbox routes
       events: sandbox.events, // 07.17.1.1.2-11: sandboxd's `process` events wake the tasks waiting on them
       ...(opts.browserBudgetsMs ? { browserBudgets: opts.browserBudgetsMs } : {}),
