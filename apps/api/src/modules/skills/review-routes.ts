@@ -1,5 +1,6 @@
 import {
   IdParams,
+  PromoteSkillRequest,
   PublishSkillRequest,
   ReviewDecisionRequest,
   SkillReviewStarted,
@@ -8,14 +9,15 @@ import {
 import { markDecided } from "../../authz";
 import { type App, authOf, tenant } from "../../core";
 import type { SkillsCtx } from "./index";
-import { decideReview, requestPublish, reviewHeader } from "./review";
+import { decideReview, requestPromote, requestPublish, reviewHeader } from "./review";
 
 const tags = ["skills"];
 
 /**
- * Publishing and review [07.27-17, -32] (D-26, D-27): publish a personal skill to a team, the company or a project, the
- * decision bound to the version's manifest, and the review's header. Every route decides inside its transaction (the
- * maintainer check, the approval engine's visibility and `canDecide`), so each marks the request decided there.
+ * Publishing and review [07.27-17, -32] (D-04, D-26, D-27): publish a personal skill to a team, the company or a project,
+ * promote a shared skill's candidate to stable, the decision bound to the version's manifest, and the review's header.
+ * Every route decides inside its transaction (the maintainer check, the approval engine's visibility and `canDecide`),
+ * so each marks the request decided there.
  */
 export function registerSkillReviewRoutes(app: App, ctx: SkillsCtx): void {
   const { core } = ctx;
@@ -43,6 +45,32 @@ export function registerSkillReviewRoutes(app: App, ctx: SkillsCtx): void {
       });
       // Ids only.
       req.log.info({ skillId: req.params.id, reviewId: started.reviewId }, "skill publish requested");
+      return started;
+    },
+  );
+
+  app.post(
+    "/skills/:id/promote",
+    {
+      config: { authz: "user" as const },
+      preHandler: [core.identity.requireUser],
+      logLevel: "info",
+      schema: { tags, params: IdParams, body: PromoteSkillRequest, response: { 200: SkillReviewStarted } },
+    },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      const started = await core.db.withTenant(tenant(req), async (tx) => {
+        // The skill's readable set and the maintainer rule decide (404 / 403 inside); the review's deciders are the
+        // resolver's, in the skill's own scope.
+        markDecided(req);
+        return requestPromote(tx, ctx, {
+          actorUserId: authOf(req).userId,
+          skillId: req.params.id,
+          seq: req.body.seq,
+        });
+      });
+      // Ids only.
+      req.log.info({ skillId: req.params.id, reviewId: started.reviewId }, "skill promote requested");
       return started;
     },
   );
