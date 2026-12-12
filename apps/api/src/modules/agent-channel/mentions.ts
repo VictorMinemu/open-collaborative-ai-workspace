@@ -49,6 +49,7 @@ import { recordSkillUse, skillListingForTurn } from "../skills";
 import { workZoneOfferFor } from "../work-session";
 import { consultTargets } from "./agent-message";
 import { messageScopeFilter } from "./attachment-access";
+import { botConversationOf, requestCompaction } from "./compact";
 import { inboundRooted, runLogTainted } from "./inbound-origin";
 import { conversationAudience } from "./memory-files";
 import { type Invocation, narrowByAllowedTools, resolveInvocation } from "./skill-invoke";
@@ -76,6 +77,12 @@ export function registerMentionHandler(
   opts: { modelLabel?: (ref: ModelRef) => string; memory?: MemoryService; hr?: HrAgentService | null } = {},
 ) {
   const perms = createPermissionService(core);
+  // 07.27-30 (D-32): a typed `/compact` in an agent chat or a bot DM is the menu's compaction request (decided the same
+  // way, refusing the same people at the same times); anywhere else it stays an ordinary message (null).
+  core.chatAgent.registerCompactCommand(async (tx, req, conversationId) => {
+    if (!(await botConversationOf(tx, conversationId))) return null;
+    return requestCompaction(tx, core, perms, req, conversationId);
+  });
   core.chatAgent.onAgentMention(async (tx, mention, after) => {
     const events = await buildMentionEvents(tx, mention, {
       core,

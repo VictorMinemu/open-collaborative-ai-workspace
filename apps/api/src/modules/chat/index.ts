@@ -5,6 +5,7 @@ import {
   ChannelMemberList,
   ChannelSummary,
   type ChannelSummary as ChannelSummaryDto,
+  COMPACT_COMMANDS,
   type ConversationReadEvent,
   CreateChannelRequest,
   CreateDmRequestFields,
@@ -13,6 +14,7 @@ import {
   EphemeralTypes,
   EventTypes,
   type FileRef,
+  Id,
   IdParams,
   isFlatKind,
   isPrivateBotChat,
@@ -234,6 +236,26 @@ const MESSAGE_KINDS = ["channel", "dm", "group", "agent_chat"] as const;
 const AGENT_POST_KINDS = [...MESSAGE_KINDS, "ai_chat"] as const;
 /** Kinds whose `conv:<id>` stream a reader may subscribe to: the message kinds plus AI chats (P-03, owner only). */
 const CONV_TOPIC_KINDS = ["channel", "dm", "group", "ai_chat", "agent_chat"] as const;
+
+/**
+ * Phase 07.27-30 (D-32; UI-SPEC § 11.4): a post that is only the compaction command, typed: the body is `/compact` (any
+ * case, surrounding spaces trimmed; `COMPACT_COMMANDS` stores the word without its slash) and nothing else rides with it
+ * (no attachment, file or thread). Pure: whether the conversation has a compaction is the registered handler's call.
+ */
+function isTypedCompact(body: {
+  body: string;
+  attachmentIds?: readonly string[] | undefined;
+  fileRef?: unknown;
+  threadRootId?: string | undefined;
+}): boolean {
+  if ((body.attachmentIds?.length ?? 0) > 0 || body.fileRef !== undefined || body.threadRootId !== undefined)
+    return false;
+  const text = body.body.trim().toLowerCase();
+  return COMPACT_COMMANDS.some((c) => text === `/${c}`);
+}
+
+/** The 202 answer of a typed `/compact` (the same body as `POST /conversations/:id/compact`). */
+const TypedCompactAccepted = z.strictObject({ compactionId: Id });
 
 /**
  * The unit a channel is placed in (create or move, CHAT-02, T-04-08-01): it must exist in the tenant (another
@@ -1429,12 +1451,20 @@ export function createChatModule(core: Core): ApiModule {
         {
           config: { authz: "user" },
           preHandler: requireUser,
-          schema: { tags, params: IdParams, body: PostMessageRequest, response: { 200: Message } },
+          schema: {
+            tags,
+            params: IdParams,
+            body: PostMessageRequest,
+            response: { 200: Message, 202: TypedCompactAccepted },
+          },
         },
-        async (req) => {
+        async (req, reply) => {
           // 07.25-29 (D-30): the question's file is decided before anything is written.
           const file = await questionFile(req, req.body.fileRef);
-          const message = await withQuestionFile(file, () =>
+          // 07.27-30 (D-32): a typed `/compact` in a bot conversation is agent-channel's compaction request (through the
+          // bridge), decided in this transaction after the readable check; it posts nothing. Elsewhere it is text.
+          const compact = isTypedCompact(req.body) ? core.chatAgent.compactCommand() : null;
+          const outcome = await withQuestionFile(file, () =>
             core.db.withTenant(tenant(req), async (tx) => {
               const { conv, facts } = await readableChannel(
                 req,
@@ -1442,10 +1472,14 @@ export function createChatModule(core: Core): ApiModule {
                 await getConversation(tx, req.params.id, MESSAGE_KINDS),
                 "Conversation not found",
               );
-              return postHumanMessageIn(req, tx, conv, facts, req.body, file);
+              const accepted = compact ? await compact(tx, req, conv.id) : null;
+              if (accepted) return { accepted };
+              return { message: await postHumanMessageIn(req, tx, conv, facts, req.body, file) };
             }),
           );
-          return posterView(req, file, message);
+          if ("accepted" in outcome)
+            return reply.code(202).send(TypedCompactAccepted.parse(outcome.accepted));
+          return posterView(req, file, outcome.message);
         },
       );
 
