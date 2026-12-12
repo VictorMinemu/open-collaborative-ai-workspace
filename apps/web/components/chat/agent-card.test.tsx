@@ -2,6 +2,7 @@ import type { AgentCard, AgentCardApprovalLink } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { keepViewerView, PER_VIEWER_CARD_KINDS } from "@/lib/card-queries";
 import { AgentCardView, cardExpiresIn } from "./agent-card";
 
 /**
@@ -38,7 +39,7 @@ function deployment(over: Partial<AgentCard> = {}): AgentCard {
 function render(
   card: AgentCard,
   summary = "Deploying api v2.3 to production",
-  viewer: { me?: string; authorName?: string } = {},
+  viewer: { me?: string; authorName?: string; author?: { id: string; name: string } } = {},
 ): string {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   // The signed-in person, as the app shell caches it (`useMe`).
@@ -55,6 +56,7 @@ function render(
         card={card}
         summary={summary}
         {...(viewer.authorName ? { authorName: viewer.authorName } : {})}
+        {...(viewer.author ? { author: viewer.author } : {})}
       />
     </QueryClientProvider>,
   );
@@ -1437,5 +1439,263 @@ describe("AgentCardView: the question card (07.24 D-10, UI-SPEC § 5.1)", () => 
     expect(html).not.toContain('data-testid="question-card"');
     expect(html).toContain("agent-card-fields");
     expect(html).toContain('aria-label="Status: Waiting"');
+  });
+});
+
+// ---------------------------------------------------------------- 07.26-32: the profile and connector cards
+
+describe("AgentCardView: the 07.26 platform kinds (D-34, CD-5, UI-SPEC § 2.1, § 6)", () => {
+  const ANA = "01a11635-d6e7-7c87-9f17-b6b1dc048b01";
+  const MIA = "01a11635-d6e7-7c87-9f17-b6b1dc048b02";
+  const NOVA = { id: "01a11635-d6e7-7c87-9f17-b6b1dc048b03", name: "Nova" };
+  const PROFILE_APPROVAL = "01a11635-d6e7-7c87-9f17-b6b1dc048b04";
+  const OUTSIDE = "Nova wrote this after reading outside content. Check every line before you save.";
+  const DAY_MS = 86_400_000;
+
+  const profileView = (over: Partial<NonNullable<AgentCard["profile"]>> = {}): AgentCard["profile"] => ({
+    sections: { whoYouAre: "Ana García, sales lead for Iberia.", whatYouDo: "Runs the Q1 pipeline review." },
+    agentName: null,
+    state: "pending",
+    tainted: true,
+    baseVersion: null,
+    expiresAt: new Date(Date.now() + 14 * DAY_MS).toISOString(),
+    ...over,
+  });
+  // The server's profile card (07.26-10 `profile-kind.ts`): a fixed title, no fields or actions, the approval link with
+  // the taint warning, and the per-viewer view.
+  const profileCard = (view: AgentCard["profile"], over: Partial<AgentCard> = {}): AgentCard => ({
+    kind: "profile",
+    title: "This is what I understood",
+    fields: [],
+    status: "pending",
+    actions: [],
+    version: 1,
+    decision: null,
+    updatedAt: "2026-12-11T09:00:00.000Z",
+    following: false,
+    viewerCan: [],
+    platformOwned: true,
+    approval: {
+      id: PROFILE_APPROVAL,
+      actionHash: "d".repeat(64),
+      status: "pending",
+      requestedForUserId: ANA,
+      warnings: [OUTSIDE],
+      resultCode: null,
+      kind: "memory.profile",
+      expiresAt: new Date(Date.now() + 14 * DAY_MS).toISOString(),
+    },
+    ...(view === undefined ? {} : { profile: view }),
+    ...over,
+  });
+  const holded = {
+    source: "directory" as const,
+    name: "Holded",
+    description: "Invoicing, accounting and CRM for small companies.",
+    host: "mcp.holded.com",
+    auth: "oauth" as const,
+    checked: true,
+  };
+  const offerCard = (view: AgentCard["connectorOffer"], over: Partial<AgentCard> = {}): AgentCard => ({
+    kind: "connector_offer",
+    title: "Holded isn't connected yet",
+    fields: [{ label: "Service", value: "Holded" }],
+    status: "info",
+    statusLabel: "Not set up",
+    actions: [],
+    version: 1,
+    decision: null,
+    updatedAt: "2026-12-11T09:00:00.000Z",
+    following: false,
+    viewerCan: [],
+    platformOwned: true,
+    ...(view === undefined ? {} : { connectorOffer: view }),
+    ...over,
+  });
+  const offerView = (): AgentCard["connectorOffer"] => ({
+    serviceName: "Holded",
+    variant: "propose",
+    candidates: [holded],
+    selectedIndex: 0,
+    state: "ready",
+    askerName: "Ana García",
+  });
+  const setupCard = (view: AgentCard["connectorSetup"]): AgentCard => ({
+    kind: "connector_setup",
+    title: "Set up Holded for Finanzas",
+    fields: [{ label: "Server", value: "Holded" }],
+    status: "info",
+    actions: [],
+    version: 1,
+    decision: null,
+    updatedAt: "2026-12-11T09:00:00.000Z",
+    following: false,
+    viewerCan: [],
+    platformOwned: true,
+    ...(view === undefined ? {} : { connectorSetup: view }),
+  });
+  const setupView = (state: "not_set_up" | "fixed" | "member"): AgentCard["connectorSetup"] => ({
+    agentId: NOVA.id,
+    serverId: "01a11635-d6e7-7c87-9f17-b6b1dc048b05",
+    serverName: "Holded",
+    host: "mcp.holded.com",
+    authLabel: "Member sign-in",
+    toolCount: 12,
+    state,
+    canSetUp: true,
+  });
+  /** The markup with React's text separators removed, so a sentence built from parts reads as one. */
+  const plain = (html: string) => html.replace(/<!-- -->/g, "");
+
+  it("a platform profile card with its view renders ProfileCard inside the frame, with the owner's pill and no approval parts", () => {
+    const html = render(profileCard(profileView()), "Your profile for Nova", { me: ANA, author: NOVA });
+    expect(html).toContain('data-kind="profile"');
+    expect(textOf(html, "agent-card-kind")).toBe("Profile");
+    expect(html).toContain('data-testid="agent-card-workspace"');
+    expect(html).toContain('aria-label="Status: Waiting for you"');
+    expect(html).toMatch(/data-testid="agent-card-title"[^>]*>This is what I understood</);
+    expect(html).toContain('data-testid="profile-card"');
+    expect(html).not.toContain("agent-card-fields");
+    expect(html).not.toContain("agent-card-preview");
+    expect(html).not.toContain('aria-label="Status: Pending"');
+    expect(html).not.toContain('data-testid="agent-card-warning"');
+    expect(html).not.toContain('data-testid="agent-card-actions"');
+    // The outside-content sentence once: the profile card's own line, never the frame's copy of the link warning.
+    expect(plain(html).split(OUTSIDE)).toHaveLength(2);
+    expect(html).toContain('data-testid="profile-card-outside"');
+    expect(buttons(html)).not.toContain("Approve");
+  });
+
+  it("the profile pill follows the view: anyone else reads Waiting, a saved profile Saved, a refused one Needs a fix", () => {
+    expect(render(profileCard(profileView()), "p", { me: MIA, author: NOVA })).toContain(
+      'aria-label="Status: Waiting"',
+    );
+    const saved = render(
+      profileCard(
+        profileView({
+          state: "saved",
+          decided: { by: "Ana García", at: "2026-12-11T09:05:00.000Z", edited: false },
+        }),
+        { approval: { ...(profileCard(null).approval as AgentCardApprovalLink), status: "applied" } },
+      ),
+      "p",
+      { me: ANA, author: NOVA },
+    );
+    expect(saved).toContain('aria-label="Status: Saved"');
+    expect(saved).toContain('data-status="succeeded"');
+    // The approval's own pill never shows on a profile card with its view.
+    expect(saved).not.toContain('aria-label="Status: Applied"');
+    const blocked = render(profileCard(profileView({ refusal: { kind: "size", bytes: 5000 } })), "p", {
+      me: ANA,
+      author: NOVA,
+    });
+    expect(blocked).toContain('aria-label="Status: Needs a fix"');
+  });
+
+  it("a profile card without its view (an older API) stays the approval-link card: its pill and warning, no profile body", () => {
+    const html = render(profileCard(undefined), "Your profile for Nova", { me: ANA, author: NOVA });
+    expect(html).not.toContain('data-testid="profile-card"');
+    expect(html).toContain('aria-label="Status: Pending"');
+    expect(html).toContain('data-approval-status="pending"');
+    expect(textOf(html, "agent-card-warning")).toBe(OUTSIDE);
+    expect(html).toContain('data-testid="agent-card-preview"');
+    expect(buttons(html)).toEqual([]);
+    // A null view is the same as none.
+    expect(render(profileCard(null), "Your profile for Nova", { me: ANA, author: NOVA })).toBe(html);
+  });
+
+  it("a connector_offer card with its view renders ConnectorOfferCard with its pill; without it the generic card", () => {
+    const html = render(offerCard(offerView()), "Holded isn't connected yet", { me: ANA, author: NOVA });
+    expect(html).toContain('data-kind="connector_offer"');
+    expect(textOf(html, "agent-card-kind")).toBe("Connector");
+    expect(html).toContain('data-testid="agent-card-workspace"');
+    expect(html).toContain('data-testid="connector-offer"');
+    expect(html).toContain('aria-label="Status: Not set up"');
+    expect(html).not.toContain("agent-card-fields");
+    const proposed = render(
+      offerCard({ ...offerView(), state: "proposed" } as AgentCard["connectorOffer"]),
+      "o",
+      {
+        me: ANA,
+        author: NOVA,
+      },
+    );
+    expect(proposed).toContain('aria-label="Status: Proposed"');
+    const generic = render(offerCard(undefined), "o", { me: ANA, author: NOVA });
+    expect(generic).not.toContain('data-testid="connector-offer"');
+    expect(generic).toContain("agent-card-fields");
+    expect(generic).toContain('aria-label="Status: Not set up"');
+  });
+
+  it("a connector_setup card with its view renders ConnectorSetupCard with its pill; without it the generic card", () => {
+    const html = render(setupCard(setupView("fixed")), "Set up Holded for Finanzas", {
+      me: ANA,
+      author: NOVA,
+    });
+    expect(html).toContain('data-kind="connector_setup"');
+    expect(textOf(html, "agent-card-kind")).toBe("Setup");
+    expect(html).toContain('data-testid="connector-setup"');
+    expect(html).toContain('aria-label="Status: Fixed account"');
+    expect(html).not.toContain("agent-card-fields");
+    expect(render(setupCard(setupView("not_set_up")), "s", { me: ANA })).toContain(
+      'aria-label="Status: Not set up"',
+    );
+    const generic = render(setupCard(undefined), "s", { me: ANA });
+    expect(generic).not.toContain('data-testid="connector-setup"');
+    expect(generic).toContain("agent-card-fields");
+    expect(generic).toContain('aria-label="Status: Info"');
+  });
+
+  it("the guarded chain keeps the 07.5 kinds first: a profile or connector card linked to a tool.call renders the tool card", () => {
+    const tool = render(toolCard({ kind: "profile", profile: profileView() }), TOOL_SUMMARY, {
+      me: ME,
+      authorName: "Ledger",
+    });
+    expect(tool).toMatch(/role="heading" aria-level="4"[^>]*>What Ledger will send</);
+    expect(tool).not.toContain('data-testid="profile-card"');
+    const offer = render(toolCard({ kind: "connector_offer", connectorOffer: offerView() }), TOOL_SUMMARY, {
+      me: ME,
+      authorName: "Ledger",
+    });
+    expect(offer).toMatch(/role="heading" aria-level="4"[^>]*>What Ledger will send</);
+    expect(offer).not.toContain('data-testid="connector-offer"');
+    // A bot's card (not platform-owned) never renders a platform body, whatever its data says.
+    const bot = render(offerCard(offerView(), { platformOwned: false }), "o", { me: ANA });
+    expect(bot).not.toContain('data-testid="connector-offer"');
+    expect(bot).not.toContain('data-testid="agent-card-workspace"');
+  });
+
+  describe("keepViewerView (live updates keep the viewer's view until GET /cards/:id answers)", () => {
+    it("the per-viewer kinds are profile, connector_offer and connector_setup", () => {
+      expect([...PER_VIEWER_CARD_KINDS].sort()).toEqual(["connector_offer", "connector_setup", "profile"]);
+    });
+
+    it("a shown card that lost its view takes the viewer's view of the same kind", () => {
+      const viewer = profileCard(profileView({ tainted: false }));
+      const live = profileCard(undefined, {
+        version: 2,
+        updatedAt: "2026-12-11T09:01:00.000Z",
+        viewerCan: undefined,
+      });
+      const kept = keepViewerView(live, viewer);
+      expect(kept.profile).toEqual(viewer.profile);
+      expect(kept.version).toBe(2);
+      const offer = keepViewerView(offerCard(undefined), offerCard(offerView()));
+      expect(offer.connectorOffer).toEqual(offerView());
+      const setup = keepViewerView(setupCard(undefined), setupCard(setupView("member")));
+      expect(setup.connectorSetup).toEqual(setupView("member"));
+    });
+
+    it("never adds a view to another kind, and a shown card with its own view keeps its own", () => {
+      const viewer = profileCard(profileView());
+      const other = deployment();
+      expect(keepViewerView(other, viewer)).toBe(other);
+      // A viewer copy of another kind lends nothing.
+      expect(keepViewerView(offerCard(undefined), viewer).connectorOffer).toBeUndefined();
+      expect(keepViewerView(offerCard(undefined), viewer).profile).toBeUndefined();
+      const own = profileCard(profileView({ state: "saved" }));
+      expect(keepViewerView(own, viewer).profile?.state).toBe("saved");
+      expect(keepViewerView(own, undefined)).toBe(own);
+    });
   });
 });

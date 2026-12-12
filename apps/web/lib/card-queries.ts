@@ -19,6 +19,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import { useEffect } from "react";
 import { mergeCard, shownCard } from "./agent-cards";
 import { api } from "./api";
 import { chatKeys } from "./chat-queries";
@@ -66,10 +67,44 @@ function patchCachedCard(qc: QueryClient, messageId: string, patch: (card: Agent
 }
 
 /**
+ * 07.26 (D-34, UI-SPEC § 2.2 "Live", § 9): the card kinds whose body is a per-viewer view composed by the API (plan 07's
+ * card view registry) and read only through `GET /cards/:id`; realtime events carry none of them.
+ */
+export const PER_VIEWER_CARD_KINDS = ["profile", "connector_offer", "connector_setup"] as const;
+type PerViewerKind = (typeof PER_VIEWER_CARD_KINDS)[number];
+
+/** Each per-viewer kind's view field on `AgentCard`. */
+const VIEW_FIELD = {
+  profile: "profile",
+  connector_offer: "connectorOffer",
+  connector_setup: "connectorSetup",
+} as const satisfies Record<PerViewerKind, keyof AgentCard>;
+
+const viewFieldOf = (kind: AgentCard["kind"]) =>
+  (PER_VIEWER_CARD_KINDS as readonly string[]).includes(kind) ? VIEW_FIELD[kind as PerViewerKind] : null;
+
+/**
+ * The shown card with the viewer's own cached view when a live update (no view) replaced it: only the same kind's view,
+ * from this viewer's copy of this message, and only while the shown card has none of its own. The server's next read
+ * for this viewer replaces it (T-0726-32-I).
+ */
+export function keepViewerView(shown: AgentCard, viewer: AgentCard | undefined): AgentCard {
+  const field = viewFieldOf(shown.kind);
+  if (!field || !viewer || viewer.kind !== shown.kind || shown[field] != null) return shown;
+  const view = viewer[field];
+  return view == null ? shown : { ...shown, [field]: view };
+}
+
+const at = (c: AgentCard) => Date.parse(c.updatedAt) || 0;
+
+/**
  * The card as this viewer sees it: the conversation's copy (`card`) with the viewer's own copy over it. A card that
  * arrived without viewer fields is read once from `GET /cards/:id`; until then no Follow or Approve is offered.
+ * 07.26: a per-viewer kind (`PER_VIEWER_CARD_KINDS`) updated live is read again once per version, and keeps the
+ * viewer's view on screen until that read lands; every other kind behaves exactly as before.
  */
 export function useAgentCard(messageId: string, card: AgentCard): AgentCard {
+  const qc = useQueryClient();
   const known = card.viewerCan !== undefined;
   const viewer = useQuery({
     queryKey: cardKeys.card(messageId),
@@ -80,7 +115,19 @@ export function useAgentCard(messageId: string, card: AgentCard): AgentCard {
     gcTime: 10 * 60_000,
     retry: false,
   });
-  return shownCard(card, viewer.data);
+  const cached = viewer.data;
+  const stale =
+    !known &&
+    viewFieldOf(card.kind) !== null &&
+    cached !== undefined &&
+    (at(card) > at(cached) || card.version > cached.version);
+  // Keyed by the live copy's version: one re-read per update, never a loop (the read writes the viewer copy).
+  const staleVersion = stale ? card.version : null;
+  useEffect(() => {
+    if (staleVersion !== null) void refreshCard(qc, messageId);
+  }, [qc, messageId, staleVersion]);
+  const shown = shownCard(card, cached);
+  return viewFieldOf(card.kind) ? keepViewerView(shown, cached) : shown;
 }
 
 /** The viewer copy to change: the cached one, else the conversation's copy of the card. */

@@ -18,6 +18,8 @@ import {
   AgentChannelChatOpenResponse,
   type AgentChannelConnectorCall,
   AgentChannelConnectorCallResponse,
+  type AgentChannelConnectorFind,
+  AgentChannelConnectorFindResponse,
   type AgentChannelConnectorList,
   AgentChannelConnectorListResponse,
   type AgentChannelConsultRequest,
@@ -49,6 +51,8 @@ import {
   AgentChannelPostCardResponse,
   type AgentChannelPostMessage,
   AgentChannelPostMessageResponse,
+  type AgentChannelProfilePropose,
+  AgentChannelProfileProposeResponse,
   type AgentChannelProviderAuthReport,
   type AgentChannelRecordUpdate,
   AgentChannelRecordUpdateResponse,
@@ -61,6 +65,8 @@ import {
   AgentChannelRuntimeHealReport,
   type AgentChannelRuntimeReport,
   AgentChannelSentenceAnswer,
+  type AgentChannelSkillRead,
+  AgentChannelSkillReadResponse,
   type AgentChannelStatusReport,
   type AgentChannelTaskContinue,
   AgentChannelTaskContinueResponse,
@@ -290,6 +296,21 @@ export const NOTICE_REQUEST_TIMEOUT_MS = 15_000;
  * transaction: twice the notice budget, still under OpenClaw's per-tool budget.
  */
 export const FILE_SEND_REQUEST_TIMEOUT_MS = 30_000;
+
+/**
+ * 07.26 (D-06): one `/profile/propose` call creates the `memory.profile` approval and posts its card in one transaction:
+ * the notice budget, under OpenClaw's per-tool budget.
+ */
+export const PROFILE_REQUEST_TIMEOUT_MS = 15_000;
+
+/** 07.26 (D-22): one `/skills/read` call reads a server-shipped file from memory and counts the read: a short read. */
+export const SKILL_REQUEST_TIMEOUT_MS = 10_000;
+
+/**
+ * 07.26 (D-25): one `/connectors/find` call searches the catalog and the directory, asks the MCP registry through egress
+ * (5 s, cached) and may post one card: four times the registry's budget, still under OpenClaw's per-tool budget.
+ */
+export const CONNECTOR_FIND_REQUEST_TIMEOUT_MS = 20_000;
 
 /**
  * 07.24 (D-19): one `/reminders`, `/reminders/list` or `/reminders/cancel` call is one short transaction (a create or a
@@ -970,6 +991,53 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
     async fileSend(body: AgentChannelFileSend, signal?: AbortSignal): Promise<AgentChannelFileSendResponse> {
       const raw = await request("POST", "/files/send", body, signal, 1, FILE_SEND_REQUEST_TIMEOUT_MS);
       return AgentChannelFileSendResponse.parse(raw);
+    },
+    /**
+     * `ocw_profile_propose` (07.26 D-06, D-07): the turn's event, an optional agent name and the seven sections; the API
+     * takes the owner from the stored turn, decides (personal agents, owner turns, 5 a day, 4 KiB, no secrets), creates
+     * the `memory.profile` approval the owner decides and posts the profile card. One attempt (a second call would post
+     * a second card). Refusals are a 200 `{ok: false, code, sentence}` (a 4xx carrying that body rides on the error); an
+     * ended turn throws (404 `unknown_turn`). Never logs a section or the name.
+     */
+    async profilePropose(
+      body: AgentChannelProfilePropose,
+      signal?: AbortSignal,
+    ): Promise<AgentChannelProfileProposeResponse> {
+      const raw = await request("POST", "/profile/propose", body, signal, 1, PROFILE_REQUEST_TIMEOUT_MS);
+      return AgentChannelProfileProposeResponse.parse(raw);
+    },
+    /**
+     * `ocw_skill_read` (07.26 D-21, D-22): the turn's event, a listed skill's name and optionally one of its files; the
+     * API decides (the tool on the turn, listed skills only, 10 reads a turn) and answers the server-shipped text (at
+     * most 32 KiB, trusted). One attempt (the route counts each read). Refusals are a 200 `{ok: false, code,
+     * sentence}`; an ended turn throws (404 `unknown_turn`). Never logs the text.
+     */
+    async skillRead(
+      body: AgentChannelSkillRead,
+      signal?: AbortSignal,
+    ): Promise<AgentChannelSkillReadResponse> {
+      const raw = await request("POST", "/skills/read", body, signal, 1, SKILL_REQUEST_TIMEOUT_MS);
+      return AgentChannelSkillReadResponse.parse(raw);
+    },
+    /**
+     * `ocw_connector_find` (07.26 D-25, D-26): the turn's ids and the query; the API searches as the turn's asker (5 a
+     * turn, 50 a day per bot), may post one card and answers only trusted or pattern-checked fields per result (the
+     * mirror drops any other key). One attempt (the route counts each find and may post a card). Refusals are a 200
+     * `{ok: false, code, sentence}`; an ended turn throws (404 `unknown_turn`). Never logs the query or a result.
+     */
+    async connectorFind(
+      body: AgentChannelConnectorFind,
+      signal?: AbortSignal,
+    ): Promise<AgentChannelConnectorFindResponse> {
+      const raw = await request(
+        "POST",
+        "/connectors/find",
+        body,
+        signal,
+        1,
+        CONNECTOR_FIND_REQUEST_TIMEOUT_MS,
+      );
+      return AgentChannelConnectorFindResponse.parse(raw);
     },
     /**
      * `ocw_reminder_create|list|cancel` (07.24 D-18, D-19, D-31): the turn's ids and the reminder's own fields (a local

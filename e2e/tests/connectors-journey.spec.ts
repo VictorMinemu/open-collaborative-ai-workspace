@@ -328,12 +328,14 @@ test("a shared channel: withheld with an allow link, allowed for its readers, re
     await reply.scrollIntoViewIfNeeded();
     await bothThemes(page, `journey-share-${w}`);
 
-    // ---- the link opens the shared-use dialog (chat Markdown opens links in a new tab, ADR-0016): who reads results
-    // here, before Allow
+    // ---- the link opens the shared-use dialog: who reads results here, before Allow. 07.26 (D-48): a root-relative
+    // `/settings/…` link in chat Markdown is an in-app link opened in the same tab (it was a new tab, ADR-0016)
     expect(await allow.getAttribute("href")).toBe(
       `/settings/connections?share=${opsId}&connector=${serverId}`,
     );
-    const [settings] = await Promise.all([page.context().waitForEvent("page"), allow.click()]);
+    await expect(allow).not.toHaveAttribute("target", "_blank");
+    await allow.click();
+    const settings = page;
     await expect(settings).toHaveURL(/\/settings\/connections\?share=/);
     const dialog = settings.getByTestId("shared-use-dialog");
     await expect(dialog).toContainText(`Use your ${CONNECTOR} account in #${ops}?`);

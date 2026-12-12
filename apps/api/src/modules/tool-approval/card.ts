@@ -124,7 +124,8 @@ function sourceLabel(s: SourceInfo, exact: boolean): string {
     case "mcp":
       return exact ? `${s.name} · MCP server` : s.name;
     case "connector":
-      return exact ? `${s.name} · your account` : s.name;
+      if (!exact) return s.name;
+      return s.account === "bot" ? `${s.name} · this bot's fixed account` : `${s.name} · your account`;
     case "plugin":
       return exact ? `${s.name} · plugin` : s.name;
     case "http":

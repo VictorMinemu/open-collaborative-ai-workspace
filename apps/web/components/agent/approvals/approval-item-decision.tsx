@@ -8,7 +8,17 @@ import {
   type InboxItem,
 } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight, Ban, Check, CircleCheck, Hourglass, type LucideIcon, Play, X } from "lucide-react";
+import {
+  ArrowRight,
+  ArrowUpRight,
+  Ban,
+  Check,
+  CircleCheck,
+  Hourglass,
+  type LucideIcon,
+  Play,
+  X,
+} from "lucide-react";
 import Link from "next/link";
 import { type Ref, type RefObject, useId, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -92,6 +102,16 @@ export function decisionLabelsOf(kind: string): KindLabels | null {
 
 /** `/approvals/<id>`: the 07.5 review, which decides every kind (and forwards a memory proposal to its own page). */
 export const openHrefOf = (id: string) => `/approvals/${encodeURIComponent(id)}`;
+
+/**
+ * 07.26-32 (D-61, U-4, UI-SPEC § 2.5): where an item's Open goes. A profile is decided on its card, so Open is the card's
+ * message (the pointer's route, only when the server sent one, D-36); every other kind, and a profile without a pointer,
+ * opens the 07.5 review.
+ */
+export function itemOpenHref(item: InboxApprovalItem): string {
+  if (item.approval.kind === "memory.profile" && item.pointer) return item.pointer.route;
+  return openHrefOf(item.approval.id);
+}
 
 /** The confirmation of one outcome: the in-chat card's title, sentence and confirm button, and whether it takes a note. */
 export interface DialogCopy {
@@ -283,17 +303,36 @@ function decidedToast(
 
 const ACTION = "max-lg:h-11";
 
-/** Open → the 07.5 review: the only action of a kind that needs more than a yes or a no (D-03). */
-function OpenLink({ id }: { id: string }) {
+/** Open → the 07.5 review (or a profile's card): the only action of a kind that needs more than a yes or a no (D-03). */
+function OpenLink({ href }: { href: string }) {
   return (
     <Link
-      href={openHrefOf(id)}
+      href={href}
       data-testid="approval-item-open"
       className={cn(buttonVariants({ variant: "outline", size: "sm" }), ACTION, "ml-auto max-md:w-full")}
     >
       <ArrowUpRight />
       Open
     </Link>
+  );
+}
+
+/**
+ * 07.26-32 (D-61, U-14, UI-SPEC § 7.5): Review → the connector proposal's review sheet, opened in place over Approvals
+ * by the page. Approving needs a test there, so a proposal is never decided inline.
+ */
+function ReviewButton({ onReview }: { onReview: () => void }) {
+  return (
+    <Button
+      size="sm"
+      variant="outline"
+      className={cn(ACTION, "ml-auto max-md:w-full")}
+      data-testid="approval-item-review"
+      onClick={onReview}
+    >
+      Review
+      <ArrowRight />
+    </Button>
   );
 }
 
@@ -633,14 +672,21 @@ export function ApprovalItemDecision({
   desktop = true,
   onOutcome,
   onActive,
+  onReview,
 }: {
   item: InboxApprovalItem;
   desktop?: boolean;
   onOutcome: (result: ItemDecisionResult) => void;
   onActive?: (active: boolean) => void;
+  /** 07.26-32: opens a `connector.add` item's review sheet in place; without it the item only opens (fail closed). */
+  onReview?: ((item: InboxApprovalItem) => void) | undefined;
 }) {
+  // 07.26-32 (D-61, C2): a profile is decided on its card, a connector proposal in its review sheet; never inline.
+  if (item.approval.kind === "connector.add" && onReview) {
+    return <ReviewButton onReview={() => onReview(item)} />;
+  }
   const labels = decisionLabelsOf(item.approval.kind);
-  if (item.decision === "open" || !labels) return <OpenLink id={item.approval.id} />;
+  if (item.decision === "open" || !labels) return <OpenLink href={itemOpenHref(item)} />;
   const props = { item, labels, desktop, onOutcome, onActive };
   if (item.approval.kind === "work_zone.start") return <WorkZoneDecision {...props} />;
   return <InlineDecision {...props} block={null} />;

@@ -8,9 +8,10 @@ import {
   MEMORY_ROOT_FILE,
   type MemoryFile,
   type MemoryItem,
+  PROFILE_FILE_NAME,
   type TurnMemoryFile,
 } from "@ocw/contracts";
-import { agentTurns, type Tx, withSavepoint } from "@ocw/db";
+import { agentTurns, memoryFiles, type Tx, withSavepoint } from "@ocw/db";
 import { and, eq, isNull, lt, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
@@ -184,12 +185,34 @@ function forTurn(scopeKind: "personal" | "agent", scopeId: string, file: MemoryF
   return { scopeKind, scopeId, path: file.path, version: file.version, content, truncated };
 }
 
-async function readRoot(tx: Tx, memory: MemoryService, actor: MemoryActor, scopeId: string) {
+async function readRoot(tx: Tx, memory: MemoryService, actor: MemoryActor, scopeId: string, path = ROOT) {
   try {
-    return await memory.readFile(tx, actor, { scopeId, path: ROOT });
+    return await memory.readFile(tx, actor, { scopeId, path });
   } catch (err) {
     if (err instanceof HttpError && err.statusCode === 404) return null;
     throw err;
+  }
+}
+
+/**
+ * Whether a file holds content from outside the workspace (07.26 D-17, D-49: an assistant import), so a turn never
+ * carries it. Read from the row itself under the human's lens (the file DTO carries the flag only from 07.26-24 on);
+ * a row the lens cannot see counts as flagged (fail closed).
+ */
+async function outsideContent(tx: Tx, humanUserId: string, file: MemoryFile): Promise<boolean> {
+  if (file.outsideContent === true) return true;
+  const res = await tx.execute(sql`select current_setting('app.user_id', true) as uid`);
+  const previous = ((res.rows[0] as { uid: string | null } | undefined)?.uid ?? "") as string;
+  if (previous !== humanUserId) await tx.execute(sql`select set_config('app.user_id', ${humanUserId}, true)`);
+  try {
+    const [row] = await tx
+      .select({ flagged: memoryFiles.outsideContent })
+      .from(memoryFiles)
+      .where(eq(memoryFiles.id, file.id))
+      .limit(1);
+    return row?.flagged !== false;
+  } finally {
+    if (previous !== humanUserId) await tx.execute(sql`select set_config('app.user_id', ${previous}, true)`);
   }
 }
 
@@ -200,6 +223,11 @@ async function readRoot(tx: Tx, memory: MemoryService, actor: MemoryActor, scope
  * - the bot's own notebook `MEMORY.md` when it exists and every reader of the conversation may read it (the audience
  *   rule); a personal bot's notebook only in its owner's one-person DM.
  * Callers never pass an AI chat (ADR-0019: no memory once shared). Each file is cut to 8 KiB with `truncated`.
+ *
+ * 07.26 (D-08, D-49, D-53): in the one-person DM, the person's confirmed profile (`PROFILE.md` at the root of the same
+ * private scope, `role: "profile"`) comes first, before the private `MEMORY.md`; so at most three files, in the order
+ * profile, private `MEMORY.md`, notebook. A file holding outside content (an import, D-49) is never carried, and a
+ * skipped `MEMORY.md` gives no `memory` items either.
  */
 export async function loadTurnMemory(
   tx: Tx,
@@ -216,14 +244,14 @@ export async function loadTurnMemory(
   const items: MemoryItem[] = [];
   const files: TurnMemoryFile[] = [];
   const only = { userIds: [human], unbounded: false };
-  const decide = async (scope: ToolScope, audience: MemoryAudience) =>
+  const decide = async (scope: ToolScope, audience: MemoryAudience, path = ROOT) =>
     (
       await memory.decideAgentRead(tx, {
         agentId: p.agentId,
         onBehalfOfUserId: human,
         audience,
         scope,
-        path: ROOT,
+        path,
       })
     ).allowed;
 
@@ -235,8 +263,14 @@ export async function loadTurnMemory(
     });
     if (ref && (await decide(ref, only))) {
       const scopeId = await memory.ensureToolScope(tx, human, ref);
+      if (await decide(ref, only, PROFILE_FILE_NAME)) {
+        const profile = await readRoot(tx, memory, actor, scopeId, PROFILE_FILE_NAME);
+        if (profile && !(await outsideContent(tx, human, profile))) {
+          files.push({ ...forTurn("personal", scopeId, profile), role: "profile" });
+        }
+      }
       const file = await readRoot(tx, memory, actor, scopeId);
-      if (file) {
+      if (file && !(await outsideContent(tx, human, file))) {
         files.push(forTurn("personal", scopeId, file));
         items.push(
           ...bulletsOf(file.id, file.content)
@@ -257,10 +291,10 @@ export async function loadTurnMemory(
     const audience = p.oneHumanDm ? only : await p.audience();
     if (await decide(notebook, audience)) {
       const file = await readRoot(tx, memory, actor, notebook.id);
-      if (file) files.push(forTurn("agent", notebook.id, file));
+      if (file && !(await outsideContent(tx, human, file))) files.push(forTurn("agent", notebook.id, file));
     }
   }
-  return { items, files };
+  return { items, files: files.slice(0, 3) };
 }
 
 // ---------------------------------------------------------------- ocw_memory_save

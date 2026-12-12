@@ -12,6 +12,7 @@ import {
   type MemoryRevisionMeta,
   type MemoryRevisionOp,
   memoryPathKey,
+  PROFILE_FILE_NAME,
   parseMemoryFolder,
   parseMemoryPath,
 } from "@ocw/contracts";
@@ -71,11 +72,23 @@ export interface FilesDeps {
 }
 
 export type WriteFileOp =
-  | { op: "create"; scopeId: string; path: string; content: string }
+  | {
+      op: "create";
+      scopeId: string;
+      path: string;
+      content: string;
+      /**
+       * 07.26 (D-17, D-57): the content came from outside the workspace (an assistant import); stored on the file and on
+       * every revision. Sticky: no other op sets or clears it, except a restore (file OR revision) and `review`.
+       */
+      outsideContent?: true;
+    }
   | { op: "update"; fileId: string; content: string; expectedVersion: number }
   | { op: "rename"; fileId: string; path: string; expectedVersion: number }
   | { op: "delete"; fileId: string; expectedVersion: number }
-  | { op: "restore"; fileId: string; version: number; expectedVersion: number };
+  | { op: "restore"; fileId: string; version: number; expectedVersion: number }
+  /** 07.26 (D-17, D-57): the person's Mark as reviewed clears the outside-content flag (users only, audited). */
+  | { op: "review"; fileId: string };
 
 // ---------------------------------------------------------------- domain errors (contracts MemoryErrorCode)
 
@@ -92,6 +105,22 @@ const scopeFull = () =>
     "memory_scope_full",
   );
 const tooLarge = () => new HttpError(413, "memory_file_too_large", "The file would be over 256 KB");
+/** 07.26 (D-07): the code the profile card shares (`PROFILE_REFUSAL_CODES`), with the size the text has. */
+const profileTooLarge = (bytes: number) =>
+  new HttpError(422, "profile_too_large", "The profile is over 4 KB", {
+    bytes,
+    limit: MEMORY_LIMITS.profileBytes,
+  });
+/** 07.26 (D-56): only the person writes their profile outside the card. */
+const profileCardOnly = () =>
+  conflict("Only the person writes their profile, through the profile card", "profile_card_only");
+/** 07.26 (D-49): outside content never lands in a file the turn loader injects. */
+const outsideContentRoot = () =>
+  new HttpError(
+    422,
+    "outside_content_root",
+    `Imported content can't become ${MEMORY_ROOT_FILE} or ${PROFILE_FILE_NAME}. Mark it as reviewed first.`,
+  );
 
 export function parsePathOrThrow(input: string): string {
   const r = parseMemoryPath(input);
@@ -108,6 +137,17 @@ function parseFolderOrThrow(input: string): string {
 const ROOT_KEY = memoryPathKey(MEMORY_ROOT_FILE);
 /** The scope's root file (`MEMORY.md` at the root, any casing); `sub/MEMORY.md` is an ordinary file. */
 export const isRootPath = (path: string) => memoryPathKey(path) === ROOT_KEY;
+
+const PROFILE_KEY = memoryPathKey(PROFILE_FILE_NAME);
+/** 07.26 (D-07): the profile (`PROFILE.md` at the scope root, any casing); `sub/PROFILE.md` is an ordinary file. */
+export function isProfileRootPath(path: string): boolean {
+  return memoryPathKey(path) === PROFILE_KEY;
+}
+
+/** 07.26 (D-49): the files a turn loader may inject (the two root files), which never hold outside content. */
+export function isFlagRootPath(path: string): boolean {
+  return isRootPath(path) || isProfileRootPath(path);
+}
 
 const byteLength = (s: string) => Buffer.byteLength(s, "utf8");
 
@@ -135,6 +175,28 @@ export function assertNoSecret(content: string, lines?: readonly number[]): void
       },
     );
   }
+}
+
+/**
+ * 07.26 (D-07, D-54, D-56): the rule for the root `PROFILE.md` of a personal scope, whoever writes it: at most
+ * `MEMORY_LIMITS.profileBytes` (422 `profile_too_large`) and no secret anywhere in the text (422 `secret_detected`),
+ * then only the person (actor `user`; 409 `profile_card_only` otherwise). Size and secrets first, so every actor gets
+ * the same refusal for the same text. Any other file, and a shared scope's `PROFILE.md`, is not checked here.
+ */
+export function assertProfileWrite(
+  target: { personal: boolean; path: string; actorKind: MemoryActor["kind"] },
+  content: string,
+): void {
+  if (!target.personal || !isProfileRootPath(target.path)) return;
+  const bytes = byteLength(content);
+  if (bytes > MEMORY_LIMITS.profileBytes) throw profileTooLarge(bytes);
+  assertNoSecret(content);
+  if (target.actorKind !== "user") throw profileCardOnly();
+}
+
+/** 07.26 (D-49): a flagged file never is (nor becomes) a root file: 422 `outside_content_root`. */
+export function assertNotFlaggedRoot(path: string, flagged: boolean): void {
+  if (flagged && isFlagRootPath(path)) throw outsideContentRoot();
 }
 
 // ---------------------------------------------------------------- line changes (`diff`)
@@ -328,6 +390,8 @@ function toMeta(f: FileRow, who: (w: Who) => MemoryActorDto): MemoryFileMeta {
     bytes: f.bytes,
     updatedAt: iso(f.updatedAt),
     updatedBy: who(fileWho(f)),
+    // 07.26 (D-17): every DTO says it, true or false.
+    outsideContent: f.outsideContent,
   };
 }
 
@@ -513,6 +577,8 @@ export function createFileOps(d: FilesDeps) {
   ): Promise<void> {
     await guarded(() =>
       tx.insert(memoryFileRevisions).values({
+        // 07.26 (D-17): each revision keeps the file's outside-content flag as of that version.
+        outsideContent: f.outsideContent,
         organizationId: f.organizationId,
         fileId: f.id,
         scopeId: f.scopeId,
@@ -530,6 +596,22 @@ export function createFileOps(d: FilesDeps) {
     );
   }
 
+  /**
+   * 07.26 (D-49, D-54): what a file may be after a write, checked on its final path, content and flag (create and every
+   * change but a delete): the profile rule, then no outside content in a root file.
+   */
+  function assertFinalState(
+    actor: MemoryActor,
+    scope: LoadedScope,
+    f: { path: string; content: string; outsideContent: boolean },
+  ): void {
+    assertProfileWrite(
+      { personal: scope.row.kind === "personal", path: f.path, actorKind: actor.kind },
+      f.content,
+    );
+    assertNotFlaggedRoot(f.path, f.outsideContent);
+  }
+
   /** A new file (checks done by the caller: decisions; here: size, secrets, uniqueness, the scope's file limit). */
   async function createFile(
     tx: Tx,
@@ -537,9 +619,11 @@ export function createFileOps(d: FilesDeps) {
     scope: LoadedScope,
     path: string,
     content: string,
+    opts: { outsideContent?: true } = {},
   ): Promise<FileRow> {
     const bytes = assertSize(content);
     assertNoSecret(content);
+    assertFinalState(actor, scope, { path, content, outsideContent: opts.outsideContent === true });
     await lock(tx, `memory:scope:${scope.row.id}`);
     if (await findByPath(tx, scope.row.id, path)) throw pathExists();
     if ((await liveFileCount(tx, scope.row.id)) >= MEMORY_LIMITS.filesPerScope) throw scopeFull();
@@ -554,6 +638,7 @@ export function createFileOps(d: FilesDeps) {
           content,
           version: 1,
           bytes,
+          outsideContent: opts.outsideContent === true,
           updatedByKind: a.kind,
           updatedById: a.id,
           onBehalfOfUserId: a.onBehalfOf,
@@ -568,7 +653,8 @@ export function createFileOps(d: FilesDeps) {
 
   /**
    * The conditional update every change goes through (T-07.2-08-03): `WHERE version = expected AND deleted_at IS NULL`;
-   * a lost race is a 409 with the version that won.
+   * a lost race is a 409 with the version that won. The outside-content flag is never touched here except by a restore
+   * (`next.outsideContent`, file OR revision): sticky by construction (07.26 D-57).
    */
   async function changeFile(
     tx: Tx,
@@ -576,14 +662,21 @@ export function createFileOps(d: FilesDeps) {
     scope: LoadedScope,
     file: FileRow,
     expectedVersion: number,
-    next: { content?: string; path?: string; deleted?: boolean },
+    next: { content?: string; path?: string; deleted?: boolean; outsideContent?: boolean },
     op: MemoryRevisionOp,
     action: string,
     changes: { added: number; removed: number },
   ): Promise<FileRow> {
     if (file.version !== expectedVersion) throw versionConflict(file.version);
-    const a = authorship(actor);
     const content = next.content ?? file.content;
+    if (!next.deleted) {
+      assertFinalState(actor, scope, {
+        path: next.path ?? file.path,
+        content,
+        outsideContent: next.outsideContent ?? file.outsideContent,
+      });
+    }
+    const a = authorship(actor);
     const [updated] = await guarded(() =>
       tx
         .update(memoryFiles)
@@ -593,6 +686,7 @@ export function createFileOps(d: FilesDeps) {
           bytes: byteLength(content),
           version: sql`${memoryFiles.version} + 1`,
           ...(next.deleted ? { deletedAt: sql`now()` } : {}),
+          ...(next.outsideContent === undefined ? {} : { outsideContent: next.outsideContent }),
           updatedByKind: a.kind,
           updatedById: a.id,
           onBehalfOfUserId: a.onBehalfOf,
@@ -628,9 +722,12 @@ export function createFileOps(d: FilesDeps) {
         const scope = await loadScope(tx, op.scopeId);
         await requireRead(tx, actor, scope);
         await requireWrite(tx, actor, scope, path);
-        const file = await createFile(tx, actor, scope, path, op.content);
+        const file = await createFile(tx, actor, scope, path, op.content, {
+          ...(op.outsideContent === true ? { outsideContent: true as const } : {}),
+        });
         return toFile(tx, actor, scope, file);
       }
+      if (op.op === "review") return markReviewed(tx, actor, op.fileId);
 
       const { file, scope } = await readable(tx, actor, op.fileId);
       await requireWrite(tx, actor, scope, file.path);
@@ -657,6 +754,12 @@ export function createFileOps(d: FilesDeps) {
           if (isRootPath(file.path)) throw rootFile();
           await requireWrite(tx, actor, scope, path);
           if (file.version !== op.expectedVersion) throw versionConflict(file.version);
+          // Before the name clash: onto an existing root file the refusal is still the one that applies (D-49, D-56).
+          assertFinalState(actor, scope, {
+            path,
+            content: file.content,
+            outsideContent: file.outsideContent,
+          });
           await lock(tx, `memory:scope:${scope.row.id}`);
           if (await findByPath(tx, scope.row.id, path, file.id)) throw pathExists();
           const updated = await changeFile(
@@ -705,7 +808,8 @@ export function createFileOps(d: FilesDeps) {
             scope,
             file,
             op.expectedVersion,
-            { content: rev.content },
+            // 07.26 (D-57): a flagged revision brings the flag back; an unflagged one never clears it.
+            { content: rev.content, outsideContent: file.outsideContent || rev.outsideContent },
             "restore",
             "memory.file_restored",
             changes,
@@ -714,6 +818,43 @@ export function createFileOps(d: FilesDeps) {
         }
       }
     });
+  }
+
+  /**
+   * 07.26 (D-17, D-57; UI-SPEC R11): the person's Mark as reviewed. Only a user who may read and write the file clears
+   * its outside-content flag (anyone else who cannot read it: 404; an agent or system actor: 403). No version bump (the
+   * content did not change; revisions keep their history). Audited (`{scopeId, fileId}`, the person as actor) and
+   * announced once per real change; a file already unflagged answers as it is.
+   */
+  async function markReviewed(tx: Tx, actor: MemoryActor, fileId: string): Promise<MemoryFile> {
+    const { file, scope } = await readable(tx, actor, fileId);
+    await requireWrite(tx, actor, scope, file.path);
+    if (actor.kind !== "user") throw forbidden("Only the person marks imported content as reviewed");
+    if (!file.outsideContent) return toFile(tx, actor, scope, file);
+    const [updated] = await guarded(() =>
+      tx
+        .update(memoryFiles)
+        .set({ outsideContent: false })
+        .where(
+          and(
+            eq(memoryFiles.id, file.id),
+            isNull(memoryFiles.deletedAt),
+            eq(memoryFiles.outsideContent, true),
+          ),
+        )
+        .returning(),
+    );
+    // A concurrent review won: answer the file as it is now.
+    if (!updated) return toFile(tx, actor, scope, await loadLiveFile(tx, file.id));
+    await core.audit.record(tx, {
+      action: "memory.file_reviewed",
+      resourceType: "memory_file",
+      resourceId: updated.id,
+      ...auditActor(actor),
+      metadata: { scopeId: scope.row.id, fileId: updated.id },
+    });
+    await announceChange(tx, scope, updated);
+    return toFile(tx, actor, scope, updated);
   }
 
   /**

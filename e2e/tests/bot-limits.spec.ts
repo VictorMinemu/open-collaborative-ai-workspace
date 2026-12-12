@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, type Page, test } from "@playwright/test";
+import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
 import { apiAs, ensureMember, openAs, SAM } from "../support/actors";
 import { openPersonalAgentChat } from "../support/bot-tools";
 import { FakeCellPlugin } from "../support/fake-cell-plugin";
@@ -33,6 +33,16 @@ async function bothThemes(page: Page, name: string) {
   await page.emulateMedia({ colorScheme: "light" });
 }
 
+/**
+ * 07.26 (D-01, D-44): a new personal agent starts its onboarding interview (an anchor card and a first turn about 5 s
+ * after creation). The interview is not this spec's subject, so the owner skips it right away: the start job then finds
+ * no running row and posts nothing, and the daily counter sees only this spec's own replies.
+ */
+async function skipInterview(api: APIRequestContext, agentId: string): Promise<void> {
+  const res = await api.post(`/api/v1/agents/${agentId}/onboarding`, { data: { action: "skip" } });
+  expect(res.ok(), `skip the interview of ${agentId}: ${res.status()}`).toBe(true);
+}
+
 test.describe.configure({ mode: "serial" });
 
 test("daily limit: two replies, then the bot posts the limit notice and the cell gets nothing", async ({
@@ -60,6 +70,7 @@ test("daily limit: two replies, then the bot posts the limit notice and the cell
   };
   const botId = created.agent.id;
   const dmId = created.dmId;
+  await skipInterview(samApi, botId);
   const patched = await samApi.patch(`/api/v1/agents/${botId}/capabilities`, { data: { dailyLimit: 2 } });
   expect(patched.ok()).toBe(true);
 

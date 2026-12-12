@@ -8,6 +8,7 @@ import { registerBoardTool } from "./board-tool.js";
 import { registerBrowserTools } from "./browser-tools.js";
 import { registerCardTool } from "./card-tool.js";
 import { registerChatOpenTool } from "./chat-open-tool.js";
+import { registerConnectorFindTool } from "./connector-find-tool.js";
 import { registerConnectorTools } from "./connector-tools.js";
 import { registerConsultTool } from "./consult-tool.js";
 import { registerConversationOpenTool } from "./conversation-open-tool.js";
@@ -16,9 +17,11 @@ import { registerHrTools } from "./hr-tools.js";
 import { registerMemoryFileTools } from "./memory-files-tool.js";
 import { registerMemoryTool } from "./memory-tool.js";
 import { registerNoticeTool } from "./notice-tool.js";
+import { registerProfileTool } from "./profile-tool.js";
 import { registerRecordTool } from "./record-tool.js";
 import { registerReminderTools } from "./reminder-tools.js";
 import { registerSandboxTools } from "./sandbox-tools.js";
+import { registerSkillTool } from "./skill-tool.js";
 import { registerTaskTools } from "./task-tools.js";
 import { sharedToolGuardClient, type ToolGuard, toolGuard } from "./tool-guard.js";
 import { registerWorkSessionTools } from "./work-session-tools.js";
@@ -37,6 +40,8 @@ import { registerWorkZoneTools } from "./work-zone-tools.js";
  * the 07.23 personal bot's chat-open tool `ocw_chat_open` (chat-open-tool.ts), the 07.24 question tool `ocw_ask`
  * (ask-tool.ts), personal bot's notice tool `ocw_notice` (notice-tool.ts) and reminder tools
  * `ocw_reminder_create|list|cancel` (reminder-tools.ts), the 07.25 file tool `ocw_file_send` (file-send-tool.ts),
+ * the 07.26 bootstrap tools `ocw_profile_propose` (profile-tool.ts), `ocw_skill_read` (skill-tool.ts) and
+ * `ocw_connector_find` (connector-find-tool.ts),
  * the 07.17.1.1.2 long-task tools `ocw_task_start|continue|finish` (task-tools.ts), the HR agent's fourteen
  * `ocw_hr_*` tools (07.19-07.21, `HR_TOOL_NAMES`, hr-tools.ts), and the restart-loop breaker guard on
  * `gateway_start` (autostart-guard.ts; fired from the boot registry, which is "full"). OpenClaw resolves plugin tools
@@ -71,6 +76,11 @@ export function registerFull(
   registerNoticeTool(api, { guard, client });
   // 07.25 (D-06, D-46): any bot attaches a text file it wrote to its reply. The API decides.
   registerFileSendTool(api, { guard, client });
+  // 07.26 (D-06, D-22, D-25, D-36): personal agents propose their owner's profile card; any bot reads OCW's listed skills
+  // and searches for a connector the person names. Thin callers: the API decides each call.
+  registerProfileTool(api, { guard, client });
+  registerSkillTool(api, { guard, client });
+  registerConnectorFindTool(api, { guard, client });
   // 07.24 (D-19): personal bots set, list and cancel their owner's reminders and scheduled tasks. The API decides.
   registerReminderTools(api, { guard, client });
   registerTaskTools(api, { guard, client });

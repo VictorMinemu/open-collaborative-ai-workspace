@@ -4,6 +4,7 @@ import {
   buildMemoryTree,
   fileNodeId,
   folderNodeId,
+  importedBadgeOf,
   type MemoryNode,
   memoryAncestorIds,
   memoryHref,
@@ -232,5 +233,15 @@ describe("pathMarks", () => {
   it("ignores one-character words and leaves an unmatched path unmarked", () => {
     expect(pathMarks("a.md", "a")).toEqual([{ text: "a.md", mark: false }]);
     expect(pathMarks("notes.md", "budget")).toEqual([{ text: "notes.md", mark: false }]);
+  });
+});
+
+describe("importedBadgeOf (07.26 D-17; UI-SPEC § 5.1)", () => {
+  it("a flagged file is Imported in the warning tone; an unflagged file or none has no badge", () => {
+    const f = file(id(1), "imported/chatgpt/2026-12-10/memory.md");
+    expect(importedBadgeOf({ ...f, outsideContent: true })).toEqual({ text: "Imported", tone: "warning" });
+    expect(importedBadgeOf({ ...f, outsideContent: false })).toBeNull();
+    expect(importedBadgeOf(f)).toBeNull();
+    expect(importedBadgeOf(undefined)).toBeNull();
   });
 });

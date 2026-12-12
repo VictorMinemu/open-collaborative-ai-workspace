@@ -25,6 +25,7 @@ import { conflict, HttpError, notFound } from "../../lib/errors";
 import { createConversationAccess } from "../chat";
 import { getMcpServer, mcpReadOptions, setOAuthStatus } from "../mcp";
 import type { PermissionService } from "../organization";
+import { botSignInFailed, completeBotSignIn } from "./bot-accounts";
 import { clientMetadataDocument } from "./client-metadata";
 import {
   accessTokenFor,
@@ -43,6 +44,7 @@ import {
   credentialError,
   FlowRecord,
   flowAuth,
+  HEADER_VALUE_RE,
   STATE_RE,
   settingsUrl,
   startOAuthFlow,
@@ -117,9 +119,6 @@ async function serverIn(tx: Tx, id: string, mode?: ServerRow["authMode"], lock =
   return server;
 }
 
-/** Header values carry visible ASCII / Latin-1 and tab only: a key with CR, LF or NUL could smuggle a header. */
-const HEADER_VALUE_RE = /^[\t\x20-\x7e\x80-\xff]+$/u;
-
 /**
  * Member connector routes (Phase 07.4, D-01 … D-03, D-07 item 4; CONN-01, CONN-02). Each member reads and changes only
  * their own connection: every route keys on the session user, the connector is resolved inside the caller's tenant
@@ -187,10 +186,10 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
     },
   );
 
-  // The authorization server sends the browser here (D-02): a member's own sign-in, or an admin's sign-in for the
-  // organization (07.14, `FlowRecord.principal`). Public: the session is checked by hand against the flow, which is
-  // consumed FIRST so a mismatch or a replay can never be retried (T-07.4-10-01/02, T-07.14-07-01). An unknown or used
-  // state names no flow, so it goes back to the member page.
+  // The authorization server sends the browser here (D-02): a member's own sign-in, an admin's sign-in for the
+  // organization (07.14, `FlowRecord.principal`), or a bot's fixed account (07.26). Public: the session is checked by
+  // hand against the flow, which is consumed FIRST so a mismatch or a replay can never be retried (T-07.4-10-01/02,
+  // T-07.14-07-01). An unknown or used state names no flow, so it goes back to the member page.
   app.get(
     "/connectors/oauth/callback",
     { config: { authz: "public" }, logLevel: "info", schema: { tags, hide: true } },
@@ -227,9 +226,13 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
           .catch(() => {});
         return fail(code, f.serverId);
       };
-      // The checks both principals share fail on the flow's own page.
+      // The checks every principal shares fail on the flow's own page (a bot's on the bot's, 07.26).
       const sharedFailed = (code: "session_mismatch" | "issuer_mismatch") =>
-        f.principal === "organization" ? orgSignInFailed(core, req, reply, f, code) : failed(code);
+        f.principal === "organization"
+          ? orgSignInFailed(core, req, reply, f, code)
+          : f.principal === "bot"
+            ? botSignInFailed(core, req, reply, f, code)
+            : failed(code);
 
       // Account binding (T-07.4-10-01): only the user who started the flow, in the same organization, completes it.
       const session = await core.identity.authenticate(req.headers).catch(() => null);
@@ -244,6 +247,7 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
         return sharedFailed("issuer_mismatch");
       }
       if (f.principal === "organization") return completeOrgSignIn(core, perms, req, reply, f, session, q);
+      if (f.principal === "bot") return completeBotSignIn(core, perms, req, reply, f, session, q);
       if (q.error) return failed(q.error === "access_denied" ? "access_denied" : "token_exchange_failed");
       if (!q.code) return failed("token_exchange_failed");
 

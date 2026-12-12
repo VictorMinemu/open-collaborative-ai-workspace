@@ -14,6 +14,7 @@ import { type AuthContext, authOf, type Core } from "../../core";
 import { badRequest, conflict } from "../../lib/errors";
 import { dmKey, ensureDm, unreadAgentChatCounts } from "../chat";
 import { createPermissionService, type PermissionService } from "../organization";
+import { beginOnboarding } from "./onboarding";
 import { nextFreeUsername, slugifyUsername } from "./providers";
 import { botModels, notifyCell, publishAgent, toAgentDto } from "./service";
 
@@ -146,6 +147,17 @@ export async function createPersonalBot(
       userId: auth.userId,
     },
   );
+
+  // 07.26 (D-01, D-44): the new agent's interview with its owner starts here, in this transaction: its row and one
+  // ids-only start job (a failure rolls the whole create back). No message is posted now; the job anchors the first
+  // turn once the cell reports the agent ready.
+  await beginOnboarding(tx, core, {
+    agentId: row.id,
+    ownerUserId: auth.userId,
+    conversationId: conv.id,
+    locale: null,
+    trigger: "created",
+  });
 
   const agent = toAgentDto(row);
   await core.audit.record(tx, {

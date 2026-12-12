@@ -1,15 +1,23 @@
-import type { Attachment, SavedFile } from "@ocw/contracts";
+import { type Attachment, MemoryFile, type SavedFile } from "@ocw/contracts";
+import { QueryClient } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiRequestError } from "./api";
+import { ApiRequestError, api } from "./api";
 import {
   createFileActionRunner,
   type FileActionRunnerDeps,
   type FileOps,
   goToMessagePath,
+  markMemoryFileReviewed,
 } from "./file-action-runner";
 import type { FileHostContext, FileItem } from "./file-actions";
 import { filesPath } from "./file-refs";
 import { closeFileViewer, requestFileViewer, useFileViewerRequestStore } from "./file-viewer-request";
+import { memoryKeys } from "./memory-queries";
+
+vi.mock("./api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./api")>();
+  return { ...actual, api: { ...actual.api, post: vi.fn() } };
+});
 
 /**
  * 07.25-22 Task 2 (D-22, D-24, D-32, D-41, D-44; UI-SPEC § 10.2, § 11.4-11.9, § 12): the runner performs every menu
@@ -137,6 +145,7 @@ function fakes(item: FileItem, hostCtx: FileHostContext = ctx(), over: Partial<F
     memoryFile: vi.fn(async () => ({ id: FILE_ID, version: 4 })),
     renameMemory: vi.fn(async () => {}),
     deleteMemory: vi.fn(async () => {}),
+    markMemoryReviewed: vi.fn(async () => {}),
     ensurePersonalScope: vi.fn(async () => ({ id: SCOPE })),
     createMemoryFile: vi.fn(async () => {}),
     readText: vi.fn(async () => "# Notes"),
@@ -518,6 +527,76 @@ describe("Rename, Move, Delete per root (UI-SPEC § 11.4-11.6, § 11.9)", () => 
     expect(mem.runner.validateName("b.md")).toBe("A file with this name already exists.");
     expect(mem.runner.validateName("c.txt")).not.toBeNull();
     expect(mem.runner.validateName("c.md")).toBeNull();
+  });
+});
+
+describe("Mark as reviewed (07.26 D-17, U-11; UI-SPEC § 5.2)", () => {
+  const flagged = (over: Partial<FileItem> = {}) => memory({ outsideContent: true, ...over });
+
+  it("Mark as reviewed opens the confirm dialog and posts /memory/files/:id/reviewed", async () => {
+    const f = fakes(flagged());
+    f.runner.run("review");
+    expect(f.deps.openDialog).toHaveBeenCalledWith("review");
+    expect(f.ops.memoryFile).not.toHaveBeenCalled();
+    expect(f.ops.markMemoryReviewed).not.toHaveBeenCalled();
+
+    await f.runner.markReviewed();
+    expect(f.ops.memoryFile).toHaveBeenCalledWith(SCOPE, "notes/a.md");
+    expect(f.ops.markMemoryReviewed).toHaveBeenCalledWith(FILE_ID);
+    expect(f.toasts).toEqual([{ kind: "success", message: "Marked as reviewed" }]);
+  });
+
+  it("a 404 says the file isn't available; any other failure, Couldn't mark it as reviewed.; offline, offline", async () => {
+    const gone = fakes(flagged());
+    gone.ops.markMemoryReviewed.mockRejectedValueOnce(new ApiRequestError(404, "not_found", "gone"));
+    await expect(gone.runner.markReviewed()).rejects.toThrow("This file isn't available anymore.");
+    const lookup = fakes(flagged());
+    lookup.ops.memoryFile.mockRejectedValueOnce(new ApiRequestError(404, "not_found", "gone"));
+    await expect(lookup.runner.markReviewed()).rejects.toThrow("This file isn't available anymore.");
+    expect(lookup.ops.markMemoryReviewed).not.toHaveBeenCalled();
+
+    for (const err of [
+      new ApiRequestError(500, "boom", "x"),
+      new ApiRequestError(403, "forbidden", "x"),
+      new Error("x"),
+    ]) {
+      const f = fakes(flagged());
+      f.ops.markMemoryReviewed.mockRejectedValueOnce(err);
+      await expect(f.runner.markReviewed()).rejects.toThrow("Couldn't mark it as reviewed. Try again.");
+      expect(f.toasts).toEqual([]);
+    }
+
+    const off = fakes(flagged());
+    off.ops.markMemoryReviewed.mockRejectedValueOnce(new ApiRequestError(0, "network_error", "x"));
+    await expect(off.runner.markReviewed()).rejects.toThrow(
+      "You're offline. Try again when you're back online.",
+    );
+  });
+
+  it("the hook's op posts /api/v1/memory/files/<id>/reviewed and invalidates the scope's files and the file", async () => {
+    const answer = {
+      id: FILE_ID,
+      scopeId: SCOPE,
+      path: "notes/a.md",
+      version: 4,
+      bytes: 12,
+      updatedAt: "2026-12-11T10:00:00.000Z",
+      updatedBy: { kind: "user" as const, id: NOVA, displayName: "Ana", onBehalfOf: null },
+      outsideContent: false,
+      content: "# A\n",
+      viewerCan: ["read" as const, "write" as const],
+    };
+    vi.mocked(api.post).mockResolvedValueOnce(answer);
+    const qc = new QueryClient();
+    const invalidate = vi.spyOn(qc, "invalidateQueries");
+    await expect(markMemoryFileReviewed(qc, FILE_ID)).resolves.toEqual(answer);
+    expect(api.post).toHaveBeenCalledWith(
+      `/api/v1/memory/files/${FILE_ID}/reviewed`,
+      expect.objectContaining({ schema: MemoryFile }),
+    );
+    const keys = invalidate.mock.calls.map((c) => c[0]?.queryKey);
+    expect(keys).toContainEqual(memoryKeys.files(SCOPE));
+    expect(keys).toContainEqual(memoryKeys.file(SCOPE, "notes/a.md"));
   });
 });
 

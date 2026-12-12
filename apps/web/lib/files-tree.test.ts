@@ -215,6 +215,46 @@ describe("buildFilesTree roots", () => {
   });
 });
 
+describe("buildFilesTree imported memory files (07.26 D-17; UI-SPEC § 5.1)", () => {
+  const flagged = (): FilesTreeInput =>
+    input({
+      memory: {
+        status: "ready",
+        scopes: [PERSONAL],
+        files: {
+          [PERSONAL.id]: [
+            { ...memFile(PERSONAL.id, "imported/notes.md"), outsideContent: true },
+            memFile(PERSONAL.id, "imported/plan.md"),
+          ],
+        },
+      },
+    });
+
+  it("a flagged memory file has the Imported badge and ', imported' in its accessible name; its sibling none", () => {
+    const model = buildFilesTree(flagged());
+    const notes = node(model, `memory:${PERSONAL.id}/imported/notes.md`);
+    expect(notes.badge).toEqual({ text: "Imported", tone: "warning", testId: "file-imported" });
+    expect(notes.label).toBe("notes.md");
+    expect(notes.accessibleName).toBe("notes.md, imported");
+    const plan = node(model, `memory:${PERSONAL.id}/imported/plan.md`);
+    expect(plan.badge).toBeUndefined();
+    expect(plan.accessibleName).toBe("plan.md");
+  });
+
+  it("search results of the flagged file carry the same badge, others none", () => {
+    const model = buildFilesTree(flagged());
+    const memory = searchFilesTree(model, "imp").groups.find((g) => g.root === "memory");
+    expect(memory).toBeUndefined();
+    const res = searchFilesTree(model, ".md").groups.find((g) => g.root === "memory");
+    expect(res?.results.map((r) => [r.name, r.badge])).toEqual([
+      ["notes.md", { text: "Imported", tone: "warning", testId: "file-imported" }],
+      ["plan.md", undefined],
+    ]);
+    const uploads = searchFilesTree(model, "plan").groups.find((g) => g.root === "uploads");
+    for (const r of uploads?.results ?? []) expect(r.badge).toBeUndefined();
+  });
+});
+
 describe("buildFilesTree sandbox states", () => {
   const withState = (state: NonNullable<FilesTreeInput["sandbox"]>["state"], folders = {}) =>
     buildFilesTree(input({ sandbox: { state, folders } }));

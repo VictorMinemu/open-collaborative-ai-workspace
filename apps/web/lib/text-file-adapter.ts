@@ -1,4 +1,11 @@
-import { type MemoryFile, MemoryFile as MemoryFileSchema } from "@ocw/contracts";
+import {
+  MEMORY_LIMITS,
+  type MemoryFile,
+  MemoryFile as MemoryFileSchema,
+  PROFILE_FILE_NAME,
+  type ProfileSaveRequest,
+  ProfileSaveResponse,
+} from "@ocw/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { formatBytes } from "@/components/chat/attachments/files";
 import { api, isApiError } from "./api";
@@ -10,6 +17,7 @@ import {
   SAVE_FAILED,
   saveErrorText,
   secretFindings,
+  utf8Bytes,
 } from "./memory-edit";
 import { memoryKeys } from "./memory-queries";
 
@@ -393,6 +401,160 @@ export function memoryAdapter({
         return { text: saved.content, version: saved.version, value: saved };
       } catch (err) {
         throw memorySaveError(err);
+      }
+    },
+  };
+}
+
+// ---------------------------------------------------------------- the profile card's Edit (07.26-18, D-06, D-07)
+
+/** "2.1 KB" (one decimal): the profile's size against its 4 KB limit (UI-SPEC § 2.3, § 2.4). */
+export function formatProfileSize(bytes: number): string {
+  return `${(Math.max(0, bytes) / 1024).toFixed(1)} KB`;
+}
+
+const PROFILE_LIMIT_KB = MEMORY_LIMITS.profileBytes / 1024;
+export const PROFILE_TOO_LARGE = "Profiles can be up to 4 KB. Shorten it and save again.";
+export const PROFILE_SAVE_FAILED = "Couldn't save your profile. Try again.";
+const PROFILE_OFFLINE = "You're offline. Try again when you're back online.";
+
+/** The profile's own sentences on the shared editor (UI-SPEC § 2.4); the rest are the editor's. */
+function profileWords(agentName: string): Partial<TextEditorWords> {
+  return {
+    editorLabel: () => "Your profile, Markdown",
+    languageName: "Markdown",
+    save: "Save profile",
+    // The card toasts "Profile saved." (with the rename when there is one), not the editor.
+    savedToast: null,
+    conflictStrip: () => `Your profile changed since ${agentName} wrote this.`,
+    diffLabel: () => "Changes from your current profile to this card",
+    diffBefore: () => "Current profile",
+    diffAfter: "This card",
+    keepMineHint: () => "Saves this card's text, with your edits, as your profile.",
+    useTheirsHint: () => "Keeps your current profile and shows it here to edit.",
+    refuseBody: "Secrets can't be stored in memory. Remove it and save again.",
+    size: (bytes) => `${formatProfileSize(bytes)} of ${PROFILE_LIMIT_KB} KB`,
+    // Red from 90% of the limit (3.6 KB).
+    nearFull: (bytes) => bytes > MEMORY_LIMITS.profileBytes * 0.9,
+    saveFailed: () => PROFILE_SAVE_FAILED,
+  };
+}
+
+const PROFILE_TEST_IDS: Partial<TextEditorTestIds> = { save: "profile-edit-save" };
+
+/** `error.details[key]` when the API sent an object with it. */
+function detailOf(details: unknown, key: string): unknown {
+  return details && typeof details === "object" ? (details as Record<string, unknown>)[key] : undefined;
+}
+
+const lineNumbers = (raw: unknown): number[] =>
+  Array.isArray(raw) ? raw.filter((n): n is number => Number.isInteger(n) && n > 0) : [];
+
+/**
+ * The secret lines of a 422 `secret_detected`: the profile route's `{ section, lines, kinds }` or memory's `findings[]`.
+ * Lines only: a sample (even masked) never reaches the profile editor (T-0726-18-I).
+ */
+function profileSecretLines(details: unknown): number[] {
+  const direct = lineNumbers(detailOf(details, "lines"));
+  const findings = detailOf(details, "findings");
+  const nested = Array.isArray(findings) ? findings.flatMap((f) => lineNumbers(detailOf(f, "lines"))) : [];
+  return [...new Set([...direct, ...nested])].sort((a, b) => a - b);
+}
+
+/** The save route's refusals (07.26-10 § 3.4, 07.26-23) in the engine's terms. */
+function profileSaveError(err: unknown): TextSaveError {
+  if (!isApiError(err)) return new TextSaveError({ kind: "network", message: PROFILE_SAVE_FAILED });
+  if (err.isNetwork) return new TextSaveError({ kind: "network", message: PROFILE_OFFLINE });
+  if (err.status === 409 && err.code === "memory_version_conflict") {
+    const current = detailOf(err.details, "currentVersion");
+    return new TextSaveError({
+      kind: "conflict",
+      currentVersion: typeof current === "number" ? current : null,
+    });
+  }
+  if (err.code === "secret_detected") {
+    // Memory refuses secrets (ADR-0023): never acknowledgeable, never a sample.
+    return new TextSaveError({
+      kind: "secret",
+      findings: { lines: profileSecretLines(err.details), samples: [] },
+      acknowledgeable: false,
+    });
+  }
+  if (err.code === "profile_too_large")
+    return new TextSaveError({ kind: "too_large", message: PROFILE_TOO_LARGE });
+  if (err.status === 409 && err.code === "already_decided")
+    return new TextSaveError({ kind: "invalid", message: "Already decided" });
+  if (err.status >= 500) return new TextSaveError({ kind: "network", message: PROFILE_SAVE_FAILED });
+  return new TextSaveError({ kind: "invalid", message: PROFILE_SAVE_FAILED });
+}
+
+/**
+ * The profile card's Edit on the shared editor (UI-SPEC § 2.4, R6). The file is the owner's `PROFILE.md` at the root of
+ * their personal scope with the agent; `read()` returns its current text (none yet: empty, version 0) for the conflict
+ * view and never the card's text. `write` refuses over 4 KB before any request, then saves through the profile route
+ * (`POST /memory/profile-proposals/:id/save`, `:id` = the `memory.profile` request) with the version the person saw:
+ * the card's own text over the version the card was written on is sent as "save as proposed" (no `content`), anything
+ * else as the edited text, so Keep mine on a stale card (the card's text over the newer version) is the person's own
+ * write over that version, never a one-tap save the server must refuse (07.26-35). The server re-checks the base,
+ * secrets and size.
+ */
+export function profileCardAdapter({
+  approvalId,
+  scopeId,
+  cardText,
+  cardBaseVersion,
+  agentName,
+  queryClient,
+}: {
+  approvalId: string;
+  /** The owner's personal scope with the agent; null when it is not known yet (nothing saved there). */
+  scopeId: string | null;
+  /** The card's sections as Markdown (`renderProfileMarkdown`). */
+  cardText: string;
+  /** The `PROFILE.md` version the card was written on (`view.baseVersion`; null = none yet). */
+  cardBaseVersion: number | null;
+  agentName: string;
+  queryClient: QueryClient;
+}): TextFileAdapter<ProfileSaveResponse> {
+  return {
+    key: refKey({ root: "profile", ref: approvalId }),
+    secrets: "refuse",
+    language: "markdown",
+    showSamples: false,
+    words: profileWords(agentName),
+    testIds: PROFILE_TEST_IDS,
+    async read() {
+      if (!scopeId) return { text: "", version: 0 };
+      try {
+        const current = await api.get(
+          `/api/v1/memory/scopes/${encodeURIComponent(scopeId)}/file?path=${encodeURIComponent(PROFILE_FILE_NAME)}`,
+          { schema: MemoryFileSchema },
+        );
+        queryClient.setQueryData(memoryKeys.file(scopeId, PROFILE_FILE_NAME), current);
+        return { text: current.content, version: current.version, by: actorLabel(current.updatedBy) };
+      } catch (err) {
+        if (isApiError(err, 404)) return { text: "", version: 0 };
+        throw profileSaveError(err);
+      }
+    },
+    async write({ text, baseVersion }) {
+      if (utf8Bytes(text) > MEMORY_LIMITS.profileBytes) {
+        throw new TextSaveError({ kind: "too_large", message: PROFILE_TOO_LARGE });
+      }
+      const base = Number(baseVersion);
+      const over = Number.isInteger(base) && base > 0 ? base : null;
+      const body: ProfileSaveRequest = {
+        ...(text === cardText && over === cardBaseVersion ? {} : { content: text }),
+        baseVersion: over,
+      };
+      try {
+        const saved = await api.post(
+          `/api/v1/memory/profile-proposals/${encodeURIComponent(approvalId)}/save`,
+          { body, schema: ProfileSaveResponse },
+        );
+        return { text, version: saved.version, value: saved };
+      } catch (err) {
+        throw profileSaveError(err);
       }
     },
   };

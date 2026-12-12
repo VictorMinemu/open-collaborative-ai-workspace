@@ -554,7 +554,8 @@ describe("questions and pointers (07.24-16 Task 1, D-02, D-04, D-36)", () => {
     expect(item.pointer).toEqual({
       conversationId: novaDm,
       cardMessageId: asked.card,
-      route: `/chat/dm/${novaDm}?m=${asked.card}`,
+      // 07.26 (D-48): `/agent` is a card route, so the Agent section's own permalink is used (no DM redirect).
+      route: `/agent/c/${novaDm}?m=${asked.card}`,
       where: { kind: "agent_chat", name: dmTitle },
     });
     // A team bot carries no colour dot; its DM is named by the bot.
@@ -565,12 +566,12 @@ describe("questions and pointers (07.24-16 Task 1, D-02, D-04, D-36)", () => {
       personal: false,
     });
     expect(questionOf(sam, later.id).pointer?.where).toEqual({ kind: "dm", name: "Keeper" });
-    // An agent chat is named by its title and opened through the DM permalink the web forwards (07.23-25).
+    // An agent chat is named by its title and opened at the Agent section's own permalink (07.26 D-48).
     const chatPointer = questionOf(sam, inChat.id).pointer;
     expect(chatPointer).toEqual({
       conversationId: novaChat,
       cardMessageId: inChat.card,
-      route: `/chat/dm/${novaChat}?m=${inChat.card}`,
+      route: `/agent/c/${novaChat}?m=${inChat.card}`,
       where: { kind: "agent_chat", name: "Supplier review" },
     });
     expect(sam.byConversation).toEqual({ [novaDm]: 1, [f.dm]: 1, [novaChat]: 1 });

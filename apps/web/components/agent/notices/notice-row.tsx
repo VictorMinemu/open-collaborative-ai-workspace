@@ -10,9 +10,11 @@ import {
   ListChecks,
   type LucideIcon,
   Newspaper,
+  Plug,
   ShieldAlert,
   Target,
   Undo2,
+  UserRound,
   Workflow,
 } from "lucide-react";
 import Link from "next/link";
@@ -41,14 +43,34 @@ const SECURITY_KINDS: ReadonlySet<Notice["kind"]> = new Set([
   "system.setup_token_expiring",
 ]);
 
-/** Kinds whose body is shown (D-25): an agent's note, a reminder's note and the daily summary's lines. */
-const BODY_KINDS: ReadonlySet<Notice["kind"]> = new Set(["agent.notice", "reminder", "digest.daily"]);
+/**
+ * Kinds whose body is shown (D-25): an agent's note, a reminder's note and the daily summary's lines; 07.26 (UI-SPEC
+ * § 7.6): a proposal's note, a rejection's reason and the paused interview's sentence, all plain text.
+ */
+const BODY_KINDS: ReadonlySet<Notice["kind"]> = new Set([
+  "agent.notice",
+  "reminder",
+  "digest.daily",
+  "connector.proposed",
+  "connector.rejected",
+  "onboarding.paused",
+]);
+
+/** The connector proposal kinds (07.26 UI-SPEC § 7.6): one Plug tile. */
+const CONNECTOR_KINDS: ReadonlySet<Notice["kind"]> = new Set([
+  "connector.proposed",
+  "connector.approved",
+  "connector.rejected",
+  "connector.expired",
+]);
 
 /** The tile icon of a notice that is not an agent's own (UI-SPEC § 6.2 "Source icon"). */
 function sourceIcon(n: Pick<Notice, "kind" | "source">): { icon: LucideIcon; name: string } {
   if (SECURITY_KINDS.has(n.kind)) return { icon: ShieldAlert, name: "security" };
   if (n.kind === "system.agent_chat_opened") return { icon: BotMessageSquare, name: "chat-opened" };
   if (n.kind === "digest.daily") return { icon: Newspaper, name: "summary" };
+  if (CONNECTOR_KINDS.has(n.kind)) return { icon: Plug, name: "connector" };
+  if (n.kind === "onboarding.paused") return { icon: UserRound, name: "interview" };
   switch (n.source) {
     case "automation":
       return { icon: Workflow, name: "automation" };

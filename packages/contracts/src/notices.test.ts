@@ -52,8 +52,8 @@ const notice = (over: Record<string, unknown> = {}) => ({
 const COMPOSABLE = NoticeKind.options.filter((k) => k !== "follow_up.due") as ComposableNoticeKind[];
 
 describe("notice kinds (D-06, D-07, UI-SPEC § 6.7)", () => {
-  it("lists the fourteen kinds of the closed list, each with its source, flags and mute label", () => {
-    expect(NoticeKind.options).toHaveLength(14);
+  it("lists the nineteen kinds of the closed list, each with its source, flags and mute label", () => {
+    expect(NoticeKind.options).toHaveLength(19);
     expect(Object.keys(NOTICE_KINDS).sort()).toEqual([...NoticeKind.options].sort());
     expect(NOTICE_KINDS["agent.notice"]).toEqual({
       source: "agent",
@@ -71,8 +71,56 @@ describe("notice kinds (D-06, D-07, UI-SPEC § 6.7)", () => {
     expect(NOTICE_KINDS["system.agent_chat_opened"].mutable).toBe(true);
     for (const kind of NoticeKind.options) {
       expect(NOTICE_KINDS[kind].label.length).toBeGreaterThan(0);
-      // Only digestible kinds may be muted and vice versa (§ 6.7 has no kind that is one without the other).
-      expect(NOTICE_KINDS[kind].mutable).toBe(NOTICE_KINDS[kind].digestible);
+      // A digestible kind is always mutable (07.26 § 7.6 adds mutable kinds that always arrive live).
+      if (NOTICE_KINDS[kind].digestible) expect(NOTICE_KINDS[kind].mutable, kind).toBe(true);
+    }
+  });
+
+  it("the five 07.26 kinds are mutable with the § 7.6 labels; connector.proposed, connector.expired and onboarding.paused are digestible, connector.approved and connector.rejected are not", () => {
+    // Appended after follow_up.due: every earlier position stays.
+    expect(NoticeKind.options.slice(13)).toEqual([
+      "follow_up.due",
+      "onboarding.paused",
+      "connector.proposed",
+      "connector.approved",
+      "connector.rejected",
+      "connector.expired",
+    ]);
+    expect(NOTICE_KINDS["connector.proposed"]).toEqual({
+      source: "system",
+      mutable: true,
+      digestible: true,
+      label: "Connector proposals",
+    });
+    for (const kind of ["connector.approved", "connector.rejected"] as const) {
+      expect(NOTICE_KINDS[kind]).toEqual({
+        source: "system",
+        mutable: true,
+        digestible: false,
+        label: "Connector decisions",
+      });
+    }
+    expect(NOTICE_KINDS["connector.expired"]).toEqual({
+      source: "system",
+      mutable: true,
+      digestible: true,
+      label: "Connector decisions",
+    });
+    expect(NOTICE_KINDS["onboarding.paused"]).toEqual({
+      source: "system",
+      mutable: true,
+      digestible: true,
+      label: "Interview reminders",
+    });
+    for (const kind of [
+      "onboarding.paused",
+      "connector.proposed",
+      "connector.approved",
+      "connector.rejected",
+      "connector.expired",
+    ]) {
+      expect(MutableNoticeKind.safeParse(kind).success, kind).toBe(true);
+      expect(MUTABLE_NOTICE_KINDS).toContain(kind);
     }
   });
 
@@ -137,6 +185,29 @@ describe("Notice (D-05, D-25)", () => {
     // A link carries only its own ids.
     expect(NoticeLink.safeParse({ kind: "account_pool", conversationId: ID }).success).toBe(false);
     expect(NoticeLink.safeParse({ kind: "message", conversationId: ID }).success).toBe(false);
+  });
+
+  it("the new links {kind:'connector_proposal', proposalId} and {kind:'connector', serverId} carry only their id", () => {
+    const proposal = { kind: "connector_proposal", proposalId: ID };
+    const connector = { kind: "connector", serverId: ID2 };
+    expect(NoticeLink.parse(proposal)).toEqual(proposal);
+    expect(NoticeLink.parse(connector)).toEqual(connector);
+    for (const extra of [
+      { conversationId: ID2 },
+      { url: "https://mcp.holded.com/mcp" },
+      { host: "mcp.holded.com" },
+    ]) {
+      expect(NoticeLink.safeParse({ ...proposal, ...extra }).success).toBe(false);
+      expect(NoticeLink.safeParse({ ...connector, ...extra }).success).toBe(false);
+    }
+    expect(NoticeLink.safeParse({ kind: "connector_proposal", proposalId: "holded" }).success).toBe(false);
+    expect(NoticeLink.safeParse({ kind: "connector", serverId: "mcp.holded.com" }).success).toBe(false);
+    expect(NoticeLink.safeParse({ kind: "connector", proposalId: ID }).success).toBe(false);
+    expect(
+      Notice.safeParse(
+        notice({ kind: "connector.proposed", source: "system", agentId: null, body: null, link: proposal }),
+      ).success,
+    ).toBe(true);
   });
 
   it("a title over 120 or a body over 500 is refused", () => {
@@ -319,6 +390,49 @@ describe("composeNoticeTitle (D-25, D-30, UI-SPEC § 6.7)", () => {
     expect(composeNoticeTitle("digest.daily", { count: 1 })).toBe("Daily summary: 1 notice");
   });
 
+  it("builds the five § 7.6 sentences (07.26)", () => {
+    expect(composeNoticeTitle("connector.proposed", { person: "Ana García", host: "mcp.holded.com" })).toBe(
+      "Ana García proposed a connector: mcp.holded.com",
+    );
+    expect(composeNoticeTitle("connector.approved", { host: "mcp.holded.com" })).toBe(
+      "mcp.holded.com was added. You can connect it now.",
+    );
+    expect(composeNoticeTitle("connector.rejected", { host: "mcp.holded.com" })).toBe(
+      "Your proposal for mcp.holded.com wasn't approved",
+    );
+    expect(composeNoticeTitle("connector.expired", { host: "mcp.holded.com" })).toBe(
+      "Your proposal for mcp.holded.com expired without a decision",
+    );
+    expect(composeNoticeTitle("onboarding.paused", { agent: "Nova" })).toBe(
+      "Your interview with Nova is paused",
+    );
+  });
+
+  it("the 07.26 sentences fall back to Someone, a connector and your agent", () => {
+    // Without a host the sentence stops at "a connector" rather than repeating it.
+    expect(composeNoticeTitle("connector.proposed", {})).toBe("Someone proposed a connector");
+    expect(composeNoticeTitle("connector.proposed", { person: "Ana" })).toBe("Ana proposed a connector");
+    expect(composeNoticeTitle("connector.proposed", { person: "**", host: "mcp.holded.com" })).toBe(
+      "Someone proposed a connector: mcp.holded.com",
+    );
+    expect(composeNoticeTitle("connector.approved", {})).toBe(
+      "A connector was added. You can connect it now.",
+    );
+    expect(composeNoticeTitle("connector.rejected", { host: "\n" })).toBe(
+      "Your proposal for a connector wasn't approved",
+    );
+    expect(composeNoticeTitle("connector.rejected", { host: "[mcp.holded.com](https://evil.example)" })).toBe(
+      "Your proposal for mcp.holded.com (https://evil.example) wasn't approved",
+    );
+    expect(composeNoticeTitle("connector.rejected", {})).toBe(
+      "Your proposal for a connector wasn't approved",
+    );
+    expect(composeNoticeTitle("connector.expired", {})).toBe(
+      "Your proposal for a connector expired without a decision",
+    );
+    expect(composeNoticeTitle("onboarding.paused", {})).toBe("Your interview with your agent is paused");
+  });
+
   it("falls back to a neutral phrase when a name is missing or nothing but markup", () => {
     expect(composeNoticeTitle("agent.notice", {})).toBe("Note from your agent");
     expect(composeNoticeTitle("agent.notice", { agent: "**" })).toBe("Note from your agent");
@@ -344,6 +458,8 @@ describe("composeNoticeTitle (D-25, D-30, UI-SPEC § 6.7)", () => {
           goal: name,
           title: name,
           name,
+          person: name,
+          host: name,
           days: 7,
           count: 3,
         });

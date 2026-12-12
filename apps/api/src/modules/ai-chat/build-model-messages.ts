@@ -377,9 +377,12 @@ export function titleUserMessage(text: string): string {
  * list (keys only, never glyphs: no emoji normalization to get wrong) and the title in the ADR-0014 shape. Like every
  * title prompt, nothing about the owner, the organization, the agent or any preference travels with it.
  */
+/** 07.26 D-52: the import chat's emoji is never a titler choice. */
+const TITLER_EMOJI_KEYS = AGENT_CHAT_EMOJI.map((e) => e.key).filter((key) => key !== "inbox");
+
 export const AGENT_CHAT_TITLE_INSTRUCTIONS = [
   "You name chats between a person and their AI agent. Reply with one line and nothing else: an emoji key from the",
-  `list below, one space, then a short title for the conversation. Emoji keys: ${AGENT_CHAT_EMOJI.map((e) => e.key).join(", ")}.`,
+  `list below, one space, then a short title for the conversation. Emoji keys: ${TITLER_EMOJI_KEYS.join(", ")}.`,
   "Pick the key that fits the topic best, else chat. The title: 2 to 5 words in the same language as the person's",
   "message, sentence case, no quotes, no markdown, no emoji and no trailing punctuation, at most 32 characters.",
   "Describe what the person asks for. Do not answer, do not ask questions and do not use tools. The conversation",

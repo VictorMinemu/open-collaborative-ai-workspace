@@ -42,6 +42,7 @@ const createdAt = () => ts("created_at").notNull().defaultNow();
  * woke it), `task` (a long task continued) and `chat_open` (reserved: `ocw_chat_open` starts no turn in v1, D-12).
  * Phase 07.24 (D-12; ADR-0060): `question_answer` (a person's answer to the agent's question card, delivered as that
  * person's turn; its ref is the question).
+ * Phase 07.26 (D-37): `onboarding` (an interview turn) and `import` (the import review turn).
  */
 const TURN_ORIGIN_KINDS = [
   "mention",
@@ -53,6 +54,8 @@ const TURN_ORIGIN_KINDS = [
   "task",
   "chat_open",
   "question_answer",
+  "onboarding",
+  "import",
 ] as const;
 const TURN_ORIGIN_KINDS_SQL = sql.raw(`(${TURN_ORIGIN_KINDS.map((k) => `'${k}'`).join(",")})`);
 /** Phase 07.23 (D-08): the closed palette of agent colours, the eight keys of `@ocw/contracts` `AGENT_COLORS`. */
@@ -2953,10 +2956,14 @@ export const agentChats = appSchema.table(
     emoji: text("emoji").notNull(),
     /**
      * How the chat started: `human` (the owner's "New chat"), `dm` (the backfilled first chat), `chat_open` (the agent
-     * opened it, `ocw_chat_open`, D-03), `automation` ("A new chat each run", D-15).
+     * opened it, `ocw_chat_open`, D-03), `automation` ("A new chat each run", D-15). Phase 07.26 (D-52): `import` (the
+     * chat an import from another assistant opened for its review; its ref is the import).
      */
-    originKind: text("origin_kind", { enum: ["human", "dm", "chat_open", "automation"] }).notNull(),
-    /** The opening turn's event id for `chat_open`, the automation id for `automation`; a plain ledger id. */
+    originKind: text("origin_kind", { enum: ["human", "dm", "chat_open", "automation", "import"] }).notNull(),
+    /**
+     * The opening turn's event id for `chat_open`, the automation id for `automation`, the import id
+     * (`assistant_imports.id`) for `import`; a plain ledger id.
+     */
     originRef: uuid("origin_ref"),
     /** D-03: the idempotency key of a bot-opened chat (`<eventId>:<key>`), unique per agent; null otherwise. */
     openKey: text("open_key"),
@@ -2992,10 +2999,13 @@ export const agentChats = appSchema.table(
     check("agent_chats_title_check", sql`char_length(${t.title}) between 1 and 80`),
     check("agent_chats_title_source_check", sql`${t.titleSource} in ('pending','auto','agent','user')`),
     check("agent_chats_emoji_check", sql`${t.emoji} ~ '^[a-z_]{1,32}$'`),
-    check("agent_chats_origin_kind_check", sql`${t.originKind} in ('human','dm','chat_open','automation')`),
+    check(
+      "agent_chats_origin_kind_check",
+      sql`${t.originKind} in ('human','dm','chat_open','automation','import')`,
+    ),
     check(
       "agent_chats_origin_ref_check",
-      sql`${t.originKind} not in ('chat_open','automation') or ${t.originRef} is not null`,
+      sql`${t.originKind} not in ('chat_open','automation','import') or ${t.originRef} is not null`,
     ),
     check(
       "agent_chats_open_key_check",
@@ -3027,11 +3037,18 @@ const NOTICE_KINDS = [
   "system.agent_chat_opened",
   "digest.daily",
   "follow_up.due",
+  // Phase 07.26 (D-03, D-27, D-28): the interview paused after 14 idle days; a proposal proposed, approved, rejected or
+  // expired.
+  "onboarding.paused",
+  "connector.proposed",
+  "connector.approved",
+  "connector.rejected",
+  "connector.expired",
 ] as const;
 const NOTICE_KINDS_SQL = sql.raw(`(${NOTICE_KINDS.map((k) => `'${k}'`).join(",")})`);
 /**
  * The kinds a person may mute (D-07): never reminders, the digest, security-relevant system kinds or the reserved
- * `follow_up.due`.
+ * `follow_up.due`. Phase 07.26 (UI-SPEC § 7.6): all five 07.26 kinds are mutable.
  */
 const MUTABLE_NOTICE_KINDS = [
   "agent.notice",
@@ -3043,6 +3060,11 @@ const MUTABLE_NOTICE_KINDS = [
   "task.finished",
   "task.stopped",
   "system.agent_chat_opened",
+  "onboarding.paused",
+  "connector.proposed",
+  "connector.approved",
+  "connector.rejected",
+  "connector.expired",
 ] as const;
 const MUTABLE_NOTICE_KINDS_SQL = sql.raw(`(${MUTABLE_NOTICE_KINDS.map((k) => `'${k}'`).join(",")})`);
 /** The notice sources (D-06); `follow_up` is reserved for E7 (no producer yet). */
@@ -3057,7 +3079,7 @@ const NOTICE_SOURCE_REF_TYPES_SQL = sql.raw(
  * search, never visible to admins. The title is composed by the server from fixed sentences plus names (1-120); the
  * body is plain text (≤ 500, an agent's or a reminder's own words), never audited. The link is a closed shape by stable
  * ids (`conversation` ⇒ the conversation; `message` ⇒ conversation and message; `automation`/`scheduled` ⇒ the
- * automation; `account_pool` ⇒ none). State: `open` → `seen` / `snoozed` (with its instant) / `done` (with its time,
+ * automation; `account_pool` ⇒ none; Phase 07.26: `connector_proposal` ⇒ the proposal, `connector` ⇒ the MCP server). State: `open` → `seen` / `snoozed` (with its instant) / `done` (with its time,
  * purged 30 days later). `silent` = it arrived while the person's daily digest was on (no live event). `dedupe_key`
  * makes producers idempotent per person. The agent is a single-column reference that a deleted agent clears (a
  * composite `set null` would clear the organization); link and source references carry no foreign key (a notice
@@ -3082,7 +3104,15 @@ export const notices = appSchema.table(
     title: text("title").notNull(),
     body: text("body"),
     linkKind: text("link_kind", {
-      enum: ["conversation", "message", "automation", "scheduled", "account_pool"],
+      enum: [
+        "conversation",
+        "message",
+        "automation",
+        "scheduled",
+        "account_pool",
+        "connector_proposal",
+        "connector",
+      ],
     }),
     linkConversationId: uuid("link_conversation_id"),
     linkRefId: uuid("link_ref_id"),
@@ -3124,8 +3154,8 @@ export const notices = appSchema.table(
         or (${t.linkKind} is not null
           and ((${t.linkKind} = 'conversation' and ${t.linkConversationId} is not null and ${t.linkRefId} is null)
             or (${t.linkKind} = 'message' and ${t.linkConversationId} is not null and ${t.linkRefId} is not null)
-            or (${t.linkKind} in ('automation','scheduled') and ${t.linkConversationId} is null
-              and ${t.linkRefId} is not null)
+            or (${t.linkKind} in ('automation','scheduled','connector_proposal','connector')
+              and ${t.linkConversationId} is null and ${t.linkRefId} is not null)
             or (${t.linkKind} = 'account_pool' and ${t.linkConversationId} is null and ${t.linkRefId} is null)))`,
     ),
     check("notices_state_check", sql`${t.state} in ('open','seen','snoozed','done')`),
@@ -3980,7 +4010,9 @@ export const messageCards = appSchema.table(
      * Phase 07.8 (UI-SPEC R1): `browser` is the platform-owned sign-in card (never an agent's own post). Phase
      * 07.17.1.1.2 (D-05): `task` is the platform-owned live card of a long bot task, likewise. Phase 07.19 (D-26,
      * D-39): `hr` is the platform-owned card of one HR route step (its rows are payouts and fundings), likewise. Phase
-     * 07.24 (D-10): `question` is the platform-owned card of an agent's question (`agent_questions`), likewise.
+     * 07.24 (D-10): `question` is the platform-owned card of an agent's question (`agent_questions`), likewise. Phase
+     * 07.26 (D-34, D-55): `profile` (the interview's profile the person confirms), `connector_offer` (a connector to
+     * connect, propose or add) and `connector_setup` (a connector's setup steps), all platform-owned, likewise.
      */
     kind: text("kind", {
       enum: [
@@ -3996,6 +4028,9 @@ export const messageCards = appSchema.table(
         "task",
         "hr",
         "question",
+        "profile",
+        "connector_offer",
+        "connector_setup",
       ],
     }).notNull(),
     title: text("title").notNull(),
@@ -4043,7 +4078,7 @@ export const messageCards = appSchema.table(
     ),
     check(
       "message_cards_kind_check",
-      sql`${t.kind} in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task','hr','question')`,
+      sql`${t.kind} in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task','hr','question','profile','connector_offer','connector_setup')`,
     ),
     check(
       "message_cards_status_check",
@@ -4329,6 +4364,12 @@ export const memoryFiles = appSchema.table(
     updatedByKind: text("updated_by_kind", { enum: ["user", "agent", "system"] }).notNull(),
     updatedById: uuid("updated_by_id"),
     onBehalfOfUserId: uuid("on_behalf_of_user_id"),
+    /**
+     * Phase 07.26 (D-17, D-57): the file holds content from outside (an import from another assistant): reading it
+     * taints the turn. Set by imports, sticky across update, rename and restore by any actor; only the person's Mark as
+     * reviewed clears it (plan 24). False for every file stored before 07.26.
+     */
+    outsideContent: boolean("outside_content").notNull().default(false),
     createdAt: createdAt(),
     updatedAt: ts("updated_at").notNull().defaultNow(),
   },
@@ -4424,6 +4465,8 @@ export const memoryFileRevisions = appSchema.table(
     authorId: uuid("author_id"),
     onBehalfOfUserId: uuid("on_behalf_of_user_id"),
     approvalRequestId: uuid("approval_request_id"),
+    /** Phase 07.26 (D-17, D-57): the file's `outside_content` flag as of this revision (kept on every revision). */
+    outsideContent: boolean("outside_content").notNull().default(false),
     createdAt: createdAt(),
   },
   (t) => [
@@ -8044,6 +8087,326 @@ export const hrAgendaRuns = appSchema.table(
     check(
       "hr_agenda_runs_period_ck",
       sql`${t.period} is null or ${t.period} ~ ${sql.raw(String.raw`'^\d{4}-(0[1-9]|1[0-2])$'`)}`,
+    ),
+  ],
+);
+
+// ---------------------------------------------------------------- bootstrap and connect (Phase 07.26)
+//
+// The phase's one migration (D-38). Every table carries `organization_id`, so post-migrate's loop gives it ENABLE +
+// FORCE RLS and `tenant_isolation`; the owner, proposer and tenant-only rules below are post-migrate's 07.26 section.
+
+/**
+ * Phase 07.26 (D-02, D-03): a person's onboarding interview with one of their agents, one row per (organization, agent,
+ * owner). No row = the interview is offered; "Not now" inserts a `skipped` row. `running` while the interview turns
+ * carry the onboarding blocks (in `conversation_id` only, a plain ledger id like `agent_chats.origin_ref`); `done` once
+ * the profile is confirmed; `skipped` by the person or after 14 idle days (`app.expire_onboarding`). `locale` is the
+ * browser's BCP-47 hint (validated shape, ≤ 35); `runs` counts the starts (`/perfil` restarts), `turns` the interview
+ * turns (capped by the API at 40). No answers are stored here: answers live in the chat, the confirmed profile in memory.
+ * Owner-only: tenant + `agent_onboarding_owner_only` + `agent_onboarding_owner_restrict` in post-migrate; admins read
+ * none, a user-less session reads none.
+ */
+export const agentOnboarding = appSchema.table(
+  "agent_onboarding",
+  {
+    id: id(),
+    organizationId: orgId(),
+    agentId: uuid("agent_id").notNull(),
+    /** The owner: the only person who ever reads, changes or deletes this row. */
+    ownerUserId: uuid("owner_user_id").notNull(),
+    status: text("status", { enum: ["running", "done", "skipped"] }).notNull(),
+    conversationId: uuid("conversation_id").notNull(),
+    locale: text("locale"),
+    startedAt: ts("started_at").notNull().defaultNow(),
+    lastTurnAt: ts("last_turn_at"),
+    completedAt: ts("completed_at"),
+    runs: integer("runs").notNull().default(1),
+    turns: integer("turns").notNull().default(0),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      name: "agent_onboarding_agent_fk",
+      columns: [t.organizationId, t.agentId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }).onDelete("cascade"),
+    unique("agent_onboarding_agent_owner_uq").on(t.organizationId, t.agentId, t.ownerUserId),
+    /** The hourly idle sweep (`onboarding.sweep`). */
+    index("agent_onboarding_running_idx").on(t.organizationId, t.lastTurnAt).where(sql`status = 'running'`),
+    check("agent_onboarding_status_check", sql`${t.status} in ('running','done','skipped')`),
+    check(
+      "agent_onboarding_locale_check",
+      sql`${t.locale} is null or (char_length(${t.locale}) <= 35
+        and ${t.locale} ~ '^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}$')`,
+    ),
+    check("agent_onboarding_runs_check", sql`${t.runs} >= 1`),
+    check("agent_onboarding_turns_check", sql`${t.turns} >= 0`),
+  ],
+);
+
+/**
+ * Phase 07.26 (D-17, D-19, D-20): one import from another assistant (ChatGPT, Claude, IDEM or a pasted text) into a
+ * person's personal scope with one of their agents. `uploading` → `parsing` → `ready` (a preview to choose from) →
+ * `applied` (files written) → `undone`; or `failed` (`refusal_code`, a closed snake_case code) or `expired`. At most one
+ * upload or parse at a time per person (the partial unique index below). The raw upload lives at
+ * `org/<org>/imports/<user>/<importId>/raw` (ids only, principle 7) until the sweep removes it (24 h); `preview` is the
+ * parsed, secret-scrubbed choice list (≤ 4 MiB, kept 7 days) bound by `preview_hash`; `conversation_id` and
+ * `summary_message_id` are the import chat and its summary (plain ledger ids). Owner-only: tenant +
+ * `assistant_imports_owner_only` + `assistant_imports_owner_restrict` in post-migrate; admins read none.
+ */
+export const assistantImports = appSchema.table(
+  "assistant_imports",
+  {
+    id: id(),
+    organizationId: orgId(),
+    agentId: uuid("agent_id").notNull(),
+    /** The owner: the only person who ever reads, changes or deletes this import. */
+    ownerUserId: uuid("owner_user_id").notNull(),
+    source: text("source", { enum: ["chatgpt", "claude", "idem", "paste"] }).notNull(),
+    status: text("status", {
+      enum: ["uploading", "parsing", "ready", "applied", "failed", "undone", "expired"],
+    }).notNull(),
+    refusalCode: text("refusal_code"),
+    rawObjectKey: text("raw_object_key"),
+    rawBytes: bigint("raw_bytes", { mode: "number" }).notNull().default(0),
+    preview: jsonb("preview"),
+    previewHash: text("preview_hash"),
+    itemCount: integer("item_count").notNull().default(0),
+    fileCount: integer("file_count").notNull().default(0),
+    conversationId: uuid("conversation_id"),
+    summaryMessageId: uuid("summary_message_id"),
+    parsedAt: ts("parsed_at"),
+    appliedAt: ts("applied_at"),
+    undoneAt: ts("undone_at"),
+    expiresAt: ts("expires_at").notNull(),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      name: "assistant_imports_agent_fk",
+      columns: [t.organizationId, t.agentId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }).onDelete("cascade"),
+    /** One upload or parse at a time per person (D-20). */
+    uniqueIndex("assistant_imports_one_parsing_uq")
+      .on(t.organizationId, t.ownerUserId)
+      .where(sql`status in ('uploading','parsing')`),
+    /** The owner's list of imports, newest first. */
+    index("assistant_imports_owner_idx").on(t.organizationId, t.ownerUserId, t.createdAt.desc()),
+    /** The raw-object arm of the sweep. */
+    index("assistant_imports_raw_idx").on(t.createdAt).where(sql`raw_object_key is not null`),
+    check("assistant_imports_source_check", sql`${t.source} in ('chatgpt','claude','idem','paste')`),
+    check(
+      "assistant_imports_status_check",
+      sql`${t.status} in ('uploading','parsing','ready','applied','failed','undone','expired')`,
+    ),
+    check(
+      "assistant_imports_refusal_code_check",
+      sql`${t.refusalCode} is null or ${t.refusalCode} ~ '^[a-z_]{1,40}$'`,
+    ),
+    check(
+      "assistant_imports_raw_key_check",
+      sql`${t.rawObjectKey} is null or ${t.rawObjectKey} ~ '^org/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/imports/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/raw$'`,
+    ),
+    check("assistant_imports_raw_bytes_check", sql`${t.rawBytes} >= 0`),
+    check(
+      "assistant_imports_preview_size_check",
+      sql`${t.preview} is null or pg_column_size(${t.preview}) <= 4194304`,
+    ),
+    check(
+      "assistant_imports_preview_hash_check",
+      sql`${t.previewHash} is null or ${t.previewHash} ~ '^[0-9a-f]{64}$'`,
+    ),
+    check("assistant_imports_counts_check", sql`${t.itemCount} >= 0 and ${t.fileCount} >= 0`),
+  ],
+);
+
+/**
+ * Phase 07.26 (D-20): a memory file an applied import wrote (and the version it wrote), so Undo removes exactly what
+ * the import added. Goes with its import and with its memory file. `path` is the scope-relative memory path (1-255),
+ * never a host path. Owner-only: tenant + `assistant_import_files_owner_only` + `assistant_import_files_owner_restrict`
+ * in post-migrate; admins read none.
+ */
+export const assistantImportFiles = appSchema.table(
+  "assistant_import_files",
+  {
+    id: id(),
+    organizationId: orgId(),
+    importId: uuid("import_id")
+      .notNull()
+      .references(() => assistantImports.id, { onDelete: "cascade" }),
+    /** The import's owner (copied by the API): the only person who ever reads this row. */
+    ownerUserId: uuid("owner_user_id").notNull(),
+    memoryFileId: uuid("memory_file_id")
+      .notNull()
+      .references(() => memoryFiles.id, { onDelete: "cascade" }),
+    scopeId: uuid("scope_id").notNull(),
+    path: text("path").notNull(),
+    versionWritten: integer("version_written").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("assistant_import_files_import_idx").on(t.importId),
+    check("assistant_import_files_path_check", sql`char_length(${t.path}) between 1 and 255`),
+    check("assistant_import_files_version_check", sql`${t.versionWritten} >= 1`),
+  ],
+);
+
+/**
+ * Phase 07.26 (D-27, D-28, D-58): a member's proposal of an MCP server for the organization's catalog. `url` is the
+ * URL as given (checked by `checkMcpUrl`), `url_key` its normalised form: at most one pending proposal per
+ * (organization, url_key). `source` says where it came from (the registry with its name and version, the curated
+ * directory with its id, or a typed URL); `conversation_id` and `agent_id` are the chat and agent it came from (the
+ * Connect card goes there on approval). `auth_hint` is the unauthenticated discovery's untrusted hint, a closed shape:
+ * `{kind:'oauth', host}`, `{kind:'none', tools}`, `{kind:'unreachable'}` or null. `pending` → `approved` (with the
+ * created `server_id`) / `rejected` (with an optional `reason`) / `withdrawn` by the proposer / `expired` after 30
+ * days (`app.expire_connector_proposals`). Proposer-only (`connector_proposals_proposer_only` in post-migrate); admins
+ * read the organization's through `app.connector_proposals_for_admin` after the resolver allowed `mcp.manage` (D-58).
+ */
+export const connectorProposals = appSchema.table(
+  "connector_proposals",
+  {
+    id: id(),
+    organizationId: orgId(),
+    /** The proposer: the only person whose session reads or writes this row (admins use the DEFINER lens). */
+    proposerUserId: uuid("proposer_user_id").notNull(),
+    url: text("url").notNull(),
+    urlKey: text("url_key").notNull(),
+    note: text("note"),
+    source: text("source", { enum: ["registry", "directory", "url"] }).notNull(),
+    registryName: text("registry_name"),
+    registryVersion: text("registry_version"),
+    directoryId: text("directory_id"),
+    conversationId: uuid("conversation_id"),
+    agentId: uuid("agent_id").references(() => agents.id, { onDelete: "set null" }),
+    authHint: jsonb("auth_hint").$type<
+      { kind: "oauth"; host: string } | { kind: "none"; tools: number } | { kind: "unreachable" }
+    >(),
+    status: text("status", { enum: ["pending", "approved", "rejected", "withdrawn", "expired"] })
+      .notNull()
+      .default("pending"),
+    serverId: uuid("server_id").references(() => mcpServers.id, { onDelete: "set null" }),
+    decidedBy: uuid("decided_by"),
+    decidedAt: ts("decided_at"),
+    reason: text("reason"),
+    /** The `connector.add` approval request in the admins' inbox (D-28). */
+    approvalRequestId: uuid("approval_request_id"),
+    expiresAt: ts("expires_at").notNull(),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    // Named by hand: drizzle's generated name for this pair exceeds 63 bytes and gets a hash.
+    foreignKey({
+      name: "connector_proposals_approval_fk",
+      columns: [t.approvalRequestId],
+      foreignColumns: [approvalRequests.id],
+    }).onDelete("set null"),
+    /** One pending proposal per URL per organization (D-27): a second proposer is told it is already proposed. */
+    uniqueIndex("connector_proposals_pending_url_uq")
+      .on(t.organizationId, t.urlKey)
+      .where(sql`status = 'pending'`),
+    /** The proposer's list (and the per-member pending cap). */
+    index("connector_proposals_proposer_idx").on(t.organizationId, t.proposerUserId, t.createdAt.desc()),
+    /** The admins' list by status (and the per-organization pending cap). */
+    index("connector_proposals_status_idx").on(t.organizationId, t.status, t.createdAt.desc()),
+    /** The expiry sweep (`connector_proposal.expire`). */
+    index("connector_proposals_expiry_idx").on(t.expiresAt).where(sql`status = 'pending'`),
+    check(
+      "connector_proposals_status_check",
+      sql`${t.status} in ('pending','approved','rejected','withdrawn','expired')`,
+    ),
+    check("connector_proposals_source_check", sql`${t.source} in ('registry','directory','url')`),
+    check("connector_proposals_note_len_check", sql`${t.note} is null or char_length(${t.note}) <= 280`),
+    check(
+      "connector_proposals_reason_len_check",
+      sql`${t.reason} is null or char_length(${t.reason}) <= 280`,
+    ),
+    check(
+      "connector_proposals_url_len_check",
+      sql`char_length(${t.url}) between 1 and 2000 and char_length(${t.urlKey}) between 1 and 2000`,
+    ),
+    check(
+      "connector_proposals_refs_len_check",
+      sql`(${t.registryName} is null or char_length(${t.registryName}) between 1 and 200)
+        and (${t.registryVersion} is null or char_length(${t.registryVersion}) between 1 and 64)
+        and (${t.directoryId} is null or char_length(${t.directoryId}) between 1 and 100)`,
+    ),
+    // A CASE keeps the evaluation order (a non-object hint is refused before any key is read); the coalesce turns a
+    // missing key's NULL into a refusal (a CHECK that yields NULL passes).
+    check(
+      "connector_proposals_auth_hint_check",
+      sql`${t.authHint} is null or coalesce(case
+        when jsonb_typeof(${t.authHint}) <> 'object' then false
+        when ${t.authHint} ->> 'kind' = 'oauth' then ${t.authHint} - 'kind' - 'host' = '{}'::jsonb
+          and jsonb_typeof(${t.authHint} -> 'host') = 'string'
+          and char_length(${t.authHint} ->> 'host') between 1 and 260
+        when ${t.authHint} ->> 'kind' = 'none' then ${t.authHint} - 'kind' - 'tools' = '{}'::jsonb
+          and jsonb_typeof(${t.authHint} -> 'tools') = 'number'
+        when ${t.authHint} ->> 'kind' = 'unreachable' then ${t.authHint} - 'kind' = '{}'::jsonb
+        else false end, false)`,
+    ),
+  ],
+);
+
+/**
+ * Phase 07.26 (D-29, D-30, D-31, D-45): a bot's fixed account on a per-member MCP server (`per_member_oauth`,
+ * `per_member_secret`), at most one per (organization, agent, server). The token bundle or key is the sealed
+ * `secret_id` row (kind `connector_credential`, AAD `<org>:agent:<agentId>:connector:<serverId>`, a SecretReference
+ * only); this row holds state and display metadata, mirroring `connector_connections` (`connected_as` is display only,
+ * `last_error` a short code, never provider text). Goes with its bot and its server (composite keys: foreign keys
+ * bypass RLS). Tenant-only: any asker's proxy transaction reads the bot's account (D-29, D-31); writes only through
+ * routes that check D-30; `app.clear_connector_bot_connections` clears them on a server change or a bot deletion (D-45).
+ */
+export const connectorBotConnections = appSchema.table(
+  "connector_bot_connections",
+  {
+    id: id(),
+    organizationId: orgId(),
+    agentId: uuid("agent_id").notNull(),
+    serverId: uuid("server_id").notNull(),
+    status: text("status", { enum: ["pending", "connected", "needs_reconnect"] }).notNull(),
+    secretId: uuid("secret_id").references(() => secrets.id, { onDelete: "set null" }),
+    /** Who connected it (no FK, like `connector_org_connections.connected_by`). */
+    connectedBy: uuid("connected_by"),
+    connectedAs: text("connected_as"),
+    issuer: text("issuer"),
+    clientId: text("client_id"),
+    scopes: text("scopes").array().notNull().default(sql`'{}'::text[]`),
+    accessExpiresAt: ts("access_expires_at"),
+    lastError: text("last_error"),
+    connectedAt: ts("connected_at").notNull().defaultNow(),
+    lastUsedAt: ts("last_used_at"),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    unique("connector_bot_connections_uq").on(t.organizationId, t.agentId, t.serverId),
+    foreignKey({
+      name: "connector_bot_connections_agent_fk",
+      columns: [t.organizationId, t.agentId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "connector_bot_connections_mcp_server_fk",
+      columns: [t.organizationId, t.serverId],
+      foreignColumns: [mcpServers.organizationId, mcpServers.id],
+    }).onDelete("cascade"),
+    /** The clearing by server (D-45). */
+    index("connector_bot_connections_server_idx").on(t.serverId),
+    check(
+      "connector_bot_connections_status_check",
+      sql`${t.status} in ('pending','connected','needs_reconnect')`,
+    ),
+    check(
+      "connector_bot_connections_label_len_check",
+      sql`${t.connectedAs} is null or char_length(${t.connectedAs}) <= 200`,
+    ),
+    check(
+      "connector_bot_connections_last_error_len_check",
+      sql`${t.lastError} is null or char_length(${t.lastError}) <= 64`,
     ),
   ],
 );

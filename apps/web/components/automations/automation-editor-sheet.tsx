@@ -15,6 +15,7 @@ import {
   BOARD_DATE_CARDS_PER_RUN,
   type CreateAutomationRequest,
   type CreateAutomationResponse,
+  CronExpression,
   type EscalationTarget,
   type EscalationTargetView,
   isCronSchedule,
@@ -163,6 +164,11 @@ interface Values {
   escalation: EscalationTargetView[];
   /** 07.24 (D-15, D-24): the automation's own model from the bot catalog; null = the agent's (the bot's) model. */
   model: AutomationModel | null;
+  /**
+   * 07.26 (D-18, § 4.11): an imported routine's schedule as its source wrote it, shown under When when the form could
+   * not carry it over as a cron. Never sent; the person sets the schedule.
+   */
+  oldSchedule?: string | undefined;
 }
 
 type Errors = Partial<
@@ -301,7 +307,8 @@ interface BlankPresets {
   agentId?: string | undefined;
 }
 
-function blank(p: BlankPresets = { zone: browserTimeZone() }): Values {
+/** A new form's values (exported for tests). */
+export function blank(p: BlankPresets = { zone: browserTimeZone() }): Values {
   const reminder = p.action === "reminder";
   return {
     name: "",
@@ -326,6 +333,58 @@ function blank(p: BlankPresets = { zone: browserTimeZone() }): Values {
     escalation: [],
     model: null,
   };
+}
+
+/**
+ * What an imported routine fills in (07.26 D-18, UI-SPEC § 4.11, R12): its name, its cron when the source gave one, else
+ * its schedule as written, and its instructions as plain text. Only a new form takes it; the person reviews and saves.
+ */
+export interface AutomationPrefill {
+  name: string;
+  cron?: string | undefined;
+  scheduleText?: string | undefined;
+  instructions: string;
+}
+
+/** The longest name a prefill carries (§ 4.11: cut, never refused). */
+const PREFILL_NAME_MAX = 80;
+
+/**
+ * A new form filled from a prefill: the name cut to 80, Have the agent do it, Repeats; a cron the form's own validator
+ * accepts (`CronExpression`, what a save sends) becomes the schedule, otherwise the form keeps its default Repeats and
+ * the routine's schedule text (or the refused cron) is kept as `oldSchedule` for the line under When.
+ */
+export function prefillValues(base: Values, prefill: AutomationPrefill): Values {
+  const cron = prefill.cron?.trim() ?? "";
+  const validCron = cron !== "" && CronExpression.safeParse(cron).success;
+  const text = prefill.scheduleText?.trim() || (validCron ? "" : cron);
+  return {
+    ...base,
+    name: prefill.name.slice(0, PREFILL_NAME_MAX),
+    instructions: prefill.instructions,
+    action: "agent_turn",
+    triggerKind: "schedule",
+    whenKind: "repeats",
+    schedule: validCron ? cronToSchedule(cron, base.schedule.timeZone) : base.schedule,
+    ...(text ? { oldSchedule: text } : {}),
+  };
+}
+
+/** Where a new form starts: the opener's presets, then the prefill when there is one. */
+export function newFormStart(p: {
+  zone: string;
+  presetAction?: ActionValue | undefined;
+  presetWhen?: WhenKindValue | undefined;
+  fixedAgentId?: string | undefined;
+  prefill?: AutomationPrefill | undefined;
+}): Values {
+  const start = blank({
+    zone: p.zone,
+    action: p.presetAction,
+    whenKind: p.presetWhen,
+    agentId: p.fixedAgentId,
+  });
+  return p.prefill ? prefillValues(start, p.prefill) : start;
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -615,7 +674,9 @@ export function createRequestOf(i: CreateRequestInput): CreateAutomationRequest 
  * only Pause and Delete (P-04). Validation happens in place before any request; API refusals become one blocking
  * notice with the fixed sentence of their code; a 409 version offers Reload. 07.24 (D-13, D-14, D-16, D-20): a personal
  * agent's form starts with Action (Remind me · Have the agent do it); a schedule runs Once or Repeats (with Ends on);
- * the Scheduled page opens it with `presetAction`, `presetWhen`, `fixedAgentId` and `titleOverride`.
+ * the Scheduled page opens it with `presetAction`, `presetWhen`, `fixedAgentId` and `titleOverride`. 07.26 (D-18): the
+ * Import page opens a new form with `prefill` (an imported routine), filled from the first render; nothing is sent
+ * until the person presses Create automation.
  */
 export function AutomationEditorSheet({
   open,
@@ -631,6 +692,7 @@ export function AutomationEditorSheet({
   presetWhen,
   fixedAgentId,
   titleOverride,
+  prefill,
 }: {
   open: boolean;
   id: string | null;
@@ -650,6 +712,8 @@ export function AutomationEditorSheet({
   fixedAgentId?: string | undefined;
   /** 07.24 (D-20): the new form's title ("New reminder", "New task") instead of "New automation". */
   titleOverride?: string | undefined;
+  /** 07.26 (D-18, R12): a new form's first values (an imported routine); ignored for an edit or a proposal. */
+  prefill?: AutomationPrefill | undefined;
 }) {
   const meData = useMe({ enabled: false }).data;
   const me = meData?.user ?? null;
@@ -675,8 +739,13 @@ export function AutomationEditorSheet({
       : "readonly";
   const readonly = mode === "readonly";
 
-  const [initial, setInitial] = useState<Values>(() => blank());
-  const [values, setValues] = useState<Values>(() => blank());
+  // A prefilled new form shows its values from the first render, and its initial equals them (nothing to discard).
+  const firstValues = (): Values =>
+    !id && !draftId && prefill
+      ? newFormStart({ zone: personZone, presetAction, presetWhen, fixedAgentId, prefill })
+      : blank();
+  const [initial, setInitial] = useState<Values>(firstValues);
+  const [values, setValues] = useState<Values>(firstValues);
   const [errors, setErrors] = useState<Errors>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [conflict, setConflict] = useState(false);
@@ -704,7 +773,7 @@ export function AutomationEditorSheet({
     loadedFor.current = key;
     const start =
       source === "blank"
-        ? blank({ zone: personZone, action: presetAction, whenKind: presetWhen, agentId: fixedAgentId })
+        ? newFormStart({ zone: personZone, presetAction, presetWhen, fixedAgentId, prefill })
         : "defaults" in source
           ? valuesOfDraft(source.defaults)
           : valuesOf(source);
@@ -716,7 +785,7 @@ export function AutomationEditorSheet({
     setLastSave(null);
     setBaseVersion(source !== "blank" && "version" in source ? source.version : null);
     setConfirmDiscard(false);
-  }, [key, id, draftId, automation, draftView, personZone, presetAction, presetWhen, fixedAgentId]);
+  }, [key, id, draftId, automation, draftView, personZone, presetAction, presetWhen, fixedAgentId, prefill]);
 
   // A new automation picks the first usable bot (personal bots first, as the API lists them). A proposal (`?draft=`)
   // always keeps its own bot, and the functional update never replaces a bot already set in the same render.
@@ -1517,6 +1586,14 @@ export function AutomationEditorSheet({
                     lastSave={lastSave}
                     mode={mode}
                   />
+                  {values.oldSchedule ? (
+                    <p
+                      className="mt-2 text-[12px] text-muted-foreground leading-4"
+                      data-testid="automation-old-schedule"
+                    >
+                      {`The old schedule was: “${values.oldSchedule}”. Set it here.`}
+                    </p>
+                  ) : null}
                 </SheetSection>
 
                 {has("reminder_line") ? (

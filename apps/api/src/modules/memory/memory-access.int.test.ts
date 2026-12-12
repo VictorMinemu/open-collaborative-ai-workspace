@@ -33,6 +33,9 @@ let D: string;
 let A: string;
 let B: string;
 let samBotId: string;
+let samDmId: string;
+/** 07.26-10: a pending `memory.profile` request of Sam's personal bot for Sam (made through the cell). */
+let samProfileApprovalId: string;
 let teamBotId: string;
 let archieId: string;
 const scopeOf: Record<string, string> = {};
@@ -125,7 +128,9 @@ beforeAll(async () => {
   await ok(admin.request("POST", `/api/v1/units/${A}/members`, { userId: luisId, role: "lead" }));
   await ok(admin.request("POST", `/api/v1/units/${B}/members`, { userId: beaId }));
 
-  samBotId = (await ok(sam.request("POST", "/api/v1/agents/personal", {}))).agent.id;
+  const samBot = await ok(sam.request("POST", "/api/v1/agents/personal", {}));
+  samBotId = samBot.agent.id;
+  samDmId = samBot.dmId;
   teamBotId = (
     await ok(
       admin.request("POST", "/api/v1/agents", {
@@ -528,6 +533,10 @@ const MEMORY_CROSS_TENANT_ROUTES: Array<{ name: string; call: (c: TestClient) =>
       }),
   },
   {
+    name: "POST /memory/files/:fileId/reviewed",
+    call: (c) => c.request("POST", `/api/v1/memory/files/${fileOf.a}/reviewed`),
+  },
+  {
     name: "DELETE /memory/files/:fileId",
     call: async (c) =>
       c.request(
@@ -555,9 +564,39 @@ const MEMORY_CROSS_TENANT_ROUTES: Array<{ name: string; call: (c: TestClient) =>
         expectedVersion: await versionOf(fileOf.a as string),
       }),
   },
+  {
+    name: "POST /memory/profile-proposals/:id/save",
+    call: (c) =>
+      c.request("POST", `/api/v1/memory/profile-proposals/${samProfileApprovalId}/save`, {
+        baseVersion: null,
+      }),
+  },
 ];
 
 describe("cross-tenant: another organization's admin", () => {
+  // 07.26-10: Sam's bot proposes Sam's profile in a delivered DM turn, so the save route has a real org-A request id.
+  beforeAll(async () => {
+    const msg = await ok(
+      sam.request("POST", `/api/v1/conversations/${samDmId}/messages`, { body: "about me", mentions: [] }),
+    );
+    const eventId = (
+      await su.query(
+        "select payload->>'eventId' as id from app.stream_events where type = 'agent.mention.v1' and payload->'message'->>'id' = $1",
+        [msg.id],
+      )
+    ).rows[0]?.id as string;
+    expect(eventId).toBeTruthy();
+    const res = await fetch(`${stack.baseUrl}/agent-channel/v1/profile/propose`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${CELL_TOKEN}`, "content-type": "application/json" },
+      body: JSON.stringify({ eventId, sections: { whoYouAre: "Sam, in sales." } }),
+    });
+    const body = (await res.json()) as Json;
+    expect(res.status, JSON.stringify(body)).toBe(200);
+    expect(body.ok, JSON.stringify(body)).toBe(true);
+    samProfileApprovalId = body.approvalId as string;
+  });
+
   const snapshot = async () =>
     (
       await su.query(

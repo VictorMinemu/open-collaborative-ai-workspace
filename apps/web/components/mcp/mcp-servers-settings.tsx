@@ -20,9 +20,10 @@ import {
   TriangleAlert,
   X,
 } from "lucide-react";
-import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { type ReactNode, Suspense, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { ConversationBadge } from "@/components/chat/conversation-badge";
 import { ServerUnreachable } from "@/components/common/server-unreachable";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -37,6 +38,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { errorMessage, isApiError } from "@/lib/api";
 import { reprobeRefusal } from "@/lib/connections-format";
 import { isNotConnected, useProbeConnector } from "@/lib/connector-queries";
@@ -54,11 +56,14 @@ import {
 } from "@/lib/org-connection-format";
 import { useReprobeConnector } from "@/lib/org-connection-queries";
 import { useCan, usePermissions } from "@/lib/permissions";
+import { useConnectorProposals } from "@/lib/proposal-queries";
 import { cn, relativeTime } from "@/lib/utils";
 import { McpServerDialog, TRANSPORTS } from "./mcp-server-dialog";
 import { McpToolsEmpty, McpToolsList } from "./mcp-tools-list";
 import { OrgConnectionRow } from "./org-connection-row";
 import { PrivateHostsCard } from "./private-hosts-card";
+import { ProposalReviewSheet } from "./proposal-review-sheet";
+import { ProposalsTab } from "./proposals-tab";
 
 type Flag = "orgEnabled" | "personalAllowed" | "trustedChaining";
 
@@ -142,6 +147,51 @@ function hostOf(url: string): string {
 /** 44 px touch targets below `md` (UI-SPEC: every control at 390). */
 const TOUCH = "max-md:h-11";
 
+/** The page's two tabs (07.26 U-20, UI-SPEC § 7.3): `?tab=servers|proposals`, Servers by default. */
+export type McpTab = "servers" | "proposals";
+
+/** The tab a URL asks for: `proposals` only for `tab=proposals`, anything else (none, unknown) is Servers. */
+export function mcpTabOf(params: { get(name: string): string | null }): McpTab {
+  return params.get("tab") === "proposals" ? "proposals" : "servers";
+}
+
+/** A move between the tabs, or opening (`proposal: id`) or closing (`proposal: null`) a proposal's review. */
+export type McpSearchChange = { tab: McpTab } | { proposal: string | null };
+
+/**
+ * The next query string (with its `?`, or "" when none is left), every other parameter kept: a tab change drops
+ * `proposal` (Servers is the default, so it leaves no `tab`), opening a review sets `tab=proposals&proposal=<id>`,
+ * closing one drops `proposal` only.
+ */
+export function mcpSearchWith(current: string, change: McpSearchChange): string {
+  const next = new URLSearchParams(current);
+  if ("tab" in change) {
+    next.delete("proposal");
+    if (change.tab === "proposals") next.set("tab", "proposals");
+    else next.delete("tab");
+  } else if (change.proposal === null) {
+    next.delete("proposal");
+  } else {
+    next.set("tab", "proposals");
+    next.set("proposal", change.proposal);
+  }
+  const qs = next.toString();
+  return qs ? `?${qs}` : "";
+}
+
+/** The Proposals tab's test id, also where focus lands after the last pending proposal is decided. */
+const PROPOSALS_TAB = "mcp-tab-proposals";
+
+/** The two skeletons the server list shows while it loads (also the tabs' Suspense fallback). */
+function ListSkeleton() {
+  return (
+    <div className="grid gap-3">
+      <Skeleton className="h-44 rounded-2xl" />
+      <Skeleton className="h-44 rounded-2xl" />
+    </div>
+  );
+}
+
 /**
  * Settings › MCP servers (D-13, SC6, BOT-08): register remote MCP servers (or vetted sandboxed ones) with
  * write-only header credentials, see what the cell discovered and govern each server for the organization,
@@ -205,33 +255,11 @@ export function McpServersSettings() {
     : undefined;
   const banner = arrival && arrivalServer ? arrivalBanner(arrival, arrivalServer.name) : null;
 
-  return (
-    <Shell>
-      {banner ? <ArrivalBannerView banner={banner} onDismiss={() => setArrival(null)} /> : null}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="font-semibold text-[15px] tracking-tight">Connected servers</h2>
-          <p className="mt-0.5 max-w-xl text-muted-foreground text-sm">
-            MCP servers give bots tools like search, tickets or docs. Each tool stays off until someone who
-            manages a bot turns it on.
-          </p>
-        </div>
-        {servers.length > 0 ? (
-          <Button
-            onClick={() => setEditing("new")}
-            data-testid="mcp-add"
-            className={cn("w-full sm:w-auto", TOUCH)}
-          >
-            <Plus /> Add server
-          </Button>
-        ) : null}
-      </div>
-
+  // The Servers tab: the list states, the private hosts and the note, as before the tabs.
+  const serversPanel = (
+    <>
       {q.isPending ? (
-        <div className="grid gap-3">
-          <Skeleton className="h-44 rounded-2xl" />
-          <Skeleton className="h-44 rounded-2xl" />
-        </div>
+        <ListSkeleton />
       ) : q.isError ? (
         <div className="rounded-xl border bg-card">
           <ServerUnreachable onRetry={() => q.refetch()} retrying={q.isFetching} />
@@ -273,6 +301,34 @@ export function McpServersSettings() {
         Header values are encrypted, only delivered to your own bots' runtime and never shown again. Every
         tool call is checked and audited.
       </p>
+    </>
+  );
+
+  return (
+    <Shell>
+      {banner ? <ArrivalBannerView banner={banner} onDismiss={() => setArrival(null)} /> : null}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="font-semibold text-[15px] tracking-tight">Connected servers</h2>
+          <p className="mt-0.5 max-w-xl text-muted-foreground text-sm">
+            MCP servers give bots tools like search, tickets or docs. Each tool stays off until someone who
+            manages a bot turns it on.
+          </p>
+        </div>
+        {servers.length > 0 ? (
+          <Button
+            onClick={() => setEditing("new")}
+            data-testid="mcp-add"
+            className={cn("w-full sm:w-auto", TOUCH)}
+          >
+            <Plus /> Add server
+          </Button>
+        ) : null}
+      </div>
+
+      <Suspense fallback={<ListSkeleton />}>
+        <McpServersTabs serversReady={q.isSuccess}>{serversPanel}</McpServersTabs>
+      </Suspense>
 
       <McpServerDialog
         open={editing !== null}
@@ -283,6 +339,106 @@ export function McpServersSettings() {
       />
     </Shell>
   );
+}
+
+/**
+ * The Servers / Proposals tabs (07.26 D-28, U-20, R16; UI-SPEC § 7.3) under the page intro. The tab and the open review
+ * are URL state (`?tab=proposals&proposal=<id>`), read here behind the page's own Suspense; the review sheet opens only
+ * over the Proposals tab, and closing or deciding drops `proposal` but keeps the tab. `?server=<id>` (an approved
+ * proposal's link) brings that server's card into view on the Servers tab.
+ */
+function McpServersTabs({ serversReady, children }: { serversReady: boolean; children: ReactNode }) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const params = useSearchParams();
+  const tab = mcpTabOf(params);
+  const proposalId = tab === "proposals" ? params.get("proposal") : null;
+  const pending = useConnectorProposals("pending").data?.proposals.length ?? 0;
+  const go = (change: McpSearchChange) =>
+    router.replace(`${pathname}${mcpSearchWith(params.toString(), change)}`, { scroll: false });
+
+  const serverParam = tab === "servers" ? params.get("server") : null;
+  const shownServer = useRef<string | null>(null);
+  useEffect(() => {
+    if (!serverParam || !serversReady || shownServer.current === serverParam) return;
+    const card = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="mcp-server"]')).find(
+      (el) => el.dataset.server === serverParam,
+    );
+    if (!card) return;
+    shownServer.current = serverParam;
+    card.scrollIntoView({ block: "center", behavior: "auto" });
+  }, [serverParam, serversReady]);
+
+  return (
+    <>
+      <Tabs
+        value={tab}
+        onValueChange={(v) => go({ tab: v === "proposals" ? "proposals" : "servers" })}
+        className="gap-5"
+      >
+        <TabsList aria-label="MCP servers">
+          <TabsTrigger value="servers" className="max-lg:h-11" data-testid="mcp-tab-servers">
+            Servers
+          </TabsTrigger>
+          <TabsTrigger
+            value="proposals"
+            className="max-lg:h-11"
+            data-testid={PROPOSALS_TAB}
+            aria-label={pending > 0 ? `Proposals, ${pending} waiting for review` : undefined}
+          >
+            Proposals
+            <ConversationBadge level="all" muted={false} unreadCount={pending} mentionCount={0} />
+          </TabsTrigger>
+        </TabsList>
+        <TabsContent value="servers" className="grid gap-5">
+          {tab === "servers" ? children : null}
+        </TabsContent>
+        <TabsContent value="proposals">
+          {tab === "proposals" ? <ProposalsTab onReview={(id) => go({ proposal: id })} /> : null}
+        </TabsContent>
+      </Tabs>
+      {tab === "proposals" ? (
+        <ProposalReviewSheet
+          proposalId={proposalId}
+          onOpenChange={(open) => {
+            if (!open) go({ proposal: null });
+          }}
+          onDecided={() => {
+            if (proposalId) focusAfterDecision(proposalId);
+            go({ proposal: null });
+          }}
+        />
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * After an approval or a rejection the decided row leaves the pending list: focus moves to the Review of the row that
+ * followed it, else to the Proposals tab. Waits (at most 2 s) for the sheet to close and the row to leave, so the
+ * sheet's own focus return does not win.
+ */
+function focusAfterDecision(decidedId: string) {
+  const rows = () => Array.from(document.querySelectorAll<HTMLElement>('[data-testid="proposal-row"]'));
+  const before = rows();
+  const at = before.findIndex((r) => r.dataset.proposal === decidedId);
+  const nextId = at >= 0 ? (before[at + 1]?.dataset.proposal ?? null) : null;
+  const started = performance.now();
+  const step = () => {
+    const settled =
+      document.querySelector('[data-testid="proposal-sheet"]') === null &&
+      !rows().some((r) => r.dataset.proposal === decidedId);
+    if (!settled && performance.now() - started < 2000) {
+      requestAnimationFrame(step);
+      return;
+    }
+    const next = nextId ? rows().find((r) => r.dataset.proposal === nextId) : undefined;
+    const target =
+      next?.querySelector<HTMLElement>('[data-testid="proposal-review"]') ??
+      document.querySelector<HTMLElement>(`[data-testid="${PROPOSALS_TAB}"]`);
+    target?.focus();
+  };
+  requestAnimationFrame(step);
 }
 
 function Shell({ children }: { children: React.ReactNode }) {
@@ -439,6 +595,7 @@ function ServerCard({
         !server.orgEnabled && "opacity-90",
       )}
       data-testid="mcp-server"
+      data-server={server.id}
       data-name={server.name}
       data-status={server.status}
     >

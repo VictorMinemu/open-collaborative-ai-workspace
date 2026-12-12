@@ -1009,6 +1009,32 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.message_file_refs (organization_id, message_id, conversation_id, root, attachment_id, name, created_by) values ($1, $2, $3, 'attachment', $4, 'plan.pdf', $5)",
     [org, msg, conv, attachment, user],
   );
+
+  // Phase 07.26 (D-02, D-20, D-27, D-29): the member's running interview with their personal agent in its DM; an
+  // applied import into it with the one file row it wrote (the seeded memory file); a pending proposal of an MCP server
+  // by URL; and the team bot's fixed account on the per-member CRM server (its sealed secret is the seeded
+  // `connector_credential` row). Ids and state only.
+  await q(
+    "insert into app.agent_onboarding (organization_id, agent_id, owner_user_id, status, conversation_id, locale) values ($1, $2, $3, 'running', $4, 'es-ES')",
+    [org, personal, user, dm],
+  );
+  const assistantImport = randomUUID();
+  await q(
+    "insert into app.assistant_imports (id, organization_id, agent_id, owner_user_id, source, status, item_count, file_count, applied_at, expires_at) values ($1, $2, $3, $4, 'chatgpt', 'applied', 1, 1, now(), now() + interval '30 days')",
+    [assistantImport, org, personal, user],
+  );
+  await q(
+    "insert into app.assistant_import_files (organization_id, import_id, owner_user_id, memory_file_id, scope_id, path, version_written) values ($1, $2, $3, $4, $5, 'MEMORY.md', 1)",
+    [org, assistantImport, user, memFile, memScope],
+  );
+  await q(
+    "insert into app.connector_proposals (organization_id, proposer_user_id, url, url_key, source, expires_at) values ($1, $2, 'https://mcp.holded.example/mcp', 'https://mcp.holded.example/mcp', 'url', now() + interval '30 days')",
+    [org, user],
+  );
+  await q(
+    "insert into app.connector_bot_connections (organization_id, agent_id, server_id, status, secret_id, connected_by) values ($1, $2, $3, 'connected', $4, $5)",
+    [org, agent, crm, connSecret, user],
+  );
 }
 
 /**
@@ -1138,6 +1164,19 @@ const APPROVALS_NOTICES_TABLES = [
  * policies) and the file a message asks about (tenant policy only, like its message).
  */
 const FILES_TABLES = ["app.saved_files", "app.message_file_refs"] as const;
+
+/**
+ * Phase 07.26: the onboarding interview, the imports and their file rows (tenant policy + plan 07.26-04's permissive
+ * owner policy and RESTRICTIVE owner policy: three policies, strict), the connector proposals (tenant + the RESTRICTIVE
+ * proposer policy: two, strict) and the bots' fixed accounts (tenant policy only: every member of the tenant reads them).
+ */
+const BOOTSTRAP_TABLES = [
+  "app.agent_onboarding",
+  "app.assistant_imports",
+  "app.assistant_import_files",
+  "app.connector_proposals",
+  "app.connector_bot_connections",
+] as const;
 
 const AI_CHAT_TABLES = [
   "app.ai_chats",
@@ -1308,8 +1347,9 @@ describe("tenant isolation (RLS)", () => {
 
       // Same tenant sees its rows (sanity), minus the personal keys (07.4-07), the member connector connections
       // (07.4-10), the sealed browser sessions (07.8-02), the Work Zone sign-ins (07.13-03), the Work Zone start
-      // preferences (07.13.1.1.3), the notices (07.24-07) and the Saved files (07.25-02) (both strict: not even a
-      // user-less session) only their owner's session sees …
+      // preferences (07.13.1.1.3), the notices (07.24-07), the Saved files (07.25-02) and the interviews, imports,
+      // import files and connector proposals (07.26-04) (all strict: not even a user-less session) only their owner's
+      // session sees …
       const ownerOnly =
         tbl === "app.vault_items"
           ? (
@@ -1324,7 +1364,11 @@ describe("tenant isolation (RLS)", () => {
               tbl === "app.work_zone_user_preferences" ||
               tbl === "app.dictation_user_preferences" ||
               tbl === "app.notices" ||
-              tbl === "app.saved_files"
+              tbl === "app.saved_files" ||
+              tbl === "app.agent_onboarding" ||
+              tbl === "app.assistant_imports" ||
+              tbl === "app.assistant_import_files" ||
+              tbl === "app.connector_proposals"
             ? seeded.rows[0].n
             : tbl === "app.agent_vault_grants"
               ? (
@@ -3845,6 +3889,108 @@ describe("tenant isolation (RLS)", () => {
           app.query(
             "insert into app.saved_files (organization_id, owner_user_id, name, object_key, size_bytes, content_type, sha256) values ($1, $2, 'x.pdf', 'k', 1, 'application/pdf', $3)",
             [A, owners[A], "0".repeat(64)],
+          ),
+        randomUUID(),
+      ),
+    ).rejects.toThrow(/row-level security/);
+  });
+
+  it("Phase 07.26: onboarding, imports, proposals and bot accounts are org-scoped, forced and seeded; owner tables strict; proposals the proposer's; bot accounts tenant-wide; never truncated (D-02, D-20, D-29, D-38, D-39, D-58)", async () => {
+    const scoped = new Map((await orgScopedTables()).map((t) => [t.tbl, t]));
+    const ownerColumn = (tbl: string) =>
+      tbl === "app.connector_proposals" ? "proposer_user_id" : "owner_user_id";
+    const OWNER_TABLES = ["app.agent_onboarding", "app.assistant_imports", "app.assistant_import_files"];
+    /** The seeded member of `org` (the owner, proposer and connector of every seeded 07.26 row). */
+    const memberOf = async (org: string) =>
+      (
+        await migrator.query("select owner_user_id from app.agent_onboarding where organization_id = $1", [
+          org,
+        ])
+      ).rows[0].owner_user_id as string;
+    const members = { [A]: await memberOf(A), [B]: await memberOf(B) };
+    const count = (org: string, tbl: string, as: string | null, where = "true", values: unknown[] = []) =>
+      inTenant(
+        org,
+        async () =>
+          (await app.query(`select count(*)::int as n from ${tbl} where ${where}`, values)).rows[0]
+            .n as number,
+        as,
+      );
+    for (const tbl of BOOTSTRAP_TABLES) {
+      const name = tbl.slice("app.".length);
+      const expected = OWNER_TABLES.includes(tbl)
+        ? [
+            { policyname: `${name}_owner_only`, permissive: "PERMISSIVE", cmd: "ALL" },
+            { policyname: `${name}_owner_restrict`, permissive: "RESTRICTIVE", cmd: "ALL" },
+          ]
+        : tbl === "app.connector_proposals"
+          ? [{ policyname: "connector_proposals_proposer_only", permissive: "RESTRICTIVE", cmd: "ALL" }]
+          : [];
+      expect(scoped.get(tbl), tbl).toMatchObject({ rls: true, force: true, policies: expected.length + 1 });
+      const policies = await migrator.query(
+        "select policyname, permissive, cmd from pg_policies where schemaname = 'app' and tablename = $1 order by policyname",
+        [name],
+      );
+      expect(policies.rows, `${tbl} policies`).toEqual([
+        ...expected,
+        { policyname: "tenant_isolation", permissive: "PERMISSIVE", cmd: "ALL" },
+      ]);
+      for (const org of [A, B]) {
+        const seeded = await migrator.query(
+          `select count(*)::int as n from ${tbl} where organization_id = $1`,
+          [org],
+        );
+        expect(seeded.rows[0].n, `${tbl} seeded for ${org}`).toBe(1);
+        // The owner (proposer, connector) reads their own row in their tenant.
+        expect(await count(org, tbl, members[org] as string), `${tbl} own row in ${org}`).toBe(1);
+      }
+      // B reads none of A's rows, with or without a user, and with A's own user id; it changes none either.
+      for (const as of [null, members[B] as string, members[A] as string]) {
+        expect(
+          await count(B, tbl, as, "organization_id = $1", [A]),
+          `${tbl} cross-tenant select as ${as ?? "user-less"}`,
+        ).toBe(0);
+        const changed = await inTenant(
+          B,
+          () => app.query(`delete from ${tbl} where organization_id = $1`, [A]).then((r) => r.rowCount),
+          as,
+        );
+        expect(changed, `${tbl} cross-tenant delete as ${as ?? "user-less"}`).toBe(0);
+      }
+      // Inside A: the strict tables are their owner's alone (another member, an admin and a user-less session read 0);
+      // the bot accounts are read by every member of the tenant.
+      const strict = tbl !== "app.connector_bot_connections";
+      for (const as of [null, randomUUID()]) {
+        expect(await count(A, tbl, as), `${tbl} in A as ${as ? "another member" : "user-less"}`).toBe(
+          strict ? 0 : 1,
+        );
+      }
+      if (strict) {
+        // Another member cannot take the row over or write one in the owner's name.
+        const other = randomUUID();
+        const moved = await inTenant(
+          A,
+          () =>
+            app
+              .query(`update ${tbl} set ${ownerColumn(tbl)} = $1 where organization_id = $2`, [other, A])
+              .then((r) => r.rowCount),
+          other,
+        );
+        expect(moved, `${tbl} update as another member`).toBe(0);
+      }
+      await expect(
+        inTenant(A, () => app.query(`truncate ${tbl} cascade`), members[A]),
+        `truncate ${tbl}`,
+      ).rejects.toThrow(/permission denied/);
+    }
+    // A member who is not the proposer cannot propose in the proposer's name.
+    await expect(
+      inTenant(
+        A,
+        () =>
+          app.query(
+            "insert into app.connector_proposals (organization_id, proposer_user_id, url, url_key, source, expires_at) values ($1, $2, 'https://x.example/mcp', 'https://x.example/mcp', 'url', now() + interval '1 day')",
+            [A, members[A]],
           ),
         randomUUID(),
       ),

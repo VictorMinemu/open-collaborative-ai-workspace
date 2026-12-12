@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, type Page, test } from "@playwright/test";
+import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
 import { freshTeamBot } from "../support/bot-tools";
 import { messageRow } from "../support/chat";
@@ -25,6 +25,17 @@ function cellToken(): string {
         .find((l) => l.startsWith("OCW_CELL_TOKEN="))
     : undefined;
   return line?.slice("OCW_CELL_TOKEN=".length).trim() ?? "";
+}
+
+/**
+ * 07.26 (D-01, D-44): a new personal agent starts its onboarding interview by itself. This spec is not about the
+ * interview, so the owner skips it right after creating the agent (`POST /agents/:id/onboarding { action: "skip" }`):
+ * the start job then finds no running interview and posts nothing in the first chat.
+ */
+async function skipInterview(api: APIRequestContext, agentId: string): Promise<void> {
+  const res = await api.post(`/api/v1/agents/${agentId}/onboarding`, { data: { action: "skip" } });
+  expect(res.ok(), `skip the interview: ${res.status()}`).toBe(true);
+  expect(((await res.json()) as { status: string | null }).status).toBe("skipped");
 }
 
 async function bothThemes(page: Page, name: string) {
@@ -85,6 +96,7 @@ test("personal bot: one click in Agent → its first chat → answers without @m
     await expect(page).toHaveURL(/\/agent\/[0-9a-f-]{36}\/c\/[0-9a-f-]{36}$/, { timeout: 15_000 });
     const [, botId = "", dmId = ""] =
       new URL(page.url()).pathname.match(/^\/agent\/([0-9a-f-]{36})\/c\/([0-9a-f-]{36})$/) ?? [];
+    await skipInterview(samApi, botId);
     await expect(page.getByTestId("agent-chat-header")).toBeVisible();
     await expect(page.getByTestId("agent-chat-title")).toHaveText("First chat");
     const intro = page.getByTestId("dm-intro");

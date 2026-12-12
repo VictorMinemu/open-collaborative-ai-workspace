@@ -33,11 +33,13 @@ import {
 } from "@/components/ui/dialog";
 import { useAttachmentsConfig } from "@/lib/attachment-queries";
 import { takeHandoff, useHandoffCount } from "@/lib/composer-handoff";
+import { slashAction, slashCommands, slashMenuKey } from "@/lib/slash-commands";
 import { useDictation } from "@/lib/use-dictation";
 import { cn } from "@/lib/utils";
 import { AttachmentTray, useAttachmentQueue } from "./attachments/attachment-tray";
 import { formatBytes } from "./attachments/files";
 import { BotBadge, PrincipalAvatar } from "./principal-avatar";
+import { SlashCommandMenu } from "./slash-command-menu";
 import type { DirEntry, UnitMentionCandidate } from "./use-chat-directory";
 
 export interface MentionCandidate extends DirEntry {
@@ -74,6 +76,65 @@ export interface ComposerApi {
    * go with the next message; ignored when attachments are off. Nothing is posted until the person presses Send.
    */
   addServerAttachment(attachment: Attachment): void;
+  /** Focus the field (after an act above the composer, such as the interview strips' Start or Skip). */
+  focus(): void;
+}
+
+/** The Commands listbox's id, named by the field's `aria-controls` while it is open (UI-SPEC § 3). */
+const SLASH_MENU_ID = "slash-menu";
+
+/**
+ * The field's attributes for the slash menu (UI-SPEC § 3): while it is open (`active` = the active row's command), the
+ * textarea names the listbox and its active row. Never `aria-expanded`: a textarea's role is textbox, which does not
+ * support it (axe `aria-allowed-attr`, critical), and a textarea may not take the combobox role (07.26-35). Closed: none.
+ */
+export function slashFieldAria(active: string | null): {
+  "aria-controls"?: string;
+  "aria-activedescendant"?: string;
+} {
+  if (active === null) return {};
+  return { "aria-controls": SLASH_MENU_ID, "aria-activedescendant": `${SLASH_MENU_ID}-${active}` };
+}
+
+/** What a key does to the slash menu (07.26 D-11, D-35, U-13): nothing, a move, a close, a send or a navigation. */
+export type SlashKeyResult =
+  | { handled: false }
+  | { handled: true; active: number }
+  | { handled: true; dismiss: true }
+  | { handled: true; send: string }
+  | { handled: true; navigate: "import" };
+
+/**
+ * The composer asks this first on every key while it offers commands. The menu is open while the draft matches a
+ * command (`slashCommands`) and the person has not dismissed it (Escape, blur) since the draft last changed; then ↑/↓
+ * move, Enter and Tab run the active row and Escape dismisses it keeping the draft (`slashMenuKey`). Running the profile
+ * command sends the word typed as the person's message; running the import command navigates and sends nothing
+ * (`slashAction`). An active row past a list that got shorter runs the first row.
+ */
+export function slashKeyResult({
+  key,
+  draft,
+  active,
+  dismissed = false,
+}: {
+  key: string;
+  draft: string;
+  active: number;
+  dismissed?: boolean;
+}): SlashKeyResult {
+  if (dismissed) return { handled: false };
+  const matches = slashCommands(draft, { personalOwner: true });
+  const current = active >= 0 && active < matches.length ? active : 0;
+  const k = slashMenuKey(key, { active: current, count: matches.length });
+  if (!k) return { handled: false };
+  if (k.type === "move") return { handled: true, active: k.active };
+  if (k.type === "close") return { handled: true, dismiss: true };
+  const match = matches[current];
+  if (!match) return { handled: false };
+  const action = slashAction(match);
+  return action.kind === "send"
+    ? { handled: true, send: action.text }
+    : { handled: true, navigate: "import" };
 }
 
 /** "Up to 10 files, 25 MB each": the limits line under the drop overlay. */
@@ -254,6 +315,7 @@ export function Composer({
   conversationId,
   attachments = true,
   unitMentions,
+  commands,
 }: {
   placeholder: string;
   candidates: MentionCandidate[];
@@ -280,6 +342,11 @@ export function Composer({
    * and AI chats leave it unset. The API resolves and notifies; the composer only suggests and confirms.
    */
   unitMentions?: UnitMentionCandidate[];
+  /**
+   * The slash commands (07.26 D-11, D-35): only the owner's chats with a personal agent set it. `/profile` is sent as
+   * the person's message; `/import` calls `onImport` and sends nothing. Without it nothing changes.
+   */
+  commands?: { onImport: () => void };
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const [value, setValue] = useState("");
@@ -303,6 +370,21 @@ export function Composer({
   const canAttach = !!conversationId && attachments && !disabled && filesConfig.data?.enabled === true;
   const queue = useAttachmentQueue(conversationId ?? "", canAttach ? filesConfig.data : null);
   const fileInput = useRef<HTMLInputElement>(null);
+
+  // The slash menu (07.26): its rows for the draft, and the active row and dismissal of the draft they were set on, so
+  // both reset whenever the draft changes (typing, dictation, a send).
+  const slashMatches = useMemo(
+    () => (commands ? slashCommands(value, { personalOwner: true }) : []),
+    [commands, value],
+  );
+  const [slash, setSlash] = useState<{ draft: string; active: number; dismissed: boolean }>({
+    draft: "",
+    active: 0,
+    dismissed: false,
+  });
+  const slashActive = slash.draft === value && slash.active < slashMatches.length ? slash.active : 0;
+  const slashDismissed = slash.draft === value && slash.dismissed;
+  const slashOpen = slashMatches.length > 0 && !slashDismissed;
 
   const suggestions = useMemo<Suggestion[]>(
     () =>
@@ -400,8 +482,47 @@ export function Composer({
     addFiles(files);
   };
 
+  /** Runs a slash row: the profile command is sent like any draft (D-11), the import command navigates (U-13). */
+  const runSlash = (result: SlashKeyResult) => {
+    if (!result.handled) return;
+    if ("active" in result) {
+      setSlash({ draft: value, active: result.active, dismissed: false });
+    } else if ("dismiss" in result) {
+      setSlash({ draft: value, active: 0, dismissed: true });
+    } else if ("send" in result) {
+      if (disabled || queue.busy || queue.blocked) return;
+      commit(result.send);
+    } else {
+      commands?.onImport();
+      setValue("");
+      setQuery(null);
+    }
+  };
+
+  const pickSlash = (index: number) => {
+    const match = slashMatches[index];
+    if (!match) return;
+    const action = slashAction(match);
+    runSlash(
+      action.kind === "send" ? { handled: true, send: action.text } : { handled: true, navigate: "import" },
+    );
+  };
+
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return;
+    if (slashOpen) {
+      const result = slashKeyResult({
+        key: e.key,
+        draft: value,
+        active: slashActive,
+        dismissed: slashDismissed,
+      });
+      if (result.handled) {
+        e.preventDefault();
+        runSlash(result);
+        return;
+      }
+    }
     if (query && suggestions.length > 0) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
@@ -450,7 +571,9 @@ export function Composer({
     ref.current?.focus({ preventScroll: true });
   };
 
-  if (apiRef) apiRef.current = { insertMention: insertAt, addFiles, addServerAttachment };
+  const focus = () => ref.current?.focus({ preventScroll: true });
+
+  if (apiRef) apiRef.current = { insertMention: insertAt, addFiles, addServerAttachment, focus };
 
   // Send to a chat (07.25-12, D-22): a copy left for this conversation joins the tray once attachments are on. It runs
   // after the queue's reset on a conversation change, so the copy survives the navigation that brought the person here.
@@ -469,7 +592,15 @@ export function Composer({
 
   return (
     <div className="relative">
-      {query && suggestions.length > 0 ? (
+      {slashOpen ? (
+        <SlashCommandMenu
+          id={SLASH_MENU_ID}
+          matches={slashMatches}
+          active={slashActive}
+          onHover={(i) => setSlash({ draft: value, active: i, dismissed: false })}
+          onPick={pickSlash}
+        />
+      ) : query && suggestions.length > 0 ? (
         <MentionSuggestions suggestions={suggestions} active={active} onHover={setActive} onPick={pick} />
       ) : null}
 
@@ -491,6 +622,8 @@ export function Composer({
             disabled={disabled}
             placeholder={placeholder}
             aria-label={placeholder}
+            // The mention pattern (UI-SPEC § 3): the field keeps the focus and names the open menu and its active row.
+            {...slashFieldAria(slashOpen ? (slashMatches[slashActive]?.command ?? "") : null)}
             onChange={(e) => {
               setValue(e.target.value);
               detect(e.target.value, e.target.selectionStart ?? e.target.value.length);
@@ -501,7 +634,14 @@ export function Composer({
               }
             }}
             onSelect={(e) => detect(e.currentTarget.value, e.currentTarget.selectionStart ?? 0)}
-            onBlur={() => setTimeout(() => setQuery(null), 120)}
+            onBlur={(e) => {
+              const field = e.currentTarget;
+              setTimeout(() => {
+                setQuery(null);
+                // Blur closes the slash menu like the mention list; typing opens it again.
+                if (commands) setSlash({ draft: field.value, active: 0, dismissed: true });
+              }, 120);
+            }}
             onKeyDown={onKeyDown}
             onPaste={onPaste}
             className="scrollbar-thin max-h-60 min-h-8 flex-1 resize-none overflow-x-hidden text-ellipsis bg-transparent py-1.5 text-[14.5px] leading-[1.45] outline-none placeholder:truncate placeholder:text-muted-foreground/70 disabled:cursor-not-allowed"

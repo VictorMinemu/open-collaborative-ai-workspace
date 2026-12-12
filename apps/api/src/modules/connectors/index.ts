@@ -1,11 +1,34 @@
 import type { ApiModule, Core } from "../../core";
+import type { ApprovalService } from "../approval";
 import { createPermissionService } from "../organization";
+import { registerBotAccountRoutes } from "./bot-account-routes";
+
+export {
+  type BotAccountPermission,
+  type BotConnectionSummary,
+  botAccountSetup,
+  botConfigurerName,
+  botConnectionFor,
+  botReconnectSentence,
+  connectBotSecret,
+  disconnectBotAccount,
+  mayConfigureBotAccount,
+  onBotDeleted,
+  setBotAccountMode,
+  startBotOAuth,
+  testBotAccount,
+} from "./bot-accounts";
+
 import { registerOrgConnectionRoutes } from "./org-routes";
+import { registerProposalRoutes } from "./proposal-routes";
+import { type ConnectorProposals, registerProposals } from "./proposals";
 import { registerConnectorRoutes } from "./routes";
 
 export {
   type AccessToken,
   accessTokenFor,
+  type BotConnectionKey,
+  botConnectionAad,
   type ConnectionKey,
   ConnectorTokenUnavailableError,
   type CredentialKey,
@@ -13,8 +36,10 @@ export {
   connectionStatusFor,
   credentialKeyOf,
   credentialStatusFor,
+  disconnectBotConnection,
   disconnectOrg,
   forceRefresh,
+  isBotKey,
   isOrgKey,
   markNeedsReconnect,
   type OrgConnectionKey,
@@ -27,6 +52,7 @@ export {
 } from "./credentials";
 export { orgCredentialSentence } from "./flow";
 export { callTool, listTools, type McpAuth, McpUpstreamError, stripControl } from "./mcp-client";
+export * from "./proposals";
 export { activeShare, readersOf } from "./shares";
 
 /**
@@ -49,14 +75,26 @@ export { activeShare, readersOf } from "./shares";
  * For the connector proxy (07.4-11/12, 07.14-08): `credentialKeyOf`, `accessTokenFor`, `forceRefresh`,
  * `markNeedsReconnect`, `credentialStatusFor`, `touchCredential` (both principals), `connectionStatusFor`,
  * `touchConnection`, `activeShare`.
+ *
+ * Phase 07.26 (D-27 … D-31, D-58; AGS4-05, AGS4-06): member proposals (`proposals`, a service the agent channel's
+ * connector cards use; its routes) and a bot's fixed account (its routes), registered once here; filled by 07.26-15,
+ * -16, -29 and -30. For the proxy and the turn (07.26-16): `botConnectionFor` (the bot's fixed account in use),
+ * `mayConfigureBotAccount` (D-30), `credentialKeyOf(…, { botAccount })` and the bot arm of every credential function.
  */
-export function createConnectorsModule(core: Core): ApiModule {
+export function createConnectorsModule(
+  core: Core,
+  deps: { approvals: ApprovalService },
+): ApiModule & { proposals: ConnectorProposals } {
   const perms = createPermissionService(core);
+  const proposals = registerProposals(core, { perms, approvals: deps.approvals });
   return {
     name: "connectors",
+    proposals,
     register(app) {
       registerConnectorRoutes(app, core, perms);
       registerOrgConnectionRoutes(app, core, perms);
+      registerProposalRoutes(app, core, { perms, approvals: deps.approvals });
+      registerBotAccountRoutes(app, core, { perms });
     },
   };
 }

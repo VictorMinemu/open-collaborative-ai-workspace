@@ -47,6 +47,11 @@ export interface FileItem {
   previewUrl?: string;
   /** The file was deleted while it was open. */
   deleted?: boolean;
+  /**
+   * Memory only (07.26 D-17): the server says the file holds content from another assistant (`outside_content`). It
+   * changes labels and offers Mark as reviewed; the API decides taint, loading and the review act on its own.
+   */
+  outsideContent?: boolean;
 }
 
 /** Where the actions show (UI-SPEC § 3.3). */
@@ -85,6 +90,7 @@ export type FileActionId =
   | "memory"
   | "send"
   | "copy-path"
+  | "review"
   | "rename"
   | "move"
   | "delete";
@@ -114,6 +120,7 @@ export const FILE_REASONS = Object.freeze({
   partOfMessage: "Part of a message.",
   readOnly: "You can read this file but not change it.",
   rootFile: ROOT_FILE_NOTE,
+  reviewReadOnly: "You can read this memory but not change it.",
 });
 
 export type FileReasonKey = keyof typeof FILE_REASONS;
@@ -148,6 +155,13 @@ function changeRefusal(item: FileItem): FileReasonKey | null {
   return null;
 }
 
+/** Why Mark as reviewed can't run on a flagged memory file, or null (07.26 D-17; the root file may be reviewed). */
+function reviewRefusal(item: FileItem): FileReasonKey | null {
+  if (item.deleted) return "deleted";
+  if (!item.canChange) return "reviewReadOnly";
+  return null;
+}
+
 /** Why Save to Files can't run on a chat attachment, or null (Saved and Memory never offer it). */
 function saveRefusal(item: FileItem, ctx: FileHostContext): FileReasonKey | null {
   if (item.deleted) return "deleted";
@@ -174,7 +188,8 @@ function sendRefusal(item: FileItem): FileReasonKey | null {
 
 /**
  * The actions this file offers here, in D-21's order (Open, Open in panel, Open in window, Go to message | Download,
- * Ask about this, Save to Files, Save to memory…, Send to a chat…, Copy path | Rename…, Move…, Delete…). Hidden actions
+ * Ask about this, Save to Files, Save to memory…, Send to a chat…, Copy path | Mark as reviewed, Rename…, Move…,
+ * Delete…). Hidden actions
  * are absent (§ 11.2); disabled ones carry their reason (§ 11.3). Download, Open, Open in panel and Open in window are
  * never disabled. Memory offers no person proposals (D-28).
  */
@@ -200,12 +215,31 @@ export function fileActions(item: FileItem, ctx: FileHostContext): FileAction[] 
   add("send", sendRefusal(item));
   if (root === "memory") add("copy-path", deleted);
 
-  // change
+  // change (07.26 D-17: Mark as reviewed first, only on a memory file the server flagged as imported)
+  if (root === "memory" && item.outsideContent === true) add("review", reviewRefusal(item));
   const change = changeRefusal(item);
   add("rename", change);
   add("move", change);
   add("delete", change);
   return actions;
+}
+
+/**
+ * The context of an act that reads only the item (07.26 D-17): a control inside the open viewer (the imported strip)
+ * runs one act on the file it shows, so nothing here hides or opens anything else.
+ */
+export function viewerActionContext(host: FileHost): FileHostContext {
+  return {
+    host,
+    inViewer: true,
+    dockShowsIt: true,
+    windows: false,
+    messageId: null,
+    memoryOn: true,
+    savedFull: false,
+    hasPersonalAgent: true,
+    openedFrom: null,
+  };
 }
 
 /** Where an Ask about this file goes (§ 9.2, R21). */

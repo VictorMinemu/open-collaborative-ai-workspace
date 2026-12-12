@@ -75,9 +75,21 @@ export interface AgentMention {
    * there; chat never sets it. `task` (Phase 07.17.1.1.2, D-02, D-09, PD-07): a continuation of the bot's own long task,
    * built by agent-channel's task delivery only on the task card's message; the structural author is the task's
    * requester, the body a fixed server sentence (never the bot's notes, which travel in `turn.task`), and the turn is
-   * unattended for browser tools only (the thread's files are still listed). Chat never sets it.
+   * unattended for browser tools only (the thread's files are still listed). Chat never sets it. `onboarding` (Phase
+   * 07.26, D-37): a step of the bot's first-run onboarding, delivered by agent-channel's onboarding worker in the
+   * person's DM with the bot. `import` (Phase 07.26, D-57): the review turn of an assistant import, delivered by
+   * agent-channel's import worker; the imported content is data, never instructions (D-17). Chat never sets either.
    */
-  trigger?: "mention" | "reply_mode" | "automation" | "consult" | "work_session" | "automation_item" | "task";
+  trigger?:
+    | "mention"
+    | "reply_mode"
+    | "automation"
+    | "consult"
+    | "work_session"
+    | "automation_item"
+    | "task"
+    | "onboarding"
+    | "import";
   /**
    * Phase 07.7 (D-01, D-07; ADR-0027): the chain this delivery belongs to, built by agent-channel's consult code from the
    * chain ledger, never from message text. Absent = a turn outside any chain (depth 0). Chat never sets it.
@@ -336,6 +348,83 @@ export interface QuestionCards {
   expire(tx: Tx, questionId: string): Promise<QuestionState | null>;
 }
 
+/**
+ * Phase 07.26 (D-34): the platform card kinds whose snapshot carries a per-viewer view, and the `AgentCard` field each
+ * view fills. Fixed here so a provider only computes views and can never write another kind's field.
+ */
+export const CARD_VIEW_FIELDS = {
+  profile: "profile",
+  connector_offer: "connectorOffer",
+  connector_setup: "connectorSetup",
+} as const;
+export type CardViewKind = keyof typeof CARD_VIEW_FIELDS;
+export type CardViewField = (typeof CARD_VIEW_FIELDS)[CardViewKind];
+
+/**
+ * Phase 07.26 (D-34): registered once per kind by the module that owns the kind's cards. Computes the view of each
+ * platform-owned card of its kind among `messageIds` as `viewerId` sees it (ids absent from the map get no field).
+ * Called only for REST snapshots (`withCards`): a realtime frame has no viewer and never carries a view.
+ */
+export interface CardViewProvider {
+  viewsOf(tx: Tx, messageIds: string[], viewerId: string): Promise<ReadonlyMap<string, unknown>>;
+}
+
+/** The card rows `composeCardViews` reads (a `message_cards` row has these columns). */
+export interface CardViewRow {
+  messageId: string;
+  kind: string;
+  platformOwned: boolean;
+}
+
+const isCardViewKind = (kind: string): kind is CardViewKind => Object.hasOwn(CARD_VIEW_FIELDS, kind);
+
+/**
+ * Phase 07.26 (D-34): the per-viewer view fields of each card among `rows`, keyed by message id. Only platform-owned
+ * rows of a registered kind are asked about, each provider once with its ids; a null viewer (a realtime frame) or no
+ * provider answers an empty map without calling anything, so every card keeps its 07.25 shape. A provider that fails
+ * drops only its own field (the list still answers); the log names the kind, the number of cards and the error's name,
+ * never a message, a view or any card content.
+ */
+export async function composeCardViews(
+  tx: Tx,
+  rows: ReadonlyArray<CardViewRow>,
+  viewerId: string | null,
+  providers: ReadonlyMap<CardViewKind, CardViewProvider>,
+  log?: { warn(obj: Record<string, unknown>, msg: string): void },
+): Promise<Map<string, Partial<Record<CardViewField, unknown>>>> {
+  const out = new Map<string, Partial<Record<CardViewField, unknown>>>();
+  if (viewerId === null || providers.size === 0) return out;
+  const byKind = new Map<CardViewKind, string[]>();
+  for (const r of rows) {
+    if (!r.platformOwned || !isCardViewKind(r.kind) || !providers.has(r.kind)) continue;
+    const ids = byKind.get(r.kind);
+    if (ids) ids.push(r.messageId);
+    else byKind.set(r.kind, [r.messageId]);
+  }
+  for (const [kind, ids] of byKind) {
+    const provider = providers.get(kind);
+    if (!provider) continue;
+    let views: ReadonlyMap<string, unknown>;
+    try {
+      views = await provider.viewsOf(tx, ids, viewerId);
+    } catch (err) {
+      log?.warn(
+        { kind, cards: ids.length, error: err instanceof Error ? err.name : "unknown" },
+        "card view failed",
+      );
+      continue;
+    }
+    const field = CARD_VIEW_FIELDS[kind];
+    for (const id of ids) {
+      if (!views.has(id)) continue;
+      const entry = out.get(id) ?? {};
+      entry[field] = views.get(id);
+      out.set(id, entry);
+    }
+  }
+  return out;
+}
+
 /** The approval a platform-owned card mirrors, as chat shows it (no viewer fields): the 07.2 link. */
 interface LinkedCardBase {
   id: string;
@@ -455,6 +544,13 @@ export interface ChatAgentBridge {
   registerQuestionCards(provider: QuestionCards): void;
   /** Agent-channel's question cards, or null (no question view is shown, nobody may answer). */
   questionCards(): QuestionCards | null;
+  /**
+   * Phase 07.26 (D-34): the per-viewer view provider of one platform card kind (`profile`, `connector_offer`,
+   * `connector_setup`). Throws on a kind outside `CARD_VIEW_FIELDS` or a kind already registered (no silent override).
+   */
+  registerCardView(kind: CardViewKind, provider: CardViewProvider): void;
+  /** The registered card view providers (empty = no card carries a view; every snapshot keeps its old shape). */
+  cardViews(): ReadonlyMap<CardViewKind, CardViewProvider>;
 }
 
 export function createChatAgentBridge(): ChatAgentBridge {
@@ -467,6 +563,7 @@ export function createChatAgentBridge(): ChatAgentBridge {
   let tasks: TaskCards | null = null;
   let hrSteps: HrCards | null = null;
   let questions: QuestionCards | null = null;
+  const views = new Map<CardViewKind, CardViewProvider>();
   let context: ThreadContextProvider | undefined;
   let typing: AgentTyping | undefined;
   return {
@@ -529,5 +626,11 @@ export function createChatAgentBridge(): ChatAgentBridge {
       questions = provider;
     },
     questionCards: () => questions,
+    registerCardView(kind, provider) {
+      if (!isCardViewKind(kind)) throw new Error(`unknown card view kind: ${String(kind)}`);
+      if (views.has(kind)) throw new Error(`card view already registered for kind ${kind}`);
+      views.set(kind, provider);
+    },
+    cardViews: () => views,
   };
 }

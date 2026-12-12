@@ -66,6 +66,16 @@ export const JOB_QUEUE_NAMES = [
   "notice.digest",
   "notice.purge",
   "question.expire",
+  // 07.26 (D-02, D-19, D-27, D-28): the interview's first turn and idle sweep, the import parse, review turn and sweep,
+  // the proposal discovery, approval follow-up and expiry (ids only).
+  "agent.onboarding_start",
+  "onboarding.sweep",
+  "assistant_import.parse",
+  "assistant_import.turn",
+  "assistant_import.sweep",
+  "connector_proposal.discover",
+  "connector_proposal.approved",
+  "connector_proposal.expire",
 ] as const;
 export type JobQueueName = (typeof JOB_QUEUE_NAMES)[number];
 

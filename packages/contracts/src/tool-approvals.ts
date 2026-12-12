@@ -289,8 +289,11 @@ export const ToolCallApprovalView = z.object({
   source: z.object({
     kind: ApprovalToolSourceKind,
     name: z.string().max(200),
-    /** Whose account runs it: the requester's (per-member connector, personal key) or the organization's. */
-    account: z.enum(["requester", "org"]).nullable(),
+    /**
+     * Whose account runs it: the requester's (per-member connector, personal key), the organization's, or the bot's
+     * fixed account on a per-member connector (07.26-16 D-46: bound into the action hash).
+     */
+    account: z.enum(["requester", "org", "bot"]).nullable(),
     /** The keychain key name for `http` (never its value). */
     keyName: z.string().max(120).nullable(),
   }),

@@ -13,6 +13,7 @@ import {
   AgentCellStatus,
   AgentChannelRuntimeReport,
   ASK_LIMITS,
+  AssistantImportUpdatedEvent,
   AuthCapabilities,
   AvatarRef,
   AWAY_AFTER_IDLE_MS,
@@ -20,6 +21,7 @@ import {
   ClientFrame,
   CommandFrame,
   CommandKind,
+  ConnectorProposalUpdatedEvent,
   ConversationKind,
   CreatePermissionRuleRequest,
   CreatePersonalBotRequest,
@@ -34,10 +36,12 @@ import {
   extractMentionHandles,
   HrClockUpdatedEvent,
   IanaTimeZone,
+  IMPORT_REFUSAL_CODES,
   INBOX_LIMIT,
   Invitation,
   isAgentCardRoute,
   isPresenceTopic,
+  isProfileCommand,
   MENTION_KINDS,
   MemberDetailList,
   MeResponse,
@@ -48,6 +52,7 @@ import {
   NoticesClearedEvent,
   NoticeUpdatedEvent,
   NotificationKind,
+  OnboardingUpdatedEvent,
   onlyRelativePaths,
   PasswordResetLink,
   PostMessageRequest,
@@ -68,6 +73,7 @@ import {
   SessionInfo,
   SessionList,
   SessionTitlePayload,
+  SKILL_LIMITS,
   StatusEmoji,
   StatusText,
   TimeZoneUpdate,
@@ -765,7 +771,11 @@ describe("Phase 6 Agent Cards, message fields, event types and notification kind
       "/approvals",
       // Phase 07.19 (D-09): the HR panel.
       "/hr",
+      // Phase 07.26 (D-48): the agent section.
+      "/agent",
     ]);
+    expect(AgentCardRoute.safeParse("/agent/import").success).toBe(true);
+    expect(AgentCardRoute.safeParse("/agents").success).toBe(false);
     for (const ok of [`/chat/ai/${id}`, "/work-zone", `/bots/${id}?tab=tools`, "/settings#models"]) {
       expect(AgentCardRoute.safeParse(ok).success, ok).toBe(true);
     }
@@ -1155,6 +1165,38 @@ describe("Phase 07.24 time zone, notice and question events (07.24-01, D-09, D-1
     expect(composeNoticeTitle("agent.notice", { agent: "Nova" })).toBe("Note from Nova");
     expect(ASK_LIMITS.optionsMax).toBe(6);
     expect(INBOX_LIMIT).toBe(100);
+  });
+});
+
+describe("Phase 07.26 owner-stream events and index exports (07.26-02)", () => {
+  const ID = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a92";
+  const ID2 = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a93";
+
+  it("onboarding.updated, assistant_import.updated and connector_proposal.updated carry only their id", () => {
+    expect(EventTypes.onboardingUpdated).toBe("onboarding.updated");
+    expect(EventTypes.assistantImportUpdated).toBe("assistant_import.updated");
+    expect(EventTypes.connectorProposalUpdated).toBe("connector_proposal.updated");
+    const cases = [
+      [OnboardingUpdatedEvent, { agentId: ID }],
+      [AssistantImportUpdatedEvent, { importId: ID, agentId: ID2 }],
+      [ConnectorProposalUpdatedEvent, { proposalId: ID }],
+    ] as const;
+    for (const [schema, payload] of cases) {
+      expect(schema.safeParse(payload).success).toBe(true);
+      for (const key of ["title", "url", "note", "name"]) {
+        expect(schema.safeParse({ ...payload, [key]: "x" }).success, key).toBe(false);
+      }
+    }
+    expect(ConnectorProposalUpdatedEvent.safeParse({ proposalId: "holded" }).success).toBe(false);
+    for (const values of [Object.values(EventTypes), Object.values(EphemeralTypes)]) {
+      expect(new Set(values).size).toBe(values.length);
+    }
+  });
+
+  it("exports the 07.26 contracts from the package index", () => {
+    expect(isProfileCommand(" /Perfil ")).toBe(true);
+    expect(SKILL_LIMITS.fileBytes).toBe(32_768);
+    expect(IMPORT_REFUSAL_CODES).toContain("import_expired");
   });
 });
 

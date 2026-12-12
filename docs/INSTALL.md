@@ -416,6 +416,23 @@ The runtime itself follows the same level on servers: the **OCW runtime** row in
 build your workspace serves ([SERVER.md › Updates](SERVER.md#updates)). On a desktop, the runtime ships inside the
 app and changes when you install a new app release.
 
+## Connector search and assistant imports
+
+When a person or a bot looks for a connector, the API searches the organization's catalog, the public MCP registry
+(`https://registry.modelcontextprotocol.io`) and OCW's reviewed directory. Only the words that were searched for are
+sent to the registry, never account or organization data. Answers are cached for an hour, and every call goes through
+the API's egress guard. Registry results that OCW has not reviewed are labeled as such.
+
+For an air-gapped install, or to keep search inside your network, set `OCW_MCP_REGISTRY_URL=off`. Search then uses
+only the organization's catalog and OCW's reviewed directory. To use a mirror of the registry instead, point
+`OCW_MCP_REGISTRY_URL` at it (an `https://` URL; the API reads `<url>/v0.1/servers`).
+
+People can import what another assistant knows about them (an export file or pasted text). `OCW_IMPORT_MAX_BYTES`
+limits the upload size in bytes. When it is not set, the limit is the smallest of 64 MiB, four times
+`OCW_ATTACHMENT_MAX_BYTES` and 256 MiB, so it is 64 MiB with the default 25 MiB attachment limit. An explicit value
+above four times the attachment limit, or above 256 MiB, stops the API from starting with a message that names the
+variable and the largest value it accepts.
+
 ## Back up, restore and upgrade
 
 ```bash

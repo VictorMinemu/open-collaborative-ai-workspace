@@ -111,6 +111,8 @@ const REFUSAL_SENTENCE: Record<MemoryToolRefusal, string> = {
   scope_full: "that memory already holds the maximum number of files.",
   too_large: "the content is over 256 KiB.",
   too_many_pending: "too many of your proposals are still waiting for approval.",
+  profile_card_only:
+    "PROFILE.md is written only through the profile card the person confirms: use ocw_profile_propose.",
 };
 
 const PREFIX: Record<MemoryFileToolName, string> = {
@@ -325,7 +327,12 @@ function readTool(deps: Deps, ctx: MemoryFileToolContext): OpenClawAgentTool {
         deps,
         t.eventId,
         () => client.memoryRead({ eventId: t.eventId, agentId: t.agentId, scope, path: path.path }, signal),
-        (r) => ok(`${r.file.path} (version ${r.file.version})\n\n${r.file.content}`),
+        (r) => {
+          // 07.26 (D-17, D-57): an imported file holds another assistant's words, so reading it taints the turn (as an
+          // attachment read does, attachment-tool.ts); the API marks it with `outsideContent`.
+          if (r.file.outsideContent === true) t.tainted = true;
+          return ok(`${r.file.path} (version ${r.file.version})\n\n${r.file.content}`);
+        },
       );
     },
   };

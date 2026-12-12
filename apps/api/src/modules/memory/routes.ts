@@ -241,6 +241,18 @@ export function registerMemoryRoutes(app: App, ctx: { core: Core; memory: Memory
       }),
   );
 
+  // 07.26 (D-17, D-57; UI-SPEC R11): the person's Mark as reviewed clears an imported file's outside-content flag.
+  app.post(
+    "/memory/files/:fileId/reviewed",
+    { ...user, schema: { tags, params: FileParams, response: { 200: MemoryFile } } },
+    async (req) =>
+      core.db.withTenant(tenant(req), async (tx) => {
+        const file = await memory.writeFile(tx, me(req), { op: "review", fileId: req.params.fileId });
+        markDecided(req);
+        return file as MemoryFile;
+      }),
+  );
+
   app.delete(
     "/memory/files/:fileId",
     {

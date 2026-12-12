@@ -488,12 +488,19 @@ const PERSONAL_OWNER_CALL_SITES = [
   "apps/api/src/modules/agent-channel/memory-files.ts",
   "apps/api/src/modules/memory/access.ts",
   "apps/api/src/modules/memory/index.ts",
+  // 07.26-10 (D-09): the owner's profile proposal, its per-viewer card view and her save, each as that one owner.
+  "apps/api/src/modules/memory/profile.ts",
   "apps/api/src/modules/memory/proposals.ts",
   "apps/api/src/modules/memory/scopes.ts",
   "apps/api/src/modules/memory/search.ts",
 ];
 /** Files that name it without calling it (the re-export that keeps one definition). */
 const PERSONAL_OWNER_RE_EXPORTS = ["apps/api/src/modules/memory/files.ts"];
+/**
+ * Files that name it in a comment for their own copy of the lens: 07.26-22's `asOwner` in agent/onboarding.ts (the
+ * `agent` module may not import `memory`), used only to read that one owner's own interview row.
+ */
+const PERSONAL_OWNER_COPIES = ["apps/api/src/modules/agent/onboarding.ts"];
 
 const REPO = fileURLToPath(new URL("../../../../../", import.meta.url));
 
@@ -525,6 +532,8 @@ describe("withPersonalOwner is called only from the reviewed call sites (T-07.2-
       .filter((f) => readFileSync(f, "utf8").includes("withPersonalOwner"))
       .map(rel)
       .sort();
-    expect(naming).toEqual([...PERSONAL_OWNER_CALL_SITES, ...PERSONAL_OWNER_RE_EXPORTS].sort());
+    expect(naming).toEqual(
+      [...PERSONAL_OWNER_CALL_SITES, ...PERSONAL_OWNER_RE_EXPORTS, ...PERSONAL_OWNER_COPIES].sort(),
+    );
   });
 });

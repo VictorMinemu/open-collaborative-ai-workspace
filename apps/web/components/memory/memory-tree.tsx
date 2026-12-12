@@ -23,7 +23,13 @@ import {
 import { UNIT_KIND_ICON, UNIT_KIND_LABEL } from "@/components/members/unit-chip";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
-import { buildMemoryTree, fileNodeId, type MemoryNode, scopeAccessibleName } from "@/lib/memory-tree";
+import {
+  buildMemoryTree,
+  fileNodeId,
+  importedBadgeOf,
+  type MemoryNode,
+  scopeAccessibleName,
+} from "@/lib/memory-tree";
 import { cn } from "@/lib/utils";
 
 /**
@@ -87,12 +93,35 @@ export function scopeIcon(scope: MemoryScope): LucideIcon {
   }
 }
 
-function accessibleName(node: MemoryNode): string {
+/** A row's accessible name (exported for its tests: a static render never expands the tree). */
+export function memoryRowLabel(node: MemoryNode): string {
   if (node.kind === "scope" && node.scope) {
     const empty = node.loaded && (node.children?.length ?? 0) === 0;
     return `${scopeAccessibleName(node.scope)}${empty ? ", no files yet" : ""}`;
   }
-  return node.kind === "folder" ? `${node.name}, folder` : node.name;
+  if (node.kind === "folder") return `${node.name}, folder`;
+  // 07.26 D-17: the badge is aria-hidden, so its word joins the row's name.
+  return importedBadgeOf(node.file) ? `${node.name}, imported` : node.name;
+}
+
+/**
+ * The row's trailing badge (N1: one slot): a scope's tag, or Imported on a memory file the server flagged as content
+ * from another assistant (07.26 D-17; `aria-hidden`, its word is in the row's name).
+ */
+export function MemoryRowTrailing({ node }: { node: MemoryNode }) {
+  if (node.kind === "scope") {
+    return node.scope ? (
+      <Badge aria-hidden variant="outline" className="ml-auto font-normal">
+        {scopeTag(node.scope)}
+      </Badge>
+    ) : null;
+  }
+  const imported = node.kind === "file" ? importedBadgeOf(node.file) : null;
+  return imported ? (
+    <Badge aria-hidden data-testid="file-imported" variant="warning" className="ml-auto font-normal">
+      {imported.text}
+    </Badge>
+  ) : null;
 }
 
 const filesLabel = (n: number) => (n === 1 ? "1 file" : `${n} files`);
@@ -304,6 +333,7 @@ function TreeRow({
   const pad = (stacked ? 4 : 8) + level * TREE_INDENT;
   const showEmpty = isScope && expanded && node.loaded && (node.children?.length ?? 0) === 0;
   const showLoading = isScope && expanded && !node.loaded;
+  const hasTrailing = isScope ? !!scope : importedBadgeOf(node.file) !== null;
   const itemProps = item.getProps();
   const rowProps =
     node.kind === "file" && menu
@@ -324,7 +354,7 @@ function TreeRow({
         onFocus={(e) => {
           if (e.target === e.currentTarget && !item.isFocused()) item.setFocused();
         }}
-        label={accessibleName(node)}
+        label={memoryRowLabel(node)}
         current={selected}
         dataAttributes={{
           "data-testid": "memory-tree-row",
@@ -342,17 +372,11 @@ function TreeRow({
         stacked={stacked}
         icon={Icon}
         iconTile={isScope && stacked}
-        trailing={
-          isScope && scope ? (
-            <Badge aria-hidden variant="outline" className="ml-auto font-normal">
-              {scopeTag(scope)}
-            </Badge>
-          ) : null
-        }
+        trailing={hasTrailing ? <MemoryRowTrailing node={node} /> : null}
         menu={menu}
         menuShown={!stacked || item.isFocused() || menuOpen}
         menuOpen={menuOpen}
-        menuPushRight={!isScope}
+        menuPushRight={!hasTrailing}
       >
         {isScope && stacked ? (
           <span className="flex min-w-0 flex-1 flex-col">

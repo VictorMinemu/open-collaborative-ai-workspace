@@ -1,8 +1,10 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { AUTOMATION_LIMITS, type Automation, type AutomationRun, AutomationRunReason } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiRequestError } from "@/lib/api";
 import {
   automationErrorText,
@@ -27,11 +29,15 @@ import {
 } from "@/lib/automation-queries";
 import { ActionStep } from "./action-step";
 import {
+  AutomationEditorSheet,
+  blank,
   createRequestOf,
   DailyLimitWarning,
   dmDeliveryForSave,
   dmDeliveryOf,
   editorSectionsOf,
+  newFormStart,
+  prefillValues,
   triggerOf,
   withBotKind,
 } from "./automation-editor-sheet";
@@ -43,6 +49,22 @@ import { NextRuns } from "./schedule-builder";
 import { conversationOptionLabel, EMPTY_TARGET, TargetPicker } from "./target-picker";
 import { TriggerStep } from "./trigger-step";
 import { WhenKind } from "./when-kind";
+
+/**
+ * The editor sheet renders in place in node (no portal), honouring `open`; only 07.26-09's prefill cases render it.
+ */
+vi.mock("@/components/ui/sheet", () => {
+  const Box = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
+  return {
+    Sheet: ({ open, children }: { open?: boolean; children?: ReactNode }) => (open ? children : null),
+    SheetContent: ({ children, ...rest }: { children?: ReactNode; "data-testid"?: string }) => (
+      <div data-testid={rest["data-testid"]}>{children}</div>
+    ),
+    SheetTitle: ({ children }: { children?: ReactNode }) => <h2>{children}</h2>,
+    SheetDescription: Box,
+    SheetClose: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  };
+});
 
 /**
  * The automations UI (07.6-15, AUTO-01, D-07, UI-SPEC Surface 2): the editor's presets ↔ cron, the words of schedules,
@@ -1361,5 +1383,152 @@ describe("Bots › Automations: Ended group, Reminder badge and the new words (0
       />,
     );
     expect(text(html)).toMatch(/Fridays at 5:00 PM · until 31 Dec( 2026)?/);
+  });
+});
+
+/**
+ * 07.26-09 Task 3 (D-18; UI-SPEC § 4.11, R12): an imported routine opens the existing editor as a new automation filled
+ * in for the person to review: the agent fixed, Have the agent do it, the routine's name (≤ 80), its cron when the form's
+ * own validator accepts it, else the default Repeats and the old schedule as a line under When. Nothing is sent until
+ * the person presses Create automation.
+ */
+describe("a prefilled automation from an imported routine (07.26 D-18, R12)", () => {
+  const NOVA = "0190d5e2-7c3a-7cc2-9d2e-6a1b2c3d4e70";
+  const ZONE = "Europe/Madrid";
+  const base = () => blank({ zone: ZONE, agentId: NOVA });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("prefill sets name, cron or the old-schedule line, instructions, Action = agent run with fixedAgentId", () => {
+    const v = prefillValues(base(), {
+      name: "Weekly report",
+      cron: "0 9 * * 1",
+      instructions: "Summarise the week's sales.",
+    });
+    expect(v.name).toBe("Weekly report");
+    expect(v.agentId).toBe(NOVA);
+    expect(v.instructions).toBe("Summarise the week's sales.");
+    expect(v.action).toBe("agent_turn");
+    expect(v.triggerKind).toBe("schedule");
+    expect(v.whenKind).toBe("repeats");
+    expect(v.schedule).toEqual(cronToSchedule("0 9 * * 1", ZONE));
+    expect(scheduleToCron(v.schedule)).toBe("0 9 * * 1");
+    expect(v.oldSchedule).toBeUndefined();
+  });
+
+  it("a cron no preset produces still carries over, as Custom", () => {
+    const v = prefillValues(base(), { name: "Odd", cron: "15 7 1,15 * *", instructions: "x" });
+    expect(v.schedule.preset).toBe("custom");
+    expect(scheduleToCron(v.schedule)).toBe("15 7 1,15 * *");
+    expect(v.oldSchedule).toBeUndefined();
+  });
+
+  it("only a schedule text keeps the form's default Repeats and the old-schedule line", () => {
+    const v = prefillValues(base(), {
+      name: "Monday digest",
+      scheduleText: "every Monday morning",
+      instructions: "Send me the digest.",
+    });
+    expect(v.whenKind).toBe("repeats");
+    expect(v.schedule).toEqual(base().schedule);
+    expect(v.oldSchedule).toBe("every Monday morning");
+  });
+
+  it("an invalid cron falls back to the old-schedule line with the cron text", () => {
+    for (const cron of ["every monday", "0 9 * *", "0 9 * * 1 2026", "x y z w v"]) {
+      const v = prefillValues(base(), { name: "Bad", cron, instructions: "x" });
+      expect(v.schedule, cron).toEqual(base().schedule);
+      expect(v.oldSchedule, cron).toBe(cron);
+    }
+    // A schedule text wins over a bad cron for the line (it is what the person wrote).
+    expect(
+      prefillValues(base(), { name: "Bad", cron: "nope", scheduleText: "weekdays at 8", instructions: "x" })
+        .oldSchedule,
+    ).toBe("weekdays at 8");
+  });
+
+  it("a name over 80 characters is cut", () => {
+    const v = prefillValues(base(), { name: "n".repeat(120), instructions: "x" });
+    expect(v.name).toBe("n".repeat(80));
+    expect(v.oldSchedule).toBeUndefined();
+  });
+
+  it("the new form starts from the prefill only for a new form, else from the presets", () => {
+    const p = { name: "Weekly report", cron: "0 9 * * 1", instructions: "Go." };
+    expect(newFormStart({ zone: ZONE, fixedAgentId: NOVA, prefill: p })).toEqual(prefillValues(base(), p));
+    expect(newFormStart({ zone: ZONE, fixedAgentId: NOVA })).toEqual(base());
+  });
+
+  function sheet(prefill?: Parameters<typeof prefillValues>[1]) {
+    return render(
+      <AutomationEditorSheet
+        open
+        id={null}
+        draftId={null}
+        tab="settings"
+        runId={null}
+        onTab={() => {}}
+        onClose={() => {}}
+        onCreated={() => {}}
+        onOpenRuns={() => {}}
+        fixedAgentId={NOVA}
+        prefill={prefill}
+      />,
+      (qc) => {
+        qc.setQueryData(automationKeys.options, {
+          canCreate: true,
+          canWebhook: false,
+          bots: [{ id: NOVA, displayName: "Nova", personal: true, unitName: null, ready: true }],
+          caps: {
+            maxAutomationsPerUser: 20,
+            used: 0,
+            minScheduleMinutes: 5,
+            maxInboundPerHour: 60,
+            maxRunsPerDayCap: 48,
+          },
+          botDailyLimit: {},
+        });
+      },
+    );
+  }
+
+  it("the rendered sheet shows the prefill from its first render, with the old-schedule line under When", () => {
+    const html = sheet({
+      name: "Monday digest",
+      scheduleText: "every Monday morning",
+      instructions: "Send me the digest.",
+    });
+    expect(html).toContain("New automation");
+    expect(html).toMatch(
+      /data-testid="automation-name-input"[^>]*value="Monday digest"|value="Monday digest"[^>]*data-testid="automation-name-input"/,
+    );
+    expect(html).toMatch(/data-testid="automation-instructions"[^>]*>Send me the digest\.</);
+    const line = /<p[^>]*data-testid="automation-old-schedule"[^>]*>[\s\S]*?<\/p>/.exec(html)?.[0] ?? "";
+    expect(text(line)).toBe("The old schedule was: “every Monday morning”. Set it here.");
+    expect(line).toContain("text-[12px]");
+    expect(line).toContain("text-muted-foreground");
+    expect(html.indexOf('data-testid="automation-old-schedule"')).toBeGreaterThan(html.indexOf(">When<"));
+  });
+
+  it("without a prefill (or with a valid cron) there is no old-schedule line", () => {
+    expect(sheet()).not.toContain("automation-old-schedule");
+    expect(sheet({ name: "Weekly report", cron: "0 9 * * 1", instructions: "Go." })).not.toContain(
+      "automation-old-schedule",
+    );
+  });
+
+  it("nothing is saved until the person saves: opening sends no request", () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    sheet({ name: "Weekly report", cron: "0 9 * * 1", instructions: "Go." });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("an edit or a proposal ignores the prefill", () => {
+    const source = readFileSync(join(__dirname, "automation-editor-sheet.tsx"), "utf8");
+    // The prefill reaches only the blank (new) branch of the reset effect and the new form's first state.
+    expect(source).toMatch(/source === "blank"\s*\?\s*newFormStart\(/);
+    expect(source).toMatch(/!id && !draftId && prefill/);
   });
 });

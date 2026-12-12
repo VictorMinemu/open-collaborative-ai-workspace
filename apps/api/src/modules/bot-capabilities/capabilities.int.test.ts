@@ -555,14 +555,37 @@ describe("per-turn policy (D-07, SC4)", () => {
    * owner while its `dateTime` capability is effective. Turn-scoped: never in the cell-wide view nor in `currentTurnTools`.
    */
   const REMINDERS = ["ocw_reminder_create", "ocw_reminder_list", "ocw_reminder_cancel"];
-  const TURN_SCOPED = [...TASKS, ...CHAT_OPEN, ...ASK, ...NOTICE, ...FILE_SEND, ...REMINDERS];
+  /**
+   * 07.26-10 (D-22, D-25, D-36): after the file tool, every bot's turn offers the system-skill reader and the connector
+   * finder; a personal agent's turn for its owner first offers the profile proposal (D-06). Turn-scoped like the others.
+   */
+  const BOOTSTRAP_TEAM = ["ocw_skill_read", "ocw_connector_find"];
+  const BOOTSTRAP_OWN = ["ocw_profile_propose", ...BOOTSTRAP_TEAM];
+  const TURN_SCOPED = [
+    ...TASKS,
+    ...CHAT_OPEN,
+    ...ASK,
+    ...NOTICE,
+    ...FILE_SEND,
+    ...BOOTSTRAP_OWN,
+    ...REMINDERS,
+  ];
 
   it("Sam's DM message carries the effective turn and an agent_turns row in the same transaction", async () => {
     await ok(sam.request("PATCH", `/api/v1/agents/${samBotId}/capabilities`, { tools: [] }));
     const messageId = await say(sam, samDmId, "What's new today?");
     const ev = await lastMention(samBotId, messageId);
     expect(ev.turn).toMatchObject({
-      tools: [...DM_TURN, ...TASKS, ...CHAT_OPEN, ...ASK, ...NOTICE, ...FILE_SEND, ...REMINDERS],
+      tools: [
+        ...DM_TURN,
+        ...TASKS,
+        ...CHAT_OPEN,
+        ...ASK,
+        ...NOTICE,
+        ...FILE_SEND,
+        ...BOOTSTRAP_OWN,
+        ...REMINDERS,
+      ],
       toolFlags: {
         web_search: WEB_FLAGS,
         web_fetch: WEB_FLAGS,
@@ -593,7 +616,16 @@ describe("per-turn policy (D-07, SC4)", () => {
       conversation_id: samDmId,
       conversation_kind: "dm",
       message_id: messageId,
-      tools: [...DM_TURN, ...TASKS, ...CHAT_OPEN, ...ASK, ...NOTICE, ...FILE_SEND, ...REMINDERS],
+      tools: [
+        ...DM_TURN,
+        ...TASKS,
+        ...CHAT_OPEN,
+        ...ASK,
+        ...NOTICE,
+        ...FILE_SEND,
+        ...BOOTSTRAP_OWN,
+        ...REMINDERS,
+      ],
       tool_calls: 0,
       web_calls: 0,
       tainted: false,
@@ -639,6 +671,7 @@ describe("per-turn policy (D-07, SC4)", () => {
         ...ASK,
         ...NOTICE,
         ...FILE_SEND,
+        ...BOOTSTRAP_OWN,
         ...REMINDERS,
       ]);
       // jsonb orders object keys by length: compare as a set.
@@ -653,6 +686,7 @@ describe("per-turn policy (D-07, SC4)", () => {
           ...ASK,
           ...NOTICE,
           ...FILE_SEND,
+          ...BOOTSTRAP_OWN,
           ...REMINDERS,
         ].sort(),
       );
@@ -693,6 +727,7 @@ describe("per-turn policy (D-07, SC4)", () => {
       ...TASKS,
       ...ASK,
       ...FILE_SEND,
+      ...BOOTSTRAP_TEAM,
     ]);
     expect(evAdmin.conversation.kind).toBe("channel");
 
@@ -708,6 +743,7 @@ describe("per-turn policy (D-07, SC4)", () => {
         ...TASKS,
         ...ASK,
         ...FILE_SEND,
+        ...BOOTSTRAP_TEAM,
       ]);
       const row = (
         await su.query("select tools, user_id from app.agent_turns where event_id = $1", [evSam.eventId])
@@ -721,6 +757,7 @@ describe("per-turn policy (D-07, SC4)", () => {
           ...TASKS,
           ...ASK,
           ...FILE_SEND,
+          ...BOOTSTRAP_TEAM,
         ],
         user_id: samId,
       });
@@ -736,6 +773,7 @@ describe("per-turn policy (D-07, SC4)", () => {
         ...TASKS,
         ...ASK,
         ...FILE_SEND,
+        ...BOOTSTRAP_TEAM,
       ]);
     } finally {
       await drop();
@@ -758,6 +796,7 @@ describe("per-turn policy (D-07, SC4)", () => {
       ...ASK,
       ...NOTICE,
       ...FILE_SEND,
+      ...BOOTSTRAP_OWN,
       ...REMINDERS,
     ]);
     expect(ev.turn.toolFlags[`${SAFE}__echo`]).toEqual({ untrustedOutput: true, sideEffecting: false });
@@ -772,6 +811,7 @@ describe("per-turn policy (D-07, SC4)", () => {
         ...ASK,
         ...NOTICE,
         ...FILE_SEND,
+        ...BOOTSTRAP_OWN,
         ...REMINDERS,
       ]);
     } finally {
@@ -821,6 +861,7 @@ describe("per-turn policy (D-07, SC4)", () => {
       ...TASKS,
       ...ASK,
       ...FILE_SEND,
+      ...BOOTSTRAP_TEAM,
     ]);
     const inChannel = await say(admin, channelId, "@mute hello", [{ kind: "agent", id: mute.id }]);
     expect((await lastMention(mute.id, inChannel)).turn.tools).toEqual([
@@ -830,6 +871,7 @@ describe("per-turn policy (D-07, SC4)", () => {
       ...TASKS,
       ...ASK,
       ...FILE_SEND,
+      ...BOOTSTRAP_TEAM,
     ]);
   });
 

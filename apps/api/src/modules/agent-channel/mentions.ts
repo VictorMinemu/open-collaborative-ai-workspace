@@ -12,6 +12,9 @@ import {
   type Mention,
   type ModelRef,
   principalMentions,
+  SKILL_LIMITS,
+  type TurnOriginKind,
+  type TurnSkillSummary,
 } from "@ocw/contracts";
 import {
   type AfterCommit,
@@ -25,9 +28,10 @@ import {
 import { and, desc, eq, inArray, isNull, ne } from "drizzle-orm";
 import type { Core } from "../../core";
 import type { AgentMention } from "../../lib/chat-agent-bridge";
-import { agentDirectory } from "../agent";
+import { agentDirectory, onboardingBlocksFor } from "../agent";
 import { answerModelsOf, audienceOf, participantsOf } from "../ai-chat";
 import { type AttachmentRow, attachmentRowsForMessages } from "../artifact";
+import { importReviewFor } from "../assistant-import";
 import {
   claimChannelNotice,
   effectiveCapabilities,
@@ -41,6 +45,7 @@ import type { HrAgentService } from "../hr";
 import { personTimeZone } from "../identity";
 import type { MemoryService } from "../memory";
 import { createPermissionService, memberDirectory, type PermissionService } from "../organization";
+import { systemSkills } from "../skills";
 import { workZoneOfferFor } from "../work-session";
 import { consultTargets } from "./agent-message";
 import { messageScopeFilter } from "./attachment-access";
@@ -174,6 +179,14 @@ export async function buildMentionEvents(
     ]),
   ];
   const agentsById = await agentDirectory(tx, agentIdsNeeded);
+  // Phase 07.26 (D-21, D-22): OCW's listed system skills, read once per call (the loader caches them per process) and
+  // offered on every turn below; `turnPolicy` keeps them only on a turn that also offers `ocw_skill_read`. Internal
+  // skills (`onboarding`) are never in `listed()`. Every delivery path (mentions, runs, consults, wakes, interview and
+  // import turns) builds its turns here, so this one read covers them all.
+  const skills: TurnSkillSummary[] = (await systemSkills())
+    .listed()
+    .slice(0, SKILL_LIMITS.listedMax)
+    .map(({ name, description }) => ({ name, description }));
 
   const authorOf = (kind: "user" | "agent" | "system", id: string | null): AgentChannelAuthor | null => {
     if (!id) return null;
@@ -306,12 +319,16 @@ export async function buildMentionEvents(
   const workSessionWake = mention.trigger === "work_session";
   const automationItem = mention.trigger === "automation_item";
   const taskTurn = mention.trigger === "task";
+  // Phase 07.26 (D-57): neither has the interview's first turn nor an import's review turn (delivered by their jobs,
+  // nobody watching); a person's own message keeps its trigger, so a `/perfil` turn stays attended.
   const unattended =
     mention.trigger === "automation" ||
     mention.trigger === "consult" ||
     workSessionWake ||
     automationItem ||
-    taskTurn;
+    taskTurn ||
+    mention.trigger === "onboarding" ||
+    mention.trigger === "import";
 
   // Phase 07.15 (D-02, PD-04): the files of the messages this turn reads (the current message and the history window
   // above: the same thread filter, live messages only), ready and linked, in listing order: the current message's in
@@ -333,8 +350,10 @@ export async function buildMentionEvents(
   }
   // Phase 07.23 (D-07, R8): where each turn of this delivery came from, recorded on its `agent_turns` row. The delivery
   // code that built the mention sets `origin` from its ledger (the automation, the chain, the bot work session, the
-  // task); a person's message carries none, so its kind is its trigger (`mention` or `reply_mode`) with no ref.
-  const originKind = mention.origin?.kind ?? mention.trigger ?? "mention";
+  // task); a person's message carries none, so its kind is its trigger (`mention` or `reply_mode`) with no ref. The
+  // 07.26 `onboarding` and `import` deliveries always set `origin` (D-37, D-57); 07.26-01 makes both trigger names turn
+  // origins in the contracts.
+  const originKind = mention.origin?.kind ?? (mention.trigger as TurnOriginKind | undefined) ?? "mention";
   const originRef = mention.origin?.ref ?? null;
   // Phase 07.7 (D-04, D-08, D-09): consults are offered only where one can succeed: never on a reply-mode turn, only in
   // a channel (or its thread), below the depth limit and on a turn that does not start tainted. The targets are decided
@@ -399,6 +418,27 @@ export async function buildMentionEvents(
     // 07.24 (D-18, D-32): the turn's `now` is the person's own zone (stored once, from their browser), else the zone their
     // client sent with this message. One read per turn; the zone is never logged or audited.
     const zone = (await personTimeZone(tx, mention.author.id)) ?? mention.clientTimeZone ?? null;
+    // Phase 07.26 (D-03, Pitfall 14): the interview blocks ride only the owner's turns of their personal agent in the
+    // interview's own conversation while it runs (decided and counted there); an import review turn carries its import
+    // (D-18), decided by the import module for this agent and person.
+    const onboarding = await onboardingBlocksFor(tx, {
+      agentId: a.id,
+      ownerId: mention.author.id,
+      conversationId: conv.id,
+      messageBody: mention.body,
+      // 07.26-22 (D-11): only the person's own message restarts the interview with `/perfil`.
+      personMessage: !unattended,
+      perms: deps.perms,
+      core: deps.core,
+    });
+    const importReview =
+      mention.origin?.kind === "import" && mention.origin.ref
+        ? await importReviewFor(tx, {
+            agentId: a.id,
+            userId: mention.author.id,
+            importId: mention.origin.ref,
+          })
+        : null;
     const decision = await turnPolicy(
       tx,
       deps.core,
@@ -430,6 +470,9 @@ export async function buildMentionEvents(
         task,
         hr,
         origin: { kind: originKind, ref: originRef },
+        onboarding,
+        importReview,
+        skills,
       },
       {
         audience,

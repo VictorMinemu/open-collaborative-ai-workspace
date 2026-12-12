@@ -123,6 +123,9 @@ services:
       # OpenClaw Marketplace (D-14): the ClawHub origin the API proxies and the cell downloads approved artifacts from.
       # Keep it identical on api and openclaw (the cell refuses artifact URLs of any other origin).
       OCW_CLAWHUB_URL: ${OCW_CLAWHUB_URL:-https://clawhub.ai}
+      # Connector search (07.26, D-25): the public MCP registry, asked only for the searched words. `off` turns it off
+      # (air-gapped installs); compose's `:-` also replaces an empty value, so `off` is the way to disable it here.
+      OCW_MCP_REGISTRY_URL: ${OCW_MCP_REGISTRY_URL:-https://registry.modelcontextprotocol.io}
       # Optional stdio MCP sandbox (profile `mcp-sandbox`, D-13): the sidecar URL as seen from the cell and the vetted
       # servers baked into its image (infra/mcp-sandbox/servers.json ids). Empty = admins can only add remote servers.
       OCW_MCP_SANDBOX_URL: ${OCW_MCP_SANDBOX_URL:-}
@@ -139,6 +142,8 @@ services:
       OCW_S3_ACCESS_KEY_ID: ${OCW_S3_ACCESS_KEY_ID:-}
       OCW_S3_SECRET_ACCESS_KEY: ${OCW_S3_SECRET_ACCESS_KEY:-}
       OCW_ATTACHMENT_MAX_BYTES: ${OCW_ATTACHMENT_MAX_BYTES:-26214400}
+      # Assistant import upload limit in bytes (07.26, D-50); empty = min(64 MiB, attachment limit × 4, 256 MiB).
+      OCW_IMPORT_MAX_BYTES: ${OCW_IMPORT_MAX_BYTES:-}
       # Saved files quota per person in bytes; empty = 1 GiB.
       OCW_SAVED_FILES_MAX_BYTES: ${OCW_SAVED_FILES_MAX_BYTES:-}
       # Behind the `proxy` profile (Caddy) set OCW_TRUST_PROXY=1 and OCW_PUBLISH_ADDRESS=127.0.0.1; reachable directly,

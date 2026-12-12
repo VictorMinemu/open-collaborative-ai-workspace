@@ -1,10 +1,27 @@
-import type { MemoryFile } from "@ocw/contracts";
-import { QueryClient } from "@tanstack/react-query";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  type AgentCardProfileView,
+  type MemoryFile,
+  type MemoryScopeList,
+  type ProfileSaveResponse,
+  renderProfileMarkdown,
+} from "@ocw/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createElement, type ReactElement, type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { ProfileEditDialog } from "@/components/chat/profile-edit-dialog";
 import { ApiRequestError, api } from "@/lib/api";
-import { useMemoryDraft } from "./memory-draft";
+import { useFileDraft, useMemoryDraft } from "./memory-draft";
 import { memoryKeys } from "./memory-queries";
-import { memoryAdapter, refKey, TextSaveError, testIdsOf, wordsOf } from "./text-file-adapter";
+import { profileEditKeys } from "./onboarding-queries";
+import {
+  memoryAdapter,
+  profileCardAdapter,
+  refKey,
+  TextSaveError,
+  testIdsOf,
+  wordsOf,
+} from "./text-file-adapter";
 
 /**
  * Memory on the shared editor (07.25 D-08, D-26; UI-SPEC R8, R9): its adapter refuses secrets as a literal (never Save
@@ -16,6 +33,81 @@ import { memoryAdapter, refKey, TextSaveError, testIdsOf, wordsOf } from "./text
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
   return { ...actual, api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), put: vi.fn(), del: vi.fn() } };
+});
+
+// ---- the profile Edit dialog's static markup (07.26-18): the dialog in place, the editor and the conflict view recorded
+
+type Props = Record<string, unknown>;
+const h = vi.hoisted(() => ({
+  loads: [] as Promise<unknown>[],
+  dialog: null as Record<string, unknown> | null,
+  editor: [] as Record<string, unknown>[],
+  conflict: [] as Record<string, unknown>[],
+  inputs: new Map<string, Record<string, unknown>>(),
+}));
+
+// The real loader runs (against the recorders below) before the first render.
+vi.mock("next/dynamic", async () => {
+  const { createElement } = await import("react");
+  type Loaded = { default: (p: Props) => ReactElement } | ((p: Props) => ReactElement);
+  return {
+    default: (loader: () => Promise<Loaded>, options?: { loading?: () => ReactElement }) => {
+      const state: { C: ((p: Props) => ReactElement) | null } = { C: null };
+      h.loads.push(
+        loader().then((m) => {
+          state.C = typeof m === "function" ? m : m.default;
+        }),
+      );
+      return function Dynamic(props: Props) {
+        if (state.C) return createElement(state.C, props);
+        return options?.loading ? createElement(options.loading) : null;
+      };
+    },
+  };
+});
+vi.mock("@/components/editor/text-file-editor", async () => {
+  const { createElement } = await import("react");
+  return {
+    TextFileEditor: (p: Props) => {
+      h.editor.push(p);
+      return createElement("div", { "data-testid": "text-file-editor-stub" }, String(p.text));
+    },
+    ConflictView: (p: Props) => {
+      h.conflict.push(p);
+      const words = p.words as { diffBefore: (t: unknown) => string; diffAfter: string };
+      return createElement(
+        "section",
+        { "data-testid": p.testId },
+        createElement("span", null, words.diffBefore(p.theirs)),
+        createElement("span", null, words.diffAfter),
+      );
+    },
+  };
+});
+vi.mock("@/components/ui/input", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/ui/input")>();
+  const { createElement } = await import("react");
+  return {
+    ...actual,
+    Input: (props: Parameters<typeof actual.Input>[0]) => {
+      const testId = (props as Props)["data-testid"];
+      if (typeof testId === "string") h.inputs.set(testId, props as Props);
+      return createElement(actual.Input, props);
+    },
+  };
+});
+vi.mock("@/components/ui/dialog", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/ui/dialog")>();
+  const { createElement } = await import("react");
+  return {
+    ...actual,
+    Dialog: (props: Parameters<typeof actual.Dialog>[0]) =>
+      props.open ? createElement(actual.Dialog, props) : null,
+    DialogContent: ({ children, ...p }: Record<string, unknown> & { children: ReactNode }) => {
+      h.dialog = p;
+      return createElement("div", { role: "dialog", "data-testid": p["data-testid"] }, children);
+    },
+  };
 });
 
 const FILE_ID = "5d0c9b1e-2a3f-4b6c-8d7e-000000000001";
@@ -206,5 +298,317 @@ describe("memoryAdapter", () => {
       size: "memory-editor-size",
       save: null,
     });
+  });
+});
+
+// ---------------------------------------------------------------- the profile card's Edit (07.26-18)
+
+const APPROVAL_ID = "5d0c9b1e-2a3f-4b6c-8d7e-0000000000a1";
+const NOVA_ID = "5d0c9b1e-2a3f-4b6c-8d7e-0000000000b1";
+const PROFILE_PATH = `/api/v1/memory/profile-proposals/${APPROVAL_ID}/save`;
+const CARD_TEXT = "## Who you are\nAna García, sales lead for Iberia.\n";
+
+function profileSetup(scopeId: string | null = SCOPE_ID, cardBaseVersion: number | null = null) {
+  const queryClient = new QueryClient();
+  const adapter = profileCardAdapter({
+    approvalId: APPROVAL_ID,
+    scopeId,
+    cardText: CARD_TEXT,
+    cardBaseVersion,
+    agentName: "Nova",
+    queryClient,
+  });
+  return { adapter, queryClient };
+}
+
+const saved = (version: number): ProfileSaveResponse => ({ scopeId: SCOPE_ID, path: "PROFILE.md", version });
+
+async function profileWriteError(err: unknown) {
+  vi.mocked(api.post).mockRejectedValueOnce(err);
+  const { adapter } = profileSetup();
+  return adapter.write({ text: "## Goals\nShip it\n", baseVersion: 1 }).catch((e: unknown) => e);
+}
+
+describe("profileCardAdapter", () => {
+  afterEach(() => vi.mocked(api.post).mockReset());
+
+  it("refuses secrets without samples, edits Markdown and keys the draft to the request", () => {
+    const { adapter } = profileSetup();
+    expect(adapter.secrets).toBe("refuse");
+    expect(adapter.showSamples).toBe(false);
+    expect(adapter.language).toBe("markdown");
+    expect(adapter.key).toBe(`profile::${APPROVAL_ID}`);
+    expect(adapter.key).toBe(refKey({ root: "profile", ref: APPROVAL_ID }));
+    // The shared file draft store (the editor asks its own discard question).
+    expect(adapter.drafts).toBeUndefined();
+  });
+
+  it("speaks the profile's words of UI-SPEC § 2.4 and names Save profile", () => {
+    const { adapter } = profileSetup();
+    const w = wordsOf(adapter);
+    const theirs = { text: "", version: 2 };
+    expect(w.save).toBe("Save profile");
+    expect(w.editorLabel("PROFILE.md")).toBe("Your profile, Markdown");
+    expect(w.conflictStrip(theirs)).toBe("Your profile changed since Nova wrote this.");
+    expect(w.diffBefore(theirs)).toBe("Current profile");
+    expect(w.diffAfter).toBe("This card");
+    expect(w.keepMineHint(theirs)).toBe("Saves this card's text, with your edits, as your profile.");
+    expect(w.useTheirsHint(theirs)).toBe("Keeps your current profile and shows it here to edit.");
+    expect(w.refuseBody).toBe("Secrets can't be stored in memory. Remove it and save again.");
+    expect(w.saveFailed("PROFILE.md")).toBe("Couldn't save your profile. Try again.");
+    expect(w.savedToast).toBeNull();
+    expect(w.size(2150)).toBe("2.1 KB of 4 KB");
+    expect(w.nearFull(3686)).toBe(false);
+    expect(w.nearFull(3700)).toBe(true);
+    expect(w.discardTitle("PROFILE.md")).toBe("Discard your changes to “PROFILE.md”?");
+    expect(testIdsOf(adapter).save).toBe("profile-edit-save");
+  });
+
+  it("refuses more than 4 KB before any request", async () => {
+    const { adapter } = profileSetup();
+    const err = await adapter.write({ text: "a".repeat(4_097), baseVersion: 1 }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(TextSaveError);
+    expect((err as TextSaveError).detail).toEqual({
+      kind: "too_large",
+      message: "Profiles can be up to 4 KB. Shorten it and save again.",
+    });
+    // Multi-byte characters count as bytes: 2,049 × "é" (2 bytes) is over 4 KB too.
+    const accents = await adapter.write({ text: "é".repeat(2_049), baseVersion: 1 }).catch((e: unknown) => e);
+    expect((accents as TextSaveError).detail.kind).toBe("too_large");
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it("posts the edited text with the version the person saw; none yet is null", async () => {
+    vi.mocked(api.post).mockResolvedValue(saved(3));
+    const { adapter, queryClient } = profileSetup();
+    const text = "## Goals\nShip it\n";
+    await expect(adapter.write({ text, baseVersion: 2 })).resolves.toEqual({
+      text,
+      version: 3,
+      value: saved(3),
+    });
+    expect(vi.mocked(api.post).mock.calls[0]?.[0]).toBe(PROFILE_PATH);
+    expect(vi.mocked(api.post).mock.calls[0]?.[1]).toMatchObject({ body: { content: text, baseVersion: 2 } });
+
+    await adapter.write({ text, baseVersion: 0 });
+    expect(vi.mocked(api.post).mock.calls[1]?.[1]).toMatchObject({
+      body: { content: text, baseVersion: null },
+    });
+    // A card's text is never cached as the file.
+    expect(queryClient.getQueryData(memoryKeys.file(SCOPE_ID, "PROFILE.md"))).toBeUndefined();
+  });
+
+  it("the card's own text saves as proposed (no content)", async () => {
+    vi.mocked(api.post).mockResolvedValue(saved(1));
+    const { adapter } = profileSetup();
+    await adapter.write({ text: CARD_TEXT, baseVersion: 0 });
+    const [path, opts] = vi.mocked(api.post).mock.calls[0] as unknown as [string, { body: unknown }];
+    expect(path).toBe(PROFILE_PATH);
+    expect(opts.body).toEqual({ baseVersion: null });
+  });
+
+  it("the card's own text over a newer version than the card's is sent as text (Keep mine on a stale card)", async () => {
+    vi.mocked(api.post).mockResolvedValue(saved(3));
+    // The card was written over no profile; the person saved version 2 in Files since (07.26-35, D-07).
+    const { adapter } = profileSetup(SCOPE_ID, null);
+    await adapter.write({ text: CARD_TEXT, baseVersion: 2 });
+    const [, opts] = vi.mocked(api.post).mock.calls[0] as unknown as [string, { body: unknown }];
+    expect(opts.body).toEqual({ content: CARD_TEXT, baseVersion: 2 });
+
+    // Over the very version it was written on, the card's own text is still "save as proposed".
+    vi.mocked(api.post).mockClear();
+    const { adapter: onBase } = profileSetup(SCOPE_ID, 2);
+    await onBase.write({ text: CARD_TEXT, baseVersion: 2 });
+    const [, same] = vi.mocked(api.post).mock.calls[0] as unknown as [string, { body: unknown }];
+    expect(same.body).toEqual({ baseVersion: 2 });
+  });
+
+  it("maps the save route's refusals: conflict, secret lines without samples, size, offline", async () => {
+    const conflict = await profileWriteError(
+      new ApiRequestError(409, "memory_version_conflict", "stale", {
+        currentVersion: 4,
+        current: "## Goals\n",
+      }),
+    );
+    expect((conflict as TextSaveError).detail).toEqual({ kind: "conflict", currentVersion: 4 });
+
+    const secret = await profileWriteError(
+      new ApiRequestError(422, "secret_detected", "secret", {
+        section: "toolsYouUse",
+        lines: [3],
+        kinds: ["api_key"],
+      }),
+    );
+    expect((secret as TextSaveError).detail).toEqual({
+      kind: "secret",
+      findings: { lines: [3], samples: [] },
+      acknowledgeable: false,
+    });
+
+    const findings = await profileWriteError(
+      new ApiRequestError(422, "secret_detected", "secret", {
+        findings: [
+          {
+            kind: "secret",
+            severity: "block",
+            source: "builtin",
+            count: 2,
+            lines: [5, 2],
+            samples: ["sk-…9f"],
+          },
+        ],
+        acknowledgeable: true,
+      }),
+    );
+    expect((findings as TextSaveError).detail).toEqual({
+      kind: "secret",
+      findings: { lines: [2, 5], samples: [] },
+      acknowledgeable: false,
+    });
+
+    const size = await profileWriteError(
+      new ApiRequestError(422, "profile_too_large", "big", { bytes: 4_300 }),
+    );
+    expect((size as TextSaveError).detail).toEqual({
+      kind: "too_large",
+      message: "Profiles can be up to 4 KB. Shorten it and save again.",
+    });
+
+    const offline = await profileWriteError(new ApiRequestError(0, "network", "down"));
+    expect((offline as TextSaveError).detail).toEqual({
+      kind: "network",
+      message: "You're offline. Try again when you're back online.",
+    });
+
+    const server = await profileWriteError(new ApiRequestError(500, "internal", "oops"));
+    expect((server as TextSaveError).detail).toEqual({
+      kind: "network",
+      message: "Couldn't save your profile. Try again.",
+    });
+
+    const decided = await profileWriteError(new ApiRequestError(409, "already_decided", "done"));
+    expect((decided as TextSaveError).detail).toEqual({ kind: "invalid", message: "Already decided" });
+  });
+
+  it("reads the scope's current PROFILE.md; none (404 or no scope) reads as empty at version 0", async () => {
+    const file = memoryFile({ path: "PROFILE.md", version: 2, content: "## Goals\nMine\n" });
+    vi.mocked(api.get).mockResolvedValue(file);
+    const { adapter, queryClient } = profileSetup();
+    await expect(adapter.read()).resolves.toEqual({ text: "## Goals\nMine\n", version: 2, by: "Ana" });
+    expect(vi.mocked(api.get).mock.calls[0]?.[0]).toBe(
+      `/api/v1/memory/scopes/${SCOPE_ID}/file?path=PROFILE.md`,
+    );
+    expect(queryClient.getQueryData(memoryKeys.file(SCOPE_ID, "PROFILE.md"))).toEqual(file);
+
+    vi.mocked(api.get).mockRejectedValueOnce(new ApiRequestError(404, "memory_not_found", "missing"));
+    await expect(adapter.read()).resolves.toEqual({ text: "", version: 0 });
+
+    vi.mocked(api.get).mockClear();
+    await expect(profileSetup(null).adapter.read()).resolves.toEqual({ text: "", version: 0 });
+    expect(api.get).not.toHaveBeenCalled();
+  });
+});
+
+describe("ProfileEditDialog (static markup)", () => {
+  const VIEW: AgentCardProfileView = {
+    sections: { whoYouAre: "Ana García, sales lead for Iberia.", goals: "Close Q1." },
+    agentName: "Lúa",
+    state: "pending",
+    tainted: false,
+    baseVersion: null,
+    expiresAt: "2026-12-25T10:00:00.000Z",
+  };
+  const SCOPES: MemoryScopeList = {
+    scopes: [
+      {
+        id: SCOPE_ID,
+        kind: "personal",
+        label: "Ana with Nova",
+        agentId: NOVA_ID,
+        unitId: null,
+        unitKind: null,
+        viewerCan: ["read", "write"],
+      },
+    ],
+  };
+
+  beforeAll(async () => {
+    await Promise.all(h.loads);
+  });
+  beforeEach(() => {
+    h.dialog = null;
+    h.editor.length = 0;
+    h.conflict.length = 0;
+    h.inputs.clear();
+    useFileDraft.setState({ draft: null, pending: null });
+  });
+
+  function render(qc: QueryClient, startInConflict = false, view = VIEW) {
+    qc.setQueryData(memoryKeys.scopes, SCOPES);
+    return renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: qc },
+        createElement(ProfileEditDialog, {
+          open: true,
+          onOpenChange: () => {},
+          approvalId: APPROVAL_ID,
+          agent: { id: NOVA_ID, name: "Nova" },
+          view,
+          startInConflict,
+          onSaved: () => {},
+        }),
+      ),
+    );
+  }
+
+  it("opens on the editor: frame classes, title, description, the Name field and the card as Markdown", () => {
+    const html = render(new QueryClient());
+    expect(html).toContain('data-testid="profile-edit-dialog"');
+    const cls = String(h.dialog?.className);
+    for (const c of [
+      "sm:max-w-3xl",
+      "max-md:inset-0",
+      "max-md:h-dvh",
+      "max-md:max-h-dvh",
+      "max-md:rounded-none",
+    ]) {
+      expect(cls).toContain(c);
+    }
+    expect(html).toContain("Edit your profile");
+    expect(html).toContain("Only you and Nova see it. It&#x27;s saved in your private memory as PROFILE.md.");
+    expect(html).toContain("Name for me");
+    expect(html).toContain("Leave it as it is to keep the name.");
+    const name = h.inputs.get("profile-edit-name");
+    expect(name?.maxLength).toBe(40);
+    expect(name?.value).toBe("Lúa");
+    expect(String(name?.className)).toContain("text-base");
+
+    expect(h.conflict).toHaveLength(0);
+    const editor = h.editor[0] as Record<string, unknown> & { adapter: { key: string; secrets: string } };
+    expect(editor.text).toBe(renderProfileMarkdown(VIEW.sections));
+    expect(editor.version).toBe(0);
+    expect(editor.name).toBe("PROFILE.md");
+    expect(editor.adapter.key).toBe(`profile::${APPROVAL_ID}`);
+    expect(editor.adapter.secrets).toBe("refuse");
+  });
+
+  it("without a proposed name the field holds the agent's current name; the base is the card's version", () => {
+    render(new QueryClient(), false, { ...VIEW, agentName: null, baseVersion: 3 });
+    expect(h.inputs.get("profile-edit-name")?.value).toBe("Nova");
+    expect(h.editor[0]?.version).toBe(3);
+  });
+
+  it("a stale card opens in the conflict view: the current profile against this card", () => {
+    const qc = new QueryClient();
+    const theirs = { text: "## Goals\nMy own goals\n", version: 2, by: "Ana" };
+    qc.setQueryData(profileEditKeys.current(APPROVAL_ID), theirs);
+    const html = render(qc, true);
+    expect(h.editor).toHaveLength(0);
+    expect(h.conflict).toHaveLength(1);
+    expect(h.conflict[0]?.theirs).toEqual(theirs);
+    expect(h.conflict[0]?.mine).toBe(renderProfileMarkdown(VIEW.sections));
+    expect(html).toContain("Current profile");
+    expect(html).toContain("This card");
   });
 });

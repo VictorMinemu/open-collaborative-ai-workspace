@@ -617,6 +617,8 @@ describe("identity: the turn decides, never the body", () => {
     const bodies: Record<string, Record<string, unknown>> = {
       "POST /agent-channel/v1/connectors/call": { ...turn, connector: safe, tool: "whoami", arguments: {} },
       "POST /agent-channel/v1/connectors/list": turn,
+      // 07.26-14: the find refuses like the 07.25 tools (200 `not_in_turn`, the fixed sentence) instead of a 403.
+      "POST /agent-channel/v1/connectors/find": { ...turn, query: "Holded" },
       "POST /agent-channel/v1/http-requests": {
         ...turn,
         handle: "k_abcdefghij",
@@ -631,6 +633,11 @@ describe("identity: the turn decides, never the body", () => {
     for (const [key, body] of Object.entries(bodies)) {
       expect(s.stack.built.authz.routes.get(key), key).toBe("cell");
       const r = await cell(key.split(" ")[1]?.replace("/agent-channel/v1", "") ?? "", body, tokenB);
+      if (key.endsWith("/connectors/find")) {
+        expect(r.status, key).toBe(200);
+        expect(r.body).toMatchObject({ ok: false, code: "not_in_turn" });
+        continue;
+      }
       expect(r.status, key).toBe(403);
       expect(codeOf(r)).toBe("no_trigger");
     }

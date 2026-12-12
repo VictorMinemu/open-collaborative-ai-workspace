@@ -2348,6 +2348,58 @@ Plans:
 - [x] 07.25-40-PLAN.md — W5: regression B (dock/window, agent section, approvals/notices/scheduled, chats) (evidence: `07.25-40-SUMMARY.md`, merged `b87fb8035`)
 - [x] 07.25-41-PLAN.md — W6: ADR-0061, AGENTS.md row, STATUS, CODEOWNERS, deferred items, local gate, then STOP for the owner's review (evidence: `07.25-41-SUMMARY.md`, merged `23217a66e`)
 
+### Phase 07.26: Bootstrap and connect: the personal agent's onboarding interview with a confirmed profile, import from IDEM, ChatGPT and Claude as data, the read-only system skill "sobre-ocw", connecting any service from the chat (catalog, official MCP registry, curated directory, REST keys; member proposals an admin approves with the URL pinned and a test) and a fixed connector account per bot (INSERTED)
+
+**Goal:** A new personal agent sets itself up: it starts from what OCW already knows about its owner, asks at most six skippable questions, shows the profile it understood for Save or Edit, keeps it in private memory for every later turn and proposes the first tasks; `/perfil` re-runs it. People bring what IDEM, ChatGPT or Claude knew about them through a bounded, previewed import that lands as flagged files the agent reads only as data. Every bot knows what OCW is and where things are through a read-only system skill. "Connect me to X" finds the service in the organization catalog, the official MCP registry, a curated OCW directory or as a REST API with a key, and posts the right card; members propose new MCP servers and admins approve them with the URL pinned and a test; a bot can carry a fixed account with a guided setup sheet. Wave 1, group 4 of the "Agentes OCW" report (A10, A11, F1 `sobre-ocw`, G1 steps 1–2, G3); context in `07.26-CONTEXT.md`.
+**Requirements**: AGS4-01, AGS4-02, AGS4-03, AGS4-04, AGS4-05, AGS4-06, AGS4-07
+**Depends on:** Phase 07.25
+**Plans:** 42 plans (6 waves; the group stops for the owner's review after plan 42, nothing merged)
+
+Plans:
+
+- [x] 07.26-01-PLAN.md — W1: Contracts A: turn context, built-in tools, card kinds + card views, turn origins, chat emoji, memory profile and flag, `/agent` card route; plugin mirror; card kind map (evidence: `07.26-01-SUMMARY.md`, merged `2fae5c2d5`)
+- [x] 07.26-02-PLAN.md — W1: Contracts B: onboarding, skills, assistant import, notices, approval kinds, realtime, index (evidence: `07.26-02-SUMMARY.md`, merged `8165668d6`)
+- [x] 07.26-03-PLAN.md — W1: Connector discovery foundations: contracts, curated directory, registry client, member URL rule (evidence: `07.26-03-SUMMARY.md`, merged `4deeac538`)
+- [x] 07.26-04-PLAN.md — W1: The one migration [BLOCKING]: onboarding, imports, proposals, bot connections, the outside-content flag, widened checks, RLS, DEFINER functions, queues (evidence: `07.26-04-SUMMARY.md`, merged `370f5b187`)
+- [x] 07.26-05-PLAN.md — W1: The skills module and the two system skills (`about-ocw`, `onboarding`) (evidence: `07.26-05-SUMMARY.md`, merged `56b0c2c31`)
+- [x] 07.26-06-PLAN.md — W1: The bounded import child: ZIP reader, inflation caps, JSON splitter, export detection, ChatGPT format (evidence: `07.26-06-SUMMARY.md`, merged `a8e054a61`)
+- [x] 07.26-07-PLAN.md — W1: API registration seams [signature owner]: registrars, the card view registry, the new triggers, the assistant-import module (evidence: `07.26-07-SUMMARY.md`, merged `b7a5bfabf`)
+- [x] 07.26-08-PLAN.md — W1: Fake MCP registry, env (`OCW_MCP_REGISTRY_URL`, `OCW_IMPORT_MAX_BYTES`), compose, INSTALL, e2e env (evidence: `07.26-08-SUMMARY.md`, merged `5f8e1319c`)
+- [x] 07.26-09-PLAN.md — W1: Web foundations: Import route, in-app links, agent menu item, `AuthModeCards`, MCP / vault / automation prefill (evidence: `07.26-09-SUMMARY.md`, merged `52c02b9a6`)
+- [x] 07.26-10-PLAN.md — W2: TRACER (first): the interview end to end — create → onboarding row → anchor card → interview turn with `person_context` + `onboarding` skill → `ocw_profile_propose` → profile card → Save → `PROFILE.md` → the next turn carries it (evidence: `07.26-10-SUMMARY.md`, merged `66437737c`)
+- [x] 07.26-11-PLAN.md — W2: TRACER import: ChatGPT ZIP upload → bounded child → preview → apply → flagged files → import chat + summary card → import turn (evidence: `07.26-11-SUMMARY.md`, merged `6291d57a8`)
+- [x] 07.26-12-PLAN.md — W2: TRACER skill read: `ocw_skill_read` returns `about-ocw`; skills pinned to contracts; startup load; the drift test (evidence: `07.26-12-SUMMARY.md`, merged `b40aca568`)
+- [x] 07.26-13-PLAN.md — W2: Plugin: the three tools, the new blocks, the protocol mirror, guard and manifest (evidence: `07.26-13-SUMMARY.md`, merged `edca35718`)
+- [x] 07.26-14-PLAN.md — W2: TRACER connector find: "Holded" → catalog → registry (fake) → directory → grouped result + offer card (evidence: `07.26-14-SUMMARY.md`, merged `b45bf7d44`)
+- [x] 07.26-15-PLAN.md — W2: TRACER proposals: propose → discovery → admin inbox + notice → test → approve → server with the pinned URL → proposer notice (evidence: `07.26-15-SUMMARY.md`, merged `07300cef6`)
+- [x] 07.26-16-PLAN.md — W2: TRACER bot account: a fixed account for Finanzas → a proxied call uses it whoever asks (evidence: `07.26-16-SUMMARY.md`, merged `13b3b8376`)
+- [x] 07.26-17-PLAN.md — W2: e2e harness: fake cell blocks and tools, onboarding / import / find helpers, ZIP fixtures (evidence: `07.26-17-SUMMARY.md`, merged `5768bb7f9`)
+- [x] 07.26-18-PLAN.md — W2: Web components: interview offer and strip, slash menu, profile card and edit dialog (evidence: `07.26-18-SUMMARY.md`, merged `f6cfae951`)
+- [x] 07.26-19-PLAN.md — W2: Web components: the Import page (evidence: `07.26-19-SUMMARY.md`, merged `d06e56a65`)
+- [x] 07.26-20-PLAN.md — W2: Web components: connector offer and setup cards, Propose dialog, G3 sheet, Tools Details button (evidence: `07.26-20-SUMMARY.md`, merged `1a3386a10`)
+- [x] 07.26-21-PLAN.md — W2: Web components: Proposals tab, review sheet, test panel, My proposals (evidence: `07.26-21-SUMMARY.md`, merged `88c325c4d`)
+- [x] 07.26-22-PLAN.md — W3: Interview completion: GET/POST onboarding, the offer for existing agents, `/perfil`, the 40-turn and 14-day stops, audit, realtime (evidence: `07.26-22-SUMMARY.md`, merged `dbd22adf4`)
+- [x] 07.26-23-PLAN.md — W3: Profile completion: edited save, conflicts, refusals, card states, daily cap, tainted flag, Not now, inbox (evidence: `07.26-23-SUMMARY.md`, merged `199e3f9f5`)
+- [x] 07.26-24-PLAN.md — W3: Memory files: the profile cap and secret rule for every actor, the sticky flag, root refusals, Mark as reviewed, read taint, card-only profile (evidence: `07.26-24-SUMMARY.md`, merged `836e75fd4`)
+- [x] 07.26-25-PLAN.md — W3: Import formats: Claude and IDEM in the bounded child (evidence: `07.26-25-SUMMARY.md`, merged `1348955c8`)
+- [x] 07.26-26-PLAN.md — W3: Import lifecycle: paste, discard, undo, list, caps, sweeps, realtime, routines and services, origin names (evidence: `07.26-26-SUMMARY.md`, merged `883817325`)
+- [x] 07.26-27-PLAN.md — W3: Turn plumbing: the skills listing, the fixed-account offer, the reserve pinned, the hostile import chain (evidence: `07.26-27-SUMMARY.md`, merged `6ba96c5c2`)
+- [x] 07.26-28-PLAN.md — W3: Connector cards completion: card actions, setup card, approved-proposal Connect card, live states (evidence: `07.26-28-SUMMARY.md`, merged `a3e9ea39d`)
+- [x] 07.26-29-PLAN.md — W3: Proposals completion: reject, withdraw, expiry, caps, dedupe, already available, lists, notices (evidence: `07.26-29-SUMMARY.md`, merged `05609b11a`)
+- [x] 07.26-30-PLAN.md — W3: Bot accounts completion: setup sheet API, account mode, disconnect, test, clearing on bot/server/URL change (evidence: `07.26-30-SUMMARY.md`, merged `851835ca2`)
+- [x] 07.26-31-PLAN.md — W3: Web wiring: interview offer and strip in the agent chat, slash menu in the composer, realtime, Import route (evidence: `07.26-31-SUMMARY.md`, merged `827aee89b`)
+- [x] 07.26-32-PLAN.md — W3: Web wiring: the three card kinds in chat, card actions, Approvals rows (evidence: `07.26-32-SUMMARY.md`, merged `98c93052a`)
+- [x] 07.26-33-PLAN.md — W3: Web wiring: Files Imported badge, strip and Mark as reviewed (evidence: `07.26-33-SUMMARY.md`, merged `5168505fc`)
+- [x] 07.26-34-PLAN.md — W3: Web wiring: MCP Proposals tab, Connections "Missing a service?", notices (evidence: `07.26-34-SUMMARY.md`, merged `0a6779731`)
+- [x] 07.26-35-PLAN.md — W4: e2e `onboarding.spec`: interview, profile card, slash menu, offer — 12 screenshot names (evidence: `07.26-35-SUMMARY.md`, merged `c71591b96`)
+- [x] 07.26-36-PLAN.md — W4: e2e `assistant-import.spec`: four sources, hostile archives, preview, result, undo, import chat, Files — 16 screenshot names (evidence: `07.26-36-SUMMARY.md`, merged `98f5844ca`)
+- [x] 07.26-37-PLAN.md — W4: e2e `connector-find.spec`: Holded and its lookalikes, variants, key, setup card — 6 screenshot names (evidence: `07.26-37-SUMMARY.md`, merged `ff9de9bc0`)
+- [x] 07.26-38-PLAN.md — W4: e2e `connector-proposals.spec`: propose, review, test, approve, reject, Connect card, Approvals rows — 7 screenshot names (evidence: `07.26-38-SUMMARY.md`, merged `e50bc4177`)
+- [x] 07.26-39-PLAN.md — W4: e2e `bot-connector-account.spec`: the G3 sheet and a fixed account — 3 screenshot names (evidence: `07.26-39-SUMMARY.md`, merged `a9d7f8111`)
+- [x] 07.26-40-PLAN.md — W5: Regression A: agent creation, DM and agent chats, memory, questions, automations and reminders, approvals and notices, Files (evidence: `07.26-40-SUMMARY.md`, merged `db421cb7d`)
+- [x] 07.26-41-PLAN.md — W5: Regression B: connectors, OAuth, org accounts, proxy, tool approvals, keychain, bot tools, plugin, turn tool lists, real cell (evidence: `07.26-41-SUMMARY.md`, merged `7658113be`)
+- [x] 07.26-42-PLAN.md — W6: Closing: ADR-0062, AGENTS.md, STATUS, CODEOWNERS, deferred items, VALIDATION, ROADMAP/REQUIREMENTS, local gate, STOP (evidence: `07.26-42-SUMMARY.md`, merged `1473ca23c`)
+
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
 
 **Goal**: The MVP 0 device link becomes a trusted, versioned protocol — session events, Device Link frames and runtime capabilities live in `packages/protocol`, devices carry a signed Ed25519 identity paired through RFC 8628, users and admins see and revoke devices with their active sessions, and Work Zone permission grains exist in the resolver before the WorkSession is completed

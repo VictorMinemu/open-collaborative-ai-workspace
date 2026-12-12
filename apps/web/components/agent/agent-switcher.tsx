@@ -3,7 +3,7 @@
 import { Menu } from "@base-ui/react/menu";
 import type { CreatePersonalBotResponse, PersonalAgent } from "@ocw/contracts";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
-import { Check, ChevronsUpDown, Plus, Settings2 } from "lucide-react";
+import { Check, ChevronsUpDown, Import, Plus, Settings2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -28,13 +28,14 @@ import { useCreatePersonalBot } from "@/lib/bots-queries";
 import { queryKeys } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import { AgentColorDot } from "./agent-color-dot";
-import { agentChatPath, agentPath } from "./model";
+import { agentChatPath, agentPath, importPath } from "./model";
 
 /**
  * The agent switcher (07.23 D-08, AGS-07; UI-SPEC § 3.1-3.2): the left of the Agent band. The button shows the current
  * agent's avatar with its colour dot and its name; the menu lists the person's personal agents by name (colour dot,
  * unread pill, "Turned off"), then New agent (only under the cap and when permitted), Agent settings and, at the cap,
  * the note that explains why New agent is absent. A dropdown from 640 up, a bottom sheet below (the `AiChatMenu` look).
+ * 07.26 (D-18, UI-SPEC R19): "Import from another assistant" after Agent settings opens the current agent's Import page.
  *
  * The web decides nothing: `canCreate` and `max` come from `GET /agents/personal`, and `createPersonalBot` enforces the
  * cap and the permission again under its lock (T-07.23-22-02). The colour only marks, the name always says (A2).
@@ -178,6 +179,10 @@ export function AgentSwitcher({
     setOpen(false);
     setSettingsOpen(true);
   };
+  const openImport = () => {
+    setOpen(false);
+    router.push(importPath(current.id));
+  };
 
   const trigger = (
     <button
@@ -221,6 +226,7 @@ export function AgentSwitcher({
               onPick={pick}
               onNewAgent={newAgent}
               onSettings={openSettings}
+              onImport={openImport}
             />
           </SheetContent>
         </Sheet>
@@ -272,6 +278,10 @@ export function AgentSwitcher({
             <Settings2 />
             Agent settings
           </DropdownMenuItem>
+          <DropdownMenuItem data-testid="agent-menu-import" onClick={openImport} className="max-lg:min-h-11">
+            <Import />
+            Import from another assistant
+          </DropdownMenuItem>
           {note ? (
             <p className="px-2 pt-1 pb-1.5 text-[12px] text-muted-foreground leading-4">{note}</p>
           ) : null}
@@ -291,6 +301,7 @@ export function AgentSwitcherSheetBody({
   onPick,
   onNewAgent,
   onSettings,
+  onImport,
 }: {
   options: readonly SwitcherOption[];
   canCreate: boolean;
@@ -299,6 +310,8 @@ export function AgentSwitcherSheetBody({
   onPick: (id: string) => void;
   onNewAgent: () => void;
   onSettings: () => void;
+  /** Opens the current agent's Import page (07.26 R19); absent = no row. */
+  onImport?: () => void;
 }) {
   return (
     <div className="grid gap-0.5 px-2">
@@ -344,6 +357,18 @@ export function AgentSwitcherSheetBody({
         <Settings2 />
         Agent settings
       </button>
+      {onImport ? (
+        <button
+          type="button"
+          data-surface-item
+          data-testid="agent-menu-import"
+          onClick={onImport}
+          className={sheetRowClass}
+        >
+          <Import />
+          Import from another assistant
+        </button>
+      ) : null}
       {note ? <p className="px-3 pt-1 pb-2 text-[12px] text-muted-foreground leading-4">{note}</p> : null}
     </div>
   );

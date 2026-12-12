@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
+import type { Tx } from "@ocw/db";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AuthContext } from "../../core";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import { createAgentChat } from "./agent-chats";
 
 /**
  * 07.23-05 Task 3 (D-02, AGS-02, Pitfall 11; T-07.23-05-01/-02/-05): an agent chat is its owner's alone on every chat
@@ -319,5 +321,85 @@ describe("the owner keeps their chat; the Chat section's lists never show it (Pi
       const body = await ok(sam.request("GET", path));
       expect(JSON.stringify(body), path).not.toContain(chatId);
     }
+  });
+});
+
+describe("an import's agent chat is tainted by construction (07.26-11, D-52)", () => {
+  const asSam = <T>(fn: (tx: Tx) => Promise<T>) =>
+    stack.built.core.db.withTenant({ organizationId: orgId, userId: samId }, fn);
+  const deps = () => ({ audit: stack.built.core.audit, realtime: stack.built.core.realtime });
+
+  it("createAgentChat with origin import and emoji inbox is created tainted, whatever the caller passes", async () => {
+    const importId = randomUUID();
+    const open = (tainted?: boolean) =>
+      asSam((tx) =>
+        createAgentChat(tx, deps(), {
+          agentId: botId,
+          ownerUserId: samId,
+          title: "Import from ChatGPT",
+          titleSource: "agent",
+          emoji: "inbox",
+          originKind: "import",
+          originRef: importId,
+          openKey: `import:${importId}`,
+          ...(tainted === undefined ? {} : { tainted }),
+        }),
+      );
+    const first = await open();
+    expect(first.created).toBe(true);
+    const row = (
+      await su.query(
+        "select tainted, origin_kind, origin_ref, emoji, title from app.agent_chats where conversation_id = $1",
+        [first.conversationId],
+      )
+    ).rows[0];
+    expect(row).toEqual({
+      tainted: true,
+      origin_kind: "import",
+      origin_ref: importId,
+      emoji: "inbox",
+      title: "Import from ChatGPT",
+    });
+    // The same open key returns the same chat; an explicit `tainted: false` changes nothing.
+    const again = await open(false);
+    expect(again).toEqual({ conversationId: first.conversationId, created: false });
+
+    const other = randomUUID();
+    const explicit = await asSam((tx) =>
+      createAgentChat(tx, deps(), {
+        agentId: botId,
+        ownerUserId: samId,
+        title: "Import from Claude",
+        titleSource: "agent",
+        emoji: "inbox",
+        originKind: "import",
+        originRef: other,
+        tainted: false,
+      }),
+    );
+    expect(
+      (
+        await su.query("select tainted from app.agent_chats where conversation_id = $1", [
+          explicit.conversationId,
+        ])
+      ).rows[0].tainted,
+    ).toBe(true);
+  });
+
+  it("origin import without its ref is a programming error, and nothing is written", async () => {
+    const before = await agentChatCount();
+    await expect(
+      asSam((tx) =>
+        createAgentChat(tx, deps(), {
+          agentId: botId,
+          ownerUserId: samId,
+          title: "Import",
+          titleSource: "agent",
+          emoji: "inbox",
+          originKind: "import",
+        }),
+      ),
+    ).rejects.toThrow(/an import chat needs its import as originRef/);
+    expect(await agentChatCount()).toBe(before);
   });
 });

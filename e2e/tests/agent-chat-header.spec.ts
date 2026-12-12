@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { type APIRequestContext, expect, test } from "@playwright/test";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
 import { freshPersonalAgent } from "../support/agent-section";
 import { ADMIN } from "./env";
@@ -14,11 +14,26 @@ import { ADMIN } from "./env";
 
 test.describe.configure({ mode: "serial" });
 
+/**
+ * 07.26 (D-01, D-44): a new personal agent starts its onboarding interview by itself. This spec is not about the
+ * interview, so the owner skips it right after creating the agent (`POST /agents/:id/onboarding { action: "skip" }`):
+ * the start job then finds no running interview and posts nothing in the first chat.
+ */
+async function skipInterview(api: APIRequestContext, agentId: string): Promise<void> {
+  const res = await api.post(`/api/v1/agents/${agentId}/onboarding`, { data: { action: "skip" } });
+  expect(res.ok(), `skip the interview: ${res.status()}`).toBe(true);
+  expect(((await res.json()) as { status: string | null }).status).toBe("skipped");
+}
+
 async function samWithFreshAgent() {
   const admin = await apiAs(ADMIN);
   const samId = await ensureMember(admin, SAM, "developer");
   await admin.dispose();
-  return freshPersonalAgent(SAM, samId);
+  const agent = await freshPersonalAgent(SAM, samId);
+  const sam = await apiAs(SAM);
+  await skipInterview(sam, agent.id);
+  await sam.dispose();
+  return agent;
 }
 
 test("the owner renames in place, picks an emoji with the keyboard, pins, and archives with Undo (1440)", async ({
@@ -58,7 +73,8 @@ test("the owner renames in place, picks an emoji with the keyboard, pins, and ar
     const picker = page.getByTestId("agent-emoji-picker");
     await expect(picker).toBeVisible();
     await expect(picker.getByRole("listbox", { name: "Emoji" })).toBeVisible();
-    await expect(picker.getByRole("option")).toHaveCount(24);
+    // 07.26 (D-52): the import chat's 📥 joined the grid as its last choice (25).
+    await expect(picker.getByRole("option")).toHaveCount(25);
     const option = (key: string) => picker.locator(`[data-testid="agent-emoji-option"][data-key="${key}"]`);
     await expect(option("chat")).toBeFocused();
     await expect(option("chat")).toHaveAttribute("aria-selected", "true");
@@ -67,7 +83,8 @@ test("the owner renames in place, picks an emoji with the keyboard, pins, and ar
     await page.keyboard.press("ArrowDown");
     await expect(option("rocket")).toBeFocused();
     await page.keyboard.press("End");
-    await expect(option("art")).toBeFocused();
+    // 07.26 (D-52): End reaches the last choice, the import chat's 📥 (it was 🎨 before 07.26).
+    await expect(option("inbox")).toBeFocused();
     await page.keyboard.press("Home");
     await expect(option("chat")).toBeFocused();
     await page.keyboard.press("Escape");

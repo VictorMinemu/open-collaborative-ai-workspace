@@ -34,14 +34,17 @@ import {
   ASK_TOOL,
   BOARD_TOOL_NAME,
   CHAT_OPEN_TOOL,
+  CONNECTOR_FIND_TOOL_NAME,
   CONVERSATION_OPEN_TOOL,
   FILE_SEND_TOOL,
   HR_TOOL_NAMES,
   NOTICE_TOOL,
+  PROFILE_TOOL_NAME,
   REMINDER_CANCEL_TOOL,
   REMINDER_CREATE_TOOL,
   REMINDER_LIST_TOOL,
   REMINDER_TOOL_NAMES,
+  SKILL_TOOL_NAME,
   TASK_CONTINUE_TOOL,
   TASK_FINISH_TOOL,
   TASK_START_TOOL,
@@ -226,6 +229,11 @@ export const WEB_TOOLS: ReadonlySet<string> = new Set(["web_search", "web_fetch"
  * `policy_changed`. `ocw_memory_list` / `ocw_memory_read` change nothing and go through the generic gate.
  */
 const SELF_VALIDATED_TOOLS: ReadonlySet<string> = new Set([
+  // 07.26 (D-08, D-17, D-22, D-36): `/profile/propose`, `/skills/read` and `/connectors/find` re-decide the turn, the
+  // tool on it, the audience, the taint and their own caps; asking `/tool-calls` too would count each call twice.
+  PROFILE_TOOL_NAME,
+  SKILL_TOOL_NAME,
+  CONNECTOR_FIND_TOOL_NAME,
   "ocw_memory_save",
   "ocw_memory_write",
   "ocw_memory_propose",
@@ -330,6 +338,11 @@ const ROUTE_DECIDES_TAINT: ReadonlySet<string> = new Set([
   // 07.25 (D-06): the route allows sending a file on a tainted turn (it lands in the turn's own reply, like posting a
   // message; never a target the model names) and claims with `outsideContent`.
   FILE_SEND_TOOL,
+  // 07.26 (D-08, D-25): the profile route posts a card only the turn's own person saves (a proposal, never a write),
+  // claimed with `outsideContent` so the card says what the turn read; the find is read-only and posts only platform
+  // cards (the install card the admin decides). Neither target is named by the model, so the routes decide taint.
+  PROFILE_TOOL_NAME,
+  CONNECTOR_FIND_TOOL_NAME,
   // 07.24 (D-19, D-31): the route decides outside content (notice reminders allowed, run-starting ones refused
   // `tainted`); it claims with `outsideContent`. The list and a cancel only narrow, so the route allows them.
   REMINDER_CREATE_TOOL,
@@ -394,6 +407,17 @@ const REMINDER_FLAGS: Readonly<Record<string, TurnToolFlags>> = {
   [REMINDER_CREATE_TOOL]: { untrustedOutput: false, sideEffecting: true },
   [REMINDER_LIST_TOOL]: { untrustedOutput: false, sideEffecting: false },
   [REMINDER_CANCEL_TOOL]: { untrustedOutput: false, sideEffecting: true },
+};
+/**
+ * Contracts `PROFILE_PROPOSE_FLAGS`, `SKILL_READ_FLAGS` and `CONNECTOR_FIND_FLAGS` (07.26 D-08, D-22, D-25): the profile
+ * proposal posts a card and the find may post an install card, so both are side-effecting; a skill read returns the
+ * platform's own reviewed text (never outside content) and changes nothing, so it never taints. The answers are the
+ * platform's own ids and records. A turn's flags only add restrictions.
+ */
+const PROFILE_SKILL_FIND_FLAGS: Readonly<Record<string, TurnToolFlags>> = {
+  [PROFILE_TOOL_NAME]: { untrustedOutput: false, sideEffecting: true },
+  [SKILL_TOOL_NAME]: { untrustedOutput: false, sideEffecting: false },
+  [CONNECTOR_FIND_TOOL_NAME]: { untrustedOutput: false, sideEffecting: true },
 };
 /** 07.15: the read tool, counted on its own budget (`ActiveTurn.attachmentReads`). */
 const ATTACHMENT_READ_TOOL = "ocw_attachment_read";
@@ -566,9 +590,13 @@ function callFlags(
       sideEffecting: CHAT_OPEN_FLAGS.sideEffecting || delivered?.sideEffecting === true,
     };
   }
-  const askNotice = ASK_NOTICE_FLAGS[tool] ?? REMINDER_FLAGS[tool] ?? FILE_SEND_TOOL_FLAGS[tool];
+  const askNotice =
+    ASK_NOTICE_FLAGS[tool] ??
+    REMINDER_FLAGS[tool] ??
+    FILE_SEND_TOOL_FLAGS[tool] ??
+    PROFILE_SKILL_FIND_FLAGS[tool];
   if (askNotice) {
-    // 07.24 (D-10, D-05, D-19) and 07.25 (D-06): the static flags, made stricter (never looser) by the turn's. Never approvable, so a
+    // 07.24 (D-10, D-05, D-19), 07.25 (D-06) and 07.26 (D-08, D-22, D-25): the static flags, made stricter (never looser) by the turn's. Never approvable, so a
     // turn's approval mode is ignored.
     const delivered = t.turn.toolFlags[tool];
     return {
@@ -916,7 +944,16 @@ export function createToolGuard(
       const taskTool = TASK_TOOLS.has(tool);
       // 07.19 (PD-19): nor are the HR tools; the API bounds them per turn (`HR_TOOL_LIMITS.callsPerTurn`).
       const hrTool = HR_TOOLS.has(tool);
-      if (!confined && !attachmentRead && !taskTool && !hrTool && t.calls >= t.turn.maxToolCalls) {
+      // 07.26 (D-22): nor is a skill read; the route caps it per turn (`SKILL_LIMITS.readsPerTurn`, 10).
+      const skillRead = tool === SKILL_TOOL_NAME;
+      if (
+        !confined &&
+        !attachmentRead &&
+        !taskTool &&
+        !hrTool &&
+        !skillRead &&
+        t.calls >= t.turn.maxToolCalls
+      ) {
         return block(
           `Tool ${tool} blocked: the turn reached its limit of ${t.turn.maxToolCalls} tool calls.`,
         );
@@ -982,7 +1019,7 @@ export function createToolGuard(
       // Count before awaiting the API so concurrent calls of one turn can never exceed the caps.
       if (confined) t.sandboxCalls++;
       else if (attachmentRead) t.attachmentReads++;
-      else if (!taskTool && !hrTool) t.calls++;
+      else if (!taskTool && !hrTool && !skillRead) t.calls++;
       if (web) t.webCalls++;
 
       if (!selfValidated) {

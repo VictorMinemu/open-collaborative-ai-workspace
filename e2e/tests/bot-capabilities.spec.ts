@@ -50,6 +50,16 @@ async function resetPolicy(admin: APIRequestContext) {
   expect(res.ok(), "reset bot policy").toBe(true);
 }
 
+/**
+ * 07.26 (D-01, D-44): a new personal agent starts its onboarding interview (an anchor card and a first turn about 5 s
+ * after creation). The interview is not this spec's subject, so the owner skips it right away: the start job then finds
+ * no running row and posts nothing, and the usage meter and turn lists below see only this spec's own turns.
+ */
+async function skipInterview(api: APIRequestContext, agentId: string): Promise<void> {
+  const res = await api.post(`/api/v1/agents/${agentId}/onboarding`, { data: { action: "skip" } });
+  expect(res.ok(), `skip the interview of ${agentId}: ${res.status()}`).toBe(true);
+}
+
 /** Sam's only personal bot, fresh (with known instructions), and its private chat. */
 async function freshPersonalBot(samId: string): Promise<{ id: string; name: string; dmId: string }> {
   const sam = await apiAs(SAM);
@@ -64,6 +74,7 @@ async function freshPersonalBot(samId: string): Promise<{ id: string; name: stri
   });
   expect(res.ok(), "create Sam's personal bot").toBe(true);
   const body = (await res.json()) as { agent: { id: string; name: string }; dmId: string };
+  await skipInterview(sam, body.agent.id);
   await sam.dispose();
   return { id: body.agent.id, name: body.agent.name, dmId: body.dmId };
 }
@@ -176,11 +187,12 @@ test("owner: Bot settings in the DM header toggles internet; the next turn carri
     // ---- the very next turn carries the web tools (and memory, in his DM: notes and memory files, 07.2-11; and, in a
     // personal agent's chats since 07.23, ocw_chat_open; since 07.24 every bot asks with ocw_ask, and a personal agent in
     // its owner's turns gets ocw_notice and the reminder tools, ADR-0060 § 3 and § 5; since 07.25 every turn a bot replies
-    // in offers ocw_file_send, D-06 / D-46, ADR-0061)
+    // in offers ocw_file_send, D-06 / D-46, ADR-0061; since 07.26 every bot turn offers ocw_skill_read and
+    // ocw_connector_find, and a personal agent in its owner's turns ocw_profile_propose, D-06 / D-22 / D-25 / D-36)
     await ask(
       sam.page,
       "what's new?",
-      "[turn tools: ocw_agent_card,ocw_ask,ocw_automation_propose,ocw_chat_open,ocw_file_send,ocw_memory_list,ocw_memory_propose,ocw_memory_read,ocw_memory_save,ocw_memory_write,ocw_notice,ocw_reminder_cancel,ocw_reminder_create,ocw_reminder_list,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_work_zone_projects,web_fetch,web_search]",
+      "[turn tools: ocw_agent_card,ocw_ask,ocw_automation_propose,ocw_chat_open,ocw_connector_find,ocw_file_send,ocw_memory_list,ocw_memory_propose,ocw_memory_read,ocw_memory_save,ocw_memory_write,ocw_notice,ocw_profile_propose,ocw_reminder_cancel,ocw_reminder_create,ocw_reminder_list,ocw_skill_read,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_work_zone_projects,web_fetch,web_search]",
     );
     await expect(sam.page.getByTestId("agent-chat-menu-button")).toBeVisible();
     await bothThemes(sam.page, `bot-settings-dm-${tag}`);
@@ -308,7 +320,7 @@ test("admin: Settings › Bot policy turns internet off for personal bots; the o
     await ask(
       sam.page,
       "anything new today?",
-      "[turn tools: ocw_agent_card,ocw_ask,ocw_automation_propose,ocw_chat_open,ocw_file_send,ocw_memory_list,ocw_memory_propose,ocw_memory_read,ocw_memory_save,ocw_memory_write,ocw_notice,ocw_reminder_cancel,ocw_reminder_create,ocw_reminder_list,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_work_zone_projects]",
+      "[turn tools: ocw_agent_card,ocw_ask,ocw_automation_propose,ocw_chat_open,ocw_connector_find,ocw_file_send,ocw_memory_list,ocw_memory_propose,ocw_memory_read,ocw_memory_save,ocw_memory_write,ocw_notice,ocw_profile_propose,ocw_reminder_cancel,ocw_reminder_create,ocw_reminder_list,ocw_skill_read,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_work_zone_projects]",
     );
     // The same gated web call is no longer even offered to the bot.
     await ask(sam.page, 'look it up [[call web_search {"query":"ocw"}]]', "Tool web_search: not offered");
@@ -327,8 +339,13 @@ test("admin: Settings › Bot policy turns internet off for personal bots; the o
       "ocw_ask",
       // 07.6-12: Sam holds `automation.create`, so his DM turns offer natural-language automations.
       "ocw_automation_propose",
+      // 07.26 (D-25, D-36): every bot turn, personal or team, offers ocw_connector_find (and ocw_skill_read below);
+      // ocw_profile_propose stays personal-only.
+      "ocw_connector_find",
       // 07.25 (D-06, D-46, ADR-0061): every turn a bot replies in, personal or team, offers ocw_file_send.
       "ocw_file_send",
+      // 07.26 (D-22, D-36): every bot turn reads the system skills it lists.
+      "ocw_skill_read",
       // 07.5-08: Sam may start Work Zone sessions, so every turn of his offers the Work Zone proposal tools.
       "ocw_start_work_zone",
       // 07.17.1.1.2 (PD-07): a person's turn in a thread without the bot's task may start one (long tasks on by default).

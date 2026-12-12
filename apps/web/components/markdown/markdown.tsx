@@ -82,6 +82,36 @@ function rehypeImagesAsLinksAndPlainLargeCode() {
   return visit;
 }
 
+/**
+ * The app's sections an agent may send people to with a plain root-relative link (07.26 D-24, D-48; UI-SPEC R21):
+ * `[Import](/agent/<botId>/import)` opens in the same tab as client navigation. A closed list, so `/api/…` and anything
+ * outside the app's pages keep the new-tab, rel-guarded behaviour; the page reached decides access again.
+ */
+export const IN_APP_LINK_SEGMENTS = [
+  "agent",
+  "settings",
+  "memory",
+  "approvals",
+  "work-zone",
+  "chat",
+  "teams",
+  "bots",
+  "search",
+] as const;
+
+const IN_APP_SEGMENTS: ReadonlySet<string> = new Set(IN_APP_LINK_SEGMENTS);
+
+/**
+ * The href when it is a same-tab app link: exactly one leading `/` (never `//` or `/\`, which leave the origin) and a
+ * first segment, cut at `/`, `?` or `#`, from `IN_APP_LINK_SEGMENTS` (case-sensitive); else null. It runs on the href
+ * the renderer receives, which has already passed the hardening plugin and `safeUrl`.
+ */
+export function inAppHref(href: string): string | null {
+  if (!href.startsWith("/") || href[1] === "/" || href[1] === "\\") return null;
+  const segment = /^\/([^/?#]*)/.exec(href)?.[1] ?? "";
+  return IN_APP_SEGMENTS.has(segment) ? href : null;
+}
+
 /** A relative reference: no scheme, not root- or protocol-relative, not a bare fragment or query. */
 const isRelative = (href: string) => !/^[a-z][a-z0-9+.-]*:/i.test(href) && !/^[/\\#?]/u.test(href);
 
@@ -243,8 +273,9 @@ function shared(variant: MarkdownVariant): Components {
     a: ({ node: _node, className, href, children, ...rest }: Props) => {
       const extra = rest as Record<string, unknown>;
       const image = "data-image-link" in extra;
-      // A memory link resolved by `resolveHref` (already through harden and safeUrl): client navigation, same tab.
-      if ("data-in-app" in extra && typeof href === "string") {
+      // A memory link resolved by `resolveHref`, or a root-relative link to an app section (07.26 D-24, D-48), both
+      // already through harden and safeUrl: client navigation, same tab.
+      if (typeof href === "string" && ("data-in-app" in extra || (!image && inAppHref(href) !== null))) {
         return (
           <Link href={href} data-in-app="" className={cn(linkClass, className)}>
             {children}

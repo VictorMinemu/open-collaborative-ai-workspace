@@ -119,6 +119,37 @@ const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 /** The folders of a root-relative path: `reports/2026/q3.md` → ["reports", "2026"]. */
 const foldersOf = (path: string) => path.split("/").slice(0, -1).filter(Boolean);
 
+/**
+ * A memory file as the viewer describes it, from the server's answer only: editable and changeable with the file's
+ * `write`, the root file marked, and `outsideContent` (07.26 D-17) exactly as the server flagged it.
+ */
+export function memoryItemOf(input: {
+  locator: FileLocator;
+  path: string;
+  memoryFile: MemoryFile;
+  scopeLabel?: string;
+  agent: FileAgent | null;
+}): FileItem {
+  const { locator, path, memoryFile, scopeLabel, agent } = input;
+  const name = baseName(path);
+  const write = memoryFile.viewerCan.includes("write");
+  return {
+    locator,
+    name,
+    size: memoryFile.bytes,
+    contentType: "text/markdown",
+    viewerKind: viewerKindOf(name),
+    version: memoryFile.version,
+    location: ["Memory", ...(scopeLabel ? [scopeLabel] : []), ...foldersOf(path)],
+    editable: write && memoryFile.bytes <= MEMORY_LIMITS.fileBytes,
+    canChange: write,
+    readOnly: !write,
+    rootFile: path === MEMORY_ROOT_FILE,
+    agent,
+    outsideContent: memoryFile.outsideContent === true,
+  };
+}
+
 type QueryLike = { isPending: boolean; isError: boolean; error: unknown };
 
 /** A 404 is "unavailable" (missing and unreadable answer the same), any other failure "error". */
@@ -303,26 +334,11 @@ export function useFileSource(locator: FileLocator | null, seed?: FileSeed): Fil
       case "memory": {
         if (!memoryFile) return none;
         const { scopeId, path } = target;
-        const name = baseName(path);
-        const write = memoryFile.viewerCan.includes("write");
-        const editable = write && memoryFile.bytes <= MEMORY_LIMITS.fileBytes;
+        const item = memoryItemOf({ locator, path, memoryFile, scopeLabel, agent });
+        const editable = item.editable;
         const read = async (): Promise<FileText> => {
           const f = await fetchMemoryFile(qc, scopeId, path);
           return { text: f.content, version: f.version };
-        };
-        const item: FileItem = {
-          locator,
-          name,
-          size: memoryFile.bytes,
-          contentType: "text/markdown",
-          viewerKind: viewerKindOf(name),
-          version: memoryFile.version,
-          location: ["Memory", ...(scopeLabel ? [scopeLabel] : []), ...foldersOf(path)],
-          editable,
-          canChange: write,
-          readOnly: !write,
-          rootFile: path === MEMORY_ROOT_FILE,
-          agent,
         };
         return {
           status,

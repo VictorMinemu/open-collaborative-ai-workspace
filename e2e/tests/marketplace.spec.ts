@@ -236,6 +236,7 @@ test("bot manager: a marketplace plugin's tool is enabled per bot, used through 
     // ---- Sam asks the bot to use it: the simulated cell asks the real /tool-calls gate, which decides it for
     // the bot ∩ Sam and audits it (bot.tool_call; asserted by the API's plugins-cell / tool-calls integration tests)
     // 07.25 (D-06, D-46): every bot turn also offers `ocw_file_send` (a reserved platform slot), so both lists carry it.
+    // 07.26 (D-22, D-25, D-36): every bot turn also offers `ocw_connector_find` and `ocw_skill_read` (reserved slots).
     const sam = await openAs(browser, SAM, project);
     await sam.page.goto(`${BASE_URL}/chat/dm/${dmId}`);
     await expect(sam.page.getByTestId("dm-view")).toBeVisible();
@@ -243,7 +244,7 @@ test("bot manager: a marketplace plugin's tool is enabled per bot, used through 
       sam.page,
       'echo this [[call ocw_echo {"text":"x"}]]',
       "Tool ocw_echo: allowed",
-      "[turn tools: ocw_agent_card,ocw_ask,ocw_automation_propose,ocw_echo,ocw_file_send,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_work_zone_projects]",
+      "[turn tools: ocw_agent_card,ocw_ask,ocw_automation_propose,ocw_connector_find,ocw_echo,ocw_file_send,ocw_skill_read,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_work_zone_projects]",
     );
     // ---- the admin uninstalls the plugin from Settings › Marketplace
     await boss.page.goto(`${BASE_URL}/settings/marketplace`);
@@ -260,7 +261,7 @@ test("bot manager: a marketplace plugin's tool is enabled per bot, used through 
       sam.page,
       'again [[call ocw_echo {"text":"y"}]]',
       "Tool ocw_echo: not offered",
-      "[turn tools: ocw_agent_card,ocw_ask,ocw_automation_propose,ocw_file_send,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_work_zone_projects]",
+      "[turn tools: ocw_agent_card,ocw_ask,ocw_automation_propose,ocw_connector_find,ocw_file_send,ocw_skill_read,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_work_zone_projects]",
     );
     await sam.context.close();
     await boss.context.close();
