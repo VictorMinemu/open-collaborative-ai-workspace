@@ -179,6 +179,14 @@ export function slashStateAfter(result: SlashKeyResult, draft: string): SlashSta
   return null;
 }
 
+/**
+ * The menu state a blur leaves once its short delay ran: closed on the draft the field holds then, unless the field has
+ * focus again (the person clicked back and is typing: closing then would shut the menu they are opening). Null = keep.
+ */
+export function slashStateOnBlur(field: { value: string }, focused: boolean): SlashState | null {
+  return focused ? null : { draft: field.value, active: 0, dismissed: true };
+}
+
 /** A row's action as the composer runs it. */
 function slashResultOf(match: SlashMatch): SlashKeyResult {
   const action = slashAction(match);
@@ -744,7 +752,8 @@ export function Composer({
               setTimeout(() => {
                 setQuery(null);
                 // Blur closes the slash menu like the mention list; typing opens it again.
-                if (commands) setSlash({ draft: field.value, active: 0, dismissed: true });
+                const next = slashStateOnBlur(field, document.activeElement === field);
+                if (commands && next) setSlash(next);
               }, 120);
             }}
             onKeyDown={onKeyDown}

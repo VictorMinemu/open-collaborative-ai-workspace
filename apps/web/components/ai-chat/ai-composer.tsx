@@ -35,6 +35,7 @@ import {
   slashFieldAria,
   slashKeyResult,
   slashRowKey,
+  slashStateOnBlur,
 } from "@/components/chat/composer";
 import { BotBadge, PrincipalAvatar } from "@/components/chat/principal-avatar";
 import { SlashCommandMenu } from "@/components/chat/slash-command-menu";
@@ -582,7 +583,8 @@ export function AiComposer({
             setTimeout(() => {
               setQuery(null);
               // Blur closes the `/` menu like the mention list; typing opens it again.
-              setSlash({ draft: field.value, active: 0, dismissed: true });
+              const next = slashStateOnBlur(field, document.activeElement === field);
+              if (next) setSlash(next);
             }, 120);
           }}
           {...slashFieldAria(

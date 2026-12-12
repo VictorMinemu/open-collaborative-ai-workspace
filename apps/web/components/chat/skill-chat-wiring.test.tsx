@@ -15,6 +15,7 @@ import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiRequestError, api } from "@/lib/api";
 import { cardKeys, keepViewerView, PER_VIEWER_CARD_KINDS } from "@/lib/card-queries";
+import { applyMessageUpdate, chatKeys } from "@/lib/chat-queries";
 import { queryKeys } from "@/lib/queries";
 import {
   compactPendingNext,
@@ -36,6 +37,7 @@ import {
   slashKeyResult,
   slashRowKey,
   slashStateAfter,
+  slashStateOnBlur,
 } from "./composer";
 import { MessageList } from "./message-list";
 import { botTurnRunning, CompactPendingNote, privateBotChatParts } from "./private-bot-chat-view";
@@ -530,6 +532,12 @@ describe("`/` in an agent chat and a bot DM lists Commands (with /compact) and t
     expect(slashStateAfter({ handled: false }, "/")).toBeNull();
   });
 
+  it("a blur closes the menu on the draft it left, unless the field has focus again when the close runs (07.27-40)", () => {
+    expect(slashStateOnBlur({ value: "/" }, false)).toEqual({ draft: "/", active: 0, dismissed: true });
+    // Refocused and typing within the delay: the menu the person is opening stays open.
+    expect(slashStateOnBlur({ value: "/" }, true)).toBeNull();
+  });
+
   it("the field's aria-activedescendant names the active skill row as the menu ids it", () => {
     const matches = composerSlashMatches("/", TEAM_BOT);
     const html = renderToStaticMarkup(
@@ -736,6 +744,45 @@ describe("an invoked message shows InvokedSkillChip; a context_compacted message
     const unreadable = list([{ ...person, invokedSkill: { ...person.invokedSkill!, readable: false } }]);
     expect(unreadable).toContain('data-testid="invoked-skill-chip"');
     expect(unreadable).not.toContain(`href="/skills/${SKILL_ID}"`);
+  });
+
+  it("the chip shows a version only once the viewer's read resolved it; a raw frame's manifest hash never shows (07.27-40)", () => {
+    const html = list([person]);
+    expect(textOf(html)).toMatch(/Used «\s*Brand voice\s*» · 2\.1\.0/u);
+    const hash = "d9".repeat(32);
+    const raw = { skillId: SKILL_ID, name: "brand-voice", version: hash, state: "used" as const };
+    const pending = list([{ ...person, invokedSkill: raw }]);
+    expect(textOf(pending)).toMatch(/Used «\s*brand-voice\s*»/u);
+    expect(pending).not.toContain(hash);
+    const unreadable = list([{ ...person, invokedSkill: { ...raw, readable: false } }]);
+    expect(unreadable).not.toContain(hash);
+    // A built-in skill (no store id) keeps its own version.
+    const builtin = list([
+      {
+        ...person,
+        invokedSkill: { skillId: null, name: "ocw-help", version: "1.2.0", state: "used", readable: false },
+      },
+    ]);
+    expect(textOf(builtin)).toMatch(/Used «\s*ocw-help\s*» · 1\.2\.0/u);
+  });
+
+  it("a raw message.updated keeps the viewer's resolved title and version, or refetches the page to resolve them (07.27-40)", () => {
+    const qc = client();
+    const page = (m: Message) => ({ messages: [m], hasMore: false });
+    const raw = { skillId: SKILL_ID, name: "brand-voice", version: "d9".repeat(32), state: "used" as const };
+    // Already resolved: an edit's frame keeps title, label and readable; nothing is refetched.
+    qc.setQueryData(chatKeys.messages(CONV), page(person));
+    const spy = vi.spyOn(qc, "invalidateQueries");
+    applyMessageUpdate(qc, { ...person, body: "edited", invokedSkill: raw });
+    const kept = qc.getQueryData<{ messages: Message[] }>(chatKeys.messages(CONV))!.messages[0]!;
+    expect(kept.body).toBe("edited");
+    expect(kept.invokedSkill).toEqual(person.invokedSkill);
+    expect(spy).not.toHaveBeenCalled();
+    // First arrival (the turn just stored it): the page is refetched so the REST read resolves it for this viewer.
+    const { invokedSkill: _i, ...plain } = person;
+    qc.setQueryData(chatKeys.messages(CONV), page(plain as Message));
+    applyMessageUpdate(qc, { ...person, invokedSkill: raw });
+    expect(spy).toHaveBeenCalledWith({ queryKey: chatKeys.messages(CONV) });
   });
 
   it("the context_compacted bot line is a divider, never a bubble", () => {
