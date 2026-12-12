@@ -2396,8 +2396,8 @@ Plans:
 - [x] 07.26-37-PLAN.md — W4: e2e `connector-find.spec`: Holded and its lookalikes, variants, key, setup card — 6 screenshot names (evidence: `07.26-37-SUMMARY.md`, merged `ff9de9bc0`)
 - [x] 07.26-38-PLAN.md — W4: e2e `connector-proposals.spec`: propose, review, test, approve, reject, Connect card, Approvals rows — 7 screenshot names (evidence: `07.26-38-SUMMARY.md`, merged `e50bc4177`)
 - [x] 07.26-39-PLAN.md — W4: e2e `bot-connector-account.spec`: the G3 sheet and a fixed account — 3 screenshot names (evidence: `07.26-39-SUMMARY.md`, merged `a9d7f8111`)
-- [ ] 07.26-40-PLAN.md — W5: Regression A: agent creation, DM and agent chats, memory, questions, automations and reminders, approvals and notices, Files
-- [ ] 07.26-41-PLAN.md — W5: Regression B: connectors, OAuth, org accounts, proxy, tool approvals, keychain, bot tools, plugin, turn tool lists, real cell
+- [x] 07.26-40-PLAN.md — W5: Regression A: agent creation, DM and agent chats, memory, questions, automations and reminders, approvals and notices, Files (evidence: `07.26-40-SUMMARY.md`, merged `db421cb7d`)
+- [x] 07.26-41-PLAN.md — W5: Regression B: connectors, OAuth, org accounts, proxy, tool approvals, keychain, bot tools, plugin, turn tool lists, real cell (evidence: `07.26-41-SUMMARY.md`, merged `7658113be`)
 - [ ] 07.26-42-PLAN.md — W6: Closing: ADR-0062, AGENTS.md, STATUS, CODEOWNERS, deferred items, VALIDATION, ROADMAP/REQUIREMENTS, local gate, STOP
 
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
