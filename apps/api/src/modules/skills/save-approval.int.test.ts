@@ -28,6 +28,11 @@ const BODY = "# Supplier emails\n\nBe brief. Name the order number.\n";
 
 async function novaTurn(): Promise<Json> {
   await s.su.query("delete from app.agent_usage_daily");
+  // This file stages more drafts for Ana than her daily allowance (07.27-25, ten a day): earlier ones leave the window.
+  await s.su.query(
+    "update app.skill_drafts set created_at = now() - interval '25 hours' where owner_user_id = $1",
+    [s.samId],
+  );
   return s.turnOf(s.sam, chatId, novaId, { body: `a skill please ${randomUUID().slice(0, 6)}` });
 }
 

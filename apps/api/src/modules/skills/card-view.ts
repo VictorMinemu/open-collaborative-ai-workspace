@@ -82,6 +82,7 @@ export async function skillDraftCardView(
 
   const findings = findingsOf(d);
   const blocking = blockingOf(findings);
+  const secretPaths = new Set(findings.filter((f) => f.code === "secret").map((f) => f.path));
   const waiting = request.status === "pending" && !request.expired && !draft.expired;
   const open = d.state === "pending" || d.state === "blocked";
 
@@ -140,7 +141,12 @@ export async function skillDraftCardView(
     body: payload.body,
     files: [
       { path: "SKILL.md", bytes: skillFileBytes(skillMdOf(payload)) },
-      ...payload.files.map((f) => ({ path: f.path, bytes: skillFileBytes(f.text), text: f.text })),
+      // D-28, D-34: an extra file holding a secret is listed by path and size only, never with its text.
+      ...payload.files.map((f) => ({
+        path: f.path,
+        bytes: skillFileBytes(f.text),
+        ...(secretPaths.has(f.path) ? {} : { text: f.text }),
+      })),
     ],
     current: current ?? null,
     next: nextSemver(current ?? null),
@@ -151,7 +157,8 @@ export async function skillDraftCardView(
     outsideContent: d.tainted,
     expiresAt: new Date(d.expiresAt).toISOString(),
     skillId: d.skillId ?? saved?.skillId ?? null,
-    mayDecide: waiting && open && d.ownerUserId === p.viewerId,
+    // Only a pending draft is decided from its card (a blocked one is fixed through Edit or drafted again).
+    mayDecide: state === "pending" && waiting && d.ownerUserId === p.viewerId,
     ...(request.decidedBy && request.decidedAt
       ? {
           decided: {

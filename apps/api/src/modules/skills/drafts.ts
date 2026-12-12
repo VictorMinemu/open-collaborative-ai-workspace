@@ -5,6 +5,7 @@ import {
   BROWSER_TOOL_NAMES,
   BUILTIN_TOOLS,
   HR_TOOL_NAMES,
+  isExecutableMagic,
   type PreparedSkillVersion,
   prepareSkillVersion,
   SANDBOX_TOOL_NAMES,
@@ -121,6 +122,38 @@ export function blockingOf(
   };
 }
 
+/**
+ * D-11: a model never sends binaries, so a draft text holding a NUL character or starting with a program's header (ELF,
+ * Mach-O, PE, `isExecutableMagic`) is refused `skill_invalid` before anything is staged (PostgreSQL text cannot hold a
+ * NUL either). Pure.
+ */
+export function isBinaryDraftText(text: string): boolean {
+  return text.includes("\u0000") || isExecutableMagic(new TextEncoder().encode(text.slice(0, 8)));
+}
+
+/**
+ * D-11, D-35: the draft limits of the turn's human, counted under the asker's own advisory lock
+ * (taken here, held to the end of the caller's transaction), so two concurrent drafts never both pass: at most
+ * `STORE_SKILL_LIMITS.draftsPerTurn` staged drafts per turn (`skill_draft_turn_limit`) and `draftsPerDay` per person in
+ * a rolling 24 hours, whichever bot drafted them (`skill_draft_daily_limit`). Every staged draft counts (a blocked one
+ * too); a refusal stages nothing, so it never counts. Runs as the asker (RLS: her own drafts only).
+ */
+export async function checkSkillDraftLimits(
+  tx: Tx,
+  p: { eventId: string; askerUserId: string },
+): Promise<null | "skill_draft_turn_limit" | "skill_draft_daily_limit"> {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`ocw:skill_draft:${p.askerUserId}`}))`);
+  const res = await tx.execute(sql`
+    select count(*) filter (where event_id = ${p.eventId}::uuid)::int as in_turn,
+           count(*) filter (where created_at > now() - interval '24 hours')::int as in_day
+      from app.skill_drafts
+     where owner_user_id = ${p.askerUserId}::uuid`);
+  const row = res.rows[0] as { in_turn: number; in_day: number } | undefined;
+  if ((row?.in_turn ?? 0) >= STORE_SKILL_LIMITS.draftsPerTurn) return "skill_draft_turn_limit";
+  if ((row?.in_day ?? 0) >= STORE_SKILL_LIMITS.draftsPerDay) return "skill_draft_daily_limit";
+  return null;
+}
+
 /** A draft ready to stage: its payload and the prepared version (normalised, scanned, hashed). */
 export type PreparedSkillDraft = {
   payload: SkillDraftPayload;
@@ -188,9 +221,11 @@ export interface StageSkillDraftInput {
   inReplyToMessageId: string | null;
   /** The turn had read outside content (D-12, D-33): allowed, flagged on the draft, the card and the saved version. */
   tainted: boolean;
-  /** An update: the skill and the version it starts from (07.27-25 completes update mode). */
+  /**
+   * An update (D-12): a personal skill the asker maintains (the route checked it). Its base is the skill's latest version
+   * as the asker reads it now; a draft whose skill moves past that base reads `stale` and cannot be saved.
+   */
   skillId: string | null;
-  baseVersionId: string | null;
   draft: PreparedSkillDraft;
 }
 
@@ -210,6 +245,7 @@ export async function stageSkillDraft(
     blockingOf(prepared.findings)?.code ??
     (await liveBlockOf(tx, { ownerUserId: input.askerUserId, name: payload.name, skillId: input.skillId }));
   const state = blockedCode ? "blocked" : "pending";
+  const baseVersionId = input.skillId ? await latestVersionOf(tx, input.skillId) : null;
 
   const [draft] = await tx
     .insert(skillDrafts)
@@ -220,7 +256,7 @@ export async function stageSkillDraft(
       conversationId: input.conversationId,
       eventId: input.eventId,
       skillId: input.skillId,
-      baseVersionId: input.baseVersionId,
+      baseVersionId,
       payload,
       draftSha256: skillDraftHash(payload),
       findings: prepared.findings.map((f) => SkillFinding.parse(f)),
@@ -279,6 +315,13 @@ export async function stageSkillDraft(
     },
   });
   return { draftId: draft.id, messageId: requested.cardMessageId, state };
+}
+
+/** The id of a skill's latest version (highest `seq`) as the caller reads it, else null. */
+export async function latestVersionOf(tx: Tx, skillId: string): Promise<string | null> {
+  const res = await tx.execute(sql`
+    select id from app.skill_versions where skill_id = ${skillId}::uuid order by seq desc limit 1`);
+  return (res.rows[0] as { id: string } | undefined)?.id ?? null;
 }
 
 /** One draft as the caller's transaction sees it (only its owner ever does), else null. */

@@ -227,7 +227,8 @@ describe("tracer: Nova drafts a skill for Ana (D-11, D-12, D-14)", () => {
     expect(card.skillDraft).toMatchObject({
       state: "blocked",
       blocked: { code: "secret", path: "SKILL.md", line: 9 },
-      mayDecide: true,
+      // 07.27-25: only a pending draft is decided from its card; a blocked one is fixed through Edit.
+      mayDecide: false,
     });
     // The view carries no finding text; only the person's own body (the draft as written) holds it.
     expect(JSON.stringify({ ...card.skillDraft, body: "" })).not.toContain(SECRET.slice(8));

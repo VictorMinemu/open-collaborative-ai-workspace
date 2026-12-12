@@ -13,7 +13,9 @@ import { z } from "zod";
 import type { App, Core } from "../../core";
 import { notFound } from "../../lib/errors";
 import {
+  checkSkillDraftLimits,
   INTERNAL_SKILL_NAMES,
+  isBinaryDraftText,
   isSkillMaintainer,
   prepareSkillDraft,
   type SkillsModule,
@@ -27,22 +29,25 @@ import { type AgentTurnRow, auditUnknownTurn, claimToolCall, liveTurn } from "./
  * Phase 07.27 (D-11, D-12, D-14, D-28, D-35; SKL-02): `POST /agent-channel/v1/skills/draft` (`ocw_skill_draft`). Any
  * bot drafts a skill for its turn's human, in that conversation: the API validates and scans it, stages one draft owned
  * by that person and posts the platform `skill_draft` card (through a `skill.save` request) that only they can Save,
- * Edit or Discard. The agent never saves a skill (D-14). With `skillId`, the draft is a new version of a skill the
- * human maintains.
+ * Edit or Discard. The agent never saves a skill (D-14). With `skillId`, the draft is the next version of a personal
+ * skill of the human's own that they maintain (D-12).
  *
  * Order (the profile-propose two-transaction shape):
  * - tx0, user-less: the delivered turn in the cell's organization (RLS hides another organization's; else 404
  *   `unknown_turn`, recorded by `auditUnknownTurn`).
  * - tx1, AS the turn's human: the live turn (stopped or unreadable = 404) → the turn's row lock (its taint as it
- *   stands) → the tool on the turn → the full body (`AgentChannelSkillDraft`; any failure, an oversized body included,
- *   is `skill_invalid`) → a system skill's name (listed or internal) is `skill_name_reserved` → an update's skill must be
- *   maintained by the human (`skill_not_maintainer`) and carry a changelog with the skill's own name → the draft as a
- *   version (`prepareSkillVersion`; not one = `skill_invalid`) → the claim (`SKILL_DRAFT_FLAGS`; after outside content
- *   with `outsideContent`, D-12: allowed, flagged, the person reads every line) → `stageSkillDraft`. A blocking finding,
- *   a name the human already uses or the personal cap still stage the draft: its card shows why (`state: "blocked"`).
+ *   stands) → the tool on the turn → the full body (`AgentChannelSkillDraft`; any failure, an oversized body or 21
+ *   files included, is `skill_invalid`) → a binary text (a NUL character or a program's header) is `skill_invalid` → a
+ *   system skill's name (listed or internal) is `skill_name_reserved` → an update names a personal skill the human owns
+ *   and maintains (anything else, an unknown id included, is `skill_not_maintainer`) and carries a changelog with the
+ *   skill's own name → the draft as a version (`prepareSkillVersion`; not one = `skill_invalid`) → 07.27-25's limits
+ *   under the human's advisory lock (`checkSkillDraftLimits`: one per turn, `skill_draft_turn_limit`; ten per person in
+ *   24 hours, `skill_draft_daily_limit`) → the claim (`SKILL_DRAFT_FLAGS`; after outside content with `outsideContent`,
+ *   D-12: allowed, flagged, the person reads every line) → `stageSkillDraft`. A blocking finding, a name the human
+ *   already uses or the personal cap still stage the draft: its card shows why (`state: "blocked"`).
  *
- * Every refusal answers 200 `{ ok: false, code, sentence }` and is one refused claim. Ids only in every record and log
- * line (`eventId`, `skillId`): never the name, the description or any text. Turn and daily limits are 07.27-25's.
+ * Every refusal answers 200 `{ ok: false, code, sentence }` and is one denied claim whose metadata is `{ eventId, code }`
+ * only. Ids only in every record and log line: never the name, the description or any text.
  */
 
 const tags = ["agent-channel"];
@@ -79,7 +84,7 @@ export function registerSkillDraftRoutes(scope: App, core: Core, deps: { skills:
     p: {
       cell: CellPrincipal;
       turn: AgentTurnRow;
-      metadata: Record<string, unknown>;
+      eventId: string;
       code: SkillRefusalCode;
       reason?: string;
     },
@@ -94,7 +99,8 @@ export function registerSkillDraftRoutes(scope: App, core: Core, deps: { skills:
       sourceId: null,
       target: null,
       reason: p.reason ?? p.code,
-      metadata: p.metadata,
+      // Ids and the closed code only (never the skill id the model sent: an unknown one is not echoed back).
+      metadata: { eventId: p.eventId, code: p.code },
     });
     return refusal(p.code);
   }
@@ -141,7 +147,7 @@ export function registerSkillDraftRoutes(scope: App, core: Core, deps: { skills:
         async (tx): Promise<Answer> => {
           const turn = await liveTurn(tx, core, { eventId: envelope.eventId, agentId: found.agentId });
           if (!turn) return unknownTurn(tx);
-          const base = { cell, turn, metadata };
+          const base = { cell, turn, eventId: turn.eventId };
 
           // The turn's taint as it stands, under its row lock (a concurrent call of this turn that read outside content
           // either committed before, and is seen here, or waits until this one commits).
@@ -159,31 +165,44 @@ export function registerSkillDraftRoutes(scope: App, core: Core, deps: { skills:
           const parsed = AgentChannelSkillDraft.safeParse(req.body);
           if (!parsed.success) return refuse(tx, { ...base, code: "skill_invalid" });
           const body = parsed.data;
+          // D-11: a model sends text only; a NUL character or a program's header is a binary.
+          if (isBinaryDraftText(body.body) || (body.files ?? []).some((f) => isBinaryDraftText(f.text))) {
+            return refuse(tx, { ...base, code: "skill_invalid" });
+          }
           if (reserved.has(body.name)) return refuse(tx, { ...base, code: "skill_name_reserved" });
 
-          // An update: a skill the human maintains (D-05), under its own name, with what changed (every version after
-          // the first has a changelog).
-          let baseVersionId: string | null = null;
+          // An update (D-12, D-14): a personal skill of the human's own that they maintain, under its own name, with what
+          // changed (every version after the first has a changelog). Any other id (a team skill, someone else's, an
+          // unknown one) is the same refusal, so no answer tells the model whether an id exists.
           if (body.skillId) {
-            const maintains = await isSkillMaintainer(tx, deps.skills.ctx.perms, {
-              skillId: body.skillId,
-              userId: turn.userId,
-            });
-            if (!maintains) return refuse(tx, { ...base, code: "skill_not_maintainer" });
             const [skill] = await tx
-              .select({ name: skillsTable.name, stableVersionId: skillsTable.stableVersionId })
+              .select({
+                name: skillsTable.name,
+                scope: skillsTable.scope,
+                ownerUserId: skillsTable.ownerUserId,
+              })
               .from(skillsTable)
               .where(eq(skillsTable.id, body.skillId))
               .limit(1);
-            if (!skill) return refuse(tx, { ...base, code: "skill_not_maintainer" });
+            const maintains =
+              skill?.scope === "personal" &&
+              skill.ownerUserId === turn.userId &&
+              (await isSkillMaintainer(tx, deps.skills.ctx.perms, {
+                skillId: body.skillId,
+                userId: turn.userId,
+              }));
+            if (!skill || !maintains) return refuse(tx, { ...base, code: "skill_not_maintainer" });
             if (skill.name !== body.name || body.changelog === undefined) {
               return refuse(tx, { ...base, code: "skill_invalid" });
             }
-            baseVersionId = skill.stableVersionId;
           }
 
           const draft = await prepareSkillDraft(body);
           if (!draft) return refuse(tx, { ...base, code: "skill_invalid" });
+
+          // D-11, D-35: one per turn, ten per person a day, counted under the human's lock (held to commit).
+          const limit = await checkSkillDraftLimits(tx, { eventId: turn.eventId, askerUserId: turn.userId });
+          if (limit) return refuse(tx, { ...base, code: limit });
 
           const claimed = await claimToolCall(tx, core, {
             cell,
@@ -213,7 +232,6 @@ export function registerSkillDraftRoutes(scope: App, core: Core, deps: { skills:
             inReplyToMessageId: turn.messageId,
             tainted,
             skillId: body.skillId ?? null,
-            baseVersionId,
             draft,
           });
           req.log.info(

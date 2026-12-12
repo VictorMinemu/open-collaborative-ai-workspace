@@ -41,7 +41,9 @@ export {
 export { registerSkillDraftCardView, skillDraftCardView } from "./card-view";
 export { registerSkillDraftUserRoutes } from "./draft-routes";
 export {
+  checkSkillDraftLimits,
   closeSkillDraft,
+  isBinaryDraftText,
   KNOWN_OCW_TOOLS,
   loadSkillDraft,
   type PreparedSkillDraft,
