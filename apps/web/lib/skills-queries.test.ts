@@ -3,7 +3,12 @@ import type { TopicFrame } from "@ocw/realtime-client";
 import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 import { onBootstrapFrame, onSkillsFrame, onSkillsResync, SKILL_KEYS } from "./realtime";
-import { skillImportQueryOptions, skillImportRefetchInterval, skillQueryKeys } from "./skills-queries";
+import {
+  skillImportQueryOptions,
+  skillImportRefetchInterval,
+  skillQueryKeys,
+  textLineCounts,
+} from "./skills-queries";
 
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
@@ -151,5 +156,15 @@ describe("skill.updated, skill_offer.updated, skill_review.updated and skill_imp
     expect(options.refetchInterval({ state: { data: { status: "parsing" } as never } })).toBe(3000);
     expect(options.refetchInterval({ state: { data: { status: "ready" } as never } })).toBe(false);
     expect(options.refetchInterval({ state: { data: undefined } })).toBe(false);
+  });
+});
+
+describe("textLineCounts: the +N −M of a modified file in Save version (UI-SPEC § 2.5)", () => {
+  it("counts whole lines: a changed line is one removed and one added", () => {
+    expect(textLineCounts("a\nb\n", "a\nb\n")).toEqual({ added: 0, removed: 0 });
+    expect(textLineCounts("a\nb\n", "a\nb\nc\n")).toEqual({ added: 1, removed: 0 });
+    expect(textLineCounts("a\nb\nc\n", "a\nc\n")).toEqual({ added: 0, removed: 1 });
+    expect(textLineCounts("a\nb\nc\n", "a\nB\nc\nd\n")).toEqual({ added: 2, removed: 1 });
+    expect(textLineCounts("", "x\ny\n")).toEqual({ added: 2, removed: 0 });
   });
 });

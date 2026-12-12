@@ -140,8 +140,9 @@ export function BlockedFindings({
 
 export interface SaveVersionFile {
   path: string;
-  added: number;
-  removed: number;
+  /** Lines added and removed in a modified text file; null until read (or for a file read in pages, or a binary). */
+  added: number | null;
+  removed: number | null;
   status: "added" | "modified" | "deleted" | "renamed";
 }
 
@@ -193,6 +194,7 @@ function fileChange(f: SaveVersionFile): string {
   if (f.status === "added") return "(new)";
   if (f.status === "deleted") return "(deleted)";
   if (f.status === "renamed") return "(renamed)";
+  if (f.added === null || f.removed === null) return "";
   return `(+${f.added} −${f.removed})`;
 }
 

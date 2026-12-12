@@ -383,7 +383,14 @@ describe("ChangesBar and Save version", () => {
     expect(html).toContain("(+4 −2)");
     expect(html).toContain("references/tone.md");
     expect(html).toContain("(new)");
-    expect(html).toContain("It becomes the version your agents use from the next turn.");
+    // Counts not read yet (or a file read in pages): the path alone, never a made-up "(+0 −0)".
+    const unknown = saveDialog({
+      files: [{ path: "SKILL.md", added: null, removed: null, status: "modified" }],
+    });
+    expect(unknown).toContain("SKILL.md");
+    expect(unknown).not.toContain("(+");
+    const html2 = saveDialog({ onConfirm });
+    expect(html2).toContain("It becomes the version your agents use from the next turn.");
     expect(h.dialogs.at(-1)?.initialFocus).toBeTruthy();
     // An empty changelog sends nothing after the first version.
     press("save-version-confirm");

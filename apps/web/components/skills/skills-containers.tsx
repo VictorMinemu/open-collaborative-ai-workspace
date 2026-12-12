@@ -75,6 +75,7 @@ import {
   useSkillUsage,
   useSkillVersions,
   useWorkingCopy,
+  useWorkingLineCounts,
 } from "@/lib/skills-queries";
 import { skillFileAdapter } from "@/lib/text-file-adapter";
 import { AccessTab } from "./access-tab";
@@ -828,10 +829,19 @@ function SkillFilesPanel({
   const tree = useSkillFiles(detail.id, version);
   const [newFileOpen, setNewFileOpen] = useState(false);
   const editing = canEdit && version === "working";
+  const changes = wc.data?.files ?? [];
+  // Save version's +N −M: each modified text file against the version the copy started from, read while it is open.
+  const lineCounts = useWorkingLineCounts(
+    detail.id,
+    wc.data?.base.seq ?? null,
+    changes
+      .filter((f) => f.change === "modified" && f.kind === "text")
+      .map((f) => ({ path: f.path, sha256: f.sha256 })),
+    dialog?.kind === "save-version",
+  );
 
   if (!tree.data || !versions) return <TabLoading />;
   const files = tree.data.files;
-  const changes = wc.data?.files ?? [];
   const moved = baseMovedOf(wc.save.error);
   const flagged = changes.filter((f) => f.conflict).map((f) => f.path);
   // The 409's files stand in only until the copy is read again after that Save; from then on its own flags decide, so
@@ -931,8 +941,8 @@ function SkillFilesPanel({
             }
             files={changes.map((f) => ({
               path: f.path,
-              added: 0,
-              removed: 0,
+              added: lineCounts.get(f.path)?.added ?? null,
+              removed: lineCounts.get(f.path)?.removed ?? null,
               status: f.change,
             }))}
             pending={wc.save.isPending}
