@@ -32,9 +32,9 @@ describe("noticeHref › skill links (07.27)", () => {
 
   it("ids are URI-encoded (the path never takes raw text)", () => {
     const odd = "a/b?c#d";
-    expect(noticeHref({ kind: "skill.required", source: "system", link: { kind: "skill", skillId: odd } })).toBe(
-      "/skills/a%2Fb%3Fc%23d",
-    );
+    expect(
+      noticeHref({ kind: "skill.required", source: "system", link: { kind: "skill", skillId: odd } }),
+    ).toBe("/skills/a%2Fb%3Fc%23d");
     expect(
       noticeHref({ kind: "skill.review_decided", source: "system", link: { kind: "skill", skillId: odd } }),
     ).toBe("/skills/a%2Fb%3Fc%23d?tab=versions");

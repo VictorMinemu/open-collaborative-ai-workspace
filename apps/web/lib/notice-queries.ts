@@ -127,7 +127,8 @@ export function useNoticeLiveUpdates() {
  * editor, a reminder or task of a personal agent → that agent's Scheduled page, a pool account → Settings › Account
  * pool; 07.26 (UI-SPEC § 7.6): a connector proposal → the admins' review on Settings › MCP servers › Proposals for
  * `connector.proposed`, else (rejected, expired, or no kind given) the member's My proposals on Settings ›
- * Connections, and a registered server → its row on Settings › Connections; none → null. `isChannel` tells a channel
+ * Connections, and a registered server → its row on Settings › Connections; 07.27 (UI-SPEC § 2, § 13): a skill → its
+ * page (`?tab=versions` for a review decision) and a skill review → its review sheet in Approvals; none → null. `isChannel` tells a channel
  * from a direct conversation when the caller knows the person's channels (a task may run in either); without it, agent
  * and system notices lead to the Agent section and the rest to DMs.
  */
@@ -159,6 +160,12 @@ export function noticeHref(
         : "/settings/connections?proposals=1";
     case "connector":
       return `/settings/connections?connector=${encodeURIComponent(link.serverId)}`;
+    case "skill": {
+      const page = `/skills/${encodeURIComponent(link.skillId)}`;
+      return notice.kind === "skill.review_decided" ? `${page}?tab=versions` : page;
+    }
+    case "skill_review":
+      return `/agent/approvals?review=${encodeURIComponent(link.reviewId)}`;
     default:
       return null;
   }

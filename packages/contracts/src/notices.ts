@@ -34,6 +34,11 @@ export const NoticeKind = z.enum([
   "connector.approved",
   "connector.rejected",
   "connector.expired",
+  // Phase 07.27 (UI-SPEC § 13, CD-5): appended, so every earlier position stays.
+  "skill.offered",
+  "skill.required",
+  "skill.review_requested",
+  "skill.review_decided",
 ]);
 export type NoticeKind = z.infer<typeof NoticeKind>;
 
@@ -100,6 +105,12 @@ export const NOTICE_KINDS = {
   "connector.approved": { source: "system", mutable: true, digestible: false, label: "Connector decisions" },
   "connector.rejected": { source: "system", mutable: true, digestible: false, label: "Connector decisions" },
   "connector.expired": { source: "system", mutable: true, digestible: true, label: "Connector decisions" },
+  // Phase 07.27 (UI-SPEC § 13, CD-5, D-45): an offer carries acts (Install, Reject) and a decision answers the author,
+  // so both always arrive live; a required skill and a review request may wait for the daily summary.
+  "skill.offered": { source: "system", mutable: true, digestible: false, label: "Skill offers" },
+  "skill.required": { source: "system", mutable: true, digestible: true, label: "Required skills" },
+  "skill.review_requested": { source: "system", mutable: true, digestible: true, label: "Skill reviews" },
+  "skill.review_decided": { source: "system", mutable: true, digestible: false, label: "Skill reviews" },
 } as const satisfies Readonly<Record<NoticeKind, NoticeKindTraits>>;
 
 /** A kind the person may mute, derived from `NOTICE_KINDS` (never typed by hand). */
@@ -137,7 +148,8 @@ export type NoticeTab = z.infer<typeof NoticeTab>;
 
 /**
  * Where a notice leads, by stable ids only; the web derives the route (outline § 3.4). 07.26 (D-28): a connector
- * proposal (the admins' review, or the proposer's list) and a registered MCP server, never its URL or host.
+ * proposal (the admins' review, or the proposer's list) and a registered MCP server, never its URL or host. 07.27
+ * (D-46, D-58): a skill (its page) and a skill review (the review sheet), by id only, never a name, title or path.
  */
 export const NoticeLink = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("conversation"), conversationId: Id }),
@@ -147,6 +159,8 @@ export const NoticeLink = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("account_pool") }),
   z.strictObject({ kind: z.literal("connector_proposal"), proposalId: Id }),
   z.strictObject({ kind: z.literal("connector"), serverId: Id }),
+  z.strictObject({ kind: z.literal("skill"), skillId: Id }),
+  z.strictObject({ kind: z.literal("skill_review"), reviewId: Id }),
 ]);
 export type NoticeLink = z.infer<typeof NoticeLink>;
 
@@ -331,13 +345,28 @@ export interface NoticeTitleNames {
   person?: string;
   /** A connector's host name, never a URL or a path (07.26). */
   host?: string;
+  /** A skill version's label (07.27), e.g. `v3`. */
+  version?: string;
+  /** Where a skill was published or made stable (07.27): a unit's name or "the company". */
+  target?: string;
+  /** Which `skill.review_decided` sentence (07.27, UI-SPEC § 6.5); without it the neutral one. */
+  reviewOutcome?: "published" | "stable" | "rejected" | "expired";
   account?: PoolProvider;
   days?: number;
   count?: number;
   missed?: boolean;
 }
 
-type TitleTextKey = "agent" | "automation" | "goal" | "title" | "name" | "person" | "host";
+type TitleTextKey =
+  | "agent"
+  | "automation"
+  | "goal"
+  | "title"
+  | "name"
+  | "person"
+  | "host"
+  | "version"
+  | "target";
 type TitleParts = Readonly<Record<TitleTextKey, string | null>>;
 
 interface TitleSentence {
@@ -350,6 +379,9 @@ const PROVIDER_LABELS: Readonly<Record<PoolProvider, string>> = { claude: "Claud
 
 const quoted = (name: string | null, fallback: string) => (name === null ? fallback : `«${name}»`);
 const automationOr = (parts: TitleParts) => quoted(parts.automation, "An automation");
+/** «{title}» {version}, or the fallback when the skill's title is missing (a version alone names nothing). */
+const skillOr = (parts: TitleParts, fallback: string) =>
+  parts.title === null ? fallback : `«${parts.title}»${parts.version === null ? "" : ` ${parts.version}`}`;
 const wholeNumber = (n: unknown) => (typeof n === "number" && Number.isInteger(n) && n >= 0 ? n : null);
 
 const NOTICE_TITLES: Readonly<Record<ComposableNoticeKind, TitleSentence>> = {
@@ -431,6 +463,36 @@ const NOTICE_TITLES: Readonly<Record<ComposableNoticeKind, TitleSentence>> = {
     uses: ["host"],
     compose: (p) => `Your proposal for ${p.host ?? "a connector"} expired without a decision`,
   },
+  // Phase 07.27 (UI-SPEC § 13, § 6.5). `person` is who shared, asked or decided.
+  "skill.offered": {
+    uses: ["person", "title"],
+    compose: (p) => `${p.person ?? "Someone"} shared ${quoted(p.title, "a skill")} with you`,
+  },
+  "skill.required": {
+    uses: ["title"],
+    compose: (p) => `${quoted(p.title, "A skill")} is now required for you`,
+  },
+  "skill.review_requested": {
+    uses: ["person", "title", "version"],
+    compose: (p) => `${p.person ?? "Someone"} asked you to review ${skillOr(p, "a skill")}`,
+  },
+  "skill.review_decided": {
+    uses: ["person", "title", "version", "target"],
+    compose: (p, n) => {
+      switch (n.reviewOutcome) {
+        case "published":
+          return `${skillOr(p, "Your skill")} was published${p.target === null ? "" : ` to ${p.target}`}`;
+        case "stable":
+          return `${skillOr(p, "Your skill")} is now stable${p.target === null ? "" : ` in ${p.target}`}`;
+        case "rejected":
+          return `${p.person ?? "A reviewer"} didn't approve ${skillOr(p, "your skill")}`;
+        case "expired":
+          return `Your review request for ${skillOr(p, "your skill")} expired`;
+        default:
+          return `The review of ${skillOr(p, "your skill")} was decided`;
+      }
+    },
+  },
 };
 
 /** Markdown and HTML control characters: a name never carries markup into a title. */
@@ -477,6 +539,8 @@ export function composeNoticeTitle(kind: ComposableNoticeKind, names: NoticeTitl
     name: cleanName(names.name),
     person: cleanName(names.person),
     host: cleanName(names.host),
+    version: cleanName(names.version),
+    target: cleanName(names.target),
   };
   const max = NOTICE_LIMITS.titleMax;
   const shown = sentence.uses.filter((key) => parts[key] !== null);

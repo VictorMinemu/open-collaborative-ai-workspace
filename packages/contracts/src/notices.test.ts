@@ -267,7 +267,12 @@ describe("Notice (D-05, D-25)", () => {
     expect(NoticeLink.parse(skill)).toEqual(skill);
     expect(NoticeLink.parse(review)).toEqual(review);
     // By stable ids only: never a name, title or path (D-58).
-    for (const extra of [{ name: "x" }, { title: "Weekly report" }, { path: "SKILL.md" }, { conversationId: ID }]) {
+    for (const extra of [
+      { name: "x" },
+      { title: "Weekly report" },
+      { path: "SKILL.md" },
+      { conversationId: ID },
+    ]) {
       expect(NoticeLink.safeParse({ ...skill, ...extra }).success, JSON.stringify(extra)).toBe(false);
       expect(NoticeLink.safeParse({ ...review, ...extra }).success, JSON.stringify(extra)).toBe(false);
     }

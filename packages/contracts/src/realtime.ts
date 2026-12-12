@@ -269,6 +269,21 @@ export const EventTypes = {
    * (ConnectorProposalUpdatedEvent).
    */
   connectorProposalUpdated: "connector_proposal.updated",
+  // Phase 07.27 (D-62): the person's own `user:<id>` stream only, ids only (never a name, title, path or content); the
+  // reader refetches through its own lens (D-58).
+  /** Durable on `user:<id>`: a skill the person reads or installed changed (SkillUpdatedEvent). */
+  skillUpdated: "skill.updated",
+  /** Durable on `user:<recipient>`: an offer of a skill to the person changed (SkillOfferUpdatedEvent). */
+  skillOfferUpdated: "skill_offer.updated",
+  /** Durable on `user:<author>` and each reviewer's `user:` stream: a skill review changed (SkillReviewUpdatedEvent). */
+  skillReviewUpdated: "skill_review.updated",
+  /** Durable on `user:<owner>`: a skill import changed status (SkillImportUpdatedEvent). */
+  skillImportUpdated: "skill_import.updated",
+  /**
+   * Durable on `user:<requester>` only (D-32): a `/compact` request was decided, by the cell's result or by a pending
+   * request failing after 10 minutes (CompactionUpdatedEvent). The web clears its pending note.
+   */
+  compactionUpdated: "compaction.updated",
 } as const;
 
 export const MemberUpdatedPayload = z.object({ userId: z.uuid(), changed: z.array(z.string()) });
@@ -286,6 +301,39 @@ export type PermissionRulesUpdatedPayload = z.infer<typeof PermissionRulesUpdate
  */
 export const ConnectorProposalUpdatedEvent = z.strictObject({ proposalId: Id });
 export type ConnectorProposalUpdatedEvent = z.infer<typeof ConnectorProposalUpdatedEvent>;
+
+// Phase 07.27 (D-62): skill events on `user:<id>` streams only, ids only; the reader refetches through its own lens.
+
+/** `EventTypes.skillUpdated` on `user:<id>` only: the skill's id; the person refetches it through their own lens. */
+export const SkillUpdatedEvent = z.strictObject({ skillId: Id });
+export type SkillUpdatedEvent = z.infer<typeof SkillUpdatedEvent>;
+
+/** `EventTypes.skillOfferUpdated` on `user:<recipient>` only: the offered skill's id; the offer is refetched. */
+export const SkillOfferUpdatedEvent = z.strictObject({ skillId: Id });
+export type SkillOfferUpdatedEvent = z.infer<typeof SkillOfferUpdatedEvent>;
+
+/** `EventTypes.skillReviewUpdated` on the author's and each reviewer's `user:` stream only: the review and its skill. */
+export const SkillReviewUpdatedEvent = z.strictObject({ reviewId: Id, skillId: Id });
+export type SkillReviewUpdatedEvent = z.infer<typeof SkillReviewUpdatedEvent>;
+
+/** `EventTypes.skillImportUpdated` on `user:<owner>` only: the import's id; its status is refetched. */
+export const SkillImportUpdatedEvent = z.strictObject({ importId: Id });
+export type SkillImportUpdatedEvent = z.infer<typeof SkillImportUpdatedEvent>;
+
+/** A decided `/compact` request (D-32): the cell is compacting, failed, or done (with its "Context compacted" message). */
+export const COMPACTION_UPDATE_STATUSES = ["busy", "failed", "done"] as const;
+export type CompactionUpdateStatus = (typeof COMPACTION_UPDATE_STATUSES)[number];
+
+/**
+ * `EventTypes.compactionUpdated` (07.27, D-32): durable on the requester's `user:` stream only; ids and the closed
+ * status, never a name or text. Emitted by 07.27-18, consumed by the web to clear its pending note.
+ */
+export const CompactionUpdatedEvent = z.strictObject({
+  compactionId: Id,
+  conversationId: Id,
+  status: z.enum(COMPACTION_UPDATE_STATUSES),
+});
+export type CompactionUpdatedEvent = z.infer<typeof CompactionUpdatedEvent>;
 
 /** Well-known ephemeral event types. */
 export const EphemeralTypes = {

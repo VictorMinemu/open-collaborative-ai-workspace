@@ -19,8 +19,8 @@ import {
   AWAY_AFTER_IDLE_MS,
   ChangePasswordRequest,
   ClientFrame,
-  CommandFrame,
   COMPACTION_UPDATE_STATUSES,
+  CommandFrame,
   CommandKind,
   CompactionUpdatedEvent,
   ConnectorProposalUpdatedEvent,
@@ -1253,9 +1253,10 @@ describe("Phase 07.27 skill and compaction events (07.27-02, D-32, D-62)", () =>
     const { conversationId: _c, ...noConversation } = ok;
     expect(CompactionUpdatedEvent.safeParse(noConversation).success).toBe(false);
     for (const key of ["agentId", "title", "body"]) {
-      expect(CompactionUpdatedEvent.safeParse({ ...ok, [key]: key === "agentId" ? ID : "x" }).success, key).toBe(
-        false,
-      );
+      expect(
+        CompactionUpdatedEvent.safeParse({ ...ok, [key]: key === "agentId" ? ID : "x" }).success,
+        key,
+      ).toBe(false);
     }
   });
 });
