@@ -157,11 +157,11 @@ steps:
       - for i in $$(seq 1 60); do curl -sf localhost:${PORT_BLOCK}01/health && curl -sf -o /dev/null localhost:${PORT_BLOCK}00/login && break; sleep 2; done
       - curl -sf -o /dev/null localhost:${PORT_BLOCK}01/health && curl -sf -o /dev/null localhost:${PORT_BLOCK}00/login
       # e2e/playwright.config.ts caps a CI run at 15 minutes (sized for a 30-minute GitHub job). One shard is half the
-      # viewport's serial suite: ~20-25 minutes locally, ~35-45 on this agent (about 1.7x slower). The cap is 60 minutes
-      # per shard: room for retries and growth, and a stuck run still fails with its report well inside the workflow's
-      # 120-minute timeout (install and stack start take ~15 minutes before it).
+      # viewport's serial suite: since 07.26 ~60 minutes on this agent. The cap is 95 minutes per shard: room for
+      # retries, and a stuck run still fails with its report inside the workflow's 120-minute timeout (install and
+      # stack start take ~15 minutes before it). When a shard nears the cap, go to three shards per viewport.
       - mkdir -p "$${OCW_E2E_SCREENSHOT_DIR}"
-      - pnpm e2e --project=${PROJECT} --shard=${SHARD}/2 --global-timeout=3600000
+      - pnpm e2e --project=${PROJECT} --shard=${SHARD}/2 --global-timeout=5700000
       - cat e2e/test-results/realtime-latency.json || true
 
   # 07.13.1.1-08 (D-09; 07.13.1.1.4 D-10; 07.13.1.1.5 D-10; 07.13.1.1.6 D-09; 07.19 HRC-10; 07.20 HRT-07; 07.21
