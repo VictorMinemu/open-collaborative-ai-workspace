@@ -80,6 +80,7 @@ import {
   type SessionSkillsDelivery,
   type SessionToolsHandle,
   type StartSessionOptions,
+  sameSkills,
   type TitleRequest,
 } from "../runtime.js";
 import { redact } from "../sanitize.js";
@@ -312,6 +313,8 @@ interface Session {
   skills: SessionSkillsDelivery | null;
   /** The skills the current CLI process was launched with (set by `launchOptions`). */
   launchedSkills: SessionSkillsDelivery | null;
+  /** `setSkills` calls waiting for their skills to be in effect (the next launch, or no process at all). */
+  skillsWaiters: Array<() => void>;
 }
 
 /**
@@ -679,6 +682,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       sessionUnsubscribe: () => undefined,
       skills: options.skills ?? null,
       launchedSkills: null,
+      skillsWaiters: [],
     };
     // Start-time effort / fast mode / context window go through the same between-turn path (first turn).
     const initial: SessionSettingsPatch = {};
@@ -929,6 +933,38 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     });
   }
 
+  /**
+   * 07.27 (D-47): the session's skills from now on (null = none). They load only with a new CLI process, so a change is
+   * applied between turns, never inside one: while idle the process is retired at once (the next prompt wakes it with
+   * the new plugin, `resume` keeps the conversation); during a turn it is retired when the turn ends, or relaunched
+   * before the next queued prompt. Resolves once no process runs with other skills.
+   */
+  async setSkills(sessionId: string, skills: SessionSkillsDelivery | null): Promise<void> {
+    const s = this.get(sessionId);
+    if (s.stopping) throw new RuntimeError("session is stopping", "invalid_state");
+    s.skills = skills && skills.names.length > 0 ? skills : null;
+    const inEffect = new Promise<void>((resolve) => s.skillsWaiters.push(resolve));
+    if (s.running) return inEffect;
+    await this.serially(s, () => this.retireForSkills(s));
+    return inEffect;
+  }
+
+  /** A process launched with other skills than the session's is closed (idle only); waiters resolve once none is. */
+  private async retireForSkills(s: Session): Promise<void> {
+    if (!s.dormant && !s.stopping && !isBusy(s) && !sameSkills(s.skills, s.launchedSkills)) {
+      await this.closeQuery(s);
+      s.q = null;
+      s.dormant = true;
+      this.log.info("claude-code process retired for a skills change", { sessionId: s.id });
+    }
+    this.settleSkills(s);
+  }
+
+  private settleSkills(s: Session): void {
+    if (!s.stopping && !s.dormant && !sameSkills(s.skills, s.launchedSkills)) return;
+    for (const resolve of s.skillsWaiters.splice(0)) resolve();
+  }
+
   async interrupt(sessionId: string): Promise<void> {
     const s = this.get(sessionId);
     if (!s.running) return;
@@ -963,6 +999,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     if (!s) return;
     s.stopping = true;
     s.queue.length = 0;
+    this.settleSkills(s);
     if (s.running) await this.interrupt(sessionId);
     this.settleAllApprovals(s, "deny", "Session stopped");
     if (s.dormant) {
@@ -1060,7 +1097,30 @@ export class ClaudeCodeRuntime implements AgentRuntime {
           if (!s.stopping) this.emit(s, { type: "session.error", message });
           return false;
         }
+      } else if (!sameSkills(s.skills, s.launchedSkills)) {
+        // 07.27 (D-47): skills changed during the last turn with this prompt queued behind it: a new CLI resumes the
+        // session with the new plugin before this turn.
+        const configured = s.pending?.permissionMode ?? s.configured.permissionMode;
+        const mode = prompt.permissionMode ? minMode(configured, prompt.permissionMode) : configured;
+        try {
+          await this.relaunch(s, mode, "a skills change");
+        } catch (err) {
+          this.log.warn("claude-code could not resume with the new skills", {
+            sessionId: s.id,
+            error: redact(errorMessage(err)).slice(0, 300),
+          });
+          s.dormant = true;
+          this.settleSkills(s);
+          if (!s.stopping) {
+            this.emit(s, {
+              type: "session.error",
+              message: "Claude Code could not be restarted with the new skills for this turn.",
+            });
+          }
+          return false;
+        }
       }
+      this.settleSkills(s);
       // 07.13 (PD-07), 07.13.1.1: our servers offered (or withdrawn, or with new naming rules) as this turn's grants
       // say, before its message is sent.
       await this.syncServers(s);
@@ -1516,6 +1576,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     this.emit(s, { type: "session.state", status: "idle" });
     // A change received during the turn with no prompt behind it is applied now, not at some later prompt.
     if (s.pending && !s.stopping) await this.serially(s, () => this.applyPending(s, false));
+    // 07.27 (D-47): and new skills retire the process now (the next prompt wakes it with them).
+    if (s.skillsWaiters.length > 0 && !s.stopping) await this.serially(s, () => this.retireForSkills(s));
   }
 
   /**

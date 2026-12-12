@@ -3546,4 +3546,99 @@ describe("CodexRuntime — workspace skills via skill_read and developer instruc
     await wait();
     await runtime.stopAll();
   });
+
+  it("setSkills while idle stops the app-server; the next turn resumes the thread listing the new skills", async () => {
+    const { cwd, servers, runtime, relay, token } = skillsSetup();
+    const sid = randomUUID();
+    const a = bundle({ canary: "A canary skill." });
+    const b = bundle({ second: "The second one." });
+    await runtime.start(
+      { sessionId: sid, cwd, permissionMode: "default", skills: a, sessionTools: relay.forSession(sid) },
+      () => undefined,
+    );
+    await runtime.setSkills(sid, b);
+    expect(servers[0]?.killed).toContain("SIGTERM");
+    await runtime.prompt(sid, { promptId: "p1", text: "go" });
+    await wait();
+    expect(servers).toHaveLength(2);
+    const resumed = String(developerInstructions(servers[1], "thread/resume"));
+    expect(resumed).toContain("- second — The second one.");
+    expect(resumed).not.toContain("canary");
+    expect(servers[1]?.received.find((m) => m.method === "thread/resume")?.params?.threadId).toEqual(
+      expect.any(String),
+    );
+    const read = await relay.shimCall({
+      session: sid,
+      token: token(sid),
+      tool: "skill_read",
+      args: { name: "second" },
+    });
+    expect(read.content[0]?.text).toContain("The second body.");
+    const old = await relay.shimCall({
+      session: sid,
+      token: token(sid),
+      tool: "skill_read",
+      args: { name: "canary" },
+    });
+    expect(old.isError).toBe(true);
+    expect(skillsMethods(servers)).toEqual([]);
+    servers[1]?.completeTurn();
+    await wait();
+    await runtime.stopAll();
+  });
+
+  it("setSkills during a turn never interrupts it: it resolves once the turn completed", async () => {
+    const { cwd, servers, runtime, relay } = skillsSetup();
+    const sid = randomUUID();
+    const a = bundle({ canary: "A canary skill." });
+    const b = bundle({ second: "The second one." });
+    await runtime.start(
+      { sessionId: sid, cwd, permissionMode: "default", skills: a, sessionTools: relay.forSession(sid) },
+      () => undefined,
+    );
+    await runtime.prompt(sid, { promptId: "p1", text: "long" });
+    await wait();
+    let done = false;
+    const applied = runtime.setSkills(sid, b).then(() => {
+      done = true;
+    });
+    await wait();
+    expect(done).toBe(false);
+    expect(servers[0]?.killed).toEqual([]);
+    expect(servers[0]?.received.some((m) => m.method === "turn/interrupt")).toBe(false);
+    servers[0]?.completeTurn();
+    await applied;
+    expect(servers[0]?.killed).toContain("SIGTERM");
+    await runtime.prompt(sid, { promptId: "p2", text: "next" });
+    await wait();
+    expect(String(developerInstructions(servers[1], "thread/resume"))).toContain(
+      "- second — The second one.",
+    );
+    servers[1]?.completeTurn();
+    await wait();
+    await runtime.stopAll();
+  });
+
+  it("setSkills(null) drops the listing and skill_read; the same skills change nothing", async () => {
+    const { cwd, servers, runtime, relay } = skillsSetup();
+    const sid = randomUUID();
+    const a = bundle({ canary: "A canary skill." });
+    await runtime.start(
+      { sessionId: sid, cwd, permissionMode: "default", skills: a, sessionTools: relay.forSession(sid) },
+      () => undefined,
+    );
+    await runtime.setSkills(sid, { dir: a.dir, names: [...a.names] });
+    expect(servers[0]?.killed).toEqual([]);
+    await runtime.setSkills(sid, null);
+    expect(servers[0]?.killed).toContain("SIGTERM");
+    await runtime.prompt(sid, { promptId: "p1", text: "go" });
+    await wait();
+    const params = servers[1]?.received.find((m) => m.method === "thread/resume")?.params ?? {};
+    expect("developerInstructions" in params).toBe(false);
+    // No grant and no skills: the woken app-server runs without the session's own shim.
+    expect(servers[1]?.args).toEqual([]);
+    servers[1]?.completeTurn();
+    await wait();
+    await runtime.stopAll();
+  });
 });

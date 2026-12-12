@@ -3278,4 +3278,85 @@ describe("ClaudeCodeRuntime — workspace skills as a local plugin (07.27-14, D-
     expect(plain(rest)).toEqual(plain(without));
     await runtime.stopAll();
   });
+
+  const pluginOf = (q: FakeQuery) => q.params.options.plugins;
+  const promptTexts = (q: FakeQuery) => q.prompts.map((p) => p.message.content);
+
+  it("setSkills while idle retires the process at once; the next prompt resumes with the new plugin", async () => {
+    const { start, runtime, queries, events } = setup();
+    const first = await start("default", { skills: SKILLS_A });
+    first.emit(init("default"));
+    await settle();
+    await runtime.setSkills("s1", SKILLS_B);
+    expect(first.closed).toBe(true);
+    expect(queries).toHaveLength(1);
+    await runtime.prompt("s1", { promptId: "p1", text: "go" });
+    await settle();
+    const second = queries[1] as FakeQuery;
+    expect(second.params.options).toMatchObject({ resume: "rt-1" });
+    expect(pluginOf(second)).toEqual([{ type: "local", path: SKILLS_B.dir, skipMcpDiscovery: true }]);
+    expect(promptTexts(second)).toEqual(["go"]);
+    expect(events.some((e) => e.type === "session.error")).toBe(false);
+    expect(events.some((e) => e.type === "session.state" && e.status === "completed")).toBe(false);
+  });
+
+  it("setSkills during a turn never cuts it: it resolves once the turn ended and the process retired", async () => {
+    const { start, runtime, queries } = setup();
+    const first = await start("default", { skills: SKILLS_A });
+    first.emit(init("default"));
+    await runtime.prompt("s1", { promptId: "p1", text: "long task" });
+    await settle();
+    let done = false;
+    const applied = runtime.setSkills("s1", SKILLS_B).then(() => {
+      done = true;
+    });
+    await settle();
+    expect(done).toBe(false);
+    expect(first.closed).toBe(false);
+    expect(first.interrupts).toBe(0);
+    first.emit(result());
+    await applied;
+    expect(first.closed).toBe(true);
+    await runtime.prompt("s1", { promptId: "p2", text: "next" });
+    await settle();
+    expect(queries).toHaveLength(2);
+    expect(pluginOf(queries[1] as FakeQuery)).toEqual([
+      { type: "local", path: SKILLS_B.dir, skipMcpDiscovery: true },
+    ]);
+  });
+
+  it("a prompt queued behind the turn runs on a process relaunched with the new skills", async () => {
+    const { start, runtime, queries } = setup();
+    const first = await start("default", { skills: SKILLS_A });
+    first.emit(init("default"));
+    await runtime.prompt("s1", { promptId: "p1", text: "one" });
+    await runtime.prompt("s1", { promptId: "p2", text: "two" });
+    const applied = runtime.setSkills("s1", SKILLS_B);
+    await settle();
+    expect(promptTexts(first)).toEqual(["one"]);
+    first.emit(result());
+    await applied;
+    await settle();
+    expect(first.closed).toBe(true);
+    const second = queries[1] as FakeQuery;
+    expect(second.params.options).toMatchObject({ resume: "rt-1" });
+    expect(pluginOf(second)).toEqual([{ type: "local", path: SKILLS_B.dir, skipMcpDiscovery: true }]);
+    expect(promptTexts(second)).toEqual(["two"]);
+  });
+
+  it("setSkills(null) removes the plugin from the next launch; the same skills change nothing", async () => {
+    const { start, runtime, queries } = setup();
+    const first = await start("default", { skills: SKILLS_A });
+    first.emit(init("default"));
+    await settle();
+    await runtime.setSkills("s1", { dir: SKILLS_A.dir, names: [...SKILLS_A.names] });
+    expect(first.closed).toBe(false);
+    await runtime.setSkills("s1", null);
+    expect(first.closed).toBe(true);
+    await runtime.prompt("s1", { promptId: "p1", text: "go" });
+    await settle();
+    const second = queries[1] as FakeQuery;
+    expect("plugins" in second.params.options).toBe(false);
+    expect(second.params.options.settingSources).toEqual(["project"]);
+  });
 });

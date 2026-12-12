@@ -91,6 +91,7 @@ import {
   type SessionSkillsDelivery,
   type SessionToolsHandle,
   type StartSessionOptions,
+  sameSkills,
   type TitleRequest,
 } from "../runtime.js";
 import { redact } from "../sanitize.js";
@@ -458,6 +459,8 @@ interface Session {
   skills: SessionSkillsDelivery | null;
   /** 07.27: the skills the running app-server's thread lists (its developer instructions and `skill_read`). */
   skillsLaunched: SessionSkillsDelivery | null;
+  /** `setSkills` calls waiting for their skills to be in effect (the next app-server, or none running). */
+  skillsWaiters: Array<() => void>;
 }
 
 /** The server is one of our shims and this app-server runs its overrides (not a configured server of that name). */
@@ -790,6 +793,7 @@ export class CodexRuntime implements AgentRuntime {
       sessionToolsOn: sessionArgs.length > 0,
       skills,
       skillsLaunched: skills,
+      skillsWaiters: [],
     } as Omit<Session, "peer" | "exited"> as Session;
     this.attach(session, proc);
 
@@ -1028,6 +1032,37 @@ export class CodexRuntime implements AgentRuntime {
     await this.switchAccount(s, next);
   }
 
+  /**
+   * 07.27 (D-47, D-57 answer (b)): the session's skills from now on (null = none). The listing is part of the thread's
+   * developer instructions, so a change takes a new app-server and `thread/resume` of the same thread, between turns
+   * only: while idle the app-server is stopped at once (the next turn wakes it with the new listing and `skill_read`
+   * bundle), during a turn it is stopped once the turn ended, or before the next queued turn (`prepareTurn`). Never
+   * interrupts. Resolves once no app-server runs with other skills.
+   */
+  async setSkills(sessionId: string, skills: SessionSkillsDelivery | null): Promise<void> {
+    const s = this.get(sessionId);
+    if (s.stopping) throw new RuntimeError("session is stopping", "invalid_state");
+    s.skills = skills && skills.names.length > 0 ? skills : null;
+    const inEffect = new Promise<void>((resolve) => s.skillsWaiters.push(resolve));
+    if (!isBusy(s)) await this.retireForSkills(s);
+    return inEffect;
+  }
+
+  /** An idle app-server whose thread lists other skills than the session's is stopped; waiters resolve once none is. */
+  private async retireForSkills(s: Session): Promise<void> {
+    if (!s.dormant && !s.stopping && !s.finished && !isBusy(s) && !sameSkills(s.skills, s.skillsLaunched)) {
+      s.dormant = true; // first, as in retireIdle(): a prompt arriving meanwhile wakes a new process
+      await this.closeProcess(s, s.proc, s.peer, s.exited);
+      this.log.info("codex app-server stopped for a skills change", { sessionId: s.id });
+    }
+    this.settleSkills(s);
+  }
+
+  private settleSkills(s: Session): void {
+    if (!s.stopping && !s.finished && !s.dormant && !sameSkills(s.skills, s.skillsLaunched)) return;
+    for (const resolve of s.skillsWaiters.splice(0)) resolve();
+  }
+
   async interrupt(sessionId: string): Promise<void> {
     const s = this.get(sessionId);
     if (!s.running) return;
@@ -1161,6 +1196,7 @@ export class CodexRuntime implements AgentRuntime {
     if (!s) return;
     s.stopping = true;
     s.queue.length = 0;
+    this.settleSkills(s);
     if (s.running) await this.interrupt(sessionId);
     this.settleAll(s, "deny", "Session stopped");
     if (s.dormant) {
@@ -1423,17 +1459,25 @@ export class CodexRuntime implements AgentRuntime {
     }
     const browserChanged = (s.browser?.available ?? false) !== s.browserOn;
     const sessionToolsChanged = wantsSessionShim(s.sessionTools, s.skills) !== s.sessionToolsOn;
-    if (!s.dormant && (browserChanged || sessionToolsChanged)) {
+    // 07.27 (D-47): skills changed during the last turn: the thread resumes listing the new ones.
+    const skillsChanged = !sameSkills(s.skills, s.skillsLaunched);
+    if (!s.dormant && (browserChanged || sessionToolsChanged || skillsChanged)) {
       s.dormant = true; // first, as in retireIdle(): a prompt arriving meanwhile wakes a new process
       await this.closeProcess(s, s.proc, s.peer, s.exited);
       this.log.info(
         browserChanged
           ? "codex app-server restarted for the browser tools"
-          : "codex app-server restarted for the session tools",
+          : sessionToolsChanged
+            ? "codex app-server restarted for the session tools"
+            : "codex app-server restarted for a skills change",
         { sessionId: s.id },
       );
     }
-    if (s.dormant) await this.wake(s);
+    try {
+      if (s.dormant) await this.wake(s);
+    } finally {
+      this.settleSkills(s);
+    }
     this.syncImageInput(s);
   }
 
@@ -1781,12 +1825,21 @@ export class CodexRuntime implements AgentRuntime {
     s.interruptRequested = false;
     const next = s.queue.shift();
     if (next && !s.stopping) void this.dispatch(s, next);
-    else this.emit(s, { type: "session.state", status: "idle" });
+    else {
+      this.emit(s, { type: "session.state", status: "idle" });
+      // 07.27 (D-47): skills changed during the turn with no prompt behind it: the app-server is stopped now.
+      if (s.skillsWaiters.length > 0 && !s.stopping) {
+        void this.retireForSkills(s).catch((err: unknown) =>
+          this.log.warn("codex skills change not applied", { sessionId: s.id, error: errorMessage(err) }),
+        );
+      }
+    }
   }
 
   private finish(s: Session, error: string | null): void {
     if (s.finished) return;
     s.finished = true;
+    this.settleSkills(s);
     this.settleAll(s, "deny", "Session ended");
     if (!this.sessions.has(s.id)) return; // never got past start(); start() reports the error
     if (s.running) {

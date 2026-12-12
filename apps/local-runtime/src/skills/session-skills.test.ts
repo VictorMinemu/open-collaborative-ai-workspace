@@ -214,6 +214,14 @@ class FakeApi {
       check();
     });
   }
+  /** Polls `fn` (files on disk, runtime calls) until it holds. */
+  async waitUntil(fn: () => boolean, timeoutMs = 3000): Promise<void> {
+    const until = Date.now() + timeoutMs;
+    while (!fn()) {
+      if (Date.now() > until) throw new Error("timed out waiting for a condition");
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  }
   async close(): Promise<void> {
     this.ws?.terminate();
     await new Promise<void>((r) => this.wss.close(() => r()));
@@ -256,22 +264,26 @@ class SkillsRuntime implements AgentRuntime {
     this.inEffect.set(o.sessionId, o.skills ?? null);
     sink({ type: "session.state", status: "idle" });
   }
+  /** Like the adapters: the turn is dispatched and runs on; `prompt()` returns once it started. */
   async prompt(sessionId: string, p: PromptPayload): Promise<void> {
     this.calls.push(`prompt:${p.promptId}`);
     const sink = this.sinks.get(sessionId);
     this.running.add(sessionId);
     sink?.({ type: "prompt.started", promptId: p.promptId });
-    if (this.promptHold) await this.promptHold;
-    this.calls.push(`turn-end:${p.promptId}`);
-    this.running.delete(sessionId);
-    sink?.({ type: "prompt.completed", promptId: p.promptId, usage: { inputTokens: 1, outputTokens: 1 } });
-    // Like the adapters: a change asked during the turn applies at its end.
-    const waiting = this.pending.get(sessionId);
-    if (waiting) {
-      this.pending.delete(sessionId);
-      this.apply(sessionId, waiting.skills);
-      waiting.resolve();
-    }
+    const end = () => {
+      this.calls.push(`turn-end:${p.promptId}`);
+      this.running.delete(sessionId);
+      sink?.({ type: "prompt.completed", promptId: p.promptId, usage: { inputTokens: 1, outputTokens: 1 } });
+      // A change asked during the turn applies at its end.
+      const waiting = this.pending.get(sessionId);
+      if (waiting) {
+        this.pending.delete(sessionId);
+        this.apply(sessionId, waiting.skills);
+        waiting.resolve();
+      }
+    };
+    if (this.promptHold) void this.promptHold.then(end);
+    else end();
   }
   setSkills(sessionId: string, skills: SessionSkillsDelivery | null): Promise<void> {
     this.skillCalls.push(skills);
@@ -426,5 +438,137 @@ describe("07.27 skills at session start (D-23, D-34)", () => {
     expect(api.bundleRequests).toEqual([]);
     expect(api.frames.some((f) => f.type === "session.skills.applied")).toBe(false);
     expect(runtime.started[0] && "skills" in runtime.started[0]).toBe(false);
+  });
+});
+
+describe("07.27 skills changed by session.configure (D-47, D-58)", () => {
+  async function startedWith(bundle: Bundle): Promise<string> {
+    api.bundles.set(bundle.bundleId, bundle.bytes);
+    const sessionId = startSession(bundle);
+    await applied(sessionId, bundle.bundleId);
+    return sessionId;
+  }
+
+  function configure(sessionId: string, payload: Record<string, unknown>): string {
+    const id = randomUUID();
+    api.send({
+      id,
+      kind: "session.configure",
+      sessionId,
+      payload: { settings: {}, reason: "access_changed", ...payload },
+    });
+    return id;
+  }
+
+  const skillsOf = (b: Bundle) => ({ bundleId: b.bundleId, sha256: b.sha256, names: b.names });
+  const dirOf = (b: Bundle) => join(skillBundlesRoot(home), b.sha256.slice(0, 12));
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  it("new skills are applied between turns, never cut a running turn, and are acked only once in effect", async () => {
+    const a = makeBundle("canary");
+    const b = makeBundle("second");
+    const sessionId = await startedWith(a);
+    api.bundles.set(b.bundleId, b.bytes);
+    let release = () => {};
+    runtime.promptHold = new Promise<void>((r) => {
+      release = r;
+    });
+    api.send({ id: randomUUID(), kind: "prompt", sessionId, payload: { promptId: "p1", text: "go" } });
+    await api.frame("event", (f) => f.sessionId === sessionId && f.event.type === "prompt.started");
+    const cfg = configure(sessionId, { skills: skillsOf(b) });
+    await api.frame("ack", (f) => f.commandId === cfg);
+    // Handed over while the turn runs, but not in effect: no interrupt, no ack yet.
+    await api.waitUntil(() => runtime.skillCalls.length === 1);
+    expect(runtime.skillCalls).toEqual([{ dir: dirOf(b), names: ["second"] }]);
+    await sleep(50);
+    expect(runtime.calls).toEqual(["prompt:p1"]);
+    expect(api.frames.some((f) => f.type === "session.skills.applied" && f.bundleId === b.bundleId)).toBe(
+      false,
+    );
+    // A skills-only change reaches no settings path.
+    expect(runtime.configured).toEqual([]);
+    release();
+    const ack = await applied(sessionId, b.bundleId);
+    expect(ack).toEqual({ type: "session.skills.applied", sessionId, bundleId: b.bundleId, ok: true });
+    expect(runtime.calls).toEqual(["prompt:p1", "turn-end:p1", "skills:second"]);
+    expect(runtime.inEffect.get(sessionId)).toEqual({ dir: dirOf(b), names: ["second"] });
+    // The bundle it left is pruned once no session uses it; the new one stays.
+    await api.waitUntil(() => !existsSync(dirOf(a)));
+    expect(existsSync(dirOf(b))).toBe(true);
+    expectNoHostPath();
+  });
+
+  it("a bundle that cannot be loaded acks ok:false with no path and keeps the previous skills", async () => {
+    const a = makeBundle("canary");
+    const b = makeBundle("second");
+    const sessionId = await startedWith(a);
+    api.bundles.set(b.bundleId, a.bytes); // served, but not the announced hash
+    configure(sessionId, { skills: skillsOf(b) });
+    const ack = await applied(sessionId, b.bundleId);
+    expect(ack).toEqual({ type: "session.skills.applied", sessionId, bundleId: b.bundleId, ok: false });
+    expect(runtime.skillCalls).toEqual([]);
+    expect(runtime.inEffect.get(sessionId)).toEqual({ dir: dirOf(a), names: ["canary"] });
+    expect(existsSync(dirOf(a))).toBe(true);
+    expect(existsSync(dirOf(b))).toBe(false);
+    expect(readdirSync(skillBundlesRoot(home)).sort()).toEqual([
+      a.sha256.slice(0, 12),
+      `${a.sha256.slice(0, 12)}.sha256`,
+    ]);
+    expectNoHostPath();
+  });
+
+  it("skills: null removes every skill and acks bundleId null", async () => {
+    const a = makeBundle("canary");
+    const sessionId = await startedWith(a);
+    configure(sessionId, { skills: null });
+    const ack = await applied(sessionId, null);
+    expect(ack).toEqual({ type: "session.skills.applied", sessionId, bundleId: null, ok: true });
+    expect(runtime.skillCalls).toEqual([null]);
+    expect(runtime.inEffect.get(sessionId)).toBeNull();
+    await api.waitUntil(() => !existsSync(dirOf(a)));
+  });
+
+  it("a configure without a skills key changes nothing about skills", async () => {
+    const a = makeBundle("canary");
+    const sessionId = await startedWith(a);
+    const cfg = configure(sessionId, { settings: { model: "opus" } });
+    await api.frame("ack", (f) => f.commandId === cfg);
+    expect(runtime.configured).toEqual([{ model: "opus" }]);
+    expect(runtime.skillCalls).toEqual([]);
+    expect(api.frames.filter((f) => f.type === "session.skills.applied")).toHaveLength(1);
+    expect(api.bundleRequests).toHaveLength(1);
+  });
+
+  it("a runtime that cannot change skills acks ok:false and fetches nothing", async () => {
+    const a = makeBundle("canary");
+    const b = makeBundle("second");
+    const sessionId = await startedWith(a);
+    api.bundles.set(b.bundleId, b.bytes);
+    (runtime as { setSkills?: unknown }).setSkills = undefined;
+    configure(sessionId, { skills: skillsOf(b) });
+    const ack = await applied(sessionId, b.bundleId);
+    expect(ack.ok).toBe(false);
+    expect(api.bundleRequests.map((r) => r.bundleId)).toEqual([a.bundleId]);
+  });
+
+  it("a session that ends prunes its bundle when no other session uses it; a cached hash is never fetched twice", async () => {
+    const a = makeBundle("canary");
+    const b = makeBundle("second");
+    const s1 = await startedWith(a);
+    const s2 = await startedWith(b);
+    const s3 = startSession(b);
+    await applied(s3, b.bundleId);
+    expect(api.bundleRequests.map((r) => r.bundleId)).toEqual([a.bundleId, b.bundleId]);
+    api.send({ id: randomUUID(), kind: "session.stop", sessionId: s1 });
+    await api.waitUntil(() => !existsSync(dirOf(a)));
+    api.send({ id: randomUUID(), kind: "session.stop", sessionId: s2 });
+    await api.frame(
+      "event",
+      (f) => f.sessionId === s2 && f.event.type === "session.state" && f.event.status === "completed",
+    );
+    await sleep(50);
+    expect(existsSync(dirOf(b))).toBe(true); // s3 still runs on it
+    api.send({ id: randomUUID(), kind: "session.stop", sessionId: s3 });
+    await api.waitUntil(() => !existsSync(dirOf(b)));
   });
 });

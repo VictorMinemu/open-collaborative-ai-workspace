@@ -2443,9 +2443,58 @@ export class Daemon {
     if (mode && !s.runtime.capabilities.supportsPermissionModes.includes(mode)) {
       throw new Error(`permission mode ${mode} is not available on this device`);
     }
-    if (!s.runtime.configure) throw new Error(`settings changes are not supported by ${s.runtime.id}`);
-    await s.runtime.configure(cmd.sessionId, payload.settings);
-    if (mode) s.mode = mode;
+    // 07.27 (D-47): a skills-only change (empty settings) reaches no settings path; any other configure does, as before.
+    if (payload.skills === undefined || Object.keys(payload.settings).length > 0) {
+      if (!s.runtime.configure) throw new Error(`settings changes are not supported by ${s.runtime.id}`);
+      await s.runtime.configure(cmd.sessionId, payload.settings);
+      if (mode) s.mode = mode;
+    }
+    if (payload.skills !== undefined) await this.changeSkills(s, payload.skills);
+  }
+
+  /**
+   * 07.27 (D-47, D-58): a configure's new skills (null = none). The bundle is made ready and handed to the adapter here,
+   * in session order, so a prompt queued after the configure runs with it; the adapter applies it between turns (never
+   * cutting one) and `session.skills.applied` goes once it is in effect, unless a later change superseded it. A bundle
+   * that cannot be loaded, or an adapter that cannot change skills, acks `ok: false` and the current skills stay.
+   */
+  private async changeSkills(s: ActiveSession, field: SessionSkillsField | null): Promise<void> {
+    const bundleId = field?.bundleId ?? null;
+    const setSkills = s.runtime.setSkills?.bind(s.runtime);
+    if (!setSkills) {
+      this.sendSkillsApplied(s.sessionId, bundleId, false);
+      return;
+    }
+    const state = this.skillsStateOf(s.sessionId);
+    const loaded = field ? await this.loadSkills(s.sessionId, field) : null;
+    if (field && !loaded) {
+      // Nothing was handed over: a change still being applied keeps its own acknowledgement.
+      this.sendSkillsApplied(s.sessionId, bundleId, false);
+      return;
+    }
+    const asked = ++state.asked;
+    if (!field) state.wanted = null;
+    const key = loaded?.key ?? null;
+    const inEffect = setSkills(s.sessionId, loaded?.delivery ?? null);
+    void inEffect.then(
+      () => {
+        if (this.sessionSkills.get(s.sessionId) !== state || state.asked !== asked) return;
+        state.inEffect = key;
+        this.sendSkillsApplied(s.sessionId, bundleId, true);
+        void this.pruneSkills();
+      },
+      (err: unknown) => {
+        if (this.sessionSkills.get(s.sessionId) !== state || state.asked !== asked) return;
+        this.log.warn("skills change not applied", {
+          bundleId,
+          error: sanitizeString(errorMessage(err), [
+            this.home,
+            ...(this.rootsBySession.get(s.sessionId) ?? []),
+          ]),
+        });
+        this.sendSkillsApplied(s.sessionId, bundleId, false);
+      },
+    );
   }
 
   private async startSession(cmd: CommandFrame): Promise<void> {

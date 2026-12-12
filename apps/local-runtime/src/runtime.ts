@@ -180,6 +180,12 @@ export interface SessionSkillsDelivery {
   names: readonly string[];
 }
 
+/** 07.27 (D-47): the same skills (folder and names, in order); null = none. */
+export function sameSkills(a: SessionSkillsDelivery | null, b: SessionSkillsDelivery | null): boolean {
+  if (a === null || b === null) return a === b;
+  return a.dir === b.dir && a.names.length === b.names.length && a.names.every((n, i) => n === b.names[i]);
+}
+
 /** 07.13.1.1: one `ocw_session` tool answer, MCP-shaped: a fixed sentence (with the stored title at most). */
 export interface SessionToolResult {
   content: Array<{ type: "text"; text: string }>;
