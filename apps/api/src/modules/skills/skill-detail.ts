@@ -2,6 +2,7 @@ import {
   type BuiltinSkillView,
   isSkillPath,
   parseSkillFrontmatter,
+  prepareSkillVersion,
   SKILL_VERSION_LABELS,
   type SkillAccessView,
   type SkillDetailView,
@@ -10,6 +11,7 @@ import {
   type SkillFileChange,
   type SkillFileContentView,
   type SkillFileTreeView,
+  type SkillFinding,
   type SkillPageTab,
   SkillSourceView,
   type SkillUsageView,
@@ -32,7 +34,8 @@ import {
   unitResource,
   workProjectResource,
 } from "../organization";
-import { textPage } from "./files";
+import { KNOWN_OCW_TOOLS } from "./drafts";
+import { loadSkillVersionFiles, textPage } from "./files";
 import {
   builtinTitle,
   loadViewerFacts,
@@ -890,7 +893,7 @@ async function reviewerCounter(
  */
 export async function skillAccessView(
   tx: Tx,
-  deps: { core: Core; perms: PermissionService },
+  deps: { core: Core; perms: PermissionService; storage?: ObjectStorage | null },
   req: FastifyRequest,
   p: { viewerId: string; skillId: string },
 ): Promise<SkillAccessView> {
@@ -1002,6 +1005,18 @@ export async function skillAccessView(
     publishTargets.orgSelfOnly = r.selfOnly;
   }
 
+  let publishFindings: SkillFinding[] | undefined;
+  if (personal) {
+    // 07.27-39 (§ 6.1 Checks): the name rule `requestPublish` applies, under the same policies, per target.
+    const taken = await takenScopes(tx, base);
+    publishTargets.units = publishTargets.units.map((u) => ({
+      ...u,
+      nameTaken: taken.has(`${u.kind === "project" ? "project" : "unit"}:${u.id}`),
+    }));
+    if (publishTargets.org) publishTargets.orgNameTaken = taken.has("org");
+    publishFindings = await stableScan(tx, deps.storage ?? null, base);
+  }
+
   let own: ReviewerCount | null = null;
   if (!personal && counter) {
     if (base.scope === "org") own = counter.org();
@@ -1016,5 +1031,49 @@ export async function skillAccessView(
     enforceTargets,
     reviewers: own?.reviewers ?? 0,
     ...(own ? { reviewersSelfOnly: own.selfOnly } : {}),
+    ...(publishFindings ? { publishFindings } : {}),
   };
+}
+
+/**
+ * The scopes where a skill other than `base` already has its name ("org", "unit:<id>", "project:<id>"): the rule
+ * `requestPublish` refuses with `skill_name_taken`, read under the viewer's own policies as that route reads it.
+ */
+async function takenScopes(tx: Tx, base: SkillBase): Promise<Set<string>> {
+  const res = await tx.execute(sql`
+    select scope, scope_unit_id from app.skills
+     where name = ${base.name} and id <> ${base.id}::uuid and scope <> 'personal'`);
+  return new Set(
+    (res.rows as { scope: string; scope_unit_id: string | null }[]).map((r) =>
+      r.scope === "org" ? "org" : `${r.scope}:${r.scope_unit_id}`,
+    ),
+  );
+}
+
+/**
+ * The stable version's scan as the publish review rescans it (codes, severities, paths and lines; the scanner never
+ * returns matched text), for the Publish dialog's checks. Undefined without a stable version, or when its files cannot
+ * be read back (no object storage for a binary, a version that no longer prepares): the review decides on send.
+ */
+async function stableScan(
+  tx: Tx,
+  storage: ObjectStorage | null,
+  base: SkillBase,
+): Promise<SkillFinding[] | undefined> {
+  if (!base.stableVersionId) return undefined;
+  let files: Awaited<ReturnType<typeof loadSkillVersionFiles>>;
+  try {
+    files = await loadSkillVersionFiles(tx, storage, base.stableVersionId);
+  } catch {
+    return undefined;
+  }
+  const prepared = await prepareSkillVersion(
+    files.map((f) =>
+      f.kind === "text"
+        ? { path: f.path, kind: "text" as const, text: Buffer.from(f.content).toString("utf8") }
+        : { path: f.path, kind: "binary" as const, bytes: f.content },
+    ),
+    { knownOcwTools: KNOWN_OCW_TOOLS },
+  );
+  return prepared.ok ? prepared.findings.slice(0, 500) : undefined;
 }

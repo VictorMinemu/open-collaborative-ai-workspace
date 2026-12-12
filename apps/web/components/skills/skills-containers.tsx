@@ -16,6 +16,7 @@ import {
   type SkillImportView,
   type SkillListTab,
   type SkillPageTab,
+  type SkillPublishTarget,
   type SkillReviewStarted,
   type SkillRowView,
   type SkillRuleTarget,
@@ -43,6 +44,7 @@ import type { SkillFileLocator } from "@/lib/file-refs";
 import type { FileSource } from "@/lib/file-source";
 import { useUnits } from "@/lib/org-queries";
 import { useMe, useMembers } from "@/lib/queries";
+import { firstPublishTarget, publishChecksOf, reviewFileTextsOf } from "@/lib/skill-publish-checks";
 import { scopeWords } from "@/lib/skills-model";
 import {
   baseMovedOf,
@@ -414,7 +416,7 @@ export type SkillPageDialog =
   | { kind: "share" }
   | { kind: "require"; target?: SkillRuleTarget; rule?: SkillRuleView }
   | { kind: "stop-rule"; rule: SkillRuleView }
-  | { kind: "publish" }
+  | { kind: "publish"; target?: SkillPublishTarget }
   | { kind: "promote"; seq: number; version: string }
   | { kind: "archive" }
   | { kind: "delete" }
@@ -773,7 +775,11 @@ function SkillReviewPanel({
   onClose: () => void;
 }) {
   const view = review.data ?? null;
-  const [texts, setTexts] = useState<Record<string, ReviewFileText>>({});
+  const [loaded, setTexts] = useState<Record<string, ReviewFileText>>({});
+  // 07.27-39: the review's details carry every text file (a reviewer may not read a personal skill's files route).
+  const inline = reviewFileTextsOf(view);
+  const texts: Record<string, ReviewFileText> = { ...loaded };
+  for (const [path, text] of Object.entries(inline)) texts[path] = { state: "ready", text };
   const changes = view?.details?.changes;
   const diff = useSkillDiff(view?.skillId ?? null, changes?.base?.seq ?? null, view?.version.seq ?? null);
   const decision = m.decideReview.variables as { outcome?: string } | undefined;
@@ -1341,6 +1347,9 @@ function SkillPageDialogs({
       const row = versions?.find((v) => v.seq === seq);
       const units = access?.publishTargets.units ?? [];
       const mutation = promote ? m.promote : m.publish;
+      // 07.27-39 (§ 6.1): the chosen target's reviewers, name clash and the stable version's scan.
+      const publishTarget = promote ? null : (dialog.target ?? firstPublishTarget(access?.publishTargets));
+      const publishChecks = publishChecksOf(access, publishTarget, detail.name);
       return (
         <PublishDialog
           open
@@ -1369,11 +1378,17 @@ function SkillPageDialogs({
                 }
           }
           checks={{
-            blocking: row?.findings.block ?? 0,
-            warnings: [],
+            blocking: Math.max(row?.findings.block ?? 0, promote ? 0 : publishChecks.blocking),
+            warnings: promote ? [] : publishChecks.warnings,
             outside: !!row && row.outsideContent && !row.reviewed,
+            nameClash: promote ? null : publishChecks.nameClash,
           }}
-          reviewers={{ count: access?.reviewers ?? 0, selfOnly: false }}
+          reviewers={
+            promote
+              ? { count: access?.reviewers ?? 0, selfOnly: access?.reviewersSelfOnly ?? false }
+              : publishChecks.reviewers
+          }
+          onTarget={promote ? undefined : (target) => setDialog({ kind: "publish", target })}
           pending={mutation.isPending}
           error={dialogError(mutation.error, FAILED.publish)}
           onSend={(target) => {

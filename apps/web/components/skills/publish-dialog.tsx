@@ -152,7 +152,7 @@ function WhereCard({
         checked ? "border-primary/50 bg-primary/5" : "hover:bg-accent/40",
       )}
     >
-      <label className="flex min-h-7 cursor-pointer items-center gap-2 text-sm max-lg:min-h-9">
+      <label className="flex min-h-7 cursor-pointer items-center gap-2 text-sm max-lg:min-h-11">
         <input
           type="radio"
           name={name}

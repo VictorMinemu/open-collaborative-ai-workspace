@@ -26,12 +26,13 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useCallback, useContext, useState } from "react";
+import { useCallback, useContext, useMemo, useState } from "react";
 import { toast } from "sonner";
 import type { ReviewFileText } from "@/components/skills/review-file-list";
 import { api, isApiError } from "./api";
 import { inboxKeys } from "./inbox-queries";
 import { useUpdateNotice } from "./notice-queries";
+import { reviewFileTextsOf } from "./skill-publish-checks";
 import { GENERIC_REFUSAL, OFFLINE_SENTENCE, refusalText, STORE_REFUSAL_SENTENCES } from "./skills-model";
 import { wzKeys } from "./workzone-queries";
 
@@ -225,12 +226,19 @@ const pathTail = (path: string) => path.split("/").map(enc).join("/");
  */
 export function useReviewFileTexts(review: SkillReviewView | null | undefined) {
   const qc = useQueryClient();
-  const [texts, setTexts] = useState<Readonly<Record<string, ReviewFileText>>>({});
+  const [loaded, setTexts] = useState<Readonly<Record<string, ReviewFileText>>>({});
   const skillId = review?.skillId ?? null;
   const seq = review?.version.seq ?? null;
+  // 07.27-39: the review's details carry every text file (a reviewer may not read a personal skill's files route).
+  const inline = useMemo(() => reviewFileTextsOf(review), [review]);
+  const texts = useMemo(() => {
+    const out: Record<string, ReviewFileText> = { ...loaded };
+    for (const [path, text] of Object.entries(inline)) out[path] = { state: "ready", text };
+    return out;
+  }, [loaded, inline]);
   const load = useCallback(
     (path: string) => {
-      if (!skillId || seq === null) return;
+      if (!skillId || seq === null || inline[path] !== undefined) return;
       setTexts((prev) => ({ ...prev, [path]: { state: "loading" } }));
       qc.fetchQuery({
         queryKey: skillSurfaceKeys.reviewFile(skillId, seq, path),
@@ -249,7 +257,7 @@ export function useReviewFileTexts(review: SkillReviewView | null | undefined) {
         () => setTexts((prev) => ({ ...prev, [path]: { state: "error" } })),
       );
     },
-    [qc, skillId, seq],
+    [qc, skillId, seq, inline],
   );
   return { texts, load };
 }
