@@ -188,3 +188,31 @@ export async function bundleForSession(
   }
   return { bundleId, sha256, names: kept.map((k) => k.name).sort() };
 }
+
+/**
+ * `GET /api/v1/runtime/skills/:bundleId` (D-23, D-34, D-37): the bundle's bytes and hash for `deviceId`, or null unless
+ * a session of that device carries the bundle (one query; RLS keeps other organizations out), the object exists and its
+ * bytes still hash to the row's sha256 (bytes that do not match what the frame advertised are never served).
+ */
+export async function loadBundle(
+  tx: Tx,
+  storage: ObjectStorage,
+  bundleId: string,
+  deviceId: string,
+): Promise<{ bytes: Uint8Array; sha256: string } | null> {
+  if (!UUID.test(bundleId) || !UUID.test(deviceId)) return null;
+  const res = await tx.execute(sql`
+    select b.sha256, b.object_key from app.skill_bundles b
+     where b.id = ${bundleId}::uuid
+       and exists (
+         select 1 from app.work_sessions ws
+          where ws.organization_id = b.organization_id and ws.device_id = ${deviceId}::uuid
+            and ws.skill_bundle_id = b.id)`);
+  const row = res.rows[0] as { sha256: string; object_key: string } | undefined;
+  if (!row) return null;
+  const head = await storage.head(row.object_key);
+  if (!head) return null;
+  const bytes = await storage.rangeGet(row.object_key, head.size);
+  if (sha256Hex(bytes) !== row.sha256) return null;
+  return { bytes, sha256: row.sha256 };
+}

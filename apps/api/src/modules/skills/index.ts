@@ -32,6 +32,7 @@ export {
   type BundleForSessionInput,
   bundleForSession,
   bundleObjectKey,
+  loadBundle,
   type SessionBundle,
   SKILL_BUNDLE_TOP,
 } from "./bundle";
