@@ -3069,3 +3069,19 @@ REVOKE ALL ON FUNCTION app.expire_skill_reviews(timestamptz) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.expire_skill_reviews(timestamptz) TO ocw_app;
 REVOKE ALL ON FUNCTION app.skill_object_live(text[]) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.skill_object_live(text[]) TO ocw_app;
+
+-- 07.27-12 (D-18, D-36; T-0727-12-I3): who a `skill_offer.fanout` job acts as. The job carries ids only (organization,
+-- share) and runs user-less, where the personal-skill policies hide the share and its skill. This answers the shared
+-- skill's owner (the person who always reads it) so the job opens the owner's own transaction; it answers one id and
+-- nothing else, NULL without a tenant, for another organization's share or for a share that is gone.
+CREATE OR REPLACE FUNCTION app.skill_share_actor(p_share uuid)
+RETURNS uuid
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT k.owner_user_id
+    FROM app.skill_shares sh
+    JOIN app.skills k ON k.organization_id = sh.organization_id AND k.id = sh.skill_id
+   WHERE sh.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+     AND sh.id = p_share
+$fn$;
+REVOKE ALL ON FUNCTION app.skill_share_actor(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.skill_share_actor(uuid) TO ocw_app;

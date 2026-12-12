@@ -1,9 +1,128 @@
-import type { App } from "../../core";
+import {
+  Id,
+  IdParams,
+  ShareSkillRequest,
+  SkillGrantLevel,
+  SkillGrantView,
+  SkillOfferState,
+} from "@ocw/contracts";
+import { z } from "zod";
+import { type App, authOf, tenant } from "../../core";
 import type { SkillsCtx } from "./index";
+import { decideSkillOffer, listSkillGrants, shareSkill, unshareSkill, updateSkillGrant } from "./share";
+
+const tags = ["skills"];
+
+const GrantParams = z.strictObject({ id: Id, grantId: Id });
+const OfferParams = z.strictObject({ skillId: Id });
+/** The recipient's offer after Install or Reject (R8): the skill and the offer's state. */
+const SkillOfferDecision = z.strictObject({ skillId: Id, state: SkillOfferState });
 
 /**
- * Sharing and Required [07.27-12] (D-18, D-19, D-20): grants with their offers, Install / Reject of an offer, mandatory
- * rules and their impact. Registers nothing until 07.27-12 fills it (07.27-06 wires it once, when the app mounts the
- * skills module).
+ * Sharing and Required [07.27-12] (D-18, D-19, D-20; UI-SPEC R8, R9). Every route needs a signed-in person with
+ * `skill.use` (the skills module's entry grain, decided by the resolver per request); what the person may do with one
+ * skill is then decided in its handler against the readable set and the maintainers (`share.ts`), in the person's own
+ * tenant transaction. Answers are `no-store`; nothing here logs a title, a name or a description.
+ *
+ * R8:
+ * - `GET /skills/:id/grants` → `SkillGrantView[]` (maintainers);
+ * - `POST /skills/:id/grants` (`ShareSkillRequest`) → every grant of the skill after the share;
+ * - `PATCH /skills/:id/grants/:grantId { level }` → the grant (owner only);
+ * - `DELETE /skills/:id/grants/:grantId` → 204;
+ * - `POST /skill-offers/:skillId/install` and `/reject` → `{ skillId, state }` (the recipient).
  */
-export function registerSkillShareRoutes(_app: App, _ctx: SkillsCtx): void {}
+export function registerSkillShareRoutes(app: App, ctx: SkillsCtx): void {
+  const { core, perms } = ctx;
+  const deps = { core, perms };
+  const user = {
+    config: { authz: "user" as const },
+    preHandler: [core.identity.requireUser, perms.requirePermission("skill.use")],
+  };
+
+  app.get(
+    "/skills/:id/grants",
+    { ...user, schema: { tags, params: IdParams, response: { 200: z.array(SkillGrantView) } } },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return core.db.withTenant(tenant(req), (tx) =>
+        listSkillGrants(deps, tx, { skillId: req.params.id, actorUserId: authOf(req).userId }),
+      );
+    },
+  );
+
+  app.post(
+    "/skills/:id/grants",
+    {
+      ...user,
+      logLevel: "info",
+      schema: { tags, params: IdParams, body: ShareSkillRequest, response: { 200: z.array(SkillGrantView) } },
+    },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return core.db.withTenant(tenant(req), (tx) =>
+        shareSkill(deps, tx, {
+          skillId: req.params.id,
+          actorUserId: authOf(req).userId,
+          grants: req.body.grants,
+        }),
+      );
+    },
+  );
+
+  app.patch(
+    "/skills/:id/grants/:grantId",
+    {
+      ...user,
+      logLevel: "info",
+      schema: {
+        tags,
+        params: GrantParams,
+        body: z.strictObject({ level: SkillGrantLevel }),
+        response: { 200: SkillGrantView },
+      },
+    },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return core.db.withTenant(tenant(req), (tx) =>
+        updateSkillGrant(deps, tx, {
+          skillId: req.params.id,
+          grantId: req.params.grantId,
+          actorUserId: authOf(req).userId,
+          level: req.body.level,
+        }),
+      );
+    },
+  );
+
+  app.delete(
+    "/skills/:id/grants/:grantId",
+    { ...user, logLevel: "info", schema: { tags, params: GrantParams } },
+    async (req, reply) => {
+      await core.db.withTenant(tenant(req), (tx) =>
+        unshareSkill(deps, tx, {
+          skillId: req.params.id,
+          grantId: req.params.grantId,
+          actorUserId: authOf(req).userId,
+        }),
+      );
+      return reply.code(204).send();
+    },
+  );
+
+  for (const outcome of ["install", "reject"] as const) {
+    app.post(
+      `/skill-offers/:skillId/${outcome}`,
+      {
+        ...user,
+        logLevel: "info",
+        schema: { tags, params: OfferParams, response: { 200: SkillOfferDecision } },
+      },
+      async (req, reply) => {
+        reply.header("cache-control", "no-store");
+        return core.db.withTenant(tenant(req), (tx) =>
+          decideSkillOffer(tx, core, { skillId: req.params.skillId, userId: authOf(req).userId, outcome }),
+        );
+      },
+    );
+  }
+}

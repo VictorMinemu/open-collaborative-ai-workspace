@@ -57,6 +57,11 @@ function linkOf(row: NoticeRow): NoticeLink | null {
       return row.linkRefId ? { kind: "connector_proposal", proposalId: row.linkRefId } : null;
     case "connector":
       return row.linkRefId ? { kind: "connector", serverId: row.linkRefId } : null;
+    // 07.27 (D-46): a skill or a skill review, by id only (`link_ref_id`).
+    case "skill":
+      return row.linkRefId ? { kind: "skill", skillId: row.linkRefId } : null;
+    case "skill_review":
+      return row.linkRefId ? { kind: "skill_review", reviewId: row.linkRefId } : null;
     default:
       return null;
   }

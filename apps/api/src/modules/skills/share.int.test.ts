@@ -257,7 +257,9 @@ describe("team shares fan out by ids (D-18, D-36)", () => {
 describe("Reject and unshare (D-18)", () => {
   it("Reject is remembered: no second notice, the skill stays in Shared with me", async () => {
     const r = await anaSkill("reject-me");
-    const [grant] = await ok(share(s.ana, r.skillId, [{ kind: "user", id: s.miaId, level: "use" }]));
+    const grant = (
+      await ok(share(s.ana, r.skillId, [{ kind: "user", id: s.miaId, level: "use" }]))
+    )[0] as Json;
     expect(await ok(offerAct(s.mia, r.skillId, "reject"))).toEqual({ skillId: r.skillId, state: "rejected" });
     const offer = await offerRow(r.skillId, s.miaId);
     expect(offer?.state).toBe("rejected");
@@ -289,7 +291,9 @@ describe("Reject and unshare (D-18)", () => {
 
   it("unsharing removes access and uninstalls it for Mia", async () => {
     const u = await anaSkill("unshare-me");
-    const [grant] = await ok(share(s.ana, u.skillId, [{ kind: "user", id: s.miaId, level: "use" }]));
+    const grant = (
+      await ok(share(s.ana, u.skillId, [{ kind: "user", id: s.miaId, level: "use" }]))
+    )[0] as Json;
     await ok(offerAct(s.mia, u.skillId, "install"));
     expect(await installRows(u.skillId, s.miaId)).toHaveLength(1);
 
@@ -315,7 +319,9 @@ describe("Reject and unshare (D-18)", () => {
     // A Sales grant and a direct grant to Mia: removing only the Sales grant keeps Mia's access and install, and drops
     // Lia's offer (she no longer reads it).
     const both = await anaSkill("two-ways");
-    const [salesGrant] = await ok(share(s.ana, both.skillId, [{ kind: "unit", id: s.sales, level: "use" }]));
+    const salesGrant = (
+      await ok(share(s.ana, both.skillId, [{ kind: "unit", id: s.sales, level: "use" }]))
+    )[0] as Json;
     await ok(share(s.ana, both.skillId, [{ kind: "user", id: s.miaId, level: "use" }]));
     await drainFanout();
     expect((await offerRow(both.skillId, s.liaId))?.state).toBe("offered");
