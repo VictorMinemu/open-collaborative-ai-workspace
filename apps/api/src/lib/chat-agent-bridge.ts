@@ -356,6 +356,8 @@ export const CARD_VIEW_FIELDS = {
   profile: "profile",
   connector_offer: "connectorOffer",
   connector_setup: "connectorSetup",
+  // Phase 07.27 (D-11): the skill draft card, viewed only by the person the draft was made for.
+  skill_draft: "skillDraft",
 } as const;
 export type CardViewKind = keyof typeof CARD_VIEW_FIELDS;
 export type CardViewField = (typeof CARD_VIEW_FIELDS)[CardViewKind];

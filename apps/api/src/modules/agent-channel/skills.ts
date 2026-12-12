@@ -2,20 +2,33 @@ import {
   AgentChannelSkillRead,
   AgentChannelSkillReadResponse,
   BUILTIN_TOOLS,
+  rewriteDeliveredSkillMd,
   SKILL_LIMITS,
   SKILL_READ_FLAGS,
   SKILL_SENTENCES,
   type SkillRefusalCode,
+  type TurnToolFlags,
 } from "@ocw/contracts";
-import { agentToolCalls, agentTurns, type Tx } from "@ocw/db";
+import { agents, agentToolCalls, agentTurns, type Tx } from "@ocw/db";
 import { and, count, eq } from "drizzle-orm";
 import type { App, Core } from "../../core";
 import { notFound } from "../../lib/errors";
 import type { PermissionService } from "../organization";
 import type { SandboxdClient } from "../sandbox";
-import { type SkillsModule, systemSkills } from "../skills";
+import {
+  INTERNAL_SKILL_NAMES,
+  listSkillVersionFiles,
+  readSkillVersionFile,
+  readSkillVersionText,
+  recordSkillUse,
+  resolveSkillForTurn,
+  type SkillsModule,
+  skillTextPage,
+  systemSkills,
+} from "../skills";
 import { type CellPrincipal, cellOf } from "./auth";
 import { type AgentTurnRow, auditUnknownTurn, claimToolCall, liveTurn } from "./claim";
+import { conversationAudience } from "./memory-files";
 import type { SandboxBudgets } from "./sandbox";
 import type { ToolApprovalGate } from "./tool-calls";
 
@@ -23,7 +36,16 @@ import type { ToolApprovalGate } from "./tool-calls";
  * Phase 07.26 (D-21, D-22, D-36; AGS4-03): `POST /agent-channel/v1/skills/read` (`ocw_skill_read`), a bot reads one
  * file of a listed system skill (`about-ocw`), the platform's own read-only, server-shipped text. Offered to every bot,
  * personal and team. The body names the turn, the skill and optionally the file (`SKILL.md` by default); the contract
- * refuses anything that is not one `.md` segment, so a path never reaches the decision.
+ * refuses anything that is not a relative skill path, so a host path never reaches the decision.
+ *
+ * Phase 07.27-10 (D-21, D-22, D-33, D-48, D-54; SKL-05): a name that is not a system skill's resolves to a store skill
+ * through `resolveSkillForTurn` (the turn subject's effective set: a personal agent's owner's, a team bot's own; kept
+ * only when every reader of the conversation may read it, else `skill_not_found`, so existence never leaks). The text
+ * file is paged (`offset` / `nextOffset`); `SKILL.md` is delivered through `rewriteDeliveredSkillMd` (no
+ * `allowed-tools`, hooks or model keys); `version` is the version's manifest hash. The claim's flags are decided per
+ * call (D-48): a version the asker did not author alone, or that came from outside content, answers `untrusted: true`
+ * and taints the turn. Each allowed store read writes one `skill_uses` row (surface `bot`, ids only); a system read
+ * writes none. Store and system reads share the turn's `SKILL_LIMITS.readsPerTurn`.
  *
  * Order (the 07.24 notices two-transaction pattern):
  * - tx0, user-less: the delivered turn in the cell's organization (RLS hides another organization's; else 404
@@ -57,9 +79,9 @@ const refusal = (code: SkillRefusalCode): AgentChannelSkillReadResponse => ({
 });
 
 /**
- * What the read route works with beyond the core (07.27-06): the skills module (07.27-10 resolves store skills through
- * it) and the sandbox deps `registerSandboxRoutes` gets (07.27-29 copies a skill into the bot's sandbox with them). The
- * 07.26 body reads system skills only and uses none of them yet.
+ * What the read route works with beyond the core (07.27-06): the skills module (07.27-10 reads store skill files with
+ * its object storage) and the sandbox deps `registerSandboxRoutes` gets (07.27-29 copies a skill into the bot's sandbox
+ * with them).
  */
 export type SkillReadDeps = {
   skills: SkillsModule;
@@ -69,7 +91,7 @@ export type SkillReadDeps = {
   sandboxBudgets?: SandboxBudgets;
 };
 
-export function registerSkillRoutes(scope: App, core: Core, _deps: SkillReadDeps): void {
+export function registerSkillRoutes(scope: App, core: Core, deps: SkillReadDeps): void {
   /** The one claim of a read (allowed when `code` is null), recorded and audited; never counted on the budget of 8. */
   const claim = (
     tx: Tx,
@@ -78,20 +100,23 @@ export function registerSkillRoutes(scope: App, core: Core, _deps: SkillReadDeps
       turn: AgentTurnRow;
       metadata: Record<string, unknown>;
       code: SkillRefusalCode | null;
+      /** D-48: a store read's flags, decided per call (`untrustedOutput` taints the turn); a system read's are fixed. */
+      flags?: TurnToolFlags;
     },
   ) =>
     claimToolCall(tx, core, {
       cell: p.cell,
       turn: p.turn,
       tool: TOOL,
-      flags: SKILL_READ_FLAGS,
+      flags: p.flags ?? SKILL_READ_FLAGS,
       web: false,
       sourceKind: "builtin",
       sourceId: null,
       target: null,
       reason: p.code,
       metadata: p.metadata,
-      // D-22: skill reads have their own cap (`SKILL_LIMITS.readsPerTurn`, counted below under the turn row lock).
+      // D-22: skill reads have their own cap (`SKILL_LIMITS.readsPerTurn`, counted below under the turn row lock). A read
+      // is never side-effecting, so the claim neither checks nor counts the budget of 8 (and never refuses on the taint).
       uncapped: true,
     });
 
@@ -123,16 +148,101 @@ export function registerSkillRoutes(scope: App, core: Core, _deps: SkillReadDeps
         return UNKNOWN;
       };
 
-      // tx0 (no user): the delivered turn and its human.
+      /**
+       * 07.27-10: a store skill's file, in tx1 as the turn's human, after the read cap. The name resolves for the turn's
+       * subject and audience (else `skill_not_found`); a file the version does not hold, or a binary (a bot reads text
+       * only; 07.27-29 copies the rest into its sandbox), is `skill_not_found` too.
+       */
+      const readStoreSkill = async (
+        tx: Tx,
+        p: {
+          cell: CellPrincipal;
+          turn: AgentTurnRow;
+          personalOwnerId: string | null;
+          notFound: () => Promise<Answer>;
+        },
+      ): Promise<Answer> => {
+        const audience = await conversationAudience(tx, { conversationId: p.turn.conversationId });
+        const hit = await resolveSkillForTurn(tx, {
+          agentId: p.turn.agentId,
+          personalOwnerId: p.personalOwnerId,
+          audience,
+          name: body.name,
+          askerUserId: p.turn.userId,
+        });
+        if (hit?.kind !== "store") return p.notFound();
+        const file = body.file ?? "SKILL.md";
+        const files = await listSkillVersionFiles(tx, hit.versionId);
+        const entry = files.find((f) => f.path === file);
+        if (entry?.kind !== "text") return p.notFound();
+        const offset = body.offset ?? 0;
+        let page: { text: string; nextOffset?: number } | null;
+        if (file === "SKILL.md") {
+          // D-54: the delivered SKILL.md (frontmatter rewritten), paged over the delivered text.
+          const whole = await readSkillVersionText(tx, { versionId: hit.versionId, path: file });
+          page = whole === null ? null : skillTextPage(rewriteDeliveredSkillMd(whole), offset);
+        } else {
+          const read = await readSkillVersionFile(tx, deps.skills.ctx.storage, {
+            versionId: hit.versionId,
+            path: file,
+            offset,
+          });
+          page = read?.kind === "text" ? read : null;
+        }
+        if (!page) return p.notFound();
+
+        const claimed = await claim(tx, {
+          cell: p.cell,
+          turn: p.turn,
+          metadata: { eventId: body.eventId, skillId: hit.skillId },
+          code: null,
+          flags: { untrustedOutput: hit.untrusted, sideEffecting: false },
+        });
+        // Stopped after `liveTurn` read it (the claim's own check): the turn is gone for every route.
+        if (!claimed.allowed) return UNKNOWN;
+        await recordSkillUse(tx, {
+          skillId: hit.skillId,
+          versionId: hit.versionId,
+          surface: "bot",
+          userId: p.turn.userId,
+          agentId: p.turn.agentId,
+          conversationId: p.turn.conversationId,
+          workSessionId: null,
+        });
+        return {
+          ok: true,
+          name: body.name,
+          file,
+          version: hit.manifestSha256,
+          text: page.text,
+          files: files.map((f) => f.path),
+          ...(page.nextOffset !== undefined ? { nextOffset: page.nextOffset } : {}),
+          untrusted: hit.untrusted,
+        };
+      };
+
+      // tx0 (no user): the delivered turn, its human and its subject (a personal agent's skills are its owner's, D-22).
       const turnOf = await core.db.withTenant(
         { organizationId: cell.organizationId, userId: null },
-        async (tx): Promise<typeof UNKNOWN | { agentId: string; userId: string }> => {
+        async (
+          tx,
+        ): Promise<typeof UNKNOWN | { agentId: string; userId: string; personalOwnerId: string | null }> => {
           const [turn] = await tx
-            .select({ agentId: agentTurns.agentId, userId: agentTurns.userId })
+            .select({
+              agentId: agentTurns.agentId,
+              userId: agentTurns.userId,
+              scope: agents.scope,
+              ownerUserId: agents.ownerUserId,
+            })
             .from(agentTurns)
+            .innerJoin(agents, eq(agents.id, agentTurns.agentId))
             .where(eq(agentTurns.eventId, body.eventId));
           if (!turn) return unknownTurn(tx);
-          return turn;
+          return {
+            agentId: turn.agentId,
+            userId: turn.userId,
+            personalOwnerId: turn.scope === "personal" ? turn.ownerUserId : null,
+          };
         },
       );
       if (turnOf === UNKNOWN) throw notFound(UNKNOWN_TURN, "unknown_turn");
@@ -166,9 +276,20 @@ export function registerSkillRoutes(scope: App, core: Core, _deps: SkillReadDeps
             await claim(tx, { ...base, code: "skill_turn_limit" });
             return refusal("skill_turn_limit");
           }
-          if (!found.ok) {
+          const skillNotFound = async (): Promise<Answer> => {
             await claim(tx, { ...base, code: "skill_not_found" });
             return refusal("skill_not_found");
+          };
+          if (!found.ok) {
+            // A system skill's name (listed or internal) never resolves to a store skill (drafts refuse them).
+            if (listed || (INTERNAL_SKILL_NAMES as readonly string[]).includes(body.name))
+              return skillNotFound();
+            return readStoreSkill(tx, {
+              cell,
+              turn,
+              personalOwnerId: turnOf.personalOwnerId,
+              notFound: skillNotFound,
+            });
           }
 
           const claimed = await claim(tx, { ...base, code: null });

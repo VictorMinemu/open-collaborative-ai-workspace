@@ -419,6 +419,16 @@ const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
     body: (t) => ({ eventId: t.eventId, sections: { goals: "Ship it." } }),
     expected: UNKNOWN,
   },
+  // 07.27-10: a stopped turn drafts no skill (no claim, no draft, no card); the body names the turn only.
+  "POST /skills/draft": {
+    body: (t) => ({
+      eventId: t.eventId,
+      name: "supplier-emails",
+      description: "How we write to suppliers.",
+      body: "# Supplier emails\n",
+    }),
+    expected: UNKNOWN,
+  },
   // 07.26-14: a stopped turn finds no connector (no registry query, no card).
   "POST /connectors/find": {
     body: (t) => ({ ...turn(t), query: "holded" }),

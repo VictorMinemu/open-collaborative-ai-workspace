@@ -558,8 +558,9 @@ describe("per-turn policy (D-07, SC4)", () => {
   /**
    * 07.26-10 (D-22, D-25, D-36): after the file tool, every bot's turn offers the system-skill reader and the connector
    * finder; a personal agent's turn for its owner first offers the profile proposal (D-06). Turn-scoped like the others.
+   * 07.27-10 (D-11): then the skill drafter, on every bot's turn.
    */
-  const BOOTSTRAP_TEAM = ["ocw_skill_read", "ocw_connector_find"];
+  const BOOTSTRAP_TEAM = ["ocw_skill_read", "ocw_connector_find", "ocw_skill_draft"];
   const BOOTSTRAP_OWN = ["ocw_profile_propose", ...BOOTSTRAP_TEAM];
   const TURN_SCOPED = [
     ...TASKS,

@@ -32,13 +32,14 @@ import {
   REMINDER_CREATE_FLAGS,
   REMINDER_LIST_FLAGS,
   SANDBOX_TOOL_NAMES,
-  SKILL_LIMITS,
+  SKILL_DRAFT_FLAGS,
   SKILL_READ_FLAGS,
   TASK_TOOL_FLAGS,
   TASK_TOOL_NAMES,
   type TaskToolName,
   TURN_CATALOG_TOOLS_MAX,
   TURN_CONNECTOR_TOOLS_MAX,
+  TURN_SKILLS_LISTED_MAX,
   TURN_TOOLS_MAX,
   type TurnAttachment,
   type TurnContext,
@@ -1208,11 +1209,16 @@ export async function turnPolicy(
      */
     importReview?: TurnImportReview | null;
     /**
-     * Phase 07.26 (D-21, D-22): OCW's listed system skills (name and description), read by the caller
-     * (`systemSkills().listed()`). Kept as `turn.skills` only when the turn offers `ocw_skill_read` (never the HR agent's
+     * Phase 07.26 / 07.27 (D-21, D-22): the turn's skill listing (name, description, `required`), computed by the caller
+     * (`skillListingForTurn`: listed system skills, then the subject's store skills the audience may read). Kept as `turn.skills` only when the turn offers `ocw_skill_read` (never the HR agent's
      * locked turn), so a listing never comes without its tool. Absent or empty = no `turn.skills`.
      */
     skills?: TurnSkillSummary[];
+    /**
+     * Phase 07.27 (D-22): how many effective skills did not fit the listing (`TURN_SKILLS_LISTED_MAX`); set as
+     * `turn.moreInstalled` only when positive and only beside a listing (the turn offers `ocw_skill_read`).
+     */
+    moreInstalled?: number;
   },
   opts: {
     /** AI chat deliveries only (06-10): the chat's readers, for scoped tools and `turn.withheld`. */
@@ -1499,12 +1505,15 @@ export async function turnPolicy(
   // withheld `turn_full`; a platform tool is never evicted. `ocw_profile_propose` only on a personal agent's turn for its
   // owner (the profile is always the owner's); `ocw_skill_read` and `ocw_connector_find` on every bot's turn. Never on
   // the HR agent's locked turn. A tainted turn keeps them: the routes decide (profile and find are allowed after outside
-  // content; the person decides every word of a profile card).
+  // content; the person decides every word of a profile card). Phase 07.27 (D-11, D-12): `ocw_skill_draft` joins them
+  // on every bot's turn in its own reserved slot, under the same eviction rule; a tainted turn keeps it (the route
+  // allows the draft and flags it, and only the asker saves it after reading every line).
   if (!hrLocked) {
-    const bootstrap: Array<readonly [string, typeof SKILL_READ_FLAGS]> = [
+    const bootstrap: Array<readonly [string, TurnToolFlags]> = [
       ...(computed.personalOwner ? [[BUILTIN_TOOLS.profilePropose, PROFILE_PROPOSE_FLAGS] as const] : []),
       [BUILTIN_TOOLS.skillRead, SKILL_READ_FLAGS] as const,
       [BUILTIN_TOOLS.connectorFind, CONNECTOR_FIND_FLAGS] as const,
+      [BUILTIN_TOOLS.skillDraft, SKILL_DRAFT_FLAGS] as const,
     ];
     for (const [name, flags] of bootstrap) {
       if (computed.toolFlags[name]) continue;
@@ -1582,7 +1591,7 @@ export async function turnPolicy(
   // 07.26 (D-22): the listing rides only with the tool that reads it.
   const skills =
     p.skills && p.skills.length > 0 && computed.toolFlags[BUILTIN_TOOLS.skillRead]
-      ? TurnSkillSummary.array().max(SKILL_LIMITS.listedMax).parse(p.skills)
+      ? TurnSkillSummary.array().max(TURN_SKILLS_LISTED_MAX).parse(p.skills)
       : null;
   const turn: TurnContext = {
     tools: computed.tools,
@@ -1623,6 +1632,7 @@ export async function turnPolicy(
     ...(p.onboarding && !hrLocked ? { onboarding: p.onboarding } : {}),
     ...(p.importReview && !hrLocked ? { importReview: p.importReview } : {}),
     ...(skills ? { skills } : {}),
+    ...(skills && p.moreInstalled && p.moreInstalled > 0 ? { moreInstalled: p.moreInstalled } : {}),
   };
   // 07.8-28 (WINDOWS #292, ADR-0029): a member's session loaded earlier by this bot in this conversation keeps its
   // member data for every later turn here (the bot's history may hold what it read signed in).
