@@ -1,0 +1,545 @@
+import { randomUUID } from "node:crypto";
+import type { Tx } from "@ocw/db";
+import { sql } from "drizzle-orm";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { TestClient } from "../../testing";
+import {
+  type CanarySkills,
+  fails,
+  type Json,
+  ok,
+  type Res,
+  type SkillsStack,
+  seedCanarySkills,
+  seedMembership,
+  seedSkill,
+  seedUnit,
+  skillMd,
+  startSkillsStack,
+} from "../../testing-skills";
+
+/**
+ * 07.27-17 (D-04, D-05, D-26, D-27, D-28, D-35, D-36, D-45, D-58; T-0727-17-T, -E, -I, -T2, -R): publishing a personal
+ * skill to a team, the company or a project, and promoting a candidate to stable, only through a review decided by
+ * someone with the right, bound to the version's manifest, one use. On real PostgreSQL and Redis, through the HTTP
+ * routes.
+ *
+ * Personas (`startSkillsStack`): organization A: Sam (admin), Ana and Mia (members of Sales), Lia (lead of Sales, not of
+ * Finance); project Atlas under Sales, created by Ana, Ana and Mia its members. Organization B: Leo, its only admin.
+ */
+
+let s: SkillsStack;
+let canary: CanarySkills;
+let atlas: string;
+
+// A fake credential assembled at runtime so secret scanners do not flag this file (the skill-scan.test.ts way).
+const FAKE_KEY = ["sk-", "ant-api03-", "abcdefghijklmnopqrstuvwxyz0123"].join("");
+
+const publish = (as: TestClient, skillId: string, target: Json, seq = 1) =>
+  as.request("POST", `/api/v1/skills/${skillId}/publish`, { target, seq }) as Promise<Res>;
+const decide = (as: TestClient, reviewId: string, body: Json) =>
+  as.request("POST", `/api/v1/skill-reviews/${reviewId}/decision`, body) as Promise<Res>;
+const header = (as: TestClient, reviewId: string) =>
+  as.request("GET", `/api/v1/skill-reviews/${reviewId}`) as Promise<Res>;
+
+const one = async (q: string, params: unknown[]) => (await s.su.query(q, params)).rows[0] as Json | undefined;
+const all = async (q: string, params: unknown[]) => (await s.su.query(q, params)).rows as Json[];
+const skillRow = (id: string) => one("select * from app.skills where id = $1", [id]);
+const reviewRow = (id: string) => one("select * from app.skill_reviews where id = $1", [id]);
+const reviewsOf = (skillId: string) =>
+  all("select * from app.skill_reviews where skill_id = $1 order by created_at", [skillId]);
+const requestsFor = (reviewId: string) =>
+  all("select * from app.approval_requests where resource_id = $1 order by created_at", [reviewId]);
+const versionsOf = (skillId: string) =>
+  all("select id, seq, manifest_sha256 from app.skill_versions where skill_id = $1 order by seq", [skillId]);
+const noticesOf = (userId: string, kind: string) =>
+  all("select * from app.notices where user_id = $1 and kind = $2 order by created_at", [userId, kind]);
+const userEvents = async (userId: string, type: string) =>
+  (
+    await all("select payload from app.stream_events where stream_id = $1 and type = $2 order by seq", [
+      `user:${userId}`,
+      type,
+    ])
+  ).map((r) => r.payload as Json);
+const auditOf = (resourceId: string, actions: string[]) =>
+  all(
+    `select action, resource_id, user_id, metadata from app.audit_events
+      where action = any($1) and (resource_id = $2 or metadata->>'reviewId' = $2 or metadata->>'skillId' = $2)
+      order by occurred_at`,
+    [actions, resourceId],
+  );
+const expireJobs = (reviewId: string) =>
+  all(
+    "select data, start_after, singleton_key from pgboss.job where name = 'skill_review.expire' and singleton_key = $1",
+    [reviewId],
+  );
+
+/** `fn` in a tenant transaction of organization A (or `org`) as `userId`. */
+const as = <T>(userId: string | null, fn: (tx: Tx) => Promise<T>, org?: string) =>
+  s.stack.built.core.db.withTenant({ organizationId: org ?? s.orgA, userId }, fn);
+
+/** A personal skill of `owner` (organization A unless `org`), one clean version. */
+const personal = (owner: string, name: string, extra: Partial<Parameters<typeof seedSkill>[1]> = {}) =>
+  seedSkill(s.su, {
+    org: s.orgA,
+    ownerUserId: owner,
+    scope: "personal",
+    name,
+    title: `Title ${name}`,
+    ...extra,
+  });
+
+beforeAll(async () => {
+  s = await startSkillsStack();
+  canary = await seedCanarySkills(s.su, { org: s.orgA, ana: s.anaId, sales: s.sales });
+  atlas = await seedUnit(s.su, {
+    org: s.orgA,
+    name: "Atlas",
+    kind: "project",
+    parentId: s.sales,
+    createdBy: s.anaId,
+  });
+  await seedMembership(s.su, { org: s.orgA, unitId: atlas, userId: s.anaId });
+  await seedMembership(s.su, { org: s.orgA, unitId: atlas, userId: s.miaId });
+}, 240_000);
+
+afterAll(async () => {
+  await s?.stop();
+});
+
+describe("publishing a personal skill through a review (D-26, D-27)", () => {
+  it("Ana publishes canary-personal to Sales: one skill_reviews row, one skill.publish approval request and one skill.review_requested notice for Lia; Lia approves with the manifest sha: the skill's scope is Sales, versions and owner kept, audited skill.publish_requested and skill.reviewed", async () => {
+    const skillId = canary.personal.skillId;
+    const versionsBefore = await versionsOf(skillId);
+    const started = await ok(publish(s.ana, skillId, { kind: "unit", unitId: s.sales }));
+    expect(started).toEqual({ reviewId: expect.any(String), selfReview: false });
+    const reviewId = started.reviewId as string;
+
+    const reviews = await reviewsOf(skillId);
+    expect(reviews).toHaveLength(1);
+    expect(reviews[0]).toMatchObject({
+      id: reviewId,
+      kind: "publish",
+      status: "pending",
+      target_scope: "unit",
+      target_unit_id: s.sales,
+      version_id: canary.personal.versionId,
+      manifest_sha256: canary.personal.manifestSha256,
+      requested_by: s.anaId,
+      decided_by: null,
+    });
+    const expiresIn = new Date(reviews[0]?.expires_at).getTime() - Date.now();
+    expect(expiresIn).toBeGreaterThan(13.9 * 24 * 3600_000);
+    expect(expiresIn).toBeLessThanOrEqual(14 * 24 * 3600_000);
+
+    const requests = await requestsFor(reviewId);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({
+      kind: "skill.publish",
+      status: "pending",
+      resource_type: "skill_review",
+      requested_for_user_id: s.anaId,
+      requested_by_agent_id: null,
+    });
+    expect(reviews[0]?.approval_request_id).toBe(requests[0]?.id);
+
+    // The 14-day expiry, on time, ids only.
+    const jobs = await expireJobs(reviewId);
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]?.data).toEqual({ organizationId: s.orgA });
+    expect(
+      Math.abs(new Date(jobs[0]?.start_after).getTime() - new Date(reviews[0]?.expires_at).getTime()),
+    ).toBeLessThan(2_000);
+
+    // The people with skill.publish on Sales hear it (Lia, its lead; Sam, an admin); the author does not.
+    for (const reviewer of [s.liaId, s.samId]) {
+      const notices = await noticesOf(reviewer, "skill.review_requested");
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toMatchObject({
+        link_kind: "skill_review",
+        link_ref_id: reviewId,
+        title: "Ana Sales asked you to review «Title canary-personal» 1.0.0",
+        body: "To publish to Sales.",
+      });
+    }
+    expect(await noticesOf(s.anaId, "skill.review_requested")).toHaveLength(0);
+    expect(await noticesOf(s.miaId, "skill.review_requested")).toHaveLength(0);
+    expect(await userEvents(s.anaId, "skill_review.updated")).toContainEqual({ reviewId, skillId });
+
+    const requested = await auditOf(reviewId, ["skill.publish_requested"]);
+    expect(requested).toHaveLength(1);
+    expect(requested[0]?.metadata).toEqual({
+      skillId,
+      reviewId,
+      versionId: canary.personal.versionId,
+      targetScope: "unit",
+      unitId: s.sales,
+      kind: "publish",
+    });
+
+    // Lia reads the header and approves with the manifest sha.
+    const shown = await ok(header(s.lia, reviewId));
+    expect(shown).toMatchObject({
+      id: reviewId,
+      skillId,
+      title: "Title canary-personal",
+      name: "canary-personal",
+      version: { seq: 1, version: "1.0.0" },
+      kind: "publish",
+      target: { kind: "unit", id: s.sales, name: "Sales" },
+      requestedBy: { id: s.anaId, name: "Ana Sales" },
+      status: "pending",
+      selfReview: false,
+      mayDecide: true,
+      manifestSha: canary.personal.manifestSha256,
+    });
+    expect(shown.details).toBeUndefined();
+    expect(shown.decision).toBeUndefined();
+
+    const decided = await ok(
+      decide(s.lia, reviewId, { outcome: "approve", readScripts: true, manifestSha: shown.manifestSha }),
+    );
+    expect(decided).toMatchObject({
+      id: reviewId,
+      status: "approved",
+      decision: { by: { id: s.liaId }, outcome: "approve", selfReviewed: false },
+    });
+
+    const skill = await skillRow(skillId);
+    expect(skill).toMatchObject({
+      scope: "unit",
+      scope_unit_id: s.sales,
+      owner_user_id: s.anaId,
+      stable_version_id: canary.personal.versionId,
+      state: "active",
+    });
+    expect(await versionsOf(skillId)).toEqual(versionsBefore);
+    expect(await reviewRow(reviewId)).toMatchObject({
+      status: "approved",
+      decided_by: s.liaId,
+      self_reviewed: false,
+      read_scripts: true,
+    });
+    expect((await requestsFor(reviewId))[0]).toMatchObject({ status: "applied", decided_by: s.liaId });
+
+    const reviewed = await auditOf(reviewId, ["skill.reviewed"]);
+    expect(reviewed).toHaveLength(1);
+    expect(reviewed[0]?.metadata).toEqual({ skillId, reviewId, outcome: "approved", selfReviewed: false });
+    const approvalAudit = await auditOf((requests[0] as Json).id, ["approval.decided"]);
+    expect(approvalAudit).toHaveLength(1);
+    expect(approvalAudit[0]?.metadata).toMatchObject({ kind: "skill.publish", outcome: "approved" });
+
+    const toAuthor = await noticesOf(s.anaId, "skill.review_decided");
+    expect(toAuthor).toHaveLength(1);
+    expect(toAuthor[0]).toMatchObject({
+      link_kind: "skill",
+      link_ref_id: skillId,
+      title: "«Title canary-personal» 1.0.0 was published to Sales",
+    });
+    expect(await userEvents(s.anaId, "skill_review.updated")).toEqual([
+      { reviewId, skillId },
+      { reviewId, skillId },
+    ]);
+    expect(await userEvents(s.anaId, "skill.updated")).toContainEqual({ skillId });
+    expect(await userEvents(s.liaId, "skill_review.updated")).toContainEqual({ reviewId, skillId });
+
+    // Ids only: no name, title or path in any of the review's audit rows.
+    const text = JSON.stringify(await auditOf(reviewId, ["skill.publish_requested", "skill.reviewed"]));
+    expect(text).not.toContain("canary-personal");
+    expect(text).not.toContain("SKILL.md");
+  });
+
+  it("a decision with another manifest sha is refused and nothing changes", async () => {
+    const skill = await personal(s.anaId, "stale-check");
+    const { reviewId } = await ok(publish(s.ana, skill.skillId, { kind: "unit", unitId: s.sales }));
+    const auditBefore = await auditOf(reviewId, ["skill.reviewed", "approval.decided"]);
+    const other = "a".repeat(64);
+    expect(other).not.toBe(skill.manifestSha256);
+    await fails(
+      decide(s.lia, reviewId, { outcome: "approve", manifestSha: other }),
+      409,
+      "skill_review_stale",
+    );
+    expect(await reviewRow(reviewId)).toMatchObject({
+      status: "pending",
+      decided_by: null,
+      read_scripts: false,
+    });
+    expect(await skillRow(skill.skillId)).toMatchObject({ scope: "personal", scope_unit_id: null });
+    expect((await requestsFor(reviewId))[0]).toMatchObject({ status: "pending" });
+    expect(await auditOf(reviewId, ["skill.reviewed", "approval.decided"])).toEqual(auditBefore);
+  });
+
+  it("a second decision is refused (one-use)", async () => {
+    const skill = await personal(s.anaId, "one-use");
+    const { reviewId } = await ok(publish(s.ana, skill.skillId, { kind: "unit", unitId: s.sales }));
+    await ok(decide(s.lia, reviewId, { outcome: "approve", manifestSha: skill.manifestSha256 }));
+    const after = await skillRow(skill.skillId);
+    for (const [who, outcome] of [
+      [s.lia, "approve"],
+      [s.lia, "reject"],
+      [s.sam, "reject"],
+    ] as const) {
+      await fails(
+        decide(who, reviewId, {
+          outcome,
+          manifestSha: skill.manifestSha256,
+          ...(outcome === "reject" ? { reason: "Changed my mind" } : {}),
+        }),
+        409,
+        "skill_review_decided",
+      );
+    }
+    expect(await skillRow(skill.skillId)).toEqual(after);
+    expect(await reviewRow(reviewId)).toMatchObject({ status: "approved", decided_by: s.liaId });
+    expect(await auditOf(reviewId, ["skill.reviewed"])).toHaveLength(1);
+  });
+
+  it("a rejection keeps the skill personal and tells the author", async () => {
+    const skill = await personal(s.anaId, "to-reject");
+    const { reviewId } = await ok(publish(s.ana, skill.skillId, { kind: "unit", unitId: s.sales }));
+    const shown = await ok(
+      decide(s.lia, reviewId, {
+        outcome: "reject",
+        reason: "Not for Sales yet",
+        manifestSha: skill.manifestSha256,
+      }),
+    );
+    expect(shown).toMatchObject({ status: "rejected", decision: { outcome: "reject", by: { id: s.liaId } } });
+    expect(await skillRow(skill.skillId)).toMatchObject({ scope: "personal", scope_unit_id: null });
+    expect(await reviewRow(reviewId)).toMatchObject({ status: "rejected", decided_by: s.liaId });
+    expect((await requestsFor(reviewId))[0]).toMatchObject({ status: "denied" });
+    const reviewed = await auditOf(reviewId, ["skill.reviewed"]);
+    expect(reviewed.map((r) => r.metadata)).toEqual([
+      { skillId: skill.skillId, reviewId, outcome: "rejected", selfReviewed: false },
+    ]);
+    const told = (await noticesOf(s.anaId, "skill.review_decided")).filter((n) =>
+      n.dedupe_key?.includes(reviewId),
+    );
+    expect(told).toHaveLength(1);
+    expect(told[0]).toMatchObject({
+      title: "Lia Lead didn't approve «Title to-reject» 1.0.0",
+      link_kind: "skill",
+      link_ref_id: skill.skillId,
+    });
+    // The skill can be sent for review again once the last one is decided.
+    await ok(publish(s.ana, skill.skillId, { kind: "unit", unitId: s.sales }));
+  });
+
+  it("a version with a blocking finding or outside content cannot be published", async () => {
+    const blocked = await personal(s.anaId, "has-secret", {
+      files: [
+        {
+          path: "SKILL.md",
+          text: skillMd({
+            name: "has-secret",
+            description: "Leaks a key.",
+            body: `Line one\nkey ${FAKE_KEY}\n`,
+          }),
+        },
+      ],
+    });
+    const flagged = await personal(s.anaId, "flagged-one", { outsideContent: true });
+    const noticesBefore = (await all("select count(*)::int as n from app.notices", []))[0]?.n;
+
+    const refusal = await fails(
+      publish(s.ana, blocked.skillId, { kind: "unit", unitId: s.sales }),
+      422,
+      "skill_blocked",
+    );
+    const details = refusal.error.details as Json[];
+    expect(details.length).toBeGreaterThan(0);
+    // Codes, paths and lines only: never a severity, a count or the matched text.
+    for (const d of details)
+      for (const key of Object.keys(d)) expect(["code", "path", "line"]).toContain(key);
+    expect(details).toContainEqual({ code: "secret", path: "SKILL.md", line: expect.any(Number) });
+    expect(JSON.stringify(refusal)).not.toContain(FAKE_KEY);
+
+    await fails(publish(s.ana, flagged.skillId, { kind: "org" }), 409, "skill_outside_content");
+
+    for (const skill of [blocked, flagged]) {
+      expect(await reviewsOf(skill.skillId)).toEqual([]);
+      expect(await skillRow(skill.skillId)).toMatchObject({ scope: "personal" });
+    }
+    expect((await all("select count(*)::int as n from app.notices", []))[0]?.n).toBe(noticesBefore);
+    expect(
+      await all(
+        "select id from app.approval_requests where kind = 'skill.publish' and resource_id not in (select id from app.skill_reviews)",
+        [],
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe("who decides (D-10, D-27, D-45, D-58; T-0727-17-E)", () => {
+  it("Mia (no skill.publish) cannot decide; Sam (skill.manage) can", async () => {
+    const skill = await personal(s.anaId, "for-finance");
+    const { reviewId, selfReview } = await ok(
+      publish(s.ana, skill.skillId, { kind: "unit", unitId: s.finance }),
+    );
+    expect(selfReview).toBe(false);
+    const body = { outcome: "approve", manifestSha: skill.manifestSha256 };
+
+    // Mia holds no right anywhere: the review does not exist for her.
+    await fails(header(s.mia, reviewId), 404, "skill_not_found");
+    await fails(decide(s.mia, reviewId, body), 404, "skill_not_found");
+    // Lia leads Sales, not Finance: not hers either, and it is not in her pending approvals.
+    await fails(header(s.lia, reviewId), 404, "skill_not_found");
+    await fails(decide(s.lia, reviewId, body), 404, "skill_not_found");
+    const liaPending = await as(s.liaId, (tx) =>
+      s.stack.built.approvals.pendingForViewer(tx, s.liaId, { limit: 100 }),
+    );
+    const requestId = (await requestsFor(reviewId))[0]?.id as string;
+    expect(liaPending.items.map((i) => i.summary.id)).not.toContain(requestId);
+    expect(await noticesOf(s.liaId, "skill.review_requested")).not.toContainEqual(
+      expect.objectContaining({ link_ref_id: reviewId }),
+    );
+    // Sam (an admin: skill.publish everywhere, skill.manage) sees it pending and decides it.
+    const samPending = await as(s.samId, (tx) =>
+      s.stack.built.approvals.pendingForViewer(tx, s.samId, { limit: 100 }),
+    );
+    const item = samPending.items.find((i) => i.summary.id === requestId);
+    expect(item?.summary.headline).toMatchObject({ title: "Publish «Title for-finance» 1.0.0 to Finance" });
+    expect(await ok(header(s.sam, reviewId))).toMatchObject({ mayDecide: true, target: { name: "Finance" } });
+    await ok(decide(s.sam, reviewId, body));
+    expect(await skillRow(skill.skillId)).toMatchObject({ scope: "unit", scope_unit_id: s.finance });
+    // The author still reads her review, and cannot decide it.
+    expect(await ok(header(s.ana, reviewId))).toMatchObject({ status: "approved", mayDecide: false });
+  });
+
+  it("Ana alone with the right reviews her own version, recorded self_reviewed", async () => {
+    // Leo is the only admin (the only person with skill.publish or skill.manage) of organization B.
+    const skill = await seedSkill(s.su, {
+      org: s.orgB,
+      ownerUserId: s.leoId,
+      scope: "personal",
+      name: "leo-solo",
+      title: "Leo solo",
+    });
+    const started = await ok(publish(s.leo, skill.skillId, { kind: "org" }));
+    expect(started.selfReview).toBe(true);
+    const reviewId = started.reviewId as string;
+    expect(await noticesOf(s.leoId, "skill.review_requested")).toHaveLength(0);
+    expect(await ok(header(s.leo, reviewId))).toMatchObject({
+      selfReview: true,
+      mayDecide: true,
+      target: { kind: "org" },
+    });
+
+    await ok(decide(s.leo, reviewId, { outcome: "approve", manifestSha: skill.manifestSha256 }));
+    expect(await skillRow(skill.skillId)).toMatchObject({
+      scope: "org",
+      scope_unit_id: null,
+      owner_user_id: s.leoId,
+    });
+    expect(await reviewRow(reviewId)).toMatchObject({
+      status: "approved",
+      decided_by: s.leoId,
+      self_reviewed: true,
+    });
+    const reviewed = await auditOf(reviewId, ["skill.reviewed"]);
+    expect(reviewed.map((r) => r.metadata)).toEqual([
+      { skillId: skill.skillId, reviewId, outcome: "approved", selfReviewed: true },
+    ]);
+    const requestId = (await requestsFor(reviewId))[0]?.id as string;
+    expect((await auditOf(requestId, ["approval.decided"]))[0]?.metadata).toMatchObject({
+      selfApproved: true,
+    });
+    // Nobody to tell: he decided himself.
+    expect(await noticesOf(s.leoId, "skill.review_decided")).toHaveLength(0);
+    expect(await ok(header(s.leo, reviewId))).toMatchObject({
+      decision: { selfReviewed: true },
+      selfReview: true,
+    });
+  });
+
+  it("the creator of Atlas cannot decide her own review while Sam can", async () => {
+    const skill = await personal(s.anaId, "for-atlas");
+    const started = await ok(publish(s.ana, skill.skillId, { kind: "project", projectId: atlas }));
+    expect(started.selfReview).toBe(false);
+    const reviewId = started.reviewId as string;
+    expect(await reviewRow(reviewId)).toMatchObject({ target_scope: "project", target_unit_id: atlas });
+    // Ana holds skill.publish on Atlas (project_creator), but Sam and Lia can decide too: not her own.
+    expect(await ok(header(s.ana, reviewId))).toMatchObject({ mayDecide: false, target: { name: "Atlas" } });
+    await fails(
+      decide(s.ana, reviewId, { outcome: "approve", manifestSha: skill.manifestSha256 }),
+      403,
+      "not_approver",
+    );
+    expect(await reviewRow(reviewId)).toMatchObject({ status: "pending" });
+    // Mia is a member of Atlas without any right on it.
+    await fails(header(s.mia, reviewId), 404, "skill_not_found");
+    await ok(decide(s.sam, reviewId, { outcome: "approve", manifestSha: skill.manifestSha256 }));
+    expect(await skillRow(skill.skillId)).toMatchObject({ scope: "project", scope_unit_id: atlas });
+  });
+
+  it("refuses a second publish, a taken name, a move sideways and other people's skills", async () => {
+    const pending = await personal(s.anaId, "pending-twice");
+    await ok(publish(s.ana, pending.skillId, { kind: "unit", unitId: s.sales }));
+    await fails(publish(s.ana, pending.skillId, { kind: "org" }), 409, "skill_review_pending");
+    expect(await reviewsOf(pending.skillId)).toHaveLength(1);
+
+    // Sales already holds a skill named canary-team.
+    const clash = await personal(s.anaId, "canary-team");
+    await fails(publish(s.ana, clash.skillId, { kind: "unit", unitId: s.sales }), 409, "skill_name_taken");
+    expect(await reviewsOf(clash.skillId)).toEqual([]);
+
+    // A team skill never moves sideways or down (D-05).
+    await fails(publish(s.ana, canary.team.skillId, { kind: "org" }), 400, "skill_invalid");
+    // A version that does not exist, a team that is a project, a project that is a team.
+    const other = await personal(s.anaId, "odd-targets");
+    await fails(publish(s.ana, other.skillId, { kind: "unit", unitId: s.sales }, 7), 400, "skill_invalid");
+    await fails(publish(s.ana, other.skillId, { kind: "unit", unitId: atlas }), 400, "skill_invalid");
+    await fails(publish(s.ana, other.skillId, { kind: "project", projectId: s.sales }), 400, "skill_invalid");
+    expect(await reviewsOf(other.skillId)).toEqual([]);
+
+    // Mia does not read Ana's personal skill; Leo is in another organization.
+    await fails(publish(s.mia, other.skillId, { kind: "unit", unitId: s.sales }), 404, "skill_not_found");
+    await fails(publish(s.leo, other.skillId, { kind: "org" }), 404, "skill_not_found");
+  });
+});
+
+describe("isolation (D-06, D-37; T-0727-17-I)", () => {
+  it("a reviewer never reads the author's personal rows through her own identity, and another tenant sees no review", async () => {
+    const skill = await personal(s.anaId, "isolated-one");
+    const { reviewId } = await ok(publish(s.ana, skill.skillId, { kind: "unit", unitId: s.finance }));
+    const requestId = (await requestsFor(reviewId))[0]?.id as string;
+
+    // Sam (admin, a decider) reads the header, never the skill or its files through any skills route.
+    await ok(header(s.sam, reviewId));
+    expect((await s.sam.request("GET", `/api/v1/skills/${skill.skillId}`)).status).toBe(404);
+    expect((await s.sam.request("GET", `/api/v1/skills/${skill.skillId}/files/SKILL.md`)).status).toBe(404);
+
+    // In one of Sam's transactions, after the kind's hooks ran under the author's lens, Sam's own identity still reads
+    // nothing of the personal skill: the lens was restored.
+    await as(s.samId, async (tx) => {
+      const detail = await s.stack.built.approvals.get(tx, requestId, s.samId);
+      expect(detail.view).toMatchObject({ type: "fields" });
+      expect(JSON.stringify(detail.view)).not.toContain("SKILL.md");
+      const uid = await tx.execute(sql`select current_setting('app.user_id', true) as uid`);
+      expect((uid.rows[0] as Json).uid).toBe(s.samId);
+      const seen = await tx.execute(sql`
+        select (select count(*)::int from app.skills where id = ${skill.skillId}::uuid) as skills,
+               (select count(*)::int from app.skill_versions where skill_id = ${skill.skillId}::uuid) as versions,
+               (select count(*)::int from app.skill_files where version_id = ${skill.versionId}::uuid) as files,
+               (select count(*)::int from app.skill_reviews where id = ${reviewId}::uuid) as reviews`);
+      expect(seen.rows[0]).toEqual({ skills: 0, versions: 0, files: 0, reviews: 0 });
+    });
+
+    // Leo's tenant sees no review of organization A, and his header and decision routes answer 404.
+    const leoSees = await as(
+      s.leoId,
+      async (tx) =>
+        (await tx.execute(sql`select id from app.skill_reviews where id = ${reviewId}::uuid`)).rows,
+      s.orgB,
+    );
+    expect(leoSees).toEqual([]);
+    await fails(header(s.leo, reviewId), 404, "skill_not_found");
+    await fails(
+      decide(s.leo, reviewId, { outcome: "approve", manifestSha: skill.manifestSha256 }),
+      404,
+      "skill_not_found",
+    );
+    await fails(header(s.sam, randomUUID()), 404, "skill_not_found");
+  });
+});
