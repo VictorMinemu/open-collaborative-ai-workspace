@@ -30,7 +30,7 @@ import { memoryKeys } from "@/lib/memory-queries";
 import { queryKeys } from "@/lib/queries";
 import { importPath } from "../model";
 import { ImportRefused } from "./import-dropzone";
-import { fileActionFor, ImportPage, refusalOf } from "./import-page";
+import { fileActionFor, ImportPage, refusalOf, sendUpload } from "./import-page";
 import { applyErrorSentence, ImportPreview, PreviewFooter, PreviewGroup } from "./import-preview";
 import { ImportResult, RoutineRow, ServiceOutcome, ServiceRow } from "./import-result";
 import { SOURCE_ORDER } from "./import-sources";
@@ -420,6 +420,37 @@ describe("dropzone validation by size (§ 4.5, D-15)", () => {
     expect(refusalOf(new ApiRequestError(0, "network_error", "x"), ctx).code).toBe("offline");
     expect(refusalOf(new ApiRequestError(500, "internal", "x"), ctx).code).toBe("failed");
     expect(refusalOf(new Error("boom"), ctx).code).toBe("failed");
+  });
+
+  it("a refused /uploaded (a 429 too) ends the import with its refusal instead of staying on Uploading", async () => {
+    const ctx = { source: "chatgpt" as const, size: 3 * MiB };
+    const run = (markUploaded: () => Promise<unknown>, controller = new AbortController()) => {
+      const discard = vi.fn();
+      const put = vi.fn(async () => undefined);
+      const done = sendUpload({ put, markUploaded, discard }, controller.signal, ctx);
+      return { done, discard, put };
+    };
+
+    const limited = run(() => Promise.reject(new ApiRequestError(429, "rate_limited", "Too many requests")));
+    expect(await limited.done).toEqual({ code: "failed", ctx });
+    expect(limited.put).toHaveBeenCalledOnce();
+    expect(limited.discard).toHaveBeenCalledOnce();
+
+    const daily = run(() => Promise.reject(new ApiRequestError(429, "daily_limit", "x")));
+    expect((await daily.done)?.code).toBe("daily_limit");
+
+    const ok = run(() => Promise.resolve(view({ status: "parsing" })));
+    expect(await ok.done).toBeNull();
+    expect(ok.discard).not.toHaveBeenCalled();
+
+    // The person's own Cancel already discarded it: no second discard, no refusal.
+    const controller = new AbortController();
+    const cancelled = run(() => {
+      controller.abort();
+      return Promise.reject(new DOMException("aborted", "AbortError"));
+    }, controller);
+    expect(await cancelled.done).toBeNull();
+    expect(cancelled.discard).not.toHaveBeenCalled();
   });
 });
 
