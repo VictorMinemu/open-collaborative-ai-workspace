@@ -13,7 +13,7 @@ import type { Core } from "../../core";
 import type { AgentMention, PlatformCardInput } from "../../lib/chat-agent-bridge";
 import type { JobContext, JobData } from "../../lib/jobs";
 import { findAgent, ONBOARDING_RETRY_SECONDS, onboardingStartKey } from "../agent";
-import { createConversationAccess } from "../chat";
+import { convTopic, createConversationAccess } from "../chat";
 import type { MemoryService } from "../memory";
 import type { PermissionService } from "../organization";
 import { buildMentionEvents } from "./mentions";
@@ -80,6 +80,15 @@ export async function deliverOnboardingStart(
   void ctx;
   const { organizationId, onboardingId, userId: owner } = data;
   const outcome = await core.db.withTenant({ organizationId, userId: owner }, async (tx) => {
+    // Lock order of a person's post in the same chat (07.26-42): the conversation stream first (`lockNextSeq`), then
+    // the interview row (`onboardingBlocksFor`). Taking the row first deadlocked with the owner writing in the DM.
+    const [seen] = await tx
+      .select({ conversationId: agentOnboarding.conversationId })
+      .from(agentOnboarding)
+      .where(eq(agentOnboarding.id, onboardingId))
+      .limit(1);
+    if (!seen) return "none" as const;
+    await core.realtime.lockStreams(tx, [convTopic(seen.conversationId)]);
     const [row] = await tx
       .select()
       .from(agentOnboarding)
@@ -87,6 +96,8 @@ export async function deliverOnboardingStart(
       .for("update")
       .limit(1);
     if (row?.status !== "running" || row.ownerUserId !== owner) return "none" as const;
+    // The run moved to another chat meanwhile: that run has its own start (or its own anchor message).
+    if (row.conversationId !== seen.conversationId) return "none" as const;
     const eventId = onboardingEventId(row.id, row.runs);
     if (await delivered(tx, eventId)) return "none" as const;
 

@@ -141,6 +141,9 @@ async function saveOwnKey(api: APIRequestContext, serverId: string, value: strin
 async function seed(): Promise<Seed> {
   const admin = await apiAs(ADMIN);
   const miaId = await ensureMember(admin, MIA, "lead");
+  // The 07.26 specs share Mia (mia-0726@ocw.test) on one database and the others invite her as a standard member, so
+  // her organization role is set here: only a Lead or Admin may lead a unit (`lead_requires_role`).
+  await setOrgRole(admin, miaId, "lead");
   const anaId = await ensureMember(admin, ANA, "standard");
   await admin.dispose();
   const { samAdmin: sam, samAdminId: samId } = await samAdminApi();
@@ -298,6 +301,16 @@ async function botRows(agentId: string) {
   ).rows;
 }
 
+/** The member's organization role (`PATCH /members/:userId/role`, idempotent). */
+async function setOrgRole(
+  admin: APIRequestContext,
+  userId: string,
+  role: "lead" | "standard",
+): Promise<void> {
+  const res = await admin.patch(`/api/v1/members/${userId}/role`, { data: { role } });
+  expect(res.ok(), `org role ${role}: ${res.status()} ${await res.text()}`).toBe(true);
+}
+
 /** Sam's fixed key for Finanzas through the API (the sheet's two acts: the fixed choice, then the key). */
 async function connectFixed(s: Seed): Promise<void> {
   const base = `/api/v1/agents/${s.finanzasId}/connectors/${s.holded.id}`;
@@ -309,6 +322,20 @@ async function connectFixed(s: Seed): Promise<void> {
 
 test.beforeAll(() => {
   expect(FAKE_URL, "OCW_E2E_FAKE_URL (the fake MCP server) is set by scripts/e2e-isolated.sh").not.toBe("");
+});
+
+// Mia goes back to the standard member the other 07.26 specs expect (her team lead role becomes member with it).
+test.afterAll(async () => {
+  const admin = await apiAs(ADMIN);
+  try {
+    const listed = (await (await admin.get("/api/v1/members")).json()) as {
+      members: Array<{ userId: string; email: string | null }>;
+    };
+    const mia = listed.members.find((m) => m.email === MIA.email);
+    if (mia) await setOrgRole(admin, mia.userId, "standard");
+  } finally {
+    await admin.dispose();
+  }
 });
 
 test("Sam's G3 sheet: Holded's tools and rules, a fixed key used whoever asks; Nova keeps Ana's own account", async ({

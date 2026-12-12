@@ -90,6 +90,34 @@ export function refusalOf(err: unknown, ctx: Refusal["ctx"]): Refusal {
   return { code: "failed", ctx };
 }
 
+/** The two requests of an upload after the import exists, and the discard that ends it. */
+export interface UploadSteps {
+  put: (signal: AbortSignal) => Promise<unknown>;
+  markUploaded: () => Promise<unknown>;
+  discard: () => void;
+}
+
+/**
+ * Sends the export to storage and tells the server it is there. Anything but the person's own Cancel (which already
+ * discarded it) ends the import and answers the refusal to show: a refused or broken PUT, or a refused
+ * `POST /imports/:id/uploaded` (a 429 included), never leaves the page on "Uploading your export".
+ */
+export async function sendUpload(
+  steps: UploadSteps,
+  signal: AbortSignal,
+  ctx: Refusal["ctx"],
+): Promise<Refusal | null> {
+  try {
+    await steps.put(signal);
+    await steps.markUploaded();
+    return null;
+  } catch (err) {
+    if (signal.aborted) return null;
+    steps.discard();
+    return refusalOf(err, ctx);
+  }
+}
+
 const isOnline = () => globalThis.navigator?.onLine !== false;
 
 /** ChatGPT and Claude exports carry a pasted answer too (§ 4.3): a paste joins the import while it is still open. */
@@ -232,16 +260,23 @@ export function ImportPage({
     const controller = new AbortController();
     setUpload({ importId: created.importId, name: file.name, size: file.size, fraction: 0, controller });
     go({ source: from, id: created.importId });
-    try {
-      await uploadImportFile(created.url, file, controller.signal, (fraction) =>
-        setUpload((u) => (u && u.importId === created.importId ? { ...u, fraction } : u)),
-      );
-      await markUploaded.mutateAsync(created.importId);
-    } catch {
-      // Cancel already discarded it; a refused or broken PUT ends the import as failed (the page shows the refusal).
-      if (!controller.signal.aborted) discard.mutate(created.importId);
-    } finally {
-      setUpload((u) => (u && u.importId === created.importId ? null : u));
+    const refused = await sendUpload(
+      {
+        put: (signal) =>
+          uploadImportFile(created.url, file, signal, (fraction) =>
+            setUpload((u) => (u && u.importId === created.importId ? { ...u, fraction } : u)),
+          ),
+        markUploaded: () => markUploaded.mutateAsync(created.importId),
+        discard: () => discard.mutate(created.importId),
+      },
+      controller.signal,
+      ctx,
+    );
+    setUpload((u) => (u && u.importId === created.importId ? null : u));
+    // Back to the source's step with the refusal: the dropzone is there to choose the file again.
+    if (refused) {
+      setRefusal(refused);
+      go({ source: from });
     }
   };
 

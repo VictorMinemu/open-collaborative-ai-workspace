@@ -1,4 +1,5 @@
 import { BUILTIN_TOOLS, ONBOARDING_LIMITS, onboardingAnchorText } from "@ocw/contracts";
+import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
 import { ONBOARDING_RETRY_SECONDS } from "../agent";
@@ -262,5 +263,42 @@ describe("tracer: Ana creates Nova and Nova's first interview turn reaches the c
     expect(
       await count("select count(*)::int as n from pgboss.job where name = $1 and state = 'created'", [QUEUE]),
     ).toBe(0);
+  });
+
+  it("Ana writes in the DM while the start job runs: no deadlock, the job takes the DM's stream before the row (07.26-42)", async () => {
+    await s.su.query("delete from pgboss.job where name = $1", [QUEUE]);
+    const race = await createPersonal("Race");
+    await s.su.query("update app.agents set status = 'ready' where id = $1", [race.id]);
+    const raceRow = (await rowOf(race.id))!;
+    const topic = `conv:${race.dm}`;
+    // Ana's post, as `postHumanMessageWith` orders it: the conversation stream (lockNextSeq), then the interview row
+    // (`onboardingBlocksFor`'s lock) in the same transaction.
+    const post = new pg.Client({ connectionString: s.stack.db.superuserUrl });
+    await post.connect();
+    try {
+      await post.query("begin");
+      await post.query("set local lock_timeout = '10s'");
+      await post.query(
+        "insert into app.streams (id, organization_id, last_seq) values ($1, $2, 0) on conflict (id) do nothing",
+        [topic, s.orgA],
+      );
+      await post.query("select 1 from app.streams where id = $1 for update", [topic]);
+      await s.su.query(
+        "update pgboss.job set start_after = now() where name = $1 and state in ('created', 'retry')",
+        [QUEUE],
+      );
+      const drained = core().jobs.drain(QUEUE);
+      await new Promise((r) => setTimeout(r, 750));
+      await post.query("select id from app.agent_onboarding where id = $1 for update", [raceRow.id]);
+      await post.query("commit");
+      // One attempt: none failed on a deadlock and came back as a retry.
+      expect(await drained, "start job attempts").toBe(1);
+    } finally {
+      await post.query("rollback").catch(() => {});
+      await post.end();
+    }
+    expect(await messagesIn(race.dm)).toBe(1);
+    expect(await turnsOf(race.id)).toHaveLength(1);
+    expect((await rowOf(race.id))!.turns).toBe(1);
   });
 });
