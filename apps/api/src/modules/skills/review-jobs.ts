@@ -8,9 +8,9 @@ import { closeExpiredReviews } from "./review";
  * through `skill.review_decided`. Ids only. Each review schedules one job at its expiry (`singletonKey` = the review),
  * so a job may find several due reviews of its organization, or none (then it changes nothing).
  *
- * Two user-less tenant transactions of the job's organization (the 07.26 connector expiry's shape): first
- * `app.expire_skill_reviews(now())` (SECURITY DEFINER, this organization only: due pending reviews become `expired`,
- * answering their ids, skills and requesters); then `closeExpiredReviews` closes each one's approval request through the
+ * Two user-less tenant transactions of the job's organization (the 07.26 connector expiry's shape): first the plan 04
+ * expiry function below (SECURITY DEFINER, this organization only: due pending reviews become `expired`, answering
+ * their ids, skills and requesters); then `closeExpiredReviews` closes each one's approval request through the
  * kind's `gone`, audits `skill.reviewed { outcome: "expired" }` (system actor) and tells the author, under the
  * requester's lens for her rows only. Committing the expiry first keeps the lock order every decision takes (the
  * request, then the review); a follow-up that fails is retried by pg-boss and picks up the expired reviews whose request

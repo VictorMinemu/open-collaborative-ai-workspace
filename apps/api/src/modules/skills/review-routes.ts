@@ -9,7 +9,7 @@ import {
 import { markDecided } from "../../authz";
 import { type App, authOf, tenant } from "../../core";
 import type { SkillsCtx } from "./index";
-import { decideReview, requestPromote, requestPublish, reviewHeader, withdrawReview } from "./review";
+import { decideReview, requestPromote, requestPublish, skillReviewDetail, withdrawReview } from "./review";
 
 const tags = ["skills"];
 
@@ -135,9 +135,10 @@ export function registerSkillReviewRoutes(app: App, ctx: SkillsCtx): void {
     async (req, reply) => {
       reply.header("cache-control", "no-store");
       return core.db.withTenant(tenant(req), async (tx) => {
-        // The approval engine's visibility rule decides: its deciders, its requester and whoever decided it.
+        // The approval engine's visibility rule decides: its deciders, its requester and whoever decided it. Only then
+        // are the pending version's files read, through `app.skill_review_files`.
         markDecided(req);
-        return reviewHeader(tx, ctx, authOf(req).userId, req.params.id);
+        return skillReviewDetail(tx, ctx, authOf(req).userId, req.params.id);
       });
     },
   );

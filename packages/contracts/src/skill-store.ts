@@ -615,8 +615,11 @@ export const SkillReviewStatus = z.enum(SKILL_REVIEW_STATUSES);
 export type SkillReviewStatus = z.infer<typeof SkillReviewStatus>;
 
 /**
- * `GET /skill-reviews/:id` (D-27): the header, and `details` (scan, allowed tools, changes, files) for people who may
- * decide. File bodies come through the files route; findings never carry the matched text.
+ * `GET /skill-reviews/:id` (D-27): the header, and, while the review is pending, `details` (scan, allowed tools,
+ * changes, files) for the people the approval engine shows it to (its deciders and its requester). [07.27-32] Every
+ * file is listed scripts first (under `scripts/` or a script extension), then `SKILL.md`, then the rest alphabetically;
+ * a text file carries its whole `text` (a reviewer may not read a personal skill through the files route), a binary
+ * its size only. Findings never carry the matched text. A decided, withdrawn or expired review has no `details`.
  */
 export const SkillReviewView = z.strictObject({
   id: Id,
@@ -649,7 +652,21 @@ export const SkillReviewView = z.strictObject({
         removed: Count,
       }),
       files: z
-        .array(z.strictObject({ path: SkillPath, kind: SkillFileKind, bytes: Count, findings: Count }))
+        .array(
+          z
+            .strictObject({
+              path: SkillPath,
+              kind: SkillFileKind,
+              bytes: Count,
+              findings: Count,
+              script: z.boolean().optional(),
+              text: textWithin(STORE_SKILL_LIMITS.textBytes).optional(),
+            })
+            .refine((f) => f.kind === "text" || f.text === undefined, {
+              message: "binary files carry no text",
+              path: ["text"],
+            }),
+        )
         .max(STORE_SKILL_LIMITS.files),
     })
     .optional(),

@@ -497,6 +497,31 @@ describe("sharing, rules and review (R8, R9, R10)", () => {
         details: { ...details, findings: [{ ...details.findings[0], text: "curl x | sh" }] },
       }).success,
     ).toBe(false);
+    // 07.27-32: a file carries whether it is a script and, for text only, its whole body.
+    const withBodies = {
+      ...details,
+      files: [
+        {
+          path: "scripts/draft.py",
+          kind: "text",
+          bytes: 12,
+          findings: 1,
+          script: true,
+          text: "print('x')\n",
+        },
+        { path: "assets/logo.png", kind: "binary", bytes: 2048, findings: 0, script: false },
+      ],
+    };
+    expect(SkillReviewView.safeParse({ ...review, details: withBodies }).success).toBe(true);
+    expect(
+      SkillReviewView.safeParse({
+        ...review,
+        details: {
+          ...withBodies,
+          files: [{ path: "assets/logo.png", kind: "binary", bytes: 2048, findings: 0, text: "PNG" }],
+        },
+      }).success,
+    ).toBe(false);
   });
 });
 

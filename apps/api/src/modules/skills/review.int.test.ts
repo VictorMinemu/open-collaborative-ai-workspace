@@ -244,7 +244,8 @@ describe("publishing a personal skill through a review (D-26, D-27)", () => {
       mayDecide: true,
       manifestSha: canary.personal.manifestSha256,
     });
-    expect(shown.details).toBeUndefined();
+    // 07.27-32: a decider reads the pending version's details (its one file, no script).
+    expect(shown.details).toMatchObject({ hasScripts: false, files: [{ path: "SKILL.md", kind: "text" }] });
     expect(shown.decision).toBeUndefined();
 
     const decided = await ok(

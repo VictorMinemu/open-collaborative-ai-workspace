@@ -3,6 +3,7 @@ import {
   composeNoticeTitle,
   EventTypes,
   type NoticeTitleNames,
+  parseSkillFrontmatter,
   prepareSkillVersion,
   SKILL_HTTP_REFUSAL_CODES,
   SKILL_REVIEW_REASON_LIMITS,
@@ -10,8 +11,11 @@ import {
   type SkillPublishTarget,
   type SkillReviewStatus,
   type SkillReviewView,
+  type SkillScanFile,
   type SkillVersionInputFile,
   STORE_SKILL_LIMITS,
+  scanSkillVersion,
+  tokenizeAllowedTools,
 } from "@ocw/contracts";
 import { approvalRequests, orgMembers, type Tx, tenantOf, withSavepoint } from "@ocw/db";
 import { and, asc, desc, eq, inArray, lte, or, sql } from "drizzle-orm";
@@ -45,7 +49,7 @@ import type { SkillsCtx } from "./index";
  * 07.27-32 (D-27, D-28, D-35, D-36, D-58; UI-SPEC § 6.3–§ 6.5): the rest of a review's life. A rejection needs a reason
  * the author reads (never an audit row); the author withdraws; `skill_review.expire` ends a review after 14 days; the
  * details a reviewer reads before deciding (every file as source, scripts first, findings by line, allowed tools, the
- * changes against stable, Task 2); approving a version with scripts needs "I read the scripts" (Task 2).
+ * changes against stable); approving a version with scripts needs "I read the scripts".
  *
  * Audit rows, notices and realtime frames carry ids only (D-35, D-36); the notice titles carry the skill's display title
  * and version label, which its readers see anyway.
@@ -780,12 +784,11 @@ export async function decideReview(
   // carries the reason the author reads (D-27): it is the decision's note, which the private kind audits as a length.
   let note: string | undefined;
   if (mayDecide && input.outcome === "reject") note = rejectionReason(input.reason);
-  if (input.outcome === "approve" && input.readScripts === true) {
-    await withSkillRequester(tx, review.requestedBy, () =>
-      tx.execute(sql`
-        update app.skill_reviews set read_scripts = true
-         where id = ${review.id}::uuid and status = 'pending'`),
-    );
+  // 07.27-32 (U-16): a version with scripts is approved only by someone who says she read them.
+  if (mayDecide && input.outcome === "approve" && input.readScripts !== true) {
+    if (await reviewHasScripts(tx, review.id)) {
+      throw badRequest("Read the scripts, then tick the box", "skill_scripts_unread");
+    }
   }
   let decided: Awaited<ReturnType<SkillsCtx["approvals"]["decide"]>>;
   try {
@@ -812,6 +815,14 @@ export async function decideReview(
         ? decided.resultCode
         : "skill_review_stale";
     throw conflict("The review couldn't be applied", code);
+  }
+  if (input.outcome === "approve" && input.readScripts === true) {
+    // After the engine locked the request and applied it (its row first, then the review: one lock order everywhere).
+    await withSkillRequester(tx, review.requestedBy, () =>
+      tx.execute(sql`
+        update app.skill_reviews set read_scripts = true
+         where id = ${review.id}::uuid and status = 'approved'`),
+    );
   }
   return reviewHeader(tx, ctx, input.deciderUserId, input.reviewId);
 }
@@ -1216,5 +1227,155 @@ async function headerOf(
           },
         }
       : {}),
+  };
+}
+
+// ---------------------------------------------------------------- the details (07.27-32)
+
+/** Extensions read as scripts wherever they live (UI-SPEC § 6.3: "under `scripts/` or script extensions"). */
+const SCRIPT_EXTENSION =
+  /\.(?:sh|bash|zsh|fish|ksh|py|pyw|js|mjs|cjs|ts|mts|cts|rb|pl|pm|php|ps1|psm1|bat|cmd|lua|r|swift|go|rs|java|kt|scala|groovy|tcl|awk)$/i;
+
+/** A file under `scripts/` or with a script extension (the review sheet's `isScriptPath`, the same rule). */
+export function isReviewScriptPath(path: string): boolean {
+  return path.startsWith("scripts/") || SCRIPT_EXTENSION.test(path);
+}
+
+/** Files under `scripts/`, then other scripts, then `SKILL.md`, then the rest; alphabetical within each group. */
+function reviewFileRank(path: string): number {
+  if (path.startsWith("scripts/")) return 0;
+  if (SCRIPT_EXTENSION.test(path)) return 1;
+  return path === "SKILL.md" ? 2 : 3;
+}
+
+/** How many leading bytes of a binary the scan reads (`isExecutableMagic` needs at most 4). */
+const MAGIC_BYTES = 16;
+
+/** One file of a pending review's version, as `app.skill_review_files` answers it. */
+interface ReviewFileRow {
+  path: string;
+  kind: "text" | "binary";
+  text: string | null;
+  object_key: string | null;
+  bytes: number;
+  sha256: string;
+}
+
+/**
+ * The reviewed version's files, only through `app.skill_review_files` (SECURITY DEFINER: pending reviews of this
+ * organization only), never through the requester's lens (§ 0 rec. 13). Call it only after the approval engine showed
+ * the request to the viewer.
+ */
+async function reviewFiles(tx: Tx, reviewId: string): Promise<ReviewFileRow[]> {
+  const res = await tx.execute(sql`
+    select path, kind, "text", object_key, bytes, sha256 from app.skill_review_files(${reviewId}::uuid)`);
+  return (res.rows as unknown as ReviewFileRow[]).map((r) => ({ ...r, bytes: Number(r.bytes) }));
+}
+
+/** Whether the pending review's version holds a script (its paths only). */
+async function reviewHasScripts(tx: Tx, reviewId: string): Promise<boolean> {
+  const res = await tx.execute(sql`select path from app.skill_review_files(${reviewId}::uuid)`);
+  return (res.rows as { path: string }[]).some((r) => isReviewScriptPath(r.path));
+}
+
+/**
+ * What the scanner reads of each file: the text, or a binary's first bytes from object storage (the only rule on a
+ * binary is its executable magic). Without object storage a binary is scanned as empty: every stored version was
+ * scanned whole when it was made, and again when its review was requested.
+ */
+async function scanInput(ctx: SkillsCtx, files: readonly ReviewFileRow[]): Promise<SkillScanFile[]> {
+  const out: SkillScanFile[] = [];
+  for (const f of files) {
+    if (f.kind === "text") {
+      out.push({ path: f.path, kind: "text", text: f.text ?? "" });
+      continue;
+    }
+    const head =
+      ctx.storage && f.object_key && f.bytes > 0
+        ? await ctx.storage.rangeGet(f.object_key, Math.min(MAGIC_BYTES, f.bytes))
+        : new Uint8Array();
+    out.push({ path: f.path, kind: "binary", bytes: head });
+  }
+  return out;
+}
+
+/** The changes against the skill's stable version (a promote), or everything new (a publish, or no stable yet). */
+async function reviewChanges(
+  tx: Tx,
+  review: SkillReviewRow,
+  stableVersionId: string | null,
+  files: readonly ReviewFileRow[],
+): Promise<NonNullable<SkillReviewView["details"]>["changes"]> {
+  const fresh = { base: null, added: files.length, changed: 0, removed: 0 };
+  if (review.kind !== "promote" || !stableVersionId || stableVersionId === review.versionId) return fresh;
+  // A promoted skill is a team, company or project skill: its stable version is not private (RLS reads it as the
+  // viewer); only paths and hashes are read.
+  const base = await readVersion(tx, { id: stableVersionId });
+  if (!base) return fresh;
+  const res = await tx.execute(sql`
+    select path, sha256 from app.skill_files where version_id = ${stableVersionId}::uuid`);
+  const before = new Map((res.rows as { path: string; sha256: string }[]).map((r) => [r.path, r.sha256]));
+  let added = 0;
+  let changed = 0;
+  for (const f of files) {
+    const was = before.get(f.path);
+    if (was === undefined) added += 1;
+    else if (was !== f.sha256) changed += 1;
+  }
+  const now = new Set(files.map((f) => f.path));
+  const removed = [...before.keys()].filter((p) => !now.has(p)).length;
+  return { base: { seq: base.seq, version: base.semver }, added, changed, removed };
+}
+
+/**
+ * `GET /skill-reviews/:id` (R10; D-27, D-28, U-16): the header and, while the review is pending, the details its
+ * requester and the people who may decide it read: every file as source (scripts first, then `SKILL.md`, then the rest
+ * alphabetically; text whole, binaries by size), the scan's findings by file and line (codes only, never the matched
+ * text: the version is scanned again here), `allowed-tools`, whether it has scripts, and the changes against the
+ * scope's stable version. Files come only from `app.skill_review_files`, after the approval engine's visibility rule
+ * (anyone else: 404 `skill_not_found`). A decided, withdrawn or expired review answers its header (and decision) only.
+ */
+export async function skillReviewDetail(
+  tx: Tx,
+  ctx: SkillsCtx,
+  viewerUserId: string,
+  reviewId: string,
+): Promise<SkillReviewView> {
+  const { review, mayDecide } = await visibleReview(ctx, tx, viewerUserId, reviewId);
+  const header = await headerOf(tx, ctx, review, mayDecide);
+  if (review.status !== "pending") return header;
+  const files = await reviewFiles(tx, review.id);
+  if (files.length === 0) return header;
+
+  const root = files.find((f) => f.path === "SKILL.md" && f.kind === "text");
+  const parsed = root?.text ? parseSkillFrontmatter(root.text) : null;
+  const allowedTools = parsed?.ok ? tokenizeAllowedTools(parsed.frontmatter.allowedTools) : [];
+  const findings = scanSkillVersion(await scanInput(ctx, files), {
+    knownOcwTools: KNOWN_OCW_TOOLS,
+    allowedTools,
+  });
+  const perFile = new Map<string, number>();
+  for (const f of findings) perFile.set(f.path, (perFile.get(f.path) ?? 0) + 1);
+  const ordered = [...files].sort(
+    (a, b) =>
+      reviewFileRank(a.path) - reviewFileRank(b.path) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
+  );
+  const skill = await withSkillRequester(tx, review.requestedBy, () => readSkill(tx, review.skillId));
+  return {
+    ...header,
+    details: {
+      findings: findings.slice(0, 500),
+      allowedTools: allowedTools.filter((tool) => tool.length <= 200).slice(0, 100),
+      hasScripts: files.some((f) => isReviewScriptPath(f.path)),
+      changes: await reviewChanges(tx, review, skill?.stableVersionId ?? null, files),
+      files: ordered.map((f) => ({
+        path: f.path,
+        kind: f.kind,
+        bytes: f.bytes,
+        findings: perFile.get(f.path) ?? 0,
+        script: isReviewScriptPath(f.path),
+        ...(f.kind === "text" ? { text: f.text ?? "" } : {}),
+      })),
+    },
   };
 }
