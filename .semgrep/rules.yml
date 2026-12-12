@@ -130,6 +130,8 @@ rules:
         - /apps/sandboxd/src/egress/
         # 07.18.1 (D-01): the model proxy forwards only through lib/egress.ts
         - /apps/api/src/modules/model-proxy/
+        # 07.27 (D-29, D-50): the Git import downloads only through lib/egress.ts
+        - /apps/api/src/modules/skills/import/
       exclude:
         - "*.test.ts"
         # ADR-0029 (07.8-12): the sandbox-egress proxy is the one place that connects for a bot, to the address it
