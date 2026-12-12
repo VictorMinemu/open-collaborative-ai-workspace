@@ -111,7 +111,7 @@ export function SkillList({
 
   return (
     <>
-      <div className="grid gap-1.5">
+      <div className="grid">
         <div className="flex items-center gap-2">
           <div className="relative min-w-0 flex-1 md:max-w-sm">
             <Search
@@ -131,7 +131,7 @@ export function SkillList({
           </div>
           <MoreMenu onExport={onExport} />
         </div>
-        <p role="status" className="text-muted-foreground text-xs empty:hidden">
+        <p role="status" className="mt-1.5 text-muted-foreground text-xs empty:mt-0">
           {q && state === "ready" ? (shown === 0 ? SKILLS_COPY.noMatch(q) : SKILLS_COPY.count(shown)) : null}
         </p>
       </div>
