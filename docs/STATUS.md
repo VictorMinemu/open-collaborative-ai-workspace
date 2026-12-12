@@ -898,3 +898,49 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   Limits: person memory proposals, sandbox-to-Saved copies and extra Edit languages are deferred; `ocw_file_send` sends
   text only; the desktop frame and file window, pdf.js in Electron and Safari are checked by the owner by hand.
   **Follows:** C8-C10, C13, C14, B14, D7 and wave 1 group 4 (interview, import, system skills).
+
+- **07.26 Bootstrap and connect (Phase 07.26):** a new personal agent now gets to know its owner, people bring what
+  other assistants knew about them, every bot knows OCW, and "connect me to …" works for any service (ADR-0062).
+  - **Interview** (`agent_onboarding`, migration `20261211172926_bootstrap`): about 5 s after a personal agent is
+    created it opens its first chat with a "Getting to know you" card and asks at most six skippable questions (choices
+    as question cards), starting from what OCW already knows (`person_context`: name, time zone, role, teams and leads,
+    Work Zone projects, connectors). Only the owner is interviewed; `/perfil` or `/profile` re-runs it, the composer's
+    slash menu offers it and `/import`; older agents show a one-time offer strip; it pauses after 40 turns or 14 idle
+    days with a notice. Turn origins Interview and Import.
+  - **Profile card:** `ocw_profile_propose` posts a `profile` card ("This is what I understood") with Save, Edit and Not
+    now (approval kind `memory.profile`, owner-only, hash-bound, never auto-approved, in Approvals); Save writes
+    `PROFILE.md` (seven sections, 4 KiB, secrets refused for every actor) as the person in their private memory with
+    that agent, carried first in every later turn; agents cannot write it any other way (`profile_card_only`).
+  - **Import from another assistant** (`/agent/<botId>/import`, module `assistant-import`): IDEM, ChatGPT and Claude
+    exports, or any assistant's answer to OCW's export prompt; archives parsed only in a bounded child (no new
+    dependency; bombs, traversal, zip64 and encryption refused), `OCW_IMPORT_MAX_BYTES` (default 64 MiB), five a day,
+    one at a time; a 7-day hash-bound preview with secrets removed; the chosen items land as `outside_content` files
+    under `imported/<source>/<date>/` (Imported badge, Mark as reviewed in Files), reading one taints the turn; a tainted
+    📥 import chat with a summary card and one import turn; routines → Create automation…, services → Find a
+    connector; Undo for 30 days keeps edited files.
+  - **System skills** (module `skills`): `about-ocw` ("About OCW") is listed on every bot turn and read with
+    `ocw_skill_read`; the internal `onboarding` skill rides only interview turns; a drift test keeps its pages and tools
+    true. Chat Markdown opens allow-listed relative links in the app.
+  - **Connector find:** `ocw_connector_find` searches the catalog, the official MCP registry (`OCW_MCP_REGISTRY_URL`,
+    through egress, cached, `off` for air-gapped installs), a 21-entry reviewed directory and the keychain; the model sees
+    names, hosts and auth kinds only; the server posts Connect, a `connector_offer` card (Checked by OCW first,
+    registry-only entries Not reviewed and never pre-selected; Propose to the admin, Add to the organization, Add a key)
+    or a `connector_setup` card.
+  - **Proposals:** members propose a public https MCP server from the card or Settings › Connections; admins with
+    `mcp.manage` review it in Approvals (`connector.add`) and the Proposals tab of Settings › MCP servers, test the
+    pinned URL and approve only with a fresh 15-minute test; the proposer is told and gets a Connect card; 5 per member,
+    50 per organization, 30-day expiry.
+  - **A bot's fixed account:** a personal agent's owner, or for a team bot someone with `bot.configure` and
+    `mcp.manage`, gives the bot one sealed account on a per-member connector through the guided sheet in its Tools
+    settings; it is used whoever asks (ADR-0062's stated exception to ADR-0025), named in approvals, and destroyed with
+    the bot, the server or a URL change.
+  - **Budget:** three new built-in tools; `TURN_PLATFORM_RESERVE` 36, so every bot's catalog ceiling is 92 tools.
+  - **Tests:** contracts units; real-PostgreSQL integration tests for the five tables, the flag, the DEFINER functions
+    and every new query path (owner-only, proposer-only, cross-tenant, other member, admin); the bounded child against
+    hostile archives; plugin and web tests; `onboarding.spec.ts`, `assistant-import.spec.ts`, `connector-find.spec.ts`,
+    `connector-proposals.spec.ts` and `bot-connector-account.spec.ts` with 176 `0726-*` review screenshots at 390 and
+    1440 px in both themes; regression plans 40 and 41 and the real-cell proof (`07.26-VALIDATION.md`).
+
+  Limits: own skills (F2-F11), per-connector cards (G2), the proposal audience (G4), several accounts per service (G5),
+  the browser sign-in step (G9), re-run triggers and Gemini or Copilot imports are deferred; real vendor exports, the
+  live registry and a real OAuth vendor as a fixed account are checked by the owner by hand. **Follows:** wave 2.

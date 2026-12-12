@@ -265,6 +265,34 @@
 /apps/desktop/src/main/file-window.ts                       @VictorMinemu
 /apps/desktop/src/main/preview-origin.ts                    @VictorMinemu
 
+# Phase 07.26 (ADR-0062): bootstrap and connect: the phase migration, the system skills module, the assistant import
+# module and its bounded child, the MCP registry client and the member URL rule, connector find and its cards, the profile
+# card route and kind, the interview and import turns, `person_context`, the plugin's three tools and their contracts
+# (the connectors module, bot accounts and proposals included, is owned by the 07.4 block).
+/packages/db/drizzle/20261211172926_bootstrap/              @VictorMinemu
+/apps/api/src/modules/skills/                               @VictorMinemu
+/apps/api/src/modules/assistant-import/                     @VictorMinemu
+/apps/api/src/lib/mcp-registry.ts                           @VictorMinemu
+/apps/api/src/modules/mcp/url-policy.ts                     @VictorMinemu
+/apps/api/src/modules/agent-channel/connector-find.ts       @VictorMinemu
+/apps/api/src/modules/agent-channel/connector-cards.ts      @VictorMinemu
+/apps/api/src/modules/agent-channel/profile-propose.ts      @VictorMinemu
+/apps/api/src/modules/agent-channel/skills.ts               @VictorMinemu
+/apps/api/src/modules/agent-channel/onboarding-turns.ts     @VictorMinemu
+/apps/api/src/modules/agent-channel/import-turns.ts         @VictorMinemu
+/apps/api/src/modules/agent/onboarding.ts                   @VictorMinemu
+/apps/api/src/modules/agent/person-context.ts               @VictorMinemu
+/apps/api/src/modules/agent/onboarding-routes.ts            @VictorMinemu
+/apps/api/src/modules/memory/profile.ts                     @VictorMinemu
+/apps/api/src/modules/memory/profile-kind.ts                @VictorMinemu
+/apps/openclaw-channel/src/profile-tool.ts                  @VictorMinemu
+/apps/openclaw-channel/src/skill-tool.ts                    @VictorMinemu
+/apps/openclaw-channel/src/connector-find-tool.ts           @VictorMinemu
+/packages/contracts/src/onboarding.ts                       @VictorMinemu
+/packages/contracts/src/skills.ts                           @VictorMinemu
+/packages/contracts/src/assistant-import.ts                 @VictorMinemu
+/packages/contracts/src/connector-directory.ts              @VictorMinemu
+
 # The guardrails themselves and the decisions they enforce.
 /.semgrep/                                         @VictorMinemu
 /scripts/guard/                                    @VictorMinemu
