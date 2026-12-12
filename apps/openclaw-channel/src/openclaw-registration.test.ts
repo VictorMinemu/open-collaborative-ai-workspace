@@ -130,6 +130,7 @@ describe("OpenClaw 2026.9.7 registration of the real entry", () => {
       "ocw_profile_propose",
       "ocw_skill_read",
       "ocw_connector_find",
+      "ocw_skill_draft",
       "ocw_reminder_create",
       "ocw_reminder_list",
       "ocw_reminder_cancel",

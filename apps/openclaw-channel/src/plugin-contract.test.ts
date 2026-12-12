@@ -168,6 +168,7 @@ import {
   BOOTSTRAP_TOOL_NAMES,
   CONNECTOR_FIND_TOOL_NAME,
   PROFILE_TOOL_NAME,
+  SKILL_DRAFT_TOOL_NAME,
   SKILL_TOOL_NAME,
   withTurnScopedTools,
 } from "./turn-scoped-tools.js";
@@ -2388,6 +2389,8 @@ const PLUGIN_TOOLS = [
   "ocw_profile_propose",
   "ocw_skill_read",
   "ocw_connector_find",
+  // 07.27 (D-11): any bot drafts a skill for the turn's asker, turn-scoped.
+  "ocw_skill_draft",
   // 07.24 (D-19): a personal bot sets, lists and cancels its owner's reminders and scheduled tasks.
   "ocw_reminder_create",
   "ocw_reminder_list",
@@ -2519,6 +2522,7 @@ describe("board tool (07.1-13, BOARD-02): a board turn → ocw_board_card → PO
         "ocw_profile_propose",
         "ocw_skill_read",
         "ocw_connector_find",
+        "ocw_skill_draft",
         "ocw_reminder_create",
         "ocw_reminder_list",
         "ocw_reminder_cancel",
@@ -6699,9 +6703,8 @@ describe("bootstrap tools mirror parity (07.26-13 ↔ memory.ts, skills.ts, conn
     expect(PROFILE_TOOL_NAME).toBe(caps.BUILTIN_TOOLS.profilePropose);
     expect(SKILL_TOOL_NAME).toBe(caps.BUILTIN_TOOLS.skillRead);
     expect(CONNECTOR_FIND_TOOL_NAME).toBe(caps.BUILTIN_TOOLS.connectorFind);
-    // 07.27 (D-11): the contracts' list gained ocw_skill_draft; the plugin's turn-scoped list adds it with its tool
-    // (07.27-19), which restores plain equality here.
-    expect([...BOOTSTRAP_TOOL_NAMES, "ocw_skill_draft"]).toEqual([...caps.BOOTSTRAP_TOOL_NAMES]);
+    // 07.27 (D-11): the four bootstrap tools, ocw_skill_draft last, in the contracts' order.
+    expect([...BOOTSTRAP_TOOL_NAMES]).toEqual([...caps.BOOTSTRAP_TOOL_NAMES]);
     expect({ ...PROFILE_PROPOSE_FLAGS }).toEqual(caps.PROFILE_PROPOSE_FLAGS);
     expect({ ...SKILL_READ_FLAGS }).toEqual(caps.SKILL_READ_FLAGS);
     expect({ ...CONNECTOR_FIND_FLAGS }).toEqual(caps.CONNECTOR_FIND_FLAGS);
@@ -6986,6 +6989,7 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
     // The plugin has no catalog max of its own: it reads the contracts' (07.27 D-11: ocw_skill_draft took one slot).
     expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(91);
     expect(caps.BUILTIN_TOOLS.skillDraft).toBe("ocw_skill_draft");
+    expect(SKILL_DRAFT_TOOL_NAME).toBe(caps.BUILTIN_TOOLS.skillDraft);
     expect({ ...SKILL_DRAFT_FLAGS }).toEqual(caps.SKILL_DRAFT_FLAGS);
     expect(TURN_INVOKED_SKILL_BYTES).toBe(caps.TURN_INVOKED_SKILL_BYTES);
     expect(caps.TURN_SKILLS_LISTED_MAX).toBe(30);

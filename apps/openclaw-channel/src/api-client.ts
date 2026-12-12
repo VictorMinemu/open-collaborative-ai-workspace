@@ -65,6 +65,8 @@ import {
   AgentChannelRuntimeHealReport,
   type AgentChannelRuntimeReport,
   AgentChannelSentenceAnswer,
+  type AgentChannelSkillDraft,
+  AgentChannelSkillDraftResponse,
   type AgentChannelSkillRead,
   AgentChannelSkillReadResponse,
   type AgentChannelStatusReport,
@@ -305,6 +307,12 @@ export const PROFILE_REQUEST_TIMEOUT_MS = 15_000;
 
 /** 07.26 (D-22): one `/skills/read` call reads a server-shipped file from memory and counts the read: a short read. */
 export const SKILL_REQUEST_TIMEOUT_MS = 10_000;
+
+/**
+ * 07.27 (D-11): one `/skills/draft` call scans the draft, stages it, creates the `skill.save` approval and posts the
+ * card in one transaction: the profile budget, under OpenClaw's per-tool budget.
+ */
+export const SKILL_DRAFT_REQUEST_TIMEOUT_MS = 15_000;
 
 /**
  * 07.26 (D-25): one `/connectors/find` call searches the catalog and the directory, asks the MCP registry through egress
@@ -1018,6 +1026,20 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
     ): Promise<AgentChannelSkillReadResponse> {
       const raw = await request("POST", "/skills/read", body, signal, 1, SKILL_REQUEST_TIMEOUT_MS);
       return AgentChannelSkillReadResponse.parse(raw);
+    },
+    /**
+     * `ocw_skill_draft` (07.27 D-11, D-12): the turn's event and the model's closed draft fields; the API takes the
+     * asker from the stored turn, decides (the tool on the turn, the maintainer of an updated skill, the scanner, 1 a
+     * turn, 10 a day, taint flagged) and posts the `skill_draft` card the asker saves. One attempt (a retry after a lost
+     * answer could post a second card). Refusals are a 200 `{ok: false, code, sentence}` (a 4xx carrying that body rides
+     * on the error); an ended turn throws (404 `unknown_turn`). Never logs the draft.
+     */
+    async skillDraft(
+      body: AgentChannelSkillDraft,
+      signal?: AbortSignal,
+    ): Promise<AgentChannelSkillDraftResponse> {
+      const raw = await request("POST", "/skills/draft", body, signal, 1, SKILL_DRAFT_REQUEST_TIMEOUT_MS);
+      return AgentChannelSkillDraftResponse.parse(raw);
     },
     /**
      * `ocw_connector_find` (07.26 D-25, D-26): the turn's ids and the query; the API searches as the turn's asker (5 a
