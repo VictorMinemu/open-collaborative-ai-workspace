@@ -315,7 +315,7 @@ export type SkillImportBody = z.infer<typeof SkillImportBody>;
 export type StartSkillImportResult = { importId: string; upload?: { url: string; expiresAt: string } };
 
 /** `skill.create` for the viewer (every member by default; the Skills module can take it away, D-45). */
-async function assertCanCreate(core: Core, tx: Tx, viewer: SkillImportViewer): Promise<void> {
+export async function assertCanCreate(core: Core, tx: Tx, viewer: SkillImportViewer): Promise<void> {
   const perms = createPermissionService(core);
   const decision = await perms.decide(
     tx,

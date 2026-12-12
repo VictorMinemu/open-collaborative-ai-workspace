@@ -13,6 +13,7 @@ import type { SkillsCtx } from "../index";
 import { createPersonalSkill, createSkillVersion, type SkillVersionInput } from "../store";
 import {
   announce,
+  assertCanCreate,
   assertUpdateTarget,
   clearStagedImport,
   type ImportRow,
@@ -199,6 +200,8 @@ export async function applySkillImport(
   const out = await ctx.core.db.withTenant(viewer, async (tx) => {
     const row = await ownImport(tx, viewer.userId, importId, true);
     if (!row) throw importNotFound();
+    // Decided again at apply (security review): the person may have lost skill.create since the preview.
+    await assertCanCreate(ctx.core, tx, viewer);
     const [live] = await tx
       .select({ live: sql<boolean>`${skillImports.expiresAt} > now()` })
       .from(skillImports)

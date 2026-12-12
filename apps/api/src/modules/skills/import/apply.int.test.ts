@@ -404,6 +404,31 @@ describe("apply (D-29, D-33, D-35)", () => {
     expect((await importRow(view.id))?.status).toBe("ready");
   });
 
+  it("apply decides skill.create again: a person whose Skills module was turned off after the preview gets 403 and nothing is written (security review)", async () => {
+    const view = await importZip(ana, anaId, ARCHIVE);
+    const skillsBefore = await personalSkills(anaId);
+    const auditsBefore = await importedAudits();
+    const off = (enabled: boolean) =>
+      ok(
+        sam.request("PUT", "/api/v1/module-access", {
+          module: "skills",
+          scopeUnitId: null,
+          subject: { kind: "user", userId: anaId },
+          enabled,
+        }),
+      );
+    await off(false);
+    try {
+      const denied = await apply(ana, view, ["brand-voice"]);
+      expect(denied.status).toBe(403);
+      expect(await personalSkills(anaId)).toBe(skillsBefore);
+      expect(await importedAudits()).toBe(auditsBefore);
+      expect((await importRow(view.id))?.status).toBe("ready");
+    } finally {
+      await off(true);
+    }
+  });
+
   it("blocked skills cannot be chosen", async () => {
     const view = await importZip(ana, anaId, ARCHIVE);
     expect(view.skills.find((s: Json) => s.name === "deploy-helper")?.status).toBe("blocked");
