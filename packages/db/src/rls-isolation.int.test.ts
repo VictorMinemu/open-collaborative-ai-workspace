@@ -1035,6 +1035,84 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.connector_bot_connections (organization_id, agent_id, server_id, status, secret_id, connected_by) values ($1, $2, $3, 'connected', $4, $5)",
     [org, agent, crm, connSecret, user],
   );
+
+  // Phase 07.27 (D-04, D-15, D-17, D-26, D-38, D-46, D-58, D-59): the member's personal skill with its one version and
+  // `SKILL.md`, a use share to Engineering, the member's own offer and install, a pending publish review to Engineering,
+  // one use by their personal agent, a Work Zone bundle of that version, a pending agent draft in the agent's DM, a
+  // working copy with one edited file, a ready ZIP import with one item and its file, and one finished compaction of the
+  // DM. Ids, digests and short fixed texts only.
+  const hex = (c: string) => c.repeat(64);
+  const skill = randomUUID();
+  const skillVersion = randomUUID();
+  await q(
+    "insert into app.skills (id, organization_id, owner_user_id, scope, name, title, description) values ($1, $2, $3, 'personal', 'supplier-emails', 'Supplier emails', 'Writes supplier emails.')",
+    [skill, org, user],
+  );
+  await q(
+    "insert into app.skill_versions (id, organization_id, skill_id, seq, semver, manifest_sha256, author_user_id, origin, file_count, bytes) values ($1, $2, $3, 1, '1.0.0', $4, $5, 'editor', 1, 8)",
+    [skillVersion, org, skill, hex("a"), user],
+  );
+  await q(
+    "insert into app.skill_files (organization_id, version_id, path, kind, text, bytes, sha256) values ($1, $2, 'SKILL.md', 'text', '# Skill\n', 8, $3)",
+    [org, skillVersion, hex("b")],
+  );
+  await q("update app.skills set stable_version_id = $1 where id = $2", [skillVersion, skill]);
+  const skillShare = randomUUID();
+  await q(
+    "insert into app.skill_shares (id, organization_id, skill_id, grantee_unit_id, access, shared_by) values ($1, $2, $3, $4, 'use', $5)",
+    [skillShare, org, skill, unit, user],
+  );
+  await q(
+    "insert into app.skill_share_offers (organization_id, skill_id, user_id, share_id, state, offered_by) values ($1, $2, $3, $4, 'offered', $3)",
+    [org, skill, user, skillShare],
+  );
+  await q(
+    "insert into app.skill_installs (organization_id, skill_id, subject, subject_id, installed_by) values ($1, $2, 'user', $3, $3)",
+    [org, skill, user],
+  );
+  await q(
+    "insert into app.skill_reviews (organization_id, skill_id, version_id, kind, target_scope, target_unit_id, manifest_sha256, requested_by, expires_at) values ($1, $2, $3, 'publish', 'unit', $4, $5, $6, now() + interval '14 days')",
+    [org, skill, skillVersion, unit, hex("a"), user],
+  );
+  await q(
+    "insert into app.skill_uses (organization_id, skill_id, version_id, surface, user_id, agent_id, conversation_id) values ($1, $2, $3, 'bot', $4, $5, $6)",
+    [org, skill, skillVersion, user, personal, dm],
+  );
+  await q(
+    "insert into app.skill_bundles (organization_id, sha256, object_key, version_ids, bytes) values ($1, $2, $3, $4::uuid[], 100)",
+    [org, hex("c"), `org/${org}/skill-bundles/${hex("c")}`, [skillVersion]],
+  );
+  await q(
+    "insert into app.skill_drafts (organization_id, owner_user_id, agent_id, conversation_id, payload, draft_sha256, expires_at) values ($1, $2, $3, $4, '{\"name\":\"invoice-check\"}', $5, now() + interval '14 days')",
+    [org, user, personal, dm, hex("d")],
+  );
+  const workingCopy = randomUUID();
+  await q(
+    "insert into app.skill_working_copies (id, organization_id, skill_id, owner_user_id, base_version_id) values ($1, $2, $3, $4, $5)",
+    [workingCopy, org, skill, user, skillVersion],
+  );
+  await q(
+    "insert into app.skill_working_files (organization_id, working_copy_id, owner_user_id, path, change, kind, text, bytes, sha256, base_sha256) values ($1, $2, $3, 'SKILL.md', 'modified', 'text', '# Edited\n', 9, $4, $5)",
+    [org, workingCopy, user, hex("e"), hex("b")],
+  );
+  const skillImport = randomUUID();
+  const importItem = randomUUID();
+  await q(
+    "insert into app.skill_imports (id, organization_id, owner_user_id, source, status, preview_hash, skill_count, expires_at) values ($1, $2, $3, 'zip', 'ready', $4, 1, now() + interval '1 day')",
+    [skillImport, org, user, hex("f")],
+  );
+  await q(
+    "insert into app.skill_import_items (id, organization_id, import_id, owner_user_id, name, folder, manifest_sha256, file_count, bytes) values ($1, $2, $3, $4, 'invoice-check', 'invoice-check', $5, 1, 10)",
+    [importItem, org, skillImport, user, hex("1")],
+  );
+  await q(
+    "insert into app.skill_import_files (organization_id, item_id, owner_user_id, path, kind, text, bytes, sha256) values ($1, $2, $3, 'SKILL.md', 'text', '# Invoice\n', 10, $4)",
+    [org, importItem, user, hex("2")],
+  );
+  await q(
+    "insert into app.conversation_compactions (organization_id, conversation_id, agent_id, requested_by, status, decided_at) values ($1, $2, $3, $4, 'done', now())",
+    [org, dm, personal, user],
+  );
 }
 
 /**
@@ -1177,6 +1255,35 @@ const BOOTSTRAP_TABLES = [
   "app.connector_proposals",
   "app.connector_bot_connections",
 ] as const;
+
+/**
+ * Phase 07.27: the sixteen skill tables (plan 07.27-04). The seeded skill is its member's personal one, so the skill and
+ * every row hanging from it (versions, files, shares, installs, reviews, uses: tenant + one RESTRICTIVE policy) and its
+ * offer (tenant + the RESTRICTIVE recipient policy) are strict like the six owner tables (drafts, working copies and
+ * their files, imports with their items and files: tenant + the permissive and RESTRICTIVE owner pair): not even a
+ * user-less session reads them. Bundles and compactions are tenant-only.
+ */
+const SKILL_TABLES = [
+  "app.skills",
+  "app.skill_versions",
+  "app.skill_files",
+  "app.skill_shares",
+  "app.skill_share_offers",
+  "app.skill_installs",
+  "app.skill_reviews",
+  "app.skill_uses",
+  "app.skill_bundles",
+  "app.skill_drafts",
+  "app.skill_working_copies",
+  "app.skill_working_files",
+  "app.skill_imports",
+  "app.skill_import_items",
+  "app.skill_import_files",
+  "app.conversation_compactions",
+] as const;
+const SKILL_TENANT_TABLES: readonly string[] = ["app.skill_bundles", "app.conversation_compactions"];
+/** The seeded skill tables no user-less session reads. */
+const SKILL_STRICT_TABLES: readonly string[] = SKILL_TABLES.filter((t) => !SKILL_TENANT_TABLES.includes(t));
 
 const AI_CHAT_TABLES = [
   "app.ai_chats",
@@ -1347,9 +1454,9 @@ describe("tenant isolation (RLS)", () => {
 
       // Same tenant sees its rows (sanity), minus the personal keys (07.4-07), the member connector connections
       // (07.4-10), the sealed browser sessions (07.8-02), the Work Zone sign-ins (07.13-03), the Work Zone start
-      // preferences (07.13.1.1.3), the notices (07.24-07), the Saved files (07.25-02) and the interviews, imports,
-      // import files and connector proposals (07.26-04) (all strict: not even a user-less session) only their owner's
-      // session sees …
+      // preferences (07.13.1.1.3), the notices (07.24-07), the Saved files (07.25-02), the interviews, imports,
+      // import files and connector proposals (07.26-04) and the personal skill with its rows, offers, drafts, working
+      // copies and imports (07.27-04) (all strict: not even a user-less session) only their owner's session sees …
       const ownerOnly =
         tbl === "app.vault_items"
           ? (
@@ -1368,7 +1475,8 @@ describe("tenant isolation (RLS)", () => {
               tbl === "app.agent_onboarding" ||
               tbl === "app.assistant_imports" ||
               tbl === "app.assistant_import_files" ||
-              tbl === "app.connector_proposals"
+              tbl === "app.connector_proposals" ||
+              SKILL_STRICT_TABLES.includes(tbl)
             ? seeded.rows[0].n
             : tbl === "app.agent_vault_grants"
               ? (
@@ -3990,6 +4098,123 @@ describe("tenant isolation (RLS)", () => {
         () =>
           app.query(
             "insert into app.connector_proposals (organization_id, proposer_user_id, url, url_key, source, expires_at) values ($1, $2, 'https://x.example/mcp', 'https://x.example/mcp', 'url', now() + interval '1 day')",
+            [A, members[A]],
+          ),
+        randomUUID(),
+      ),
+    ).rejects.toThrow(/row-level security/);
+  });
+
+  it("Phase 07.27: skill tables are org-scoped, forced and seeded; personal and owner rows strict (D-04, D-06, D-15, D-38, D-46, D-59)", async () => {
+    const scoped = new Map((await orgScopedTables()).map((t) => [t.tbl, t]));
+    const OWNER_PAIR = [
+      "app.skill_drafts",
+      "app.skill_working_copies",
+      "app.skill_working_files",
+      "app.skill_imports",
+      "app.skill_import_items",
+      "app.skill_import_files",
+    ];
+    const SKILL_PRIVATE = [
+      "app.skill_versions",
+      "app.skill_files",
+      "app.skill_shares",
+      "app.skill_installs",
+      "app.skill_reviews",
+      "app.skill_uses",
+    ];
+    /** The seeded member of `org` (owner of the personal skill and of every owner row, recipient of the offer). */
+    const memberOf = async (org: string) =>
+      (await migrator.query("select owner_user_id from app.skills where organization_id = $1", [org])).rows[0]
+        .owner_user_id as string;
+    const members = { [A]: await memberOf(A), [B]: await memberOf(B) };
+    const count = (org: string, tbl: string, as: string | null, where = "true", values: unknown[] = []) =>
+      inTenant(
+        org,
+        async () =>
+          (await app.query(`select count(*)::int as n from ${tbl} where ${where}`, values)).rows[0]
+            .n as number,
+        as,
+      );
+    expect(SKILL_TABLES).toHaveLength(16);
+    for (const tbl of SKILL_TABLES) {
+      const name = tbl.slice("app.".length);
+      const expected = OWNER_PAIR.includes(tbl)
+        ? [
+            { policyname: `${name}_owner_only`, permissive: "PERMISSIVE", cmd: "ALL" },
+            { policyname: `${name}_owner_restrict`, permissive: "RESTRICTIVE", cmd: "ALL" },
+          ]
+        : SKILL_PRIVATE.includes(tbl)
+          ? [{ policyname: `${name}_skill_private`, permissive: "RESTRICTIVE", cmd: "ALL" }]
+          : tbl === "app.skills"
+            ? [{ policyname: "skills_personal_private", permissive: "RESTRICTIVE", cmd: "ALL" }]
+            : tbl === "app.skill_share_offers"
+              ? [{ policyname: "skill_share_offers_recipient", permissive: "RESTRICTIVE", cmd: "ALL" }]
+              : [];
+      expect(scoped.get(tbl), tbl).toMatchObject({ rls: true, force: true, policies: expected.length + 1 });
+      const policies = await migrator.query(
+        "select policyname, permissive, cmd from pg_policies where schemaname = 'app' and tablename = $1 order by policyname",
+        [name],
+      );
+      expect(policies.rows, `${tbl} policies`).toEqual(
+        [...expected, { policyname: "tenant_isolation", permissive: "PERMISSIVE", cmd: "ALL" }].sort(
+          (x, y) => (x.policyname < y.policyname ? -1 : 1),
+        ),
+      );
+      for (const org of [A, B]) {
+        const seeded = await migrator.query(
+          `select count(*)::int as n from ${tbl} where organization_id = $1`,
+          [org],
+        );
+        expect(seeded.rows[0].n, `${tbl} seeded for ${org}`).toBe(1);
+        // The member reads their own row (their skill's rows, their offer) in their tenant.
+        expect(await count(org, tbl, members[org] as string), `${tbl} own row in ${org}`).toBe(1);
+      }
+      // B reads none of A's rows as its member (an admin), user-less, or with A's own user id; it changes none either.
+      for (const as of [null, members[B] as string, members[A] as string]) {
+        expect(
+          await count(B, tbl, as, "organization_id = $1", [A]),
+          `${tbl} cross-tenant select as ${as ?? "user-less"}`,
+        ).toBe(0);
+        const changed = await inTenant(
+          B,
+          () => app.query(`delete from ${tbl} where organization_id = $1`, [A]).then((r) => r.rowCount),
+          as,
+        );
+        expect(changed, `${tbl} cross-tenant delete as ${as ?? "user-less"}`).toBe(0);
+      }
+      // Inside A: the strict tables are the member's alone (a user-less session and anyone else read 0); bundles and
+      // compactions are read by the tenant.
+      const strict = SKILL_STRICT_TABLES.includes(tbl);
+      for (const as of [null, randomUUID()]) {
+        expect(await count(A, tbl, as), `${tbl} in A as ${as ? "another person" : "user-less"}`).toBe(
+          strict ? 0 : 1,
+        );
+      }
+      if (strict) {
+        const other = randomUUID();
+        const moved = await inTenant(
+          A,
+          () =>
+            app
+              .query(`update ${tbl} set organization_id = organization_id where organization_id = $1`, [A])
+              .then((r) => r.rowCount),
+          other,
+        );
+        expect(moved, `${tbl} update as another person`).toBe(0);
+      }
+      await expect(
+        inTenant(A, () => app.query(`truncate ${tbl} cascade`), members[A]),
+        `truncate ${tbl}`,
+      ).rejects.toThrow(/permission denied/);
+    }
+    // Nobody creates a personal skill in someone else's name.
+    await expect(
+      inTenant(
+        A,
+        () =>
+          app.query(
+            "insert into app.skills (organization_id, owner_user_id, scope, name, title) values ($1, $2, 'personal', 'taken-over', 'Taken over')",
             [A, members[A]],
           ),
         randomUUID(),

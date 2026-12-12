@@ -194,6 +194,22 @@ export const JOB_QUEUES = {
   "connector_proposal.approved": z.object({ organizationId: Id, proposalId: Id }).strict(),
   // - The expiry tick calling `app.expire_connector_proposals` (cron tick; plan 29).
   "connector_proposal.expire": Empty,
+  // Phase 07.27 (D-36, D-38, D-46). Ids only: never a skill name, a title, a URL, a ref, a path or file text. None is a
+  // global cron tick: each payload names its organization, and the plans that own a sweep enqueue it per organization.
+  // The owner-only tables (`skill_imports` and their items and files) are read only in their owner's own tenant
+  // transaction, so that payload carries the owner's id.
+  // - One import's parse in the bounded worker, sent by the ZIP upload and Git import routes (plans 16, 28).
+  "skill_import.parse": z.object({ organizationId: Id, importId: Id, ownerUserId: Id }).strict(),
+  // - A share's offers to each recipient, sent when a share is created (plan 12).
+  "skill_offer.fanout": z.object({ organizationId: Id, shareId: Id }).strict(),
+  // - A required rule's notices to the people it newly covers, sent when the rule is created (plan 12).
+  "skill_required.fanout": z.object({ organizationId: Id, installId: Id }).strict(),
+  // - The object sweep through `app.skill_object_live` and `app.skill_expire_staged`: for one skill after a delete, or
+  //   organization-wide without `skillId`, rescheduled daily per organization (plan 27).
+  "skill_object.sweep": z.object({ organizationId: Id, skillId: Id.optional() }).strict(),
+  // - The review expiry through `app.expire_skill_reviews`, sent at each review's expiry (enqueued by plan 17, handled
+  //   by plan 32).
+  "skill_review.expire": z.object({ organizationId: Id }).strict(),
 } as const satisfies Record<JobQueueName, z.ZodType>;
 
 export type QueueName = keyof typeof JOB_QUEUES;

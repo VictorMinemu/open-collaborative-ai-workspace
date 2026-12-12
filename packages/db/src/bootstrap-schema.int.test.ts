@@ -664,8 +664,17 @@ describe("bootstrap schema (07.26 D-02, D-20, D-27, D-29, D-38)", () => {
         "profile",
         "connector_offer",
         "connector_setup",
+        // Phase 07.27 (D-12) widened the list once more.
+        "skill_draft",
       ].sort(),
     );
+    /** Phase 07.27 (D-46): the four skill kinds, all mutable, appended after 07.26's. */
+    const skillNoticeKinds = [
+      "skill.offered",
+      "skill.required",
+      "skill.review_requested",
+      "skill.review_decided",
+    ];
     const newNoticeKinds = [
       "onboarding.paused",
       "connector.proposed",
@@ -690,9 +699,10 @@ describe("bootstrap schema (07.26 D-02, D-20, D-27, D-29, D-38)", () => {
         "digest.daily",
         "follow_up.due",
         ...newNoticeKinds,
+        ...skillNoticeKinds,
       ].sort(),
     );
-    expect(await checkLiterals("app.notices", "notices_kind_check")).toHaveLength(19);
+    expect(await checkLiterals("app.notices", "notices_kind_check")).toHaveLength(23);
     expect(await checkLiterals("app.notice_mutes", "notice_mutes_kind_check")).toEqual(
       [
         "agent.notice",
@@ -705,6 +715,7 @@ describe("bootstrap schema (07.26 D-02, D-20, D-27, D-29, D-38)", () => {
         "task.stopped",
         "system.agent_chat_opened",
         ...newNoticeKinds,
+        ...skillNoticeKinds,
       ].sort(),
     );
     expect(await checkLiterals("app.agent_chats", "agent_chats_origin_kind_check")).toEqual([
