@@ -487,7 +487,7 @@ function ViewerFrame({
   } else if (htmlTextTooLarge) {
     body = <NoPreviewBody reason="too_large" size={item.size} onDownload={onDownload} />;
   } else if (kind === "markdown" && mode === "formatted") {
-    body = textState((t) => <MarkdownBody text={t.text} headingLevel={headingLevel} />);
+    body = textState((t) => <MarkdownBody text={t.text} name={item.name} headingLevel={headingLevel} />);
   } else {
     const codeKind = kind === "markdown" || kind === "html" || kind === "code" ? kind : "text";
     body = textState((t) => <CodeView text={t.text} kind={codeKind} name={item.name} />);

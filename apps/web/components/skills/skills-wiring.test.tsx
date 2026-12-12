@@ -671,6 +671,26 @@ describe("Files mounts the viewer, Keep change and the changes bar for maintaine
     expect(props("ChangesBar")).toMatchObject({ changed: 1, baseVersion: "1.2.0", conflicts: null });
   });
 
+  it("a base-moved Save names its files until the copy is read again; then the copy's own flags decide", () => {
+    seedPage();
+    h.search = "tab=files";
+    const moved = new ApiRequestError(409, "skill_base_moved", "moved", {
+      current: { seq: 4, version: "1.3.0" },
+      conflicts: ["references/tone.md"],
+    });
+    h.wc.save = { mutate: vi.fn(), isPending: false, error: moved, submittedAt: 2_000 } as never;
+    Object.assign(h.wc, { dataUpdatedAt: 1_000 });
+    page();
+    expect(props("ChangesBar")).toMatchObject({
+      conflicts: { savedVersion: "1.3.0", paths: ["references/tone.md"] },
+    });
+
+    // Keep mine cleared the flag and the copy was read after the Save: the bar is the plain one again.
+    Object.assign(h.wc, { dataUpdatedAt: 3_000 });
+    page();
+    expect(props("ChangesBar")).toMatchObject({ conflicts: null });
+  });
+
   it("Save version sends one save with the bump and changelog", () => {
     seedPage();
     h.search = "tab=files";
@@ -704,13 +724,23 @@ describe("Files mounts the viewer, Keep change and the changes bar for maintaine
     seedPage();
     h.search = `draft=${REVIEW}`;
     page();
-    expect(h.wc.loadDraft?.mutate).toHaveBeenCalledWith({ draftId: REVIEW });
+    expect(h.wc.loadDraft?.mutate).toHaveBeenCalledWith({ draftId: REVIEW }, expect.anything());
 
     h.wc = {};
     seedPage(reader());
     page();
     expect(h.args.useLoadDraft).toEqual([SKILL, REVIEW, false]);
     expect(h.wc.loadDraft?.mutate ?? vi.fn()).not.toHaveBeenCalled();
+  });
+
+  it("a loaded draft leaves the URL, so a reload never loads it again over later changes", () => {
+    seedPage();
+    h.search = `tab=files&draft=${REVIEW}`;
+    page();
+    const call = vi.mocked(h.wc.loadDraft?.mutate ?? vi.fn()).mock.calls.at(-1);
+    expect(h.replace).not.toHaveBeenCalled();
+    (call?.[1] as { onSuccess?: () => void } | undefined)?.onSuccess?.();
+    expect(lastHref()).toBe(`/skills/${SKILL}?tab=files`);
   });
 });
 

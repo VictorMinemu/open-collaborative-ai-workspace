@@ -473,7 +473,10 @@ export function SkillPageContainer({
   const access = useSkillAccess(id, hasTab("access"));
   const usage = useSkillUsage(id, url.tab === "usage" || dialog?.kind === "archive");
   const review = useSkillPageReview(url.review);
-  useLoadDraft(id, url.draft, maintainer, () => wc.loadDraft.mutate({ draftId: url.draft ?? "" }));
+  // Once loaded, the draft leaves the URL: a reload must never load it again over what she changed since.
+  useLoadDraft(id, url.draft, maintainer, () =>
+    wc.loadDraft.mutate({ draftId: url.draft ?? "" }, { onSuccess: () => go({ draft: null }) }),
+  );
 
   const go: Go = (patch) => router.replace(skillPageHref(base, { ...url, ...patch }), { scroll: false });
   const open = (next: SkillPageDialog) => setDialog(next);
@@ -831,7 +834,10 @@ function SkillFilesPanel({
   const changes = wc.data?.files ?? [];
   const moved = baseMovedOf(wc.save.error);
   const flagged = changes.filter((f) => f.conflict).map((f) => f.path);
-  const conflictPaths = flagged.length > 0 ? flagged : (moved?.paths ?? []);
+  // The 409's files stand in only until the copy is read again after that Save; from then on its own flags decide, so
+  // Keep mine, Use theirs or any later edit that resolves the last one clears the amber bar.
+  const readSince = moved !== null && wc.dataUpdatedAt > wc.save.submittedAt;
+  const conflictPaths = flagged.length > 0 || readSince ? flagged : (moved?.paths ?? []);
   const baseVersion = wc.data?.base.version ?? detail.shown.version;
 
   /** Keep mine: the working text over the newest version (`baseSha` = its sha). Use theirs: the newest text. */
