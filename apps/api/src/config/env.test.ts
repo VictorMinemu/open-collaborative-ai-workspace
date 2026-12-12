@@ -16,6 +16,7 @@ import {
   loadEnv,
   OPENBAO_ALLOWED,
   SignInRatePerMinute,
+  SKILL_IMPORT_MAX_BYTES,
 } from "./env";
 
 describe("OCW_SIGNIN_RATE_LIMIT_PER_MINUTE", () => {
@@ -1072,6 +1073,100 @@ describe("MCP registry and import size (07.26, D-25, D-50, D-51)", () => {
     ).toBe(256 * MiB);
     for (const value of ["0", "-1", "abc", "1.5"]) {
       expect(() => loadEnv({ ...base, OCW_IMPORT_MAX_BYTES: value }), value).toThrow(/OCW_IMPORT_MAX_BYTES/);
+    }
+  });
+});
+
+describe("skills import variables (07.27, D-29, D-50)", () => {
+  const base = {
+    DATABASE_URL: "postgres://app:x@localhost:5432/ocw",
+    AUTH_DATABASE_URL: "postgres://auth:x@localhost:5432/ocw",
+    REDIS_URL: "redis://localhost:6379",
+    BETTER_AUTH_SECRET: "b".repeat(32),
+    OCW_SETUP_TOKEN: "s".repeat(16),
+    OCW_ENCRYPTION_KEY: "a".repeat(64),
+  };
+  const testHost = { ...base, OCW_EGRESS_TEST_HOSTS: "fake-forge=127.0.0.1" };
+  const MiB = 1024 * 1024;
+
+  it("OCW_SKILL_FORGE_TEST_ORIGINS is refused in production like OCW_EGRESS_TEST_HOSTS", () => {
+    expect(() =>
+      loadEnv({
+        ...base,
+        NODE_ENV: "production",
+        OCW_SKILL_FORGE_TEST_ORIGINS: "fake-forge=http://fake-forge:4291",
+      }),
+    ).toThrow(/OCW_SKILL_FORGE_TEST_ORIGINS: is test-only and refused when NODE_ENV is production/);
+    expect(loadEnv({ ...base, NODE_ENV: "production" }).skillForgeTestOrigins).toEqual(new Map());
+    expect(
+      loadEnv({ ...base, NODE_ENV: "production", OCW_SKILL_FORGE_TEST_ORIGINS: "" }).skillForgeTestOrigins,
+    ).toEqual(new Map());
+  });
+
+  it("a test origin must name an egress test host", () => {
+    const env = loadEnv({ ...testHost, OCW_SKILL_FORGE_TEST_ORIGINS: "fake-forge=http://fake-forge:4291" });
+    expect(env.skillForgeTestOrigins.get("fake-forge")).toBe("http://fake-forge:4291");
+    expect(env.skillForgeTestOrigins.size).toBe(1);
+    // NODE_ENV test behaves like development; host names are case-insensitive, a trailing slash is dropped.
+    expect(
+      loadEnv({
+        ...testHost,
+        NODE_ENV: "test",
+        OCW_SKILL_FORGE_TEST_ORIGINS: "Fake-Forge=http://FAKE-FORGE:4291/",
+      }).skillForgeTestOrigins,
+    ).toEqual(new Map([["fake-forge", "http://fake-forge:4291"]]));
+    // Unset and empty are an empty map.
+    expect(loadEnv(testHost).skillForgeTestOrigins).toEqual(new Map());
+    expect(loadEnv({ ...testHost, OCW_SKILL_FORGE_TEST_ORIGINS: " " }).skillForgeTestOrigins).toEqual(
+      new Map(),
+    );
+
+    for (const value of [
+      // A literal loopback address: egress refuses it, only test host names map to loopback.
+      "fake-forge=http://127.0.0.1:4291",
+      "fake-forge=http://[::1]:4291",
+      // A host that is not an OCW_EGRESS_TEST_HOSTS name.
+      "fake-forge=http://other:4291",
+      // Not an origin.
+      "fake-forge=http://fake-forge:4291/archive",
+      "fake-forge=http://fake-forge:4291?x=1",
+      "fake-forge=http://fake-forge:4291#x",
+      "fake-forge=http://user:pass@fake-forge:4291",
+      "fake-forge=ftp://fake-forge:4291",
+      // Malformed items.
+      "fake-forge",
+      "fake-forge=",
+      "=http://fake-forge:4291",
+      "fake forge=http://fake-forge:4291",
+      "127.0.0.1=http://fake-forge:4291",
+      "fake-forge=http://fake-forge:4291=x",
+      "fake-forge=http://fake-forge:4291,fake-forge=http://fake-forge:4292",
+    ]) {
+      expect(() => loadEnv({ ...testHost, OCW_SKILL_FORGE_TEST_ORIGINS: value }), value).toThrow(
+        /OCW_SKILL_FORGE_TEST_ORIGINS/,
+      );
+    }
+    // Without the egress test host the same origin is refused.
+    expect(() =>
+      loadEnv({ ...base, OCW_SKILL_FORGE_TEST_ORIGINS: "fake-forge=http://fake-forge:4291" }),
+    ).toThrow(/OCW_SKILL_FORGE_TEST_ORIGINS: .*OCW_EGRESS_TEST_HOSTS/);
+  });
+
+  it("OCW_SKILL_IMPORT_MAX_BYTES defaults to 20 MiB and is capped at 20 MiB", () => {
+    expect(SKILL_IMPORT_MAX_BYTES).toBe(20971520);
+    expect(loadEnv(base).skillImportMaxBytes).toBe(20971520);
+    expect(loadEnv({ ...base, OCW_SKILL_IMPORT_MAX_BYTES: "" }).skillImportMaxBytes).toBe(20971520);
+    expect(loadEnv({ ...base, OCW_SKILL_IMPORT_MAX_BYTES: "1048576" }).skillImportMaxBytes).toBe(MiB);
+    expect(loadEnv({ ...base, OCW_SKILL_IMPORT_MAX_BYTES: String(20 * MiB) }).skillImportMaxBytes).toBe(
+      20 * MiB,
+    );
+    expect(() => loadEnv({ ...base, OCW_SKILL_IMPORT_MAX_BYTES: "20971521" })).toThrow(
+      /OCW_SKILL_IMPORT_MAX_BYTES: must be at most 20971520 bytes/,
+    );
+    for (const value of ["0", "-1", "abc", "1.5"]) {
+      expect(() => loadEnv({ ...base, OCW_SKILL_IMPORT_MAX_BYTES: value }), value).toThrow(
+        /OCW_SKILL_IMPORT_MAX_BYTES/,
+      );
     }
   });
 });
