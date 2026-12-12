@@ -9,6 +9,7 @@ import {
   conversationMembers,
   messages,
   orgMembers,
+  type TenantDb,
   type Tx,
 } from "@ocw/db";
 import { type ModelMessage, type StopCondition, stepCountIs, type ToolSet } from "ai";
@@ -16,7 +17,7 @@ import { and, asc, desc, eq, inArray, isNull, lt } from "drizzle-orm";
 import type { ObjectStorage } from "../artifact";
 import { aiAccessSql } from "../chat";
 import type { ResolvedModel } from "../model-gateway";
-import type { PermissionService } from "../organization";
+import { orgResource, type PermissionService } from "../organization";
 import { attachmentPartsFor } from "./attachments";
 import {
   type BuildInput,
@@ -24,7 +25,14 @@ import {
   type PersistedTurn,
   type PromptParticipant,
 } from "./build-model-messages";
-import type { GenerationRow } from "./dto";
+import { chatTools, type GenerationRow } from "./dto";
+import {
+  type AiChatSkillRow,
+  aiChatSkillsFor,
+  buildReadSkillTool,
+  chatSkillAudience,
+  skillsBlockLines,
+} from "./skills";
 import { webUnavailableReason } from "./tools-state";
 import { searxngWebSearchTool } from "./web-tools";
 
@@ -41,6 +49,12 @@ import { searxngWebSearchTool } from "./web-tools";
  * (policy, `ai_chat.web`, the model's search support), the plan backend gets its hosted `web_search` and organization
  * keys and the mock get the SearXNG function tool; never a provider-hosted search on an organization key. Tools come
  * with `stopWhen: stepCountIs(AI_MAX_STEPS)` and the prompt's web note; without them the turn has no tools at all.
+ *
+ * Skills (07.27-15, D-25, D-56, D-61): when the chat has Skills on and the requester's `skill.use` holds, the skills
+ * that apply (`aiChatSkillsFor`: private = the requester's, shared = company skills and those required for everyone)
+ * become one labelled `available_skills` block and the `read_skill` tool joins the turn's tools, on every backend
+ * (07.27-SPIKES: a function tool round-trips on the ChatGPT plan). Skills off (or nothing applies) leaves the 07.26
+ * prompt and tools exactly as they were.
  */
 export interface Turn {
   instructions: string;
@@ -71,6 +85,45 @@ export interface TurnTools {
   searxngUrl: string | null;
   /** The result domains of each SearXNG search this answer ran. */
   onSearch(domains: string[]): void;
+  /** Where `read_skill` reads skill files (07.27-15): its own tenant transaction as the requester, and the storage. */
+  db: Pick<TenantDb, "withTenant">;
+  storage: ObjectStorage | null;
+}
+
+/**
+ * The skills of this turn (07.27-15): null when the chat's Skills switch is off, there is no model run (an estimate),
+ * the requester may not use skills, or nothing applies; else the block body and the `read_skill` tool, decided for the
+ * requester only (the asker pays and reads with their own rights, ADR-0019).
+ */
+async function skillsOfTurn(
+  tx: Tx,
+  generation: GenerationRow,
+  on: boolean,
+  t: TurnTools | undefined,
+): Promise<{ lines: string; tool: ToolSet } | null> {
+  if (!on || !t) return null;
+  const requester = { kind: "user" as const, userId: generation.requesterUserId };
+  if (!(await t.perms.decide(tx, requester, "skill.use", orgResource())).allowed) return null;
+  const { rows, more } = await aiChatSkillsFor(tx, {
+    requesterUserId: generation.requesterUserId,
+    conversationId: generation.conversationId,
+    ...(await chatSkillAudience(tx, generation.conversationId)),
+  });
+  if (rows.length === 0) return null;
+  const listed = new Map<string, AiChatSkillRow>(rows.map((r) => [r.name, r]));
+  return {
+    lines: skillsBlockLines(rows, more, { readable: true }),
+    tool: {
+      read_skill: buildReadSkillTool({
+        db: t.db,
+        storage: t.storage,
+        organizationId: generation.organizationId,
+        requesterUserId: generation.requesterUserId,
+        conversationId: generation.conversationId,
+        listed,
+      }),
+    },
+  };
 }
 
 /**
@@ -331,13 +384,16 @@ export async function loadTurn(
       ),
     );
 
-  const { tools, withheldReason } = await webTools(
+  const { tools: web, withheldReason } = await webTools(
     tx,
     generation,
     chat.tools?.web === true,
     ctx.policy,
     ctx.tools,
   );
+  const skills = await skillsOfTurn(tx, generation, chatTools(chat.tools).skills === true, ctx.tools);
+  // Without skills the web tools travel exactly as in 07.26; with both, one tool set.
+  const tools = skills ? { ...(web ?? {}), ...skills.tool } : web;
   const files = ctx.files ?? ESTIMATE_FILES;
   const attachments = await attachmentPartsFor(
     tx,
@@ -347,7 +403,7 @@ export async function loadTurn(
   );
   const built = buildModelMessages({
     purpose: "chat",
-    webSearch: tools !== null,
+    webSearch: web !== null,
     rows: turns,
     viewer: { displayName: viewer?.displayName ?? "a member", orgName: ctx.orgName, now: ctx.now },
     chat: {
@@ -358,6 +414,8 @@ export async function loadTurn(
     personalInstructions: prefs?.instructions ?? "",
     attachments,
     maxContextTokens: ctx.policy.maxContextTokens,
+    // Only when this turn carries skills (07.27-15): its absence keeps the 07.26 prompt byte for byte.
+    ...(skills ? { skills: { lines: skills.lines } } : {}),
     // Only for a multiplayer chat (P-05): its absence keeps a solo prompt byte-identical to Phase 5. D-06: Web on for
     // the chat but not for this requester → no tools and a withheld line the model can explain.
     ...(participants

@@ -49,3 +49,23 @@ export async function skillUsage30d(tx: Tx, skillId: string): Promise<SkillUsage
   }
   return { total: bySurface.bot + bySurface.work_zone + bySurface.ai_chat, bySurface };
 }
+
+/**
+ * 07.27-15 (D-31): when `userId` last used each of `skillIds` (any surface), as epoch milliseconds; a skill never used (or
+ * that the caller may not read) is absent. Listings order the installs they show by it, most recent first.
+ */
+export async function skillsLastUsedBy(
+  tx: Tx,
+  p: { userId: string; skillIds: readonly string[] },
+): Promise<Map<string, number>> {
+  if (p.skillIds.length === 0) return new Map();
+  const res = await tx.execute(sql`
+    select skill_id, max(at) as last_at from app.skill_uses
+     where user_id = ${p.userId}::uuid and skill_id = any(${`{${p.skillIds.join(",")}}`}::uuid[])
+     group by skill_id`);
+  const out = new Map<string, number>();
+  for (const r of res.rows as { skill_id: string; last_at: string | Date }[]) {
+    out.set(r.skill_id, new Date(r.last_at).getTime());
+  }
+  return out;
+}
