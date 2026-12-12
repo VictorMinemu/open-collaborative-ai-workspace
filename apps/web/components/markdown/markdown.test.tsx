@@ -388,7 +388,7 @@ describe("Markdown: relative skill links (resolveRelative, 07.27 R19)", () => {
     // Today's markup, taken before the prop existed: without it nothing changes.
     expect(render(DOC, { variant: "document" })).toMatchInlineSnapshot(`
       "<div class="ocw-markdown min-w-0 break-words text-[14px]" data-variant="document"><div class="whitespace-normal [&amp;&gt;*:first-child]:mt-0 [&amp;&gt;*:last-child]:mb-0 space-y-0"><p class="my-2 leading-relaxed first:mt-0 last:mb-0"><span>Guide</span> and <span>Run</span>.</p>
-      <p class="my-2 leading-relaxed first:mt-0 last:mb-0"><a href="https://example.com/a" class="text-primary underline-offset-4 hover:underline" target="_blank" rel="noopener noreferrer nofollow">web</a> <a data-in-app="" class="text-primary underline-offset-4 hover:underline" href="/agent/x/import">app</a> <a href="/x" class="text-primary underline-offset-4 hover:underline" target="_blank" rel="noopener noreferrer nofollow">evil</a> <span>js</span> <a href="#top" class="text-primary underline-offset-4 hover:underline" target="_blank" rel="noopener noreferrer nofollow">top</a></p></div></div>"
+      <p class="my-2 leading-relaxed first:mt-0 last:mb-0"><a href="https://example.com/a" class="text-primary underline underline-offset-4" target="_blank" rel="noopener noreferrer nofollow">web</a> <a data-in-app="" class="text-primary underline underline-offset-4" href="/agent/x/import">app</a> <a href="/x" class="text-primary underline underline-offset-4" target="_blank" rel="noopener noreferrer nofollow">evil</a> <span>js</span> <a href="#top" class="text-primary underline underline-offset-4" target="_blank" rel="noopener noreferrer nofollow">top</a></p></div></div>"
     `);
 
     const html = render(DOC, { variant: "document", resolveRelative });
@@ -427,6 +427,22 @@ describe("Markdown: relative skill links (resolveRelative, 07.27 R19)", () => {
  * whose first segment is one of the app's sections open in the same tab as client navigation; everything else keeps
  * the renderer's new-tab, rel-guarded behaviour (T-0726-09-S). The target page decides access again.
  */
+/**
+ * 07.27-37 (WCAG 1.4.1, axe `link-in-text-block`): a document link inside a paragraph is told apart from its text by
+ * more than colour. `text-primary` on body text is under 3:1 against the surrounding text, so a document link is
+ * always underlined (in-app and outside links alike), not only on hover.
+ */
+describe("Markdown: document links are underlined (WCAG 1.4.1)", () => {
+  it("every document link carries `underline`, in-app and outside", () => {
+    const html = render("[Guide](/skills/S1?tab=files) and [web](https://example.com/a).", {
+      variant: "document",
+    });
+    const classes = [...html.matchAll(/<a [^>]*class="([^"]*)"/g)].map((m) => m[1]?.split(" ") ?? []);
+    expect(classes).toHaveLength(2);
+    for (const c of classes) expect(c).toContain("underline");
+  });
+});
+
 describe("Markdown: app links in chat (07.26 D-24, D-48)", () => {
   const BOT = "0b5f0d8e-6c1e-4d6b-9a52-0d6f1c1d2e3f";
   const anchor = (html: string, label: string) => new RegExp(`<a[^>]*>${label}</a>`).exec(html)?.[0] ?? null;

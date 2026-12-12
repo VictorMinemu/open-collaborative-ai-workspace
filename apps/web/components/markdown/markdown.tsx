@@ -263,7 +263,8 @@ function shared(variant: MarkdownVariant): Components {
   const linkClass =
     variant === "chat"
       ? "font-medium text-primary underline-offset-2 hover:underline"
-      : "text-primary underline-offset-4 hover:underline";
+      : // WCAG 1.4.1: a document link in running text is told apart by more than colour (07.27-37).
+        "text-primary underline underline-offset-4";
   return {
     span: ({ node: _node, ...props }: Props) => {
       const handle = (props as Record<string, unknown>)["data-mention"];

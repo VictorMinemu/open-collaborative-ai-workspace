@@ -201,7 +201,7 @@ export function SkillStrips({
             {"Your agents don't use this skill: «"}
             <Link
               href={`/skills/${encodeURIComponent(hiddenBy.skillId)}`}
-              className="text-foreground underline-offset-2 hover:underline"
+              className="text-foreground underline underline-offset-2"
             >
               {hiddenBy.title}
             </Link>
