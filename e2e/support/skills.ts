@@ -11,6 +11,7 @@ import {
   type SkillPublishTarget,
   SkillReviewStarted,
   type SkillRuleTarget,
+  SkillRuleView,
 } from "../../packages/contracts/src/skill-store";
 import { AgentChannelSkillDraft } from "../../packages/contracts/src/skills";
 import type { FakeCellPlugin } from "./fake-cell-plugin";
@@ -265,7 +266,7 @@ export type RequireTarget = { kind: "unit"; unitId: string } | { kind: "company"
 
 /**
  * Requires a skill (D-19): `POST /api/v1/skills/<id>/rules` (`CreateSkillRuleRequest`) as the person behind `api`,
- * following stable unless a version `seq` is named. Answers the rule's id.
+ * following stable unless a version `seq` is named. Answers the rule's id (the `id` of the `SkillRuleView` it returns).
  */
 export async function requireSkill(
   api: APIRequestContext,
@@ -274,14 +275,16 @@ export async function requireSkill(
   version?: number | null,
 ): Promise<{ ruleId: string }> {
   const ruleTarget: SkillRuleTarget = target.kind === "company" ? { kind: "org" } : target;
-  const body = await okJson<{ ruleId?: string }>(
-    await api.post(`/api/v1/skills/${skillId}/rules`, {
-      data: CreateSkillRuleRequest.parse({ target: ruleTarget, version: version ?? "stable" }),
-    }),
-    `require skill ${skillId}`,
+  // The route answers the rule itself (`SkillRuleView`); its `id` is the rule's id.
+  const rule = SkillRuleView.parse(
+    await okJson(
+      await api.post(`/api/v1/skills/${skillId}/rules`, {
+        data: CreateSkillRuleRequest.parse({ target: ruleTarget, version: version ?? "stable" }),
+      }),
+      `require skill ${skillId}`,
+    ),
   );
-  if (typeof body.ruleId !== "string") throw new Error(`require skill ${skillId}: no ruleId in the answer`);
-  return { ruleId: body.ruleId };
+  return { ruleId: rule.id };
 }
 
 /** The Skills section's tabs (UI-SPEC R1, D-15). */

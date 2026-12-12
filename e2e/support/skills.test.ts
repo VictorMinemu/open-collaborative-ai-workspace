@@ -4,6 +4,7 @@ import {
   CreateSkillRequest,
   CreateSkillRuleRequest,
   PublishSkillRequest,
+  SkillRuleView,
 } from "../../packages/contracts/src/skill-store";
 import type { FakeCellEvent, FakeCellPlugin, TurnToolRequest } from "./fake-cell-plugin";
 import {
@@ -224,10 +225,20 @@ describe("skills helpers (07.27-20, D-38)", () => {
       { target: { kind: "project", projectId: UNIT }, seq: 1 },
     ]);
 
-    // requireSkill: one POST /skills/:id/rules, stable unless a version is named.
+    // requireSkill: one POST /skills/:id/rules, stable unless a version is named; the route answers the rule
+    // (`SkillRuleView`), whose `id` the helper returns as `ruleId`.
+    const ruleView = {
+      id: RULE,
+      target: { kind: "unit", unitId: UNIT, unitName: "Sales", unitKind: "department" },
+      pinned: null,
+      createdAt: "2026-12-12T10:00:00.000Z",
+      createdBy: { id: AGENT, name: "Lia Park" },
+      canChange: true,
+    };
+    expect(SkillRuleView.safeParse(ruleView).success, "the stub answers a real SkillRuleView").toBe(true);
     const rules = stub((c) =>
       c.method === "POST" && c.url === `/api/v1/skills/${SKILL}/rules`
-        ? { status: 200, body: { ruleId: RULE } }
+        ? { status: 200, body: ruleView }
         : undefined,
     );
     expect(await requireSkill(rules.api, SKILL, { kind: "unit", unitId: UNIT })).toEqual({ ruleId: RULE });
