@@ -3223,3 +3223,59 @@ describe("ClaudeCodeRuntime — steer receipt at the fold (07.13.1.1.6, D-05)", 
     expect(events.at(-1)).toEqual({ type: "session.state", status: "idle" });
   });
 });
+
+// 07.27-14 (D-23): a session's skills reach Claude Code as one local plugin, the bundle folder the daemon extracted;
+// the repository's own skills keep loading (`settingSources: ["project"]`), and a session without skills launches
+// exactly as in 07.26.
+describe("ClaudeCodeRuntime — workspace skills as a local plugin (07.27-14, D-23, D-47)", () => {
+  const SKILLS_A = { dir: "/data/ocw/skills/aaaaaaaaaaaa", names: ["canary"] };
+  const SKILLS_B = { dir: "/data/ocw/skills/bbbbbbbbbbbb", names: ["canary", "second"] };
+  /** The JSON-able launch options (functions, the abort controller and the env left out). */
+  const plain = (o: Options) =>
+    Object.fromEntries(
+      Object.entries(o).filter(
+        ([k, v]) => typeof v !== "function" && k !== "abortController" && k !== "hooks" && k !== "env",
+      ),
+    );
+
+  it("a start with skills launches Claude with plugins [{type:'local', path, skipMcpDiscovery:true}] and keeps settingSources ['project']", async () => {
+    const { start } = setup();
+    const q = await start("default", { skills: SKILLS_A });
+    const o = q.params.options;
+    expect(o.plugins).toEqual([{ type: "local", path: SKILLS_A.dir, skipMcpDiscovery: true }]);
+    expect(o.settingSources).toEqual(["project"]);
+  });
+
+  it("a start without skills is byte-for-byte the 07.26 launch", async () => {
+    const { runtime, cwd, queries } = setup();
+    await runtime.start({ sessionId: "s1", cwd, permissionMode: "acceptEdits" }, () => undefined);
+    await runtime.start(
+      { sessionId: "s2", cwd, permissionMode: "acceptEdits", skills: SKILLS_A },
+      () => undefined,
+    );
+    const [without, withSkills] = queries.map((q) => q.params.options) as [Options, Options];
+    expect("plugins" in without).toBe(false);
+    expect(Object.keys(without).sort()).toEqual(
+      [
+        "abortController",
+        "allowDangerouslySkipPermissions",
+        "canUseTool",
+        "cwd",
+        "disallowedTools",
+        "env",
+        "extraArgs",
+        "hooks",
+        "includePartialMessages",
+        "pathToClaudeCodeExecutable",
+        "permissionMode",
+        "settingSources",
+        "settings",
+        "stderr",
+      ].sort(),
+    );
+    const { plugins, ...rest } = withSkills;
+    expect(plugins).toHaveLength(1);
+    expect(plain(rest)).toEqual(plain(without));
+    await runtime.stopAll();
+  });
+});

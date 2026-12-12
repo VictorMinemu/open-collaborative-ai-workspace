@@ -21,6 +21,10 @@
 //
 // A title, a rule or the call's arguments are never logged: log lines carry the session id and the refusal code only.
 // The Codex shim reaches the relay through the control socket with the session's 0600 token (`shimList`, `shimCall`).
+//
+// 07.27 (D-24, D-57 answer (b)): while the Codex adapter says the session's app-server lists skills (`useSkills`, set
+// before each spawn), the shim's list also has the daemon-local `skill_read`, answered here from the extracted bundle
+// with no frame and no API round trip (the API decided the bundle). It needs no grant and no turn.
 
 import { randomUUID } from "node:crypto";
 import { readdir, rm } from "node:fs/promises";
@@ -45,16 +49,21 @@ import {
 } from "@ocw/contracts";
 import { ensureShimToken, verifyShimToken } from "../browser/shim-token.js";
 import type { Logger } from "../logger.js";
-import type { SessionToolResult, SessionToolsHandle } from "../runtime.js";
+import type { SessionSkillsDelivery, SessionToolResult, SessionToolsHandle } from "../runtime.js";
 import { sanitizeString } from "../sanitize.js";
 import {
   notAvailableResult,
   refusalResult,
   renameDescription,
   renameResult,
+  SKILL_READ_TOOL,
+  type SkillReadTool,
   settleDescription,
   settleRefusalResult,
   settleResult,
+  skillReadDescription,
+  skillReadRefusal,
+  skillReadResult,
 } from "./tools.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -105,6 +114,8 @@ interface SessionState {
   listeners: Set<() => void>;
   /** `offered`, the tool set and the descriptions as the listeners last saw them. */
   lastSeen: string;
+  /** 07.27 (D-57 answer (b)): the skills the session's Codex app-server lists now; null = none (no `skill_read`). */
+  skills: SessionSkillsDelivery | null;
 }
 
 interface PendingCall {
@@ -219,10 +230,17 @@ export class SessionToolRelay {
   async shimList(req: {
     session: string;
     token: string;
-  }): Promise<Array<{ name: WorkSessionTool; description: string }>> {
+  }): Promise<Array<{ name: WorkSessionTool | SkillReadTool; description: string }>> {
     const s = await this.shimSession(req.session, req.token);
     if (!s) throw new Error("not allowed");
-    return s.handle.tools().map((name) => ({ name, description: s.handle.description(name) }));
+    const list: Array<{ name: WorkSessionTool | SkillReadTool; description: string }> = s.handle
+      .tools()
+      .map((name) => ({ name, description: s.handle.description(name) }));
+    // 07.27 (D-57 answer (b)): `skill_read` while the session's app-server lists skills.
+    if (s.skills && s.skills.names.length > 0) {
+      list.push({ name: SKILL_READ_TOOL, description: skillReadDescription() });
+    }
+    return list;
   }
 
   /** The Codex shim's call (plan 05): the session's own token and a known tool, else an error result, no frame. */
@@ -233,6 +251,10 @@ export class SessionToolRelay {
     args: unknown;
   }): Promise<SessionToolResult> {
     const s = await this.shimSession(req.session, req.token);
+    // 07.27 (D-57 answer (b)): answered on the device from the bundle; no frame, no grant, no turn needed.
+    if (req.tool === SKILL_READ_TOOL) {
+      return s ? skillReadResult(s.skills, req.args) : skillReadRefusal("not_available");
+    }
     const tool = WorkSessionTool.safeParse(req.tool);
     if (!tool.success) return refusalResult("not_available");
     if (!s) return notAvailableResult(tool.data);
@@ -265,6 +287,7 @@ export class SessionToolRelay {
       unavailable: null,
       listeners: new Set(),
       lastSeen: "",
+      skills: null,
       handle: undefined as unknown as SessionToolsHandle,
     };
     s.handle = {
@@ -284,6 +307,9 @@ export class SessionToolRelay {
         return () => s.listeners.delete(cb);
       },
       shimTokenFile: () => ensureShimToken(this.runDir(s.id)),
+      useSkills: (skills) => {
+        s.skills = skills && skills.names.length > 0 ? skills : null;
+      },
     };
     s.lastSeen = this.seen(s);
     this.sessions.set(sessionId, s);

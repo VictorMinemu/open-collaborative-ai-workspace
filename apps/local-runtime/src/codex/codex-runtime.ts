@@ -37,6 +37,11 @@
 //   `-c mcp_servers.ocw_session.*` overrides that start `ocw-runtime session-mcp` (session-tools/mcp-shim.ts), the same
 //   bridge for the `rename` tool; the session's relay decides every call. A change of the offered state restarts the
 //   app-server between turns as the browser's does; a change of naming rules alone reaches it at its next start.
+// - workspace skills (07.27 D-24, D-57; 07.27-SPIKES.md answer (b)): a session with skills lists them in its thread's
+//   `developerInstructions` (start and every resume) and reads them through `skill_read` on its own `ocw_session` shim,
+//   answered by the relay from the bundle the daemon extracted under its own data folder. No `skills/` method is ever
+//   sent, so neither the account slot's `CODEX_HOME` nor the repository is touched. A changed bundle restarts the
+//   app-server between turns and resumes the same thread, as an account switch does.
 // Known limit: Codex's sandbox restricts writes and network, not reads; secrets read by a sandboxed
 // command are still caught on the way out by redact().
 
@@ -83,11 +88,13 @@ import {
   type RuntimeAccount,
   type RuntimeCapabilities,
   RuntimeError,
+  type SessionSkillsDelivery,
   type SessionToolsHandle,
   type StartSessionOptions,
   type TitleRequest,
 } from "../runtime.js";
 import { redact } from "../sanitize.js";
+import { skillsListing } from "../session-tools/tools.js";
 import { collectCodexCatalog } from "./catalog.js";
 import { detectCodex } from "./detect.js";
 import type { ApplyPatchApprovalParams } from "./generated/ApplyPatchApprovalParams.js";
@@ -447,6 +454,10 @@ interface Session {
   sessionTools: SessionToolsHandle | null;
   /** 07.13.1.1 (PD-08): the running app-server was started with the `ocw_session` overrides. */
   sessionToolsOn: boolean;
+  /** 07.27 (D-24, D-47): the session's skills from now on (null = none); `setSkills` changes it between turns. */
+  skills: SessionSkillsDelivery | null;
+  /** 07.27: the skills the running app-server's thread lists (its developer instructions and `skill_read`). */
+  skillsLaunched: SessionSkillsDelivery | null;
 }
 
 /** The server is one of our shims and this app-server runs its overrides (not a configured server of that name). */
@@ -505,6 +516,7 @@ function codexThreadParams(
   model: string | undefined,
   fastMode: boolean | undefined,
   proxied: boolean,
+  developerInstructions?: string,
 ): ThreadStartParams {
   return {
     cwd,
@@ -514,7 +526,14 @@ function codexThreadParams(
     ...(model ? { model } : {}),
     ...(fastMode !== undefined ? { serviceTier: fastMode ? "priority" : "default" } : {}),
     ...(proxied ? { modelProvider: CODEX_PROXY_PROVIDER_ID } : {}),
+    // 07.27 (D-57 answer (b)): the workspace skills listing; absent without skills (the params are as before 07.27).
+    ...(developerInstructions !== undefined ? { developerInstructions } : {}),
   };
+}
+
+/** 07.27 (D-57 answer (b)): the session's own shim runs while its tools are offered or while it has skills. */
+function wantsSessionShim(tools: SessionToolsHandle | null, skills: SessionSkillsDelivery | null): boolean {
+  return tools !== null && (tools.offered || skills !== null);
 }
 
 function toInput(p: PromptPayload): UserInput[] {
@@ -699,8 +718,11 @@ export class CodexRuntime implements AgentRuntime {
     // 07.13 (PD-08): the shim's overrides when the session's browser is available now (the token file first).
     const browserArgs = await this.browserSpawnArgs(options.sessionId, browser);
     // 07.13.1.1 (PD-08): the `ocw_session` shim's overrides when the session's tools are offered (beside the browser's).
+    // 07.27 (D-57 answer (b)): or when the session has skills, so the shim serves `skill_read` from this bundle.
     const sessionTools = options.sessionTools ?? null;
-    const sessionArgs = await this.sessionToolSpawnArgs(options.sessionId, sessionTools);
+    const skills = options.skills && options.skills.names.length > 0 ? options.skills : null;
+    sessionTools?.useSkills?.(skills);
+    const sessionArgs = await this.sessionToolSpawnArgs(options.sessionId, sessionTools, skills);
     // R1.7: one app-server of a slot starts at a time; held until its first authenticated read settles.
     const slot = slotOf(account);
     const releaseSlot = slot ? await this.slotLocks.acquire(slot.codexHome) : () => undefined;
@@ -766,6 +788,8 @@ export class CodexRuntime implements AgentRuntime {
       browserOn: browserArgs.length > 0,
       sessionTools,
       sessionToolsOn: sessionArgs.length > 0,
+      skills,
+      skillsLaunched: skills,
     } as Omit<Session, "peer" | "exited"> as Session;
     this.attach(session, proc);
 
@@ -777,6 +801,7 @@ export class CodexRuntime implements AgentRuntime {
         options.model,
         fastModeFor(session),
         account?.kind === "proxy",
+        skills ? await skillsListing(skills) : undefined,
       );
       const resp = options.resumeRuntimeSessionId
         ? await session.peer.request<ThreadStartResponse>(
@@ -1279,8 +1304,11 @@ export class CodexRuntime implements AgentRuntime {
   private async wake(s: Session): Promise<void> {
     if (s.stopping) throw new RuntimeError("session is stopping", "invalid_state");
     // 07.13 (PD-08): the overrides follow the browser's availability (and 07.13.1.1 the session tools') at this wake-up.
+    // 07.27 (D-57 answer (b)): the relay answers `skill_read` from the bundle this app-server's thread lists.
+    const skills = s.skills;
+    s.sessionTools?.useSkills?.(skills);
     const browserArgs = await this.browserSpawnArgs(s.id, s.browser);
-    const sessionArgs = await this.sessionToolSpawnArgs(s.id, s.sessionTools);
+    const sessionArgs = await this.sessionToolSpawnArgs(s.id, s.sessionTools, skills);
     const slot = slotOf(s.account);
     const releaseSlot = slot ? await this.slotLocks.acquire(slot.codexHome) : () => undefined;
     let proc: AppServerProcess;
@@ -1297,6 +1325,7 @@ export class CodexRuntime implements AgentRuntime {
     s.dormant = false;
     s.browserOn = browserArgs.length > 0;
     s.sessionToolsOn = sessionArgs.length > 0;
+    s.skillsLaunched = skills;
     const { peer, exited } = s;
     const c = s.configured;
     // Never resume into full access without the device opt-in (ADR-0012); the turn itself is refused anyway.
@@ -1307,6 +1336,7 @@ export class CodexRuntime implements AgentRuntime {
       c.model ?? undefined,
       fastModeFor(s),
       s.account?.kind === "proxy",
+      skills ? await skillsListing(skills) : undefined,
     );
     try {
       await this.initialize(peer);
@@ -1392,7 +1422,7 @@ export class CodexRuntime implements AgentRuntime {
       this.log.info("codex app-server restarted for a proxy credential renewal", { sessionId: s.id });
     }
     const browserChanged = (s.browser?.available ?? false) !== s.browserOn;
-    const sessionToolsChanged = (s.sessionTools?.offered ?? false) !== s.sessionToolsOn;
+    const sessionToolsChanged = wantsSessionShim(s.sessionTools, s.skills) !== s.sessionToolsOn;
     if (!s.dormant && (browserChanged || sessionToolsChanged)) {
       s.dormant = true; // first, as in retireIdle(): a prompt arriving meanwhile wakes a new process
       await this.closeProcess(s, s.proc, s.peer, s.exited);
@@ -1430,8 +1460,12 @@ export class CodexRuntime implements AgentRuntime {
    * 07.13.1.1 (PD-08): the `ocw_session` shim's `-c` overrides when the session's tools are offered, else none. A token
    * file that cannot be created marks the tools unavailable for the session (`runtime`), which starts without them.
    */
-  private async sessionToolSpawnArgs(sessionId: string, tools: SessionToolsHandle | null): Promise<string[]> {
-    if (!tools?.offered) return [];
+  private async sessionToolSpawnArgs(
+    sessionId: string,
+    tools: SessionToolsHandle | null,
+    skills: SessionSkillsDelivery | null,
+  ): Promise<string[]> {
+    if (!tools || !wantsSessionShim(tools, skills)) return [];
     try {
       const tokenFile = await tools.shimTokenFile();
       return codexSessionToolArgs(this.opts.browserShim ?? defaultBrowserShim(), { sessionId, tokenFile });

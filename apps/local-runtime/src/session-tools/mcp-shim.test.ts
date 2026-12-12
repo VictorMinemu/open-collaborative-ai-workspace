@@ -43,7 +43,7 @@ import {
   SessionMcpShimError,
 } from "./mcp-shim.js";
 import { SessionToolRelay } from "./relay.js";
-import { settleDescription } from "./tools.js";
+import { SKILL_READ_REFUSAL_TEXT, settleDescription } from "./tools.js";
 
 const ALLOW: SessionToolsGrant = {
   rename: true,
@@ -421,5 +421,88 @@ describe("the shim opens no port", () => {
   it("the module has no server and no listen call", () => {
     const src = readFileSync(join(import.meta.dirname, "mcp-shim.ts"), "utf8");
     expect(src).not.toMatch(/createServer\(|listen\(/);
+  });
+});
+
+// 07.27-14 (D-24, D-57 answer (b)): `skill_read` rides the same shim while the session's app-server lists skills; the
+// relay answers it from the bundle with no frame, no grant and no turn.
+describe("07.27 skill_read through the shim (D-57 answer (b))", () => {
+  function bundle(home: string): { dir: string; names: string[] } {
+    const dir = join(home, "skills", "aaaaaaaaaaaa");
+    mkdirSync(join(dir, "skills", "canary"), { recursive: true });
+    writeFileSync(
+      join(dir, "skills", "canary", "SKILL.md"),
+      "---\nname: canary\ndescription: A canary.\n---\n\nSay canary.\n",
+    );
+    return { dir, names: ["canary"] };
+  }
+
+  it("is listed only while the session has skills, with no grant, and reads the bundle through the relay", async () => {
+    const { home, relay } = await relayBehindSocket();
+    const sid = randomUUID();
+    const handle = relay.forSession(sid);
+    const tokenFile = await handle.shimTokenFile();
+    const config = await readSessionShimConfig({
+      OCW_HOME: home,
+      [SESSION_SHIM_SESSION_ENV]: sid,
+      [SESSION_SHIM_TOKEN_FILE_ENV]: tokenFile,
+    });
+    await expect(fetchSessionTools(config)).rejects.toBeInstanceOf(SessionMcpShimError);
+    handle.useSkills?.(bundle(home));
+    const listed = await fetchSessionTools(config);
+    expect(listed.map((t) => t.name)).toEqual(["skill_read"]);
+    const client = await link(createSessionMcpServer(config, listed));
+    const { tools } = await client.listTools();
+    expect(tools.map((t) => t.name)).toEqual(["skill_read"]);
+    expect(tools[0]?.inputSchema.properties).toHaveProperty("name");
+    expect(tools[0]?.inputSchema.properties).toHaveProperty("offset");
+    const res = await client.callTool({ name: "skill_read", arguments: { name: "canary" } });
+    expect(res.isError).toBe(false);
+    expect(textOf(res)).toContain("Say canary.");
+    expect(textOf(res)).not.toContain(home);
+    const refused = await client.callTool({
+      name: "skill_read",
+      arguments: { name: "canary", file: "../x" },
+    });
+    // The SDK checks the schema first: a `..` path never reaches the relay.
+    expect(refused.isError).toBe(true);
+    expect(textOf(refused)).not.toContain(home);
+    handle.useSkills?.(null);
+    const none = await client.callTool({ name: "skill_read", arguments: { name: "canary" } });
+    expect(textOf(none)).toBe(SKILL_READ_REFUSAL_TEXT.no_skills);
+  });
+
+  it("an unreachable daemon is skill_read's own not_available sentence; the control schema takes skill_read", async () => {
+    const home = scratchHome();
+    const config = {
+      session: randomUUID(),
+      token: randomBytes(32).toString("hex"),
+      socket: controlSocketPath(home),
+    };
+    const client = await link(
+      createSessionMcpServer(config, [{ name: "skill_read", description: "Read a skill." }]),
+    );
+    const res = await client.callTool({ name: "skill_read", arguments: { name: "canary" } });
+    expect(res.isError).toBe(true);
+    expect(textOf(res)).toBe(SKILL_READ_REFUSAL_TEXT.not_available);
+    const ok = (req: unknown) => ControlRequestSchema.safeParse(req).success;
+    expect(
+      ok({
+        cmd: "sessionToolCall",
+        session: config.session,
+        token: config.token,
+        tool: "skill_read",
+        args: {},
+      }),
+    ).toBe(true);
+    expect(
+      ok({
+        cmd: "sessionToolCall",
+        session: config.session,
+        token: config.token,
+        tool: "skill_write",
+        args: {},
+      }),
+    ).toBe(false);
   });
 });

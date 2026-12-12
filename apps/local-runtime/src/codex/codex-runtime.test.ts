@@ -1,18 +1,22 @@
+import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { type PermissionMode, type SessionEvent, stripImageData } from "@ocw/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionBrowserTools } from "../browser/manager.js";
+import { SHIM_TOKEN_FILE } from "../browser/shim-token.js";
 import {
   ACCOUNT_SWITCH_FAILED_MESSAGE,
   type AccountSignal,
   PROXY_RENEWAL_FAILED_MESSAGE,
   type RuntimeAccount,
   RuntimeError,
+  type SessionSkillsDelivery,
 } from "../runtime.js";
+import { SessionToolRelay } from "../session-tools/relay.js";
 import {
   type AppServerProcess,
   CODEX_APP_SERVER_ARGS,
@@ -3415,6 +3419,131 @@ describe("CodexRuntime.generateTitle — a proxied session's title runs through 
     });
     expect(servers[1]?.env).toEqual(codexChildEnv(process.env, false));
     expect(servers[1]?.args).toEqual([]);
+    await runtime.stopAll();
+  });
+});
+
+// 07.27-14 (D-24, D-57): 07.27-SPIKES.md recorded `D-57 answer: (b)`. A Codex session's skills are listed in its
+// thread's developer instructions and read through `skill_read` on the session's own `ocw_session` shim, answered by
+// the relay from the bundle the daemon extracted; no `skills/` method is ever sent.
+describe("CodexRuntime — workspace skills via skill_read and developer instructions (07.27-14, D-57 answer (b))", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  });
+  const scratch = (prefix: string) => {
+    const d = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+    dirs.push(d);
+    return d;
+  };
+
+  /** An extracted bundle: `skills/<name>/SKILL.md` with a description per name. */
+  function bundle(skills: Record<string, string>): SessionSkillsDelivery {
+    const dir = scratch("ocw-codex-skills-");
+    for (const [name, description] of Object.entries(skills)) {
+      mkdirSync(join(dir, "skills", name), { recursive: true });
+      writeFileSync(
+        join(dir, "skills", name, "SKILL.md"),
+        `---\nname: ${name}\ndescription: ${description}\n---\n\nThe ${name} body.\n`,
+      );
+    }
+    return { dir, names: Object.keys(skills) };
+  }
+
+  function skillsSetup() {
+    const cwd = scratch("ocw-codex-rt-");
+    const home = scratch("ocw-codex-home-");
+    const servers: FakeAppServer[] = [];
+    const runtime = new CodexRuntime({
+      codexPath: "/usr/local/bin/codex",
+      browserShim: { command: "/opt/node/bin/node", entry: ["/opt/ocw/ocw-runtime.mjs"], home },
+      spawnAppServer: ({ env, args }) => {
+        const s = new FakeAppServer(env);
+        s.args = args ?? [];
+        servers.push(s);
+        return s;
+      },
+    });
+    const relay = new SessionToolRelay({ send: () => false, rootsFor: () => [], ocwHome: home });
+    const token = (sid: string) =>
+      readFileSync(join(home, "run", "sessions", sid, SHIM_TOKEN_FILE), "utf8").trim();
+    return { cwd, home, servers, runtime, relay, token };
+  }
+
+  const developerInstructions = (
+    server: FakeAppServer | undefined,
+    method: "thread/start" | "thread/resume",
+  ) => server?.received.find((m) => m.method === method)?.params?.developerInstructions;
+  const skillsMethods = (servers: FakeAppServer[]) =>
+    servers.flatMap((s) => s.received.map((m) => m.method ?? "")).filter((m) => m.startsWith("skills/"));
+
+  it("the ocw_session server offers skill_read answered from the local bundle and the listing is in developerInstructions", async () => {
+    const { cwd, servers, runtime, relay, token } = skillsSetup();
+    const sid = randomUUID();
+    const skills = bundle({ canary: "A canary skill.", second: "The second one." });
+    await runtime.start(
+      { sessionId: sid, cwd, permissionMode: "default", skills, sessionTools: relay.forSession(sid) },
+      () => undefined,
+    );
+    const server = servers[0];
+    const listing = String(developerInstructions(server, "thread/start"));
+    expect(listing).toContain("- canary — A canary skill.");
+    expect(listing).toContain("- second — The second one.");
+    expect(listing).toContain("Use skill_read to open a skill.");
+    expect(listing).not.toContain(skills.dir);
+    expect(skillsMethods(servers)).toEqual([]);
+    // No grant offers rename here, yet the session's own shim runs: it serves `skill_read`.
+    expect(relay.forSession(sid).offered).toBe(false);
+    expect(server?.args.join(" ")).toContain("mcp_servers.ocw_session.command");
+    expect(await relay.shimList({ session: sid, token: token(sid) })).toEqual([
+      { name: "skill_read", description: expect.stringContaining("SKILL.md") },
+    ]);
+    const read = await relay.shimCall({
+      session: sid,
+      token: token(sid),
+      tool: "skill_read",
+      args: { name: "canary" },
+    });
+    expect(read.isError).toBe(false);
+    expect(read.content[0]?.text).toContain("The canary body.");
+    expect(read.content[0]?.text).not.toContain(skills.dir);
+    await runtime.stopAll();
+  });
+
+  it("a start without skills sends no developer instructions, no skills/ method and no shim of its own", async () => {
+    const { cwd, servers, runtime, relay, token } = skillsSetup();
+    const sid = randomUUID();
+    await runtime.start(
+      { sessionId: sid, cwd, permissionMode: "default", sessionTools: relay.forSession(sid) },
+      () => undefined,
+    );
+    const params = servers[0]?.received.find((m) => m.method === "thread/start")?.params ?? {};
+    expect("developerInstructions" in params).toBe(false);
+    expect(skillsMethods(servers)).toEqual([]);
+    expect(servers[0]?.args).toEqual([]);
+    expect(() => token(sid)).toThrow();
+    await runtime.stopAll();
+  });
+
+  it("a woken session resumes its thread with the same listing (07.11 D-03a)", async () => {
+    const { cwd, servers, runtime, relay } = skillsSetup();
+    const sid = randomUUID();
+    const skills = bundle({ canary: "A canary skill." });
+    await runtime.start(
+      { sessionId: sid, cwd, permissionMode: "default", skills, sessionTools: relay.forSession(sid) },
+      () => undefined,
+    );
+    await expect(runtime.retireIdle()).resolves.toBe(1);
+    await runtime.prompt(sid, { promptId: "p1", text: "go" });
+    await wait();
+    expect(servers).toHaveLength(2);
+    expect(developerInstructions(servers[1], "thread/resume")).toBe(
+      developerInstructions(servers[0], "thread/start"),
+    );
+    expect(servers[1]?.args.join(" ")).toContain("mcp_servers.ocw_session.command");
+    expect(skillsMethods(servers)).toEqual([]);
+    servers[1]?.completeTurn();
+    await wait();
     await runtime.stopAll();
   });
 });

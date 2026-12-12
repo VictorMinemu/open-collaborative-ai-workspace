@@ -12,6 +12,8 @@
 //   file must be the session's own `<ocwHome>/run/sessions/<session>/shim-token`; otherwise the shim exits before
 //   serving.
 // - stdout carries MCP frames only; diagnostics go to stderr in fixed words (no path, no token, no title, no rule).
+// - 07.27 (D-24, D-57 answer (b)): while the session has skills the daemon also lists the daemon-local `skill_read`
+//   (a skill's file from the session's bundle, answered by the relay with no API round trip).
 
 import { lstat, readFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
@@ -26,7 +28,15 @@ import { ocwHome } from "../config.js";
 import { controlSocketPath } from "../control-socket.js";
 import type { SessionToolResult } from "../runtime.js";
 import { RUNTIME_VERSION } from "../version.js";
-import { notAvailableResult, SESSION_SERVER_INSTRUCTIONS, WORK_SESSION_TOOL_TABLE } from "./tools.js";
+import {
+  notAvailableResult,
+  SESSION_SERVER_INSTRUCTIONS,
+  SKILL_READ_TOOL,
+  SkillReadInput,
+  type SkillReadTool,
+  skillReadRefusal,
+  WORK_SESSION_TOOL_TABLE,
+} from "./tools.js";
 
 /** The env names the Codex runtime sets for the shim (`mcp_servers.ocw_session.env`), beside `OCW_HOME`. */
 export const SESSION_SHIM_SESSION_ENV = "OCW_SESSION_TOOLS_SESSION";
@@ -97,8 +107,13 @@ const asMcp = (r: SessionToolResult) => ({
 
 /** One tool as the daemon lists it for the session. */
 export interface ListedSessionTool {
-  name: WorkSessionTool;
+  name: WorkSessionTool | SkillReadTool;
   description: string;
+}
+
+/** A tool's own `not_available` answer (the API-decided tools' sentence, or `skill_read`'s). */
+function unavailable(name: WorkSessionTool | SkillReadTool): SessionToolResult {
+  return name === SKILL_READ_TOOL ? skillReadRefusal("not_available") : notAvailableResult(name);
 }
 
 /**
@@ -117,10 +132,10 @@ export function createSessionMcpServer(
   );
   const note = (words: string) => stderr?.write(`ocw-runtime session-mcp: ${words}\n`);
   for (const { name, description } of tools) {
-    const spec = WORK_SESSION_TOOL_TABLE[name];
+    const inputSchema = name === SKILL_READ_TOOL ? SkillReadInput : WORK_SESSION_TOOL_TABLE[name].input;
     server.registerTool(
       name,
-      { description, inputSchema: spec.input },
+      { description, inputSchema },
       async (args: unknown, extra: { signal: AbortSignal }) => {
         let answer: { ok: boolean; result?: unknown; error?: string };
         try {
@@ -132,12 +147,12 @@ export function createSessionMcpServer(
           );
         } catch {
           note("the daemon could not be reached");
-          return asMcp(notAvailableResult(name));
+          return asMcp(unavailable(name));
         }
         const parsed = answer.ok ? ShimAnswer.safeParse(answer.result) : null;
         if (!parsed?.success) {
           note("the daemon did not answer the call");
-          return asMcp(notAvailableResult(name));
+          return asMcp(unavailable(name));
         }
         return parsed.data;
       },
@@ -165,10 +180,11 @@ export async function fetchSessionTools(config: SessionShimConfig): Promise<List
   const list = answer.ok ? ListAnswer.safeParse(answer.result) : null;
   const tools: ListedSessionTool[] = [];
   for (const entry of list?.success ? list.data : []) {
-    const name = WorkSessionTool.safeParse(entry.name);
+    const known = WorkSessionTool.safeParse(entry.name);
+    const name = known.success ? known.data : entry.name === SKILL_READ_TOOL ? SKILL_READ_TOOL : null;
     // A tool a newer daemon lists and this shim does not know is skipped; a repeated one is listed once.
-    if (!name.success || tools.some((t) => t.name === name.data)) continue;
-    tools.push({ name: name.data, description: entry.description });
+    if (name === null || tools.some((t) => t.name === name)) continue;
+    tools.push({ name, description: entry.description });
   }
   if (tools.length === 0) throw new SessionMcpShimError("the daemon did not allow this session's tools");
   return tools;

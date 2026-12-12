@@ -77,6 +77,7 @@ import {
   type RuntimeAccount,
   type RuntimeCapabilities,
   RuntimeError,
+  type SessionSkillsDelivery,
   type SessionToolsHandle,
   type StartSessionOptions,
   type TitleRequest,
@@ -304,6 +305,13 @@ interface Session {
   sessionShadowed: boolean;
   /** Stops listening to the relay's `onChange`. */
   sessionUnsubscribe: () => void;
+  /**
+   * 07.27 (D-23, D-47): the session's skills (the extracted bundle the daemon keeps), loaded as one local plugin by
+   * every launch from now on; null = none. `setSkills` changes it between turns.
+   */
+  skills: SessionSkillsDelivery | null;
+  /** The skills the current CLI process was launched with (set by `launchOptions`). */
+  launchedSkills: SessionSkillsDelivery | null;
 }
 
 /**
@@ -669,6 +677,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       sessionRegistered: null,
       sessionShadowed: false,
       sessionUnsubscribe: () => undefined,
+      skills: options.skills ?? null,
+      launchedSkills: null,
     };
     // Start-time effort / fast mode / context window go through the same between-turn path (first turn).
     const initial: SessionSettingsPatch = {};
@@ -737,6 +747,10 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     s.browserRegistered = WORK_BROWSER_MCP_SERVER in ours;
     s.sessionRegistered = this.wantedSession(s);
     if (Object.keys(ours).length > 0) o.mcpServers = ours;
+    // 07.27 (D-23): the workspace skills as one local plugin (`/ocw:<name>`), only when the session has some; MCP
+    // discovery off (a bundle never brings servers). The repository's own skills still load (`settingSources`).
+    if (s.skills) o.plugins = [{ type: "local", path: s.skills.dir, skipMcpDiscovery: true }];
+    s.launchedSkills = s.skills;
     if (s.runtimeModel) o.model = s.runtimeModel;
     if (resume) o.resume = resume;
     if (this.claudePath) o.pathToClaudeCodeExecutable = this.claudePath;
