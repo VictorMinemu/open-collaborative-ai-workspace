@@ -1,6 +1,13 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type AgentCard, Message, SkillDraftCardView } from "@ocw/contracts";
+import {
+  type AgentCard,
+  type AiChatDetail,
+  type AiChatTools,
+  type AiToolState,
+  Message,
+  SkillDraftCardView,
+} from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement, ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -16,6 +23,8 @@ import {
   skillDraftDiffFiles,
   toSlashSkills,
 } from "@/lib/skill-chat-queries";
+import { aiSlashContext, aiSlashMenu } from "../ai-chat/ai-composer";
+import { chatSkillsTool, ToolsList } from "../ai-chat/tools-menu";
 import { AgentCardView } from "./agent-card";
 import {
   Composer,
@@ -23,7 +32,9 @@ import {
   composerSlashContext,
   composerSlashMatches,
   opensSlashMenu,
+  slashFieldAria,
   slashKeyResult,
+  slashRowKey,
 } from "./composer";
 import { MessageList } from "./message-list";
 import { botTurnRunning, CompactPendingNote, privateBotChatParts } from "./private-bot-chat-view";
@@ -63,6 +74,18 @@ vi.mock("@/components/ui/button", async (importOriginal) => {
       const testId = (props as Recorded)["data-testid"];
       if (typeof testId === "string") h.controls.set(testId, props as Recorded);
       return createElement(actual.Button, props);
+    },
+  };
+});
+vi.mock("@/components/ui/switch", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/ui/switch")>();
+  const { createElement } = await import("react");
+  return {
+    ...actual,
+    Switch: (props: Parameters<typeof actual.Switch>[0]) => {
+      const testId = (props as Recorded)["data-testid"];
+      if (typeof testId === "string") h.controls.set(testId, props as Recorded);
+      return createElement(actual.Switch, props);
     },
   };
 });
@@ -479,6 +502,19 @@ describe("`/` in an agent chat and a bot DM lists Commands (with /compact) and t
     expect(api.post).not.toHaveBeenCalled();
   });
 
+  it("the field's aria-activedescendant names the active skill row as the menu ids it", () => {
+    const matches = composerSlashMatches("/", TEAM_BOT);
+    const html = renderToStaticMarkup(
+      <SlashCommandMenu id="slash-menu" matches={matches} active={1} onPick={() => {}} onHover={() => {}} />,
+    );
+    for (const m of matches) {
+      const aria = slashFieldAria(slashRowKey(m));
+      expect(html).toContain(`id="${aria["aria-activedescendant"]}"`);
+    }
+    expect(slashRowKey(matches[1])).toBe("skill-brand-voice");
+    expect(slashRowKey(matches[0])).toBe("compact");
+  });
+
   it("the 07.26 keys are unchanged without a context, and the composer passes none without commands", () => {
     expect(slashKeyResult({ key: "Enter", draft: "/", active: 0 })).toEqual({
       handled: true,
@@ -684,5 +720,148 @@ describe("the Work Zone composer is unchanged (D-58)", () => {
       <Composer placeholder="Message #general" candidates={[]} onSend={() => {}} />,
     );
     expect(html).not.toContain("slash-menu");
+  });
+});
+
+// ---------------------------------------------------------------- Task 3: the AI chat Skills switch and `/` (§ 10, § 11.1)
+
+const skillsState = (over: Partial<AiToolState> = {}): AiToolState => ({
+  key: "skills",
+  label: "Skills",
+  enabled: false,
+  available: true,
+  reason: null,
+  skillsCount: 3,
+  shared: false,
+  ...over,
+});
+
+function toolsList(
+  skills: { state: AiToolState | null; shared: boolean } | undefined,
+  value: AiChatTools = { web: false },
+  onChange: (t: AiChatTools) => void = () => {},
+) {
+  return renderToStaticMarkup(
+    <ToolsList
+      value={value}
+      onChange={onChange}
+      webReason={null}
+      model={null}
+      {...(skills ? { skills } : {})}
+    />,
+  );
+}
+
+/** One row's markup: its label element. */
+const rowOf = (html: string, key: string) => {
+  const start = html.indexOf(`data-testid="ai-tool-${key}"`);
+  return start < 0 ? "" : html.slice(start, html.indexOf("</label>", start));
+};
+
+describe("the Skills row is a working switch, off by default, with the shared-chat sentence; its icon is Puzzle (U-30)", () => {
+  it("a private chat: enabled, unchecked by default, 'Use your skills (3)'; toggling turns skills on", () => {
+    const onChange = vi.fn();
+    const html = toolsList({ state: skillsState(), shared: false }, { web: true }, onChange);
+    const row = rowOf(html, "skills");
+    expect(row).toContain('data-available="true"');
+    expect(textOf(row)).toContain("Use your skills (3)");
+    const sw = control("ai-tool-skills-switch");
+    expect(sw.checked).toBe(false);
+    expect(sw.disabled).toBe(false);
+    (sw.onCheckedChange as (on: boolean) => void)(true);
+    expect(onChange).toHaveBeenCalledWith({ web: true, skills: true });
+    toolsList({ state: skillsState(), shared: false }, { web: false, skills: true });
+    expect(control("ai-tool-skills-switch").checked).toBe(true);
+  });
+
+  it("a shared chat says only company and required skills apply; with none the switch is disabled", () => {
+    const shared = toolsList({ state: skillsState({ shared: true }), shared: true });
+    expect(shared).toContain('data-testid="ai-tool-skills-shared"');
+    expect(textOf(rowOf(shared, "skills"))).toContain(
+      "Only company skills and skills required for everyone here",
+    );
+    expect(control("ai-tool-skills-switch").disabled).toBe(false);
+    const none = toolsList({ state: skillsState({ shared: true, skillsCount: 0 }), shared: true });
+    expect(textOf(rowOf(none, "skills"))).toContain("No skill applies to everyone here");
+    expect(control("ai-tool-skills-switch").disabled).toBe(true);
+  });
+
+  it("module off or denied: the existing amber reasons, the switch disabled", () => {
+    const off = toolsList({
+      state: skillsState({ available: false, reason: "disabled_by_org" }),
+      shared: false,
+    });
+    expect(textOf(rowOf(off, "skills"))).toContain("Turned off by your admin");
+    expect(rowOf(off, "skills")).toContain("text-amber-700");
+    expect(control("ai-tool-skills-switch").disabled).toBe(true);
+    const denied = toolsList({ state: skillsState({ available: false, reason: "denied" }), shared: false });
+    expect(textOf(rowOf(denied, "skills"))).toContain("Not allowed for your role");
+  });
+
+  it("the row's icon is Puzzle, never the wand", () => {
+    const row = rowOf(toolsList({ state: skillsState(), shared: false }), "skills");
+    expect(row).toContain("lucide-puzzle");
+    expect(row).not.toMatch(/lucide-wand/);
+    const src = readFileSync(join(__dirname, "../ai-chat/tools-menu.tsx"), "utf8");
+    expect(src).not.toContain("Wand2");
+  });
+
+  it("without the prop (an older caller) Skills stays Not available yet; Web, Company knowledge and MCP are unchanged", () => {
+    const before = toolsList(undefined);
+    expect(textOf(rowOf(before, "skills"))).toContain("Not available yet");
+    const after = toolsList({ state: skillsState(), shared: false });
+    for (const key of ["web", "companyKnowledge", "mcp"]) expect(rowOf(after, key)).toBe(rowOf(before, key));
+  });
+
+  it("the chat's state feeds the menu and the settings sheet alike (the sheet passes the same prop)", () => {
+    const chat = { shared: true, tools: [skillsState({ shared: true })] } as unknown as AiChatDetail;
+    expect(chatSkillsTool(chat)).toEqual({ state: skillsState({ shared: true }), shared: true });
+    expect(chatSkillsTool(null)).toEqual({ state: null, shared: false });
+    const sheet = readFileSync(join(__dirname, "../ai-chat/chat-settings-sheet.tsx"), "utf8");
+    expect(sheet).toContain("skills={chatSkillsTool(chat)}");
+    expect(sheet).toContain("skills: chat.settings.tools.skills === true");
+  });
+});
+
+describe("AiComposer's `/` shows the Skills group only when on", () => {
+  const skills = toSlashSkills({ skills: SKILLS });
+  const CHAT = id(50);
+
+  it("Skills on: '/' lists the chat's skills, no Commands and no /compact; choosing inserts '/name '", () => {
+    const ctx = aiSlashContext({ chatId: CHAT, skillsOn: true, skills });
+    const menu = aiSlashMenu("/", ctx);
+    expect(menu.matches.map((m) => m.name)).toEqual(["/brand-voice", "/supplier-emails"]);
+    expect(menu.hint).toBe(false);
+    expect(aiSlashMenu("/compact", ctx).matches).toEqual([]);
+    expect(slashKeyResult({ key: "Enter", draft: "/sup", active: 0, ctx })).toEqual({
+      handled: true,
+      insert: "/supplier-emails ",
+    });
+  });
+
+  it("Skills off with skills: only the hint 'Turn on Skills in Tools to use them here.'", () => {
+    const menu = aiSlashMenu("/", aiSlashContext({ chatId: CHAT, skillsOn: false, skills }));
+    expect(menu).toEqual({ matches: [], hint: true });
+    const html = renderToStaticMarkup(
+      <SlashCommandMenu
+        id="slash-menu"
+        matches={menu.matches}
+        active={0}
+        onPick={() => {}}
+        onHover={() => {}}
+        skillsOffHint={menu.hint}
+      />,
+    );
+    expect(html).toContain('data-testid="slash-skills-off"');
+    expect(textOf(html)).toContain("Turn on Skills in Tools to use them here.");
+    expect(html).not.toContain('data-testid="slash-option"');
+  });
+
+  it("a new chat without an id shows no Skills group (and asks nothing)", () => {
+    expect(aiSlashMenu("/", aiSlashContext({ chatId: null, skillsOn: true, skills }))).toEqual({
+      matches: [],
+      hint: false,
+    });
+    expect(aiSlashMenu("/", aiSlashContext({ chatId: null, skillsOn: false, skills })).hint).toBe(false);
   });
 });

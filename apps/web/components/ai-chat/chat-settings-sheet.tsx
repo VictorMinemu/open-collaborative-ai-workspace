@@ -14,7 +14,7 @@ import { useSheetSurface } from "@/components/work-zone/control-surface";
 import { updateAiChat, useAiModels } from "@/lib/ai-chat-queries";
 import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { ToolsList, useWebReason } from "./tools-menu";
+import { chatSkillsTool, ToolsList, useWebReason } from "./tools-menu";
 
 /**
  * Chat settings (05-11, AICHAT-05): instructions for this chat only, whether the member's personal instructions also
@@ -31,7 +31,8 @@ interface Draft {
 const draftOf = (chat: AiChatDetail): Draft => ({
   instructions: chat.settings.instructions,
   usePersonalInstructions: chat.settings.usePersonalInstructions,
-  tools: { web: chat.settings.tools.web },
+  // 07.27 (D-61): Skills explicit, so turning it off here is sent as off (the API keeps an unnamed Skills as it was).
+  tools: { web: chat.settings.tools.web, skills: chat.settings.tools.skills === true },
 });
 
 export function ChatSettingsSheet({
@@ -157,6 +158,7 @@ export function ChatSettingsSheet({
                 onChange={(tools) => setDraft({ ...draft, tools })}
                 webReason={webReason}
                 model={model}
+                skills={chatSkillsTool(chat)}
               />
             </div>
           </section>

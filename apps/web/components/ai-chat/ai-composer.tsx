@@ -27,8 +27,17 @@ import {
   type QueueItem,
   useAttachmentQueue,
 } from "@/components/chat/attachments/attachment-tray";
-import { type MentionCandidate, rankMention } from "@/components/chat/composer";
+import {
+  type MentionCandidate,
+  opensSlashMenu,
+  rankMention,
+  type SlashKeyResult,
+  slashFieldAria,
+  slashKeyResult,
+  slashRowKey,
+} from "@/components/chat/composer";
 import { BotBadge, PrincipalAvatar } from "@/components/chat/principal-avatar";
+import { SlashCommandMenu } from "@/components/chat/slash-command-menu";
 import { DictationBar, DictationButton } from "@/components/dictation/dictation-controls";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -36,6 +45,15 @@ import { useAiChatModel } from "@/lib/ai-chat-model-store";
 import { limitNoticeText } from "@/lib/ai-format";
 import { orgAnswersLeft, reachedLimit, refreshAiUsageToday, useAiUsageToday } from "@/lib/ai-usage-queries";
 import { useAttachmentsConfig } from "@/lib/attachment-queries";
+import { toSlashSkills, useConversationSkills } from "@/lib/skill-chat-queries";
+import {
+  type SlashContext,
+  type SlashMatch,
+  type SlashSkillOption,
+  slashAction,
+  slashCommands,
+  slashSkillsOffHint,
+} from "@/lib/slash-commands";
 import type { UploadTarget } from "@/lib/upload";
 import { useDictation } from "@/lib/use-dictation";
 import { cn } from "@/lib/utils";
@@ -81,6 +99,27 @@ export interface AiComposerApi {
   addFiles(files: File[]): void;
   /** Puts `text` in the composer (a New chat starter, 05-14) and focuses it with the caret at the end. */
   fill(text: string): void;
+}
+
+/**
+ * The AI chat's `/` context (07.27 D-31, UI-SPEC § 11.1): no commands (no `/compact` in AI chats), the chat's skills
+ * only while its Skills tool is on, and nothing before the chat exists (a new chat has no id to ask with).
+ */
+export function aiSlashContext({
+  chatId,
+  skillsOn,
+  skills,
+}: {
+  chatId: string | null;
+  skillsOn: boolean;
+  skills: readonly SlashSkillOption[];
+}): SlashContext {
+  return { personalOwner: false, aiChat: true, skillsOn, ...(chatId ? { skills } : {}) };
+}
+
+/** The `/` menu for the draft: the Skills rows, or the "Turn on Skills" hint when Skills is off and skills exist. */
+export function aiSlashMenu(draft: string, ctx: SlashContext): { matches: SlashMatch[]; hint: boolean } {
+  return { matches: slashCommands(draft, ctx), hint: slashSkillsOffHint(draft, ctx) };
 }
 
 /** `@` and what follows it right before the caret (the Phase 4 composer's rule). */
@@ -182,9 +221,13 @@ export function AiComposer({
   const [text, setText] = useState("");
   const [tools, setTools] = useState<AiChatTools>(initialTools);
   // The chat's setting changed elsewhere (chat settings, another tab): follow it.
+  // Skills (07.27 D-61) follows too, and stays absent for a chat that never named it (its sends are as before).
   useEffect(() => {
-    setTools({ web: initialTools.web });
-  }, [initialTools.web]);
+    setTools({
+      web: initialTools.web,
+      ...(initialTools.skills === undefined ? {} : { skills: initialTools.skills }),
+    });
+  }, [initialTools.web, initialTools.skills]);
   const webReason = useWebReason(chat, model);
   const webActive = tools.web && webReason === null;
   const [sending, setSending] = useState(false);
@@ -214,6 +257,27 @@ export function AiComposer({
   }, [multiplayer, query, mentionCandidates]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset the highlighted option when the query text changes
   useEffect(() => setActive(0), [query?.q]);
+
+  // The `/` menu (07.27 D-31, § 11.1): the chat's skills, asked once the first time a slash word is typed in this chat.
+  const chatId = chat?.id ?? null;
+  const [skillsFor, setSkillsFor] = useState<string | null>(null);
+  const chatSkills = useConversationSkills(chatId, { enabled: skillsFor === chatId });
+  useEffect(() => {
+    if (chatId && opensSlashMenu(text)) setSkillsFor(chatId);
+  }, [chatId, text]);
+  const slashCtx = useMemo(
+    () => aiSlashContext({ chatId, skillsOn: tools.skills === true, skills: toSlashSkills(chatSkills.data) }),
+    [chatId, tools.skills, chatSkills.data],
+  );
+  const slashMenu = useMemo(() => aiSlashMenu(text, slashCtx), [text, slashCtx]);
+  const [slash, setSlash] = useState<{ draft: string; active: number; dismissed: boolean }>({
+    draft: "",
+    active: 0,
+    dismissed: false,
+  });
+  const slashActive = slash.draft === text && slash.active < slashMenu.matches.length ? slash.active : 0;
+  const slashDismissed = slash.draft === text && slash.dismissed;
+  const slashOpen = (slashMenu.matches.length > 0 || slashMenu.hint) && !slashDismissed;
 
   function detect(value: string, caret: number) {
     if (!multiplayer) return;
@@ -368,7 +432,45 @@ export function AiComposer({
     ref.current?.focus({ preventScroll: true });
   }
 
+  /** A skill row fills the draft with `/name ` and keeps the caret after it (U-21); nothing is sent. */
+  function runSlash(result: SlashKeyResult) {
+    if (!result.handled) return;
+    if ("active" in result) setSlash({ draft: text, active: result.active, dismissed: false });
+    else if ("dismiss" in result) setSlash({ draft: text, active: 0, dismissed: true });
+    else if ("insert" in result) {
+      setText(result.insert);
+      caretTo(result.insert.length);
+      setQuery(null);
+    }
+  }
+
+  function pickSlash(index: number) {
+    const match = slashMenu.matches[index];
+    const action = match ? slashAction(match) : null;
+    if (action?.kind === "insert") runSlash({ handled: true, insert: action.text });
+  }
+
   function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (slashOpen && !e.nativeEvent.isComposing) {
+      const result = slashKeyResult({
+        key: e.key,
+        draft: text,
+        active: slashActive,
+        dismissed: slashDismissed,
+        ctx: slashCtx,
+      });
+      if (result.handled) {
+        e.preventDefault();
+        runSlash(result);
+        return;
+      }
+      // The hint alone is not an option: only Escape closes it, keeping the draft.
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setSlash({ draft: text, active: 0, dismissed: true });
+        return;
+      }
+    }
     if (query && suggestions.length > 0 && !e.nativeEvent.isComposing) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
@@ -437,7 +539,16 @@ export function AiComposer({
         </div>
       ) : null}
       <div className="relative rounded-[22px] border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04),0_8px_24px_-12px_rgb(0_0_0/0.12)] transition-[border-color,box-shadow] focus-within:border-ring/50 dark:shadow-none">
-        {query && suggestions.length > 0 ? (
+        {slashOpen ? (
+          <SlashCommandMenu
+            id="slash-menu"
+            matches={slashMenu.matches}
+            active={slashActive}
+            onHover={(i) => setSlash({ draft: text, active: i, dismissed: false })}
+            onPick={pickSlash}
+            skillsOffHint={slashMenu.hint}
+          />
+        ) : query && suggestions.length > 0 ? (
           <MentionSuggestions suggestions={suggestions} active={active} onHover={setActive} onPick={pick} />
         ) : null}
 
@@ -462,7 +573,17 @@ export function AiComposer({
             if (e.target.value) onTyping?.();
           }}
           onSelect={(e) => detect(e.currentTarget.value, e.currentTarget.selectionStart ?? 0)}
-          onBlur={() => setTimeout(() => setQuery(null), 120)}
+          onBlur={(e) => {
+            const field = e.currentTarget;
+            setTimeout(() => {
+              setQuery(null);
+              // Blur closes the `/` menu like the mention list; typing opens it again.
+              setSlash({ draft: field.value, active: 0, dismissed: true });
+            }, 120);
+          }}
+          {...slashFieldAria(
+            slashOpen && slashMenu.matches.length > 0 ? slashRowKey(slashMenu.matches[slashActive]) : null,
+          )}
           onKeyDown={onKeyDown}
           onPaste={onPaste}
           placeholder={noModel ? "No model is available to you yet" : "Ask anything"}

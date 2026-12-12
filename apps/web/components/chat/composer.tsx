@@ -119,6 +119,15 @@ export interface ComposerCommands {
   onCompact?: () => void;
 }
 
+/**
+ * The active row's key as `SlashCommandMenu` ids it (`slash-menu-{key}`): the command, or `skill-{name}` for a skill
+ * row, so the field's `aria-activedescendant` names a row that exists.
+ */
+export function slashRowKey(match: SlashMatch | undefined): string {
+  if (!match) return "";
+  return match.command === "skill" ? `skill-${match.skill?.name ?? match.name.slice(1)}` : match.command;
+}
+
 /** The `slashCommands` context of a composer's commands. */
 export function composerSlashContext(commands: ComposerCommands): SlashContext {
   return {
@@ -705,7 +714,7 @@ export function Composer({
             placeholder={placeholder}
             aria-label={placeholder}
             // The mention pattern (UI-SPEC § 3): the field keeps the focus and names the open menu and its active row.
-            {...slashFieldAria(slashOpen ? (slashMatches[slashActive]?.command ?? "") : null)}
+            {...slashFieldAria(slashOpen ? slashRowKey(slashMatches[slashActive]) : null)}
             onChange={(e) => {
               setValue(e.target.value);
               detect(e.target.value, e.target.selectionStart ?? e.target.value.length);
