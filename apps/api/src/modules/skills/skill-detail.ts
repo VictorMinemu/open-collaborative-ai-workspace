@@ -3,6 +3,7 @@ import {
   isSkillPath,
   parseSkillFrontmatter,
   SKILL_VERSION_LABELS,
+  type SkillAccessView,
   type SkillDetailView,
   type SkillDiffView,
   type SkillFactsView,
@@ -11,6 +12,7 @@ import {
   type SkillFileTreeView,
   type SkillPageTab,
   SkillSourceView,
+  type SkillUsageView,
   type SkillVersionLabel,
   type SkillVersionRef,
   type SkillVersionView,
@@ -19,9 +21,17 @@ import {
 } from "@ocw/contracts";
 import type { Tx } from "@ocw/db";
 import { sql } from "drizzle-orm";
-import { HttpError } from "../../lib/errors";
+import type { FastifyRequest } from "fastify";
+import type { Core } from "../../core";
+import { forbidden, HttpError } from "../../lib/errors";
 import { contentDisposition, GET_TTL_SECONDS, type ObjectStorage } from "../artifact";
-import { orgResource, type PermissionService, type ResourceFacts, unitResource } from "../organization";
+import {
+  orgResource,
+  type PermissionService,
+  type ResourceFacts,
+  unitResource,
+  workProjectResource,
+} from "../organization";
 import { textPage } from "./files";
 import {
   builtinTitle,
@@ -35,6 +45,9 @@ import {
   viewerStateOf,
 } from "./lists";
 import type { SystemSkills } from "./loader";
+import { listSkillRules } from "./rules";
+import { listSkillGrants } from "./share";
+import { skillUsage30d } from "./uses";
 
 /**
  * Phase 07.27-11 (D-06, D-16, D-37, D-62; UI-SPEC R4, § 2.1 … § 2.6, § 2.10a): one skill's page. Every function starts
@@ -364,9 +377,14 @@ export async function skillDetail(
   const owner = base.access === "owner";
   let othersInstall = false;
   if (personal && owner) {
+    // What `DELETE /skills/:id` refuses with `skill_shared_with_others` (lifecycle.ts `skillHeldByOthers`): a share,
+    // or an install by anyone but the owner.
     const others = await tx.execute(sql`
+      select 1 from app.skill_shares where skill_id = ${base.id}::uuid
+      union all
       select 1 from app.skill_installs
-       where skill_id = ${base.id}::uuid and not (subject = 'user' and subject_id = ${p.viewerId}::uuid) limit 1`);
+       where skill_id = ${base.id}::uuid and not (subject = 'user' and subject_id = ${p.viewerId}::uuid)
+      limit 1`);
     othersInstall = others.rows.length > 0;
   }
   const acts: SkillDetailView["acts"] = {
@@ -725,5 +743,278 @@ export function builtinSkillDetail(system: SystemSkills, name: string): BuiltinS
     description: listed.description,
     body: parsed.ok ? parsed.body : read.text,
     files: [...read.files],
+  };
+}
+
+// ---------------------------------------------------------------- usage and access (07.27-27)
+
+/**
+ * `GET /skills/:id/usage` (D-16, U-26): for any reader (else the one 404), the skill's uses over 30 days per surface
+ * and how many hold it: people who installed it, bots it is installed on, and the active members its required rules
+ * cover (company, unit subtrees through non-project memberships, project members). Counts only: never who, never what
+ * was said, no id of a person, bot or unit.
+ */
+export async function skillUsageView(
+  tx: Tx,
+  p: { viewerId: string; skillId: string },
+): Promise<SkillUsageView> {
+  const base = await readableSkill(tx, p.viewerId, p.skillId);
+  const usage = await skillUsage30d(tx, base.id);
+  const res = await tx.execute(sql`
+    select
+      (select count(*)::int from app.skill_installs i
+        where i.skill_id = ${base.id}::uuid and i.subject = 'user'
+          and exists (select 1 from app.org_members om
+                       where om.user_id = i.subject_id and om.deactivated_at is null)) as installed_by,
+      (select count(*)::int from app.skill_installs i
+        where i.skill_id = ${base.id}::uuid and i.subject = 'agent') as installed_on_bots,
+      (select count(distinct om.user_id)::int from app.org_members om
+        where om.deactivated_at is null and exists (
+          select 1 from app.skill_installs i
+           where i.skill_id = ${base.id}::uuid and i.mandatory and (
+             i.subject = 'org'
+             or (i.subject = 'unit' and exists (
+                   select 1 from app.unit_memberships um
+                     join app.org_units ou on ou.id = um.unit_id and ou.kind <> 'project'
+                    where um.user_id = om.user_id and i.subject_id = any (ou.path)))
+             or (i.subject = 'project'
+                 and coalesce(app.work_project_access(i.subject_id, om.user_id) in ('lead', 'member', 'team'),
+                              false))))) as required_for`);
+  const row = res.rows[0] as
+    | { installed_by: number; installed_on_bots: number; required_for: number }
+    | undefined;
+  return {
+    days: 30,
+    uses: {
+      bot: usage.bySurface.bot,
+      work_zone: usage.bySurface.work_zone,
+      ai_chat: usage.bySurface.ai_chat,
+    },
+    installedBy: row?.installed_by ?? 0,
+    installedOnBots: row?.installed_on_bots ?? 0,
+    requiredFor: row?.required_for ?? 0,
+  };
+}
+
+type UnitDb = {
+  id: string;
+  name: string;
+  kind: "department" | "team" | "project";
+  path: string[];
+  created_by: string | null;
+  viewer_is_member: boolean;
+  access: string | null;
+};
+
+/** The project-access pairs the reviewer counts need beyond this many (projects × members) are not computed. */
+const MAX_PROJECT_ACCESS_PAIRS = 100_000;
+const ACCESS_TARGETS_MAX = 500;
+const unitNameOf = (name: string) => clip(name.trim() || "Team", 80);
+
+interface ReviewerCount {
+  reviewers: number;
+  selfOnly: boolean;
+}
+
+/**
+ * Who may review a publish or a promote on a target, as `review.ts` `reviewDeciders` decides it (`skill.publish` on
+ * the target, or `skill.manage`), for many targets at once: the members' facts and the rules load once
+ * (`usersDecider`), then each target is decided in memory. A project target needs each member's
+ * `app.work_project_access`, read in one query for every project asked (skipped past `MAX_PROJECT_ACCESS_PAIRS`).
+ */
+async function reviewerCounter(
+  tx: Tx,
+  perms: PermissionService,
+  viewerId: string,
+  projectIds: readonly string[],
+) {
+  const members = (
+    (
+      await tx.execute(sql`
+        select user_id from app.org_members where deactivated_at is null order by user_id`)
+    ).rows as { user_id: string }[]
+  ).map((r) => r.user_id);
+  const decider = await perms.usersDecider(tx, members);
+  const managers = decider.allowed(members, "skill.manage", () => orgResource());
+  const access = new Map<string, string>();
+  const projects = [...new Set(projectIds)];
+  const projectsKnown = projects.length * members.length <= MAX_PROJECT_ACCESS_PAIRS;
+  if (projects.length > 0 && projectsKnown) {
+    const res = await tx.execute(sql`
+      select x.unit_id, x.user_id, x.access from (
+        select ou.id as unit_id, om.user_id, app.work_project_access(ou.id, om.user_id) as access
+          from app.org_units ou
+         cross join app.org_members om
+         where ou.id = any (${`{${projects.join(",")}}`}::uuid[]) and om.deactivated_at is null) x
+       where x.access is not null`);
+    for (const r of res.rows as { unit_id: string; user_id: string; access: string }[]) {
+      access.set(`${r.unit_id}:${r.user_id}`, r.access);
+    }
+  }
+  const count = (resourceFor: (userId: string) => ResourceFacts): ReviewerCount => {
+    const deciders = new Set([...decider.allowed(members, "skill.publish", resourceFor), ...managers]);
+    return { reviewers: deciders.size, selfOnly: deciders.size === 1 && deciders.has(viewerId) };
+  };
+  return {
+    org: () => count(() => orgResource()),
+    unit: (u: Pick<UnitDb, "id" | "path" | "kind" | "created_by">): ReviewerCount | null => {
+      if (u.kind !== "project") {
+        return count((userId) =>
+          unitResource({ id: u.id, path: u.path, kind: u.kind, createdBy: u.created_by }, userId),
+        );
+      }
+      if (!projectsKnown) return null;
+      return count((userId) =>
+        workProjectResource(
+          {
+            id: u.id,
+            path: u.path,
+            access: access.get(`${u.id}:${userId}`) ?? null,
+            createdBy: u.created_by,
+          },
+          userId,
+        ),
+      );
+    },
+  };
+}
+
+/**
+ * `GET /skills/:id/access` (D-05, D-18, D-19, D-26; UI-SPEC § 2.10): the maintainers' tab. A reader who does not
+ * maintain the skill gets 403 `skill_not_maintainer`; anyone who does not read it the one 404. Answers the scope and
+ * when it was published (the approved publish review), the grants of a personal skill (`listSkillGrants`), the rules of
+ * a team, company or project skill (`listSkillRules`, with `canChange` from the resolver), where the viewer may publish
+ * (a personal skill: units, projects and the company where she holds `skill.publish`, each with who may review there)
+ * or require it (a scoped skill: where she holds `skill.enforce`, each with whether everyone it covers reads the skill,
+ * the rules' own audience check), and who may review a promote in the skill's own scope.
+ */
+export async function skillAccessView(
+  tx: Tx,
+  deps: { core: Core; perms: PermissionService },
+  req: FastifyRequest,
+  p: { viewerId: string; skillId: string },
+): Promise<SkillAccessView> {
+  const { perms } = deps;
+  const base = await readableSkill(tx, p.viewerId, p.skillId);
+  if (!(await maintains(tx, perms, p.viewerId, base))) {
+    throw forbidden("Only the people who maintain this skill can do that", "skill_not_maintainer");
+  }
+  const personal = base.scope === "personal";
+  const grants = await listSkillGrants(deps, tx, { skillId: base.id, actorUserId: p.viewerId });
+  const rules = personal
+    ? []
+    : await listSkillRules(deps, req, tx, { skillId: base.id, actorUserId: p.viewerId });
+
+  let published: SkillAccessView["published"] = null;
+  if (!personal) {
+    const res = await tx.execute(sql`
+      select r.decided_at, r.requested_by, m.display_name
+        from app.skill_reviews r
+        left join app.org_members m on m.organization_id = r.organization_id and m.user_id = r.requested_by
+       where r.skill_id = ${base.id}::uuid and r.kind = 'publish' and r.status = 'approved'
+         and r.decided_at is not null
+       order by r.decided_at desc
+       limit 1`);
+    const row = res.rows[0] as
+      | { decided_at: unknown; requested_by: string; display_name: string | null }
+      | undefined;
+    if (row)
+      published = {
+        at: iso(row.decided_at),
+        by: { id: row.requested_by, name: personName(row.display_name) },
+      };
+  }
+
+  const units = (
+    await tx.execute(sql`
+      select ou.id, ou.name, ou.kind, ou.path, ou.created_by,
+             exists (select 1 from app.unit_memberships um
+                      where um.unit_id = ou.id and um.user_id = ${p.viewerId}::uuid) as viewer_is_member,
+             case when ou.kind = 'project' then app.work_project_access(ou.id, ${p.viewerId}::uuid) end as access
+        from app.org_units ou
+       order by cardinality(ou.path), lower(ou.name), ou.id`)
+  ).rows as UnitDb[];
+
+  const publishTargets: SkillAccessView["publishTargets"] = { org: false, units: [] };
+  const enforceTargets: SkillAccessView["enforceTargets"] = { org: false, units: [] };
+  let publishable: UnitDb[] = [];
+  if (personal) {
+    publishTargets.org = await perms.can(req, tx, "skill.publish", orgResource());
+    publishable = (
+      await perms.filter(req, tx, units, "skill.publish", (u) =>
+        u.kind === "project"
+          ? workProjectResource(
+              { id: u.id, path: u.path, access: u.access, createdBy: u.created_by },
+              p.viewerId,
+            )
+          : unitResource(
+              {
+                id: u.id,
+                path: u.path,
+                kind: u.kind,
+                createdBy: u.created_by,
+                viewerIsMember: u.viewer_is_member,
+              },
+              p.viewerId,
+            ),
+      )
+    ).slice(0, ACCESS_TARGETS_MAX);
+  } else {
+    enforceTargets.org = await perms.can(req, tx, "skill.enforce", orgResource());
+    const enforceable = await perms.filter(req, tx, units, "skill.enforce", (u) =>
+      unitResource({ id: u.id, path: u.path, kind: u.kind, createdBy: u.created_by }),
+    );
+    // Whether everyone a rule there covers reads the skill (rules.ts `audienceCovers`).
+    const readable = (u: UnitDb) =>
+      base.scope === "org" ||
+      (base.scope === "unit" &&
+        u.kind !== "project" &&
+        base.scopeUnitId !== null &&
+        u.path.includes(base.scopeUnitId)) ||
+      (base.scope === "project" && u.kind === "project" && u.id === base.scopeUnitId);
+    enforceTargets.units = enforceable
+      .slice(0, ACCESS_TARGETS_MAX)
+      .map((u) => ({ id: u.id, name: unitNameOf(u.name), kind: u.kind, readable: readable(u) }));
+  }
+
+  const scopeUnit = base.scopeUnitId ? units.find((u) => u.id === base.scopeUnitId) : undefined;
+  const projectIds = [
+    ...publishable.filter((u) => u.kind === "project").map((u) => u.id),
+    ...(scopeUnit?.kind === "project" ? [scopeUnit.id] : []),
+  ];
+  const counter =
+    publishable.length > 0 || publishTargets.org || !personal
+      ? await reviewerCounter(tx, perms, p.viewerId, projectIds)
+      : null;
+  publishTargets.units = publishable.map((u) => {
+    const r = counter?.unit(u);
+    return {
+      id: u.id,
+      name: unitNameOf(u.name),
+      kind: u.kind,
+      readable: true,
+      ...(r ? { reviewers: r.reviewers, selfOnly: r.selfOnly } : {}),
+    };
+  });
+  if (publishTargets.org && counter) {
+    const r = counter.org();
+    publishTargets.orgReviewers = r.reviewers;
+    publishTargets.orgSelfOnly = r.selfOnly;
+  }
+
+  let own: ReviewerCount | null = null;
+  if (!personal && counter) {
+    if (base.scope === "org") own = counter.org();
+    else if (scopeUnit) own = counter.unit(scopeUnit);
+  }
+  return {
+    scope: scopeOf(base),
+    published,
+    grants,
+    rules,
+    publishTargets,
+    enforceTargets,
+    reviewers: own?.reviewers ?? 0,
+    ...(own ? { reviewersSelfOnly: own.selfOnly } : {}),
   };
 }
