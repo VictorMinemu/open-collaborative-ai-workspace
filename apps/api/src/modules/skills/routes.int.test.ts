@@ -916,4 +916,80 @@ describe("install, channel, pin and uninstall (D-04, D-17, D-19; T-0727-11-T)", 
       );
     }
   });
+
+  it("a reader pins only a released version of a shared skill: the stable, the candidate or one a review approved; an unreleased, rejected or pending version answers skill_not_found and changes nothing, while a maintainer pins any of its versions (security review)", async () => {
+    const company = canary.company;
+    const sha = (t: string) => createHash("sha256").update(t).digest("hex");
+    const version = async (seq: number) =>
+      (
+        await s.su.query(
+          `insert into app.skill_versions
+             (organization_id, skill_id, seq, semver, changelog, manifest_sha256, frontmatter, author_user_id, origin,
+              outside_content, scan, file_count, bytes)
+           values ($1, $2, $3, $4, 'Pin test version.', $5, '{}'::jsonb, $6, 'editor', false, '[]'::jsonb, 0, 0)
+           returning id`,
+          [s.orgA, company.skillId, seq, `9.${seq}.0`, sha(`pin-${seq}-${randomUUID()}`), s.anaId],
+        )
+      ).rows[0].id as string;
+    const review = (versionId: string, status: string) =>
+      s.su.query(
+        `insert into app.skill_reviews
+           (organization_id, skill_id, version_id, kind, target_scope, manifest_sha256, status, requested_by, expires_at)
+         select $1, $2, $3, 'promote', 'org', v.manifest_sha256, $4, $5, now() + interval '1 day'
+           from app.skill_versions v where v.id = $3`,
+        [s.orgA, company.skillId, versionId, status, s.anaId],
+      );
+    const finInstall = async () =>
+      (
+        await s.su.query(
+          "select channel, pinned_version_id from app.skill_installs where skill_id = $1 and subject = 'user' and subject_id = $2",
+          [company.skillId, finId],
+        )
+      ).rows as Json[];
+
+    const unreleased = await version(50);
+    const rejected = await version(51);
+    const pending = await version(52);
+    const approved = await version(53);
+    const candidate = await version(54);
+    await review(rejected, "rejected");
+    await review(pending, "pending");
+    await review(approved, "approved");
+    await s.su.query("update app.skills set candidate_version_id = $1 where id = $2", [
+      candidate,
+      company.skillId,
+    ]);
+    try {
+      // Fin reads the company skill but does not maintain it.
+      for (const v of [unreleased, rejected, pending]) {
+        await fails(install(fin, company.skillId, { pinnedVersionId: v }), 404, "skill_not_found");
+      }
+      expect(await finInstall()).toEqual([]);
+      await ok(install(fin, company.skillId));
+      for (const v of [unreleased, rejected, pending]) {
+        await fails(
+          patch(fin, company.skillId, { channel: "stable", pinnedVersionId: v }),
+          404,
+          "skill_not_found",
+        );
+      }
+      expect(await finInstall()).toEqual([{ channel: "stable", pinned_version_id: null }]);
+      for (const v of [company.versionId, approved, candidate]) {
+        await ok(patch(fin, company.skillId, { channel: "stable", pinnedVersionId: v }));
+        expect(await finInstall()).toEqual([{ channel: "stable", pinned_version_id: v }]);
+      }
+      // Ana maintains it (she published it): any of its versions.
+      await ok(install(s.ana, company.skillId, { pinnedVersionId: unreleased }));
+    } finally {
+      await s.su.query("delete from app.skill_installs where skill_id = $1 and subject = 'user'", [
+        company.skillId,
+      ]);
+      await s.su.query("update app.skills set candidate_version_id = null where id = $1", [company.skillId]);
+      await s.su.query("delete from app.skill_reviews where skill_id = $1 and version_id = any($2::uuid[])", [
+        company.skillId,
+        [rejected, pending, approved],
+      ]);
+      await s.su.query("delete from app.skill_versions where skill_id = $1 and seq >= 50", [company.skillId]);
+    }
+  });
 });

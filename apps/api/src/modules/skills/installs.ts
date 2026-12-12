@@ -71,10 +71,29 @@ async function readableSkill(tx: Tx, t: InstallTarget): Promise<{ state: string 
   return row;
 }
 
-async function assertVersionOf(tx: Tx, skillId: string, versionId: string): Promise<void> {
-  const res = await tx.execute(
-    sql`select 1 from app.skill_versions where id = ${versionId}::uuid and skill_id = ${skillId}::uuid`,
-  );
+/**
+ * A pin names one of the skill's released versions (D-04, D-27): any version of a personal skill (each became stable
+ * when saved), else the current stable, the current candidate unless a review rejected it, or a version a review
+ * approved. Only a maintainer (`app.skill_maintainer`) may pin an unreleased, pending or rejected version, so a reader
+ * never runs text no reviewer let through. Anything else answers the same 404 `skill_not_found` as an unknown version.
+ */
+async function assertPinnableVersion(
+  tx: Tx,
+  p: { skillId: string; versionId: string; actorUserId: string },
+): Promise<void> {
+  const res = await tx.execute(sql`
+    select 1
+      from app.skill_versions v
+      join app.skills s on s.id = v.skill_id
+     where v.id = ${p.versionId}::uuid and v.skill_id = ${p.skillId}::uuid
+       and (
+         s.scope = 'personal'
+         or v.id = s.stable_version_id
+         or (v.id = s.candidate_version_id and not exists (
+               select 1 from app.skill_reviews r where r.version_id = v.id and r.status = 'rejected'))
+         or exists (select 1 from app.skill_reviews r where r.version_id = v.id and r.status = 'approved')
+         or app.skill_maintainer(s.id, ${p.actorUserId}::uuid)
+       )`);
   if (res.rows.length === 0) throw new HttpError(404, "skill_not_found", "Skill version not found");
 }
 
@@ -145,7 +164,8 @@ export async function installSkillFor(
   if (skill.state === "archived") throw new HttpError(409, "skill_archived", "This skill is archived");
   const channel = p.channel ?? "stable";
   const pin = p.pinnedVersionId ?? null;
-  if (pin) await assertVersionOf(tx, p.skillId, pin);
+  if (pin)
+    await assertPinnableVersion(tx, { skillId: p.skillId, versionId: pin, actorUserId: p.actorUserId });
 
   const existing = await existingInstall(tx, p);
   if (existing) return updateInstall(tx, core, p, existing, channel, pin);
@@ -190,7 +210,9 @@ export async function patchSkillInstall(
   if (!existing) throw notFound();
   const channel = p.channel ?? (existing.channel === "candidate" ? "candidate" : "stable");
   const pin = p.pinnedVersionId === undefined ? existing.pinned_version_id : p.pinnedVersionId;
-  if (pin && pin !== existing.pinned_version_id) await assertVersionOf(tx, p.skillId, pin);
+  if (pin && pin !== existing.pinned_version_id) {
+    await assertPinnableVersion(tx, { skillId: p.skillId, versionId: pin, actorUserId: p.actorUserId });
+  }
   return updateInstall(tx, core, p, existing, channel, pin);
 }
 
