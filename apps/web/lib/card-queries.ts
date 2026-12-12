@@ -68,9 +68,15 @@ function patchCachedCard(qc: QueryClient, messageId: string, patch: (card: Agent
 
 /**
  * 07.26 (D-34, UI-SPEC § 2.2 "Live", § 9): the card kinds whose body is a per-viewer view composed by the API (plan 07's
- * card view registry) and read only through `GET /cards/:id`; realtime events carry none of them.
+ * card view registry) and read only through `GET /cards/:id`; realtime events carry none of them. 07.27 (D-11, R11):
+ * the `skill_draft` card's view (its asker's alone) joins them.
  */
-export const PER_VIEWER_CARD_KINDS = ["profile", "connector_offer", "connector_setup"] as const;
+export const PER_VIEWER_CARD_KINDS = [
+  "profile",
+  "connector_offer",
+  "connector_setup",
+  "skill_draft",
+] as const;
 type PerViewerKind = (typeof PER_VIEWER_CARD_KINDS)[number];
 
 /** Each per-viewer kind's view field on `AgentCard`. */
@@ -78,6 +84,7 @@ const VIEW_FIELD = {
   profile: "profile",
   connector_offer: "connectorOffer",
   connector_setup: "connectorSetup",
+  skill_draft: "skillDraft",
 } as const satisfies Record<PerViewerKind, keyof AgentCard>;
 
 const viewFieldOf = (kind: AgentCard["kind"]) =>
