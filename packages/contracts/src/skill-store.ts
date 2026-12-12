@@ -120,7 +120,15 @@ export const SkillRowViewer = z.strictObject({
   channel: SkillChannel,
   pinnedVersion: SkillVersionRef.optional(),
   requiredBy: SkillRequiredBy.optional(),
-  hiddenBy: z.strictObject({ skillId: Id, title: Title, reason: SkillHiddenReason }).optional(),
+  /** The same-name winner (D-20); `unitName` names the unit whose rule requires it (`required_unit`). */
+  hiddenBy: z
+    .strictObject({
+      skillId: Id,
+      title: Title,
+      reason: SkillHiddenReason,
+      unitName: UnitName.optional(),
+    })
+    .optional(),
   maintainer: z.boolean(),
   canInstall: z.boolean(),
   installReason: SkillInstallReason.optional(),

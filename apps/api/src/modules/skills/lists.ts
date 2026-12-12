@@ -305,8 +305,15 @@ export function viewerStateOf(b: SkillBase, f: ViewerFacts, maintainer: boolean)
     }
   }
   const winner = eff?.hiddenBy ? f.effective.get(eff.hiddenBy) : undefined;
-  if (winner)
-    viewer.hiddenBy = { skillId: winner.skillId, title: winner.title, reason: HIDDEN_REASON[winner.reason] };
+  if (winner) {
+    const unitName = winner.requiredUnitId ? f.unitNames.get(winner.requiredUnitId) : undefined;
+    viewer.hiddenBy = {
+      skillId: winner.skillId,
+      title: winner.title,
+      reason: HIDDEN_REASON[winner.reason],
+      ...(unitName ? { unitName: clip(unitName, 200) } : {}),
+    };
+  }
   if (archived) viewer.installReason = "skill_archived";
   else if (atCap && !eff?.mandatory) viewer.installReason = "skill_install_cap";
   return viewer;
