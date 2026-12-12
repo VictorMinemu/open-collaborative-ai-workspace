@@ -103,6 +103,22 @@ export const ImportMaxBytes = z.preprocess(
 /** The import ceiling D-50 sets for an attachment limit: min(attachment × 4, 256 MiB). */
 const importCeilingFor = (attachmentMaxBytes: number) =>
   Math.min(attachmentMaxBytes * 4, IMPORT_HARD_MAX_BYTES);
+/** Phase 07.27 (D-29): the skills import's upload and Git download limit, by default and at most (20 MiB). */
+export const SKILL_IMPORT_MAX_BYTES = 20 * 1024 * 1024;
+/**
+ * Phase 07.27 (D-29): an explicit skills import limit in bytes (a ZIP upload and a forge archive download). Empty and
+ * unset are the same and give null (the derived `skillImportMaxBytes` is then 20 MiB); never above 20 MiB.
+ */
+export const SkillImportMaxBytes = z.preprocess(
+  (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+  z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(SKILL_IMPORT_MAX_BYTES, `must be at most ${SKILL_IMPORT_MAX_BYTES} bytes`)
+    .optional()
+    .transform((v) => v ?? null),
+);
 /**
  * Phase 07.25-06 (D-15, D-34): the optional separate origin of the HTML preview route. Empty and unset are the same
  * (null = the default single-domain install). Otherwise an http(s) origin only: no path, query, fragment or
@@ -236,6 +252,59 @@ export const EgressTestHosts = z
         return z.NEVER;
       }
       map.set(name.toLowerCase(), address);
+    }
+    return map;
+  });
+/** A DNS host name (no IP literal): what a forge host and a test origin's host must be. */
+const DNS_NAME = /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/i;
+const isDnsName = (v: string) => DNS_NAME.test(v) && isIP(v) === 0;
+/**
+ * TEST-ONLY (07.27, D-29, D-50): `host=origin,…` giving a forge host (as listed in the organization's allowed Git
+ * sites) the origin its archive is downloaded from, in the Gitea shape (`{origin}/{o}/{r}/archive/{ref}.zip`), so the
+ * skills import reaches the fake forge without the internet. Each host is a DNS name; each origin is
+ * `http(s)://<name>[:port]` with no path, query, fragment or credentials (a trailing slash is dropped), normalised to
+ * `scheme://host[:port]`. EnvSchema's superRefine refuses any entry when NODE_ENV is production, and an origin whose host
+ * is not an `OCW_EGRESS_TEST_HOSTS` name (so it is loopback-only and still crosses the egress guard).
+ */
+export const SkillForgeTestOrigins = z
+  .string()
+  .default("")
+  .transform((raw, ctx): Map<string, string> => {
+    const map = new Map<string, string>();
+    const refuse = () => {
+      ctx.addIssue({
+        code: "custom",
+        message:
+          "must be a comma list of host=<http(s) origin>, each host and origin host a DNS name, with no path, query or credentials (e.g. fake-forge=http://fake-forge:4291)",
+      });
+      return z.NEVER;
+    };
+    for (const item of raw
+      .split(",")
+      .map((x) => x.trim())
+      .filter(Boolean)) {
+      const [host = "", origin = "", extra] = item.split("=").map((x) => x.trim());
+      let url: URL | null = null;
+      try {
+        url = new URL(origin);
+      } catch {
+        url = null;
+      }
+      if (
+        extra !== undefined ||
+        !isDnsName(host) ||
+        !url ||
+        (url.protocol !== "http:" && url.protocol !== "https:") ||
+        url.username !== "" ||
+        url.password !== "" ||
+        url.pathname !== "/" ||
+        // `?` and `#` with nothing after them parse as empty search/hash; the raw text decides.
+        /[?#@]/.test(origin) ||
+        !isDnsName(url.hostname) ||
+        map.has(host.toLowerCase())
+      )
+        return refuse();
+      map.set(host.toLowerCase(), url.origin);
     }
     return map;
   });
@@ -417,6 +486,11 @@ export const EnvSchema = z
      * min(this or 64 MiB, OCW_ATTACHMENT_MAX_BYTES × 4, 256 MiB); an explicit value above either cap fails boot.
      */
     OCW_IMPORT_MAX_BYTES: ImportMaxBytes,
+    /**
+     * Phase 07.27 (D-29): the skills import's ZIP upload and forge download limit; null = unset. Read as
+     * `skillImportMaxBytes` (default 20 MiB); a value above 20 MiB fails boot.
+     */
+    OCW_SKILL_IMPORT_MAX_BYTES: SkillImportMaxBytes,
     /** Saved files quota per person (07.25, D-07); null = the contracts' 1 GiB default. */
     OCW_SAVED_FILES_MAX_BYTES: SavedFilesMaxBytes,
     /**
@@ -527,6 +601,11 @@ export const EnvSchema = z
     /** TEST-ONLY (D-07): egress test hosts (see EgressTestHosts). Refused in production. */
     OCW_EGRESS_TEST_HOSTS: EgressTestHosts,
     /**
+     * TEST-ONLY (07.27, D-29, D-50): forge host → archive origin for the skills import (see SkillForgeTestOrigins).
+     * Each origin's host must be an `OCW_EGRESS_TEST_HOSTS` name; refused in production. Read as `skillForgeTestOrigins`.
+     */
+    OCW_SKILL_FORGE_TEST_ORIGINS: SkillForgeTestOrigins,
+    /**
      * Phase 07.6 (AUTO-01, D-07): whether this process runs job handlers and the global cron ticks (`on`) or only
      * enqueues (`off`), so a later dedicated worker service can run the same image. Default `on`; `off` when
      * NODE_ENV is test (test stacks run jobs themselves through `jobs.drain`).
@@ -592,6 +671,16 @@ export const EnvSchema = z
         });
       }
     }
+    // A forge test origin only ever names a declared egress test host (loopback through the guard; 07.27, D-50).
+    for (const [host, origin] of v.OCW_SKILL_FORGE_TEST_ORIGINS) {
+      if (!v.OCW_EGRESS_TEST_HOSTS.has(new URL(origin).hostname)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["OCW_SKILL_FORGE_TEST_ORIGINS"],
+          message: `${host}: the origin's host must be an OCW_EGRESS_TEST_HOSTS name`,
+        });
+      }
+    }
     if (v.OCW_SMTP_URL === "memory:" && v.NODE_ENV !== "test") {
       ctx.addIssue({
         code: "custom",
@@ -635,6 +724,14 @@ export const EnvSchema = z
           message: "is test-only and refused when NODE_ENV is production",
         });
       }
+      // A forge test origin would let a skills import download from a host the organization never allowed (07.27).
+      if (v.OCW_SKILL_FORGE_TEST_ORIGINS.size > 0) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["OCW_SKILL_FORGE_TEST_ORIGINS"],
+          message: "is test-only and refused when NODE_ENV is production",
+        });
+      }
     }
   })
   .transform((v) => ({
@@ -650,6 +747,10 @@ export const EnvSchema = z
     importMaxBytes:
       v.OCW_IMPORT_MAX_BYTES ??
       Math.min(IMPORT_DEFAULT_MAX_BYTES, importCeilingFor(v.OCW_ATTACHMENT_MAX_BYTES)),
+    /** The skills import's ZIP upload and forge download limit in bytes, at most 20 MiB (07.27, D-29). */
+    skillImportMaxBytes: v.OCW_SKILL_IMPORT_MAX_BYTES ?? SKILL_IMPORT_MAX_BYTES,
+    /** TEST-ONLY forge host → archive origin (07.27, D-50); always empty in production. */
+    skillForgeTestOrigins: v.OCW_SKILL_FORGE_TEST_ORIGINS as ReadonlyMap<string, string>,
   }));
 export type Env = z.infer<typeof EnvSchema>;
 

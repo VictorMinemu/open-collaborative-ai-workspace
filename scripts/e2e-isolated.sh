@@ -192,9 +192,10 @@ export OCW_E2E_FAKE_URL="http://127.0.0.1:$FAKE_PORT" OCW_CLAWHUB_URL="${OCW_E2E
 export OCW_E2E_FAKE_MCP_TOKEN="e2e-mcp-token"
 # Per-member connectors (07.4-13): the API reaches the fake OAuth MCP server by the name an admin registers
 # (http://fake-mcp:4291/mcp-oauth/mcp) through its egress guard; 07.19 (D-07): the fake FX sources the same way
-# (fake-fx); 07.26 (D-25): the fake MCP registry (fake-registry). TEST-ONLY: the API refuses this variable when
-# NODE_ENV is production, and only this script exports it.
-export OCW_EGRESS_TEST_HOSTS="fake-mcp=127.0.0.1,fake-fx=127.0.0.1,fake-registry=127.0.0.1"
+# (fake-fx); 07.26 (D-25): the fake MCP registry (fake-registry); 07.27 (D-29, D-50): the fake Git forge of the skills
+# import (fake-forge). TEST-ONLY: the API refuses this variable when NODE_ENV is production, and only this script
+# exports it.
+export OCW_EGRESS_TEST_HOSTS="fake-mcp=127.0.0.1,fake-fx=127.0.0.1,fake-registry=127.0.0.1,fake-forge=127.0.0.1"
 # Mail automations (07.6-04): with OCW_E2E_MAIL=1 an admin registers the mailbox at greenmail:<IMAP port>.
 if [ "$mail" -eq 1 ]; then
   export OCW_EGRESS_TEST_HOSTS="$OCW_EGRESS_TEST_HOSTS,greenmail=127.0.0.1"
@@ -214,6 +215,10 @@ export OCW_HR_FX_ECB_URL="http://fake-fx:$FAKE_PORT/fx/ecb/eurofxref-daily.xml"
 # 07.26 D-25: connector search reads the fake MCP registry (the fake's /registry/), reached as fake-registry through
 # the API's egress guard. TEST-ONLY: the API refuses an http registry URL when NODE_ENV is production.
 export OCW_MCP_REGISTRY_URL="http://fake-registry:$FAKE_PORT/registry"
+# 07.27 (D-29, D-50): a skills import from an allowed `fake-forge` Git URL downloads its archive from the fake's forge
+# routes (Gitea shape), reached as fake-forge through the API's egress guard. The spec adds fake-forge to the
+# organization's allowed Git sites itself. TEST-ONLY: the API refuses it in production.
+export OCW_SKILL_FORGE_TEST_ORIGINS="fake-forge=http://fake-forge:$FAKE_PORT"
 # 07.24-40: the test-only routes the specs call (`POST /test/questions/:id/expire`) in this development process.
 # TEST-ONLY: the API refuses this variable when NODE_ENV is production.
 export OCW_TEST_ROUTES=on

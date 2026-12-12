@@ -108,6 +108,11 @@
 // Fake FX sources (fake-fx.mjs, 07.19-09 D-07): `GET /fx/airwallex/liveRate?sellCcy&buyCcy` (Airwallex's live-rate
 // JSON), `GET /fx/ecb/eurofxref-daily.xml` (the ECB daily file) and `/fx/__control` (set the rates, fail a source).
 //
+// Fake Git forge (fake-forge.mjs, 07.27-08 D-29, D-50, test-only): the skills import's archive downloads,
+// `GET|HEAD /{o}/{r}/archive/{ref}.zip` (Gitea shape; HEAD = 302 to the fixed commit, no body),
+// `GET /{o}/{r}/-/archive/{ref}/{r}-{ref}.zip` (GitLab shape) and the hostile archives `GET /hostile/{bomb|traversal|
+// symlink}`; 404 for an unknown repository. Tried last, just before the 404 fallback.
+//
 // Fake ERP MCP server (fake-erp-mcp.mjs, 07.6-04): streamable HTTP at `/erp-mcp` behind its own bearer
 // (OCW_FAKE_ERP_TOKEN, default `e2e-erp-token`), tools get_record / update_record (expectedUpdatedAt) / add_note /
 // list_records and the test hook __mutate (a sales order changed "elsewhere").
@@ -199,6 +204,14 @@ try {
 } catch (error) {
   if (error?.code !== "ERR_MODULE_NOT_FOUND") throw error;
   console.warn("fake-model: fake-mcp-registry.mjs not found, /registry routes disabled");
+}
+// And the fake Git forge of the skills import (07.27-08).
+let createFakeForge = null;
+try {
+  ({ createFakeForge } = await import("./fake-forge.mjs"));
+} catch (error) {
+  if (error?.code !== "ERR_MODULE_NOT_FOUND") throw error;
+  console.warn("fake-model: fake-forge.mjs not found, forge archive routes disabled");
 }
 // And the fake Responses API (Phase 5).
 let fakeResponses = null;
@@ -998,6 +1011,7 @@ export function createFakeModelServer(opts = {}) {
   const fx = createFakeFx?.() ?? null;
   const registry =
     createFakeMcpRegistry?.({ fakeMcpUrl: opts.registryFakeMcpUrl ?? `http://fake-mcp:${PORT}/mcp` }) ?? null;
+  const forge = createFakeForge?.() ?? null;
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     try {
@@ -1122,6 +1136,8 @@ export function createFakeModelServer(opts = {}) {
         return sendJson(res, 200, { input_tokens: Math.max(1, Math.ceil(length / 4)) });
       }
       if (transcription && (await transcription(req, res, url))) return;
+      // The forge's paths (`/{o}/{r}/archive/…`, `/{o}/{r}/-/archive/…`, `/hostile/…`) match no route above.
+      if (forge?.(req, res, url)) return;
       sendJson(res, 404, { error: { message: `fake-model: no route ${req.method} ${url.pathname}` } });
     } catch (error) {
       // A streaming handler fails after its headers went out: just end the stream.
