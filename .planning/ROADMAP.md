@@ -2409,15 +2409,15 @@ Plans:
 
 Plans:
 
-- [ ] 07.27-01-PLAN.md — W1: contracts A (format, store names/paths/limits, scanner, hash, rewrite, cell and HTTP DTOs)
-- [ ] 07.27-02-PLAN.md — W1: contracts B (five grains, module `skills`, approval and notice kinds, links, realtime; nav, gate)
-- [ ] 07.27-03-PLAN.md — W1: contracts C (`ocw_skill_draft`, listing 30, `invoked_skill`, card kind, provenance, compaction event, device and AI chat fields, 91 tools)
-- [ ] 07.27-04-PLAN.md — W1: the one migration [BLOCKING] (tables, column adds, checks, RLS, DEFINERs, queues)
-- [ ] 07.27-05-PLAN.md — W1: bounded children (ZIP core, skills import child, ZIP writer)
-- [ ] 07.27-06-PLAN.md — W1: API registration seams and the skills helper layer [signature owner]
-- [ ] 07.27-07-PLAN.md — W1: spikes (Codex extra roots D-57, plan-backend function tool D-56)
-- [ ] 07.27-08-PLAN.md — W1: fake forge, env, e2e hosts, INSTALL
-- [ ] 07.27-09-PLAN.md — W1: web foundations (relative links, `skill` root, slash groups, divider, model, primitives)
+- [x] 07.27-01-PLAN.md — W1: contracts A (format, store names/paths/limits, scanner, hash, rewrite, cell and HTTP DTOs) (evidence: `07.27-01-SUMMARY.md`, merged `e85b43bc6`)
+- [x] 07.27-02-PLAN.md — W1: contracts B (five grains, module `skills`, approval and notice kinds, links, realtime; nav, gate) (evidence: `07.27-02-SUMMARY.md`, merged `18691182b`)
+- [x] 07.27-03-PLAN.md — W1: contracts C (`ocw_skill_draft`, listing 30, `invoked_skill`, card kind, provenance, compaction event, device and AI chat fields, 91 tools) (evidence: `07.27-03-SUMMARY.md`, merged `38c073ad3`)
+- [x] 07.27-04-PLAN.md — W1: the one migration [BLOCKING] (tables, column adds, checks, RLS, DEFINERs, queues) (evidence: `07.27-04-SUMMARY.md`, merged `8e5416d12`)
+- [x] 07.27-05-PLAN.md — W1: bounded children (ZIP core, skills import child, ZIP writer) (evidence: `07.27-05-SUMMARY.md`, merged `d3361180d`)
+- [x] 07.27-06-PLAN.md — W1: API registration seams and the skills helper layer [signature owner] (evidence: `07.27-06-SUMMARY.md`, merged `cd8a9e130`)
+- [x] 07.27-07-PLAN.md — W1: spikes (Codex extra roots D-57, plan-backend function tool D-56) (evidence: `07.27-07-SUMMARY.md`, merged `a8bebff8e`)
+- [x] 07.27-08-PLAN.md — W1: fake forge, env, e2e hosts, INSTALL (evidence: `07.27-08-SUMMARY.md`, merged `28be868b1`)
+- [x] 07.27-09-PLAN.md — W1: web foundations (relative links, `skill` root, slash groups, divider, model, primitives) (evidence: `07.27-09-SUMMARY.md`, merged `8397866ea`)
 - [ ] 07.27-10-PLAN.md — W2: TRACER personal agent chat → `ocw_skill_draft` → card → Save → skill v1 → next turn lists and reads it
 - [ ] 07.27-11-PLAN.md — W2: TRACER Skills section read path and installs
 - [ ] 07.27-12-PLAN.md — W2: TRACER share with an offer and Required
