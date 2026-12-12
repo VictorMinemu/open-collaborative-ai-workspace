@@ -93,9 +93,10 @@ export interface ApprovalCardContent {
    * 07.5 (UI-SPEC Surface 3): the card's kind. Default `approval`; a Work Zone proposal is a `work_zone` card (its header
    * reads "Work Zone"); 07.6 (Surface 5): a bot's automation proposal is an `automation` card; 07.19 (D-09, D-26): the
    * HR month confirm is an `hr` card (platform-only); 07.26 (D-06): the `memory.profile` kind's card is the `profile`
-   * card (platform-only). The service still owns the status and the decision actions.
+   * card (platform-only); 07.27 (D-11): `skill.save` mirrors its decision on the `skill_draft` card (platform-only).
+   * The service still owns the status and the decision actions.
    */
-  cardKind?: "approval" | "work_zone" | "automation" | "hr" | "profile";
+  cardKind?: "approval" | "work_zone" | "automation" | "hr" | "profile" | "skill_draft";
 }
 
 /** The kind-composed fields of a card's approval link (`ApprovalKind.link`). */

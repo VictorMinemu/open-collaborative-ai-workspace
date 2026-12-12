@@ -4916,6 +4916,9 @@ describe("07.17.1.1.2 tasks", () => {
     // Phase 07.19 (D-39): the HR pay-run card is platform-owned too.
     expect(m.AGENT_CARD_KINDS).toContain("hr");
     expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("hr");
+    // 07.27 (D-11, D-47): the skill draft card is platform-owned too.
+    expect(m.AGENT_CARD_KINDS).toContain("skill_draft");
+    expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("skill_draft");
     const input = {
       kind: "report",
       title: "Weekly report",
@@ -4929,6 +4932,7 @@ describe("07.17.1.1.2 tasks", () => {
       { ...input, kind: "task" },
       { ...input, kind: "hr" },
       { ...input, kind: "browser" },
+      { ...input, kind: "skill_draft" },
       { ...input, kind: "generic" },
     ]);
   });
@@ -7199,6 +7203,59 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
     // The mirror keeps the subset of the store limits the plugin needs, each the contracts' value.
     for (const [key, value] of Object.entries(STORE_SKILL_LIMITS)) {
       expect(value, key).toBe(skills.STORE_SKILL_LIMITS[key]);
+    }
+  });
+
+  it("the skill_draft card kind, the compaction event type and its payload and result are the contracts'", async () => {
+    const cards = (await import(contracts("agent-cards.ts"))) as {
+      AgentCardKind: { options: string[] };
+      PLATFORM_OWNED_CARD_KINDS: readonly string[];
+    };
+    const channel = (await import(contracts("agent-channel.ts"))) as {
+      AgentChannelEventTypes: Record<string, string>;
+      AgentChannelConversationCompact: Schema;
+      AgentChannelCompactionResult: Schema;
+    };
+    const m = await import("./agent-channel-protocol.js");
+    expect([...m.AGENT_CARD_KINDS]).toEqual([...cards.AgentCardKind.options]);
+    expect(m.AGENT_CARD_KINDS.at(-1)).toBe("skill_draft");
+    // Every platform-owned kind of the contracts is a mirror kind no agent may post.
+    for (const kind of cards.PLATFORM_OWNED_CARD_KINDS) {
+      expect(m.AGENT_CARD_KINDS as readonly string[], kind).toContain(kind);
+      expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[], kind).not.toContain(kind);
+    }
+    expect(m.AgentChannelEventTypes.conversationCompact).toBe("agent.conversation_compact.v1");
+    expect(m.AgentChannelEventTypes.conversationCompact).toBe(
+      channel.AgentChannelEventTypes.conversationCompact,
+    );
+    const values = Object.values(m.AgentChannelEventTypes);
+    expect(new Set(values).size).toBe(values.length);
+    const event = { compactionId: U(1), conversationId: U(2), agentId: U(3) };
+    for (const v of [
+      event,
+      { compactionId: U(1), conversationId: U(2) },
+      { conversationId: U(2), agentId: U(3) },
+      { ...event, agentId: 7 },
+      {},
+    ]) {
+      same(m.AgentConversationCompactEvent, channel.AgentChannelConversationCompact, v);
+    }
+    // The one intended difference (the turn-stop precedent): an additive field on the API never silences the event.
+    const additive = { ...event, requestedAt: "2026-12-12T10:00:00.000Z" };
+    expect(m.AgentConversationCompactEvent.parse(additive)).toEqual(event);
+    expect(channel.AgentChannelConversationCompact.safeParse(additive).success).toBe(false);
+    for (const [v, ok] of [
+      [{ outcome: "done" }, true],
+      [{ outcome: "failed" }, true],
+      [{ outcome: "busy" }, true],
+      [{ outcome: "ok" }, false],
+      [{}, false],
+      [{ outcome: "done", summary: "We agreed on Q4." }, false],
+    ] as const) {
+      expect(
+        same(m.AgentChannelCompactionResult, channel.AgentChannelCompactionResult, v),
+        JSON.stringify(v),
+      ).toBe(ok);
     }
   });
 });

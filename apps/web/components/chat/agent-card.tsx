@@ -42,6 +42,7 @@ import {
   Play,
   Plug,
   PlugZap,
+  Puzzle,
   Rocket,
   ShieldCheck,
   SquareTerminal,
@@ -135,6 +136,8 @@ const KIND: Record<AgentCardKind, { label: string; icon: ComponentType<{ classNa
   profile: { label: "Profile", icon: IdCard },
   connector_offer: { label: "Connector", icon: Plug },
   connector_setup: { label: "Setup", icon: PlugZap },
+  // Phase 07.27 (D-11, UI-SPEC R11): the platform-owned skill draft card (body: 07.27-34).
+  skill_draft: { label: "Skill", icon: Puzzle },
 };
 
 /** Status pill colours: text at AA contrast on its tint in light and dark. */

@@ -50,7 +50,17 @@ describe("the question card (07.24 D-10)", () => {
 describe("07.26 platform cards (D-34, D-55)", () => {
   const ID = "8f14e45f-ceea-4e67-a0b2-1c2d3e4f5a6c";
   const AT = "2026-12-11T10:00:00.000Z";
-  const PLATFORM = ["browser", "task", "hr", "question", "profile", "connector_offer", "connector_setup"];
+  // 07.27 (D-11, D-47): the skill_draft card joins the platform-owned set.
+  const PLATFORM = [
+    "browser",
+    "task",
+    "hr",
+    "question",
+    "profile",
+    "connector_offer",
+    "connector_setup",
+    "skill_draft",
+  ];
   const POSTABLE = [
     "work_zone",
     "approval",
@@ -112,7 +122,8 @@ describe("07.26 platform cards (D-34, D-55)", () => {
   });
 
   it("every platform-owned kind — browser, task, hr, question, profile, connector_offer, connector_setup — is excluded from AgentCardInput", () => {
-    expect(AgentCardKind.options.slice(-3)).toEqual(["profile", "connector_offer", "connector_setup"]);
+    // 07.27 appended skill_draft after the three 07.26 kinds.
+    expect(AgentCardKind.options.slice(-4, -1)).toEqual(["profile", "connector_offer", "connector_setup"]);
     expect([...AgentCardKind.options].sort()).toEqual([...PLATFORM, ...POSTABLE].sort());
     for (const kind of PLATFORM) {
       expect(AgentCardInput.safeParse({ ...input, kind }).success, kind).toBe(false);
@@ -247,5 +258,15 @@ describe("07.26 platform cards (D-34, D-55)", () => {
     expect(AgentCardConnectorSetup.parse(setup)).toEqual(setup);
     expect(AgentCardConnectorSetup.safeParse({ ...setup, state: "connected" }).success).toBe(false);
     expect(AgentCardConnectorSetup.safeParse({ ...setup, toolCount: -1 }).success).toBe(false);
+  });
+});
+
+describe("07.27 skill_draft card (D-11, D-47)", () => {
+  it("skill_draft is platform-owned and excluded from AgentCardInput", () => {
+    expect(AgentCardKind.options.at(-1)).toBe("skill_draft");
+    expect(PLATFORM_OWNED_CARD_KINDS).toContain("skill_draft");
+    expect(PLATFORM_OWNED_CARD_KINDS.at(-1)).toBe("skill_draft");
+    expect(AgentCardInput.safeParse({ ...input, kind: "skill_draft" }).success).toBe(false);
+    expect(AgentCardInput.safeParse(input).success).toBe(true);
   });
 });

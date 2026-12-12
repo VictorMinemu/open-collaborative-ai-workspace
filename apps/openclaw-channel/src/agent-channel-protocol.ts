@@ -120,6 +120,13 @@ export const AgentChannelEventTypes = {
    * fast path, never behind the running turns; an unknown or finished turn is a no-op. Ids only (`AgentTurnStopEvent`).
    */
   turnStop: "agent.turn_stop.v1",
+  /**
+   * Phase 07.27 (D-32, D-53; contracts `AgentChannelEventTypes.conversationCompact`): a person typed `/compact` in a
+   * conversation with this bot. The cell compacts the bot's OpenClaw session for it (`sessions.compact`) and answers
+   * `POST /compactions/:compactionId/result` (`AgentChannelCompactionResult`). Ids only
+   * (`AgentConversationCompactEvent`).
+   */
+  conversationCompact: "agent.conversation_compact.v1",
 } as const;
 export const cellTopic = (cellId: string) => `cell:${cellId}`;
 
@@ -2937,6 +2944,28 @@ export const AgentTurnStopEvent = z.object({
 });
 export type AgentTurnStopEvent = z.infer<typeof AgentTurnStopEvent>;
 
+/**
+ * The payload of `AgentChannelEventTypes.conversationCompact` (07.27 D-32, D-53; contracts
+ * `AgentChannelConversationCompact`): the pending compaction, the conversation and its bot. Ids only, never a prompt,
+ * a title or content. All three ids are required; like every mirror schema it ignores fields it does not know, so an
+ * additive field on the API never silences it.
+ */
+export const AgentConversationCompactEvent = z.object({
+  compactionId: Id,
+  conversationId: Id,
+  agentId: Id,
+});
+export type AgentConversationCompactEvent = z.infer<typeof AgentConversationCompactEvent>;
+
+/**
+ * `POST /compactions/:compactionId/result` (07.27 D-32): strict, the outcome only (`busy` = a turn of that session was
+ * running). Same shape as `AgentChannelCompactionResult` in packages/contracts/src/agent-channel.ts.
+ */
+export const AgentChannelCompactionResult = z.strictObject({
+  outcome: z.enum(["done", "failed", "busy"]),
+});
+export type AgentChannelCompactionResult = z.infer<typeof AgentChannelCompactionResult>;
+
 export const CellConfigChangedEvent = z.object({
   type: z.literal(AgentChannelEventTypes.configChanged),
   organizationId: Id,
@@ -3426,9 +3455,9 @@ export const AGENT_POSTABLE_CARD_KINDS = [
 ] as const;
 /**
  * Every kind (contracts parity); `browser` (Phase 07.8 sign-in card), `task` (Phase 07.17.1.1.2 task card), `hr`
- * (Phase 07.19 pay-run card), `question` (Phase 07.24 question card, asked through `ocw_ask`) and `profile`,
- * `connector_offer`, `connector_setup` (Phase 07.26 D-34: the profile card and the connector cards) are platform-owned,
- * never posted by an agent.
+ * (Phase 07.19 pay-run card), `question` (Phase 07.24 question card, asked through `ocw_ask`), `profile`,
+ * `connector_offer`, `connector_setup` (Phase 07.26 D-34: the profile card and the connector cards) and `skill_draft`
+ * (Phase 07.27 D-11: a drafted skill's card) are platform-owned, never posted by an agent.
  */
 export const AGENT_CARD_KINDS = [
   ...AGENT_POSTABLE_CARD_KINDS,
@@ -3439,6 +3468,7 @@ export const AGENT_CARD_KINDS = [
   "profile",
   "connector_offer",
   "connector_setup",
+  "skill_draft",
 ] as const;
 export const AGENT_CARD_STATUSES = [
   "info",
