@@ -24,7 +24,11 @@ import { messages, skillDrafts, type Tx, tenantOf } from "@ocw/db";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { canonicalHash } from "../../lib/canonical-json";
+import { HttpError } from "../../lib/errors";
+import { isSkillMaintainer } from "./access";
+import { listSkillVersionFiles } from "./files";
 import type { SkillsCtx } from "./index";
+import { createSkillVersion } from "./store";
 
 /**
  * Phase 07.27 (D-11, D-12, D-14, D-28, D-35): an agent's skill draft, staged for the person who asked. The agent never
@@ -348,4 +352,107 @@ export async function closeSkillDraft(
     .where(and(eq(skillDrafts.id, p.draftId), inArray(skillDrafts.state, ["pending", "blocked"])))
     .returning({ id: skillDrafts.id });
   return closed.length > 0;
+}
+
+/** A version as the card names it: its `seq` and semver. */
+export type SkillVersionRef = { seq: number; version: string };
+
+/** D-04, D-12: the next minor after `current` ("1.4.2" → "1.5.0"); a new skill starts at "1.0.0". */
+export function nextSemver(current: SkillVersionRef | null): string {
+  if (!current) return "1.0.0";
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(current.version);
+  if (!m) return `${current.seq + 1}.0.0`;
+  return `${m[1]}.${Number(m[2]) + 1}.0`;
+}
+
+async function versionRefOf(tx: Tx, versionId: string): Promise<SkillVersionRef | null> {
+  const res = await tx.execute(sql`
+    select seq, semver as version from app.skill_versions where id = ${versionId}::uuid`);
+  return (res.rows[0] as SkillVersionRef | undefined) ?? null;
+}
+
+/**
+ * D-11, D-12: what an update draft changes. `current` = the version it starts from (its base, as the caller reads it),
+ * `next` = the version Save makes (the next minor), `changedFiles` = the paths added, modified (sha256 differs) or
+ * deleted against the base's files. A new skill: no current version, "1.0.0", no count.
+ */
+export async function draftCurrentAndNext(
+  tx: Tx,
+  draft: Pick<SkillDraftRow, "skillId" | "baseVersionId" | "payload">,
+): Promise<{ current: SkillVersionRef | null; next: string; changedFiles: number | null }> {
+  if (!draft.skillId || !draft.baseVersionId) return { current: null, next: "1.0.0", changedFiles: null };
+  const current = await versionRefOf(tx, draft.baseVersionId);
+  const payload = payloadOf(draft);
+  const prepared = payload
+    ? await prepareSkillDraft({ ...payload, changelog: payload.changelog ?? undefined })
+    : null;
+  if (!current || !prepared) return { current, next: nextSemver(current), changedFiles: null };
+  const before = new Map(
+    (await listSkillVersionFiles(tx, draft.baseVersionId)).map((f) => [f.path, f.sha256]),
+  );
+  const after = new Map(prepared.prepared.files.map((f) => [f.path, f.sha256]));
+  let changed = 0;
+  for (const [path, sha] of after) if (before.get(path) !== sha) changed += 1;
+  for (const path of before.keys()) if (!after.has(path)) changed += 1;
+  return { current, next: nextSemver(current), changedFiles: changed };
+}
+
+/**
+ * D-04, D-12, D-14, CD-3: an update draft's Save, as the person deciding it. The skill row is locked first (two Saves
+ * of updates of one skill serialise), then: a personal skill the decider owns and maintains (else
+ * `skill_not_maintainer`, re-checked now, not trusted from the draft), active (`skill_archived`), whose latest version
+ * is still the draft's base (`skill_draft_stale`: it moved on since, so nothing is written), and a draft that is still a
+ * clean version (`skill_blocked`). Then the next version (seq n+1, the next minor, the draft's changelog, origin
+ * `agent`, flagged when the turn had read outside content) becomes the stable version at once (personal skills have no
+ * candidates), and the skill carries the outside-content flag from then on. Any store refusal is a code, never a throw.
+ */
+export async function saveDraftAsVersion(
+  tx: Tx,
+  ctx: SkillsCtx,
+  p: { draft: SkillDraftRow; deciderUserId: string },
+): Promise<{ ok: true; versionId: string } | { ok: false; code: string }> {
+  const { draft, deciderUserId } = p;
+  const payload = payloadOf(draft);
+  if (!draft.skillId || !payload || payload.changelog === null)
+    return { ok: false, code: "skill_draft_gone" };
+  const locked = await tx.execute(sql`
+    select scope, state, owner_user_id from app.skills where id = ${draft.skillId}::uuid for update`);
+  const skill = locked.rows[0] as { scope: string; state: string; owner_user_id: string | null } | undefined;
+  const maintains =
+    skill?.scope === "personal" &&
+    skill.owner_user_id === deciderUserId &&
+    (await isSkillMaintainer(tx, ctx.perms, { skillId: draft.skillId, userId: deciderUserId }));
+  if (!skill || !maintains) return { ok: false, code: "skill_not_maintainer" };
+  if (skill.state !== "active") return { ok: false, code: "skill_archived" };
+  const latest = await latestVersionOf(tx, draft.skillId);
+  if (!latest || latest !== draft.baseVersionId) return { ok: false, code: "skill_draft_stale" };
+  const fresh = await prepareSkillDraft({ ...payload, changelog: payload.changelog });
+  if (!fresh || fresh.prepared.blocked) return { ok: false, code: "skill_blocked" };
+  const { prepared } = fresh;
+  let versionId: string;
+  try {
+    ({ versionId } = await createSkillVersion(tx, ctx, {
+      skillId: draft.skillId,
+      files: prepared.files,
+      frontmatter: prepared.frontmatter,
+      manifestSha256: prepared.manifestSha256,
+      findings: prepared.findings,
+      semver: nextSemver(await versionRefOf(tx, latest)),
+      changelog: payload.changelog,
+      origin: "agent",
+      authorUserId: deciderUserId,
+      authorAgentId: draft.agentId,
+      outsideContent: draft.tainted,
+    }));
+  } catch (err) {
+    if (err instanceof HttpError && err.code === "skill_version_cap") return { ok: false, code: err.code };
+    throw err;
+  }
+  await tx.execute(sql`
+    update app.skills
+       set stable_version_id = ${versionId}::uuid,
+           outside_content = outside_content or ${draft.tainted},
+           updated_at = now()
+     where id = ${draft.skillId}::uuid`);
+  return { ok: true, versionId };
 }

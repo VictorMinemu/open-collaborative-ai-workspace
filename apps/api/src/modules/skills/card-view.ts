@@ -1,7 +1,16 @@
 import { type SkillDraftBlockCode, SkillDraftCardView, skillFileBytes } from "@ocw/contracts";
 import { approvalRequests, orgMembers, skillDrafts, skillVersions, type Tx } from "@ocw/db";
-import { and, eq, inArray, sql } from "drizzle-orm";
-import { blockingOf, findingsOf, liveBlockOf, payloadOf, SKILL_SAVE_KIND, skillMdOf } from "./drafts";
+import { and, eq, inArray, type SQL, sql } from "drizzle-orm";
+import {
+  blockingOf,
+  draftCurrentAndNext,
+  findingsOf,
+  latestVersionOf,
+  liveBlockOf,
+  payloadOf,
+  SKILL_SAVE_KIND,
+  skillMdOf,
+} from "./drafts";
 import type { SkillsCtx } from "./index";
 
 /**
@@ -10,7 +19,13 @@ import type { SkillsCtx } from "./index";
  * transaction: the drafts' owner-only policy decides, so the person the draft was made for gets the view and every
  * other reader (another member, an admin, another organization) gets none (the field stays absent, `skillDraft` never
  * reaches them). The view is composed from the stored draft and its `skill.save` request; a blocking finding is named
- * by its code, file and line, never its text.
+ * by its code, file and line, never its text. The same view answers `GET /skill-drafts/:draftId` (draft-routes.ts).
+ *
+ * The six states (UI-SPEC § 7; 07.27-25, CD-3): `saved`, `discarded` and `expired` come from the closed row; an open
+ * draft reads `expired` once the draft or its request ran out of time (the approval service refuses that Save itself,
+ * `approval_expired`), `stale` when it is an update whose skill's latest version is no longer its base (or its Save
+ * failed `skill_draft_stale`), `blocked` when something stops its Save (a blocking finding, a failed Save's cap or name,
+ * or a name or cap reached since), else `pending`. Only a `pending` view may be decided, and only by its asker.
  */
 export function registerSkillDraftCardView(ctx: SkillsCtx): void {
   ctx.core.chatAgent.registerCardView("skill_draft", {
@@ -38,29 +53,37 @@ const RESULT_BLOCKS: Record<string, SkillDraftBlockCode> = {
   skill_name_taken: "name_taken",
 };
 
-/** "1.4.2" → "1.5.0"; anything else → the next major after `seq`. */
-export function nextSemver(current: { seq: number; version: string } | null): string {
-  if (!current) return "1.0.0";
-  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(current.version);
-  if (!m) return `${current.seq + 1}.0.0`;
-  return `${m[1]}.${Number(m[2]) + 1}.0`;
+/** The view of the `skill_draft` card on `messageId` as `viewerId` sees it (null for everyone but its asker). */
+export function skillDraftCardView(
+  tx: Tx,
+  ctx: SkillsCtx,
+  p: { messageId: string; viewerId: string },
+): Promise<SkillDraftCardView | null> {
+  return draftView(tx, ctx, eq(skillDrafts.messageId, p.messageId), p.viewerId);
 }
 
-/**
- * The view of one `skill_draft` card as `viewerId` sees it: only the person the draft was made for gets one (null for
- * everyone else, and for a card that is not a draft's). `mayDecide` while the request waits; `decided` once it is.
- */
-export async function skillDraftCardView(
+/** The view of draft `draftId` as `viewerId` sees it: the editor's Edit (null for everyone but its asker). */
+export function skillDraftViewById(
+  tx: Tx,
+  ctx: SkillsCtx,
+  p: { draftId: string; viewerId: string },
+): Promise<SkillDraftCardView | null> {
+  return draftView(tx, ctx, eq(skillDrafts.id, p.draftId), p.viewerId);
+}
+
+async function draftView(
   tx: Tx,
   _ctx: SkillsCtx,
-  p: { messageId: string; viewerId: string },
+  where: SQL,
+  viewerId: string,
 ): Promise<SkillDraftCardView | null> {
   const [draft] = await tx
     .select({ row: skillDrafts, expired: sql<boolean>`${skillDrafts.expiresAt} <= now()` })
     .from(skillDrafts)
-    .where(eq(skillDrafts.messageId, p.messageId))
+    .where(where)
     .limit(1);
-  if (!draft || draft.row.ownerUserId !== p.viewerId) return null;
+  // RLS shows a draft to its owner only; the viewer check is the second wall.
+  if (!draft || draft.row.ownerUserId !== viewerId) return null;
   const d = draft.row;
   const requestId = d.approvalRequestId;
   if (!requestId) return null;
@@ -83,15 +106,15 @@ export async function skillDraftCardView(
   const findings = findingsOf(d);
   const blocking = blockingOf(findings);
   const secretPaths = new Set(findings.filter((f) => f.code === "secret").map((f) => f.path));
-  const waiting = request.status === "pending" && !request.expired && !draft.expired;
   const open = d.state === "pending" || d.state === "blocked";
+  const waiting = open && request.status === "pending" && !request.expired && !draft.expired;
 
   // What stops a Save now: a blocking finding, a failed Save's code, or (still waiting) a name or cap reached since.
   let blocked: { code: SkillDraftBlockCode; path?: string; line?: number } | undefined;
   if (open && blocking) blocked = blocking;
   else if (open && request.resultCode && RESULT_BLOCKS[request.resultCode]) {
     blocked = { code: RESULT_BLOCKS[request.resultCode] as SkillDraftBlockCode };
-  } else if (open && waiting) {
+  } else if (waiting) {
     const live = await liveBlockOf(tx, {
       ownerUserId: d.ownerUserId,
       name: payload.name,
@@ -100,22 +123,25 @@ export async function skillDraftCardView(
     if (live) blocked = { code: live };
   }
 
+  // An update whose skill moved on since it was drafted (or whose Save found so).
+  const stale =
+    open &&
+    d.skillId !== null &&
+    (request.resultCode === "skill_draft_stale" ||
+      (waiting && (await latestVersionOf(tx, d.skillId)) !== d.baseVersionId));
+
   const state: SkillDraftCardView["state"] =
     d.state === "saved" || d.state === "discarded" || d.state === "expired"
       ? d.state
-      : !waiting && request.status === "pending"
+      : request.status === "pending" && !waiting
         ? "expired"
-        : blocked || d.state === "blocked"
-          ? "blocked"
-          : "pending";
+        : stale
+          ? "stale"
+          : blocked || d.state === "blocked" || request.status === "failed"
+            ? "blocked"
+            : "pending";
 
-  const [current] = d.baseVersionId
-    ? await tx
-        .select({ seq: skillVersions.seq, version: skillVersions.semver })
-        .from(skillVersions)
-        .where(eq(skillVersions.id, d.baseVersionId))
-        .limit(1)
-    : [];
+  const { current, next, changedFiles } = await draftCurrentAndNext(tx, d);
   const [saved] = d.savedVersionId
     ? await tx
         .select({ skillId: skillVersions.skillId })
@@ -148,17 +174,17 @@ export async function skillDraftCardView(
         ...(secretPaths.has(f.path) ? {} : { text: f.text }),
       })),
     ],
-    current: current ?? null,
-    next: nextSemver(current ?? null),
+    current,
+    next,
     changelog: payload.changelog,
-    changedFiles: null,
+    changedFiles,
     findings: findings.filter((f) => f.severity === "warn").slice(0, 50),
     ...(state === "blocked" && blocked ? { blocked } : {}),
     outsideContent: d.tainted,
     expiresAt: new Date(d.expiresAt).toISOString(),
     skillId: d.skillId ?? saved?.skillId ?? null,
-    // Only a pending draft is decided from its card (a blocked one is fixed through Edit or drafted again).
-    mayDecide: state === "pending" && waiting && d.ownerUserId === p.viewerId,
+    // Only a pending draft is decided from its card (a blocked or stale one is fixed through Edit or drafted again).
+    mayDecide: state === "pending" && waiting && d.ownerUserId === viewerId,
     ...(request.decidedBy && request.decidedAt
       ? {
           decided: {
