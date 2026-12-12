@@ -116,8 +116,8 @@ export function inAppHref(href: string): string | null {
 const isRelative = (href: string) => !/^[a-z][a-z0-9+.-]*:/i.test(href) && !/^[/\\#?]/u.test(href);
 
 /**
- * Document variant with `resolveHref` only (memory files, 07.2-10): before hardening, every relative link (never an
- * image turned into a link) is handed to the resolver. A result becomes an in-app link (`data-in-app`), which still
+ * Document variant with a resolver only (`resolveRelative` for a skill's Overview, 07.27 R19; else `resolveHref` for
+ * memory files, 07.2-10): before hardening, every relative link (never an image turned into a link) is handed to it. A result becomes an in-app link (`data-in-app`), which still
  * goes through the hardening plugin and `safeUrl` like any other link; null renders the link text as plain text.
  * External, root-relative and fragment links are left to the usual rules.
  */
@@ -505,6 +505,7 @@ export const Markdown = memo(function Markdown({
   streaming = false,
   className,
   resolveHref,
+  resolveRelative,
   headingLevel,
 }: {
   text: string;
@@ -517,22 +518,29 @@ export const Markdown = memo(function Markdown({
    */
   resolveHref?: (href: string) => string | null;
   /**
+   * Document variant only, the skill Overview's name for the same resolver (07.27 D-16, UI-SPEC R19, U-27): maps a
+   * relative link of SKILL.md (`references/x.md`) to the skill's Files tab, or null for plain text. It takes
+   * precedence over `resolveHref`; every other link keeps the usual rules. Pass a stable function (useCallback).
+   */
+  resolveRelative?: (href: string) => string | null;
+  /**
    * Document variant only: the HTML level of the text's top heading, so its outline continues the page's (memory
    * files: 2, under the file name's h1). Unset keeps the Work Zone tags (h3/h4). The look never changes.
    */
   headingLevel?: HeadingDepth;
 }) {
+  const resolve = resolveRelative ?? resolveHref;
   const rehypePlugins = useMemo(
     () =>
-      variant === "document" && resolveHref
+      variant === "document" && resolve
         ? [
             rehypeImagesAsLinksAndPlainLargeCode,
-            [rehypeInAppLinks, { resolve: resolveHref, cacheKey: resolverKey(resolveHref) }],
+            [rehypeInAppLinks, { resolve, cacheKey: resolverKey(resolve) }],
             HARDEN,
             rehypeMentions,
           ]
         : REHYPE_PLUGINS,
-    [variant, resolveHref],
+    [variant, resolve],
   );
   const rootRef = useRef<HTMLDivElement>(null);
   useFocusableCodeBlocks(rootRef);

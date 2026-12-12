@@ -9,6 +9,11 @@ import { Id, parseMemoryFolder, parseMemoryPath, SandboxFilePath } from "@ocw/co
  * - `attachment`: `<attachmentId>`;
  * - `saved`: `<savedFileId>`, or `<folder…>/` for a Saved folder.
  *
+ * One more root names a file for the viewers only (07.27 UI-SPEC R6): `skill`, `<skillId>/<seq|working>/<relPath>` (a
+ * version number or the maintainer's working copy, then a path inside the skill with the store's SkillPath rule). It is
+ * not a Files root: it never appears in a Files URL, the dock or a window (`FILE_ROOT_KEYS` and `decodeFileRoute` keep the
+ * four), only in the skill page's own viewer (`ViewerRootKey`, `SkillFileLocator`).
+ *
  * Everything read back from a URL or from storage is untrusted (T-0725-11-T): `isValidFileRef` checks the structure
  * strictly and refuses anything else. The server stays the authority on whether the viewer may read the file.
  */
@@ -26,6 +31,19 @@ export const FILE_ROOT_KEYS: readonly FileRootKey[] = Object.freeze([
 export interface FileLocator {
   root: FileRootKey;
   agentId: string | null;
+  ref: string;
+}
+
+/** The skill page's own root (07.27 R6): a viewer root, never a Files root (no Files URL, dock item or window). */
+export type SkillRootKey = "skill";
+
+/** Every root a file viewer can name: the four Files roots and the skill root. */
+export type ViewerRootKey = FileRootKey | SkillRootKey;
+
+/** One file of a skill version (or of the working copy): `ref` is `<skillId>/<seq|working>/<relPath>`. */
+export interface SkillFileLocator {
+  root: SkillRootKey;
+  agentId: null;
   ref: string;
 }
 
@@ -94,10 +112,55 @@ function isSandboxRef(ref: string): boolean {
   return SandboxFilePath.safeParse(path).success;
 }
 
-/** Whether `ref` is a well-formed reference in `root` (T-0725-11-T). Unknown roots and non-strings are refused. */
+/** A skill version number in a ref: a positive integer, no leading zero (the store's `seq`). */
+const SKILL_SEQ = /^[1-9][0-9]{0,8}$/u;
+/** One segment of a skill file path (the store's SkillPath rule, D-49): no leading dot, no space, at most 100. */
+const SKILL_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/u;
+/** A file at most 4 folders deep: 1 to 5 segments. */
+const SKILL_PATH_SEGMENTS_MAX = 5;
+
+/** A path inside a skill: 1–5 SkillPath segments, the last one a file (no trailing `/`, no `.`/`..`, no `\`). */
+function isSkillPath(path: string): boolean {
+  const segments = path.split("/");
+  return segments.length <= SKILL_PATH_SEGMENTS_MAX && segments.every((seg) => SKILL_SEGMENT.test(seg));
+}
+
+/**
+ * A skill file ref split into its parts (the id lowercased), or null for anything that is not exactly
+ * `<skillId>/<seq|working>/<relPath>` (T-0727-09-T).
+ */
+export function parseSkillFileRef(
+  ref: string,
+): { skillId: string; version: number | "working"; path: string } | null {
+  if (ref.length === 0 || ref.length > REF_MAX_CHARS) return null;
+  const first = ref.indexOf("/");
+  const second = first < 0 ? -1 : ref.indexOf("/", first + 1);
+  if (second < 0) return null;
+  const skillId = ref.slice(0, first);
+  const version = ref.slice(first + 1, second);
+  const path = ref.slice(second + 1);
+  if (!isId(skillId) || !(version === "working" || SKILL_SEQ.test(version)) || !isSkillPath(path))
+    return null;
+  return {
+    skillId: skillId.toLowerCase(),
+    version: version === "working" ? "working" : Number(version),
+    path,
+  };
+}
+
+/** The canonical ref of a skill file (lowercase id). The parts are the caller's; `isValidFileRef` checks the result. */
+export function skillFileRef(skillId: string, version: number | "working", path: string): string {
+  return `${skillId.toLowerCase()}/${version}/${path}`;
+}
+
+/**
+ * Whether `ref` is a well-formed reference in `root` (T-0725-11-T): a Files root or the `skill` viewer root
+ * (`ViewerRootKey`; the value is untrusted, so any input is taken). Unknown roots and non-strings are refused.
+ */
 export function isValidFileRef(root: unknown, ref: unknown): boolean {
-  if (!isRootKey(root) || typeof ref !== "string" || ref.length === 0 || ref.length > REF_MAX_CHARS)
-    return false;
+  if (typeof ref !== "string" || ref.length === 0 || ref.length > REF_MAX_CHARS) return false;
+  if (root === "skill") return parseSkillFileRef(ref) !== null;
+  if (!isRootKey(root)) return false;
   switch (root) {
     case "memory":
       return isMemoryRef(ref);
@@ -152,8 +215,12 @@ export function filesPath(botId: string, root?: FileRootKey, ref?: string): stri
 }
 
 /** The ref with its ids lowercased (ids compare case-insensitively; paths do not). */
-function canonicalRef(root: FileRootKey, ref: string): string {
+function canonicalRef(root: ViewerRootKey, ref: string): string {
   switch (root) {
+    case "skill": {
+      const slash = ref.indexOf("/");
+      return slash < 0 ? ref.toLowerCase() : `${ref.slice(0, slash).toLowerCase()}${ref.slice(slash)}`;
+    }
     case "attachment":
       return ref.toLowerCase();
     case "saved":
@@ -168,7 +235,7 @@ function canonicalRef(root: FileRootKey, ref: string): string {
 }
 
 /** One string per file: equal for equal locators, different per root, agent and ref. */
-export function locatorKey(locator: FileLocator): string {
+export function locatorKey(locator: { root: ViewerRootKey; agentId: string | null; ref: string }): string {
   return JSON.stringify([
     locator.root,
     locator.agentId?.toLowerCase() ?? null,
