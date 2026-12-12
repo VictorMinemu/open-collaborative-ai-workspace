@@ -85,6 +85,7 @@ export { registerSkillStoreRoutes } from "./routes";
 export { SKILL_SAVE_KIND, skillSaveKind } from "./save-kind";
 export { handleSkillOfferFanout, handleSkillRequiredFanout } from "./share-jobs";
 export { registerSkillShareRoutes } from "./share-routes";
+export { createPersonalSkill, createSkillVersion, type SkillVersionInput } from "./store";
 export {
   recordSkillUse,
   SKILL_USE_SURFACES,
