@@ -101,7 +101,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 const SHA256 = /^[0-9a-f]{64}$/u;
 
 /** Every `ocw_*` tool the platform offers: what an `allowed-tools` token may name (D-55). */
-const KNOWN_OCW_TOOLS: readonly string[] = Object.values(BUILTIN_TOOLS).filter((name) =>
+export const KNOWN_OCW_TOOLS: readonly string[] = Object.values(BUILTIN_TOOLS).filter((name) =>
   name.startsWith("ocw_"),
 );
 
@@ -131,8 +131,8 @@ export function skillImportFileKey(
 
 // ---------------------------------------------------------------- refusals (§ 3.4, UI-SPEC § 8.3)
 
-const importNotFound = () => notFound("Import not found", "import_not_found");
-const stalePreview = () =>
+export const importNotFound = () => notFound("Import not found", "import_not_found");
+export const stalePreview = () =>
   conflict("This import changed or is no longer open. Open it again.", "stale_preview");
 const oneAtATime = () =>
   conflict("Another import is still being read. Wait for it to finish, then try again.", "one_at_a_time");
@@ -193,7 +193,7 @@ function siteAllowed(sites: readonly string[], host: string): boolean {
 
 // ---------------------------------------------------------------- caps (D-29)
 
-async function announce(core: Core, tx: Tx, row: { id: string; ownerUserId: string }): Promise<void> {
+export async function announce(core: Core, tx: Tx, row: { id: string; ownerUserId: string }): Promise<void> {
   const ev: SkillImportUpdatedEvent = { importId: row.id };
   await core.realtime.appendEvent(tx, `user:${row.ownerUserId}`, EventTypes.skillImportUpdated, ev);
 }
@@ -265,7 +265,12 @@ async function insertImport(tx: Tx, values: typeof skillImports.$inferInsert): P
   }
 }
 
-async function removeObjects(core: Core, storage: ObjectStorage | null, keys: string[]): Promise<void> {
+/** Removes objects after a commit; a failure is left to the object sweep (07.27-27, Pitfall 11), logged by name only. */
+export async function removeObjects(
+  core: Core,
+  storage: ObjectStorage | null,
+  keys: string[],
+): Promise<void> {
   if (!storage || keys.length === 0) return;
   try {
     await storage.remove(keys);
@@ -433,10 +438,15 @@ function gitRefusal(check: Exclude<GitCheck, ForgeTarget>): HttpError {
 
 // ---------------------------------------------------------------- 2. uploaded
 
-type ImportRow = typeof skillImports.$inferSelect;
+export type ImportRow = typeof skillImports.$inferSelect;
 
 /** The import as its owner sees it, locked for the transaction when `lock`; null for anyone else's. */
-async function ownImport(tx: Tx, userId: string, importId: string, lock = false): Promise<ImportRow | null> {
+export async function ownImport(
+  tx: Tx,
+  userId: string,
+  importId: string,
+  lock = false,
+): Promise<ImportRow | null> {
   if (!UUID.test(importId)) return null;
   const q = tx
     .select()
@@ -949,6 +959,100 @@ async function personalSkillsNamed(
       and(eq(skills.ownerUserId, ownerUserId), eq(skills.scope, "personal"), inArray(skills.name, names)),
     );
   return new Map(rows.map((r) => [r.name, r.id]));
+}
+
+// ---------------------------------------------------------------- discard and today (D-29, R13)
+
+/**
+ * Deletes an import's staged files (and, with `items`, its items) in the caller's transaction, answering the binary
+ * object keys they named so the caller removes them after the commit (a row never names a missing object, Pitfall 11).
+ */
+export async function clearStagedImport(
+  tx: Tx,
+  ownerUserId: string,
+  importId: string,
+  opts: { items: boolean },
+): Promise<string[]> {
+  const itemIds = tx
+    .select({ id: skillImportItems.id })
+    .from(skillImportItems)
+    .where(and(eq(skillImportItems.importId, importId), eq(skillImportItems.ownerUserId, ownerUserId)));
+  const files = await tx
+    .delete(skillImportFiles)
+    .where(and(eq(skillImportFiles.ownerUserId, ownerUserId), inArray(skillImportFiles.itemId, itemIds)))
+    .returning({ objectKey: skillImportFiles.objectKey });
+  if (opts.items) {
+    await tx
+      .delete(skillImportItems)
+      .where(and(eq(skillImportItems.importId, importId), eq(skillImportItems.ownerUserId, ownerUserId)));
+  }
+  return [...new Set(files.map((f) => f.objectKey).filter((k): k is string => k !== null))];
+}
+
+/**
+ * `POST /skill-imports/:id/discard` (D-29): the owner's import, whatever its state but `applied` (409 `stale_preview`),
+ * becomes `discarded`: its items and files are deleted, the hash cleared, and after the commit its raw upload and staged
+ * objects are removed. A parse job still running finds it no longer `parsing` and removes what it staged. Discarding a
+ * discarded import changes nothing (200). 404 `import_not_found` for anyone else's.
+ */
+export async function discardSkillImport(
+  core: Core,
+  storage: ObjectStorage | null,
+  viewer: SkillImportViewer,
+  importId: string,
+): Promise<SkillImportView> {
+  const out = await core.db.withTenant(viewer, async (tx) => {
+    const row = await ownImport(tx, viewer.userId, importId, true);
+    if (!row) throw importNotFound();
+    if (row.status === "applied") throw stalePreview();
+    const keys = await clearStagedImport(tx, viewer.userId, row.id, { items: true });
+    if (row.rawObjectKey !== null) keys.push(row.rawObjectKey);
+    if (row.status !== "discarded" || row.rawObjectKey !== null || row.previewHash !== null) {
+      await tx
+        .update(skillImports)
+        .set({ status: "discarded", rawObjectKey: null, previewHash: null })
+        .where(eq(skillImports.id, row.id));
+      await announce(core, tx, row);
+    }
+    return { view: await skillImportView(tx, viewer, row.id), keys };
+  });
+  await removeObjects(core, storage, out.keys);
+  return out.view;
+}
+
+/** `GET /me/skill-imports/today`: what the Import page shows before an import (UI-SPEC § 8.1). */
+export interface SkillImportsToday {
+  /** Imports the person started in the last 24 hours (the daily cap's own count). */
+  count: number;
+  limit: number;
+  /** The organization's allowed Git sites (the Work Zone policy, read fail-closed). */
+  allowedHosts: string[];
+  /** The largest upload; null when the server has no object storage (only a Git URL works). */
+  maxBytes: number | null;
+}
+
+/** Today's count for the viewer, the daily limit, the allowed Git sites and the upload cap, in their transaction. */
+export async function skillImportsToday(
+  core: Core,
+  storage: ObjectStorage | null,
+  tx: Tx,
+  viewer: { userId: string },
+): Promise<SkillImportsToday> {
+  const [today] = await tx
+    .select({ n: sql<number>`count(*)::int` })
+    .from(skillImports)
+    .where(
+      and(
+        eq(skillImports.ownerUserId, viewer.userId),
+        sql`${skillImports.createdAt} > now() - interval '24 hours'`,
+      ),
+    );
+  return {
+    count: today?.n ?? 0,
+    limit: STORE_SKILL_LIMITS.importsPerDay,
+    allowedHosts: await allowedGitSites(tx),
+    maxBytes: storage ? core.env.skillImportMaxBytes : null,
+  };
 }
 
 // ---------------------------------------------------------------- views (R13)

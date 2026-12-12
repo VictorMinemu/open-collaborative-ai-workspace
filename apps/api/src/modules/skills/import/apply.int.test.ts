@@ -263,7 +263,11 @@ afterAll(async () => {
   await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
 });
 
-beforeEach(() => {
+beforeEach(async () => {
+  // The mutating import routes share a per-person limiter (20 a minute): each case starts with a clean slate.
+  const redis = stack.built.core.bus.pub;
+  const keys = await redis.keys("ocw:rl:*skill-import:*");
+  if (keys.length > 0) await redis.del(keys);
   seen.length = 0;
   forge.reset();
   alternate = null;
@@ -305,9 +309,10 @@ describe("apply (D-29, D-33, D-35)", () => {
     });
     expect(skill.stable_version_id).toBe(versions[0]?.id);
     const files = (
-      await su.query("select path, kind from app.skill_files where version_id = $1 order by path", [
-        versions[0]?.id,
-      ])
+      await su.query(
+        'select path, kind from app.skill_files where version_id = $1 order by path collate "C"',
+        [versions[0]?.id],
+      )
     ).rows;
     expect(files).toEqual([
       { path: "SKILL.md", kind: "text" },
