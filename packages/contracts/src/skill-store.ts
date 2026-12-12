@@ -665,11 +665,22 @@ export const SkillReviewView = z.strictObject({
 });
 export type SkillReviewView = z.infer<typeof SkillReviewView>;
 
-/** `POST /skill-reviews/:id/decision`: bound to the reviewed manifest (a moved version is `skill_review_stale`). */
+/**
+ * [07.27-32] A rejection's reason (D-27): 3–280 characters once trimmed (the approval engine's decision note holds at
+ * most 280), stored on the review and shown to its author only. The server decides the bounds and answers its own codes
+ * (`skill_reason_required` below, `skill_invalid` above); the review sheet keeps people to the same 280.
+ */
+export const SKILL_REVIEW_REASON_LIMITS = { min: 3, max: 280 } as const;
+
+/**
+ * `POST /skill-reviews/:id/decision`: bound to the reviewed manifest (a moved version is `skill_review_stale`). A
+ * rejection needs a `reason` (`SKILL_REVIEW_REASON_LIMITS`, checked by the server so it answers its own codes; the
+ * schema only caps the transport); approving a version with scripts needs `readScripts: true` (`skill_scripts_unread`).
+ */
 export const ReviewDecisionRequest = z.strictObject({
   outcome: z.enum(["approve", "reject"]),
   readScripts: z.boolean().optional(),
-  reason: z.string().min(3).max(280).optional(),
+  reason: z.string().max(2000).optional(),
   manifestSha: Sha256Hex,
 });
 export type ReviewDecisionRequest = z.infer<typeof ReviewDecisionRequest>;

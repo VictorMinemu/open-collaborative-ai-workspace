@@ -220,7 +220,7 @@ afterAll(async () => {
 });
 
 describe("ending a review (D-27, D-35, D-36)", () => {
-  it("Reject needs a reason (≤ 500) and notifies the author", async () => {
+  it("Reject needs a reason (≤ 280, the approval note's bound) and notifies the author", async () => {
     const skill = await anaSkill("reject-reason");
     const { reviewId } = await ok(publish(s.ana, skill.skillId, { kind: "unit", unitId: s.sales }));
     const request = await requestOf(reviewId);
@@ -229,7 +229,7 @@ describe("ending a review (D-27, D-35, D-36)", () => {
     await fails(decide(s.lia, reviewId, body), 400, "skill_reason_required");
     await fails(decide(s.lia, reviewId, { ...body, reason: "ab" }), 400, "skill_reason_required");
     await fails(decide(s.lia, reviewId, { ...body, reason: "   ab   " }), 400, "skill_reason_required");
-    await fails(decide(s.lia, reviewId, { ...body, reason: "x".repeat(501) }), 400, "skill_invalid");
+    await fails(decide(s.lia, reviewId, { ...body, reason: "x".repeat(281) }), 400, "skill_invalid");
     // Nothing moved on a refusal.
     expect(await reviewRow(reviewId)).toMatchObject({ status: "pending", reason: null, decided_by: null });
     expect(await requestOf(reviewId)).toMatchObject({ status: "pending" });
@@ -550,7 +550,7 @@ describe("what a reviewer reads (D-27, D-28; § 0 rec. 13)", () => {
       removed: 1,
     });
     expect(promotedView.details?.hasScripts).toBe(false);
-    expect((promotedView.details?.files as Json[]).map((f) => f.path)).toEqual([
+    expect(((promotedView.details?.files ?? []) as Json[]).map((f) => f.path)).toEqual([
       "SKILL.md",
       "references/new.md",
       "references/same.md",
@@ -567,10 +567,10 @@ describe("what a reviewer reads (D-27, D-28; § 0 rec. 13)", () => {
     // Sam (admin) may decide before anyone did: he reads it all. Ana reads her own request.
     const sam = await ok(details(s.sam, reviewId));
     expect(sam).toMatchObject({ mayDecide: true });
-    expect((sam.details?.files as Json[]).length).toBe(4);
+    expect(((sam.details?.files ?? []) as Json[]).length).toBe(4);
     const ana = await ok(details(s.ana, reviewId));
     expect(ana).toMatchObject({ mayDecide: false });
-    expect((ana.details?.files as Json[]).length).toBe(4);
+    expect(((ana.details?.files ?? []) as Json[]).length).toBe(4);
 
     const reason = "Needs the supplier list first";
     await ok(
@@ -639,10 +639,12 @@ describe("what a reviewer reads (D-27, D-28; § 0 rec. 13)", () => {
     await ok(
       decide(s.lia, otherReview, {
         outcome: "reject",
-        reason: "Not this one",
+        reason: `Not this one. ${"x".repeat(266)}`,
         manifestSha: other.manifestSha256,
       }),
     );
-    expect(await reviewRow(otherReview)).toMatchObject({ status: "rejected" });
+    // The longest reason (280 characters) is kept whole.
+    expect(String((await reviewRow(otherReview))?.reason ?? "")).toHaveLength(280);
+    expect(await reviewRow(otherReview)).toMatchObject({ status: "rejected", read_scripts: false });
   });
 });

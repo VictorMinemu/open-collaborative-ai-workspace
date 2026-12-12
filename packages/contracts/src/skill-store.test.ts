@@ -25,6 +25,7 @@ import {
   SKILL_LIST_GROUP_KEYS,
   SKILL_LIST_TABS,
   SKILL_OPTION_SCOPES,
+  SKILL_REVIEW_REASON_LIMITS,
   SkillDetailView,
   SkillDraftCardView,
   SkillFileContentView,
@@ -449,6 +450,17 @@ describe("sharing, rules and review (R8, R9, R10)", () => {
     );
     expect(ReviewDecisionRequest.safeParse({ outcome: "maybe", manifestSha: SHA }).success).toBe(false);
     expect(ReviewDecisionRequest.safeParse({ outcome: "approve" }).success).toBe(false);
+    // 07.27-32: the server decides a reason's bounds (its own codes); the schema only caps the transport.
+    expect(SKILL_REVIEW_REASON_LIMITS).toEqual({ min: 3, max: 280 });
+    for (const reason of ["ab", "x".repeat(281)]) {
+      expect(ReviewDecisionRequest.safeParse({ outcome: "reject", reason, manifestSha: SHA }).success).toBe(
+        true,
+      );
+    }
+    expect(
+      ReviewDecisionRequest.safeParse({ outcome: "reject", reason: "x".repeat(2001), manifestSha: SHA })
+        .success,
+    ).toBe(false);
   });
 
   it("SkillReviewView carries findings without their text", () => {

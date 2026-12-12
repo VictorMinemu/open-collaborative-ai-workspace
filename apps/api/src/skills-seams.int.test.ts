@@ -194,11 +194,13 @@ describe("07.27 skills seams (07.27-06)", () => {
     expect(schedule).not.toHaveBeenCalled();
     // Until its plan fills it, every handler throws: pg-boss keeps the job failed and retryable (a `skill_object.sweep`
     // queued before 07.27-27 lands is retried later instead of being consumed without deleting anything). A filled
-    // handler (07.27-12: the two fan-outs; 07.27-16: the import parse) does nothing for ids that name no row.
+    // handler (07.27-12: the two fan-outs; 07.27-16: the import parse; 07.27-32: the review expiry) does nothing for ids
+    // that name no row.
     const filled: Record<string, Record<string, string>> = {
       "skill_import.parse": { importId: randomUUID(), ownerUserId: randomUUID() },
       "skill_offer.fanout": { shareId: randomUUID() },
       "skill_required.fanout": { installId: randomUUID() },
+      "skill_review.expire": {},
     };
     for (const [queue, handler] of work.mock.calls as [string, (data: unknown) => Promise<void>][]) {
       const ids = filled[queue];

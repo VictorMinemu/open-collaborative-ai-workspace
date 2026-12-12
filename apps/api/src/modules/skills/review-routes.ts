@@ -9,13 +9,14 @@ import {
 import { markDecided } from "../../authz";
 import { type App, authOf, tenant } from "../../core";
 import type { SkillsCtx } from "./index";
-import { decideReview, requestPromote, requestPublish, reviewHeader } from "./review";
+import { decideReview, requestPromote, requestPublish, reviewHeader, withdrawReview } from "./review";
 
 const tags = ["skills"];
 
 /**
  * Publishing and review [07.27-17, -32] (D-04, D-26, D-27): publish a personal skill to a team, the company or a project,
- * promote a shared skill's candidate to stable, the decision bound to the version's manifest, and the review's header.
+ * promote a shared skill's candidate to stable, the decision bound to the version's manifest (a rejection with its
+ * reason, an approval of scripts with "I read the scripts"), the author's withdrawal, and the review with its details.
  * Every route decides inside its transaction (the maintainer check, the approval engine's visibility and `canDecide`),
  * so each marks the request decided there.
  */
@@ -99,6 +100,27 @@ export function registerSkillReviewRoutes(app: App, ctx: SkillsCtx): void {
       });
       // Ids and the outcome only: never the reason.
       req.log.info({ reviewId: view.id, outcome: req.body.outcome }, "skill review decided");
+      return view;
+    },
+  );
+
+  app.post(
+    "/skill-reviews/:id/withdraw",
+    {
+      config: { authz: "user" as const },
+      preHandler: [core.identity.requireUser],
+      logLevel: "info",
+      schema: { tags, params: IdParams, response: { 200: SkillReviewView } },
+    },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      const view = await core.db.withTenant(tenant(req), async (tx) => {
+        // The approval engine's visibility rule (404), then only the review's requester (403), only while pending.
+        markDecided(req);
+        return withdrawReview(tx, ctx, { actorUserId: authOf(req).userId, reviewId: req.params.id });
+      });
+      // Ids only.
+      req.log.info({ reviewId: view.id }, "skill review withdrawn");
       return view;
     },
   );
