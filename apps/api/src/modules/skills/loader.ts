@@ -3,7 +3,7 @@ import type { Dirent } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { SKILL_LIMITS, SkillFileName, SkillName } from "@ocw/contracts";
+import { parseSkillFrontmatter, SKILL_LIMITS, SkillFileName, SkillName } from "@ocw/contracts";
 import { z } from "zod";
 
 /**
@@ -12,10 +12,11 @@ import { z } from "zod";
  * `SKILL_LIMITS.fileBytes`, 07.26-12), so what the loader accepts is exactly what `ocw_skill_read` can name.
  *
  * A skill is a folder `system/<name>/` in the Agent Skills format: `SKILL.md` with a strict frontmatter (`name`,
- * `description`, optional `version`) plus optional sibling `.md` files. The folder lives beside this source file (never
- * under a folder named `docs`, which the image build leaves out) and is found through `import.meta.url`. Anything
- * unexpected (a stray file, a subfolder, a non-`.md` file, a file over the cap, invalid UTF-8, a bad frontmatter) fails
- * the whole load with an error naming the folder and at most a file name, never a file's text.
+ * `description`, optional `version`; read by the store's shared parser since 07.27-11) plus optional sibling `.md`
+ * files. The folder lives beside this source file (never under a folder named `docs`, which the image build leaves
+ * out) and is found through `import.meta.url`. Anything unexpected (a stray file, a subfolder, a non-`.md` file, a
+ * file over the cap, invalid UTF-8, a bad frontmatter) fails the whole load with an error naming the folder and at
+ * most a file name, never a file's text.
  *
  * After the load no path ever reaches the file system: `read` matches the requested file against the skill's own loaded
  * list (exact, case-sensitive). Internal skills (`INTERNAL_SKILL_NAMES`) are never listed and never readable through
@@ -31,8 +32,6 @@ export const INTERNAL_SKILL_NAMES = ["onboarding"] as const;
 const SKILL_ENTRY = "SKILL.md";
 const MAX_FILES = 20;
 const DESCRIPTION_MAX = 300;
-const FRONTMATTER_FENCE = "---";
-const FRONTMATTER_LINE = /^([A-Za-z][A-Za-z0-9_-]*):(?: (.*))?$/;
 
 /** The frontmatter keys, each at most once; anything else is refused. */
 const Frontmatter = z.strictObject({
@@ -94,31 +93,32 @@ function isInternal(name: string): boolean {
   return (INTERNAL_SKILL_NAMES as readonly string[]).includes(name);
 }
 
-/** Parses `SKILL.md`'s frontmatter: a `---` line, one to three `key: value` lines, a `---` line. */
-function parseFrontmatter(folder: string, text: string): z.infer<typeof Frontmatter> {
-  const lines = text.split("\n");
-  if (lines[0] !== FRONTMATTER_FENCE) throw new SkillLoadError(folder, "SKILL.md must start with a --- line");
-  const end = lines.indexOf(FRONTMATTER_FENCE, 1);
-  if (end === -1) throw new SkillLoadError(folder, "SKILL.md frontmatter has no closing --- line");
-  const body = lines.slice(1, end);
-  if (body.length < 1 || body.length > 3) {
-    throw new SkillLoadError(folder, "SKILL.md frontmatter must have one to three key lines");
+/**
+ * Reads `SKILL.md`'s frontmatter through the store's one parser (contracts `parseSkillFrontmatter`, 07.27-11), then
+ * keeps the system skills' strict rules: only `name`, `description` (at most 300 characters) and an optional `version`;
+ * the store's optional keys (`license`, `compatibility`, `metadata`, `allowed-tools`) and every other key are refused.
+ * An error names the reason or the keys, never the text.
+ */
+function systemFrontmatter(folder: string, text: string): z.infer<typeof Frontmatter> {
+  const parsed = parseSkillFrontmatter(text);
+  if (!parsed.ok) throw new SkillLoadError(folder, `SKILL.md frontmatter is invalid (${parsed.reason})`);
+  const { name, description, license, compatibility, metadata, allowedTools, otherKeys } = parsed.frontmatter;
+  const extra = [
+    ...(license !== undefined ? ["license"] : []),
+    ...(compatibility !== undefined ? ["compatibility"] : []),
+    ...(metadata !== undefined ? ["metadata"] : []),
+    ...(allowedTools !== undefined ? ["allowed-tools"] : []),
+  ];
+  const candidate: Record<string, unknown> = { name, description };
+  for (const [key, value] of Object.entries(otherKeys)) candidate[key] = value;
+  const checked = Frontmatter.safeParse(candidate);
+  if (extra.length > 0 || !checked.success) {
+    const keys = checked.success
+      ? extra
+      : [...new Set([...extra, ...checked.error.issues.map((i) => String(i.path[0] ?? i.code))])];
+    throw new SkillLoadError(folder, `SKILL.md frontmatter is invalid (${keys.join(", ")})`);
   }
-  const pairs: Record<string, string> = {};
-  for (const line of body) {
-    const match = FRONTMATTER_LINE.exec(line);
-    if (!match) throw new SkillLoadError(folder, "SKILL.md frontmatter has a line that is not `key: value`");
-    const key = match[1] as string;
-    if (Object.hasOwn(pairs, key))
-      throw new SkillLoadError(folder, `SKILL.md frontmatter repeats the key ${key}`);
-    pairs[key] = (match[2] ?? "").trim();
-  }
-  const parsed = Frontmatter.safeParse(pairs);
-  if (!parsed.success) {
-    const keys = [...new Set(parsed.error.issues.map((i) => String(i.path[0] ?? i.code)))].join(", ");
-    throw new SkillLoadError(folder, `SKILL.md frontmatter is invalid (${keys})`);
-  }
-  return parsed.data;
+  return checked.data;
 }
 
 function versionOf(files: readonly { name: string; bytes: Uint8Array }[]): string {
@@ -164,7 +164,7 @@ async function loadSkill(root: string, folder: string, maxFileBytes: number): Pr
   }
 
   const main = loaded.find((f) => f.name === SKILL_ENTRY) as { text: string };
-  const frontmatter = parseFrontmatter(folder, main.text);
+  const frontmatter = systemFrontmatter(folder, main.text);
   if (frontmatter.name !== folder)
     throw new SkillLoadError(folder, "the frontmatter name differs from the folder");
 

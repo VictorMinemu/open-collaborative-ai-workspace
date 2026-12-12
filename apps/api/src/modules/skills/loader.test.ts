@@ -287,6 +287,39 @@ describe("loadSystemSkills: pinned to the contracts (07.26-12, D-21, D-22)", () 
     await expect(load(bad)).rejects.toThrow(new RegExp(`^system skill ${tooLong}: `));
   });
 
+  it("about-ocw and onboarding parse through the shared parser and keep their versionOf", async () => {
+    // The shipped files are unchanged by the switch: the version is still the hash of their bytes.
+    const skills = await loadSystemSkills({ maxFileBytes: DEFAULT_SKILL_FILE_BYTES });
+    for (const name of ["about-ocw", "onboarding"]) {
+      const files: Record<string, string> = {};
+      for (const file of (await readdir(path.join(SHIPPED, name))).sort()) {
+        files[file] = await readFile(path.join(SHIPPED, name, file), "utf8");
+      }
+      const version =
+        name === "onboarding"
+          ? skills.internal(name)?.version
+          : skills.listed().find((s) => s.name === name)?.version;
+      expect(version, name).toBe(expectedVersion(files));
+    }
+
+    // The shared parser (contracts `parseSkillFrontmatter`): a quoted value is read as YAML, a comment is skipped.
+    const quoted = await load(
+      await skillsDir({
+        mine: { "SKILL.md": '---\n# a comment\nname: mine\ndescription: "A test: skill."\n---\n' },
+      }),
+    );
+    expect(quoted.listed()[0]?.description).toBe("A test: skill.");
+
+    // The system skills' strict rules stay: the store's optional keys are refused here.
+    for (const extra of ["license: MIT\n", "compatibility: anything\n", "allowed-tools: ocw_send\n"]) {
+      const dir = await skillsDir({ mine: { "SKILL.md": skillMd("mine", "d", extra) } });
+      await expect(load(dir), extra).rejects.toThrow(/^system skill mine: SKILL\.md frontmatter is invalid/);
+    }
+    // A name the store refuses (a trailing dash) is refused here too.
+    const dashed = await skillsDir({ "mine-": { "SKILL.md": skillMd("mine-") } });
+    await expect(load(dashed)).rejects.toThrow(/^system skill mine-: /);
+  });
+
   it("systemSkills()'s loader over an invalid folder throws, so a broken shipped skill fails boot", async () => {
     const dir = await skillsDir({ broken: { "SKILL.md": skillMd("Broken") } });
     await expect(loadSystemSkills({ dir, maxFileBytes: SKILL_LIMITS.fileBytes })).rejects.toThrow(

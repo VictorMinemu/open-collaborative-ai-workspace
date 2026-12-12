@@ -343,8 +343,10 @@ export const SkillFileTreeView = z.strictObject({
 export type SkillFileTreeView = z.infer<typeof SkillFileTreeView>;
 
 /**
- * `GET /skills/:id/versions/:seq/files/*`: one file. Text comes in pages of `readBytes` from `offset`, `nextOffset`
- * present while more remains; a binary file has no text (the viewer downloads it).
+ * `GET /skills/:id/versions/:seq/files/*`: one file. Text comes in pages of up to `textBytes` from `offset` (a stored
+ * text file is never larger, so it answers whole; agents page at `readBytes` through `ocw_skill_read`), `nextOffset`
+ * present while more remains; a binary file has no text, only a short-lived presigned `downloadUrl` (07.27-11: issued
+ * after the read decision, forced attachment, an id-only key).
  */
 export const SkillFileContentView = z
   .strictObject({
@@ -352,7 +354,11 @@ export const SkillFileContentView = z
     kind: SkillFileKind,
     bytes: Count,
     sha256: Sha256Hex,
-    text: textWithin(STORE_SKILL_LIMITS.readBytes).optional(),
+    text: textWithin(STORE_SKILL_LIMITS.textBytes).optional(),
+    downloadUrl: z
+      .url({ protocol: /^https?$/ })
+      .max(4096)
+      .optional(),
     offset: Count,
     nextOffset: z.number().int().min(1).optional(),
     readOnly: z.boolean(),
@@ -360,6 +366,10 @@ export const SkillFileContentView = z
   .refine((f) => (f.kind === "text") === (f.text !== undefined), {
     message: "text files carry text, binary files none",
     path: ["text"],
+  })
+  .refine((f) => f.kind === "binary" || f.downloadUrl === undefined, {
+    message: "only binary files carry a download URL",
+    path: ["downloadUrl"],
   });
 export type SkillFileContentView = z.infer<typeof SkillFileContentView>;
 

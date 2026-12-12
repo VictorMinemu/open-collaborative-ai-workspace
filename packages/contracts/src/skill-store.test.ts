@@ -314,6 +314,39 @@ describe("skill page, versions and working copy (R4, R5, R7)", () => {
     expect(SkillUsageView.safeParse({ ...usage, users: [ID] }).success).toBe(false);
   });
 
+  it("a person's file page carries up to 256 KiB of text, and only a binary carries a download URL", () => {
+    const text = {
+      path: "references/big.md",
+      kind: "text",
+      bytes: STORE_SKILL_LIMITS.textBytes,
+      sha256: SHA,
+      text: "a".repeat(STORE_SKILL_LIMITS.textBytes),
+      offset: 0,
+      readOnly: true,
+    };
+    expect(SkillFileContentView.safeParse(text).success).toBe(true);
+    expect(
+      SkillFileContentView.safeParse({ ...text, text: "a".repeat(STORE_SKILL_LIMITS.textBytes + 1) }).success,
+    ).toBe(false);
+    const url = "https://files.example.test/ocw-attachments/org/x?X-Amz-Signature=abc";
+    expect(SkillFileContentView.safeParse({ ...text, downloadUrl: url }).success).toBe(false);
+
+    const binary = {
+      path: "assets/logo.png",
+      kind: "binary",
+      bytes: 1_048_576,
+      sha256: SHA,
+      downloadUrl: url,
+      offset: 0,
+      readOnly: true,
+    };
+    expect(SkillFileContentView.safeParse(binary).success).toBe(true);
+    expect(SkillFileContentView.safeParse({ ...binary, downloadUrl: "javascript:alert(1)" }).success).toBe(
+      false,
+    );
+    expect(SkillFileContentView.safeParse({ ...binary, text: "x" }).success).toBe(false);
+  });
+
   it("SkillDetailView is strict", () => {
     const detail = {
       id: ID,
