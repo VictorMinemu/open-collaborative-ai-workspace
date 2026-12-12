@@ -2400,6 +2400,13 @@ Plans:
 - [x] 07.26-41-PLAN.md — W5: Regression B: connectors, OAuth, org accounts, proxy, tool approvals, keychain, bot tools, plugin, turn tool lists, real cell (evidence: `07.26-41-SUMMARY.md`, merged `7658113be`)
 - [x] 07.26-42-PLAN.md — W6: Closing: ADR-0062, AGENTS.md, STATUS, CODEOWNERS, deferred items, VALIDATION, ROADMAP/REQUIREMENTS, local gate, STOP (evidence: `07.26-42-SUMMARY.md`, merged `1473ca23c`)
 
+### Phase 07.27: Platform skills: skills stored by OCW with scopes and immutable versions, written by the agent ("crea una skill con esto") or by hand, a Skills section, sharing with an install offer, mandatory installs per team, the same skills in bots, Work Zone and AI chats, import/export with a static scan and review, and "/" for skills plus /compact (INSERTED)
+
+**Goal:** Skills become a platform system. A skill (Agent Skills `SKILL.md` format) is stored by OCW as immutable versions with a scope (personal, team, company, project), stable and candidate labels, pinning and one-click rollback. The agent turns good work into a skill through a skill card the person saves; people write, upload and edit skills in a new **Skills** section (My skills, Shared with me, Team, Company, Explore) with a page per skill (overview, files, versions with diffs, usage, access). Sharing sends an install offer; admins and leads make skills mandatory for the company or the teams they lead. The person's effective skills reach their bots (listed, read on demand, scripts only in the sandbox), their Work Zone sessions (a bundle the daemon keeps outside the repository: a local plugin for Claude Code, the spike-proven path for Codex) and their AI chats (the Skills switch works), always under the audience rule. Skills come in from a ZIP or an allowed Git site and go out in the `npx skills` layout; a static scan and a review guard every version that reaches a team or the company. Typing `/` lists skills and `/compact` frees a long agent chat. Wave 2, group 1 of the "Agentes OCW" report (F2, F3, F6, F7, F8, F10, F11, B8); grouping in `.planning/research/WAVE2-GROUPS.md`; context in `07.27-CONTEXT.md`.
+**Requirements**: SKL-01, SKL-02, SKL-03, SKL-04, SKL-05, SKL-06, SKL-07, SKL-08
+**Depends on:** Phase 07.26
+**Plans:** TBD (planning)
+
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
 
 **Goal**: The MVP 0 device link becomes a trusted, versioned protocol — session events, Device Link frames and runtime capabilities live in `packages/protocol`, devices carry a signed Ed25519 identity paired through RFC 8628, users and admins see and revoke devices with their active sessions, and Work Zone permission grains exist in the resolver before the WorkSession is completed
