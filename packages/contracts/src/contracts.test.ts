@@ -20,7 +20,9 @@ import {
   ChangePasswordRequest,
   ClientFrame,
   CommandFrame,
+  COMPACTION_UPDATE_STATUSES,
   CommandKind,
+  CompactionUpdatedEvent,
   ConnectorProposalUpdatedEvent,
   ConversationKind,
   CreatePermissionRuleRequest,
@@ -74,6 +76,10 @@ import {
   SessionList,
   SessionTitlePayload,
   SKILL_LIMITS,
+  SkillImportUpdatedEvent,
+  SkillOfferUpdatedEvent,
+  SkillReviewUpdatedEvent,
+  SkillUpdatedEvent,
   StatusEmoji,
   StatusText,
   TimeZoneUpdate,
@@ -1197,6 +1203,60 @@ describe("Phase 07.26 owner-stream events and index exports (07.26-02)", () => {
     expect(isProfileCommand(" /Perfil ")).toBe(true);
     expect(SKILL_LIMITS.fileBytes).toBe(32_768);
     expect(IMPORT_REFUSAL_CODES).toContain("import_expired");
+  });
+});
+
+describe("Phase 07.27 skill and compaction events (07.27-02, D-32, D-62)", () => {
+  const ID = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a94";
+  const ID2 = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a95";
+
+  it("the four skill realtime events carry ids only", () => {
+    expect(EventTypes.skillUpdated).toBe("skill.updated");
+    expect(EventTypes.skillOfferUpdated).toBe("skill_offer.updated");
+    expect(EventTypes.skillReviewUpdated).toBe("skill_review.updated");
+    expect(EventTypes.skillImportUpdated).toBe("skill_import.updated");
+    const cases = [
+      [SkillUpdatedEvent, { skillId: ID }],
+      [SkillOfferUpdatedEvent, { skillId: ID }],
+      [SkillReviewUpdatedEvent, { reviewId: ID, skillId: ID2 }],
+      [SkillImportUpdatedEvent, { importId: ID }],
+    ] as const;
+    for (const [schema, payload] of cases) {
+      expect(schema.parse(payload)).toEqual(payload);
+      for (const key of ["title", "name", "path"]) {
+        expect(schema.safeParse({ ...payload, [key]: "x" }).success, key).toBe(false);
+      }
+      for (const field of Object.keys(payload)) {
+        expect(schema.safeParse({ ...payload, [field]: "weekly-report" }).success, field).toBe(false);
+        const { [field]: _dropped, ...rest } = payload as Record<string, string>;
+        expect(schema.safeParse(rest).success, `missing ${field}`).toBe(false);
+      }
+    }
+    const values = Object.values(EventTypes);
+    expect(new Set(values).size).toBe(values.length);
+  });
+
+  it("compaction.updated carries ids and a closed status only", () => {
+    expect(EventTypes.compactionUpdated).toBe("compaction.updated");
+    const values = Object.values(EventTypes);
+    expect(values.filter((v) => v === "compaction.updated")).toHaveLength(1);
+    expect(new Set(values).size).toBe(values.length);
+    expect(COMPACTION_UPDATE_STATUSES).toEqual(["busy", "failed", "done"]);
+    for (const status of ["busy", "failed", "done"] as const) {
+      const event = { compactionId: ID, conversationId: ID2, status };
+      expect(CompactionUpdatedEvent.parse(event)).toEqual(event);
+    }
+    const ok = { compactionId: ID, conversationId: ID2, status: "done" };
+    expect(CompactionUpdatedEvent.safeParse({ ...ok, status: "pending" }).success).toBe(false);
+    expect(CompactionUpdatedEvent.safeParse({ ...ok, compactionId: "c-1" }).success).toBe(false);
+    expect(CompactionUpdatedEvent.safeParse({ ...ok, conversationId: "conv" }).success).toBe(false);
+    const { conversationId: _c, ...noConversation } = ok;
+    expect(CompactionUpdatedEvent.safeParse(noConversation).success).toBe(false);
+    for (const key of ["agentId", "title", "body"]) {
+      expect(CompactionUpdatedEvent.safeParse({ ...ok, [key]: key === "agentId" ? ID : "x" }).success, key).toBe(
+        false,
+      );
+    }
   });
 });
 

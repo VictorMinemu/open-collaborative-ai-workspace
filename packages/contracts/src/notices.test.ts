@@ -52,8 +52,9 @@ const notice = (over: Record<string, unknown> = {}) => ({
 const COMPOSABLE = NoticeKind.options.filter((k) => k !== "follow_up.due") as ComposableNoticeKind[];
 
 describe("notice kinds (D-06, D-07, UI-SPEC § 6.7)", () => {
-  it("lists the nineteen kinds of the closed list, each with its source, flags and mute label", () => {
-    expect(NoticeKind.options).toHaveLength(19);
+  it("lists the twenty-three kinds of the closed list, each with its source, flags and mute label", () => {
+    // 07.26 appended five, 07.27 four (the skill kinds, CD-5).
+    expect(NoticeKind.options).toHaveLength(23);
     expect(Object.keys(NOTICE_KINDS).sort()).toEqual([...NoticeKind.options].sort());
     expect(NOTICE_KINDS["agent.notice"]).toEqual({
       source: "agent",
@@ -77,8 +78,8 @@ describe("notice kinds (D-06, D-07, UI-SPEC § 6.7)", () => {
   });
 
   it("the five 07.26 kinds are mutable with the § 7.6 labels; connector.proposed, connector.expired and onboarding.paused are digestible, connector.approved and connector.rejected are not", () => {
-    // Appended after follow_up.due: every earlier position stays.
-    expect(NoticeKind.options.slice(13)).toEqual([
+    // Appended after follow_up.due: every earlier position stays (07.27 appends after them).
+    expect(NoticeKind.options.slice(13, 19)).toEqual([
       "follow_up.due",
       "onboarding.paused",
       "connector.proposed",
@@ -122,6 +123,56 @@ describe("notice kinds (D-06, D-07, UI-SPEC § 6.7)", () => {
       expect(MutableNoticeKind.safeParse(kind).success, kind).toBe(true);
       expect(MUTABLE_NOTICE_KINDS).toContain(kind);
     }
+  });
+
+  it("the four skill kinds are in NOTICE_KINDS with the CD-5 mute labels; skill.required and skill.review_requested are digestible, skill.offered and skill.review_decided are not", () => {
+    // Appended after connector.expired (07.27, UI-SPEC § 13, CD-5, D-45, D-46).
+    expect(NoticeKind.options.slice(19)).toEqual([
+      "skill.offered",
+      "skill.required",
+      "skill.review_requested",
+      "skill.review_decided",
+    ]);
+    // An offer carries acts (Install, Reject), so it always arrives live.
+    expect(NOTICE_KINDS["skill.offered"]).toEqual({
+      source: "system",
+      mutable: true,
+      digestible: false,
+      label: "Skill offers",
+    });
+    expect(NOTICE_KINDS["skill.required"]).toEqual({
+      source: "system",
+      mutable: true,
+      digestible: true,
+      label: "Required skills",
+    });
+    expect(NOTICE_KINDS["skill.review_requested"]).toEqual({
+      source: "system",
+      mutable: true,
+      digestible: true,
+      label: "Skill reviews",
+    });
+    expect(NOTICE_KINDS["skill.review_decided"]).toEqual({
+      source: "system",
+      mutable: true,
+      digestible: false,
+      label: "Skill reviews",
+    });
+    for (const kind of [
+      "skill.offered",
+      "skill.required",
+      "skill.review_requested",
+      "skill.review_decided",
+    ]) {
+      expect(MutableNoticeKind.safeParse(kind).success, kind).toBe(true);
+      expect(MUTABLE_NOTICE_KINDS).toContain(kind);
+    }
+    expect(MUTABLE_NOTICE_KINDS.slice(-4)).toEqual([
+      "skill.offered",
+      "skill.required",
+      "skill.review_requested",
+      "skill.review_decided",
+    ]);
   });
 
   it("non-mutable kinds are exactly reminder, system.account_needs_sign_in, system.setup_token_expiring, digest.daily, follow_up.due", () => {
@@ -208,6 +259,33 @@ describe("Notice (D-05, D-25)", () => {
         notice({ kind: "connector.proposed", source: "system", agentId: null, body: null, link: proposal }),
       ).success,
     ).toBe(true);
+  });
+
+  it("NoticeLink accepts {kind:'skill', skillId} and {kind:'skill_review', reviewId} (D-46) and refuses a link with a name", () => {
+    const skill = { kind: "skill", skillId: ID };
+    const review = { kind: "skill_review", reviewId: ID2 };
+    expect(NoticeLink.parse(skill)).toEqual(skill);
+    expect(NoticeLink.parse(review)).toEqual(review);
+    // By stable ids only: never a name, title or path (D-58).
+    for (const extra of [{ name: "x" }, { title: "Weekly report" }, { path: "SKILL.md" }, { conversationId: ID }]) {
+      expect(NoticeLink.safeParse({ ...skill, ...extra }).success, JSON.stringify(extra)).toBe(false);
+      expect(NoticeLink.safeParse({ ...review, ...extra }).success, JSON.stringify(extra)).toBe(false);
+    }
+    expect(NoticeLink.safeParse({ kind: "skill", skillId: "weekly-report" }).success).toBe(false);
+    expect(NoticeLink.safeParse({ kind: "skill_review", reviewId: "r-1" }).success).toBe(false);
+    expect(NoticeLink.safeParse({ kind: "skill", reviewId: ID }).success).toBe(false);
+    expect(NoticeLink.safeParse({ kind: "skill_review", skillId: ID }).success).toBe(false);
+    for (const [kind, link] of [
+      ["skill.offered", skill],
+      ["skill.required", skill],
+      ["skill.review_requested", review],
+      ["skill.review_decided", skill],
+    ] as const) {
+      expect(
+        Notice.safeParse(notice({ kind, source: "system", agentId: null, body: null, link })).success,
+        kind,
+      ).toBe(true);
+    }
   });
 
   it("a title over 120 or a body over 500 is refused", () => {
@@ -431,6 +509,80 @@ describe("composeNoticeTitle (D-25, D-30, UI-SPEC § 6.7)", () => {
       "Your proposal for a connector expired without a decision",
     );
     expect(composeNoticeTitle("onboarding.paused", {})).toBe("Your interview with your agent is paused");
+  });
+
+  it("builds the § 13 and § 6.5 skill sentences (07.27)", () => {
+    expect(composeNoticeTitle("skill.offered", { person: "Ana García", title: "Weekly report" })).toBe(
+      "Ana García shared «Weekly report» with you",
+    );
+    expect(composeNoticeTitle("skill.offered", {})).toBe("Someone shared a skill with you");
+    expect(composeNoticeTitle("skill.required", { title: "Brand voice" })).toBe(
+      "«Brand voice» is now required for you",
+    );
+    expect(composeNoticeTitle("skill.required", {})).toBe("A skill is now required for you");
+    expect(
+      composeNoticeTitle("skill.review_requested", { person: "Ana", title: "Weekly report", version: "v3" }),
+    ).toBe("Ana asked you to review «Weekly report» v3");
+    expect(composeNoticeTitle("skill.review_requested", {})).toBe("Someone asked you to review a skill");
+    const decided = { title: "Weekly report", version: "v3" };
+    expect(
+      composeNoticeTitle("skill.review_decided", { ...decided, reviewOutcome: "published", target: "Sales" }),
+    ).toBe("«Weekly report» v3 was published to Sales");
+    expect(
+      composeNoticeTitle("skill.review_decided", {
+        ...decided,
+        reviewOutcome: "stable",
+        target: "the company",
+      }),
+    ).toBe("«Weekly report» v3 is now stable in the company");
+    expect(
+      composeNoticeTitle("skill.review_decided", { ...decided, reviewOutcome: "rejected", person: "Lia" }),
+    ).toBe("Lia didn't approve «Weekly report» v3");
+    expect(composeNoticeTitle("skill.review_decided", { ...decided, reviewOutcome: "expired" })).toBe(
+      "Your review request for «Weekly report» v3 expired",
+    );
+    // Missing names fall back to neutral words, never to an empty slot.
+    expect(composeNoticeTitle("skill.review_decided", { reviewOutcome: "published" })).toBe(
+      "Your skill was published",
+    );
+    expect(composeNoticeTitle("skill.review_decided", { reviewOutcome: "stable" })).toBe(
+      "Your skill is now stable",
+    );
+    expect(composeNoticeTitle("skill.review_decided", { reviewOutcome: "rejected" })).toBe(
+      "A reviewer didn't approve your skill",
+    );
+    expect(composeNoticeTitle("skill.review_decided", { reviewOutcome: "expired" })).toBe(
+      "Your review request for your skill expired",
+    );
+    expect(composeNoticeTitle("skill.review_decided", decided)).toBe(
+      "The review of «Weekly report» v3 was decided",
+    );
+  });
+
+  it("the skill sentences stay plain and within 120 chars whatever the names", () => {
+    const hostile = ["**x** `y`", "[x](https://evil.example)", "a\nb", "z".repeat(300), "\u202eo\u202c"];
+    for (const kind of [
+      "skill.offered",
+      "skill.required",
+      "skill.review_requested",
+      "skill.review_decided",
+    ] as const) {
+      for (const outcome of ["published", "stable", "rejected", "expired", undefined] as const) {
+        for (const name of hostile) {
+          const title = composeNoticeTitle(kind, {
+            person: name,
+            title: name,
+            version: name,
+            target: name,
+            reviewOutcome: outcome,
+          });
+          expect(title.length).toBeGreaterThan(0);
+          expect(title.length).toBeLessThanOrEqual(NOTICE_LIMITS.titleMax);
+          expect(title).not.toMatch(/[\r\n*`#[\]<>|\\_~]/);
+          expect(title).not.toMatch(/\s{2,}/);
+        }
+      }
+    }
   });
 
   it("falls back to a neutral phrase when a name is missing or nothing but markup", () => {
