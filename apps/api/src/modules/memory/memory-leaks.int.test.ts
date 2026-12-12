@@ -504,6 +504,8 @@ const PERSONAL_OWNER_RE_EXPORTS = ["apps/api/src/modules/memory/files.ts"];
  */
 const PERSONAL_OWNER_COPIES = [
   "apps/api/src/modules/agent/onboarding.ts",
+  // 07.27-15 (D-25): `asRequester`, the requester's own view of her skills in her own AI chat turn.
+  "apps/api/src/modules/ai-chat/skills.ts",
   "apps/api/src/modules/skills/bundle.ts",
 ];
 
