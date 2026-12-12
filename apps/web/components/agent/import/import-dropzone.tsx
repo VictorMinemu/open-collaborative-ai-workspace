@@ -33,11 +33,17 @@ export function ImportDropzone({
   maxBytes,
   disabled = false,
   onFile,
+  accept,
+  hint,
 }: {
   /** The server's limit; null: no storage (uploads off); undefined: not known yet (the default limit is shown). */
   maxBytes: number | null | undefined;
   disabled?: boolean;
   onFile: (file: File) => void;
+  /** The file types the picker offers (07.27 skills: ".zip"); the assistant import's four types by default. */
+  accept?: string;
+  /** The line under Choose file (07.27 skills: "ZIP · up to 20 MB · up to 50 skills"); the assistant import's by default. */
+  hint?: string;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
@@ -107,13 +113,13 @@ export function ImportDropzone({
               {IMPORT_SENTENCES.chooseFile}
             </Button>
           </p>
-          <p className="text-[12px] text-muted-foreground">{IMPORT_SENTENCES.dropHint(limit)}</p>
+          <p className="text-[12px] text-muted-foreground">{hint ?? IMPORT_SENTENCES.dropHint(limit)}</p>
         </>
       )}
       <input
         ref={inputRef}
         type="file"
-        accept={IMPORT_FILE_ACCEPT}
+        accept={accept ?? IMPORT_FILE_ACCEPT}
         data-testid="import-file"
         disabled={inert}
         tabIndex={-1}
