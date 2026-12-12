@@ -19,7 +19,7 @@ import { startTestDatabase, type TestDatabase } from "./testing";
  * Finanzas a team bot of Finance. Globex: Leo (member of Globex Sales) with his personal agent Caja; Ana is also a member
  * there. Seeded skills: Ana's personal `supplier-emails` (one version, one file, a use share to Mia, Ana's install, a
  * pending publish review to Sales, one use), the Sales skill `pipeline-review` (published by Ana), the company skill
- * `brand-voice` (Sam's), Atlas's `atlas-deploy` (published by Lia), Finance's `close-books` (Sam's) and Leo's personal
+ * `brand-voice` (Lia's), Atlas's `atlas-deploy` (published by Fin), Finance's `close-books` (Sam's) and Leo's personal
  * `ledger-notes` in Globex.
  */
 
@@ -73,7 +73,6 @@ const IMP_ANA = randomUUID();
 const ITEM_ANA = randomUUID();
 /** Mia's offer of Ana's skill. */
 const OFFER_MIA = randomUUID();
-const NIL = "00000000-0000-0000-0000-000000000000";
 
 const DAY = 86_400_000;
 /** An ISO instant `ms` from now (negative = in the past). */
@@ -338,8 +337,8 @@ beforeAll(async () => {
   for (const [id, v, org, owner, scope, unit, name] of [
     [SK_ANA, V_ANA, ACME, ANA, "personal", null, "supplier-emails"],
     [SK_SALES, V_SALES, ACME, ANA, "unit", SALES, "pipeline-review"],
-    [SK_ORG, V_ORG, ACME, SAM, "org", null, "brand-voice"],
-    [SK_ATLAS, V_ATLAS, ACME, LIA, "project", ATLAS, "atlas-deploy"],
+    [SK_ORG, V_ORG, ACME, LIA, "org", null, "brand-voice"],
+    [SK_ATLAS, V_ATLAS, ACME, FIN, "project", ATLAS, "atlas-deploy"],
     [SK_FIN, V_FIN, ACME, SAM, "unit", FINANCE, "close-books"],
     [SK_LEO, V_LEO, GLOBEX, LEO, "personal", null, "ledger-notes"],
   ] as const) {
@@ -903,21 +902,822 @@ describe("skills schema (07.27 D-03, D-04, D-41, D-43, D-46, D-58, D-59)", () =>
   });
 });
 
-// Keeps the fixture ids referenced until the policy and function cases (Task 2) use them.
-void [
-  LEO,
-  CAJA,
-  GCHANNEL,
-  OFFER_MIA,
-  DRAFT_ANA,
-  ITEM_ANA,
-  USE_ANA,
-  NIL,
-  asApp,
-  V_LEO,
-  SK_LEO,
-  V_ATLAS,
-  V_FIN,
-  SK_ATLAS,
-  SK_FIN,
+/** The sixteen 07.27 tables and the policies each carries besides `tenant_isolation`. */
+const SKILL_POLICIES: Record<string, string[]> = {
+  skills: ["skills_personal_private"],
+  skill_versions: ["skill_versions_skill_private"],
+  skill_files: ["skill_files_skill_private"],
+  skill_shares: ["skill_shares_skill_private"],
+  skill_share_offers: ["skill_share_offers_recipient"],
+  skill_installs: ["skill_installs_skill_private"],
+  skill_reviews: ["skill_reviews_skill_private"],
+  skill_uses: ["skill_uses_skill_private"],
+  skill_bundles: [],
+  skill_drafts: ["skill_drafts_owner_only", "skill_drafts_owner_restrict"],
+  skill_working_copies: ["skill_working_copies_owner_only", "skill_working_copies_owner_restrict"],
+  skill_working_files: ["skill_working_files_owner_only", "skill_working_files_owner_restrict"],
+  skill_imports: ["skill_imports_owner_only", "skill_imports_owner_restrict"],
+  skill_import_items: ["skill_import_items_owner_only", "skill_import_items_owner_restrict"],
+  skill_import_files: ["skill_import_files_owner_only", "skill_import_files_owner_restrict"],
+  conversation_compactions: [],
+};
+/** The tables whose rows belong to one person (`owner_user_id`). */
+const OWNER_TABLES = [
+  "skill_drafts",
+  "skill_working_copies",
+  "skill_working_files",
+  "skill_imports",
+  "skill_import_items",
+  "skill_import_files",
 ];
+/** The SECURITY DEFINER functions the API calls (§ 3.1). */
+const SKILL_FUNCTIONS = [
+  "skill_access",
+  "skill_maintainer",
+  "effective_skills",
+  "agent_effective_skills",
+  "skills_for_audience",
+  "skill_rule_impact",
+  "skill_review_files",
+  "skill_expire_staged",
+  "expire_skill_reviews",
+  "skill_object_live",
+];
+const PEOPLE = { ana: ANA, mia: MIA, lia: LIA, sam: SAM, fin: FIN } as const;
+
+/** `app.skill_access` of `skillId` for each of Acme's five people, under the tenant the transaction acts as. */
+async function accessMatrix(q: Q, skillId: string): Promise<Record<keyof typeof PEOPLE, string | null>> {
+  const out = {} as Record<keyof typeof PEOPLE, string | null>;
+  for (const [key, user] of Object.entries(PEOPLE) as [keyof typeof PEOPLE, string][]) {
+    out[key] = (await q("select app.skill_access($1, $2) as a", [skillId, user])).rows[0].a;
+  }
+  return out;
+}
+
+/** `app.skill_maintainer` of `skillId` for each of Acme's five people. */
+async function maintainerMatrix(q: Q, skillId: string): Promise<Record<keyof typeof PEOPLE, boolean>> {
+  const out = {} as Record<keyof typeof PEOPLE, boolean>;
+  for (const [key, user] of Object.entries(PEOPLE) as [keyof typeof PEOPLE, string][]) {
+    out[key] = (await q("select app.skill_maintainer($1, $2) as m", [skillId, user])).rows[0].m;
+  }
+  return out;
+}
+
+/** A skill (overridable, Ana's personal by default) with one version made stable; returns both ids. */
+async function published(q: Q, over: Row = {}): Promise<{ id: string; v: string }> {
+  const s = await skill(q, over);
+  const v = await version(q, s.id as string, {
+    organization_id: s.organization_id,
+    author_user_id: s.owner_user_id,
+  });
+  await q("update app.skills set stable_version_id = $1 where id = $2", [v.id, s.id]);
+  return { id: s.id as string, v: v.id as string };
+}
+
+/** A mandatory rule installing `skillId` on the org (`subjectId` null), a unit or a project. */
+const rule = (q: Q, skillId: string, subject: string, subjectId: string | null, over: Row = {}) =>
+  install(q, skillId, { subject, subject_id: subjectId, mandatory: true, installed_by: SAM, ...over });
+
+/** `app.effective_skills` keyed by skill id. */
+async function effective(q: Q, user: string, project: string | null = null): Promise<Record<string, Row>> {
+  const res = await q(
+    "select skill_id, version_id, reason, mandatory, required_unit_id, hidden_by from app.effective_skills($1, $2)",
+    [user, project],
+  );
+  return Object.fromEntries(res.rows.map((r) => [r.skill_id as string, r]));
+}
+
+/** One effective row as `effective` answers it. */
+const eff = (
+  versionId: string,
+  reason: string,
+  requiredUnit: string | null = null,
+  hiddenBy: string | null = null,
+) => ({
+  version_id: versionId,
+  reason,
+  mandatory: reason !== "installed",
+  required_unit_id: requiredUnit,
+  hidden_by: hiddenBy,
+});
+
+/** Counts the rows of each table matching `where` (literal ids only, generated by the test). */
+async function counts(q: Q, probes: [string, string][]): Promise<Record<string, number>> {
+  const out: Record<string, number> = {};
+  for (const [table, where] of probes) {
+    out[table] = (await q(`select count(*)::int as n from app.${table} where ${where}`)).rows[0].n;
+  }
+  return out;
+}
+
+/** Ana's personal skill and every row hanging from it. */
+const ANA_PERSONAL: [string, string][] = [
+  ["skills", `id = '${SK_ANA}'`],
+  ["skill_versions", `skill_id = '${SK_ANA}'`],
+  ["skill_files", `version_id = '${V_ANA}'`],
+  ["skill_shares", `skill_id = '${SK_ANA}'`],
+  ["skill_installs", `skill_id = '${SK_ANA}'`],
+  ["skill_reviews", `skill_id = '${SK_ANA}'`],
+  ["skill_uses", `skill_id = '${SK_ANA}'`],
+];
+const ANA_OWNED: [string, string][] = OWNER_TABLES.map((t) => [t, `owner_user_id = '${ANA}'`]);
+const zeroes = (probes: [string, string][]) => Object.fromEntries(probes.map(([t]) => [t, 0]));
+const ones = (probes: [string, string][]) => Object.fromEntries(probes.map(([t]) => [t, 1]));
+
+describe("skills privacy and functions (07.27 D-05, D-06, D-07, D-08, D-20, D-21, D-22, D-37, D-38)", () => {
+  it("every skill table is forced under RLS with its policy set, and the app role cannot truncate it", async () => {
+    for (const [table, extra] of Object.entries(SKILL_POLICIES)) {
+      const rel = await db.query(
+        "select relrowsecurity, relforcerowsecurity, has_table_privilege('ocw_app', oid, 'TRUNCATE') as truncate from pg_class where oid = $1::regclass",
+        [`app.${table}`],
+      );
+      expect(rel.rows[0], table).toEqual({
+        relrowsecurity: true,
+        relforcerowsecurity: true,
+        truncate: false,
+      });
+      const pol = await db.query(
+        "select policyname from pg_policies where schemaname = 'app' and tablename = $1 order by 1",
+        [table],
+      );
+      expect(
+        pol.rows.map((r) => r.policyname),
+        table,
+      ).toEqual(["tenant_isolation", ...extra].sort());
+    }
+  });
+
+  it("the ten functions are SECURITY DEFINER as the migrator, pinned to pg_catalog, executable by the app role only", async () => {
+    const res = await db.query(
+      `select p.proname, p.prosecdef, pg_get_userbyid(p.proowner) as owner, p.proconfig,
+              has_function_privilege('ocw_app', p.oid, 'EXECUTE') as app_exec,
+              coalesce(array_to_string(p.proacl, ','), '') as acl
+         from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+        where n.nspname = 'app' and p.proname = any($1) order by p.proname`,
+      [SKILL_FUNCTIONS],
+    );
+    expect(res.rows.map((r) => r.proname)).toEqual([...SKILL_FUNCTIONS].sort());
+    for (const r of res.rows) {
+      expect(
+        { secdef: r.prosecdef, owner: r.owner, config: r.proconfig, app: r.app_exec },
+        r.proname,
+      ).toEqual({
+        secdef: true,
+        owner: "ocw_migrator",
+        config: ["search_path=pg_catalog, pg_temp"],
+        app: true,
+      });
+      // No PUBLIC grant (an ACL entry with an empty grantee).
+      expect(r.acl, r.proname).not.toMatch(/(^|,)=X/);
+    }
+  });
+
+  it("versions are immutable except the outside-content review; files are immutable", async () => {
+    await inTx(async (q) => {
+      expect(
+        await failure(q, () => q("update app.skill_versions set semver = '9.9.9' where id = $1", [V_SALES])),
+      ).toMatch(/skill version is immutable/);
+      expect(
+        await failure(q, () =>
+          q("update app.skill_versions set outside_content = true where id = $1", [V_SALES]),
+        ),
+      ).toMatch(/skill version is immutable/);
+      const tainted = await version(q, SK_SALES, { seq: 2, changelog: "From a chat", outside_content: true });
+      // Clearing the flag needs both review columns, and nothing else may change with it.
+      expect(
+        await failure(q, () =>
+          q("update app.skill_versions set outside_content = false where id = $1", [tainted.id]),
+        ),
+      ).toMatch(/skill version is immutable/);
+      expect(
+        await failure(q, () =>
+          q(
+            "update app.skill_versions set outside_content = false, reviewed_at = now(), reviewed_by = $2, changelog = 'Rewritten' where id = $1",
+            [tainted.id, SAM],
+          ),
+        ),
+      ).toMatch(/skill version is immutable/);
+      expect(
+        await failure(q, () =>
+          q(
+            "update app.skill_versions set outside_content = false, reviewed_at = now(), reviewed_by = $2 where id = $1",
+            [tainted.id, SAM],
+          ),
+        ),
+      ).toBeNull();
+      // Once reviewed, the version is frozen again.
+      expect(
+        await failure(q, () =>
+          q("update app.skill_versions set reviewed_by = $2 where id = $1", [tainted.id, LIA]),
+        ),
+      ).toMatch(/skill version is immutable/);
+      expect(
+        await failure(q, () =>
+          q("update app.skill_files set text = 'changed' where version_id = $1", [V_SALES]),
+        ),
+      ).toMatch(/skill file is immutable/);
+      // The messages are fixed: no row data in them.
+      const msg = await failure(q, () =>
+        q("update app.skill_files set path = 'other.md' where version_id = $1", [V_SALES]),
+      );
+      expect(msg).toBe("skill file is immutable");
+    });
+  });
+
+  it("an admin of the same org reads 0 personal skills, versions, files, shares, installs, reviews and uses of another member", async () => {
+    expect(await asApp(ACME, ANA, (q) => counts(q, ANA_PERSONAL))).toEqual(ones(ANA_PERSONAL));
+    for (const user of [SAM, LIA, FIN]) {
+      expect(await asApp(ACME, user, (q) => counts(q, ANA_PERSONAL)), user).toEqual(zeroes(ANA_PERSONAL));
+    }
+    // The use share's grantee reads the skill, its versions and its files.
+    const mia = await asApp(ACME, MIA, (q) => counts(q, ANA_PERSONAL));
+    expect({ skills: mia.skills, skill_versions: mia.skill_versions, skill_files: mia.skill_files }).toEqual({
+      skills: 1,
+      skill_versions: 1,
+      skill_files: 1,
+    });
+    // Another organization reads nothing of Acme's, even as Ana.
+    expect(await asApp(GLOBEX, ANA, (q) => counts(q, ANA_PERSONAL))).toEqual(zeroes(ANA_PERSONAL));
+    expect(await asApp(GLOBEX, LEO, (q) => counts(q, ANA_PERSONAL))).toEqual(zeroes(ANA_PERSONAL));
+  });
+
+  it("a cell transaction without app.user_id reads 0 personal skills (org skills still read)", async () => {
+    expect(await asApp(ACME, null, (q) => counts(q, ANA_PERSONAL))).toEqual(zeroes(ANA_PERSONAL));
+    const scoped = await asApp(ACME, null, (q) =>
+      q("select scope, count(*)::int as n from app.skills group by scope order by scope"),
+    );
+    expect(scoped.rows).toEqual([
+      { scope: "org", n: 1 },
+      { scope: "project", n: 1 },
+      { scope: "unit", n: 2 },
+    ]);
+    const versions = await asApp(ACME, null, (q) =>
+      q("select count(*)::int as n from app.skill_versions where skill_id = $1", [SK_ORG]),
+    );
+    expect(versions.rows[0].n).toBe(1);
+  });
+
+  it("a personal skill is written only by its owner and editors; nobody takes it over", async () => {
+    await asApp(ACME, MIA, async (q) => {
+      // Nobody creates a personal skill for someone else.
+      expect(await failure(q, () => skill(q))).toMatch(/row-level security/);
+      expect(await failure(q, () => skill(q, { owner_user_id: MIA }))).toBeNull();
+      // A use grantee changes nothing of it and adds no version or share, but records her own use.
+      expect(
+        await failure(q, () => q("update app.skills set title = 'Mine' where id = $1", [SK_ANA])),
+      ).toMatch(/row-level security/);
+      expect(
+        await failure(q, () => version(q, SK_ANA, { seq: 2, changelog: "Sneaky edit", author_user_id: MIA })),
+      ).toMatch(/row-level security/);
+      expect(
+        await failure(q, () =>
+          insert(q, "app.skill_shares", {
+            organization_id: ACME,
+            skill_id: SK_ANA,
+            grantee_user_id: FIN,
+            access: "use",
+            shared_by: MIA,
+          }),
+        ),
+      ).toMatch(/row-level security/);
+      expect(
+        await failure(q, () =>
+          insert(q, "app.skill_uses", {
+            organization_id: ACME,
+            skill_id: SK_ANA,
+            version_id: V_ANA,
+            surface: "ai_chat",
+            user_id: MIA,
+          }),
+        ),
+      ).toBeNull();
+    });
+    // An admin does not even see it to change it.
+    const sam = await asApp(ACME, SAM, (q) =>
+      q("update app.skills set title = 'Admin' where id = $1", [SK_ANA]),
+    );
+    expect(sam.rowCount).toBe(0);
+    await asApp(ACME, ANA, async (q) => {
+      expect(
+        (await q("update app.skill_shares set access = 'edit' where id = $1", [SH_ANA_MIA])).rowCount,
+      ).toBe(1);
+      await actAs(q, ACME, MIA);
+      expect(
+        (await q("update app.skills set title = 'Edited by Mia' where id = $1", [SK_ANA])).rowCount,
+      ).toBe(1);
+      expect(
+        await failure(q, () =>
+          version(q, SK_ANA, { seq: 2, changelog: "By the editor", author_user_id: MIA }),
+        ),
+      ).toBeNull();
+      for (const owner of [MIA, LIA]) {
+        expect(
+          await failure(q, () =>
+            q("update app.skills set owner_user_id = $2 where id = $1", [SK_ANA, owner]),
+          ),
+          owner,
+        ).toMatch(/row-level security/);
+      }
+      await actAs(q, ACME, ANA);
+      // The owner keeps it: she cannot hand it to someone else either.
+      expect(
+        await failure(q, () => q("update app.skills set owner_user_id = $2 where id = $1", [SK_ANA, MIA])),
+      ).toMatch(/row-level security/);
+    });
+  });
+
+  it("skill_access returns owner, editor, shared, unit, org, project, maintainer or null and never grants a personal skill by role", async () => {
+    await inTx(async (q) => {
+      await actAs(q, ACME, null);
+      expect(await accessMatrix(q, SK_ANA)).toEqual({
+        ana: "owner",
+        mia: "shared",
+        lia: null,
+        sam: null,
+        fin: null,
+      });
+      await q("update app.skill_shares set access = 'edit' where id = $1", [SH_ANA_MIA]);
+      await insert(q, "app.skill_shares", {
+        organization_id: ACME,
+        skill_id: SK_ANA,
+        grantee_unit_id: FINANCE,
+        access: "use",
+        shared_by: ANA,
+      });
+      expect(await accessMatrix(q, SK_ANA)).toEqual({
+        ana: "owner",
+        mia: "editor",
+        lia: null,
+        sam: null,
+        fin: "shared",
+      });
+      expect(await accessMatrix(q, SK_SALES)).toEqual({
+        ana: "owner",
+        mia: "unit",
+        lia: "maintainer",
+        sam: "maintainer",
+        fin: null,
+      });
+      expect(await accessMatrix(q, SK_ORG)).toEqual({
+        ana: "org",
+        mia: "org",
+        lia: "owner",
+        sam: "maintainer",
+        fin: "org",
+      });
+      // A project skill: its creator and the leads managing it maintain it; members read it; an admin is not in its
+      // audience for being an admin.
+      expect(await accessMatrix(q, SK_ATLAS)).toEqual({
+        ana: "maintainer",
+        mia: null,
+        lia: "maintainer",
+        sam: null,
+        fin: "owner",
+      });
+      expect(await accessMatrix(q, SK_FIN)).toEqual({
+        ana: null,
+        mia: null,
+        lia: null,
+        sam: "owner",
+        fin: "unit",
+      });
+
+      // A creator who left the project no longer maintains it; a team assigned to it brings its members in.
+      await q("delete from app.unit_memberships where unit_id = $1 and user_id = $2", [ATLAS, ANA]);
+      expect((await accessMatrix(q, SK_ATLAS)).ana).toBeNull();
+      await insert(q, "app.work_project_teams", {
+        organization_id: ACME,
+        project_unit_id: ATLAS,
+        team_unit_id: SALES,
+        assigned_by: SAM,
+      });
+      expect(await accessMatrix(q, SK_ATLAS)).toEqual({
+        ana: "project",
+        mia: "project",
+        lia: "maintainer",
+        sam: null,
+        fin: "owner",
+      });
+
+      // An archived skill answers only its owner, maintainers and editors.
+      await q(
+        "update app.skills set state = 'archived', archived_at = now(), archived_by = $2 where id = $1",
+        [SK_SALES, SAM],
+      );
+      expect(await accessMatrix(q, SK_SALES)).toEqual({
+        ana: "owner",
+        mia: null,
+        lia: "maintainer",
+        sam: "maintainer",
+        fin: null,
+      });
+      await q(
+        "update app.skills set state = 'archived', archived_at = now(), archived_by = $2 where id = $1",
+        [SK_ANA, ANA],
+      );
+      expect(await accessMatrix(q, SK_ANA)).toEqual({
+        ana: "owner",
+        mia: "editor",
+        lia: null,
+        sam: null,
+        fin: null,
+      });
+
+      // A deactivated member reads nothing.
+      await q(
+        "update app.org_members set deactivated_at = now() where organization_id = $1 and user_id = $2",
+        [ACME, MIA],
+      );
+      expect((await accessMatrix(q, SK_ORG)).mia).toBeNull();
+      expect((await accessMatrix(q, SK_ANA)).mia).toBeNull();
+
+      // Another organization's skill, an unknown skill and a missing tenant answer null.
+      expect((await q("select app.skill_access($1, $2) as a", [SK_LEO, LEO])).rows[0].a).toBeNull();
+      expect((await q("select app.skill_access($1, $2) as a", [randomUUID(), ANA])).rows[0].a).toBeNull();
+      await actAs(q, GLOBEX, null);
+      expect((await q("select app.skill_access($1, $2) as a", [SK_LEO, LEO])).rows[0].a).toBe("owner");
+      expect((await q("select app.skill_access($1, $2) as a", [SK_ORG, ANA])).rows[0].a).toBeNull();
+      await q("select set_config('app.organization_id', '', true)");
+      expect((await q("select app.skill_access($1, $2) as a", [SK_LEO, LEO])).rows[0].a).toBeNull();
+    });
+  });
+
+  it("skill_maintainer answers owners and editors (personal), leads up the tree and admins (unit, org, project)", async () => {
+    await inTx(async (q) => {
+      await actAs(q, ACME, null);
+      expect(await maintainerMatrix(q, SK_ANA)).toEqual({
+        ana: true,
+        mia: false,
+        lia: false,
+        sam: false,
+        fin: false,
+      });
+      await q("update app.skill_shares set access = 'edit' where id = $1", [SH_ANA_MIA]);
+      expect(await maintainerMatrix(q, SK_ANA)).toEqual({
+        ana: true,
+        mia: true,
+        lia: false,
+        sam: false,
+        fin: false,
+      });
+      expect(await maintainerMatrix(q, SK_SALES)).toEqual({
+        ana: true,
+        mia: false,
+        lia: true,
+        sam: true,
+        fin: false,
+      });
+      expect(await maintainerMatrix(q, SK_ORG)).toEqual({
+        ana: false,
+        mia: false,
+        lia: true,
+        sam: true,
+        fin: false,
+      });
+      expect(await maintainerMatrix(q, SK_ATLAS)).toEqual({
+        ana: true,
+        mia: false,
+        lia: true,
+        sam: true,
+        fin: true,
+      });
+      expect(await maintainerMatrix(q, SK_FIN)).toEqual({
+        ana: false,
+        mia: false,
+        lia: false,
+        sam: true,
+        fin: false,
+      });
+      expect((await q("select app.skill_maintainer($1, $2) as m", [SK_LEO, LEO])).rows[0].m).toBe(false);
+      await actAs(q, GLOBEX, null);
+      expect((await q("select app.skill_maintainer($1, $2) as m", [SK_SALES, SAM])).rows[0].m).toBe(false);
+    });
+  });
+
+  it("effective_skills returns company and unit mandatory installs, own installs and the D-20 hidden_by winner", async () => {
+    await inTx(async (q) => {
+      await actAs(q, ACME, null);
+      await rule(q, SK_ORG, "org", null);
+      await rule(q, SK_SALES, "unit", SALES);
+      await rule(q, SK_ATLAS, "project", ATLAS);
+      // Ana's own skill named like the Sales one: the mandatory one wins.
+      const shadow = await published(q, { name: "pipeline-review" });
+      await install(q, shadow.id);
+      // A deeper unit beats the company, even when the company's rule is newer.
+      const toneOrg = await published(q, { scope: "org", owner_user_id: LIA, name: "tone" });
+      const toneSales = await published(q, { scope: "unit", scope_unit_id: SALES, name: "tone" });
+      await rule(q, toneSales.id, "unit", SALES, { created_at: at(-DAY) });
+      await rule(q, toneOrg.id, "org", null);
+      // Between two own installs the newer wins.
+      const notesOld = await published(q, { scope: "org", owner_user_id: LIA, name: "notes" });
+      const notesNew = await published(q, { name: "notes" });
+      await install(q, notesOld.id, { created_at: at(-DAY) });
+      await install(q, notesNew.id);
+      // Archived skills and skills she can no longer read never appear.
+      const old = await published(q, { scope: "org", owner_user_id: LIA, name: "old-voice" });
+      await install(q, old.id);
+      await q(
+        "update app.skills set state = 'archived', archived_at = now(), archived_by = $2 where id = $1",
+        [old.id, SAM],
+      );
+      await install(q, SK_FIN);
+      // The version follows the install's channel, or its pin.
+      const drafting = await published(q, { scope: "org", owner_user_id: LIA, name: "drafting" });
+      const next = await version(q, drafting.id, { seq: 2, changelog: "Second take", author_user_id: LIA });
+      await q("update app.skills set candidate_version_id = $1 where id = $2", [next.id, drafting.id]);
+      await install(q, drafting.id, { channel: "candidate" });
+      const pinned = await published(q, { scope: "org", owner_user_id: LIA, name: "pinned-one" });
+      const newer = await version(q, pinned.id, { seq: 2, changelog: "Newer cut", author_user_id: LIA });
+      await q("update app.skills set stable_version_id = $1 where id = $2", [newer.id, pinned.id]);
+      await install(q, pinned.id, { channel: "candidate", pinned_version_id: pinned.v });
+
+      const strip = (rows: Record<string, Row>) =>
+        Object.fromEntries(Object.entries(rows).map(([k, { skill_id: _, ...rest }]) => [k, rest]));
+      expect(strip(await effective(q, ANA))).toEqual({
+        [SK_ORG]: eff(V_ORG, "mandatory_org"),
+        [SK_SALES]: eff(V_SALES, "mandatory_unit", SALES),
+        [SK_ANA]: eff(V_ANA, "installed"),
+        [shadow.id]: eff(shadow.v, "installed", null, SK_SALES),
+        [toneSales.id]: eff(toneSales.v, "mandatory_unit", SALES),
+        [toneOrg.id]: eff(toneOrg.v, "mandatory_org", null, toneSales.id),
+        [notesNew.id]: eff(notesNew.v, "installed"),
+        [notesOld.id]: eff(notesOld.v, "installed", null, notesNew.id),
+        [drafting.id]: eff(next.id as string, "installed"),
+        [pinned.id]: eff(pinned.v, "installed"),
+      });
+      // The project's rule applies only inside that project's sessions.
+      const inAtlas = await effective(q, ANA, ATLAS);
+      expect(inAtlas[SK_ATLAS]).toEqual({ skill_id: SK_ATLAS, ...eff(V_ATLAS, "mandatory_project", ATLAS) });
+      expect(Object.keys(inAtlas)).toHaveLength(11);
+      // Mia gets the company's and Sales's rules; Fin (no Sales) gets the company's `tone`, hidden by nothing.
+      expect(Object.keys(await effective(q, MIA)).sort()).toEqual(
+        [SK_ORG, SK_SALES, toneOrg.id, toneSales.id].sort(),
+      );
+      expect(strip(await effective(q, FIN))).toEqual({
+        [SK_ORG]: eff(V_ORG, "mandatory_org"),
+        [toneOrg.id]: eff(toneOrg.v, "mandatory_org"),
+      });
+      // Nobody outside the organization has an effective set in it.
+      expect(await effective(q, LEO)).toEqual({});
+      await actAs(q, GLOBEX, null);
+      expect(await effective(q, ANA)).toEqual({});
+    });
+  });
+
+  it("effective_skills applies at most 15 mandatory skills to one person, oldest rules first (D-08)", async () => {
+    await inTx(async (q) => {
+      await actAs(q, ACME, null);
+      const made: string[] = [];
+      for (let i = 0; i < 16; i += 1) {
+        const s = await published(q, { scope: "org", owner_user_id: LIA, name: `rule-${i}` });
+        await rule(q, s.id, "org", null, { created_at: at((i - 20) * 60_000) });
+        made.push(s.id);
+      }
+      const rows = await effective(q, FIN);
+      expect(Object.keys(rows).sort()).toEqual(made.slice(0, 15).sort());
+    });
+  });
+
+  it("agent_effective_skills for Finanzas returns company mandatory, Finance mandatory and bot installs only", async () => {
+    await inTx(async (q) => {
+      await actAs(q, ACME, null);
+      await rule(q, SK_ORG, "org", null);
+      await rule(q, SK_FIN, "unit", FINANCE);
+      await rule(q, SK_SALES, "unit", SALES);
+      const help = await published(q, { scope: "org", owner_user_id: LIA, name: "bot-help" });
+      await install(q, help.id, { subject: "agent", subject_id: FINANZAS, installed_by: SAM });
+      // A personal skill installed on a team bot never loads there.
+      await install(q, SK_ANA, { subject: "agent", subject_id: FINANZAS, installed_by: ANA });
+      const rows = await q(
+        "select skill_id, version_id, reason, mandatory, required_unit_id, hidden_by from app.agent_effective_skills($1)",
+        [FINANZAS],
+      );
+      const byId = Object.fromEntries(rows.rows.map(({ skill_id, ...rest }) => [skill_id, rest]));
+      expect(byId).toEqual({
+        [SK_ORG]: eff(V_ORG, "mandatory_org"),
+        [SK_FIN]: eff(V_FIN, "mandatory_unit", FINANCE),
+        [help.id]: eff(help.v, "installed"),
+      });
+      // A personal agent gets its owner's set through effective_skills, never its own; another org's bot gets none.
+      for (const agent of [NOVA, CAJA, randomUUID()]) {
+        expect((await q("select * from app.agent_effective_skills($1)", [agent])).rows, agent).toEqual([]);
+      }
+    });
+  });
+
+  it("skills_for_audience returns only org skills for an unbounded audience and only skills every user reads otherwise", async () => {
+    await inTx(async (q) => {
+      await actAs(q, ACME, null);
+      const lone = await published(q, { name: "private-notes" });
+      const all = [SK_ANA, SK_SALES, SK_ORG, lone.id, SK_FIN, SK_ATLAS];
+      const audience = async (users: string[], unbounded: boolean, skills = all) =>
+        (await q("select * from app.skills_for_audience($1, $2, $3) as id", [skills, users, unbounded])).rows
+          .map((r) => r.id as string)
+          .sort();
+      expect(await audience([ANA, MIA], false)).toEqual([SK_ANA, SK_SALES, SK_ORG].sort());
+      expect(await audience([ANA], false)).toEqual([SK_ANA, SK_SALES, SK_ORG, lone.id, SK_ATLAS].sort());
+      expect(await audience([ANA, MIA], true)).toEqual([SK_ORG]);
+      expect(await audience([], false)).toEqual([]);
+      // A reader from outside the organization leaves nothing.
+      expect(await audience([ANA, LEO], false)).toEqual([]);
+      // Archived skills are never listed.
+      await q(
+        "update app.skills set state = 'archived', archived_at = now(), archived_by = $2 where id = $1",
+        [SK_ORG, SAM],
+      );
+      expect(await audience([ANA, MIA], true)).toEqual([]);
+      expect(await audience([ANA, MIA], false)).toEqual([SK_ANA, SK_SALES].sort());
+      await actAs(q, GLOBEX, null);
+      expect(await audience([LEO], false, [SK_LEO, SK_SALES])).toEqual([SK_LEO]);
+    });
+  });
+
+  it("skill_rule_impact counts the active members a rule newly covers", async () => {
+    await inTx(async (q) => {
+      await actAs(q, ACME, null);
+      const impact = async (skillId: string, kind: string, unit: string | null) =>
+        (await q("select app.skill_rule_impact($1, $2, $3) as n", [skillId, kind, unit])).rows[0].n;
+      expect(await impact(SK_SALES, "unit", SALES)).toBe(3);
+      expect(await impact(SK_SALES, "org", null)).toBe(5);
+      expect(await impact(SK_ATLAS, "project", ATLAS)).toBe(2);
+      // Mia is already covered by a rule on a team under Sales.
+      const sdr = randomUUID();
+      await q(
+        "insert into app.org_units (id, organization_id, kind, name, path, parent_id, created_by) values ($1, $2, 'team', 'SDR', $3::uuid[], $4, $5)",
+        [sdr, ACME, [SALES, sdr], SALES, SAM],
+      );
+      await q(
+        "insert into app.unit_memberships (organization_id, unit_id, user_id, role) values ($1, $2, $3, 'member')",
+        [ACME, sdr, MIA],
+      );
+      await rule(q, SK_SALES, "unit", sdr);
+      expect(await impact(SK_SALES, "unit", SALES)).toBe(2);
+      expect(await impact(SK_SALES, "org", null)).toBe(4);
+      // Deactivated members count for nothing.
+      await q(
+        "update app.org_members set deactivated_at = now() where organization_id = $1 and user_id = $2",
+        [ACME, LIA],
+      );
+      expect(await impact(SK_SALES, "unit", SALES)).toBe(1);
+      // A company rule covers everyone.
+      await rule(q, SK_SALES, "org", null);
+      expect(await impact(SK_SALES, "unit", SALES)).toBe(0);
+      expect(await impact(SK_SALES, "project", ATLAS)).toBe(0);
+      expect(await impact(SK_ORG, "team", SALES)).toBe(0);
+      await actAs(q, GLOBEX, null);
+      expect(await impact(SK_ORG, "org", null)).toBe(0);
+    });
+  });
+
+  it("skill_review_files answers a version's files only for a pending review of the current org", async () => {
+    await inTx(async (q) => {
+      const files = async () =>
+        (
+          await q(
+            "select path, kind, text, object_key, bytes, sha256 from app.skill_review_files($1) order by path",
+            [REV_ANA],
+          )
+        ).rows;
+      await actAs(q, ACME, SAM);
+      expect(await files()).toEqual([
+        {
+          path: "SKILL.md",
+          kind: "text",
+          text: "# Skill\n",
+          object_key: null,
+          bytes: 8,
+          sha256: sha("SKILL.md"),
+        },
+      ]);
+      await actAs(q, GLOBEX, LEO);
+      expect(await files()).toEqual([]);
+      await actAs(q, ACME, SAM);
+      await q(
+        "update app.skill_reviews set status = 'approved', decided_by = $2, decided_at = now() where id = $1",
+        [REV_ANA, SAM],
+      );
+      expect(await files()).toEqual([]);
+    });
+  });
+
+  it("drafts, working copies, imports and offers are visible only to their person (offers also to the skill's maintainers)", async () => {
+    expect(await asApp(ACME, ANA, (q) => counts(q, ANA_OWNED))).toEqual(ones(ANA_OWNED));
+    for (const user of [MIA, SAM, null]) {
+      expect(await asApp(ACME, user, (q) => counts(q, ANA_OWNED)), String(user)).toEqual(zeroes(ANA_OWNED));
+    }
+    expect(await asApp(GLOBEX, LEO, (q) => counts(q, ANA_OWNED))).toEqual(zeroes(ANA_OWNED));
+    expect(await asApp(GLOBEX, ANA, (q) => counts(q, ANA_OWNED))).toEqual(zeroes(ANA_OWNED));
+    // Nobody writes a row for someone else.
+    await asApp(ACME, MIA, async (q) => {
+      expect(await failure(q, () => draft(q))).toMatch(/row-level security/);
+      expect(await failure(q, () => skillImport(q))).toMatch(/row-level security/);
+    });
+    const offer: [string, string][] = [["skill_share_offers", `id = '${OFFER_MIA}'`]];
+    for (const [user, n] of [
+      [MIA, 1],
+      [ANA, 1],
+      [SAM, 0],
+      [LIA, 0],
+      [FIN, 0],
+      [null, 0],
+    ] as const) {
+      expect(await asApp(ACME, user, (q) => counts(q, offer)), String(user)).toEqual({
+        skill_share_offers: n,
+      });
+    }
+  });
+
+  it("the sweeps expire staged drafts, imports and reviews of the current org and report live object keys", async () => {
+    await inTx(async (q) => {
+      const staged = async (now: string) =>
+        (await q("select kind, id, owner_user_id from app.skill_expire_staged($1) order by kind, id", [now]))
+          .rows;
+      const reviews = async (now: string) =>
+        (await q("select id, skill_id, requested_by from app.expire_skill_reviews($1)", [now])).rows;
+      const later = at(15 * DAY);
+      await actAs(q, GLOBEX, null);
+      expect(await staged(later)).toEqual([]);
+      expect(await reviews(later)).toEqual([]);
+      await actAs(q, ACME, null);
+      expect(await staged(at(0))).toEqual([]);
+      expect(await reviews(at(0))).toEqual([]);
+
+      expect(await staged(later)).toEqual([
+        { kind: "draft", id: DRAFT_ANA, owner_user_id: ANA },
+        { kind: "import", id: IMP_ANA, owner_user_id: ANA },
+      ]);
+      const states = await q(
+        "select (select state from app.skill_drafts where id = $1) as draft, (select status from app.skill_imports where id = $2) as imp",
+        [DRAFT_ANA, IMP_ANA],
+      );
+      expect(states.rows[0]).toEqual({ draft: "expired", imp: "expired" });
+      // An expired import still holding items is answered again until its sweep finished.
+      expect(await staged(later)).toEqual([{ kind: "import", id: IMP_ANA, owner_user_id: ANA }]);
+      await q("delete from app.skill_import_items where import_id = $1", [IMP_ANA]);
+      expect(await staged(later)).toEqual([]);
+
+      expect(await reviews(later)).toEqual([{ id: REV_ANA, skill_id: SK_ANA, requested_by: ANA }]);
+      expect((await q("select status from app.skill_reviews where id = $1", [REV_ANA])).rows[0].status).toBe(
+        "expired",
+      );
+      expect(await reviews(later)).toEqual([]);
+
+      const fileKey = `org/${ACME}/skills/${SK_SALES}/${sha("logo")}`;
+      const rawKey = `org/${ACME}/skill-imports/${randomUUID()}`;
+      const bundleKey = `org/${ACME}/skill-bundles/${sha("bundle-live")}`;
+      const deadKey = `org/${ACME}/skills/${SK_SALES}/${sha("gone")}`;
+      await file(q, V_SALES, { path: "assets/logo.png", kind: "binary", text: null, object_key: fileKey });
+      await q("update app.skill_imports set raw_object_key = $1 where id = $2", [rawKey, IMP_ANA]);
+      await insert(q, "app.skill_bundles", {
+        organization_id: ACME,
+        sha256: sha("bundle-live"),
+        object_key: bundleKey,
+        version_ids: [V_SALES],
+        bytes: 10,
+      });
+      const live = async () =>
+        (
+          await q("select * from app.skill_object_live($1) as k", [[fileKey, rawKey, bundleKey, deadKey]])
+        ).rows
+          .map((r) => r.k as string)
+          .sort();
+      expect(await live()).toEqual([fileKey, rawKey, bundleKey].sort());
+      await actAs(q, GLOBEX, null);
+      expect(await live()).toEqual([]);
+    });
+  });
+
+  it("insert_notice: the four skill kinds honour mutes; skill.required and skill.review_requested go to the digest", async () => {
+    await inTx(async (q) => {
+      await actAs(q, ACME, null);
+      await insert(q, "app.person_preferences", {
+        organization_id: ACME,
+        user_id: MIA,
+        digest_enabled: true,
+      });
+      const notify = async (kind: string, linkKind = "skill", ref = SK_ANA) =>
+        (
+          await q(
+            "select * from app.insert_notice($1, $2, 'system', null, null, null, 'Title', null, $3, null, $4, null)",
+            [MIA, kind, linkKind, ref],
+          )
+        ).rows.map((r) => r.silent as boolean);
+      expect(await notify("skill.offered")).toEqual([false]);
+      expect(await notify("skill.review_decided")).toEqual([false]);
+      expect(await notify("skill.required")).toEqual([true]);
+      expect(await notify("skill.review_requested", "skill_review", REV_ANA)).toEqual([true]);
+      for (const kind of [
+        "skill.offered",
+        "skill.required",
+        "skill.review_requested",
+        "skill.review_decided",
+      ]) {
+        await insert(q, "app.notice_mutes", { organization_id: ACME, user_id: MIA, kind });
+      }
+      expect(await notify("skill.offered")).toEqual([]);
+      expect(await notify("skill.review_decided")).toEqual([]);
+      expect(await notify("skill.required")).toEqual([]);
+      expect(await notify("skill.review_requested", "skill_review", REV_ANA)).toEqual([]);
+    });
+  });
+});
