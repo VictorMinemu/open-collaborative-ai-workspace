@@ -1,4 +1,5 @@
-import type { FileItem } from "./file-actions";
+import type { FileItem, ViewerLocator } from "./file-actions";
+import type { FileLocator } from "./file-refs";
 
 /**
  * How a viewer reads one file (07.25 D-02, D-12…D-17). Each root's source (plan 21) describes the file as a `FileItem`
@@ -12,8 +13,8 @@ export interface FileText {
   version: string | number | null;
 }
 
-export interface FileSource {
-  item: FileItem;
+export interface FileSource<L extends ViewerLocator = FileLocator> {
+  item: FileItem<L>;
   readText(): Promise<FileText>;
   readBytes(): Promise<Blob>;
   /** HTML files only: a short-lived preview URL for the isolated frame (D-14; contracts' `PreviewTokenResponse`). */

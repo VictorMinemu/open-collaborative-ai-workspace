@@ -1,5 +1,5 @@
 import { MEMORY_LIMITS } from "@ocw/contracts";
-import type { FileLocator } from "./file-refs";
+import { type FileLocator, parseSkillFileRef, type SkillFileLocator } from "./file-refs";
 import { ROOT_FILE_NOTE } from "./memory-edit";
 
 /**
@@ -22,9 +22,12 @@ export interface FileAgent {
   enabled: boolean;
 }
 
+/** Every locator a viewer can show: a Files root's, or a skill file's (07.27 R6, the skill page's own root). */
+export type ViewerLocator = FileLocator | SkillFileLocator;
+
 /** One file as its source (plan 21) describes it to the viewer. */
-export interface FileItem {
-  locator: FileLocator;
+export interface FileItem<L extends ViewerLocator = FileLocator> {
+  locator: L;
   name: string;
   size: number;
   contentType: string;
@@ -55,7 +58,17 @@ export interface FileItem {
 }
 
 /** Where the actions show (UI-SPEC § 3.3). */
-export type FileHost = "files" | "dock" | "window" | "sandbox-tab" | "dialog" | "chat" | "memory";
+export type FileHost = "files" | "dock" | "window" | "sandbox-tab" | "dialog" | "chat" | "memory" | "skill";
+
+/** A skill page's file (07.27 R6). */
+export function isSkillItem(item: FileItem<ViewerLocator>): item is FileItem<SkillFileLocator> {
+  return item.locator.root === "skill";
+}
+
+/** A Files root's file (the four roots of 07.25). */
+export function isFilesItem(item: FileItem<ViewerLocator>): item is FileItem {
+  return item.locator.root !== "skill";
+}
 
 /** The place a file's actions are asked for. */
 export interface FileHostContext {
@@ -121,6 +134,7 @@ export const FILE_REASONS = Object.freeze({
   readOnly: "You can read this file but not change it.",
   rootFile: ROOT_FILE_NOTE,
   reviewReadOnly: "You can read this memory but not change it.",
+  skillRoot: "Every skill needs a SKILL.md at its root.",
 });
 
 export type FileReasonKey = keyof typeof FILE_REASONS;
@@ -193,7 +207,9 @@ function sendRefusal(item: FileItem): FileReasonKey | null {
  * are absent (§ 11.2); disabled ones carry their reason (§ 11.3). Download, Open, Open in panel and Open in window are
  * never disabled. Memory offers no person proposals (D-28).
  */
-export function fileActions(item: FileItem, ctx: FileHostContext): FileAction[] {
+export function fileActions(viewerItem: FileItem<ViewerLocator>, ctx: FileHostContext): FileAction[] {
+  if (!isFilesItem(viewerItem)) return isSkillItem(viewerItem) ? skillFileActions(viewerItem) : [];
+  const item = viewerItem;
   const actions: FileAction[] = [];
   const add = (id: FileActionId, refusal: FileReasonKey | null = null) => {
     actions.push(refusal ? { id, enabled: false, reason: reason(refusal, item) } : { id, enabled: true });
@@ -221,6 +237,28 @@ export function fileActions(item: FileItem, ctx: FileHostContext): FileAction[] 
   add("rename", change);
   add("move", change);
   add("delete", change);
+  return actions;
+}
+
+/**
+ * A skill file's actions (07.27 R6, UI-SPEC § 2.4): Download and Copy path, and on the maintainer's working copy
+ * Rename… and Delete… (never on the root `SKILL.md`). No Ask, Save, Send or Move: a skill file stays in its skill.
+ */
+function skillFileActions(item: FileItem<SkillFileLocator>): FileAction[] {
+  const actions: FileAction[] = [
+    { id: "download", enabled: true },
+    { id: "copy-path", enabled: true },
+  ];
+  const parsed = parseSkillFileRef(item.locator.ref);
+  if (parsed?.version !== "working" || !item.canChange) return actions;
+  const refusal: FileReasonKey | null = item.deleted
+    ? "deleted"
+    : parsed.path === "SKILL.md"
+      ? "skillRoot"
+      : null;
+  for (const id of ["rename", "delete"] as const) {
+    actions.push(refusal ? { id, enabled: false, reason: FILE_REASONS[refusal] } : { id, enabled: true });
+  }
   return actions;
 }
 

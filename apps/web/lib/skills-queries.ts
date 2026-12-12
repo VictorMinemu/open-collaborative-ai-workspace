@@ -18,6 +18,8 @@ import {
   SkillFileTreeView,
   type SkillGrantLevel,
   SkillGrantView,
+  type SkillImportStatus,
+  SkillImportView,
   type SkillListGroup,
   SkillListResponse,
   type SkillListTab,
@@ -30,6 +32,8 @@ import {
   SkillRuleView,
   SkillUsageView,
   SkillVersionView,
+  STORE_SKILL_LIMITS,
+  viewerKindOf,
   WorkingCopyView,
 } from "@ocw/contracts";
 import {
@@ -44,6 +48,9 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { ApiRequestError, api, isApiError, type Schema } from "./api";
 import { getRuntimeConfig } from "./config";
+import type { FileItem } from "./file-actions";
+import { type SkillFileLocator, skillFileRef } from "./file-refs";
+import type { FileSource } from "./file-source";
 import { useDebounced } from "./search-queries";
 import { channelToast, GENERIC_REFUSAL, OFFLINE_SENTENCE, refusalText } from "./skills-model";
 
@@ -251,6 +258,86 @@ export function readSkillFile(
   });
 }
 
+export function useSkillFile(skillId: string | null, version: SkillFilesVersion | null, path: string | null) {
+  return useQuery({
+    queryKey: skillQueryKeys.file(skillId ?? "", version ?? "working", path ?? ""),
+    queryFn: ({ signal }) => readSkillFile(skillId ?? "", version ?? "working", path ?? "", signal),
+    enabled: !!skillId && version !== null && !!path,
+    retry: noRetryOn4xx,
+  });
+}
+
+const IMAGE_TYPES: Readonly<Record<string, string>> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+};
+
+function contentTypeOf(file: Pick<SkillFileContentView, "kind" | "path">): string {
+  if (file.kind === "text") return "text/plain";
+  const ext = file.path.split(".").pop()?.toLowerCase() ?? "";
+  return IMAGE_TYPES[ext] ?? "application/octet-stream";
+}
+
+/**
+ * One skill file for the 07.25 `FileViewer` (UI-SPEC § 2.4, R6): the `skill` root's item and its reads. Editable only
+ * on the maintainer's working copy (`canEdit`) for a text file within 256 KB; a saved version is read only. No HTML
+ * preview route exists for skills (§ 3.3), so the viewer shows HTML as code.
+ */
+export function skillFileSource({
+  skillId,
+  title,
+  version,
+  file,
+  canEdit,
+}: {
+  skillId: string;
+  title: string;
+  version: SkillFilesVersion;
+  file: SkillFileContentView;
+  canEdit: boolean;
+}): FileSource<SkillFileLocator> {
+  const parts = file.path.split("/");
+  const name = parts[parts.length - 1] ?? file.path;
+  const changeable = canEdit && version === "working";
+  const editable = changeable && file.kind === "text" && file.bytes <= STORE_SKILL_LIMITS.textBytes;
+  const contentType = contentTypeOf(file);
+  const item: FileItem<SkillFileLocator> = {
+    locator: { root: "skill", agentId: null, ref: skillFileRef(skillId, version, file.path) },
+    name,
+    size: file.bytes,
+    contentType,
+    viewerKind: viewerKindOf(name),
+    version: file.sha256,
+    location: [`Files of ${title}`, ...parts.slice(0, -1)],
+    editable,
+    canChange: changeable,
+    readOnly: !changeable,
+    agent: null,
+  };
+  return {
+    item,
+    readText: async () => ({ text: file.text ?? "", version: file.sha256 }),
+    async readBytes() {
+      if (file.kind === "text") return new Blob([file.text ?? ""], { type: "text/plain;charset=utf-8" });
+      // The presigned link is short-lived: read it again when it is missing.
+      const url = file.downloadUrl ?? (await readSkillFile(skillId, version, file.path)).downloadUrl;
+      if (!url) throw new ApiRequestError(404, "skill_not_found", "This file isn't available");
+      let res: Response;
+      try {
+        res = await fetch(url, { credentials: "omit" });
+      } catch {
+        throw new ApiRequestError(0, "network_error", "Can't reach the server");
+      }
+      if (!res.ok) throw new ApiRequestError(res.status, `http_${res.status}`, "Couldn't read the file");
+      const blob = await res.blob();
+      return blob.type ? blob : new Blob([blob], { type: contentType });
+    },
+  };
+}
+
 export function useSkillDiff(skillId: string | null, from: number | null, to: number | null) {
   return useQuery({
     queryKey: skillQueryKeys.diff(skillId ?? "", from ?? 0, to ?? 0),
@@ -321,6 +408,24 @@ export function useSkillDraftPrefill(draftId: string | null) {
     enabled: !!draftId,
     retry: noRetryOn4xx,
   });
+}
+
+// ---------------------------------------------------------------- imports (R13)
+
+/** While an import uploads or is read, its page polls every 3 s as a fallback to `skill_import.updated`. */
+export function skillImportRefetchInterval(status: SkillImportStatus | undefined): number | false {
+  return status === "uploading" || status === "parsing" ? 3000 : false;
+}
+
+export function skillImportQueryOptions(importId: string) {
+  return {
+    queryKey: skillQueryKeys.import(importId),
+    queryFn: ({ signal }: { signal?: AbortSignal }) =>
+      api.get(`/api/v1/skill-imports/${enc(importId)}`, { schema: SkillImportView, signal }),
+    retry: noRetryOn4xx,
+    refetchInterval: (query: { state: { data?: SkillImportView } }) =>
+      skillImportRefetchInterval(query.state.data?.status),
+  };
 }
 
 // ---------------------------------------------------------------- downloads

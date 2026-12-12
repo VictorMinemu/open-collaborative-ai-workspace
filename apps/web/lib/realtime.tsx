@@ -172,6 +172,7 @@ export function onBootstrapFrame(qc: QueryClient, frame: TopicFrame): void {
       return;
     }
     default:
+      onSkillsFrame(qc, frame);
       return;
   }
 }
@@ -190,7 +191,65 @@ export function onBootstrapResync(qc: QueryClient): void {
   }
 }
 
-/** Keeps the onboarding, import and proposal caches live from the person's `user:` topic; never moves the focus. */
+// ---------------------------------------------------------------- 07.27: skills on the person's `user:` topic
+
+/**
+ * The Skills keys this file refreshes, as literals for the same reason as `BOOTSTRAP_KEYS` (skills-queries imports
+ * nothing from here, but realtime.tsx stays free of feature modules). skills-queries.test.ts holds them equal to
+ * `skillQueryKeys`.
+ */
+export const SKILL_KEYS = {
+  all: ["skills"],
+  lists: ["skills", "list"],
+  skill: (skillId: string) => ["skills", "skill", skillId],
+  review: (reviewId: string) => ["skills", "review", reviewId],
+  import: (importId: string) => ["skills", "import", importId],
+  importsToday: ["skills", "imports-today"],
+} as const;
+
+/**
+ * 07.27 (D-60; UI-SPEC R20): `skill.updated` and `skill_offer.updated` refresh the lists and that skill's page;
+ * `skill_review.updated` that review and its skill; `skill_import.updated` that import and today's count. Ids only; a
+ * frame with anything else is ignored, and every read after is the person's own API call.
+ */
+export function onSkillsFrame(qc: QueryClient, frame: TopicFrame): void {
+  if (frame.op !== "ev") return;
+  const invalidate = (queryKey: readonly string[]) => void qc.invalidateQueries({ queryKey });
+  switch (frame.type) {
+    case EventTypes.skillUpdated:
+    case EventTypes.skillOfferUpdated: {
+      const skillId = idField(frame.data, "skillId");
+      if (!skillId) return;
+      invalidate(SKILL_KEYS.lists);
+      invalidate(SKILL_KEYS.skill(skillId));
+      return;
+    }
+    case EventTypes.skillReviewUpdated: {
+      const reviewId = idField(frame.data, "reviewId");
+      const skillId = idField(frame.data, "skillId");
+      if (!reviewId || !skillId) return;
+      invalidate(SKILL_KEYS.review(reviewId));
+      invalidate(SKILL_KEYS.skill(skillId));
+      return;
+    }
+    case EventTypes.skillImportUpdated: {
+      const importId = idField(frame.data, "importId");
+      if (!importId) return;
+      invalidate(SKILL_KEYS.import(importId));
+      invalidate(SKILL_KEYS.importsToday);
+      return;
+    }
+    default:
+      return;
+  }
+}
+
+/** Missed events: every Skills view is read again. */
+export function onSkillsResync(qc: QueryClient): void {
+  void qc.invalidateQueries({ queryKey: SKILL_KEYS.all });
+}
+
+/** Keeps the onboarding, import, proposal and skills caches live from the person's `user:` topic; never moves focus. */
 function BootstrapLive() {
   const qc = useQueryClient();
   const userId = useMe({ enabled: false }).data?.user.id ?? null;
@@ -198,7 +257,10 @@ function BootstrapLive() {
     userId ? topic("user", userId) : null,
     (frame) => onBootstrapFrame(qc, frame),
     undefined,
-    () => onBootstrapResync(qc),
+    () => {
+      onBootstrapResync(qc);
+      onSkillsResync(qc);
+    },
   );
   return null;
 }
