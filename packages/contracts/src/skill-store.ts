@@ -626,6 +626,8 @@ export type SkillRuleImpactView = z.infer<typeof SkillRuleImpactView>;
  * A unit or project the viewer may publish to or enforce on (Access tab, dialogs). `readable` (enforce targets): every
  * person a rule there covers reads the skill. 07.27-27: a publish target also carries how many people may review a
  * publish there (`reviewers`) and whether the viewer is the only one (`selfOnly`, the dialog's self-review line, § 6.1).
+ * 07.27-39: and whether a skill there already has this skill's name (`nameTaken`, the dialog's name-clash check; the
+ * publish route refuses it with `skill_name_taken` either way).
  */
 const SkillTargetUnit = z.strictObject({
   id: Id,
@@ -634,12 +636,16 @@ const SkillTargetUnit = z.strictObject({
   readable: z.boolean(),
   reviewers: Count.optional(),
   selfOnly: z.boolean().optional(),
+  nameTaken: z.boolean().optional(),
 });
 
 /**
  * `GET /skills/:id/access` (maintainers): scope, grants, rules and the targets the viewer may use. `reviewers` counts who
  * may review a promote in the skill's own scope (0 for a personal skill, which has none), `reviewersSelfOnly` when the
- * viewer is the only one; `publishTargets.orgReviewers` / `orgSelfOnly` say the same for a publish to the company.
+ * viewer is the only one; `publishTargets.orgReviewers` / `orgSelfOnly` say the same for a publish to the company, and
+ * `orgNameTaken` whether a company skill already has this name. 07.27-39 (UI-SPEC § 6.1 Checks): a personal skill with a
+ * stable version also answers that version's scan as the publish review will rescan it (`publishFindings`: code,
+ * severity, path and line, never the matched text).
  */
 export const SkillAccessView = z.strictObject({
   scope: SkillRowScope,
@@ -651,10 +657,12 @@ export const SkillAccessView = z.strictObject({
     units: z.array(SkillTargetUnit).max(500),
     orgReviewers: Count.optional(),
     orgSelfOnly: z.boolean().optional(),
+    orgNameTaken: z.boolean().optional(),
   }),
   enforceTargets: z.strictObject({ org: z.boolean(), units: z.array(SkillTargetUnit).max(500) }),
   reviewers: Count,
   reviewersSelfOnly: z.boolean().optional(),
+  publishFindings: z.array(SkillFinding).max(500).optional(),
 });
 export type SkillAccessView = z.infer<typeof SkillAccessView>;
 

@@ -429,7 +429,10 @@ export function registerSkillStoreRoutes(app: App, ctx: SkillsCtx): void {
       reply.header("cache-control", "no-store");
       const viewer = viewerOf(req);
       return core.db.withTenant(viewer, (tx) =>
-        skillAccessView(tx, { core, perms }, req, { viewerId: viewer.userId, skillId: req.params.id }),
+        skillAccessView(tx, { core, perms, storage: ctx.storage }, req, {
+          viewerId: viewer.userId,
+          skillId: req.params.id,
+        }),
       );
     },
   );
