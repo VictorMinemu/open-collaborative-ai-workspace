@@ -793,7 +793,42 @@ export async function hydrateViewer(tx: Tx, list: Message[], viewerId: string): 
   // Agent Cards (P-11) with the viewer's fields (following, viewerCan); a bot reply's turn activity (07.8-10, R2),
   // the same for every viewer.
   // Phase 07.7 (D-15): a consult hop's question or answer carries its hop state, the same for every viewer.
-  return withConsults(tx, await withActivity(tx, await withCards(tx, hydrated, viewerId)));
+  return withConsults(
+    tx,
+    await withActivity(tx, await withCards(tx, await withInvokedSkillView(tx, hydrated, viewerId), viewerId)),
+  );
+}
+
+/**
+ * Phase 07.27-30 (D-21, D-31; UI-SPEC R17), REST only: a `/name` invocation through the viewer's own lens. A viewer who
+ * reads the invoked skill (`app.skill_access`, in their own transaction, so RLS hides every personal skill from anyone
+ * else) gets its `title` and `readable: true`; everyone else, and every invocation without a store skill (a system
+ * skill, a refused or an unknown name), gets `readable: false` and no title. One query for the whole page; realtime
+ * frames never come through here (they carry the stored value only).
+ */
+async function withInvokedSkillView(tx: Tx, list: Message[], viewerId: string): Promise<Message[]> {
+  const ids = [
+    ...new Set(list.map((m) => m.invokedSkill?.skillId).filter((id): id is string => typeof id === "string")),
+  ];
+  const titles = new Map<string, string>();
+  if (ids.length > 0) {
+    const res = await tx.execute(sql`
+      select s.id, s.title
+        from app.skills s
+       where s.id = any(${`{${ids.join(",")}}`}::uuid[])
+         and app.skill_access(s.id, ${viewerId}::uuid) is not null`);
+    for (const r of res.rows as { id: string; title: string }[]) titles.set(r.id, r.title);
+  }
+  return list.map((m) => {
+    if (!m.invokedSkill) return m;
+    const { title: _title, readable: _readable, ...stored } = m.invokedSkill;
+    const title = stored.skillId ? titles.get(stored.skillId) : undefined;
+    return {
+      ...m,
+      invokedSkill:
+        title !== undefined ? { ...stored, title, readable: true } : { ...stored, readable: false },
+    };
+  });
 }
 
 /** Top-level messages of a channel, newest page first in the DB, returned oldest → newest. */

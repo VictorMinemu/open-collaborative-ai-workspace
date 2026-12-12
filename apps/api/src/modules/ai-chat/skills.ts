@@ -1,7 +1,11 @@
 import {
+  COMPACT_COMMANDS,
+  IMPORT_COMMANDS,
+  PROFILE_COMMANDS,
   rewriteDeliveredSkillMd,
   SKILL_LIMITS,
   SKILL_SENTENCES,
+  SkillName,
   SkillPath,
   STORE_SKILL_LIMITS,
   StoreSkillName,
@@ -145,6 +149,39 @@ export async function aiChatSkillsFor(
     );
     return { rows, more: ordered.length - rows.length };
   });
+}
+
+/** The command words of the composer: never a skill, whatever the store holds (compared ignoring case). */
+const COMMAND_WORDS: ReadonlySet<string> = new Set(
+  [
+    ...COMPACT_COMMANDS,
+    ...PROFILE_COMMANDS.map((c) => c.slice(1)),
+    ...IMPORT_COMMANDS.map((c) => c.slice(1)),
+  ].map((c) => c.toLowerCase()),
+);
+
+/** One leading `@handle` token (the `MENTION_TOKEN_RE` handle syntax) and the whitespace after it. */
+const LEADING_MENTION = /^@[a-zA-Z0-9][a-zA-Z0-9._-]{0,39}(?:\s+|$)/u;
+/** `/word`, then whitespace or the end; `word` is checked as a `SkillName` below. */
+const SLASH_WORD = /^\/(\S+)(?:\s+|$)/u;
+
+/**
+ * Phase 07.27-30 (D-25, D-31): the one `/name` parser, for bots (`agent-channel/mentions.ts`) and AI chats alike. After
+ * any leading `@handle` tokens and whitespace, the body must start with `/` and a word that is a `SkillName`, followed
+ * by whitespace or the end ("/brand-voice write it", "@nova /brand-voice"); the composer's own commands (`/compact`,
+ * `/perfil`, `/profile`, `/import`, `/importar`, any case) never are. `rest` is what follows the name. Null otherwise
+ * ("see /brand-voice", "/brand-voice," or a plain message). The person's text itself is never rewritten.
+ */
+export function parseSkillInvocation(body: string): { name: string; rest: string } | null {
+  let text = body.trimStart();
+  for (let m = LEADING_MENTION.exec(text); m; m = LEADING_MENTION.exec(text)) text = text.slice(m[0].length);
+  const slash = SLASH_WORD.exec(text);
+  if (!slash) return null;
+  const word = slash[1] ?? "";
+  if (COMMAND_WORDS.has(word.toLowerCase())) return null;
+  const name = SkillName.safeParse(word);
+  if (!name.success) return null;
+  return { name: name.data, rest: text.slice(slash[0].length).trim() };
 }
 
 /** One line of skill text: control characters and line breaks become one space, at most `max` characters. */

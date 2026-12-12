@@ -49,6 +49,8 @@ export {
   inChannel,
   memberAccountAllowed,
   memberAccountFacts,
+  type NarrowByAllowedTools,
+  PLATFORM_RESERVE_TOOLS,
   recordLimitReached,
   type TurnAudience,
   type TurnDecision,
