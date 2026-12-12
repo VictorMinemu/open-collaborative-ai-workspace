@@ -592,3 +592,156 @@ describe("discard and today (D-29, R13)", () => {
     expect(leos).toMatchObject({ count: 0, limit: 5, allowedHosts: [...DEFAULT_CLONE_HOSTS] });
   });
 });
+
+describe("Update from source (D-51, D-58)", () => {
+  it("?update=<skillId> re-imports from the stored ref and makes a new version only when computedHash changes", async () => {
+    alternate = changedRepo;
+    const auditsBefore = await importedAudits(alphaId);
+    // The body's URL is ignored: the skill's stored source decides.
+    const view = await importGit(ana, anaId, {
+      url: "https://not-allowed.example/someone/else",
+      updateSkillId: alphaId,
+    });
+    expect(view.status).toBe("ready");
+    expect(view.updateSkillId).toBe(alphaId);
+    expect(seen).toEqual([
+      { method: "HEAD", path: "/acme/skills/archive/HEAD.zip" },
+      { method: "GET", path: "/acme/skills/archive/HEAD.zip" },
+    ]);
+    const stored = await importRow(view.id);
+    expect(stored).toMatchObject({
+      url: FORGE_URL,
+      ref: "HEAD",
+      commit: NEW_COMMIT,
+      update_skill_id: alphaId,
+    });
+    // The matching skill is the update's target (the page says "Saves a new version of your …"); the rest are not
+    // part of this update.
+    const alpha = view.skills.find((s: Json) => s.name === "forge-alpha");
+    expect(alpha).toMatchObject({ status: "conflict", conflictSkillId: alphaId });
+    expect(alpha.blockedBy).toBeUndefined();
+    const beta = view.skills.find((s: Json) => s.name === "forge-beta");
+    expect(beta).toMatchObject({ status: "blocked", conflictSkillId: null });
+    expect(beta.blockedBy).toBeUndefined();
+
+    // "other names in the archive are not part of the update"
+    for (const names of [["forge-beta"], ["forge-alpha", "forge-beta"]]) {
+      const res = await apply(ana, view, names);
+      expect(res.status, names.join()).toBe(422);
+      expect(codeOf(res)).toBe("skill_blocked_in_import");
+    }
+    expect(await count("app.skill_versions where skill_id = $1", [alphaId])).toBe(1);
+
+    const result = await ok(apply(ana, view, ["forge-alpha"]));
+    expect(result).toMatchObject({ outcome: "version", skillId: alphaId, seq: 2, semver: "1.0.1" });
+    const versions = (
+      await su.query("select * from app.skill_versions where skill_id = $1 order by seq", [alphaId])
+    ).rows as Json[];
+    expect(versions).toHaveLength(2);
+    expect(versions[1]).toMatchObject({
+      id: result.versionId,
+      seq: 2,
+      semver: "1.0.1",
+      origin: "import",
+      outside_content: true,
+      changelog: "Updated from source",
+    });
+    expect(versions[1]?.manifest_sha256).not.toBe(versions[0]?.manifest_sha256);
+    const skill = (await su.query("select * from app.skills where id = $1", [alphaId])).rows[0] as Json;
+    expect(skill.source).toEqual({ kind: "git", url: FORGE_URL, ref: "HEAD", commit: NEW_COMMIT });
+    expect(skill.stable_version_id).toBe(result.versionId);
+    expect(skill.outside_content).toBe(true);
+    expect(await importedAudits(alphaId)).toBe(auditsBefore + 1);
+    const audit = (
+      await su.query(
+        "select metadata from app.audit_events where action = 'skill.imported' and resource_id = $1 order by created_at desc limit 1",
+        [alphaId],
+      )
+    ).rows[0] as Json;
+    expect(audit.metadata).toEqual({
+      importId: view.id,
+      skillId: alphaId,
+      versionId: result.versionId,
+      sourceKind: "git",
+      fileCount: 2,
+      bytes: expect.any(Number),
+    });
+    expect(JSON.stringify(audit)).not.toContain(NEW_COMMIT);
+    expect((await importRow(view.id))?.status).toBe("applied");
+    // The job payload stays ids only.
+    const jobs = (
+      await su.query(
+        "select data from pgboss.job where name = 'skill_import.parse' and data->>'importId' = $1",
+        [view.id],
+      )
+    ).rows as Json[];
+    expect(jobs.map((j) => j.data)).toEqual([
+      { organizationId: orgId, importId: view.id, ownerUserId: anaId },
+    ]);
+  });
+
+  it("an unchanged source answers 'no changes' and writes nothing", async () => {
+    alternate = changedRepo;
+    const before = (await su.query("select updated_at from app.skills where id = $1", [alphaId]))
+      .rows[0] as Json;
+    const auditsBefore = await count("app.audit_events where organization_id = $1", [orgId]);
+    const view = await importGit(ana, anaId, { updateSkillId: alphaId });
+    expect(view.status).toBe("ready");
+    const result = await ok(apply(ana, view, ["forge-alpha"]));
+    expect(result).toEqual({ outcome: "unchanged", skillId: alphaId });
+    expect(await count("app.skill_versions where skill_id = $1", [alphaId])).toBe(2);
+    expect(await count("app.audit_events where organization_id = $1", [orgId])).toBe(auditsBefore);
+    const after = (await su.query("select updated_at from app.skills where id = $1", [alphaId]))
+      .rows[0] as Json;
+    expect(new Date(after.updated_at).toISOString()).toBe(new Date(before.updated_at).toISOString());
+    expect((await importRow(view.id))?.status).toBe("discarded");
+    expect(await count("app.skill_import_items where import_id = $1", [view.id])).toBe(0);
+  });
+
+  it("only maintainers may update", async () => {
+    // Bea reads Ana's skill (shared to use), but does not maintain it.
+    await su.query(
+      `insert into app.skill_shares (organization_id, skill_id, grantee_user_id, access, shared_by)
+       values ($1, $2, $3, 'use', $4)`,
+      [orgId, alphaId, beaId, anaId],
+    );
+    const attempt = (c: TestClient, skillId: string, source: "git" | "zip" = "git") =>
+      c.request(
+        "POST",
+        "/api/v1/skill-imports",
+        source === "git"
+          ? { source, updateSkillId: skillId }
+          : { source, filename: "skills.zip", bytes: 100, updateSkillId: skillId },
+      );
+    const imports = () => count("app.skill_imports where update_skill_id is not null", []);
+    const before = await imports();
+
+    for (const [who, c, status, code] of [
+      ["Mia", mia, 404, "skill_not_found"],
+      ["Sam", sam, 404, "skill_not_found"],
+      ["Bea", bea, 403, "skill_not_maintainer"],
+    ] as const) {
+      for (const source of ["git", "zip"] as const) {
+        const res = await attempt(c, alphaId, source);
+        expect(res.status, `${who} ${source}`).toBe(status);
+        expect(codeOf(res), `${who} ${source}`).toBe(code);
+      }
+    }
+    const leos = await attempt(leo, alphaId);
+    expect(leos.status).toBe(404);
+    expect(codeOf(leos)).toBe("skill_not_found");
+
+    // A skill that was not imported has no source to update from.
+    const plain = (
+      await su.query("select id from app.skills where owner_user_id = $1 and name = 'supplier-emails-old'", [
+        anaId,
+      ])
+    ).rows[0] as Json;
+    await freshDay(anaId);
+    const noSource = await attempt(ana, plain.id);
+    expect(noSource.status).toBe(422);
+    expect(codeOf(noSource)).toBe("skill_invalid");
+    expect(await imports()).toBe(before);
+    expect(seen).toEqual([]);
+  });
+});
