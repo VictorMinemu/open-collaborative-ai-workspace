@@ -9,6 +9,7 @@ import { registerSkillImportRoutes } from "./import/routes";
 import { registerSkillJobs } from "./jobs";
 import { registerSkillApprovalKinds } from "./kinds";
 import { DEFAULT_SKILL_FILE_BYTES, loadSystemSkills, type SystemSkills } from "./loader";
+import { registerSkillReviewLookupRoutes } from "./review-lookup-routes";
 import { registerSkillReviewRoutes } from "./review-routes";
 import { registerSkillStoreRoutes } from "./routes";
 import { registerSkillShareRoutes } from "./share-routes";
@@ -92,6 +93,7 @@ export {
 } from "./objects";
 export { SKILL_PUBLISH_KIND, skillPublishKind } from "./publish-kind";
 export { handleSkillReviewExpire } from "./review-jobs";
+export { registerSkillReviewLookupRoutes, reviewOfApproval } from "./review-lookup-routes";
 export { registerSkillReviewRoutes } from "./review-routes";
 export { registerSkillStoreRoutes } from "./routes";
 export { SKILL_SAVE_KIND, skillSaveKind } from "./save-kind";
@@ -168,6 +170,7 @@ export function createSkillsModule(
       registerSkillWorkingRoutes(app, ctx);
       registerSkillShareRoutes(app, ctx);
       registerSkillReviewRoutes(app, ctx);
+      registerSkillReviewLookupRoutes(app, ctx);
       registerSkillDraftUserRoutes(app, ctx);
       registerBotSkillRoutes(app, ctx);
       registerSkillImportRoutes(app, ctx);
