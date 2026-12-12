@@ -11,13 +11,16 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProfileEditDialog } from "@/components/chat/profile-edit-dialog";
 import { ApiRequestError, api } from "@/lib/api";
+import { skillFileRef } from "./file-refs";
 import { useFileDraft, useMemoryDraft } from "./memory-draft";
 import { memoryKeys } from "./memory-queries";
 import { profileEditKeys } from "./onboarding-queries";
+import { skillQueryKeys } from "./skills-queries";
 import {
   memoryAdapter,
   profileCardAdapter,
   refKey,
+  skillFileAdapter,
   TextSaveError,
   testIdsOf,
   wordsOf,
@@ -610,5 +613,137 @@ describe("ProfileEditDialog (static markup)", () => {
     expect(h.conflict[0]?.mine).toBe(renderProfileMarkdown(VIEW.sections));
     expect(html).toContain("Current profile");
     expect(html).toContain("This card");
+  });
+});
+
+describe("skillFileAdapter (07.27-33, UI-SPEC § 2.4)", () => {
+  const SKILL = "01a11635-d6e7-7c87-9f17-0000000000e1";
+  const PERSON = "01a11635-d6e7-7c87-9f17-0000000000e2";
+  const OLD_SHA = "a".repeat(64);
+  const NEW_SHA = "b".repeat(64);
+  const version = (seq: number, sha: string) => ({
+    id: `01a11635-d6e7-7c87-9f17-00000000010${seq}`,
+    seq,
+    version: `1.${seq}.0`,
+    changelog: null,
+    origin: "editor",
+    author: { user: { id: PERSON, name: "Ana" }, agent: null },
+    createdAt: "2026-12-10T10:00:00.000Z",
+    outsideContent: false,
+    reviewed: null,
+    findings: { block: 0, warn: 0 },
+    labels: seq === 2 ? ["stable"] : [],
+    fileCount: 2,
+    bytes: 100,
+    manifestSha256: sha,
+  });
+  const make = (path = "references/tone.md") => {
+    const queryClient = new QueryClient();
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const onKept = vi.fn();
+    const adapter = skillFileAdapter({
+      skillId: SKILL,
+      path,
+      name: path.split("/").pop() ?? path,
+      queryClient,
+      onKept,
+    });
+    return { adapter, invalidate, onKept };
+  };
+  /** The newest version is seq 2; its tone.md has NEW_SHA. */
+  const serveNewest = () =>
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path.endsWith("/versions")) return [version(1, OLD_SHA), version(2, NEW_SHA)];
+      if (path.includes("/versions/2/files/")) {
+        return {
+          path: "references/tone.md",
+          kind: "text",
+          bytes: 5,
+          sha256: NEW_SHA,
+          text: "Hello",
+          offset: 0,
+          readOnly: true,
+        };
+      }
+      throw new ApiRequestError(404, "skill_not_found", "no");
+    });
+  const keepError = async (adapter: ReturnType<typeof make>["adapter"], err: ApiRequestError) => {
+    vi.mocked(api.put).mockRejectedValueOnce(err);
+    return adapter.write({ text: "Hi", baseVersion: OLD_SHA }).then(
+      () => null,
+      (e: unknown) => (e as TextSaveError).detail,
+    );
+  };
+
+  afterEach(() => {
+    vi.mocked(api.put).mockReset();
+  });
+
+  it("skillFileAdapter refuses secrets and files over 256 KB and saves to the working copy as Keep change", async () => {
+    const { adapter, invalidate, onKept } = make();
+    const words = wordsOf(adapter);
+    expect(adapter.secrets).toBe("refuse");
+    expect(words.save).toBe("Keep change");
+    expect(words.saving).toBe("Keeping…");
+    expect(words.savedToast?.({ name: "tone.md", result: { text: "", version: NEW_SHA } })).toBe(
+      "Kept your change to tone.md. Save a version to use it.",
+    );
+    expect(words.refuseBody).toBe("Skills can't hold secrets. Remove it and keep the change again.");
+    expect(adapter.key).toBe(
+      refKey({ root: "skill", ref: skillFileRef(SKILL, "working", "references/tone.md") }),
+    );
+    expect(adapter.language).toBe("markdown");
+    expect(make("scripts/run.py").adapter.language).toBe("plain");
+
+    // Over 256 KB: refused before any request.
+    const big = await adapter.write({ text: "x".repeat(262_145), baseVersion: OLD_SHA }).catch((e) => e);
+    expect((big as TextSaveError).detail).toEqual({
+      kind: "too_large",
+      message: "Files in a skill can be up to 256 KB.",
+    });
+    expect(api.put).not.toHaveBeenCalled();
+
+    // A clean write keeps the change in the working copy.
+    vi.mocked(api.put).mockResolvedValueOnce(null);
+    const kept = await adapter.write({ text: "Hi", baseVersion: OLD_SHA });
+    expect(api.put).toHaveBeenCalledWith(`/api/v1/skills/${SKILL}/working/files/references/tone.md`, {
+      body: { text: "Hi", baseSha: OLD_SHA },
+    });
+    expect(kept.text).toBe("Hi");
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: skillQueryKeys.working(SKILL) });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: skillQueryKeys.files(SKILL, "working") });
+    expect(onKept).toHaveBeenCalledTimes(1);
+
+    // A secret: refused, never acknowledgeable, no sample.
+    expect(
+      await keepError(
+        adapter,
+        new ApiRequestError(422, "skill_blocked", "blocked", [
+          { code: "secret", path: "references/tone.md", line: 4 },
+        ]),
+      ),
+    ).toEqual({ kind: "secret", findings: { lines: [4], samples: [] }, acknowledgeable: false });
+
+    // SKILL.md's frontmatter problem.
+    expect(
+      await keepError(
+        adapter,
+        new ApiRequestError(422, "skill_invalid", "invalid", {
+          path: "SKILL.md",
+          line: 2,
+          problem: "description is required.",
+        }),
+      ),
+    ).toEqual({ kind: "invalid", message: "SKILL.md, line 2: description is required." });
+
+    // The base moved: a conflict against the newest version's sha.
+    serveNewest();
+    expect(
+      await keepError(
+        adapter,
+        new ApiRequestError(409, "skill_base_moved", "moved", { conflicts: ["references/tone.md"] }),
+      ),
+    ).toEqual({ kind: "conflict", currentVersion: NEW_SHA });
+    await expect(adapter.read()).resolves.toEqual({ text: "Hello", version: NEW_SHA, by: "Ana" });
   });
 });
