@@ -423,6 +423,22 @@ export const messages = appSchema.table(
      * foreign key): the answer outlives its question.
      */
     answersQuestionId: uuid("answers_question_id"),
+    /**
+     * Phase 07.27 (D-31; UI-SPEC R17): the skill a person invoked with `/name` in this message, written once at insert:
+     * `{ skillId | null, name, version?, state }` (a null `skillId` is a system skill; the title is resolved per viewer
+     * at read time, never stored). Null for every other message and every message stored before 07.27.
+     */
+    invokedSkill: jsonb("invoked_skill").$type<{
+      skillId: string | null;
+      name: string;
+      version?: string;
+      state: string;
+    }>(),
+    /**
+     * Phase 07.27 (D-32, D-53; UI-SPEC R17): a platform event shown as a divider instead of a message body, from a closed
+     * list (`context_compacted`: `/compact` summarised the agent's context). Null for every ordinary message.
+     */
+    systemEvent: text("system_event", { enum: ["context_compacted"] }),
   },
   (t) => [
     index("messages_conv_seq_idx").on(t.organizationId, t.conversationId, t.seq),
@@ -443,6 +459,11 @@ export const messages = appSchema.table(
     uniqueIndex("messages_answers_question_uq")
       .on(t.answersQuestionId)
       .where(sql`answers_question_id is not null`),
+    /** Phase 07.27 (D-53): the closed list of platform events a message can carry. */
+    check(
+      "messages_system_event_check",
+      sql`${t.systemEvent} is null or ${t.systemEvent} in ('context_compacted')`,
+    ),
   ],
 );
 
@@ -1647,6 +1668,12 @@ export const devices = appSchema.table(
      * own hello, never from a web route.
      */
     modelProxyVersion: integer("model_proxy_version"),
+    /**
+     * Phase 07.27 (D-23; UI-SPEC R17): the skills bundle version the daemon supports (`hello.skills`); null = a daemon
+     * that cannot load a bundle, so its sessions show "Update the runtime to use skills". Written only from the
+     * device's own hello, never from a web route.
+     */
+    skillsVersion: integer("skills_version"),
   },
   (t) => [
     index("devices_org_idx").on(t.organizationId),
@@ -1669,6 +1696,10 @@ export const devices = appSchema.table(
     check(
       "devices_model_proxy_version_ck",
       sql`${t.modelProxyVersion} is null or ${t.modelProxyVersion} between 1 and 100`,
+    ),
+    check(
+      "devices_skills_version_ck",
+      sql`${t.skillsVersion} is null or ${t.skillsVersion} between 1 and 100`,
     ),
     modeCheck("devices_share_max_mode_ck", t.shareMaxMode),
     check("devices_host_kind_ck", sql`${t.hostKind} in ('desktop','service')`),
@@ -2122,6 +2153,13 @@ export const workSessions = appSchema.table(
      * by a new prompt, a queued prompt that starts and Move back to active. Shared by every viewer; never archives.
      */
     settledAt: ts("settled_at"),
+    /**
+     * Phase 07.27 (D-23, D-47; UI-SPEC R17): the skills bundle the API computed for the session's next start or resume
+     * (`skill_bundles.id`), and the one the device last acknowledged it applied. The session view derives `loaded` |
+     * `none` | `runtime_too_old` from these and `devices.skills_version`. Plain ledger ids (a bundle is a cache row).
+     */
+    skillBundleId: uuid("skill_bundle_id"),
+    skillBundleAppliedId: uuid("skill_bundle_applied_id"),
   },
   (t) => [
     index("work_sessions_org_idx").on(t.organizationId, t.projectId),
@@ -3044,11 +3082,18 @@ const NOTICE_KINDS = [
   "connector.approved",
   "connector.rejected",
   "connector.expired",
+  // Phase 07.27 (D-18, D-19, D-27, D-46): a skill shared with the person, a skill required for them, a review to
+  // decide, a review decided.
+  "skill.offered",
+  "skill.required",
+  "skill.review_requested",
+  "skill.review_decided",
 ] as const;
 const NOTICE_KINDS_SQL = sql.raw(`(${NOTICE_KINDS.map((k) => `'${k}'`).join(",")})`);
 /**
  * The kinds a person may mute (D-07): never reminders, the digest, security-relevant system kinds or the reserved
- * `follow_up.due`. Phase 07.26 (UI-SPEC § 7.6): all five 07.26 kinds are mutable.
+ * `follow_up.due`. Phase 07.26 (UI-SPEC § 7.6): all five 07.26 kinds are mutable. Phase 07.27 (UI-SPEC § 13): all four
+ * skill kinds are mutable.
  */
 const MUTABLE_NOTICE_KINDS = [
   "agent.notice",
@@ -3065,6 +3110,10 @@ const MUTABLE_NOTICE_KINDS = [
   "connector.approved",
   "connector.rejected",
   "connector.expired",
+  "skill.offered",
+  "skill.required",
+  "skill.review_requested",
+  "skill.review_decided",
 ] as const;
 const MUTABLE_NOTICE_KINDS_SQL = sql.raw(`(${MUTABLE_NOTICE_KINDS.map((k) => `'${k}'`).join(",")})`);
 /** The notice sources (D-06); `follow_up` is reserved for E7 (no producer yet). */
@@ -3079,7 +3128,8 @@ const NOTICE_SOURCE_REF_TYPES_SQL = sql.raw(
  * search, never visible to admins. The title is composed by the server from fixed sentences plus names (1-120); the
  * body is plain text (≤ 500, an agent's or a reminder's own words), never audited. The link is a closed shape by stable
  * ids (`conversation` ⇒ the conversation; `message` ⇒ conversation and message; `automation`/`scheduled` ⇒ the
- * automation; `account_pool` ⇒ none; Phase 07.26: `connector_proposal` ⇒ the proposal, `connector` ⇒ the MCP server). State: `open` → `seen` / `snoozed` (with its instant) / `done` (with its time,
+ * automation; `account_pool` ⇒ none; Phase 07.26: `connector_proposal` ⇒ the proposal, `connector` ⇒ the MCP server; Phase 07.27:
+ * `skill` ⇒ the skill, `skill_review` ⇒ the review). State: `open` → `seen` / `snoozed` (with its instant) / `done` (with its time,
  * purged 30 days later). `silent` = it arrived while the person's daily digest was on (no live event). `dedupe_key`
  * makes producers idempotent per person. The agent is a single-column reference that a deleted agent clears (a
  * composite `set null` would clear the organization); link and source references carry no foreign key (a notice
@@ -3112,6 +3162,8 @@ export const notices = appSchema.table(
         "account_pool",
         "connector_proposal",
         "connector",
+        "skill",
+        "skill_review",
       ],
     }),
     linkConversationId: uuid("link_conversation_id"),
@@ -3154,7 +3206,7 @@ export const notices = appSchema.table(
         or (${t.linkKind} is not null
           and ((${t.linkKind} = 'conversation' and ${t.linkConversationId} is not null and ${t.linkRefId} is null)
             or (${t.linkKind} = 'message' and ${t.linkConversationId} is not null and ${t.linkRefId} is not null)
-            or (${t.linkKind} in ('automation','scheduled','connector_proposal','connector')
+            or (${t.linkKind} in ('automation','scheduled','connector_proposal','connector','skill','skill_review')
               and ${t.linkConversationId} is null and ${t.linkRefId} is not null)
             or (${t.linkKind} = 'account_pool' and ${t.linkConversationId} is null and ${t.linkRefId} is null)))`,
     ),
@@ -4012,7 +4064,8 @@ export const messageCards = appSchema.table(
      * D-39): `hr` is the platform-owned card of one HR route step (its rows are payouts and fundings), likewise. Phase
      * 07.24 (D-10): `question` is the platform-owned card of an agent's question (`agent_questions`), likewise. Phase
      * 07.26 (D-34, D-55): `profile` (the interview's profile the person confirms), `connector_offer` (a connector to
-     * connect, propose or add) and `connector_setup` (a connector's setup steps), all platform-owned, likewise.
+     * connect, propose or add) and `connector_setup` (a connector's setup steps), all platform-owned, likewise. Phase
+     * 07.27 (D-12): `skill_draft` (a skill an agent drafted for the person to save), platform-owned, likewise.
      */
     kind: text("kind", {
       enum: [
@@ -4031,6 +4084,7 @@ export const messageCards = appSchema.table(
         "profile",
         "connector_offer",
         "connector_setup",
+        "skill_draft",
       ],
     }).notNull(),
     title: text("title").notNull(),
@@ -4078,7 +4132,7 @@ export const messageCards = appSchema.table(
     ),
     check(
       "message_cards_kind_check",
-      sql`${t.kind} in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task','hr','question','profile','connector_offer','connector_setup')`,
+      sql`${t.kind} in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task','hr','question','profile','connector_offer','connector_setup','skill_draft')`,
     ),
     check(
       "message_cards_status_check",
@@ -8408,5 +8462,789 @@ export const connectorBotConnections = appSchema.table(
       "connector_bot_connections_last_error_len_check",
       sql`${t.lastError} is null or char_length(${t.lastError}) <= 64`,
     ),
+  ],
+);
+
+// ---------------------------------------------------------------- skills (Phase 07.27)
+//
+// ADR-0063. The phase's one migration (D-41). Every table carries `organization_id`, so post-migrate's loop gives it
+// ENABLE + FORCE RLS and `tenant_isolation`; the personal-skill, owner and recipient policies, the immutability triggers
+// and the SECURITY DEFINER readable / effective / audience functions are post-migrate's 07.27 section. The closed lists
+// below are SQL literals on purpose (outline § 3.1): the migration stays stable if a contract list moves.
+
+const SKILL_PATH_CHECK = (column: AnyPgColumn) =>
+  sql`char_length(${column}) between 1 and 255 and ${column} !~ '(^|/)\\.\\.(/|$)' and left(${column}, 1) <> '/'`;
+const SHA256_CHECK = (column: AnyPgColumn) => sql`${column} ~ '^[0-9a-f]{64}$'`;
+const NIL_UUID = sql.raw(`'00000000-0000-0000-0000-000000000000'::uuid`);
+
+/**
+ * Phase 07.27 (D-03, D-05, D-06, D-09, D-43): one skill of the organization's store. `scope` says who it is for:
+ * `personal` (its owner, and the people and teams they share it with), `unit` (the members of `scope_unit_id`'s
+ * subtree), `org` (every member) or `project` (the project unit `scope_unit_id`'s audience, never an admin implicitly).
+ * `owner_user_id` is the person who created it (and keeps it when it is published, D-05; a plain id, a team skill
+ * outlives its publisher). `name` is the StoreSkillName (unique per owner for personal skills, per scope and unit
+ * otherwise); `title` and `description` mirror the stable version's frontmatter. `stable_version_id` is what installs
+ * follow, `candidate_version_id` what "Try new versions" follows (D-04). `source` is an import's origin (`{ kind: zip |
+ * git, url?, ref?, commit? }`); `outside_content` = a version came from outside the organization (D-33). Archived skills
+ * load nowhere (D-09). Personal rows are private (`skills_personal_private` in post-migrate: an admin reads none).
+ */
+export const skills = appSchema.table(
+  "skills",
+  {
+    id: id(),
+    organizationId: orgId(),
+    /** The creator and owner (D-05); never moves. A plain id: a published skill outlives its publisher. */
+    ownerUserId: uuid("owner_user_id").notNull(),
+    scope: text("scope", { enum: ["personal", "unit", "org", "project"] }).notNull(),
+    /** The unit (scope `unit`) or project unit (scope `project`); null for `personal` and `org`. */
+    scopeUnitId: uuid("scope_unit_id"),
+    name: text("name").notNull(),
+    title: text("title").notNull(),
+    description: text("description").notNull().default(""),
+    state: text("state", { enum: ["active", "archived"] })
+      .notNull()
+      .default("active"),
+    stableVersionId: uuid("stable_version_id").references((): AnyPgColumn => skillVersions.id),
+    candidateVersionId: uuid("candidate_version_id").references((): AnyPgColumn => skillVersions.id),
+    source: jsonb("source").$type<{ kind: "zip" | "git"; url?: string; ref?: string; commit?: string }>(),
+    outsideContent: boolean("outside_content").notNull().default(false),
+    archivedAt: ts("archived_at"),
+    archivedBy: uuid("archived_by"),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    unique("skills_org_id_uq").on(t.organizationId, t.id),
+    // RESTRICT: a unit or project with skills is never deleted under them (they are archived or moved first).
+    foreignKey({
+      name: "skills_scope_unit_fk",
+      columns: [t.organizationId, t.scopeUnitId],
+      foreignColumns: [orgUnits.organizationId, orgUnits.id],
+    }).onDelete("restrict"),
+    /** A person's personal skill names (D-43). */
+    uniqueIndex("skills_personal_name_uq")
+      .on(t.organizationId, t.ownerUserId, t.name)
+      .where(sql`scope = 'personal'`),
+    /** Team, company and project names: one per scope and unit. */
+    uniqueIndex("skills_scoped_name_uq")
+      .on(t.organizationId, t.scope, sql`coalesce(${t.scopeUnitId}, ${NIL_UUID})`, t.name)
+      .where(sql`scope <> 'personal'`),
+    index("skills_scope_idx").on(t.organizationId, t.scope, t.scopeUnitId),
+    index("skills_owner_idx").on(t.organizationId, t.ownerUserId),
+    check("skills_scope_check", sql`${t.scope} in ('personal','unit','org','project')`),
+    check("skills_state_check", sql`${t.state} in ('active','archived')`),
+    check(
+      "skills_scope_unit_check",
+      sql`(${t.scope} in ('unit','project')) = (${t.scopeUnitId} is not null)`,
+    ),
+    check(
+      "skills_name_check",
+      sql`${t.name} ~ '^[a-z0-9][a-z0-9-]{0,63}$' and position('--' in ${t.name}) = 0 and right(${t.name}, 1) <> '-'`,
+    ),
+    check("skills_title_len_check", sql`char_length(${t.title}) between 1 and 120`),
+    check("skills_description_len_check", sql`char_length(${t.description}) <= 1024`),
+    check(
+      "skills_source_check",
+      sql`${t.source} is null
+        or coalesce(jsonb_typeof(${t.source}) = 'object' and ${t.source} ->> 'kind' in ('zip','git'), false)`,
+    ),
+    check("skills_archived_check", sql`(${t.state} = 'archived') = (${t.archivedAt} is not null)`),
+  ],
+);
+
+/**
+ * Phase 07.27 (D-04, D-33, D-51): one version of a skill, immutable once stored (`skill_versions_immutable` in
+ * post-migrate refuses every UPDATE except Mark as reviewed: `outside_content` true → false with `reviewed_at` and
+ * `reviewed_by`). `seq` counts per skill from 1; `semver` is the author's; every version after the first has a
+ * changelog (3-200). `manifest_sha256` is the version's identity (the `skills-lock.json` v2 `computedHash`, D-51), one
+ * per skill. `frontmatter` is the parsed SKILL.md header; `scan` the scanner's codes and counts only (D-28, D-35).
+ * Authors are plain ids (history outlives them). Goes with its skill; private with it.
+ */
+export const skillVersions = appSchema.table(
+  "skill_versions",
+  {
+    id: id(),
+    organizationId: orgId(),
+    skillId: uuid("skill_id").notNull(),
+    seq: integer("seq").notNull(),
+    semver: text("semver").notNull(),
+    changelog: text("changelog"),
+    manifestSha256: text("manifest_sha256").notNull(),
+    frontmatter: jsonb("frontmatter").$type<Record<string, unknown>>().notNull().default({}),
+    authorUserId: uuid("author_user_id").notNull(),
+    authorAgentId: uuid("author_agent_id"),
+    origin: text("origin", { enum: ["editor", "agent", "import"] }).notNull(),
+    outsideContent: boolean("outside_content").notNull().default(false),
+    reviewedAt: ts("reviewed_at"),
+    reviewedBy: uuid("reviewed_by"),
+    scan: jsonb("scan").$type<Record<string, unknown>>().notNull().default({}),
+    fileCount: integer("file_count").notNull().default(0),
+    bytes: integer("bytes").notNull().default(0),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("skill_versions_org_id_uq").on(t.organizationId, t.id),
+    foreignKey({
+      name: "skill_versions_skill_fk",
+      columns: [t.organizationId, t.skillId],
+      foreignColumns: [skills.organizationId, skills.id],
+    }).onDelete("cascade"),
+    unique("skill_versions_seq_uq").on(t.skillId, t.seq),
+    unique("skill_versions_hash_uq").on(t.skillId, t.manifestSha256),
+    check("skill_versions_seq_check", sql`${t.seq} >= 1`),
+    check(
+      "skill_versions_changelog_check",
+      // NULL-safe: a missing changelog after seq 1 must be false, not unknown (a CHECK that yields NULL passes).
+      sql`(${t.changelog} is null and ${t.seq} = 1)
+        or (${t.changelog} is not null and char_length(${t.changelog}) between 3 and 200)`,
+    ),
+    check("skill_versions_origin_check", sql`${t.origin} in ('editor','agent','import')`),
+    check("skill_versions_sha_check", SHA256_CHECK(t.manifestSha256)),
+    check("skill_versions_semver_len_check", sql`char_length(${t.semver}) between 1 and 64`),
+    check("skill_versions_reviewed_check", sql`(${t.reviewedAt} is null) = (${t.reviewedBy} is null)`),
+    check("skill_versions_counts_check", sql`${t.fileCount} >= 0 and ${t.bytes} >= 0`),
+  ],
+);
+
+/**
+ * Phase 07.27 (D-02, D-49): one file of a version, immutable (`skill_files_immutable` in post-migrate refuses every
+ * UPDATE). `path` is the version-relative SkillPath (never a host path, principle 7). A text file holds its UTF-8 text
+ * here; a binary asset lives in Garage under the id-only key `org/<org>/skills/<skillId>/<sha256>` (exactly one of the
+ * two, by kind). Goes with its version; private with its skill.
+ */
+export const skillFiles = appSchema.table(
+  "skill_files",
+  {
+    organizationId: orgId(),
+    versionId: uuid("version_id").notNull(),
+    path: text("path").notNull(),
+    kind: text("kind", { enum: ["text", "binary"] }).notNull(),
+    text: text("text"),
+    objectKey: text("object_key"),
+    bytes: integer("bytes").notNull(),
+    sha256: text("sha256").notNull(),
+  },
+  (t) => [
+    primaryKey({ name: "skill_files_pkey", columns: [t.versionId, t.path] }),
+    foreignKey({
+      name: "skill_files_version_fk",
+      columns: [t.organizationId, t.versionId],
+      foreignColumns: [skillVersions.organizationId, skillVersions.id],
+    }).onDelete("cascade"),
+    check("skill_files_kind_check", sql`${t.kind} in ('text','binary')`),
+    check(
+      "skill_files_one_body_check",
+      sql`(${t.kind} = 'text' and ${t.text} is not null and ${t.objectKey} is null)
+        or (${t.kind} = 'binary' and ${t.text} is null and ${t.objectKey} is not null)`,
+    ),
+    check("skill_files_path_check", SKILL_PATH_CHECK(t.path)),
+    check("skill_files_sha_check", SHA256_CHECK(t.sha256)),
+    check("skill_files_bytes_check", sql`${t.bytes} >= 0`),
+    check(
+      "skill_files_object_key_check",
+      sql`${t.objectKey} is null or ${t.objectKey} ~ '^org/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/skills/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9a-f]{64}$'`,
+    ),
+  ],
+);
+
+/**
+ * Phase 07.27 (D-15, D-18): a grant of a skill to one person or one unit (its subtree), with `use` or `edit` access
+ * (editors maintain a personal skill with its owner, D-05). One grant per grantee. Goes with its skill, its person or
+ * its unit; private with its skill.
+ */
+export const skillShares = appSchema.table(
+  "skill_shares",
+  {
+    id: id(),
+    organizationId: orgId(),
+    skillId: uuid("skill_id").notNull(),
+    granteeUserId: uuid("grantee_user_id").references(() => user.id, { onDelete: "cascade" }),
+    granteeUnitId: uuid("grantee_unit_id"),
+    access: text("access", { enum: ["use", "edit"] })
+      .notNull()
+      .default("use"),
+    sharedBy: uuid("shared_by").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("skill_shares_org_id_uq").on(t.organizationId, t.id),
+    foreignKey({
+      name: "skill_shares_skill_fk",
+      columns: [t.organizationId, t.skillId],
+      foreignColumns: [skills.organizationId, skills.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "skill_shares_unit_fk",
+      columns: [t.organizationId, t.granteeUnitId],
+      foreignColumns: [orgUnits.organizationId, orgUnits.id],
+    }).onDelete("cascade"),
+    uniqueIndex("skill_shares_user_uq")
+      .on(t.skillId, t.granteeUserId)
+      .where(sql`grantee_user_id is not null`),
+    uniqueIndex("skill_shares_unit_uq")
+      .on(t.skillId, t.granteeUnitId)
+      .where(sql`grantee_unit_id is not null`),
+    index("skill_shares_grantee_user_idx").on(t.organizationId, t.granteeUserId),
+    index("skill_shares_grantee_unit_idx").on(t.organizationId, t.granteeUnitId),
+    check(
+      "skill_shares_one_grantee_check",
+      sql`(${t.granteeUserId} is null) <> (${t.granteeUnitId} is null)`,
+    ),
+    check("skill_shares_access_check", sql`${t.access} in ('use','edit')`),
+  ],
+);
+
+/**
+ * Phase 07.27 (D-18, D-46): a person's offer of a shared skill (per recipient: `offered` → `installed` / `rejected`,
+ * remembered so a reshare never re-offers). A team share fans out one row per member (`skill_offer.fanout`). Visible to
+ * the recipient and the skill's maintainers only (`skill_share_offers_recipient` in post-migrate). Goes with its skill
+ * and its person; the share reference only unlinks.
+ */
+export const skillShareOffers = appSchema.table(
+  "skill_share_offers",
+  {
+    id: id(),
+    organizationId: orgId(),
+    skillId: uuid("skill_id").notNull(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    shareId: uuid("share_id").references(() => skillShares.id, { onDelete: "set null" }),
+    state: text("state", { enum: ["offered", "installed", "rejected"] })
+      .notNull()
+      .default("offered"),
+    offeredBy: uuid("offered_by").notNull(),
+    createdAt: createdAt(),
+    decidedAt: ts("decided_at"),
+  },
+  (t) => [
+    foreignKey({
+      name: "skill_share_offers_skill_fk",
+      columns: [t.organizationId, t.skillId],
+      foreignColumns: [skills.organizationId, skills.id],
+    }).onDelete("cascade"),
+    unique("skill_share_offers_uq").on(t.skillId, t.userId),
+    index("skill_share_offers_user_idx").on(t.organizationId, t.userId, t.state),
+    check("skill_share_offers_state_check", sql`${t.state} in ('offered','installed','rejected')`),
+  ],
+);
+
+/**
+ * Phase 07.27 (D-04, D-07, D-17, D-19, D-22): an install of a skill. `user` and `agent` rows are a person's or a team
+ * bot's own installs (never mandatory); `unit`, `org` and `project` rows are mandatory rules (always mandatory; a rule
+ * of UI-SPEC R9 is such a row, its id the `ruleId`): the members they cover get the skill as Required. `subject_id` is
+ * the person, bot, unit or project unit (null only for `org`; no foreign key: the subject is polymorphic). `channel`
+ * follows the stable or candidate pointer; `pinned_version_id` freezes one version. Goes with its skill; private with
+ * it.
+ */
+export const skillInstalls = appSchema.table(
+  "skill_installs",
+  {
+    id: id(),
+    organizationId: orgId(),
+    skillId: uuid("skill_id").notNull(),
+    subject: text("subject", { enum: ["user", "agent", "unit", "org", "project"] }).notNull(),
+    subjectId: uuid("subject_id"),
+    channel: text("channel", { enum: ["stable", "candidate"] })
+      .notNull()
+      .default("stable"),
+    pinnedVersionId: uuid("pinned_version_id"),
+    mandatory: boolean("mandatory").notNull().default(false),
+    installedBy: uuid("installed_by").notNull(),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    unique("skill_installs_org_id_uq").on(t.organizationId, t.id),
+    foreignKey({
+      name: "skill_installs_skill_fk",
+      columns: [t.organizationId, t.skillId],
+      foreignColumns: [skills.organizationId, skills.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "skill_installs_pinned_version_fk",
+      columns: [t.organizationId, t.pinnedVersionId],
+      foreignColumns: [skillVersions.organizationId, skillVersions.id],
+    }),
+    uniqueIndex("skill_installs_subject_uq").on(
+      t.skillId,
+      t.subject,
+      sql`coalesce(${t.subjectId}, ${NIL_UUID})`,
+    ),
+    /** The effective-set lookups: a person's, a bot's, a unit's and the organization's installs. */
+    index("skill_installs_subject_idx").on(t.organizationId, t.subject, t.subjectId),
+    check(
+      "skill_installs_subject_check",
+      sql`${t.subject} in ('user','agent','unit','org','project')
+        and (${t.subject} = 'org') = (${t.subjectId} is null)`,
+    ),
+    check("skill_installs_channel_check", sql`${t.channel} in ('stable','candidate')`),
+    check(
+      "skill_installs_mandatory_check",
+      sql`(${t.subject} in ('user','agent') and not ${t.mandatory})
+        or (${t.subject} in ('unit','org','project') and ${t.mandatory})`,
+    ),
+  ],
+);
+
+/**
+ * Phase 07.27 (D-26, D-27, D-35): a request to publish a version to a team, company or project scope, or to promote a
+ * candidate to stable. Hash-bound to the version's manifest; at most one pending per skill; `pending` → `approved` /
+ * `rejected` (with a reason ≤ 500) / `withdrawn` by the requester / `expired` after 14 days (`skill_review.expire`).
+ * `findings` are the scanner's codes and counts; `self_reviewed` and `read_scripts` are the decider's attestations.
+ * The approval request is the Approvals row (it only unlinks). Goes with its skill and its version; private with them
+ * (a reviewer reads a personal skill's files only through `app.skill_review_files`).
+ */
+export const skillReviews = appSchema.table(
+  "skill_reviews",
+  {
+    id: id(),
+    organizationId: orgId(),
+    skillId: uuid("skill_id").notNull(),
+    versionId: uuid("version_id").notNull(),
+    kind: text("kind", { enum: ["publish", "promote"] }).notNull(),
+    targetScope: text("target_scope", { enum: ["unit", "org", "project"] }).notNull(),
+    targetUnitId: uuid("target_unit_id"),
+    manifestSha256: text("manifest_sha256").notNull(),
+    status: text("status", { enum: ["pending", "approved", "rejected", "withdrawn", "expired"] })
+      .notNull()
+      .default("pending"),
+    requestedBy: uuid("requested_by").notNull(),
+    decidedBy: uuid("decided_by"),
+    selfReviewed: boolean("self_reviewed").notNull().default(false),
+    readScripts: boolean("read_scripts").notNull().default(false),
+    reason: text("reason"),
+    findings: jsonb("findings").$type<unknown>().notNull().default([]),
+    approvalRequestId: uuid("approval_request_id"),
+    expiresAt: ts("expires_at").notNull(),
+    decidedAt: ts("decided_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "skill_reviews_skill_fk",
+      columns: [t.organizationId, t.skillId],
+      foreignColumns: [skills.organizationId, skills.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "skill_reviews_version_fk",
+      columns: [t.organizationId, t.versionId],
+      foreignColumns: [skillVersions.organizationId, skillVersions.id],
+    }).onDelete("cascade"),
+    // Named by hand: drizzle's generated name for this pair exceeds 63 bytes and gets a hash.
+    foreignKey({
+      name: "skill_reviews_approval_fk",
+      columns: [t.approvalRequestId],
+      foreignColumns: [approvalRequests.id],
+    }).onDelete("set null"),
+    uniqueIndex("skill_reviews_pending_uq").on(t.skillId).where(sql`status = 'pending'`),
+    /** The review queue and the expiry sweep. */
+    index("skill_reviews_status_idx").on(t.organizationId, t.status, t.expiresAt),
+    check("skill_reviews_kind_check", sql`${t.kind} in ('publish','promote')`),
+    check(
+      "skill_reviews_target_check",
+      sql`${t.targetScope} in ('unit','org','project') and (${t.targetScope} = 'org') = (${t.targetUnitId} is null)`,
+    ),
+    check(
+      "skill_reviews_status_check",
+      sql`${t.status} in ('pending','approved','rejected','withdrawn','expired')`,
+    ),
+    check("skill_reviews_reason_len_check", sql`${t.reason} is null or char_length(${t.reason}) <= 500`),
+    check("skill_reviews_sha_check", SHA256_CHECK(t.manifestSha256)),
+  ],
+);
+
+/**
+ * Phase 07.27 (D-22, D-35): one use of a skill version on a surface (a bot read, a Work Zone session, an AI chat), ids
+ * only, for the skill page's Usage (30 days). Person, agent, conversation and session are plain ledger ids. Goes with
+ * its skill; private with it.
+ */
+export const skillUses = appSchema.table(
+  "skill_uses",
+  {
+    id: id(),
+    organizationId: orgId(),
+    skillId: uuid("skill_id").notNull(),
+    versionId: uuid("version_id").notNull(),
+    surface: text("surface", { enum: ["bot", "work_zone", "ai_chat"] }).notNull(),
+    userId: uuid("user_id"),
+    agentId: uuid("agent_id"),
+    conversationId: uuid("conversation_id"),
+    workSessionId: uuid("work_session_id"),
+    at: ts("at").notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      name: "skill_uses_skill_fk",
+      columns: [t.organizationId, t.skillId],
+      foreignColumns: [skills.organizationId, skills.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "skill_uses_version_fk",
+      columns: [t.organizationId, t.versionId],
+      foreignColumns: [skillVersions.organizationId, skillVersions.id],
+    }).onDelete("cascade"),
+    index("skill_uses_skill_at_idx").on(t.organizationId, t.skillId, t.at),
+    check("skill_uses_surface_check", sql`${t.surface} in ('bot','work_zone','ai_chat')`),
+  ],
+);
+
+/**
+ * Phase 07.27 (D-23): a Work Zone skill bundle, cached by the digest of its version set: the device fetches its bytes
+ * from `GET /api/v1/runtime/skills/:bundleId` (the object at `object_key`, ids only). Tenant-only.
+ */
+export const skillBundles = appSchema.table(
+  "skill_bundles",
+  {
+    id: id(),
+    organizationId: orgId(),
+    sha256: text("sha256").notNull(),
+    objectKey: text("object_key").notNull(),
+    versionIds: uuid("version_ids").array().notNull(),
+    bytes: integer("bytes").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("skill_bundles_sha_uq").on(t.organizationId, t.sha256),
+    check("skill_bundles_sha_check", SHA256_CHECK(t.sha256)),
+    check("skill_bundles_bytes_check", sql`${t.bytes} >= 0`),
+  ],
+);
+
+/**
+ * Phase 07.27 (D-11, D-12, D-14): a skill an agent drafted with `ocw_skill_draft` for the turn's human (the owner),
+ * shown as a platform-owned `skill_draft` card (`message_id`). A new skill or an update (`skill_id`, `base_version_id`).
+ * `payload` is the draft itself (name, title, description, body, files, changelog; ≤ 2 MiB), bound by `draft_sha256`
+ * to the `skill.save` approval; `tainted` = the drafting turn read outside content. `pending` → `saved` (with the
+ * version) / `discarded` / `expired` (14 days) / `blocked` (blocking findings). Owner-only (post-migrate); goes with
+ * its person, agent, conversation, card and skill.
+ */
+export const skillDrafts = appSchema.table(
+  "skill_drafts",
+  {
+    id: id(),
+    organizationId: orgId(),
+    /** The asker: the only person who ever reads, saves or discards this draft. */
+    ownerUserId: uuid("owner_user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    agentId: uuid("agent_id").notNull(),
+    conversationId: uuid("conversation_id").notNull(),
+    messageId: uuid("message_id"),
+    eventId: uuid("event_id"),
+    skillId: uuid("skill_id"),
+    baseVersionId: uuid("base_version_id"),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
+    draftSha256: text("draft_sha256").notNull(),
+    findings: jsonb("findings").$type<unknown>().notNull().default([]),
+    tainted: boolean("tainted").notNull().default(false),
+    state: text("state", { enum: ["pending", "saved", "discarded", "expired", "blocked"] })
+      .notNull()
+      .default("pending"),
+    savedVersionId: uuid("saved_version_id"),
+    approvalRequestId: uuid("approval_request_id"),
+    expiresAt: ts("expires_at").notNull(),
+    createdAt: createdAt(),
+    decidedAt: ts("decided_at"),
+  },
+  (t) => [
+    unique("skill_drafts_org_id_uq").on(t.organizationId, t.id),
+    foreignKey({
+      name: "skill_drafts_agent_fk",
+      columns: [t.organizationId, t.agentId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "skill_drafts_conversation_fk",
+      columns: [t.organizationId, t.conversationId],
+      foreignColumns: [conversations.organizationId, conversations.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "skill_drafts_message_fk",
+      columns: [t.organizationId, t.messageId],
+      foreignColumns: [messages.organizationId, messages.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "skill_drafts_skill_fk",
+      columns: [t.organizationId, t.skillId],
+      foreignColumns: [skills.organizationId, skills.id],
+    }).onDelete("cascade"),
+    // Named by hand: drizzle's generated name for this pair exceeds 63 bytes and gets a hash.
+    foreignKey({
+      name: "skill_drafts_approval_fk",
+      columns: [t.approvalRequestId],
+      foreignColumns: [approvalRequests.id],
+    }).onDelete("set null"),
+    index("skill_drafts_owner_idx").on(t.organizationId, t.ownerUserId, t.createdAt.desc()),
+    /** The expiry arm of the sweep. */
+    index("skill_drafts_expiry_idx").on(t.expiresAt).where(sql`state = 'pending'`),
+    check("skill_drafts_state_check", sql`${t.state} in ('pending','saved','discarded','expired','blocked')`),
+    check("skill_drafts_payload_size_check", sql`pg_column_size(${t.payload}) <= 2097152`),
+    check("skill_drafts_sha_check", SHA256_CHECK(t.draftSha256)),
+  ],
+);
+
+/**
+ * Phase 07.27 (D-59, CD-4): a maintainer's server-held working copy of a skill (one per skill and person): the base
+ * version it started from, and the draft it came from when an agent's draft was opened in the editor. Save version…
+ * turns it into one version (409 `skill_base_moved` when the base moved). Owner-only (post-migrate); goes with its
+ * skill and its person.
+ */
+export const skillWorkingCopies = appSchema.table(
+  "skill_working_copies",
+  {
+    id: id(),
+    organizationId: orgId(),
+    skillId: uuid("skill_id").notNull(),
+    /** The maintainer: the only person who ever reads or writes this working copy. */
+    ownerUserId: uuid("owner_user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    baseVersionId: uuid("base_version_id").notNull(),
+    draftId: uuid("draft_id").references(() => skillDrafts.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    unique("skill_working_copies_org_id_uq").on(t.organizationId, t.id),
+    foreignKey({
+      name: "skill_working_copies_skill_fk",
+      columns: [t.organizationId, t.skillId],
+      foreignColumns: [skills.organizationId, skills.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "skill_working_copies_base_fk",
+      columns: [t.organizationId, t.baseVersionId],
+      foreignColumns: [skillVersions.organizationId, skillVersions.id],
+    }),
+    unique("skill_working_copies_uq").on(t.skillId, t.ownerUserId),
+  ],
+);
+
+/**
+ * Phase 07.27 (D-59): one changed file of a working copy: `added`, `modified`, `deleted` (no body) or `renamed` (with
+ * `from_path`); a body is text or a Garage key, by kind, as in `skill_files`. `base_sha256` is the file's digest in the
+ * base version (the conflict check). Owner-only (post-migrate); goes with its working copy.
+ */
+export const skillWorkingFiles = appSchema.table(
+  "skill_working_files",
+  {
+    organizationId: orgId(),
+    workingCopyId: uuid("working_copy_id").notNull(),
+    /** The working copy's owner (copied by the API): the only person who ever reads this row. */
+    ownerUserId: uuid("owner_user_id").notNull(),
+    path: text("path").notNull(),
+    change: text("change", { enum: ["added", "modified", "deleted", "renamed"] }).notNull(),
+    fromPath: text("from_path"),
+    kind: text("kind", { enum: ["text", "binary"] }),
+    text: text("text"),
+    objectKey: text("object_key"),
+    bytes: integer("bytes").notNull().default(0),
+    sha256: text("sha256"),
+    baseSha256: text("base_sha256"),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ name: "skill_working_files_pkey", columns: [t.workingCopyId, t.path] }),
+    foreignKey({
+      name: "skill_working_files_copy_fk",
+      columns: [t.organizationId, t.workingCopyId],
+      foreignColumns: [skillWorkingCopies.organizationId, skillWorkingCopies.id],
+    }).onDelete("cascade"),
+    check(
+      "skill_working_files_change_check",
+      sql`${t.change} in ('added','modified','deleted','renamed') and (${t.change} = 'renamed') = (${t.fromPath} is not null)`,
+    ),
+    check(
+      "skill_working_files_body_check",
+      sql`(${t.change} = 'deleted' and ${t.kind} is null and ${t.text} is null and ${t.objectKey} is null)
+        or (${t.change} <> 'deleted' and ${t.sha256} is not null and ${t.kind} is not null
+          and ((${t.kind} = 'text' and ${t.text} is not null and ${t.objectKey} is null)
+            or (${t.kind} = 'binary' and ${t.text} is null and ${t.objectKey} is not null)))`,
+    ),
+    check(
+      "skill_working_files_path_check",
+      sql`${SKILL_PATH_CHECK(t.path)} and (${t.fromPath} is null or (${SKILL_PATH_CHECK(t.fromPath)}))`,
+    ),
+    check(
+      "skill_working_files_sha_check",
+      sql`(${t.sha256} is null or ${SHA256_CHECK(t.sha256)}) and (${t.baseSha256} is null or ${SHA256_CHECK(t.baseSha256)})`,
+    ),
+    check("skill_working_files_bytes_check", sql`${t.bytes} >= 0`),
+  ],
+);
+
+/**
+ * Phase 07.27 (D-29, D-50, D-60): one import of skills from a ZIP or a public Git URL into the owner's personal scope
+ * (or an update of `update_skill_id`, `?update=`). `uploading` → `parsing` → `ready` (a preview of items bound by
+ * `preview_hash`) → `applied`; or `failed` (`refusal_code`, the § 3.4 import codes), `discarded` or `expired`. At most
+ * one upload or parse at a time per person. `url`, `ref` and `commit` are the source (never in audit); the raw upload is
+ * at `raw_object_key` (ids only) until the sweep removes it. Owner-only (post-migrate); goes with its person.
+ */
+export const skillImports = appSchema.table(
+  "skill_imports",
+  {
+    id: id(),
+    organizationId: orgId(),
+    /** The importer: the only person who ever reads, applies or discards this import. */
+    ownerUserId: uuid("owner_user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    source: text("source", { enum: ["zip", "git"] }).notNull(),
+    url: text("url"),
+    ref: text("ref"),
+    commit: text("commit"),
+    updateSkillId: uuid("update_skill_id").references(() => skills.id, { onDelete: "set null" }),
+    status: text("status", {
+      enum: ["uploading", "parsing", "ready", "applied", "failed", "discarded", "expired"],
+    }).notNull(),
+    refusalCode: text("refusal_code"),
+    rawObjectKey: text("raw_object_key"),
+    rawBytes: integer("raw_bytes").notNull().default(0),
+    previewHash: text("preview_hash"),
+    skillCount: integer("skill_count").notNull().default(0),
+    expiresAt: ts("expires_at").notNull(),
+    createdAt: createdAt(),
+    parsedAt: ts("parsed_at"),
+    appliedAt: ts("applied_at"),
+  },
+  (t) => [
+    unique("skill_imports_org_id_uq").on(t.organizationId, t.id),
+    /** One upload or parse at a time per person (D-29). */
+    uniqueIndex("skill_imports_one_parsing_uq")
+      .on(t.organizationId, t.ownerUserId)
+      .where(sql`status in ('uploading','parsing')`),
+    index("skill_imports_owner_idx").on(t.organizationId, t.ownerUserId, t.createdAt.desc()),
+    check("skill_imports_source_check", sql`${t.source} in ('zip','git')`),
+    check(
+      "skill_imports_status_check",
+      sql`${t.status} in ('uploading','parsing','ready','applied','failed','discarded','expired')`,
+    ),
+    check(
+      "skill_imports_refusal_check",
+      sql`${t.refusalCode} is null or ${t.refusalCode} in ('no_skills','too_large','zip_bomb','encrypted','unsafe_archive','too_many_skills','host_not_allowed','repo_unavailable','forge_unsupported','daily_limit','one_at_a_time','timeout','failed','stale_preview','name_conflict','skill_blocked_in_import')`,
+    ),
+    check(
+      "skill_imports_preview_hash_check",
+      sql`${t.previewHash} is null or ${SHA256_CHECK(t.previewHash)}`,
+    ),
+    check(
+      "skill_imports_source_len_check",
+      sql`(${t.url} is null or char_length(${t.url}) between 1 and 2000)
+        and (${t.ref} is null or char_length(${t.ref}) between 1 and 255)
+        and (${t.commit} is null or char_length(${t.commit}) between 1 and 64)`,
+    ),
+    check("skill_imports_counts_check", sql`${t.rawBytes} >= 0 and ${t.skillCount} >= 0`),
+  ],
+);
+
+/**
+ * Phase 07.27 (D-29): one skill found in an import's archive, for the preview: its name and folder, title and
+ * description, digest, the scanner's findings, whether a blocking finding refuses it, the existing skill its name
+ * conflicts with and, once applied, the skill it became. Owner-only (post-migrate); goes with its import.
+ */
+export const skillImportItems = appSchema.table(
+  "skill_import_items",
+  {
+    id: id(),
+    organizationId: orgId(),
+    importId: uuid("import_id").notNull(),
+    /** The import's owner (copied by the API): the only person who ever reads this row. */
+    ownerUserId: uuid("owner_user_id").notNull(),
+    name: text("name").notNull(),
+    folder: text("folder").notNull(),
+    title: text("title"),
+    description: text("description"),
+    manifestSha256: text("manifest_sha256").notNull(),
+    findings: jsonb("findings").$type<unknown>().notNull().default([]),
+    blocked: boolean("blocked").notNull().default(false),
+    conflictSkillId: uuid("conflict_skill_id").references(() => skills.id, { onDelete: "set null" }),
+    fileCount: integer("file_count").notNull().default(0),
+    bytes: integer("bytes").notNull().default(0),
+    appliedSkillId: uuid("applied_skill_id").references(() => skills.id, { onDelete: "set null" }),
+  },
+  (t) => [
+    unique("skill_import_items_org_id_uq").on(t.organizationId, t.id),
+    foreignKey({
+      name: "skill_import_items_import_fk",
+      columns: [t.organizationId, t.importId],
+      foreignColumns: [skillImports.organizationId, skillImports.id],
+    }).onDelete("cascade"),
+    index("skill_import_items_import_idx").on(t.importId),
+    check("skill_import_items_sha_check", SHA256_CHECK(t.manifestSha256)),
+    check("skill_import_items_counts_check", sql`${t.fileCount} >= 0 and ${t.bytes} >= 0`),
+  ],
+);
+
+/**
+ * Phase 07.27 (D-29): one file of an import item, as in `skill_files` (text here, a binary at an id-only key).
+ * Owner-only (post-migrate); goes with its item.
+ */
+export const skillImportFiles = appSchema.table(
+  "skill_import_files",
+  {
+    organizationId: orgId(),
+    itemId: uuid("item_id").notNull(),
+    /** The import's owner (copied by the API): the only person who ever reads this row. */
+    ownerUserId: uuid("owner_user_id").notNull(),
+    path: text("path").notNull(),
+    kind: text("kind", { enum: ["text", "binary"] }).notNull(),
+    text: text("text"),
+    objectKey: text("object_key"),
+    bytes: integer("bytes").notNull(),
+    sha256: text("sha256").notNull(),
+  },
+  (t) => [
+    primaryKey({ name: "skill_import_files_pkey", columns: [t.itemId, t.path] }),
+    foreignKey({
+      name: "skill_import_files_item_fk",
+      columns: [t.organizationId, t.itemId],
+      foreignColumns: [skillImportItems.organizationId, skillImportItems.id],
+    }).onDelete("cascade"),
+    check("skill_import_files_kind_check", sql`${t.kind} in ('text','binary')`),
+    check(
+      "skill_import_files_one_body_check",
+      sql`(${t.kind} = 'text' and ${t.text} is not null and ${t.objectKey} is null)
+        or (${t.kind} = 'binary' and ${t.text} is null and ${t.objectKey} is not null)`,
+    ),
+    check("skill_import_files_path_check", SKILL_PATH_CHECK(t.path)),
+    check("skill_import_files_sha_check", SHA256_CHECK(t.sha256)),
+    check("skill_import_files_bytes_check", sql`${t.bytes} >= 0`),
+  ],
+);
+
+/**
+ * Phase 07.27 (D-32, D-53): a `/compact` request for an agent's conversation: the API sends the cell
+ * `conversation.compact`, the plugin reports `done` (with the `context_compacted` divider message), `failed` or `busy`.
+ * At most one pending per conversation. Tenant-only; goes with its conversation and its agent.
+ */
+export const conversationCompactions = appSchema.table(
+  "conversation_compactions",
+  {
+    id: id(),
+    organizationId: orgId(),
+    conversationId: uuid("conversation_id").notNull(),
+    agentId: uuid("agent_id").notNull(),
+    requestedBy: uuid("requested_by").notNull(),
+    status: text("status", { enum: ["pending", "done", "failed", "busy"] })
+      .notNull()
+      .default("pending"),
+    messageId: uuid("message_id"),
+    createdAt: createdAt(),
+    decidedAt: ts("decided_at"),
+  },
+  (t) => [
+    foreignKey({
+      name: "conversation_compactions_conversation_fk",
+      columns: [t.organizationId, t.conversationId],
+      foreignColumns: [conversations.organizationId, conversations.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "conversation_compactions_agent_fk",
+      columns: [t.organizationId, t.agentId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }).onDelete("cascade"),
+    uniqueIndex("conversation_compactions_pending_uq").on(t.conversationId).where(sql`status = 'pending'`),
+    check("conversation_compactions_status_check", sql`${t.status} in ('pending','done','failed','busy')`),
   ],
 );
