@@ -30,6 +30,7 @@ import {
 import { PermissionMode, RuntimeId, SessionEvent } from "./session-events";
 import { ContextWindow, EffortLevel, RuntimeCatalog, SessionSettingsPatch } from "./session-settings";
 import { TITLE_PROMPT_MAX_CHARS } from "./session-title";
+import { SkillName } from "./skills";
 import {
   BrowserOrigin,
   SessionBrowserGrant,
@@ -105,6 +106,20 @@ export type DeviceBrowserReport = z.infer<typeof DeviceBrowserReport>;
  * is refused up front with "Update this device to attach files" (409 `runtime_too_old`).
  */
 export const DEVICE_PROMPT_FILES_VERSION = 1;
+
+/**
+ * Phase 07.27 (D-23, D-58): the skills version a daemon announces in `hello.skills`. The API sends a session's skills
+ * bundle (`SessionStartPayload.skills`, `SessionConfigurePayload.skills`) only to a device that sent it: an older
+ * daemon gets no `skills` field and its sessions run without skills.
+ */
+export const DEVICE_SKILLS_VERSION = 1;
+
+/**
+ * Phase 07.27 (D-23): the `conflict(message, code)` code and its fixed sentence the API answers a Work Zone prompt with
+ * while the session's skills bundle is not applied on the device yet (07.27-31). No placeholder, no id, no path.
+ */
+export const SKILLS_PENDING_CODE = "skills_pending";
+export const SKILLS_PENDING_TEXT = "Skills are still loading on this device. Try again in a moment.";
 
 /**
  * Phase 07.22 (D-04, D-07): the project creation version a daemon announces in `hello.projectCreate` and
@@ -293,6 +308,11 @@ export const HelloFrame = z.object({
    * (absent = the API never sends that device a `project.create`).
    */
   projectCreate: ProjectCreateCapability.optional(),
+  /**
+   * 07.27 (D-23, D-58): `DEVICE_SKILLS_VERSION` (or a later version) when the daemon loads a session's skills bundle.
+   * Optional so every older hello still parses (absent = the API never sends that device a `skills` field).
+   */
+  skills: z.number().int().min(1).optional(),
   /**
    * 07.18.1 (D-02, ADR-0057): `DEVICE_MODEL_PROXY_VERSION` when the daemon can run a session through the API's model
    * proxy. Optional so every 07.18 hello still parses (absent = the API never sends that device a `proxy` account or an
@@ -597,6 +617,19 @@ export const ProjectCreateResultFrame = z.strictObject({
 });
 export type ProjectCreateResultFrame = z.infer<typeof ProjectCreateResultFrame>;
 
+/**
+ * Phase 07.27 (D-23, D-58): the device applied (or failed to apply) the skills bundle a `session.start` or
+ * `session.configure` sent: `bundleId` null after `skills: null` removed every skill. Strict: ids and a flag only, never
+ * a host path or an error text.
+ */
+export const SessionSkillsAppliedFrame = z.strictObject({
+  type: z.literal("session.skills.applied"),
+  sessionId: z.uuid(),
+  bundleId: Id.nullable(),
+  ok: z.boolean(),
+});
+export type SessionSkillsAppliedFrame = z.infer<typeof SessionSkillsAppliedFrame>;
+
 export const DeviceToServerFrame = z.discriminatedUnion("type", [
   HelloFrame,
   ProjectsSyncFrame,
@@ -618,6 +651,7 @@ export const DeviceToServerFrame = z.discriminatedUnion("type", [
   SessionRenameFrame,
   SessionSettleFrame,
   ProjectCreateResultFrame,
+  SessionSkillsAppliedFrame,
 ]);
 export type DeviceToServerFrame = z.infer<typeof DeviceToServerFrame>;
 
@@ -816,6 +850,19 @@ export const ServerToDeviceFrame = z.discriminatedUnion("type", [
 export type ServerToDeviceFrame = z.infer<typeof ServerToDeviceFrame>;
 
 // ---- command payloads ----
+
+/**
+ * Phase 07.27 (D-23, D-58): a session's skills bundle, by id, content hash and skill names only. The device fetches the
+ * bytes from `GET /api/v1/runtime/skills/:bundleId` with its device JWT and checks the hash; never a host path, an
+ * object key or a URL (the device alone maps the bundle to its folders).
+ */
+export const SessionSkillsField = z.strictObject({
+  bundleId: Id,
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  names: z.array(SkillName).max(200),
+});
+export type SessionSkillsField = z.infer<typeof SessionSkillsField>;
+
 export const SessionStartPayload = z.object({
   projectLocalId: z.string().min(1).max(128),
   runtime: RuntimeId.default("claude-code"),
@@ -847,6 +894,11 @@ export const SessionStartPayload = z.object({
    * decided at send time; older daemons strip it (non-strict payload).
    */
   sessionTools: SessionToolsGrantField,
+  /**
+   * 07.27 (D-23, D-58): the skills the session starts with. Absent = none. Sent only to a device whose hello carried
+   * `skills`; the device answers `session.skills.applied`.
+   */
+  skills: SessionSkillsField.optional(),
 });
 export type SessionStartPayload = z.infer<typeof SessionStartPayload>;
 
@@ -949,6 +1001,11 @@ export type PromptPayload = z.infer<typeof PromptPayload>;
 export const SessionConfigurePayload = z.object({
   settings: SessionSettingsPatch,
   reason: z.enum(["user", "slash_command", "policy", "access_changed", "device_opt_out"]),
+  /**
+   * 07.27 (D-23, D-58): the session's new skills bundle, applied between turns; `null` removes every skill; absent =
+   * unchanged. Sent only to a device whose hello carried `skills`; the device answers `session.skills.applied`.
+   */
+  skills: SessionSkillsField.nullable().optional(),
 });
 export type SessionConfigurePayload = z.infer<typeof SessionConfigurePayload>;
 

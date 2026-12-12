@@ -121,8 +121,11 @@ export type ChatgptSignInCompleteRequest = z.infer<typeof ChatgptSignInCompleteR
 export const AiToolKey = z.enum(["web", "companyKnowledge", "mcp", "skills"]);
 export type AiToolKey = z.infer<typeof AiToolKey>;
 
-/** The toggles a member can switch per chat (Company Knowledge, MCP and Skills stay visible but disabled). */
-export const AiChatTools = z.object({ web: z.boolean() });
+/**
+ * The toggles a member can switch per chat (Company Knowledge and MCP stay visible but disabled). 07.27 (D-61): `skills`
+ * is optional and absent means off, so every existing chat keeps its behaviour.
+ */
+export const AiChatTools = z.object({ web: z.boolean(), skills: z.boolean().optional() });
 export type AiChatTools = z.infer<typeof AiChatTools>;
 
 export const AiToolUnavailableReason = z.enum([
@@ -140,6 +143,10 @@ export const AiToolState = z.object({
   enabled: z.boolean(),
   available: z.boolean(),
   reason: AiToolUnavailableReason.nullable(),
+  /** 07.27 (D-61): the Skills toggle only: how many skills the chat would use. */
+  skillsCount: z.number().int().nonnegative().optional(),
+  /** 07.27 (D-61): the Skills toggle only: whether the chat is shared (only skills every reader may read apply). */
+  shared: z.boolean().optional(),
 });
 export type AiToolState = z.infer<typeof AiToolState>;
 
@@ -151,10 +158,15 @@ export const AI_TOOL_LABELS: Readonly<Record<AiToolKey, string>> = Object.freeze
 });
 
 /**
- * The four toggles in their fixed order (05-11): Web with its availability; Company Knowledge, MCP and Skills always
- * `not_available_yet` in Phase 5 (they never reach a model).
+ * The four toggles in their fixed order (05-11): Web with its availability; Company Knowledge and MCP always
+ * `not_available_yet` (they never reach a model). 07.27 (D-61): Skills is built from `skills` when the caller gives it
+ * (its availability, the chat's switch, the count and whether the chat is shared); without it Skills stays
+ * `not_available_yet`, so every earlier caller is unchanged.
  */
-export function aiToolStates(web: { reason: AiToolUnavailableReason | null; on: boolean }): AiToolState[] {
+export function aiToolStates(
+  web: { reason: AiToolUnavailableReason | null; on: boolean },
+  skills?: { reason: AiToolUnavailableReason | null; on: boolean; count: number; shared: boolean },
+): AiToolState[] {
   const later = (key: AiToolKey): AiToolState => ({
     key,
     label: AI_TOOL_LABELS[key],
@@ -172,7 +184,17 @@ export function aiToolStates(web: { reason: AiToolUnavailableReason | null; on: 
     },
     later("companyKnowledge"),
     later("mcp"),
-    later("skills"),
+    skills
+      ? {
+          key: "skills",
+          label: AI_TOOL_LABELS.skills,
+          enabled: skills.reason === null && skills.on,
+          available: skills.reason === null,
+          reason: skills.reason,
+          skillsCount: skills.count,
+          shared: skills.shared,
+        }
+      : later("skills"),
   ];
 }
 
