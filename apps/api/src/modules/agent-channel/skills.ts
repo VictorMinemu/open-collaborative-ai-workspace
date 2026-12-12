@@ -11,9 +11,13 @@ import { agentToolCalls, agentTurns, type Tx } from "@ocw/db";
 import { and, count, eq } from "drizzle-orm";
 import type { App, Core } from "../../core";
 import { notFound } from "../../lib/errors";
-import { systemSkills } from "../skills";
+import type { PermissionService } from "../organization";
+import type { SandboxdClient } from "../sandbox";
+import { type SkillsModule, systemSkills } from "../skills";
 import { type CellPrincipal, cellOf } from "./auth";
 import { type AgentTurnRow, auditUnknownTurn, claimToolCall, liveTurn } from "./claim";
+import type { SandboxBudgets } from "./sandbox";
+import type { ToolApprovalGate } from "./tool-calls";
 
 /**
  * Phase 07.26 (D-21, D-22, D-36; AGS4-03): `POST /agent-channel/v1/skills/read` (`ocw_skill_read`), a bot reads one
@@ -52,7 +56,20 @@ const refusal = (code: SkillRefusalCode): AgentChannelSkillReadResponse => ({
   sentence: SKILL_SENTENCES[code],
 });
 
-export function registerSkillRoutes(scope: App, core: Core): void {
+/**
+ * What the read route works with beyond the core (07.27-06): the skills module (07.27-10 resolves store skills through
+ * it) and the sandbox deps `registerSandboxRoutes` gets (07.27-29 copies a skill into the bot's sandbox with them). The
+ * 07.26 body reads system skills only and uses none of them yet.
+ */
+export type SkillReadDeps = {
+  skills: SkillsModule;
+  perms: PermissionService;
+  toolApproval: ToolApprovalGate;
+  sandboxClient: SandboxdClient | null;
+  sandboxBudgets?: SandboxBudgets;
+};
+
+export function registerSkillRoutes(scope: App, core: Core, _deps: SkillReadDeps): void {
   /** The one claim of a read (allowed when `code` is null), recorded and audited; never counted on the budget of 8. */
   const claim = (
     tx: Tx,
