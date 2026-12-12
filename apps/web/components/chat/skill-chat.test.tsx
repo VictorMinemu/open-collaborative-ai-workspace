@@ -452,6 +452,18 @@ describe("InvokedSkillChip shows Used «title» or Skill not used from server da
     expect(html).not.toContain("<a");
   });
 
+  it("the icon stays beside the words when they wrap on a phone: the chip never wraps its icon onto its own line (07.27-40)", () => {
+    const html = renderToStaticMarkup(
+      <InvokedSkillChip
+        invoked={invoked({ state: "refused", name: "canary-personal", title: undefined, version: undefined })}
+        href={null}
+      />,
+    );
+    const chip = html.match(/<p[^>]*data-testid="invoked-skill-chip"[^>]*>/)?.[0] ?? "";
+    expect(chip).not.toContain("flex-wrap");
+    expect(chip).toContain("flex");
+  });
+
   it("refused: amber, the name, nothing to open", () => {
     const html = renderToStaticMarkup(
       <InvokedSkillChip
