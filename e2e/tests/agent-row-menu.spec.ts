@@ -18,6 +18,17 @@ import { ADMIN, API_URL } from "./env";
 
 test.describe.configure({ mode: "serial" });
 
+/**
+ * 07.26 (D-01, D-44): a new personal agent starts its onboarding interview by itself. This spec is not about the
+ * interview, so the owner skips it right after creating the agent (`POST /agents/:id/onboarding { action: "skip" }`):
+ * the start job then finds no running interview and posts nothing in the first chat.
+ */
+async function skipInterview(api: APIRequestContext, agentId: string): Promise<void> {
+  const res = await api.post(`/api/v1/agents/${agentId}/onboarding`, { data: { action: "skip" } });
+  expect(res.ok(), `skip the interview: ${res.status()}`).toBe(true);
+  expect(((await res.json()) as { status: string | null }).status).toBe("skipped");
+}
+
 /** Sam's recreated personal agent with a second chat "Supplier contract" (📝) that holds the agent's answer. */
 async function samWithTwoChats(): Promise<{
   id: string;
@@ -30,6 +41,7 @@ async function samWithTwoChats(): Promise<{
   await admin.dispose();
   const agent = await freshPersonalAgent(SAM, samId);
   const sam = await apiAs(SAM);
+  await skipInterview(sam, agent.id);
   // The agent's answer (fake cell): a message that is not Sam's, so the chat can be marked unread.
   const plugin = new FakeCellPlugin({
     apiUrl: API_URL,

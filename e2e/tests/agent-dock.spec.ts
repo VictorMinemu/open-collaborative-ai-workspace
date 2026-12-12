@@ -79,11 +79,23 @@ async function quietInbox(api: APIRequestContext): Promise<void> {
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/**
+ * 07.26 (D-01, D-44): a new personal agent starts its onboarding interview by itself. This spec is not about the
+ * interview, so the owner skips it right after creating the agent (`POST /agents/:id/onboarding { action: "skip" }`):
+ * the start job then finds no running interview and starts no turn of its own beside the ones this spec holds.
+ */
+async function skipInterview(api: APIRequestContext, agentId: string): Promise<void> {
+  const res = await api.post(`/api/v1/agents/${agentId}/onboarding`, { data: { action: "skip" } });
+  expect(res.ok(), `skip the interview: ${res.status()}`).toBe(true);
+  expect(((await res.json()) as { status: string | null }).status).toBe("skipped");
+}
+
 async function samWithFreshAgent() {
   const admin = await apiAs(ADMIN);
   const samId = await ensureMember(admin, SAM, "developer");
   const agent = await freshPersonalAgent(SAM, samId);
   const sam = await apiAs(SAM);
+  await skipInterview(sam, agent.id);
   const listed = (await (await sam.get("/api/v1/agents/personal")).json()) as {
     bots: Array<{ id: string; name: string }>;
   };

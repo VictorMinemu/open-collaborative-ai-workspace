@@ -56,6 +56,17 @@ import { ADMIN, API_URL } from "./env";
 
 test.describe.configure({ mode: "serial" });
 
+/**
+ * 07.26 (D-01, D-44): a new personal agent starts its onboarding interview by itself. This spec is not about the
+ * interview, so the owner skips it right after creating each agent (`POST /agents/:id/onboarding { action: "skip" }`):
+ * the start job then finds no running interview and posts nothing in the first chat.
+ */
+async function skipInterview(api: APIRequestContext, agentId: string): Promise<void> {
+  const res = await api.post(`/api/v1/agents/${agentId}/onboarding`, { data: { action: "skip" } });
+  expect(res.ok(), `skip the interview: ${res.status()}`).toBe(true);
+  expect(((await res.json()) as { status: string | null }).status).toBe("skipped");
+}
+
 const MORNING_TEXT =
   "Good morning. Three things need you today: the supplier contract, the Q1 plan and the invoices.";
 /** The fake cell's answer: a scheduled task's run gets a morning briefing, every other turn echoes its message. */
@@ -90,7 +101,9 @@ async function seedHome(sam: APIRequestContext, samId: string): Promise<Home> {
   await clearAllAutomations();
   await removePersonalAgents(sam, samId);
   const nova = await freshNamedAgent(sam, samId, "Nova", "rose");
+  await skipInterview(sam, nova.id);
   const atlas = await addAgent(sam, "Atlas", "sky");
+  await skipInterview(sam, atlas.id);
   const cell = await startCell({ replyText: replyOf });
   let chats: Omit<Home, "nova" | "atlas" | "morning" | "heldEventId">;
   try {
@@ -152,6 +165,9 @@ test("tracer: Agent opens the newest chat, a message gets the reply, New chat cr
   const samId = await ensureMember(admin, SAM, "developer");
   await admin.dispose();
   const agent = await freshPersonalAgent(SAM, samId);
+  const samApiCtx = await apiAs(SAM);
+  await skipInterview(samApiCtx, agent.id);
+  await samApiCtx.dispose();
 
   const plugin = new FakeCellPlugin({
     apiUrl: API_URL,
@@ -361,6 +377,7 @@ test("a new chat names itself, the owner's rename wins over a title in flight, t
   const mobile = info.project.name === "mobile";
   const { sam: api, samId } = await samApi();
   const nova = await freshNamedAgent(api, samId, "Nova", "rose");
+  await skipInterview(api, nova.id);
   const cell = await startCell();
   const sam = await openAs(browser, SAM, info.project.name);
   try {
@@ -550,6 +567,7 @@ test("the Chat sidebar keeps a team bot's DM and no longer lists the personal ag
   const admin = await apiAs(ADMIN);
   const { sam: api, samId } = await samApi();
   const nova = await freshNamedAgent(api, samId, "Nova", "rose");
+  await skipInterview(api, nova.id);
   const helpdesk = await freshTeamBot(admin, "Helpdesk");
   const opened = await api.post(`/api/v1/agents/${helpdesk}/dm`);
   expect(opened.ok(), `open the Helpdesk DM: ${opened.status()}`).toBe(true);
@@ -589,6 +607,7 @@ test("search finds titles and messages (archived on request), an empty search sa
   const mobile = info.project.name === "mobile";
   const { sam: api, samId } = await samApi();
   const nova = await freshNamedAgent(api, samId, "Nova", "rose");
+  await skipInterview(api, nova.id);
   const cell = await startCell();
   let plan: string;
   let supplier: string;
@@ -679,6 +698,7 @@ test("the agent opens a chat: a new row at the top of Today, the notice, and the
   const mobile = info.project.name === "mobile";
   const { sam: api, samId } = await samApi();
   const nova = await freshNamedAgent(api, samId, "Nova", "rose");
+  await skipInterview(api, nova.id);
   // The chat Sam asks in is pinned, so the chat the agent opens is the newest row of Today (the answer in the asking chat
   // lands after the open).
   await updateChat(api, nova.dmId, { pinned: true });
@@ -760,6 +780,7 @@ test("a scheduled task: A new chat each run by default, two runs open two chats 
   const { sam: api, samId } = await samApi();
   await clearAllAutomations();
   const nova = await freshNamedAgent(api, samId, "Nova", "rose");
+  await skipInterview(api, nova.id);
   // Nova's runs are answered by hand once their chat is open (no automatic reply: `holdAgents` holds mention turns only),
   // so each answer arrives on the websocket of the open chat.
   const cell = await startCell({ autoReply: false });
@@ -890,6 +911,7 @@ test("Stop: Working… · Stop, then Stopped; the turn's late tool call and post
   test.skip(!cellToken(), "OCW_CELL_TOKEN is not configured");
   const { sam: api, samId } = await samApi();
   const nova = await freshNamedAgent(api, samId, "Nova", "rose");
+  await skipInterview(api, nova.id);
   const LATE = "A late line the stopped turn must never post.";
   const cell = await startCell({ holdAgents: new Set([nova.id]), afterStop: { text: LATE } });
   const sam = await openAs(browser, SAM, info.project.name);
