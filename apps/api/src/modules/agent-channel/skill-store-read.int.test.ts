@@ -365,7 +365,7 @@ describe("tracer: Nova's next turn lists and reads Ana's saved skill (D-21, D-22
     expect(await tainted(later.eventId)).toBe(true);
   });
 
-  it("in a channel turn whose readers include Mia the personal skill is not listed and its read answers skill_not_found", async () => {
+  it("in a channel turn whose readers include Mia the personal skill is not listed and its read answers skill_audience_too_wide to Ana, who reads it (07.27-29, D-21)", async () => {
     // Scout reads a Sales skill installed for it in Ana's DM, never in a private channel Mia reads.
     await seedSkill(s.su, {
       org: s.orgA,
@@ -398,7 +398,8 @@ describe("tracer: Nova's next turn lists and reads Ana's saved skill (D-21, D-22
       .username as string;
     const inRoom = await turnIn(s.sam, room, s.scoutId, `@${handle} which script?`);
     expect((inRoom.turn.skills as Json[]).map((x) => x.name)).not.toContain("sales-scripts");
-    expect((await read(inRoom, "sales-scripts")).body).toEqual(refusalOf("skill_not_found"));
+    // Ana (Sales) reads the skill, so the refusal may say why (07.27-29); Mia's own turn would answer not found.
+    expect((await read(inRoom, "sales-scripts")).body).toEqual(refusalOf("skill_audience_too_wide"));
 
     // Nova's turn moved into that channel: Ana's personal skill is refused there too (the turn's conversation decides).
     const moved = await novaTurn();
@@ -407,7 +408,7 @@ describe("tracer: Nova's next turn lists and reads Ana's saved skill (D-21, D-22
       moved.eventId,
       room,
     ]);
-    expect((await read(moved, "supplier-emails")).body).toEqual(refusalOf("skill_not_found"));
+    expect((await read(moved, "supplier-emails")).body).toEqual(refusalOf("skill_audience_too_wide"));
     expect((await read(moved, "about-ocw")).body).toMatchObject({ ok: true, name: "about-ocw" });
   });
 

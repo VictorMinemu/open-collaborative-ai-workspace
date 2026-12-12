@@ -160,6 +160,7 @@ export function registerSkillRoutes(scope: App, core: Core, deps: SkillReadDeps)
           turn: AgentTurnRow;
           personalOwnerId: string | null;
           notFound: () => Promise<Answer>;
+          tooWide: () => Promise<Answer>;
         },
       ): Promise<Answer> => {
         const audience = await conversationAudience(tx, { conversationId: p.turn.conversationId });
@@ -170,6 +171,8 @@ export function registerSkillRoutes(scope: App, core: Core, deps: SkillReadDeps)
           name: body.name,
           askerUserId: p.turn.userId,
         });
+        // 07.27-29 (D-21): "too wide" only for a skill the turn's human reads; anything else is not found.
+        if (hit?.kind === "audience") return p.tooWide();
         if (hit?.kind !== "store") return p.notFound();
         const file = body.file ?? "SKILL.md";
         const files = await listSkillVersionFiles(tx, hit.versionId);
@@ -276,10 +279,11 @@ export function registerSkillRoutes(scope: App, core: Core, deps: SkillReadDeps)
             await claim(tx, { ...base, code: "skill_turn_limit" });
             return refusal("skill_turn_limit");
           }
-          const skillNotFound = async (): Promise<Answer> => {
-            await claim(tx, { ...base, code: "skill_not_found" });
-            return refusal("skill_not_found");
+          const refuse = async (code: SkillRefusalCode): Promise<Answer> => {
+            await claim(tx, { ...base, code });
+            return refusal(code);
           };
+          const skillNotFound = () => refuse("skill_not_found");
           if (!found.ok) {
             // A system skill's name (listed or internal) never resolves to a store skill (drafts refuse them).
             if (listed || (INTERNAL_SKILL_NAMES as readonly string[]).includes(body.name))
@@ -289,6 +293,7 @@ export function registerSkillRoutes(scope: App, core: Core, deps: SkillReadDeps)
               turn,
               personalOwnerId: turnOf.personalOwnerId,
               notFound: skillNotFound,
+              tooWide: () => refuse("skill_audience_too_wide"),
             });
           }
 

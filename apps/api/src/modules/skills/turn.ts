@@ -5,6 +5,7 @@ import {
   effectiveSkillsForAgent,
   effectiveSkillsForUser,
   listableSkillDescriptions,
+  readableSkillIdsNamed,
   skillsForAudience,
   skillVersionTrust,
 } from "./access";
@@ -98,9 +99,13 @@ export async function skillListingForTurn(
   };
 }
 
-/** What a skill name means on a turn: a system skill, a store skill's version (and whether its text is trusted), none. */
+/**
+ * What a skill name means on a turn: a system skill, a store skill's version (and whether its text is trusted), a store
+ * skill the turn's human may read that the conversation's audience refuses (`audience`), or none.
+ */
 export type TurnSkillResolution =
   | { kind: "system" }
+  | { kind: "audience" }
   | {
       kind: "store";
       skillId: string;
@@ -112,11 +117,16 @@ export type TurnSkillResolution =
   | null;
 
 /**
- * D-22, D-48: resolves `name` for a turn, system → mandatory → installed (the effective set is ordered mandatory first;
- * a store skill never takes a system skill's name). A skill outside the audience, or not effective for the subject,
- * resolves to null (the read answers `skill_not_found`: existence never leaks). A store version is trusted
- * (`untrusted: false`) only when the asker authored it and every version before it, and none came from outside content;
- * otherwise its text is untrusted and reading it taints the turn.
+ * D-21, D-22, D-48: resolves `name` for a turn, system → mandatory → installed (the effective set is ordered mandatory
+ * first; a store skill never takes a system skill's name). A store version is trusted (`untrusted: false`) only when the
+ * asker authored it and every version before it, and none came from outside content; otherwise its text is untrusted and
+ * reading it taints the turn.
+ *
+ * 07.27-29 (D-21): a name that is not one of the subject's effective skills every reader may read resolves to
+ * `{ kind: "audience" }` only when a skill of that name is one the turn's human reads (`app.skill_access`, decided in
+ * SQL over the rows the transaction may see) and the conversation's audience refuses it (the read answers
+ * `skill_audience_too_wide`); anything else, a skill the human may not read included, is null (`skill_not_found`), so
+ * the refusal never confirms a skill the human could not see.
  */
 export async function resolveSkillForTurn(
   tx: Tx,
@@ -125,8 +135,18 @@ export async function resolveSkillForTurn(
   const system = (await systemSkills()).listed();
   if (system.some((s) => s.name === p.name)) return { kind: "system" };
   const reserved = reservedNames(system);
+  if (reserved.has(p.name)) return null;
   const hit = (await storeSkillsForTurn(tx, p, reserved)).find((e) => e.name === p.name);
-  if (!hit) return null;
+  if (!hit) {
+    const named = await readableSkillIdsNamed(tx, { name: p.name, userId: p.askerUserId });
+    if (named.length === 0) return null;
+    const kept = await skillsForAudience(tx, {
+      skillIds: named,
+      userIds: p.audience.userIds,
+      unbounded: p.audience.unbounded,
+    });
+    return named.some((id) => !kept.has(id)) ? { kind: "audience" } : null;
+  }
   const trust = await skillVersionTrust(tx, { versionId: hit.versionId, userId: p.askerUserId });
   if (!trust) return null;
   return {

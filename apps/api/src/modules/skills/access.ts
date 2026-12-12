@@ -201,6 +201,19 @@ export async function skillsForAudience(
   return new Set((res.rows as { skill_id: string }[]).map((r) => r.skill_id));
 }
 
+/**
+ * 07.27-29 (D-21): the ids of the active skills named `name` that `userId` reads (`app.skill_access`, D-06), as the
+ * caller's transaction may see them (RLS hides another person's personal skill first). A refused bot read says "too
+ * wide" only for one of these, so a name the asker may not read never confirms that a skill exists.
+ */
+export async function readableSkillIdsNamed(tx: Tx, p: { name: string; userId: string }): Promise<string[]> {
+  const res = await tx.execute(sql`
+    select s.id from app.skills s
+     where s.name = ${p.name} and s.state = 'active'
+       and app.skill_access(s.id, ${p.userId}::uuid) is not null`);
+  return (res.rows as { id: string }[]).map((r) => r.id);
+}
+
 /** How many members a new mandatory rule of `skillId` on the target would newly cover (D-19, the impact line). */
 export async function skillRuleImpact(
   tx: Tx,
