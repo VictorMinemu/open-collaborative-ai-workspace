@@ -22,6 +22,7 @@ function render(
     variant?: "chat" | "document";
     streaming?: boolean;
     resolveHref?: (href: string) => string | null;
+    resolveRelative?: (href: string) => string | null;
     headingLevel?: 1 | 2 | 3 | 4 | 5 | 6;
   } = {},
   ctx: MentionContextValue = { handles: new Map([["sam", SAM]]), myHandle: null },
@@ -367,6 +368,57 @@ describe("Markdown: in-app links (resolveHref, 07.2-10)", () => {
     const html = render(LINKS, { variant: "document" });
     expect(html).not.toContain("data-in-app");
     expect(html).not.toContain("/memory/");
+  });
+});
+
+/**
+ * 07.27-09 Task 1 (D-16; UI-SPEC R19, U-27; T-0727-09-T): a skill's SKILL.md links to its own files with relative links
+ * (`references/x.md`), which the Overview maps to its Files tab through `resolveRelative`. It is the skill-facing name of
+ * the one in-app link resolver (`resolveRelative ?? resolveHref`): every other link keeps today's rules, and without the
+ * prop the markup is byte for byte what it was.
+ */
+describe("Markdown: relative skill links (resolveRelative, 07.27 R19)", () => {
+  const TARGET = "/skills/S1?tab=files&file=references%2Fx.md";
+  const resolveRelative = (href: string) => (href === "references/x.md" ? TARGET : null);
+  const OTHERS =
+    "[web](https://example.com/a) [app](/agent/x/import) [evil](//evil.example/x) [js](javascript:alert(1)) [top](#top)";
+  const DOC = `[Guide](references/x.md) and [Run](scripts/run.sh).\n\n${OTHERS}`;
+
+  it("with resolveRelative a `references/x.md` link maps to its result and without it every link is unchanged", () => {
+    // Today's markup, taken before the prop existed: without it nothing changes.
+    expect(render(DOC, { variant: "document" })).toMatchInlineSnapshot(`
+      "<div class="ocw-markdown min-w-0 break-words text-[14px]" data-variant="document"><div class="whitespace-normal [&amp;&gt;*:first-child]:mt-0 [&amp;&gt;*:last-child]:mb-0 space-y-0"><p class="my-2 leading-relaxed first:mt-0 last:mb-0"><span>Guide</span> and <span>Run</span>.</p>
+      <p class="my-2 leading-relaxed first:mt-0 last:mb-0"><a href="https://example.com/a" class="text-primary underline-offset-4 hover:underline" target="_blank" rel="noopener noreferrer nofollow">web</a> <a data-in-app="" class="text-primary underline-offset-4 hover:underline" href="/agent/x/import">app</a> <a href="/x" class="text-primary underline-offset-4 hover:underline" target="_blank" rel="noopener noreferrer nofollow">evil</a> <span>js</span> <a href="#top" class="text-primary underline-offset-4 hover:underline" target="_blank" rel="noopener noreferrer nofollow">top</a></p></div></div>"
+    `);
+
+    const html = render(DOC, { variant: "document", resolveRelative });
+    expectSafe(html);
+    const guide = /<a[^>]*>Guide<\/a>/.exec(html)?.[0] ?? "";
+    expect(guide).toContain("data-in-app");
+    expect(guide).not.toContain("target=");
+    expect(guide).not.toContain("rel=");
+    expect(attrs(guide, "href")).toEqual([TARGET]);
+    // A null answer is the link text without an anchor.
+    expect(html).not.toMatch(/<a[^>]*>Run<\/a>/);
+    expect(html).toContain("Run");
+    // External, root-relative, protocol-relative, javascript: and fragment links: as today, with or without the prop.
+    expect(render(OTHERS, { variant: "document", resolveRelative })).toEqual(
+      render(OTHERS, { variant: "document" }),
+    );
+  });
+
+  it("with resolveRelative and resolveHref both set, resolveRelative wins", () => {
+    const html = render("[a](same.md)", {
+      variant: "document",
+      resolveHref: () => "/memory/s1/same.md",
+      resolveRelative: () => "/skills/S1?tab=files&file=same.md",
+    });
+    expect(attrs(html, "href")).toEqual(["/skills/S1?tab=files&file=same.md"]);
+    expect(html).not.toContain("/memory/");
+  });
+
+  it("the chat variant ignores resolveRelative", () => {
+    expect(render(DOC, { variant: "chat", resolveRelative })).toEqual(render(DOC, { variant: "chat" }));
   });
 });
 
