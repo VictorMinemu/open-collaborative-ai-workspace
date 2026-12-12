@@ -762,6 +762,9 @@ export class DeviceHub {
           browserOptIn: hello.browser?.optIn ?? false,
           // ADR-0045: likewise only from the device's own hello; null never gets a prompt file.
           promptFilesVersion: hello.promptFiles ?? null,
+          // 07.27 (D-23): likewise only from the device's own hello; null (an older daemon) never gets a `skills` field,
+          // and the session view reads it as "Update the runtime to use skills".
+          skillsVersion: hello.skills ?? null,
           // 07.22 (D-04): likewise only from the device's own hello; null never gets a `project.create`. Whether a root
           // is set up, never which one (principle 7).
           ...projectCreateColumns(hello.projectCreate),
