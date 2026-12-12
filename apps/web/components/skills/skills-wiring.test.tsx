@@ -1,4 +1,4 @@
-import type { SkillListGroup, SkillRowView } from "@ocw/contracts";
+import type { SkillDetailView, SkillListGroup, SkillRowView } from "@ocw/contracts";
 import { MutationObserver, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -10,9 +10,17 @@ import ImportRoute from "@/app/(app)/skills/import/page";
 import NewSkillRoute from "@/app/(app)/skills/new/page";
 import SkillsRoute from "@/app/(app)/skills/page";
 import { ApiRequestError, api } from "@/lib/api";
-import { installMutationOptions, skillQueryKeys, uninstallMutationOptions } from "@/lib/skills-queries";
 import {
+  installMutationOptions,
+  runZipImport,
+  skillQueryKeys,
+  uninstallMutationOptions,
+} from "@/lib/skills-queries";
+import {
+  ImportSkillsContainer,
+  NewSkillContainer,
   SkillPageContainer,
+  type SkillPageDialog,
   SkillsSectionContainer,
   skillPageState,
   skillsListState,
@@ -38,6 +46,21 @@ const h = vi.hoisted(() => ({
   mutationsFor: [] as Array<string | null>,
   replace: vi.fn(),
   push: vi.fn(),
+  /** Query hook answers by name (Task 3). */
+  data: {} as Record<string, unknown>,
+  /** Arguments the hooks were called with. */
+  args: {} as Record<string, unknown[]>,
+  /** Recorded component props by name (the last render). */
+  props: {} as Record<string, Record<string, unknown>>,
+  /** The working copy's and the import's acts. */
+  wc: {} as Record<string, { mutate: ReturnType<typeof vi.fn>; isPending: boolean; error: unknown }>,
+  importActs: {} as Record<string, { mutate: ReturnType<typeof vi.fn>; isPending: boolean }>,
+  recorder:
+    (name: string, body?: (props: Record<string, unknown>) => unknown) =>
+    (props: Record<string, unknown>) => {
+      h.props[name] = props;
+      return (body ? body(props) : null) as never;
+    },
 }));
 
 vi.mock("next/navigation", () => ({
@@ -67,8 +90,54 @@ vi.mock("@/lib/skills-queries", async (importOriginal) => {
     error: null,
     variables: undefined,
   });
+  const q = (key: string) => ({
+    data: h.data[key],
+    isPending: h.data[key] === undefined,
+    isError: false,
+    isFetching: false,
+    error: null,
+    refetch: vi.fn(),
+  });
+  const acts = (store: Record<string, unknown>) =>
+    new Proxy(store, {
+      get: (target, key: string) => {
+        target[key] ??= fake();
+        return target[key];
+      },
+    });
+  const record =
+    <A extends unknown[], R>(name: string, fn: (...a: A) => R) =>
+    (...a: A) => {
+      h.args[name] = a;
+      return fn(...a);
+    };
   return {
     ...actual,
+    useSkill: record("useSkill", () => q("detail")),
+    useSkillVersions: () => q("versions"),
+    useSkillFiles: record("useSkillFiles", () => q("files")),
+    useSkillFile: record("useSkillFile", () => q("file")),
+    useSkillAccess: () => q("access"),
+    useSkillUsage: () => q("usage"),
+    useSkillDiff: () => q("diff"),
+    useSkillPageReview: record("useSkillPageReview", () => q("review")),
+    useSkillDraftPrefill: record("useSkillDraftPrefill", () => q("draft")),
+    useSkillRuleImpact: (...a: unknown[]) => {
+      h.args.useSkillRuleImpact = [...(h.args.useSkillRuleImpact ?? []), a];
+      return q("impact");
+    },
+    useSkillImportsToday: () => q("today"),
+    useSkillImportView: record("useSkillImportView", () => q("import")),
+    useSkillImport: () => acts(h.importActs),
+    useWorkingCopy: record("useWorkingCopy", () => Object.assign(acts(h.wc), q("working"))),
+    useLoadDraft: (skillId: string | null, draftId: string | null, enabled: boolean, load: () => void) => {
+      h.args.useLoadDraft = [skillId, draftId, enabled];
+      if (enabled && skillId && draftId) load();
+    },
+    skillFileSource: (input: { file: { path: string } }) => ({
+      item: { name: input.file.path.split("/").pop(), host: "skill" },
+      readBytes: vi.fn(),
+    }),
     useSkills: ({ tab }: { tab: string }) => {
       const data = h.lists.get(tab) as { groups: SkillListGroup[] } | undefined;
       return {
@@ -103,6 +172,97 @@ vi.mock("./skill-list", async (importOriginal) => {
     },
   };
 });
+vi.mock("@/lib/text-file-adapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/text-file-adapter")>();
+  return {
+    ...actual,
+    skillFileAdapter: (input: Record<string, unknown>) => ({ adapter: "skill", ...input }),
+  };
+});
+vi.mock("@/lib/queries", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/queries")>();
+  return {
+    ...actual,
+    useMe: () => ({ data: h.data.me }),
+    useMembers: () => ({ data: h.data.members, isPending: false }),
+  };
+});
+vi.mock("@/lib/org-queries", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/org-queries")>();
+  return { ...actual, useUnits: () => ({ data: h.data.units, isPending: false }) };
+});
+vi.mock("./skill-page", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./skill-page")>();
+  const { createElement: el, Fragment } = await import("react");
+  return {
+    ...actual,
+    SkillPage: (props: Parameters<typeof actual.SkillPage>[0]) =>
+      props.state === "ready"
+        ? h.recorder("SkillPage", (p) =>
+            el(Fragment, null, p.header as ReactNode, p.strips as ReactNode, p.children as ReactNode),
+          )(props as never)
+        : actual.SkillPage(props),
+  };
+});
+vi.mock("./skill-header", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./skill-header")>()),
+  SkillHeader: h.recorder("SkillHeader"),
+  stateControlOf: () => ({}),
+}));
+vi.mock("./skill-strips", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./skill-strips")>()),
+  SkillStrips: h.recorder("SkillStrips"),
+  stripsOf: () => ({}),
+}));
+vi.mock("./skill-facts", () => ({ factsOf: () => [] }));
+vi.mock("./overview-tab", () => ({ OverviewTab: h.recorder("OverviewTab") }));
+vi.mock("./usage-tab", () => ({ UsageTab: h.recorder("UsageTab") }));
+vi.mock("./files-tab", async () => {
+  const { createElement: el, Fragment } = await import("react");
+  return {
+    FilesTab: h.recorder("FilesTab", (p) =>
+      el(
+        Fragment,
+        null,
+        p.toolbarActions as ReactNode,
+        p.selectedPath ? (p.renderViewer as (path: string) => ReactNode)(p.selectedPath as string) : null,
+        p.footer as ReactNode,
+      ),
+    ),
+  };
+});
+vi.mock("@/components/files/file-viewer", () => ({ FileViewer: h.recorder("FileViewer") }));
+vi.mock("./changes-bar", () => ({
+  ChangesBar: h.recorder("ChangesBar"),
+  DiscardChangesDialog: h.recorder("DiscardChangesDialog"),
+}));
+vi.mock("./save-version-dialog", () => ({ SaveVersionDialog: h.recorder("SaveVersionDialog") }));
+vi.mock("./new-file-dialog", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./new-file-dialog")>()),
+  NewFileDialog: h.recorder("NewFileDialog"),
+  UploadFileButton: h.recorder("UploadFileButton"),
+}));
+vi.mock("./skill-review-sheet", () => ({ SkillReviewSheet: h.recorder("SkillReviewSheet") }));
+vi.mock("./access-tab", () => ({ AccessTab: h.recorder("AccessTab") }));
+vi.mock("./share-dialog", () => ({ ShareDialog: h.recorder("ShareDialog") }));
+vi.mock("./require-dialog", () => ({ RequireDialog: h.recorder("RequireDialog") }));
+vi.mock("./publish-dialog", () => ({ PublishDialog: h.recorder("PublishDialog") }));
+vi.mock("./archive-dialog", () => ({
+  ArchiveDialog: h.recorder("ArchiveDialog"),
+  SkillConfirmDialog: h.recorder("SkillConfirmDialog"),
+}));
+vi.mock("./delete-skill-dialog", () => ({ DeleteSkillDialog: h.recorder("DeleteSkillDialog") }));
+vi.mock("./mark-skill-reviewed-dialog", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./mark-skill-reviewed-dialog")>()),
+  MarkSkillReviewedDialog: h.recorder("MarkSkillReviewedDialog"),
+}));
+vi.mock("./stop-requiring-dialog", () => ({ StopRequiringDialog: h.recorder("StopRequiringDialog") }));
+vi.mock("./new-skill-page", () => ({ NewSkillPage: h.recorder("NewSkillPage") }));
+vi.mock("./import-skills-page", () => ({
+  ImportSkillsPage: h.recorder("ImportSkillsPage", (p) => p.children),
+}));
+vi.mock("./import-skills-preview", () => ({ ImportSkillsPreview: h.recorder("ImportSkillsPreview") }));
+vi.mock("./import-skills-result", () => ({ ImportSkillsResult: h.recorder("ImportSkillsResult") }));
 vi.mock("@/components/skills/skills-containers", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./skills-containers")>();
   const marker =
@@ -155,6 +315,11 @@ beforeEach(() => {
   h.mutationsFor = [];
   h.replace.mockReset();
   h.push.mockReset();
+  h.data = {};
+  h.args = {};
+  h.props = {};
+  h.wc = {};
+  h.importActs = {};
 });
 afterEach(() => {
   vi.clearAllMocks();
@@ -351,5 +516,382 @@ describe("Install is one tap with Undo and the row updates on skill.updated", ()
     ).rejects.toBeInstanceOf(ApiRequestError);
     expect(toast.error).toHaveBeenCalledWith("You've installed 50 skills. Uninstall one to install another.");
     expect(toast).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------- Task 3: the page's tabs, dialogs, New and Import
+
+const SHA = "a".repeat(64);
+const IMPORT = "9f4a3a9a-6dac-4ecf-9b5f-5d6c7b8a9fae";
+
+function detail(
+  over: Partial<SkillDetailView> = {},
+  viewer: Partial<SkillDetailView["viewer"]> = {},
+): SkillDetailView {
+  return {
+    id: SKILL,
+    name: "supplier-emails",
+    title: "Supplier emails",
+    description: "Writes supplier emails in our tone.",
+    scope: { kind: "unit", unitId: OTHER, unitName: "Sales" },
+    owner: { id: OWNER, name: "Ana" },
+    viewer: { state: "installed", channel: "stable", maintainer: true, canInstall: true, ...viewer },
+    stable: { seq: 3, version: "1.2.0", outsideContent: false, warnings: 0 },
+    candidate: null,
+    running: null,
+    shown: { seq: 3, version: "1.2.0", outsideContent: false, warnings: 0 },
+    body: "# Supplier emails",
+    outsideContent: false,
+    archived: false,
+    workingCopy: { baseSeq: 3, changedFiles: 1 },
+    tabs: ["overview", "files", "versions", "usage", "access"],
+    acts: { share: true, publish: true, enforce: true, archive: true, delete: true },
+    ...over,
+  } as unknown as SkillDetailView;
+}
+
+const reader = () =>
+  detail({ tabs: ["overview", "files", "versions", "usage"], workingCopy: undefined }, { maintainer: false });
+
+function seedPage(d: SkillDetailView = detail()) {
+  h.data.me = { user: { id: OWNER } };
+  h.data.detail = d;
+  h.data.versions = [
+    {
+      seq: 3,
+      version: "1.2.0",
+      labels: ["stable"],
+      outsideContent: false,
+      reviewed: null,
+      findings: { block: 0, warn: 0 },
+    },
+  ];
+  h.data.files = {
+    source: { kind: "working" },
+    files: [
+      { path: "SKILL.md", kind: "text", bytes: 120, sha256: SHA, change: "none" },
+      { path: "references/tone.md", kind: "text", bytes: 80, sha256: SHA, change: "modified" },
+    ],
+  };
+  h.data.file = { path: "references/tone.md", kind: "text", bytes: 80, sha256: SHA };
+  h.data.working = {
+    skillId: SKILL,
+    base: { seq: 3, version: "1.2.0", outsideContent: false, warnings: 0 },
+    draftId: null,
+    files: [
+      {
+        path: "references/tone.md",
+        change: "modified",
+        kind: "text",
+        bytes: 80,
+        sha256: SHA,
+        conflict: false,
+      },
+    ],
+    updatedAt: "2026-12-01T10:00:00.000Z",
+  };
+}
+
+const page = (initialDialog?: SkillPageDialog) =>
+  render(createElement(SkillPageContainer, { skillId: SKILL, initialDialog }));
+const props = <T = Record<string, (...a: unknown[]) => unknown>>(name: string) => h.props[name] as T;
+/** The `onSuccess` a container passed with its first `mutate` call. */
+const successOf = (m: { mutate: ReturnType<typeof vi.fn> } | undefined) =>
+  (m?.mutate.mock.calls[0]?.[1] as { onSuccess: (r?: unknown) => void } | undefined)?.onSuccess ??
+  (() => {
+    throw new Error("no onSuccess");
+  });
+const lastHref = () => String(h.replace.mock.calls.at(-1)?.[0] ?? h.push.mock.calls.at(-1)?.[0]);
+
+describe("the review sheet opens from ?review= and approves once with the manifest sha", () => {
+  const review = { id: REVIEW, skillId: SKILL, manifestSha: SHA, version: { seq: 3, version: "1.2.0" } };
+
+  it("opens, approves and rejects bound to the manifest, and closing keeps the tab", () => {
+    seedPage();
+    h.data.review = review;
+    h.search = `tab=overview&review=${REVIEW}`;
+    page();
+    expect(h.args.useSkillPageReview).toEqual([REVIEW]);
+    const sheet = props<{
+      open: boolean;
+      state: string;
+      onApprove: (a: { readScripts: boolean }) => void;
+      onReject: (r: string) => void;
+      onOpenChange: (o: boolean) => void;
+    }>("SkillReviewSheet");
+    expect(sheet).toMatchObject({ open: true, state: "ready" });
+
+    sheet.onApprove({ readScripts: true });
+    expect(h.mutations.decideReview?.mutate).toHaveBeenCalledTimes(1);
+    expect(h.mutations.decideReview?.mutate).toHaveBeenCalledWith({
+      reviewId: REVIEW,
+      outcome: "approve",
+      readScripts: true,
+      manifestSha: SHA,
+    });
+    sheet.onReject("Too broad for Sales.");
+    expect(h.mutations.decideReview?.mutate).toHaveBeenLastCalledWith({
+      reviewId: REVIEW,
+      outcome: "reject",
+      reason: "Too broad for Sales.",
+      manifestSha: SHA,
+    });
+
+    sheet.onOpenChange(false);
+    expect(lastHref()).toBe(`/skills/${SKILL}`);
+  });
+
+  it("no ?review= means no sheet; a bad id never asks", () => {
+    seedPage();
+    h.search = "review=nope";
+    page();
+    expect(h.props.SkillReviewSheet).toBeUndefined();
+    expect(h.args.useSkillPageReview).toEqual([null]);
+  });
+});
+
+describe("Files mounts the viewer, Keep change and the changes bar for maintainers only", () => {
+  it("a maintainer edits the working copy: Keep change adapter, toolbar and changes bar", () => {
+    seedPage();
+    h.search = "tab=files&path=references/tone.md";
+    page();
+    expect(h.args.useSkillFiles).toEqual([SKILL, "working"]);
+    expect(h.args.useWorkingCopy).toEqual([SKILL, true]);
+    expect(props("FilesTab")).toMatchObject({
+      canEdit: true,
+      workingCopy: { changed: 1 },
+      selectedVersion: "working",
+    });
+    expect(props("FileViewer")).toMatchObject({
+      host: "files",
+      adapters: { edit: { adapter: "skill", skillId: SKILL, path: "references/tone.md" } },
+    });
+    expect(h.props.NewFileDialog).toBeDefined();
+    expect(h.props.UploadFileButton).toBeDefined();
+    expect(props("ChangesBar")).toMatchObject({ changed: 1, baseVersion: "1.2.0", conflicts: null });
+  });
+
+  it("Save version sends one save with the bump and changelog", () => {
+    seedPage();
+    h.search = "tab=files";
+    page({ kind: "save-version" });
+    const dialog = props<{ open: boolean; files: unknown[]; onConfirm: (v: unknown) => void }>(
+      "SaveVersionDialog",
+    );
+    expect(dialog.open).toBe(true);
+    expect(dialog.files).toEqual([{ path: "references/tone.md", added: 0, removed: 0, status: "modified" }]);
+    dialog.onConfirm({ bump: "minor", changelog: "Warmer tone." });
+    expect(h.wc.save?.mutate).toHaveBeenCalledTimes(1);
+    expect(h.wc.save?.mutate).toHaveBeenCalledWith(
+      { bump: "minor", changelog: "Warmer tone." },
+      expect.anything(),
+    );
+  });
+
+  it("a reader sees the stable version read only: no adapter, no toolbar, no changes bar", () => {
+    seedPage(reader());
+    h.search = "tab=files&path=SKILL.md";
+    page();
+    expect(h.args.useSkillFiles).toEqual([SKILL, 3]);
+    expect(h.args.useWorkingCopy).toEqual([SKILL, false]);
+    expect(props("FilesTab")).toMatchObject({ canEdit: false, workingCopy: null });
+    expect(props("FileViewer")).toMatchObject({ adapters: {} });
+    expect(h.props.NewFileDialog).toBeUndefined();
+    expect(h.props.ChangesBar).toBeUndefined();
+  });
+
+  it("?draft= loads an agent's draft into a maintainer's working copy, never a reader's", () => {
+    seedPage();
+    h.search = `draft=${REVIEW}`;
+    page();
+    expect(h.wc.loadDraft?.mutate).toHaveBeenCalledWith({ draftId: REVIEW });
+
+    h.wc = {};
+    seedPage(reader());
+    page();
+    expect(h.args.useLoadDraft).toEqual([SKILL, REVIEW, false]);
+    expect(h.wc.loadDraft?.mutate ?? vi.fn()).not.toHaveBeenCalled();
+  });
+});
+
+describe("Access dialogs send one call each and Require shows the live count", () => {
+  const access = {
+    scope: { kind: "unit", unitId: OTHER, unitName: "Sales" },
+    published: null,
+    grants: [{ id: IMPORT, kind: "user", level: "use", grantee: { id: OTHER, name: "Luis" } }],
+    rules: [],
+    publishTargets: { org: true, units: [{ id: OTHER, name: "Sales", kind: "team", readable: true }] },
+    enforceTargets: { org: true, units: [{ id: OTHER, name: "Sales", kind: "team", readable: true }] },
+    reviewers: 2,
+  };
+
+  it("the Access tab's grant removal is one unshare", () => {
+    seedPage();
+    h.data.access = access;
+    h.search = "tab=access";
+    page();
+    props("AccessTab").onGrantRemove?.(access.grants[0]);
+    expect(h.mutations.unshare?.mutate).toHaveBeenCalledTimes(1);
+    expect(h.mutations.unshare?.mutate).toHaveBeenCalledWith({ grantId: IMPORT, name: "Luis" });
+  });
+
+  it("Require asks the live count for the chosen team and requires once", () => {
+    seedPage();
+    h.data.access = access;
+    h.data.impact = { people: 12 };
+    page({ kind: "require", target: { kind: "unit", unitId: OTHER } });
+    expect(h.args.useSkillRuleImpact?.at(-1)).toEqual([SKILL, `unit:${OTHER}`]);
+    const dialog = props<{ impact: unknown; onConfirm: (v: unknown) => void }>("RequireDialog");
+    expect(dialog.impact).toEqual({ state: "ready", count: 12, unitName: "Sales" });
+    dialog.onConfirm({ target: { kind: "unit", unitId: OTHER }, version: "stable" });
+    expect(h.mutations.require?.mutate).toHaveBeenCalledTimes(1);
+    expect(h.mutations.require?.mutate).toHaveBeenCalledWith(
+      { target: { kind: "unit", unitId: OTHER }, version: "stable", title: "Supplier emails", unit: "Sales" },
+      expect.anything(),
+    );
+  });
+
+  it("no target yet: the count loads and nothing is asked", () => {
+    seedPage();
+    h.data.access = access;
+    page({ kind: "require" });
+    expect(h.args.useSkillRuleImpact?.at(-1)).toEqual([SKILL, null]);
+    expect(props("RequireDialog").impact).toEqual({ state: "loading" });
+  });
+
+  it("Share, Archive, Delete and Publish each send one call", () => {
+    seedPage();
+    h.data.access = access;
+    page({ kind: "share" });
+    props("ShareDialog").onShare?.([{ kind: "user", id: OTHER, level: "use" }]);
+    expect(h.mutations.share?.mutate).toHaveBeenCalledTimes(1);
+
+    page({ kind: "archive" });
+    props("ArchiveDialog").onConfirm?.();
+    expect(h.mutations.archive?.mutate).toHaveBeenCalledWith({ title: "Supplier emails" }, expect.anything());
+
+    page({ kind: "delete" });
+    props("DeleteSkillDialog").onConfirm?.();
+    expect(h.mutations.remove?.mutate).toHaveBeenCalledTimes(1);
+    successOf(h.mutations.remove)();
+    expect(h.push).toHaveBeenCalledWith("/skills");
+
+    page({ kind: "publish" });
+    props("PublishDialog").onSend?.({ kind: "unit", id: OTHER });
+    expect(h.mutations.publish?.mutate).toHaveBeenCalledTimes(1);
+    expect(h.mutations.publish?.mutate).toHaveBeenCalledWith(
+      { target: { kind: "unit", id: OTHER }, seq: 3 },
+      expect.anything(),
+    );
+    successOf(h.mutations.publish)({
+      reviewId: REVIEW,
+      selfReview: true,
+    });
+    expect(lastHref()).toBe(`/skills/${SKILL}?tab=versions&review=${REVIEW}`);
+  });
+});
+
+describe("New skill from ?draft= prefills and creates with draftId; Import applies the chosen names with previewHash", () => {
+  const draft = {
+    draftId: REVIEW,
+    mode: "new",
+    name: "supplier-emails",
+    title: "Supplier emails",
+    description: "Writes supplier emails in our tone.",
+    body: "# Supplier emails",
+    outsideContent: true,
+  };
+
+  it("prefills from a new-skill draft and creates with its draftId", () => {
+    h.permissions = ["skill.use", "skill.create"];
+    h.search = `draft=${REVIEW}`;
+    h.data.draft = draft;
+    render(createElement(NewSkillContainer));
+    expect(h.args.useSkillDraftPrefill).toEqual([REVIEW]);
+    const form = props<{ prefill: unknown; canCreate: boolean; onCreate: (r: unknown) => void }>(
+      "NewSkillPage",
+    );
+    expect(form.canCreate).toBe(true);
+    expect(form.prefill).toMatchObject({ draftId: REVIEW, title: "Supplier emails", tainted: true });
+    form.onCreate({ name: "supplier-emails", title: "Supplier emails" });
+    expect(h.mutations.create?.mutate).toHaveBeenCalledTimes(1);
+    expect(h.mutations.create?.mutate).toHaveBeenCalledWith(
+      { name: "supplier-emails", title: "Supplier emails", draftId: REVIEW },
+      expect.anything(),
+    );
+    successOf(h.mutations.create)({
+      skillId: SKILL,
+    });
+    expect(h.push).toHaveBeenCalledWith(`/skills/${SKILL}`);
+  });
+
+  it("an update draft or a bad id prefills nothing", () => {
+    h.search = `draft=${REVIEW}`;
+    h.data.draft = { ...draft, mode: "update" };
+    render(createElement(NewSkillContainer));
+    expect(props("NewSkillPage").prefill).toBeUndefined();
+    h.search = "draft=nope";
+    render(createElement(NewSkillContainer));
+    expect(h.args.useSkillDraftPrefill).toEqual([null]);
+  });
+
+  it("the preview starts with the importable skills and applies them with the preview hash", () => {
+    const item = (name: string, status: string, conflictSkillId: string | null = null) => ({
+      name,
+      folder: name,
+      title: name,
+      status,
+      conflictSkillId,
+      appliedSkillId: null,
+    });
+    h.search = `id=${IMPORT}`;
+    h.data.today = { count: 1, limit: 20, maxBytes: 10_000_000, allowedHosts: ["github.com"] };
+    h.data.import = {
+      id: IMPORT,
+      status: "ready",
+      updateSkillId: null,
+      previewHash: SHA,
+      skills: [item("tone", "ok"), item("secrets", "blocked"), item("emails", "conflict", OTHER)],
+    };
+    render(createElement(ImportSkillsContainer));
+    expect(h.args.useSkillImportView).toEqual([IMPORT]);
+    expect(props("ImportSkillsPage")).toMatchObject({ phase: "preview", today: { count: 1, limit: 20 } });
+    const preview = props<{ selected: Set<string>; onApply: () => void }>("ImportSkillsPreview");
+    expect([...preview.selected]).toEqual(["tone"]);
+    preview.onApply();
+    expect(h.importActs.apply?.mutate).toHaveBeenCalledTimes(1);
+    expect(h.importActs.apply?.mutate).toHaveBeenCalledWith(
+      { importId: IMPORT, names: ["tone"], previewHash: SHA },
+      expect.anything(),
+    );
+  });
+
+  it("a bad import id never asks and shows the source choice", () => {
+    h.search = "id=nope";
+    render(createElement(ImportSkillsContainer));
+    expect(h.args.useSkillImportView).toEqual([null]);
+    expect(props("ImportSkillsPage").phase).toBe("choose");
+  });
+
+  it("a ZIP goes to the presigned URL, then the import is marked uploaded", async () => {
+    const view = { id: IMPORT, status: "parsing" };
+    vi.mocked(api.post)
+      .mockResolvedValueOnce({ importId: IMPORT, upload: { url: "https://s3.test/put", expiresAt: "x" } })
+      .mockResolvedValueOnce(view);
+    const upload = vi.fn(async () => undefined);
+    const file = new File(["PK"], "skills.zip", { type: "application/zip" });
+    const signal = new AbortController().signal;
+    const onProgress = vi.fn();
+    await expect(runZipImport({ file, updateSkillId: SKILL, signal, onProgress }, upload)).resolves.toBe(
+      view,
+    );
+    expect(api.post).toHaveBeenNthCalledWith(1, "/api/v1/skill-imports", {
+      body: { source: "zip", filename: "skills.zip", bytes: 2, updateSkillId: SKILL },
+      schema: expect.anything(),
+    });
+    expect(upload).toHaveBeenCalledWith("https://s3.test/put", file, signal, onProgress);
+    expect(api.post).toHaveBeenNthCalledWith(2, `/api/v1/skill-imports/${IMPORT}/uploaded`, {
+      schema: expect.anything(),
+    });
   });
 });

@@ -44,13 +44,14 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { ApiRequestError, api, isApiError, type Schema } from "./api";
 import { getRuntimeConfig } from "./config";
 import type { FileItem } from "./file-actions";
 import { type SkillFileLocator, skillFileRef } from "./file-refs";
 import type { FileSource } from "./file-source";
+import { uploadImportFile } from "./import-queries";
 import { useDebounced } from "./search-queries";
 import { channelToast, GENERIC_REFUSAL, OFFLINE_SENTENCE, refusalText } from "./skills-model";
 
@@ -426,6 +427,174 @@ export function skillImportQueryOptions(importId: string) {
     refetchInterval: (query: { state: { data?: SkillImportView } }) =>
       skillImportRefetchInterval(query.state.data?.status),
   };
+}
+
+/** `POST /skill-imports`: the import's id, and for a ZIP the presigned PUT. */
+export const SkillImportStarted: Schema<{ importId: string; upload?: { url: string; expiresAt: string } }> = {
+  parse(data: unknown) {
+    const raw = data && typeof data === "object" ? (data as Record<string, unknown>) : {};
+    const importId = Id.parse(raw.importId);
+    const up = raw.upload as { url?: unknown; expiresAt?: unknown } | undefined;
+    if (up === undefined) return { importId };
+    if (typeof up?.url !== "string" || !URL.canParse(up.url) || typeof up.expiresAt !== "string")
+      throw new Error("upload: not a presigned URL");
+    return { importId, upload: { url: up.url, expiresAt: up.expiresAt } };
+  },
+};
+
+export interface SkillImportsToday {
+  count: number;
+  limit: number;
+  allowedHosts: string[];
+  /** The upload cap; null when the server has no object storage (ZIP uploads off). */
+  maxBytes: number | null;
+}
+
+const SkillImportsTodaySchema: Schema<SkillImportsToday> = {
+  parse(data: unknown) {
+    const raw = data && typeof data === "object" ? (data as Record<string, unknown>) : {};
+    const int = (v: unknown, key: string) => {
+      if (typeof v !== "number" || !Number.isInteger(v) || v < 0) throw new Error(`${key}: not a count`);
+      return v;
+    };
+    const hosts = raw.allowedHosts;
+    if (!Array.isArray(hosts) || !hosts.every((h) => typeof h === "string")) throw new Error("allowedHosts");
+    return {
+      count: int(raw.count, "count"),
+      limit: int(raw.limit, "limit"),
+      allowedHosts: hosts as string[],
+      maxBytes: raw.maxBytes === null ? null : int(raw.maxBytes, "maxBytes"),
+    };
+  },
+};
+
+/** `GET /me/skill-imports/today`: today's count, the daily limit, the allowed Git sites and the upload cap. */
+export function useSkillImportsToday() {
+  return useQuery({
+    queryKey: skillQueryKeys.importsToday,
+    queryFn: ({ signal }) =>
+      api.get("/api/v1/me/skill-imports/today", { schema: SkillImportsTodaySchema, signal }),
+    retry: noRetryOn4xx,
+  });
+}
+
+export function useSkillImportView(importId: string | null) {
+  return useQuery({ ...skillImportQueryOptions(importId ?? ""), enabled: !!importId });
+}
+
+export interface ZipImportInput {
+  file: File;
+  updateSkillId?: string | null;
+  signal: AbortSignal;
+  onProgress: (fraction: number) => void;
+}
+
+/**
+ * A ZIP import (D-29): create the import (`POST /skill-imports`), PUT the bytes to the presigned URL (never through the
+ * API), then mark it uploaded so the server reads it. `upload` is the PUT (tests pass their own).
+ */
+export async function runZipImport(
+  { file, updateSkillId, signal, onProgress }: ZipImportInput,
+  upload: typeof uploadImportFile = uploadImportFile,
+): Promise<SkillImportView> {
+  const started = await api.post("/api/v1/skill-imports", {
+    body: {
+      source: "zip",
+      filename: file.name,
+      bytes: file.size,
+      ...(updateSkillId ? { updateSkillId } : {}),
+    },
+    schema: SkillImportStarted,
+  });
+  if (!started.upload) throw new ApiRequestError(500, "failed", "The upload could not start");
+  await upload(started.upload.url, file, signal, onProgress);
+  return api.post(`/api/v1/skill-imports/${enc(started.importId)}/uploaded`, { schema: SkillImportView });
+}
+
+/** Start, apply and discard an import (R13); each is one call and refreshes the import and today's count. */
+export function useSkillImport() {
+  const qc = useQueryClient();
+  const touch = (importId?: string) => {
+    if (importId) void qc.invalidateQueries({ queryKey: skillQueryKeys.import(importId) });
+    void qc.invalidateQueries({ queryKey: skillQueryKeys.importsToday });
+  };
+  const startZip = useMutation({
+    mutationFn: (input: ZipImportInput) => runZipImport(input),
+    onSuccess: (view) => {
+      qc.setQueryData(skillQueryKeys.import(view.id), view);
+      touch();
+    },
+  });
+  const startGit = useMutation({
+    mutationFn: ({ url, ref, updateSkillId }: { url: string; ref?: string; updateSkillId?: string | null }) =>
+      api.post("/api/v1/skill-imports", {
+        body: {
+          source: "git",
+          url,
+          ...(ref ? { ref } : {}),
+          ...(updateSkillId ? { updateSkillId } : {}),
+        },
+        schema: SkillImportStarted,
+      }),
+    onSuccess: (started) => touch(started.importId),
+  });
+  const apply = useMutation({
+    mutationFn: ({
+      importId,
+      names,
+      previewHash,
+    }: {
+      importId: string;
+      names: string[];
+      previewHash: string;
+    }) =>
+      api.post(`/api/v1/skill-imports/${enc(importId)}/apply`, {
+        body: { names, previewHash },
+        schema: SkillImportView,
+      }),
+    onSuccess: (view) => {
+      qc.setQueryData(skillQueryKeys.import(view.id), view);
+      void qc.invalidateQueries({ queryKey: skillQueryKeys.lists });
+      for (const s of view.skills) {
+        if (s.appliedSkillId) void qc.invalidateQueries({ queryKey: skillQueryKeys.skill(s.appliedSkillId) });
+      }
+    },
+    onSettled: (_v, _e, { importId }) => touch(importId),
+  });
+  const discard = useMutation({
+    mutationFn: ({ importId }: { importId: string }) =>
+      api.post(`/api/v1/skill-imports/${enc(importId)}/discard`),
+    onSettled: (_v, _e, { importId }) => touch(importId),
+  });
+  return { startZip, startGit, apply, discard };
+}
+
+// ---------------------------------------------------------------- an agent's draft into the working copy (D-13)
+
+/** Drafts already loaded on this page (a draft loads once, even when the effect runs twice). */
+const loadedDrafts = new Set<string>();
+
+/** True the first time a skill's draft is claimed for loading, false after. */
+export function claimDraftLoad(skillId: string, draftId: string): boolean {
+  const key = `${skillId}:${draftId}`;
+  if (loadedDrafts.has(key)) return false;
+  loadedDrafts.add(key);
+  return true;
+}
+
+/** `?draft=` on a maintainer's skill page loads the agent's draft into their working copy, once. */
+export function useLoadDraft(
+  skillId: string | null,
+  draftId: string | null,
+  enabled: boolean,
+  load: () => void,
+) {
+  useEffect(
+    function loadDraftEffect() {
+      if (enabled && skillId && draftId && claimDraftLoad(skillId, draftId)) load();
+    },
+    [enabled, skillId, draftId, load],
+  );
 }
 
 // ---------------------------------------------------------------- downloads
@@ -975,7 +1144,6 @@ export function useWorkingCopy(skillId: string | null, enabled = true) {
         body: { path, bytes: file.size, contentType: "application/octet-stream", sha256 },
         schema: WorkingUploadAnswer,
       });
-      const { uploadImportFile } = await import("./import-queries");
       await uploadImportFile(answer.uploadUrl, file, new AbortController().signal, () => undefined);
       return null;
     },
