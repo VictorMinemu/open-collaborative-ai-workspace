@@ -672,6 +672,38 @@ describe("Skill rows in Approvals (D-27, D-46, UI-SPEC § 6.4, U-14)", () => {
     await vi.waitFor(() => expect(h.sets).toContainEqual({ kind: "already", by: "Sam Admin" }));
   });
 
+  it("the sheet reads file bodies from the review's details, never the files route a reviewer may not read (07.27-39)", () => {
+    const item = publishItem();
+    renderHost({ reviewId: null, item }, (qc) => {
+      qc.setQueryData(skillSurfaceKeys.reviewOfApproval(id(20)), { reviewId: REVIEW });
+      qc.setQueryData(
+        skillSurfaceKeys.review(REVIEW),
+        review({
+          details: {
+            findings: [],
+            allowedTools: [],
+            hasScripts: true,
+            changes: { base: null, added: 1, changed: 0, removed: 0 },
+            files: [
+              {
+                path: "scripts/draft.py",
+                kind: "text",
+                bytes: 9,
+                findings: 1,
+                script: true,
+                text: "print(1)\n",
+              },
+            ],
+          },
+        }),
+      );
+    });
+    const sheet = h.sheet as { fileTexts: Record<string, unknown>; onLoadFile: (p: string) => void } | null;
+    expect(sheet?.fileTexts).toEqual({ "scripts/draft.py": { state: "ready", text: "print(1)\n" } });
+    sheet?.onLoadFile("scripts/draft.py");
+    expect(api.get).not.toHaveBeenCalled();
+  });
+
   it("Rendering ApprovalsPage with ?review=<reviewId> opens the sheet once on arrival, then drops the parameter", () => {
     h.search = `review=${REVIEW}&tab=x`;
     const html = renderPage([publishItem()], (qc) =>

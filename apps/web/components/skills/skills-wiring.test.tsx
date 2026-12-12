@@ -791,6 +791,84 @@ describe("Access dialogs send one call each and Require shows the live count", (
   });
 });
 
+describe("Publish shows the chosen target's reviewers, name clash and the stable version's scan (07.27-39)", () => {
+  const warn = { code: "download_execute", severity: "warn", path: "scripts/draft.py", line: 2, count: 1 };
+  const personal = {
+    scope: { kind: "personal" },
+    published: null,
+    grants: [],
+    rules: [],
+    publishTargets: {
+      org: true,
+      orgReviewers: 1,
+      orgSelfOnly: true,
+      orgNameTaken: false,
+      units: [
+        {
+          id: OTHER,
+          name: "Sales",
+          kind: "team",
+          readable: true,
+          reviewers: 3,
+          selfOnly: false,
+          nameTaken: true,
+        },
+      ],
+    },
+    enforceTargets: { org: false, units: [] },
+    reviewers: 0,
+    publishFindings: [warn],
+  };
+
+  it("the first target (a team): who reviews there, its name clash and the warnings", () => {
+    seedPage();
+    h.data.access = personal;
+    page({ kind: "publish" });
+    expect(props("PublishDialog")).toMatchObject({
+      reviewers: { count: 3, selfOnly: false },
+      checks: {
+        blocking: 0,
+        warnings: [warn],
+        outside: false,
+        nameClash: { target: "Sales", name: "supplier-emails" },
+      },
+    });
+  });
+
+  it("the company chosen: the only admin reviews it herself, and no clash", () => {
+    seedPage();
+    h.data.access = personal;
+    page({ kind: "publish", target: { kind: "org" } });
+    expect(props("PublishDialog")).toMatchObject({
+      reviewers: { count: 1, selfOnly: true },
+      checks: { nameClash: null },
+    });
+  });
+});
+
+describe("the review sheet reads file bodies from the review's details (07.27-39)", () => {
+  it("texts the details carry are ready at once; nothing is fetched for them", () => {
+    seedPage();
+    h.data.review = {
+      id: REVIEW,
+      skillId: SKILL,
+      manifestSha: SHA,
+      version: { seq: 3, version: "1.2.0" },
+      details: {
+        files: [
+          { path: "scripts/draft.py", kind: "text", bytes: 9, findings: 1, script: true, text: "print(1)\n" },
+        ],
+      },
+    };
+    h.search = `review=${REVIEW}`;
+    page();
+    const sheet = props<{ fileTexts: Record<string, unknown>; onLoadFile: (p: string) => void }>(
+      "SkillReviewSheet",
+    );
+    expect(sheet.fileTexts).toEqual({ "scripts/draft.py": { state: "ready", text: "print(1)\n" } });
+  });
+});
+
 describe("New skill from ?draft= prefills and creates with draftId; Import applies the chosen names with previewHash", () => {
   const draft = {
     draftId: REVIEW,
