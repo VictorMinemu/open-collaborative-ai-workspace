@@ -1,43 +1,102 @@
+import { STORE_SKILL_LIMITS } from "@ocw/contracts";
 import type { ApprovalKind } from "../approval";
 import type { SkillsCtx } from "./index";
+import {
+  applyReview,
+  deciderAudience,
+  mayDecideReview,
+  reviewFacts,
+  reviewGone,
+  reviewHeadline,
+  reviewOfRequest,
+  SKILL_PUBLISH_KIND,
+  SKILL_REVIEW_RESOURCE,
+  settleReview,
+} from "./review";
 
-/** The approval kind of a publish or promote review (D-26, D-27). */
-export const SKILL_PUBLISH_KIND = "skill.publish";
+export { SKILL_PUBLISH_KIND } from "./review";
 
 /** A review waits 14 days (`STORE_SKILL_LIMITS.reviewDays`), then expires (07.27-32). */
-const TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const TTL_MS = STORE_SKILL_LIMITS.reviewDays * 24 * 60 * 60 * 1000;
 
-const notImplemented = () => new Error(`${SKILL_PUBLISH_KIND} is not implemented yet`);
+/** A review that is gone or no longer readable cannot be shown, decided or applied. */
+const reviewGoneError = () => new Error("skill_review_gone");
 
 /**
  * `skill.publish` [07.27-17, -32] (D-26, D-27, D-28): a publish (personal → team, company or project) or a promote
  * (candidate → stable) review, hash-bound to the version's manifest, decided by the people who hold `skill.publish` on
- * the target and applied by the server (the scope moved, or the candidate promoted). Never auto-approved.
+ * the target (or `skill.manage`) and applied by the server (the scope moved, or the candidate promoted). Never
+ * auto-approved; the requester decides only when nobody else could (`self_reviewed`).
  *
- * Until 07.27-17 fills it, the kind refuses everything (T-0727-06-E): its hash input throws, so no request of the kind
- * can be created; `canDecide` answers false for everyone, so a request seeded underneath can never be decided; `apply`
- * throws. It has no card hook yet.
+ * The review row and its personal skill are read under the requester's lens (`withSkillRequester` in `review.ts`), and
+ * only inside these hooks, which the approval engine calls after its visibility rule or as part of it (`canDecide`).
  */
-export function skillPublishKind(_ctx: SkillsCtx): ApprovalKind {
+export function skillPublishKind(ctx: SkillsCtx): ApprovalKind {
   return {
     kind: SKILL_PUBLISH_KIND,
     mode: "server_apply",
-    resourceType: "skill_review",
+    resourceType: SKILL_REVIEW_RESOURCE,
     ttlMs: TTL_MS,
-    async hashInput() {
-      throw notImplemented();
+    async hashInput(tx, row) {
+      const review = await reviewOfRequest(tx, row);
+      if (!review) throw reviewGoneError();
+      return [
+        review.id,
+        review.manifestSha256,
+        review.targetScope,
+        review.targetUnitId ?? "",
+        review.versionId,
+      ];
     },
-    async canDecide() {
-      return false;
+    async canDecide(tx, deciderUserId, row) {
+      const review = await reviewOfRequest(tx, row);
+      return review ? mayDecideReview(tx, ctx.perms, review, deciderUserId) : false;
     },
-    async audience() {
-      return [];
+    async audience(tx, row) {
+      const review = await reviewOfRequest(tx, row);
+      return review ? deciderAudience(tx, ctx.perms, review) : [];
     },
-    async view() {
-      return { type: "fields", title: "Publish skill", fields: [] };
+    async view(tx, row) {
+      const review = await reviewOfRequest(tx, row);
+      const line = review ? await reviewHeadline(tx, review) : null;
+      const facts = review ? await reviewFacts(tx, review) : null;
+      if (!review || !line || !facts) return { type: "fields", title: "Skill review", fields: [] };
+      return {
+        type: "fields",
+        title: line.title,
+        fields: [
+          { label: "Skill", value: facts.skill.name },
+          { label: "Version", value: facts.version.semver },
+          { label: review.kind === "publish" ? "Publish to" : "Stable in", value: line.target },
+          { label: "Asked by", value: line.author },
+        ],
+      };
     },
-    async apply() {
-      throw notImplemented();
+    async headline(tx, row) {
+      const review = await reviewOfRequest(tx, row);
+      const line = review ? await reviewHeadline(tx, review) : null;
+      return {
+        title: line?.title ?? "Skill review",
+        context: line ? line.target.slice(0, 120) : null,
+        requester: line?.author ?? "",
+        tags: [],
+      };
+    },
+    async applyTopics(tx, row) {
+      const review = await reviewOfRequest(tx, row);
+      return review ? [`user:${review.requestedBy}`] : [];
+    },
+    async apply(tx, row, { deciderUserId }) {
+      return applyReview(ctx, tx, row, deciderUserId);
+    },
+    async settled(tx, row, { deciderUserId }) {
+      await settleReview(ctx, tx, row, deciderUserId);
+    },
+    async gone(tx, row) {
+      return reviewGone(tx, row);
+    },
+    async isPrivate() {
+      return true;
     },
   };
 }

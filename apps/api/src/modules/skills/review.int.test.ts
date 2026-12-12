@@ -158,7 +158,7 @@ describe("publishing a personal skill through a review (D-26, D-27)", () => {
       expect(notices[0]).toMatchObject({
         link_kind: "skill_review",
         link_ref_id: reviewId,
-        title: "Ana Sales asked you to review «Title canary-personal» 1.0.0",
+        title: "Ana Sales asked you to review «canary-personal» 1.0.0",
         body: "To publish to Sales.",
       });
     }
@@ -182,7 +182,7 @@ describe("publishing a personal skill through a review (D-26, D-27)", () => {
     expect(shown).toMatchObject({
       id: reviewId,
       skillId,
-      title: "Title canary-personal",
+      title: "canary-personal",
       name: "canary-personal",
       version: { seq: 1, version: "1.0.0" },
       kind: "publish",
@@ -234,7 +234,7 @@ describe("publishing a personal skill through a review (D-26, D-27)", () => {
     expect(toAuthor[0]).toMatchObject({
       link_kind: "skill",
       link_ref_id: skillId,
-      title: "«Title canary-personal» 1.0.0 was published to Sales",
+      title: "«canary-personal» 1.0.0 was published to Sales",
     });
     expect(await userEvents(s.anaId, "skill_review.updated")).toEqual([
       { reviewId, skillId },
