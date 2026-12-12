@@ -38,16 +38,20 @@ export {
   type SessionBundle,
   SKILL_BUNDLE_TOP,
 } from "./bundle";
-export { registerSkillDraftCardView, skillDraftCardView } from "./card-view";
+export { registerSkillDraftCardView, skillDraftCardView, skillDraftViewById } from "./card-view";
 export { registerSkillDraftUserRoutes } from "./draft-routes";
 export {
+  checkSkillDraftLimits,
   closeSkillDraft,
+  draftCurrentAndNext,
+  isBinaryDraftText,
   KNOWN_OCW_TOOLS,
   loadSkillDraft,
   type PreparedSkillDraft,
   prepareSkillDraft,
   type SkillDraftPayload,
   type SkillDraftRow,
+  saveDraftAsVersion,
   skillDraftHash,
   stageSkillDraft,
 } from "./drafts";

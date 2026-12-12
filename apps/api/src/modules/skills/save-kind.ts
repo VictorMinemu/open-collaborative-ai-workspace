@@ -1,9 +1,7 @@
-import { agents, orgMembers, skills, skillVersions, type Tx } from "@ocw/db";
+import { agents, orgMembers, type Tx } from "@ocw/db";
 import { eq, sql } from "drizzle-orm";
 import { HttpError } from "../../lib/errors";
 import type { ApplyResult, ApprovalKind, ApprovalRow } from "../approval";
-import { isSkillMaintainer } from "./access";
-import { nextSemver } from "./card-view";
 import {
   blockingOf,
   closeSkillDraft,
@@ -13,10 +11,11 @@ import {
   prepareSkillDraft,
   SKILL_SAVE_KIND,
   type SkillDraftRow,
+  saveDraftAsVersion,
   skillDraftHash,
 } from "./drafts";
 import type { SkillsCtx } from "./index";
-import { createPersonalSkill, createSkillVersion, type SkillVersionInput } from "./store";
+import { createPersonalSkill } from "./store";
 
 export { SKILL_SAVE_KIND } from "./drafts";
 
@@ -165,14 +164,14 @@ export function skillSaveKind(ctx: SkillsCtx): ApprovalKind {
     },
 
     /**
-     * D-12, D-14: Save. Re-reads the draft as the decider (its owner): past its expiry `skill_draft_expired`; a blocking
-     * finding, stored or found again by a fresh scan, `skill_blocked`. Then the person's personal skill v1 (origin
-     * `agent`, author the person, the drafting agent beside her, flagged when the turn had read outside content) or,
-     * for an update, the next version of the skill she maintains. A store refusal (`skill_cap_reached`,
-     * `skill_name_taken`, `skill_version_cap`, …) is a result code: the service rolls this savepoint back and marks the
-     * request `failed` with it, so nothing is written.
+     * D-12, D-14: Save, as the person deciding (the draft's owner). Re-reads the draft: past its expiry
+     * `skill_draft_expired`; a blocking finding, stored or found again by a fresh scan, `skill_blocked`. A new draft
+     * becomes the person's personal skill v1 (origin `agent`, author the person, the drafting agent beside her, flagged
+     * when the turn had read outside content). An update becomes the next version of her personal skill through
+     * `saveDraftAsVersion` (maintainer, archived and stale re-checked under the skill's row lock). Every refusal is a
+     * result code: the service rolls this savepoint back and marks the request `failed` with it, so nothing is written.
      */
-    async apply(tx, row): Promise<ApplyResult> {
+    async apply(tx, row, { deciderUserId }): Promise<ApplyResult> {
       const draft = await draftOf(tx, row);
       const payload = draft ? payloadOf(draft) : null;
       if (!draft || !payload) return { ok: false, code: "skill_draft_gone" };
@@ -181,33 +180,35 @@ export function skillSaveKind(ctx: SkillsCtx): ApprovalKind {
         return { ok: false, code: "skill_draft_expired" };
       }
       if (blockingOf(findingsOf(draft))) return { ok: false, code: "skill_blocked" };
+
+      if (draft.skillId) {
+        const saved = await saveDraftAsVersion(tx, ctx, { draft, deciderUserId });
+        if (!saved.ok) return { ok: false, code: saved.code };
+        await closeSkillDraft(tx, { draftId: draft.id, state: "saved", savedVersionId: saved.versionId });
+        return { ok: true };
+      }
+
       const fresh = await prepareSkillDraft({ ...payload, changelog: payload.changelog ?? undefined });
       if (!fresh || fresh.prepared.blocked) return { ok: false, code: "skill_blocked" };
       const { prepared } = fresh;
-      const version = {
-        files: prepared.files,
-        frontmatter: prepared.frontmatter,
-        manifestSha256: prepared.manifestSha256,
-        findings: prepared.findings,
-        origin: "agent" as const,
-        authorUserId: draft.ownerUserId,
-        authorAgentId: draft.agentId,
-        outsideContent: draft.tainted,
-      };
       try {
-        let versionId: string;
-        if (draft.skillId) {
-          versionId = await saveUpdate(tx, ctx, draft, payload.changelog, version);
-        } else {
-          ({ versionId } = await createPersonalSkill(tx, ctx, {
-            ownerUserId: draft.ownerUserId,
-            name: payload.name,
-            title: payload.title,
-            description: payload.description,
-            version,
-            actorUserId: draft.ownerUserId,
-          }));
-        }
+        const { versionId } = await createPersonalSkill(tx, ctx, {
+          ownerUserId: draft.ownerUserId,
+          name: payload.name,
+          title: payload.title,
+          description: payload.description,
+          version: {
+            files: prepared.files,
+            frontmatter: prepared.frontmatter,
+            manifestSha256: prepared.manifestSha256,
+            findings: prepared.findings,
+            origin: "agent",
+            authorUserId: draft.ownerUserId,
+            authorAgentId: draft.agentId,
+            outsideContent: draft.tainted,
+          },
+          actorUserId: draft.ownerUserId,
+        });
         await closeSkillDraft(tx, { draftId: draft.id, state: "saved", savedVersionId: versionId });
         return { ok: true };
       } catch (err) {
@@ -216,7 +217,8 @@ export function skillSaveKind(ctx: SkillsCtx): ApprovalKind {
       }
     },
 
-    // Discard closes the draft; a Save that could not apply leaves it blocked (expired when it ran out of time).
+    // Discard closes the draft `discarded`; a Save that could not apply leaves it `blocked` (`expired` when it ran out of
+    // time; a stale update reads `stale` from the request's result code).
     async settled(tx, row) {
       const draft = await draftOf(tx, row);
       if (!draft) return;
@@ -229,50 +231,4 @@ export function skillSaveKind(ctx: SkillsCtx): ApprovalKind {
       }
     },
   };
-}
-
-/**
- * An update draft's Save (07.27-25 completes update mode: stale bases, review for shared skills): the next version of a
- * skill the person still maintains, semver one minor up from the version the draft started from. A personal skill's
- * version is stable at once (D-04); any other skill's version moves no pointer here.
- */
-async function saveUpdate(
-  tx: Tx,
-  ctx: SkillsCtx,
-  draft: SkillDraftRow,
-  changelog: string | null,
-  version: Omit<SkillVersionInput, "semver" | "changelog">,
-): Promise<string> {
-  const skillId = draft.skillId;
-  if (!skillId || changelog === null) throw new HttpError(409, "skill_not_found", "Skill not found");
-  if (!(await isSkillMaintainer(tx, ctx.perms, { skillId, userId: draft.ownerUserId }))) {
-    throw new HttpError(409, "skill_not_maintainer", "You no longer maintain this skill");
-  }
-  const [skill] = await tx
-    .select({ scope: skills.scope, state: skills.state })
-    .from(skills)
-    .where(eq(skills.id, skillId))
-    .limit(1);
-  if (!skill) throw new HttpError(409, "skill_not_found", "Skill not found");
-  if (skill.state !== "active") throw new HttpError(409, "skill_archived", "This skill is archived");
-  const [base] = draft.baseVersionId
-    ? await tx
-        .select({ seq: skillVersions.seq, version: skillVersions.semver })
-        .from(skillVersions)
-        .where(eq(skillVersions.id, draft.baseVersionId))
-        .limit(1)
-    : [];
-  const { versionId } = await createSkillVersion(tx, ctx, {
-    ...version,
-    skillId,
-    semver: nextSemver(base ?? null),
-    changelog,
-  });
-  if (skill.scope === "personal") {
-    await tx
-      .update(skills)
-      .set({ stableVersionId: versionId, updatedAt: sql`now()` })
-      .where(eq(skills.id, skillId));
-  }
-  return versionId;
 }
