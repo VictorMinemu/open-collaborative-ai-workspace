@@ -1,4 +1,5 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { skillManifestSha256 } from "@ocw/contracts";
 import type { Tx } from "@ocw/db";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -41,6 +42,8 @@ const decide = (as: TestClient, reviewId: string, body: Json) =>
   as.request("POST", `/api/v1/skill-reviews/${reviewId}/decision`, body) as Promise<Res>;
 const header = (as: TestClient, reviewId: string) =>
   as.request("GET", `/api/v1/skill-reviews/${reviewId}`) as Promise<Res>;
+const promote = (as: TestClient, skillId: string, seq: number) =>
+  as.request("POST", `/api/v1/skills/${skillId}/promote`, { seq }) as Promise<Res>;
 
 const one = async (q: string, params: unknown[]) => (await s.su.query(q, params)).rows[0] as Json | undefined;
 const all = async (q: string, params: unknown[]) => (await s.su.query(q, params)).rows as Json[];
@@ -88,6 +91,54 @@ const personal = (owner: string, name: string, extra: Partial<Parameters<typeof 
     title: `Title ${name}`,
     ...extra,
   });
+
+/**
+ * One more version of a skill (`seq`, semver `1.<seq-1>.0`), written through the superuser client; `candidate` points the
+ * skill's candidate at it. Returns its id and manifest.
+ */
+async function seedVersion(
+  skillId: string,
+  p: { seq: number; body: string; candidate?: boolean; outsideContent?: boolean },
+): Promise<{ versionId: string; manifestSha256: string }> {
+  const skill = (await skillRow(skillId)) as Json;
+  const text = skillMd({ name: skill.name, description: `Version ${p.seq} of ${skill.name}.`, body: p.body });
+  const bytes = new TextEncoder().encode(text);
+  const manifestSha256 = await skillManifestSha256([{ path: "SKILL.md", bytes }]);
+  const versionId = (
+    await s.su.query(
+      `insert into app.skill_versions
+         (organization_id, skill_id, seq, semver, changelog, manifest_sha256, frontmatter, author_user_id, origin,
+          outside_content, scan, file_count, bytes)
+       values ($1, $2, $3, $4, 'A newer version', $5, $6::jsonb, $7, 'editor', $8, '[]'::jsonb, 1, $9) returning id`,
+      [
+        skill.organization_id,
+        skillId,
+        p.seq,
+        `1.${p.seq - 1}.0`,
+        manifestSha256,
+        JSON.stringify({ name: skill.name, description: `Version ${p.seq} of ${skill.name}.` }),
+        skill.owner_user_id,
+        p.outsideContent ?? false,
+        bytes.byteLength,
+      ],
+    )
+  ).rows[0].id as string;
+  await s.su.query(
+    `insert into app.skill_files (organization_id, version_id, path, kind, text, object_key, bytes, sha256)
+     values ($1, $2, 'SKILL.md', 'text', $3, null, $4, $5)`,
+    [
+      skill.organization_id,
+      versionId,
+      text,
+      bytes.byteLength,
+      createHash("sha256").update(bytes).digest("hex"),
+    ],
+  );
+  if (p.candidate) {
+    await s.su.query("update app.skills set candidate_version_id = $1 where id = $2", [versionId, skillId]);
+  }
+  return { versionId, manifestSha256 };
+}
 
 beforeAll(async () => {
   s = await startSkillsStack();
@@ -496,6 +547,133 @@ describe("who decides (D-10, D-27, D-45, D-58; T-0727-17-E)", () => {
     // Mia does not read Ana's personal skill; Leo is in another organization.
     await fails(publish(s.mia, other.skillId, { kind: "unit", unitId: s.sales }), 404, "skill_not_found");
     await fails(publish(s.leo, other.skillId, { kind: "org" }), 404, "skill_not_found");
+    // Mia reads canary-company (required for everyone) but does not maintain it.
+    await fails(promote(s.mia, canary.company.skillId, 1), 403, "skill_not_maintainer");
+  });
+});
+
+describe("promoting a candidate to stable (D-04, D-27, D-36)", () => {
+  it("a new version of a Sales skill is a candidate; promote creates a review; approval moves the stable pointer", async () => {
+    const team = canary.team.skillId;
+    const v2 = await seedVersion(team, { seq: 2, body: "# canary-team\n\nVersion two.\n", candidate: true });
+    const started = await ok(promote(s.ana, team, 2));
+    expect(started).toEqual({ reviewId: expect.any(String), selfReview: false });
+    const reviewId = started.reviewId as string;
+    expect(await reviewRow(reviewId)).toMatchObject({
+      kind: "promote",
+      target_scope: "unit",
+      target_unit_id: s.sales,
+      version_id: v2.versionId,
+      manifest_sha256: v2.manifestSha256,
+      status: "pending",
+    });
+    const asked = (await noticesOf(s.liaId, "skill.review_requested")).filter(
+      (n) => n.link_ref_id === reviewId,
+    );
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatchObject({
+      title: "Ana Sales asked you to review «canary-team» 1.1.0",
+      body: "To make it stable in Sales.",
+    });
+    expect(await auditOf(reviewId, ["skill.publish_requested"])).toEqual([
+      expect.objectContaining({
+        metadata: {
+          skillId: team,
+          reviewId,
+          versionId: v2.versionId,
+          targetScope: "unit",
+          unitId: s.sales,
+          kind: "promote",
+        },
+      }),
+    ]);
+
+    const shown = await ok(header(s.lia, reviewId));
+    expect(shown).toMatchObject({ kind: "promote", version: { seq: 2, version: "1.1.0" } });
+    await ok(decide(s.lia, reviewId, { outcome: "approve", manifestSha: shown.manifestSha }));
+    expect(await skillRow(team)).toMatchObject({
+      scope: "unit",
+      scope_unit_id: s.sales,
+      stable_version_id: v2.versionId,
+      candidate_version_id: null,
+    });
+    expect((await auditOf(team, ["skill.promoted"])).map((r) => r.metadata)).toEqual([
+      { skillId: team, versionId: v2.versionId },
+    ]);
+    expect((await auditOf(reviewId, ["skill.reviewed"])).map((r) => r.metadata)).toEqual([
+      { skillId: team, reviewId, outcome: "approved", selfReviewed: false },
+    ]);
+  });
+
+  it("the author gets skill.review_decided", async () => {
+    const team = await seedSkill(s.su, {
+      org: s.orgA,
+      ownerUserId: s.anaId,
+      scope: "unit",
+      unitId: s.sales,
+      name: "team-notes",
+      title: "Team notes",
+    });
+    const v2 = await seedVersion(team.skillId, { seq: 2, body: "# Notes\n\nTwo.\n", candidate: true });
+    const first = await ok(promote(s.ana, team.skillId, 2));
+    await ok(decide(s.lia, first.reviewId, { outcome: "approve", manifestSha: v2.manifestSha256 }));
+    const approved = (await noticesOf(s.anaId, "skill.review_decided")).filter(
+      (n) => n.dedupe_key === `skill.review_decided:${first.reviewId}`,
+    );
+    expect(approved).toHaveLength(1);
+    expect(approved[0]).toMatchObject({
+      title: "«Team notes» 1.1.0 is now stable in Sales",
+      link_kind: "skill",
+      link_ref_id: team.skillId,
+    });
+
+    const v3 = await seedVersion(team.skillId, { seq: 3, body: "# Notes\n\nThree.\n", candidate: true });
+    const second = await ok(promote(s.ana, team.skillId, 3));
+    await ok(
+      decide(s.sam, second.reviewId, {
+        outcome: "reject",
+        reason: "Keep 1.1.0",
+        manifestSha: v3.manifestSha256,
+      }),
+    );
+    const rejected = (await noticesOf(s.anaId, "skill.review_decided")).filter(
+      (n) => n.dedupe_key === `skill.review_decided:${second.reviewId}`,
+    );
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]).toMatchObject({
+      title: "Sam Admin didn't approve «Team notes» 1.2.0",
+      body: "Keep 1.1.0",
+      link_kind: "skill",
+      link_ref_id: team.skillId,
+    });
+    expect(await skillRow(team.skillId)).toMatchObject({
+      stable_version_id: v2.versionId,
+      candidate_version_id: v3.versionId,
+    });
+  });
+
+  it("refuses promoting a personal skill, the stable version, a flagged candidate, a non-maintainer and a second request", async () => {
+    const own = await personal(s.anaId, "personal-promote");
+    await seedVersion(own.skillId, { seq: 2, body: "Two.\n" });
+    await fails(promote(s.ana, own.skillId, 2), 400, "skill_invalid");
+
+    const team = await seedSkill(s.su, {
+      org: s.orgA,
+      ownerUserId: s.anaId,
+      scope: "unit",
+      unitId: s.sales,
+      name: "promote-rules",
+      title: "Promote rules",
+    });
+    await fails(promote(s.ana, team.skillId, 1), 400, "skill_invalid");
+    await fails(promote(s.ana, team.skillId, 9), 400, "skill_invalid");
+    await seedVersion(team.skillId, { seq: 2, body: "Flagged.\n", candidate: true, outsideContent: true });
+    await fails(promote(s.ana, team.skillId, 2), 409, "skill_outside_content");
+    await seedVersion(team.skillId, { seq: 3, body: "Clean.\n", candidate: true });
+    await fails(promote(s.mia, team.skillId, 3), 403, "skill_not_maintainer");
+    await ok(promote(s.ana, team.skillId, 3));
+    await fails(promote(s.ana, team.skillId, 3), 409, "skill_review_pending");
+    expect(await reviewsOf(team.skillId)).toHaveLength(1);
   });
 });
 
