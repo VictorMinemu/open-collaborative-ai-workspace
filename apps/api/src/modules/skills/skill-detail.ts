@@ -364,9 +364,14 @@ export async function skillDetail(
   const owner = base.access === "owner";
   let othersInstall = false;
   if (personal && owner) {
+    // What `DELETE /skills/:id` refuses with `skill_shared_with_others` (lifecycle.ts `skillHeldByOthers`): a share,
+    // or an install by anyone but the owner.
     const others = await tx.execute(sql`
+      select 1 from app.skill_shares where skill_id = ${base.id}::uuid
+      union all
       select 1 from app.skill_installs
-       where skill_id = ${base.id}::uuid and not (subject = 'user' and subject_id = ${p.viewerId}::uuid) limit 1`);
+       where skill_id = ${base.id}::uuid and not (subject = 'user' and subject_id = ${p.viewerId}::uuid)
+      limit 1`);
     othersInstall = others.rows.length > 0;
   }
   const acts: SkillDetailView["acts"] = {

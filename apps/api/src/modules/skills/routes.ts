@@ -2,7 +2,9 @@ import {
   BuiltinSkillView,
   EventTypes,
   InstallSkillRequest,
+  Ok,
   PatchInstallRequest,
+  RollbackRequest,
   SkillDetailView,
   SkillDiffView,
   SkillFileContentView,
@@ -22,6 +24,7 @@ import { badRequest, conflict } from "../../lib/errors";
 import { effectiveSkillsForUser } from "./access";
 import { type SkillsCtx, systemSkills } from "./index";
 import { installSkillFor, patchSkillInstall, uninstallSkillFor } from "./installs";
+import { archiveSkill, deleteSkill, markVersionReviewed, restoreSkill, rollbackSkill } from "./lifecycle";
 import { listSkills, rowViewerFor, type SkillBase } from "./lists";
 import {
   builtinSkillDetail,
@@ -314,6 +317,82 @@ export function registerSkillStoreRoutes(app: App, ctx: SkillsCtx): void {
           from: req.query.from,
           to: req.query.to,
         }),
+      );
+    },
+  );
+
+  // ---------------------------------------------------------------- lifecycle acts (07.27-27, lifecycle.ts)
+
+  /** One lifecycle act in the actor's own transaction; the act writes its audit row and frames, the answer is `ok`. */
+  const lifecycleAct = async (
+    req: FastifyRequest<{ Params: { id: string } }>,
+    act: (tx: Tx, actorUserId: string) => Promise<void>,
+  ) => {
+    const viewer = viewerOf(req);
+    await core.db.withTenant(viewer, (tx) => act(tx, viewer.userId));
+    return { ok: true as const };
+  };
+
+  // POST /api/v1/skills/:id/rollback { seq } (D-04, U-11): also Undo (forward again).
+  app.post(
+    "/skills/:id/rollback",
+    { ...member, schema: { tags, params: IdParams, body: RollbackRequest, response: { 200: Ok } } },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return lifecycleAct(req, (tx, actorUserId) =>
+        rollbackSkill(tx, ctx, { actorUserId, skillId: req.params.id, seq: req.body.seq }),
+      );
+    },
+  );
+
+  // POST /api/v1/skills/:id/versions/:seq/reviewed (D-12, D-33): Mark as reviewed; a malformed seq is the one 404.
+  app.post(
+    "/skills/:id/versions/:seq/reviewed",
+    { ...member, schema: { tags, params: SeqParams, response: { 200: Ok } } },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      const seq = SeqQuery.safeParse(req.params.seq);
+      return lifecycleAct(req, async (tx, actorUserId) => {
+        if (!seq.success || !/^[0-9]+$/u.test(req.params.seq)) {
+          // Readable or not, a version that cannot exist answers like one that does not.
+          await readableSkill(tx, actorUserId, req.params.id);
+          throw notFound();
+        }
+        await markVersionReviewed(tx, ctx, { actorUserId, skillId: req.params.id, seq: seq.data });
+      });
+    },
+  );
+
+  // POST /api/v1/skills/:id/archive and /restore (D-09)
+  app.post(
+    "/skills/:id/archive",
+    { ...member, schema: { tags, params: IdParams, response: { 200: Ok } } },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return lifecycleAct(req, (tx, actorUserId) =>
+        archiveSkill(tx, ctx, { actorUserId, skillId: req.params.id }),
+      );
+    },
+  );
+  app.post(
+    "/skills/:id/restore",
+    { ...member, schema: { tags, params: IdParams, response: { 200: Ok } } },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return lifecycleAct(req, (tx, actorUserId) =>
+        restoreSkill(tx, ctx, { actorUserId, skillId: req.params.id }),
+      );
+    },
+  );
+
+  // DELETE /api/v1/skills/:id (D-09, D-36): a personal skill nobody else has; its objects go through the sweep.
+  app.delete(
+    "/skills/:id",
+    { ...member, schema: { tags, params: IdParams, response: { 200: Ok } } },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return lifecycleAct(req, (tx, actorUserId) =>
+        deleteSkill(tx, ctx, { actorUserId, skillId: req.params.id }),
       );
     },
   );
