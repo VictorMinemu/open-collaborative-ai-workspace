@@ -312,6 +312,8 @@ describe("the read model and inheritance through the API (admin)", () => {
       ["dictation", "on", null],
       // 07.19 (D-25): HR, on by default like every module.
       ["hr", "on", null],
+      // 07.27 (D-19): Skills, on by default like every module.
+      ["skills", "on", null],
     ]);
     expect((v.people as Json[]).map((p) => [p.displayName, p.canEdit])).toEqual([
       ["Ada Admin", true],
@@ -409,6 +411,7 @@ describe("the read model and inheritance through the API (admin)", () => {
             { module: "browser", state: "on", inherited: null },
             { module: "dictation", state: "on", inherited: null },
             { module: "hr", state: "on", inherited: null },
+            { module: "skills", state: "on", inherited: null },
           ],
         },
       ]);

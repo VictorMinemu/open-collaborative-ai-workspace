@@ -480,6 +480,9 @@ describe("permission vocabulary", () => {
       "work_project.manage",
       // 07.22-01 (D-03): sub-teams strictly below the led unit (decided on the parent).
       "unit.subunits.manage",
+      // 07.27-02 (D-18): publishing and requiring skills on the led subtree.
+      "skill.publish",
+      "skill.enforce",
     ]);
     for (const p of ["ai_chat.manage", "bot.manage_unit", "agent_card.approve"] as const) {
       expect(NON_DELEGABLE_PERMISSIONS, p).not.toContain(p);

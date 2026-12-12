@@ -53,7 +53,12 @@ describe("skill grains in the resolver (07.27)", () => {
   it("project_creator confers skill.publish on that project only (D-27)", () => {
     const ANA = "u-ana";
     for (const role of ["standard", "developer"] as const) {
-      const ana = user(ANA, role, { memberUnitPaths: [[ENGINEERING, ATLAS], [ENGINEERING, ORION]] });
+      const ana = user(ANA, role, {
+        memberUnitPaths: [
+          [ENGINEERING, ATLAS],
+          [ENGINEERING, ORION],
+        ],
+      });
       const atlas = workProjectResource(
         { id: ATLAS, path: [ENGINEERING, ATLAS], access: "member", createdBy: ANA },
         ANA,

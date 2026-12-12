@@ -8,6 +8,7 @@ import {
   Mic,
   MonitorPlay,
   NotebookText,
+  Puzzle,
   Sparkles,
   SquareTerminal,
   Wallet,
@@ -66,6 +67,8 @@ const OFF_COPY: Record<ModuleId, { icon: LucideIcon; verb: "is" | "are"; extra: 
     verb: "is",
     extra: " Your pay record is kept and comes back when it is turned on again.",
   },
+  // Phase 07.27 (D-10): the switch takes the person's own skills; what a lead or admin requires keeps applying.
+  skills: { icon: Puzzle, verb: "is", extra: " Required skills still apply." },
 };
 
 /** The in-place explanation shown instead of a denied module's page (never a redirect). */
