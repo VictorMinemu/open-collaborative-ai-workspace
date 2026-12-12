@@ -15,6 +15,9 @@ import { cn } from "@/lib/utils";
 export function InvokedSkillChip({ invoked, href }: { invoked: MessageInvokedSkill; href: string | null }) {
   const refused = invoked.state === "refused";
   const title = invoked.title ?? invoked.name;
+  // A store skill's version shows only once this viewer's REST read resolved it to its label; the stored value (and a
+  // realtime frame) carries the manifest hash, never shown (07.27-40). A built-in skill's version is its own label.
+  const version = invoked.skillId === null || invoked.readable === true ? invoked.version : undefined;
   return (
     <p
       data-testid="invoked-skill-chip"
@@ -47,10 +50,7 @@ export function InvokedSkillChip({ invoked, href }: { invoked: MessageInvokedSki
           ) : (
             title
           )}
-          »
-          {invoked.version ? (
-            <span className="font-normal text-muted-foreground"> · {invoked.version}</span>
-          ) : null}
+          »{version ? <span className="font-normal text-muted-foreground"> · {version}</span> : null}
         </span>
       ) : invoked.state === "refused" ? (
         <span className="min-w-0 [overflow-wrap:anywhere]">

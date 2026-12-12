@@ -439,11 +439,16 @@ describe("InvokedSkillChip shows Used «title» or Skill not used from server da
     expect(html).toContain('aria-label="Open skill Supplier emails"');
   });
 
-  it("used without an href: plain text", () => {
+  it("used without an href: plain text; a store skill the viewer can't read shows its name, never the stored hash (07.27-40)", () => {
+    const hash = "ab".repeat(32);
     const html = renderToStaticMarkup(
-      <InvokedSkillChip invoked={invoked({ readable: false })} href={null} />,
+      <InvokedSkillChip
+        invoked={invoked({ readable: false, title: undefined, version: hash })}
+        href={null}
+      />,
     );
-    expect(text(html)).toBe("Used «Supplier emails» · 1.2.0");
+    expect(text(html)).toBe("Used «supplier-emails»");
+    expect(html).not.toContain(hash);
     expect(html).not.toContain("<a");
   });
 

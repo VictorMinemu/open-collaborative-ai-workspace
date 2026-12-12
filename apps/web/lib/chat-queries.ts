@@ -25,6 +25,7 @@ import {
   MENTION_KINDS,
   type Message,
   type MessageDeletedEvent,
+  type MessageInvokedSkill,
   type MessagePage,
   MessagePage as MessagePageSchema,
   Message as MessageSchema,
@@ -511,17 +512,37 @@ function mergeMessage(prev: Message, next: Message): Message {
 /** Applies an edited message (PATCH response or `message.updated`) to the page and thread caches. */
 export function applyMessageUpdate(qc: QueryClient, message: Message) {
   if (message.activity) finishTurnActivity(qc, message.conversationId, message.activity.eventId);
-  const patch = (m: Message) => (m.id === message.id ? mergeMessage(m, message) : m);
+  // 07.27-40: a realtime frame carries a `/name` invocation as stored (no `readable`, the manifest hash as version);
+  // the viewer's title and version label come only from the REST read. A copy already resolved keeps them; a first
+  // arrival refetches the page so the read resolves it.
+  let unresolved = message.invokedSkill !== undefined && message.invokedSkill.readable === undefined;
+  const patch = (m: Message) => {
+    if (m.id !== message.id) return m;
+    const prev = m.invokedSkill;
+    const next = message.invokedSkill;
+    if (next && next.readable === undefined && prev?.readable !== undefined && sameInvocation(prev, next)) {
+      unresolved = false;
+      return mergeMessage(m, { ...message, invokedSkill: prev });
+    }
+    return mergeMessage(m, message);
+  };
   if (message.threadId) {
     qc.setQueryData<ThreadResponse>(chatKeys.thread(message.threadId), (prev) =>
       prev ? { ...prev, replies: prev.replies.map(patch) } : prev,
     );
+    if (unresolved) void qc.invalidateQueries({ queryKey: chatKeys.thread(message.threadId) });
     return;
   }
   patchWindows(qc, message.conversationId, patch);
   qc.setQueryData<ThreadResponse>(chatKeys.thread(message.id), (prev) =>
     prev ? { ...prev, root: patch(prev.root) } : prev,
   );
+  if (unresolved) void qc.invalidateQueries({ queryKey: chatKeys.messages(message.conversationId) });
+}
+
+/** The same `/name` invocation (the stored part): a viewer's resolved copy of it stays valid. */
+function sameInvocation(a: MessageInvokedSkill, b: MessageInvokedSkill): boolean {
+  return a.skillId === b.skillId && a.name === b.name && a.state === b.state;
 }
 
 // ---------------------------------------------------------------- delete (CHAT-06, P-05)
