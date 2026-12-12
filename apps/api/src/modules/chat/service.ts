@@ -11,6 +11,7 @@ import {
   MENTION_KINDS,
   type Message,
   type MessageAuthor,
+  type MessageInvokedSkillState,
   type MessageMention,
   type ThreadUpdatedEvent,
   type TurnOriginKind,
@@ -734,6 +735,33 @@ export function toMessage(row: MessageRow, dir: Directory, replyParticipants?: M
     // 07.23 (D-07, R8, Pitfall 10): a bot message's origin, viewer-agnostic (kind and id only, never a name), so it is
     // the same on REST and on realtime frames. People's messages and rows stored before 07.23 have none.
     ...(row.originKind ? { origin: { kind: row.originKind, refId: row.originRef } } : {}),
+    ...provenanceOf(row),
+  };
+}
+
+/**
+ * 07.27 (D-31, D-32, D-53; UI-SPEC R17): a message's stored provenance, only when set: the platform's system line
+ * (`systemEvent`) and the skill a person invoked with `/name` (`invokedSkill`, raw as stored: no per-viewer title or
+ * `readable`, which the REST read resolves). Viewer-agnostic, so it rides REST and realtime alike; a message with
+ * neither (every message stored before 07.27) carries neither key.
+ */
+function provenanceOf(
+  row: Pick<MessageRow, "systemEvent" | "invokedSkill">,
+): Pick<Message, "systemEvent" | "invokedSkill"> {
+  const skill = row.invokedSkill;
+  return {
+    ...(row.systemEvent ? { systemEvent: row.systemEvent } : {}),
+    ...(skill
+      ? {
+          invokedSkill: {
+            skillId: skill.skillId,
+            name: skill.name,
+            ...(skill.version !== undefined ? { version: skill.version } : {}),
+            // Written only by the API from the closed list (07.27-30); the response schema re-checks it.
+            state: skill.state as MessageInvokedSkillState,
+          },
+        }
+      : {}),
   };
 }
 
@@ -1047,6 +1075,13 @@ export async function postMessage(
   if (input.onInserted) {
     if (author.kind !== "agent") throw new Error("only agent posts run onInserted");
     await input.onInserted(tx, row.id);
+    // 07.27 (D-32): a hook may set the row's provenance (the "Context compacted" line); `message.created` carries it.
+    const [provenance] = await tx
+      .select({ systemEvent: messages.systemEvent, invokedSkill: messages.invokedSkill })
+      .from(messages)
+      .where(eq(messages.id, row.id))
+      .limit(1);
+    if (provenance) message = { ...message, ...provenanceOf(provenance) };
     const [hydrated] = await withAttachments(tx, [message]);
     if (!hydrated) throw new Error("message DTO missing");
     message = hydrated;
