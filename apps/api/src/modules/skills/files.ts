@@ -101,6 +101,29 @@ export async function readSkillVersionFile(
 }
 
 /**
+ * Phase 07.27-10 (D-54): a text file's whole text (null when the version holds no such text file or the caller may not
+ * read it), for a delivered form that is not the stored row (the bot read's rewritten `SKILL.md`, paged with
+ * `skillTextPage`).
+ */
+export async function readSkillVersionText(
+  tx: Tx,
+  p: { versionId: string; path: string },
+): Promise<string | null> {
+  const res = await tx.execute(sql`
+    select text from app.skill_files
+     where version_id = ${p.versionId}::uuid and path = ${p.path} and kind = 'text'`);
+  const row = res.rows[0] as { text: string | null } | undefined;
+  return row ? (row.text ?? "") : null;
+}
+
+/** One page of a delivered text from the byte `offset`, paged exactly as `readSkillVersionFile` pages a stored one. */
+export function skillTextPage(text: string, offset: number): { text: string; nextOffset?: number } {
+  if (!Number.isSafeInteger(offset) || offset < 0)
+    throw new Error("skills: offset must be a non-negative integer");
+  return textPage(Buffer.from(text, "utf8"), offset, STORE_SKILL_LIMITS.readBytes);
+}
+
+/**
  * Every file of a version with its whole content, sorted by path (07.27-13 bundles, 07.27-27 exports). [] when the
  * caller may not read the version. A binary needs object storage (`SkillStorageUnavailableError` without it) and its
  * object (a missing one throws: a version is delivered whole or not at all).

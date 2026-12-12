@@ -33,13 +33,13 @@ import {
   REMINDER_LIST_FLAGS,
   SANDBOX_TOOL_NAMES,
   SKILL_DRAFT_FLAGS,
-  SKILL_LIMITS,
   SKILL_READ_FLAGS,
   TASK_TOOL_FLAGS,
   TASK_TOOL_NAMES,
   type TaskToolName,
   TURN_CATALOG_TOOLS_MAX,
   TURN_CONNECTOR_TOOLS_MAX,
+  TURN_SKILLS_LISTED_MAX,
   TURN_TOOLS_MAX,
   type TurnAttachment,
   type TurnContext,
@@ -1209,11 +1209,16 @@ export async function turnPolicy(
      */
     importReview?: TurnImportReview | null;
     /**
-     * Phase 07.26 (D-21, D-22): OCW's listed system skills (name and description), read by the caller
-     * (`systemSkills().listed()`). Kept as `turn.skills` only when the turn offers `ocw_skill_read` (never the HR agent's
+     * Phase 07.26 / 07.27 (D-21, D-22): the turn's skill listing (name, description, `required`), computed by the caller
+     * (`skillListingForTurn`: listed system skills, then the subject's store skills the audience may read). Kept as `turn.skills` only when the turn offers `ocw_skill_read` (never the HR agent's
      * locked turn), so a listing never comes without its tool. Absent or empty = no `turn.skills`.
      */
     skills?: TurnSkillSummary[];
+    /**
+     * Phase 07.27 (D-22): how many effective skills did not fit the listing (`TURN_SKILLS_LISTED_MAX`); set as
+     * `turn.moreInstalled` only when positive and only beside a listing (the turn offers `ocw_skill_read`).
+     */
+    moreInstalled?: number;
   },
   opts: {
     /** AI chat deliveries only (06-10): the chat's readers, for scoped tools and `turn.withheld`. */
@@ -1586,7 +1591,7 @@ export async function turnPolicy(
   // 07.26 (D-22): the listing rides only with the tool that reads it.
   const skills =
     p.skills && p.skills.length > 0 && computed.toolFlags[BUILTIN_TOOLS.skillRead]
-      ? TurnSkillSummary.array().max(SKILL_LIMITS.listedMax).parse(p.skills)
+      ? TurnSkillSummary.array().max(TURN_SKILLS_LISTED_MAX).parse(p.skills)
       : null;
   const turn: TurnContext = {
     tools: computed.tools,
@@ -1627,6 +1632,7 @@ export async function turnPolicy(
     ...(p.onboarding && !hrLocked ? { onboarding: p.onboarding } : {}),
     ...(p.importReview && !hrLocked ? { importReview: p.importReview } : {}),
     ...(skills ? { skills } : {}),
+    ...(skills && p.moreInstalled && p.moreInstalled > 0 ? { moreInstalled: p.moreInstalled } : {}),
   };
   // 07.8-28 (WINDOWS #292, ADR-0029): a member's session loaded earlier by this bot in this conversation keeps its
   // member data for every later turn here (the bot's history may hold what it read signed in).

@@ -211,3 +211,30 @@ export async function skillRuleImpact(
   );
   return Number((res.rows[0] as { n: number | string | null } | undefined)?.n ?? 0);
 }
+
+/** A version's manifest hash and whether its text is trusted for `userId` (D-48). */
+export interface SkillVersionTrust {
+  manifestSha256: string;
+  /** True only when `userId` authored this version and every earlier one, and none came from outside content. */
+  trusted: boolean;
+}
+
+/**
+ * Phase 07.27-10 (D-48): the trust of a version's text for one person (a bot read answers `untrusted` and taints the
+ * turn otherwise). Every version up to this one counts, so an edit by someone else keeps a later own version untrusted.
+ * Null when the caller may not read the version (RLS) or it does not exist.
+ */
+export async function skillVersionTrust(
+  tx: Tx,
+  p: { versionId: string; userId: string },
+): Promise<SkillVersionTrust | null> {
+  const res = await tx.execute(sql`
+    select h.manifest_sha256,
+           bool_and(v.author_user_id = ${p.userId}::uuid and not v.outside_content) as trusted
+      from app.skill_versions h
+      join app.skill_versions v on v.skill_id = h.skill_id and v.seq <= h.seq
+     where h.id = ${p.versionId}::uuid
+     group by h.manifest_sha256`);
+  const row = res.rows[0] as { manifest_sha256: string; trusted: boolean | null } | undefined;
+  return row ? { manifestSha256: row.manifest_sha256, trusted: row.trusted === true } : null;
+}

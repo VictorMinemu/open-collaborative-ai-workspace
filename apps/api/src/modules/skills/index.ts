@@ -23,9 +23,11 @@ export {
   type SkillAccess,
   type SkillEffectiveReason,
   type SkillRuleTargetKind,
+  type SkillVersionTrust,
   skillAccess,
   skillRuleImpact,
   skillsForAudience,
+  skillVersionTrust,
 } from "./access";
 export { registerBotSkillRoutes } from "./bot-routes";
 export { registerSkillDraftCardView, skillDraftCardView } from "./card-view";
@@ -45,9 +47,11 @@ export {
   listSkillVersionFiles,
   loadSkillVersionFiles,
   readSkillVersionFile,
+  readSkillVersionText,
   type SkillFileEntry,
   type SkillFileRead,
   type SkillVersionFile,
+  skillTextPage,
 } from "./files";
 export { handleSkillImportParse } from "./import/jobs";
 export { registerSkillImportRoutes } from "./import/routes";
@@ -86,6 +90,13 @@ export { SKILL_SAVE_KIND, skillSaveKind } from "./save-kind";
 export { handleSkillOfferFanout, handleSkillRequiredFanout } from "./share-jobs";
 export { registerSkillShareRoutes } from "./share-routes";
 export { createPersonalSkill, createSkillVersion, type SkillVersionInput } from "./store";
+export {
+  resolveSkillForTurn,
+  skillListingForTurn,
+  type TurnSkillAudience,
+  type TurnSkillResolution,
+  type TurnSkillSubject,
+} from "./turn";
 export {
   recordSkillUse,
   SKILL_USE_SURFACES,
