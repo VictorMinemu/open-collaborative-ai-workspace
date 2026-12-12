@@ -111,6 +111,7 @@ export {
   type SkillUsage30d,
   type SkillUse,
   type SkillUseSurface,
+  skillsLastUsedBy,
   skillUsage30d,
 } from "./uses";
 export { registerSkillWorkingRoutes } from "./working-routes";

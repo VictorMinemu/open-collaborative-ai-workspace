@@ -207,12 +207,20 @@ export function createRunLoop(
         }
         throw err;
       }
-      // Tools are decided here, per turn, for the requester and the resolved model (05-11).
+      // Tools are decided here, per turn, for the requester and the resolved model (05-11). `read_skill` (07.27-15)
+      // reads in its own tenant transaction as the requester, through the same storage as attachments.
       const turn = await loadTurn(tx, gen, {
         orgName,
         now: now(),
         policy,
-        tools: { resolved, perms, searxngUrl: core.env.OCW_AI_SEARXNG_URL, onSearch },
+        tools: {
+          resolved,
+          perms,
+          searxngUrl: core.env.OCW_AI_SEARXNG_URL,
+          onSearch,
+          db: core.db,
+          storage: deps.storage ?? null,
+        },
         // Attachment bytes for what this model reads (05-12): read here, inline in the request, never a URL.
         files: { storage: deps.storage ?? null, caps: resolved.caps },
       });
