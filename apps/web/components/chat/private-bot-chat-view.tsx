@@ -54,9 +54,16 @@ import { interviewStripFor, useOnboarding } from "@/lib/onboarding-queries";
 import { parsePermalink, permalinkPath } from "@/lib/permalink";
 import { useMe } from "@/lib/queries";
 import { useTopic } from "@/lib/realtime";
+import { toSlashSkills, useCompactCommand, useConversationSkills } from "@/lib/skill-chat-queries";
 import { cn } from "@/lib/utils";
 import { DropZone } from "./attachments/drop-zone";
-import { attachmentLimitsHint, Composer, type ComposerApi, type MentionCandidate } from "./composer";
+import {
+  attachmentLimitsHint,
+  Composer,
+  type ComposerApi,
+  type ComposerCommands,
+  type MentionCandidate,
+} from "./composer";
 import { JumpToLatest } from "./jump-to-latest";
 import { MentionContext } from "./markdown";
 import { MessageList, type PendingMessage } from "./message-list";
@@ -104,6 +111,38 @@ const GUTTER: Record<ChatBodyVariant, string> = {
   window: "px-3 sm:px-4",
 };
 
+/**
+ * The slash menu of a private bot chat (07.26 D-11, D-35; 07.27 D-31, D-32): `personalOwner` (with `onImport`) for the
+ * owner's chats with a personal agent; `botChat` for every live bot chat, which adds `/compact` and the conversation's
+ * skills (the body asks for them, tracks the bot's turn and runs the compaction). `agentName` names the bot in the
+ * refusal toast.
+ */
+export interface ChatCommands {
+  onImport?: () => void;
+  personalOwner?: boolean;
+  botChat?: boolean;
+  agentName?: string;
+}
+
+/** A turn of this bot runs here: someone sees it typing (07.27 D-32, `/compact` is disabled meanwhile). */
+export function botTurnRunning(typers: readonly Typer[], agentId: string): boolean {
+  return typers.some((t) => t.kind === "agent" && t.id === agentId);
+}
+
+/** The composer note while `/compact` runs (UI-SPEC § 11.4): the composer stays usable. */
+export function CompactPendingNote() {
+  return (
+    <p
+      className="flex items-center gap-1.5 px-1 pb-1.5 text-muted-foreground text-xs"
+      data-testid="compact-pending"
+      role="status"
+    >
+      <Spinner className="size-3" />
+      <span>Compacting the context…</span>
+    </p>
+  );
+}
+
 export interface DirectChatBodyProps {
   conversationId: string;
   /** The header row above the messages; a function gets what only the body knows. */
@@ -125,8 +164,8 @@ export interface DirectChatBodyProps {
    * body keeps its own otherwise.
    */
   composerApiRef?: RefObject<ComposerApi | null>;
-  /** The slash commands of the owner's chats with a personal agent (07.26 D-11, D-35); absent everywhere else. */
-  commands?: { onImport: () => void };
+  /** The slash commands of private bot chats (07.26 D-11, D-35; 07.27 D-31, D-32); absent everywhere else. */
+  commands?: ChatCommands;
   canAttach: boolean;
   dropLabel: string;
   candidates?: MentionCandidate[];
@@ -213,6 +252,14 @@ export function DirectChatBody({
   const [pinsOpen, setPinsOpen] = useState(false);
   const { typers, touch, clear, stopTurn } = useTypers();
   const [pending, setPending] = useState<PendingMessage[]>([]);
+
+  // 07.27 (D-31, D-32): the `/` menu's skills (asked once, the first time a slash word is typed) and `/compact`.
+  const botChat = commands?.botChat === true;
+  const [skillsWanted, setSkillsWanted] = useState<string | null>(null);
+  const skillsQ = useConversationSkills(conversationId, {
+    enabled: botChat && skillsWanted === conversationId,
+  });
+  const compacting = useCompactCommand(conversationId, commands?.agentName ?? "this agent");
   const markReadRef = useRef(markRead);
   markReadRef.current = markRead;
   const markReadNow = useCallback(
@@ -271,6 +318,7 @@ export function DirectChatBody({
     if (frame.type !== EventTypes.messageCreated) return;
     const { message } = frame.data as MessageCreatedEvent;
     applyMessage(qc, message);
+    if (message.systemEvent === "context_compacted") compacting.onDivider(message.conversationId);
     if (message.authorKind !== "system") clear(message.authorKind, message.authorId);
     if (message.authorKind === "agent" && agentId && message.authorId === agentId) {
       // A bot reply is one more turn today (the usage chip), and may come after the bot saved a note.
@@ -433,6 +481,21 @@ export function DirectChatBody({
     typers,
   };
   const gutter = GUTTER[variant];
+  const composerCommands: ComposerCommands | undefined = commands
+    ? {
+        ...(commands.onImport ? { onImport: commands.onImport } : {}),
+        personalOwner: commands.personalOwner ?? true,
+        ...(botChat
+          ? {
+              botChat: true,
+              turnRunning: !!agentId && botTurnRunning(typers, agentId),
+              skills: toSlashSkills(skillsQ.data),
+              onMenuOpen: () => setSkillsWanted(conversationId),
+              onCompact: compacting.compact,
+            }
+          : {}),
+      }
+    : undefined;
 
   return (
     <MentionContext.Provider value={mentionCtx}>
@@ -522,6 +585,7 @@ export function DirectChatBody({
               ) : (
                 <>
                   {composerNote}
+                  {compacting.pending ? <CompactPendingNote /> : null}
                   <Composer
                     placeholder={placeholder}
                     candidates={candidates ?? []}
@@ -530,7 +594,7 @@ export function DirectChatBody({
                     attachments={canAttach}
                     apiRef={composerApi}
                     onSend={(body, _ids, files) => send(body, files)}
-                    {...(commands ? { commands } : {})}
+                    {...(composerCommands ? { commands: composerCommands } : {})}
                     autoFocus={autoFocus}
                     footer={
                       <p className="mt-1.5 hidden px-1 text-[11px] text-muted-foreground md:block">
@@ -664,8 +728,9 @@ export interface ChatOnboarding {
  *
  * 07.26 (D-01, D-11, D-35, D-60; UI-SPEC § 1.1–1.3, § 3): with `onboarding`, the interview's offer or running strip goes
  * in the composer's note slot (after the archived note when both apply), never in the intro; only for a personal agent
- * that is on, in a DM the system has not archived. `commands` says whether the composer offers the slash menu (the same
- * agents: a personal agent's chats are only ever its owner's).
+ * that is on, in a DM the system has not archived. `commands` says whether the composer offers `/profile` and `/import`
+ * (the same agents: a personal agent's chats are only ever its owner's); `botChat` whether it offers `/compact` and the
+ * conversation's skills (07.27).
  */
 export function privateBotChatParts({
   bot,
@@ -688,6 +753,7 @@ export function privateBotChatParts({
   composerNote: ReactNode;
   canAttach: boolean;
   commands: boolean;
+  botChat: boolean;
 } {
   const off = bot.status === "disabled";
   const inSection = !!chat;
@@ -746,6 +812,9 @@ export function privateBotChatParts({
     // path as a person DM (CHAT-12, P-10).
     canAttach: !off && !archived,
     commands: ownAgent,
+    // 07.27 (D-32): `/compact` and the skills in every live bot chat (the owner's agents, team bot DMs); the server
+    // decides who may compact (`compact_not_allowed`) and which skills it lists.
+    botChat: !off && !archived,
   };
 }
 
@@ -817,7 +886,16 @@ export function PrivateBotChatView({
       inactiveLine={parts.inactiveLine}
       composerNote={parts.composerNote}
       composerApiRef={composerApi}
-      {...(parts.commands ? { commands: { onImport: () => router.push(importPath(bot.id)) } } : {})}
+      {...(parts.commands || parts.botChat
+        ? {
+            commands: {
+              personalOwner: parts.commands,
+              botChat: parts.botChat,
+              agentName: bot.name,
+              ...(parts.commands ? { onImport: () => router.push(importPath(bot.id)) } : {}),
+            },
+          }
+        : {})}
       canAttach={parts.canAttach}
       dropLabel={`your conversation with ${bot.name}`}
       pinsName={inSection ? (chat?.title ?? bot.name) : bot.name}
