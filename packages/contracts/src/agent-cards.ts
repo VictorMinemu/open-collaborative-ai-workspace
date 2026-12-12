@@ -12,6 +12,7 @@ import { BrowserEndReason, BrowserHost, BrowserSignInStatus } from "./browser";
 import { Id, IsoDateTime, PrincipalKind } from "./common";
 import { ProfileSectionKey, ProfileSections } from "./memory";
 import { QuestionView } from "./questions";
+import { SkillDraftCardView } from "./skill-store";
 import { WorkZoneStartBlock } from "./work-zone-proposals";
 
 // The route primitives live in a leaf module (Phase 07.5: `tool-approvals.ts` needs `AgentCardRoute` and
@@ -416,6 +417,11 @@ export const AgentCard = z.object({
    * registry), never by an agent; absent on every other card.
    */
   connectorSetup: AgentCardConnectorSetup.nullable().optional(),
+  /**
+   * Phase 07.27 (D-11): the `skill_draft` card's view, composed per viewer by the API (the 07.26 card view registry)
+   * for the person the draft was made for, never by an agent; null for every other reader, absent on every other card.
+   */
+  skillDraft: SkillDraftCardView.nullable().optional(),
   /**
    * Phase 07.6 (R1, P-12): the pill's word instead of the generic status label, and up to three notices. Honoured by the
    * API only for platform-owned cards (set through `updatePlatformCard`); absent on older cards, which render as before.

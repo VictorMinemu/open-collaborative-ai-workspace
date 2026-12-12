@@ -32,6 +32,7 @@ import {
   REMINDER_CREATE_FLAGS,
   REMINDER_LIST_FLAGS,
   SANDBOX_TOOL_NAMES,
+  SKILL_DRAFT_FLAGS,
   SKILL_LIMITS,
   SKILL_READ_FLAGS,
   TASK_TOOL_FLAGS,
@@ -1499,12 +1500,15 @@ export async function turnPolicy(
   // withheld `turn_full`; a platform tool is never evicted. `ocw_profile_propose` only on a personal agent's turn for its
   // owner (the profile is always the owner's); `ocw_skill_read` and `ocw_connector_find` on every bot's turn. Never on
   // the HR agent's locked turn. A tainted turn keeps them: the routes decide (profile and find are allowed after outside
-  // content; the person decides every word of a profile card).
+  // content; the person decides every word of a profile card). Phase 07.27 (D-11, D-12): `ocw_skill_draft` joins them
+  // on every bot's turn in its own reserved slot, under the same eviction rule; a tainted turn keeps it (the route
+  // allows the draft and flags it, and only the asker saves it after reading every line).
   if (!hrLocked) {
-    const bootstrap: Array<readonly [string, typeof SKILL_READ_FLAGS]> = [
+    const bootstrap: Array<readonly [string, TurnToolFlags]> = [
       ...(computed.personalOwner ? [[BUILTIN_TOOLS.profilePropose, PROFILE_PROPOSE_FLAGS] as const] : []),
       [BUILTIN_TOOLS.skillRead, SKILL_READ_FLAGS] as const,
       [BUILTIN_TOOLS.connectorFind, CONNECTOR_FIND_FLAGS] as const,
+      [BUILTIN_TOOLS.skillDraft, SKILL_DRAFT_FLAGS] as const,
     ];
     for (const [name, flags] of bootstrap) {
       if (computed.toolFlags[name]) continue;

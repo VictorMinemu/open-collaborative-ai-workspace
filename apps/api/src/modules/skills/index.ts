@@ -31,6 +31,17 @@ export { registerBotSkillRoutes } from "./bot-routes";
 export { registerSkillDraftCardView, skillDraftCardView } from "./card-view";
 export { registerSkillDraftUserRoutes } from "./draft-routes";
 export {
+  closeSkillDraft,
+  KNOWN_OCW_TOOLS,
+  loadSkillDraft,
+  type PreparedSkillDraft,
+  prepareSkillDraft,
+  type SkillDraftPayload,
+  type SkillDraftRow,
+  skillDraftHash,
+  stageSkillDraft,
+} from "./drafts";
+export {
   listSkillVersionFiles,
   loadSkillVersionFiles,
   readSkillVersionFile,
