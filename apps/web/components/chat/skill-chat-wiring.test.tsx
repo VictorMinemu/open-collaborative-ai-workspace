@@ -35,6 +35,7 @@ import {
   slashFieldAria,
   slashKeyResult,
   slashRowKey,
+  slashStateAfter,
 } from "./composer";
 import { MessageList } from "./message-list";
 import { botTurnRunning, CompactPendingNote, privateBotChatParts } from "./private-bot-chat-view";
@@ -502,6 +503,33 @@ describe("`/` in an agent chat and a bot DM lists Commands (with /compact) and t
     expect(api.post).not.toHaveBeenCalled();
   });
 
+  it("once a skill is inserted the menu closes on that draft: Enter then sends it, typing on reopens nothing (07.27-40)", () => {
+    const ctx = composerSlashContext(TEAM_BOT);
+    const inserted = slashKeyResult({ key: "Enter", draft: "/bra", active: 0, ctx });
+    const after = slashStateAfter(inserted, "/bra");
+    expect(after).toEqual({ draft: "/brand-voice ", active: 0, dismissed: true });
+    // The inserted draft is still one slash word with a match, so only the dismissal keeps the menu shut.
+    expect(composerSlashMatches("/brand-voice ", TEAM_BOT).map((m) => m.name)).toEqual(["/brand-voice"]);
+    expect(slashKeyResult({ key: "Enter", draft: "/brand-voice ", active: 0, dismissed: true, ctx })).toEqual(
+      {
+        handled: false,
+      },
+    );
+    // Moves and Escape keep their 07.26 states; a send or compaction leaves the state alone.
+    expect(slashStateAfter({ handled: true, active: 2 }, "/")).toEqual({
+      draft: "/",
+      active: 2,
+      dismissed: false,
+    });
+    expect(slashStateAfter({ handled: true, dismiss: true }, "/b")).toEqual({
+      draft: "/b",
+      active: 0,
+      dismissed: true,
+    });
+    expect(slashStateAfter({ handled: true, compact: true }, "/compact")).toBeNull();
+    expect(slashStateAfter({ handled: false }, "/")).toBeNull();
+  });
+
   it("the field's aria-activedescendant names the active skill row as the menu ids it", () => {
     const matches = composerSlashMatches("/", TEAM_BOT);
     const html = renderToStaticMarkup(
@@ -537,6 +565,24 @@ describe("`/` in an agent chat and a bot DM lists Commands (with /compact) and t
     for (let i = 0; i < 3; i++) await qc.fetchQuery(conversationSkillsQuery(CONV));
     expect(api.get).toHaveBeenCalledTimes(1);
     expect(vi.mocked(api.get).mock.calls[0]?.[0]).toBe(`/api/v1/conversations/${CONV}/skills`);
+  });
+
+  it("an AI chat asks for its menu as it applies once Skills is on, again once the chat is shared (07.27-40)", async () => {
+    // The composer's switch is saved with the next message: the menu must not wait for that send.
+    vi.mocked(api.get).mockResolvedValue({ skills: SKILLS });
+    const qc = client();
+    await qc.fetchQuery(conversationSkillsQuery(CONV, { aiChat: { shared: false } }));
+    await qc.fetchQuery(conversationSkillsQuery(CONV, { aiChat: { shared: false } }));
+    expect(api.get).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(api.get).mock.calls[0]?.[0]).toBe(`/api/v1/conversations/${CONV}/skills?skills=on`);
+    // Shared since: a new read (ADR-0019: nothing personal once shared), never the private list from the cache.
+    await qc.fetchQuery(conversationSkillsQuery(CONV, { aiChat: { shared: true } }));
+    expect(api.get).toHaveBeenCalledTimes(2);
+    // Both stay under the skills prefix, so a skill change refreshes them.
+    expect(conversationSkillsQuery(CONV, { aiChat: { shared: true } }).queryKey.slice(0, 2)).toEqual([
+      "skills",
+      "list",
+    ]);
   });
 
   it("which chats offer the menu: every live bot chat gets /compact; only the owner's agent gets profile and import", () => {
