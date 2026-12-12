@@ -1,10 +1,10 @@
-import type { MeResponse } from "@ocw/contracts";
-import { BotMessageSquare } from "lucide-react";
+import type { MeResponse, Permission } from "@ocw/contracts";
+import { BotMessageSquare, Puzzle } from "lucide-react";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { activeItem, agentNavName, agentUnreadLabel, isActive, isVisible, NAV_ITEMS } from "./nav";
-import { NavLinkView } from "./nav-list";
+import { NavLinkView, NavList } from "./nav-list";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
@@ -12,10 +12,24 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 
+/** The organization-scope decisions `NavList` filters by (`usePermissionCheck`); a test denies grains here. */
+const perms = vi.hoisted(() => ({ denied: new Set<string>() }));
+vi.mock("@/lib/permissions", () => ({
+  usePermissionCheck: () => (p: Permission) => !perms.denied.has(p),
+}));
+// The live counts behind the badges and the dot read no server in these tests.
+vi.mock("@/lib/approval-queries", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/approval-queries")>()),
+  usePendingActionApprovalCount: () => 0,
+  usePendingApprovalCount: () => 0,
+}));
+vi.mock("@/lib/agent-queries", () => ({ useAgentUnreadChats: () => 0 }));
+vi.mock("@/lib/inbox-queries", () => ({ useAgentNeedsYou: () => 0 }));
+
 /** The primary navigation (07.22 D-13): Teams is one tap away for every member, directly after Chat. */
 describe("NAV_ITEMS", () => {
-  it("keeps Chat first, then Agent (07.23 D-01), then Teams for every member", () => {
-    expect(NAV_ITEMS.map((i) => i.id).slice(0, 3)).toEqual(["chat", "agent", "teams"]);
+  it("keeps Chat first, then Agent (07.23 D-01), Skills (07.27 U-1), then Teams for every member", () => {
+    expect(NAV_ITEMS.map((i) => i.id).slice(0, 4)).toEqual(["chat", "agent", "skills", "teams"]);
     const teams = NAV_ITEMS.find((i) => i.id === "teams");
     expect(teams).toMatchObject({ id: "teams", label: "Teams", href: "/teams" });
     expect(teams?.permission).toBeUndefined();
@@ -162,5 +176,47 @@ describe("the Agent entry › waiting for you", () => {
     );
     expect(out).not.toContain("needs-you");
     expect(out).toContain('aria-label="Memory, 2 proposals to review"');
+  });
+});
+
+/** 07.27 (D-10, D-15, D-19; UI-SPEC R1, U-1): Skills right after Agent, hidden when the Skills module is off. */
+describe("the Skills entry", () => {
+  const me = { personalAgents: undefined } as MeResponse;
+  const rendered = () => renderToStaticMarkup(createElement(NavList, { me }));
+
+  it("Skills sits right after Agent and hides when the module is off", () => {
+    const ids = NAV_ITEMS.map((i) => i.id);
+    expect(ids[ids.indexOf("agent") + 1]).toBe("skills");
+    const skills = NAV_ITEMS.find((i) => i.id === "skills");
+    expect(skills).toMatchObject({ id: "skills", label: "Skills", href: "/skills", permission: "skill.use" });
+    expect(skills?.icon).toBe(Puzzle);
+    // No badge and no dot: offers arrive as notices (UI-SPEC B2).
+    expect(skills?.badge).toBeUndefined();
+    expect(skills?.dot).toBeUndefined();
+    expect(skills?.secondary).toBeUndefined();
+
+    perms.denied.clear();
+    const on = rendered();
+    expect(on).toContain('data-testid="nav-skills"');
+    expect(on).toContain('href="/skills"');
+
+    // A module deny removes the entry grain at organization scope, so `can("skill.use")` answers false.
+    perms.denied.add("skill.use");
+    try {
+      const off = rendered();
+      expect(off).not.toContain('data-testid="nav-skills"');
+      expect(off).toContain('data-testid="nav-chat"');
+    } finally {
+      perms.denied.clear();
+    }
+  });
+
+  it("is active under /skills/* only", () => {
+    const skills = NAV_ITEMS.find((i) => i.id === "skills");
+    if (!skills) throw new Error("skills entry missing");
+    expect(isActive(skills, "/skills")).toBe(true);
+    expect(isActive(skills, "/skills/abc")).toBe(true);
+    expect(isActive(skills, "/skillset")).toBe(false);
+    expect(activeItem("/skills/abc")?.id).toBe("skills");
   });
 });
