@@ -9,13 +9,13 @@ import {
   SKILL_REFUSAL_CODES,
   SKILL_SCOPES,
   SKILL_SENTENCES,
-  STORE_SKILL_LIMITS,
   SkillChannel,
   SkillFileName,
   SkillName,
   SkillPath,
   SkillRefusalCode,
   SkillScope,
+  STORE_SKILL_LIMITS,
   StoreSkillName,
   SYSTEM_SKILLS,
 } from "./skills";
@@ -293,7 +293,8 @@ describe("store skills (07.27)", () => {
   };
   const draftOk = (patch: Record<string, unknown>) =>
     AgentChannelSkillDraft.safeParse({ ...DRAFT, ...patch }).success;
-  const files = (n: number) => Array.from({ length: n }, (_, i) => ({ path: `references/f${i}.md`, text: "x" }));
+  const files = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({ path: `references/f${i}.md`, text: "x" }));
 
   it("AgentChannelSkillDraft refuses 21 extra files, a file over 64 KiB and a changelog of 2 characters", () => {
     expect(AgentChannelSkillDraft.parse(DRAFT)).toEqual(DRAFT);
@@ -351,7 +352,9 @@ describe("store skills (07.27)", () => {
       sentence: SKILL_SENTENCES.skill_draft_turn_limit,
     };
     expect(AgentChannelSkillDraftResponse.parse(refusal)).toEqual(refusal);
-    expect(AgentChannelSkillDraftResponse.safeParse({ ...refusal, code: "skill_blocked" }).success).toBe(false);
+    expect(AgentChannelSkillDraftResponse.safeParse({ ...refusal, code: "skill_blocked" }).success).toBe(
+      false,
+    );
   });
 
   it("every SKILL_REFUSAL_CODES entry has one fixed sentence without a placeholder", () => {
@@ -377,7 +380,8 @@ describe("store skills (07.27)", () => {
     expect(SKILL_SENTENCES).toEqual({
       skill_not_found: "There is no skill or file with that name. Use the names listed in available_skills.",
       skill_turn_limit: "You read 10 skill files in this turn. Use what you already read.",
-      skill_audience_too_wide: "Someone in this conversation can't read that skill, so it can't be used here.",
+      skill_audience_too_wide:
+        "Someone in this conversation can't read that skill, so it can't be used here.",
       skill_invalid:
         "That skill draft is not valid. Keep the name, description and files within the limits and try again.",
       skill_name_reserved: "That name belongs to a built-in skill. Choose another name.",
