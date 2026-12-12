@@ -445,6 +445,11 @@ describe("ChangesBar and Save version", () => {
     expect(onOpenFinding).toHaveBeenLastCalledWith("scripts/send.sh", 12);
     press("save-version-finding", 1);
     expect(onOpenFinding).toHaveBeenLastCalledWith("scripts/tool", null);
+    // Each line is its own 44 px target below 1024; no hit area spills over the line before it.
+    for (const props of h.controls.get("save-version-finding") ?? []) {
+      expect(String(props.className)).toContain("max-lg:min-h-11");
+      expect(String(props.className)).not.toContain("after:");
+    }
     expect(html).not.toContain(FIXTURE_SECRET);
     expect(JSON.stringify(findings)).not.toContain(FIXTURE_SECRET);
     // The line words.
