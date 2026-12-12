@@ -682,8 +682,11 @@ export const SkillReviewStatus = z.enum(SKILL_REVIEW_STATUSES);
 export type SkillReviewStatus = z.infer<typeof SkillReviewStatus>;
 
 /**
- * `GET /skill-reviews/:id` (D-27): the header, and `details` (scan, allowed tools, changes, files) for people who may
- * decide. File bodies come through the files route; findings never carry the matched text.
+ * `GET /skill-reviews/:id` (D-27): the header, and, while the review is pending, `details` (scan, allowed tools,
+ * changes, files) for the people the approval engine shows it to (its deciders and its requester). [07.27-32] Every
+ * file is listed scripts first (under `scripts/` or a script extension), then `SKILL.md`, then the rest alphabetically;
+ * a text file carries its whole `text` (a reviewer may not read a personal skill through the files route), a binary
+ * its size only. Findings never carry the matched text. A decided, withdrawn or expired review has no `details`.
  */
 export const SkillReviewView = z.strictObject({
   id: Id,
@@ -716,7 +719,21 @@ export const SkillReviewView = z.strictObject({
         removed: Count,
       }),
       files: z
-        .array(z.strictObject({ path: SkillPath, kind: SkillFileKind, bytes: Count, findings: Count }))
+        .array(
+          z
+            .strictObject({
+              path: SkillPath,
+              kind: SkillFileKind,
+              bytes: Count,
+              findings: Count,
+              script: z.boolean().optional(),
+              text: textWithin(STORE_SKILL_LIMITS.textBytes).optional(),
+            })
+            .refine((f) => f.kind === "text" || f.text === undefined, {
+              message: "binary files carry no text",
+              path: ["text"],
+            }),
+        )
         .max(STORE_SKILL_LIMITS.files),
     })
     .optional(),
@@ -732,11 +749,22 @@ export const SkillReviewView = z.strictObject({
 });
 export type SkillReviewView = z.infer<typeof SkillReviewView>;
 
-/** `POST /skill-reviews/:id/decision`: bound to the reviewed manifest (a moved version is `skill_review_stale`). */
+/**
+ * [07.27-32] A rejection's reason (D-27): 3–280 characters once trimmed (the approval engine's decision note holds at
+ * most 280), stored on the review and shown to its author only. The server decides the bounds and answers its own codes
+ * (`skill_reason_required` below, `skill_invalid` above); the review sheet keeps people to the same 280.
+ */
+export const SKILL_REVIEW_REASON_LIMITS = { min: 3, max: 280 } as const;
+
+/**
+ * `POST /skill-reviews/:id/decision`: bound to the reviewed manifest (a moved version is `skill_review_stale`). A
+ * rejection needs a `reason` (`SKILL_REVIEW_REASON_LIMITS`, checked by the server so it answers its own codes; the
+ * schema only caps the transport); approving a version with scripts needs `readScripts: true` (`skill_scripts_unread`).
+ */
 export const ReviewDecisionRequest = z.strictObject({
   outcome: z.enum(["approve", "reject"]),
   readScripts: z.boolean().optional(),
-  reason: z.string().min(3).max(280).optional(),
+  reason: z.string().max(2000).optional(),
   manifestSha: Sha256Hex,
 });
 export type ReviewDecisionRequest = z.infer<typeof ReviewDecisionRequest>;

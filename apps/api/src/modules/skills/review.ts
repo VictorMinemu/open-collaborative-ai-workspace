@@ -3,17 +3,22 @@ import {
   composeNoticeTitle,
   EventTypes,
   type NoticeTitleNames,
+  parseSkillFrontmatter,
   prepareSkillVersion,
   SKILL_HTTP_REFUSAL_CODES,
+  SKILL_REVIEW_REASON_LIMITS,
   type SkillFinding,
   type SkillPublishTarget,
   type SkillReviewStatus,
   type SkillReviewView,
+  type SkillScanFile,
   type SkillVersionInputFile,
   STORE_SKILL_LIMITS,
+  scanSkillVersion,
+  tokenizeAllowedTools,
 } from "@ocw/contracts";
 import { approvalRequests, orgMembers, type Tx, tenantOf, withSavepoint } from "@ocw/db";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lte, or, sql } from "drizzle-orm";
 import { badRequest, conflict, forbidden, HttpError, notFound } from "../../lib/errors";
 import { createNoticeWriter } from "../../lib/notices";
 import type { ApplyResult, ApprovalRow } from "../approval";
@@ -40,6 +45,11 @@ import type { SkillsCtx } from "./index";
  * requester for a fixed read of the review and its skill row (and `apply`'s scope or pointer update), only inside the
  * kind's hooks or after the approval engine's visibility rule passed, and restores it after. Files are never read
  * through it: deciders read them only through `app.skill_review_files` after `canDecide` (07.27-32).
+ *
+ * 07.27-32 (D-27, D-28, D-35, D-36, D-58; UI-SPEC § 6.3–§ 6.5): the rest of a review's life. A rejection needs a reason
+ * the author reads (never an audit row); the author withdraws; `skill_review.expire` ends a review after 14 days; the
+ * details a reviewer reads before deciding (every file as source, scripts first, findings by line, allowed tools, the
+ * changes against stable); approving a version with scripts needs "I read the scripts".
  *
  * Audit rows, notices and realtime frames carry ids only (D-35, D-36); the notice titles carry the skill's display title
  * and version label, which its readers see anyway.
@@ -765,17 +775,20 @@ export async function decideReview(
     reason?: string | undefined;
   },
 ): Promise<SkillReviewView> {
-  const { request, review } = await visibleReview(ctx, tx, input.deciderUserId, input.reviewId);
+  const { request, review, mayDecide } = await visibleReview(ctx, tx, input.deciderUserId, input.reviewId);
   refuseUnlessPending(review, request);
   if (input.manifestSha !== review.manifestSha256) {
     throw conflict("This version changed since you opened it; reload it", "skill_review_stale");
   }
-  if (input.outcome === "approve" && input.readScripts === true) {
-    await withSkillRequester(tx, review.requestedBy, () =>
-      tx.execute(sql`
-        update app.skill_reviews set read_scripts = true
-         where id = ${review.id}::uuid and status = 'pending'`),
-    );
+  // The decision's own rules, for someone who may decide (anyone else gets the engine's refusal below). A rejection
+  // carries the reason the author reads (D-27): it is the decision's note, which the private kind audits as a length.
+  let note: string | undefined;
+  if (mayDecide && input.outcome === "reject") note = rejectionReason(input.reason);
+  // 07.27-32 (U-16): a version with scripts is approved only by someone who says she read them.
+  if (mayDecide && input.outcome === "approve" && input.readScripts !== true) {
+    if (await reviewHasScripts(tx, review.id)) {
+      throw badRequest("Read the scripts, then tick the box", "skill_scripts_unread");
+    }
   }
   let decided: Awaited<ReturnType<SkillsCtx["approvals"]["decide"]>>;
   try {
@@ -784,7 +797,7 @@ export async function decideReview(
       deciderUserId: input.deciderUserId,
       outcome: input.outcome === "approve" ? "approved" : "denied",
       actionHash: request.actionHash,
-      ...(input.outcome === "reject" && input.reason ? { note: input.reason } : {}),
+      ...(note === undefined ? {} : { note }),
     });
   } catch (err) {
     if (err instanceof HttpError) {
@@ -803,7 +816,142 @@ export async function decideReview(
         : "skill_review_stale";
     throw conflict("The review couldn't be applied", code);
   }
+  if (input.outcome === "approve" && input.readScripts === true) {
+    // After the engine locked the request and applied it (its row first, then the review: one lock order everywhere).
+    await withSkillRequester(tx, review.requestedBy, () =>
+      tx.execute(sql`
+        update app.skill_reviews set read_scripts = true
+         where id = ${review.id}::uuid and status = 'approved'`),
+    );
+  }
   return reviewHeader(tx, ctx, input.deciderUserId, input.reviewId);
+}
+
+/** A rejection's reason, trimmed: 3–280 characters (`skill_reason_required` below, `skill_invalid` above). */
+function rejectionReason(raw: string | undefined): string {
+  const reason = (raw ?? "").trim();
+  const chars = Array.from(reason).length;
+  if (chars < SKILL_REVIEW_REASON_LIMITS.min) {
+    throw badRequest("Say why, so the author can fix it", "skill_reason_required");
+  }
+  if (chars > SKILL_REVIEW_REASON_LIMITS.max) {
+    throw skillInvalid(`A reason has at most ${SKILL_REVIEW_REASON_LIMITS.max} characters`);
+  }
+  return reason;
+}
+
+// ---------------------------------------------------------------- withdraw (07.27-32)
+
+/** Locks the review's approval request (the engine's row first, as every decision takes it). */
+async function lockRequest(tx: Tx, requestId: string): Promise<void> {
+  await tx.execute(sql`select id from app.approval_requests where id = ${requestId}::uuid for update`);
+}
+
+/**
+ * `POST /skill-reviews/:id/withdraw` (D-27): the author takes back her pending request. Only she may (anyone who may
+ * not see the review: 404 `skill_not_found`; a decider: 403 `skill_not_maintainer`), only while it is pending (409
+ * `skill_review_decided`, or `skill_review_expired`). The review becomes `withdrawn`, its approval request closes
+ * through the kind's `gone` (`skill_review_withdrawn`, `approval.closed`), so nobody can decide it after; audited
+ * `skill.reviewed { outcome: "withdrawn" }` (ids only), framed to her and the deciders. Answers the review's header.
+ */
+export async function withdrawReview(
+  tx: Tx,
+  ctx: SkillsCtx,
+  input: { actorUserId: string; reviewId: string },
+): Promise<SkillReviewView> {
+  const { request, review } = await visibleReview(ctx, tx, input.actorUserId, input.reviewId);
+  if (review.requestedBy !== input.actorUserId) {
+    throw forbidden("Only the person who asked for this review can withdraw it", "skill_not_maintainer");
+  }
+  refuseUnlessPending(review, request);
+  // Lock order: the request, then every `user:` stream this withdrawal appends to (ascending), then the review.
+  await lockRequest(tx, request.id);
+  const target = await targetOfReview(tx, review);
+  const deciders = target ? await reviewDeciders(tx, ctx.perms, target) : [];
+  await lockUserStreams(ctx, tx, [review.requestedBy, ...deciders]);
+  const marked = await withSkillRequester(tx, review.requestedBy, () =>
+    tx.execute(sql`
+      update app.skill_reviews set status = 'withdrawn', decided_at = now()
+       where id = ${review.id}::uuid and status = 'pending'
+       returning id`),
+  );
+  if (marked.rows.length === 0) throw conflict("This review was already decided", "skill_review_decided");
+  await ctx.approvals.closeGone(tx, { ids: [request.id] });
+  await ctx.core.audit.record(tx, {
+    action: "skill.reviewed",
+    resourceType: SKILL_REVIEW_RESOURCE,
+    resourceId: review.id,
+    metadata: { skillId: review.skillId, reviewId: review.id, outcome: "withdrawn" },
+  });
+  await frames(ctx, tx, [review.requestedBy, ...deciders], review);
+  return reviewHeader(tx, ctx, input.actorUserId, input.reviewId);
+}
+
+// ---------------------------------------------------------------- the 14-day expiry (07.27-32)
+
+/**
+ * The follow-up of `app.expire_skill_reviews` (the `skill_review.expire` job, in a user-less tenant transaction): the
+ * reviews `expiredReviewIds` it just ended, and any expired review whose request a failed earlier run left open (a
+ * pending `skill.publish` request past its own expiry), get their request closed through the kind's `gone`
+ * (`skill_review_expired`, `approval.closed`); then, for each request this call closed, `skill.reviewed { outcome:
+ * "expired" }` (system actor, ids only), the author's `skill.review_decided` ("Your review request for … expired") and
+ * the frames. A request already closed is left as it is, so a repeated run tells nobody twice. Answers how many closed.
+ */
+export async function closeExpiredReviews(
+  ctx: SkillsCtx,
+  tx: Tx,
+  expiredReviewIds: readonly string[],
+): Promise<number> {
+  const due = [
+    eq(approvalRequests.status, "pending"),
+    eq(approvalRequests.kind, SKILL_PUBLISH_KIND),
+    eq(approvalRequests.resourceType, SKILL_REVIEW_RESOURCE),
+  ];
+  const whose =
+    expiredReviewIds.length > 0
+      ? or(
+          inArray(approvalRequests.resourceId, [...expiredReviewIds]),
+          lte(approvalRequests.expiresAt, sql`now()`),
+        )
+      : lte(approvalRequests.expiresAt, sql`now()`);
+  // Lock order: the requests (ascending), then the streams, then the reviews.
+  const requests = await tx
+    .select()
+    .from(approvalRequests)
+    .where(and(...due, whose))
+    .orderBy(asc(approvalRequests.id))
+    .limit(500)
+    .for("update");
+  const ended: { request: ApprovalRow; review: SkillReviewRow; target: ReviewTarget | null }[] = [];
+  for (const request of requests) {
+    const review = await reviewOfRequest(tx, request);
+    if (review?.status !== "expired" || review.approvalRequestId !== request.id) continue;
+    ended.push({ request, review, target: await targetOfReview(tx, review) });
+  }
+  if (ended.length === 0) return 0;
+  const deciders = new Map<string, string[]>();
+  for (const e of ended) {
+    deciders.set(e.review.id, e.target ? await reviewDeciders(tx, ctx.perms, e.target) : []);
+  }
+  await lockUserStreams(ctx, tx, [
+    ...ended.map((e) => e.review.requestedBy),
+    ...[...deciders.values()].flat(),
+  ]);
+  let closed = 0;
+  for (const { request, review } of ended) {
+    if ((await ctx.approvals.closeGone(tx, { ids: [request.id] })).length === 0) continue;
+    closed += 1;
+    await ctx.core.audit.record(tx, {
+      action: "skill.reviewed",
+      resourceType: SKILL_REVIEW_RESOURCE,
+      resourceId: review.id,
+      metadata: { skillId: review.skillId, reviewId: review.id, outcome: "expired" },
+    });
+    const facts = await reviewFacts(tx, review);
+    await tellAuthor(ctx, tx, review, facts?.skill.title ?? "", { reviewOutcome: "expired" });
+    await frames(ctx, tx, [review.requestedBy, ...(deciders.get(review.id) ?? [])], review);
+  }
+  return closed;
 }
 
 // ---------------------------------------------------------------- the kind's apply and settled
@@ -1023,8 +1171,8 @@ export async function reviewHeadline(
 }
 
 /**
- * `GET /skill-reviews/:id` (R10): the review's header for its requester and the people the approval engine shows it to
- * (anyone else: 404 `skill_not_found`). The details (scan, files, changes) are 07.27-32's.
+ * The review's header (R10) for its requester and the people the approval engine shows it to (anyone else: 404
+ * `skill_not_found`): what, where, who asked, when it expires, its decision once decided. No files.
  */
 export async function reviewHeader(
   tx: Tx,
@@ -1033,6 +1181,15 @@ export async function reviewHeader(
   reviewId: string,
 ): Promise<SkillReviewView> {
   const { review, mayDecide } = await visibleReview(ctx, tx, viewerUserId, reviewId);
+  return headerOf(tx, ctx, review, mayDecide);
+}
+
+async function headerOf(
+  tx: Tx,
+  ctx: SkillsCtx,
+  review: SkillReviewRow,
+  mayDecide: boolean,
+): Promise<SkillReviewView> {
   const facts = await reviewFacts(tx, review);
   if (!facts) throw skillNotFound();
   const decided = (review.status === "approved" || review.status === "rejected") && review.decidedBy !== null;
@@ -1070,5 +1227,155 @@ export async function reviewHeader(
           },
         }
       : {}),
+  };
+}
+
+// ---------------------------------------------------------------- the details (07.27-32)
+
+/** Extensions read as scripts wherever they live (UI-SPEC § 6.3: "under `scripts/` or script extensions"). */
+const SCRIPT_EXTENSION =
+  /\.(?:sh|bash|zsh|fish|ksh|py|pyw|js|mjs|cjs|ts|mts|cts|rb|pl|pm|php|ps1|psm1|bat|cmd|lua|r|swift|go|rs|java|kt|scala|groovy|tcl|awk)$/i;
+
+/** A file under `scripts/` or with a script extension (the review sheet's `isScriptPath`, the same rule). */
+export function isReviewScriptPath(path: string): boolean {
+  return path.startsWith("scripts/") || SCRIPT_EXTENSION.test(path);
+}
+
+/** Files under `scripts/`, then other scripts, then `SKILL.md`, then the rest; alphabetical within each group. */
+function reviewFileRank(path: string): number {
+  if (path.startsWith("scripts/")) return 0;
+  if (SCRIPT_EXTENSION.test(path)) return 1;
+  return path === "SKILL.md" ? 2 : 3;
+}
+
+/** How many leading bytes of a binary the scan reads (`isExecutableMagic` needs at most 4). */
+const MAGIC_BYTES = 16;
+
+/** One file of a pending review's version, as `app.skill_review_files` answers it. */
+interface ReviewFileRow {
+  path: string;
+  kind: "text" | "binary";
+  text: string | null;
+  object_key: string | null;
+  bytes: number;
+  sha256: string;
+}
+
+/**
+ * The reviewed version's files, only through `app.skill_review_files` (SECURITY DEFINER: pending reviews of this
+ * organization only), never through the requester's lens (§ 0 rec. 13). Call it only after the approval engine showed
+ * the request to the viewer.
+ */
+async function reviewFiles(tx: Tx, reviewId: string): Promise<ReviewFileRow[]> {
+  const res = await tx.execute(sql`
+    select path, kind, "text", object_key, bytes, sha256 from app.skill_review_files(${reviewId}::uuid)`);
+  return (res.rows as unknown as ReviewFileRow[]).map((r) => ({ ...r, bytes: Number(r.bytes) }));
+}
+
+/** Whether the pending review's version holds a script (its paths only). */
+async function reviewHasScripts(tx: Tx, reviewId: string): Promise<boolean> {
+  const res = await tx.execute(sql`select path from app.skill_review_files(${reviewId}::uuid)`);
+  return (res.rows as { path: string }[]).some((r) => isReviewScriptPath(r.path));
+}
+
+/**
+ * What the scanner reads of each file: the text, or a binary's first bytes from object storage (the only rule on a
+ * binary is its executable magic). Without object storage a binary is scanned as empty: every stored version was
+ * scanned whole when it was made, and again when its review was requested.
+ */
+async function scanInput(ctx: SkillsCtx, files: readonly ReviewFileRow[]): Promise<SkillScanFile[]> {
+  const out: SkillScanFile[] = [];
+  for (const f of files) {
+    if (f.kind === "text") {
+      out.push({ path: f.path, kind: "text", text: f.text ?? "" });
+      continue;
+    }
+    const head =
+      ctx.storage && f.object_key && f.bytes > 0
+        ? await ctx.storage.rangeGet(f.object_key, Math.min(MAGIC_BYTES, f.bytes))
+        : new Uint8Array();
+    out.push({ path: f.path, kind: "binary", bytes: head });
+  }
+  return out;
+}
+
+/** The changes against the skill's stable version (a promote), or everything new (a publish, or no stable yet). */
+async function reviewChanges(
+  tx: Tx,
+  review: SkillReviewRow,
+  stableVersionId: string | null,
+  files: readonly ReviewFileRow[],
+): Promise<NonNullable<SkillReviewView["details"]>["changes"]> {
+  const fresh = { base: null, added: files.length, changed: 0, removed: 0 };
+  if (review.kind !== "promote" || !stableVersionId || stableVersionId === review.versionId) return fresh;
+  // A promoted skill is a team, company or project skill: its stable version is not private (RLS reads it as the
+  // viewer); only paths and hashes are read.
+  const base = await readVersion(tx, { id: stableVersionId });
+  if (!base) return fresh;
+  const res = await tx.execute(sql`
+    select path, sha256 from app.skill_files where version_id = ${stableVersionId}::uuid`);
+  const before = new Map((res.rows as { path: string; sha256: string }[]).map((r) => [r.path, r.sha256]));
+  let added = 0;
+  let changed = 0;
+  for (const f of files) {
+    const was = before.get(f.path);
+    if (was === undefined) added += 1;
+    else if (was !== f.sha256) changed += 1;
+  }
+  const now = new Set(files.map((f) => f.path));
+  const removed = [...before.keys()].filter((p) => !now.has(p)).length;
+  return { base: { seq: base.seq, version: base.semver }, added, changed, removed };
+}
+
+/**
+ * `GET /skill-reviews/:id` (R10; D-27, D-28, U-16): the header and, while the review is pending, the details its
+ * requester and the people who may decide it read: every file as source (scripts first, then `SKILL.md`, then the rest
+ * alphabetically; text whole, binaries by size), the scan's findings by file and line (codes only, never the matched
+ * text: the version is scanned again here), `allowed-tools`, whether it has scripts, and the changes against the
+ * scope's stable version. Files come only from `app.skill_review_files`, after the approval engine's visibility rule
+ * (anyone else: 404 `skill_not_found`). A decided, withdrawn or expired review answers its header (and decision) only.
+ */
+export async function skillReviewDetail(
+  tx: Tx,
+  ctx: SkillsCtx,
+  viewerUserId: string,
+  reviewId: string,
+): Promise<SkillReviewView> {
+  const { review, mayDecide } = await visibleReview(ctx, tx, viewerUserId, reviewId);
+  const header = await headerOf(tx, ctx, review, mayDecide);
+  if (review.status !== "pending") return header;
+  const files = await reviewFiles(tx, review.id);
+  if (files.length === 0) return header;
+
+  const root = files.find((f) => f.path === "SKILL.md" && f.kind === "text");
+  const parsed = root?.text ? parseSkillFrontmatter(root.text) : null;
+  const allowedTools = parsed?.ok ? tokenizeAllowedTools(parsed.frontmatter.allowedTools) : [];
+  const findings = scanSkillVersion(await scanInput(ctx, files), {
+    knownOcwTools: KNOWN_OCW_TOOLS,
+    allowedTools,
+  });
+  const perFile = new Map<string, number>();
+  for (const f of findings) perFile.set(f.path, (perFile.get(f.path) ?? 0) + 1);
+  const ordered = [...files].sort(
+    (a, b) =>
+      reviewFileRank(a.path) - reviewFileRank(b.path) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
+  );
+  const skill = await withSkillRequester(tx, review.requestedBy, () => readSkill(tx, review.skillId));
+  return {
+    ...header,
+    details: {
+      findings: findings.slice(0, 500),
+      allowedTools: allowedTools.filter((tool) => tool.length <= 200).slice(0, 100),
+      hasScripts: files.some((f) => isReviewScriptPath(f.path)),
+      changes: await reviewChanges(tx, review, skill?.stableVersionId ?? null, files),
+      files: ordered.map((f) => ({
+        path: f.path,
+        kind: f.kind,
+        bytes: f.bytes,
+        findings: perFile.get(f.path) ?? 0,
+        script: isReviewScriptPath(f.path),
+        ...(f.kind === "text" ? { text: f.text ?? "" } : {}),
+      })),
+    },
   };
 }

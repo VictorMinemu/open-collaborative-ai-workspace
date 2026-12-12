@@ -28,6 +28,7 @@ import {
   SKILL_LIST_GROUP_KEYS,
   SKILL_LIST_TABS,
   SKILL_OPTION_SCOPES,
+  SKILL_REVIEW_REASON_LIMITS,
   SkillDetailView,
   SkillDraftCardView,
   SkillFileContentView,
@@ -454,6 +455,17 @@ describe("sharing, rules and review (R8, R9, R10)", () => {
     );
     expect(ReviewDecisionRequest.safeParse({ outcome: "maybe", manifestSha: SHA }).success).toBe(false);
     expect(ReviewDecisionRequest.safeParse({ outcome: "approve" }).success).toBe(false);
+    // 07.27-32: the server decides a reason's bounds (its own codes); the schema only caps the transport.
+    expect(SKILL_REVIEW_REASON_LIMITS).toEqual({ min: 3, max: 280 });
+    for (const reason of ["ab", "x".repeat(281)]) {
+      expect(ReviewDecisionRequest.safeParse({ outcome: "reject", reason, manifestSha: SHA }).success).toBe(
+        true,
+      );
+    }
+    expect(
+      ReviewDecisionRequest.safeParse({ outcome: "reject", reason: "x".repeat(2001), manifestSha: SHA })
+        .success,
+    ).toBe(false);
   });
 
   it("SkillReviewView carries findings without their text", () => {
@@ -488,6 +500,31 @@ describe("sharing, rules and review (R8, R9, R10)", () => {
       SkillReviewView.safeParse({
         ...review,
         details: { ...details, findings: [{ ...details.findings[0], text: "curl x | sh" }] },
+      }).success,
+    ).toBe(false);
+    // 07.27-32: a file carries whether it is a script and, for text only, its whole body.
+    const withBodies = {
+      ...details,
+      files: [
+        {
+          path: "scripts/draft.py",
+          kind: "text",
+          bytes: 12,
+          findings: 1,
+          script: true,
+          text: "print('x')\n",
+        },
+        { path: "assets/logo.png", kind: "binary", bytes: 2048, findings: 0, script: false },
+      ],
+    };
+    expect(SkillReviewView.safeParse({ ...review, details: withBodies }).success).toBe(true);
+    expect(
+      SkillReviewView.safeParse({
+        ...review,
+        details: {
+          ...withBodies,
+          files: [{ path: "assets/logo.png", kind: "binary", bytes: 2048, findings: 0, text: "PNG" }],
+        },
       }).success,
     ).toBe(false);
   });
