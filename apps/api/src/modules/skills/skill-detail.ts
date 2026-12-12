@@ -62,8 +62,8 @@ const SCRIPT_EXTENSIONS = /\.(py|sh|bash|zsh|js|mjs|cjs|ts|rb|pl|ps1)$/iu;
 const iso = (value: unknown): string => new Date(value as string).toISOString();
 const clip = (text: string, max: number) => (text.length > max ? text.slice(0, max) : text);
 
-/** The readable skill (D-06), or the one 404. */
-async function readable(tx: Tx, viewerId: string, skillId: string): Promise<SkillBase> {
+/** The readable skill (D-06), or the one 404 (the page reads and the install acts start here). */
+export async function readableSkill(tx: Tx, viewerId: string, skillId: string): Promise<SkillBase> {
   if (!UUID.test(skillId)) throw notFound();
   const [base] = await readableSkills(tx, viewerId, sql`s.id = ${skillId}::uuid`);
   if (!base) throw notFound();
@@ -328,7 +328,7 @@ export async function skillDetail(
   perms: PermissionService,
   p: { viewerId: string; skillId: string; seq?: number },
 ): Promise<SkillDetailView> {
-  const base = await readable(tx, p.viewerId, p.skillId);
+  const base = await readableSkill(tx, p.viewerId, p.skillId);
   const facts = await loadViewerFacts(tx, p.viewerId);
   const maintainer = await maintains(tx, perms, p.viewerId, base);
   const versions = await versionsOf(tx, base.id);
@@ -440,7 +440,7 @@ export async function skillVersions(
   perms: PermissionService,
   p: { viewerId: string; skillId: string },
 ): Promise<SkillVersionView[]> {
-  const base = await readable(tx, p.viewerId, p.skillId);
+  const base = await readableSkill(tx, p.viewerId, p.skillId);
   const facts = await loadViewerFacts(tx, p.viewerId);
   const maintainer = await maintains(tx, perms, p.viewerId, base);
   const versions = await versionsOf(tx, base.id);
@@ -527,7 +527,7 @@ async function treeSource(
   perms: PermissionService,
   p: { viewerId: string; skillId: string; seq: string },
 ): Promise<TreeSource> {
-  const base = await readable(tx, p.viewerId, p.skillId);
+  const base = await readableSkill(tx, p.viewerId, p.skillId);
   const versions = await versionsOf(tx, base.id);
   if (p.seq === "working") {
     if (!(await maintains(tx, perms, p.viewerId, base))) throw notFound();
@@ -663,7 +663,7 @@ export async function skillDiff(
   tx: Tx,
   p: { viewerId: string; skillId: string; from: number; to: number },
 ): Promise<SkillDiffView> {
-  const base = await readable(tx, p.viewerId, p.skillId);
+  const base = await readableSkill(tx, p.viewerId, p.skillId);
   const versions = await versionsOf(tx, base.id);
   const from = versions.find((v) => v.seq === p.from);
   const to = versions.find((v) => v.seq === p.to);

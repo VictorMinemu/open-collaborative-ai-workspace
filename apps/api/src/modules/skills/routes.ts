@@ -1,21 +1,32 @@
 import {
   BuiltinSkillView,
+  EventTypes,
+  InstallSkillRequest,
+  PatchInstallRequest,
   SkillDetailView,
   SkillDiffView,
   SkillFileContentView,
   SkillFileTreeView,
   SkillListQuery,
   SkillListResponse,
+  SkillRowViewer,
   SkillVersionView,
 } from "@ocw/contracts";
+import type { Tx } from "@ocw/db";
+import { sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { markDecided } from "../../authz";
 import { type App, authOf, tenant } from "../../core";
+import { badRequest, conflict } from "../../lib/errors";
+import { effectiveSkillsForUser } from "./access";
 import { type SkillsCtx, systemSkills } from "./index";
-import { listSkills } from "./lists";
+import { installSkillFor, patchSkillInstall, uninstallSkillFor } from "./installs";
+import { listSkills, rowViewerFor, type SkillBase } from "./lists";
 import {
   builtinSkillDetail,
+  notFound,
+  readableSkill,
   skillDetail,
   skillDiff,
   skillFileContent,
@@ -28,6 +39,26 @@ const IdParams = z.object({ id: z.string().max(100) });
 const SeqParams = z.object({ id: z.string().max(100), seq: z.string().max(20) });
 const FileParams = z.object({ id: z.string().max(100), seq: z.string().max(20), "*": z.string().max(1024) });
 const SeqQuery = z.coerce.number().int().min(1).max(1_000_000_000);
+
+type OwnInstallState = { channel: string; pinned_version_id: string | null } | null;
+
+/** The viewer's own install of the skill (channel and pin), to tell whether an act changed anything. */
+async function ownInstallOf(tx: Tx, viewerId: string, skillId: string): Promise<OwnInstallState> {
+  const res = await tx.execute(sql`
+    select channel, pinned_version_id from app.skill_installs
+     where skill_id = ${skillId}::uuid and subject = 'user' and subject_id = ${viewerId}::uuid`);
+  return (res.rows[0] as OwnInstallState | undefined) ?? null;
+}
+
+/** True when a company, unit or project rule requires the skill for the viewer (D-19: "Required"). */
+async function requiredFor(tx: Tx, viewerId: string, skillId: string): Promise<boolean> {
+  const effective = await effectiveSkillsForUser(tx, { userId: viewerId });
+  return effective.some((e) => e.skillId === skillId && e.mandatory);
+}
+
+const archivedSkill = () => conflict("This skill is archived", "skill_archived");
+const requiredSkill = () => conflict("This skill is required", "skill_mandatory");
+const noCandidates = () => badRequest("Personal skills have no candidate versions", "skill_invalid");
 
 /**
  * The store's person routes [07.27-11, -27] (D-15 … D-17; outline § 3.3; UI-SPEC R3, R4): the Skills lists, a skill's
@@ -162,6 +193,102 @@ export function registerSkillStoreRoutes(app: App, ctx: SkillsCtx): void {
           },
         ),
       );
+    },
+  );
+
+  /**
+   * Install, channel or pin, Uninstall (D-04, D-17, D-19; UI-SPEC § 2.2): the skill must be readable (else the one 404);
+   * an archived one takes no install or channel change; a skill a rule requires for the viewer takes none of the three
+   * (her own row, if any, stays and returns when the rule goes); a personal skill has no candidates. The helpers write
+   * the one audit row per act; the route adds one `skill.updated { skillId }` frame on the viewer's own stream, only
+   * when something changed, and answers her new state on the row.
+   */
+  const installAct = (
+    req: FastifyRequest<{ Params: { id: string } }>,
+    act: (tx: Tx, viewerId: string, base: SkillBase) => Promise<void>,
+  ) => {
+    const viewer = viewerOf(req);
+    return core.db.withTenant(viewer, async (tx) => {
+      const base = await readableSkill(tx, viewer.userId, req.params.id);
+      const before = await ownInstallOf(tx, viewer.userId, base.id);
+      await act(tx, viewer.userId, base);
+      const after = await ownInstallOf(tx, viewer.userId, base.id);
+      const changed =
+        (before === null) !== (after === null) ||
+        (before !== null &&
+          after !== null &&
+          (before.channel !== after.channel || before.pinned_version_id !== after.pinned_version_id));
+      if (changed) {
+        await core.realtime.appendEvent(tx, `user:${viewer.userId}`, EventTypes.skillUpdated, {
+          skillId: base.id,
+        });
+      }
+      const state = await rowViewerFor(tx, perms, viewer.userId, base.id);
+      if (!state) throw notFound();
+      return state;
+    });
+  };
+  const target = (viewerId: string, skillId: string) => ({
+    skillId,
+    subject: "user" as const,
+    subjectId: viewerId,
+    actorUserId: viewerId,
+  });
+
+  // POST /api/v1/skills/:id/install { channel?, pinnedVersionId? }
+  app.post(
+    "/skills/:id/install",
+    {
+      ...member,
+      schema: { tags, params: IdParams, body: InstallSkillRequest, response: { 200: SkillRowViewer } },
+    },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return installAct(req, async (tx, viewerId, base) => {
+        if (base.state === "archived") throw archivedSkill();
+        if (await requiredFor(tx, viewerId, base.id)) throw requiredSkill();
+        const channel = req.body.channel ?? "stable";
+        if (channel === "candidate" && base.scope === "personal") throw noCandidates();
+        await installSkillFor(tx, core, {
+          ...target(viewerId, base.id),
+          channel,
+          pinnedVersionId: req.body.pinnedVersionId ?? null,
+        });
+      });
+    },
+  );
+
+  // PATCH /api/v1/skills/:id/install { channel, pinnedVersionId }
+  app.patch(
+    "/skills/:id/install",
+    {
+      ...member,
+      schema: { tags, params: IdParams, body: PatchInstallRequest, response: { 200: SkillRowViewer } },
+    },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return installAct(req, async (tx, viewerId, base) => {
+        if (base.state === "archived") throw archivedSkill();
+        if (await requiredFor(tx, viewerId, base.id)) throw requiredSkill();
+        if (req.body.channel === "candidate" && base.scope === "personal") throw noCandidates();
+        await patchSkillInstall(tx, core, {
+          ...target(viewerId, base.id),
+          channel: req.body.channel,
+          pinnedVersionId: req.body.pinnedVersionId,
+        });
+      });
+    },
+  );
+
+  // DELETE /api/v1/skills/:id/install
+  app.delete(
+    "/skills/:id/install",
+    { ...member, schema: { tags, params: IdParams, response: { 200: SkillRowViewer } } },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return installAct(req, async (tx, viewerId, base) => {
+        await uninstallSkillFor(tx, core, target(viewerId, base.id));
+      });
     },
   );
 
