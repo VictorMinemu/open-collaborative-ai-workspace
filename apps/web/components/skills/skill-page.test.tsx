@@ -598,6 +598,9 @@ describe("SkillStrips (UI-SPEC § 2.1, § 2.7, § 2.8, § 4.5, § 5.4; U-29)", (
       "Your agents don't use this skill: «Brand voice» has the same name and wins (it's required by Sales).",
     );
     expect(hidden).toContain(`href="/skills/${SKILL}"`);
+    // WCAG 1.4.1 (07.27-37): the winner's link in the sentence is underlined, not told apart by colour alone.
+    const winnerLink = /<a [^>]*>/.exec(block(hidden, "skill-hidden-strip", "div"))?.[0] ?? "";
+    expect(/class="([^"]*)"/.exec(winnerLink)?.[1]?.split(" ")).toContain("underline");
 
     // Nothing true: no strip at all.
     expect(strips({})).toBe("");
