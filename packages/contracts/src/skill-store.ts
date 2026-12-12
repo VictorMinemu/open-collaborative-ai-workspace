@@ -942,6 +942,31 @@ export const ApplySkillImportRequest = z.strictObject({
 });
 export type ApplySkillImportRequest = z.infer<typeof ApplySkillImportRequest>;
 
+const ImportText = z.string().min(1).max(200);
+
+/**
+ * The `POST /skill-imports/:id/apply` answer (UI-SPEC § 8.5): the new skills, the new version of the updated one, or no
+ * change. The import view itself is read again afterwards (`GET /skill-imports/:id`), now `applied`.
+ */
+export const ApplySkillImportResponse = z.discriminatedUnion("outcome", [
+  z.strictObject({
+    outcome: z.literal("created"),
+    skills: z
+      .array(z.strictObject({ skillId: Id, name: ImportText, title: ImportText }))
+      .max(STORE_SKILL_LIMITS.importSkills),
+  }),
+  z.strictObject({
+    outcome: z.literal("version"),
+    skillId: Id,
+    versionId: Id,
+    seq: Count,
+    semver: ImportText,
+    title: ImportText,
+  }),
+  z.strictObject({ outcome: z.literal("unchanged"), skillId: Id }),
+]);
+export type ApplySkillImportResponse = z.infer<typeof ApplySkillImportResponse>;
+
 // ---------------------------------------------------------------- bots (R14)
 
 /** `GET /agents/:id/skills` (D-22): the bot's required skills, its installs and whether the viewer may configure. */

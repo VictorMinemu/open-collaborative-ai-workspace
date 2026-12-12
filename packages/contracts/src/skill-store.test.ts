@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { SKILL_BLOCKING_CODES } from "./skill-scan";
 import {
   ApplySkillImportRequest,
+  ApplySkillImportResponse,
   BotSkillCandidate,
   BotSkillsView,
   ConversationSkillsResponse,
@@ -614,6 +615,36 @@ describe("import (R13)", () => {
       ApplySkillImportRequest.safeParse({ names: ["pdf-forms", "pdf-forms"], previewHash: SHA }).success,
     ).toBe(false);
     expect(ApplySkillImportRequest.safeParse({ names: ["pdf-forms"], previewHash: "x" }).success).toBe(false);
+  });
+
+  it("the apply answer is the new skills, the new version of an updated one, or no change (UI-SPEC § 8.5)", () => {
+    const created = {
+      outcome: "created",
+      skills: [
+        { skillId: ID, name: "pdf-forms", title: "PDF forms" },
+        { skillId: ID2, name: "brand-voice", title: "Brand voice" },
+      ],
+    };
+    expect(ApplySkillImportResponse.safeParse(created).success).toBe(true);
+    expect(
+      ApplySkillImportResponse.safeParse({
+        outcome: "version",
+        skillId: ID,
+        versionId: ID3,
+        seq: 2,
+        semver: "1.1.0",
+        title: "PDF forms",
+      }).success,
+    ).toBe(true);
+    expect(ApplySkillImportResponse.safeParse({ outcome: "unchanged", skillId: ID }).success).toBe(true);
+    expect(ApplySkillImportResponse.safeParse({ ...created, outcome: "applied" }).success).toBe(false);
+    expect(
+      ApplySkillImportResponse.safeParse({ ...created, skills: [{ skillId: ID, name: "", title: "x" }] })
+        .success,
+    ).toBe(false);
+    expect(ApplySkillImportResponse.safeParse({ outcome: "unchanged", skillId: ID, extra: 1 }).success).toBe(
+      false,
+    );
   });
 });
 
