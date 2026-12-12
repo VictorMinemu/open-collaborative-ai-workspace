@@ -1,7 +1,9 @@
+import { composeNoticeTitle, EventTypes } from "@ocw/contracts";
 import { sql } from "drizzle-orm";
 import type { JobData } from "../../lib/jobs";
+import { createNoticeWriter } from "../../lib/notices";
 import type { SkillsCtx } from "./index";
-import { SkillJobNotImplementedError } from "./jobs";
+import { ruleHolders } from "./rules";
 import { offerSkillTo, sharerName } from "./share";
 
 /**
@@ -78,13 +80,68 @@ export async function handleSkillOfferFanout(
   });
 }
 
+/** The `skill.required` body (UI-SPEC § 5.3): who requires it, then what that means. Plain text. */
+const requiredBody = (unitName: string | null) =>
+  `Required by ${unitName === null ? "the company" : unitName.replace(/\s+/gu, " ").trim() || "your team"}. ` +
+  "Your agents, Work Zone sessions and AI chats use it.";
+
 /**
  * `skill_required.fanout` [07.27-12] (D-19, D-36): one digestible `skill.required` notice per member a new mandatory
- * rule covers. Ids only. Filled by Task 2 of 07.27-12.
+ * rule covers. Ids only. Rules exist only on team, company and project skills, which a user-less transaction reads, so
+ * the job runs user-less: it reads the rule (gone, or its skill archived: nothing), lists the covered active members for
+ * whom it is now a required skill (`app.effective_skills`; someone already at the cap of 15 is not covered by it), and
+ * writes each one notice (deduped per rule id, so a repeated job writes none) and a `skill.updated`
+ * frame on their own stream. The person who made the rule gets the frame, not the notice.
  */
 export async function handleSkillRequiredFanout(
-  _ctx: SkillsCtx,
-  _data: JobData<"skill_required.fanout">,
+  ctx: SkillsCtx,
+  data: JobData<"skill_required.fanout">,
 ): Promise<void> {
-  throw new SkillJobNotImplementedError("skill_required.fanout");
+  const { core } = ctx;
+  await core.db.withTenant({ organizationId: data.organizationId, userId: null }, async (tx) => {
+    const res = await tx.execute(sql`
+      select i.id, i.skill_id, i.subject, i.subject_id, i.installed_by, s.title, s.state, u.name as unit_name
+        from app.skill_installs i
+        join app.skills s on s.id = i.skill_id
+        left join app.org_units u on u.id = i.subject_id
+       where i.id = ${data.installId}::uuid and i.mandatory and i.subject in ('org', 'unit', 'project')`);
+    const rule = res.rows[0] as
+      | {
+          id: string;
+          skill_id: string;
+          subject: "org" | "unit" | "project";
+          subject_id: string | null;
+          installed_by: string;
+          title: string;
+          state: string;
+          unit_name: string | null;
+        }
+      | undefined;
+    if (rule?.state !== "active") return;
+    if (rule.subject !== "org" && rule.unit_name === null) return;
+
+    const members = await ruleHolders(tx, {
+      skillId: rule.skill_id,
+      coverage: { subject: rule.subject, unitId: rule.subject_id },
+      mandatoryOnly: true,
+    });
+    const writer = core.notices ?? createNoticeWriter(core);
+    const title = composeNoticeTitle("skill.required", { title: rule.title });
+    const body = requiredBody(rule.subject === "org" ? null : rule.unit_name);
+    for (const userId of members) {
+      if (userId !== rule.installed_by) {
+        await writer.write(tx, {
+          userId,
+          kind: "skill.required",
+          title,
+          body,
+          link: { kind: "skill", skillId: rule.skill_id },
+          dedupeKey: `skill.required:${rule.id}`,
+        });
+      }
+      await core.realtime.appendEvent(tx, `user:${userId}`, EventTypes.skillUpdated, {
+        skillId: rule.skill_id,
+      });
+    }
+  });
 }
