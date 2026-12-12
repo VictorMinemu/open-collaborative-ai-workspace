@@ -17,6 +17,7 @@ export const ModuleId = z.enum([
   "browser",
   "dictation",
   "hr",
+  "skills",
 ]);
 export type ModuleId = z.infer<typeof ModuleId>;
 
@@ -110,6 +111,15 @@ export const MODULE_CATALOG: Record<ModuleId, ModuleDefinition> = {
     description: "Pay terms, the monthly pay run and payouts",
     entry: "hr.read",
     patterns: ["hr.*"],
+  },
+  // Phase 07.27 (D-10, D-19): Skills off removes the person's own use and creation of skills; required skills still
+  // apply (a rule's delivery is not the person's use). Exact grains, never `skill.*`, which would reach publishing,
+  // requiring and governance (`skill.manage` is admin surface).
+  skills: {
+    label: "Skills",
+    description: "Make, share and use skills with agents, AI chats and the Work Zone.",
+    entry: "skill.use",
+    patterns: ["skill.create", "skill.use"],
   },
 };
 

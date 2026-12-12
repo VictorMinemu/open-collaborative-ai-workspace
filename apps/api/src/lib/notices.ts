@@ -86,6 +86,11 @@ function linkColumns(link: NoticeLink | null | undefined, agentId: string | null
       return { kind: link.kind, conversationId: null, refId: link.proposalId };
     case "connector":
       return { kind: link.kind, conversationId: null, refId: link.serverId };
+    // 07.27 (D-46): a skill or a skill review, by id only (never a name, title or path); no conversation, a ref.
+    case "skill":
+      return { kind: link.kind, conversationId: null, refId: link.skillId };
+    case "skill_review":
+      return { kind: link.kind, conversationId: null, refId: link.reviewId };
   }
 }
 

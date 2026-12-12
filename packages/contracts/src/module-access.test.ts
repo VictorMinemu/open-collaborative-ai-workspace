@@ -66,7 +66,7 @@ describe("module catalog (Phase 07.3, ADR-0024)", () => {
 
   it("is exactly the agreed catalog (P-03)", () => {
     // Phase 07.8 (07.8-30, D-09): Sandbox and Browser appended after Memory; 07.13.1.1.5 (D-04): Dictation;
-    // 07.19 (D-25): HR last.
+    // 07.19 (D-25): HR; 07.27 (D-10, D-19): Skills last.
     expect(ModuleId.options).toEqual([
       "work_zone",
       "ai_chats",
@@ -76,6 +76,7 @@ describe("module catalog (Phase 07.3, ADR-0024)", () => {
       "browser",
       "dictation",
       "hr",
+      "skills",
     ]);
     // Phase 07.19 (D-25, ADR-0054): HR off hides My HR and the panel; one deny row for `hr.*`.
     expect(MODULE_CATALOG.hr).toEqual({
@@ -147,6 +148,28 @@ describe("module catalog (Phase 07.3, ADR-0024)", () => {
         "agent_card.approve",
       ].sort(),
     );
+  });
+
+  it("ModuleId lists skills; its patterns are skill.create and skill.use and its entry grain is skill.use; skill.publish, skill.enforce and skill.manage stay outside every module", () => {
+    expect(ModuleId.options.at(-1)).toBe("skills");
+    expect(MODULE_CATALOG.skills).toEqual({
+      label: "Skills",
+      description: "Make, share and use skills with agents, AI chats and the Work Zone.",
+      entry: "skill.use",
+      patterns: ["skill.create", "skill.use"],
+    });
+    expect(modulesMatching("skill.create")).toEqual(["skills"]);
+    expect(modulesMatching("skill.use")).toEqual(["skills"]);
+    // D-10: the switch removes a person's own use and creation; publishing, requiring and governance are not module
+    // grains (a required skill still applies while the module is off).
+    for (const perm of ["skill.publish", "skill.enforce", "skill.manage"] as const) {
+      expect(modulesMatching(perm), perm).toEqual([]);
+    }
+    expect(MODULE_EXCLUDED).not.toContain("skill.create");
+    expect(MODULE_EXCLUDED).not.toContain("skill.use");
+    expect(modulePatternOf("skill.create")).toBe("skills");
+    expect(modulePatternOf("skill.use")).toBe("skills");
+    expect(modulePatternOf("skill.*")).toBeNull();
   });
 
   it("modulePatternOf names the module of an exact catalog pattern, null otherwise", () => {

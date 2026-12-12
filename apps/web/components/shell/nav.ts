@@ -6,6 +6,7 @@ import {
   type LucideIcon,
   MessagesSquare,
   NotebookText,
+  Puzzle,
   Settings,
   SquareTerminal,
   UsersRound,
@@ -67,6 +68,10 @@ export const NAV_ITEMS: readonly NavItem[] = [
     dot: "agentNeedsYou",
     visible: hasOrMayHaveAgent,
   },
+  // Phase 07.27 (D-15, D-19; UI-SPEC R1, U-1): Skills right after Agent, no badge (offers arrive as notices). The
+  // Skills module deny removes `skill.use` at organization scope, so the entry hides with the module (MeResponse has no
+  // module field; the permission is the established gate).
+  { id: "skills", label: "Skills", href: "/skills", icon: Puzzle, permission: "skill.use" },
   // Phase 07.22 (D-13): every member sees who works with whom and who leads each team; no permission.
   { id: "teams", label: "Teams", href: "/teams", icon: UsersRound },
   { id: "bots", label: "Bots", href: "/bots", icon: Bot, permission: "bot.read" },
