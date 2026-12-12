@@ -1,9 +1,10 @@
 // 07.26 (AGS4-02, D-14, D-15, D-59): the reader of an export from another assistant. It runs as its own Node process,
 // never in the API process: `parse.ts` spawns `node` on this file with a bounded heap, the permission model (read
-// access to this file only; no child processes, no workers, no addons, no writes), no code generation from strings,
-// an empty environment and a fresh temporary working directory, and watches its resident memory and the wall clock.
-// Plain JavaScript on purpose: the API's `--import tsx` preload is never inherited. No import but the zlib and buffer
-// built-ins, no file or network access, no dynamic code.
+// access to this file and `zip-core.mjs` only; no child processes, no workers, no addons, no writes), no code
+// generation from strings, an empty environment and a fresh temporary working directory, and watches its resident
+// memory and the wall clock.
+// Plain JavaScript on purpose: the API's `--import tsx` preload is never inherited. No import but the buffer built-in
+// and the shared ZIP reader `zip-core.mjs` (07.27, D-52), no file or network access, no dynamic code.
 //
 // argv: <limits JSON: the caps of parse.ts ASSISTANT_IMPORT_CAPS, with inputBytes = this call's byte length>
 // stdin: the export bytes (a ZIP, or a bare conversations.json), never written anywhere.
@@ -18,7 +19,7 @@
 // No message, warning or export text ever leaves this process except the answer: the console is silenced and the
 // parent drops stderr.
 import { Buffer } from "node:buffer";
-import { crc32, inflateRawSync } from "node:zlib";
+import { checkNeededSizes, inflateEntry, readZipEntries, ZipRefused } from "./zip-core.mjs";
 
 for (const method of ["log", "info", "warn", "error", "debug", "trace", "dir"])
   console[method] = () => undefined;
@@ -33,13 +34,8 @@ function answer(message) {
   process.stdout.write(json, () => process.exit(0));
 }
 
-/** A check failed or a limit was breached: reading stops and the answer is this code. */
-class Refused extends Error {
-  constructor(code) {
-    super(code);
-    this.code = code;
-  }
-}
+/** A check failed or a limit was breached: reading stops and the answer is this code (the ZIP core's own class). */
+const Refused = ZipRefused;
 
 /** The export from stdin into one buffer allocated once at this call's size; more than announced is `failed`. */
 async function input() {
@@ -55,125 +51,8 @@ async function input() {
 
 const CFB = 0xd0cf11e0; // an OLE container: a legacy Office file or a password-protected one
 const LOCAL = 0x04034b50;
-const CENTRAL = 0x02014b50;
-const END = 0x06054b50;
-const ZIP64_LOCATOR = 0x07064b50;
-const ZIP64_COUNT = 0xffff;
-const ZIP64_SIZE = 0xffffffff;
-const END_SIZE = 22;
 
-// ---------------------------------------------------------------------------------------------------------------
-// The ZIP directory (D-15): read and checked before anything is inflated.
-// ---------------------------------------------------------------------------------------------------------------
-
-/** The end record: the last signature whose comment length ends the file exactly; none is `unsafe_archive`. */
-function endRecord(data) {
-  for (let i = data.length - END_SIZE; i >= Math.max(0, data.length - END_SIZE - 0xffff); i--) {
-    if (data.readUInt32LE(i) === END && i + END_SIZE + data.readUInt16LE(i + 20) === data.length) return i;
-  }
-  throw new Refused("unsafe_archive");
-}
-
-/** Whether a name is one we can compare safely: relative, `/`-separated, no empty, `.` or `..` segment. */
-function safeName(raw, name) {
-  if (raw.length === 0) return false;
-  for (const byte of raw) if (byte < 0x20 || byte === 0x7f) return false;
-  if (name.startsWith("/") || name.includes("\\") || /^[A-Za-z]:/u.test(name)) return false;
-  // A directory entry ends with one slash; every segment before it must be a real name.
-  const path = name.endsWith("/") ? name.slice(0, -1) : name;
-  for (const segment of path.split("/")) {
-    if (segment === "" || segment === "." || segment === "..") return false;
-    if (Buffer.byteLength(segment) > 255) return false;
-  }
-  return true;
-}
-
-/**
- * Every entry of the archive, checked: no zip64, one disk, the directory right before the end record, at most
- * `limits.entries` entries, no encrypted entry, stored or deflated only, safe and unique names, each local header
- * agreeing with its central record, and data ranges inside the archive that never overlap.
- */
-function zipEntries(data) {
-  const end = endRecord(data);
-  if (end >= 20 && data.readUInt32LE(end - 20) === ZIP64_LOCATOR) throw new Refused("unsafe_archive");
-  const disk = data.readUInt16LE(end + 4);
-  const directoryDisk = data.readUInt16LE(end + 6);
-  const onDisk = data.readUInt16LE(end + 8);
-  const count = data.readUInt16LE(end + 10);
-  const directorySize = data.readUInt32LE(end + 12);
-  const directoryOffset = data.readUInt32LE(end + 16);
-  if (count === ZIP64_COUNT || directorySize === ZIP64_SIZE || directoryOffset === ZIP64_SIZE) {
-    throw new Refused("unsafe_archive");
-  }
-  if (disk !== 0 || directoryDisk !== 0 || onDisk !== count) throw new Refused("unsafe_archive");
-  if (directoryOffset + directorySize !== end) throw new Refused("unsafe_archive");
-  if (count > limits.entries) throw new Refused("too_many_entries");
-
-  const entries = [];
-  const names = new Set();
-  let at = directoryOffset;
-  for (let n = 0; n < count; n++) {
-    if (at + 46 > end || data.readUInt32LE(at) !== CENTRAL) throw new Refused("unsafe_archive");
-    const flags = data.readUInt16LE(at + 8);
-    const method = data.readUInt16LE(at + 10);
-    const crc = data.readUInt32LE(at + 16);
-    const compressedSize = data.readUInt32LE(at + 20);
-    const size = data.readUInt32LE(at + 24);
-    const nameLength = data.readUInt16LE(at + 28);
-    const next = at + 46 + nameLength + data.readUInt16LE(at + 30) + data.readUInt16LE(at + 32);
-    const startDisk = data.readUInt16LE(at + 34);
-    const localOffset = data.readUInt32LE(at + 42);
-    if (next > end) throw new Refused("unsafe_archive");
-    // Bit 0: traditional encryption; bit 6: strong encryption.
-    if (flags & 0x41) throw new Refused("encrypted");
-    if (method !== 0 && method !== 8) throw new Refused("unsafe_archive");
-    if (compressedSize === ZIP64_SIZE || size === ZIP64_SIZE || localOffset === ZIP64_SIZE) {
-      throw new Refused("unsafe_archive");
-    }
-    if (startDisk !== 0 || (method === 0 && compressedSize !== size)) throw new Refused("unsafe_archive");
-    const raw = data.subarray(at + 46, at + 46 + nameLength);
-    const name = raw.toString("utf8");
-    if (!safeName(raw, name) || names.has(name)) throw new Refused("unsafe_archive");
-    names.add(name);
-
-    // The local header must say the same thing (with bit 3, its crc and sizes are zero or the same).
-    if (localOffset + 30 > directoryOffset || data.readUInt32LE(localOffset) !== LOCAL) {
-      throw new Refused("unsafe_archive");
-    }
-    const localFlags = data.readUInt16LE(localOffset + 6);
-    const localNameLength = data.readUInt16LE(localOffset + 26);
-    const dataStart = localOffset + 30 + localNameLength + data.readUInt16LE(localOffset + 28);
-    const dataEnd = dataStart + compressedSize;
-    if (
-      (localFlags & 0x49) !== (flags & 0x49) ||
-      data.readUInt16LE(localOffset + 8) !== method ||
-      localNameLength !== nameLength ||
-      dataStart > directoryOffset ||
-      !data.subarray(localOffset + 30, localOffset + 30 + nameLength).equals(raw)
-    ) {
-      throw new Refused("unsafe_archive");
-    }
-    const described = [crc, compressedSize, size];
-    const local = [
-      data.readUInt32LE(localOffset + 14),
-      data.readUInt32LE(localOffset + 18),
-      data.readUInt32LE(localOffset + 22),
-    ];
-    for (let k = 0; k < 3; k++) {
-      const agrees = local[k] === described[k] || (flags & 0x08 && local[k] === 0);
-      if (!agrees) throw new Refused("unsafe_archive");
-    }
-    if (dataEnd > directoryOffset) throw new Refused("unsafe_archive");
-    entries.push({ name, method, crc, compressedSize, size, start: localOffset, dataStart, dataEnd });
-    at = next;
-  }
-  if (at !== end) throw new Refused("unsafe_archive");
-  const ranges = [...entries].sort((a, b) => a.start - b.start);
-  for (let k = 1; k < ranges.length; k++) {
-    if (ranges[k].start < ranges[k - 1].dataEnd) throw new Refused("unsafe_archive");
-  }
-  return entries;
-}
+// The ZIP directory (D-15) is read and checked before anything is inflated by `readZipEntries` (zip-core.mjs, D-52).
 
 // ---------------------------------------------------------------------------------------------------------------
 // Detection (D-14): by entry names and content shape, never by the uploaded file's name.
@@ -216,37 +95,13 @@ function detect(files) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Bounded inflate (D-15): only the needed entries, each under its declared size, checked against its crc32.
+// Bounded inflate (D-15): only the needed entries, each under its declared size, checked against its crc32
+// (`inflateEntry`, zip-core.mjs).
 // ---------------------------------------------------------------------------------------------------------------
 
 /** Refuses the needed entries as a whole before any is inflated: declared sizes and ratios within the caps. */
 function checkNeeded(needed) {
-  let total = 0;
-  for (const e of needed) {
-    if (e.size > limits.entryInflated) throw new Refused("zip_bomb");
-    total += e.size;
-    if (total > limits.totalInflated) throw new Refused("zip_bomb");
-    if (e.method === 8 && e.size >= limits.bombFloorBytes && e.size > limits.bombRatio * e.compressedSize) {
-      throw new Refused("zip_bomb");
-    }
-  }
-}
-
-/** One entry's bytes: a stored slice or a raw inflate that may not pass the declared size; crc32 checked. */
-function inflate(data, e) {
-  const slice = data.subarray(e.dataStart, e.dataEnd);
-  let out;
-  if (e.method === 0) out = slice;
-  else {
-    try {
-      out = inflateRawSync(slice, { maxOutputLength: Math.max(1, e.size) });
-    } catch {
-      // A RangeError (more than declared) or any zlib error: the header lied or the stream is broken.
-      throw new Refused("unsafe_archive");
-    }
-  }
-  if (out.length !== e.size || crc32(out) >>> 0 !== e.crc) throw new Refused("unsafe_archive");
-  return out;
+  checkNeededSizes(needed, limits);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -992,10 +847,10 @@ function bounded(items) {
 }
 
 function fromZip(data) {
-  const files = filesOf(zipEntries(data));
+  const files = filesOf(readZipEntries(data, limits));
   const kind = detect(files);
   if (kind === null) throw new Refused("unknown_archive");
-  const open = (entry) => inflate(data, entry);
+  const open = (entry) => inflateEntry(data, entry);
   if (kind === "claude") return { source: "claude", items: claudeItems(files, open), services: [] };
   if (kind === "idem") return { source: "idem", ...idemItems(files, open) };
   const needed = [...files.entries()]
@@ -1004,7 +859,7 @@ function fromZip(data) {
     .map(([, entry]) => entry);
   checkNeeded(needed);
   return readConversations(
-    needed.map((entry) => () => inflate(data, entry)),
+    needed.map((entry) => () => inflateEntry(data, entry)),
     kind === "chatgpt" ? "chatgpt" : null,
   );
 }
