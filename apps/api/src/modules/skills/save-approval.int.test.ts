@@ -205,7 +205,7 @@ describe("tracer: Ana saves Nova's draft (D-04, D-08, D-12, D-14)", () => {
     expect(await q("select id from app.skill_versions where skill_id = $1", [skillId])).toHaveLength(1);
   });
 
-  it("an update draft for the saved skill saves version 2 (1.1.0) with its changelog, stable at once", async () => {
+  it("an update draft for the saved skill saves version 2 (1.0.1, the default patch of D-04) with its changelog, stable at once", async () => {
     const staged = await stage("supplier-emails", {
       skillId,
       body: `${BODY}Always copy the buyer.\n`,
@@ -216,7 +216,7 @@ describe("tracer: Ana saves Nova's draft (D-04, D-08, D-12, D-14)", () => {
       mode: "update",
       state: "pending",
       current: { seq: 1, version: "1.0.0" },
-      next: "1.1.0",
+      next: "1.0.1",
     });
     expect((await decide(s.sam, staged.messageId, "approved")).status).toBe(200);
     const versions = await q(
@@ -225,7 +225,7 @@ describe("tracer: Ana saves Nova's draft (D-04, D-08, D-12, D-14)", () => {
     );
     expect(versions).toEqual([
       { seq: 1, semver: "1.0.0", changelog: null, author_agent_id: novaId },
-      { seq: 2, semver: "1.1.0", changelog: "Copy the buyer", author_agent_id: novaId },
+      { seq: 2, semver: "1.0.1", changelog: "Copy the buyer", author_agent_id: novaId },
     ]);
     const skill = (await skillsNamed("supplier-emails"))[0]!;
     const v2 = (await q("select id from app.skill_versions where skill_id = $1 and seq = 2", [skillId]))[0]!;

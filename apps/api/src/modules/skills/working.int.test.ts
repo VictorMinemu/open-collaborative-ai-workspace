@@ -557,6 +557,51 @@ describe("binaries (D-02, D-28)", () => {
   });
 });
 
+describe("a version holding a secret and a program (D-28, D-34)", () => {
+  it("names every blocking finding at once: the secret's file and line and the program's file", async () => {
+    const skill = await anaSkill("secret-and-program");
+    const id = skill.skillId;
+    // A key can reach a working copy only through a draft (PUT refuses it); Nova's draft carries one in a script.
+    const key = ["AK", "IA", "R7NB", "Q3XM", "V8LC", "2KTD"].join("");
+    await s.su.query("delete from app.agent_usage_daily");
+    const msg = await ok(
+      s.ana.request("POST", `/api/v1/conversations/${chatId}/messages`, {
+        body: `update the skill ${randomUUID().slice(0, 6)}`,
+      }) as Promise<Res>,
+    );
+    const turn = (
+      await q(
+        "select payload from app.stream_events where stream_id = $1 and type = 'agent.mention.v1' and payload->'message'->>'id' = $2",
+        [`cell:${s.orgA}`, msg.id],
+      )
+    )[0]!.payload as Json;
+    const drafted = await cell("/skills/draft", {
+      eventId: turn.eventId,
+      skillId: id,
+      name: "secret-and-program",
+      description: DESCRIPTION,
+      body: "# secret-and-program\n\nSend it with the script.\n",
+      files: [{ path: "scripts/send.sh", text: `#!/bin/sh\n# send\nexport AWS_ACCESS_KEY_ID=${key}\n` }],
+      changelog: "Adds the send script",
+    });
+    expect(drafted.body, JSON.stringify(drafted.body)).toMatchObject({ ok: true, state: "blocked" });
+    await ok(api(s.ana, "POST", `/${id}/working/load-draft`, { draftId: drafted.body?.draftId }));
+    const elf = new Uint8Array([0x7f, 0x45, 0x4c, 0x46, ...randomBytes(512)]);
+    await putObject(await ok(upload(s.ana, id, "scripts/tool", elf)), elf);
+
+    const refused = await fails(save(s.ana, id, "patch", "Adds the tools"), 422, "skill_blocked");
+    const findings = (refused.error.details as { findings: Json[] }).findings;
+    expect(findings).toEqual(
+      expect.arrayContaining([
+        { code: "secret", path: "scripts/send.sh", line: 3 },
+        { code: "executable", path: "scripts/tool" },
+      ]),
+    );
+    expect(JSON.stringify(refused)).not.toContain(key);
+    expect(await versionsOf(id)).toHaveLength(1);
+  });
+});
+
 describe("rename, delete and new files (D-02, D-13)", () => {
   it("rename, delete and new files", async () => {
     const skill = await anaSkill("reshape");
@@ -680,6 +725,10 @@ describe("Load draft (D-12, D-33)", () => {
         )
       )[0]!.metadata,
     ).toMatchObject({ selfApproved: true, edited: true });
+    // Saved from the working copy (UI-SPEC § 7 Edit): the card reads "Saved by you with changes".
+    expect(
+      (await ok(s.ana.request("GET", `/api/v1/skill-drafts/${staged.draftId}`) as Promise<Res>)).decided,
+    ).toMatchObject({ edited: true });
     // A saved draft cannot be loaded again.
     await fails(
       api(s.ana, "POST", `/${id}/working/load-draft`, { draftId: staged.draftId }),

@@ -357,12 +357,15 @@ export async function closeSkillDraft(
 /** A version as the card names it: its `seq` and semver. */
 export type SkillVersionRef = { seq: number; version: string };
 
-/** D-04, D-12: the next minor after `current` ("1.4.2" → "1.5.0"); a new skill starts at "1.0.0". */
+/**
+ * D-04, D-12: the version an agent's update saves as. The agent names no bump, so it takes D-04's default, the patch
+ * ("1.4.2" → "1.4.3"), like the editor's Save version dialog; a new skill starts at "1.0.0".
+ */
 export function nextSemver(current: SkillVersionRef | null): string {
   if (!current) return "1.0.0";
   const m = /^(\d+)\.(\d+)\.(\d+)/.exec(current.version);
   if (!m) return `${current.seq + 1}.0.0`;
-  return `${m[1]}.${Number(m[2]) + 1}.0`;
+  return `${m[1]}.${m[2]}.${Number(m[3]) + 1}`;
 }
 
 async function versionRefOf(tx: Tx, versionId: string): Promise<SkillVersionRef | null> {
@@ -373,7 +376,7 @@ async function versionRefOf(tx: Tx, versionId: string): Promise<SkillVersionRef 
 
 /**
  * D-11, D-12: what an update draft changes. `current` = the version it starts from (its base, as the caller reads it),
- * `next` = the version Save makes (the next minor), `changedFiles` = the paths added, modified (sha256 differs) or
+ * `next` = the version Save makes (the next patch, D-04), `changedFiles` = the paths added, modified (sha256 differs) or
  * deleted against the base's files. A new skill: no current version, "1.0.0", no count.
  */
 export async function draftCurrentAndNext(
@@ -402,7 +405,7 @@ export async function draftCurrentAndNext(
  * of updates of one skill serialise), then: a personal skill the decider owns and maintains (else
  * `skill_not_maintainer`, re-checked now, not trusted from the draft), active (`skill_archived`), whose latest version
  * is still the draft's base (`skill_draft_stale`: it moved on since, so nothing is written), and a draft that is still a
- * clean version (`skill_blocked`). Then the next version (seq n+1, the next minor, the draft's changelog, origin
+ * clean version (`skill_blocked`). Then the next version (seq n+1, the next patch, the draft's changelog, origin
  * `agent`, flagged when the turn had read outside content) becomes the stable version at once (personal skills have no
  * candidates), and the skill carries the outside-content flag from then on. Any store refusal is a code, never a throw.
  */

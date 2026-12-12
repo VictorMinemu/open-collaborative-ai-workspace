@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import {
   EventTypes,
-  isExecutableMagic,
   isSkillPath,
   normalizeSkillText,
   type PutWorkingFileRequest,
@@ -864,11 +863,8 @@ async function checkedBinary(ctx: SkillsCtx, e: Entry): Promise<Uint8Array> {
       path: e.path,
     });
   }
-  if (isExecutableMagic(bytes)) {
-    throw new HttpError(422, "skill_blocked", "This skill can't be saved: fix what's listed", {
-      findings: [{ code: "executable", path: e.path }],
-    });
-  }
+  // A program is not refused here: the version's scan flags it (`executable`) beside every other blocking finding, so
+  // the Save version dialog lists them all at once (a secret's file and line too, D-28).
   return bytes;
 }
 
