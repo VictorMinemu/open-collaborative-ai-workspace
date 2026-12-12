@@ -4,6 +4,7 @@ import { and, eq, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { conflict, HttpError } from "../../lib/errors";
 import type { SessionRow, WorkSessionService } from "./service";
+import { assertSkillsReady } from "./skills-refresh";
 import {
   isSessionCommand,
   joinConversation,
@@ -44,7 +45,8 @@ export function assertNotSlashCommand(body: string, runtime: RuntimeId): void {
 
 /**
  * Queue a prompt from `actor` and dispatch it (or restart a finished session). Call with the session LOCKED and the
- * right to prompt it decided. Archived → 409 `session_archived`; a slash command → 400 `slash_command`; then the actor
+ * right to prompt it decided. Archived → 409 `session_archived`; a session waiting for its device to ack its skills
+ * bundle → 409 `skills_pending` (07.27-31); a slash command → 400 `slash_command`; then the actor
  * joins the conversation and the prompt is queued with its attachments decided (ADR-0045: inline images, files into
  * the working tree, or the file's refusal).
  */
@@ -59,6 +61,8 @@ export async function submitWorkPrompt(
   const { svc, startDeps } = deps;
   const attachmentIds = opts.attachmentIds ?? [];
   if (s.status === "archived") throw conflict("This session is archived", "session_archived");
+  // 07.27-31 (D-47): no prompt while the device has not acked the session's skills bundle (409 `skills_pending`).
+  assertSkillsReady(s);
   assertNotSlashCommand(body, s.runtime);
   // ADR-0045 (supersedes 06.1's `images_not_supported` at submit): an image the model cannot read is copied into the
   // working tree like any other file; `queueWorkPrompt` decides every attachment (`decidePromptAttachments`).

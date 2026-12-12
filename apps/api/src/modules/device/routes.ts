@@ -374,10 +374,13 @@ export function registerDeviceRoutes(app: App, core: Core, hub: DeviceHub): void
           (shared === false && row.shared) ||
           (shareMaxMode !== undefined &&
             PERMISSION_MODE_RANK[shareMaxMode] < PERMISSION_MODE_RANK[row.shareMaxMode]);
-        return { row, shrank };
+        // 07.27-31 (D-47): the audience grows when the everyone share starts (the skills bundle drops personal skills).
+        const grew = shared === true && !row.shared;
+        return { row, shrank, grew };
       });
-      // ADR-0012 §2: re-check the device's live sessions once the change is committed (stop or downgrade).
-      if (result.shrank) {
+      // ADR-0012 §2: re-check the device's live sessions once the change is committed (stop or downgrade); 07.27-31:
+      // and their skills bundle when the audience grew.
+      if (result.shrank || result.grew) {
         await hub.sessionHandler?.onAccessChanged(
           { deviceId: result.row.id, organizationId: result.row.organizationId },
           "access_changed",
