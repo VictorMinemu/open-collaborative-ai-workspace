@@ -2405,7 +2405,53 @@ Plans:
 **Goal:** Skills become a platform system. A skill (Agent Skills `SKILL.md` format) is stored by OCW as immutable versions with a scope (personal, team, company, project), stable and candidate labels, pinning and one-click rollback. The agent turns good work into a skill through a skill card the person saves; people write, upload and edit skills in a new **Skills** section (My skills, Shared with me, Team, Company, Explore) with a page per skill (overview, files, versions with diffs, usage, access). Sharing sends an install offer; admins and leads make skills mandatory for the company or the teams they lead. The person's effective skills reach their bots (listed, read on demand, scripts only in the sandbox), their Work Zone sessions (a bundle the daemon keeps outside the repository: a local plugin for Claude Code, the spike-proven path for Codex) and their AI chats (the Skills switch works), always under the audience rule. Skills come in from a ZIP or an allowed Git site and go out in the `npx skills` layout; a static scan and a review guard every version that reaches a team or the company. Typing `/` lists skills and `/compact` frees a long agent chat. Wave 2, group 1 of the "Agentes OCW" report (F2, F3, F6, F7, F8, F10, F11, B8); grouping in `.planning/research/WAVE2-GROUPS.md`; context in `07.27-CONTEXT.md`.
 **Requirements**: SKL-01, SKL-02, SKL-03, SKL-04, SKL-05, SKL-06, SKL-07, SKL-08
 **Depends on:** Phase 07.26
-**Plans:** TBD (planning)
+**Plans:** 43 plans (6 waves; the group stops for the owner's review after plan 43, nothing merged)
+
+Plans:
+
+- [ ] 07.27-01-PLAN.md — W1: contracts A (format, store names/paths/limits, scanner, hash, rewrite, cell and HTTP DTOs)
+- [ ] 07.27-02-PLAN.md — W1: contracts B (five grains, module `skills`, approval and notice kinds, links, realtime; nav, gate)
+- [ ] 07.27-03-PLAN.md — W1: contracts C (`ocw_skill_draft`, listing 30, `invoked_skill`, card kind, provenance, compaction event, device and AI chat fields, 91 tools)
+- [ ] 07.27-04-PLAN.md — W1: the one migration [BLOCKING] (tables, column adds, checks, RLS, DEFINERs, queues)
+- [ ] 07.27-05-PLAN.md — W1: bounded children (ZIP core, skills import child, ZIP writer)
+- [ ] 07.27-06-PLAN.md — W1: API registration seams and the skills helper layer [signature owner]
+- [ ] 07.27-07-PLAN.md — W1: spikes (Codex extra roots D-57, plan-backend function tool D-56)
+- [ ] 07.27-08-PLAN.md — W1: fake forge, env, e2e hosts, INSTALL
+- [ ] 07.27-09-PLAN.md — W1: web foundations (relative links, `skill` root, slash groups, divider, model, primitives)
+- [ ] 07.27-10-PLAN.md — W2: TRACER personal agent chat → `ocw_skill_draft` → card → Save → skill v1 → next turn lists and reads it
+- [ ] 07.27-11-PLAN.md — W2: TRACER Skills section read path and installs
+- [ ] 07.27-12-PLAN.md — W2: TRACER share with an offer and Required
+- [ ] 07.27-13-PLAN.md — W2: TRACER Work Zone bundle (API and device route)
+- [ ] 07.27-14-PLAN.md — W2: Work Zone daemon (cache, hello, Claude plugin, Codex roots, ack)
+- [ ] 07.27-15-PLAN.md — W2: TRACER AI chat Skills switch
+- [ ] 07.27-16-PLAN.md — W2: TRACER import to preview
+- [ ] 07.27-17-PLAN.md — W2: TRACER publish and review
+- [ ] 07.27-18-PLAN.md — W2: TRACER `/compact`
+- [ ] 07.27-19-PLAN.md — W2: plugin (draft tool, widened read, blocks, taint, compactor)
+- [ ] 07.27-20-PLAN.md — W2: e2e harness (fake cell, helpers, hostile skill archives)
+- [ ] 07.27-21-PLAN.md — W2: web components A (Skills section, Import page, Export)
+- [ ] 07.27-22-PLAN.md — W2: web components B (skill page)
+- [ ] 07.27-23-PLAN.md — W2: web components C (New skill, working-copy editing, dialogs)
+- [ ] 07.27-24-PLAN.md — W2: web components D (review sheet, skill card, invoked chip, bot section, Work Zone chip)
+- [ ] 07.27-25-PLAN.md — W3: draft and Save completion (updates, caps, states, Discard, expiry)
+- [ ] 07.27-26-PLAN.md — W3: store completion A (create, working copy, Save version, binaries)
+- [ ] 07.27-27-PLAN.md — W3: store completion B (rollback, archive/restore/delete, sweep, Mark as reviewed, export, usage, access)
+- [ ] 07.27-28-PLAN.md — W3: import completion (apply, Update from source, discard)
+- [ ] 07.27-29-PLAN.md — W3: bot delivery completion (canary matrix, taint, paging, `toSandbox`, team bots)
+- [ ] 07.27-30-PLAN.md — W3: `/` listing and `/name` invocation (bots and AI chats)
+- [ ] 07.27-31-PLAN.md — W3: Work Zone completion (audience changes, `skills_pending`, ack, session view)
+- [ ] 07.27-32-PLAN.md — W3: review completion (reject, withdraw, expiry, admin queue)
+- [ ] 07.27-33-PLAN.md — W3: web wiring A (Skills routes, hooks, realtime, Files source)
+- [ ] 07.27-34-PLAN.md — W3: web wiring B (chat surfaces, `/` menu, `/compact`, AI chat switch)
+- [ ] 07.27-35-PLAN.md — W3: web wiring C (offer acts, Approvals review, bot section, Work Zone chip)
+- [ ] 07.27-36-PLAN.md — W4: e2e `skills-section.spec` + `skill-import.spec` (13 `0727-*` names)
+- [ ] 07.27-37-PLAN.md — W4: e2e `skill-page.spec` (13 names)
+- [ ] 07.27-38-PLAN.md — W4: e2e `skill-editor.spec` + `skill-card.spec` (11 names)
+- [ ] 07.27-39-PLAN.md — W4: e2e `skill-share-require.spec` + `skill-review.spec` (10 names)
+- [ ] 07.27-40-PLAN.md — W4: e2e `skill-delivery.spec` (6 names)
+- [ ] 07.27-41-PLAN.md — W5: regression A (system skills, interview, chats, slash, memory, approvals, notices, Files)
+- [ ] 07.27-42-PLAN.md — W5: regression B (AI chats, Work Zone both runtimes, sandbox, plugin, tool lists, real cell)
+- [ ] 07.27-43-PLAN.md — W6: ADR-0063, AGENTS.md row, PRD §60, STATUS, CODEOWNERS, deferred items, local gate, then STOP
 
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
 
