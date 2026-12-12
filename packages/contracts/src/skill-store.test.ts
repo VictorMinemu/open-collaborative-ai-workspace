@@ -113,6 +113,16 @@ describe("skill lists (R3)", () => {
       {
         ...teamRow,
         viewer: {
+          state: "hidden",
+          channel: "stable",
+          hiddenBy: { skillId: ID2, title: "Report writer", reason: "required_unit", unitName: "Sales" },
+          maintainer: false,
+          canInstall: false,
+        },
+      },
+      {
+        ...teamRow,
+        viewer: {
           state: "installed",
           channel: "stable",
           pinnedVersion: { seq: 2, version: "1.1.0" },
