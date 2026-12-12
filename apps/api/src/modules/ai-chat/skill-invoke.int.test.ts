@@ -43,6 +43,8 @@ const patch = (as: TestClient, chatId: string, body: Json) =>
 const snapshot = (as: TestClient, chatId: string) => ok(as.request("GET", `/api/v1/ai-chats/${chatId}`));
 const menu = (as: TestClient, conversationId: string) =>
   ok(as.request("GET", `/api/v1/conversations/${conversationId}/skills`));
+const menuPreview = (as: TestClient, conversationId: string) =>
+  ok(as.request("GET", `/api/v1/conversations/${conversationId}/skills?skills=on`));
 
 async function idle(chatId: string, timeoutMs = 20_000): Promise<void> {
   const until = Date.now() + timeoutMs;
@@ -262,5 +264,27 @@ describe("a shared AI chat (ADR-0019, D-21)", () => {
     // Skills off: none.
     await patch(s.ana, chatId, { settings: { tools: { web: false, skills: false } } });
     expect(await menu(s.ana, chatId)).toEqual({ skills: [] });
+    // 07.27-40: the person turned Skills on in the composer but has not sent yet (the switch is saved with the next
+    // message): `?skills=on` answers the menu as it will apply then, under the same shared-chat rule.
+    const previewed = ((await menuPreview(s.ana, chatId)).skills as Json[]).map((o) => o.name).sort();
+    expect(previewed).toEqual(["canary-company", "canary-team"]);
+  });
+});
+
+describe("the menu of a chat whose Skills switch is not saved yet (07.27-40)", () => {
+  it("`?skills=on` lists what the chat applies once Skills is on, for readers of the chat only", async () => {
+    const chatId = (await createChat(s.ana, "Draft the brief")).chat.id as string;
+    await idle(chatId);
+    // Skills is off (the default): the plain menu is empty, the preview lists her own skills (the chat is private).
+    expect(await menu(s.ana, chatId)).toEqual({ skills: [] });
+    const previewed = ((await menuPreview(s.ana, chatId)).skills as Json[]).map((o) => o.name).sort();
+    expect(previewed).toEqual(["canary-company", "canary-personal", "canary-team"]);
+    // Nothing was saved by asking.
+    expect(await menu(s.ana, chatId)).toEqual({ skills: [] });
+    // Someone who cannot read the chat gets the same 404 as without the flag; another value is refused.
+    const hidden = await s.mia.request("GET", `/api/v1/conversations/${chatId}/skills?skills=on`);
+    expect(hidden.status).toBe(404);
+    const bad = await s.ana.request("GET", `/api/v1/conversations/${chatId}/skills?skills=yes`);
+    expect(bad.status).toBe(400);
   });
 });
