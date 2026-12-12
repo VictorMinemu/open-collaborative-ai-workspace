@@ -19,6 +19,7 @@ import {
   agentReply,
   exchange,
   messagesOf,
+  removePersonalAgents,
   reviewScreen,
   startCell,
 } from "../support/agent-section";
@@ -676,8 +677,12 @@ test.describe("the interview", () => {
   }, info) => {
     test.setTimeout(240_000);
     const { admin, ana, anaId } = await anaSetup();
-    await ensureMember(admin, MIA, "standard");
+    const miaId = await ensureMember(admin, MIA, "standard");
     const mia = await apiAs(MIA);
+    // The 07.26 specs share Mia (mia-0726@ocw.test) on one database: another spec may have given her a personal agent.
+    // Removing hers makes (g)'s premise hold whatever ran before: with no agent of her own, Nova's URL reads as her
+    // empty state.
+    await removePersonalAgents(mia, miaId);
     const nova = await freshNova(ana, anaId);
     const finanzas = await freshTeamBot(admin, "Finanzas");
     const cell = await interviewCell([{ propose: { agentName: "Nova Prime", sections: SECTIONS } }]);
