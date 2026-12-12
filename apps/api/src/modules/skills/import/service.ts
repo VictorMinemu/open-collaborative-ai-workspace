@@ -5,6 +5,7 @@ import {
   CloneHostEntry,
   DEFAULT_CLONE_HOSTS,
   EventTypes,
+  Id,
   isSkillPath,
   normalizeSkillText,
   type PreparedSkillVersion,
@@ -47,9 +48,10 @@ import { z } from "zod";
 import type { Core } from "../../../core";
 import { canonicalHash } from "../../../lib/canonical-json";
 import { EgressRefusedError, egressFor } from "../../../lib/egress";
-import { conflict, HttpError, notFound } from "../../../lib/errors";
+import { conflict, forbidden, HttpError, notFound } from "../../../lib/errors";
 import type { ObjectStorage } from "../../artifact";
 import { AuthzDeniedError, createPermissionService, orgResource } from "../../organization";
+import { isSkillMaintainer, skillAccess } from "../access";
 import { type ForgeTarget, forgeArchiveUrl } from "./forge";
 import {
   parseSkillArchive,
@@ -73,6 +75,12 @@ import {
  *    followed); they are read only by the bounded child (`parseSkillArchive`); the contracts pipeline
  *    (`prepareSkillVersion`, `scanSkillVersion`) runs here on its answer, per skill; the preview (items, files, the
  *    findings, name conflicts with the owner's personal skills and a hash over the items) is stored for 24 hours.
+ *
+ * Update from source (07.27-28, D-51, D-58; `?update=<skillId>`): `updateSkillId` on create names an imported personal
+ * skill the person maintains (`assertUpdateTarget`); a Git update downloads the skill's stored URL and ref (the body's
+ * URL is ignored), a ZIP update is a new upload; the caps apply as to any import. The parse lists only the skill's own
+ * name as importable (its row names the skill as its target); every other skill in the archive is blocked. Applying it
+ * (`apply.ts`) makes a new version only when the content changed.
  *
  * The person is the only reader (an explicit owner filter in every query, the owner-only policies as the backstop):
  * anyone else, an admin included, finds no such import (404 `import_not_found`). Realtime events and job payloads carry
@@ -285,18 +293,21 @@ export async function removeObjects(
 /**
  * The create body as the route reads it: a ZIP's declared size of any positive integer (so a size over the server's
  * limit is answered 413 `too_large` as the page explains it, not a schema 400), and a Git URL and ref as text (so a
- * shape the forge table refuses is 422 `url_invalid`). Update from source (`?update=`) is 07.27-28's.
+ * shape the forge table refuses is 422 `url_invalid`). `updateSkillId` (07.27-28) starts an Update from source; a Git
+ * update needs no URL (the skill's stored one is used, any other is ignored).
  */
 export const SkillImportBody = z.discriminatedUnion("source", [
   z.strictObject({
     source: z.literal("zip"),
     filename: z.string().min(1).max(255),
     bytes: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+    updateSkillId: Id.optional(),
   }),
   z.strictObject({
     source: z.literal("git"),
-    url: z.string().min(1).max(2048),
+    url: z.string().min(1).max(2048).optional(),
     ref: z.string().max(200).optional(),
+    updateSkillId: Id.optional(),
   }),
 ]);
 export type SkillImportBody = z.infer<typeof SkillImportBody>;
@@ -321,6 +332,56 @@ async function assertCanCreate(core: Core, tx: Tx, viewer: SkillImportViewer): P
 
 const expiry = () => new Date(Date.now() + PREVIEW_HOURS * 3_600_000);
 
+/** The skill an Update from source refreshes: what the import and its apply need. */
+export interface SkillUpdateTarget {
+  id: string;
+  name: string;
+  title: string;
+  source: { kind: "zip" | "git"; url?: string; ref?: string; commit?: string };
+}
+
+/**
+ * The target of an Update from source (D-58), in the person's transaction: a skill they read (else 404
+ * `skill_not_found`: an admin reads no one's personal skill, another organization's is not there), maintain (else 403
+ * `skill_not_maintainer`), personal and imported (a recorded source, else 422 `skill_invalid`) and active (409
+ * `skill_archived`). Checked when the import starts and again when it is applied.
+ */
+export async function assertUpdateTarget(
+  core: Core,
+  tx: Tx,
+  viewer: { userId: string },
+  skillId: string,
+): Promise<SkillUpdateTarget> {
+  const skillNotFound = () => notFound("Skill not found", "skill_not_found");
+  if (!UUID.test(skillId)) throw skillNotFound();
+  const [skill] = await tx
+    .select({
+      id: skills.id,
+      name: skills.name,
+      title: skills.title,
+      scope: skills.scope,
+      state: skills.state,
+      source: skills.source,
+    })
+    .from(skills)
+    .where(eq(skills.id, skillId))
+    .limit(1);
+  if (!skill || (await skillAccess(tx, { skillId, userId: viewer.userId })) === null) throw skillNotFound();
+  const perms = createPermissionService(core);
+  if (!(await isSkillMaintainer(tx, perms, { skillId, userId: viewer.userId }))) {
+    throw forbidden("Only the people who maintain this skill can do that", "skill_not_maintainer");
+  }
+  if (skill.scope !== "personal" || skill.source === null || typeof skill.source !== "object") {
+    throw new HttpError(
+      422,
+      "skill_invalid",
+      "This skill wasn't imported, so it has no source to update from.",
+    );
+  }
+  if (skill.state !== "active") throw conflict("This skill is archived", "skill_archived");
+  return { id: skill.id, name: skill.name, title: skill.title, source: skill.source };
+}
+
 /**
  * `POST /skill-imports` (D-29, D-50, D-60). ZIP: object storage present (503), the declared size within
  * `skillImportMaxBytes` (413 `too_large` with the limit, no row), the caps, the row `uploading`, then after the commit
@@ -339,6 +400,7 @@ export async function startSkillImport(
     const key = skillImportRawKey(viewer.organizationId, viewer.userId, importId);
     const stale = await core.db.withTenant(viewer, async (tx) => {
       await assertCanCreate(core, tx, viewer);
+      if (req.updateSkillId !== undefined) await assertUpdateTarget(core, tx, viewer, req.updateSkillId);
       if (!storage) {
         throw new HttpError(503, "storage_unavailable", "File uploads are not available on this server.");
       }
@@ -355,6 +417,7 @@ export async function startSkillImport(
         status: "uploading",
         rawObjectKey: key,
         rawBytes: req.bytes,
+        updateSkillId: req.updateSkillId ?? null,
         expiresAt: expiry().toISOString(),
       });
       return keys;
@@ -371,10 +434,23 @@ export async function startSkillImport(
 
   const stale = await core.db.withTenant(viewer, async (tx) => {
     await assertCanCreate(core, tx, viewer);
-    const target = await gitTarget(core, tx, {
-      url: req.url,
-      ...(req.ref === undefined ? {} : { ref: req.ref }),
-    });
+    let input: { url: string; ref?: string };
+    if (req.updateSkillId !== undefined) {
+      // D-58: the skill's stored source, never the body's URL or ref.
+      const { source } = await assertUpdateTarget(core, tx, viewer, req.updateSkillId);
+      if (source.kind !== "git" || typeof source.url !== "string") {
+        throw new HttpError(
+          422,
+          "skill_invalid",
+          "This skill came from a ZIP file. Upload the new ZIP instead.",
+        );
+      }
+      input = { url: source.url, ...(typeof source.ref === "string" ? { ref: source.ref } : {}) };
+    } else {
+      if (req.url === undefined) throw urlInvalid();
+      input = { url: req.url, ...(req.ref === undefined ? {} : { ref: req.ref }) };
+    }
+    const target = await gitTarget(core, tx, input);
     if (!target.ok) throw gitRefusal(target);
     const keys = await assertSkillImportCaps(core, tx, viewer);
     await insertImport(tx, {
@@ -385,6 +461,7 @@ export async function startSkillImport(
       // Normalised: the host and repository path only (never credentials, a query or a fragment, D-50).
       url: `https://${target.host}/${target.owner}/${target.repo}`,
       ref: target.ref,
+      updateSkillId: req.updateSkillId ?? null,
       status: "parsing",
       expiresAt: expiry().toISOString(),
     });
@@ -866,17 +943,7 @@ export async function handleSkillImportParse(
       return true;
     }
     const items = outcome.items;
-    const conflicts = await personalSkillsNamed(
-      tx,
-      data.ownerUserId,
-      items.map((i) => i.name),
-    );
-    const hashed: SkillImportHashItem[] = items.map((i) => ({
-      name: i.name,
-      manifestSha256: i.manifestSha256,
-      blocked: i.blocked,
-      conflictSkillId: conflicts.get(i.name) ?? null,
-    }));
+    const hashed = await previewItems(tx, data.ownerUserId, row.updateSkillId, items);
     for (const [n, item] of items.entries()) {
       const itemId = randomUUID();
       await tx.insert(skillImportItems).values({
@@ -890,7 +957,7 @@ export async function handleSkillImportParse(
         description: item.description,
         manifestSha256: item.manifestSha256,
         findings: item.findings,
-        blocked: item.blocked,
+        blocked: hashed[n]?.blocked ?? true,
         conflictSkillId: hashed[n]?.conflictSkillId ?? null,
         fileCount: item.fileCount,
         bytes: item.bytes,
@@ -943,6 +1010,43 @@ export async function handleSkillImportParse(
   if (!stored) await removeObjects(core, storage, staged);
   // D-29: the raw upload is gone once it was read, whatever the outcome.
   if (stored && claim.rawKey !== null) await removeObjects(core, storage, [claim.rawKey]);
+}
+
+/**
+ * What the preview stores and hashes per item. A new import: each item's name conflict with the owner's personal
+ * skills. An Update from source: only the target skill's own name is importable, its row naming the target (the page
+ * says "Saves a new version of your …"); every other item is blocked, as is every item when the target is no longer
+ * readable.
+ */
+async function previewItems(
+  tx: Tx,
+  ownerUserId: string,
+  updateSkillId: string | null,
+  items: readonly StagedItem[],
+): Promise<SkillImportHashItem[]> {
+  const base = (i: StagedItem) => ({ name: i.name, manifestSha256: i.manifestSha256 });
+  if (updateSkillId === null) {
+    const conflicts = await personalSkillsNamed(
+      tx,
+      ownerUserId,
+      items.map((i) => i.name),
+    );
+    return items.map((i) => ({
+      ...base(i),
+      blocked: i.blocked,
+      conflictSkillId: conflicts.get(i.name) ?? null,
+    }));
+  }
+  const [target] = await tx
+    .select({ name: skills.name })
+    .from(skills)
+    .where(eq(skills.id, updateSkillId))
+    .limit(1);
+  return items.map((i) =>
+    i.name === target?.name
+      ? { ...base(i), blocked: i.blocked, conflictSkillId: updateSkillId }
+      : { ...base(i), blocked: true, conflictSkillId: null },
+  );
 }
 
 /** The owner's personal skills by name (archived ones included: the name stays taken, D-43). */
@@ -1087,15 +1191,16 @@ function blockOf(
 function itemView(
   item: ItemRow,
   files: readonly { path: string; kind: string; text: string | null }[],
+  updateSkillId: string | null,
 ): SkillImportItemView {
   const parsed = StoredFindings.safeParse(item.findings);
   const findings = parsed.success ? parsed.data : [];
   const skillMd = files.find((f) => f.path === "SKILL.md");
-  const blockedBy = blockOf(
-    item,
-    findings,
-    skillMd && { text: skillMd.kind === "text" ? skillMd.text : null },
-  );
+  // An Update from source's other skills are blocked as not part of the update, not for a reason of their own.
+  const outsideUpdate = updateSkillId !== null && item.conflictSkillId !== updateSkillId;
+  const blockedBy = outsideUpdate
+    ? undefined
+    : blockOf(item, findings, skillMd && { text: skillMd.kind === "text" ? skillMd.text : null });
   const status = item.blocked
     ? "blocked"
     : item.conflictSkillId !== null
@@ -1178,7 +1283,7 @@ export async function skillImportView(
     updateSkillId: row.updateSkillId,
     previewHash: row.previewHash,
     skills: items
-      .map((item) => itemView(item, filesOf.get(item.id) ?? []))
+      .map((item) => itemView(item, filesOf.get(item.id) ?? [], row.updateSkillId))
       .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
     createdAt: iso(row.createdAt),
     expiresAt: iso(row.expiresAt),

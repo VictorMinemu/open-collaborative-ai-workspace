@@ -654,8 +654,8 @@ describe("Update from source (D-51, D-58)", () => {
     expect(await importedAudits(alphaId)).toBe(auditsBefore + 1);
     const audit = (
       await su.query(
-        "select metadata from app.audit_events where action = 'skill.imported' and resource_id = $1 order by created_at desc limit 1",
-        [alphaId],
+        "select metadata from app.audit_events where action = 'skill.imported' and resource_id = $1 and metadata->>'importId' = $2",
+        [alphaId, view.id],
       )
     ).rows[0] as Json;
     expect(audit.metadata).toEqual({
