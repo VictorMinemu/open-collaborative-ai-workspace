@@ -13,6 +13,6 @@ describe("ModuleOff", () => {
     expect(html).toContain("Skills is turned off for you");
     const link = /<a[^>]*href="\/chat"[^>]*>/.exec(html)?.[0] ?? "";
     expect(link).not.toBe("");
-    expect(/class="([^"]*)"/.exec(link)?.[1].split(/\s+/)).toContain("max-lg:h-11");
+    expect(/class="([^"]*)"/.exec(link)?.[1]?.split(/\s+/)).toContain("max-lg:h-11");
   });
 });
