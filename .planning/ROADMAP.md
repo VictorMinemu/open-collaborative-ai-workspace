@@ -2418,21 +2418,21 @@ Plans:
 - [x] 07.27-07-PLAN.md — W1: spikes (Codex extra roots D-57, plan-backend function tool D-56) (evidence: `07.27-07-SUMMARY.md`, merged `a8bebff8e`)
 - [x] 07.27-08-PLAN.md — W1: fake forge, env, e2e hosts, INSTALL (evidence: `07.27-08-SUMMARY.md`, merged `28be868b1`)
 - [x] 07.27-09-PLAN.md — W1: web foundations (relative links, `skill` root, slash groups, divider, model, primitives) (evidence: `07.27-09-SUMMARY.md`, merged `8397866ea`)
-- [ ] 07.27-10-PLAN.md — W2: TRACER personal agent chat → `ocw_skill_draft` → card → Save → skill v1 → next turn lists and reads it
-- [ ] 07.27-11-PLAN.md — W2: TRACER Skills section read path and installs
-- [ ] 07.27-12-PLAN.md — W2: TRACER share with an offer and Required
-- [ ] 07.27-13-PLAN.md — W2: TRACER Work Zone bundle (API and device route)
-- [ ] 07.27-14-PLAN.md — W2: Work Zone daemon (cache, hello, Claude plugin, Codex roots, ack)
-- [ ] 07.27-15-PLAN.md — W2: TRACER AI chat Skills switch
-- [ ] 07.27-16-PLAN.md — W2: TRACER import to preview
-- [ ] 07.27-17-PLAN.md — W2: TRACER publish and review
-- [ ] 07.27-18-PLAN.md — W2: TRACER `/compact`
-- [ ] 07.27-19-PLAN.md — W2: plugin (draft tool, widened read, blocks, taint, compactor)
-- [ ] 07.27-20-PLAN.md — W2: e2e harness (fake cell, helpers, hostile skill archives)
-- [ ] 07.27-21-PLAN.md — W2: web components A (Skills section, Import page, Export)
-- [ ] 07.27-22-PLAN.md — W2: web components B (skill page)
-- [ ] 07.27-23-PLAN.md — W2: web components C (New skill, working-copy editing, dialogs)
-- [ ] 07.27-24-PLAN.md — W2: web components D (review sheet, skill card, invoked chip, bot section, Work Zone chip)
+- [x] 07.27-10-PLAN.md — W2: TRACER personal agent chat → `ocw_skill_draft` → card → Save → skill v1 → next turn lists and reads it (evidence: `07.27-10-SUMMARY.md`, merged `0d9b90345`)
+- [x] 07.27-11-PLAN.md — W2: TRACER Skills section read path and installs (evidence: `07.27-11-SUMMARY.md`, merged `4098179d6`)
+- [x] 07.27-12-PLAN.md — W2: TRACER share with an offer and Required (evidence: `07.27-12-SUMMARY.md`, merged `9706e0002`)
+- [x] 07.27-13-PLAN.md — W2: TRACER Work Zone bundle (API and device route) (evidence: `07.27-13-SUMMARY.md`, merged `f4b28fa3c`)
+- [x] 07.27-14-PLAN.md — W2: Work Zone daemon (cache, hello, Claude plugin, Codex roots, ack) (evidence: `07.27-14-SUMMARY.md`, merged `d431f80b4`)
+- [x] 07.27-15-PLAN.md — W2: TRACER AI chat Skills switch (evidence: `07.27-15-SUMMARY.md`, merged `cdfbe132b`)
+- [x] 07.27-16-PLAN.md — W2: TRACER import to preview (evidence: `07.27-16-SUMMARY.md`, merged `6c3fd7bc5`)
+- [x] 07.27-17-PLAN.md — W2: TRACER publish and review (evidence: `07.27-17-SUMMARY.md`, merged `c418a341b`)
+- [x] 07.27-18-PLAN.md — W2: TRACER `/compact` (evidence: `07.27-18-SUMMARY.md`, merged `6a5d50acd`)
+- [x] 07.27-19-PLAN.md — W2: plugin (draft tool, widened read, blocks, taint, compactor) (evidence: `07.27-19-SUMMARY.md`, merged `472b7b5f4`)
+- [x] 07.27-20-PLAN.md — W2: e2e harness (fake cell, helpers, hostile skill archives) (evidence: `07.27-20-SUMMARY.md`, merged `f609cc30a`)
+- [x] 07.27-21-PLAN.md — W2: web components A (Skills section, Import page, Export) (evidence: `07.27-21-SUMMARY.md`, merged `9835aefd3`)
+- [x] 07.27-22-PLAN.md — W2: web components B (skill page) (evidence: `07.27-22-SUMMARY.md`, merged `2d439e73f`)
+- [x] 07.27-23-PLAN.md — W2: web components C (New skill, working-copy editing, dialogs) (evidence: `07.27-23-SUMMARY.md`, merged `3798ef99d`)
+- [x] 07.27-24-PLAN.md — W2: web components D (review sheet, skill card, invoked chip, bot section, Work Zone chip) (evidence: `07.27-24-SUMMARY.md`, merged `dca287e2a`)
 - [ ] 07.27-25-PLAN.md — W3: draft and Save completion (updates, caps, states, Discard, expiry)
 - [ ] 07.27-26-PLAN.md — W3: store completion A (create, working copy, Save version, binaries)
 - [ ] 07.27-27-PLAN.md — W3: store completion B (rollback, archive/restore/delete, sweep, Mark as reviewed, export, usage, access)
