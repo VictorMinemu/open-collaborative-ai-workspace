@@ -24,7 +24,8 @@ import { loadSkillVersionFiles } from "./files";
  * the session's audience is exactly her; otherwise only required, non-personal skills that every reader of the session
  * may read. Reads go through the caller's own transaction (the helper layer: RLS, no personal-owner override), so a
  * transaction that may not read the creator's personal skills (a system restart, someone else's) builds the bundle
- * without them: the safe direction.
+ * without them: the safe direction. The work-session module wraps its calls in `withSessionCreator` (07.27-31), the
+ * one reviewed lens switch here, so a session's bundle does not depend on who caused it to be built.
  *
  * Nothing here is a path of the device or a name of a file outside the archive: entries are relative, under one top
  * folder `ocw/` (the device's `extractZip` strips it), the object key is ids and a hash, and no audit row is written
@@ -99,8 +100,23 @@ async function nonPersonal(tx: Tx, skillIds: readonly string[]): Promise<Set<str
   return new Set((res.rows as Array<{ id: string }>).map((r) => r.id));
 }
 
-/** The skills the session may load (D-21, D-23), in the effective order, one per name. */
-async function sessionSkills(tx: Tx, input: BundleForSessionInput): Promise<EffectiveSkill[]> {
+/** What `sessionSkillSet` decides for a session: its readers, whether it is its creator's alone, and what it may load. */
+export interface SessionSkillSet {
+  /** The user ids of the session's audience (`app.work_session_viewers`), sorted. */
+  readers: string[];
+  /** No bot started it and its audience is exactly its creator: her installs and personal skills may load. */
+  solo: boolean;
+  /** The version ids that apply, sorted. */
+  versionIds: string[];
+  /** The skill ids that apply, sorted. */
+  skillIds: string[];
+}
+
+/** The skills the session may load (D-21, D-23), in the effective order, one per name, and whether it is solo. */
+async function sessionSkills(
+  tx: Tx,
+  input: BundleForSessionInput,
+): Promise<{ readers: string[]; solo: boolean; skills: EffectiveSkill[] }> {
   const readers = await readersOf(tx, input.sessionId);
   let rows = (
     await effectiveSkillsForUser(tx, { userId: input.creatorUserId, projectUnitId: input.projectUnitId })
@@ -116,12 +132,75 @@ async function sessionSkills(tx: Tx, input: BundleForSessionInput): Promise<Effe
     rows = rows.filter((r) => shared.has(r.skillId) && readable.has(r.skillId));
   }
   const seen = new Set<string>();
-  return rows.filter((r) => {
+  const skills = rows.filter((r) => {
     // A name that is not a safe folder name never reaches an archive path or the frame.
     if (!SkillName.safeParse(r.name).success || seen.has(r.name)) return false;
     seen.add(r.name);
     return true;
   });
+  return { readers: [...readers].sort(), solo, skills: skills.slice(0, MAX_NAMES) };
+}
+
+/**
+ * 07.27-31 (D-21, D-47): steps 1-3 of `bundleForSession` without the archive: who reads the session, whether it is its
+ * creator's alone, and the skills (and versions) it may load now, through the caller's transaction. The refresh of a
+ * running session compares these skill ids with the ones of the bundle the session carries.
+ */
+export async function sessionSkillSet(tx: Tx, input: BundleForSessionInput): Promise<SessionSkillSet> {
+  const { readers, solo, skills } = await sessionSkills(tx, input);
+  return {
+    readers,
+    solo,
+    versionIds: skills.map((k) => k.versionId).sort(),
+    skillIds: skills.map((k) => k.skillId).sort(),
+  };
+}
+
+/**
+ * 07.27-31 (D-47): the skill ids a stored bundle holds (`skill_bundles.version_ids` joined to their versions), sorted;
+ * `[]` for no bundle. Null when a version of the bundle can no longer be read through the caller's transaction (or
+ * the row is gone): the caller then treats the bundle as one it cannot vouch for, never as a safe one.
+ */
+export async function bundleSkillIds(tx: Tx, bundleId: string | null): Promise<string[] | null> {
+  if (bundleId === null) return [];
+  if (!UUID.test(bundleId)) return null;
+  const res = await tx.execute(sql`
+    select vid::text as version_id, v.skill_id::text as skill_id
+      from app.skill_bundles b
+      cross join lateral unnest(b.version_ids) as vid
+      left join app.skill_versions v on v.id = vid
+     where b.id = ${bundleId}::uuid`);
+  const rows = res.rows as Array<{ version_id: string; skill_id: string | null }>;
+  if (rows.length === 0) {
+    const exists = await tx.execute(sql`select 1 from app.skill_bundles where id = ${bundleId}::uuid`);
+    // A bundle row always names at least one version; a row the caller cannot see is not one to trust.
+    return exists.rows.length > 0 ? [] : null;
+  }
+  if (rows.some((r) => r.skill_id === null)) return null;
+  return [...new Set(rows.map((r) => r.skill_id as string))].sort();
+}
+
+/**
+ * 07.27-31 (D-23, D-47; 07.27-13 open issue): runs `fn` with the transaction's lens (`app.user_id`) switched to the
+ * session's creator, so her session's bundle is the same whoever caused it to be built: her own request, a system
+ * sweep after someone else's change, a device's reconnect. This is the memory module's `withPersonalOwner` lens (its
+ * own copy, as `agent/onboarding.ts` keeps one: `skills` may not import `memory`), pinned by
+ * `memory-leaks.int.test.ts`. It is used only to build or compare the bundle of a session whose creator is
+ * `creatorUserId`: her personal skills (and the ones shared with her) are read only when the session's audience is
+ * exactly her (`solo`, decided by the SECURITY DEFINER `app.work_session_viewers`, which no lens changes), and only its
+ * names, hash and bytes leave, to the session's own device, whose owner is then that same person.
+ */
+export async function withSessionCreator<T>(tx: Tx, creatorUserId: string, fn: () => Promise<T>): Promise<T> {
+  if (!UUID.test(creatorUserId)) throw new Error("skills: not a uuid");
+  const res = await tx.execute(sql`select current_setting('app.user_id', true) as uid`);
+  const previous = ((res.rows[0] as { uid: string | null } | undefined)?.uid ?? "") as string;
+  if (previous === creatorUserId) return fn();
+  await tx.execute(sql`select set_config('app.user_id', ${creatorUserId}, true)`);
+  try {
+    return await fn();
+  } finally {
+    await tx.execute(sql`select set_config('app.user_id', ${previous}, true)`);
+  }
 }
 
 /**
@@ -135,7 +214,7 @@ export async function bundleForSession(
   storage: ObjectStorage,
   input: BundleForSessionInput,
 ): Promise<SessionBundle | null> {
-  const skills = (await sessionSkills(tx, input)).slice(0, MAX_NAMES);
+  const { skills } = await sessionSkills(tx, input);
   const entries: ZipWriteEntry[] = [];
   const kept: EffectiveSkill[] = [];
   for (const skill of skills) {

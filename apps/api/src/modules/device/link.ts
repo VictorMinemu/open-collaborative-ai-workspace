@@ -205,6 +205,9 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
           // 07.18 (D-07, PD-05): the work-session module decides whether the frame may act (its own session's account).
           case "session.account_limited":
             return hub.sessionHandler?.onAccountLimited?.(device, frame);
+          // 07.27-31 (D-37, D-47): the work-session module accepts it only for its own session's planned bundle.
+          case "session.skills.applied":
+            return hub.sessionHandler?.onSkillsApplied?.(device, frame);
           // 07.18 (D-09, PD-09, PD-10): the account-pool module's handler; a method it lacks ignores the frame.
           case "account.usage":
             return hub.accountHandler?.onAccountUsage?.(device, frame);

@@ -34,9 +34,13 @@ export {
   type BundleForSessionInput,
   bundleForSession,
   bundleObjectKey,
+  bundleSkillIds,
   loadBundle,
   type SessionBundle,
+  type SessionSkillSet,
   SKILL_BUNDLE_TOP,
+  sessionSkillSet,
+  withSessionCreator,
 } from "./bundle";
 export { registerSkillDraftCardView, skillDraftCardView } from "./card-view";
 export { registerSkillDraftUserRoutes } from "./draft-routes";
