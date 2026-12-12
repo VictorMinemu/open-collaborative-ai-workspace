@@ -2,6 +2,7 @@ import { Buffer } from "node:buffer";
 import { createHash, randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { WEB_ORIGIN } from "../../testing";
 import { eventually, FakeDevice, type Frame } from "../../testing-device";
 import {
   type CanarySkills,
@@ -502,5 +503,141 @@ describe("a session's skills bundle (D-07, D-21, D-23)", () => {
           .length,
     );
     expect(seen).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------- Task 2: the device route
+
+const BUNDLE_ROUTE = "/api/v1/runtime/skills";
+
+/** `GET` (or another method) of a bundle with the given headers; never follows a redirect. */
+const fetchBundle = (bundleId: string, headers: Record<string, string> = {}, method = "GET") =>
+  fetch(`${s.stack.baseUrl}${BUNDLE_ROUTE}/${bundleId}`, { method, headers, redirect: "manual" });
+const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
+
+async function auditCount(): Promise<number> {
+  return (await s.su.query("select count(*)::int as n from app.audit_events")).rows[0].n as number;
+}
+
+/** Every string inside a JSON value. */
+function stringsOf(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap(stringsOf);
+  if (value && typeof value === "object") return Object.values(value).flatMap(stringsOf);
+  return [];
+}
+
+const HOST_PATH = [/^\//u, /\/Users\//u, /\/home\//u, /[A-Za-z]:\\/u, /\.\./u];
+
+describe("GET /api/v1/runtime/skills/:bundleId (D-23, D-34, D-37)", () => {
+  it("GET /api/v1/runtime/skills/:bundleId with the session device's JWT answers the bytes with no-store, and the bytes hash to the advertised sha256", async () => {
+    const before = await auditCount();
+    const jwt = await FakeDevice.exchange(s.stack.baseUrl, anaToken);
+    const res = await fetchBundle(soloAtlas.skills.bundleId, bearer(jwt));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("application/zip");
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(res.headers.get("x-ocw-skill-bundle-sha256")).toBe(soloAtlas.skills.sha256);
+    const body = Buffer.from(await res.arrayBuffer());
+    const row = await bundleRow(soloAtlas.skills.bundleId);
+    expect(res.headers.get("content-length")).toBe(String(row?.bytes));
+    expect(body.byteLength).toBe(row?.bytes);
+    const sha = createHash("sha256").update(body).digest("hex");
+    expect(sha).toBe(soloAtlas.skills.sha256);
+    expect(sha).toBe(row?.sha256);
+    expect([...unzip(body).keys()].sort()).toEqual(
+      [...(await archiveOf(soloAtlas.skills.bundleId)).keys()].sort(),
+    );
+
+    // Leo's device reads its own organization's bundle.
+    const leoJwt = await FakeDevice.exchange(s.stack.baseUrl, leoToken);
+    const leo = await fetchBundle(leoBundle.bundleId, bearer(leoJwt));
+    expect(leo.status).toBe(200);
+    expect(
+      createHash("sha256")
+        .update(Buffer.from(await leo.arrayBuffer()))
+        .digest("hex"),
+    ).toBe(leoBundle.sha256);
+
+    // No audit row; the log lines name ids and a code only.
+    expect(await auditCount()).toBe(before);
+    const lines = s.logs
+      .filter((l) => l.includes("skill bundle"))
+      .map((l) => JSON.parse(l) as Json)
+      .filter((l) => l.bundleId === soloAtlas.skills.bundleId);
+    expect(lines.length).toBeGreaterThan(0);
+    for (const l of lines) {
+      const extra = Object.keys(l).filter(
+        (k) =>
+          !["level", "time", "pid", "hostname", "reqId", "msg", "bundleId", "deviceId", "code"].includes(k),
+      );
+      expect(extra, JSON.stringify(l)).toEqual([]);
+      expect(l.deviceId).toBe(anaDeviceId);
+    }
+  });
+
+  it("another device of the org, a user token and a cross-tenant device are refused", async () => {
+    const id = soloAtlas.skills.bundleId;
+    const miaJwt = await FakeDevice.exchange(s.stack.baseUrl, miaToken);
+    const leoJwt = await FakeDevice.exchange(s.stack.baseUrl, leoToken);
+    const anaJwt = await FakeDevice.exchange(s.stack.baseUrl, anaToken);
+    const code = async (res: Promise<Response>) => {
+      const r = await res;
+      const body = (await r.json().catch(() => null)) as Json | null;
+      return {
+        status: r.status,
+        code: body?.error?.code as string | undefined,
+        store: r.headers.get("x-ocw-skill-bundle-sha256"),
+      };
+    };
+
+    // Mia's own device runs no session with this bundle.
+    expect(await code(fetchBundle(id, bearer(miaJwt)))).toMatchObject({
+      status: 404,
+      code: "not_found",
+      store: null,
+    });
+    // Ana's user session (cookie) and Ana's raw, long-lived device token: never a device JWT.
+    expect(await code(fetchBundle(id, { cookie: s.ana.cookieHeader, origin: WEB_ORIGIN }))).toMatchObject({
+      status: 401,
+    });
+    expect(await code(fetchBundle(id, bearer(anaToken)))).toMatchObject({ status: 401 });
+    expect(await code(fetchBundle(id))).toMatchObject({ status: 401 });
+    // Leo's device (another organization): RLS hides the row.
+    expect(await code(fetchBundle(id, bearer(leoJwt)))).toMatchObject({ status: 404, code: "not_found" });
+    // And the other way round.
+    expect(await code(fetchBundle(leoBundle.bundleId, bearer(anaJwt)))).toMatchObject({ status: 404 });
+    // Unknown and malformed ids.
+    expect(await code(fetchBundle(randomUUID(), bearer(anaJwt)))).toMatchObject({
+      status: 404,
+      code: "not_found",
+    });
+    expect((await fetchBundle("not-a-uuid", bearer(anaJwt))).status).toBe(400);
+    // No HEAD twin.
+    expect((await fetchBundle(id, bearer(anaJwt), "HEAD")).status).toBe(404);
+    // The binding is live: once no session of Ana's device carries the bundle it is not served; restored, it is.
+    await s.su.query("update app.work_sessions set skill_bundle_id = null where skill_bundle_id = $1", [id]);
+    expect(await code(fetchBundle(id, bearer(anaJwt)))).toMatchObject({ status: 404, code: "not_found" });
+    await s.su.query("update app.work_sessions set skill_bundle_id = $1 where id = $2", [
+      id,
+      soloAtlas.sessionId,
+    ]);
+    expect((await fetchBundle(id, bearer(anaJwt))).status).toBe(200);
+  });
+
+  it("no absolute path appears in the frame or the archive", async () => {
+    expect(startFrames.length).toBeGreaterThan(5);
+    for (const frame of startFrames) {
+      for (const value of stringsOf(frame)) {
+        for (const pattern of HOST_PATH) expect(value, `${frame.kind}: ${value}`).not.toMatch(pattern);
+      }
+    }
+    const bundles = await s.su.query("select id from app.skill_bundles");
+    for (const { id } of bundles.rows as Array<{ id: string }>) {
+      for (const name of (await archiveOf(id)).keys()) {
+        expect(name.startsWith("ocw/"), name).toBe(true);
+        for (const pattern of HOST_PATH) expect(name).not.toMatch(pattern);
+      }
+    }
   });
 });
