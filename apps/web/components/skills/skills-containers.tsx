@@ -75,6 +75,7 @@ import {
   useSkillUsage,
   useSkillVersions,
   useWorkingCopy,
+  useWorkingLineCounts,
 } from "@/lib/skills-queries";
 import { skillFileAdapter } from "@/lib/text-file-adapter";
 import { AccessTab } from "./access-tab";
@@ -490,7 +491,10 @@ export function SkillPageContainer({
   const access = useSkillAccess(id, hasTab("access"));
   const usage = useSkillUsage(id, url.tab === "usage" || dialog?.kind === "archive");
   const review = useSkillPageReview(url.review);
-  useLoadDraft(id, url.draft, maintainer, () => wc.loadDraft.mutate({ draftId: url.draft ?? "" }));
+  // Once loaded, the draft leaves the URL: a reload must never load it again over what she changed since.
+  useLoadDraft(id, url.draft, maintainer, () =>
+    wc.loadDraft.mutate({ draftId: url.draft ?? "" }, { onSuccess: () => go({ draft: null }) }),
+  );
 
   const go: Go = (patch) => router.replace(skillPageHref(base, { ...url, ...patch }), { scroll: false });
   const open = (next: SkillPageDialog) => setDialog(next);
@@ -842,13 +846,25 @@ function SkillFilesPanel({
   const tree = useSkillFiles(detail.id, version);
   const [newFileOpen, setNewFileOpen] = useState(false);
   const editing = canEdit && version === "working";
+  const changes = wc.data?.files ?? [];
+  // Save version's +N −M: each modified text file against the version the copy started from, read while it is open.
+  const lineCounts = useWorkingLineCounts(
+    detail.id,
+    wc.data?.base.seq ?? null,
+    changes
+      .filter((f) => f.change === "modified" && f.kind === "text")
+      .map((f) => ({ path: f.path, sha256: f.sha256 })),
+    dialog?.kind === "save-version",
+  );
 
   if (!tree.data || !versions) return <TabLoading />;
   const files = tree.data.files;
-  const changes = wc.data?.files ?? [];
   const moved = baseMovedOf(wc.save.error);
   const flagged = changes.filter((f) => f.conflict).map((f) => f.path);
-  const conflictPaths = flagged.length > 0 ? flagged : (moved?.paths ?? []);
+  // The 409's files stand in only until the copy is read again after that Save; from then on its own flags decide, so
+  // Keep mine, Use theirs or any later edit that resolves the last one clears the amber bar.
+  const readSince = moved !== null && wc.dataUpdatedAt > wc.save.submittedAt;
+  const conflictPaths = flagged.length > 0 || readSince ? flagged : (moved?.paths ?? []);
   const baseVersion = wc.data?.base.version ?? detail.shown.version;
 
   /** Keep mine: the working text over the newest version (`baseSha` = its sha). Use theirs: the newest text. */
@@ -942,8 +958,8 @@ function SkillFilesPanel({
             }
             files={changes.map((f) => ({
               path: f.path,
-              added: 0,
-              removed: 0,
+              added: lineCounts.get(f.path)?.added ?? null,
+              removed: lineCounts.get(f.path)?.removed ?? null,
               status: f.change,
             }))}
             pending={wc.save.isPending}
@@ -1606,9 +1622,9 @@ function prefillOf(draft: SkillDraftCardView): NewSkillPrefill {
     description: draft.description,
     body: draft.body,
     tainted: draft.outsideContent,
-    // The draft view names neither the agent nor the chat (plan 25); the form words them generically.
-    agentName: "your agent",
-    chatTitle: "your chat",
+    // The strip's agent and chat (UI-SPEC § 3), as the draft's view names them; never invented.
+    agentName: draft.source?.agentName ?? null,
+    chatTitle: draft.source?.chatTitle ?? null,
   };
 }
 

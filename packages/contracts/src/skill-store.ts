@@ -1142,8 +1142,22 @@ export const SkillDraftCardView = z
     expiresAt: IsoDateTime,
     skillId: Id.nullable(),
     mayDecide: z.boolean(),
+    /**
+     * `edited`: saved through Edit (the New skill form or the working copy), not the card's own Save: "Saved by you
+     * with changes" (UI-SPEC § 7).
+     */
     decided: z
       .strictObject({ by: z.string().min(1).max(200), at: IsoDateTime, edited: z.boolean() })
+      .optional(),
+    /**
+     * Where the draft came from, for the New skill form's strip "From {agentName}'s draft in «{chatTitle}»." (UI-SPEC
+     * § 3): the drafting agent's name and the chat's title (null when the conversation has none the asker can read).
+     */
+    source: z
+      .strictObject({
+        agentName: z.string().min(1).max(200),
+        chatTitle: z.string().min(1).max(200).nullable(),
+      })
       .optional(),
   })
   .refine(

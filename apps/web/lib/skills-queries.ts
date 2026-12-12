@@ -1,5 +1,7 @@
 "use client";
 
+import { Chunk } from "@codemirror/merge";
+import { Text } from "@codemirror/state";
 import {
   ApplySkillImportResponse,
   BuiltinSkillView,
@@ -42,6 +44,7 @@ import {
   type MutationOptions,
   type QueryClient,
   useMutation,
+  useQueries,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -606,6 +609,69 @@ export function useLoadDraft(
     },
     [enabled, skillId, draftId, load],
   );
+}
+
+// ---------------------------------------------------------------- Save version's +N −M
+
+/** The lines a change spans on one side of a chunk (`from` = `to`: none). */
+function chunkLines(doc: Text, from: number, to: number): number {
+  if (to <= from) return 0;
+  return doc.lineAt(Math.min(to - 1, doc.length)).number - doc.lineAt(from).number + 1;
+}
+
+/**
+ * The `+N −M` of a modified text file (UI-SPEC § 2.5): whole lines, a changed line counting once on each side, through
+ * the same line diff the merge views use.
+ */
+export function textLineCounts(before: string, after: string): { added: number; removed: number } {
+  const a = Text.of(before.split("\n"));
+  const b = Text.of(after.split("\n"));
+  let added = 0;
+  let removed = 0;
+  for (const c of Chunk.build(a, b)) {
+    removed += chunkLines(a, c.fromA, c.toA);
+    added += chunkLines(b, c.fromB, c.toB);
+  }
+  return { added, removed };
+}
+
+type LineCounts = { added: number; removed: number };
+
+/**
+ * Save version's counts, read only while the dialog is open: each modified text file of the working copy (keyed by its
+ * sha, so a later edit reads again) against the version the copy started from. A file read in pages has no count.
+ */
+export function useWorkingLineCounts(
+  skillId: string | null,
+  baseSeq: number | null,
+  files: readonly { path: string; sha256: string | null }[],
+  enabled: boolean,
+): ReadonlyMap<string, LineCounts> {
+  const id = skillId ?? "";
+  return useQueries({
+    queries: files.map((f) => ({
+      queryKey: [...skillQueryKeys.skill(id), "line-counts", baseSeq, f.path, f.sha256] as const,
+      queryFn: async ({ signal }: { signal: AbortSignal }): Promise<LineCounts | null> => {
+        const [before, after] = await Promise.all([
+          readSkillFile(id, baseSeq ?? 0, f.path, signal),
+          readSkillFile(id, "working", f.path, signal),
+        ]);
+        if (before.nextOffset !== undefined || after.nextOffset !== undefined) return null;
+        return textLineCounts(before.text ?? "", after.text ?? "");
+      },
+      enabled: enabled && !!skillId && baseSeq !== null,
+      staleTime: Number.POSITIVE_INFINITY,
+      retry: noRetryOn4xx,
+    })),
+    combine: (results) => {
+      const out = new Map<string, LineCounts>();
+      results.forEach((r, i) => {
+        const path = files[i]?.path;
+        if (path && r.data) out.set(path, r.data);
+      });
+      return out;
+    },
+  });
 }
 
 // ---------------------------------------------------------------- downloads

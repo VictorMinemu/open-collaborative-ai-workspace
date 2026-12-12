@@ -345,7 +345,8 @@ describe("create from an agent's draft (D-12, D-14, D-33)", () => {
 
     // The card says saved, for Ana only.
     const card = await ok(s.ana.request("GET", `/api/v1/cards/${staged.messageId}`) as Promise<Res>);
-    expect(card.skillDraft).toMatchObject({ state: "saved", mayDecide: false });
+    // Saved through the form (UI-SPEC § 3, § 7): "Saved by you with changes".
+    expect(card.skillDraft).toMatchObject({ state: "saved", mayDecide: false, decided: { edited: true } });
 
     // A draft used once cannot close a second skill.
     await fails(

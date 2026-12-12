@@ -54,6 +54,7 @@ const h = vi.hoisted(() => ({
   props: {} as Record<string, Record<string, unknown>>,
   /** The working copy's and the import's acts. */
   wc: {} as Record<string, { mutate: ReturnType<typeof vi.fn>; isPending: boolean; error: unknown }>,
+  lineCounts: new Map<string, { added: number; removed: number }>(),
   importActs: {} as Record<string, { mutate: ReturnType<typeof vi.fn>; isPending: boolean }>,
   recorder:
     (name: string, body?: (props: Record<string, unknown>) => unknown) =>
@@ -130,6 +131,7 @@ vi.mock("@/lib/skills-queries", async (importOriginal) => {
     useSkillImportView: record("useSkillImportView", () => q("import")),
     useSkillImport: () => acts(h.importActs),
     useWorkingCopy: record("useWorkingCopy", () => Object.assign(acts(h.wc), q("working"))),
+    useWorkingLineCounts: record("useWorkingLineCounts", () => h.lineCounts),
     useLoadDraft: (skillId: string | null, draftId: string | null, enabled: boolean, load: () => void) => {
       h.args.useLoadDraft = [skillId, draftId, enabled];
       if (enabled && skillId && draftId) load();
@@ -319,6 +321,7 @@ beforeEach(() => {
   h.args = {};
   h.props = {};
   h.wc = {};
+  h.lineCounts = new Map();
   h.importActs = {};
 });
 afterEach(() => {
@@ -740,6 +743,36 @@ describe("Files mounts the viewer, Keep change and the changes bar for maintaine
     expect(props("ChangesBar")).toMatchObject({ changed: 1, baseVersion: "1.2.0", conflicts: null });
   });
 
+  it("a base-moved Save names its files until the copy is read again; then the copy's own flags decide", () => {
+    seedPage();
+    h.search = "tab=files";
+    const moved = new ApiRequestError(409, "skill_base_moved", "moved", {
+      current: { seq: 4, version: "1.3.0" },
+      conflicts: ["references/tone.md"],
+    });
+    h.wc.save = { mutate: vi.fn(), isPending: false, error: moved, submittedAt: 2_000 } as never;
+    Object.assign(h.wc, { dataUpdatedAt: 1_000 });
+    page();
+    expect(props("ChangesBar")).toMatchObject({
+      conflicts: { savedVersion: "1.3.0", paths: ["references/tone.md"] },
+    });
+
+    // Keep mine cleared the flag and the copy was read after the Save: the bar is the plain one again.
+    Object.assign(h.wc, { dataUpdatedAt: 3_000 });
+    page();
+    expect(props("ChangesBar")).toMatchObject({ conflicts: null });
+  });
+
+  it("Save version names each modified file's +N −M once they are read", () => {
+    seedPage();
+    h.search = "tab=files";
+    h.lineCounts = new Map([["references/tone.md", { added: 4, removed: 2 }]]);
+    page({ kind: "save-version" });
+    expect(props<{ files: unknown[] }>("SaveVersionDialog").files).toEqual([
+      { path: "references/tone.md", added: 4, removed: 2, status: "modified" },
+    ]);
+  });
+
   it("Save version sends one save with the bump and changelog", () => {
     seedPage();
     h.search = "tab=files";
@@ -748,7 +781,16 @@ describe("Files mounts the viewer, Keep change and the changes bar for maintaine
       "SaveVersionDialog",
     );
     expect(dialog.open).toBe(true);
-    expect(dialog.files).toEqual([{ path: "references/tone.md", added: 0, removed: 0, status: "modified" }]);
+    // The counts are read while the dialog is open: each modified text file against the version it started from.
+    expect(h.args.useWorkingLineCounts).toEqual([
+      SKILL,
+      3,
+      [{ path: "references/tone.md", sha256: SHA }],
+      true,
+    ]);
+    expect(dialog.files).toEqual([
+      { path: "references/tone.md", added: null, removed: null, status: "modified" },
+    ]);
     dialog.onConfirm({ bump: "minor", changelog: "Warmer tone." });
     expect(h.wc.save?.mutate).toHaveBeenCalledTimes(1);
     expect(h.wc.save?.mutate).toHaveBeenCalledWith(
@@ -773,13 +815,23 @@ describe("Files mounts the viewer, Keep change and the changes bar for maintaine
     seedPage();
     h.search = `draft=${REVIEW}`;
     page();
-    expect(h.wc.loadDraft?.mutate).toHaveBeenCalledWith({ draftId: REVIEW });
+    expect(h.wc.loadDraft?.mutate).toHaveBeenCalledWith({ draftId: REVIEW }, expect.anything());
 
     h.wc = {};
     seedPage(reader());
     page();
     expect(h.args.useLoadDraft).toEqual([SKILL, REVIEW, false]);
     expect(h.wc.loadDraft?.mutate ?? vi.fn()).not.toHaveBeenCalled();
+  });
+
+  it("a loaded draft leaves the URL, so a reload never loads it again over later changes", () => {
+    seedPage();
+    h.search = `tab=files&draft=${REVIEW}`;
+    page();
+    const call = vi.mocked(h.wc.loadDraft?.mutate ?? vi.fn()).mock.calls.at(-1);
+    expect(h.replace).not.toHaveBeenCalled();
+    (call?.[1] as { onSuccess?: () => void } | undefined)?.onSuccess?.();
+    expect(lastHref()).toBe(`/skills/${SKILL}?tab=files`);
   });
 });
 
@@ -882,6 +934,8 @@ describe("New skill from ?draft= prefills and creates with draftId; Import appli
     );
     expect(form.canCreate).toBe(true);
     expect(form.prefill).toMatchObject({ draftId: REVIEW, title: "Supplier emails", tainted: true });
+    // A view that does not name its source reads generically (the strip never invents a name).
+    expect(form.prefill).toMatchObject({ agentName: null, chatTitle: null });
     form.onCreate({ name: "supplier-emails", title: "Supplier emails" });
     expect(h.mutations.create?.mutate).toHaveBeenCalledTimes(1);
     expect(h.mutations.create?.mutate).toHaveBeenCalledWith(
@@ -892,6 +946,17 @@ describe("New skill from ?draft= prefills and creates with draftId; Import appli
       skillId: SKILL,
     });
     expect(h.push).toHaveBeenCalledWith(`/skills/${SKILL}`);
+  });
+
+  it("the strip names the agent and the chat the draft came from (UI-SPEC § 3)", () => {
+    h.permissions = ["skill.use", "skill.create"];
+    h.search = `draft=${REVIEW}`;
+    h.data.draft = { ...draft, source: { agentName: "Nova", chatTitle: "Q1 suppliers" } };
+    render(createElement(NewSkillContainer));
+    expect(props<{ prefill: unknown }>("NewSkillPage").prefill).toMatchObject({
+      agentName: "Nova",
+      chatTitle: "Q1 suppliers",
+    });
   });
 
   it("an update draft or a bad id prefills nothing", () => {

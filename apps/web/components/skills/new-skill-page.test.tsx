@@ -267,6 +267,14 @@ describe("NewSkillPage", () => {
     expect(clean).toContain("From Nova&#x27;s draft in «Q1 suppliers».");
     expect(clean).not.toContain("outside content");
     expect(control("skill-new-name").readOnly).toBeFalsy();
+
+    // A draft whose chat or agent the view does not name never invents one.
+    expect(page({ prefill: prefill({ chatTitle: null }) })).toContain("From Nova&#x27;s draft.");
+    const unnamed = page({ prefill: prefill({ agentName: null, chatTitle: null, tainted: true }) });
+    expect(unnamed).toContain("From your agent&#x27;s draft.");
+    expect(unnamed).toContain(
+      "Your agent wrote this after reading outside content. Check every line before you save.",
+    );
   });
 
   it("refusals: findings in the instructions, a taken name, the cap and a creating state", () => {
@@ -375,7 +383,14 @@ describe("ChangesBar and Save version", () => {
     expect(html).toContain("(+4 −2)");
     expect(html).toContain("references/tone.md");
     expect(html).toContain("(new)");
-    expect(html).toContain("It becomes the version your agents use from the next turn.");
+    // Counts not read yet (or a file read in pages): the path alone, never a made-up "(+0 −0)".
+    const unknown = saveDialog({
+      files: [{ path: "SKILL.md", added: null, removed: null, status: "modified" }],
+    });
+    expect(unknown).toContain("SKILL.md");
+    expect(unknown).not.toContain("(+");
+    const html2 = saveDialog({ onConfirm });
+    expect(html2).toContain("It becomes the version your agents use from the next turn.");
     expect(h.dialogs.at(-1)?.initialFocus).toBeTruthy();
     // An empty changelog sends nothing after the first version.
     press("save-version-confirm");
@@ -437,6 +452,11 @@ describe("ChangesBar and Save version", () => {
     expect(onOpenFinding).toHaveBeenLastCalledWith("scripts/send.sh", 12);
     press("save-version-finding", 1);
     expect(onOpenFinding).toHaveBeenLastCalledWith("scripts/tool", null);
+    // Each line is its own 44 px target below 1024; no hit area spills over the line before it.
+    for (const props of h.controls.get("save-version-finding") ?? []) {
+      expect(String(props.className)).toContain("max-lg:min-h-11");
+      expect(String(props.className)).not.toContain("after:");
+    }
     expect(html).not.toContain(FIXTURE_SECRET);
     expect(JSON.stringify(findings)).not.toContain(FIXTURE_SECRET);
     // The line words.

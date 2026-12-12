@@ -648,7 +648,7 @@ describe("skillFileAdapter (07.27-33, UI-SPEC § 2.4)", () => {
       queryClient,
       onKept,
     });
-    return { adapter, invalidate, onKept };
+    return { adapter, invalidate, onKept, queryClient };
   };
   /** The newest version is seq 2; its tone.md has NEW_SHA. */
   const serveNewest = () =>
@@ -713,6 +713,27 @@ describe("skillFileAdapter (07.27-33, UI-SPEC § 2.4)", () => {
     expect(invalidate).toHaveBeenCalledWith({ queryKey: skillQueryKeys.working(SKILL) });
     expect(invalidate).toHaveBeenCalledWith({ queryKey: skillQueryKeys.files(SKILL, "working") });
     expect(onKept).toHaveBeenCalledTimes(1);
+
+    // The viewer's own file reads the kept text and its sha at once (never "This file changed." after her own save).
+    const fileKey = skillQueryKeys.file(SKILL, "working", "references/tone.md");
+    const own = make();
+    own.queryClient.setQueryData(fileKey, {
+      path: "references/tone.md",
+      kind: "text",
+      bytes: 5,
+      sha256: OLD_SHA,
+      text: "Hello",
+      offset: 0,
+      readOnly: false,
+    });
+    vi.mocked(api.put).mockResolvedValueOnce(null);
+    const ownKept = await own.adapter.write({ text: "Hi", baseVersion: OLD_SHA });
+    expect(own.queryClient.getQueryData(fileKey)).toMatchObject({
+      text: "Hi",
+      bytes: 2,
+      sha256: ownKept.version,
+    });
+    expect(own.invalidate).toHaveBeenCalledWith({ queryKey: fileKey });
 
     // A secret: refused, never acknowledgeable, no sample.
     expect(

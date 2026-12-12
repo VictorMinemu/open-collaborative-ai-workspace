@@ -121,7 +121,7 @@ export function BlockedFindings({
                   variant="link"
                   data-testid="save-version-finding"
                   data-path={f.path}
-                  className="relative h-auto max-w-full whitespace-normal p-0 text-left font-normal text-[13px] text-inherit underline underline-offset-2 after:absolute after:-inset-y-3 after:inset-x-0 lg:after:hidden"
+                  className="h-auto max-w-full justify-start whitespace-normal p-0 text-left font-normal text-[13px] text-inherit underline underline-offset-2 max-lg:min-h-11 max-lg:w-full"
                   onClick={() => onOpenFinding(f.path, f.line ?? null)}
                 >
                   {line}
@@ -140,8 +140,9 @@ export function BlockedFindings({
 
 export interface SaveVersionFile {
   path: string;
-  added: number;
-  removed: number;
+  /** Lines added and removed in a modified text file; null until read (or for a file read in pages, or a binary). */
+  added: number | null;
+  removed: number | null;
   status: "added" | "modified" | "deleted" | "renamed";
 }
 
@@ -193,6 +194,7 @@ function fileChange(f: SaveVersionFile): string {
   if (f.status === "added") return "(new)";
   if (f.status === "deleted") return "(deleted)";
   if (f.status === "renamed") return "(renamed)";
+  if (f.added === null || f.removed === null) return "";
   return `(+${f.added} −${f.removed})`;
 }
 

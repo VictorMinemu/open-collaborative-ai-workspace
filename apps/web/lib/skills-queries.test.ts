@@ -10,6 +10,7 @@ import {
   skillImportQueryOptions,
   skillImportRefetchInterval,
   skillQueryKeys,
+  textLineCounts,
 } from "./skills-queries";
 
 vi.mock("@/lib/api", async (importOriginal) => {
@@ -213,5 +214,15 @@ describe("applying an import reads the server's apply answer, not an import view
     onSkillImportApplied(none.qc, { outcome: "unchanged", skillId: A });
     expect(none.stale()).toContainEqual(k.list("explore", "pdf"));
     expect(none.stale()).not.toContainEqual(k.detail(B));
+  });
+});
+
+describe("textLineCounts: the +N −M of a modified file in Save version (UI-SPEC § 2.5)", () => {
+  it("counts whole lines: a changed line is one removed and one added", () => {
+    expect(textLineCounts("a\nb\n", "a\nb\n")).toEqual({ added: 0, removed: 0 });
+    expect(textLineCounts("a\nb\n", "a\nb\nc\n")).toEqual({ added: 1, removed: 0 });
+    expect(textLineCounts("a\nb\nc\n", "a\nc\n")).toEqual({ added: 0, removed: 1 });
+    expect(textLineCounts("a\nb\nc\n", "a\nB\nc\nd\n")).toEqual({ added: 2, removed: 1 });
+    expect(textLineCounts("", "x\ny\n")).toEqual({ added: 2, removed: 0 });
   });
 });

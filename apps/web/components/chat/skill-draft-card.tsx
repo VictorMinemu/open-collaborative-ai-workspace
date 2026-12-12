@@ -100,11 +100,14 @@ export function skillCardTitle(view: Pick<SkillDraftCardView, "mode" | "title">)
   return view.mode === "update" ? `Update to ${view.title}` : `New skill: ${view.title}`;
 }
 
-/** "Expires in 14 days" / "Expires in 1 day"; within a day "Expires in 5 h" (at least 1 h). */
+/**
+ * "Expires in 14 days" / "Expires in 1 day"; within a day "Expires in 5 h" (at least 1 h). Days round to the nearest
+ * one, like the approval card's timer: a draft posted a moment ago reads "14 days", as it lasts 14 days.
+ */
 function expiresIn(iso: string, now: number): string {
   const left = new Date(iso).getTime() - now;
   if (left <= DAY) return `Expires in ${Math.max(1, Math.round(left / HOUR))} h`;
-  const days = Math.max(1, Math.floor(left / DAY));
+  const days = Math.max(1, Math.round(left / DAY));
   return `Expires in ${days} ${days === 1 ? "day" : "days"}`;
 }
 
@@ -411,7 +414,7 @@ export function SkillDraftCard(props: SkillDraftCardProps) {
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="h-6 px-1.5 text-xs max-lg:h-11"
+                className="h-6 px-1.5 text-xs max-lg:h-11 max-lg:min-w-11"
                 aria-expanded={filesOpen}
                 aria-controls={filesId}
                 onClick={() => setFilesOpen((v) => !v)}

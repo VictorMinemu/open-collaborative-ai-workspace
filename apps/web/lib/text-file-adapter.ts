@@ -5,6 +5,7 @@ import {
   PROFILE_FILE_NAME,
   type ProfileSaveRequest,
   ProfileSaveResponse,
+  type SkillFileContentView,
   STORE_SKILL_LIMITS,
 } from "@ocw/contracts";
 import type { QueryClient } from "@tanstack/react-query";
@@ -553,10 +554,16 @@ export function skillFileAdapter({
         }
         throw problem;
       }
+      const sha = await sha256Text(text);
+      // The viewer's own file is the kept text at once: its version must never read as someone else's change.
+      const fileKey = skillQueryKeys.file(skillId, "working", path);
+      queryClient.setQueryData<SkillFileContentView>(fileKey, (old) =>
+        old ? { ...old, text, bytes: utf8Bytes(text), sha256: sha } : old,
+      );
+      void queryClient.invalidateQueries({ queryKey: fileKey });
       void queryClient.invalidateQueries({ queryKey: skillQueryKeys.working(skillId) });
       void queryClient.invalidateQueries({ queryKey: skillQueryKeys.files(skillId, "working") });
       onKept?.();
-      const sha = await sha256Text(text);
       return { text, version: sha };
     },
   };

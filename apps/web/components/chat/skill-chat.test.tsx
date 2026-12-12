@@ -174,6 +174,13 @@ describe("the card shows new vs update mode, the version arrow, files, warnings,
     expect(html).not.toContain("skill-card-diff");
   });
 
+  it("a draft posted a moment ago still reads 14 days (days round to the nearest, like the card timer)", () => {
+    const moment = draft({ expiresAt: new Date(NOW + 14 * DAY - 5_000).toISOString() });
+    expect(text(card({ view: moment }))).toContain("Expires in 14 days.");
+    const halfDay = draft({ expiresAt: new Date(NOW + 2 * DAY + 2 * 3_600_000).toISOString() });
+    expect(text(card({ view: halfDay }))).toContain("Expires in 2 days.");
+  });
+
   it("update mode: the version arrow, What changed, Changes from and Show changes", () => {
     const onShowChanges = vi.fn();
     const view = draft(UPDATE);

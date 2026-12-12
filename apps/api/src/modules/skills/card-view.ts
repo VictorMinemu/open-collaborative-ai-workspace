@@ -1,5 +1,14 @@
 import { type SkillDraftBlockCode, SkillDraftCardView, skillFileBytes } from "@ocw/contracts";
-import { approvalRequests, orgMembers, skillDrafts, skillVersions, type Tx } from "@ocw/db";
+import {
+  agentChats,
+  agents,
+  approvalRequests,
+  conversations,
+  orgMembers,
+  skillDrafts,
+  skillVersions,
+  type Tx,
+} from "@ocw/db";
 import { and, eq, inArray, type SQL, sql } from "drizzle-orm";
 import {
   blockingOf,
@@ -144,7 +153,7 @@ async function draftView(
   const { current, next, changedFiles } = await draftCurrentAndNext(tx, d);
   const [saved] = d.savedVersionId
     ? await tx
-        .select({ skillId: skillVersions.skillId })
+        .select({ skillId: skillVersions.skillId, origin: skillVersions.origin })
         .from(skillVersions)
         .where(eq(skillVersions.id, d.savedVersionId))
         .limit(1)
@@ -156,6 +165,8 @@ async function draftView(
         .where(eq(orgMembers.userId, request.decidedBy))
         .limit(1)
     : [];
+
+  const source = await sourceOf(tx, d);
 
   const parsed = SkillDraftCardView.safeParse({
     draftId: d.id,
@@ -190,10 +201,36 @@ async function draftView(
           decided: {
             by: (decider?.name ?? "Former member").slice(0, 200),
             at: new Date(request.decidedAt).toISOString(),
-            edited: false,
+            // Saved through Edit (the form or the working copy: origin `editor`), not the card's own Save (`agent`).
+            edited: saved !== undefined && saved.origin !== "agent",
           },
         }
       : {}),
+    ...(source ? { source } : {}),
   });
   return parsed.success ? parsed.data : null;
+}
+
+/**
+ * The drafting agent's name and the chat's title, as the asker reads them (her own transaction: an agent or a chat RLS
+ * hides from her is simply not named). An agent chat's title, else the conversation's name, else null.
+ */
+async function sourceOf(
+  tx: Tx,
+  d: { agentId: string; conversationId: string },
+): Promise<{ agentName: string; chatTitle: string | null } | null> {
+  const [agent] = await tx
+    .select({ name: agents.name })
+    .from(agents)
+    .where(eq(agents.id, d.agentId))
+    .limit(1);
+  if (!agent?.name) return null;
+  const [chat] = await tx
+    .select({ title: agentChats.title, name: conversations.name })
+    .from(conversations)
+    .leftJoin(agentChats, eq(agentChats.conversationId, conversations.id))
+    .where(eq(conversations.id, d.conversationId))
+    .limit(1);
+  const title = (chat?.title ?? chat?.name ?? "").trim();
+  return { agentName: agent.name.slice(0, 200), chatTitle: title === "" ? null : title.slice(0, 200) };
 }

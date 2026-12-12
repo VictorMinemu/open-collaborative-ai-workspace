@@ -126,7 +126,8 @@ describe("update drafts and the card states (D-04, D-12, CD-3)", () => {
       mode: "update",
       state: "pending",
       current: { seq: 1, version: "1.0.0" },
-      next: "1.1.0",
+      // D-04: an agent's update names no bump, so it takes the default one, the patch.
+      next: "1.0.1",
       changedFiles: 2,
       changelog: "Adds the follow-up email",
       skillId,
@@ -138,7 +139,7 @@ describe("update drafts and the card states (D-04, D-12, CD-3)", () => {
     const versions = await versionsOf();
     expect(versions.map((v) => [v.seq, v.semver, v.changelog, v.origin, v.author_agent_id])).toEqual([
       [1, "1.0.0", null, "agent", novaId],
-      [2, "1.1.0", "Adds the follow-up email", "agent", novaId],
+      [2, "1.0.1", "Adds the follow-up email", "agent", novaId],
     ]);
     expect((await skillRow()).stable_version_id).toBe(versions[1]!.id);
     expect(
@@ -192,12 +193,12 @@ describe("update drafts and the card states (D-04, D-12, CD-3)", () => {
     expect((await decide(second.messageId, "approved")).status).toBe(200);
     expect((await versionsOf()).map((v) => [v.seq, v.semver])).toEqual([
       [1, "1.0.0"],
-      [2, "1.1.0"],
-      [3, "1.2.0"],
+      [2, "1.0.1"],
+      [3, "1.0.2"],
     ]);
 
     const stale = await viewOf(first.messageId);
-    expect(stale).toMatchObject({ state: "stale", mayDecide: false, current: { seq: 2, version: "1.1.0" } });
+    expect(stale).toMatchObject({ state: "stale", mayDecide: false, current: { seq: 2, version: "1.0.1" } });
     const res = await decide(first.messageId, "approved");
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     expect(await requestOf(first.draftId)).toMatchObject({
@@ -225,7 +226,7 @@ describe("update drafts and the card states (D-04, D-12, CD-3)", () => {
     });
     expect((await decide(staged.messageId, "approved")).status).toBe(200);
     const latest = (await versionsOf()).at(-1)!;
-    expect(latest).toMatchObject({ seq: 4, semver: "1.3.0", outside_content: true });
+    expect(latest).toMatchObject({ seq: 4, semver: "1.0.3", outside_content: true });
     expect(await skillRow()).toMatchObject({ outside_content: true, stable_version_id: latest.id });
   });
 
@@ -249,6 +250,10 @@ describe("GET /skill-drafts/:draftId answers only the asker (D-06, D-37)", () =>
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     expect(SkillDraftCardView.safeParse(res.body).success).toBe(true);
     expect(res.body).toEqual(await viewOf(messageId));
+    // UI-SPEC § 3 "From a draft": the form's strip names the agent and the chat the draft came from.
+    const title = (await q("select title from app.agent_chats where conversation_id = $1", [chatId]))[0]!
+      .title;
+    expect(res.body?.source).toEqual({ agentName: "Nova", chatTitle: title });
 
     for (const [who, id] of [
       [s.alex, draftId],

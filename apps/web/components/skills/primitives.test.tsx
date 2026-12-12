@@ -150,6 +150,15 @@ describe("ScopeChip", () => {
 });
 
 describe("SkillStateControl", () => {
+  it("every trigger is 44 px tall below 1024, on the page and in rows", () => {
+    for (const variant of ["page", "row"] as const) {
+      expect(tag(control({ variant }), "skill-install")).toContain("max-lg:h-11");
+      expect(tag(control({ variant, state: "installed" }), "skill-installed")).toContain("max-lg:h-11");
+      const required = control({ variant, state: "required", requiredBy: { kind: "company" } });
+      expect(tag(required, "skill-required")).toContain("max-lg:h-11");
+    }
+  });
+
   it("SkillStateControl shows Install, the Installed menu (Stable · Try new versions · Pin this version · Uninstall), the Required lock with 'Required by Sales' and Built in", () => {
     // Not installed: one tap Install, outline in rows, default on the page.
     const row = control();
