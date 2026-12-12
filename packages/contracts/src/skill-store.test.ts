@@ -6,16 +6,19 @@ import {
   BotSkillsView,
   ConversationSkillsResponse,
   CreateSkillRequest,
+  CreateSkillResponse,
   CreateSkillRuleRequest,
   ExportSkillsRequest,
   InstallOnBotRequest,
   InstallSkillRequest,
+  LoadDraftRequest,
   PatchInstallRequest,
   PublishSkillRequest,
   RenameWorkingFileRequest,
   ReviewDecisionRequest,
   SaveVersionConflict,
   SaveVersionRequest,
+  SaveVersionResponse,
   SessionSkillsView,
   ShareSkillRequest,
   SKILL_DRAFT_CARD_STATES,
@@ -38,6 +41,8 @@ import {
   SkillRowView,
   SkillUsageView,
   SkillVersionView,
+  StartWorkingUploadRequest,
+  WorkingUploadView,
 } from "./skill-store";
 import { STORE_SKILL_LIMITS } from "./skills";
 
@@ -822,5 +827,53 @@ describe("the skill_draft card (R11, UI-SPEC § 7)", () => {
         files: Array.from({ length: 22 }, (_, i) => ({ path: `f${i}.md`, bytes: 1 })),
       }).success,
     ).toBe(false);
+  });
+});
+
+describe("authoring answers and the binary upload (R5, R7; 07.27-26)", () => {
+  it("CreateSkillResponse and SaveVersionResponse carry ids and a version only", () => {
+    expect(CreateSkillResponse.safeParse({ skillId: ID }).success).toBe(true);
+    expect(CreateSkillResponse.safeParse({ skillId: ID, name: "x" }).success).toBe(false);
+    expect(SaveVersionResponse.safeParse({ seq: 2, version: "1.1.0" }).success).toBe(true);
+    expect(SaveVersionResponse.safeParse({ seq: 0, version: "1.1.0" }).success).toBe(false);
+  });
+
+  it("StartWorkingUploadRequest takes a store path, at most 1 MiB, a content type and a sha256; never SKILL.md", () => {
+    const upload = { path: "assets/logo.png", bytes: 1024, contentType: "image/png", sha256: SHA };
+    expect(StartWorkingUploadRequest.safeParse(upload).success).toBe(true);
+    expect(StartWorkingUploadRequest.safeParse({ ...upload, bytes: 1_048_576 }).success).toBe(true);
+    for (const bad of [
+      { ...upload, bytes: 1_048_577 },
+      { ...upload, bytes: 0 },
+      { ...upload, path: "../logo.png" },
+      { ...upload, path: "a/b/c/d/e/logo.png" },
+      { ...upload, path: "SKILL.md" },
+      { ...upload, path: "skill.md" },
+      { ...upload, contentType: "image png" },
+      { ...upload, sha256: "A".repeat(64) },
+      { ...upload, extra: true },
+    ]) {
+      expect(StartWorkingUploadRequest.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+  });
+
+  it("WorkingUploadView is an http(s) URL with its headers, or null when the bytes are already stored", () => {
+    expect(
+      WorkingUploadView.safeParse({
+        uploadUrl: "https://s3.example.test/b/k?X-Amz-Signature=1",
+        headers: { "content-type": "image/png" },
+        expiresAt: AT,
+      }).success,
+    ).toBe(true);
+    expect(WorkingUploadView.safeParse({ uploadUrl: null, headers: {}, expiresAt: null }).success).toBe(true);
+    expect(
+      WorkingUploadView.safeParse({ uploadUrl: "file:///etc/passwd", headers: {}, expiresAt: null }).success,
+    ).toBe(false);
+  });
+
+  it("LoadDraftRequest takes one draft id", () => {
+    expect(LoadDraftRequest.safeParse({ draftId: ID2 }).success).toBe(true);
+    expect(LoadDraftRequest.safeParse({ draftId: "x" }).success).toBe(false);
+    expect(LoadDraftRequest.safeParse({ draftId: ID2, skillId: ID3 }).success).toBe(false);
   });
 });

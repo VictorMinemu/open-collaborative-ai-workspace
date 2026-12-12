@@ -495,6 +495,52 @@ export const CreateSkillRequest = z.strictObject({
 });
 export type CreateSkillRequest = z.infer<typeof CreateSkillRequest>;
 
+/** `POST /skills` 201 (R7): the new personal skill, already installed for its creator. */
+export const CreateSkillResponse = z.strictObject({ skillId: Id });
+export type CreateSkillResponse = z.infer<typeof CreateSkillResponse>;
+
+/** `POST /skills/:id/working/save` 201 (D-04): the version the working copy became. */
+export const SaveVersionResponse = SkillVersionRef;
+export type SaveVersionResponse = z.infer<typeof SaveVersionResponse>;
+
+/** A MIME type as an upload declares it (`image/png`); signed into the presigned PUT. */
+const ContentType = z
+  .string()
+  .max(127)
+  .regex(/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i, "a content type such as image/png");
+
+/**
+ * `POST /skills/:id/working/upload` (D-02): one binary file of the working copy, by its size and sha256. The bytes go
+ * to object storage through the presigned PUT; Save version reads them back and checks size, hash and program headers.
+ */
+export const StartWorkingUploadRequest = z
+  .strictObject({
+    path: SkillPath,
+    bytes: z.number().int().min(1).max(STORE_SKILL_LIMITS.binaryBytes),
+    contentType: ContentType,
+    sha256: Sha256Hex,
+  })
+  .refine((r) => r.path.toLowerCase() !== "skill.md", { message: "SKILL.md is a text file" });
+export type StartWorkingUploadRequest = z.infer<typeof StartWorkingUploadRequest>;
+
+/**
+ * The upload's answer: a short-lived PUT URL and the headers it was signed with, or `uploadUrl: null` when object
+ * storage already holds exactly these bytes (nothing to send).
+ */
+export const WorkingUploadView = z.strictObject({
+  uploadUrl: z
+    .url({ protocol: /^https?$/ })
+    .max(4096)
+    .nullable(),
+  headers: z.record(z.string().max(100), z.string().max(1024)),
+  expiresAt: IsoDateTime.nullable(),
+});
+export type WorkingUploadView = z.infer<typeof WorkingUploadView>;
+
+/** `POST /skills/:id/working/load-draft` (D-12, the card's Edit): the person's own update draft of this skill. */
+export const LoadDraftRequest = z.strictObject({ draftId: Id });
+export type LoadDraftRequest = z.infer<typeof LoadDraftRequest>;
+
 // ---------------------------------------------------------------- sharing and rules (R8, R9)
 
 /** D-18: what a grantee may do with a personal skill. */
