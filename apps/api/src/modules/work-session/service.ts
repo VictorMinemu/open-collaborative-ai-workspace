@@ -90,6 +90,7 @@ import {
 import type { IdentityService } from "../identity";
 import { memberDirectory, type PermissionService, type ResourceFacts, uuidArray } from "../organization";
 import type { RealtimeService } from "../realtime";
+import { bundleForSession, type SessionBundle } from "../skills";
 import { botLayerForSession } from "./bot-profile";
 import { type BrowserAsker, browserGrantFor, browserRequestOf, browserStateOf } from "./browser-grant";
 import { type AgentControlsLayer, loadControlsContext } from "./context";
@@ -325,6 +326,11 @@ export interface WorkSessionDeps {
    * and the organization's. Absent (services built directly in unit tests) = the chat default, 25 MiB.
    */
   serverFileMaxBytes?: number;
+  /**
+   * 07.27-13 (D-23): the skills module is wired, so `GET /api/v1/runtime/skills/:bundleId` serves bundles. Absent or
+   * false (services built directly in unit tests) = no session gets a `skills` field.
+   */
+  skillBundles?: boolean;
 }
 
 /**
@@ -929,6 +935,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       .where(eq(projects.id, s.projectId));
     const requested = requestedSettings(s);
     const account = await this.commandAccount(tx, s);
+    const skills = await this.sessionSkills(tx, s);
     return {
       projectLocalId: p?.localId ?? "",
       runtime: s.runtime,
@@ -941,7 +948,65 @@ export class WorkSessionService implements DeviceSessionHandler {
       ...(s.runtimeSessionId ? { resumeRuntimeSessionId: s.runtimeSessionId } : {}),
       // 07.18 (PD-02, PD-03): the stored form only (no token); absent for a device without pool support.
       ...(account !== undefined ? { account } : {}),
+      // 07.27 (D-23): the skills bundle, by id, hash and names; absent for a device without skills support.
+      ...(skills ? { skills } : {}),
     };
+  }
+
+  /**
+   * 07.27-13 (D-07, D-21, D-23): the skills bundle a `session.start` of this session names, recorded on the session
+   * (`work_sessions.skill_bundle_id`, the fact the session view reads) in the same transaction. Null, and the session's
+   * bundle cleared, when the device never announced `hello.skills` (an older daemon's payload stays as it was), when no
+   * bundle can be served (no storage, the skills module not wired) or when no skill applies. Built in a savepoint: a
+   * storage or database failure while building it starts the session without skills (logged with ids only) instead of
+   * failing the start or a device's reconnect.
+   */
+  private async sessionSkills(
+    tx: Tx,
+    s: Pick<
+      SessionRow,
+      "id" | "organizationId" | "deviceId" | "projectId" | "createdBy" | "startedByAgentId"
+    >,
+  ): Promise<SessionBundle | null> {
+    const storage = this.deps.skillBundles ? (this.deps.storage ?? null) : null;
+    let bundle: SessionBundle | null = null;
+    if (storage) {
+      const [d] = await tx
+        .select({ skills: devices.skillsVersion })
+        .from(devices)
+        .where(eq(devices.id, s.deviceId));
+      if (d && d.skills !== null) {
+        const [repo] = await tx
+          .select({ unitId: workProjectRepos.unitId })
+          .from(workProjectRepos)
+          .where(eq(workProjectRepos.projectId, s.projectId))
+          .limit(1);
+        try {
+          bundle = await tx.transaction((sp) =>
+            bundleForSession(sp, storage, {
+              organizationId: s.organizationId,
+              sessionId: s.id,
+              creatorUserId: s.createdBy,
+              projectUnitId: repo?.unitId ?? null,
+              startedByAgentId: s.startedByAgentId,
+            }),
+          );
+        } catch (err) {
+          this.deps.log.warn(
+            { err, workSessionId: s.id, deviceId: s.deviceId, code: "skill_bundle_failed" },
+            "session skills bundle not built",
+          );
+        }
+      }
+    }
+    const bundleId = bundle?.bundleId ?? null;
+    await tx
+      .update(workSessions)
+      .set({ skillBundleId: bundleId })
+      .where(
+        and(eq(workSessions.id, s.id), sql`${workSessions.skillBundleId} is distinct from ${bundleId}::uuid`),
+      );
+    return bundle;
   }
 
   /**

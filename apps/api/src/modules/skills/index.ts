@@ -28,6 +28,13 @@ export {
   skillsForAudience,
 } from "./access";
 export { registerBotSkillRoutes } from "./bot-routes";
+export {
+  type BundleForSessionInput,
+  bundleForSession,
+  bundleObjectKey,
+  type SessionBundle,
+  SKILL_BUNDLE_TOP,
+} from "./bundle";
 export { registerSkillDraftCardView, skillDraftCardView } from "./card-view";
 export { registerSkillDraftUserRoutes } from "./draft-routes";
 export {

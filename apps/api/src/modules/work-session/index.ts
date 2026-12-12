@@ -224,6 +224,8 @@ export function createWorkSessionModule(
     proxyTokens: core.identity,
     // ADR-0045: a prompt file's limit is the lower of this ceiling and the organization's.
     serverFileMaxBytes: serverFileMaxBytes(core.env),
+    // 07.27-13 (D-23): sessions on skills-capable devices get a bundle only when its device route is served.
+    skillBundles: Boolean(deps.skills),
   });
   hub.setSessionHandler(service);
   // 07.13.1.1 (D-07, PD-09): the session agent's rename (`session.rename`) and 07.13.1.1.2 (D-06) settle

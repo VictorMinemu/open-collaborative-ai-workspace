@@ -63,6 +63,8 @@ const startFrames: Cmd[] = [];
 
 /** The bundle of Ana's first solo Atlas session (case 1), reused by the route cases. */
 let soloAtlas: { sessionId: string; skills: SkillsField };
+/** One of Ana's solo sessions on her personal repo `notes`. */
+let soloNotes: string;
 /** Leo's bundle in organization B. */
 let leoBundle: SkillsField;
 
@@ -348,7 +350,9 @@ describe("a session's skills bundle (D-07, D-21, D-23)", () => {
   });
 
   it("the same manifest set reuses one skill_bundles row; a new version makes a new row on the next start", async () => {
-    const first = skillsOf((await startOn(s.ana, anaDevice, notesId)).frame)!;
+    const started = await startOn(s.ana, anaDevice, notesId);
+    soloNotes = started.sessionId;
+    const first = skillsOf(started.frame)!;
     const second = skillsOf((await startOn(s.ana, anaDevice, notesId)).frame)!;
     expect(first.names).toEqual(SOLO_NOTES);
     expect(second).toEqual(first);
@@ -435,33 +439,27 @@ describe("a session's skills bundle (D-07, D-21, D-23)", () => {
     expect((await sessionRow(sessionId)).skill_bundle_id).toBe(skills.bundleId);
   });
 
-  it("a session a bot started is never its creator's alone: required skills only", async () => {
+  it("a session a bot started is never its creator's alone, and a transaction that may not read her personal skills builds without them", async () => {
     const agentId = (
       await s.su.query(
         "insert into app.agents (organization_id, name, username, instructions, model_provider, model_id) values ($1, 'Scout', $2, 'Help', 'mock', 'mock-1') returning id",
         [s.orgA, `scout${randomUUID().slice(0, 8)}`],
       )
     ).rows[0].id as string;
-    const solo = await s.stack.built.core.db.withTenant({ organizationId: s.orgA, userId: s.anaId }, (tx) =>
-      bundleForSession(tx, s.stack.built.storage!, {
-        organizationId: s.orgA,
-        sessionId: soloAtlas.sessionId,
-        creatorUserId: s.anaId,
-        projectUnitId: atlas.unitId,
-        startedByAgentId: null,
-      }),
-    );
-    expect(solo?.names).toEqual(SOLO_ATLAS);
-    const byBot = await s.stack.built.core.db.withTenant({ organizationId: s.orgA, userId: s.anaId }, (tx) =>
-      bundleForSession(tx, s.stack.built.storage!, {
-        organizationId: s.orgA,
-        sessionId: soloAtlas.sessionId,
-        creatorUserId: s.anaId,
-        projectUnitId: atlas.unitId,
-        startedByAgentId: agentId,
-      }),
-    );
-    expect(byBot?.names).toEqual(["atlas-guide", "canary-company", "canary-team"]);
+    const build = (userId: string | null, startedByAgentId: string | null) =>
+      s.stack.built.core.db.withTenant({ organizationId: s.orgA, userId }, (tx) =>
+        bundleForSession(tx, s.stack.built.storage!, {
+          organizationId: s.orgA,
+          sessionId: soloNotes,
+          creatorUserId: s.anaId,
+          projectUnitId: null,
+          startedByAgentId,
+        }),
+      );
+    expect((await build(s.anaId, null))?.names).toEqual(SOLO_NOTES);
+    expect((await build(s.anaId, agentId))?.names).toEqual(["canary-company", "canary-team"]);
+    // A system transaction (a device's reconnect) reads no personal skill under RLS: the safe direction.
+    expect((await build(null, null))?.names).toEqual(["canary-company", "canary-team"]);
   });
 
   it("an older device (no hello.skills) gets no skills field and the session view reads runtime_too_old from devices.skills_version", async () => {
