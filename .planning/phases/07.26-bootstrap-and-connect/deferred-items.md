@@ -33,8 +33,9 @@ points here.
 
 - **Six other e2e specs create a personal agent (plan 40's list):** `agent-consult-settings.spec.ts`,
   `bot-attachments.spec.ts`, `digest.spec.ts`, `html-preview-isolation.spec.ts`, `sandbox-tab.spec.ts`,
-  `work-zone-proposals.spec.ts`. Their agent now starts an interview about 5 s after creation; the gate run of plan 42
-  records whether they pass (see `07.26-42-SUMMARY.md`); a spec whose subject is not the interview skips it with
+  `work-zone-proposals.spec.ts`. Their agent now starts an interview about 5 s after creation. Plan 42 ran all six
+  together, unchanged: 73 passed, 4 skipped (desktop-only tests in the mobile project), 0 failed, so none needed the
+  spec-local skip. Should one turn flaky on an interview message, it skips the interview with
   `POST /api/v1/agents/:id/onboarding { action: "skip" }`, never by weakening an assertion.
 - **Pre-existing flake, 07.25 area:** `file-viewers.spec.ts:552` "the 12-page PDF … zoom steps and [ / ]" at 390 loses
   the current page on a zoom step in some runs (plan 40: 4 of 8 runs failed; `apps/web/components/files/pdf-viewer.tsx`,
@@ -52,6 +53,11 @@ points here.
 - **`bot-capabilities/memory.ts` direct flag read (plan 10's note):** `outsideContent()` still falls back to a direct
   `memory_files.outside_content` read when the file DTO does not carry the flag; it can go once every DTO path carries
   it (a cleanup, not a gap: the flag is read either way).
+- **Interview row lock order, the remaining case (plan 42):** the start job's deadlock with the owner writing in the DM
+  is fixed (the job now locks the DM's stream before the interview row). One theoretical case stays: the profile
+  card's Save (conversation stream → `user:` stream → interview row) at the same moment as the owner's post in
+  *another* chat with the same agent (that chat's stream → interview row → `user:` stream). Not observed in any run;
+  the cure is to lock the row in `onboardingBlocksFor` only when it runs in that conversation.
 - **Import page after a refused upload confirmation (plan 36):** fixed in plan 42 (`sendUpload`: the refusal shows on the
   source's step and the person can choose the file again); listed here only so the history is complete.
 
