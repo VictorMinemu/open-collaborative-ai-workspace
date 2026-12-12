@@ -16,6 +16,7 @@ import {
   AgentChannelBoardReadResponse,
   type AgentChannelChatOpen,
   AgentChannelChatOpenResponse,
+  AgentChannelCompactionResult,
   type AgentChannelConnectorCall,
   AgentChannelConnectorCallResponse,
   type AgentChannelConnectorFind,
@@ -65,6 +66,8 @@ import {
   AgentChannelRuntimeHealReport,
   type AgentChannelRuntimeReport,
   AgentChannelSentenceAnswer,
+  type AgentChannelSkillDraft,
+  AgentChannelSkillDraftResponse,
   type AgentChannelSkillRead,
   AgentChannelSkillReadResponse,
   type AgentChannelStatusReport,
@@ -305,6 +308,12 @@ export const PROFILE_REQUEST_TIMEOUT_MS = 15_000;
 
 /** 07.26 (D-22): one `/skills/read` call reads a server-shipped file from memory and counts the read: a short read. */
 export const SKILL_REQUEST_TIMEOUT_MS = 10_000;
+
+/**
+ * 07.27 (D-11): one `/skills/draft` call scans the draft, stages it, creates the `skill.save` approval and posts the
+ * card in one transaction: the profile budget, under OpenClaw's per-tool budget.
+ */
+export const SKILL_DRAFT_REQUEST_TIMEOUT_MS = 15_000;
 
 /**
  * 07.26 (D-25): one `/connectors/find` call searches the catalog and the directory, asks the MCP registry through egress
@@ -1020,6 +1029,20 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
       return AgentChannelSkillReadResponse.parse(raw);
     },
     /**
+     * `ocw_skill_draft` (07.27 D-11, D-12): the turn's event and the model's closed draft fields; the API takes the
+     * asker from the stored turn, decides (the tool on the turn, the maintainer of an updated skill, the scanner, 1 a
+     * turn, 10 a day, taint flagged) and posts the `skill_draft` card the asker saves. One attempt (a retry after a lost
+     * answer could post a second card). Refusals are a 200 `{ok: false, code, sentence}` (a 4xx carrying that body rides
+     * on the error); an ended turn throws (404 `unknown_turn`). Never logs the draft.
+     */
+    async skillDraft(
+      body: AgentChannelSkillDraft,
+      signal?: AbortSignal,
+    ): Promise<AgentChannelSkillDraftResponse> {
+      const raw = await request("POST", "/skills/draft", body, signal, 1, SKILL_DRAFT_REQUEST_TIMEOUT_MS);
+      return AgentChannelSkillDraftResponse.parse(raw);
+    },
+    /**
      * `ocw_connector_find` (07.26 D-25, D-26): the turn's ids and the query; the API searches as the turn's asker (5 a
      * turn, 50 a day per bot), may post one card and answers only trusted or pattern-checked fields per result (the
      * mirror drops any other key). One attempt (the route counts each find and may post a card). Refusals are a 200
@@ -1103,6 +1126,20 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
      */
     async hr(verb: HrToolVerb, body: HrToolBody, signal?: AbortSignal): Promise<HrToolAnswer> {
       return HrToolAnswer.parse(boundHrText(await hrRequest(`/hr/${verb}`, body, signal)));
+    },
+    /**
+     * `/compact` (07.27 D-32, D-53): what OpenClaw's `sessions.compact` did for the API's pending compaction, by its id
+     * (done, failed, or busy when a run was active). Three attempts at most: the API applies a result only to its own
+     * pending compaction once, so a retried report is harmless; a stale or foreign id is refused (and not retried).
+     * The body is checked strictly before it leaves. Never logs anything but the id.
+     */
+    async compactionResult(
+      compactionId: string,
+      body: AgentChannelCompactionResult,
+      signal?: AbortSignal,
+    ): Promise<void> {
+      const checked = AgentChannelCompactionResult.parse(body);
+      await request("POST", `/compactions/${encodeURIComponent(compactionId)}/result`, checked, signal, 3);
     },
     /**
      * A marketplace install / uninstall outcome (D-14). Three attempts at most: the API applies a report only to the
