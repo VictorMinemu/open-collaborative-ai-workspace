@@ -4,6 +4,7 @@ import {
   type EffectiveSkill,
   effectiveSkillsForAgent,
   effectiveSkillsForUser,
+  listableSkillDescriptions,
   skillsForAudience,
   skillVersionTrust,
 } from "./access";
@@ -29,8 +30,17 @@ export interface TurnSkillSubject {
   agentId: string;
   /** The owner of a personal agent (its skills are hers, D-22); null for a team bot. */
   personalOwnerId: string | null;
+  /** The person the turn answers (the mention's author); a description they wrote is listed as written. */
+  askerUserId: string | null;
   audience: TurnSkillAudience;
 }
+
+/**
+ * Security review (D-48): what a listed store skill says instead of a description nobody reviewed and the asker did not
+ * write (another person's shared skill, an unreviewed outside-content version). Reading the skill still taints.
+ */
+export const UNREVIEWED_SKILL_DESCRIPTION =
+  "Shared by another person and not reviewed. Read it before relying on it.";
 
 const DESCRIPTION_MAX = 300;
 
@@ -68,11 +78,17 @@ export async function skillListingForTurn(
   const system = (await systemSkills()).listed();
   const reserved = reservedNames(system);
   const store = await storeSkillsForTurn(tx, p, reserved);
+  const listable = await listableSkillDescriptions(tx, {
+    versionIds: store.map((e) => e.versionId),
+    userId: p.askerUserId,
+  });
   const all: TurnSkillSummary[] = [
     ...system.map((s) => ({ name: s.name, description: s.description.slice(0, DESCRIPTION_MAX) })),
     ...store.map((e) => ({
       name: e.name,
-      description: (e.description.trim() || e.title).slice(0, DESCRIPTION_MAX),
+      description: listable.has(e.versionId)
+        ? (e.description.trim() || e.title).slice(0, DESCRIPTION_MAX)
+        : UNREVIEWED_SKILL_DESCRIPTION,
       ...(e.mandatory ? { required: true } : {}),
     })),
   ];

@@ -438,6 +438,7 @@ export async function buildMentionEvents(
     const listing = await skillListingForTurn(tx, {
       agentId: a.id,
       personalOwnerId: a.scope === "personal" ? a.ownerUserId : null,
+      askerUserId: mention.author.kind === "user" ? mention.author.id : null,
       audience: skillAudience,
     });
     const decision = await turnPolicy(

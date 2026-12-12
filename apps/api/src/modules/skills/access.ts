@@ -238,3 +238,36 @@ export async function skillVersionTrust(
   const row = res.rows[0] as { manifest_sha256: string; trusted: boolean | null } | undefined;
   return row ? { manifestSha256: row.manifest_sha256, trusted: row.trusted === true } : null;
 }
+
+/**
+ * Security review (D-48): which of `versionIds` may list their description as written on `userId`'s turn. A description
+ * is listed only when `userId` wrote every version up to it with no outside content (`skillVersionTrust`'s rule), or a
+ * reviewer let it through: the current stable of a team, company or project skill (reached only by review, D-27) or a
+ * version a review approved, and in both cases not an outside-content version left unreviewed. A version the caller
+ * cannot see is not returned (it lists the fixed sentence).
+ */
+export async function listableSkillDescriptions(
+  tx: Tx,
+  p: { versionIds: readonly string[]; userId: string | null },
+): Promise<ReadonlySet<string>> {
+  if (p.versionIds.length === 0) return new Set();
+  const res = await tx.execute(sql`
+    select v.id
+      from app.skill_versions v
+      join app.skills s on s.id = v.skill_id
+     where v.id = any(${uuidArray(p.versionIds)})
+       and (
+         not exists (
+           select 1 from app.skill_versions w
+            where w.skill_id = v.skill_id and w.seq <= v.seq
+              and (w.author_user_id is distinct from ${p.userId}::uuid or w.outside_content))
+         or (
+           (not v.outside_content or v.reviewed_at is not null)
+           and (
+             (s.scope <> 'personal' and v.id = s.stable_version_id)
+             or exists (select 1 from app.skill_reviews r where r.version_id = v.id and r.status = 'approved')
+           )
+         )
+       )`);
+  return new Set((res.rows as { id: string }[]).map((r) => r.id));
+}
