@@ -162,6 +162,28 @@ export interface StartSessionOptions {
    * no path or secret) is the relay's or the API's, decided per call. Absent = no session tools.
    */
   sessionTools?: SessionToolsHandle;
+  /**
+   * 07.27 (D-23, D-24, D-34): the session's skills, as the daemon extracted them (`skills/bundle-cache.ts`). Claude Code
+   * loads the folder as a local plugin; Codex lists the skills in its developer instructions and reads them through
+   * `skill_read` (07.27-SPIKES.md, answer (b)). Absent = no skills: the launch is exactly as before 07.27.
+   */
+  skills?: SessionSkillsDelivery;
+}
+
+/**
+ * 07.27 (D-23, D-34): a session's skills on this device: the extracted bundle folder `<OCW home>/skills/<sha12>/`
+ * (`.claude-plugin/plugin.json` + `skills/<name>/…`; device-local, never sent or logged) and the skill names the API
+ * listed for it.
+ */
+export interface SessionSkillsDelivery {
+  dir: string;
+  names: readonly string[];
+}
+
+/** 07.27 (D-47): the same skills (folder and names, in order); null = none. */
+export function sameSkills(a: SessionSkillsDelivery | null, b: SessionSkillsDelivery | null): boolean {
+  if (a === null || b === null) return a === b;
+  return a.dir === b.dir && a.names.length === b.names.length && a.names.every((n, i) => n === b.names[i]);
 }
 
 /** 07.13.1.1: one `ocw_session` tool answer, MCP-shaped: a fixed sentence (with the stored title at most). */
@@ -192,6 +214,12 @@ export interface SessionToolsHandle {
   onChange(cb: () => void): () => void;
   /** The session's 0600 shim token file (created once), for the Codex shim's env (PD-08). */
   shimTokenFile(): Promise<string>;
+  /**
+   * 07.27 (D-24, D-57 answer (b)): the skills the session's runtime lists now (Codex, set before each app-server spawn,
+   * so the shim's list and `skill_read` follow the bundle that app-server's developer instructions name); null = none.
+   * Absent = the relay offers no `skill_read`.
+   */
+  useSkills?(skills: SessionSkillsDelivery | null): void;
 }
 
 /**
@@ -279,6 +307,12 @@ export interface AgentRuntime {
    * session. Absent = the adapter cannot change accounts in a live session.
    */
   useAccount?(sessionId: string, account: RuntimeAccount | null): Promise<void>;
+  /**
+   * 07.27 (D-23, D-47): the session's next turns use `skills` (null = none). Applied between turns through the
+   * adapter's existing new-process path, never inside a running turn; the promise resolves once the change is in effect
+   * (at once while idle, else when the running turn ended). Absent = the adapter cannot change skills in a live session.
+   */
+  setSkills?(sessionId: string, skills: SessionSkillsDelivery | null): Promise<void>;
   /** Re-resolve the CLI path and drop cached catalogs after an update (07.11). Absent = nothing cached. */
   refreshInstall?(): void;
   /** Stop the session and release the runtime process. */

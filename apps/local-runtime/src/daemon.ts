@@ -53,6 +53,7 @@ import {
   DEVICE_MODEL_PROXY_VERSION,
   DEVICE_PROJECT_CREATE_VERSION,
   DEVICE_PROMPT_FILES_VERSION,
+  DEVICE_SKILLS_VERSION,
   DEVICE_STEER_VERSION,
   DeviceAccessToken,
   type DeviceBrowserReport,
@@ -91,6 +92,7 @@ import {
   type SessionFileFailure,
   SessionFileReadPayload,
   SessionFileWritePayload,
+  type SessionSkillsField,
   SessionStartPayload,
   SessionTitlePayload,
   stripImageData,
@@ -186,7 +188,13 @@ import {
   projectsRootStatus,
   resolveProjectsRoot,
 } from "./projects-root.js";
-import type { AccountSignal, AgentRuntime, ProxyCredential, RuntimeAccount } from "./runtime.js";
+import type {
+  AccountSignal,
+  AgentRuntime,
+  ProxyCredential,
+  RuntimeAccount,
+  SessionSkillsDelivery,
+} from "./runtime.js";
 import { sanitizeEvent, sanitizeString, sanitizeValue } from "./sanitize.js";
 import {
   openSessionFileForRead,
@@ -195,6 +203,12 @@ import {
   writeSessionFile,
 } from "./session-files.js";
 import { SessionToolRelay } from "./session-tools/relay.js";
+import {
+  ensureSkillBundle,
+  pruneSkillBundles,
+  SkillBundleError,
+  skillBundlesRoot,
+} from "./skills/bundle-cache.js";
 import { runTitle } from "./title.js";
 import { RUNTIME_VERSION } from "./version.js";
 
@@ -498,6 +512,14 @@ interface ActiveSession {
   accountKind: RuntimeAccount["kind"] | null;
 }
 
+/** 07.27 (D-47): a live session's skills bundles, by sha12 (see `Daemon.sessionSkills`). */
+interface SessionSkillsState {
+  inEffect: string | null;
+  wanted: string | null;
+  loading: Set<string>;
+  asked: number;
+}
+
 /** 07.18 (D-02, T-07.18-08-05): one sign-in per slot at a time. */
 export const SIGN_IN_RUNNING_MESSAGE = "a sign-in is already running for this account slot";
 
@@ -717,6 +739,14 @@ export class Daemon {
   readonly sessionTools: SessionToolRelay;
   /** 07.13 (D-18, PD-21): `OCW_APP_VERSION` (the desktop app's version) when it is a semver, read once. */
   private readonly appVersion: string | null;
+  /** 07.27 (D-23): where skills bundles are cached (`<OCW home>/skills/<sha12>/`), never a repository or CODEX_HOME. */
+  private readonly skillsRoot: string;
+  /**
+   * 07.27 (D-47): per live session, the bundle in effect, the one handed to the runtime last (in effect once its change
+   * applies) and the ones being fetched now, by sha12; pruning keeps all of them. `asked` counts skills changes, so a
+   * superseded change sends no `session.skills.applied`.
+   */
+  private readonly sessionSkills = new Map<string, SessionSkillsState>();
 
   private constructor(
     readonly home: string,
@@ -745,6 +775,7 @@ export class Daemon {
     });
     this.browserCfg = resolveBrowser(config, env);
     this.appVersion = appVersionOf(env);
+    this.skillsRoot = skillBundlesRoot(home);
     this.browserRoot = opts.browser?.root ?? daemonBrowsersRoot(env, home);
     this.browser = new BrowserManager({
       root: this.browserRoot,
@@ -1053,6 +1084,8 @@ export class Daemon {
     await sweepRunDirs(this.browserRoot, new Set(this.sessions.keys())).catch(() => undefined);
     // 07.13.1.1 (PD-08): the same for the `ocw_session` shim tokens (`<home>/run/sessions/<id>`).
     await this.sessionTools.sweep(new Set(this.sessions.keys())).catch(() => undefined);
+    // 07.27: bundles no live session uses (a crash or a restart leaves them behind).
+    await this.pruneSkills();
     if (this.opts.controlSocket !== false) {
       const path = this.opts.controlSocket ?? controlSocketPath(this.home);
       this.control = new ControlSocketServer(path, (req) => this.handleControl(req), this.log);
@@ -1434,6 +1467,8 @@ export class Daemon {
       browserPages: this.browser.pages().slice(0, 1000),
       // ADR-0045: this daemon copies a prompt's files into the working tree before the turn.
       promptFiles: DEVICE_PROMPT_FILES_VERSION,
+      // 07.27 (D-23, D-58): this daemon loads a session's workspace skills bundle (start and configure).
+      skills: DEVICE_SKILLS_VERSION,
       // 07.22 (R1): this daemon creates project folders; whether its managed root is set up (never which one).
       projectCreate: this.projectCreateReport,
     };
@@ -1620,6 +1655,8 @@ export class Daemon {
     void this.browser.endSession(sessionId);
     // 07.13.1.1: its waiting renames end and its shim token dir goes.
     void this.sessionTools.endSession(sessionId);
+    // 07.27: its skills bundle goes unless another session uses it.
+    if (this.sessionSkills.delete(sessionId)) void this.pruneSkills();
   }
 
   /**
@@ -2406,9 +2443,58 @@ export class Daemon {
     if (mode && !s.runtime.capabilities.supportsPermissionModes.includes(mode)) {
       throw new Error(`permission mode ${mode} is not available on this device`);
     }
-    if (!s.runtime.configure) throw new Error(`settings changes are not supported by ${s.runtime.id}`);
-    await s.runtime.configure(cmd.sessionId, payload.settings);
-    if (mode) s.mode = mode;
+    // 07.27 (D-47): a skills-only change (empty settings) reaches no settings path; any other configure does, as before.
+    if (payload.skills === undefined || Object.keys(payload.settings).length > 0) {
+      if (!s.runtime.configure) throw new Error(`settings changes are not supported by ${s.runtime.id}`);
+      await s.runtime.configure(cmd.sessionId, payload.settings);
+      if (mode) s.mode = mode;
+    }
+    if (payload.skills !== undefined) await this.changeSkills(s, payload.skills);
+  }
+
+  /**
+   * 07.27 (D-47, D-58): a configure's new skills (null = none). The bundle is made ready and handed to the adapter here,
+   * in session order, so a prompt queued after the configure runs with it; the adapter applies it between turns (never
+   * cutting one) and `session.skills.applied` goes once it is in effect, unless a later change superseded it. A bundle
+   * that cannot be loaded, or an adapter that cannot change skills, acks `ok: false` and the current skills stay.
+   */
+  private async changeSkills(s: ActiveSession, field: SessionSkillsField | null): Promise<void> {
+    const bundleId = field?.bundleId ?? null;
+    const setSkills = s.runtime.setSkills?.bind(s.runtime);
+    if (!setSkills) {
+      this.sendSkillsApplied(s.sessionId, bundleId, false);
+      return;
+    }
+    const state = this.skillsStateOf(s.sessionId);
+    const loaded = field ? await this.loadSkills(s.sessionId, field) : null;
+    if (field && !loaded) {
+      // Nothing was handed over: a change still being applied keeps its own acknowledgement.
+      this.sendSkillsApplied(s.sessionId, bundleId, false);
+      return;
+    }
+    const asked = ++state.asked;
+    if (!field) state.wanted = null;
+    const key = loaded?.key ?? null;
+    const inEffect = setSkills(s.sessionId, loaded?.delivery ?? null);
+    void inEffect.then(
+      () => {
+        if (this.sessionSkills.get(s.sessionId) !== state || state.asked !== asked) return;
+        state.inEffect = key;
+        this.sendSkillsApplied(s.sessionId, bundleId, true);
+        void this.pruneSkills();
+      },
+      (err: unknown) => {
+        if (this.sessionSkills.get(s.sessionId) !== state || state.asked !== asked) return;
+        this.log.warn("skills change not applied", {
+          bundleId,
+          error: sanitizeString(errorMessage(err), [
+            this.home,
+            ...(this.rootsBySession.get(s.sessionId) ?? []),
+          ]),
+        });
+        this.sendSkillsApplied(s.sessionId, bundleId, false);
+      },
+    );
   }
 
   private async startSession(cmd: CommandFrame): Promise<void> {
@@ -2458,11 +2544,15 @@ export class Daemon {
     // 07.13.1.1 (PD-10): the start's grant decides whether the adapter offers `ocw_session` from the start.
     this.sessionTools.onPrompt(cmd.sessionId, null, payload.sessionTools);
     try {
+      // 07.27 (D-23, D-34): the session's skills bundle is ready on disk before its runtime starts; a bundle that
+      // cannot be loaded leaves the session without skills (`ok: false` below), it never fails the start.
+      const skills = payload.skills ? await this.loadSkills(cmd.sessionId, payload.skills) : null;
       await runtime.start(
         {
           sessionId: cmd.sessionId,
           cwd,
           permissionMode: payload.permissionMode,
+          ...(skills ? { skills: skills.delivery } : {}),
           ...(account ? { account } : {}),
           onAccountSignal: (signal) => this.sendAccountSignal(cmd.sessionId, signal),
           browser: this.browser.forSession(cmd.sessionId),
@@ -2482,6 +2572,11 @@ export class Daemon {
           }
         },
       );
+      if (payload.skills) {
+        const state = this.sessionSkills.get(cmd.sessionId);
+        if (state && skills) state.inEffect = skills.key;
+        this.sendSkillsApplied(cmd.sessionId, payload.skills.bundleId, skills !== null);
+      }
     } catch (err) {
       this.endSession(cmd.sessionId);
       throw err;
@@ -2493,6 +2588,69 @@ export class Daemon {
         }),
       );
     }
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Workspace skills (07.27, D-23, D-34, D-47, D-58)
+
+  private skillsStateOf(sessionId: string): SessionSkillsState {
+    let state = this.sessionSkills.get(sessionId);
+    if (!state) {
+      state = { inEffect: null, wanted: null, loading: new Set(), asked: 0 };
+      this.sessionSkills.set(sessionId, state);
+    }
+    return state;
+  }
+
+  /**
+   * The bundle a start or configure names, ready under `<OCW home>/skills/<sha12>/` (fetched with the device JWT and
+   * verified, or taken from the cache), or null when it cannot be: logged with the bundle id and the closed failure
+   * code only, never a path. While it is fetched its sha12 is kept from pruning.
+   */
+  private async loadSkills(
+    sessionId: string,
+    field: SessionSkillsField,
+  ): Promise<{ delivery: SessionSkillsDelivery; key: string } | null> {
+    const state = this.skillsStateOf(sessionId);
+    const key = field.sha256.slice(0, 12);
+    state.loading.add(key);
+    try {
+      const { dir, sha12 } = await ensureSkillBundle({
+        root: this.skillsRoot,
+        serverUrl: this.config.serverUrl,
+        bundleId: field.bundleId,
+        sha256: field.sha256,
+        jwt: (refresh) => this.getAccessToken(refresh),
+      });
+      state.wanted = sha12;
+      return { delivery: { dir, names: [...field.names] }, key: sha12 };
+    } catch (err) {
+      this.log.warn("skills bundle not loaded", {
+        bundleId: field.bundleId,
+        code: err instanceof SkillBundleError ? err.code : "fetch_failed",
+      });
+      return null;
+    } finally {
+      state.loading.delete(key);
+    }
+  }
+
+  /** `session.skills.applied` (D-58): ids and a flag only, never a path or an error text. */
+  private sendSkillsApplied(sessionId: string, bundleId: string | null, ok: boolean): void {
+    this.send({ type: "session.skills.applied", sessionId, bundleId, ok });
+  }
+
+  /** Removes every cached bundle no live session runs on, is switching to or is fetching (never throws). */
+  private async pruneSkills(): Promise<void> {
+    const keep = new Set<string>();
+    for (const state of this.sessionSkills.values()) {
+      if (state.inEffect) keep.add(state.inEffect);
+      if (state.wanted) keep.add(state.wanted);
+      for (const key of state.loading) keep.add(key);
+    }
+    await pruneSkillBundles(this.skillsRoot, keep).catch((err: unknown) =>
+      this.log.warn("skills bundles not pruned", { error: sanitizeString(errorMessage(err), [this.home]) }),
+    );
   }
 
   /**
