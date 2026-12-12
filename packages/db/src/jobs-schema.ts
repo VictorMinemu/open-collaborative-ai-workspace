@@ -76,6 +76,12 @@ export const JOB_QUEUE_NAMES = [
   "connector_proposal.discover",
   "connector_proposal.approved",
   "connector_proposal.expire",
+  // 07.27 (D-36): skill import parse, share offer and required-rule fan-outs, object sweep, review expiry (ids only).
+  "skill_import.parse",
+  "skill_offer.fanout",
+  "skill_required.fanout",
+  "skill_object.sweep",
+  "skill_review.expire",
 ] as const;
 export type JobQueueName = (typeof JOB_QUEUE_NAMES)[number];
 
