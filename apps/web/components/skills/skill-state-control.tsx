@@ -66,6 +66,8 @@ const BUILTIN_TOOLTIP = "Built into OCW. Every agent can read it.";
 /** Row controls are icon-only 44 × 44 below 768 (the words stay for screen readers through `aria-label`). */
 const ROW_ICON_ONLY = "max-md:size-11";
 const ROW_LABEL = "max-md:sr-only";
+/** 07.27-39: the skill page's control is a 44 px target below 1024, like every other act there. */
+const PAGE_TOUCH = "max-lg:h-11";
 
 /** The body of the Required popover (S4): who requires it, its version, who can change it. No acts. */
 export function RequiredPopover({
@@ -118,7 +120,7 @@ function InstalledMenu(props: SkillStateControlProps) {
           size="sm"
           data-testid="skill-installed"
           aria-label={row ? `${title} installed, options` : undefined}
-          className={cn(row && ROW_ICON_ONLY)}
+          className={cn(row ? ROW_ICON_ONLY : PAGE_TOUCH)}
         >
           <Check aria-hidden />
           <span className={cn(row && ROW_LABEL)}>Installed</span>
@@ -197,7 +199,7 @@ function InstallButton(props: SkillStateControlProps) {
         onClick={() => {
           if (!capReached && !busy) props.onInstall();
         }}
-        className={cn(row && ROW_ICON_ONLY, capReached && "cursor-not-allowed opacity-50")}
+        className={cn(row ? ROW_ICON_ONLY : PAGE_TOUCH, capReached && "cursor-not-allowed opacity-50")}
       >
         {busy ? <Spinner /> : <Plus aria-hidden />}
         <span className={cn(row && ROW_LABEL)}>{busy ? "Installing…" : "Install"}</span>
@@ -223,7 +225,7 @@ function RequiredControl(props: SkillStateControlProps) {
             size="sm"
             data-testid="skill-required"
             aria-label={row ? `${title} is required, details` : undefined}
-            className={cn(row && ROW_ICON_ONLY)}
+            className={cn(row ? ROW_ICON_ONLY : PAGE_TOUCH)}
           />
         }
       >
