@@ -16,6 +16,7 @@ import {
   AgentChannelBoardReadResponse,
   type AgentChannelChatOpen,
   AgentChannelChatOpenResponse,
+  AgentChannelCompactionResult,
   type AgentChannelConnectorCall,
   AgentChannelConnectorCallResponse,
   type AgentChannelConnectorFind,
@@ -1125,6 +1126,20 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
      */
     async hr(verb: HrToolVerb, body: HrToolBody, signal?: AbortSignal): Promise<HrToolAnswer> {
       return HrToolAnswer.parse(boundHrText(await hrRequest(`/hr/${verb}`, body, signal)));
+    },
+    /**
+     * `/compact` (07.27 D-32, D-53): what OpenClaw's `sessions.compact` did for the API's pending compaction, by its id
+     * (done, failed, or busy when a run was active). Three attempts at most: the API applies a result only to its own
+     * pending compaction once, so a retried report is harmless; a stale or foreign id is refused (and not retried).
+     * The body is checked strictly before it leaves. Never logs anything but the id.
+     */
+    async compactionResult(
+      compactionId: string,
+      body: AgentChannelCompactionResult,
+      signal?: AbortSignal,
+    ): Promise<void> {
+      const checked = AgentChannelCompactionResult.parse(body);
+      await request("POST", `/compactions/${encodeURIComponent(compactionId)}/result`, checked, signal, 3);
     },
     /**
      * A marketplace install / uninstall outcome (D-14). Three attempts at most: the API applies a report only to the

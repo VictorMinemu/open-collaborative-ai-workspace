@@ -123,6 +123,7 @@ import {
   TOOL_APPROVAL_LIMITS,
   TOOL_APPROVAL_REFUSALS,
   TURN_INVOKED_SKILL_BYTES,
+  TurnContext,
   TurnToolFlags,
   WORK_ZONE_PROPOSAL_LIMITS,
   WORK_ZONE_PROPOSAL_REFUSALS,
@@ -143,7 +144,7 @@ import { CONSULT_TOOL_NAME, consultIdempotencyKey } from "./consult-tool.js";
 import { createMemoryCursorStore } from "./cursor-store.js";
 import { CommitTracker, runEventStream } from "./event-stream.js";
 import { UNKNOWN_SERVER_ERROR } from "./mcp-probe.js";
-import { type MappedMention, mapMention, openClawAgentIdFor } from "./mention-mapper.js";
+import { INVOKED_SKILL_LABEL, type MappedMention, mapMention, openClawAgentIdFor } from "./mention-mapper.js";
 import { createOpenClawPort, type PluginRuntimeLike } from "./openclaw-port.js";
 import {
   BOOT_CACHE_FILE,
@@ -7261,5 +7262,109 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
         JSON.stringify(v),
       ).toBe(ok);
     }
+  });
+});
+
+describe("07.27 turn blocks (07.27-19): the 30-line listing and the invoked skill (D-22, D-31)", () => {
+  const VERSION = "ab12cd34ef56".padEnd(64, "0");
+  const turn = (over: Record<string, unknown> = {}) =>
+    TurnContext.parse({
+      tools: [],
+      toolFlags: {},
+      memory: [],
+      now: null,
+      maxToolCalls: 8,
+      maxWebCalls: 5,
+      ...over,
+    });
+  const inAgentChat = (t: unknown) =>
+    ({
+      ...mention(1, {
+        conversation: { id: "chat-1", kind: "agent_chat", name: null },
+      } as Partial<MentionInput>),
+      seq: 1,
+      type: "agent.mention.v1",
+      organizationId: "o",
+      cellId: "c",
+      turn: t,
+    }) as Parameters<typeof mapMention>[0];
+  const ofType = (t: unknown, type: string) =>
+    mapMention(inAgentChat(t), ARCHIE).contextBlocks.filter((b) => b.type === type);
+  const skill = (i: number) => ({ name: `skill-${i}`, description: `Skill number ${i}.` });
+
+  it("available_skills renders 30 lines and the 'N more installed: type / to see them' line", () => {
+    const skills = [
+      { ...skill(0), required: true },
+      { ...skill(1), required: true },
+      ...Array.from({ length: 28 }, (_, i) => skill(i + 2)),
+    ];
+    const [block, ...rest] = ofType(turn({ skills, moreInstalled: 4 }), "available_skills");
+    expect(rest).toEqual([]);
+    const payload = block?.payload as { text: string; skills: unknown[]; more?: string };
+    expect(payload.skills).toHaveLength(30);
+    expect(payload.skills.slice(0, 3)).toEqual([
+      { ...skill(0), required: true },
+      { ...skill(1), required: true },
+      skill(2),
+    ]);
+    expect(payload.more).toBe("4 more installed: type / to see them");
+    expect(payload.text).toBe("Read one with ocw_skill_read.");
+    // No more installed (0 or absent), no line; `required: false` reads like absent.
+    const exact = [{ ...skill(0), required: false }, skill(1)];
+    for (const t of [turn({ skills: exact, moreInstalled: 0 }), turn({ skills: exact })]) {
+      expect(ofType(t, "available_skills")[0]?.payload).toEqual({
+        text: "Read one with ocw_skill_read.",
+        skills: [skill(0), skill(1)],
+      });
+    }
+  });
+
+  it("a 07.26 turn renders the exact 07.26 payload", () => {
+    const skills = [
+      { name: "about-ocw", description: "What OCW is and where things live." },
+      { name: "connect-tools", description: "How to find and connect a tool." },
+    ];
+    expect(ofType(turn({ skills }), "available_skills")).toEqual([
+      {
+        label: "OCW skills you can read",
+        source: "ocw",
+        type: "available_skills",
+        payload: { text: "Read one with ocw_skill_read.", skills },
+      },
+    ]);
+    expect(ofType(turn({ skills }), "invoked_skill")).toEqual([]);
+  });
+
+  it("invoked_skill renders labelled with its name and version", () => {
+    const invokedSkill = {
+      name: "supplier-emails",
+      version: VERSION,
+      text: "# Supplier emails\n\nBe brief.\n",
+    };
+    expect(INVOKED_SKILL_LABEL("supplier-emails", VERSION)).toBe(
+      "Skill /supplier-emails the person invoked (version ab12cd34ef56)",
+    );
+    expect(ofType(turn({ invokedSkill }), "invoked_skill")).toEqual([
+      {
+        label: "Skill /supplier-emails the person invoked (version ab12cd34ef56)",
+        source: "ocw",
+        type: "invoked_skill",
+        payload: invokedSkill,
+      },
+    ]);
+    // An oversized block reads as absent (the mirror), so no block; no block without it either.
+    expect(
+      ofType(turn({ invokedSkill: { ...invokedSkill, text: "x".repeat(65_537) } }), "invoked_skill"),
+    ).toEqual([]);
+    expect(ofType(turn(), "invoked_skill")).toEqual([]);
+  });
+
+  it("the invoked skill comes right after the listing", () => {
+    const t = turn({
+      skills: [skill(0)],
+      invokedSkill: { name: "skill-0", version: "3", text: "# Skill 0\n" },
+    });
+    const types = mapMention(inAgentChat(t), ARCHIE).contextBlocks.map((b) => b.type);
+    expect(types.indexOf("invoked_skill")).toBe(types.indexOf("available_skills") + 1);
   });
 });
