@@ -1,16 +1,33 @@
 import {
   type BuiltinSkillView,
+  SkillAccessView,
+  type SkillAccessView as SkillAccessViewType,
   SkillDetailView,
   type SkillDetailView as SkillDetailViewType,
+  SkillDiffView,
+  SkillFileTreeView,
+  SkillGrantView,
+  SkillUsageView,
+  SkillVersionView,
+  type SkillVersionView as SkillVersionViewType,
 } from "@ocw/contracts";
 import type { ReactElement, ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { AccessTab, type AccessTabProps } from "./access-tab";
+import { CompareBar, defaultComparePair } from "./compare-bar";
+import { FilesTab, type FilesTabProps } from "./files-tab";
+import { GrantRow } from "./grant-row";
 import { OverviewTab, skillLinkResolver } from "./overview-tab";
 import { factsOf, SkillFacts } from "./skill-facts";
+import { SkillFileTree } from "./skill-file-tree";
 import { SkillHeader, type SkillHeaderMenu, skillAge, stateControlOf } from "./skill-header";
 import { SkillPage } from "./skill-page";
 import { SkillStrips, type SkillStripsProps, stripsOf } from "./skill-strips";
+import { UsageTab } from "./usage-tab";
+import { VersionDiff } from "./version-diff";
+import { findingLine, VersionRow, type VersionRowProps } from "./version-row";
+import { type VersionActs, VersionsTab } from "./versions-tab";
 
 /**
  * 07.27-22 (D-04, D-09, D-12, D-16, D-20, D-33, D-62; UI-SPEC § 2.1–§ 2.10a, § 4.5, § 5.4; U-11, U-26–U-29, U-32;
@@ -202,6 +219,15 @@ const from = (html: string, testId: string) => {
 const flat = (html: string) => text(html.replace(/<[^>]+>/g, ""));
 const render = (node: ReactElement) => renderToStaticMarkup(node);
 const noop = () => {};
+/** A recorded select's item labels. */
+const labelsOf = (select: Recorded | undefined) =>
+  ((select?.items ?? []) as Array<{ label: string }>).map((i) => i.label);
+/** Picks `value` in a recorded select, as choosing an option would. */
+const choose = (select: Recorded | undefined, value: string) => {
+  const onValueChange = select?.onValueChange;
+  if (typeof onValueChange !== "function") throw new Error("not a select");
+  onValueChange(value);
+};
 
 const NOW = Date.parse("2026-12-12T12:00:00.000Z");
 const ago = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
@@ -811,5 +837,737 @@ describe("built-in and the page states (D-62; UI-SPEC § 2.10a; U-32)", () => {
     // A tab the viewer may not open falls back to Overview.
     const mia = page(teamForMia(), MIA.id, { tab: "access" });
     expect(tag(mia, "skill-tab-overview")).toMatch(/aria-selected="true"|data-active/);
+  });
+});
+
+// ---------------------------------------------------------------- Task 2: Files, Versions, Usage, Access
+
+const SHA = "a".repeat(64);
+const file = (
+  path: string,
+  change: "none" | "changed" | "new" | "deleted" | "conflict" = "none",
+  kind: "text" | "binary" = "text",
+) => ({
+  path,
+  kind,
+  bytes: 120,
+  sha256: SHA,
+  change,
+});
+
+function version(seq: number, v: string, over: Partial<SkillVersionViewType> = {}): SkillVersionViewType {
+  return SkillVersionView.parse({
+    id: id(),
+    seq,
+    version: v,
+    changelog: `Changes in ${v}`,
+    origin: "editor",
+    author: { user: ANA, agent: null },
+    createdAt: ago(seq * 60),
+    outsideContent: false,
+    reviewed: null,
+    findings: { block: 0, warn: 0 },
+    labels: [],
+    fileCount: 3,
+    bytes: 2048,
+    manifestSha256: SHA,
+    ...over,
+  });
+}
+
+describe("FilesTab and SkillFileTree (UI-SPEC § 2.4; F1, U-7)", () => {
+  const TREE = SkillFileTreeView.parse({
+    source: { kind: "working", baseSeq: 3 },
+    files: [
+      file("assets/logo.png", "none", "binary"),
+      file("scripts/draft.py", "changed"),
+      file("SKILL.md", "changed"),
+      file("references/tone.md", "new"),
+      file("notes.txt", "conflict"),
+      file("old.md", "deleted"),
+    ],
+  });
+  const VERSIONS = [
+    version(1, "1.0.0"),
+    version(2, "1.2.0", { labels: ["pinned"] }),
+    version(3, "1.3.0", { labels: ["stable"] }),
+    version(4, "1.4.0", { labels: ["candidate"] }),
+  ];
+  const files = (p: Partial<FilesTabProps> = {}) =>
+    render(
+      <FilesTab
+        title="Supplier emails"
+        tree={TREE}
+        versions={VERSIONS}
+        selectedVersion="working"
+        workingCopy={{ changed: 3 }}
+        canEdit
+        selectedPath="SKILL.md"
+        onVersion={noop}
+        onOpen={noop}
+        toolbarActions={
+          <button type="button" data-testid="skill-new-file">
+            New file
+          </button>
+        }
+        renderViewer={(path) => <section data-testid="viewer">{`viewing ${path}`}</section>}
+        footer={<div data-testid="skill-changes-bar">3 files changed</div>}
+        {...p}
+      />,
+    );
+
+  it("Files tree with scripts first in review order and the viewer", () => {
+    const html = files();
+    const tree = tag(html, "skill-file-tree") ?? "";
+    expect(tree).toContain('role="tree"');
+    expect(tree).toContain('aria-label="Files of Supplier emails"');
+    // SKILL.md, then the folders alphabetical (each open with its files), then the root files.
+    const at = (needle: string) => html.indexOf(needle);
+    const order = [
+      'data-path="SKILL.md"',
+      'data-folder="assets"',
+      'data-path="assets/logo.png"',
+      'data-folder="references"',
+      'data-path="references/tone.md"',
+      'data-folder="scripts"',
+      'data-path="scripts/draft.py"',
+      'data-path="notes.txt"',
+      'data-path="old.md"',
+    ].map(at);
+    expect(order.every((i) => i >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    // Scripts use FileCode; text files FileText; an image its own glyph.
+    const draft = /<div[^>]*data-path="scripts\/draft\.py"[\s\S]*?<\/div>/.exec(html)?.[0] ?? "";
+    expect(draft).toContain("lucide-file-code");
+    expect(/<div[^>]*data-path="SKILL\.md"[\s\S]*?<\/div>/.exec(html)?.[0]).toContain("lucide-file-text");
+    // Working-copy rows carry their change and its badge; the accessible name says it.
+    const rowTag = (path: string) => new RegExp(`<div[^>]*data-path="${path}"[^>]*>`).exec(html)?.[0] ?? "";
+    expect(rowTag("SKILL.md")).toContain('data-change="changed"');
+    expect(rowTag("SKILL.md")).toContain('aria-label="SKILL.md, changed"');
+    expect(rowTag("references/tone.md")).toContain('data-change="new"');
+    expect(rowTag("notes.txt")).toContain('data-change="conflict"');
+    expect(rowTag("old.md")).toContain('data-change="deleted"');
+    expect(rowTag("assets/logo.png")).toContain('data-change="none"');
+    expect(rowTag("SKILL.md")).toContain('data-testid="skill-file-row"');
+    const rowText = (path: string) =>
+      text(new RegExp(`<div[^>]*data-path="${path}"[\\s\\S]*?</div>`).exec(html)?.[0] ?? "");
+    expect(rowText("SKILL.md")).toContain("Changed");
+    expect(rowText("references/tone.md")).toContain("New");
+    expect(rowText("notes.txt")).toContain("Conflict");
+    expect(rowText("old.md")).toContain("Deleted");
+    expect(/<div[^>]*data-path="old\.md"[\s\S]*?<\/div>/.exec(html)?.[0]).toContain("line-through");
+    // The open file is current; the viewer and the footer render in place; the toolbar slot shows for the copy.
+    expect(rowTag("SKILL.md")).toContain('aria-current="page"');
+    expect(text(html)).toContain("viewing SKILL.md");
+    expect(tag(html, "skill-changes-bar")).not.toBeNull();
+    expect(tag(html, "skill-new-file")).not.toBeNull();
+    expect(text(html)).toContain("Editing from 1.3.0");
+
+    // The version select: the working copy first, then newest first with their labels.
+    const select = h.selects.find((s) =>
+      (s.items as Array<{ value: string }> | undefined)?.some((i) => i.value === "working"),
+    );
+    expect(select?.value).toBe("working");
+    expect(labelsOf(select)).toEqual([
+      "Your working copy",
+      "1.4.0 · Candidate",
+      "1.3.0 · Stable",
+      "1.2.0 · Pinned by you",
+      "1.0.0",
+    ]);
+    expect(tag(html, "skill-files-version")).toContain('aria-label="Version"');
+    const picked: Array<number | "working"> = [];
+    h.selects = [];
+    files({ onVersion: (v) => picked.push(v) });
+    const s2 = h.selects.find((s) =>
+      (s.items as Array<{ value: string }> | undefined)?.some((i) => i.value === "working"),
+    );
+    choose(s2, "2");
+    choose(s2, "working");
+    expect(picked).toEqual([2, "working"]);
+  });
+
+  it("an older version is read only: no toolbar slot, no working copy option, no editing line", () => {
+    h.selects = [];
+    const html = files({
+      selectedVersion: 2,
+      tree: SkillFileTreeView.parse({ source: { kind: "version", seq: 2 }, files: [file("SKILL.md")] }),
+    });
+    expect(tag(html, "skill-new-file")).toBeNull();
+    expect(text(html)).not.toContain("Editing from");
+    const select = h.selects.at(-1);
+    expect(select?.value).toBe("2");
+    // A reader never sees the working copy, whatever the copy says.
+    h.selects = [];
+    const reader = files({ canEdit: false, selectedVersion: 3 });
+    expect(tag(reader, "skill-new-file")).toBeNull();
+    expect(labelsOf(h.selects.at(-1))[0]).toBe("1.4.0 · Candidate");
+    // A maintainer whose copy equals its base gets no working-copy option, and stays editable.
+    h.selects = [];
+    const clean = files({ workingCopy: { changed: 0 } });
+    expect(labelsOf(h.selects.at(-1))[0]).toBe("1.4.0 · Candidate");
+    expect(h.selects.at(-1)?.value).toBe("3");
+    expect(tag(clean, "skill-new-file")).not.toBeNull();
+  });
+
+  it("phones: a chosen file is its own screen with Back to files", () => {
+    let closed = 0;
+    const html = files({ onCloseFile: () => closed++ });
+    const back = control("skill-files-back");
+    expect(String(back.className)).toContain("md:hidden");
+    press(back);
+    expect(closed).toBe(1);
+    expect(/<div[^>]*class="[^"]*max-md:hidden[^"]*"[^>]*>\s*<div[^>]*role="tree"/.test(html)).toBe(true);
+    const none = files({ selectedPath: null });
+    expect(text(none)).not.toContain("viewing");
+  });
+
+  it("the tree opens files by callback and names files only as text", () => {
+    const opened: string[] = [];
+    const html = render(
+      <SkillFileTree
+        title="<b>T</b>"
+        entries={[file("SKILL.md")]}
+        selectedPath={null}
+        onOpen={(p) => opened.push(p)}
+      />,
+    );
+    expect(html).toContain('aria-label="Files of &lt;b&gt;T&lt;/b&gt;"');
+    expect(opened).toEqual([]);
+  });
+});
+
+describe("VersionsTab, VersionRow, CompareBar and VersionDiff (UI-SPEC § 2.6; D-04, CD-13, U-11)", () => {
+  const ACTS: VersionActs = {
+    canPromote: false,
+    canRollback: false,
+    canReview: false,
+    canPin: false,
+    canMarkReviewed: false,
+    onPromote: noop,
+    onRollback: noop,
+    onReview: noop,
+    onPin: noop,
+    onMarkReviewed: noop,
+    onViewFiles: noop,
+    onDownload: noop,
+  };
+  const rowProps = (v: SkillVersionViewType, p: Partial<VersionRowProps> = {}): VersionRowProps => ({
+    v,
+    viewerId: ANA.id,
+    now: NOW,
+    isFirst: false,
+    ...ACTS,
+    findingsOpen: false,
+    onToggleFindings: noop,
+    onCompareWithStable: noop,
+    ...p,
+  });
+
+  it("Versions labels Stable / Candidate, outside-content and warnings badges, Promote, Roll back, Pin", () => {
+    const calls: string[] = [];
+    const cand = version(4, "1.4.0", {
+      labels: ["candidate", "in_review"],
+      origin: "agent",
+      author: { user: { id: id(), name: "Luis Pérez" }, agent: null },
+      createdAt: ago(120),
+      changelog: "Adds the <b>follow-up</b> rule",
+      outsideContent: true,
+      findings: { block: 0, warn: 2 },
+    });
+    const html = render(
+      <ul>
+        <VersionRow
+          {...rowProps(cand, {
+            canPromote: true,
+            canReview: true,
+            onPromote: () => calls.push("promote"),
+            onReview: () => calls.push("review"),
+            onToggleFindings: () => calls.push("findings"),
+          })}
+        />
+      </ul>,
+    );
+    const li = tag(html, "skill-version") ?? "";
+    expect(li).toContain('data-seq="4"');
+    expect(li).toContain('data-label="candidate"');
+    expect(html).toMatch(/<span[^>]*font-mono[^>]*>1\.4\.0<\/span>/);
+    expect(text(html)).toContain("Candidate");
+    expect(text(html)).toContain("In review");
+    expect(text(html)).toContain("Luis Pérez · 2 h ago · from an agent chat");
+    expect(text(html)).toContain("Outside content");
+    expect(text(html)).toContain("2 warnings");
+    // Another author's changelog is untrusted text (markup literal).
+    expect(html).toContain('id="untrusted-');
+    expect(html).toContain("Adds the &lt;b&gt;follow-up&lt;/b&gt; rule");
+    expect(tag(html, "skill-version-promote")).not.toBeNull();
+    expect(tag(html, "skill-version-review")).not.toBeNull();
+    expect(tag(html, "skill-version-rollback")).toBeNull();
+    expect(tag(html, "skill-version-menu")).toContain('aria-label="More for 1.4.0"');
+    press(control("skill-version-promote"));
+    press(control("skill-version-review"));
+    const warnings = control("skill-version-warnings");
+    expect(warnings["aria-expanded"]).toBe(false);
+    press(warnings);
+    expect(calls).toEqual(["promote", "review", "findings"]);
+    // Inline acts fold into ⋯ on phones; the menu holds them too.
+    expect(/<span[^>]*class="[^"]*max-sm:hidden[^"]*"[^>]*>[\s\S]*?skill-version-promote/.test(html)).toBe(
+      true,
+    );
+    expect(h.rows.map((r) => r.testId)).toEqual([
+      "skill-version-view-files",
+      "skill-version-compare-stable",
+      "skill-version-download",
+      "skill-version-menu-promote",
+      "skill-version-menu-review",
+    ]);
+
+    // Every label; the rows of the stable, an older version and the first one.
+    h.rows = [];
+    h.controls.clear();
+    const labels = render(
+      <ul>
+        <VersionRow {...rowProps(version(3, "1.3.0", { labels: ["stable", "required"] }))} />
+        <VersionRow
+          {...rowProps(version(2, "1.2.0", { labels: ["pinned", "not_approved"] }), {
+            canRollback: true,
+            canPin: true,
+            onRollback: () => calls.push("rollback"),
+          })}
+        />
+        <VersionRow {...rowProps(version(1, "1.0.0", { changelog: null }), { isFirst: true })} />
+      </ul>,
+    );
+    for (const word of ["Stable", "Required version", "Pinned by you", "Not approved", "First version"]) {
+      expect(text(labels)).toContain(word);
+    }
+    expect(labels).toMatch(/data-seq="3"[^>]*data-label="stable"|data-label="stable"[^>]*data-seq="3"/);
+    expect(labels).toMatch(/data-seq="1"[^>]*data-label="none"|data-label="none"[^>]*data-seq="1"/);
+    press(control("skill-version-rollback"));
+    expect(calls.at(-1)).toBe("rollback");
+    expect(text(labels)).toContain("Roll back to this");
+    // The viewer's own changelog is a plain text node.
+    expect(labels).not.toContain('id="untrusted-');
+    expect(h.rows.some((r) => r.testId === "skill-version-pin")).toBe(true);
+    // The stable row offers no Compare with stable.
+    expect(h.rows.filter((r) => r.testId === "skill-version-compare-stable")).toHaveLength(2);
+  });
+
+  it("findings open as code + file:line sentences and never a value", () => {
+    const SECRET = "sk-live-0123456789abcdef";
+    const html = render(
+      <ul>
+        <VersionRow
+          {...rowProps(version(4, "1.4.0", { findings: { block: 0, warn: 2 } }), {
+            findingsOpen: true,
+            findings: [
+              { code: "download_execute", path: "scripts/draft.py", line: 14 },
+              { code: "allowed_tools_runtime_only", path: "SKILL.md", line: 3, tool: "Bash" },
+              { code: "network_call", path: "scripts/send.sh" },
+            ],
+          })}
+        />
+      </ul>,
+    );
+    const list = block(html, "skill-findings", "ul");
+    expect(list).toContain('aria-label="Scan findings"');
+    expect(text(list)).toContain("scripts/draft.py, line 14: downloads and runs code.");
+    expect(text(list)).toContain(
+      "SKILL.md, line 3: allowed-tools names Bash, which only Work Zone sessions use.",
+    );
+    expect(text(list)).toContain("scripts/send.sh: makes network calls.");
+    expect(html).not.toContain(SECRET);
+    expect(control("skill-version-warnings")["aria-expanded"]).toBe(true);
+    expect(findingLine({ code: "secret", path: "scripts/send.sh", line: 12 })).toBe(
+      "scripts/send.sh, line 12: holds a secret (never shown).",
+    );
+    // Open before the list arrives: a busy placeholder, never stale text.
+    const loading = render(
+      <ul>
+        <VersionRow
+          {...rowProps(version(4, "1.4.0", { findings: { block: 0, warn: 1 } }), { findingsOpen: true })}
+        />
+      </ul>,
+    );
+    expect(text(loading)).toContain("1 warning");
+    expect(from(loading, "skill-findings")).toContain('aria-busy="true"');
+  });
+
+  it("Compare defaults to stable vs newest candidate (CD-13), unified at 390", () => {
+    const list = [
+      version(3, "1.3.0", { labels: ["stable"] }),
+      version(4, "1.4.0", { labels: ["candidate"] }),
+      version(5, "1.5.0", { labels: ["candidate"] }),
+      version(2, "1.2.0"),
+    ];
+    expect(defaultComparePair(list)).toEqual({ from: 3, to: 5 });
+    // No candidate: the previous vs the newest.
+    expect(
+      defaultComparePair([
+        version(1, "1.0.0"),
+        version(3, "1.3.0", { labels: ["stable"] }),
+        version(2, "1.2.0"),
+      ]),
+    ).toEqual({
+      from: 2,
+      to: 3,
+    });
+    expect(defaultComparePair([version(1, "1.0.0", { labels: ["stable"] })])).toBeNull();
+
+    const compared: Array<[number, number]> = [];
+    let closed = 0;
+    const html = render(
+      <VersionsTab
+        versions={list}
+        viewerId={ANA.id}
+        now={NOW}
+        compare={null}
+        onCompare={(a, b) => compared.push([a, b])}
+        onCloseCompare={() => closed++}
+        rows={() => ACTS}
+      />,
+    );
+    const fromSel = /<div data-select-value="(\d+)"><button[^>]*data-testid="skill-compare-from"/.exec(
+      html,
+    )?.[1];
+    const toSel = /<div data-select-value="(\d+)"><button[^>]*data-testid="skill-compare-to"/.exec(html)?.[1];
+    expect(list.find((v) => String(v.seq) === fromSel)?.version).toBe("1.3.0");
+    expect(list.find((v) => String(v.seq) === toSel)?.version).toBe("1.5.0");
+    expect(tag(html, "skill-compare-from")).toContain('aria-label="Compare from"');
+    expect(tag(html, "skill-compare-to")).toContain('aria-label="Compare to"');
+    press(control("skill-compare"));
+    expect(compared).toEqual([[3, 5]]);
+    // Rows newest first.
+    expect([...html.matchAll(/data-testid="skill-version"[^>]*data-seq="(\d+)"/g)].map((m) => m[1])).toEqual([
+      "5",
+      "4",
+      "3",
+      "2",
+    ]);
+
+    // The diff: summary, status letters with words, text through MemoryDiff, binaries, Close.
+    const diff = SkillDiffView.parse({
+      from: { seq: 3, version: "1.3.0" },
+      to: { seq: 5, version: "1.5.0" },
+      files: [
+        { path: "SKILL.md", status: "modified", kind: "text", before: "a\n", after: "b\n" },
+        { path: "assets/logo.png", status: "added", kind: "binary", bytesBefore: 1024, bytesAfter: 2048 },
+      ],
+      added: 1,
+      modified: 1,
+      removed: 0,
+    });
+    const open = render(
+      <VersionsTab
+        versions={list}
+        viewerId={ANA.id}
+        now={NOW}
+        compare={{ from: 3, to: 5 }}
+        diff={diff}
+        onCompare={noop}
+        onCloseCompare={() => closed++}
+        rows={() => ACTS}
+      />,
+    );
+    const box = from(open, "skill-diff");
+    expect(box).not.toBe("");
+    expect(/<p[^>]*role="status"[^>]*>2 files changed · 1 added · 0 removed<\/p>/.test(box)).toBe(true);
+    expect(text(box)).toMatch(/M\s*changed\s*SKILL\.md/);
+    expect(text(box)).toMatch(/A\s*added\s*assets\/logo\.png/);
+    expect(box).toContain('class="sr-only">changed</span>');
+    const md = h.diffs.at(-1);
+    expect(md).toMatchObject({
+      label: "Changes in SKILL.md from 1.3.0 to 1.5.0",
+      layout: "auto",
+      before: { label: "1.3.0", doc: "a\n" },
+      after: { label: "1.5.0", doc: "b\n" },
+    });
+    press(control("skill-diff-close"));
+    expect(control("skill-diff-close")["aria-label"]).toBe("Close comparison");
+    expect(closed).toBe(1);
+
+    const binary = render(<VersionDiff diff={diff} selectedPath="assets/logo.png" onClose={noop} />);
+    expect(text(binary)).toContain("Binary file · 1 KB → 2 KB");
+    const same = render(
+      <VersionDiff diff={{ ...diff, files: [], added: 0, modified: 0, removed: 0 }} onClose={noop} />,
+    );
+    expect(text(same)).toContain("These versions are the same.");
+  });
+
+  it("one version: no compare bar and the sentence; CompareBar reports both ends", () => {
+    const html = render(
+      <VersionsTab
+        versions={[version(1, "1.0.0", { labels: ["stable"] })]}
+        viewerId={ANA.id}
+        now={NOW}
+        compare={null}
+        onCompare={noop}
+        onCloseCompare={noop}
+        rows={() => ACTS}
+      />,
+    );
+    expect(tag(html, "skill-compare")).toBeNull();
+    expect(text(html)).toContain("Each save makes a new version. You can compare them and roll back here.");
+
+    const changes: Array<[number, number]> = [];
+    h.selects = [];
+    render(
+      <CompareBar
+        versions={[version(1, "1.0.0"), version(2, "1.1.0", { labels: ["stable"] })]}
+        from={1}
+        to={2}
+        onChange={(a, b) => changes.push([a, b])}
+        onCompare={noop}
+      />,
+    );
+    choose(h.selects[0], "2");
+    choose(h.selects[1], "1");
+    expect(changes).toEqual([
+      [2, 2],
+      [1, 1],
+    ]);
+  });
+});
+
+describe("UsageTab (UI-SPEC § 2.9; D-16, U-26)", () => {
+  it("Usage shows three tiles and lines, no per-person numbers", () => {
+    const usage = SkillUsageView.parse({
+      days: 30,
+      uses: { bot: 14, work_zone: 3, ai_chat: 0 },
+      installedBy: 4,
+      installedOnBots: 1,
+      requiredFor: 0,
+    });
+    const html = render(<UsageTab usage={usage} loading={false} />);
+    const box = from(html, "skill-usage");
+    for (const label of ["Agents", "Work Zone", "AI chats"]) expect(text(box)).toContain(label);
+    expect(text(box).match(/uses in the last 30 days/g)).toHaveLength(3);
+    expect(text(box)).toContain("14");
+    expect(text(box)).toContain("Installed by 4 people");
+    expect(text(box)).toContain("Installed on 1 bot");
+    expect(text(box)).not.toContain("Required for");
+    expect(text(box)).toContain("Counts only. OCW doesn't show who used a skill.");
+    expect(box).not.toContain(ANA.name);
+    expect(box).not.toContain(ANA.id);
+
+    const zero = render(
+      <UsageTab
+        usage={{ ...usage, uses: { bot: 0, work_zone: 0, ai_chat: 0 }, installedBy: 1, installedOnBots: 0 }}
+        loading={false}
+      />,
+    );
+    expect(text(zero)).toContain("Not used in the last 30 days.");
+    expect(text(zero)).toContain("Installed by 1 person");
+    expect(text(zero)).not.toContain("Installed on");
+
+    const loading = render(<UsageTab usage={undefined} loading />);
+    expect(loading).toContain('aria-busy="true"');
+    expect((loading.match(/data-slot="skeleton"/g) ?? []).length).toBe(3);
+  });
+});
+
+describe("AccessTab and GrantRow (UI-SPEC § 2.10; D-05, D-18, D-19, D-26)", () => {
+  const MIA_GRANT = SkillGrantView.parse({
+    id: id(),
+    kind: "user",
+    grantee: MIA,
+    level: "use",
+    offer: "offered",
+    createdAt: ago(60),
+  }) as Extract<SkillGrantView, { kind: "user" }>;
+  const SALES_GRANT = SkillGrantView.parse({
+    id: id(),
+    kind: "unit",
+    grantee: { id: SALES, name: "Sales", unitKind: "team" },
+    level: "edit",
+    members: 12,
+    installed: 3,
+    createdAt: ago(30),
+  });
+  const personalAccess = SkillAccessView.parse({
+    scope: { kind: "personal" },
+    published: null,
+    grants: [MIA_GRANT, SALES_GRANT],
+    rules: [],
+    publishTargets: { org: false, units: [] },
+    enforceTargets: { org: false, units: [] },
+    reviewers: 0,
+  });
+  const ACCESS_ACTS = {
+    onShare: noop,
+    onPublish: noop,
+    onRequire: noop,
+    onEditRule: noop,
+    onStopRule: noop,
+    onArchive: noop,
+    onRestore: noop,
+    onDelete: noop,
+    onGrantLevel: noop,
+    onGrantRemove: noop,
+  };
+  const access = (a: SkillAccessViewType, p: Partial<AccessTabProps> = {}) =>
+    render(
+      <AccessTab
+        access={a}
+        ownerName="Ana García"
+        isOwner
+        archived={false}
+        canShare
+        canPublish
+        canRequire={false}
+        canArchive
+        canDelete
+        {...ACCESS_ACTS}
+        {...p}
+      />,
+    );
+
+  it("Access shows scope, grants with states, rules and the danger zone to maintainers only", () => {
+    const calls: string[] = [];
+    const html = access(personalAccess, {
+      canPublish: false,
+      onPublish: () => calls.push("publish"),
+      onGrantRemove: (g) => calls.push(`remove:${g.id}`),
+      onGrantLevel: (g, level) => calls.push(`level:${g.id}:${level}`),
+    });
+    expect(text(html)).toContain("Personal. Only you and the people you share it with can use it.");
+    const publish = control("skill-publish");
+    expect(publish["aria-disabled"]).toBe(true);
+    expect(text(html)).toContain(
+      "You can publish to teams you lead, your projects or, if you're an admin, the company.",
+    );
+    press(publish);
+    expect(calls).toEqual([]);
+    const grants = from(html, "skill-grants");
+    expect(text(grants)).toContain("Mia Ruiz");
+    expect(text(grants)).toContain("Offered");
+    expect(text(grants)).toContain("Sales");
+    expect(text(grants)).toContain("3 of 12 installed");
+    expect((html.match(/data-testid="skill-grant"/g) ?? []).length).toBe(2);
+    expect(html).toMatch(
+      /data-testid="skill-grant"[^>]*data-state="offered"|data-state="offered"[^>]*data-testid="skill-grant"/,
+    );
+    expect(text(html)).toContain("2 of 50");
+    expect(html).toContain('aria-label="Stop sharing with Mia Ruiz"');
+    // The owner changes the level through a select per grant.
+    const levelSelects = h.selects.filter((s) =>
+      (s.items as Array<{ value: string }> | undefined)?.some((i) => i.value === "edit"),
+    );
+    expect(levelSelects).toHaveLength(2);
+    choose(levelSelects[0], "edit");
+    expect(calls).toEqual([`level:${MIA_GRANT.id}:edit`]);
+    expect(text(html)).toContain("To require it, publish it to a team or the company first.");
+    expect(tag(html, "skill-require")).toBeNull();
+    // Danger zone.
+    expect(tag(html, "skill-access-archive")).not.toBeNull();
+    expect(tag(html, "skill-access-delete")).not.toBeNull();
+
+    // Installed and rejected states; an editor reads the level, never changes it, and can't remove anyone.
+    h.selects = [];
+    h.controls.clear();
+    const editor = render(
+      <ul>
+        <GrantRow
+          grant={{ ...MIA_GRANT, offer: "installed" }}
+          isOwner={false}
+          onLevel={noop}
+          onRemove={noop}
+        />
+        <GrantRow
+          grant={{ ...MIA_GRANT, offer: "rejected", level: "edit" }}
+          isOwner={false}
+          onLevel={noop}
+          onRemove={noop}
+        />
+      </ul>,
+    );
+    expect(text(editor)).toContain("Installed");
+    expect(text(editor)).toContain("Rejected");
+    expect(text(editor)).toContain("Can use");
+    expect(text(editor)).toContain("Can edit");
+    expect(h.selects).toHaveLength(0);
+    expect(editor).not.toContain("Stop sharing");
+
+    // Empty shares.
+    const none = access({ ...personalAccess, grants: [] });
+    expect(text(none)).toContain("Not shared. Share it to offer it to people or teams.");
+  });
+
+  it("a team skill shows its rules, Require it… and the danger zone with reasons", () => {
+    const calls: string[] = [];
+    const team = SkillAccessView.parse({
+      scope: { kind: "team", unitId: SALES, unitName: "Sales" },
+      published: { at: "2026-12-01T10:00:00.000Z", by: ANA },
+      grants: [],
+      rules: [
+        {
+          id: id(),
+          target: { kind: "unit", unitId: SALES, unitName: "Sales", unitKind: "team" },
+          pinned: null,
+          createdAt: "2026-12-02T10:00:00.000Z",
+          createdBy: ANA,
+          canChange: true,
+        },
+        {
+          id: id(),
+          target: { kind: "org" },
+          pinned: { seq: 2, version: "1.2.0" },
+          createdAt: "2026-12-03T10:00:00.000Z",
+          createdBy: MIA,
+          canChange: false,
+        },
+      ],
+      publishTargets: { org: false, units: [] },
+      enforceTargets: { org: false, units: [{ id: SALES, name: "Sales", kind: "team", readable: true }] },
+      reviewers: 2,
+    });
+    const html = access(team, {
+      canShare: false,
+      canRequire: true,
+      canDelete: false,
+      deleteReason: "scoped",
+      onRequire: () => calls.push("require"),
+      onEditRule: (r) => calls.push(`edit:${r.id}`),
+      onStopRule: (r) => calls.push(`stop:${r.id}`),
+      onDelete: () => calls.push("delete"),
+    });
+    expect(text(html)).toContain("Team · Sales. Published Dec 1, 2026 by Ana García.");
+    expect(text(html)).toContain("Maintained by Ana García, the leads of Sales and admins.");
+    expect(tag(html, "skill-grants")).toBeNull();
+    const rules = [...html.matchAll(/<li[^>]*data-testid="skill-rule"[\s\S]*?<\/li>/g)].map((m) =>
+      text(m[0]),
+    );
+    expect(rules).toHaveLength(2);
+    expect(rules[0]).toContain("Required for Sales · follows stable");
+    expect(rules[0]).toContain("since Dec 2, 2026 by Ana García");
+    expect(rules[0]).toContain("Edit…");
+    expect(rules[0]).toContain("Stop requiring…");
+    expect(rules[1]).toContain("Required for the company · version 1.2.0");
+    expect(rules[1]).not.toContain("Edit…");
+    expect(rules[1]).not.toContain("Stop requiring…");
+    press(control("skill-rule-edit"));
+    press(control("skill-rule-stop"));
+    press(control("skill-require"));
+    expect(calls).toEqual([`edit:${team.rules[0]?.id}`, `stop:${team.rules[0]?.id}`, "require"]);
+    const del = control("skill-access-delete");
+    expect(del["aria-disabled"]).toBe(true);
+    press(del);
+    expect(calls.at(-1)).toBe("require");
+    expect(text(html)).toContain("Team, company and project skills are archived, not deleted.");
+
+    // Archived: Restore instead of Archive.
+    const archived = access(team, { archived: true });
+    expect(tag(archived, "skill-access-restore")).not.toBeNull();
+    expect(tag(archived, "skill-access-archive")).toBeNull();
+
+    // A company skill's maintainers line.
+    const company = access({ ...team, scope: { kind: "company" }, rules: [] }, { canRequire: false });
+    expect(text(company)).toContain("Maintained by Ana García and admins.");
+    expect(text(company)).not.toContain("Required for");
+  });
+
+  it("the page passes no skill-tab-access for a non-maintainer", () => {
+    const html = page(teamForMia({ tabs: ["overview", "files", "versions", "usage", "access"] }), MIA.id);
+    expect(tag(html, "skill-tab-access")).toBeNull();
   });
 });
