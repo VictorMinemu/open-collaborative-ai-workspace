@@ -1476,3 +1476,29 @@ describe("/__beacon (07.25-19: the hostile-content tracer)", () => {
     assert.equal(res.status, 204);
   });
 });
+
+describe("fake forge (07.27-08: the skills import's archive downloads)", () => {
+  let server;
+  let base;
+  before(async () => {
+    server = createFakeModelServer();
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    base = `http://127.0.0.1:${server.address().port}`;
+  });
+  after(() => new Promise((r) => server.close(r)));
+
+  it("the fake model server answers the forge's archive route on its own port", async () => {
+    const res = await fetch(`${base}/acme/skills/archive/main.zip`);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), "application/zip");
+    const zip = Buffer.from(await res.arrayBuffer());
+    assert.equal(zip.readUInt32LE(0), 0x04034b50);
+  });
+
+  it("the routes that existed before still answer as before", async () => {
+    assert.deepEqual(await (await fetch(`${base}/health`)).json(), { ok: true });
+    const missing = await fetch(`${base}/nowhere`);
+    assert.equal(missing.status, 404);
+    assert.match((await missing.json()).error.message, /no route GET \/nowhere/u);
+  });
+});
