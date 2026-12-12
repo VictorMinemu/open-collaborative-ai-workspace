@@ -120,6 +120,13 @@ export const AgentChannelEventTypes = {
    * fast path, never behind the running turns; an unknown or finished turn is a no-op. Ids only (`AgentTurnStopEvent`).
    */
   turnStop: "agent.turn_stop.v1",
+  /**
+   * Phase 07.27 (D-32, D-53; contracts `AgentChannelEventTypes.conversationCompact`): a person typed `/compact` in a
+   * conversation with this bot. The cell compacts the bot's OpenClaw session for it (`sessions.compact`) and answers
+   * `POST /compactions/:compactionId/result` (`AgentChannelCompactionResult`). Ids only
+   * (`AgentConversationCompactEvent`).
+   */
+  conversationCompact: "agent.conversation_compact.v1",
 } as const;
 export const cellTopic = (cellId: string) => `cell:${cellId}`;
 
@@ -487,12 +494,32 @@ export const TurnOnboardingBlock = z.strictObject({
 });
 export type TurnOnboardingBlock = z.infer<typeof TurnOnboardingBlock>;
 
-/** A listed system skill (07.26 D-22). Same shape as `TurnSkillSummary` in packages/contracts/src/bot-capabilities.ts. */
+/**
+ * A listed skill (07.26 D-22; 07.27 D-22 adds `required`, listed first). Same shape as `TurnSkillSummary` in
+ * packages/contracts/src/bot-capabilities.ts.
+ */
 export const TurnSkillSummary = z.strictObject({
   name: TurnSkillName,
   description: z.string().min(1).max(300),
+  required: z.boolean().optional(),
 });
 export type TurnSkillSummary = z.infer<typeof TurnSkillSummary>;
+
+/** Same value as `TURN_SKILLS_LISTED_MAX` in packages/contracts/src/bot-capabilities.ts (07.27 D-22). */
+export const TURN_SKILLS_LISTED_MAX = 30;
+/** Same value as `TURN_INVOKED_SKILL_BYTES` in packages/contracts/src/bot-capabilities.ts (07.27 D-25, D-49). */
+export const TURN_INVOKED_SKILL_BYTES = 65_536;
+
+/**
+ * The one skill a person invoked with `/name` for this turn (07.27 D-25, D-31): name, version and the delivered
+ * `SKILL.md` text only. Same shape as `TurnInvokedSkill` in packages/contracts/src/bot-capabilities.ts.
+ */
+export const TurnInvokedSkill = z.strictObject({
+  name: TurnSkillName,
+  version: z.string().min(1).max(64),
+  text: z.string().refine((s) => utf8Bytes(s) <= TURN_INVOKED_SKILL_BYTES, { message: "too large" }),
+});
+export type TurnInvokedSkill = z.infer<typeof TurnInvokedSkill>;
 
 /**
  * The import turn's files to review (07.26 D-18), scope-relative paths only. Same shape as `TurnImportReview` in
@@ -1412,8 +1439,18 @@ export const TurnContext = z.object({
    * absent (the turn is kept, without the interview text).
    */
   onboarding: TurnOnboardingBlock.optional().catch(undefined),
-  /** 07.26 (D-22): the listed system skills. An invalid list reads as absent (the turn is kept). */
-  skills: z.array(TurnSkillSummary).max(20).optional().catch(undefined),
+  /**
+   * 07.26 (D-22): the listed skills, at most 30 since 07.27 (D-22). An invalid list reads as absent (the turn is
+   * kept).
+   */
+  skills: z.array(TurnSkillSummary).max(TURN_SKILLS_LISTED_MAX).optional().catch(undefined),
+  /** 07.27 (D-22): installed skills the turn does not list. An invalid count reads as absent (the turn is kept). */
+  moreInstalled: z.number().int().nonnegative().optional().catch(undefined),
+  /**
+   * 07.27 (D-25, D-31): the one skill a person invoked with `/name`. An invalid or oversized block reads as absent
+   * (the turn is kept, without the skill's text).
+   */
+  invokedSkill: TurnInvokedSkill.optional().catch(undefined),
   /** 07.26 (D-18): the import turn's files to review. An invalid block reads as absent (the turn is kept). */
   importReview: TurnImportReview.optional().catch(undefined),
 });
@@ -2161,52 +2198,191 @@ export const SkillFileName = z
   .string()
   .regex(SKILL_FILE_NAME_PATTERN, "a Markdown file name such as SKILL.md");
 
-/** Contracts `SKILL_LIMITS`. */
+/** Contracts `SKILL_LIMITS` (07.27 D-22: 30 listed, the rest behind "N more installed"). */
 export const SKILL_LIMITS = {
-  /** One `ocw_skill_read` answer's text, in UTF-8 bytes (D-22). */
+  /** A system skill's file, in UTF-8 bytes (07.26 D-22; the API's loader cap). */
   fileBytes: 32_768,
   /** `ocw_skill_read` calls per turn (the route counts them; the plugin's cap of 8 does not). */
   readsPerTurn: 10,
   /** Listed skills in a turn's `available_skills` block. */
-  listedMax: 20,
+  listedMax: 30,
 } as const;
-/** Contracts `SKILL_FILES_MAX` (private there): files one skill may hold. */
-const SKILL_FILES_MAX = 20;
 
-/** `POST /skills/read`: strict, the turn's event, the skill's name and optionally one of its files (default SKILL.md). */
+/**
+ * Same values as the keys of `STORE_SKILL_LIMITS` in packages/contracts/src/skills.ts the plugin needs (07.27 D-49):
+ * the subset that bounds the skill read and draft schemas below and the daily-limit sentence.
+ */
+export const STORE_SKILL_LIMITS = {
+  /** Files one skill version may hold (a read answer's `files`). */
+  files: 100,
+  /** Listed skills in a turn. */
+  listed: 30,
+  /** One `ocw_skill_read` answer's text, in UTF-8 bytes. */
+  readBytes: 65_536,
+  /** Extra files one draft may carry besides its `SKILL.md`. */
+  draftFiles: 20,
+  /** One draft file's (and the draft body's) UTF-8 bytes. */
+  draftFileBytes: 65_536,
+  /** Drafts per person and bot per day. */
+  draftsPerDay: 10,
+  /** A skill's description, in characters. */
+  descriptionMax: 1024,
+  /** A version's changelog, in characters. */
+  changelogMin: 3,
+  changelogMax: 200,
+  /** A skill's title, in characters. */
+  titleMax: 120,
+} as const;
+
+/**
+ * Same value as `StoreSkillName` in packages/contracts/src/skills.ts (07.27 D-43): `SkillName` without a trailing dash
+ * or a double dash.
+ */
+export const StoreSkillName = SkillName.refine((s) => !s.endsWith("-"), {
+  message: "a skill name never ends with a dash",
+}).refine((s) => !s.includes("--"), { message: "a skill name never holds a double dash" });
+
+/** One segment of a skill file path (07.27 D-49): no `..`, no dot-leading name, no separator, at most 100 characters. */
+const SKILL_PATH_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+/**
+ * Same shape as `SkillPath` in packages/contracts/src/skills.ts (07.27 D-49): a relative, forward-slash path inside one
+ * skill, at most 4 folders and one file name, 1-255 characters. The message never echoes the value.
+ */
+export const SkillPath = z
+  .string()
+  .min(1)
+  .max(255)
+  .refine(
+    (p) => {
+      const segments = p.split("/");
+      return segments.length <= 5 && segments.every((segment) => SKILL_PATH_SEGMENT.test(segment));
+    },
+    { message: "a file path inside the skill such as references/tone.md" },
+  );
+
+/**
+ * `POST /skills/read`: strict, the turn's event, the skill's name and optionally one of its files (default SKILL.md);
+ * 07.27 (D-49): any file path, an `offset` to continue a long file, and `toSandbox` to copy the skill into the
+ * conversation's sandbox. Same shape as `AgentChannelSkillRead` in packages/contracts/src/skills.ts.
+ */
 export const AgentChannelSkillRead = z.strictObject({
   eventId: Id,
   name: SkillName,
-  file: SkillFileName.optional(),
+  file: SkillPath.optional(),
+  offset: z.number().int().nonnegative().optional(),
+  toSandbox: z.boolean().optional(),
 });
 export type AgentChannelSkillRead = z.infer<typeof AgentChannelSkillRead>;
 
-/** The contracts' refusal codes, in their order. */
-export const SKILL_REFUSAL_CODES = ["skill_not_found", "skill_turn_limit"] as const;
+/** The contracts' refusal codes, in their order (07.27: nine, mirrored verbatim from skills.ts). */
+export const SKILL_REFUSAL_CODES = [
+  "skill_not_found",
+  "skill_turn_limit",
+  "skill_audience_too_wide",
+  "skill_invalid",
+  "skill_name_reserved",
+  "skill_not_maintainer",
+  "skill_draft_turn_limit",
+  "skill_draft_daily_limit",
+  "sandbox_unavailable",
+] as const;
 export const SkillRefusalCode = z.enum(SKILL_REFUSAL_CODES);
 export type SkillRefusalCode = z.infer<typeof SkillRefusalCode>;
 
-/** The contracts' one fixed sentence per refusal. */
+/** The contracts' one fixed sentence per refusal (same strings as `SKILL_SENTENCES` in skills.ts). */
 export const SKILL_SENTENCES: Readonly<Record<SkillRefusalCode, string>> = {
   skill_not_found: "There is no skill or file with that name. Use the names listed in available_skills.",
   skill_turn_limit: `You read ${SKILL_LIMITS.readsPerTurn} skill files in this turn. Use what you already read.`,
+  skill_audience_too_wide: "Someone in this conversation can't read that skill, so it can't be used here.",
+  skill_invalid:
+    "That skill draft is not valid. Keep the name, description and files within the limits and try again.",
+  skill_name_reserved: "That name belongs to a built-in skill. Choose another name.",
+  skill_not_maintainer:
+    "You can only update a skill the person you work for maintains. Draft a new skill instead.",
+  skill_draft_turn_limit: "You already drafted a skill in this turn. Wait for the person's answer.",
+  skill_draft_daily_limit: "You drafted 10 skills today for this person. Try again tomorrow.",
+  sandbox_unavailable:
+    "There is no sandbox for this conversation, so the skill can't be copied there. Read its files instead.",
 };
 
-/** The skill file (trusted, server-shipped text: never taints), its content hash and the skill's files, or a refusal. */
+/**
+ * The skill file, its version hash and the skill's files, or a refusal. 07.27 (D-49): any file path, at most 64 KiB of
+ * text with `nextOffset` to continue, `untrusted` when the skill's text came from outside the organization's people,
+ * and `copied` when `toSandbox` copied the skill under `/workspace/.skills/<name>/`. Same shape as
+ * `AgentChannelSkillReadResponse` in packages/contracts/src/skills.ts.
+ */
 export const AgentChannelSkillReadResponse = z.discriminatedUnion("ok", [
   z.object({
     ok: z.literal(true),
     name: SkillName,
-    file: SkillFileName,
+    file: SkillPath,
     version: z.string().regex(/^[0-9a-f]{64}$/),
-    text: z.string().refine((s) => utf8Bytes(s) <= SKILL_LIMITS.fileBytes, {
-      message: `skill file over ${SKILL_LIMITS.fileBytes} bytes`,
+    text: z.string().refine((s) => utf8Bytes(s) <= STORE_SKILL_LIMITS.readBytes, {
+      message: `skill file over ${STORE_SKILL_LIMITS.readBytes} bytes`,
     }),
-    files: z.array(SkillFileName).max(SKILL_FILES_MAX),
+    files: z.array(SkillPath).max(STORE_SKILL_LIMITS.files),
+    nextOffset: z.number().int().min(1).optional(),
+    untrusted: z.boolean().optional(),
+    copied: z
+      .strictObject({
+        dir: z.string().regex(/^\/workspace\/\.skills\/[a-z0-9-]+\/$/),
+        files: z.number().int().min(1).max(STORE_SKILL_LIMITS.files),
+        bytes: z.number().int().nonnegative(),
+      })
+      .optional(),
   }),
   z.object({ ok: z.literal(false), code: OpenCode, sentence: z.string().max(300) }),
 ]);
 export type AgentChannelSkillReadResponse = z.infer<typeof AgentChannelSkillReadResponse>;
+
+/**
+ * One extra file of a skill draft (07.27 D-11): a path inside the skill (never `SKILL.md`: the body is that file) and
+ * its text, at most 64 KiB. Same shape as `AgentChannelSkillDraftFile` in packages/contracts/src/skills.ts.
+ */
+export const AgentChannelSkillDraftFile = z.strictObject({
+  path: SkillPath.refine((p) => p !== "SKILL.md", { message: "the body is the SKILL.md" }),
+  text: z.string().refine((s) => utf8Bytes(s) <= STORE_SKILL_LIMITS.draftFileBytes, { message: "too large" }),
+});
+export type AgentChannelSkillDraftFile = z.infer<typeof AgentChannelSkillDraftFile>;
+
+/**
+ * `POST /skills/draft` (`ocw_skill_draft`, 07.27 D-11): strict, the turn's event, optionally the skill it updates,
+ * the name, title, description, the `SKILL.md` body without frontmatter, at most 20 extra files with unique paths and a
+ * changelog. Same shape as `AgentChannelSkillDraft` in packages/contracts/src/skills.ts.
+ */
+export const AgentChannelSkillDraft = z.strictObject({
+  eventId: Id,
+  skillId: Id.optional(),
+  name: StoreSkillName,
+  title: z.string().min(1).max(STORE_SKILL_LIMITS.titleMax).optional(),
+  description: z.string().min(1).max(STORE_SKILL_LIMITS.descriptionMax),
+  body: z.string().refine((s) => utf8Bytes(s) <= STORE_SKILL_LIMITS.draftFileBytes, { message: "too large" }),
+  files: z
+    .array(AgentChannelSkillDraftFile)
+    .max(STORE_SKILL_LIMITS.draftFiles)
+    .refine((files) => new Set(files.map((f) => f.path)).size === files.length, {
+      message: "duplicate paths",
+    })
+    .optional(),
+  changelog: z.string().min(STORE_SKILL_LIMITS.changelogMin).max(STORE_SKILL_LIMITS.changelogMax).optional(),
+});
+export type AgentChannelSkillDraft = z.infer<typeof AgentChannelSkillDraft>;
+
+/**
+ * The posted `skill_draft` card's draft and message (the platform's own ids) and whether it waits for the person or
+ * renders blocked (a secret, a name taken, the personal cap), or a refusal. Same shape as
+ * `AgentChannelSkillDraftResponse` in packages/contracts/src/skills.ts; a newer API's refusal code still reads.
+ */
+export const AgentChannelSkillDraftResponse = z.discriminatedUnion("ok", [
+  z.object({
+    ok: z.literal(true),
+    draftId: Id,
+    messageId: Id,
+    state: z.enum(["pending", "blocked"]),
+  }),
+  z.object({ ok: z.literal(false), code: OpenCode, sentence: z.string().max(300) }),
+]);
+export type AgentChannelSkillDraftResponse = z.infer<typeof AgentChannelSkillDraftResponse>;
 
 /** Contracts `CONNECTOR_FIND_LIMITS` (connectors.ts, D-25). */
 export const CONNECTOR_FIND_LIMITS = {
@@ -2324,6 +2500,8 @@ export type AgentChannelConnectorFindResponse = z.infer<typeof AgentChannelConne
 export const PROFILE_PROPOSE_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 /** Contracts `SKILL_READ_FLAGS`: server-shipped, trusted text; changes nothing. */
 export const SKILL_READ_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: false };
+/** Contracts `SKILL_DRAFT_FLAGS` (07.27 D-11): drafting posts the card the asker decides; the answer is platform ids. */
+export const SKILL_DRAFT_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 /** Contracts `CONNECTOR_FIND_FLAGS`: a find may post a card; the answer carries only trusted or pattern-checked fields. */
 export const CONNECTOR_FIND_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 
@@ -2765,6 +2943,28 @@ export const AgentTurnStopEvent = z.object({
   agentId: Id,
 });
 export type AgentTurnStopEvent = z.infer<typeof AgentTurnStopEvent>;
+
+/**
+ * The payload of `AgentChannelEventTypes.conversationCompact` (07.27 D-32, D-53; contracts
+ * `AgentChannelConversationCompact`): the pending compaction, the conversation and its bot. Ids only, never a prompt,
+ * a title or content. All three ids are required; like every mirror schema it ignores fields it does not know, so an
+ * additive field on the API never silences it.
+ */
+export const AgentConversationCompactEvent = z.object({
+  compactionId: Id,
+  conversationId: Id,
+  agentId: Id,
+});
+export type AgentConversationCompactEvent = z.infer<typeof AgentConversationCompactEvent>;
+
+/**
+ * `POST /compactions/:compactionId/result` (07.27 D-32): strict, the outcome only (`busy` = a turn of that session was
+ * running). Same shape as `AgentChannelCompactionResult` in packages/contracts/src/agent-channel.ts.
+ */
+export const AgentChannelCompactionResult = z.strictObject({
+  outcome: z.enum(["done", "failed", "busy"]),
+});
+export type AgentChannelCompactionResult = z.infer<typeof AgentChannelCompactionResult>;
 
 export const CellConfigChangedEvent = z.object({
   type: z.literal(AgentChannelEventTypes.configChanged),
@@ -3255,9 +3455,9 @@ export const AGENT_POSTABLE_CARD_KINDS = [
 ] as const;
 /**
  * Every kind (contracts parity); `browser` (Phase 07.8 sign-in card), `task` (Phase 07.17.1.1.2 task card), `hr`
- * (Phase 07.19 pay-run card), `question` (Phase 07.24 question card, asked through `ocw_ask`) and `profile`,
- * `connector_offer`, `connector_setup` (Phase 07.26 D-34: the profile card and the connector cards) are platform-owned,
- * never posted by an agent.
+ * (Phase 07.19 pay-run card), `question` (Phase 07.24 question card, asked through `ocw_ask`), `profile`,
+ * `connector_offer`, `connector_setup` (Phase 07.26 D-34: the profile card and the connector cards) and `skill_draft`
+ * (Phase 07.27 D-11: a drafted skill's card) are platform-owned, never posted by an agent.
  */
 export const AGENT_CARD_KINDS = [
   ...AGENT_POSTABLE_CARD_KINDS,
@@ -3268,6 +3468,7 @@ export const AGENT_CARD_KINDS = [
   "profile",
   "connector_offer",
   "connector_setup",
+  "skill_draft",
 ] as const;
 export const AGENT_CARD_STATUSES = [
   "info",

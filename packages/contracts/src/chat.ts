@@ -9,6 +9,7 @@ import { ClientKind, Id, IsoDateTime, isReservedHandle, MemberKind, PrincipalKin
 import { FileRef, MessageFileRefView } from "./files";
 import { Permission, UnitKind } from "./permissions";
 import { BotTurnActivity } from "./sandbox";
+import { SkillName } from "./skills";
 
 export { isReservedHandle, RESERVED_HANDLES } from "./common";
 
@@ -165,6 +166,44 @@ export const MessageOrigin = z.object({
 });
 export type MessageOrigin = z.infer<typeof MessageOrigin>;
 
+/**
+ * 07.27 (D-31, D-32): how a person's `/name` invocation went: `used` (the turn carried the skill), `refused` (the
+ * skill exists but could not be used here, e.g. the audience is too wide) or `unknown` (no skill of that name the
+ * person can use).
+ */
+export const MESSAGE_INVOKED_SKILL_STATES = ["used", "refused", "unknown"] as const;
+export const MessageInvokedSkillState = z.enum(MESSAGE_INVOKED_SKILL_STATES);
+export type MessageInvokedSkillState = z.infer<typeof MessageInvokedSkillState>;
+
+/**
+ * 07.27 (D-31, D-32): the skill a person's `/name` invoked on their message, by stable id (null when no skill matched)
+ * and the name they typed. `title` and `readable` are resolved per viewer by the REST read (07.27-30), never stored
+ * and never on a realtime frame; no path or content ever rides it.
+ */
+export const MessageInvokedSkill = z.strictObject({
+  skillId: Id.nullable(),
+  name: SkillName,
+  title: z.string().max(120).optional(),
+  version: z.string().max(64).optional(),
+  state: MessageInvokedSkillState,
+  readable: z.boolean().optional(),
+});
+export type MessageInvokedSkill = z.infer<typeof MessageInvokedSkill>;
+
+/**
+ * 07.27 (D-53): the bot-authored system lines the platform writes; `context_compacted` marks where a conversation's
+ * context was compacted (`/compact`). The message body stays the fixed sentence the platform writes.
+ */
+export const MESSAGE_SYSTEM_EVENTS = ["context_compacted"] as const;
+export const MessageSystemEvent = z.enum(MESSAGE_SYSTEM_EVENTS);
+export type MessageSystemEvent = z.infer<typeof MessageSystemEvent>;
+
+/**
+ * 07.27 (D-32, CD-14): the composer's compaction command, typed as `/compact`: the only one (`/clear` and `/new` stay
+ * out). The API answers it with `agent.conversation_compact.v1` and the `context_compacted` line.
+ */
+export const COMPACT_COMMANDS = ["compact"] as const;
+
 export const Message = z.object({
   id: Id,
   organizationId: Id,
@@ -217,6 +256,10 @@ export const Message = z.object({
    * frames. `{ readable: false }` when the viewer can't open it (its name never leaks).
    */
   fileRef: MessageFileRefView.optional(),
+  /** 07.27 (D-31, D-32): a person's message that invoked a skill with `/name`; absent otherwise. */
+  invokedSkill: MessageInvokedSkill.optional(),
+  /** 07.27 (D-53): a bot-authored system line (the body is the platform's fixed sentence); absent otherwise. */
+  systemEvent: MessageSystemEvent.optional(),
 });
 export type Message = z.infer<typeof Message>;
 

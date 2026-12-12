@@ -630,12 +630,34 @@ export const TurnOnboardingBlock = z.strictObject({
 });
 export type TurnOnboardingBlock = z.infer<typeof TurnOnboardingBlock>;
 
-/** 07.26 (D-22): one listed system skill as a turn's `available_skills` block names it (`ocw_skill_read` reads it). */
+/**
+ * 07.26 (D-22): one listed skill as a turn's `available_skills` block names it (`ocw_skill_read` reads it). 07.27
+ * (D-22): `required` marks a skill the person's units require; required skills are listed first.
+ */
 export const TurnSkillSummary = z.strictObject({
   name: TurnSkillName,
   description: z.string().min(1).max(300),
+  required: z.boolean().optional(),
 });
 export type TurnSkillSummary = z.infer<typeof TurnSkillSummary>;
+
+/** 07.27 (D-22): skills a turn lists by name and description; the rest are only counted (`moreInstalled`). */
+export const TURN_SKILLS_LISTED_MAX = 30;
+
+/** 07.27 (D-25, D-49): UTF-8 bytes of the one invoked skill's delivered `SKILL.md` a turn carries. */
+export const TURN_INVOKED_SKILL_BYTES = 65_536;
+
+/**
+ * 07.27 (D-25, D-31): the skill a person invoked with `/name` for this turn: its name, the version the turn uses and
+ * the delivered `SKILL.md` text only (frontmatter rewritten, D-55), at most `TURN_INVOKED_SKILL_BYTES`. Other files of
+ * the skill stay behind `ocw_skill_read`.
+ */
+export const TurnInvokedSkill = z.strictObject({
+  name: TurnSkillName,
+  version: z.string().min(1).max(64),
+  text: z.string().refine((s) => utf8Length(s) <= TURN_INVOKED_SKILL_BYTES, { message: "too large" }),
+});
+export type TurnInvokedSkill = z.infer<typeof TurnInvokedSkill>;
 
 /** 07.26 (D-18): the import turn's files to review, at most 300. */
 export const TURN_IMPORT_REVIEW_FILES_MAX = 300;
@@ -709,8 +731,15 @@ export const TurnContext = z.object({
   task: TurnTask.optional(),
   /** 07.26 (D-03): present only on the owner's interview turns while the onboarding row is `running`. */
   onboarding: TurnOnboardingBlock.optional(),
-  /** 07.26 (D-22): on every bot turn with listed system skills (name and description; `ocw_skill_read` reads them). */
-  skills: z.array(TurnSkillSummary).max(20).optional(),
+  /**
+   * 07.26 (D-22): on every bot turn with listed skills (name and description; `ocw_skill_read` reads them). 07.27
+   * (D-22): at most `TURN_SKILLS_LISTED_MAX` (was 20), required skills first.
+   */
+  skills: z.array(TurnSkillSummary).max(TURN_SKILLS_LISTED_MAX).optional(),
+  /** 07.27 (D-22): installed skills the turn does not list (the model reads "N more installed"); absent when none. */
+  moreInstalled: z.number().int().nonnegative().optional(),
+  /** 07.27 (D-25, D-31): the one skill a person invoked with `/name` for this turn; absent otherwise. */
+  invokedSkill: TurnInvokedSkill.optional(),
   /** 07.26 (D-18): present only on the import turn (origin `import`). */
   importReview: TurnImportReview.optional(),
 });
@@ -864,6 +893,11 @@ export const BUILTIN_TOOLS = {
    * Offered to every bot, personal and team. Turn-scoped, never approvable.
    */
   skillRead: "ocw_skill_read",
+  /**
+   * 07.27 D-11: drafts a skill (new, or an update of one the asker maintains) as a platform `skill_draft` card the
+   * asker saves or discards (`skill.save`). Turn-scoped, never approvable.
+   */
+  skillDraft: "ocw_skill_draft",
   /**
    * 07.26 D-25, D-26: searches the organization catalog, the curated OCW directory and the official MCP registry for
    * the asker, and may post a platform `connector_offer` card (or the Connect / Set up card). The model sees only
@@ -1070,13 +1104,14 @@ export const ASK_NOTICE_REMINDER_TOOL_NAMES = [
 export type AskNoticeReminderToolName = (typeof ASK_NOTICE_REMINDER_TOOL_NAMES)[number];
 
 /**
- * 07.26 (D-36): the profile, skill and connector-find tools, in this order. Each keeps its own reserved slot in a turn
- * (`TURN_PLATFORM_RESERVE`).
+ * 07.26 (D-36) + 07.27 (D-11): the profile, skill read, connector-find and skill draft tools, in this order. Each keeps
+ * its own reserved slot in a turn (`TURN_PLATFORM_RESERVE`).
  */
 export const BOOTSTRAP_TOOL_NAMES = [
   BUILTIN_TOOLS.profilePropose,
   BUILTIN_TOOLS.skillRead,
   BUILTIN_TOOLS.connectorFind,
+  BUILTIN_TOOLS.skillDraft,
 ] as const;
 export type BootstrapToolName = (typeof BOOTSTRAP_TOOL_NAMES)[number];
 
@@ -1096,6 +1131,8 @@ export const FILE_SEND_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffe
 export const PROFILE_PROPOSE_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 /** 07.26 (D-22): reading a system skill returns server-shipped, trusted text and changes nothing. */
 export const SKILL_READ_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: false };
+/** 07.27 (D-11): drafting posts the `skill_draft` card the asker decides; the answer is the platform's own ids. */
+export const SKILL_DRAFT_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 /**
  * 07.26 (D-25, D-26): a find may post a connector card, so it is side-effecting; the answer carries only trusted or
  * pattern-checked fields, never a registry publisher's free text.
@@ -1166,9 +1203,10 @@ export type BrowserToolName = (typeof BROWSER_TOOL_NAMES)[number];
  * Quick 261113-e6s: the slots a turn keeps for the turn-scoped platform tools decided after the bot's MCP and plugin
  * tools (the sandbox and browser families, the Work Zone session tools, the long-task tools, `ocw_attachment_read`,
  * `ocw_consult_agent` and `ocw_conversation_open`; then 07.24's question, notice and reminder tools, 07.25's
- * `ocw_file_send` and 07.26's `ocw_profile_propose`, `ocw_skill_read` and `ocw_connector_find`, D-36). Organization
- * tools never take a platform capability's place: with every MCP tool on, a bot used to lose its Work Zone sessions,
- * sandbox and tasks silently. 128 (`TURN_TOOLS_MAX`) stays the provider limit.
+ * `ocw_file_send`, 07.26's `ocw_profile_propose`, `ocw_skill_read` and `ocw_connector_find` (D-36) and 07.27's
+ * `ocw_skill_draft` (D-11)). Organization tools never take a platform capability's place: with every MCP tool on, a
+ * bot used to lose its Work Zone sessions, sandbox and tasks silently. 128 (`TURN_TOOLS_MAX`) stays the provider
+ * limit.
  */
 export const TURN_PLATFORM_RESERVE =
   SANDBOX_TOOL_NAMES.length +
@@ -1179,7 +1217,7 @@ export const TURN_PLATFORM_RESERVE =
   // 07.24 D-19, D-31: question, notice and reminder tools.
   ASK_NOTICE_REMINDER_TOOL_NAMES.length +
   1 + // 07.25 D-46: ocw_file_send
-  BOOTSTRAP_TOOL_NAMES.length; // 07.26 D-36: ocw_profile_propose, ocw_skill_read, ocw_connector_find
+  BOOTSTRAP_TOOL_NAMES.length; // 07.26 D-36 + 07.27 D-11: profile propose, skill read, connector find, skill draft
 
 /** The most turn tools once the bot's MCP and plugin tools are added: the rest of `TURN_TOOLS_MAX` is reserved. */
 export const TURN_CATALOG_TOOLS_MAX = TURN_TOOLS_MAX - TURN_PLATFORM_RESERVE;

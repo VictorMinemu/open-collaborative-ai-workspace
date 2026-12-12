@@ -61,6 +61,9 @@ export const AgentCardKind = z.enum([
   "profile",
   "connector_offer",
   "connector_setup",
+  // Phase 07.27 (D-11): the platform's card for a skill a bot drafted (`ocw_skill_draft`), posted only by the server and
+  // decided through the `skill.save` approval; agents never post it.
+  "skill_draft",
 ]);
 export type AgentCardKind = z.infer<typeof AgentCardKind>;
 
@@ -425,8 +428,9 @@ export type AgentCard = z.infer<typeof AgentCard>;
 /**
  * What an agent posts; `summary` becomes the plain-text message body (search and notifications keep working). A
  * `browser` (sign-in) card is platform-owned (Phase 07.8, UI-SPEC R1), and so are a `task` card (Phase 07.17.1.1.2,
- * D-05), an `hr` card (Phase 07.19, D-39), a `question` card (Phase 07.24, D-10) and the `profile`, `connector_offer`
- * and `connector_setup` cards (Phase 07.26, D-34, D-55): never an agent's, so none is a postable kind. The per-viewer
+ * D-05), an `hr` card (Phase 07.19, D-39), a `question` card (Phase 07.24, D-10), the `profile`, `connector_offer`
+ * and `connector_setup` cards (Phase 07.26, D-34, D-55) and the `skill_draft` card (Phase 07.27, D-11, D-47): never an
+ * agent's, so none is a postable kind. The per-viewer
  * views (`profile`, `connectorOffer`, `connectorSetup`, …) are not input fields: this non-strict object strips them.
  */
 /** Every platform-owned card kind (07.26 D-55): never an agent's own, refused at the contract and again on insert. */
@@ -438,6 +442,8 @@ export const PLATFORM_OWNED_CARD_KINDS = [
   "profile",
   "connector_offer",
   "connector_setup",
+  // 07.27 (D-11, D-47): a drafted skill's card.
+  "skill_draft",
 ] as const satisfies readonly AgentCardKind[];
 
 export const AgentCardInput = AgentCard.pick({
@@ -447,7 +453,8 @@ export const AgentCardInput = AgentCard.pick({
   status: true,
   actions: true,
 }).extend({
-  // 07.26 D-55: every platform-owned kind (07.26 added "profile", "connector_offer", "connector_setup").
+  // 07.26 D-55: every platform-owned kind (07.26 added "profile", "connector_offer", "connector_setup"; 07.27 added
+  // "skill_draft").
   kind: AgentCardKind.exclude(PLATFORM_OWNED_CARD_KINDS),
   summary: z.string().trim().min(1).max(AGENT_CARD_SUMMARY_MAX),
   /** Phase 07.6 (R1, P-12): stored only with `cardPlatformOwned: true`; an agent's values are not honoured. */

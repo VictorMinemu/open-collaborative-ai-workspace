@@ -5,6 +5,8 @@ import {
   AgentAutomationItemEvent,
   AgentChannelAttachmentRead,
   AgentChannelAttachmentReadResponse,
+  AgentChannelCompactionResult,
+  AgentChannelConversationCompact,
   AgentChannelEventTypes,
   AgentChannelMemoryReadResponse,
   AgentChannelPoolHealthReport,
@@ -645,6 +647,40 @@ describe("07.26 memory tools: the profile card and outside content (D-17, D-56)"
     });
     expect(
       AgentChannelMemoryReadResponse.safeParse({ file: { ...file, outsideContent: "yes" } }).success,
+    ).toBe(false);
+  });
+});
+
+describe("conversation compaction (07.27 D-32, D-53)", () => {
+  const CONV = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5e";
+  const COMPACTION = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5f";
+
+  it("agent.conversation_compact.v1 carries compactionId, conversationId and agentId only", () => {
+    expect(AgentChannelEventTypes.conversationCompact).toBe("agent.conversation_compact.v1");
+    const values = Object.values(AgentChannelEventTypes);
+    expect(values.filter((v) => v === "agent.conversation_compact.v1")).toHaveLength(1);
+    expect(new Set(values).size).toBe(values.length);
+    const event = { compactionId: COMPACTION, conversationId: CONV, agentId: AGENT };
+    expect(AgentChannelConversationCompact.parse(event)).toEqual(event);
+    for (const missing of ["compactionId", "conversationId", "agentId"] as const) {
+      const { [missing]: _, ...rest } = event;
+      expect(AgentChannelConversationCompact.safeParse(rest).success, missing).toBe(false);
+    }
+    expect(AgentChannelConversationCompact.safeParse({ ...event, prompt: "Summarise" }).success).toBe(false);
+    expect(AgentChannelConversationCompact.safeParse({ ...event, title: "Q4 plan" }).success).toBe(false);
+    expect(AgentChannelConversationCompact.safeParse({ ...event, conversationId: "general" }).success).toBe(
+      false,
+    );
+  });
+
+  it("AgentChannelCompactionResult outcome is done, failed or busy", () => {
+    for (const outcome of ["done", "failed", "busy"]) {
+      expect(AgentChannelCompactionResult.parse({ outcome })).toEqual({ outcome });
+    }
+    expect(AgentChannelCompactionResult.safeParse({ outcome: "ok" }).success).toBe(false);
+    expect(AgentChannelCompactionResult.safeParse({}).success).toBe(false);
+    expect(
+      AgentChannelCompactionResult.safeParse({ outcome: "done", summary: "We agreed on Q4." }).success,
     ).toBe(false);
   });
 });

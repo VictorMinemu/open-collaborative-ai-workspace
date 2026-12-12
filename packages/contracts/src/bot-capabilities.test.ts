@@ -46,6 +46,7 @@ import {
   REMINDER_TOOL_DESCRIPTIONS,
   SANDBOX_REFUSED_TOOL_NAMES,
   SANDBOX_TOOL_NAMES,
+  SKILL_DRAFT_FLAGS,
   SKILL_READ_FLAGS,
   TASK_TOOL_FLAGS,
   TASK_TOOL_NAMES,
@@ -53,11 +54,14 @@ import {
   TURN_ATTACHMENT_NOTES,
   TURN_CATALOG_TOOLS_MAX,
   TURN_CONNECTOR_TOOLS_MAX,
+  TURN_INVOKED_SKILL_BYTES,
   TURN_PLATFORM_RESERVE,
+  TURN_SKILLS_LISTED_MAX,
   TURN_TOOLS_MAX,
   TurnAttachment,
   TurnContext,
   TurnImportReview,
+  TurnInvokedSkill,
   TurnMemoryFile,
   TurnOnboardingBlock,
   TurnPersonContext,
@@ -395,7 +399,7 @@ describe("agent channel additions are backward compatible", () => {
   it("a turn's catalog tools leave room for every turn-scoped platform tool (TURN_PLATFORM_RESERVE)", () => {
     // Sandbox, browser, Work Zone sessions and long tasks, plus the attachment read, the consult and the conversation
     // open, plus the 07.24 question, notice and reminder tools, plus 07.25's ocw_file_send (D-46), plus 07.26's
-    // ocw_profile_propose, ocw_skill_read and ocw_connector_find (D-36).
+    // ocw_profile_propose, ocw_skill_read and ocw_connector_find (D-36), plus 07.27's ocw_skill_draft (D-11).
     expect(TURN_PLATFORM_RESERVE).toBe(
       SANDBOX_TOOL_NAMES.length +
         BROWSER_TOOL_NAMES.length +
@@ -406,9 +410,9 @@ describe("agent channel additions are backward compatible", () => {
         1 +
         BOOTSTRAP_TOOL_NAMES.length,
     );
-    expect(TURN_PLATFORM_RESERVE).toBe(36);
+    expect(TURN_PLATFORM_RESERVE).toBe(37);
     expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - TURN_PLATFORM_RESERVE);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(92);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(91);
   });
 
   it("cell agents default to no tools and the snapshot to DuckDuckGo", () => {
@@ -1056,9 +1060,9 @@ describe("the chat open tool (07.23 D-03, D-12)", () => {
     expect(CHAT_OPEN_TOOL_DESCRIPTION).not.toMatch(/[{}]/);
   });
 
-  it("takes no reserved slot of its own: only the five 07.24 tools, 07.25's ocw_file_send and 07.26's three tools grew the reserve since", () => {
-    expect(TURN_PLATFORM_RESERVE).toBe(31 + ASK_NOTICE_REMINDER_TOOL_NAMES.length);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(97 - ASK_NOTICE_REMINDER_TOOL_NAMES.length);
+  it("takes no reserved slot of its own: only the five 07.24 tools, 07.25's ocw_file_send, 07.26's three tools and 07.27's ocw_skill_draft grew the reserve since", () => {
+    expect(TURN_PLATFORM_RESERVE).toBe(32 + ASK_NOTICE_REMINDER_TOOL_NAMES.length);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(96 - ASK_NOTICE_REMINDER_TOOL_NAMES.length);
   });
 
   it("a turn can offer it with its flags", () => {
@@ -1098,8 +1102,9 @@ describe("the question, notice and reminder tools (07.24 D-10, D-19, D-31)", () 
 
   it("TURN_PLATFORM_RESERVE grows by 5 and the offered list never exceeds TURN_TOOLS_MAX", () => {
     expect(ASK_NOTICE_REMINDER_TOOL_NAMES).toHaveLength(5);
-    // 36 since 07.26 (D-36): ocw_profile_propose, ocw_skill_read and ocw_connector_find keep their own slots.
-    expect(TURN_PLATFORM_RESERVE).toBe(36);
+    // 36 since 07.26 (D-36): ocw_profile_propose, ocw_skill_read and ocw_connector_find keep their own slots; 37 since
+    // 07.27 (D-11): ocw_skill_draft keeps one more.
+    expect(TURN_PLATFORM_RESERVE).toBe(37);
     expect(TURN_PLATFORM_RESERVE + TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX);
     expect(TURN_CATALOG_TOOLS_MAX).toBeGreaterThan(0);
   });
@@ -1347,9 +1352,9 @@ describe("07.19 hr: the fourteen HR agent tools (D-30, PD-19; 07.20 D-32; 07.21 
     }
   });
 
-  it("take no reserved slot of their own: only the five 07.24 tools, 07.25's ocw_file_send and 07.26's three tools grew the reserve since", () => {
-    expect(TURN_PLATFORM_RESERVE).toBe(31 + ASK_NOTICE_REMINDER_TOOL_NAMES.length);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(97 - ASK_NOTICE_REMINDER_TOOL_NAMES.length);
+  it("take no reserved slot of their own: only the five 07.24 tools, 07.25's ocw_file_send, 07.26's three tools and 07.27's ocw_skill_draft grew the reserve since", () => {
+    expect(TURN_PLATFORM_RESERVE).toBe(32 + ASK_NOTICE_REMINDER_TOOL_NAMES.length);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(96 - ASK_NOTICE_REMINDER_TOOL_NAMES.length);
   });
 });
 
@@ -1375,21 +1380,23 @@ describe("ocw_file_send (07.25 D-06, D-46)", () => {
   });
 
   it("the reserve grows by one", () => {
-    // 36 since 07.26 (D-36).
-    expect(TURN_PLATFORM_RESERVE).toBe(36);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(92);
+    // 36 since 07.26 (D-36), 37 since 07.27 (D-11).
+    expect(TURN_PLATFORM_RESERVE).toBe(37);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(91);
     expect(TURN_PLATFORM_RESERVE + TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX);
   });
 });
 
 describe("07.26 bootstrap tools and turn blocks (D-22, D-36, D-53)", () => {
   it("the reserve counts the three 07.26 tools: TURN_CATALOG_TOOLS_MAX drops by exactly 3", () => {
-    expect(TURN_PLATFORM_RESERVE).toBe(36);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(92);
+    // 36 / 92 at 07.26; 07.27's ocw_skill_draft (D-11) takes one more slot.
+    expect(TURN_PLATFORM_RESERVE).toBe(37);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(91);
     expect(BUILTIN_TOOLS.profilePropose).toBe("ocw_profile_propose");
     expect(BUILTIN_TOOLS.skillRead).toBe("ocw_skill_read");
     expect(BUILTIN_TOOLS.connectorFind).toBe("ocw_connector_find");
-    expect([...BOOTSTRAP_TOOL_NAMES]).toEqual([
+    // The three 07.26 tools lead the list; 07.27 appends ocw_skill_draft (below).
+    expect(BOOTSTRAP_TOOL_NAMES.slice(0, 3)).toEqual([
       "ocw_profile_propose",
       "ocw_skill_read",
       "ocw_connector_find",
@@ -1501,11 +1508,11 @@ describe("07.26 bootstrap tools and turn blocks (D-22, D-36, D-53)", () => {
     expect(TurnImportReview.safeParse(review([{ path: "a.md" }], "x".repeat(40))).success).toBe(true);
   });
 
-  it("skills lists at most 20 summaries", () => {
+  it("skills lists at most 30 summaries (20 at 07.26, 30 since 07.27 D-22)", () => {
     const skill = (i: number) => ({ name: `skill-${i}`, description: "What OCW is and where things are." });
-    const twenty = Array.from({ length: 20 }, (_, i) => skill(i));
-    expect(TurnContext.safeParse({ ...turn, skills: twenty }).success).toBe(true);
-    expect(TurnContext.safeParse({ ...turn, skills: [...twenty, skill(20)] }).success).toBe(false);
+    const thirty = Array.from({ length: 30 }, (_, i) => skill(i));
+    expect(TurnContext.safeParse({ ...turn, skills: thirty }).success).toBe(true);
+    expect(TurnContext.safeParse({ ...turn, skills: [...thirty, skill(30)] }).success).toBe(false);
     for (const name of ["About", "../x"]) {
       expect(TurnSkillSummary.safeParse({ name, description: "d" }).success, name).toBe(false);
     }
@@ -1526,5 +1533,75 @@ describe("07.26 bootstrap tools and turn blocks (D-22, D-36, D-53)", () => {
     };
     expect(TurnContext.parse(full)).toEqual(full);
     expect(TurnContext.parse(turn)).toEqual(turn);
+  });
+});
+
+describe("07.27 skill draft and turn skill blocks (D-11, D-22, D-25)", () => {
+  it("BOOTSTRAP_TOOL_NAMES has exactly ocw_profile_propose, ocw_skill_read, ocw_connector_find and ocw_skill_draft", () => {
+    expect(BUILTIN_TOOLS.skillDraft).toBe("ocw_skill_draft");
+    expect([...BOOTSTRAP_TOOL_NAMES]).toEqual([
+      "ocw_profile_propose",
+      "ocw_skill_read",
+      "ocw_connector_find",
+      "ocw_skill_draft",
+    ]);
+    const names = Object.values(BUILTIN_TOOLS) as string[];
+    expect(names.filter((n) => n === "ocw_skill_draft")).toHaveLength(1);
+    // A builtin: the word "draft" never refuses it, it is never approvable and never a catalog pattern.
+    expect(isDangerousToolName("ocw_skill_draft")).toBe(false);
+    expect(isDangerousToolName("ocw_skill_draft", "sandbox")).toBe(false);
+    expect(isApprovableTool("ocw_skill_draft")).toBe(false);
+    expect(ToolPattern.safeParse("ocw_skill_draft").success).toBe(false);
+  });
+
+  it("TURN_CATALOG_TOOLS_MAX drops by exactly 1 to 91", () => {
+    expect(TURN_PLATFORM_RESERVE).toBe(37);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(91);
+    expect(TURN_PLATFORM_RESERVE + TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX);
+  });
+
+  const summary = (i: number) => ({ name: `skill-${i}`, description: "Supplier emails in our tone." });
+
+  it("TurnContext.skills accepts 30 summaries and refuses 31; moreInstalled is a non-negative integer", () => {
+    expect(TURN_SKILLS_LISTED_MAX).toBe(30);
+    const thirty = Array.from({ length: 30 }, (_, i) => summary(i));
+    expect(TurnContext.safeParse({ ...turn, skills: thirty, moreInstalled: 12 }).success).toBe(true);
+    expect(TurnContext.safeParse({ ...turn, skills: [...thirty, summary(30)] }).success).toBe(false);
+    // D-22: a required skill is listed first and marked.
+    expect(TurnSkillSummary.parse({ ...summary(0), required: true }).required).toBe(true);
+    expect(TurnSkillSummary.parse(summary(0)).required).toBeUndefined();
+    expect(TurnSkillSummary.safeParse({ ...summary(0), required: "yes" }).success).toBe(false);
+    expect(TurnContext.safeParse({ ...turn, moreInstalled: 0 }).success).toBe(true);
+    expect(TurnContext.safeParse({ ...turn, moreInstalled: -1 }).success).toBe(false);
+    expect(TurnContext.safeParse({ ...turn, moreInstalled: 1.5 }).success).toBe(false);
+  });
+
+  const invoked = (text: string) => ({ name: "supplier-emails", version: "3", text });
+
+  it("an invoked_skill block over 64 KiB of text is refused", () => {
+    expect(TURN_INVOKED_SKILL_BYTES).toBe(65_536);
+    expect(TurnInvokedSkill.safeParse(invoked("x".repeat(65_536))).success).toBe(true);
+    expect(TurnInvokedSkill.safeParse(invoked("x".repeat(65_537))).success).toBe(false);
+    // The cap counts UTF-8 bytes, not characters.
+    expect(TurnInvokedSkill.safeParse(invoked("é".repeat(32_769))).success).toBe(false);
+    expect(TurnContext.safeParse({ ...turn, invokedSkill: invoked("x".repeat(65_537)) }).success).toBe(false);
+    // Closed: name, version and text only; a version is 1-64 characters; the name is a skill name.
+    expect(TurnInvokedSkill.safeParse({ ...invoked("hi"), path: "/tmp/x" }).success).toBe(false);
+    expect(TurnInvokedSkill.safeParse({ ...invoked("hi"), version: "" }).success).toBe(false);
+    expect(TurnInvokedSkill.safeParse({ ...invoked("hi"), version: "v".repeat(65) }).success).toBe(false);
+    expect(TurnInvokedSkill.safeParse({ ...invoked("hi"), name: "../x" }).success).toBe(false);
+    const full = {
+      ...turn,
+      skills: [{ ...summary(0), required: true }, summary(1)],
+      moreInstalled: 4,
+      invokedSkill: invoked("# Supplier emails\n"),
+    };
+    expect(TurnContext.parse(full)).toEqual(full);
+    expect(TurnContext.parse(turn)).toEqual(turn);
+  });
+
+  it("SKILL_DRAFT_FLAGS is side-effecting and not untrusted", () => {
+    expect(SKILL_DRAFT_FLAGS).toEqual({ untrustedOutput: false, sideEffecting: true });
+    expect(SKILL_DRAFT_FLAGS).toEqual(PROFILE_PROPOSE_FLAGS);
   });
 });
