@@ -193,8 +193,18 @@ describe("07.27 skills seams (07.27-06)", () => {
     expect(work.mock.calls.map((c) => c[0]).sort()).toEqual([...SKILL_QUEUES].sort());
     expect(schedule).not.toHaveBeenCalled();
     // Until its plan fills it, every handler throws: pg-boss keeps the job failed and retryable (a `skill_object.sweep`
-    // queued before 07.27-27 lands is retried later instead of being consumed without deleting anything).
+    // queued before 07.27-27 lands is retried later instead of being consumed without deleting anything). A filled
+    // handler (07.27-12: the two fan-outs) does nothing for ids that name no row.
+    const filled: Record<string, Record<string, string>> = {
+      "skill_offer.fanout": { shareId: randomUUID() },
+      "skill_required.fanout": { installId: randomUUID() },
+    };
     for (const [queue, handler] of work.mock.calls as [string, (data: unknown) => Promise<void>][]) {
+      const ids = filled[queue];
+      if (ids) {
+        await expect(handler({ organizationId: randomUUID(), ...ids }), queue).resolves.toBeUndefined();
+        continue;
+      }
       await expect(handler({ organizationId: randomUUID() }), queue).rejects.toBeInstanceOf(
         skillJobs.SkillJobNotImplementedError,
       );
