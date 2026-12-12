@@ -639,7 +639,7 @@ export async function refuseSandboxCall(
   return { ok: false, reason: p.reason };
 }
 
-interface CallOutcome<R> {
+export interface CallOutcome<R> {
   /** What the bot gets. */
   response: R;
   /** What the activity step may show (exec output, a write's size, a share's name); masked by `stepFor`. */
@@ -648,8 +648,11 @@ interface CallOutcome<R> {
   audit: Record<string, unknown>;
 }
 
-/** One bot sandbox tool call, from the route's validated body to sandboxd and back (see `runSandboxCall`). */
-interface SandboxCallSpec<Raw, R> {
+/**
+ * One bot sandbox tool call, from the route's validated body to sandboxd and back (see `runSandboxCall`). Exported for
+ * 07.27-29's skill copy (`skill-sandbox.ts`), the one caller outside this file.
+ */
+export interface SandboxCallSpec<Raw, R> {
   tool: SandboxToolName;
   body: { eventId: string; agentId: string };
   /** The canonical arguments a person approves (07.5): exactly what runs, never stored elsewhere. */
@@ -719,7 +722,7 @@ function failureOf(err: unknown): SandboxRefusal {
  *   4. tx2 AS the human: the container's state, the route's `finish` (in a savepoint), the ledger row's status and the
  *      outcome audit (ids, sizes and codes only), and the step's outcome.
  */
-async function runSandboxCall<Raw, R>(
+export async function runSandboxCall<Raw, R>(
   core: Core,
   deps: {
     perms: Pick<PermissionService, "decide">;

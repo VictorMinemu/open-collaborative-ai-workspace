@@ -12,7 +12,7 @@ import {
 import { agents, agentToolCalls, agentTurns, type Tx } from "@ocw/db";
 import { and, count, eq } from "drizzle-orm";
 import type { App, Core } from "../../core";
-import { notFound } from "../../lib/errors";
+import { HttpError, notFound } from "../../lib/errors";
 import type { PermissionService } from "../organization";
 import type { SandboxdClient } from "../sandbox";
 import {
@@ -30,6 +30,7 @@ import { type CellPrincipal, cellOf } from "./auth";
 import { type AgentTurnRow, auditUnknownTurn, claimToolCall, liveTurn } from "./claim";
 import { conversationAudience } from "./memory-files";
 import type { SandboxBudgets } from "./sandbox";
+import { copySkillToSandbox } from "./skill-sandbox";
 import type { ToolApprovalGate } from "./tool-calls";
 
 /**
@@ -45,20 +46,31 @@ import type { ToolApprovalGate } from "./tool-calls";
  * `allowed-tools`, hooks or model keys); `version` is the version's manifest hash. The claim's flags are decided per
  * call (D-48): a version the asker did not author alone, or that came from outside content, answers `untrusted: true`
  * and taints the turn. Each allowed store read writes one `skill_uses` row (surface `bot`, ids only); a system read
- * writes none. Store and system reads share the turn's `SKILL_LIMITS.readsPerTurn`.
+ * writes none.
+ *
+ * Phase 07.27-29 (D-21, D-31, D-48, D-49): a name the turn's human reads but the conversation's audience refuses answers
+ * `skill_audience_too_wide` (anything else unknown stays `skill_not_found`). Only store reads count against
+ * `SKILL_LIMITS.readsPerTurn` (every page is one read; system reads stay uncapped): an allowed store read is a ledger row
+ * with `target = 'skill_store'` (refusals keep no target), counted under the turn row lock. `toSandbox: true` is side-effecting (the claim refuses a
+ * tainted turn, 403 `tainted`, and counts once on the budget of 8, 403 `cap_reached` past it); a turn without the
+ * sandbox tool or an API without sandboxd answers `sandbox_unavailable` before the claim. After the read's transaction
+ * commits, `copySkillToSandbox` copies the skill (or the one `file`, a binary included) into
+ * `/workspace/.skills/<name>/` in one sandbox call, and the answer carries `copied` (its errors are the sandbox tools'
+ * own). A system skill ignores `toSandbox`.
  *
  * Order (the 07.24 notices two-transaction pattern):
  * - tx0, user-less: the delivered turn in the cell's organization (RLS hides another organization's; else 404
  *   `unknown_turn`, recorded by `auditUnknownTurn`). The stored turn says which agent reads.
- * - tx1, AS the turn's human: the live turn (stopped or unreadable = 404) → under the turn row lock, this turn's allowed
- *   reads under `SKILL_LIMITS.readsPerTurn` (`skill_turn_limit`) → the skill and file from the loaded set
- *   (`systemSkills().read`: an internal skill, an unknown name and a file the skill does not hold all answer the same
- *   `skill_not_found`, so nothing tells an internal skill exists) → the claim with `SKILL_READ_FLAGS` and `uncapped`
- *   (the text is trusted and changes nothing: the claim neither checks nor counts the turn's budget of 8 and never
- *   taints; this route's own count is the cap) → the text. A claim refused `turn_stopped` (a Stop raced the read) is 404.
+ * - tx1, AS the turn's human: the live turn (stopped or unreadable = 404) → a system skill's file from the loaded set
+ *   (uncapped) → else, under the turn row lock, this turn's allowed store reads under `SKILL_LIMITS.readsPerTurn`
+ *   (`skill_turn_limit`, decided before the name so it tells nothing about it) → an internal skill, an unknown name and a
+ *   file the skill does not hold all answer the same `skill_not_found`, so nothing tells an internal skill exists → the
+ *   claim (a system read with `SKILL_READ_FLAGS` and `uncapped`: the text is trusted and changes nothing, so the claim
+ *   neither checks nor counts the turn's budget of 8 and never taints) → the text. A claim refused `turn_stopped` (a
+ *   Stop raced the read) is 404.
  *
- * The route does not consult the stored turn's tool list: every bot turn is offered the tool (D-22) and the outline's
- * refusal codes are only `skill_not_found` and `skill_turn_limit`. Every read and refusal on a live turn is one
+ * The route consults the stored turn's tool list only for `toSandbox` (every bot turn is offered the read, D-22). Every
+ * read and refusal on a live turn is one
  * `agent_tool_calls` row and one `bot.tool_call` audit; refusals answer 200 `{ ok: false, code, sentence }` with the
  * fixed sentence. Ids and codes only in every record and log line: the event id, and the skill's name only when it
  * names a listed skill; never the skill text or a file name the model sent.
@@ -71,6 +83,20 @@ const UNKNOWN_TURN = "No delivered turn of this bot has that id";
 const UNKNOWN: unique symbol = Symbol("unknown_turn");
 
 type Answer = AgentChannelSkillReadResponse | typeof UNKNOWN;
+type OkAnswer = Extract<AgentChannelSkillReadResponse, { ok: true }>;
+/** What tx1 hands to the copy once it committed (07.27-29). */
+type CopyPlan = { skillId: string; versionId: string; file?: string };
+/** tx1's outcome: an answer, a copy to make after commit, or a side-effecting claim the turn refused. */
+type Outcome = Answer | { answer: OkAnswer; copy: CopyPlan } | { claimRefused: "tainted" | "cap_reached" };
+
+/** Ledger target of a store read: the per-turn cap counts these rows only (system reads stay uncapped). */
+const STORE_TARGET = "skill_store";
+
+const claimRefusal = {
+  tainted: () =>
+    new HttpError(403, "tainted", "This turn read untrusted content and can no longer copy into the sandbox"),
+  cap_reached: () => new HttpError(403, "cap_reached", "This turn reached its tool call limit"),
+} as const;
 
 const refusal = (code: SkillRefusalCode): AgentChannelSkillReadResponse => ({
   ok: false,
@@ -102,6 +128,8 @@ export function registerSkillRoutes(scope: App, core: Core, deps: SkillReadDeps)
       code: SkillRefusalCode | null;
       /** D-48: a store read's flags, decided per call (`untrustedOutput` taints the turn); a system read's are fixed. */
       flags?: TurnToolFlags;
+      /** A store read's claim: its ledger row (`target = 'skill_store'`) is what the cap counts when allowed. */
+      store?: boolean;
     },
   ) =>
     claimToolCall(tx, core, {
@@ -112,11 +140,12 @@ export function registerSkillRoutes(scope: App, core: Core, deps: SkillReadDeps)
       web: false,
       sourceKind: "builtin",
       sourceId: null,
-      target: null,
+      target: p.store ? STORE_TARGET : null,
       reason: p.code,
       metadata: p.metadata,
-      // D-22: skill reads have their own cap (`SKILL_LIMITS.readsPerTurn`, counted below under the turn row lock). A read
-      // is never side-effecting, so the claim neither checks nor counts the budget of 8 (and never refuses on the taint).
+      // D-22: store reads have their own cap (`SKILL_LIMITS.readsPerTurn`, counted below under the turn row lock). A
+      // plain read is never side-effecting, so the claim neither checks nor counts the budget of 8 (and never refuses on
+      // the taint); a `toSandbox` read is (D-48), so the claim checks the taint and counts it once on the budget of 8.
       uncapped: true,
     });
 
@@ -150,8 +179,9 @@ export function registerSkillRoutes(scope: App, core: Core, deps: SkillReadDeps)
 
       /**
        * 07.27-10: a store skill's file, in tx1 as the turn's human, after the read cap. The name resolves for the turn's
-       * subject and audience (else `skill_not_found`); a file the version does not hold, or a binary (a bot reads text
-       * only; 07.27-29 copies the rest into its sandbox), is `skill_not_found` too.
+       * subject and audience (07.27-29: `skill_audience_too_wide` when the human reads it, else `skill_not_found`); a file
+       * the version does not hold is `skill_not_found`, and so is a binary unless it is copied (`toSandbox`: a bot reads
+       * text only; its answer's text is then empty).
        */
       const readStoreSkill = async (
         tx: Tx,
@@ -159,9 +189,9 @@ export function registerSkillRoutes(scope: App, core: Core, deps: SkillReadDeps)
           cell: CellPrincipal;
           turn: AgentTurnRow;
           personalOwnerId: string | null;
-          notFound: () => Promise<Answer>;
+          refuse: (code: SkillRefusalCode) => Promise<Answer>;
         },
-      ): Promise<Answer> => {
+      ): Promise<Outcome> => {
         const audience = await conversationAudience(tx, { conversationId: p.turn.conversationId });
         const hit = await resolveSkillForTurn(tx, {
           agentId: p.turn.agentId,
@@ -170,14 +200,23 @@ export function registerSkillRoutes(scope: App, core: Core, deps: SkillReadDeps)
           name: body.name,
           askerUserId: p.turn.userId,
         });
-        if (hit?.kind !== "store") return p.notFound();
+        // 07.27-29 (D-21): "too wide" only for a skill the turn's human reads; anything else is not found.
+        if (hit?.kind === "audience") return p.refuse("skill_audience_too_wide");
+        if (hit?.kind !== "store") return p.refuse("skill_not_found");
+        const toSandbox = body.toSandbox === true;
         const file = body.file ?? "SKILL.md";
         const files = await listSkillVersionFiles(tx, hit.versionId);
         const entry = files.find((f) => f.path === file);
-        if (entry?.kind !== "text") return p.notFound();
+        if (!entry || (entry.kind !== "text" && !toSandbox)) return p.refuse("skill_not_found");
+        // D-22: a copy needs the bot's sandbox on this turn and sandboxd behind the API; decided before the claim.
+        if (toSandbox && (!p.turn.tools.includes(BUILTIN_TOOLS.sandboxWrite) || !deps.sandboxClient)) {
+          return p.refuse("sandbox_unavailable");
+        }
         const offset = body.offset ?? 0;
         let page: { text: string; nextOffset?: number } | null;
-        if (file === "SKILL.md") {
+        if (entry.kind !== "text") {
+          page = { text: "" };
+        } else if (file === "SKILL.md") {
           // D-54: the delivered SKILL.md (frontmatter rewritten), paged over the delivered text.
           const whole = await readSkillVersionText(tx, { versionId: hit.versionId, path: file });
           page = whole === null ? null : skillTextPage(rewriteDeliveredSkillMd(whole), offset);
@@ -189,17 +228,24 @@ export function registerSkillRoutes(scope: App, core: Core, deps: SkillReadDeps)
           });
           page = read?.kind === "text" ? read : null;
         }
-        if (!page) return p.notFound();
+        if (!page) return p.refuse("skill_not_found");
 
         const claimed = await claim(tx, {
           cell: p.cell,
           turn: p.turn,
           metadata: { eventId: body.eventId, skillId: hit.skillId },
           code: null,
-          flags: { untrustedOutput: hit.untrusted, sideEffecting: false },
+          // D-48: a copy changes the bot's workspace, so it is side-effecting (refused on a tainted turn).
+          flags: { untrustedOutput: hit.untrusted, sideEffecting: toSandbox },
+          store: true,
         });
-        // Stopped after `liveTurn` read it (the claim's own check): the turn is gone for every route.
-        if (!claimed.allowed) return UNKNOWN;
+        if (!claimed.allowed) {
+          if (claimed.reason === "tainted" || claimed.reason === "cap_reached") {
+            return { claimRefused: claimed.reason };
+          }
+          // Stopped after `liveTurn` read it (the claim's own check): the turn is gone for every route.
+          return UNKNOWN;
+        }
         await recordSkillUse(tx, {
           skillId: hit.skillId,
           versionId: hit.versionId,
@@ -209,7 +255,7 @@ export function registerSkillRoutes(scope: App, core: Core, deps: SkillReadDeps)
           conversationId: p.turn.conversationId,
           workSessionId: null,
         });
-        return {
+        const answer: OkAnswer = {
           ok: true,
           name: body.name,
           file,
@@ -218,6 +264,15 @@ export function registerSkillRoutes(scope: App, core: Core, deps: SkillReadDeps)
           files: files.map((f) => f.path),
           ...(page.nextOffset !== undefined ? { nextOffset: page.nextOffset } : {}),
           untrusted: hit.untrusted,
+        };
+        if (!toSandbox) return answer;
+        return {
+          answer,
+          copy: {
+            skillId: hit.skillId,
+            versionId: hit.versionId,
+            ...(body.file !== undefined ? { file: body.file } : {}),
+          },
         };
       };
 
@@ -250,13 +305,28 @@ export function registerSkillRoutes(scope: App, core: Core, deps: SkillReadDeps)
       // tx1, as the turn's human.
       const out = await core.db.withTenant(
         { organizationId: cell.organizationId, userId: turnOf.userId },
-        async (tx): Promise<Answer> => {
+        async (tx): Promise<Outcome> => {
           const turn = await liveTurn(tx, core, { eventId: body.eventId, agentId: turnOf.agentId });
           if (!turn) return unknownTurn(tx);
           const base = { cell, turn, metadata };
 
-          // T-0726-12-D: one turn's reads serialise on its row, so the count below is read under the lock and two
-          // concurrent reads never both pass the cap. Only allowed reads count (a refusal does not).
+          if (found.ok) {
+            // A system skill: trusted, server-shipped, uncapped (07.27-29, D-48); `toSandbox` does not apply to it.
+            const claimed = await claim(tx, { ...base, code: null });
+            // Stopped after `liveTurn` read it (the claim's own check): the turn is gone for every route.
+            if (!claimed.allowed) return UNKNOWN;
+            return {
+              ok: true,
+              name: found.name,
+              file: found.file,
+              version: found.version,
+              text: found.text,
+              files: [...found.files],
+            };
+          }
+
+          // T-0726-12-D: one turn's store reads serialise on its row, so the count below is read under the lock and two
+          // concurrent reads never both pass the cap. Only allowed store reads count (a refusal or a system read does not).
           await tx
             .select({ eventId: agentTurns.eventId })
             .from(agentTurns)
@@ -269,44 +339,35 @@ export function registerSkillRoutes(scope: App, core: Core, deps: SkillReadDeps)
               and(
                 eq(agentToolCalls.eventId, turn.eventId),
                 eq(agentToolCalls.tool, TOOL),
+                eq(agentToolCalls.target, STORE_TARGET),
                 eq(agentToolCalls.decision, "allowed"),
               ),
             );
-          if (Number(done?.n ?? 0) >= SKILL_LIMITS.readsPerTurn) {
-            await claim(tx, { ...base, code: "skill_turn_limit" });
-            return refusal("skill_turn_limit");
-          }
-          const skillNotFound = async (): Promise<Answer> => {
-            await claim(tx, { ...base, code: "skill_not_found" });
-            return refusal("skill_not_found");
+          const refuse = async (code: SkillRefusalCode): Promise<Answer> => {
+            // Refusals keep the 07.26 row (no target): an internal name and an unknown one leave the same trace.
+            await claim(tx, { ...base, code });
+            return refusal(code);
           };
-          if (!found.ok) {
-            // A system skill's name (listed or internal) never resolves to a store skill (drafts refuse them).
-            if (listed || (INTERNAL_SKILL_NAMES as readonly string[]).includes(body.name))
-              return skillNotFound();
-            return readStoreSkill(tx, {
-              cell,
-              turn,
-              personalOwnerId: turnOf.personalOwnerId,
-              notFound: skillNotFound,
-            });
+          if (Number(done?.n ?? 0) >= SKILL_LIMITS.readsPerTurn) return refuse("skill_turn_limit");
+          // A system skill's name (listed or internal) never resolves to a store skill (drafts refuse them).
+          if (listed || (INTERNAL_SKILL_NAMES as readonly string[]).includes(body.name)) {
+            return refuse("skill_not_found");
           }
-
-          const claimed = await claim(tx, { ...base, code: null });
-          // Stopped after `liveTurn` read it (the claim's own check): the turn is gone for every route.
-          if (!claimed.allowed) return UNKNOWN;
-          return {
-            ok: true,
-            name: found.name,
-            file: found.file,
-            version: found.version,
-            text: found.text,
-            files: [...found.files],
-          };
+          return readStoreSkill(tx, { cell, turn, personalOwnerId: turnOf.personalOwnerId, refuse });
         },
       );
       if (out === UNKNOWN) throw notFound(UNKNOWN_TURN, "unknown_turn");
-      return out;
+      if ("claimRefused" in out) throw claimRefusal[out.claimRefused]();
+      if (!("copy" in out)) return out;
+      // After tx1 committed (the read is claimed and counted): one sandbox call, decided and audited on its own.
+      const copied = await copySkillToSandbox(core, deps, cell, {
+        eventId: body.eventId,
+        agentId: turnOf.agentId,
+        userId: turnOf.userId,
+        name: body.name,
+        ...out.copy,
+      });
+      return { ...out.answer, copied };
     },
   );
 }

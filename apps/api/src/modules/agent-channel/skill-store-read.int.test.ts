@@ -365,7 +365,7 @@ describe("tracer: Nova's next turn lists and reads Ana's saved skill (D-21, D-22
     expect(await tainted(later.eventId)).toBe(true);
   });
 
-  it("in a channel turn whose readers include Mia the personal skill is not listed and its read answers skill_not_found", async () => {
+  it("in a channel turn whose readers include Mia the personal skill is not listed and its read answers skill_audience_too_wide to Ana, who reads it (07.27-29, D-21)", async () => {
     // Scout reads a Sales skill installed for it in Ana's DM, never in a private channel Mia reads.
     await seedSkill(s.su, {
       org: s.orgA,
@@ -398,7 +398,8 @@ describe("tracer: Nova's next turn lists and reads Ana's saved skill (D-21, D-22
       .username as string;
     const inRoom = await turnIn(s.sam, room, s.scoutId, `@${handle} which script?`);
     expect((inRoom.turn.skills as Json[]).map((x) => x.name)).not.toContain("sales-scripts");
-    expect((await read(inRoom, "sales-scripts")).body).toEqual(refusalOf("skill_not_found"));
+    // Ana (Sales) reads the skill, so the refusal may say why (07.27-29); Mia's own turn would answer not found.
+    expect((await read(inRoom, "sales-scripts")).body).toEqual(refusalOf("skill_audience_too_wide"));
 
     // Nova's turn moved into that channel: Ana's personal skill is refused there too (the turn's conversation decides).
     const moved = await novaTurn();
@@ -407,26 +408,29 @@ describe("tracer: Nova's next turn lists and reads Ana's saved skill (D-21, D-22
       moved.eventId,
       room,
     ]);
-    expect((await read(moved, "supplier-emails")).body).toEqual(refusalOf("skill_not_found"));
+    expect((await read(moved, "supplier-emails")).body).toEqual(refusalOf("skill_audience_too_wide"));
     expect((await read(moved, "about-ocw")).body).toMatchObject({ ok: true, name: "about-ocw" });
   });
 
-  it(`store reads share the ${SKILL_LIMITS.readsPerTurn}-read cap: the ${SKILL_LIMITS.readsPerTurn + 1}th answers skill_turn_limit and writes no use row`, async () => {
+  it(`store reads have the ${SKILL_LIMITS.readsPerTurn}-read cap (07.27-29: system reads do not count): the ${SKILL_LIMITS.readsPerTurn + 1}th answers skill_turn_limit and writes no use row`, async () => {
     const [skill] = await q(
       "select id from app.skills where owner_user_id = $1 and name = 'supplier-emails'",
       [s.samId],
     );
     const before = (await usesOf(skill!.id as string)).length;
     const ev = await novaTurn();
-    await read(ev, "about-ocw");
-    for (let i = 1; i < SKILL_LIMITS.readsPerTurn; i++) {
+    expect((await read(ev, "about-ocw")).body?.ok).toBe(true);
+    for (let i = 0; i < SKILL_LIMITS.readsPerTurn; i++) {
       expect((await read(ev, "supplier-emails")).body?.ok).toBe(true);
     }
     expect((await read(ev, "supplier-emails")).body).toEqual(refusalOf("skill_turn_limit"));
-    expect((await usesOf(skill!.id as string)).length).toBe(before + SKILL_LIMITS.readsPerTurn - 1);
+    expect((await read(ev, "about-ocw")).body?.ok).toBe(true);
+    expect((await usesOf(skill!.id as string)).length).toBe(before + SKILL_LIMITS.readsPerTurn);
     const calls = await toolCalls(ev.eventId);
-    expect(calls.filter((c) => c.decision === "allowed")).toHaveLength(SKILL_LIMITS.readsPerTurn);
-    expect(calls.at(-1)).toEqual({ decision: "denied", reason: "skill_turn_limit" });
+    expect(calls.filter((c) => c.decision === "allowed")).toHaveLength(SKILL_LIMITS.readsPerTurn + 2);
+    expect(calls.filter((c) => c.decision === "denied")).toEqual([
+      { decision: "denied", reason: "skill_turn_limit" },
+    ]);
     // Reads never use the turn's budget of 8.
     expect(
       (await q("select tool_calls from app.agent_turns where event_id = $1", [ev.eventId]))[0]!.tool_calls,
