@@ -14,11 +14,39 @@ import { registerSkillStoreRoutes } from "./routes";
 import { registerSkillShareRoutes } from "./share-routes";
 import { registerSkillWorkingRoutes } from "./working-routes";
 
+export {
+  type EffectiveSkill,
+  effectiveSkillsForAgent,
+  effectiveSkillsForUser,
+  isSkillMaintainer,
+  SKILL_ACCESS_KINDS,
+  type SkillAccess,
+  type SkillEffectiveReason,
+  type SkillRuleTargetKind,
+  skillAccess,
+  skillRuleImpact,
+  skillsForAudience,
+} from "./access";
 export { registerBotSkillRoutes } from "./bot-routes";
 export { registerSkillDraftCardView, skillDraftCardView } from "./card-view";
 export { registerSkillDraftUserRoutes } from "./draft-routes";
+export {
+  listSkillVersionFiles,
+  loadSkillVersionFiles,
+  readSkillVersionFile,
+  type SkillFileEntry,
+  type SkillFileRead,
+  type SkillVersionFile,
+} from "./files";
 export { handleSkillImportParse } from "./import/jobs";
 export { registerSkillImportRoutes } from "./import/routes";
+export {
+  type InstallSubject,
+  installSkillFor,
+  patchSkillInstall,
+  type SkillInstallRow,
+  uninstallSkillFor,
+} from "./installs";
 export { registerSkillJobs, SKILL_QUEUES, SkillJobNotImplementedError } from "./jobs";
 export { registerSkillApprovalKinds } from "./kinds";
 export {
@@ -31,7 +59,14 @@ export {
   type SystemSkill,
   type SystemSkills,
 } from "./loader";
-export { handleSkillObjectSweep } from "./objects";
+export {
+  deleteSkillObject,
+  getSkillObject,
+  handleSkillObjectSweep,
+  putSkillObject,
+  SkillStorageUnavailableError,
+  skillObjectKey,
+} from "./objects";
 export { SKILL_PUBLISH_KIND, skillPublishKind } from "./publish-kind";
 export { handleSkillReviewExpire } from "./review-jobs";
 export { registerSkillReviewRoutes } from "./review-routes";
@@ -39,6 +74,14 @@ export { registerSkillStoreRoutes } from "./routes";
 export { SKILL_SAVE_KIND, skillSaveKind } from "./save-kind";
 export { handleSkillOfferFanout, handleSkillRequiredFanout } from "./share-jobs";
 export { registerSkillShareRoutes } from "./share-routes";
+export {
+  recordSkillUse,
+  SKILL_USE_SURFACES,
+  type SkillUsage30d,
+  type SkillUse,
+  type SkillUseSurface,
+  skillUsage30d,
+} from "./uses";
 export { registerSkillWorkingRoutes } from "./working-routes";
 
 /**
@@ -48,7 +91,7 @@ export { registerSkillWorkingRoutes } from "./working-routes";
  * store (personal, team, company and project skills, their immutable versions, installs, shares, mandatory rules,
  * reviews, imports), built by `createSkillsModule` and read only through one helper layer (`access.ts`, `files.ts`,
  * `uses.ts`, `installs.ts`, `objects.ts`): raw SQL over the readable and effective set functions, in the caller's own
- * tenant transaction (never an RLS bypass, never `withPersonalOwner`). The module never logs skill text.
+ * tenant transaction (never an RLS bypass, never a personal-owner override). The module never logs skill text.
  *
  * This module never imports the Agent Channel, the work-session module or the AI chat module (outline § 0 rec. 5): they
  * import this index.
