@@ -162,14 +162,13 @@ async function botMenu(
   return menuOrder([...store, ...builtin]);
 }
 
-/** The AI chat's menu (see the file comment): what that chat applies to the viewer's own turns. */
+/** The menu of an AI chat whose Skills are on (see the file comment): what it applies to the viewer's own turns. */
 async function aiChatMenu(
   tx: Tx,
   perms: PermissionService,
   viewerId: string,
   conversationId: string,
 ): Promise<SkillOption[]> {
-  if (!(await aiChatSkillsOn(tx, conversationId))) return [];
   const viewer = { kind: "user" as const, userId: viewerId };
   if (!(await perms.decide(tx, viewer, "skill.use", orgResource())).allowed) return [];
   const { rows } = await aiChatSkillsFor(tx, {
@@ -215,7 +214,8 @@ async function conversationSkills(
       throw notFound(NOT_FOUND, "conversation_not_found");
     throw err;
   }
-  if (conv.kind === "ai_chat") return { skills: await aiChatMenu(tx, perms, userId, conv.id) };
+  const aiSkillsOn = await aiChatSkillsOn(tx, conv.id);
+  if (aiSkillsOn !== null) return { skills: aiSkillsOn ? await aiChatMenu(tx, perms, userId, conv.id) : [] };
   if (!(await botConversationOf(tx, conv.id))) return { skills: [] };
   // Decided like a prompt (the `/compact` decision): only someone who may prompt the bot here gets its skills.
   const bot = await promptableBotOf(tx, core, perms, req, conv.id);

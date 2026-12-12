@@ -86,14 +86,17 @@ export async function chatSkillAudience(tx: Tx, conversationId: string): Promise
   return { shared: true, readerUserIds: audience.userIds, unbounded: audience.unbounded };
 }
 
-/** 07.27-30 (D-31): whether the AI chat `conversationId` has its Skills switch on (false for anything else). */
-export async function aiChatSkillsOn(tx: Tx, conversationId: string): Promise<boolean> {
+/**
+ * 07.27-30 (D-31): whether the AI chat `conversationId` has its Skills switch on; null when it is not an AI chat (no chat
+ * row), so a caller tells an AI chat from any other conversation without switching on a kind (D-16).
+ */
+export async function aiChatSkillsOn(tx: Tx, conversationId: string): Promise<boolean | null> {
   const [chat] = await tx
     .select({ tools: aiChats.tools })
     .from(aiChats)
     .where(eq(aiChats.conversationId, conversationId))
     .limit(1);
-  return chat ? chatTools(chat.tools).skills === true : false;
+  return chat ? chatTools(chat.tools).skills === true : null;
 }
 
 /**
