@@ -14,6 +14,7 @@ import {
   Ban,
   Check,
   CircleCheck,
+  Gavel,
   Hourglass,
   type LucideIcon,
   Play,
@@ -109,7 +110,9 @@ export const openHrefOf = (id: string) => `/approvals/${encodeURIComponent(id)}`
  * opens the 07.5 review.
  */
 export function itemOpenHref(item: InboxApprovalItem): string {
-  if (item.approval.kind === "memory.profile" && item.pointer) return item.pointer.route;
+  // 07.27 (D-27, UI-SPEC § 6.4): a skill to save is decided on its card too.
+  const onCard = item.approval.kind === "memory.profile" || item.approval.kind === "skill.save";
+  if (onCard && item.pointer) return item.pointer.route;
   return openHrefOf(item.approval.id);
 }
 
@@ -319,9 +322,10 @@ function OpenLink({ href }: { href: string }) {
 
 /**
  * 07.26-32 (D-61, U-14, UI-SPEC § 7.5): Review → the connector proposal's review sheet, opened in place over Approvals
- * by the page. Approving needs a test there, so a proposal is never decided inline.
+ * by the page. Approving needs a test there, so a proposal is never decided inline. 07.27 (D-46, UI-SPEC § 6.4): a
+ * skill version to publish opens the skill review sheet the same way (`gavel`: its leading glyph).
  */
-function ReviewButton({ onReview }: { onReview: () => void }) {
+function ReviewButton({ onReview, gavel = false }: { onReview: () => void; gavel?: boolean }) {
   return (
     <Button
       size="sm"
@@ -330,8 +334,9 @@ function ReviewButton({ onReview }: { onReview: () => void }) {
       data-testid="approval-item-review"
       onClick={onReview}
     >
+      {gavel ? <Gavel /> : null}
       Review
-      <ArrowRight />
+      {gavel ? null : <ArrowRight />}
     </Button>
   );
 }
@@ -678,12 +683,19 @@ export function ApprovalItemDecision({
   desktop?: boolean;
   onOutcome: (result: ItemDecisionResult) => void;
   onActive?: (active: boolean) => void;
-  /** 07.26-32: opens a `connector.add` item's review sheet in place; without it the item only opens (fail closed). */
+  /**
+   * 07.26-32: opens a `connector.add` (07.27: `skill.publish`) item's review sheet in place; without it the item only
+   * opens (fail closed).
+   */
   onReview?: ((item: InboxApprovalItem) => void) | undefined;
 }) {
   // 07.26-32 (D-61, C2): a profile is decided on its card, a connector proposal in its review sheet; never inline.
   if (item.approval.kind === "connector.add" && onReview) {
     return <ReviewButton onReview={() => onReview(item)} />;
+  }
+  // 07.27 (D-46, UI-SPEC § 6.4): a skill version to publish in the skill review sheet; a skill to save on its card.
+  if (item.approval.kind === "skill.publish" && onReview) {
+    return <ReviewButton gavel onReview={() => onReview(item)} />;
   }
   const labels = decisionLabelsOf(item.approval.kind);
   if (item.decision === "open" || !labels) return <OpenLink href={itemOpenHref(item)} />;

@@ -5,7 +5,7 @@ import {
   ShareSkillRequest,
   SkillGrantLevel,
   SkillGrantView,
-  SkillOfferState,
+  SkillOfferDecision,
   SkillRuleImpactView,
   SkillRuleView,
 } from "@ocw/contracts";
@@ -31,8 +31,6 @@ const RuleParams = z.strictObject({ id: Id, ruleId: Id });
 const ImpactQuery = z.object({ target: z.string().max(100).optional() });
 /** The version a rule keeps: `stable` or a seq of the skill. */
 const UpdateSkillRuleRequest = z.strictObject({ version: CreateSkillRuleRequest.shape.version });
-/** The recipient's offer after Install or Reject (R8): the skill and the offer's state. */
-const SkillOfferDecision = z.strictObject({ skillId: Id, state: SkillOfferState });
 
 /**
  * Sharing and Required [07.27-12] (D-18, D-19, D-20; UI-SPEC R8, R9). Every route needs a signed-in person with

@@ -92,6 +92,10 @@ export const SKILL_OFFER_STATES = ["offered", "installed", "rejected"] as const;
 export const SkillOfferState = z.enum(SKILL_OFFER_STATES);
 export type SkillOfferState = z.infer<typeof SkillOfferState>;
 
+/** `POST /skill-offers/:skillId/install | reject` (R8): the recipient's offer after the act. */
+export const SkillOfferDecision = z.strictObject({ skillId: Id, state: SkillOfferState });
+export type SkillOfferDecision = z.infer<typeof SkillOfferDecision>;
+
 /** A skill's scope with the names the row shows (no unit or project for personal, company and built-in skills). */
 export const SkillRowScope = z.strictObject({
   kind: SkillOptionScope,
@@ -675,6 +679,13 @@ export type PromoteSkillRequest = z.infer<typeof PromoteSkillRequest>;
 /** The answer of publish and promote. */
 export const SkillReviewStarted = z.strictObject({ reviewId: Id, selfReview: z.boolean() });
 export type SkillReviewStarted = z.infer<typeof SkillReviewStarted>;
+
+/**
+ * `GET /skill-reviews/by-approval/:approvalId` (07.27-35, UI-SPEC § 6.4): the review a `skill.publish` approval request
+ * stands for, so the Approvals page can open its sheet in place. Ids only; the engine's visibility rule decides.
+ */
+export const SkillReviewRef = z.strictObject({ reviewId: Id });
+export type SkillReviewRef = z.infer<typeof SkillReviewRef>;
 
 /** `skill_reviews.status`. */
 export const SKILL_REVIEW_STATUSES = ["pending", "approved", "rejected", "withdrawn", "expired"] as const;
