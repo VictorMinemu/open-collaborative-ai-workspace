@@ -29,6 +29,14 @@ export interface FixtureEntry {
   crc?: number;
   declaredSize?: number;
   localDeclaredSize?: number;
+  /**
+   * 07.27 (D-52): a Unix mode (type and permission bits, e.g. `0o120777` for a symlink). When set, the central record
+   * says "made by Unix" (`0x0314`) and carries the mode in the high half of its external attributes; when unset, the
+   * 07.26 bytes (made by 20, attributes 0, or `externalAttributes`) are written unchanged.
+   */
+  unixMode?: number;
+  /** Raw external attributes for an entry made by MS-DOS (made-by 20), e.g. `0x20` (archive bit). */
+  externalAttributes?: number;
 }
 
 export interface ZipOptions {
@@ -73,6 +81,8 @@ export function zipOf(entries: readonly FixtureEntry[], options: ZipOptions = {}
     const crc = e.crc ?? crc32(raw);
     const size = e.declaredSize ?? raw.length;
     const localSize = e.localDeclaredSize ?? size;
+    const madeBy = e.unixMode === undefined ? 20 : 0x0314;
+    const attributes = e.unixMode === undefined ? (e.externalAttributes ?? 0) : (e.unixMode << 16) >>> 0;
     const local = Buffer.concat([
       u32(LOCAL),
       u16(20),
@@ -90,7 +100,7 @@ export function zipOf(entries: readonly FixtureEntry[], options: ZipOptions = {}
     central.push(
       Buffer.concat([
         u32(CENTRAL),
-        u16(20),
+        u16(madeBy),
         u16(20),
         u16(flags),
         u16(method),
@@ -104,7 +114,7 @@ export function zipOf(entries: readonly FixtureEntry[], options: ZipOptions = {}
         u16(0),
         u16(0),
         u16(0),
-        u32(0),
+        u32(attributes),
         u32(options.centralOffsets?.[index] ?? offset),
         name,
       ]),
@@ -328,6 +338,16 @@ export async function lyingBombZip(name: string, inflatedBytes: number): Promise
     { name: "user.json", data: "{}" },
     { name: "chat.html", data: "<html></html>" },
   ]);
+}
+
+/** 07.27 (D-52): a symbolic link entry made by Unix whose data is the link's target, as `zip -y` stores one. */
+export function symlinkEntry(name: string, target: string): FixtureEntry {
+  return { name, data: target, unixMode: 0o120777 };
+}
+
+/** 07.27 (D-52): an empty entry made by Unix whose file type is `typeBits` (a FIFO, a device, a socket…). */
+export function specialEntry(name: string, typeBits: number): FixtureEntry {
+  return { name, unixMode: typeBits | 0o644 };
 }
 
 /** A ZIP of `count` entries: the `base` entries, then empty files up to `count`. */
