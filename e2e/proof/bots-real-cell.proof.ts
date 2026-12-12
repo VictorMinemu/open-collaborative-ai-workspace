@@ -294,7 +294,14 @@ test("b. Sam creates his personal bot and it turns Ready through the real cell",
   state.dmId = sam.page.url().match(/\/c\/([0-9a-f-]{36})$/)?.[1] ?? "";
   await expect(sam.page.getByTestId("agent-chat-header")).toBeVisible();
 
+  // 07.26 (D-01, D-44): a new personal agent starts its onboarding interview (an anchor card and a first turn about
+  // 5 s after creation, or as soon as the cell reports it ready). The interview is not this proof's subject, and its
+  // anchor card would be the first bot message after the question below, so Sam skips it right away: the start job then
+  // finds no running row and posts nothing.
   const samApi = await apiAs(SAM);
+  const createdId = sam.page.url().match(/\/agent\/([0-9a-f-]{36})\/c\//)?.[1] ?? "";
+  const skipped = await samApi.post(`/api/v1/agents/${createdId}/onboarding`, { data: { action: "skip" } });
+  expect(skipped.ok(), `skip the interview of ${createdId}: ${skipped.status()}`).toBe(true);
   const mine = async () => {
     const listed = (await (await samApi.get("/api/v1/agents")).json()) as {
       agents: Array<{ id: string; scope: string; ownerUserId: string | null; status: string }>;
