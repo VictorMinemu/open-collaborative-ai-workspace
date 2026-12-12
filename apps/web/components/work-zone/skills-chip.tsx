@@ -117,13 +117,13 @@ export function SkillsChip(props: SkillsChipProps) {
                 {view.skills.map((s, i) => (
                   <li
                     key={s.id ?? `${s.title}-${i}`}
-                    className="flex min-w-0 items-baseline gap-2 rounded-lg px-1 py-1.5 max-sm:min-h-11 max-sm:items-center"
+                    className="flex min-w-0 items-baseline gap-2 rounded-lg px-1 py-1.5 max-sm:min-h-11 max-sm:items-center max-sm:py-0"
                   >
                     {s.id ? (
                       <Link
                         href={`/skills/${s.id}`}
                         data-surface-item
-                        className="min-w-0 truncate rounded-sm font-medium text-[13px] text-foreground underline-offset-4 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/30"
+                        className="min-w-0 truncate rounded-sm font-medium text-[13px] text-foreground underline-offset-4 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/30 max-sm:leading-11"
                       >
                         {s.title}
                       </Link>
