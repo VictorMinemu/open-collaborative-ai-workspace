@@ -813,6 +813,8 @@ describe("New skill from ?draft= prefills and creates with draftId; Import appli
     );
     expect(form.canCreate).toBe(true);
     expect(form.prefill).toMatchObject({ draftId: REVIEW, title: "Supplier emails", tainted: true });
+    // A view that does not name its source reads generically (the strip never invents a name).
+    expect(form.prefill).toMatchObject({ agentName: null, chatTitle: null });
     form.onCreate({ name: "supplier-emails", title: "Supplier emails" });
     expect(h.mutations.create?.mutate).toHaveBeenCalledTimes(1);
     expect(h.mutations.create?.mutate).toHaveBeenCalledWith(
@@ -823,6 +825,17 @@ describe("New skill from ?draft= prefills and creates with draftId; Import appli
       skillId: SKILL,
     });
     expect(h.push).toHaveBeenCalledWith(`/skills/${SKILL}`);
+  });
+
+  it("the strip names the agent and the chat the draft came from (UI-SPEC § 3)", () => {
+    h.permissions = ["skill.use", "skill.create"];
+    h.search = `draft=${REVIEW}`;
+    h.data.draft = { ...draft, source: { agentName: "Nova", chatTitle: "Q1 suppliers" } };
+    render(createElement(NewSkillContainer));
+    expect(props<{ prefill: unknown }>("NewSkillPage").prefill).toMatchObject({
+      agentName: "Nova",
+      chatTitle: "Q1 suppliers",
+    });
   });
 
   it("an update draft or a bad id prefills nothing", () => {

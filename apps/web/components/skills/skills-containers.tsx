@@ -1589,9 +1589,9 @@ function prefillOf(draft: SkillDraftCardView): NewSkillPrefill {
     description: draft.description,
     body: draft.body,
     tainted: draft.outsideContent,
-    // The draft view names neither the agent nor the chat (plan 25); the form words them generically.
-    agentName: "your agent",
-    chatTitle: "your chat",
+    // The strip's agent and chat (UI-SPEC § 3), as the draft's view names them; never invented.
+    agentName: draft.source?.agentName ?? null,
+    chatTitle: draft.source?.chatTitle ?? null,
   };
 }
 

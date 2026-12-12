@@ -267,6 +267,14 @@ describe("NewSkillPage", () => {
     expect(clean).toContain("From Nova&#x27;s draft in «Q1 suppliers».");
     expect(clean).not.toContain("outside content");
     expect(control("skill-new-name").readOnly).toBeFalsy();
+
+    // A draft whose chat or agent the view does not name never invents one.
+    expect(page({ prefill: prefill({ chatTitle: null }) })).toContain("From Nova&#x27;s draft.");
+    const unnamed = page({ prefill: prefill({ agentName: null, chatTitle: null, tainted: true }) });
+    expect(unnamed).toContain("From your agent&#x27;s draft.");
+    expect(unnamed).toContain(
+      "Your agent wrote this after reading outside content. Check every line before you save.",
+    );
   });
 
   it("refusals: findings in the instructions, a taken name, the cap and a creating state", () => {

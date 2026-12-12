@@ -99,8 +99,17 @@ export interface NewSkillPrefill {
   license?: string;
   /** The draft was written after reading outside content (D-12, D-33). */
   tainted: boolean;
-  agentName: string;
-  chatTitle: string;
+  /** The drafting agent and its chat, as the draft's view names them (null: not named, never invented). */
+  agentName: string | null;
+  chatTitle: string | null;
+}
+
+/** UI-SPEC § 3: "From {Agent}'s draft in «{chat}»." (shorter when the view names no chat or agent). */
+function draftStrip(p: Pick<NewSkillPrefill, "agentName" | "chatTitle">): string {
+  if (p.agentName === null) return "From your agent's draft.";
+  return p.chatTitle === null
+    ? `From ${p.agentName}'s draft.`
+    : `From ${p.agentName}'s draft in «${p.chatTitle}».`;
 }
 
 /** The form's first state: empty, or the draft's fields (a named draft locks the Name). */
@@ -322,16 +331,14 @@ export function NewSkillPage({
 
       {prefill ? (
         <div className="grid gap-2">
-          <p className="rounded-lg border bg-muted/40 px-3 py-2 text-[13px]">
-            {`From ${prefill.agentName}'s draft in «${prefill.chatTitle}».`}
-          </p>
+          <p className="rounded-lg border bg-muted/40 px-3 py-2 text-[13px]">{draftStrip(prefill)}</p>
           {prefill.tainted ? (
             <p
               role="note"
               className={cn("flex items-start gap-2 rounded-lg border px-3 py-2 text-[13px]", WARNING_TONES)}
             >
               <TriangleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-              <span>{`${prefill.agentName} wrote this after reading outside content. Check every line before you save.`}</span>
+              <span>{`${prefill.agentName ?? "Your agent"} wrote this after reading outside content. Check every line before you save.`}</span>
             </p>
           ) : null}
         </div>
