@@ -1,3 +1,5 @@
+import { createHash, randomUUID } from "node:crypto";
+import { SKILL_WARNING_CODES, skillManifestSha256 } from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { TestClient } from "../../testing";
 import {
@@ -14,6 +16,7 @@ import {
   seedUnit,
   startSkillsStack,
 } from "../../testing-skills";
+import { putSkillObject, skillObjectKey } from "./index";
 
 /**
  * 07.27-11 (D-04, D-06, D-15, D-16, D-17, D-20, D-62; T-0727-11-I, -I2, -T): the Skills section's read path and the
@@ -329,5 +332,391 @@ describe("GET /skills: the five tabs (D-15, D-17, D-62)", () => {
       400,
       "invalid_cursor",
     );
+  });
+});
+
+// ---------------------------------------------------------------- the skill page (Task 2)
+
+const page = (c: TestClient, path: string) => c.request("GET", `/api/v1/skills${path}`) as Promise<Res>;
+
+type SeedFile = { path: string; text: string } | { path: string; bytes: Uint8Array };
+
+/** One more version of a skill (and its binaries in Garage), written through the superuser client. */
+async function seedVersion(p: {
+  skillId: string;
+  seq: number;
+  semver: string;
+  changelog: string | null;
+  author: string;
+  files: SeedFile[];
+  outsideContent?: boolean;
+  scan?: unknown;
+  org?: string;
+}): Promise<string> {
+  const org = p.org ?? s.orgA;
+  const storage = s.stack.built.storage;
+  const encoded = p.files.map((f) => ({
+    path: f.path,
+    text: "text" in f ? f.text : null,
+    bytes: "text" in f ? new TextEncoder().encode(f.text) : f.bytes,
+  }));
+  const manifest = await skillManifestSha256(encoded.map((f) => ({ path: f.path, bytes: f.bytes })));
+  const versionId = (
+    await s.su.query(
+      `insert into app.skill_versions
+         (organization_id, skill_id, seq, semver, changelog, manifest_sha256, frontmatter, author_user_id, origin,
+          outside_content, scan, file_count, bytes)
+       values ($1, $2, $3, $4, $5, $6, '{}'::jsonb, $7, 'editor', $8, $9::jsonb, $10, $11) returning id`,
+      [
+        org,
+        p.skillId,
+        p.seq,
+        p.semver,
+        p.changelog,
+        manifest,
+        p.author,
+        p.outsideContent ?? false,
+        JSON.stringify(p.scan ?? []),
+        encoded.length,
+        encoded.reduce((n, f) => n + f.bytes.byteLength, 0),
+      ],
+    )
+  ).rows[0].id as string;
+  for (const f of encoded) await insertFile(org, p.skillId, versionId, f, storage);
+  return versionId;
+}
+
+async function insertFile(
+  org: string,
+  skillId: string,
+  versionId: string,
+  f: { path: string; text: string | null; bytes: Uint8Array },
+  storage = s.stack.built.storage,
+): Promise<void> {
+  const sha = createHash("sha256").update(f.bytes).digest("hex");
+  let key: string | null = null;
+  if (f.text === null) {
+    if (!storage) throw new Error("the stack has no object storage");
+    key = skillObjectKey(org, skillId, sha);
+    await putSkillObject(storage, key, f.bytes);
+  }
+  await s.su.query(
+    `insert into app.skill_files (organization_id, version_id, path, kind, text, object_key, bytes, sha256)
+     values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    [org, versionId, f.path, f.text === null ? "binary" : "text", f.text, key, f.bytes.byteLength, sha],
+  );
+}
+
+const kitMd = (body: string, extra = "") =>
+  `---\nname: ana-kit\ndescription: Ana's kit for the page tests.\n${extra}---\n\n# Ana kit\n\n${body}\n`;
+const KIT_V2_EXTRA =
+  "license: MIT\ncompatibility: Works with every runtime.\nallowed-tools: ocw_memory_read ocw_send\nmetadata:\n  team: sales\nx-extra: kept\n";
+const BIG = "line of the big file\n".repeat(10_000); // 210,000 bytes: one page under 256 KiB
+const LOGO = new Uint8Array(1_048_576).map((_, i) => (i * 7) % 251);
+
+describe("the skill page (D-06, D-16, D-62; T-0727-11-I, -I3)", () => {
+  let kit: SeededSkill;
+  let kitV2: string;
+  let teamV2: string;
+  let leoSkill: SeededSkill;
+
+  beforeAll(async () => {
+    kit = await seedSkill(s.su, {
+      org: s.orgA,
+      ownerUserId: s.anaId,
+      scope: "personal",
+      name: "ana-kit",
+      title: "Ana kit",
+      files: [
+        { path: "SKILL.md", text: kitMd("Body one.") },
+        { path: "notes.md", text: "Root notes.\n" },
+        { path: "references/big.md", text: BIG },
+        { path: "scripts/run.py", text: "print('hi')\n" },
+      ],
+    });
+    await insertFile(s.orgA, kit.skillId, kit.versionId, {
+      path: "assets/logo.bin",
+      text: null,
+      bytes: LOGO,
+    });
+    kitV2 = await seedVersion({
+      skillId: kit.skillId,
+      seq: 2,
+      semver: "1.1.0",
+      changelog: "Second pass",
+      author: s.anaId,
+      outsideContent: true,
+      scan: [{ code: SKILL_WARNING_CODES[0], count: 2 }],
+      files: [
+        { path: "SKILL.md", text: kitMd("Body two.", KIT_V2_EXTRA) },
+        { path: "references/big.md", text: BIG },
+        { path: "references/new.md", text: "A new reference.\n" },
+        { path: "scripts/run.py", text: "print('hi')\n" },
+      ],
+    });
+    await s.su.query("update app.skills set stable_version_id = $1 where id = $2", [kitV2, kit.skillId]);
+
+    teamV2 = await seedVersion({
+      skillId: canary.team.skillId,
+      seq: 2,
+      semver: "1.1.0",
+      changelog: "A candidate",
+      author: s.anaId,
+      scan: [{ code: SKILL_WARNING_CODES[0], count: 1 }],
+      files: [
+        { path: "SKILL.md", text: "---\nname: canary-team\ndescription: Candidate.\n---\n\n# Candidate\n" },
+      ],
+    });
+    await s.su.query("update app.skills set candidate_version_id = $1 where id = $2", [
+      teamV2,
+      canary.team.skillId,
+    ]);
+    leoSkill = await seedSkill(s.su, { org: s.orgB, ownerUserId: s.leoId, scope: "org", name: "leo-only" });
+  });
+
+  it("GET /skills/:id answers header, facts, strips and allowed tabs; an unreadable, foreign or unknown id answers the same 404 skill_not_found", async () => {
+    const detail = await ok(page(s.ana, `/${kit.skillId}`));
+    expect(detail).toMatchObject({
+      id: kit.skillId,
+      name: "ana-kit",
+      title: "Ana kit",
+      description: "Ana's kit for the page tests.",
+      scope: { kind: "personal" },
+      owner: { id: s.anaId, name: "Ana Sales" },
+      viewer: { state: "none", maintainer: true },
+      stable: { seq: 2, version: "1.1.0" },
+      candidate: null,
+      running: null,
+      shown: { seq: 2, version: "1.1.0" },
+      outsideContent: true,
+      archived: false,
+      tabs: ["overview", "files", "versions", "usage", "access"],
+      acts: { share: true, delete: true },
+    });
+    expect(detail.facts).toEqual({
+      license: "MIT",
+      compatibility: "Works with every runtime.",
+      metadata: { team: "sales" },
+      allowedTools: ["ocw_memory_read", "ocw_send"],
+      otherKeys: { "x-extra": "kept" },
+      fileCount: 4,
+      scriptCount: 1,
+    });
+    expect(detail.body).toContain("Body two.");
+    expect(detail.body).not.toContain("license:");
+
+    const older = await ok(page(s.ana, `/${kit.skillId}?v=1`));
+    expect(older.shown).toEqual({ seq: 1, version: "1.0.0" });
+    expect(older.body).toContain("Body one.");
+    expect(older.outsideContent).toBe(false);
+    await fails(page(s.ana, `/${kit.skillId}?v=9`), 404, "skill_not_found");
+
+    const installed = await ok(page(s.ana, `/${canary.personal.skillId}`));
+    expect(installed.running).toEqual({ seq: 1, version: "1.0.0" });
+    expect(installed.viewer.state).toBe("installed");
+
+    const team = await ok(page(s.mia, `/${canary.team.skillId}`));
+    expect(team.viewer.maintainer).toBe(false);
+    expect(team.tabs).toEqual(["overview", "files", "versions", "usage"]);
+    expect(team.candidate).toEqual({ seq: 2, version: "1.1.0" });
+    expect(team.acts).toMatchObject({ share: false, archive: false, delete: false });
+
+    const offered = await ok(page(s.ana, `/${miaDrafts.skillId}`));
+    expect(offered.offer).toMatchObject({ by: { id: s.miaId, name: "Mia Sales" }, state: "offered" });
+    const archived = await ok(page(s.sam, `/${oldPolicy.skillId}`));
+    expect(archived.archived).toBe(true);
+    expect(archived.viewer.state).toBe("archived");
+
+    const unreadable = [
+      await fails(page(s.ana, `/${randomUUID()}`), 404, "skill_not_found"),
+      await fails(page(s.ana, `/${leoSkill.skillId}`), 404, "skill_not_found"),
+      await fails(page(s.mia, `/${canary.personal.skillId}`), 404, "skill_not_found"),
+      await fails(page(s.sam, `/${canary.personal.skillId}`), 404, "skill_not_found"),
+      await fails(page(s.ana, `/${oldPolicy.skillId}`), 404, "skill_not_found"),
+      await fails(page(s.ana, "/not-a-uuid"), 404, "skill_not_found"),
+      await fails(page(s.leo, `/${canary.company.skillId}`), 404, "skill_not_found"),
+    ].map((b) => JSON.stringify(b));
+    expect(new Set(unreadable).size).toBe(1);
+  });
+
+  it("versions, file tree and file content page at 256 KiB; binary files answer a download only", async () => {
+    const versions = await ok(page(s.ana, `/${kit.skillId}/versions`));
+    expect((versions as unknown as Json[]).map((v) => v.seq)).toEqual([2, 1]);
+    const [v2, v1] = versions as unknown as Json[];
+    expect(v2).toMatchObject({
+      id: kitV2,
+      version: "1.1.0",
+      changelog: "Second pass",
+      origin: "editor",
+      author: { user: { id: s.anaId, name: "Ana Sales" }, agent: null },
+      outsideContent: true,
+      findings: { block: 0, warn: 2 },
+      labels: ["stable"],
+      fileCount: 4,
+    });
+    expect(v1).toMatchObject({ seq: 1, changelog: null, labels: [] });
+    const teamVersions = (await ok(page(s.mia, `/${canary.team.skillId}/versions`))) as unknown as Json[];
+    expect(teamVersions.map((v) => [v.seq, v.labels])).toEqual([
+      [2, ["candidate"]],
+      [1, ["stable"]],
+    ]);
+    expect(teamVersions[0]?.findings).toEqual({ block: 0, warn: 0 });
+
+    const tree = await ok(page(s.ana, `/${kit.skillId}/versions/1/files`));
+    expect(tree.source).toEqual({ kind: "version", seq: 1 });
+    expect((tree.files as Json[]).map((f) => f.path)).toEqual([
+      "SKILL.md",
+      "assets/logo.bin",
+      "references/big.md",
+      "scripts/run.py",
+      "notes.md",
+    ]);
+    for (const f of tree.files as Json[]) expect(f.change).toBe("none");
+    expect((tree.files as Json[])[1]).toMatchObject({ kind: "binary", bytes: LOGO.byteLength });
+
+    const big = await ok(page(s.ana, `/${kit.skillId}/versions/1/files/references/big.md`));
+    expect(big).toMatchObject({
+      path: "references/big.md",
+      kind: "text",
+      bytes: BIG.length,
+      offset: 0,
+      readOnly: true,
+    });
+    expect(big.text).toBe(BIG);
+    expect(big.nextOffset).toBeUndefined();
+    expect(big.downloadUrl).toBeUndefined();
+
+    const logo = await ok(page(s.ana, `/${kit.skillId}/versions/1/files/assets/logo.bin`));
+    expect(logo).toMatchObject({
+      path: "assets/logo.bin",
+      kind: "binary",
+      bytes: LOGO.byteLength,
+      readOnly: true,
+    });
+    expect(logo.text).toBeUndefined();
+    expect(logo.downloadUrl).not.toContain("logo");
+    const download = await fetch(logo.downloadUrl as string);
+    expect(download.status).toBe(200);
+    expect(download.headers.get("content-disposition")).toMatch(/^attachment;/);
+    expect(Buffer.from(await download.arrayBuffer()).equals(Buffer.from(LOGO))).toBe(true);
+
+    await fails(
+      page(s.ana, `/${kit.skillId}/versions/1/files/references/missing.md`),
+      404,
+      "skill_not_found",
+    );
+    await fails(page(s.ana, `/${kit.skillId}/versions/1/files/..%2Fx`), 404, "skill_not_found");
+    await fails(page(s.ana, `/${kit.skillId}/versions/7/files`), 404, "skill_not_found");
+    await fails(page(s.ana, `/${kit.skillId}/versions/zero/files`), 404, "skill_not_found");
+    await fails(page(s.mia, `/${kit.skillId}/versions/1/files/references/big.md`), 404, "skill_not_found");
+    await fails(page(s.sam, `/${kit.skillId}/versions/1/files`), 404, "skill_not_found");
+
+    // The working copy: none yet, so it is the stable tree; a reader who does not maintain the skill has none.
+    const working = await ok(page(s.ana, `/${kit.skillId}/versions/working/files`));
+    expect(working.source).toEqual({ kind: "working", baseSeq: 2 });
+    expect((working.files as Json[]).map((f) => [f.path, f.change])).toEqual([
+      ["SKILL.md", "none"],
+      ["references/big.md", "none"],
+      ["references/new.md", "none"],
+      ["scripts/run.py", "none"],
+    ]);
+    await fails(page(s.mia, `/${canary.team.skillId}/versions/working/files`), 404, "skill_not_found");
+
+    // Ana's own working copy overlays its base: changed, new and deleted files, readable and editable.
+    const copy = await s.su.query(
+      `insert into app.skill_working_copies (organization_id, skill_id, owner_user_id, base_version_id)
+       values ($1, $2, $3, $4) returning id`,
+      [s.orgA, kit.skillId, s.anaId, kitV2],
+    );
+    const wc = copy.rows[0].id as string;
+    const draft = "A draft reference.\n";
+    const sha = (t: string) => createHash("sha256").update(t).digest("hex");
+    await s.su.query(
+      `insert into app.skill_working_files
+         (organization_id, working_copy_id, owner_user_id, path, change, kind, text, bytes, sha256)
+       values ($1, $2, $3, 'SKILL.md', 'modified', 'text', $4, $5, $6),
+              ($1, $2, $3, 'references/draft.md', 'added', 'text', $7, $8, $9)`,
+      [
+        s.orgA,
+        wc,
+        s.anaId,
+        kitMd("Body three."),
+        kitMd("Body three.").length,
+        sha(kitMd("Body three.")),
+        draft,
+        draft.length,
+        sha(draft),
+      ],
+    );
+    await s.su.query(
+      `insert into app.skill_working_files (organization_id, working_copy_id, owner_user_id, path, change)
+       values ($1, $2, $3, 'references/big.md', 'deleted')`,
+      [s.orgA, wc, s.anaId],
+    );
+    const overlaid = await ok(page(s.ana, `/${kit.skillId}/versions/working/files`));
+    expect((overlaid.files as Json[]).map((f) => [f.path, f.change])).toEqual([
+      ["SKILL.md", "changed"],
+      ["references/big.md", "deleted"],
+      ["references/draft.md", "new"],
+      ["references/new.md", "none"],
+      ["scripts/run.py", "none"],
+    ]);
+    const drafted = await ok(page(s.ana, `/${kit.skillId}/versions/working/files/references/draft.md`));
+    expect(drafted).toMatchObject({ text: draft, readOnly: false });
+    await fails(
+      page(s.ana, `/${kit.skillId}/versions/working/files/references/big.md`),
+      404,
+      "skill_not_found",
+    );
+    const detail = await ok(page(s.ana, `/${kit.skillId}`));
+    expect(detail.workingCopy).toEqual({ baseSeq: 2, changedFiles: 3 });
+  });
+
+  it("diff of two text versions", async () => {
+    const diff = await ok(page(s.ana, `/${kit.skillId}/diff?from=1&to=2`));
+    expect(diff.from).toEqual({ seq: 1, version: "1.0.0" });
+    expect(diff.to).toEqual({ seq: 2, version: "1.1.0" });
+    expect((diff.files as Json[]).map((f) => [f.path, f.status, f.kind])).toEqual([
+      ["SKILL.md", "modified", "text"],
+      ["assets/logo.bin", "removed", "binary"],
+      ["notes.md", "removed", "text"],
+      ["references/new.md", "added", "text"],
+    ]);
+    const [md, logo, notes, added] = diff.files as Json[];
+    expect(md?.before).toContain("Body one.");
+    expect(md?.after).toContain("Body two.");
+    expect(logo).toEqual({
+      path: "assets/logo.bin",
+      status: "removed",
+      kind: "binary",
+      bytesBefore: LOGO.byteLength,
+    });
+    expect(notes?.before).toBe("Root notes.\n");
+    expect(notes?.after).toBeUndefined();
+    expect(added?.after).toBe("A new reference.\n");
+    expect([diff.added, diff.modified, diff.removed]).toEqual([1, 1, 2]);
+
+    const same = await ok(page(s.ana, `/${kit.skillId}/diff?from=2&to=2`));
+    expect(same.files).toEqual([]);
+    expect([same.added, same.modified, same.removed]).toEqual([0, 0, 0]);
+    await fails(page(s.ana, `/${kit.skillId}/diff?from=1&to=9`), 404, "skill_not_found");
+    await fails(page(s.mia, `/${kit.skillId}/diff?from=1&to=2`), 404, "skill_not_found");
+  });
+
+  it("GET /skills/builtin/about-ocw answers read-only facts; builtin/onboarding is 404", async () => {
+    const about = await ok(page(s.ana, "/builtin/about-ocw"));
+    expect(about.name).toBe("about-ocw");
+    expect(about.title).toBe("About OCW");
+    expect(about.description.length).toBeGreaterThan(0);
+    expect(about.files).toEqual(["SKILL.md", "where-to-find.md"]);
+    expect(about.body).not.toMatch(/^---/);
+    expect(Object.keys(about).sort()).toEqual(["body", "description", "files", "name", "title"]);
+
+    const refusals = [
+      await fails(page(s.ana, "/builtin/onboarding"), 404, "skill_not_found"),
+      await fails(page(s.ana, "/builtin/nope"), 404, "skill_not_found"),
+      await fails(page(s.ana, `/${randomUUID()}`), 404, "skill_not_found"),
+    ].map((b) => JSON.stringify(b));
+    expect(new Set(refusals).size).toBe(1);
   });
 });
