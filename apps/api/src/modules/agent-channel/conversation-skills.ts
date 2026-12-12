@@ -11,8 +11,9 @@ import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { HttpError, notFound } from "../../lib/errors";
+import { aiChatSkillsFor, aiChatSkillsOn, chatSkillAudience } from "../ai-chat";
 import { BOT_TURN_KINDS, createConversationAccess } from "../chat";
-import type { PermissionService } from "../organization";
+import { orgResource, type PermissionService } from "../organization";
 import {
   effectiveSkillsForAgent,
   effectiveSkillsForUser,
@@ -33,6 +34,9 @@ import { conversationAudience } from "./memory-files";
  *   `/compact` decision: 404 when hidden, 403 `compact_not_allowed` otherwise); then the bot's effective skills (a
  *   personal agent's are its owner's, a team bot's its own; same-name losers and reserved names dropped) that every
  *   reader may read (`skillsForAudience` over `conversationAudience`), plus the listed system skills (`builtin`).
+ * - An AI chat with its Skills switch on, for a viewer whose `skill.use` holds: the skills that chat applies to the
+ *   viewer's own turns (`aiChatSkillsFor`: private = theirs, shared = company skills and those required for every
+ *   reader, ADR-0019). Skills off or `skill.use` denied: none.
  * - Any other conversation the viewer reads (a channel, a group, a person's DM): none (no skill menu there).
  *
  * Each skill carries its scope word, whether a rule requires it and when the viewer last used it; ordered required,
@@ -52,12 +56,12 @@ const SCOPE_WORD: Readonly<Record<string, SkillOptionScope>> = {
   project: "project",
 };
 
-/** One skill the menu may offer, before its scope, version and last use are looked up. */
+/** One skill the menu may offer, before its scope, version and last use are looked up (title: the skill's, when absent). */
 interface MenuSkill {
   skillId: string;
   versionId: string;
   name: string;
-  title: string;
+  title?: string;
   description: string;
   required: boolean;
 }
@@ -68,12 +72,15 @@ const listingText = (text: string): string => text.slice(0, STORE_SKILL_LIMITS.l
 async function storeOptions(tx: Tx, viewerId: string, items: readonly MenuSkill[]): Promise<SkillOption[]> {
   if (items.length === 0) return [];
   const res = await tx.execute(sql`
-    select v.id as version_id, v.semver, s.scope
+    select v.id as version_id, v.semver, s.scope, s.title
       from app.skill_versions v
       join app.skills s on s.id = v.skill_id
      where v.id = any(${`{${items.map((i) => i.versionId).join(",")}}`}::uuid[])`);
   const facts = new Map(
-    (res.rows as { version_id: string; semver: string; scope: string }[]).map((r) => [r.version_id, r]),
+    (res.rows as { version_id: string; semver: string; scope: string; title: string }[]).map((r) => [
+      r.version_id,
+      r,
+    ]),
   );
   const lastUsed = await skillsLastUsedBy(tx, { userId: viewerId, skillIds: items.map((i) => i.skillId) });
   const out: SkillOption[] = [];
@@ -85,7 +92,7 @@ async function storeOptions(tx: Tx, viewerId: string, items: readonly MenuSkill[
     const used = lastUsed.get(item.skillId);
     out.push({
       name: item.name,
-      title: item.title,
+      title: item.title ?? fact.title,
       description: listingText(item.description),
       version: fact.semver.slice(0, 32),
       required: item.required,
@@ -155,6 +162,37 @@ async function botMenu(
   return menuOrder([...store, ...builtin]);
 }
 
+/** The AI chat's menu (see the file comment): what that chat applies to the viewer's own turns. */
+async function aiChatMenu(
+  tx: Tx,
+  perms: PermissionService,
+  viewerId: string,
+  conversationId: string,
+): Promise<SkillOption[]> {
+  if (!(await aiChatSkillsOn(tx, conversationId))) return [];
+  const viewer = { kind: "user" as const, userId: viewerId };
+  if (!(await perms.decide(tx, viewer, "skill.use", orgResource())).allowed) return [];
+  const { rows } = await aiChatSkillsFor(tx, {
+    requesterUserId: viewerId,
+    conversationId,
+    ...(await chatSkillAudience(tx, conversationId)),
+    limit: OPTIONS_MAX,
+  });
+  return menuOrder(
+    await storeOptions(
+      tx,
+      viewerId,
+      rows.map((r) => ({
+        skillId: r.skillId,
+        versionId: r.versionId,
+        name: r.name,
+        description: r.description,
+        required: r.required,
+      })),
+    ),
+  );
+}
+
 /** The menu for `conversationId` as `req`'s viewer sees it. */
 async function conversationSkills(
   tx: Tx,
@@ -177,6 +215,7 @@ async function conversationSkills(
       throw notFound(NOT_FOUND, "conversation_not_found");
     throw err;
   }
+  if (conv.kind === "ai_chat") return { skills: await aiChatMenu(tx, perms, userId, conv.id) };
   if (!(await botConversationOf(tx, conv.id))) return { skills: [] };
   // Decided like a prompt (the `/compact` decision): only someone who may prompt the bot here gets its skills.
   const bot = await promptableBotOf(tx, core, perms, req, conv.id);

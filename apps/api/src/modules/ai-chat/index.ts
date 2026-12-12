@@ -47,8 +47,19 @@ export { runOneShot } from "./one-shot";
 export { loadPreferences, registerPreferenceRoutes } from "./prefs";
 export { type AfterFinalize, createRunLoop, type RunLoop } from "./run-loop";
 export { registerShareRoutes, snapshotOf } from "./shares";
-/** Phase 07.27-30 (D-25, D-31): the one `/name` parser, shared with the Agent Channel's bot deliveries. */
-export { parseSkillInvocation } from "./skills";
+/**
+ * Phase 07.27-30 (D-25, D-31): the one `/name` parser and the invoked-text cutter, shared with the Agent Channel's bot
+ * deliveries; the skills an AI chat applies and its `/name` decision, for the conversation skills route.
+ */
+export {
+  type AiInvocation,
+  aiChatSkillsFor,
+  aiChatSkillsOn,
+  chatSkillAudience,
+  fitInvokedSkillText,
+  parseSkillInvocation,
+  resolveAiInvocation,
+} from "./skills";
 export { createGenerationSweeper, type GenerationSweeper } from "./sweeper";
 export { createTitler, heuristicTitle, pickTitleModel, summaryModelFor, type Titler } from "./titles";
 export { toolStates, webAllowed } from "./tools-state";

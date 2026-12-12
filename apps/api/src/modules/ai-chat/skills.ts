@@ -9,27 +9,30 @@ import {
   SkillPath,
   STORE_SKILL_LIMITS,
   StoreSkillName,
+  TURN_INVOKED_SKILL_BYTES,
 } from "@ocw/contracts";
-import type { TenantDb, Tx } from "@ocw/db";
+import { aiChats, type TenantDb, type Tx } from "@ocw/db";
 import { tool } from "ai";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { ObjectStorage } from "../artifact";
 import {
   effectiveSkillsForUser,
   listSkillVersionFiles,
   readSkillVersionFile,
+  readSkillVersionText,
   recordSkillUse,
   skillsForAudience,
   skillsLastUsedBy,
+  skillVersionTrust,
 } from "../skills";
-import { isShared } from "./dto";
+import { chatTools, isShared } from "./dto";
 import { audienceOf } from "./members";
 
 /**
  * Phase 07.27-15 (D-21, D-25, D-31, D-33, D-37, D-54, D-56, D-61; ADR-0019): skills in AI chats. With the chat's Skills
  * switch on, a turn carries one labelled `available_skills` block in its instructions (built by `buildModelMessages`)
- * and one server-side function tool, `read_skill`, built here with `tool()` from `ai` (never an `@ai-sdk/*` import,
+ * and one server-side function tool, `read_skill`, built here with `tool()` from `ai` (never a provider package import,
  * never a second `streamText`). Scripts never run in AI chats: the block says so.
  *
  * Who may see what (the audience rule, D-21, read stricter for AI chats as D-25 says):
@@ -83,6 +86,16 @@ export async function chatSkillAudience(tx: Tx, conversationId: string): Promise
   return { shared: true, readerUserIds: audience.userIds, unbounded: audience.unbounded };
 }
 
+/** 07.27-30 (D-31): whether the AI chat `conversationId` has its Skills switch on (false for anything else). */
+export async function aiChatSkillsOn(tx: Tx, conversationId: string): Promise<boolean> {
+  const [chat] = await tx
+    .select({ tools: aiChats.tools })
+    .from(aiChats)
+    .where(eq(aiChats.conversationId, conversationId))
+    .limit(1);
+  return chat ? chatTools(chat.tools).skills === true : false;
+}
+
 /**
  * Runs `fn` with `app.user_id` set to `userId` (transaction-local), then restores the previous value: the requester's own
  * view of the skills (the restrictive personal-owner policies), the same lens `memory/access.ts withPersonalOwner` uses.
@@ -102,11 +115,12 @@ async function asRequester<T>(tx: Tx, userId: string, fn: () => Promise<T>): Pro
 
 /**
  * The skills a turn of this chat lists for `requesterUserId` (D-21, D-25, D-31): required first, then the ones the
- * requester used most recently, then by name; the first `STORE_SKILL_LIMITS.listed` are `rows`, `more` counts the rest.
+ * requester used most recently, then by name; the first `limit` (default `STORE_SKILL_LIMITS.listed`, the turn's block)
+ * are `rows`, `more` counts the rest. The `/` menu and `/name` (07.27-30) ask for more than a turn lists.
  */
 export async function aiChatSkillsFor(
   tx: Tx,
-  input: { requesterUserId: string; conversationId: string } & ChatSkillAudience,
+  input: { requesterUserId: string; conversationId: string; limit?: number } & ChatSkillAudience,
 ): Promise<{ rows: AiChatSkillRow[]; more: number }> {
   return asRequester(tx, input.requesterUserId, async () => {
     const effective = (await effectiveSkillsForUser(tx, { userId: input.requesterUserId })).filter(
@@ -138,7 +152,7 @@ export async function aiChatSkillsFor(
         (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) ||
         (a.skillId < b.skillId ? -1 : 1),
     );
-    const rows = ordered.slice(0, STORE_SKILL_LIMITS.listed).map(
+    const rows = ordered.slice(0, input.limit ?? STORE_SKILL_LIMITS.listed).map(
       (s): AiChatSkillRow => ({
         skillId: s.skillId,
         versionId: s.versionId,
@@ -182,6 +196,99 @@ export function parseSkillInvocation(body: string): { name: string; rest: string
   const name = SkillName.safeParse(word);
   if (!name.success) return null;
   return { name: name.data, rest: text.slice(slash[0].length).trim() };
+}
+
+/**
+ * `text` within `TURN_INVOKED_SKILL_BYTES` UTF-8 bytes (07.27-30, D-31): unchanged when it fits, else cut on a character
+ * boundary with `cutLine` as its last line (the whole result still fits). Bots and AI chats name their own read tool.
+ */
+export function fitInvokedSkillText(text: string, cutLine: string): string {
+  const buf = Buffer.from(text, "utf8");
+  if (buf.length <= TURN_INVOKED_SKILL_BYTES) return text;
+  const tail = `\n\n${cutLine}`;
+  let end = TURN_INVOKED_SKILL_BYTES - Buffer.byteLength(tail, "utf8");
+  // Never split a character: step back over UTF-8 continuation bytes.
+  while (end > 0 && ((buf[end] as number) & 0xc0) === 0x80) end--;
+  return `${buf.subarray(0, end).toString("utf8")}${tail}`;
+}
+
+/** The last line of an invoked `SKILL.md` cut in an AI chat: the rest stays behind `read_skill`. */
+export const AI_INVOKED_SKILL_CUT_LINE = "Read the rest with read_skill.";
+
+/** How a person's `/name` in an AI chat went (07.27-30): the delivered text when used. */
+export type AiInvocation =
+  | {
+      state: "used";
+      skillId: string;
+      versionId: string;
+      name: string;
+      /** The version's manifest hash (its identity, D-51). */
+      version: string;
+      /** The delivered `SKILL.md` (frontmatter rewritten, D-54), at most `TURN_INVOKED_SKILL_BYTES`. */
+      text: string;
+    }
+  | { state: "refused" | "unknown"; name: string };
+
+/**
+ * Phase 07.27-30 (D-25, D-31): the person's `/name` in an AI chat whose Skills are on, decided exactly as the turn lists
+ * skills (`aiChatSkillsFor`, every applicable skill, not only the listed 30): `used` when the chat applies it (its
+ * delivered `SKILL.md` for the turn's `invoked_skill` block, and one `skill_uses` row, surface `ai_chat`, when `record`);
+ * `refused` when it is one of the requester's own effective skills the chat does not apply (a shared chat never applies
+ * a personal skill, ADR-0019); `unknown` otherwise. Null when `body` is not an invocation (`parseSkillInvocation`). Read
+ * under the requester's own lens, in the caller's transaction.
+ */
+export async function resolveAiInvocation(
+  tx: Tx,
+  input: {
+    requesterUserId: string;
+    conversationId: string;
+    body: string;
+    /** Record the use (false when this message's invocation was already recorded: a retried answer). */
+    record?: boolean;
+  } & ChatSkillAudience,
+): Promise<AiInvocation | null> {
+  const parsed = parseSkillInvocation(input.body);
+  if (!parsed) return null;
+  const name = parsed.name;
+  return asRequester(tx, input.requesterUserId, async () => {
+    const { rows } = await aiChatSkillsFor(tx, {
+      requesterUserId: input.requesterUserId,
+      conversationId: input.conversationId,
+      shared: input.shared,
+      readerUserIds: input.readerUserIds,
+      unbounded: input.unbounded,
+      limit: Number.MAX_SAFE_INTEGER,
+    });
+    const row = rows.find((r) => r.name === name);
+    if (!row) {
+      const effective = await effectiveSkillsForUser(tx, { userId: input.requesterUserId });
+      const known = effective.some((e) => e.name === name && e.hiddenBy === null);
+      return { state: known ? ("refused" as const) : ("unknown" as const), name };
+    }
+    const stored = await readSkillVersionText(tx, { versionId: row.versionId, path: "SKILL.md" });
+    const trust = await skillVersionTrust(tx, { versionId: row.versionId, userId: input.requesterUserId });
+    if (stored === null || !trust) return { state: "unknown" as const, name };
+    if (input.record !== false) {
+      // D-31: the invocation counts as one read (ids, the surface and the time only, D-35).
+      await recordSkillUse(tx, {
+        skillId: row.skillId,
+        versionId: row.versionId,
+        surface: "ai_chat",
+        userId: input.requesterUserId,
+        agentId: null,
+        conversationId: input.conversationId,
+        workSessionId: null,
+      });
+    }
+    return {
+      state: "used" as const,
+      skillId: row.skillId,
+      versionId: row.versionId,
+      name,
+      version: trust.manifestSha256,
+      text: fitInvokedSkillText(rewriteDeliveredSkillMd(stored), AI_INVOKED_SKILL_CUT_LINE),
+    };
+  });
 }
 
 /** One line of skill text: control characters and line breaks become one space, at most `max` characters. */

@@ -1,11 +1,11 @@
 import {
   parseSkillFrontmatter,
   rewriteDeliveredSkillMd,
-  TURN_INVOKED_SKILL_BYTES,
   type TurnToolFlags,
   tokenizeAllowedTools,
 } from "@ocw/contracts";
 import type { Tx } from "@ocw/db";
+import { fitInvokedSkillText } from "../ai-chat";
 import {
   effectiveSkillsForAgent,
   effectiveSkillsForUser,
@@ -54,19 +54,8 @@ function ocwTokensOf(skillMd: string): string[] | null {
   return tokens.length > 0 ? [...new Set(tokens)] : null;
 }
 
-/**
- * `text` within `TURN_INVOKED_SKILL_BYTES` UTF-8 bytes: unchanged when it fits, else cut on a character boundary with
- * `INVOKED_SKILL_CUT_LINE` as its last line (the whole result still fits).
- */
-export function fitInvokedSkillText(text: string): string {
-  const buf = Buffer.from(text, "utf8");
-  if (buf.length <= TURN_INVOKED_SKILL_BYTES) return text;
-  const tail = `\n\n${INVOKED_SKILL_CUT_LINE}`;
-  let end = TURN_INVOKED_SKILL_BYTES - Buffer.byteLength(tail, "utf8");
-  // Never split a character: step back over UTF-8 continuation bytes.
-  while (end > 0 && ((buf[end] as number) & 0xc0) === 0x80) end--;
-  return `${buf.subarray(0, end).toString("utf8")}${tail}`;
-}
+/** `text` within `TURN_INVOKED_SKILL_BYTES` UTF-8 bytes, cut (when it must be) with `INVOKED_SKILL_CUT_LINE` last. */
+const fitText = (text: string): string => fitInvokedSkillText(text, INVOKED_SKILL_CUT_LINE);
 
 /**
  * Resolves the invoked `name` for one delivered bot (see the file comment). `personalOwnerId` is the owner of a
@@ -92,7 +81,7 @@ export async function resolveInvocation(
       versionId: null,
       name: p.name,
       version: shipped.version,
-      text: fitInvokedSkillText(rewriteDeliveredSkillMd(shipped.text)),
+      text: fitText(rewriteDeliveredSkillMd(shipped.text)),
       allowedOcwTools: ocwTokensOf(shipped.text),
       untrusted: false,
     };
@@ -113,7 +102,7 @@ export async function resolveInvocation(
       versionId: hit.versionId,
       name: p.name,
       version: hit.manifestSha256,
-      text: fitInvokedSkillText(rewriteDeliveredSkillMd(stored)),
+      text: fitText(rewriteDeliveredSkillMd(stored)),
       allowedOcwTools: ocwTokensOf(stored),
       untrusted: hit.untrusted,
     };

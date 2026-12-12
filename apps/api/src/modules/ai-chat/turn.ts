@@ -1,4 +1,10 @@
-import { AI_MAX_STEPS, type AiChatPolicy, type AiGenerationStatus, type ModelCaps } from "@ocw/contracts";
+import {
+  AI_MAX_STEPS,
+  type AiChatPolicy,
+  type AiGenerationStatus,
+  MessageInvokedSkill,
+  type ModelCaps,
+} from "@ocw/contracts";
 import {
   agents,
   aiChatGrants,
@@ -31,6 +37,7 @@ import {
   aiChatSkillsFor,
   buildReadSkillTool,
   chatSkillAudience,
+  resolveAiInvocation,
   skillsBlockLines,
 } from "./skills";
 import { webUnavailableReason } from "./tools-state";
@@ -55,6 +62,11 @@ import { searxngWebSearchTool } from "./web-tools";
  * become one labelled `available_skills` block and the `read_skill` tool joins the turn's tools, on every backend
  * (07.27-SPIKES: a function tool round-trips on the ChatGPT plan). Skills off (or nothing applies) leaves the 07.26
  * prompt and tools exactly as they were.
+ *
+ * `/name` (07.27-30, D-25, D-31): with the skills on as above, the requester's last message of the turn that is a
+ * `/name` invocation is decided by `resolveAiInvocation` (the same applicable set): used = one labelled `invoked_skill`
+ * block after the skills block (the tools do not change: AI chats have no `ocw_*` tool); the outcome travels back as
+ * `invokedSkill` for the run loop to store once on that message.
  */
 export interface Turn {
   instructions: string;
@@ -63,6 +75,8 @@ export interface Turn {
   /** Set together with `tools`: at most `AI_MAX_STEPS` model steps per answer. */
   stopWhen: StopCondition<ToolSet> | undefined;
   truncated: boolean;
+  /** 07.27-30: how the requester's `/name` went, for their message (`messages.invoked_skill`); absent otherwise. */
+  invokedSkill?: { messageId: string; value: MessageInvokedSkill };
 }
 
 /** Where the turn reads attachment bytes and what the model can read (05-12). */
@@ -90,39 +104,79 @@ export interface TurnTools {
   storage: ObjectStorage | null;
 }
 
+/** The requester's message a `/name` may be in (07.27-30): its id and body, and whether its outcome is stored yet. */
+type AskRow = { id: string; body: string; stored: boolean };
+
 /**
- * The skills of this turn (07.27-15): null when the chat's Skills switch is off, there is no model run (an estimate),
- * the requester may not use skills, or nothing applies; else the block body and the `read_skill` tool, decided for the
- * requester only (the asker pays and reads with their own rights, ADR-0019).
+ * The skills of this turn (07.27-15): `listing` is null when the chat's Skills switch is off, there is no model run (an
+ * estimate), the requester may not use skills, or nothing applies; else the block body and the `read_skill` tool,
+ * decided for the requester only (the asker pays and reads with their own rights, ADR-0019). `invocation` (07.27-30) is
+ * the requester's `/name` in `ask` under the same conditions (null when `ask` is not one).
  */
 async function skillsOfTurn(
   tx: Tx,
   generation: GenerationRow,
   on: boolean,
   t: TurnTools | undefined,
-): Promise<{ lines: string; tool: ToolSet } | null> {
-  if (!on || !t) return null;
+  ask: AskRow | null,
+): Promise<{
+  listing: { lines: string; tool: ToolSet } | null;
+  invocation: Turn["invokedSkill"] | null;
+  invoked: BuildInput["invoked"] | null;
+}> {
+  const none = { listing: null, invocation: null, invoked: null };
+  if (!on || !t) return none;
   const requester = { kind: "user" as const, userId: generation.requesterUserId };
-  if (!(await t.perms.decide(tx, requester, "skill.use", orgResource())).allowed) return null;
+  if (!(await t.perms.decide(tx, requester, "skill.use", orgResource())).allowed) return none;
+  const audience = await chatSkillAudience(tx, generation.conversationId);
   const { rows, more } = await aiChatSkillsFor(tx, {
     requesterUserId: generation.requesterUserId,
     conversationId: generation.conversationId,
-    ...(await chatSkillAudience(tx, generation.conversationId)),
+    ...audience,
   });
-  if (rows.length === 0) return null;
-  const listed = new Map<string, AiChatSkillRow>(rows.map((r) => [r.name, r]));
-  return {
-    lines: skillsBlockLines(rows, more, { readable: true }),
-    tool: {
-      read_skill: buildReadSkillTool({
-        db: t.db,
-        storage: t.storage,
-        organizationId: generation.organizationId,
+  // A retried answer re-reads the skill for its prompt but never counts a second use (D-31: one invocation, one read).
+  const resolved = ask
+    ? await resolveAiInvocation(tx, {
         requesterUserId: generation.requesterUserId,
         conversationId: generation.conversationId,
-        listed,
-      }),
+        body: ask.body,
+        record: !ask.stored,
+        ...audience,
+      })
+    : null;
+  const invocation =
+    ask && resolved
+      ? {
+          messageId: ask.id,
+          value: MessageInvokedSkill.parse(
+            resolved.state === "used"
+              ? { skillId: resolved.skillId, name: resolved.name, version: resolved.version, state: "used" }
+              : { skillId: null, name: resolved.name, state: resolved.state },
+          ),
+        }
+      : null;
+  const invoked =
+    resolved?.state === "used"
+      ? { name: resolved.name, version: resolved.version, text: resolved.text }
+      : null;
+  if (rows.length === 0) return { listing: null, invocation, invoked };
+  const listed = new Map<string, AiChatSkillRow>(rows.map((r) => [r.name, r]));
+  return {
+    listing: {
+      lines: skillsBlockLines(rows, more, { readable: true }),
+      tool: {
+        read_skill: buildReadSkillTool({
+          db: t.db,
+          storage: t.storage,
+          organizationId: generation.organizationId,
+          requesterUserId: generation.requesterUserId,
+          conversationId: generation.conversationId,
+          listed,
+        }),
+      },
     },
+    invocation,
+    invoked,
   };
 }
 
@@ -305,6 +359,7 @@ export async function loadTurn(
       body: messages.body,
       status: messages.status,
       deletedAt: messages.deletedAt,
+      invokedSkill: messages.invokedSkill,
     })
     .from(messages)
     .where(
@@ -391,7 +446,18 @@ export async function loadTurn(
     ctx.policy,
     ctx.tools,
   );
-  const skills = await skillsOfTurn(tx, generation, chatTools(chat.tools).skills === true, ctx.tools);
+  // 07.27-30: the requester's last live message of this turn, where a `/name` may be.
+  const asked = rows
+    .filter(
+      (r) => r.authorKind === "user" && r.authorId === generation.requesterUserId && r.deletedAt === null,
+    )
+    .at(-1);
+  const ask = asked ? { id: asked.id, body: asked.body, stored: asked.invokedSkill !== null } : null;
+  const {
+    listing: skills,
+    invocation,
+    invoked,
+  } = await skillsOfTurn(tx, generation, chatTools(chat.tools).skills === true, ctx.tools, ask);
   // Without skills the web tools travel exactly as in 07.26; with both, one tool set.
   const tools = skills ? { ...(web ?? {}), ...skills.tool } : web;
   const files = ctx.files ?? ESTIMATE_FILES;
@@ -416,6 +482,8 @@ export async function loadTurn(
     maxContextTokens: ctx.policy.maxContextTokens,
     // Only when this turn carries skills (07.27-15): its absence keeps the 07.26 prompt byte for byte.
     ...(skills ? { skills: { lines: skills.lines } } : {}),
+    // Only when the requester invoked a skill the chat applies (07.27-30): absent keeps the prompt byte for byte.
+    ...(invoked ? { invoked } : {}),
     // Only for a multiplayer chat (P-05): its absence keeps a solo prompt byte-identical to Phase 5. D-06: Web on for
     // the chat but not for this requester → no tools and a withheld line the model can explain.
     ...(participants
@@ -426,7 +494,8 @@ export async function loadTurn(
         }
       : {}),
   });
+  const outcome = invocation ? { invokedSkill: invocation } : {};
   return tools
-    ? { ...built, tools, stopWhen: stepCountIs(AI_MAX_STEPS) }
-    : { ...built, tools: undefined, stopWhen: undefined };
+    ? { ...built, tools, stopWhen: stepCountIs(AI_MAX_STEPS), ...outcome }
+    : { ...built, tools: undefined, stopWhen: undefined, ...outcome };
 }
