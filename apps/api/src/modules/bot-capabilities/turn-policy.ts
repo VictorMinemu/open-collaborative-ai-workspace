@@ -2,8 +2,10 @@ import {
   A2A_MAX_DEPTH,
   A2A_MAX_TARGETS,
   ASK_FLAGS,
+  ASK_NOTICE_REMINDER_TOOL_NAMES,
   ATTACHMENT_READ_FLAGS,
   ATTACHMENT_READ_LIMITS,
+  BOOTSTRAP_TOOL_NAMES,
   type BotCapabilities,
   type BotCapabilityView,
   BROWSER_TOOL_NAMES,
@@ -39,11 +41,13 @@ import {
   type TaskToolName,
   TURN_CATALOG_TOOLS_MAX,
   TURN_CONNECTOR_TOOLS_MAX,
+  TURN_PLATFORM_RESERVE,
   TURN_SKILLS_LISTED_MAX,
   TURN_TOOLS_MAX,
   type TurnAttachment,
   type TurnContext,
   type TurnImportReview,
+  TurnInvokedSkill,
   type TurnMemoryFile,
   type TurnNow,
   type TurnOnboardingBlock,
@@ -186,6 +190,40 @@ const isPlatformTool = (name: string): boolean => PLATFORM_TOOLS.has(name) || na
 /** How many of a turn's tools take a provider slot (`MAX_TURN_TOOLS`): every one but its logical connector tools. */
 const slotsOf = (t: { tools: readonly string[]; connectorTools: ReadonlySet<string> }): number =>
   openClawToolCount(t.tools, t.connectorTools);
+
+/**
+ * Phase 07.27-30 (D-31, D-55): the turn-scoped platform tools the policy places in their reserved slots, exactly the set
+ * `TURN_PLATFORM_RESERVE` counts (sandbox, browser, Work Zone sessions, tasks, `ocw_attachment_read`,
+ * `ocw_consult_agent`, `ocw_conversation_open`, the question, notice and reminder tools, `ocw_file_send` and the
+ * bootstrap tools). An invoked skill's `allowed-tools` never narrows them away.
+ */
+export const PLATFORM_RESERVE_TOOLS: ReadonlySet<string> = new Set<string>([
+  ...SANDBOX_TOOL_NAMES,
+  ...BROWSER_TOOL_NAMES,
+  ...WORK_SESSION_TOOL_NAMES,
+  ...TASK_TOOL_NAMES,
+  BUILTIN_TOOLS.attachmentRead,
+  BUILTIN_TOOLS.consultAgent,
+  BUILTIN_TOOLS.conversationOpen,
+  ...ASK_NOTICE_REMINDER_TOOL_NAMES,
+  BUILTIN_TOOLS.fileSend,
+  ...BOOTSTRAP_TOOL_NAMES,
+]);
+if (PLATFORM_RESERVE_TOOLS.size !== TURN_PLATFORM_RESERVE) {
+  throw new Error("PLATFORM_RESERVE_TOOLS must be the set TURN_PLATFORM_RESERVE counts");
+}
+
+/**
+ * Phase 07.27-30 (D-55): how an invoked skill narrows a turn's tools, provided by the Agent Channel
+ * (`skill-invoke.ts narrowByAllowedTools`; bot-capabilities never imports it): keeps the tools `allowed` names and the
+ * reserve, adds none.
+ */
+export type NarrowByAllowedTools = (
+  tools: readonly string[],
+  flags: Readonly<Record<string, TurnToolFlags>>,
+  allowed: readonly string[] | null,
+  reserved: ReadonlySet<string>,
+) => { tools: string[]; toolFlags: Record<string, TurnToolFlags> };
 
 /** A tool a full turn may give up for a platform tool: an in-cell organization tool, never a platform or proxied one. */
 const evictable = (t: { connectorTools: ReadonlySet<string> }) => (name: string) =>
@@ -1219,6 +1257,20 @@ export async function turnPolicy(
      * `turn.moreInstalled` only when positive and only beside a listing (the turn offers `ocw_skill_read`).
      */
     moreInstalled?: number;
+    /**
+     * Phase 07.27-30 (D-25, D-31, D-33, D-55): the skill the person invoked with `/name`, resolved by the caller
+     * (`skill-invoke.ts resolveInvocation`, `used` only) for this bot and this conversation's readers. Set as
+     * `turn.invokedSkill`; its `allowed-tools` (`ocw_*` tokens only; null = none) narrow the turn's tools once the offer
+     * is final, through `narrowByAllowedTools`, never widening them and never touching the platform reserve; an
+     * `untrusted` text starts the turn tainted exactly like `taintedAtStart`. Absent or null = the turn is exactly what
+     * it was before the phase.
+     */
+    invoked?: {
+      skill: TurnInvokedSkill;
+      allowedOcwTools: readonly string[] | null;
+      untrusted: boolean;
+      narrowByAllowedTools: NarrowByAllowedTools;
+    } | null;
   },
   opts: {
     /** AI chat deliveries only (06-10): the chat's readers, for scoped tools and `turn.withheld`. */
@@ -1233,6 +1285,8 @@ export async function turnPolicy(
   // Phase 07.23 (D-02, T-07.23-05-03): the capability rules decide an agent chat exactly like the DM (pay rule, daily
   // limit, taint, memory, files); only the `agent_turns` row below keeps the real kind (never store "dm" for it).
   const capabilityKind = capabilityKindOf(p.conversationKind);
+  // 07.27-30 (D-33): an invoked skill whose text is not the asker's own starts the turn tainted, like inbound content.
+  const taintedAtStart = p.taintedAtStart === true || p.invoked?.untrusted === true;
   // The kind the capability rules see: a "dm" shared by two or more humans is not a private chat (no memory).
   const scopeKind = await memoryScopeKind(tx, p.conversationId, capabilityKind);
   const board = await isBoardChannel(tx, p.conversationId, capabilityKind);
@@ -1249,7 +1303,7 @@ export async function turnPolicy(
       board,
       sandbox: core.env.OCW_SANDBOX_URL !== null,
       unattended: p.unattended === true,
-      tainted: p.taintedAtStart === true,
+      tainted: taintedAtStart,
       recordUpdate,
     },
     core.env,
@@ -1309,7 +1363,7 @@ export async function turnPolicy(
     !hrLocked &&
     consultTargetsHere.length > 0 &&
     depth < A2A_MAX_DEPTH &&
-    p.taintedAtStart !== true &&
+    !taintedAtStart &&
     slotsOf(computed) < MAX_TURN_TOOLS &&
     (await inChannel(tx, p.conversationId));
   if (consult && !computed.toolFlags[BUILTIN_TOOLS.consultAgent]) {
@@ -1588,6 +1642,19 @@ export async function turnPolicy(
     }
   }
 
+  // Phase 07.27-30 (D-55): an invoked skill's `allowed-tools` narrow the final offer (never the reserve, never wider).
+  const invoked = p.invoked ?? null;
+  if (invoked) {
+    const narrowed = invoked.narrowByAllowedTools(
+      computed.tools,
+      computed.toolFlags,
+      invoked.allowedOcwTools,
+      PLATFORM_RESERVE_TOOLS,
+    );
+    computed.tools = narrowed.tools;
+    computed.toolFlags = narrowed.toolFlags;
+  }
+
   // 07.26 (D-22): the listing rides only with the tool that reads it.
   const skills =
     p.skills && p.skills.length > 0 && computed.toolFlags[BUILTIN_TOOLS.skillRead]
@@ -1606,7 +1673,7 @@ export async function turnPolicy(
         }
       : {}),
     // D-09: the plugin starts its local taint from the server's.
-    ...(p.taintedAtStart === true ? { tainted: true } : {}),
+    ...(taintedAtStart ? { tainted: true } : {}),
     memory,
     now: computed.effective.dateTime.effective ? turnNow(p.clientTimeZone) : null,
     maxToolCalls: MAX_TOOL_CALLS_PER_TURN,
@@ -1633,6 +1700,7 @@ export async function turnPolicy(
     ...(p.importReview && !hrLocked ? { importReview: p.importReview } : {}),
     ...(skills ? { skills } : {}),
     ...(skills && p.moreInstalled && p.moreInstalled > 0 ? { moreInstalled: p.moreInstalled } : {}),
+    ...(invoked ? { invokedSkill: TurnInvokedSkill.parse(invoked.skill) } : {}),
   };
   // 07.8-28 (WINDOWS #292, ADR-0029): a member's session loaded earlier by this bot in this conversation keeps its
   // member data for every later turn here (the bot's history may hold what it read signed in).
@@ -1647,7 +1715,7 @@ export async function turnPolicy(
     messageId: p.messageId,
     tools: turn.tools,
     toolFlags: turn.toolFlags,
-    tainted: p.taintedAtStart === true,
+    tainted: taintedAtStart,
     // Phase 07.23 (D-07): where the turn came from; a person's turn is `mention` (or `reply_mode`) with no ref.
     originKind: p.origin?.kind ?? "mention",
     originRef: p.origin?.ref ?? null,

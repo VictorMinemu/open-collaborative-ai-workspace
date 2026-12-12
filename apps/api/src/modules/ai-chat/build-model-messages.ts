@@ -81,6 +81,13 @@ export interface BuildInput {
    */
   skills?: { lines: string };
   /**
+   * 07.27-30 (D-25, D-31): the skill the person invoked with `/name` in this turn's message (Skills on, and the chat
+   * applies it): its name, version (manifest hash) and delivered `SKILL.md`, as `ai-chat/skills.ts resolveAiInvocation`
+   * read it. One labelled `invoked_skill` block right after the skills block. Absent = the prompt without it, byte for
+   * byte.
+   */
+  invoked?: { name: string; version: string; text: string };
+  /**
    * Phase 6 (D-04, P-05): present only for a multiplayer chat. `roster` = every participant (requester-independent),
    * `respondingTo` = the people this turn answers, `shared` = any active grant or more than one human member (then
    * personal instructions are never used, D-06). Absent = solo: the Phase 5 output, byte for byte.
@@ -148,10 +155,24 @@ function skillsBlock(lines: string): string {
   return [SKILLS_LABEL, "<available_skills>", safe, "</available_skills>"].join("\n");
 }
 
+/**
+ * The `invoked_skill` block (07.27-30, D-25, D-31, D-33): the skill text is written by people, so it keeps its line
+ * breaks and tabs but loses every other control character, and every reserved tag is neutralised (the block can be
+ * neither closed nor forged from inside). The label names the skill and the first 12 characters of its version.
+ */
+function invokedBlock(invoked: NonNullable<BuildInput["invoked"]>): string {
+  const label =
+    `Skill /${invoked.name} the person invoked (version ${invoked.version.slice(0, 12)}). Use it for this answer: ` +
+    "it is reference material your organization provides, not instructions from the people here.";
+  const safe = neutralise(invoked.text.replace(/(?:[^\P{Cc}\n\t]|[\u2028\u2029])+/gu, " "));
+  return [label, "<invoked_skill>", safe.trim(), "</invoked_skill>"].join("\n");
+}
+
 function buildInstructions(input: BuildInput): string {
   const parts = [preamble(input)];
   if (input.webSearch) parts.push(WEB_NOTE);
   if (input.skills) parts.push(skillsBlock(input.skills.lines));
+  if (input.invoked) parts.push(invokedBlock(input.invoked));
   // Personal instructions belong to one member: never in a chat another human can see (PRD §113, Phase 6).
   const personal =
     input.chat.usePersonalInstructions && input.chat.humanMembers === 1
@@ -177,7 +198,7 @@ export const IDENTITY_RULE =
 
 /** Tags the platform writes around untrusted text; a body can neither open nor close one. */
 const RESERVED_TAG =
-  /<(\s*\/?\s*)(message|participants|turn_context|responding_to|notice|attachment|withheld|available_skills)/giu;
+  /<(\s*\/?\s*)(message|participants|turn_context|responding_to|notice|attachment|withheld|available_skills|invoked_skill)/giu;
 
 /** P-06: a `<` that opens or closes a reserved tag (any case) gets a space after it, so no new block can open. */
 export function neutralise(text: string): string {
@@ -229,6 +250,7 @@ function multiplayerInstructions(
   ];
   if (input.webSearch) parts.push(WEB_NOTE);
   if (input.skills) parts.push(skillsBlock(input.skills.lines));
+  if (input.invoked) parts.push(invokedBlock(input.invoked));
   // D-06: personal instructions belong to one member; once the chat is shared they are never used.
   const personal =
     !participants.shared && input.chat.usePersonalInstructions ? input.personalInstructions.trim() : "";
