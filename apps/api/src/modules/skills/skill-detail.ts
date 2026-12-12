@@ -532,7 +532,7 @@ async function treeSource(
   if (p.seq === "working") {
     if (!(await maintains(tx, perms, p.viewerId, base))) throw notFound();
     const copy = await ownWorkingCopy(tx, p.viewerId, base.id);
-    const baseId = copy?.baseVersionId ?? base.stableVersionId ?? versions[0]?.id;
+    const baseId = copy?.baseVersionId ?? versions[0]?.id;
     const version = versions.find((v) => v.id === baseId);
     if (!version) throw notFound();
     return { source: { kind: "working", baseSeq: version.seq }, versionId: version.id, copy };

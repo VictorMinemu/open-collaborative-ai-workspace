@@ -1,10 +1,36 @@
-import { CreateSkillRequest, CreateSkillResponse } from "@ocw/contracts";
+import {
+  CreateSkillRequest,
+  CreateSkillResponse,
+  LoadDraftRequest,
+  PutWorkingFileRequest,
+  RenameWorkingFileRequest,
+  SaveVersionRequest,
+  SaveVersionResponse,
+  StartWorkingUploadRequest,
+  WorkingCopyView,
+  WorkingUploadView,
+} from "@ocw/contracts";
+import type { Tx } from "@ocw/db";
 import type { FastifyRequest } from "fastify";
-import type { z } from "zod";
+import { z } from "zod";
 import { markDecided } from "../../authz";
 import { type App, authOf, tenant } from "../../core";
+import { HttpError } from "../../lib/errors";
 import { createSkillFromForm, skillInvalid } from "./create";
 import type { SkillsCtx } from "./index";
+import {
+  deleteWorkingFile,
+  discardWorkingCopy,
+  getWorkingCopy,
+  loadDraftIntoWorkingCopy,
+  putWorkingFile,
+  renameWorkingFile,
+  saveWorkingCopy,
+  startWorkingUpload,
+} from "./working";
+
+const IdParams = z.object({ id: z.string().max(100) });
+const FileParams = z.object({ id: z.string().max(100), "*": z.string().max(1024) });
 
 /**
  * A request body parsed against its contract, as the skills routes refuse it: any failure is the one 400
@@ -51,6 +77,122 @@ export function registerSkillWorkingRoutes(app: App, ctx: SkillsCtx): void {
         createSkillFromForm(tx, ctx, { userId: actor.userId, request }),
       );
       return reply.status(201).send({ skillId });
+    },
+  );
+
+  const maintainer = {
+    config: { authz: "user" as const },
+    attachValidation: true,
+    preHandler: [core.identity.requireUser, perms.requirePermission("skill.use")],
+  };
+  /** One act on the actor's own working copy of `:id`, in her own tenant transaction, answered `no-store`. */
+  const onCopy = <T>(
+    req: FastifyRequest<{ Params: { id: string } }>,
+    reply: { header(name: string, value: string): unknown },
+    act: (tx: Tx, who: { userId: string; skillId: string }) => Promise<T>,
+  ): Promise<T> => {
+    reply.header("cache-control", "no-store");
+    const actor = actorOf(req);
+    return core.db.withTenant(actor, (tx) => act(tx, { userId: actor.userId, skillId: req.params.id }));
+  };
+
+  // GET /api/v1/skills/:id/working (R5, D-59): the viewer's own working copy.
+  app.get(
+    "/skills/:id/working",
+    { ...maintainer, schema: { tags, params: IdParams, response: { 200: WorkingCopyView } } },
+    (req, reply) => onCopy(req, reply, (tx, who) => getWorkingCopy(tx, ctx, who)),
+  );
+
+  // DELETE /api/v1/skills/:id/working: Discard every change.
+  app.delete(
+    "/skills/:id/working",
+    { ...maintainer, schema: { tags, params: IdParams, response: { 200: WorkingCopyView } } },
+    (req, reply) => onCopy(req, reply, (tx, who) => discardWorkingCopy(tx, ctx, who)),
+  );
+
+  // PUT /api/v1/skills/:id/working/files/* { text, baseSha }: one text file; the tail is a contracts `SkillPath`.
+  app.put(
+    "/skills/:id/working/files/*",
+    {
+      ...maintainer,
+      schema: { tags, params: FileParams, body: PutWorkingFileRequest, response: { 200: WorkingCopyView } },
+    },
+    (req, reply) => {
+      const request = bodyOf(req, PutWorkingFileRequest);
+      const path = (req.params as { "*": string })["*"];
+      return onCopy(req, reply, (tx, who) => putWorkingFile(tx, ctx, { ...who, path, request }));
+    },
+  );
+
+  // DELETE /api/v1/skills/:id/working/files/*: one file leaves the working tree.
+  app.delete(
+    "/skills/:id/working/files/*",
+    { ...maintainer, schema: { tags, params: FileParams, response: { 200: WorkingCopyView } } },
+    (req, reply) => {
+      const path = (req.params as { "*": string })["*"];
+      return onCopy(req, reply, (tx, who) => deleteWorkingFile(tx, ctx, { ...who, path }));
+    },
+  );
+
+  // POST /api/v1/skills/:id/working/upload { path, bytes, contentType, sha256 }: a presigned PUT for one binary.
+  app.post(
+    "/skills/:id/working/upload",
+    {
+      ...maintainer,
+      schema: {
+        tags,
+        params: IdParams,
+        body: StartWorkingUploadRequest,
+        response: { 200: WorkingUploadView },
+      },
+    },
+    (req, reply) => {
+      const request = bodyOf(req, StartWorkingUploadRequest);
+      return onCopy(req, reply, (tx, who) => startWorkingUpload(tx, ctx, { ...who, request }));
+    },
+  );
+
+  // POST /api/v1/skills/:id/working/rename { from, to }
+  app.post(
+    "/skills/:id/working/rename",
+    {
+      ...maintainer,
+      schema: { tags, params: IdParams, body: RenameWorkingFileRequest, response: { 200: WorkingCopyView } },
+    },
+    (req, reply) => {
+      const request = bodyOf(req, RenameWorkingFileRequest);
+      return onCopy(req, reply, (tx, who) => renameWorkingFile(tx, ctx, { ...who, request }));
+    },
+  );
+
+  // POST /api/v1/skills/:id/working/load-draft { draftId } (D-12): an agent's update draft into the working copy.
+  app.post(
+    "/skills/:id/working/load-draft",
+    {
+      ...maintainer,
+      schema: { tags, params: IdParams, body: LoadDraftRequest, response: { 200: WorkingCopyView } },
+    },
+    (req, reply) => {
+      const { draftId } = bodyOf(req, LoadDraftRequest);
+      return onCopy(req, reply, (tx, who) => loadDraftIntoWorkingCopy(tx, ctx, { ...who, draftId }));
+    },
+  );
+
+  // POST /api/v1/skills/:id/working/save { bump, changelog } (D-04, D-59): Save version. A base that moved keeps the
+  // rebased copy (committed) and answers 409 `skill_base_moved` with the files changed on both sides.
+  app.post(
+    "/skills/:id/working/save",
+    {
+      ...maintainer,
+      schema: { tags, params: IdParams, body: SaveVersionRequest, response: { 201: SaveVersionResponse } },
+    },
+    async (req, reply) => {
+      const request = bodyOf(req, SaveVersionRequest);
+      const result = await onCopy(req, reply, (tx, who) => saveWorkingCopy(tx, ctx, { ...who, request }));
+      if (!result.ok) {
+        throw new HttpError(409, "skill_base_moved", "This skill changed since you started", result.conflict);
+      }
+      return reply.status(201).send(result.ref);
     },
   );
 }
