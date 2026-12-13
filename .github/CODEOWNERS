@@ -293,6 +293,17 @@
 /packages/contracts/src/assistant-import.ts                 @VictorMinemu
 /packages/contracts/src/connector-directory.ts              @VictorMinemu
 
+# Phase 07.27 (ADR-0063): platform skills: the phase migration, the skill contracts (format and frontmatter parser,
+# scanner, store shapes), the daemon's bundle cache and session skills, the plugin's draft tool and compactor, and the
+# agent-channel routes for drafts and `/compact` (the skills module and `skills.ts` are owned by the 07.26 block).
+/packages/db/drizzle/20261212185517_skills/                 @VictorMinemu
+/packages/contracts/src/skill-*.ts                          @VictorMinemu
+/apps/local-runtime/src/skills/                             @VictorMinemu
+/apps/openclaw-channel/src/skill-draft-tool.ts              @VictorMinemu
+/apps/openclaw-channel/src/compactor.ts                     @VictorMinemu
+/apps/api/src/modules/agent-channel/skill-draft.ts          @VictorMinemu
+/apps/api/src/modules/agent-channel/compact.ts              @VictorMinemu
+
 # The guardrails themselves and the decisions they enforce.
 /.semgrep/                                         @VictorMinemu
 /scripts/guard/                                    @VictorMinemu

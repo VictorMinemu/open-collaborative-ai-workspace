@@ -944,3 +944,41 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   Limits: own skills (F2-F11), per-connector cards (G2), the proposal audience (G4), several accounts per service (G5),
   the browser sign-in step (G9), re-run triggers and Gemini or Copilot imports are deferred; real vendor exports, the
   live registry and a real OAuth vendor as a fixed account are checked by the owner by hand. **Follows:** wave 2.
+
+- **07.27 Platform skills (Phase 07.27):** skills become a platform system: people keep, write, share, review and
+  require reusable know-how, and the same skills reach bots, Work Zone sessions and AI chats (ADR-0063).
+  - **Store** (module `skills`, migration `20261212185517_skills`): Agent Skills folders (`SKILL.md` plus files) kept as
+    immutable, sha256-identified versions with a scope (personal, team, company, project), stable and candidate
+    channels, pin and one-tap rollback with Undo. One readable set (`app.skill_access`); admins never read personal
+    skills. A person's effective set = Required skills covering them ∪ their own installs ∪ `about-ocw` (PRD §60).
+  - **A member** asks any agent "make a skill of this": `ocw_skill_draft` posts a `skill_draft` card (preview, files,
+    diff for an update) and Save (`skill.save`, one-use, hash-bound) creates and installs the personal skill; or writes
+    one in **Skills** (main nav after Agent: My skills, Shared with you, Team, Company, Explore; New skill, Import), edits
+    its files in a server-held working copy and saves one version; installs, pins, exports a ZIP; shares with people or
+    teams (each gets an Install / Reject / View notice); imports a ZIP or a public Git URL on an allowed Git site
+    (bounded child, scan preview, flagged until Mark as reviewed, Update from source); types `/` in agent chats, bot DMs
+    and AI chats to invoke a skill (`/name`) and `/compact` to compact an agent conversation.
+  - **A lead** requires skills for the units they lead (lock "Required by ‹unit›", live impact count) and reviews
+    publications there; **an admin** requires company skills and reviews or archives every team, company and project
+    skill (`skill.manage`); publishing to a team, the company or a project needs a clean deterministic scan and a
+    hash-bound review (`skill.publish`, scripts shown first, "I read the scripts", 14-day expiry).
+  - **A bot** lists the skills every reader of the turn may read (≤ 30), reads them with `ocw_skill_read` (taints unless
+    the asker wrote it; 64 KiB pages; `toSandbox` copies scripts into its sandbox); a team bot gets Required skills and
+    skills installed on it from its settings. **Work Zone** sessions get a device-fetched, sha256-verified bundle (Claude
+    Code local plugin `ocw`; Codex through `skill_read` on `ocw_session`, path (b) of the spike), re-bundled when the
+    audience changes (`skills_pending` until the daemon acks); personal skills only while the creator alone sees the
+    session. **AI chats** get skills only with the Skills switch on (off by default), never personal skills once shared.
+  - **Budget:** one new built-in tool; `TURN_PLATFORM_RESERVE` 37, so every bot's catalog ceiling is 91 tools.
+  - **Tests:** contracts units (parser, `computedHash` vectors, scanner codes); real-PostgreSQL integration tests for the
+    sixteen tables and every new query path (cross-tenant, other member, admin sees no personal skill), the canary
+    audience matrix across DMs, channels, shared AI chats and shared Work Zone sessions, hash-bound saves and reviews,
+    the bundle route; the bounded child against hostile archives; plugin, daemon and web tests; the eight specs
+    `skills-section`, `skill-page`, `skill-editor`, `skill-share-require`, `skill-review`, `skill-card`, `skill-import`
+    and `skill-delivery` with 212 `0727-*` review screenshots at 390 and 1440 px in both themes; regression plans 41 and
+    42 and the real-cell proof (`07.27-VALIDATION.md`).
+
+  Limits: the dream's skill suggestions (F4/F9), the Evaluations tab, C10's typed card in Files, other system skills,
+  Git push export, a public directory, a two-person publish rule, per-agent skill selection for personal agents and
+  `/compact` in AI chats are deferred; a real Claude Code and Codex session with the bundle, real GitHub and GitLab
+  imports and the model-driven draft, store read and `sessions.compact` in the real cell are checked by the owner by
+  hand. **Follows:** wave 2, groups 2-4.
