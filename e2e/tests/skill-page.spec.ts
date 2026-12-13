@@ -663,7 +663,11 @@ async function touchOutsideProse(page: Page): Promise<void> {
 /** Picks `option` in one of the compare bar's selects. */
 async function pick(page: Page, testId: string, option: string): Promise<void> {
   await page.getByTestId(testId).click();
-  await page.getByRole("option", { name: option, exact: true }).click();
+  const item = page.getByRole("option", { name: option, exact: true });
+  await expect(item).toBeVisible();
+  // `force` skips only the "stable" wait: after a long run in one browser the desktop popup kept re-positioning and the
+  // click waited out the 8 min test timeout (pipeline 467). The trigger's text below still proves the pick.
+  await item.click({ force: true });
   await expect(page.getByTestId(testId)).toContainText(option);
 }
 

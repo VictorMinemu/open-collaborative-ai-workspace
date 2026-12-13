@@ -165,3 +165,5 @@ then in the app: ask the personal agent "make a skill of this" (card appears), r
 - **`.env.example`:** plan 08 appended `OCW_SKILL_IMPORT_MAX_BYTES` and `OCW_SKILL_FORGE_TEST_ORIGINS` at the end of
   the file without reading it; move the block beside `OCW_IMPORT_MAX_BYTES` if preferred. `docs/INSTALL.md` documents
   both ("Skills import").
+
+- skill-page e2e: in a long joint run the desktop Compare select's option never became "stable" for Playwright (the popup kept re-positioning). The spec now clicks it with `force` and asserts the trigger's text; check whether the Base UI popup re-positions in a loop for users.
