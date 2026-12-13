@@ -146,6 +146,9 @@ pnpm gate:compose       # release gate on real images (isolated project, 34xx)
   phase with `/gsd-plan-phase`; execute with `/gsd-execute-phase`. Do not hand-edit GSD-managed
   blocks in this file (they are delimited by `<!-- GSD:... -->` markers).
 - Branch from `main` as `feat/<phase-or-topic>`; open a PR; CI runs `pnpm verify`.
+- **CI only at the end of a plan (owner's rule, 2026-12-13).** While the Agentes OCW waves 2–5 run, phases land on the
+  integration branch `feat/agentes-olas` with local verification only (unit, typecheck, the phase's e2e); no PR per
+  phase, never wait on CI. One PR when wave 5 is done: CI runs everything then, and it is fixed until green.
 - Before claiming anything is done: run the verification commands and show the output.
 - Add here what every future session needs (keep < 200 lines); task procedures go to `docs/` or a skill.
 
