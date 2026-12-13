@@ -102,18 +102,23 @@ describe("tcp-forward: the e2e step's loopback ports reach the stack on the comp
     const client = net.connect(s.address().port, "127.0.0.1");
     client.setNoDelay(true);
     await new Promise((resolve) => client.once("connect", resolve));
+    // The median, not the mean: Nagle delays every round (~40 ms each), while a loaded CI host stalls only a few
+    // (pipeline 466: a 16.4 ms mean from a handful of slow rounds).
     const rounds = 30;
-    const t0 = performance.now();
+    const times = [];
     for (let i = 0; i < rounds; i++) {
+      const t0 = performance.now();
       await new Promise((resolve) => {
         client.once("data", resolve);
         client.write("Q".repeat(40));
         setTimeout(() => client.write("S"), 0);
       });
+      times.push(performance.now() - t0);
     }
-    const perRound = (performance.now() - t0) / rounds;
     client.destroy();
-    assert.ok(perRound < 15, `${perRound.toFixed(1)} ms per round trip through the forwarder`);
+    times.sort((x, y) => x - y);
+    const median = times[Math.floor(rounds / 2)];
+    assert.ok(median < 15, `${median.toFixed(1)} ms median round trip through the forwarder`);
   });
 
   it("closes the client when its target refuses, instead of leaving it hanging, and keeps listening", async () => {
