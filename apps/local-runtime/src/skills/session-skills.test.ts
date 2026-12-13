@@ -539,6 +539,27 @@ describe("07.27 skills changed by session.configure (D-47, D-58)", () => {
     expect(api.bundleRequests).toHaveLength(1);
   });
 
+  it("a runtime that cannot change skills and runs none acks skills: null as done (the API's gate opens)", async () => {
+    // A start whose bundle could not be loaded runs without skills; the API then asks for none. Refusing that would
+    // keep the session's prompt gate closed for good (pipeline 468, the headless server's fake runtime).
+    (runtime as { setSkills?: unknown }).setSkills = undefined;
+    const a = makeBundle("canary"); // never served: the start loads no skills
+    const sessionId = startSession(a);
+    await applied(sessionId, a.bundleId);
+    configure(sessionId, { skills: null });
+    const ack = await applied(sessionId, null);
+    expect(ack).toEqual({ type: "session.skills.applied", sessionId, bundleId: null, ok: true });
+  });
+
+  it("a runtime that cannot change skills still refuses to drop the skills it runs", async () => {
+    const a = makeBundle("canary");
+    const sessionId = await startedWith(a);
+    (runtime as { setSkills?: unknown }).setSkills = undefined;
+    configure(sessionId, { skills: null });
+    const ack = await applied(sessionId, null);
+    expect(ack.ok).toBe(false);
+  });
+
   it("a runtime that cannot change skills acks ok:false and fetches nothing", async () => {
     const a = makeBundle("canary");
     const b = makeBundle("second");

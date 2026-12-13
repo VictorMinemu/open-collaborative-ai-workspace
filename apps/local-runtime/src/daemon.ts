@@ -2462,7 +2462,10 @@ export class Daemon {
     const bundleId = field?.bundleId ?? null;
     const setSkills = s.runtime.setSkills?.bind(s.runtime);
     if (!setSkills) {
-      this.sendSkillsApplied(s.sessionId, bundleId, false);
+      // Nothing to change when none are asked for and none run (a start whose bundle could not be loaded): saying so
+      // opens the API's prompt gate, which a refusal would keep closed for good.
+      const none = !field && (this.sessionSkills.get(s.sessionId)?.inEffect ?? null) === null;
+      this.sendSkillsApplied(s.sessionId, bundleId, none);
       return;
     }
     const state = this.skillsStateOf(s.sessionId);
