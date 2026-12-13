@@ -2451,7 +2451,7 @@ Plans:
 - [x] 07.27-40-PLAN.md — W4: e2e `skill-delivery.spec` (6 names) (evidence: `07.27-40-SUMMARY.md`, merged `978df42de`)
 - [x] 07.27-41-PLAN.md — W5: regression A (system skills, interview, chats, slash, memory, approvals, notices, Files) (evidence: `07.27-41-SUMMARY.md`, merged `4d494fb63`)
 - [x] 07.27-42-PLAN.md — W5: regression B (AI chats, Work Zone both runtimes, sandbox, plugin, tool lists, real cell) (evidence: `07.27-42-SUMMARY.md`, merged `479a3f37a`)
-- [ ] 07.27-43-PLAN.md — W6: ADR-0063, AGENTS.md row, PRD §60, STATUS, CODEOWNERS, deferred items, local gate, then STOP
+- [x] 07.27-43-PLAN.md — W6: ADR-0063, AGENTS.md row, PRD §60, STATUS, CODEOWNERS, deferred items, local gate, then STOP (evidence: `07.27-43-SUMMARY.md`, merged `02f99c6e5`)
 
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
 
