@@ -2471,6 +2471,60 @@ Plans:
 **Depends on:** Phase 07.27
 **Plans:** TBD
 
+### Phase 07.31: Approvals that learn: subagent cards in the parent chat, connector defaults, grants for once/task/1 h/always, push notices, reliability per action, admin stats, adaptive approval in shadow, per-task preapproved tools, reactions the agent understands (INSERTED)
+
+**Goal:** Agentes OCW report items H1, H2, H3, H4, H5, H8, H9 (shadow), E4, B6; see `.planning/research/WAVES3-5-GROUPS.md`. Filled in by `/gsd-plan-phase 07.31`.
+**Depends on:** Phase 07.27
+**Plans:** TBD
+
+### Phase 07.32: Background work: the API-scheduled pulse, factory routines, follow-ups lasting weeks, missions, ocw_subagent_* and visible failures (INSERTED)
+
+**Goal:** Agentes OCW report items E5, E6, E7, E8, E9, E10; see `.planning/research/WAVES3-5-GROUPS.md`. Filled in by `/gsd-plan-phase 07.32`.
+**Depends on:** Phase 07.31
+**Plans:** TBD
+
+### Phase 07.33: Chat ergonomics: ask about this, desktop quick chat, queue and steer in the bot DM, model and effort per chat (INSERTED)
+
+**Goal:** Agentes OCW report items A7, A8, B1, B9; see `.planning/research/WAVES3-5-GROUPS.md`. Filled in by `/gsd-plan-phase 07.33`.
+**Depends on:** Phase 07.27
+**Plans:** TBD
+
+### Phase 07.34: Messaging channels: WhatsApp and Telegram through the Agent Channel API, shared numbers with routing, public bots (INSERTED)
+
+**Goal:** Agentes OCW report items G6, G10, G11; see `.planning/research/WAVES3-5-GROUPS.md`. Filled in by `/gsd-plan-phase 07.34`.
+**Depends on:** Phase 07.31
+**Plans:** TBD
+
+### Phase 07.35: Keys, sign-ins, OCW MCP and approval quorum (INSERTED)
+
+**Goal:** Agentes OCW report items G7, G8, G9, H10; see `.planning/research/WAVES3-5-GROUPS.md`. Filled in by `/gsd-plan-phase 07.35`.
+**Depends on:** Phase 07.31
+**Plans:** TBD
+
+### Phase 07.36: Folders on your computer: ocw_local_folder and a server Work Zone over your folder (INSERTED)
+
+**Goal:** Agentes OCW report items I4, I8; see `.planning/research/WAVES3-5-GROUPS.md`. Filled in by `/gsd-plan-phase 07.36`.
+**Depends on:** Phase 07.27
+**Plans:** TBD
+
+### Phase 07.37: Mini apps: isolated artifacts and widgets, realtime collections, the ocw.db bridge, bot-built apps, sharing, boards as data, rich replies (INSERTED)
+
+**Goal:** Agentes OCW report items J1, J2, J3, J4, J5, J6, B7; see `.planning/research/WAVES3-5-GROUPS.md`. Filled in by `/gsd-plan-phase 07.37`.
+**Depends on:** Phase 07.35
+**Plans:** TBD
+
+### Phase 07.38: Delegation and sharing: acting on your behalf, adaptive approval active, share or hand off a chat, file sharing, GDPR export (INSERTED)
+
+**Goal:** Agentes OCW report items H6, H9 (active), A13, C13, D7; see `.planning/research/WAVES3-5-GROUPS.md`. Filled in by `/gsd-plan-phase 07.38`.
+**Depends on:** Phase 07.35
+**Plans:** TBD
+
+### Phase 07.39: Chat, meetings, usage and mobile: quote and copy, incognito, chat export, meeting notes and prep, your usage, mobile (INSERTED)
+
+**Goal:** Agentes OCW report items B5, B10, B14, I1, I2, I5, I7; see `.planning/research/WAVES3-5-GROUPS.md`. Filled in by `/gsd-plan-phase 07.39`.
+**Depends on:** Phase 07.30
+**Plans:** TBD
+
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
 
 **Goal**: The MVP 0 device link becomes a trusted, versioned protocol — session events, Device Link frames and runtime capabilities live in `packages/protocol`, devices carry a signed Ed25519 identity paired through RFC 8628, users and admins see and revoke devices with their active sessions, and Work Zone permission grains exist in the resolver before the WorkSession is completed
