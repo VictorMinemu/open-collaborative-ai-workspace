@@ -2489,7 +2489,7 @@ Plans:
 **Depends on:** Phase 07.27
 **Plans:** TBD
 
-### Phase 07.34: Messaging channels: WhatsApp and Telegram through the Agent Channel API, shared numbers with routing, public bots (INSERTED)
+### Phase 07.34: Messaging channels: WhatsApp through WhatsApp Web (Baileys, never the Meta Cloud API) and Telegram through the Agent Channel API, shared numbers with routing, public bots (INSERTED)
 
 **Goal:** Agentes OCW report items G6, G10, G11; see `.planning/research/WAVES3-5-GROUPS.md`. Filled in by `/gsd-plan-phase 07.34`.
 **Depends on:** Phase 07.31
