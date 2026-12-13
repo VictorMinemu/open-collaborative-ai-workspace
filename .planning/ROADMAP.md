@@ -2453,6 +2453,24 @@ Plans:
 - [x] 07.27-42-PLAN.md — W5: regression B (AI chats, Work Zone both runtimes, sandbox, plugin, tool lists, real cell) (evidence: `07.27-42-SUMMARY.md`, merged `479a3f37a`)
 - [x] 07.27-43-PLAN.md — W6: ADR-0063, AGENTS.md row, PRD §60, STATUS, CODEOWNERS, deferred items, local gate, then STOP (evidence: `07.27-43-SUMMARY.md`, merged `02f99c6e5`)
 
+### Phase 07.28: Unified search and web research: one internal search (text + semantic, permission-filtered before ranking), one layered web search sharing a reader/reranker, deep research on long tasks, and the bot faces ocw_search / ocw_memory_search / ocw_recall (INSERTED)
+
+**Goal:** Wave 2 group 2 of the Agentes OCW report (D8, D9, D10, D11, D4); see `.planning/research/WAVE2-GROUPS.md`. Filled in by `/gsd-plan-phase 07.28`.
+**Depends on:** Phase 07.27
+**Plans:** TBD
+
+### Phase 07.29: Memory that grows and learns: size budgets, topics and people folders with automatic indexes, the nightly dream, writing-style learning, and the dream's proposals of skills, automations and evaluated skill diffs (INSERTED)
+
+**Goal:** Wave 2 group 3 of the Agentes OCW report (D1, D2, D3, D5, F4, F9); see `.planning/research/WAVE2-GROUPS.md`. Filled in by `/gsd-plan-phase 07.29`.
+**Depends on:** Phase 07.28
+**Plans:** TBD
+
+### Phase 07.30: Files, activity, connections and Work Zone by the agent: table/media/JSON viewers and typed cards, text history and sandbox snapshots, the live activity line, the connector sheet, member MCP audiences and named accounts, sessions without a project and agent-created projects (INSERTED)
+
+**Goal:** Wave 2 group 4 of the Agentes OCW report (C8, C9, C10, C14, B3, G2, G4, G5, K5, K6); see `.planning/research/WAVE2-GROUPS.md`. Filled in by `/gsd-plan-phase 07.30`. Runs in parallel with 07.28/07.29.
+**Depends on:** Phase 07.27
+**Plans:** TBD
+
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
 
 **Goal**: The MVP 0 device link becomes a trusted, versioned protocol — session events, Device Link frames and runtime capabilities live in `packages/protocol`, devices carry a signed Ed25519 identity paired through RFC 8628, users and admins see and revoke devices with their active sessions, and Work Zone permission grains exist in the resolver before the WorkSession is completed
