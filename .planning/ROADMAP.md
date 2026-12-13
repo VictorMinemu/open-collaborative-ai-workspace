@@ -2455,7 +2455,8 @@ Plans:
 
 ### Phase 07.28: Unified search and web research: one internal search (text + semantic, permission-filtered before ranking), one layered web search sharing a reader/reranker, deep research on long tasks, and the bot faces ocw_search / ocw_memory_search / ocw_recall (INSERTED)
 
-**Goal:** Wave 2 group 2 of the Agentes OCW report (D8, D9, D10, D11, D4); see `.planning/research/WAVE2-GROUPS.md`. Filled in by `/gsd-plan-phase 07.28`.
+**Goal:** Search that people and bots share. On the web, one `web-research` module (the same for bots and AI chats) tries free layers chosen by the kind of question — keyless direct sources (Wikipedia, OpenAlex, arXiv, Crossref, PubMed, GitHub, Stack Exchange, Hacker News, npm, BOE, OpenStreetMap), the organization's SearXNG and DuckDuckGo — with real fallback that always says which provider answered and which failed, and a reader that fetches through egress, extracts clean text (Defuddle, Readability, GitHub/X/PDF routes, the sandbox browser for script pages, Wayback for blocked ones), marks it as outside content, caches it and keeps 8–12 relevant passages. Inside OCW, one search over messages, cards, files and memory fuses text and meaning (pgvector, optional open models) and is always filtered to what the searcher may read before ranking; ⌘K uses it and bots get `ocw_search`, `ocw_recall` and `ocw_memory_search` under the audience rule. Deep research runs as a long bot task with a research card, a visible budget, checked quotes, server-numbered citations, evidence levels and an Unresolved section, and delivers a partial report instead of hanging. Wave 2, group 2 of the "Agentes OCW" report (D8, D9, D10, D11, D4); grouping in `.planning/research/WAVE2-GROUPS.md`; context in `07.28-CONTEXT.md`.
+**Requirements**: SRCH-01, SRCH-02, SRCH-03, SRCH-04, SRCH-05, SRCH-06, SRCH-07, SRCH-08
 **Depends on:** Phase 07.27
 **Plans:** TBD
 
