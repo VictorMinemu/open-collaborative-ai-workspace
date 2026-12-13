@@ -10,6 +10,22 @@ type HeadingLevel = 1 | 2 | 3 | 4 | 5 | 6;
  */
 const NO_IN_APP_LINKS = (_href: string): string | null => null;
 
+const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/u;
+
+/**
+ * A file that opens with YAML frontmatter (every skill's `SKILL.md`, 07.27) shows that block as YAML code: as plain
+ * Markdown its `---` lines read as a rule and a setext heading. The fence is longer than any backtick run inside it.
+ * Anything else is returned unchanged.
+ */
+export function frontmatterAsCode(text: string): string {
+  const m = FRONTMATTER.exec(text);
+  if (!m) return text;
+  const yaml = m[1] ?? "";
+  const longest = Math.max(0, ...[...yaml.matchAll(/`+/gu)].map((r) => r[0].length));
+  const fence = "`".repeat(Math.max(3, longest + 1));
+  return `${fence}yaml\n${yaml}\n${fence}\n${text.slice(m[0].length)}`;
+}
+
 /**
  * A Markdown file rendered (D-12, AGS3-04) through the one shared renderer only (ADR-0016): no raw HTML, links through
  * `safeUrl`, images as links. `resolveHref` is the host's in-app link resolver (memory's), stable across renders;
@@ -43,7 +59,7 @@ export function MarkdownBody({
         ) : (
           <Markdown
             variant="document"
-            text={text}
+            text={frontmatterAsCode(text)}
             resolveHref={resolveHref ?? NO_IN_APP_LINKS}
             headingLevel={headingLevel}
           />
