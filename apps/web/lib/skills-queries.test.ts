@@ -1,16 +1,17 @@
+import { readFileSync } from "node:fs";
 import { EventTypes } from "@ocw/contracts";
 import type { TopicFrame } from "@ocw/realtime-client";
 import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 import { api } from "./api";
 import { onBootstrapFrame, onSkillsFrame, onSkillsResync, SKILL_KEYS } from "./realtime";
+import { textLineCounts } from "./skill-line-counts";
 import {
   applySkillImport,
   onSkillImportApplied,
   skillImportQueryOptions,
   skillImportRefetchInterval,
   skillQueryKeys,
-  textLineCounts,
 } from "./skills-queries";
 
 vi.mock("@/lib/api", async (importOriginal) => {
@@ -214,6 +215,18 @@ describe("applying an import reads the server's apply answer, not an import view
     onSkillImportApplied(none.qc, { outcome: "unchanged", skillId: A });
     expect(none.stale()).toContainEqual(k.list("explore", "pdf"));
     expect(none.stale()).not.toContainEqual(k.detail(B));
+  });
+});
+
+describe("the editor bundle stays out of the reader path (07.27-41)", () => {
+  // skills-queries is reached eagerly through text-file-adapter (memory, Files, the profile card). A static
+  // `@codemirror/*` import here pulls the editor chunk into every read (memory-files.spec: "no editor chunk while
+  // reading"); the line counts load it on demand instead.
+  it("skills-queries.ts and text-file-adapter.ts import no @codemirror module statically", () => {
+    for (const rel of ["./skills-queries.ts", "./text-file-adapter.ts"]) {
+      const src = readFileSync(new URL(rel, import.meta.url), "utf8");
+      expect(src, rel).not.toMatch(/^import[^;]*from "@codemirror\//mu);
+    }
   });
 });
 
