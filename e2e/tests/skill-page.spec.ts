@@ -662,13 +662,15 @@ async function touchOutsideProse(page: Page): Promise<void> {
 
 /** Picks `option` in one of the compare bar's selects. */
 async function pick(page: Page, testId: string, option: string): Promise<void> {
-  await page.getByTestId(testId).click();
-  const item = page.getByRole("option", { name: option, exact: true });
-  await expect(item).toBeVisible();
-  // `force` skips only the "stable" wait: after a long run in one browser the desktop popup kept re-positioning and the
-  // click waited out the 8 min test timeout (pipeline 467). The trigger's text below still proves the pick.
-  await item.click({ force: true });
-  await expect(page.getByTestId(testId)).toContainText(option);
+  const trigger = page.getByTestId(testId);
+  // After a long run in one browser the popup's option kept flipping between "not stable" and "not visible", and a
+  // plain click waited out the 8 min test timeout (pipeline 467, desktop and mobile). Open, pick and check as one
+  // retried step instead; the trigger's text still proves the pick.
+  await expect(async () => {
+    if ((await trigger.getAttribute("aria-expanded")) !== "true") await trigger.click({ timeout: 5_000 });
+    await page.getByRole("option", { name: option, exact: true }).click({ force: true, timeout: 5_000 });
+    await expect(trigger).toContainText(option, { timeout: 2_000 });
+  }).toPass({ timeout: 60_000 });
 }
 
 /** Opens the open file's ⋯ menu (Files) and answers its surface. */
