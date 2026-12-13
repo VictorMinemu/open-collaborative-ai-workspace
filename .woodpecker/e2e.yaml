@@ -194,6 +194,8 @@ steps:
     commands:
       - cd "$${W}"
       - tail -n 200 api.log web.log fake.log forward.log || true
+      # The API's warnings and errors over the whole run (the tail above shows only the last minutes).
+      - grep -E '"level":(40|50|60)' api.log | tail -n 150 || true
       - docker compose logs --tail 50 garage || true
       - out="/home/ocw-ci/artifacts/$${CI_PIPELINE_NUMBER}-e2e-${PROJECT}${SHARD}" && mkdir -p "$${out}"
       - cp -r e2e/playwright-report e2e/test-results "$${out}/" 2>/dev/null || true
