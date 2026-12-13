@@ -538,8 +538,22 @@ test("export: Export skills… downloads a ZIP with exactly the chosen skills in
     const dialog = page.getByTestId("skills-export-dialog");
     await expect(dialog).toBeVisible(WAIT);
     await expect(dialog).not.toContainText("About OCW");
+    // Each skill once, however many groups list it. Other specs require company skills with the same titles (a
+    // "Brand voice" sits in In use beside Ana's own), so the count per title is the distinct ids the tab lists now.
+    const tabRows = (await mine()).groups.flatMap((g) => g.rows);
+    const own = new Set((await ownSkills()).map((s) => s.id));
     for (const title of ["PDF forms", "forge-alpha", "Brand voice", "Report writer"]) {
-      await expect(dialog.locator("label").filter({ hasText: title })).toHaveCount(1);
+      // A label holds the row's title and name, so a title matches either.
+      const rows = tabRows.filter(
+        (r) => r.id !== null && (r.title.includes(title) || r.name.includes(title)),
+      );
+      expect(
+        rows.some((r) => own.has(r.id as string)),
+        `Ana's own ${title} is on the tab`,
+      ).toBe(true);
+      await expect(dialog.locator("label").filter({ hasText: title })).toHaveCount(
+        new Set(rows.map((r) => r.id)).size,
+      );
     }
     await dialog.locator("label").filter({ hasText: "PDF forms" }).getByRole("checkbox").check();
     await dialog.locator("label").filter({ hasText: "forge-alpha" }).getByRole("checkbox").check();

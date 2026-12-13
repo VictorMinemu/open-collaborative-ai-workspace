@@ -102,8 +102,16 @@ each green in its own run on a fresh database:
 - `skill-delivery.spec.ts:434` (desktop): the AI chat `/` menu did not open within 15 s in that run.
 
 The same eight specs re-run in their plan groups (36, 37, 38, 39, 40), each on a fresh database, are all green (71
-passed). A follow-up makes the specs' seeds run-unique (suffix the "Brand voice" / company seeds and count only their
-own rows) so the one command passes as a whole.
+passed).
+
+**Fixed (after CI pipeline 467, e2e shard 2).** The specs no longer depend on each other's (or older specs') seed data:
+- `skill-delivery`, `skill-card` and `skill-editor` use their own personas (`<name>-0727-<spec>@ocw.test`, an own admin
+  Sam in `skill-delivery` instead of the shared `sam@`, which earlier specs create as a developer) and their own
+  department ("Ventas 0727 <spec>") instead of the shared "Sales" and `ana-0724@`. Lia as a lead of "Sales" had made
+  `tool-approvals.spec.ts:418` count 3 people who can see the details instead of 2;
+- `skills-section` reads the Company tab's count and order from the API for Ana at that moment;
+- `skill-import` counts each export label against the distinct skills the tab lists (company "Brand voice" included);
+- `sandbox-settings` lists the `skills` module last in Settings › Modules, as the catalog orders it.
 
 ## Screen review findings (07.27-43, all 232 files read)
 

@@ -10,7 +10,7 @@ import { BUILTIN_TOOLS } from "../../packages/contracts/src/bot-capabilities";
 import { type Actor, apiAs, BASE_URL, ensureMember, openAs } from "../support/actors";
 import { freshPersonalAgent, reviewScreen, send, startCell } from "../support/agent-section";
 import { ensureUnit, ensureUnitRole } from "../support/approvals";
-import { ANA, captureHeld } from "../support/approvals-notices";
+import { captureHeld } from "../support/approvals-notices";
 import { waitBotReady } from "../support/automations";
 import { postAs } from "../support/chat";
 import {
@@ -40,8 +40,20 @@ import { ADMIN } from "./env";
  */
 
 const WAIT = { timeout: 20_000 };
+/**
+ * The spec's own people and unit: the e2e run shares one database across specs, so the shared `ana-0724@` persona or
+ * the shared "Sales" department (whose leads tool-approvals counts) would make specs depend on each other's seed data.
+ */
+const personOf = (first: string, last: string): Actor => ({
+  name: `${first} ${last}`,
+  email: `${first.toLowerCase()}-0727-card@ocw.test`,
+  password: `${first.toLowerCase()}-0727-card-password-1`,
+});
+const ANA = personOf("Ana", "Ruiz");
 /** A standard member of Sales who must never see Nova's chat or decide its card. */
-const MIA: Actor = { name: "Mia Ortega", email: "mia-0727@ocw.test", password: "mia-e2e-password-123" };
+const MIA = personOf("Mia", "Soler");
+/** "Sales" below: the spec's own department. */
+const SALES_UNIT = "Ventas 0727 card";
 
 const TITLE = FAKE_SKILL_DRAFT.title;
 const NAME = FAKE_SKILL_DRAFT.name;
@@ -108,7 +120,7 @@ async function forgetTodaysDrafts(userId: string): Promise<void> {
 async function freshWorld(): Promise<World> {
   const admin = await apiAs(ADMIN);
   const anaId = await ensureMember(admin, ANA, "standard");
-  const salesId = await ensureUnit(admin, "department", "Sales", null);
+  const salesId = await ensureUnit(admin, "department", SALES_UNIT, null);
   await ensureUnitRole(admin, salesId, anaId, "member");
   await admin.dispose();
   const nova = await freshPersonalAgent(ANA, anaId);
@@ -432,7 +444,7 @@ test.describe("the skill_draft card (07.27-38, D-11, D-12, D-14)", () => {
     const w = await freshWorld();
     const admin = await apiAs(ADMIN);
     const miaId = await ensureMember(admin, MIA, "standard");
-    const salesId = await ensureUnit(admin, "department", "Sales", null);
+    const salesId = await ensureUnit(admin, "department", SALES_UNIT, null);
     await ensureUnitRole(admin, salesId, miaId, "member");
     await admin.dispose();
     // Mia has an agent of her own, so Nova's address reads as someone else's agent (not her empty state).

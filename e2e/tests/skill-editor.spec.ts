@@ -10,7 +10,6 @@ import {
 import { type Actor, apiAs, BASE_URL, ensureMember, openAs } from "../support/actors";
 import { chatsOf, freshPersonalAgent, reviewScreen, startCell } from "../support/agent-section";
 import { ensureUnit, ensureUnitRole } from "../support/approvals";
-import { ANA } from "../support/approvals-notices";
 import { waitBotReady } from "../support/automations";
 import { postAs } from "../support/chat";
 import {
@@ -38,8 +37,20 @@ import { ADMIN } from "./env";
  */
 
 const WAIT = { timeout: 20_000 };
+/**
+ * The spec's own people and unit: the e2e run shares one database across specs, so the shared `ana-0724@` persona or
+ * the shared "Sales" department (whose leads tool-approvals counts) would make specs depend on each other's seed data.
+ */
+const personOf = (first: string, last: string): Actor => ({
+  name: `${first} ${last}`,
+  email: `${first.toLowerCase()}-0727-editor@ocw.test`,
+  password: `${first.toLowerCase()}-0727-editor-password-1`,
+});
+const ANA = personOf("Ana", "Ruiz");
 /** A standard member of Sales: an `edit` grantee in (f), a `use` grantee in (g). */
-const MIA: Actor = { name: "Mia Ortega", email: "mia-0727@ocw.test", password: "mia-e2e-password-123" };
+const MIA = personOf("Mia", "Duarte");
+/** "Sales" below: the spec's own department. */
+const SALES_UNIT = "Ventas 0727 editor";
 
 const TITLE = FAKE_SKILL_DRAFT.title;
 const NAME = FAKE_SKILL_DRAFT.name;
@@ -106,7 +117,7 @@ async function forgetTodaysDrafts(userId: string): Promise<void> {
 async function freshWorld(): Promise<World> {
   const admin = await apiAs(ADMIN);
   const anaId = await ensureMember(admin, ANA, "standard");
-  const salesId = await ensureUnit(admin, "department", "Sales", null);
+  const salesId = await ensureUnit(admin, "department", SALES_UNIT, null);
   await ensureUnitRole(admin, salesId, anaId, "member");
   await admin.dispose();
   const nova = await freshPersonalAgent(ANA, anaId);
@@ -123,7 +134,7 @@ async function freshWorld(): Promise<World> {
 async function miaOf(): Promise<{ mia: APIRequestContext; miaId: string }> {
   const admin = await apiAs(ADMIN);
   const miaId = await ensureMember(admin, MIA, "standard");
-  const salesId = await ensureUnit(admin, "department", "Sales", null);
+  const salesId = await ensureUnit(admin, "department", SALES_UNIT, null);
   await ensureUnitRole(admin, salesId, miaId, "member");
   await admin.dispose();
   return { mia: await apiAs(MIA), miaId };

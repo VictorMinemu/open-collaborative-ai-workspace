@@ -7,7 +7,7 @@ import {
   type SkillListResponse,
   SkillRuleView,
 } from "../../packages/contracts/src/skill-store";
-import { type Actor, apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
+import { type Actor, apiAs, BASE_URL, ensureMember, openAs } from "../support/actors";
 import { agentMessages, messagesOf, reviewScreen, send, startCell } from "../support/agent-section";
 import {
   chatIdOf as aiChatIdOf,
@@ -18,7 +18,7 @@ import {
   shareWith,
 } from "../support/ai-chat";
 import { ensureUnit, ensureUnitRole } from "../support/approvals";
-import { ANA, captureHeld } from "../support/approvals-notices";
+import { captureHeld } from "../support/approvals-notices";
 import { addBot, waitBotReady } from "../support/automations";
 import { cellToken, freshPersonalBot, freshTeamBot, openTeamBotSheet } from "../support/bot-tools";
 import { freshChannel, messageRow, postAs } from "../support/chat";
@@ -59,10 +59,25 @@ import { ADMIN } from "./env";
 // The journeys are independent (each reads only the `beforeAll` cast): one failure never hides the next.
 test.describe.configure({ mode: "default" });
 
-const MIA: Actor = { name: "Mia Ortega", email: "mia-0727@ocw.test", password: "mia-e2e-password-123" };
-const LIA: Actor = { name: "Lia Moreno", email: "lia-0727@ocw.test", password: "lia-e2e-password-123" };
+/**
+ * The spec's own people and unit: the e2e run shares one database across specs, so a shared persona (the actors'
+ * `sam@`, whose role an earlier spec may have set to developer) or the shared "Sales" department (whose leads
+ * tool-approvals counts) would make this spec and the older ones depend on each other's seed data.
+ */
+const personOf = (first: string, last: string): Actor => ({
+  name: `${first} ${last}`,
+  email: `${first.toLowerCase()}-0727-delivery@ocw.test`,
+  password: `${first.toLowerCase()}-0727-delivery-password-1`,
+});
+/** The spec's admin: publishes and requires the company skills, configures the team bots. */
+const SAM = personOf("Sam", "Lee");
+const ANA = personOf("Ana", "Ruiz");
+const MIA = personOf("Mia", "Ortega");
+const LIA = personOf("Lia", "Moreno");
 /** A member outside Sales: the reader of journey (d)'s channel who cannot read canary-team. */
-const LEO: Actor = { name: "Leo Navarro", email: "leo-0727@ocw.test", password: "leo-e2e-password-123" };
+const LEO = personOf("Leo", "Navarro");
+/** "Sales" in the journeys below: the spec's own department. */
+const SALES_UNIT = "Ventas 0727 delivery";
 
 /** The four seeded skills (outline § 0): each `SKILL.md` body carries its own canary token, never its description. */
 const SKILLS = {
@@ -273,7 +288,7 @@ test.beforeAll(async () => {
   const miaId = await ensureMember(admin, MIA, "standard");
   const liaId = await ensureMember(admin, LIA, "lead");
   await ensureMember(admin, LEO, "standard");
-  const salesId = await ensureUnit(admin, "department", "Sales", null);
+  const salesId = await ensureUnit(admin, "department", SALES_UNIT, null);
   await ensureUnitRole(admin, salesId, anaId, "member");
   await ensureUnitRole(admin, salesId, miaId, "member");
   await ensureUnitRole(admin, salesId, liaId, "lead");
@@ -506,7 +521,7 @@ test("(b) an AI chat: Skills is off by default, on lists the person's skills, sh
     await expect(page.getByTestId("ai-share-dialog")).toBeHidden();
     // The share lands as a system line and a refetched chat; the tools menu opened before that refetch can close
     // under it, so it is (re)opened until it shows the shared chat's sentence.
-    await expect(page.getByText(`Ana Ruiz shared this chat with ${MIA.name}`)).toBeVisible();
+    await expect(page.getByText(`${ANA.name} shared this chat with ${MIA.name}`)).toBeVisible();
     menu = page.getByTestId("ai-tools-menu");
     await expect(async () => {
       if (!(await menu.isVisible())) await page.getByTestId("ai-tools-button").click();

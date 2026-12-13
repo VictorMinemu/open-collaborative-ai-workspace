@@ -596,13 +596,29 @@ test("tabs: the five tabs switch ?tab= and show their groups, states and scopes"
     await expectRow(atlasGroup, s.atlas, "none", "project");
     await reviewScreen(page, "0727-skills-team", { touch });
 
-    // Company: the required Brand voice first, then Style guide.
+    // Company: the required Brand voice before Style guide. Other specs publish company skills into the same
+    // organization, so the count and the order are the API's for Ana now, never a fixed number.
     await goTab(page, "company");
+    const companyRows =
+      (await listTab(apis.ana, "company")).groups.find((g) => g.key === "company")?.rows ?? [];
+    const companyIds = companyRows.map((r) => r.id);
+    expect(companyIds, "the API lists both company skills").toEqual(
+      expect.arrayContaining([s.brand, s.style]),
+    );
+    expect(companyIds.indexOf(s.brand), "required Brand voice before Style guide").toBeLessThan(
+      companyIds.indexOf(s.style),
+    );
     const company = groupOf(page, "company");
-    await expect(headingOf(company)).toHaveText("Company · 2");
+    await expect(headingOf(company)).toHaveText(`Company · ${companyRows.length}`);
+    await expect(company.getByTestId("skill-row")).toHaveCount(companyRows.length);
     await expectRow(company, s.brand, "required", "company");
     await expectRow(company, s.style, "none", "company");
-    await expect(company.getByTestId("skill-row").first()).toHaveAttribute("data-skill-id", s.brand);
+    expect(
+      await company
+        .getByTestId("skill-row")
+        .evaluateAll((els) => els.map((e) => e.getAttribute("data-skill-id"))),
+      "the rows in the API's order",
+    ).toEqual(companyIds);
     await reviewScreen(page, "0727-skills-company", { touch });
 
     // Explore: what she can use and hasn't installed, then Built in.
