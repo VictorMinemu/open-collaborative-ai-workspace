@@ -193,7 +193,9 @@ export function SkillHeader({ detail, viewerId, stateControl, onShare, menu, now
 
   return (
     <PageHeader
-      className="min-w-0 flex-1 border-b-0 pl-1.5 sm:pl-2"
+      // Phones: the title block takes the whole first row and the state control and More move to a second row, so the
+      // title and its caption are never squeezed into a narrow column beside them.
+      className="min-w-0 flex-1 border-b-0 pl-1.5 max-sm:flex-wrap max-sm:gap-y-1.5 max-sm:[&>div:first-child]:basis-full max-sm:[&>div:last-child]:ml-auto sm:pl-2"
       title={<span title={title}>{title}</span>}
       icon={<Puzzle />}
       description={caption}

@@ -151,7 +151,7 @@ export function SkillStrips({
           role="region"
           aria-label="Outside content"
           data-testid="skill-outside-strip"
-          className={cn(STRIP, WARNING, "max-sm:flex-wrap")}
+          className={cn(STRIP, WARNING, "max-sm:grid max-sm:grid-cols-[auto_1fr]")}
         >
           <TriangleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />
           <p className="min-w-0 flex-1">{SKILL_STRIPS_COPY.outside}</p>
@@ -161,7 +161,7 @@ export function SkillStrips({
               size="sm"
               data-testid="skill-mark-reviewed"
               onClick={onMarkReviewed}
-              className={cn(LINK_ACT, "text-inherit underline max-sm:ml-5.5")}
+              className={cn(LINK_ACT, "text-inherit underline max-sm:col-start-2 max-sm:justify-self-start")}
             >
               <BadgeCheck aria-hidden />
               {SKILL_STRIPS_COPY.markReviewed}
