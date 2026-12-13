@@ -6,9 +6,10 @@ import {
   type AiChatTools,
   type AiModelOption,
   type AiToolKey,
+  type AiToolState,
   type AiToolUnavailableReason,
 } from "@ocw/contracts";
-import { BookOpen, Globe, Plug, Plus, Wand2, X } from "lucide-react";
+import { BookOpen, Globe, Plug, Plus, Puzzle, X } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { Switch } from "@/components/ui/switch";
 import { ControlSurface } from "@/components/work-zone/control-surface";
@@ -21,13 +22,17 @@ import { cn } from "@/lib/utils";
  * (a popover on a desktop, a bottom sheet at 390). Only Web works in Phase 5; the other three are visibly disabled
  * with "Not available yet", and a Web that cannot run says why in words (admin, role, search service, model). The
  * server re-checks everything at each answer: nothing here is trusted.
+ *
+ * 07.27 (D-25, D-61; UI-SPEC § 10, U-20, U-30): Skills is a working switch when the caller passes the chat's Skills
+ * state (`skills`): off by default, remembered per chat like Web, with the shared-chat sentence. Without the prop it
+ * stays "Not available yet", so older callers are unchanged.
  */
 
 const ICONS: Record<AiToolKey, typeof Globe> = {
   web: Globe,
   companyKnowledge: BookOpen,
   mcp: Plug,
-  skills: Wand2,
+  skills: Puzzle,
 };
 
 const DESCRIPTIONS: Record<AiToolKey, string> = {
@@ -54,6 +59,29 @@ export function useWebReason(
   return webToolReason(models.data?.tools, chat?.tools, model);
 }
 
+/** The Skills row's input: the chat's Skills state as the server answered it, and whether the chat is shared. */
+export interface SkillsToolInput {
+  state: AiToolState | null;
+  shared: boolean;
+}
+
+/** The Skills state of a chat (`chat.tools`, 07.27-15), for the composer menu and the settings sheet alike. */
+export function chatSkillsTool(chat: Pick<AiChatDetail, "tools" | "shared"> | null): SkillsToolInput {
+  const state = chat?.tools.find((t) => t.key === "skills") ?? null;
+  return { state, shared: state?.shared ?? chat?.shared === true };
+}
+
+/** The Skills row's note when it can be used (§ 10): the count in a private chat, the shared sentence otherwise. */
+function skillsNote(state: AiToolState, shared: boolean): ReactNode {
+  if (!shared) {
+    return state.skillsCount === undefined ? "Use your skills" : `Use your skills (${state.skillsCount})`;
+  }
+  if (state.skillsCount === 0) return "No skill applies to everyone here";
+  return (
+    <span data-testid="ai-tool-skills-shared">Only company skills and skills required for everyone here</span>
+  );
+}
+
 /** The four rows (no surface), shared by the composer menu and the chat settings sheet. */
 export function ToolsList({
   value,
@@ -61,27 +89,40 @@ export function ToolsList({
   webReason,
   model,
   disabled = false,
+  skills,
 }: {
   value: AiChatTools;
   onChange: (t: AiChatTools) => void;
   webReason: AiToolUnavailableReason | null;
   model: AiModelOption | null;
   disabled?: boolean;
+  /** The chat's Skills state (07.27); absent = "Not available yet", as before. */
+  skills?: SkillsToolInput;
 }) {
+  // An unknown state (no chat yet, an older answer) reads as not available: the server decides at each answer anyway.
+  const skillsReason: AiToolUnavailableReason | null = skills?.state
+    ? skills.state.reason
+    : "not_available_yet";
+  const skillsShared = skills?.state ? (skills.state.shared ?? skills.shared) : false;
+  // A shared chat where no skill applies to everyone: nothing to turn on.
+  const skillsEmpty = skillsShared && skills?.state?.skillsCount === 0;
   return (
     <div role="group" aria-label="Tools" className="grid gap-0.5 py-0.5">
       {TOOL_ORDER.map((key) => {
-        const reason = key === "web" ? webReason : "not_available_yet";
-        const available = reason === null;
+        const reason = key === "web" ? webReason : key === "skills" ? skillsReason : "not_available_yet";
+        const available = reason === null && !(key === "skills" && skillsEmpty);
         return (
           <ToolRow
             key={key}
             tool={key}
-            checked={key === "web" && available && value.web}
+            checked={
+              key === "web" ? available && value.web : key === "skills" && available && value.skills === true
+            }
             available={available}
             disabled={disabled}
             onCheckedChange={(on) => {
               if (key === "web") onChange({ ...value, web: on });
+              if (key === "skills") onChange({ ...value, skills: on });
             }}
             note={
               reason ? (
@@ -97,6 +138,8 @@ export function ToolsList({
                 </span>
               ) : key === "web" ? (
                 (webWhere(model) ?? DESCRIPTIONS.web)
+              ) : key === "skills" && skills?.state ? (
+                skillsNote(skills.state, skillsShared)
               ) : (
                 DESCRIPTIONS[key]
               )
@@ -205,7 +248,13 @@ export function ToolsMenu({
       className="w-[min(22rem,calc(100vw-1.5rem))]"
       {...(finalFocus ? { finalFocus } : {})}
     >
-      <ToolsList value={value} onChange={onChange} webReason={webReason} model={model} />
+      <ToolsList
+        value={value}
+        onChange={onChange}
+        webReason={webReason}
+        model={model}
+        skills={chatSkillsTool(chat)}
+      />
     </ControlSurface>
   );
 }

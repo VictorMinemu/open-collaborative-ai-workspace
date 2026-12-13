@@ -7,6 +7,7 @@ import { isAbsolute, join } from "node:path";
 import { RuntimeId, WorkBrowserTool, WorkSessionTool } from "@ocw/contracts";
 import { z } from "zod";
 import { errorMessage, type Logger, silentLogger } from "./logger.js";
+import { SKILL_READ_TOOL } from "./session-tools/tools.js";
 
 export const ControlRequestSchema = z.discriminatedUnion("cmd", [
   z.object({ id: z.union([z.string(), z.number()]).optional(), cmd: z.literal("status") }),
@@ -130,7 +131,8 @@ export const ControlRequestSchema = z.discriminatedUnion("cmd", [
   /**
    * 07.13.1.1 (D-07, PD-08): one `ocw_session` tool call from the Codex shim, with the same token. The session's relay
    * checks the token, then decides the call exactly as it decides a Claude call (turn, grant, once per turn, the title's
-   * shape, the API). Local only; no host data; strict, a `WorkSessionTool` only (`rename`, `settle`).
+   * shape, the API). Local only; no host data; strict, a `WorkSessionTool` only (`rename`, `settle`), or 07.27's
+   * daemon-local `skill_read` (D-57 answer (b)), which the relay answers from the session's bundle.
    */
   z
     .object({
@@ -138,7 +140,7 @@ export const ControlRequestSchema = z.discriminatedUnion("cmd", [
       cmd: z.literal("sessionToolCall"),
       session: z.uuid(),
       token: z.string().regex(/^[0-9a-f]{64}$/),
-      tool: WorkSessionTool,
+      tool: z.union([WorkSessionTool, z.literal(SKILL_READ_TOOL)]),
       args: z.unknown(),
     })
     .strict(),

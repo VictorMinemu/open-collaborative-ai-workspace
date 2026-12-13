@@ -1926,7 +1926,7 @@ IT
 └── development-standards
 
 Backend
-└── nestjs-guidelines
+└── backend-guidelines
 
 Payments Project
 └── stripe-integration
@@ -1939,28 +1939,24 @@ Victor
 
 ### 60. Skill Inheritance
 
-Effective Skills:
+A person's effective skills:
 
 ```text
-Organization skills
+mandatory installs that cover the person
+  (the company, every unit they belong to, the project of a Work Zone session)
 +
-Department skills
+the person's own installs
 +
-Team skills
-+
-Project skills
-+
-User skills
+the system skill about-ocw
 ```
 
-When an administrator updates:
+Publishing a skill to a team, the company or a project makes it available to install there (Explore);
+only mandatory makes it effective for everyone it covers.
 
-```text
-nestjs-guidelines
-v17 → v18
-```
+When a new version becomes stable, devices pick it up at the next session start or resume.
 
-the affected devices must synchronize automatically.
+The store, the scopes, the audience rule and delivery per surface are recorded in ADR-0063
+(`docs/adr/0063-platform-skills.md`).
 
 ---
 

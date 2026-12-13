@@ -42,13 +42,23 @@
 //                     `Wall time … Output:` prefix and everything after the summary line cut) and the mapped tool
 //                     events (name, summary, whether an output was attached); without it, it writes
 //                     `…browser-mcp.shim.rpc.jsonl`.
+//   skills-extra-roots 07.27-07 (D-24, D-57), `--offline` only, no turn: on the pinned 0.172.0 app-server, `initialize`
+//                     → `skills/extraRoots/set { extraRoots: [<bundle>/skills] }` → `skills/list` → `thread/start` in a
+//                     throwaway repository, then a SECOND app-server (same temp HOME / CODEX_HOME) lists skills too
+//                     (Pitfall 7: the roots are process-global). The bundle (`ocw-canary/SKILL.md` plus an
+//                     `agents/openai.yaml`) and the repository live in the temp dir; CODEX_HOME and the repository are
+//                     hashed before and after. Writes `codex-0.172.0.skills-extra-roots.rpc.jsonl`: every frame with
+//                     temp paths as `<tmp>`, then one `{ "meta": … }` line. A missing `--codex`, a binary that does not
+//                     start or one that is not 0.172.0 writes only `{ "meta": { "unavailable": "<reason>" } }`;
+//                     `--evidence` then runs the same probe on that binary and prints it (never into the fixture).
 
-import { execFileSync, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { type ChildProcessWithoutNullStreams, execFileSync, spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import type { Dirent } from "node:fs";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   normalizeSessionTitle,
@@ -99,10 +109,11 @@ interface Scenario {
   prompt: string;
 }
 
-const SCENARIOS: Record<string, Scenario | "no-turn" | "title" | "browser-mcp"> = {
+const SCENARIOS: Record<string, Scenario | "no-turn" | "title" | "browser-mcp" | "skills-extra-roots"> = {
   "model-list": "no-turn",
   title: "title",
   "browser-mcp": "browser-mcp",
+  "skills-extra-roots": "skills-extra-roots",
   "plan-read": { mode: "plan", prompt: "Run `cat hello.txt`, then reply with exactly: OK" },
   "supervised-write": {
     mode: "default",
@@ -294,12 +305,17 @@ interface OfflineRun {
   close(): Promise<void>;
 }
 
+/** The `--codex` binary did not answer `--version` (missing, not executable, or crashed). */
+class CodexDidNotStart extends Error {}
+
 /**
  * Starts the fake model (in-process on a random loopback port unless `--fake-url` names one), builds the offline env
- * and checks the binary is the pinned `OFFLINE_CODEX`. `--print-env` prints the env and returns null; a non-loopback
- * `--fake-url` throws before anything starts.
+ * and checks the binary is the pinned `OFFLINE_CODEX` (`anyVersion` lets the caller decide; skills-extra-roots does).
+ * `--print-env` prints the env and returns null; a non-loopback `--fake-url` throws before anything starts; a binary
+ * without a version throws `CodexDidNotStart`.
  */
-async function openOffline(): Promise<OfflineRun | null> {
+
+async function openOffline(opts: { anyVersion?: boolean } = {}): Promise<OfflineRun | null> {
   const fakeArg = arg("fake-url");
   if (fakeArg !== undefined && !isLoopbackUrl(fakeArg)) {
     throw new Error("--fake-url must be http(s) on a loopback host (the fake model server)");
@@ -330,8 +346,17 @@ async function openOffline(): Promise<OfflineRun | null> {
   }
   const bin = codexPath ?? "codex";
   makeOfflineDirs(env);
-  const version = parseCodexVersion(execFileSync(bin, ["--version"], { env, encoding: "utf8" }));
-  if (version !== OFFLINE_CODEX) {
+  let version: string | null = null;
+  try {
+    version = parseCodexVersion(execFileSync(bin, ["--version"], { env, encoding: "utf8" }));
+  } catch {
+    // Reported below with a fixed sentence (the error text can carry host paths).
+  }
+  if (version === null) {
+    await close();
+    throw new CodexDidNotStart("the --codex binary did not start or did not report a version");
+  }
+  if (version !== OFFLINE_CODEX && !opts.anyVersion) {
     await close();
     throw new Error(`codex ${version} is not the pinned ${OFFLINE_CODEX}; pass --codex <pinned binary>.`);
   }
@@ -833,6 +858,8 @@ async function recordOffline(): Promise<void> {
       return;
     }
     if (scenario === "browser-mcp") throw new Error("browser-mcp is recorded by recordBrowserMcp");
+    if (scenario === "skills-extra-roots")
+      throw new Error("skills-extra-roots is recorded by recordSkillsExtraRoots");
     const prompt = OFFLINE_PROMPTS[scenarioName];
     if (!prompt) throw new Error(`no offline prompt for ${scenarioName}`);
     await writeFile(join(realRepo, "hello.txt"), "Hello from the fixture repo.\n");
@@ -869,7 +896,297 @@ async function recordOffline(): Promise<void> {
   }
 }
 
+/** The canary skill of the skills-extra-roots scenario (07.27-07): its folder name, frontmatter and openai.yaml. */
+const CANARY_SKILL = "ocw-canary";
+const CANARY_DESCRIPTION = "OCW canary skill for the 0.172.0 spike";
+const CANARY_DISPLAY_NAME = "OCW canary from agents/openai.yaml";
+const CANARY_BODY = "Reply with the word canary.";
+/** The account slot's own files: (a) fails if any of them, or anything under `skills/`, changes. */
+const SLOT_FILE = /^(config\.toml|auth\.json|AGENTS\.md|skills(\/|$))/;
+/** Codex's own bundled-skills cache: every app-server writes it at startup, with or without extra roots. */
+const SYSTEM_SKILLS = /^skills\/\.system(\/|$)/;
+/** Codex's own scratch area (a per-binary lock rewritten by every start, `--version` included). */
+const CODEX_SCRATCH = /^tmp\//;
+
+/** Sorted relative path → sha256 of every file under `dir` (symlinks are not followed). */
+async function treeHashes(dir: string): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const walk = async (d: string): Promise<void> => {
+    let entries: Dirent[];
+    try {
+      entries = await readdir(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const full = join(d, e.name);
+      if (e.isDirectory()) await walk(full);
+      else if (e.isFile())
+        out.set(
+          relative(dir, full),
+          createHash("sha256")
+            .update(await readFile(full))
+            .digest("hex"),
+        );
+    }
+  };
+  await walk(dir);
+  return new Map([...out].sort(([a], [b]) => a.localeCompare(b)));
+}
+
+/** The distinct first segments of `paths`, sorted (`skills/.system/x` → `skills`). */
+const topLevel = (paths: string[]): string[] => [...new Set(paths.map((p) => p.split("/")[0] ?? p))].sort();
+
+/** The paths added, removed or changed between two `treeHashes` snapshots, sorted. */
+function changedPaths(before: Map<string, string>, after: Map<string, string>): string[] {
+  const keys = new Set([...before.keys(), ...after.keys()]);
+  return [...keys].filter((k) => before.get(k) !== after.get(k)).sort();
+}
+
+/** One offline app-server for the skills-extra-roots probe; every frame is pushed to `rpc` with its process tag. */
+function startProbeServer(
+  run: OfflineRun,
+  cwd: string,
+  rpc: Array<{ dir: "in" | "out"; proc?: 2; msg: unknown }>,
+  tag: 1 | 2,
+  onNotification: (n: JsonRpcNotification) => void,
+): { peer: JsonRpcPeer; stop: () => Promise<void> } {
+  const proc: ChildProcessWithoutNullStreams = spawn(
+    run.bin,
+    [...CODEX_APP_SERVER_ARGS, ...asArgs(offlineCodexOverrides(run.fakeOrigin))],
+    { cwd, env: run.env, stdio: ["pipe", "pipe", "pipe"] },
+  );
+  proc.stderr.resume();
+  const exited = new Promise<void>((ok) => proc.once("exit", () => ok()));
+  const peer = new JsonRpcPeer(proc.stdout, proc.stdin, {
+    onNotification,
+    // Nothing in this probe needs an approval or an answer from the client.
+    onRequest: async (r: JsonRpcRequest) => {
+      throw new JsonRpcError(`${r.method} is not supported by the skills-extra-roots recorder`, -32601);
+    },
+    onClose: () => undefined,
+    onLine: (dir, msg) => rpc.push(tag === 2 ? { dir, proc: 2, msg } : { dir, msg }),
+  });
+  const stop = async () => {
+    proc.stdin.end();
+    proc.kill("SIGTERM");
+    const gone = await Promise.race([
+      exited.then(() => true),
+      new Promise((ok) => setTimeout(() => ok(false), 3_000)),
+    ]);
+    if (!gone) {
+      proc.kill("SIGKILL");
+      await exited;
+    }
+    peer.close();
+  };
+  return { peer, stop };
+}
+
+async function initializeProbe(peer: JsonRpcPeer): Promise<void> {
+  await peer.request(
+    "initialize",
+    {
+      clientInfo: { name: "ocw_local_runtime", title: "Open Collaborative AI Workspace", version: "0.0.0" },
+      capabilities: { experimentalApi: false, requestAttestation: false },
+    },
+    30_000,
+  );
+  peer.notify("initialized");
+}
+
+interface ListedSkill {
+  name?: string;
+  description?: string;
+  scope?: string;
+  enabled?: boolean;
+  pluginId?: string | null;
+  interface?: { displayName?: string };
+}
+
+const listedSkills = (resp: unknown): ListedSkill[] =>
+  (
+    ((resp as { data?: Array<{ skills?: ListedSkill[] }> } | null)?.data ?? []) as Array<{
+      skills?: ListedSkill[];
+    }>
+  ).flatMap((e) => e.skills ?? []);
+
+/** What the probe found; the fixture's meta line and the console evidence. */
+interface SkillsProbe {
+  codexVersion: string;
+  codexHomeUnchanged: boolean;
+  repoUnchanged: boolean;
+  secondProcessSeesRoots: boolean;
+  skillsChanged: boolean;
+  openaiYamlRead: boolean;
+  /** New runtime-state paths under CODEX_HOME (top-level entries), evidence only. */
+  codexHomeRuntimeState: string[];
+}
+
+/**
+ * The skills-extra-roots probe (07.27-07, D-57) on `run`'s binary: see the scenario's header note. Returns the frames
+ * (raw, the caller applies placeholders) and the findings.
+ */
+async function probeSkillsExtraRoots(run: OfflineRun): Promise<{
+  rpc: Array<{ dir: "in" | "out"; proc?: 2; msg: unknown }>;
+  probe: SkillsProbe;
+  canary?: ListedSkill;
+}> {
+  const codexHome = run.env.CODEX_HOME;
+  if (!codexHome?.startsWith(run.tmp)) throw new Error("the offline CODEX_HOME is not in the temp dir");
+  // The slot's own config file, so "untouched" compares a real file and not an empty folder.
+  await writeFile(join(codexHome, "config.toml"), "# account slot config (07.27-07 probe)\n");
+  const bundleSkills = join(run.realTmp, "bundle", "skills");
+  const canaryDir = join(bundleSkills, CANARY_SKILL);
+  await mkdir(join(canaryDir, "agents"), { recursive: true });
+  await writeFile(
+    join(canaryDir, "SKILL.md"),
+    `---\nname: ${CANARY_SKILL}\ndescription: ${CANARY_DESCRIPTION}\n---\n\n# OCW canary\n\n${CANARY_BODY}\n`,
+  );
+  await writeFile(
+    join(canaryDir, "agents", "openai.yaml"),
+    `interface:\n  display_name: "${CANARY_DISPLAY_NAME}"\n`,
+  );
+  const repo = join(run.realTmp, "repo");
+  await mkdir(repo, { recursive: true });
+  await writeFile(join(repo, "README.md"), "Throwaway repository of the skills-extra-roots probe.\n");
+  execFileSync("git", ["init", "-q"], { cwd: repo, env: run.env });
+
+  const homeBefore = await treeHashes(codexHome);
+  const repoBefore = await treeHashes(repo);
+  const rpc: Array<{ dir: "in" | "out"; proc?: 2; msg: unknown }> = [];
+  let skillsChanged = false;
+  const first = startProbeServer(run, repo, rpc, 1, (n) => {
+    if (n.method === "skills/changed") skillsChanged = true;
+  });
+  let second: { peer: JsonRpcPeer; stop: () => Promise<void> } | null = null;
+  let canary: ListedSkill | undefined;
+  let secondSees = true;
+  try {
+    await initializeProbe(first.peer);
+    await first.peer.request("skills/extraRoots/set", { extraRoots: [bundleSkills] }, 30_000);
+    const listed = await first.peer.request("skills/list", { cwds: [repo] }, 30_000);
+    canary = listedSkills(listed).find((s) => s.name === CANARY_SKILL);
+    await first.peer.request(
+      "thread/start",
+      { cwd: repo, approvalPolicy: "on-request", sandbox: "read-only" },
+      60_000,
+    );
+    // Pitfall 7: a second app-server with the same homes, while the first one is still running.
+    second = startProbeServer(run, repo, rpc, 2, () => undefined);
+    await initializeProbe(second.peer);
+    const other = await second.peer.request("skills/list", { cwds: [repo], forceReload: true }, 30_000);
+    secondSees = listedSkills(other).some((s) => s.name === CANARY_SKILL);
+  } finally {
+    await second?.stop();
+    await first.stop();
+  }
+  const homeChanged = changedPaths(homeBefore, await treeHashes(codexHome));
+  const repoChanged = changedPaths(repoBefore, await treeHashes(repo));
+  // Touched = a slot file or a file that existed before changed (Codex's scratch lock aside), the bundle's skill landed
+  // under CODEX_HOME (by path or by its body), or anything under `skills/` other than Codex's own system cache appeared.
+  const copied: string[] = [];
+  for (const p of homeChanged) {
+    const body = await readFile(join(codexHome, p)).catch(() => null);
+    if (p.includes(CANARY_SKILL) || body?.includes(CANARY_BODY)) copied.push(p);
+  }
+  const slotTouched = homeChanged.filter(
+    (p) =>
+      (SLOT_FILE.test(p) && !SYSTEM_SKILLS.test(p)) ||
+      (homeBefore.has(p) && !CODEX_SCRATCH.test(p)) ||
+      copied.includes(p),
+  );
+  console.log(`CODEX_HOME paths changed by the run (top level): ${JSON.stringify(topLevel(homeChanged))}`);
+  console.log(`CODEX_HOME paths that count as touching the slot: ${JSON.stringify(slotTouched)}`);
+  console.log(`repository paths changed by the run: ${JSON.stringify(repoChanged)}`);
+  return {
+    rpc,
+    canary,
+    probe: {
+      codexVersion: run.version,
+      codexHomeUnchanged: slotTouched.length === 0,
+      repoUnchanged: repoChanged.length === 0,
+      secondProcessSeesRoots: secondSees,
+      skillsChanged,
+      openaiYamlRead: canary?.interface?.displayName === CANARY_DISPLAY_NAME,
+      codexHomeRuntimeState: topLevel(homeChanged),
+    },
+  };
+}
+
+/**
+ * The skills-extra-roots scenario (07.27-07, D-24, D-57): `--offline` only. On the pinned binary it writes the replayable
+ * recording; on anything else it writes only the reason (and `--evidence` prints the same probe on that binary).
+ */
+async function recordSkillsExtraRoots(): Promise<void> {
+  if (!process.argv.includes("--offline")) {
+    throw new Error(
+      "skills-extra-roots runs only with --offline (temp homes and the fake model, never the caller's)",
+    );
+  }
+  const file = join(fixtureDir(), `codex-${OFFLINE_CODEX}.skills-extra-roots.rpc.jsonl`);
+  const unavailable = async (reason: string) => {
+    await mkdir(fixtureDir(), { recursive: true });
+    await writeFile(file, `${JSON.stringify({ meta: { unavailable: reason } })}\n`);
+    console.log(`unavailable: ${reason}`);
+    console.log(
+      `wrote 1 meta line -> src/codex/__fixtures__/codex-${OFFLINE_CODEX}.skills-extra-roots.rpc.jsonl`,
+    );
+  };
+  if (!codexPath) return unavailable(`no codex-cli ${OFFLINE_CODEX} binary was given (--codex)`);
+  let run: OfflineRun | null;
+  try {
+    run = await openOffline({ anyVersion: true });
+  } catch (err) {
+    if (err instanceof CodexDidNotStart)
+      return unavailable(`the codex-cli ${OFFLINE_CODEX} binary did not start`);
+    throw err;
+  }
+  if (!run) return;
+  const pinned = run.version === OFFLINE_CODEX;
+  try {
+    if (!pinned) {
+      await unavailable(
+        `codex-cli ${OFFLINE_CODEX} is not on the recording machine; the --codex binary is codex-cli ${run.version}`,
+      );
+      if (!process.argv.includes("--evidence")) return;
+      console.log(`--evidence: the same probe on codex-cli ${run.version} (console only, never the fixture)`);
+    }
+    const roots: Array<[string, string]> = [
+      [run.realTmp, "<tmp>"],
+      [run.tmp, "<tmp>"],
+      [process.execPath, "<node>"],
+    ];
+    if (process.env.HOME) roots.push([process.env.HOME, "<home>"]);
+    roots.sort((a, b) => b[0].length - a[0].length);
+    let result: Awaited<ReturnType<typeof probeSkillsExtraRoots>>;
+    try {
+      result = await probeSkillsExtraRoots(run);
+    } catch (err) {
+      if (pinned) return unavailable(`the codex-cli ${OFFLINE_CODEX} app-server did not complete the probe`);
+      throw err;
+    }
+    const { rpc, probe, canary } = result;
+    const order = rpc
+      .filter((r) => r.dir === "out" && typeof (r.msg as { method?: unknown }).method === "string")
+      .map((r) => `${r.proc === 2 ? "second:" : ""}${String((r.msg as { method: string }).method)}`);
+    console.log(`call order: ${order.join(" -> ")}`);
+    console.log(`canary as listed: ${JSON.stringify(placeholders(canary ?? null, roots))}`);
+    console.log(`meta: ${JSON.stringify(probe)}`);
+    if (!pinned) return;
+    const kept = rpc.filter(notPersonal).map((r) => JSON.stringify(placeholders(r, roots)));
+    await mkdir(fixtureDir(), { recursive: true });
+    await writeFile(file, `${[...kept, JSON.stringify({ meta: probe })].join("\n")}\n`);
+    console.log(
+      `wrote ${kept.length} JSON-RPC messages and the meta line -> ${String(placeholders(file, roots))}`,
+    );
+  } finally {
+    await run.close();
+  }
+}
+
 async function main(): Promise<void> {
+  if (scenario === "skills-extra-roots") return recordSkillsExtraRoots();
   if (scenario === "browser-mcp") {
     return process.argv.includes("--shim") ? recordBrowserShim() : recordBrowserMcp();
   }

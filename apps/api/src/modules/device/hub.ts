@@ -31,6 +31,7 @@ import {
   SessionRenameResultFrame,
   type SessionSettleFrame,
   SessionSettleResultFrame,
+  type SessionSkillsAppliedFrame,
   stripImageData,
   type TitleResultFrame,
 } from "@ocw/contracts";
@@ -73,6 +74,11 @@ export interface DeviceSessionHandler {
    * device's and uses that account) and re-runs the turn on the next account.
    */
   onAccountLimited?(device: DeviceRef, frame: SessionAccountLimitedFrame): Promise<void>;
+  /**
+   * 07.27-31 (D-37, D-47): the device applied (or could not load) a session's skills bundle. The handler acts only for
+   * a session of this very device and the bundle that session currently plans; anything else is ignored.
+   */
+  onSkillsApplied?(device: DeviceRef, frame: SessionSkillsAppliedFrame): Promise<void>;
   /**
    * A command's outcome: the device's ack (`origin: "device"`), or the hub failing it before it was sent
    * (`origin: "hub"`, 06.1: `error` is then the reason, e.g. `image_unavailable`; never device-supplied text).
@@ -762,6 +768,9 @@ export class DeviceHub {
           browserOptIn: hello.browser?.optIn ?? false,
           // ADR-0045: likewise only from the device's own hello; null never gets a prompt file.
           promptFilesVersion: hello.promptFiles ?? null,
+          // 07.27 (D-23): likewise only from the device's own hello; null (an older daemon) never gets a `skills` field,
+          // and the session view reads it as "Update the runtime to use skills".
+          skillsVersion: hello.skills ?? null,
           // 07.22 (D-04): likewise only from the device's own hello; null never gets a `project.create`. Whether a root
           // is set up, never which one (principle 7).
           ...projectCreateColumns(hello.projectCreate),

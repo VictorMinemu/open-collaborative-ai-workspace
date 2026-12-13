@@ -37,6 +37,7 @@ import {
   orgMembers,
   orgUnits,
   permissionRules,
+  skills,
   type Tx,
   tenantOf,
   toolApprovalPolicies,
@@ -698,6 +699,18 @@ export function registerUnitRoutes(
           .where(and(eq(agentTemplates.unitId, unit.id), isNull(agentTemplates.archivedAt)))
           .limit(1);
         if (liveTemplate) throw conflict("Archive this unit's agent templates first", "unit_has_templates");
+        // Phase 07.27 (D-09): team and project skills are archived, never deleted, and their scope holds them
+        // (RESTRICT): a unit or project that ever held one stays, archived skills included.
+        const [skill] = await tx
+          .select({ id: skills.id })
+          .from(skills)
+          .where(eq(skills.scopeUnitId, unit.id))
+          .limit(1);
+        if (skill)
+          throw conflict(
+            "This unit holds skills, archived ones too, so it can't be deleted",
+            "unit_has_skills",
+          );
         // Phase 07.5: a unit's approval rules would cascade with it, with no `tool_approval_policy.deleted` audit
         // (principle 12) and their history unreachable. They are removed in Settings › Approval policies first.
         const [policy] = await tx
@@ -762,6 +775,12 @@ export function registerUnitRoutes(
           // Defence in depth: the row lock above makes the check see every committed link.
           if (constraintOf(err) === "work_project_repos_unit_fk") {
             throw conflict("Unlink this project's repositories first", "unit_has_repositories");
+          }
+          if (constraintOf(err) === "skills_scope_unit_fk") {
+            throw conflict(
+              "This unit holds skills, archived ones too, so it can't be deleted",
+              "unit_has_skills",
+            );
           }
           throw err;
         }

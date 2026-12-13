@@ -2,6 +2,10 @@
 // strings). A relative import keeps this file free of package dependencies, so Playwright specs can load it too.
 import { createHash } from "node:crypto";
 import {
+  AgentChannelCompactionResult,
+  AgentChannelEventTypes,
+} from "../../packages/contracts/src/agent-channel";
+import {
   AgentChannelChatOpen,
   AgentChatEmojiKey,
   CHAT_OPEN_SENTENCES,
@@ -26,6 +30,7 @@ import {
   type TaskToolName,
   type TurnAttachment,
   type TurnImportReview,
+  type TurnInvokedSkill,
   type TurnMemoryFile,
   type TurnOnboardingBlock,
   type TurnSkillSummary,
@@ -61,6 +66,8 @@ import {
 } from "../../packages/contracts/src/questions";
 import { SandboxRefusal } from "../../packages/contracts/src/sandbox";
 import {
+  AgentChannelSkillDraft,
+  AgentChannelSkillDraftResponse,
   AgentChannelSkillRead,
   AgentChannelSkillReadResponse,
   SKILL_SENTENCES,
@@ -140,6 +147,20 @@ import {
  * `onboardingAnswer` is the interview persona hook (it runs only on turns carrying `turn.onboarding`; e2e/support/
  * onboarding.ts's `answerInterview` builds one), and `turnContextSuffix` also prints the 07.26 turn blocks, each only
  * when present.
+ *
+ * Skills (07.27-20, D-11, D-22, D-31, D-32, D-38): `[[call ocw_skill_draft {"name":"…","description":"…","body":"…"}]]`
+ * posts exactly the plugin's body (the tool's own keys plus the turn's `eventId`, parsed by the contracts'
+ * `AgentChannelSkillDraft`; a body it refuses sends nothing: `refused (bad_args)`) to `POST /agent-channel/v1/skills/
+ * draft` and reads `Drafted <name>.`, the contracts' `SKILL_SENTENCES` for an in-band refusal, else `refused (<code>)`
+ * (log: `skillDraftRequests`). The persona drafts by itself on a turn offered `ocw_skill_draft` whose person (never a
+ * bot) writes "make a skill from this" (`FAKE_SKILL_DRAFT`, or `skillDraftFor`), or "update the skill <uuid>" (the
+ * same draft as an update of that skill, changelog "Added the follow-up rule"; without a uuid it answers "Which
+ * skill?"), unless the message already carries an `ocw_skill_draft` directive. `ocw_skill_read` also sends `offset` and
+ * `toSandbox`. An `agent.conversation_compact.v1` is answered `POST /agent-channel/v1/compactions/<compactionId>/result
+ * { outcome }` after `compactDelayMs` (default 200 ms, outcome `compactOutcome`, default `done`; log:
+ * `compactionResults`). A turn carrying `invokedSkill` gets a reply starting "Used <name>." (the skill's text is never
+ * echoed), and `turnContextSuffix` adds ` [more installed: N]`, ` [required: …]` and ` [invoked: name@version]`, each
+ * only when the turn carries it.
  */
 
 export interface FakeCellEvent {
@@ -208,8 +229,15 @@ export interface MentionPayload {
     memoryFiles?: TurnMemoryFile[];
     /** 07.26 (D-03, D-04): present only on the owner's interview turns: the `onboarding` skill and the person context. */
     onboarding?: TurnOnboardingBlock;
-    /** 07.26 (D-22): the listed system skills (name and description) `ocw_skill_read` may read. */
+    /**
+     * 07.26 (D-22): the listed system skills (name and description) `ocw_skill_read` may read. 07.27 (D-22): every
+     * listed skill (at most 30, required ones first, marked `required`).
+     */
     skills?: TurnSkillSummary[];
+    /** 07.27 (D-22): installed skills the turn does not list (only counted). */
+    moreInstalled?: number;
+    /** 07.27 (D-25, D-31): the skill the person invoked with `/name` for this turn, its delivered `SKILL.md`. */
+    invokedSkill?: TurnInvokedSkill;
     /** 07.26 (D-18): present only on the import turn: the import, its source label and the files it wrote. */
     importReview?: TurnImportReview;
     now?: { iso: string; timeZone: string; local: string } | null;
@@ -551,6 +579,16 @@ export interface FakeCellOptions {
    * `toolCallsFor`. Never called on any other turn. e2e/support/onboarding.ts's `answerInterview` builds one from steps.
    */
   onboardingAnswer?: (m: MentionPayload) => SimulatedCall[];
+  /**
+   * 07.27-20 (D-11): the draft the persona makes when a person writes "make a skill from this" (or "update the skill
+   * <uuid>") on a turn offered `ocw_skill_draft`: the tool's own keys, sent as the model's arguments. Null = no draft.
+   * Unset = `FAKE_SKILL_DRAFT` (as an update of the named skill for "update the skill <uuid>").
+   */
+  skillDraftFor?: (m: MentionPayload) => Record<string, unknown> | null;
+  /** 07.27-20 (D-32): the outcome of every compaction (default `done`). */
+  compactOutcome?: AgentChannelCompactionResult["outcome"];
+  /** 07.27-20 (D-32): how long a compaction takes before its result is posted (default 200 ms). */
+  compactDelayMs?: number;
 }
 
 /** 07.7: the consult tool (self-validated by `POST /consultations`, never `/tool-calls`). */
@@ -581,7 +619,18 @@ const REMINDER_CANCEL_KEYS: ReadonlySet<string> = new Set(["automationId"]);
 const FILE_SEND_KEYS: ReadonlySet<string> = new Set(["name", "content"]);
 /** 07.26-17: the keys the three 07.26 tools take from the model (the plugin's closed schemas). */
 const PROFILE_PROPOSE_KEYS: ReadonlySet<string> = new Set(["agentName", "sections"]);
-const SKILL_READ_KEYS: ReadonlySet<string> = new Set(["name", "file"]);
+/** 07.27-20 (D-22): the widened read (`offset` pages a long file, `toSandbox` copies the skill into the sandbox). */
+const SKILL_READ_KEYS: ReadonlySet<string> = new Set(["name", "file", "offset", "toSandbox"]);
+/** 07.27-20 (D-11): the keys `ocw_skill_draft` takes from the model (the plugin's closed schema). */
+const SKILL_DRAFT_KEYS: ReadonlySet<string> = new Set([
+  "skillId",
+  "name",
+  "title",
+  "description",
+  "body",
+  "files",
+  "changelog",
+]);
 const CONNECTOR_FIND_KEYS: ReadonlySet<string> = new Set(["query"]);
 
 /** A contracts schema, structurally (this file stays free of a direct `zod` dependency). */
@@ -606,6 +655,7 @@ interface TurnTool {
     | "fileSendRequests"
     | "profileRequests"
     | "skillRequests"
+    | "skillDraftRequests"
     | "connectorFindRequests";
   done: (answer: Loose, sent: Record<string, unknown>) => string;
   sentences: Readonly<Record<string, string>>;
@@ -732,6 +782,17 @@ const TURN_TOOLS: Readonly<Record<string, TurnTool>> = {
     done: (a) => `Read ${String(a.name)}/${String(a.file)}.`,
     sentences: SKILL_SENTENCES,
   },
+  // 07.27-20 (D-11): a skill draft for the asker; the strict body takes the turn's `eventId` only (07.27-01).
+  [BUILTIN_TOOLS.skillDraft]: {
+    path: "/skills/draft",
+    keys: SKILL_DRAFT_KEYS,
+    turnIds: ["eventId"],
+    body: AgentChannelSkillDraft,
+    answer: AgentChannelSkillDraftResponse,
+    log: "skillDraftRequests",
+    done: (_a, sent) => `Drafted ${String(sent.name)}.`,
+    sentences: SKILL_SENTENCES,
+  },
   // 07.26-17 (D-25, D-26): the connector search; the body takes `eventId` and `agentId` (plans 03 and 14).
   [BUILTIN_TOOLS.connectorFind]: {
     path: "/connectors/find",
@@ -814,6 +875,8 @@ export function turnToolsSuffix(m: MentionPayload): string {
  * 07.26-17: then, each only when the turn carries it (so every earlier expected reply is unchanged), ` [onboarding:
  * <skill name>@<first 8 of its version>]` and ` [person_context: yes]` (D-03, D-04), ` [skills: <names>]` (D-22),
  * ` [import_review: <n> files]` (D-18) and ` [memory files: <path>(<role>),…]` (D-08: `PROFILE.md(profile)` first).
+ * 07.27-20: right after the skills, ` [more installed: <n>]` (n > 0), ` [required: <names>]` (the listed skills marked
+ * `required`) and ` [invoked: <name>@<version>]` (D-22, D-31).
  */
 export function turnContextSuffix(m: MentionPayload): string {
   const t = m.turn;
@@ -823,6 +886,10 @@ export function turnContextSuffix(m: MentionPayload): string {
     if (t.onboarding.personContext) out += " [person_context: yes]";
   }
   if (t?.skills && t.skills.length > 0) out += ` [skills: ${t.skills.map((s) => s.name).join(",")}]`;
+  if (t?.moreInstalled !== undefined && t.moreInstalled > 0) out += ` [more installed: ${t.moreInstalled}]`;
+  const required = (t?.skills ?? []).filter((s) => s.required === true).map((s) => s.name);
+  if (required.length > 0) out += ` [required: ${required.join(",")}]`;
+  if (t?.invokedSkill) out += ` [invoked: ${t.invokedSkill.name}@${t.invokedSkill.version}]`;
   if (t?.importReview) out += ` [import_review: ${t.importReview.files.length} files]`;
   if (t?.memoryFiles && t.memoryFiles.length > 0) {
     out += ` [memory files: ${t.memoryFiles.map((f) => (f.role ? `${f.path}(${f.role})` : f.path)).join(",")}]`;
@@ -1159,6 +1226,71 @@ export function parseCallDirectives(text: string): Array<{ tool: string; args: R
   return out;
 }
 
+/**
+ * 07.27-20 (D-11): the draft the persona makes when a person writes "make a skill from this": the model's arguments of
+ * `ocw_skill_draft` (the cell adds the turn's `eventId`). A new personal skill with one reference file the body links.
+ */
+export const FAKE_SKILL_DRAFT = {
+  name: "supplier-emails",
+  title: "Supplier emails",
+  description: "How we write to suppliers: tone, structure and the follow-up rule.",
+  body: [
+    "# Supplier emails",
+    "",
+    "Write to suppliers in short, friendly paragraphs: greeting, the ask, the date you need it by, thanks.",
+    "",
+    "Read [the tone guide](references/tone.md) before the first email of the day.",
+    "",
+  ].join("\n"),
+  files: [
+    {
+      path: "references/tone.md",
+      text: "# Tone\n\nPlain words, no jargon. One ask per email. Sign with your first name.\n",
+    },
+  ],
+} as const;
+
+/** 07.27-20: the body of the persona's update draft (`FAKE_SKILL_DRAFT` plus the follow-up rule). */
+const FAKE_SKILL_UPDATE_BODY = `${FAKE_SKILL_DRAFT.body}\n## Follow-up rule\n\nNo answer after 3 working days: write once more, then call.\n`;
+
+const MAKE_SKILL = /make a skill from this/iu;
+const UPDATE_SKILL = /update the skill\b/iu;
+const UUID_IN_TEXT = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/iu;
+
+/**
+ * 07.27-20 (D-11): the skill persona's rule for one mention. Only on a turn offered `ocw_skill_draft`, only for a person's
+ * message (never a bot's), and only when the message's own directives make no draft: "update the skill <uuid>" drafts an
+ * update of that skill (`skillDraftFor` when given, else `FAKE_SKILL_DRAFT` with a changed body and the changelog
+ * "Added the follow-up rule"; without a uuid the persona asks "Which skill?"), else "make a skill from this" drafts
+ * `skillDraftFor(m) ?? FAKE_SKILL_DRAFT`. A hook answering null drafts nothing.
+ */
+export function skillDraftPersona(
+  m: MentionPayload,
+  directives: readonly SimulatedCall[],
+  skillDraftFor?: (m: MentionPayload) => Record<string, unknown> | null,
+): { calls: SimulatedCall[]; lines: string[] } {
+  const none = { calls: [], lines: [] };
+  if (!(m.turn?.tools ?? []).includes(BUILTIN_TOOLS.skillDraft)) return none;
+  if (m.message.author.kind !== "user") return none;
+  if (directives.some((d) => d.tool === BUILTIN_TOOLS.skillDraft)) return none;
+  const text = m.message.text;
+  const draft = (fallback: Record<string, unknown>) => {
+    const args = skillDraftFor ? skillDraftFor(m) : fallback;
+    return args ? { calls: [{ tool: BUILTIN_TOOLS.skillDraft, args }], lines: [] } : none;
+  };
+  if (UPDATE_SKILL.test(text)) {
+    const skillId = UUID_IN_TEXT.exec(text)?.[0];
+    if (!skillId) return { calls: [], lines: ["Which skill?"] };
+    return draft({
+      ...FAKE_SKILL_DRAFT,
+      skillId: skillId.toLowerCase(),
+      body: FAKE_SKILL_UPDATE_BODY,
+      changelog: "Added the follow-up rule",
+    });
+  }
+  return MAKE_SKILL.test(text) ? draft({ ...FAKE_SKILL_DRAFT }) : none;
+}
+
 /** Deterministic, identity-aware reply (mirrors infra/fake-model): proves structured attribution travelled. */
 export function identityReply(m: MentionPayload): string {
   const people = [
@@ -1395,16 +1527,22 @@ export class FakeCellPlugin {
     }
     let replied = false;
     try {
+      const own = directives ? parseCallDirectives(m.message.text) : [];
+      // 07.27-20 (D-11): the skill persona's draft, after the message's own directives (never on a consult reply).
+      const persona = directives
+        ? skillDraftPersona(m, own, this.opts.skillDraftFor)
+        : { calls: [], lines: [] };
       const calls = [
-        ...(directives ? parseCallDirectives(m.message.text) : []),
+        ...own,
+        ...persona.calls,
         ...(this.opts.toolCallsFor?.(m) ?? []),
         // 07.26-17 (D-03): the interview persona answers only the turns that carry the interview block.
         ...(m.turn?.onboarding ? (this.opts.onboardingAnswer?.(m) ?? []) : []),
       ];
-      const body =
-        calls.length > 0
-          ? (await this.simulateToolCalls(m, calls)).join("\n")
-          : (this.opts.replyText ?? identityReply)(m);
+      const lines = [...(calls.length > 0 ? await this.simulateToolCalls(m, calls) : []), ...persona.lines];
+      const answer = lines.length > 0 ? lines.join("\n") : (this.opts.replyText ?? identityReply)(m);
+      // 07.27-20 (D-31): a turn the person started with `/name` says which skill it used (never the skill's text).
+      const body = m.turn?.invokedSkill ? `Used ${m.turn.invokedSkill.name}. ${answer}` : answer;
       // PD-10: a turn whose continue answered quiet posts nothing (only a platform-delivered turn can be quiet).
       if (this.taskOutcomes.get(m.eventId)?.quiet) return;
       const links = memberAccountLinks(m);
@@ -1660,6 +1798,8 @@ export class FakeCellPlugin {
         await this.answerTurn(data as unknown as MentionPayload, true);
       }
       if (type === TURN_STOP_EVENT) await this.stopTurn(data);
+      if (type === AgentChannelEventTypes.conversationCompact && this.opts.autoReply)
+        await this.compact(data);
       if (type === CONSULT_REPLY_EVENT && this.opts.autoReply) {
         // 07.7-06: the asking bot's return turn, in the hop's thread in reply to the answer (or the question). Answered
         // like a mention, except that the answer is another bot's text: its `[[call …]]` directives never run.
@@ -1763,8 +1903,9 @@ export class FakeCellPlugin {
    * `ocw_task_start|continue|finish` call `/agent-channel/v1/tasks/<verb>` (`taskCall`, 07.17.1.1.2-13); `ocw_hr_*`
    * call `/agent-channel/v1/hr/<verb>` and relay the API's text (`hrCall`, 07.19-10); `ocw_ask`, `ocw_notice` and
    * `ocw_reminder_create|list|cancel` call `/agent-channel/v1/questions`, `/notices` and `/reminders[/list|/cancel]`
-   * (`turnToolCall`, 07.24-12), as do `ocw_file_send` (`/files/send`) and, since 07.26-17, `ocw_profile_propose`,
-   * `ocw_skill_read` and `ocw_connector_find` (`/profile/propose`, `/skills/read`, `/connectors/find`); any other
+   * (`turnToolCall`, 07.24-12), as do `ocw_file_send` (`/files/send`), since 07.26-17 `ocw_profile_propose`,
+   * `ocw_skill_read` and `ocw_connector_find` (`/profile/propose`, `/skills/read`, `/connectors/find`) and, since
+   * 07.27-20, `ocw_skill_draft` (`/skills/draft`); any other
    * tool asks `/agent-channel/v1/tool-calls` (with the call's `arguments` only when
    * its delivered flags carry `approval`, 07.5 D-01) and, when allowed, reports a result. Before any of that, a
    * `{{attachment:N}}` argument becomes the turn's N-th file id (`withAttachmentIds`; outside the list the call is not
@@ -2444,6 +2585,28 @@ export class FakeCellPlugin {
   readonly skillRequests: TurnToolRequest[] = [];
   /** Every `POST /connectors/find` this cell made (07.26-17, `ocw_connector_find`), its answer exactly as received. */
   readonly connectorFindRequests: TurnToolRequest[] = [];
+  /** Every `POST /skills/draft` this cell made (07.27-20, `ocw_skill_draft`), its answer exactly as received. */
+  readonly skillDraftRequests: TurnToolRequest[] = [];
+  /** Every compaction result this cell posted (07.27-20, D-32): the compaction, the outcome and the status it got. */
+  readonly compactionResults: Array<{
+    compactionId: string;
+    outcome: AgentChannelCompactionResult["outcome"];
+    status: number;
+  }> = [];
+
+  /**
+   * `agent.conversation_compact.v1` (07.27-20, D-32): like the plugin's compactor, after the compaction ran
+   * (`compactDelayMs`, default 200 ms) the result `{ outcome }` (`compactOutcome`, default `done`) goes to
+   * `POST /compactions/<compactionId>/result`, built by the contracts' `AgentChannelCompactionResult`. Ids only.
+   */
+  private async compact(data: FakeCellEvent["data"]): Promise<void> {
+    const compactionId = typeof data.compactionId === "string" ? data.compactionId : "";
+    if (!compactionId) return;
+    await new Promise((resolve) => setTimeout(resolve, this.opts.compactDelayMs ?? 200));
+    const body = AgentChannelCompactionResult.parse({ outcome: this.opts.compactOutcome ?? "done" });
+    const res = await this.request("POST", `/compactions/${compactionId}/result`, body);
+    this.compactionResults.push({ compactionId, outcome: body.outcome, status: res.status });
+  }
 
   /**
    * `ocw_ask`, `ocw_notice` and `ocw_reminder_create|list|cancel` the way apps/openclaw-channel sends them (07.24-12,

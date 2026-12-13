@@ -5,10 +5,13 @@ import {
   PROFILE_FILE_NAME,
   type ProfileSaveRequest,
   ProfileSaveResponse,
+  type SkillFileContentView,
+  STORE_SKILL_LIMITS,
 } from "@ocw/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { formatBytes } from "@/components/chat/attachments/files";
 import { api, isApiError } from "./api";
+import { skillFileRef } from "./file-refs";
 import { type DraftPending, type TextDraft, useFileDraft, useMemoryDraft } from "./memory-draft";
 import {
   actorLabel,
@@ -20,6 +23,14 @@ import {
   utf8Bytes,
 } from "./memory-edit";
 import { memoryKeys } from "./memory-queries";
+import { findingSentence } from "./skills-model";
+import {
+  encodeSkillPath,
+  newestSeq,
+  readSkillFile,
+  skillQueryKeys,
+  skillVersionsQueryOptions,
+} from "./skills-queries";
 
 /**
  * The contract between the shared text editor (`components/editor/text-file-editor.tsx`, 07.25 D-08) and each root
@@ -404,6 +415,164 @@ export function memoryAdapter({
       }
     },
   };
+}
+
+// ---------------------------------------------------------------- a skill's working copy (07.27-33, D-13, U-7, U-8)
+
+export const SKILL_TOO_LARGE = "Files in a skill can be up to 256 KB.";
+const SKILL_KEEP_FAILED = "Couldn't keep your change. Try again.";
+const SKILL_OFFLINE = "You're offline. Try again when you're back online.";
+
+/** A skill's own sentences on the shared editor (UI-SPEC § 2.4, Editor words): a write keeps a change, never a version. */
+const SKILL_WORDS: Partial<TextEditorWords> = {
+  save: "Keep change",
+  saving: "Keeping…",
+  savedToast: ({ name }) => `Kept your change to ${name}. Save a version to use it.`,
+  conflictStrip: (t) => `${t.by ?? "Someone"} saved a new version while you were editing.`,
+  diffBefore: () => "Newest version",
+  keepMineHint: () => "Keeps your text over the newest version.",
+  useTheirsHint: () => "Discards your change and shows the newest version.",
+  refuseBody: "Skills can't hold secrets. Remove it and keep the change again.",
+  nearFull: (bytes) => bytes > STORE_SKILL_LIMITS.textBytes * 0.9,
+  saveFailed: () => SKILL_KEEP_FAILED,
+};
+
+/** One finding of a refused write: `{ code, path, line }` (a scan) or `{ path, line, problem }` (SKILL.md's frontmatter). */
+interface SkillWriteFinding {
+  code?: string;
+  path?: string;
+  line?: number;
+  problem?: string;
+}
+
+/** The findings of a 422: the details themselves (an array), or their `findings`, or one object with a `problem`. */
+function skillFindings(details: unknown): SkillWriteFinding[] {
+  const list = Array.isArray(details) ? details : detailOf(details, "findings");
+  const raw = Array.isArray(list) ? list : details && typeof details === "object" ? [details] : [];
+  return raw.flatMap((f): SkillWriteFinding[] => {
+    if (!f || typeof f !== "object") return [];
+    const o = f as Record<string, unknown>;
+    return [
+      {
+        code: typeof o.code === "string" ? o.code : undefined,
+        path: typeof o.path === "string" ? o.path : undefined,
+        line: Number.isInteger(o.line) && (o.line as number) > 0 ? (o.line as number) : undefined,
+        problem: typeof o.problem === "string" ? o.problem : undefined,
+      },
+    ];
+  });
+}
+
+/** The working-copy write's refusals (plan 26) in the engine's terms. Never a sample: findings carry no value. */
+function skillSaveError(err: unknown): TextSaveError {
+  if (!isApiError(err)) return new TextSaveError({ kind: "network", message: SKILL_KEEP_FAILED });
+  if (err.isNetwork) return new TextSaveError({ kind: "network", message: SKILL_OFFLINE });
+  if (err.status >= 500) return new TextSaveError({ kind: "network", message: SKILL_KEEP_FAILED });
+  if (err.status === 409 && err.code === "skill_base_moved")
+    return new TextSaveError({ kind: "conflict", currentVersion: null });
+  const findings = skillFindings(err.details);
+  const secrets = findings.filter((f) => f.code === "secret");
+  if (secrets.length > 0) {
+    const lines = [...new Set(secrets.flatMap((f) => (f.line ? [f.line] : [])))].sort((a, b) => a - b);
+    // Skills refuse secrets (D-26's refuse mode): never acknowledgeable.
+    return new TextSaveError({ kind: "secret", findings: { lines, samples: [] }, acknowledgeable: false });
+  }
+  const problem = findings.find((f) => f.problem);
+  if (problem?.problem) {
+    const where = problem.line
+      ? `${problem.path ?? "SKILL.md"}, line ${problem.line}`
+      : (problem.path ?? "SKILL.md");
+    return new TextSaveError({ kind: "invalid", message: `${where}: ${problem.problem}` });
+  }
+  const blocked = findings.find((f) => f.code);
+  if (err.code === "skill_blocked" && blocked?.code)
+    return new TextSaveError({ kind: "invalid", message: findingSentence(blocked.code) });
+  if (err.code === "skill_invalid" && err.status === 400)
+    return new TextSaveError({ kind: "invalid", message: SKILL_KEEP_FAILED });
+  return new TextSaveError({ kind: "invalid", message: SKILL_KEEP_FAILED });
+}
+
+/**
+ * One file of the person's working copy of a skill on the shared editor (UI-SPEC § 2.4). Writes go to the working copy
+ * (`PUT /skills/:id/working/files/*` with `{ text, baseSha }`), never to a version. `read()` answers the file in the
+ * newest saved version (its sha256 is the version), so a conflict diffs against what was saved meanwhile and Keep mine
+ * rewrites with that sha (plan 26's Keep mine). Refuses over 256 KB before any request; the server checks again.
+ */
+export function skillFileAdapter({
+  skillId,
+  path,
+  name,
+  queryClient,
+  onKept,
+}: {
+  skillId: string;
+  path: string;
+  name: string;
+  queryClient: QueryClient;
+  /** A change was kept (the container refreshes its changes bar). */
+  onKept?: () => void;
+}): TextFileAdapter {
+  return {
+    key: refKey({ root: "skill", ref: skillFileRef(skillId, "working", path) }),
+    secrets: "refuse",
+    language: name.toLowerCase().endsWith(".md") ? "markdown" : "plain",
+    words: SKILL_WORDS,
+    async read() {
+      try {
+        const versions = await queryClient.fetchQuery(skillVersionsQueryOptions(skillId));
+        const seq = newestSeq(versions);
+        if (seq === null) throw new TextSaveError({ kind: "invalid", message: SKILL_KEEP_FAILED });
+        const file = await readSkillFile(skillId, seq, path);
+        const author = versions.find((v) => v.seq === seq)?.author.user.name;
+        return { text: file.text ?? "", version: file.sha256, by: author };
+      } catch (err) {
+        throw err instanceof TextSaveError ? err : skillSaveError(err);
+      }
+    },
+    async write({ text, baseVersion }) {
+      if (utf8Bytes(text) > STORE_SKILL_LIMITS.textBytes)
+        throw new TextSaveError({ kind: "too_large", message: SKILL_TOO_LARGE });
+      try {
+        await api.put(
+          `/api/v1/skills/${encodeURIComponent(skillId)}/working/files/${encodeSkillPath(path)}`,
+          {
+            body: {
+              text,
+              baseSha: typeof baseVersion === "string" && baseVersion !== "" ? baseVersion : null,
+            },
+          },
+        );
+      } catch (err) {
+        const problem = skillSaveError(err);
+        if (problem.detail.kind === "conflict") {
+          // The newest version's sha, so the engine's diff and Keep mine name the same version.
+          const current = await this.read().then(
+            (t) => t.version,
+            () => null,
+          );
+          throw new TextSaveError({ kind: "conflict", currentVersion: current });
+        }
+        throw problem;
+      }
+      const sha = await sha256Text(text);
+      // The viewer's own file is the kept text at once: its version must never read as someone else's change.
+      const fileKey = skillQueryKeys.file(skillId, "working", path);
+      queryClient.setQueryData<SkillFileContentView>(fileKey, (old) =>
+        old ? { ...old, text, bytes: utf8Bytes(text), sha256: sha } : old,
+      );
+      void queryClient.invalidateQueries({ queryKey: fileKey });
+      void queryClient.invalidateQueries({ queryKey: skillQueryKeys.working(skillId) });
+      void queryClient.invalidateQueries({ queryKey: skillQueryKeys.files(skillId, "working") });
+      onKept?.();
+      return { text, version: sha };
+    },
+  };
+}
+
+/** The sha256 of a text's UTF-8 bytes, lowercase hex (the working copy's version of a kept file). */
+async function sha256Text(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 // ---------------------------------------------------------------- the profile card's Edit (07.26-18, D-06, D-07)

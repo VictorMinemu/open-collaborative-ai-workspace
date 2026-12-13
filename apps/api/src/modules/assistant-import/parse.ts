@@ -157,6 +157,11 @@ export type ParsedExport =
 export interface ParseExportOptions {
   /** The reader script; tests point it at hostile workers. Defaults to `import-worker.mjs` next to this file. */
   workerUrl?: URL;
+  /**
+   * The shared ZIP reader the worker imports (07.27, D-52); defaults to `zip-core.mjs` next to this file. The child
+   * may read exactly the worker and this file, nothing else.
+   */
+  coreUrl?: URL;
   log?: Pick<FastifyBaseLogger, "warn">;
   /** Called with the child's process id once it is spawned (tests check the process is gone afterwards). */
   onSpawn?: (pid: number) => void;
@@ -185,6 +190,7 @@ const WorkerAnswer = z.discriminatedUnion("ok", [
 ]);
 
 const DEFAULT_WORKER = new URL("./import-worker.mjs", import.meta.url);
+const DEFAULT_CORE = new URL("./zip-core.mjs", import.meta.url);
 const SEMI_SPACE_MB = 16;
 const RSS_POLL_MS = process.platform === "linux" ? 20 : 50;
 
@@ -249,18 +255,22 @@ type Settled =
   | { kind: "timeout" }
   | { kind: "memory" };
 
-/** The child's command line: node with every bound, under `prlimit --as` where it exists. */
+/**
+ * The child's command line: node with every bound, under `prlimit --as` where it exists. `script` runs; `loaded` are
+ * the real paths of every file it may read (itself and the ZIP core, D-52), one grant per file, never a folder.
+ */
 function commandLine(
   script: string,
+  loaded: readonly string[],
   caps: AssistantImportCaps,
   inputBytes: number,
 ): { command: string; args: string[] } {
   const node = [
     `--max-old-space-size=${caps.heapMb}`,
     `--max-semi-space-size=${SEMI_SPACE_MB}`,
-    // The permission model: read only the script; no writes, child processes, workers or addons.
+    // The permission model: read only the files the child loads; no writes, child processes, workers or addons.
     "--permission",
-    `--allow-fs-read=${script}`,
+    ...loaded.map((file) => `--allow-fs-read=${file}`),
     "--disallow-code-generation-from-strings",
     script,
     JSON.stringify({ ...caps, inputBytes }),
@@ -274,10 +284,10 @@ function commandLine(
  * in time (`ms`, then SIGKILL: `timeout`), resident memory (`rssMb`, polled, then SIGKILL: `failed`), heap (`heapMb`;
  * V8's abort is `failed`), address space (Linux, `prlimit`) and answer size (`answerBytes`; more is a broken child:
  * `failed`). The bytes go over stdin, never to a file; the child gets no environment, none of this process's flags, a
- * fresh temporary working directory, the permission model (read access to its own script only), no code generation
- * from strings, no IPC, and its stderr is discarded. Its one JSON answer is parsed by a strict schema. At most
- * `concurrency` children run per API process; further calls wait in order. The promise settles only once the process
- * is gone and its slot is free. Only a code is ever logged, never the export's text or the child's output.
+ * fresh temporary working directory, the permission model (read access to its own script and the ZIP core only), no
+ * code generation from strings, no IPC, and its stderr is discarded. Its one JSON answer is parsed by a strict schema.
+ * At most `concurrency` children run per API process; further calls wait in order. The promise settles only once the
+ * process is gone and its slot is free. Only a code is ever logged, never the export's text or the child's output.
  *
  * This process never decompresses or parses an export, and detection never uses the uploaded file's name.
  */
@@ -294,7 +304,8 @@ export async function parseExport(
   let poll: NodeJS.Timeout | undefined;
   try {
     const script = realpathSync(fileURLToPath(opts.workerUrl ?? DEFAULT_WORKER));
-    const { command, args } = commandLine(script, caps, bytes.byteLength);
+    const core = realpathSync(fileURLToPath(opts.coreUrl ?? DEFAULT_CORE));
+    const { command, args } = commandLine(script, [script, core], caps, bytes.byteLength);
     const c = spawn(command, args, {
       cwd: workDir(),
       env: {},

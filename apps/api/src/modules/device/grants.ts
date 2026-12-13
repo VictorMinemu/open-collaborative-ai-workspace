@@ -21,7 +21,8 @@ import type { DeviceHub } from "./hub";
  * Device grants (Phase 03.2 Plan 05, D-05, ADR-0012 §2): the owner shares a device with chosen members or org
  * units, each capped at a permission mode. Removal is a soft revocation (`revoked_at`) so a removed principal's
  * turns keep being refused (P-07); every change is audited and, when access shrinks, the device's live sessions
- * are re-checked (`onAccessChanged`: stop the ones whose creator lost access, downgrade the others).
+ * are re-checked (`onAccessChanged`: stop the ones whose creator lost access, downgrade the others). 07.27-31 (D-47):
+ * a new grant or a raised cap re-checks them too, so their skills bundles follow the wider audience.
  */
 
 export const FULL_ACCESS_OPT_IN_MESSAGE =
@@ -112,8 +113,12 @@ export function registerDeviceGrantRoutes(
     return row;
   }
 
-  /** Re-check the device's live sessions once the change is committed (the handler opens its own transaction). */
-  async function accessShrank(device: { id: string; organizationId: string }) {
+  /**
+   * Re-check the device's live sessions once the change is committed (the handler opens its own transaction): a lower
+   * cap or a removal stops or downgrades them, and (07.27-31, D-47) any change re-decides their skills bundle, since a
+   * wider audience never keeps the creator's personal skills.
+   */
+  async function accessChanged(device: { id: string; organizationId: string }) {
     await hub.sessionHandler?.onAccessChanged(
       { deviceId: device.id, organizationId: device.organizationId },
       "access_changed",
@@ -225,9 +230,12 @@ export function registerDeviceGrantRoutes(
         const grant = (await listGrants(tx, row.id)).find(
           (g) => g.principalKind === kind && g.principalId === principalId,
         );
-        return { row, grant: grant!, shrank: current !== null && lower(maxMode, current.maxMode) };
+        // A lower cap shrinks access; a new grant or a raised cap grows the audience (07.27-31, D-47).
+        const shrank = current !== null && lower(maxMode, current.maxMode);
+        const grew = current === null || lower(current.maxMode, maxMode);
+        return { row, grant: grant!, changed: shrank || grew };
       });
-      if (result.shrank) await accessShrank(result.row);
+      if (result.changed) await accessChanged(result.row);
       return result.grant;
     },
   );
@@ -274,7 +282,7 @@ export function registerDeviceGrantRoutes(
         });
         return device;
       });
-      await accessShrank(row);
+      await accessChanged(row);
       return { ok: true as const };
     },
   );

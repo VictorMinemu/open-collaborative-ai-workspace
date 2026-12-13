@@ -9,7 +9,8 @@ import {
 } from "@ocw/contracts";
 import type { Tx } from "@ocw/db";
 import { type ModelGateway, webPolicyReason } from "../model-gateway";
-import type { PermissionService } from "../organization";
+import { orgResource, type PermissionService } from "../organization";
+import { aiChatSkillsFor, chatSkillAudience } from "./skills";
 
 /**
  * The four tool toggles of an AI chat (05-11, AICHAT-06). Web is the only one built. It is available when the
@@ -45,7 +46,16 @@ export async function webAllowed(tx: Tx, i: WebRuleInput): Promise<boolean> {
   return (await webUnavailableReason(tx, i)) === null;
 }
 
-/** The tool states of a chat for its owner, for the chat's last model. */
+/** Why Skills cannot be used right now, or null when it can: the resolver's `skill.use` (module deny included). */
+export async function skillsUnavailableReason(
+  tx: Tx,
+  i: { userId: string; perms: PermissionService },
+): Promise<AiToolUnavailableReason | null> {
+  const decision = await i.perms.decide(tx, { kind: "user", userId: i.userId }, "skill.use", orgResource());
+  return decision.allowed ? null : "denied";
+}
+
+/** The tool states of a chat for the viewer, for the chat's last model. */
 export async function toolStates(
   tx: Tx,
   i: {
@@ -55,9 +65,23 @@ export async function toolStates(
     gateway: ModelGateway;
     chat: AiChatSettings;
     model: ModelRef | null;
+    conversationId: string;
   },
 ): Promise<AiToolState[]> {
   const caps = i.model ? await i.gateway.capsOf(tx, i.model, i.userId) : null;
   const reason = await webUnavailableReason(tx, { ...i, caps, backend: i.model?.backend ?? null });
-  return aiToolStates({ reason, on: i.chat.tools.web });
+  const skillsReason = await skillsUnavailableReason(tx, i);
+  const audience = await chatSkillAudience(tx, i.conversationId);
+  const count =
+    skillsReason === null
+      ? await aiChatSkillsFor(tx, {
+          requesterUserId: i.userId,
+          conversationId: i.conversationId,
+          ...audience,
+        }).then(({ rows, more }) => rows.length + more)
+      : 0;
+  return aiToolStates(
+    { reason, on: i.chat.tools.web },
+    { reason: skillsReason, on: i.chat.tools.skills === true, count, shared: audience.shared },
+  );
 }

@@ -191,9 +191,14 @@ test("an admin sets a team bot's consult rules in its sheet and always sees what
   let sheet = await openBotSheet(page, "Archie");
   let section = sheet.getByTestId("agent-messaging-section");
   await expect(sheet.getByRole("heading", { name: "Consulting other bots" })).toBeVisible();
-  // Right after Capabilities.
+  // Capabilities, then Skills (07.27, UI-SPEC § 9), then consulting.
   const headings = await sheet.locator("h3").allTextContents();
-  expect(headings.indexOf("Consulting other bots")).toBe(headings.indexOf("Capabilities") + 1);
+  const at = headings.indexOf("Capabilities");
+  expect(headings.slice(at, at + 3), `section order: ${headings.join(", ")}`).toEqual([
+    "Capabilities",
+    "Skills",
+    "Consulting other bots",
+  ]);
   const line = section.getByTestId("agent-messaging-effective-line");
   await expect(line).toHaveText("Archie can't ask other bots.");
   await expect(section.getByText("People also need to see the bot being asked.")).toBeVisible();

@@ -2232,7 +2232,7 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS 
          p_kind = ANY (ARRAY['agent.notice', 'automation.run_failed', 'automation.paused', 'automation.budget_hit',
                              'automation.model_refused', 'automation.done', 'task.finished', 'task.stopped',
                              'system.agent_chat_opened', 'onboarding.paused', 'connector.proposed',
-                             'connector.expired']::text[])
+                             'connector.expired', 'skill.required', 'skill.review_requested']::text[])
            AND coalesce((SELECT pp.digest_enabled FROM app.person_preferences pp
                           WHERE pp.organization_id = ctx.org AND pp.user_id = p_user), false),
          p_dedupe_key
@@ -2246,7 +2246,8 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS 
     AND NOT (p_kind = ANY (ARRAY['agent.notice', 'automation.run_failed', 'automation.paused', 'automation.budget_hit',
                                  'automation.model_refused', 'automation.done', 'task.finished', 'task.stopped',
                                  'system.agent_chat_opened', 'onboarding.paused', 'connector.proposed',
-                                 'connector.approved', 'connector.rejected', 'connector.expired']::text[])
+                                 'connector.approved', 'connector.rejected', 'connector.expired', 'skill.offered',
+                                 'skill.required', 'skill.review_requested', 'skill.review_decided']::text[])
              AND EXISTS (SELECT 1 FROM app.notice_mutes nm
                           WHERE nm.organization_id = ctx.org AND nm.user_id = p_user AND nm.kind = p_kind))
   ON CONFLICT (organization_id, user_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
@@ -2536,3 +2537,551 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS 
 $fn$;
 REVOKE ALL ON FUNCTION app.expire_connector_proposals(timestamptz) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.expire_connector_proposals(timestamptz) TO ocw_app;
+
+-- 07.27 Skills (D-04, D-05, D-06, D-07, D-08, D-20, D-21, D-22, D-37, D-38; T-0727-04-I, -E, -T). The sixteen tables
+-- (`skills`, `skill_versions`, `skill_files`, `skill_shares`, `skill_share_offers`, `skill_installs`, `skill_reviews`,
+-- `skill_uses`, `skill_bundles`, `skill_drafts`, `skill_working_copies`, `skill_working_files`, `skill_imports`,
+-- `skill_import_items`, `skill_import_files`, `conversation_compactions`) carry `organization_id`, so the loop at the
+-- top already gave them ENABLE + FORCE RLS and `tenant_isolation`. `skill_bundles` and `conversation_compactions` stay
+-- tenant-only (ids and digests; the API decides who loads a bundle or compacts a chat).
+-- TRUNCATE ignores RLS: the app role never truncates any of the sixteen.
+REVOKE TRUNCATE ON app.skills, app.skill_versions, app.skill_files, app.skill_shares, app.skill_share_offers,
+  app.skill_installs, app.skill_reviews, app.skill_uses, app.skill_bundles, app.skill_drafts, app.skill_working_copies,
+  app.skill_working_files, app.skill_imports, app.skill_import_items, app.skill_import_files,
+  app.conversation_compactions FROM ocw_app;
+
+-- A version and its files are immutable once written (D-04): a new edit is a new version. The one UPDATE a version
+-- admits is the outside-content review (D-37): `outside_content` true → false with `reviewed_at` and `reviewed_by` set
+-- and every other column unchanged. Both raise `check_violation` with a fixed message, never row data. Deletes (the
+-- skill's cascade) are not updates and pass.
+CREATE OR REPLACE FUNCTION app.skill_versions_immutable() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  IF OLD.outside_content AND NOT NEW.outside_content
+     AND NEW.reviewed_at IS NOT NULL AND NEW.reviewed_by IS NOT NULL
+     AND (to_jsonb(NEW) - ARRAY['outside_content', 'reviewed_at', 'reviewed_by'])
+         = (to_jsonb(OLD) - ARRAY['outside_content', 'reviewed_at', 'reviewed_by']) THEN
+    RETURN NEW;
+  END IF;
+  RAISE EXCEPTION 'skill version is immutable' USING ERRCODE = 'check_violation';
+END
+$fn$;
+CREATE OR REPLACE FUNCTION app.skill_files_immutable() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  RAISE EXCEPTION 'skill file is immutable' USING ERRCODE = 'check_violation';
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.skill_versions_immutable() FROM PUBLIC;
+REVOKE ALL ON FUNCTION app.skill_files_immutable() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER skill_versions_immutable BEFORE UPDATE ON app.skill_versions
+  FOR EACH ROW EXECUTE FUNCTION app.skill_versions_immutable();
+CREATE OR REPLACE TRIGGER skill_files_immutable BEFORE UPDATE ON app.skill_files
+  FOR EACH ROW EXECUTE FUNCTION app.skill_files_immutable();
+
+-- The readable set (D-05, D-06), decided once for every query path. SECURITY DEFINER as ocw_migrator (BYPASSRLS, so the
+-- policies below can call it without recursing), fixed search_path with pg_temp last, schema-qualified names, the
+-- CALLER's organization only (`app.organization_id` of the tenant transaction, never an argument): a null tenant, an
+-- unknown skill or a person who is not an active member of the organization answers NULL. Precedence:
+-- - `owner`: the person who created or published it.
+-- - `maintainer` (unit, org and project skills only): an admin for unit and company skills; a lead of the scope unit or
+--   of an ancestor (`org_units.path`); a project's creator while still a direct member (`project_creator`, 07.22). An
+--   admin maintains a project skill (`app.skill_maintainer`) but is never in its audience for being an admin (D-06).
+-- - `editor` / `shared`: an `edit` / `use` share to the person, or to a unit on the path of one of their non-project
+--   memberships (a share to a project unit reaches its direct members).
+-- - then the scope's reach, active skills only: `org` for every member; `unit` for a member of the scope unit's
+--   subtree through a non-project membership (ADR-0047 D-14); `project` when `app.work_project_access` answers lead,
+--   member or team (never admin).
+-- A personal skill answers only owner, editor or shared: never by role, never by reviewing it. An archived skill answers
+-- only its owner, maintainers and editors.
+CREATE OR REPLACE FUNCTION app.skill_access(p_skill uuid, p_user uuid)
+RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  WITH org AS (SELECT nullif(current_setting('app.organization_id', true), '')::uuid AS id),
+  me AS (
+    SELECT om.role FROM org
+    JOIN app.org_members om ON om.organization_id = org.id AND om.user_id = p_user AND om.deactivated_at IS NULL
+  ),
+  s AS (
+    SELECT k.id, k.owner_user_id, k.scope, k.scope_unit_id, k.state, u.path AS unit_path, u.created_by AS unit_creator
+    FROM org
+    JOIN app.skills k ON k.organization_id = org.id AND k.id = p_skill
+    LEFT JOIN app.org_units u ON u.organization_id = k.organization_id AND u.id = k.scope_unit_id
+  ),
+  mem AS (
+    SELECT um.unit_id, um.role, ou.kind, ou.path FROM org
+    JOIN app.unit_memberships um ON um.organization_id = org.id AND um.user_id = p_user
+    JOIN app.org_units ou ON ou.organization_id = um.organization_id AND ou.id = um.unit_id
+  ),
+  shared AS (
+    SELECT max(CASE sh.access WHEN 'edit' THEN 2 ELSE 1 END) AS level
+    FROM s JOIN app.skill_shares sh ON sh.organization_id = (SELECT org.id FROM org) AND sh.skill_id = s.id
+    WHERE sh.grantee_user_id = p_user
+       OR EXISTS (SELECT 1 FROM mem
+                   WHERE (mem.kind <> 'project' AND sh.grantee_unit_id = ANY (mem.path))
+                      OR (mem.kind = 'project' AND sh.grantee_unit_id = mem.unit_id))
+  )
+  SELECT CASE
+    WHEN NOT EXISTS (SELECT 1 FROM me) OR NOT EXISTS (SELECT 1 FROM s) THEN NULL
+    WHEN (SELECT s.owner_user_id FROM s) = p_user THEN 'owner'
+    WHEN (SELECT s.scope FROM s) <> 'personal' AND (
+      ((SELECT me.role FROM me) = 'admin' AND (SELECT s.scope FROM s) IN ('unit', 'org'))
+      OR EXISTS (SELECT 1 FROM s, mem WHERE mem.role = 'lead' AND mem.unit_id = ANY (s.unit_path))
+      OR EXISTS (SELECT 1 FROM s, mem
+                  WHERE s.scope = 'project' AND s.unit_creator = p_user AND mem.unit_id = s.scope_unit_id)
+    ) THEN 'maintainer'
+    WHEN (SELECT shared.level FROM shared) = 2 THEN 'editor'
+    WHEN (SELECT s.state FROM s) <> 'active' THEN NULL
+    WHEN (SELECT shared.level FROM shared) = 1 THEN 'shared'
+    WHEN (SELECT s.scope FROM s) = 'org' THEN 'org'
+    WHEN (SELECT s.scope FROM s) = 'unit'
+         AND EXISTS (SELECT 1 FROM s, mem WHERE mem.kind <> 'project' AND s.scope_unit_id = ANY (mem.path)) THEN 'unit'
+    WHEN (SELECT s.scope FROM s) = 'project'
+         AND app.work_project_access((SELECT s.scope_unit_id FROM s), p_user) IN ('lead', 'member', 'team') THEN 'project'
+  END
+$fn$;
+
+-- Who may change a skill (D-05): personal → its owner and `edit` grantees; unit → its owner, the leads of the unit or an
+-- ancestor, admins; org → its owner, admins; project → its owner, the project's creator, the leads managing it, admins.
+-- Archived skills included (they are restored or deleted by a maintainer). Never NULL.
+CREATE OR REPLACE FUNCTION app.skill_maintainer(p_skill uuid, p_user uuid)
+RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT coalesce(app.skill_access(p_skill, p_user) IN ('owner', 'maintainer', 'editor'), false)
+      OR EXISTS (
+        SELECT 1 FROM app.skills k
+        JOIN app.org_members om ON om.organization_id = k.organization_id AND om.user_id = p_user
+                               AND om.deactivated_at IS NULL AND om.role = 'admin'
+        WHERE k.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+          AND k.id = p_skill AND k.scope = 'project')
+$fn$;
+
+-- The test the child tables' policies apply to their skill (by `p_skill`, or through `p_version`'s skill): a row of a
+-- unit, org or project skill passes; a row of a personal skill passes only for the session's own `app.user_id` when it
+-- reads the skill (`p_write` false) or maintains it (`p_write` true). A user-less session therefore reads no personal
+-- row. Called from policies only (the app role needs EXECUTE for that); answers false for anything not found.
+CREATE OR REPLACE FUNCTION app.skill_row_allowed(p_skill uuid, p_version uuid, p_write boolean)
+RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  WITH org AS (SELECT nullif(current_setting('app.organization_id', true), '')::uuid AS id),
+  me AS (SELECT nullif(current_setting('app.user_id', true), '')::uuid AS id),
+  k AS (
+    SELECT s.id, s.scope FROM org
+    JOIN app.skills s ON s.organization_id = org.id
+     AND s.id = coalesce(p_skill, (SELECT v.skill_id FROM app.skill_versions v
+                                    WHERE v.organization_id = org.id AND v.id = p_version))
+  )
+  SELECT coalesce((
+    SELECT k.scope <> 'personal'
+        OR CASE WHEN p_write THEN app.skill_maintainer(k.id, (SELECT me.id FROM me))
+                ELSE app.skill_access(k.id, (SELECT me.id FROM me)) IS NOT NULL END
+    FROM k), false)
+$fn$;
+
+-- Personal skills are private (D-06), the `personal_owner_only` shape as defence in depth under the API: RESTRICTIVE,
+-- so it ANDs with tenant_isolation. A personal skill is visible only to a session whose `app.user_id` owns it (read
+-- from the row itself, so a fresh INSERT … RETURNING passes) or reads it (editor, use grantee): an admin of the same
+-- organization, any other member and a user-less session read 0 rows. WITH
+-- CHECK: only its owner creates one (for herself), the owner keeps it (never hands it to someone else), an editor changes
+-- it but never its owner, a use grantee changes nothing. FK cascades are not subject to it.
+DROP POLICY IF EXISTS skills_personal_private ON app.skills;
+CREATE POLICY skills_personal_private ON app.skills AS RESTRICTIVE FOR ALL
+  USING (scope <> 'personal'
+         OR owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid
+         OR app.skill_access(id, nullif(current_setting('app.user_id', true), '')::uuid) IS NOT NULL)
+  WITH CHECK (scope <> 'personal'
+         OR CASE app.skill_access(id, nullif(current_setting('app.user_id', true), '')::uuid)
+              WHEN 'owner' THEN owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid
+              WHEN 'editor' THEN coalesce(app.skill_access(id, owner_user_id) = 'owner', false)
+              WHEN 'shared' THEN false
+              ELSE coalesce(owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid, false)
+            END);
+-- The rows hanging from a skill follow it (RESTRICTIVE, through `app.skill_row_allowed`, so no policy recursion):
+-- whoever does not read a personal skill reads none of its versions, files, shares, installs, reviews or uses. Versions,
+-- files, shares and reviews of a personal skill are written only by its maintainers; installs and uses by its readers
+-- (a grantee installs it and records her own use). Deleting a share or an install is the API's decision.
+DROP POLICY IF EXISTS skill_versions_skill_private ON app.skill_versions;
+CREATE POLICY skill_versions_skill_private ON app.skill_versions AS RESTRICTIVE FOR ALL
+  USING (app.skill_row_allowed(skill_id, NULL, false))
+  WITH CHECK (app.skill_row_allowed(skill_id, NULL, true));
+DROP POLICY IF EXISTS skill_files_skill_private ON app.skill_files;
+CREATE POLICY skill_files_skill_private ON app.skill_files AS RESTRICTIVE FOR ALL
+  USING (app.skill_row_allowed(NULL, version_id, false))
+  WITH CHECK (app.skill_row_allowed(NULL, version_id, true));
+DROP POLICY IF EXISTS skill_shares_skill_private ON app.skill_shares;
+CREATE POLICY skill_shares_skill_private ON app.skill_shares AS RESTRICTIVE FOR ALL
+  USING (app.skill_row_allowed(skill_id, NULL, false))
+  WITH CHECK (app.skill_row_allowed(skill_id, NULL, true));
+DROP POLICY IF EXISTS skill_reviews_skill_private ON app.skill_reviews;
+CREATE POLICY skill_reviews_skill_private ON app.skill_reviews AS RESTRICTIVE FOR ALL
+  USING (app.skill_row_allowed(skill_id, NULL, false))
+  WITH CHECK (app.skill_row_allowed(skill_id, NULL, true));
+DROP POLICY IF EXISTS skill_installs_skill_private ON app.skill_installs;
+CREATE POLICY skill_installs_skill_private ON app.skill_installs AS RESTRICTIVE FOR ALL
+  USING (app.skill_row_allowed(skill_id, NULL, false))
+  WITH CHECK (app.skill_row_allowed(skill_id, NULL, false));
+DROP POLICY IF EXISTS skill_uses_skill_private ON app.skill_uses;
+CREATE POLICY skill_uses_skill_private ON app.skill_uses AS RESTRICTIVE FOR ALL
+  USING (app.skill_row_allowed(skill_id, NULL, false))
+  WITH CHECK (app.skill_row_allowed(skill_id, NULL, false));
+
+-- A share offer is its recipient's, and visible to the skill's maintainers who sent it (D-15, D-38).
+DROP POLICY IF EXISTS skill_share_offers_recipient ON app.skill_share_offers;
+CREATE POLICY skill_share_offers_recipient ON app.skill_share_offers AS RESTRICTIVE FOR ALL
+  USING (user_id = nullif(current_setting('app.user_id', true), '')::uuid
+         OR app.skill_maintainer(skill_id, nullif(current_setting('app.user_id', true), '')::uuid))
+  WITH CHECK (user_id = nullif(current_setting('app.user_id', true), '')::uuid
+         OR app.skill_maintainer(skill_id, nullif(current_setting('app.user_id', true), '')::uuid));
+
+-- Agent drafts, working copies and their files, imports with their items and files are their owner's alone (D-38, D-59):
+-- the 07.26 owner pair, `<t>_owner_only` (PERMISSIVE, tenant AND owner, so ORing it with `tenant_isolation` never
+-- widens it) and `<t>_owner_restrict` (RESTRICTIVE, ANDs the owner onto every permissive policy). Another member, an
+-- admin of the same organization and a user-less session read 0 rows and write none. Jobs that touch these rows open
+-- their tenant transaction as the row's owner (no `withPersonalOwner` site is added); the sweeps below are SECURITY
+-- DEFINER. FK cascades are not subject to them.
+DROP POLICY IF EXISTS skill_drafts_owner_only ON app.skill_drafts;
+CREATE POLICY skill_drafts_owner_only ON app.skill_drafts AS PERMISSIVE FOR ALL
+  USING (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+         AND owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+         AND owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+DROP POLICY IF EXISTS skill_drafts_owner_restrict ON app.skill_drafts;
+CREATE POLICY skill_drafts_owner_restrict ON app.skill_drafts AS RESTRICTIVE FOR ALL
+  USING (owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+DROP POLICY IF EXISTS skill_working_copies_owner_only ON app.skill_working_copies;
+CREATE POLICY skill_working_copies_owner_only ON app.skill_working_copies AS PERMISSIVE FOR ALL
+  USING (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+         AND owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+         AND owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+DROP POLICY IF EXISTS skill_working_copies_owner_restrict ON app.skill_working_copies;
+CREATE POLICY skill_working_copies_owner_restrict ON app.skill_working_copies AS RESTRICTIVE FOR ALL
+  USING (owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+DROP POLICY IF EXISTS skill_working_files_owner_only ON app.skill_working_files;
+CREATE POLICY skill_working_files_owner_only ON app.skill_working_files AS PERMISSIVE FOR ALL
+  USING (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+         AND owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+         AND owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+DROP POLICY IF EXISTS skill_working_files_owner_restrict ON app.skill_working_files;
+CREATE POLICY skill_working_files_owner_restrict ON app.skill_working_files AS RESTRICTIVE FOR ALL
+  USING (owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+DROP POLICY IF EXISTS skill_imports_owner_only ON app.skill_imports;
+CREATE POLICY skill_imports_owner_only ON app.skill_imports AS PERMISSIVE FOR ALL
+  USING (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+         AND owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+         AND owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+DROP POLICY IF EXISTS skill_imports_owner_restrict ON app.skill_imports;
+CREATE POLICY skill_imports_owner_restrict ON app.skill_imports AS RESTRICTIVE FOR ALL
+  USING (owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+DROP POLICY IF EXISTS skill_import_items_owner_only ON app.skill_import_items;
+CREATE POLICY skill_import_items_owner_only ON app.skill_import_items AS PERMISSIVE FOR ALL
+  USING (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+         AND owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+         AND owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+DROP POLICY IF EXISTS skill_import_items_owner_restrict ON app.skill_import_items;
+CREATE POLICY skill_import_items_owner_restrict ON app.skill_import_items AS RESTRICTIVE FOR ALL
+  USING (owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+DROP POLICY IF EXISTS skill_import_files_owner_only ON app.skill_import_files;
+CREATE POLICY skill_import_files_owner_only ON app.skill_import_files AS PERMISSIVE FOR ALL
+  USING (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+         AND owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+         AND owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+DROP POLICY IF EXISTS skill_import_files_owner_restrict ON app.skill_import_files;
+CREATE POLICY skill_import_files_owner_restrict ON app.skill_import_files AS RESTRICTIVE FOR ALL
+  USING (owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+
+-- The one resolver behind `app.effective_skills` and `app.agent_effective_skills` (D-07, D-08, D-20, D-22), for a person
+-- (`p_user`, an active member) or a live team bot (`p_agent`). Candidates: the organization's rules; the rules of every
+-- unit on the path of the person's non-project memberships (ADR-0047 D-14) or of the bot's unit; the rule of
+-- `p_project_unit` (a person's Work Zone session only); the subject's own installs. Active skills only; rules and a
+-- bot's installs never load a personal skill; a person's own install counts while she still reads the skill. The
+-- version is the install's pin, else its channel's pointer (candidate falls back to stable); no version, no row. One row
+-- per skill (its strongest install), at most 15 mandatory skills (the oldest rules first, D-08), then per name: mandatory
+-- beats installed, a deeper unit beats a shallower one and the company, then the newer install; the losers are answered
+-- with `hidden_by` = the winner. Not granted to the app role: only the two wrappers call it.
+CREATE OR REPLACE FUNCTION app.skill_effective_rows(p_user uuid, p_agent uuid, p_project_unit uuid)
+RETURNS TABLE (skill_id uuid, version_id uuid, reason text, mandatory boolean, required_unit_id uuid, hidden_by uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  WITH org AS (SELECT nullif(current_setting('app.organization_id', true), '')::uuid AS id),
+  subj AS (
+    SELECT org.id AS org FROM org
+     WHERE (p_agent IS NULL
+            AND EXISTS (SELECT 1 FROM app.org_members om
+                         WHERE om.organization_id = org.id AND om.user_id = p_user AND om.deactivated_at IS NULL))
+        OR (p_agent IS NOT NULL
+            AND EXISTS (SELECT 1 FROM app.agents a
+                         WHERE a.organization_id = org.id AND a.id = p_agent AND a.scope = 'team'
+                           AND a.deleted_at IS NULL))
+  ),
+  covered AS (
+    SELECT x.unit_id FROM subj
+    JOIN app.unit_memberships um ON p_agent IS NULL AND um.organization_id = subj.org AND um.user_id = p_user
+    JOIN app.org_units ou ON ou.organization_id = um.organization_id AND ou.id = um.unit_id AND ou.kind <> 'project'
+    CROSS JOIN LATERAL unnest(ou.path) AS x(unit_id)
+    UNION
+    SELECT x.unit_id FROM subj
+    JOIN app.agents a ON p_agent IS NOT NULL AND a.organization_id = subj.org AND a.id = p_agent
+    JOIN app.org_units ou ON ou.organization_id = a.organization_id AND ou.id = a.unit_id
+    CROSS JOIN LATERAL unnest(ou.path) AS x(unit_id)
+  ),
+  cand AS (
+    SELECT i.id AS install_id, i.skill_id, i.subject, i.subject_id, i.channel, i.pinned_version_id, i.mandatory,
+           i.created_at
+    FROM subj JOIN app.skill_installs i ON i.organization_id = subj.org
+    WHERE i.subject = 'org'
+       OR (i.subject = 'unit' AND i.subject_id IN (SELECT c.unit_id FROM covered c))
+       OR (i.subject = 'project' AND p_agent IS NULL AND i.subject_id = p_project_unit)
+       OR (i.subject = 'user' AND p_agent IS NULL AND i.subject_id = p_user)
+       OR (i.subject = 'agent' AND i.subject_id = p_agent)
+  ),
+  resolved AS (
+    SELECT c.install_id, c.skill_id, c.mandatory, c.created_at, s.name, v.id AS vid,
+           CASE c.subject WHEN 'org' THEN 'mandatory_org' WHEN 'unit' THEN 'mandatory_unit'
+                          WHEN 'project' THEN 'mandatory_project' ELSE 'installed' END AS why,
+           CASE WHEN c.subject IN ('unit', 'project') THEN c.subject_id END AS unit_id,
+           coalesce((SELECT cardinality(ou.path) FROM app.org_units ou
+                      WHERE c.subject IN ('unit', 'project')
+                        AND ou.organization_id = s.organization_id AND ou.id = c.subject_id
+                        AND (c.subject = 'unit') = (ou.kind <> 'project')), 0) AS depth
+    FROM cand c
+    JOIN app.skills s ON s.organization_id = (SELECT subj.org FROM subj) AND s.id = c.skill_id AND s.state = 'active'
+    JOIN app.skill_versions v ON v.organization_id = s.organization_id AND v.skill_id = s.id
+     AND v.id = CASE WHEN c.pinned_version_id IS NOT NULL THEN c.pinned_version_id
+                     WHEN c.channel = 'candidate' THEN coalesce(s.candidate_version_id, s.stable_version_id)
+                     ELSE s.stable_version_id END
+    WHERE CASE WHEN c.subject = 'user' THEN app.skill_access(s.id, p_user) IS NOT NULL
+               ELSE s.scope <> 'personal' END
+  ),
+  per_skill AS (
+    SELECT DISTINCT ON (r.skill_id) r.* FROM resolved r
+    ORDER BY r.skill_id, r.mandatory DESC, r.depth DESC, r.created_at DESC, r.install_id DESC
+  ),
+  capped AS (
+    SELECT p.* FROM per_skill p
+    WHERE NOT p.mandatory
+       OR p.install_id IN (SELECT m.install_id FROM per_skill m WHERE m.mandatory
+                            ORDER BY m.created_at, m.install_id LIMIT 15)
+  ),
+  ranked AS (
+    SELECT c.*, first_value(c.skill_id) OVER w AS winner, row_number() OVER w AS rk
+    FROM capped c
+    WINDOW w AS (PARTITION BY c.name ORDER BY c.mandatory DESC, c.depth DESC, c.created_at DESC, c.skill_id DESC)
+  )
+  SELECT r.skill_id, r.vid, r.why, r.mandatory, r.unit_id, CASE WHEN r.rk > 1 THEN r.winner END
+  FROM ranked r
+$fn$;
+
+-- A person's effective skills (D-07): with `p_project_unit`, inside that project's Work Zone session.
+CREATE OR REPLACE FUNCTION app.effective_skills(p_user uuid, p_project_unit uuid DEFAULT NULL)
+RETURNS TABLE (skill_id uuid, version_id uuid, reason text, mandatory boolean, required_unit_id uuid, hidden_by uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT e.skill_id, e.version_id, e.reason, e.mandatory, e.required_unit_id, e.hidden_by
+    FROM app.skill_effective_rows(p_user, NULL, p_project_unit) e
+   WHERE p_user IS NOT NULL
+$fn$;
+
+-- A team bot's effective skills (D-22): the organization's rules, its unit's (and ancestors') rules, the skills
+-- installed on it. A personal agent answers nothing here: it gets its owner's set through `app.effective_skills`.
+CREATE OR REPLACE FUNCTION app.agent_effective_skills(p_agent uuid)
+RETURNS TABLE (skill_id uuid, version_id uuid, reason text, mandatory boolean, required_unit_id uuid, hidden_by uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT e.skill_id, e.version_id, e.reason, e.mandatory, e.required_unit_id, e.hidden_by
+    FROM app.skill_effective_rows(NULL, p_agent, NULL) e
+   WHERE p_agent IS NOT NULL
+$fn$;
+
+-- The audience rule (D-21, RESEARCH Q8): of `p_skills`, the active ones of the caller's organization a turn may list,
+-- read or invoke. An unbounded audience (a public channel, a unit or org grant) keeps company skills only; otherwise a
+-- skill is kept when every one of `p_users` reads it (`app.skill_access` not null); an empty audience keeps nothing.
+CREATE OR REPLACE FUNCTION app.skills_for_audience(p_skills uuid[], p_users uuid[], p_unbounded boolean)
+RETURNS SETOF uuid
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT s.id FROM app.skills s
+   WHERE s.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+     AND s.id = ANY (p_skills)
+     AND s.state = 'active'
+     AND CASE WHEN coalesce(p_unbounded, false) THEN s.scope = 'org'
+              ELSE coalesce(cardinality(p_users), 0) > 0
+                   AND NOT EXISTS (SELECT 1 FROM unnest(p_users) AS u(id)
+                                    WHERE app.skill_access(s.id, u.id) IS NULL)
+         END
+$fn$;
+
+-- Whether a rule on (`p_kind`, `p_unit`) covers a person: `org` everyone; `unit` a non-project membership whose path
+-- holds the unit; `project` the project's audience (lead, member or team). Any other kind covers nobody. Membership
+-- of the organization is the caller's concern. Not granted to the app role: only `app.skill_rule_impact` calls it.
+CREATE OR REPLACE FUNCTION app.skill_rule_covers(p_kind text, p_unit uuid, p_user uuid)
+RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT CASE p_kind
+    WHEN 'org' THEN p_unit IS NULL
+    WHEN 'unit' THEN EXISTS (
+      SELECT 1 FROM app.unit_memberships um
+      JOIN app.org_units ou ON ou.organization_id = um.organization_id AND ou.id = um.unit_id AND ou.kind <> 'project'
+      WHERE um.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+        AND um.user_id = p_user AND p_unit = ANY (ou.path))
+    WHEN 'project' THEN coalesce(app.work_project_access(p_unit, p_user) IN ('lead', 'member', 'team'), false)
+    ELSE false
+  END
+$fn$;
+
+-- What a new required rule would change (UI-SPEC § 2.6): the active members of the caller's organization the target
+-- (`org` with a null unit, `unit`, `project`) covers and no existing rule of the same skill covers yet. A skill of
+-- another organization (or none) answers 0.
+CREATE OR REPLACE FUNCTION app.skill_rule_impact(p_skill uuid, p_target_kind text, p_unit uuid)
+RETURNS integer
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  WITH org AS (SELECT nullif(current_setting('app.organization_id', true), '')::uuid AS id)
+  SELECT count(*)::integer
+    FROM org JOIN app.org_members om ON om.organization_id = org.id AND om.deactivated_at IS NULL
+   WHERE EXISTS (SELECT 1 FROM app.skills k WHERE k.organization_id = org.id AND k.id = p_skill)
+     AND app.skill_rule_covers(p_target_kind, p_unit, om.user_id)
+     AND NOT EXISTS (
+       SELECT 1 FROM app.skill_installs i
+        WHERE i.organization_id = org.id AND i.skill_id = p_skill AND i.mandatory
+          AND app.skill_rule_covers(i.subject, i.subject_id, om.user_id))
+$fn$;
+
+-- A review's files for its deciders (D-27, D-28): the reviewed version's files, only while the review is `pending` and
+-- only in the caller's organization. Called only after the resolver allowed the viewer to decide (§ 0 rec. 13): the
+-- deciders never read the author's personal rows through their own identity.
+CREATE OR REPLACE FUNCTION app.skill_review_files(p_review uuid)
+RETURNS TABLE (path text, kind text, "text" text, object_key text, bytes integer, sha256 text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT f.path, f.kind, f.text, f.object_key, f.bytes, f.sha256
+    FROM app.skill_reviews r
+    JOIN app.skill_files f ON f.organization_id = r.organization_id AND f.version_id = r.version_id
+   WHERE r.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+     AND r.id = p_review AND r.status = 'pending'
+   ORDER BY f.path
+$fn$;
+
+-- The skills sweep (D-46, CD-3), in the caller's organization only (the job runs a user-less tenant transaction; the
+-- owner-only policies hide these rows from it): a pending agent draft past its expiry becomes `expired`, an upload,
+-- parse or preview past its expiry becomes `expired`. Returns ids only (kind, row, owner) so the caller cleans each in
+-- the owner's own transaction; an expired import that still holds its raw object or items is answered again until that
+-- cleanup finished. At most 500 rows of each kind per call, oldest expiry first, rows another sweep holds skipped. A null
+-- `p_now` is the database's clock.
+CREATE OR REPLACE FUNCTION app.skill_expire_staged(p_now timestamptz DEFAULT NULL)
+RETURNS TABLE (kind text, id uuid, owner_user_id uuid)
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  WITH org AS (SELECT nullif(current_setting('app.organization_id', true), '')::uuid AS id),
+  drafts AS (
+    UPDATE app.skill_drafts d SET state = 'expired', decided_at = coalesce(p_now, now())
+     WHERE d.id IN (SELECT x.id FROM app.skill_drafts x
+                     WHERE x.organization_id = (SELECT org.id FROM org) AND x.state = 'pending'
+                       AND x.expires_at <= coalesce(p_now, now())
+                     ORDER BY x.expires_at, x.id
+                     LIMIT 500
+                     FOR UPDATE OF x SKIP LOCKED)
+    RETURNING 'draft'::text AS kind, d.id, d.owner_user_id),
+  imports AS (
+    UPDATE app.skill_imports i SET status = 'expired'
+     WHERE i.id IN (SELECT x.id FROM app.skill_imports x
+                     WHERE x.organization_id = (SELECT org.id FROM org)
+                       AND x.status IN ('uploading', 'parsing', 'ready')
+                       AND x.expires_at <= coalesce(p_now, now())
+                     ORDER BY x.expires_at, x.id
+                     LIMIT 500
+                     FOR UPDATE OF x SKIP LOCKED)
+    RETURNING 'import'::text AS kind, i.id, i.owner_user_id),
+  unfinished AS (
+    SELECT 'import'::text AS kind, i.id, i.owner_user_id FROM app.skill_imports i
+     WHERE i.organization_id = (SELECT org.id FROM org) AND i.status = 'expired'
+       AND (i.raw_object_key IS NOT NULL
+            OR EXISTS (SELECT 1 FROM app.skill_import_items it
+                        WHERE it.organization_id = i.organization_id AND it.import_id = i.id))
+     ORDER BY i.expires_at, i.id
+     LIMIT 500)
+  SELECT d.kind, d.id, d.owner_user_id FROM drafts d
+  UNION
+  SELECT n.kind, n.id, n.owner_user_id FROM imports n
+  UNION
+  SELECT u.kind, u.id, u.owner_user_id FROM unfinished u
+$fn$;
+
+-- The review expiry (D-27, 14 days), in the caller's organization only: a pending review past its expiry becomes
+-- `expired`. Returns the review, its skill and its requester (ids only) for the audit, notice and frame written in the
+-- requester's transaction. At most 500 per call, oldest first, rows another call holds skipped; a second call returns
+-- nothing.
+CREATE OR REPLACE FUNCTION app.expire_skill_reviews(p_now timestamptz DEFAULT NULL)
+RETURNS TABLE (id uuid, skill_id uuid, requested_by uuid)
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  WITH due AS (
+    SELECT r.id FROM app.skill_reviews r
+     WHERE r.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+       AND r.status = 'pending' AND r.expires_at <= coalesce(p_now, now())
+     ORDER BY r.expires_at, r.id
+     LIMIT 500
+     FOR UPDATE SKIP LOCKED)
+  UPDATE app.skill_reviews r
+     SET status = 'expired', decided_at = coalesce(p_now, now())
+    FROM due
+   WHERE r.id = due.id
+  RETURNING r.id, r.skill_id, r.requested_by
+$fn$;
+
+-- The object sweep's guard (D-46): of `p_keys`, the ones a row of the caller's organization still references (a version
+-- file, a working file, an import file, an import's raw upload, a Work Zone bundle). Only the others may be removed.
+CREATE OR REPLACE FUNCTION app.skill_object_live(p_keys text[])
+RETURNS SETOF text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  WITH org AS (SELECT nullif(current_setting('app.organization_id', true), '')::uuid AS id)
+  SELECT DISTINCT k.key FROM org, unnest(p_keys) AS k(key)
+   WHERE EXISTS (SELECT 1 FROM app.skill_files f WHERE f.organization_id = org.id AND f.object_key = k.key)
+      OR EXISTS (SELECT 1 FROM app.skill_working_files w WHERE w.organization_id = org.id AND w.object_key = k.key)
+      OR EXISTS (SELECT 1 FROM app.skill_import_files f WHERE f.organization_id = org.id AND f.object_key = k.key)
+      OR EXISTS (SELECT 1 FROM app.skill_imports i WHERE i.organization_id = org.id AND i.raw_object_key = k.key)
+      OR EXISTS (SELECT 1 FROM app.skill_bundles b WHERE b.organization_id = org.id AND b.object_key = k.key)
+$fn$;
+
+REVOKE ALL ON FUNCTION app.skill_access(uuid, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.skill_access(uuid, uuid) TO ocw_app;
+REVOKE ALL ON FUNCTION app.skill_maintainer(uuid, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.skill_maintainer(uuid, uuid) TO ocw_app;
+REVOKE ALL ON FUNCTION app.skill_row_allowed(uuid, uuid, boolean) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.skill_row_allowed(uuid, uuid, boolean) TO ocw_app;
+REVOKE ALL ON FUNCTION app.skill_effective_rows(uuid, uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION app.effective_skills(uuid, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.effective_skills(uuid, uuid) TO ocw_app;
+REVOKE ALL ON FUNCTION app.agent_effective_skills(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.agent_effective_skills(uuid) TO ocw_app;
+REVOKE ALL ON FUNCTION app.skills_for_audience(uuid[], uuid[], boolean) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.skills_for_audience(uuid[], uuid[], boolean) TO ocw_app;
+REVOKE ALL ON FUNCTION app.skill_rule_covers(text, uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION app.skill_rule_impact(uuid, text, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.skill_rule_impact(uuid, text, uuid) TO ocw_app;
+REVOKE ALL ON FUNCTION app.skill_review_files(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.skill_review_files(uuid) TO ocw_app;
+REVOKE ALL ON FUNCTION app.skill_expire_staged(timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.skill_expire_staged(timestamptz) TO ocw_app;
+REVOKE ALL ON FUNCTION app.expire_skill_reviews(timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.expire_skill_reviews(timestamptz) TO ocw_app;
+REVOKE ALL ON FUNCTION app.skill_object_live(text[]) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.skill_object_live(text[]) TO ocw_app;
+
+-- 07.27-12 (D-18, D-36; T-0727-12-I3): who a `skill_offer.fanout` job acts as. The job carries ids only (organization,
+-- share) and runs user-less, where the personal-skill policies hide the share and its skill. This answers the shared
+-- skill's owner (the person who always reads it) so the job opens the owner's own transaction; it answers one id and
+-- nothing else, NULL without a tenant, for another organization's share or for a share that is gone.
+CREATE OR REPLACE FUNCTION app.skill_share_actor(p_share uuid)
+RETURNS uuid
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT k.owner_user_id
+    FROM app.skill_shares sh
+    JOIN app.skills k ON k.organization_id = sh.organization_id AND k.id = sh.skill_id
+   WHERE sh.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+     AND sh.id = p_share
+$fn$;
+REVOKE ALL ON FUNCTION app.skill_share_actor(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.skill_share_actor(uuid) TO ocw_app;

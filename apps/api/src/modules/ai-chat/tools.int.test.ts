@@ -137,7 +137,7 @@ describe("Web on a ChatGPT-plan model: the plan's hosted web search, with source
     expect(used[0].user_id).toBe(samId);
   });
 
-  it("the other three toggles are present but never available", async () => {
+  it("Company Knowledge and MCP are present but never available; Skills is available and off (07.27-15, D-61)", async () => {
     const snap = await snapshot(sam, chatId);
     expect((snap.chat.tools as Json[]).map((t) => t.key)).toEqual([
       "web",
@@ -145,13 +145,19 @@ describe("Web on a ChatGPT-plan model: the plan's hosted web search, with source
       "mcp",
       "skills",
     ]);
-    for (const key of ["companyKnowledge", "mcp", "skills"]) {
+    for (const key of ["companyKnowledge", "mcp"]) {
       expect(stateOf(snap.chat, key)).toMatchObject({
         available: false,
         enabled: false,
         reason: "not_available_yet",
       });
     }
+    expect(stateOf(snap.chat, "skills")).toMatchObject({
+      available: true,
+      enabled: false,
+      reason: null,
+      shared: false,
+    });
   });
 
   it("the setting stays on for the next send; a send with Web off sends no tools and turns it off", async () => {

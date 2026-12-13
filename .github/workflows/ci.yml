@@ -70,8 +70,8 @@ jobs:
       OCW_E2E_FAKE_URL: http://127.0.0.1:4291
       OCW_E2E_FAKE_MCP_TOKEN: e2e-mcp-token
       # Per-member connectors (07.4): the fake OAuth MCP server's registered name; 07.19 (D-07): the fake FX sources'
-      # host; 07.26 (D-25): the fake MCP registry's host. Test-only, refused in production.
-      OCW_EGRESS_TEST_HOSTS: fake-mcp=127.0.0.1,fake-fx=127.0.0.1,fake-registry=127.0.0.1
+      # host; 07.26 (D-25): the fake MCP registry's host; 07.27 (D-50): the fake forge. Test-only, refused in production.
+      OCW_EGRESS_TEST_HOSTS: fake-mcp=127.0.0.1,fake-fx=127.0.0.1,fake-registry=127.0.0.1,fake-forge.test=127.0.0.1
       # Bot sandboxes (07.8, as scripts/e2e-isolated.sh and .woodpecker/e2e.yaml): the API's broker is the fake sandboxd
       # the fake server mounts at /__sandboxd behind this fixed, loopback-only test token.
       OCW_SANDBOX_URL: http://127.0.0.1:4291/__sandboxd
@@ -90,6 +90,11 @@ jobs:
       # 07.26 (D-25, as scripts/e2e-isolated.sh): connector search reads the fake MCP registry (fake-registry, through
       # the API's egress guard). TEST-ONLY: the API refuses an http registry URL in production.
       OCW_MCP_REGISTRY_URL: http://fake-registry:4291/registry
+      # 07.27 (D-29, D-50, as scripts/e2e-isolated.sh): a skills import from an allowed fake-forge.test Git URL
+      # downloads its archive from the fake's forge routes, reached as fake-forge.test (in the list above) through the
+      # API's egress guard (an allowed Git site needs two DNS labels).
+      # TEST-ONLY: the API refuses it in production.
+      OCW_SKILL_FORGE_TEST_ORIGINS: fake-forge.test=http://fake-forge.test:4291
       # 07.13-22 (PD-19): the Work Zone browser journey's pinned headless shell (cached below, keyed on the pins).
       OCW_E2E_BROWSERS_DIR: /home/runner/.cache/ocw-e2e-browsers
       # 07.13.1.1-08 (D-09, as .woodpecker/e2e.yaml): review screenshots of the phase review specs only; only

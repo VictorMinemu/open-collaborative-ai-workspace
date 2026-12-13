@@ -8,7 +8,10 @@ import {
   filesPath,
   isValidFileRef,
   locatorKey,
+  parseSkillFileRef,
   REF_MAX_CHARS,
+  type SkillFileLocator,
+  skillFileRef,
 } from "./file-refs";
 
 /**
@@ -176,5 +179,85 @@ describe("locatorKey and fileInPath", () => {
     expect(fileInPath(`/chat/dm/${ID}`)).toBeNull();
     expect(fileInPath(`/agent/${BOT}/files/sandbox/%E0%A4%A`)).toBeNull();
     expect(fileInPath(`/agent/${BOT}/files/sandbox/..%2Fetc`)).toBeNull();
+  });
+});
+
+/**
+ * 07.27-09 Task 1 (UI-SPEC R6; T-0727-09-T): a skill file is named `<skillId>/<seq|working>/<relPath>`. The path follows
+ * the store's SkillPath rule (at most 4 folders, segments `^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`), so nothing outside the
+ * skill can be named. The `skill` root is a viewer root, never a Files root: no Files URL decodes to it.
+ */
+describe("the skill locator", () => {
+  const SKILL = "01a11635-d6e7-7c87-9f17-0000000000c1";
+
+  it("a `skill` locator `<id>/<seq|working>/<relPath>` validates relative paths and refuses `..`", () => {
+    expect(isValidFileRef("skill", `${SKILL}/3/SKILL.md`)).toBe(true);
+    expect(isValidFileRef("skill", `${SKILL}/working/references/guide.md`)).toBe(true);
+    expect(isValidFileRef("skill", `${SKILL}/1/scripts/a/b/c/run.sh`)).toBe(true);
+    expect(isValidFileRef("skill", `${SKILL.toUpperCase()}/12/a_b-c.d.txt`)).toBe(true);
+    expect(isValidFileRef("skill", `${SKILL}/999999999/SKILL.md`)).toBe(true);
+
+    expect(isValidFileRef("skill", `${SKILL}/0/SKILL.md`)).toBe(false);
+    expect(isValidFileRef("skill", `${SKILL}/-1/x`)).toBe(false);
+    expect(isValidFileRef("skill", `${SKILL}/03/x`)).toBe(false);
+    expect(isValidFileRef("skill", `${SKILL}/1000000000/x`)).toBe(false);
+    expect(isValidFileRef("skill", `${SKILL}/latest/x`)).toBe(false);
+    expect(isValidFileRef("skill", `${SKILL}/Working/x`)).toBe(false);
+    expect(isValidFileRef("skill", `${SKILL}/1/../x`)).toBe(false);
+    expect(isValidFileRef("skill", `${SKILL}/1/a/../../x`)).toBe(false);
+    expect(isValidFileRef("skill", `${SKILL}/1/./x`)).toBe(false);
+    expect(isValidFileRef("skill", `${SKILL}/1//x`)).toBe(false);
+    expect(isValidFileRef("skill", `${SKILL}/1/.hidden`)).toBe(false);
+    expect(isValidFileRef("skill", `${SKILL}/1/a/.git/config`)).toBe(false);
+    expect(isValidFileRef("skill", `${SKILL}/1/a\\b`)).toBe(false);
+    expect(isValidFileRef("skill", `${SKILL}/1/a b.md`)).toBe(false);
+    expect(isValidFileRef("skill", `${SKILL}/1/`)).toBe(false);
+    expect(isValidFileRef("skill", `${SKILL}/1/references/`)).toBe(false);
+    expect(isValidFileRef("skill", `${SKILL}/1`)).toBe(false);
+    expect(isValidFileRef("skill", `${SKILL}/1/a/b/c/d/e/f.md`)).toBe(false);
+    expect(isValidFileRef("skill", `${SKILL}/1/a/b/c/d/e.md`)).toBe(true); // 4 folders: the deepest allowed
+    expect(isValidFileRef("skill", `${SKILL}/1/${"a".repeat(101)}`)).toBe(false);
+    expect(isValidFileRef("skill", `${SKILL}/1/${"a".repeat(100)}`)).toBe(true);
+    expect(isValidFileRef("skill", `/${SKILL}/1/x`)).toBe(false);
+    expect(isValidFileRef("skill", "not-a-uuid/1/x")).toBe(false);
+    expect(isValidFileRef("skill", `${SKILL}/1/x\u0000`)).toBe(false);
+    expect(isValidFileRef("skill", `${SKILL}/1/${"a".repeat(REF_MAX_CHARS)}`)).toBe(false);
+    expect(isValidFileRef("skill", 42)).toBe(false);
+  });
+
+  it("parseSkillFileRef and skillFileRef round-trip, the id lowercased", () => {
+    expect(skillFileRef(SKILL.toUpperCase(), 3, "SKILL.md")).toBe(`${SKILL}/3/SKILL.md`);
+    expect(skillFileRef(SKILL, "working", "references/guide.md")).toBe(
+      `${SKILL}/working/references/guide.md`,
+    );
+    expect(parseSkillFileRef(`${SKILL.toUpperCase()}/3/SKILL.md`)).toEqual({
+      skillId: SKILL,
+      version: 3,
+      path: "SKILL.md",
+    });
+    expect(parseSkillFileRef(skillFileRef(SKILL, "working", "a/b.md"))).toEqual({
+      skillId: SKILL,
+      version: "working",
+      path: "a/b.md",
+    });
+    expect(parseSkillFileRef(`${SKILL}/1/../x`)).toBeNull();
+    expect(parseSkillFileRef(`${SKILL}/0/x`)).toBeNull();
+    expect(parseSkillFileRef("x")).toBeNull();
+  });
+
+  it("the skill root never becomes a Files root or a Files URL", () => {
+    expect(FILE_ROOT_KEYS).toEqual(["memory", "sandbox", "attachment", "saved"]);
+    expect(decodeFileRoute(BOT, "skill", [SKILL, "1", "SKILL.md"])).toBeNull();
+    expect(fileInPath(`/agent/${BOT}/files/skill/${SKILL}/1/SKILL.md`)).toBeNull();
+  });
+
+  it("locatorKey names a skill file once (id case-insensitive, path case-sensitive)", () => {
+    const loc: SkillFileLocator = { root: "skill", agentId: null, ref: `${SKILL}/1/SKILL.md` };
+    expect(locatorKey(loc)).toBe(locatorKey({ ...loc, ref: `${SKILL.toUpperCase()}/1/SKILL.md` }));
+    expect(locatorKey(loc)).not.toBe(locatorKey({ ...loc, ref: `${SKILL}/1/skill.md` }));
+    expect(locatorKey(loc)).not.toBe(locatorKey({ ...loc, ref: `${SKILL}/working/SKILL.md` }));
+    expect(locatorKey(loc)).not.toBe(
+      locatorKey({ root: "sandbox", agentId: null, ref: `${SKILL}/1/SKILL.md` }),
+    );
   });
 });

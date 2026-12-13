@@ -433,6 +433,20 @@ limits the upload size in bytes. When it is not set, the limit is the smallest o
 above four times the attachment limit, or above 256 MiB, stops the API from starting with a message that names the
 variable and the largest value it accepts.
 
+### Skills import
+
+People can import skills from the Skills section in two ways:
+
+- **A ZIP file**, up to 20 MB. `OCW_SKILL_IMPORT_MAX_BYTES` can lower this limit (in bytes). It can't raise it: a value
+  above 20 MiB (20971520) stops the API from starting.
+- **A public `https` Git URL** whose host is in the organization's allowed Git sites. This is the same list used for
+  project copies, in Settings › Work Zone › Allowed sites for Git copies. The API downloads the repository's archive
+  through its egress guard, within the same size limit. It works with github.com, GitLab and Gitea, Forgejo or
+  Codeberg. Bitbucket isn't supported, so download the ZIP there and upload it instead. Redirects are never followed.
+
+Each person can import 5 times a day. Imported skills become that person's own skills and are marked as outside content
+until someone reviews them.
+
 ## Back up, restore and upgrade
 
 ```bash

@@ -17,6 +17,7 @@ import {
   Mic,
   MonitorPlay,
   NotebookText,
+  Puzzle,
   Search,
   Sparkles,
   SquareTerminal,
@@ -71,6 +72,8 @@ const MODULE_ICONS: Record<ModuleId, LucideIcon> = {
   dictation: Mic,
   // Phase 07.19 (D-25).
   hr: Wallet,
+  // Phase 07.27 (D-10, D-19).
+  skills: Puzzle,
 };
 
 /** D-12, P-02: Sandbox and Browser run only while the organization switch in Settings › Sandbox & Browser is on. */

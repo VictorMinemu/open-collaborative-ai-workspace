@@ -25,19 +25,73 @@ const id = "0190d5e2-7c3a-7cc2-9d2e-6a1b2c3d4e5f";
 const now = 1_790_000_000;
 
 describe("permission vocabulary", () => {
-  it("has exactly the 83 agreed permissions", () => {
+  it("has exactly the 88 agreed permissions", () => {
     // 64 through 07.4; 07.5-01 appended `tool_approval.manage`; 07.8-30 appended the five sandbox and browser grains;
     // 07.9-01 appended `work_session.visibility` and `work_project.manage`; 07.11-01 appended `device.maintain`;
     // 07.6-01 appended the three automation grains and `record.watch`; 07.7-01 appended `agent.message` (ADR-0027);
     // 07.13.1.1.5-01 appended `dictation.use` (ADR-0052); 07.19-02 appended hr.read and hr.manage (ADR-0054);
-    // 07.22-01 appended `work_project.create` and `unit.subunits.manage` (ADR-0058).
-    expect(Permission.options).toHaveLength(83);
-    expect(new Set(Permission.options).size).toBe(83);
+    // 07.22-01 appended `work_project.create` and `unit.subunits.manage` (ADR-0058); 07.27-02 appended the five skill
+    // grains (D-15, D-18, D-27).
+    expect(Permission.options).toHaveLength(88);
+    expect(new Set(Permission.options).size).toBe(88);
+  });
+
+  describe("skill grains (07.27)", () => {
+    const SKILL_GRAINS = [
+      "skill.create",
+      "skill.use",
+      "skill.publish",
+      "skill.enforce",
+      "skill.manage",
+    ] as const satisfies readonly Permission[];
+    const holders = (p: Permission) => OrgRole.options.filter((role) => ROLE_PERMISSIONS[role].includes(p));
+
+    it("are appended last, in order, with their descriptions (D-15, D-18, D-27)", () => {
+      expect(Permission.options.slice(-5)).toEqual([...SKILL_GRAINS]);
+      expect(Permission.options.slice(83, 88)).toEqual([...SKILL_GRAINS]);
+      expect(PERMISSION_DESCRIPTIONS["skill.create"]).toBe("Create your own skills");
+      expect(PERMISSION_DESCRIPTIONS["skill.use"]).toBe("Use skills");
+      expect(PERMISSION_DESCRIPTIONS["skill.publish"]).toBe("Publish skills to a team or the company");
+      expect(PERMISSION_DESCRIPTIONS["skill.enforce"]).toBe("Require skills for a team or the company");
+      expect(PERMISSION_DESCRIPTIONS["skill.manage"]).toBe("Manage every skill in the organization");
+      for (const p of SKILL_GRAINS) expect(PermissionPattern.safeParse(p).success, p).toBe(true);
+    });
+
+    it("skill.create and skill.use are module-surface grains every role holds", () => {
+      for (const p of ["skill.create", "skill.use"] as const) {
+        expect(PERMISSION_SURFACE[p], p).toBe("bots");
+        expect(holders(p), p).toEqual(["standard", "developer", "lead", "admin"]);
+        expect(LEAD_PERMISSIONS, p).not.toContain(p);
+        expect(NON_DELEGABLE_PERMISSIONS, p).not.toContain(p);
+      }
+    });
+
+    it("skill.publish and skill.enforce are team-surface grains leads get only through leadConfers", () => {
+      for (const p of ["skill.publish", "skill.enforce"] as const) {
+        expect(PERMISSION_SURFACE[p], p).toBe("team");
+        expect(LEAD_PERMISSIONS, p).toContain(p);
+        // A lead never publishes or requires for the whole organization by role: only on the units they lead.
+        expect(holders(p), p).toEqual(["admin"]);
+        expect(ROLE_PERMISSIONS.lead, p).not.toContain(p);
+        expect(NON_DELEGABLE_PERMISSIONS, p).not.toContain(p);
+      }
+    });
+
+    it("skill.manage is admin surface and non-delegable", () => {
+      expect(PERMISSION_SURFACE["skill.manage"]).toBe("admin");
+      expect(NON_DELEGABLE_PERMISSIONS).toContain("skill.manage");
+      expect(holders("skill.manage")).toEqual(["admin"]);
+      expect(LEAD_PERMISSIONS).not.toContain("skill.manage");
+    });
+
+    it("skill.publish, skill.enforce and skill.manage are never delegable to a bot (D-36)", () => {
+      for (const p of SKILL_GRAINS) expect(AGENT_PERMISSIONS, p).not.toContain(p);
+      expect(AGENT_PERMISSIONS).toHaveLength(9);
+    });
   });
 
   it("Phase 07.22 project creation and sub-team grains exist exactly as 07.22-01 defines them (D-01, D-03, D-16)", () => {
-    // Appended at the end, never renamed (positions 81 and 82); every earlier slice stays where it was.
-    expect(Permission.options.slice(-2)).toEqual(["work_project.create", "unit.subunits.manage"]);
+    // Appended never renamed (positions 81 and 82); every earlier slice stays where it was (07.27 appends after them).
     expect(Permission.options.slice(81, 83)).toEqual(["work_project.create", "unit.subunits.manage"]);
     expect(PERMISSION_SURFACE["work_project.create"]).toBe("workzone");
     expect(PERMISSION_SURFACE["unit.subunits.manage"]).toBe("team");
@@ -426,6 +480,9 @@ describe("permission vocabulary", () => {
       "work_project.manage",
       // 07.22-01 (D-03): sub-teams strictly below the led unit (decided on the parent).
       "unit.subunits.manage",
+      // 07.27-02 (D-18): publishing and requiring skills on the led subtree.
+      "skill.publish",
+      "skill.enforce",
     ]);
     for (const p of ["ai_chat.manage", "bot.manage_unit", "agent_card.approve"] as const) {
       expect(NON_DELEGABLE_PERMISSIONS, p).not.toContain(p);

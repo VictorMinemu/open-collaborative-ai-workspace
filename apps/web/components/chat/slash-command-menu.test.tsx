@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { slashCommands } from "@/lib/slash-commands";
+import { type SlashContext, type SlashSkillOption, slashCommands } from "@/lib/slash-commands";
 import { SlashCommandMenu } from "./slash-command-menu";
 
 /**
@@ -76,5 +76,132 @@ describe("SlashCommandMenu", () => {
   it("renders nothing without matches", () => {
     expect(render("/perfil now")).toBe("");
     expect(render("/x")).toBe("");
+  });
+});
+
+/**
+ * 07.27-09 Task 2 (D-31, D-32; UI-SPEC § 11.2, § 11.4, § 5.2): with skills the listbox holds two groups under sticky
+ * headings; `/compact` has its own tile and, while a turn runs, is a disabled row with its reason; an AI chat with Skills
+ * off shows one hint row that is not an option.
+ */
+describe("SlashCommandMenu: Commands and Skills", () => {
+  const SKILLS: SlashSkillOption[] = [
+    {
+      name: "supplier-emails",
+      title: "Supplier emails",
+      description: "How we write to suppliers.",
+      scope: "personal",
+      required: false,
+      lastUsedAt: null,
+    },
+    {
+      name: "brand-voice",
+      title: "Brand voice",
+      description: "How to write like our brand.",
+      scope: "company",
+      required: true,
+      lastUsedAt: null,
+    },
+  ];
+  const BOT: SlashContext = { personalOwner: true, botChat: true, turnRunning: true, skills: SKILLS };
+  const renderCtx = (draft: string, ctx: SlashContext, extra: { skillsOffHint?: boolean } = {}) =>
+    renderToStaticMarkup(
+      <SlashCommandMenu
+        id="slash-menu"
+        matches={slashCommands(draft, ctx)}
+        active={0}
+        onPick={noop}
+        onHover={noop}
+        {...extra}
+      />,
+    );
+
+  it("sticky group headings and a disabled row with its reason", () => {
+    const html = renderCtx("/", BOT);
+    expect(html).toContain('aria-label="Commands and skills"');
+    expect(html).toContain("max-h-80 overflow-y-auto");
+    const headings = html.match(/<p[^>]*role="presentation"[^>]*>(Commands|Skills)<\/p>/g) ?? [];
+    expect(headings).toHaveLength(2);
+    for (const h of headings) expect(h).toContain("sticky top-0");
+    expect(html.indexOf(">Commands</p>")).toBeLessThan(html.indexOf(">Skills</p>"));
+
+    const rows = rowTags(html);
+    expect(rows).toHaveLength(5);
+    for (const row of rows) expect(row).toContain("max-md:min-h-11");
+    const ids = rows.map((r) => /\sid="([^"]*)"/.exec(r)?.[1]);
+    expect(new Set(ids).size).toBe(rows.length);
+    expect(ids).toEqual([
+      "slash-menu-profile",
+      "slash-menu-import",
+      "slash-menu-compact",
+      "slash-menu-skill-brand-voice",
+      "slash-menu-skill-supplier-emails",
+    ]);
+
+    const compact = rows[2] ?? "";
+    expect(compact).toContain('data-command="compact"');
+    expect(compact).toContain('aria-disabled="true"');
+    expect(compact).toContain("data-disabled");
+    expect(html).toContain("Wait for the current answer to finish.");
+
+    const brand = rows[3] ?? "";
+    expect(brand).toContain('data-command="skill"');
+    expect(brand).toContain('data-skill="brand-voice"');
+    const brandRow = /<button[^>]*data-skill="brand-voice"[^>]*>[\s\S]*?<\/button>/.exec(html)?.[0] ?? "";
+    expect(brandRow).toContain(">/brand-voice</span>");
+    expect(brandRow).toContain(">How to write like our brand.</span>");
+    expect(brandRow).toContain(">Company</span>");
+    expect(brandRow).toContain('<span class="sr-only">required</span>');
+    expect(brandRow).toContain("lucide-lock");
+    expect(brandRow).toContain("lucide-puzzle");
+    const supplierRow =
+      /<button[^>]*data-skill="supplier-emails"[^>]*>[\s\S]*?<\/button>/.exec(html)?.[0] ?? "";
+    expect(supplierRow).toContain(">Personal</span>");
+    expect(supplierRow).not.toContain("lucide-lock");
+
+    // Each option names its group for assistive technology.
+    const described = /aria-describedby="([^"]*)"/.exec(brand)?.[1] ?? "";
+    expect(described).not.toBe("");
+    expect(html).toContain(`id="${described}"`);
+    expect(html).toMatch(new RegExp(`id="${described}"[^>]*>Skill, company, required<`));
+  });
+
+  it("the compact row has the FoldVertical tile and no alias; enabled it carries no disabled marks", () => {
+    const html = renderCtx("/co", { personalOwner: false, botChat: true });
+    expect(html).toContain('aria-label="Commands"');
+    const [row] = rowTags(html);
+    expect(row).toContain('data-command="compact"');
+    expect(row).not.toContain("aria-disabled");
+    expect(row).not.toContain("data-disabled");
+    expect(html).toContain("lucide-fold-vertical");
+    expect(html).toContain(">/compact</span>");
+    expect(html).toContain(">Free up context in this chat</span>");
+    expect(html).not.toContain("Wait for the current answer to finish.");
+  });
+
+  it("commands only keep the 07.26 name and row markup", () => {
+    const html = renderCtx("/", { personalOwner: true });
+    expect(html).toContain('aria-label="Commands"');
+    expect(html).not.toContain("Skills");
+    for (const row of rowTags(html)) expect(row).not.toContain("aria-describedby");
+    expect(html).toContain('<span class="shrink-0 font-semibold text-[13px]">/profile</span>');
+    expect(html).toContain('<span class="shrink-0 text-muted-foreground text-xs">/perfil</span>');
+  });
+
+  it("an AI chat with Skills off shows the hint row, which is not an option", () => {
+    const html = renderCtx(
+      "/",
+      { personalOwner: false, aiChat: true, skillsOn: false, skills: SKILLS },
+      {
+        skillsOffHint: true,
+      },
+    );
+    expect(html).toContain('role="listbox"');
+    expect(rowTags(html)).toHaveLength(0);
+    const hint = html.match(/<[a-z]+[^>]*data-testid="slash-skills-off"[^>]*>[^<]*</g) ?? [];
+    expect(hint).toHaveLength(1);
+    expect(hint[0]).toContain("Turn on Skills in Tools to use them here.");
+    expect(hint[0]).not.toContain('role="option"');
+    expect(renderCtx("/", { personalOwner: false, aiChat: true, skillsOn: false, skills: SKILLS })).toBe("");
   });
 });

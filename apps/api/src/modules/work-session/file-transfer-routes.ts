@@ -48,8 +48,11 @@ function declaredLength(header: string | undefined): number | null {
   return Number.isSafeInteger(n) ? n : null;
 }
 
-/** The device JWT check both routes share (07.17.1.1 PD-05): a JWT only, never the long-lived device token. */
-function deviceJwtOnly(core: Core, perms: ReturnType<typeof createPermissionService>) {
+/**
+ * The device JWT check both routes share (07.17.1.1 PD-05): a JWT only, never the long-lived device token. Also the
+ * guard of the skills bundle route (07.27-13), so the two never drift apart.
+ */
+export function deviceJwtOnly(core: Core, perms: ReturnType<typeof createPermissionService>) {
   return async (req: FastifyRequest, reply: FastifyReply) => {
     const token = bearerValue(req.headers);
     const found = token && looksLikeJwt(token) ? await authenticateDeviceJwt(core, perms, req, token) : null;

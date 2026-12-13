@@ -153,13 +153,14 @@ describe("turn flags for tools with an approval rule (07.5-11, D-01)", () => {
     // call-time re-decision of the computed tools does not list them; every other tool and flag is the same. 07.24-08:
     // `ocw_ask` is turn-scoped the same way (offered at delivery to the turn's person), and so is 07.25-16's
     // `ocw_file_send` (offered at delivery on the turn the bot replies in), and 07.26-10's skill reader and connector
-    // finder (offered at delivery to every bot).
+    // finder (offered at delivery to every bot), and 07.27-10's skill drafter (offered at delivery to every bot).
     const taskTools = new Set<string>([
       ...TASK_TOOL_NAMES,
       BUILTIN_TOOLS.ask,
       BUILTIN_TOOLS.fileSend,
       BUILTIN_TOOLS.skillRead,
       BUILTIN_TOOLS.connectorFind,
+      BUILTIN_TOOLS.skillDraft,
     ]);
     expect(now).toEqual({
       tools: (ev.turn.tools as string[]).filter((t) => !taskTools.has(t)),

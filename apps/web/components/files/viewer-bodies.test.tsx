@@ -116,6 +116,13 @@ describe("MarkdownBody (D-12, UI-SPEC § 5)", () => {
     expect(hrefs(html)).toContain("/agent/x/files/memory/s/notes/a.md");
   });
 
+  it("the scrolling body is a named region a keyboard reaches (axe scrollable-region-focusable)", () => {
+    const html = renderToStaticMarkup(<MarkdownBody text="# Title" name="SKILL.md" />);
+    expect(html).toMatch(
+      /<div [^>]*role="region"[^>]*aria-label="Contents of SKILL.md"[^>]*tabindex="0"[^>]*data-testid="markdown-body"/,
+    );
+  });
+
   it("the top heading continues the viewer's outline, and an empty file says so", () => {
     const titled = renderToStaticMarkup(<MarkdownBody text="# Title" />);
     expect(titled).toContain('data-testid="markdown-body"');

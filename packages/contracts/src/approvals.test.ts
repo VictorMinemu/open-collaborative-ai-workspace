@@ -119,17 +119,21 @@ describe("approval contract (MEM-06, D-05, D-08)", () => {
     for (const k of KNOWN_APPROVAL_KINDS) expect(ApprovalKindId.safeParse(k).success, k).toBe(true);
   });
 
-  it("KNOWN_APPROVAL_KINDS includes memory.profile and connector.add", () => {
-    // Appended after the existing three (append-only, 07.26 D-06, D-28).
+  it("KNOWN_APPROVAL_KINDS includes memory.profile, connector.add, skill.save and skill.publish", () => {
+    // Appended after the existing three (append-only, 07.26 D-06, D-28), then skill.save and skill.publish (appended,
+    // 07.27 D-11, D-45).
     expect(KNOWN_APPROVAL_KINDS).toEqual([
       "memory.write",
       "tool.call",
       "work_zone.start",
       "memory.profile",
       "connector.add",
+      "skill.save",
+      "skill.publish",
     ]);
-    expect(ApprovalKindId.safeParse("memory.profile").success).toBe(true);
-    expect(ApprovalKindId.safeParse("connector.add").success).toBe(true);
+    for (const kind of ["memory.profile", "connector.add", "skill.save", "skill.publish"]) {
+      expect(ApprovalKindId.safeParse(kind).success, kind).toBe(true);
+    }
   });
 
   it("a detail carries a memory-proposal view or the generic fields view; unknown views fail", () => {

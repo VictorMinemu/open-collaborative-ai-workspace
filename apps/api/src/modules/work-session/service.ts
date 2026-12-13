@@ -24,6 +24,7 @@ import {
   type SessionAccountLimitedFrame,
   type SessionBrowserGrant,
   type SessionEvent,
+  type SessionSkillsAppliedFrame,
   SessionTitle,
   type SessionToolsGrant,
   type SessionVisibilityKind,
@@ -90,6 +91,7 @@ import {
 import type { IdentityService } from "../identity";
 import { memberDirectory, type PermissionService, type ResourceFacts, uuidArray } from "../organization";
 import type { RealtimeService } from "../realtime";
+import { bundleForSession, type SessionBundle, withSessionCreator } from "../skills";
 import { botLayerForSession } from "./bot-profile";
 import { type BrowserAsker, browserGrantFor, browserRequestOf, browserStateOf } from "./browser-grant";
 import { type AgentControlsLayer, loadControlsContext } from "./context";
@@ -115,6 +117,13 @@ import {
   type PromptFilesDispatchRefusal,
 } from "./prompt-files";
 import { authorMaySettle } from "./settle";
+import {
+  applySkillsAck,
+  refreshSessionSkills,
+  type SkillsRefreshDeps,
+  type SkillsRefreshMode,
+  skillsPending,
+} from "./skills-refresh";
 import { ACTIVE_STATES, IN_FLIGHT, UUID_RE } from "./states";
 import { decideTitleRequest, heuristicTitle, loadTitleContext } from "./title";
 import {
@@ -325,6 +334,11 @@ export interface WorkSessionDeps {
    * and the organization's. Absent (services built directly in unit tests) = the chat default, 25 MiB.
    */
   serverFileMaxBytes?: number;
+  /**
+   * 07.27-13 (D-23): the skills module is wired, so `GET /api/v1/runtime/skills/:bundleId` serves bundles. Absent or
+   * false (services built directly in unit tests) = no session gets a `skills` field.
+   */
+  skillBundles?: boolean;
 }
 
 /**
@@ -929,6 +943,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       .where(eq(projects.id, s.projectId));
     const requested = requestedSettings(s);
     const account = await this.commandAccount(tx, s);
+    const skills = await this.sessionSkills(tx, s);
     return {
       projectLocalId: p?.localId ?? "",
       runtime: s.runtime,
@@ -941,7 +956,75 @@ export class WorkSessionService implements DeviceSessionHandler {
       ...(s.runtimeSessionId ? { resumeRuntimeSessionId: s.runtimeSessionId } : {}),
       // 07.18 (PD-02, PD-03): the stored form only (no token); absent for a device without pool support.
       ...(account !== undefined ? { account } : {}),
+      // 07.27 (D-23): the skills bundle, by id, hash and names; absent for a device without skills support.
+      ...(skills ? { skills } : {}),
     };
+  }
+
+  /**
+   * 07.27-13 (D-07, D-21, D-23): the skills bundle a `session.start` of this session names, recorded on the session
+   * (`work_sessions.skill_bundle_id`, the fact the session view reads) in the same transaction. Null, and the session's
+   * bundle cleared, when the device never announced `hello.skills` (an older daemon's payload stays as it was), when no
+   * bundle can be served (no storage, the skills module not wired) or when no skill applies. Built in a savepoint: a
+   * storage or database failure while building it starts the session without skills (logged with ids only) instead of
+   * failing the start or a device's reconnect.
+   */
+  private async sessionSkills(
+    tx: Tx,
+    s: Pick<
+      SessionRow,
+      "id" | "organizationId" | "deviceId" | "projectId" | "createdBy" | "startedByAgentId"
+    > &
+      Partial<Pick<SessionRow, "skillBundleId" | "skillBundleAppliedId">>,
+  ): Promise<SessionBundle | null> {
+    const storage = this.deps.skillBundles ? (this.deps.storage ?? null) : null;
+    let bundle: SessionBundle | null = null;
+    if (storage) {
+      const [d] = await tx
+        .select({ skills: devices.skillsVersion })
+        .from(devices)
+        .where(eq(devices.id, s.deviceId));
+      if (d && d.skills !== null) {
+        const [repo] = await tx
+          .select({ unitId: workProjectRepos.unitId })
+          .from(workProjectRepos)
+          .where(eq(workProjectRepos.projectId, s.projectId))
+          .limit(1);
+        try {
+          // 07.27-31: through the creator's lens, so a restart the system runs builds what her own start builds.
+          bundle = await withSessionCreator(tx, s.createdBy, () =>
+            tx.transaction((sp) =>
+              bundleForSession(sp, storage, {
+                organizationId: s.organizationId,
+                sessionId: s.id,
+                creatorUserId: s.createdBy,
+                projectUnitId: repo?.unitId ?? null,
+                startedByAgentId: s.startedByAgentId,
+              }),
+            ),
+          );
+        } catch (err) {
+          this.deps.log.warn(
+            { err, workSessionId: s.id, deviceId: s.deviceId, code: "skill_bundle_failed" },
+            "session skills bundle not built",
+          );
+        }
+      }
+    }
+    const bundleId = bundle?.bundleId ?? null;
+    // 07.27-31 (D-47): a start is a fresh runtime, so nothing is applied until the device acks this start's bundle.
+    await tx
+      .update(workSessions)
+      .set({ skillBundleId: bundleId, skillBundleAppliedId: null })
+      .where(
+        and(
+          eq(workSessions.id, s.id),
+          sql`(${workSessions.skillBundleId} is distinct from ${bundleId}::uuid or ${workSessions.skillBundleAppliedId} is not null)`,
+        ),
+      );
+    if ("skillBundleId" in s) s.skillBundleId = bundleId;
+    if ("skillBundleAppliedId" in s) s.skillBundleAppliedId = null;
+    return bundle;
   }
 
   /**
@@ -962,6 +1045,21 @@ export class WorkSessionService implements DeviceSessionHandler {
     const row = await this.deps.pool.get(tx, s.poolAccountId);
     // 07.18.1 (D-02): a device that announced the model proxy gets the proxy form, any other the 07.18 form.
     return row ? storedSessionAccount(row, { modelProxy: d.modelProxy !== null }) : null;
+  }
+
+  /** 07.27-31 (D-47): what the skills refresh needs; no storage when bundles are not served (`skillBundles`). */
+  private skillsDeps(): SkillsRefreshDeps {
+    return {
+      hub: this.deps.hub,
+      storage: this.deps.skillBundles ? (this.deps.storage ?? null) : null,
+      log: this.deps.log,
+      emitSession: (tx, sessionId) => this.emitSession(tx, sessionId),
+    };
+  }
+
+  /** 07.27-31 (D-47): the LOCKED session's bundle re-decided (see `skills-refresh.ts` for the modes). */
+  refreshSkills(tx: Tx, s: SessionRow, mode: SkillsRefreshMode): Promise<{ changed: boolean }> {
+    return refreshSessionSkills(tx, this.skillsDeps(), s, mode);
   }
 
   /** (Re)attach the session to a runtime on its device (07.18: on an account that can serve, PD-06). */
@@ -1035,6 +1133,7 @@ export class WorkSessionService implements DeviceSessionHandler {
     if (inflight.length > 0) return null;
     let policy: WorkZonePolicy | undefined;
     let account: AccountCheck | undefined;
+    let skillsChecked = false;
     for (;;) {
       const [next] = await tx
         .select()
@@ -1043,6 +1142,13 @@ export class WorkSessionService implements DeviceSessionHandler {
         .orderBy(asc(workPrompts.position), asc(workPrompts.createdAt))
         .limit(1);
       if (!next) return null;
+      if (!skillsChecked) {
+        skillsChecked = true;
+        // 07.27-31 (D-21, D-47): an audience change that sent no signal is caught here, before a turn starts; while
+        // the device has not acked the session's bundle, the queue waits (nothing is refused).
+        await this.refreshSkills(tx, s, "backstop");
+        if (skillsPending(s)) return null;
+      }
       const decided = await this.authorTurn(tx, s, next, policy);
       policy = decided.policy;
       if (!decided.ok) {
@@ -1390,6 +1496,9 @@ export class WorkSessionService implements DeviceSessionHandler {
       await this.setStatus(tx, s, "failed", { lastError: message });
       return unchanged;
     }
+    // 07.27-31 (D-21, D-23, D-47): every caller of a re-check (device grants, the device shared, Assign to me, bot and
+    // policy sweeps) also re-decides the skills bundle; a wider audience never keeps the creator's personal skills.
+    await this.refreshSkills(tx, s, "exact");
     const current = requestedSettings(s);
     const { next, changed } = clampToControls(current, buildRuntimeControls(s.runtime, creator.ctx, s.model));
     if (changed.length === 0) {
@@ -1738,6 +1847,9 @@ export class WorkSessionService implements DeviceSessionHandler {
           if (!ACTIVE_STATES.includes(s.status)) continue;
         }
         if (alive === null || alive.has(s.id)) {
+          // 07.27-31 (D-47): an acknowledgement lost with the link never strands a session: the pending bundle goes
+          // again (the daemon applies it idempotently and acks).
+          if (hello.skills !== undefined && skillsPending(s)) await this.refreshSkills(tx, s, "resend");
           if (s.status !== "host_offline") continue;
           if (await this.hasPendingApprovals(tx, s.id)) await this.setStatus(tx, s, "waiting_approval");
           else if (await this.hasInFlight(tx, s.id)) await this.setStatus(tx, s, "running");
@@ -2406,6 +2518,21 @@ export class WorkSessionService implements DeviceSessionHandler {
         ...(frame.git === false ? { git: false } : {}),
       };
       await this.deps.realtime.appendEvent(tx, wsTopic(s.id), EventTypes.workSessionChanges, changes);
+    });
+  }
+
+  /**
+   * 07.27-31 (D-37, D-47): `session.skills.applied`, in this device's tenant: acts only for a session of this very
+   * device and its planned bundle (`applySkillsAck`); an applied bundle lets the arbiter take the waiting queue.
+   */
+  async onSkillsApplied(device: DeviceRef, frame: SessionSkillsAppliedFrame): Promise<void> {
+    if (!UUID_RE.test(frame.sessionId) || (frame.bundleId !== null && !UUID_RE.test(frame.bundleId))) return;
+    await this.deps.db.withTenant(this.sys(device), async (tx) => {
+      // RLS: another organization's session reads as missing.
+      const s = await this.lock(tx, frame.sessionId);
+      if (!s) return;
+      const { dispatch } = await applySkillsAck(tx, this.skillsDeps(), device, s, frame);
+      if (dispatch) await this.tryDispatch(tx, s);
     });
   }
 

@@ -16,6 +16,7 @@ import type {
   TurnOriginKind,
 } from "@ocw/contracts";
 import type { AfterCommit, TenantCtx, Tx } from "@ocw/db";
+import type { FastifyRequest } from "fastify";
 
 /**
  * Seam between the chat module (B1) and the agent-channel module (B2) so both can be built in
@@ -280,6 +281,19 @@ export interface TaskCards {
 }
 
 /**
+ * Phase 07.27-30 (D-32; UI-SPEC § 11.4): registered by agent-channel, so a typed `/compact` in a bot conversation asks
+ * for compaction exactly like the conversation menu does, without chat importing agent-channel. Null = the conversation
+ * has no compaction (not an agent chat or a bot DM): the text is an ordinary message. Otherwise the request is decided as
+ * the menu's (it throws the same 403 / 404 / 409 refusals) and answers the pending compaction's id. Runs in the route's
+ * tenant transaction, for `req`'s person. No registration = never a command (fail closed: the text is posted).
+ */
+export type CompactCommandHandler = (
+  tx: Tx,
+  req: FastifyRequest,
+  conversationId: string,
+) => Promise<{ compactionId: string } | null>;
+
+/**
  * Phase 07.19 (07.19-14; D-05, D-39, PD-23): registered by the HR module, so chat shows an `hr` card's pay-run step
  * (its funding and payout rows, each with its mark request) without importing HR. No registration = no `hr` link and
  * never `canMark` (fail closed). The rows are read as the reader (RLS: a route's payer and intermediary, or the job).
@@ -356,6 +370,8 @@ export const CARD_VIEW_FIELDS = {
   profile: "profile",
   connector_offer: "connectorOffer",
   connector_setup: "connectorSetup",
+  // Phase 07.27 (D-11): the skill draft card, viewed only by the person the draft was made for.
+  skill_draft: "skillDraft",
 } as const;
 export type CardViewKind = keyof typeof CARD_VIEW_FIELDS;
 export type CardViewField = (typeof CARD_VIEW_FIELDS)[CardViewKind];
@@ -538,6 +554,9 @@ export interface ChatAgentBridge {
   registerTaskCards(provider: TaskCards): void;
   /** Agent-channel's task cards, or null (no task link is shown, nobody is offered Stop). */
   taskCards(): TaskCards | null;
+  registerCompactCommand(handler: CompactCommandHandler): void;
+  /** Agent-channel's typed `/compact`, or null (then `/compact` is ordinary text everywhere). */
+  compactCommand(): CompactCommandHandler | null;
   registerHrCards(provider: HrCards): void;
   /** The HR module's pay-run step cards, or null (no `hr` link is shown, nobody may mark a row from a card). */
   hrCards(): HrCards | null;
@@ -561,6 +580,7 @@ export function createChatAgentBridge(): ChatAgentBridge {
   let linked: LinkedCards | null = null;
   let signIns: SignInCards | null = null;
   let tasks: TaskCards | null = null;
+  let compact: CompactCommandHandler | null = null;
   let hrSteps: HrCards | null = null;
   let questions: QuestionCards | null = null;
   const views = new Map<CardViewKind, CardViewProvider>();
@@ -618,6 +638,10 @@ export function createChatAgentBridge(): ChatAgentBridge {
       tasks = provider;
     },
     taskCards: () => tasks,
+    registerCompactCommand(handler) {
+      compact = handler;
+    },
+    compactCommand: () => compact,
     registerHrCards(provider) {
       hrSteps = provider;
     },

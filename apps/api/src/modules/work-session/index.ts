@@ -12,6 +12,7 @@ import type { ApprovalService } from "../approval";
 import type { ObjectStorage } from "../artifact";
 import type { DeviceHub } from "../device";
 import { createPermissionService } from "../organization";
+import type { SkillsModule } from "../skills";
 import { type BotFiles, createBotFiles } from "./bot-files";
 import { registerBotProfileRoutes } from "./bot-profile";
 import { type BotReadParams, readBotWorkSession } from "./bot-read";
@@ -35,6 +36,8 @@ import { revokeCauseOf } from "./revoke-cause";
 import { registerWorkSessionRoutes } from "./routes";
 import { WorkSessionService } from "./service";
 import { createSessionSettleHandler } from "./settle";
+import { registerSkillBundleRoutes } from "./skills-bundle-routes";
+import { registerSessionSkillRoutes } from "./skills-view";
 import {
   createWorkSession,
   type WorkSessionActor,
@@ -195,6 +198,11 @@ export function createWorkSessionModule(
      * (`dns.promises.lookup`); a test stack passes a fixed table through `cloneLookup`, never through the environment.
      */
     cloneLookup?: CloneLookup;
+    /**
+     * 07.27-06 (D-23, D-24): the skills module; a session's skill bundle (07.27-13) and its per-viewer skills view
+     * (07.27-31) go through it. Absent = neither route is registered.
+     */
+    skills?: SkillsModule | null;
   } = {},
 ): WorkSessionModule {
   const perms = createPermissionService(core);
@@ -216,6 +224,8 @@ export function createWorkSessionModule(
     proxyTokens: core.identity,
     // ADR-0045: a prompt file's limit is the lower of this ceiling and the organization's.
     serverFileMaxBytes: serverFileMaxBytes(core.env),
+    // 07.27-13 (D-23): sessions on skills-capable devices get a bundle only when its device route is served.
+    skillBundles: Boolean(deps.skills),
   });
   hub.setSessionHandler(service);
   // 07.13.1.1 (D-07, PD-09): the session agent's rename (`session.rename`) and 07.13.1.1.2 (D-06) settle
@@ -346,11 +356,15 @@ export function createWorkSessionModule(
       registerWorkZonePreferenceRoutes(app, core, perms);
       // 07.16 (D-01 … D-03): a bot's Work Zone profile and the per-bot device consent; changes sweep the device.
       registerBotProfileRoutes(app, core, perms, service);
+      // 07.27 (D-23, D-24): the skills a session loaded, as the viewer may see them (07.27-31).
+      if (deps.skills) registerSessionSkillRoutes(app, core, { perms, skills: deps.skills });
       // 07.17.1.1 (D-08, PD-05): the device side of a bot's file move, `GET /api/v1/runtime/files/:transferId`.
       registerFileTransferRoutes(app, core, {
         storage: deps.storage ?? null,
         ...(deps.botFileTransferIdleMs ? { idleMs: deps.botFileTransferIdleMs } : {}),
       });
+      // 07.27 (D-23, D-34): the device side of a session's skill bundle, `GET /api/v1/runtime/skills/:bundleId` (07.27-13).
+      if (deps.skills) registerSkillBundleRoutes(app, core, { skills: deps.skills });
     },
     start,
     proposals,

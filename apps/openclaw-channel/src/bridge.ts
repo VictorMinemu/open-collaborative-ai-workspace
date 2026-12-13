@@ -11,6 +11,7 @@ import {
   type AgentChannelTurnDone,
   AgentConsultReplyEvent,
   type AgentConsultReplyEvent as AgentConsultReplyEventType,
+  AgentConversationCompactEvent,
   AgentMentionEvent,
   type AgentMentionEvent as AgentMentionEventType,
   AgentTaskEvent,
@@ -29,6 +30,7 @@ import {
 } from "./agent-channel-protocol.js";
 import { type AgentChannelClient, AgentChannelHttpError } from "./api-client.js";
 import { sleep } from "./backoff.js";
+import { type ConversationCompactor, handleConversationCompact } from "./compactor.js";
 import type { DurableFrame, EventStreamLogger } from "./event-stream.js";
 import {
   agentDbIdentityMessage,
@@ -167,6 +169,11 @@ export type BridgeOptions = {
   healDrainMs?: number;
   /** How long a turn waits for the process to stop after a restart was decided (default HEAL_RESTART_WAIT_MS). */
   healRestartWaitMs?: number;
+  /**
+   * 07.27 (D-32, D-53): OpenClaw's own compaction for `/compact` (compactor.ts `createConversationCompactor`); omitted →
+   * those events are ignored and nothing is reported. Runs in the background; never throws.
+   */
+  compactor?: ConversationCompactor;
 };
 
 /**
@@ -1521,6 +1528,42 @@ export function createBridge(opts: BridgeOptions) {
               `seq=${frame.seq}: pool keep-alive ${parsed.data.requestId} failed; repeated by the next tick`,
             );
           });
+        return;
+      }
+      case AgentChannelEventTypes.conversationCompact: {
+        const compactor = opts.compactor;
+        if (!compactor) {
+          log.info?.(`seq=${frame.seq}: ${frame.type} ignored (compaction not available)`);
+          return;
+        }
+        // Ids only, but still untrusted until parsed; the warning names the seq and the field path only.
+        const parsed = AgentConversationCompactEvent.safeParse(frame.data);
+        if (!parsed.success) {
+          log.warn?.(
+            `seq=${frame.seq}: invalid ${frame.type} payload; skipped (${parsed.error.issues[0]?.path.join(".") || "?"})`,
+          );
+          return;
+        }
+        const { agentId, compactionId } = parsed.data;
+        if (!agents.has(agentId)) {
+          log.warn?.(
+            `seq=${frame.seq}: ${frame.type} for unknown agent ${readableId(agentId) ? agentId : "?"}; ignored`,
+          );
+          return;
+        }
+        // Runs in the background, like the keep-alive: a summary takes the bot's model a while and never holds the
+        // cursor (or the turns behind it); the outcome is reported by id when it ends.
+        log.info?.(
+          `seq=${frame.seq}: compacting ${readableId(compactionId) ? compactionId : "?"} for bot ${agentId}`,
+        );
+        void handleConversationCompact(
+          {
+            compactor,
+            report: (outcome) => opts.client.compactionResult(compactionId, { outcome }, opts.signal),
+            log,
+          },
+          parsed.data,
+        ).catch(() => undefined);
         return;
       }
       default:

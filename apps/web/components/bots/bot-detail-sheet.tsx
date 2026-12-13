@@ -2,7 +2,7 @@
 
 import { type Agent, modelLabel, UpdateAgentRequest } from "@ocw/contracts";
 import { AlertTriangle, Hash, LayoutTemplate, Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useDeferredValue, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { UserAvatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
@@ -16,6 +16,7 @@ import { validate } from "@/lib/form";
 import { useUnits } from "@/lib/org-queries";
 import { useCan } from "@/lib/permissions";
 import { useMe, useMembers } from "@/lib/queries";
+import { useBotSkillCandidates, useBotSkillMutations, useBotSkills } from "@/lib/skill-surface-queries";
 import { formatDate } from "@/lib/utils";
 import { AgentMessagingSection } from "./agent-messaging-section";
 import { BotAvatar, botAbilities, ModelChip, ScopeBadge, StatusChip } from "./bot-bits";
@@ -32,7 +33,9 @@ import {
   SheetSection,
   splitModelKey,
 } from "./bot-form";
+import { BotSkillsSection } from "./bot-skills-section";
 import { CapabilitiesPanel } from "./capabilities-panel";
+import { InstallOnBotDialog } from "./install-on-bot-dialog";
 import { TemplateUpdateDialog } from "./template-update-dialog";
 import { ConnectorRows } from "./templates-section";
 import { WorkZoneProfileSection } from "./work-zone-profile-section";
@@ -57,6 +60,76 @@ function toValues(a: Agent): BotFormValues {
     // 07.23 D-08: personal agents only; a team bot's form has no colour (no field, never sent).
     ...(color ? { color } : {}),
   };
+}
+
+/**
+ * 07.27-35 (D-17, D-22, U-19, U-33; UI-SPEC § 9): the sheet's Skills section. A team bot's Required and Installed
+ * skills from `GET /agents/:id/skills`; Install a skill…, the version Select and Remove only for a viewer the API grants
+ * `bot.configure` on this bot (the sheet's own check and the view's `canConfigure`, both), each one call that the server
+ * decides again. A personal agent shows the line pointing to Skills. Pinning is not offered here (the bot's running
+ * versions are not known to the sheet), so the Select follows stable or new versions.
+ */
+function BotSkills({
+  agent,
+  canConfigure,
+  viewerId,
+}: {
+  agent: Agent;
+  canConfigure: boolean;
+  viewerId: string | undefined;
+}) {
+  const skills = useBotSkills(agent.id);
+  const acts = useBotSkillMutations(agent.id, agent.name);
+  const [installing, setInstalling] = useState(false);
+  const [query, setQuery] = useState("");
+  const [installedIds, setInstalledIds] = useState<readonly string[]>([]);
+  const q = useDeferredValue(query.trim());
+  const configure = canConfigure && skills.data?.canConfigure === true;
+  const candidates = useBotSkillCandidates(agent.id, q, { enabled: installing && configure });
+  const view = skills.data ? { ...skills.data, canConfigure: configure } : null;
+  const titleOf = (skillId: string) =>
+    skills.data?.installed.find((r) => r.skillId === skillId)?.title ??
+    candidates.data?.find((c) => c.skillId === skillId)?.title ??
+    "the skill";
+  return (
+    <>
+      <BotSkillsSection
+        agentName={agent.name}
+        view={view}
+        state={skills.data ? "ready" : skills.isError ? "error" : "loading"}
+        busySkillId={acts.busySkillId}
+        onInstallOpen={() => {
+          setInstalledIds([]);
+          setInstalling(true);
+        }}
+        onRemove={(skillId) => acts.remove.mutate({ skillId, title: titleOf(skillId) })}
+        onChannel={(skillId, choice) => {
+          if (choice === "stable" || choice === "candidate")
+            acts.channel.mutate({ skillId, channel: choice });
+        }}
+        onRetry={() => void skills.refetch()}
+      />
+      {configure ? (
+        <InstallOnBotDialog
+          open={installing}
+          onOpenChange={setInstalling}
+          agentName={agent.name}
+          candidates={candidates.data ?? null}
+          query={query}
+          onQuery={setQuery}
+          busySkillId={acts.busySkillId}
+          installedIds={installedIds}
+          onInstall={(skillId) => {
+            acts.install.mutateAsync({ skillId, title: titleOf(skillId) }).then(
+              () => setInstalledIds((ids) => [...ids, skillId]),
+              () => undefined,
+            );
+          }}
+          {...(viewerId ? { viewerId } : {})}
+        />
+      ) : null}
+    </>
+  );
 }
 
 /**
@@ -332,6 +405,10 @@ export function BotDetailSheet({
               <CapabilitiesPanel agentId={agent.id} />
             </SheetSection>
           ) : null}
+
+          <SheetSection title="Skills">
+            <BotSkills agent={agent} canConfigure={canConfigure} viewerId={me.data?.user.id} />
+          </SheetSection>
 
           {!personal && canReadRules ? (
             <SheetSection title="Consulting other bots">

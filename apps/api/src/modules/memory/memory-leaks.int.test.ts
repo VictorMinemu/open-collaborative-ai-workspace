@@ -498,9 +498,16 @@ const PERSONAL_OWNER_CALL_SITES = [
 const PERSONAL_OWNER_RE_EXPORTS = ["apps/api/src/modules/memory/files.ts"];
 /**
  * Files that name it in a comment for their own copy of the lens: 07.26-22's `asOwner` in agent/onboarding.ts (the
- * `agent` module may not import `memory`), used only to read that one owner's own interview row.
+ * `agent` module may not import `memory`), used only to read that one owner's own interview row; 07.27-31's
+ * `withSessionCreator` in skills/bundle.ts, used only to build or compare the skills bundle of that creator's own Work
+ * Zone session (her personal skills only while the session's audience is exactly her).
  */
-const PERSONAL_OWNER_COPIES = ["apps/api/src/modules/agent/onboarding.ts"];
+const PERSONAL_OWNER_COPIES = [
+  "apps/api/src/modules/agent/onboarding.ts",
+  // 07.27-15 (D-25): `asRequester`, the requester's own view of her skills in her own AI chat turn.
+  "apps/api/src/modules/ai-chat/skills.ts",
+  "apps/api/src/modules/skills/bundle.ts",
+];
 
 const REPO = fileURLToPath(new URL("../../../../../", import.meta.url));
 

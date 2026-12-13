@@ -206,9 +206,14 @@ function patchCachedChat(qc: QueryClient, chatId: string, patch: (c: AgentChatSu
   );
 }
 
-/** What the list, the switcher and the nav show about one agent changed: refetch them (ids only, Pitfall 10). */
-function refreshAgent(qc: QueryClient, agentId: string | null) {
-  if (agentId) void qc.invalidateQueries({ queryKey: agentKeys.chats(agentId) }, { cancelRefetch: false });
+/**
+ * What the list, the switcher and the nav show about one agent changed: refetch them (ids only, Pitfall 10).
+ * `restart` (a realtime event) cancels a read already in flight and starts a new one: that read began before the
+ * change, and keeping it would show its older answer (an automatic title that never appeared, CI 468/470).
+ */
+function refreshAgent(qc: QueryClient, agentId: string | null, restart = false) {
+  const opts = { cancelRefetch: restart };
+  if (agentId) void qc.invalidateQueries({ queryKey: agentKeys.chats(agentId) }, opts);
   void qc.invalidateQueries({ queryKey: agentKeys.personal }, { cancelRefetch: false });
   void qc.invalidateQueries({ queryKey: queryKeys.me }, { cancelRefetch: false });
 }
@@ -516,18 +521,25 @@ export function useAgentChatsLive({ enabled = true }: { enabled?: boolean } = {}
   const qc = useQueryClient();
   const me = useMe({ enabled: false });
   const userId = enabled ? (me.data?.user.id ?? null) : null;
-  useTopic(userId ? topic("user", userId) : null, (frame) => {
-    if (frame.op !== "ev") return;
-    if (frame.type === EventTypes.agentChatUpdated) {
-      const ev = frame.data as AgentChatUpdatedEvent;
-      void qc.invalidateQueries({ queryKey: agentKeys.chat(ev.conversationId) }, { cancelRefetch: false });
-      refreshAgent(qc, ev.agentId);
-      return;
-    }
-    if (frame.type === EventTypes.conversationRead) {
-      const ev = frame.data as ConversationReadEvent;
-      const row = cachedAgentChat(qc, ev.conversationId);
-      if (row) refreshAgent(qc, row.agentId);
-    }
-  });
+  useTopic(userId ? topic("user", userId) : null, (frame) => onAgentChatFrame(qc, frame));
+}
+
+/** `useAgentChatsLive`'s frame handler (exported for its test). */
+export function onAgentChatFrame(
+  qc: QueryClient,
+  frame: { op: string; type?: string; data?: unknown },
+): void {
+  if (frame.op !== "ev") return;
+  if (frame.type === EventTypes.agentChatUpdated) {
+    const ev = frame.data as AgentChatUpdatedEvent;
+    // A read in flight began before this change: restart it rather than keep its older answer.
+    void qc.invalidateQueries({ queryKey: agentKeys.chat(ev.conversationId) });
+    refreshAgent(qc, ev.agentId, true);
+    return;
+  }
+  if (frame.type === EventTypes.conversationRead) {
+    const ev = frame.data as ConversationReadEvent;
+    const row = cachedAgentChat(qc, ev.conversationId);
+    if (row) refreshAgent(qc, row.agentId);
+  }
 }

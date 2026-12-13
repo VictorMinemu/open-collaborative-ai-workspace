@@ -164,6 +164,13 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "work_project.create": false,
     // Phase 07.22 (D-03): sub-teams; admins by role, leads on the subtree they lead.
     "unit.subunits.manage": false,
+    // Phase 07.27 (D-15, D-18, D-27): every member makes and uses skills; publishing and requiring are decided on the
+    // units a lead leads (or the project a creator made), never at organization scope; governance is the admin's.
+    "skill.create": true,
+    "skill.use": true,
+    "skill.publish": false,
+    "skill.enforce": false,
+    "skill.manage": false,
   },
   developer: {
     "org.read": true,
@@ -253,6 +260,13 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "work_project.create": false,
     // Phase 07.22 (D-03): sub-teams; admins by role, leads on the subtree they lead.
     "unit.subunits.manage": false,
+    // Phase 07.27 (D-15, D-18, D-27): every member makes and uses skills; publishing and requiring are decided on the
+    // units a lead leads (or the project a creator made), never at organization scope; governance is the admin's.
+    "skill.create": true,
+    "skill.use": true,
+    "skill.publish": false,
+    "skill.enforce": false,
+    "skill.manage": false,
   },
   lead: {
     "org.read": true,
@@ -342,6 +356,13 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "work_project.create": false,
     // Phase 07.22 (D-03): sub-teams; admins by role, leads on the subtree they lead.
     "unit.subunits.manage": false,
+    // Phase 07.27 (D-15, D-18, D-27): every member makes and uses skills; publishing and requiring are decided on the
+    // units a lead leads (or the project a creator made), never at organization scope; governance is the admin's.
+    "skill.create": true,
+    "skill.use": true,
+    "skill.publish": false,
+    "skill.enforce": false,
+    "skill.manage": false,
   },
   admin: {
     "org.read": true,
@@ -431,6 +452,13 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "work_project.create": false,
     // Phase 07.22 (D-03): sub-teams; admins by role, leads on the subtree they lead.
     "unit.subunits.manage": true,
+    // Phase 07.27 (D-15, D-18, D-27): every member makes and uses skills; publishing and requiring are decided on the
+    // units a lead leads (or the project a creator made), never at organization scope; governance is the admin's.
+    "skill.create": true,
+    "skill.use": true,
+    "skill.publish": true,
+    "skill.enforce": true,
+    "skill.manage": true,
   },
 };
 

@@ -21,6 +21,7 @@ import { registerProfileTool } from "./profile-tool.js";
 import { registerRecordTool } from "./record-tool.js";
 import { registerReminderTools } from "./reminder-tools.js";
 import { registerSandboxTools } from "./sandbox-tools.js";
+import { registerSkillDraftTool } from "./skill-draft-tool.js";
 import { registerSkillTool } from "./skill-tool.js";
 import { registerTaskTools } from "./task-tools.js";
 import { sharedToolGuardClient, type ToolGuard, toolGuard } from "./tool-guard.js";
@@ -41,7 +42,7 @@ import { registerWorkZoneTools } from "./work-zone-tools.js";
  * (ask-tool.ts), personal bot's notice tool `ocw_notice` (notice-tool.ts) and reminder tools
  * `ocw_reminder_create|list|cancel` (reminder-tools.ts), the 07.25 file tool `ocw_file_send` (file-send-tool.ts),
  * the 07.26 bootstrap tools `ocw_profile_propose` (profile-tool.ts), `ocw_skill_read` (skill-tool.ts) and
- * `ocw_connector_find` (connector-find-tool.ts),
+ * `ocw_connector_find` (connector-find-tool.ts), the 07.27 skill draft tool `ocw_skill_draft` (skill-draft-tool.ts),
  * the 07.17.1.1.2 long-task tools `ocw_task_start|continue|finish` (task-tools.ts), the HR agent's fourteen
  * `ocw_hr_*` tools (07.19-07.21, `HR_TOOL_NAMES`, hr-tools.ts), and the restart-loop breaker guard on
  * `gateway_start` (autostart-guard.ts; fired from the boot registry, which is "full"). OpenClaw resolves plugin tools
@@ -81,6 +82,8 @@ export function registerFull(
   registerProfileTool(api, { guard, client });
   registerSkillTool(api, { guard, client });
   registerConnectorFindTool(api, { guard, client });
+  // 07.27 (D-11): any bot drafts a skill for the turn's asker as a card they save. Thin caller: the API decides.
+  registerSkillDraftTool(api, { guard, client });
   // 07.24 (D-19): personal bots set, list and cancel their owner's reminders and scheduled tasks. The API decides.
   registerReminderTools(api, { guard, client });
   registerTaskTools(api, { guard, client });

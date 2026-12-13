@@ -132,15 +132,28 @@ async function threadReply(page: Page, rootId: string, reply: string): Promise<L
 }
 
 async function srcsOver(page: Page, ms: number): Promise<Set<string>> {
-  const img = page.getByAltText(`${BOT}'s browser on ${HOST}`);
-  const seen = new Set<string>();
-  const until = Date.now() + ms;
-  while (Date.now() < until) {
-    const src = await img.getAttribute("src");
-    if (src) seen.add(src);
-    await page.waitForTimeout(100);
-  }
-  return seen;
+  // Sampled inside the page, every 100 ms: a Playwright call per sample would take a trace snapshot of the whole DOM
+  // each time, and those snapshots were the long tasks the 8 fps test measured on CI (pipelines 467-469).
+  const alt = `${BOT}'s browser on ${HOST}`;
+  const srcs = await page.evaluate(
+    ({ alt, ms }) =>
+      new Promise<string[]>((resolve) => {
+        const seen = new Set<string>();
+        const sample = () => {
+          for (const img of document.querySelectorAll("img")) {
+            if (img.alt === alt && img.getAttribute("src")) seen.add(img.getAttribute("src") ?? "");
+          }
+        };
+        const timer = setInterval(sample, 100);
+        setTimeout(() => {
+          clearInterval(timer);
+          sample();
+          resolve([...seen]);
+        }, ms);
+      }),
+    { alt, ms },
+  );
+  return new Set(srcs);
 }
 
 const stateOf = (page: Page) => page.getByTestId("live-view");

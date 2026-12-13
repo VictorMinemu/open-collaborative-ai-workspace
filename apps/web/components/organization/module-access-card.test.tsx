@@ -79,12 +79,13 @@ describe("ModuleAccessPanel", () => {
           on("browser"),
           on("dictation"),
           on("hr"),
+          on("skills"),
         ],
         unitBotCount: 2,
       }),
     );
-    // 07.8-30: Sandbox and Browser follow Memory; 07.13.1.1.5 (D-04): Dictation; 07.19 (D-25): HR last (exact list
-    // updated to the new correct value).
+    // 07.8-30: Sandbox and Browser follow Memory; 07.13.1.1.5 (D-04): Dictation; 07.19 (D-25): HR; 07.27 (D-19):
+    // Skills last (exact list updated to the new correct value).
     expect([...html.matchAll(/data-testid="module-switch-([a-z_]+)"/g)].map((m) => m[1])).toEqual([
       "work_zone",
       "ai_chats",
@@ -94,6 +95,7 @@ describe("ModuleAccessPanel", () => {
       "browser",
       "dictation",
       "hr",
+      "skills",
     ]);
     expect(tagOf(html, "module-switch-work_zone")).toContain('aria-checked="true"');
     expect(tagOf(html, "module-switch-work_zone")).toContain(

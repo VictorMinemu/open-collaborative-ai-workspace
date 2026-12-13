@@ -129,7 +129,7 @@ describe("the five 07.24 tools in both plugin modes (D-10, D-05, D-19, D-31): as
       }
     }
     // registerFull registers them together, right after ocw_chat_open (the manifest's order); 07.25's ocw_file_send
-    // sits right after ocw_notice, and 07.26's three bootstrap tools right after it.
+    // sits right after ocw_notice, 07.26's three bootstrap tools right after it and 07.27's ocw_skill_draft after them.
     const tools: string[] = [];
     registerFull(
       { on: () => {}, registerTool: (_f: unknown, o: { name: string }) => tools.push(o.name) } as never,
@@ -143,6 +143,7 @@ describe("the five 07.24 tools in both plugin modes (D-10, D-05, D-19, D-31): as
       "ocw_profile_propose",
       "ocw_skill_read",
       "ocw_connector_find",
+      "ocw_skill_draft",
       ...TOOLS_0724.slice(2),
     ];
     const at = tools.indexOf(CHAT_OPEN_TOOL);

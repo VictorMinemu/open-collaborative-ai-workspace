@@ -4,13 +4,16 @@ import { type AgentColor, type AgentList, agentColorOf, type Notice, type Notice
 import { useQueryClient } from "@tanstack/react-query";
 import {
   AlarmClock,
+  Ban,
   BotMessageSquare,
   Check,
+  CircleCheck,
   Eye,
   ListChecks,
   type LucideIcon,
   Newspaper,
   Plug,
+  Puzzle,
   ShieldAlert,
   Target,
   Undo2,
@@ -22,13 +25,14 @@ import { type ComponentProps, type ReactNode, useId, useMemo, useRef, useState }
 import { UntrustedText } from "@/components/approvals/untrusted-text";
 import { PrincipalAvatar } from "@/components/chat/principal-avatar";
 import { useMinuteClock } from "@/components/chat/views/all-view";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { usePersonalAgents } from "@/lib/agent-queries";
 import { botKeys } from "@/lib/bots-queries";
 import { useChannels } from "@/lib/chat-queries";
 import { noticeHref, useNoticeZone, useUpdateNotice } from "@/lib/notice-queries";
+import { type SkillOfferView, useDecideSkillOffer, useSkillOffer } from "@/lib/skill-surface-queries";
 import { cn } from "@/lib/utils";
 import { AgentColorDot } from "../agent-color-dot";
 import { noticeTime, untilText } from "../time";
@@ -54,6 +58,8 @@ const BODY_KINDS: ReadonlySet<Notice["kind"]> = new Set([
   "connector.proposed",
   "connector.rejected",
   "onboarding.paused",
+  // 07.27 (UI-SPEC § 4.2): an offer shows the skill's description, plain text.
+  "skill.offered",
 ]);
 
 /** The connector proposal kinds (07.26 UI-SPEC § 7.6): one Plug tile. */
@@ -64,12 +70,21 @@ const CONNECTOR_KINDS: ReadonlySet<Notice["kind"]> = new Set([
   "connector.expired",
 ]);
 
+/** The skill kinds (07.27 UI-SPEC § 4.2, § 6.5): one Puzzle tile. */
+const SKILL_KINDS: ReadonlySet<Notice["kind"]> = new Set([
+  "skill.offered",
+  "skill.required",
+  "skill.review_requested",
+  "skill.review_decided",
+]);
+
 /** The tile icon of a notice that is not an agent's own (UI-SPEC § 6.2 "Source icon"). */
 function sourceIcon(n: Pick<Notice, "kind" | "source">): { icon: LucideIcon; name: string } {
   if (SECURITY_KINDS.has(n.kind)) return { icon: ShieldAlert, name: "security" };
   if (n.kind === "system.agent_chat_opened") return { icon: BotMessageSquare, name: "chat-opened" };
   if (n.kind === "digest.daily") return { icon: Newspaper, name: "summary" };
   if (CONNECTOR_KINDS.has(n.kind)) return { icon: Plug, name: "connector" };
+  if (SKILL_KINDS.has(n.kind)) return { icon: Puzzle, name: "skill" };
   if (n.kind === "onboarding.paused") return { icon: UserRound, name: "interview" };
   switch (n.source) {
     case "automation":
@@ -186,6 +201,103 @@ function IconAction({
   );
 }
 
+/** The skill a `skill.offered` notice offers (its link, by id only), else null. */
+function offeredSkillId(n: Notice): string | null {
+  return n.kind === "skill.offered" && n.link?.kind === "skill" ? n.link.skillId : null;
+}
+
+const OFFER_ACT = "max-lg:h-11 max-lg:w-full";
+
+/**
+ * 07.27-35 (D-18, UI-SPEC § 4.2, U-19): a `skill.offered` row's acts, from the viewer's own offer (`useSkillOffer`, the
+ * skill page's per-viewer answer): Install, Reject and View while it waits; what happened once it was acted on (here or
+ * elsewhere); "No longer shared with you." when the skill is gone. Nothing is offered while the offer is read. Install
+ * and Reject are one server call each and move the notice to Done (`useDecideSkillOffer`). From 1024 the acts sit in a
+ * row (Install, Reject, View); below it they stack full width at 44 px (Install, View, Reject), DOM order as seen.
+ */
+function SkillOfferActs({
+  notice,
+  skillId,
+  offer,
+  wide,
+}: {
+  notice: Notice;
+  skillId: string;
+  offer: SkillOfferView | undefined;
+  wide: boolean;
+}) {
+  const decide = useDecideSkillOffer();
+  if (!offer) return null;
+  if (offer.state !== "pending") {
+    const Icon = offer.state === "installed" ? CircleCheck : Ban;
+    const words =
+      offer.state === "installed"
+        ? "Installed"
+        : offer.state === "rejected"
+          ? "Rejected"
+          : "No longer shared with you.";
+    return (
+      <p
+        data-testid="notice-offer-state"
+        data-offer={offer.state}
+        className="relative z-10 flex items-center gap-1.5 text-[12px] text-muted-foreground"
+      >
+        {offer.state === "unshared" ? null : <Icon aria-hidden className="size-3.5" />}
+        {words}
+      </p>
+    );
+  }
+  const title = offer.title ?? "the skill";
+  const pressed = decide.isPending ? decide.variables?.outcome : null;
+  const act = (outcome: "install" | "reject") => decide.mutate({ skillId, outcome, title, notice });
+  const install = (
+    <Button
+      size="sm"
+      data-testid="notice-offer-install"
+      aria-label={`Install ${title}`}
+      className={OFFER_ACT}
+      disabled={decide.isPending}
+      aria-busy={pressed === "install" || undefined}
+      onClick={() => act("install")}
+    >
+      Install
+    </Button>
+  );
+  const reject = (
+    <Button
+      size="sm"
+      variant="ghost"
+      data-testid="notice-offer-reject"
+      aria-label={`Reject ${title}`}
+      className={OFFER_ACT}
+      disabled={decide.isPending}
+      aria-busy={pressed === "reject" || undefined}
+      onClick={() => act("reject")}
+    >
+      Reject
+    </Button>
+  );
+  const view = (
+    <Link
+      href={`/skills/${encodeURIComponent(skillId)}`}
+      data-testid="notice-offer-view"
+      className={cn(buttonVariants({ variant: "outline", size: "sm" }), OFFER_ACT)}
+    >
+      View
+    </Link>
+  );
+  return (
+    <div
+      data-testid="notice-offer-actions"
+      className={cn("relative z-10 mt-1.5", wide ? "flex flex-wrap items-center gap-2" : "grid gap-2")}
+    >
+      {install}
+      {wide ? reject : view}
+      {wide ? view : reject}
+    </div>
+  );
+}
+
 /**
  * One notice (07.24 D-05, D-07, D-25; UI-SPEC § 6.2). Unseen notices in Open have a dot (read as "(new)") and a 600
  * title; seen ones are dimmed. The title is a link when the notice leads somewhere (in-app paths from ids only); the
@@ -206,11 +318,15 @@ export function NoticeRow({ notice, tab }: { notice: Notice; tab: NoticeTab }) {
   const now = new Date(useMinuteClock());
   const [snoozing, setSnoozing] = useState(false);
   const wide = useMediaQuery(WIDE_ROW_QUERY, true);
+  const offerSkillId = offeredSkillId(notice);
+  const offer = useSkillOffer(offerSkillId ?? "", { enabled: offerSkillId !== null }).data;
 
   const unseen = notice.state === "open" && notice.seenAt === null;
   const security = SECURITY_KINDS.has(notice.kind);
   const body = BODY_KINDS.has(notice.kind) ? notice.body : null;
-  const source = noticeSourceLine(notice, agent?.name ?? null);
+  // 07.27 (UI-SPEC § 4.2): an offer names who shared it, when known.
+  const source =
+    offerSkillId && offer?.by ? `${offer.by} · Skills` : noticeSourceLine(notice, agent?.name ?? null);
 
   const shownAt =
     tab === "snoozed" && notice.snoozedUntil
@@ -319,6 +435,9 @@ export function NoticeRow({ notice, tab }: { notice: Notice; tab: NoticeTab }) {
           <p className="truncate text-[12px] text-muted-foreground">
             {tab === "snoozed" && until ? `${source} · Snoozed until ${until}` : source}
           </p>
+          {offerSkillId ? (
+            <SkillOfferActs notice={notice} skillId={offerSkillId} offer={offer} wide={wide} />
+          ) : null}
         </div>
 
         <time

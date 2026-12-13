@@ -267,6 +267,8 @@ test("a Ventas member opens Memory, expands her team's folder and reads a file",
 test("links open inside the viewer, hostile HTML stays text, missing and unreadable files share one not-found state", async ({
   browser,
 }, info) => {
+  // Ten page loads and an axe pass: on a loaded CI host each load took 2-3.5 s and the default 30 s ran out (469).
+  test.setTimeout(90_000);
   const w = widthOf(info.project.name);
   const page = await signIn(browser, info.project.name);
   const dialogs: string[] = [];
@@ -569,7 +571,7 @@ test("Settings › Modules lists Memory next to Work Zone, AI chats and Bots", a
   await expect(page.getByText("Memory", { exact: true }).first()).toBeVisible();
   // The card's own sentence names every module, Memory included (WINDOWS 155).
   await expect(page.getByTestId("module-access").first()).toContainText(
-    "Turn Work Zone, AI chats, Bots, Memory, Sandbox, Browser, Dictation and HR on or off for the whole organization",
+    "Turn Work Zone, AI chats, Bots, Memory, Sandbox, Browser, Dictation, HR and Skills on or off for the whole organization",
   );
   for (const theme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme: theme });

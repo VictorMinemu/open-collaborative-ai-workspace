@@ -14,9 +14,9 @@ import {
 } from "@ocw/contracts";
 import { aiChats, aiGenerations, conversations, messages, type Tx } from "@ocw/db";
 import { streamText } from "ai";
-import { and, eq, lt, ne, sql } from "drizzle-orm";
+import { and, eq, isNull, lt, ne, sql } from "drizzle-orm";
 import type { Core } from "../../core";
-import type { ObjectStorage } from "../artifact";
+import { attachmentsForMessages, type ObjectStorage } from "../artifact";
 import { convTopic } from "../chat";
 import {
   type ClassifiedModelError,
@@ -27,7 +27,15 @@ import {
   type ResolvedModel,
 } from "../model-gateway";
 import { createPermissionService } from "../organization";
-import { aiMessage, EMPTY_DIRECTORY, emitChatUpdated, type GenerationRow, generationDto } from "./dto";
+import {
+  addressingFor,
+  aiMessage,
+  directoryOf,
+  EMPTY_DIRECTORY,
+  emitChatUpdated,
+  type GenerationRow,
+  generationDto,
+} from "./dto";
 import { loadTurn, type Turn } from "./turn";
 import { type ReportedUsage, recordUsage } from "./usage";
 import { sourceDomain } from "./web-tools";
@@ -207,16 +215,48 @@ export function createRunLoop(
         }
         throw err;
       }
-      // Tools are decided here, per turn, for the requester and the resolved model (05-11).
+      // Tools are decided here, per turn, for the requester and the resolved model (05-11). `read_skill` (07.27-15)
+      // reads in its own tenant transaction as the requester, through the same storage as attachments.
       const turn = await loadTurn(tx, gen, {
         orgName,
         now: now(),
         policy,
-        tools: { resolved, perms, searxngUrl: core.env.OCW_AI_SEARXNG_URL, onSearch },
+        tools: {
+          resolved,
+          perms,
+          searxngUrl: core.env.OCW_AI_SEARXNG_URL,
+          onSearch,
+          db: core.db,
+          storage: deps.storage ?? null,
+        },
         // Attachment bytes for what this model reads (05-12): read here, inline in the request, never a URL.
         files: { storage: deps.storage ?? null, caps: resolved.caps },
       });
+      if (turn.invokedSkill) await storeInvocation(tx, turn.invokedSkill);
       return { gen, turn, ref, resolved };
+    });
+  }
+
+  /**
+   * 07.27-30 (D-31; UI-SPEC R17): how the requester's `/name` went, written on their message once (never over an earlier
+   * answer: a retried turn keeps the first) and announced with `message.updated` carrying the stored value (no title:
+   * each REST reader resolves their own).
+   */
+  async function storeInvocation(tx: Tx, invoked: NonNullable<Turn["invokedSkill"]>): Promise<void> {
+    const [row] = await tx
+      .update(messages)
+      .set({ invokedSkill: invoked.value })
+      .where(and(eq(messages.id, invoked.messageId), isNull(messages.invokedSkill)))
+      .returning();
+    if (!row) return;
+    const dir = await directoryOf(tx, row.authorId ? [row.authorId] : []);
+    const files = await attachmentsForMessages(tx, [row.id]);
+    const addressing = await addressingFor(tx, [row.id]);
+    await core.realtime.appendEvent(tx, convTopic(row.conversationId), EventTypes.messageUpdated, {
+      message: {
+        ...aiMessage(row, dir, undefined, files.get(row.id) ?? []),
+        aiAddressing: addressing.get(row.id),
+      },
     });
   }
 

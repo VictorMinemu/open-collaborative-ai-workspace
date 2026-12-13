@@ -42,6 +42,7 @@ import {
   Play,
   Plug,
   PlugZap,
+  Puzzle,
   Rocket,
   ShieldCheck,
   SquareTerminal,
@@ -53,6 +54,7 @@ import {
   Zap,
 } from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   type ComponentType,
   type ReactNode,
@@ -94,7 +96,8 @@ import { RUNTIMES } from "@/components/work-zone/meta";
 import { openTargetOf } from "@/lib/agent-cards";
 import { errorMessage, isApiError } from "@/lib/api";
 import { decideCard, followCard, refreshCard, useAgentCard } from "@/lib/card-queries";
-import { useMe } from "@/lib/queries";
+import { useMe, useMembers } from "@/lib/queries";
+import { useSkillDraftDiff } from "@/lib/skill-chat-queries";
 import { cn } from "@/lib/utils";
 import { useDevices, useWorkZoneOrgSync } from "@/lib/workzone-queries";
 import { connectorOfferPillOf } from "./connector-offer-body";
@@ -103,6 +106,13 @@ import { ConnectorSetupCard, connectorSetupPillOf } from "./connector-setup-card
 import { HrCard } from "./hr-card";
 import { ProfileCard, type ProfileLocal, profilePillOf, withProfileLocal } from "./profile-card";
 import { QuestionCard, questionPillOf, useAskedViewer } from "./question-card";
+import {
+  SKILL_CARD_ALREADY_MS,
+  SkillDraftCard,
+  skillCardPill,
+  skillCardShownState,
+} from "./skill-draft-card";
+import { SkillDraftDiffDialog } from "./skill-draft-diff-dialog";
 import { TaskCard } from "./task-card";
 import { WorkSessionCard, WorkSessionCardHeading, workSessionStatusWord } from "./work-session-card";
 
@@ -135,6 +145,8 @@ const KIND: Record<AgentCardKind, { label: string; icon: ComponentType<{ classNa
   profile: { label: "Profile", icon: IdCard },
   connector_offer: { label: "Connector", icon: Plug },
   connector_setup: { label: "Setup", icon: PlugZap },
+  // Phase 07.27 (D-11, UI-SPEC R11): the platform-owned skill draft card (body: 07.27-34).
+  skill_draft: { label: "Skill", icon: Puzzle },
 };
 
 /** Status pill colours: text at AA contrast on its tint in light and dark. */
@@ -2067,9 +2079,24 @@ export function AgentCardView({
     !question
       ? (card.profile ?? null)
       : null;
+  // 07.27-34 (D-11, D-12, UI-SPEC § 7): a platform `skill_draft` card with its per-viewer view renders as the skill
+  // card, guarded like `profile` (it mirrors its `skill.save` approval). Only the asker ever gets the view (the drafts'
+  // owner-only policy), so every other reader keeps the approval-link card, as an older API does.
+  const skillDraft =
+    platform &&
+    card.kind === "skill_draft" &&
+    linkedKind === null &&
+    !signIn &&
+    !live &&
+    !task &&
+    !hr &&
+    !question &&
+    !profile
+      ? (card.skillDraft ?? null)
+      : null;
   // 07.26-32 (D-25, D-33): the connector offer and setup cards carry no approval; with their per-viewer views they
   // render as `ConnectorOfferCard` / `ConnectorSetupCard`, else the generic card.
-  const plain = platform && !link && !signIn && !live && !task && !hr && !question && !profile;
+  const plain = platform && !link && !signIn && !live && !task && !hr && !question && !profile && !skillDraft;
   const connectorOffer = plain && card.kind === "connector_offer" ? (card.connectorOffer ?? null) : null;
   const connectorSetup = plain && card.kind === "connector_setup" ? (card.connectorSetup ?? null) : null;
   const viewerId = useMe({ enabled: false }).data?.user.id ?? null;
@@ -2077,6 +2104,11 @@ export function AgentCardView({
   const profileOpen =
     profile?.state === "pending" || profile?.state === "blocked" || profile?.state === "stale";
   const profileNow = useNow(profileOpen ? profile.expiresAt : null);
+  // An open skill draft reads Expired on its own at its expiry too; "Waiting for you" only for its asker.
+  const skillOpen =
+    skillDraft?.state === "pending" || skillDraft?.state === "blocked" || skillDraft?.state === "stale";
+  const skillNow = useNow(skillOpen ? skillDraft.expiresAt : null);
+  const skillAsker = viewerId !== null && viewerId === (link?.requestedForUserId ?? null);
   // What the viewer's own Save learned (a refusal, a newer version): held here so the pill and the body agree.
   const [profileLocal, setProfileLocal] = useState<ProfileLocal>(null);
   const ownPill = profile
@@ -2085,11 +2117,13 @@ export function AgentCardView({
         viewerId !== null && viewerId === (link?.requestedForUserId ?? null),
         profileNow,
       )
-    : connectorOffer
-      ? connectorOfferPillOf(connectorOffer)
-      : connectorSetup
-        ? connectorSetupPillOf(connectorSetup)
-        : null;
+    : skillDraft
+      ? skillCardPill(skillCardShownState(skillDraft, skillNow), skillAsker)
+      : connectorOffer
+        ? connectorOfferPillOf(connectorOffer)
+        : connectorSetup
+          ? connectorSetupPillOf(connectorSetup)
+          : null;
   // One body of the 07.26 kinds: it shows its own lines, so the frame's notices, fields and approval parts stay out.
   const own = !!ownPill;
   const pillStatus = questionPill
@@ -2250,6 +2284,14 @@ export function AgentCardView({
           local={profileLocal}
           onLocal={setProfileLocal}
         />
+      ) : skillDraft ? (
+        <SkillDraftCardHost
+          messageId={messageId}
+          card={card}
+          view={skillDraft}
+          agentName={author?.name ?? authorName ?? "your agent"}
+          isAsker={skillAsker}
+        />
       ) : link ? (
         <LinkedFooter messageId={messageId} card={card} link={link} openTarget={openTarget} />
       ) : live ? (
@@ -2317,6 +2359,174 @@ export function AgentCardView({
         </div>
       ) : null}
     </article>
+  );
+}
+
+// ---------------------------------------------------------------- 07.27-34: the skill_draft card, wired
+
+const SKILL_SAVE_FAILED = "Couldn't save the skill. Try again.";
+const SKILL_DISCARD_FAILED = "Couldn't discard the draft. Try again.";
+const SKILL_CHANGES_FAILED = "Couldn't load the changes. Try again.";
+const SKILL_OFFLINE = "You're offline. Try again when you're back online.";
+/** A lost race: someone (another tab, another device) decided the request first. */
+const DECIDED_CODES: ReadonlySet<string> = new Set([
+  "approval_already_decided",
+  "card_already_decided",
+  "already_decided",
+]);
+/** A Save the server took and refused for a reason the card's own view then shows (cap, name, finding, expiry). */
+const SKILL_CARD_SAYS: ReadonlySet<string> = new Set([
+  "skill_cap_reached",
+  "skill_version_cap",
+  "skill_name_taken",
+  "skill_blocked",
+  "skill_draft_expired",
+]);
+
+/** "now", refreshed each minute while the card is open (its "Expires in …" line). */
+function useMinuteClock(live: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!live) return;
+    const t = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(t);
+  }, [live]);
+  return live ? now : Date.now();
+}
+
+/**
+ * The `skill_draft` card, wired (07.27-34; D-11, D-12, D-14, UI-SPEC § 7, U-17, U-18): `SkillDraftCard` with the
+ * viewer, Save and Discard as ONE server decision each through the card decision route with the approval link's
+ * `actionHash` (one-use, hash-bound, asker only: the server decides again), Edit to the skill editor (it decides
+ * nothing), the 3 s "Already decided", focus after a decision and the update's Show changes.
+ */
+function SkillDraftCardHost({
+  messageId,
+  card,
+  view,
+  agentName,
+  isAsker,
+}: {
+  messageId: string;
+  card: AgentCard;
+  view: NonNullable<AgentCard["skillDraft"]>;
+  agentName: string;
+  isAsker: boolean;
+}) {
+  const qc = useQueryClient();
+  const router = useRouter();
+  const link = card.approval ?? null;
+  const askerId = link?.requestedForUserId ?? null;
+  const askerName =
+    useMembers().data?.members.find((m) => m.userId === askerId)?.displayName ?? "the person who asked";
+  const [busy, setBusy] = useState<"save" | "discard" | null>(null);
+  const [already, setAlready] = useState(false);
+  const [diffOpen, setDiffOpen] = useState(false);
+  const diff = useSkillDraftDiff(view, diffOpen);
+  const now = useMinuteClock(view.state === "pending" || view.state === "blocked" || view.state === "stale");
+  const shown = skillCardShownState(view, now);
+
+  // Focus moves to the decided block once the server took a decision made in this card (UI-SPEC § 7).
+  const decidedRef = useRef<HTMLDivElement>(null);
+  const focusAfter = useRef(false);
+  const decided = shown === "saved" || shown === "discarded" || already;
+  useEffect(() => {
+    if (focusAfter.current && decided) {
+      focusAfter.current = false;
+      decidedRef.current?.focus();
+    }
+  }, [decided]);
+
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (timer.current !== null) clearTimeout(timer.current);
+    },
+    [],
+  );
+
+  // The changes could not be read: say so and close (the card stays as it was).
+  const diffFailed = diffOpen && diff.error;
+  useEffect(() => {
+    if (!diffFailed) return;
+    toast.error(SKILL_CHANGES_FAILED);
+    setDiffOpen(false);
+  }, [diffFailed]);
+
+  const showAlready = () => {
+    setAlready(true);
+    focusAfter.current = true;
+    void refreshCard(qc, messageId);
+    timer.current = setTimeout(() => {
+      timer.current = null;
+      setAlready(false);
+      void refreshCard(qc, messageId);
+    }, SKILL_CARD_ALREADY_MS);
+  };
+
+  const decide = async (outcome: "approved" | "denied") => {
+    if (!link || busy) return;
+    setBusy(outcome === "approved" ? "save" : "discard");
+    try {
+      const after = await decideCard(qc, messageId, { outcome, actionHash: link.actionHash });
+      focusAfter.current = true;
+      // The decided card carries the request's state; the asker's view of the draft comes from GET /cards/:id.
+      void refreshCard(qc, messageId);
+      if (outcome !== "approved") return;
+      if (after.approval?.status === "failed") {
+        if (!SKILL_CARD_SAYS.has(after.approval.resultCode ?? "")) toast.error(SKILL_SAVE_FAILED);
+        return;
+      }
+      toast.success(
+        view.mode === "update"
+          ? `Saved ${view.next} of «${view.title}».`
+          : `Saved «${view.title}». Your agents can use it now.`,
+      );
+    } catch (err) {
+      if (isApiError(err, 409) && DECIDED_CODES.has(err.code)) {
+        showAlready();
+      } else if (isApiError(err) && err.isNetwork) {
+        toast.error(SKILL_OFFLINE);
+      } else {
+        toast.error(outcome === "approved" ? SKILL_SAVE_FAILED : SKILL_DISCARD_FAILED);
+      }
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const onEdit = () =>
+    router.push(
+      view.mode === "update" && view.skillId
+        ? `/skills/${view.skillId}?tab=files&draft=${view.draftId}`
+        : `/skills/new?draft=${view.draftId}`,
+    );
+
+  return (
+    <>
+      <SkillDraftCard
+        view={view}
+        agentName={agentName}
+        askerName={askerName}
+        isAsker={isAsker && !!link}
+        busy={busy}
+        already={already}
+        now={now}
+        decidedRef={decidedRef}
+        onSave={() => void decide("approved")}
+        onEdit={onEdit}
+        onDiscard={() => void decide("denied")}
+        onShowChanges={() => setDiffOpen(true)}
+      />
+      {view.mode === "update" && view.current ? (
+        <SkillDraftDiffDialog
+          open={diffOpen && diff.files !== null}
+          onOpenChange={setDiffOpen}
+          currentVersion={view.current.version}
+          files={diff.files ?? []}
+        />
+      ) : null}
+    </>
   );
 }
 

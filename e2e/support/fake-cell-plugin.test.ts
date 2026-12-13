@@ -5,9 +5,10 @@ import { AgentChannelConversationOpen } from "../../packages/contracts/src/autom
 import { CONNECTOR_FIND_SENTENCES } from "../../packages/contracts/src/connectors";
 import { FILE_SEND_SENTENCES } from "../../packages/contracts/src/files";
 import { PROFILE_SENTENCES } from "../../packages/contracts/src/memory";
-import { SKILL_SENTENCES } from "../../packages/contracts/src/skills";
+import { AgentChannelSkillDraft, SKILL_SENTENCES } from "../../packages/contracts/src/skills";
 import { readPack, taskDirectives } from "./bot-tasks";
 import {
+  FAKE_SKILL_DRAFT,
   FakeCellPlugin,
   type MentionPayload,
   parseCallDirectives,
@@ -3206,5 +3207,329 @@ describe("FakeCellPlugin 07.26 tools, blocks and the interview hook (07.26-17, D
     expect(interview(other)).toEqual([
       { tool: "ocw_profile_propose", args: { sections: { goals: "Ship." } } },
     ]);
+  });
+});
+
+// ---------------------------------------------------------------- 07.27-20: skill drafts, compaction, invoked skills
+
+const SKILLS_DRAFT = "/agent-channel/v1/skills/draft";
+const DRAFT_ID = "00000000-0000-4000-8000-000000000201";
+const DRAFT_CARD = "00000000-0000-4000-8000-000000000202";
+const SKILL_ID = "00000000-0000-4000-8000-000000000203";
+const COMPACTION_ID = "00000000-0000-4000-8000-000000000204";
+const DRAFTED = { ok: true, draftId: DRAFT_ID, messageId: DRAFT_CARD, state: "pending" } as const;
+
+describe("FakeCellPlugin skill drafts, compaction and invoked skills (07.27-20, D-11, D-31, D-32, D-38)", () => {
+  /** Ana asking Nova in her agent chat, offered the draft tool (D-11). */
+  const draftTurn = (text: string, over: Record<string, unknown> = {}) =>
+    novaTurn({
+      eventId: "00000000-0000-4000-8000-000000000210",
+      message: { id: CHAT_MSG, text, author: { kind: "user", id: ANA_ID, displayName: "Ana Ortiz" } },
+      turn: { tools: ["ocw_skill_draft", "ocw_skill_read"] },
+      ...over,
+    });
+  const drafted: Route = (method, url) =>
+    method === "POST" && url === SKILLS_DRAFT ? [200, DRAFTED] : undefined;
+  const replyText = (from: number) =>
+    String(seen.slice(from).find((r) => r.path === "/agent-channel/v1/messages")?.body.text ?? "");
+
+  it("a person message containing 'make a skill from this' makes the fake cell call ocw_skill_draft with the fixed draft", async () => {
+    await withRoutes([drafted], async () => {
+      const cell = new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true });
+      const m = draftTurn("Great answer. Make a skill from this, please.");
+      let from = seen.length;
+      await cell.onEvent("agent.mention.v1", asEvent(m));
+      expect(since(from)).toEqual([SKILLS_DRAFT, "/agent-channel/v1/typing", "/agent-channel/v1/messages"]);
+      // Exactly the plugin's body: the turn's eventId and the draft's own keys, nothing else.
+      expect(seen[from]?.body).toEqual({ eventId: m.eventId, ...FAKE_SKILL_DRAFT });
+      expect(AgentChannelSkillDraft.safeParse(seen[from]?.body).success).toBe(true);
+      expect(replyText(from)).toMatch(/^Tool ocw_skill_draft: Drafted supplier-emails\. \[turn tools: /u);
+      expect(cell.skillDraftRequests).toEqual([
+        {
+          eventId: m.eventId,
+          path: "/skills/draft",
+          sent: { eventId: m.eventId, ...FAKE_SKILL_DRAFT },
+          status: 200,
+          body: DRAFTED,
+        },
+      ]);
+      expect(FAKE_SKILL_DRAFT).toMatchObject({
+        name: "supplier-emails",
+        title: "Supplier emails",
+        description: "How we write to suppliers: tone, structure and the follow-up rule.",
+        files: [{ path: "references/tone.md" }],
+      });
+      expect(FAKE_SKILL_DRAFT.body).toContain("references/tone.md");
+
+      // Without the tool on the turn nothing is posted and the reply is the usual one.
+      from = seen.length;
+      await cell.onEvent(
+        "agent.mention.v1",
+        asEvent(draftTurn("Make a skill from this", { turn: { tools: [] } })),
+      );
+      expect(since(from)).toEqual(["/agent-channel/v1/typing", "/agent-channel/v1/messages"]);
+      expect(replyText(from)).toMatch(/^Asked by Ana Ortiz /u);
+
+      // A bot's message never triggers the persona rule (only a person asks for a skill).
+      from = seen.length;
+      await cell.onEvent(
+        "agent.mention.v1",
+        asEvent(
+          draftTurn("make a skill from this", {
+            message: {
+              id: CHAT_MSG,
+              text: "make a skill from this",
+              author: { kind: "agent", id: NOVA.id, displayName: "Nova" },
+            },
+          }),
+        ),
+      );
+      expect(since(from)).not.toContain(SKILLS_DRAFT);
+    });
+  });
+
+  it("skillDraftFor overrides the draft; a known refusal reads the contracts' sentence", async () => {
+    const own = {
+      name: "weekly-report",
+      description: "How Ana writes the weekly report.",
+      body: "# Weekly report\n",
+    };
+    const answer: { current: readonly [number, unknown] } = { current: [200, DRAFTED] };
+    const route: Route = (method, url) =>
+      method === "POST" && url === SKILLS_DRAFT ? [...answer.current] : undefined;
+    await withRoutes([route], async () => {
+      const asked: MentionPayload[] = [];
+      const cell = new FakeCellPlugin({
+        apiUrl,
+        token: "cell-token",
+        autoReply: true,
+        skillDraftFor: (m) => {
+          asked.push(m);
+          return own;
+        },
+      });
+      let from = seen.length;
+      await cell.onEvent("agent.mention.v1", asEvent(draftTurn("make a skill from this")));
+      expect(asked).toHaveLength(1);
+      expect(seen[from]?.body).toEqual({ eventId: draftTurn("").eventId, ...own });
+      expect(replyText(from)).toMatch(/^Tool ocw_skill_draft: Drafted weekly-report\./u);
+
+      answer.current = [200, { ok: false, code: "skill_draft_daily_limit", sentence: "the API's own words" }];
+      from = seen.length;
+      await cell.onEvent("agent.mention.v1", asEvent(draftTurn("make a skill from this")));
+      expect(replyText(from)).toContain(`Tool ocw_skill_draft: ${SKILL_SENTENCES.skill_draft_daily_limit}`);
+      expect(replyText(from)).not.toContain("the API's own words");
+
+      // A hook answering null drafts nothing.
+      const quiet = new FakeCellPlugin({
+        apiUrl,
+        token: "cell-token",
+        autoReply: true,
+        skillDraftFor: () => null,
+      });
+      from = seen.length;
+      await quiet.onEvent("agent.mention.v1", asEvent(draftTurn("make a skill from this")));
+      expect(since(from)).toEqual(["/agent-channel/v1/typing", "/agent-channel/v1/messages"]);
+    });
+  });
+
+  it("'update the skill' drafts an update with skillId", async () => {
+    await withRoutes([drafted], async () => {
+      const cell = new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true });
+      const m = draftTurn(`Please update the skill ${SKILL_ID} with the follow-up rule.`);
+      let from = seen.length;
+      await cell.onEvent("agent.mention.v1", asEvent(m));
+      expect(since(from)[0]).toBe(SKILLS_DRAFT);
+      const sent = seen[from]?.body as Record<string, unknown>;
+      expect(sent).toMatchObject({
+        eventId: m.eventId,
+        skillId: SKILL_ID,
+        name: FAKE_SKILL_DRAFT.name,
+        changelog: "Added the follow-up rule",
+      });
+      expect(sent.body).not.toBe(FAKE_SKILL_DRAFT.body);
+      expect(AgentChannelSkillDraft.safeParse(sent).success).toBe(true);
+
+      // No uuid in the text: no draft, and the persona asks which skill.
+      from = seen.length;
+      await cell.onEvent("agent.mention.v1", asEvent(draftTurn("Update the skill, please.")));
+      expect(since(from)).toEqual(["/agent-channel/v1/typing", "/agent-channel/v1/messages"]);
+      expect(replyText(from)).toMatch(/^Which skill\?/u);
+    });
+  });
+
+  it("a `[[call ocw_skill_draft {…}]]` directive posts exactly the plugin's body", async () => {
+    await withRoutes([drafted], async () => {
+      const cell = new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true });
+      const draft = {
+        name: "invoice-follow-up",
+        title: "Invoice follow-up",
+        description: "When and how to chase an unpaid invoice.",
+        body: "# Invoice follow-up\n\nWait 7 days, then write once.\n",
+        files: [{ path: "examples/first.md", text: "Hello,\n" }],
+      };
+      // A stray key of the model (a person, its own eventId) is dropped; "make a skill from this" adds no second draft.
+      const stray = { userId: ANA_ID, eventId: "00000000-0000-4000-8000-0000000000ff" };
+      const m = draftTurn(
+        `make a skill from this [[call ocw_skill_draft ${JSON.stringify({ ...draft, ...stray })}]]`,
+      );
+      let from = seen.length;
+      await cell.onEvent("agent.mention.v1", asEvent(m));
+      expect(since(from)).toEqual([SKILLS_DRAFT, "/agent-channel/v1/typing", "/agent-channel/v1/messages"]);
+      expect(seen[from]?.body).toEqual({ eventId: m.eventId, ...draft });
+      expect(cell.skillDraftRequests.at(-1)?.sent).toEqual({ eventId: m.eventId, ...draft });
+
+      // Invalid arguments send nothing.
+      from = seen.length;
+      const lines = await cell.simulateToolCalls(draftTurn(""), [
+        { tool: "ocw_skill_draft", args: { ...draft, name: "Invoice Follow Up" } },
+        { tool: "ocw_skill_draft", args: { ...draft, files: [{ path: "SKILL.md", text: "x" }] } },
+      ]);
+      expect(lines).toEqual([
+        "Tool ocw_skill_draft: refused (bad_args)",
+        "Tool ocw_skill_draft: refused (bad_args)",
+      ]);
+      expect(since(from)).toEqual([]);
+    });
+  });
+
+  it("an agent.conversation_compact.v1 event is answered done after 200 ms", async () => {
+    const result = `/agent-channel/v1/compactions/${COMPACTION_ID}/result`;
+    const at: number[] = [];
+    const route: Route = (method, url) => {
+      if (method !== "POST" || url !== result) return undefined;
+      at.push(Date.now());
+      return [200, { ok: true }];
+    };
+    await withRoutes([route], async () => {
+      const frame = asEvent({
+        seq: 7,
+        type: "agent.conversation_compact.v1",
+        compactionId: COMPACTION_ID,
+        conversationId: AGENT_CHAT,
+        agentId: NOVA.id,
+      });
+      const cell = new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true });
+      let from = seen.length;
+      const started = Date.now();
+      await cell.onEvent("agent.conversation_compact.v1", frame);
+      expect(since(from)).toEqual([result]);
+      expect(seen[from]?.body).toEqual({ outcome: "done" });
+      expect(at[0]! - started).toBeGreaterThanOrEqual(200);
+      expect(cell.compactionResults).toEqual([{ compactionId: COMPACTION_ID, outcome: "done", status: 200 }]);
+
+      const busy = new FakeCellPlugin({
+        apiUrl,
+        token: "cell-token",
+        autoReply: true,
+        compactOutcome: "busy",
+        compactDelayMs: 0,
+      });
+      from = seen.length;
+      await busy.onEvent("agent.conversation_compact.v1", frame);
+      expect(seen[from]?.body).toEqual({ outcome: "busy" });
+      expect(busy.compactionResults).toEqual([{ compactionId: COMPACTION_ID, outcome: "busy", status: 200 }]);
+
+      // Like every other event, only with autoReply.
+      const off = new FakeCellPlugin({ apiUrl, token: "cell-token", compactDelayMs: 0 });
+      from = seen.length;
+      await off.onEvent("agent.conversation_compact.v1", frame);
+      expect(since(from)).toEqual([]);
+      expect(off.compactionResults).toEqual([]);
+    });
+  });
+
+  it("an invoked_skill block is echoed into the reply as 'Used <name>'", async () => {
+    const cell = new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true });
+    const text = "# Canary\n\nThe secret line is canary-text-never-echoed.";
+    const m = draftTurn("/canary-personal what is the line?", {
+      turn: { tools: [], invokedSkill: { name: "canary-personal", version: "1.0.0", text } },
+    });
+    let from = seen.length;
+    await cell.onEvent("agent.mention.v1", asEvent(m));
+    expect(replyText(from)).toMatch(/^Used canary-personal\. Asked by Ana Ortiz /u);
+    expect(replyText(from)).toContain(" [invoked: canary-personal@1.0.0]");
+    expect(replyText(from)).not.toContain("canary-text-never-echoed");
+
+    // With bareReplies the prefix stays (it is the reply, not a suffix).
+    const bare = new FakeCellPlugin({
+      apiUrl,
+      token: "cell-token",
+      autoReply: true,
+      bareReplies: true,
+      replyText: () => "Done.",
+    });
+    from = seen.length;
+    await bare.onEvent("agent.mention.v1", asEvent(m));
+    expect(replyText(from)).toBe("Used canary-personal. Done.");
+  });
+
+  it("turnContextSuffix prints more installed, required and invoked only when the turn carries them", () => {
+    const m = draftTurn("Hi", {
+      turn: {
+        tools: [],
+        skills: [
+          { name: "brand-voice", description: "How we sound.", required: true },
+          { name: "about-ocw", description: "What OCW is." },
+        ],
+        moreInstalled: 4,
+        invokedSkill: { name: "canary-personal", version: "1.0.0", text: "# Canary" },
+      },
+    });
+    expect(turnContextSuffix(m)).toBe(
+      " [memory: 0] [now: none] [skills: brand-voice,about-ocw] [more installed: 4] [required: brand-voice]" +
+        " [invoked: canary-personal@1.0.0]",
+    );
+    // Absent (or zero, or no required skill): exactly today's suffix.
+    expect(turnContextSuffix(draftTurn("Hi", { turn: { tools: [] } }))).toBe(" [memory: 0] [now: none]");
+    expect(
+      turnContextSuffix(
+        draftTurn("Hi", {
+          turn: { tools: [], skills: [{ name: "about-ocw", description: "x" }], moreInstalled: 0 },
+        }),
+      ),
+    ).toBe(" [memory: 0] [now: none] [skills: about-ocw]");
+  });
+
+  it("ocw_skill_read sends file, offset and toSandbox when the model gives them; the 07.26 call is unchanged", async () => {
+    const read: Route = (method, url) =>
+      method === "POST" && url === SKILLS_READ
+        ? [
+            200,
+            {
+              ok: true,
+              name: "supplier-emails",
+              file: "references/tone.md",
+              version: SKILL_VERSION,
+              text: "Be brief.",
+              files: ["SKILL.md", "references/tone.md"],
+            },
+          ]
+        : undefined;
+    await withRoutes([read], async () => {
+      const cell = new FakeCellPlugin({ apiUrl, token: "cell-token" });
+      let from = seen.length;
+      const args = {
+        name: "supplier-emails",
+        file: "references/tone.md",
+        offset: 65536,
+        toSandbox: true,
+        junk: 1,
+      };
+      expect(await cell.simulateToolCalls(draftTurn(""), [{ tool: "ocw_skill_read", args }])).toEqual([
+        "Tool ocw_skill_read: Read supplier-emails/references/tone.md.",
+      ]);
+      const { junk: _junk, ...own } = args;
+      expect(seen[from]?.body).toEqual({ eventId: draftTurn("").eventId, ...own });
+      from = seen.length;
+      await cell.simulateToolCalls(draftTurn(""), [
+        { tool: "ocw_skill_read", args: { name: "about-ocw", file: "SKILL.md" } },
+      ]);
+      expect(seen[from]?.body).toEqual({
+        eventId: draftTurn("").eventId,
+        name: "about-ocw",
+        file: "SKILL.md",
+      });
+    });
   });
 });

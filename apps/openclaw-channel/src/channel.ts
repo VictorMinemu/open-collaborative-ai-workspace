@@ -6,6 +6,7 @@ import { createAgentChannelClient } from "./api-client.js";
 import { createBridge } from "./bridge.js";
 import { createOpenClawPoolDriver, createPoolHealthReporter } from "./cell-account-pool.js";
 import { buildOcwAccountSnapshot } from "./channel-status.js";
+import { conversationSessionKey, createConversationCompactor } from "./compactor.js";
 import { createFileCursorStore } from "./cursor-store.js";
 import { runEventStream } from "./event-stream.js";
 import { createGatewayHeal } from "./gateway-heal.js";
@@ -16,7 +17,7 @@ import { createOpenClawAuthDriver } from "./openclaw-auth.js";
 import { createOpenClawPort, type PluginRuntimeLike } from "./openclaw-port.js";
 import { createPluginInstaller, reportPluginViaChild } from "./plugin-installer.js";
 import { createSubscriptionAuth } from "./subscription-auth.js";
-import { setToolGuardClient } from "./tool-guard.js";
+import { setToolGuardClient, toolGuard } from "./tool-guard.js";
 import { createTurnAuth } from "./turn-auth.js";
 
 let pluginRuntime: PluginRuntimeLike | undefined;
@@ -143,6 +144,17 @@ async function startOcwAccount(ctx: ChannelGatewayContext<ResolvedOcwAccount>): 
     report: (body) => client.reportRuntimeHeal(body, AbortSignal.any([signal, AbortSignal.timeout(5_000)])),
     log,
   });
+  // 07.27 (D-32, D-53): `/compact` runs OpenClaw's own `sessions.compact` on the conversation's session, keyed exactly
+  // as the port keys its turns (agent chats and bot DMs are flat: the base key is the session); never while a turn of
+  // this cell runs on it (the tool gate's active turn) or OpenClaw has a run there.
+  const compactor = createConversationCompactor({
+    sessionKeyFor: conversationSessionKey(
+      (params) => runtime.channel.routing.buildAgentSessionKey(params),
+      account.accountId,
+    ),
+    busy: (sessionKey) => toolGuard.activeTurn(sessionKey) !== undefined,
+    log,
+  });
   const bridge = createBridge({
     client,
     port,
@@ -154,6 +166,7 @@ async function startOcwAccount(ctx: ChannelGatewayContext<ResolvedOcwAccount>): 
     keepAlive,
     turnAuth,
     heal,
+    compactor,
   });
   bridgeRef = bridge;
   const cursorFile = path.join(resolveStateDir(runtime), "ocw-channel", `cursor-${account.accountId}.json`);

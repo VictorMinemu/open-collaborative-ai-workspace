@@ -2400,6 +2400,59 @@ Plans:
 - [x] 07.26-41-PLAN.md — W5: Regression B: connectors, OAuth, org accounts, proxy, tool approvals, keychain, bot tools, plugin, turn tool lists, real cell (evidence: `07.26-41-SUMMARY.md`, merged `7658113be`)
 - [x] 07.26-42-PLAN.md — W6: Closing: ADR-0062, AGENTS.md, STATUS, CODEOWNERS, deferred items, VALIDATION, ROADMAP/REQUIREMENTS, local gate, STOP (evidence: `07.26-42-SUMMARY.md`, merged `1473ca23c`)
 
+### Phase 07.27: Platform skills: skills stored by OCW with scopes and immutable versions, written by the agent ("crea una skill con esto") or by hand, a Skills section, sharing with an install offer, mandatory installs per team, the same skills in bots, Work Zone and AI chats, import/export with a static scan and review, and "/" for skills plus /compact (INSERTED)
+
+**Goal:** Skills become a platform system. A skill (Agent Skills `SKILL.md` format) is stored by OCW as immutable versions with a scope (personal, team, company, project), stable and candidate labels, pinning and one-click rollback. The agent turns good work into a skill through a skill card the person saves; people write, upload and edit skills in a new **Skills** section (My skills, Shared with me, Team, Company, Explore) with a page per skill (overview, files, versions with diffs, usage, access). Sharing sends an install offer; admins and leads make skills mandatory for the company or the teams they lead. The person's effective skills reach their bots (listed, read on demand, scripts only in the sandbox), their Work Zone sessions (a bundle the daemon keeps outside the repository: a local plugin for Claude Code, the spike-proven path for Codex) and their AI chats (the Skills switch works), always under the audience rule. Skills come in from a ZIP or an allowed Git site and go out in the `npx skills` layout; a static scan and a review guard every version that reaches a team or the company. Typing `/` lists skills and `/compact` frees a long agent chat. Wave 2, group 1 of the "Agentes OCW" report (F2, F3, F6, F7, F8, F10, F11, B8); grouping in `.planning/research/WAVE2-GROUPS.md`; context in `07.27-CONTEXT.md`.
+**Requirements**: SKL-01, SKL-02, SKL-03, SKL-04, SKL-05, SKL-06, SKL-07, SKL-08
+**Depends on:** Phase 07.26
+**Plans:** 43 plans (6 waves; the group stops for the owner's review after plan 43, nothing merged)
+
+Plans:
+
+- [x] 07.27-01-PLAN.md — W1: contracts A (format, store names/paths/limits, scanner, hash, rewrite, cell and HTTP DTOs) (evidence: `07.27-01-SUMMARY.md`, merged `e85b43bc6`)
+- [x] 07.27-02-PLAN.md — W1: contracts B (five grains, module `skills`, approval and notice kinds, links, realtime; nav, gate) (evidence: `07.27-02-SUMMARY.md`, merged `18691182b`)
+- [x] 07.27-03-PLAN.md — W1: contracts C (`ocw_skill_draft`, listing 30, `invoked_skill`, card kind, provenance, compaction event, device and AI chat fields, 91 tools) (evidence: `07.27-03-SUMMARY.md`, merged `38c073ad3`)
+- [x] 07.27-04-PLAN.md — W1: the one migration [BLOCKING] (tables, column adds, checks, RLS, DEFINERs, queues) (evidence: `07.27-04-SUMMARY.md`, merged `8e5416d12`)
+- [x] 07.27-05-PLAN.md — W1: bounded children (ZIP core, skills import child, ZIP writer) (evidence: `07.27-05-SUMMARY.md`, merged `d3361180d`)
+- [x] 07.27-06-PLAN.md — W1: API registration seams and the skills helper layer [signature owner] (evidence: `07.27-06-SUMMARY.md`, merged `cd8a9e130`)
+- [x] 07.27-07-PLAN.md — W1: spikes (Codex extra roots D-57, plan-backend function tool D-56) (evidence: `07.27-07-SUMMARY.md`, merged `a8bebff8e`)
+- [x] 07.27-08-PLAN.md — W1: fake forge, env, e2e hosts, INSTALL (evidence: `07.27-08-SUMMARY.md`, merged `28be868b1`)
+- [x] 07.27-09-PLAN.md — W1: web foundations (relative links, `skill` root, slash groups, divider, model, primitives) (evidence: `07.27-09-SUMMARY.md`, merged `8397866ea`)
+- [x] 07.27-10-PLAN.md — W2: TRACER personal agent chat → `ocw_skill_draft` → card → Save → skill v1 → next turn lists and reads it (evidence: `07.27-10-SUMMARY.md`, merged `0d9b90345`)
+- [x] 07.27-11-PLAN.md — W2: TRACER Skills section read path and installs (evidence: `07.27-11-SUMMARY.md`, merged `4098179d6`)
+- [x] 07.27-12-PLAN.md — W2: TRACER share with an offer and Required (evidence: `07.27-12-SUMMARY.md`, merged `9706e0002`)
+- [x] 07.27-13-PLAN.md — W2: TRACER Work Zone bundle (API and device route) (evidence: `07.27-13-SUMMARY.md`, merged `f4b28fa3c`)
+- [x] 07.27-14-PLAN.md — W2: Work Zone daemon (cache, hello, Claude plugin, Codex roots, ack) (evidence: `07.27-14-SUMMARY.md`, merged `d431f80b4`)
+- [x] 07.27-15-PLAN.md — W2: TRACER AI chat Skills switch (evidence: `07.27-15-SUMMARY.md`, merged `cdfbe132b`)
+- [x] 07.27-16-PLAN.md — W2: TRACER import to preview (evidence: `07.27-16-SUMMARY.md`, merged `6c3fd7bc5`)
+- [x] 07.27-17-PLAN.md — W2: TRACER publish and review (evidence: `07.27-17-SUMMARY.md`, merged `c418a341b`)
+- [x] 07.27-18-PLAN.md — W2: TRACER `/compact` (evidence: `07.27-18-SUMMARY.md`, merged `6a5d50acd`)
+- [x] 07.27-19-PLAN.md — W2: plugin (draft tool, widened read, blocks, taint, compactor) (evidence: `07.27-19-SUMMARY.md`, merged `472b7b5f4`)
+- [x] 07.27-20-PLAN.md — W2: e2e harness (fake cell, helpers, hostile skill archives) (evidence: `07.27-20-SUMMARY.md`, merged `f609cc30a`)
+- [x] 07.27-21-PLAN.md — W2: web components A (Skills section, Import page, Export) (evidence: `07.27-21-SUMMARY.md`, merged `9835aefd3`)
+- [x] 07.27-22-PLAN.md — W2: web components B (skill page) (evidence: `07.27-22-SUMMARY.md`, merged `2d439e73f`)
+- [x] 07.27-23-PLAN.md — W2: web components C (New skill, working-copy editing, dialogs) (evidence: `07.27-23-SUMMARY.md`, merged `3798ef99d`)
+- [x] 07.27-24-PLAN.md — W2: web components D (review sheet, skill card, invoked chip, bot section, Work Zone chip) (evidence: `07.27-24-SUMMARY.md`, merged `dca287e2a`)
+- [x] 07.27-25-PLAN.md — W3: draft and Save completion (updates, caps, states, Discard, expiry) (evidence: `07.27-25-SUMMARY.md`, merged `3e84f3ee1`)
+- [x] 07.27-26-PLAN.md — W3: store completion A (create, working copy, Save version, binaries) (evidence: `07.27-26-SUMMARY.md`, merged `9d5df6fd8`)
+- [x] 07.27-27-PLAN.md — W3: store completion B (rollback, archive/restore/delete, sweep, Mark as reviewed, export, usage, access) (evidence: `07.27-27-SUMMARY.md`, merged `1a7e53151`)
+- [x] 07.27-28-PLAN.md — W3: import completion (apply, Update from source, discard) (evidence: `07.27-28-SUMMARY.md`, merged `e5937eeba`)
+- [x] 07.27-29-PLAN.md — W3: bot delivery completion (canary matrix, taint, paging, `toSandbox`, team bots) (evidence: `07.27-29-SUMMARY.md`, merged `39fbed4cc`)
+- [x] 07.27-30-PLAN.md — W3: `/` listing and `/name` invocation (bots and AI chats) (evidence: `07.27-30-SUMMARY.md`, merged `5ef2e280f`)
+- [x] 07.27-31-PLAN.md — W3: Work Zone completion (audience changes, `skills_pending`, ack, session view) (evidence: `07.27-31-SUMMARY.md`, merged `ef51d50ca`)
+- [x] 07.27-32-PLAN.md — W3: review completion (reject, withdraw, expiry, admin queue) (evidence: `07.27-32-SUMMARY.md`, merged `359193fa8`)
+- [x] 07.27-33-PLAN.md — W3: web wiring A (Skills routes, hooks, realtime, Files source) (evidence: `07.27-33-SUMMARY.md`, merged `70e2e4fa1`)
+- [x] 07.27-34-PLAN.md — W3: web wiring B (chat surfaces, `/` menu, `/compact`, AI chat switch) (evidence: `07.27-34-SUMMARY.md`, merged `907e8da36`)
+- [x] 07.27-35-PLAN.md — W3: web wiring C (offer acts, Approvals review, bot section, Work Zone chip) (evidence: `07.27-35-SUMMARY.md`, merged `bd3ae78cd`)
+- [x] 07.27-36-PLAN.md — W4: e2e `skills-section.spec` + `skill-import.spec` (13 `0727-*` names) (evidence: `07.27-36-SUMMARY.md`, merged `7cab01362`)
+- [x] 07.27-37-PLAN.md — W4: e2e `skill-page.spec` (13 names) (evidence: `07.27-37-SUMMARY.md`, merged `847560e01`)
+- [x] 07.27-38-PLAN.md — W4: e2e `skill-editor.spec` + `skill-card.spec` (11 names) (evidence: `07.27-38-SUMMARY.md`, merged `992ab4668`)
+- [x] 07.27-39-PLAN.md — W4: e2e `skill-share-require.spec` + `skill-review.spec` (10 names) (evidence: `07.27-39-SUMMARY.md`, merged `ec72e25d5`)
+- [x] 07.27-40-PLAN.md — W4: e2e `skill-delivery.spec` (6 names) (evidence: `07.27-40-SUMMARY.md`, merged `978df42de`)
+- [x] 07.27-41-PLAN.md — W5: regression A (system skills, interview, chats, slash, memory, approvals, notices, Files) (evidence: `07.27-41-SUMMARY.md`, merged `4d494fb63`)
+- [x] 07.27-42-PLAN.md — W5: regression B (AI chats, Work Zone both runtimes, sandbox, plugin, tool lists, real cell) (evidence: `07.27-42-SUMMARY.md`, merged `479a3f37a`)
+- [x] 07.27-43-PLAN.md — W6: ADR-0063, AGENTS.md row, PRD §60, STATUS, CODEOWNERS, deferred items, local gate, then STOP (evidence: `07.27-43-SUMMARY.md`, merged `02f99c6e5`)
+
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
 
 **Goal**: The MVP 0 device link becomes a trusted, versioned protocol — session events, Device Link frames and runtime capabilities live in `packages/protocol`, devices carry a signed Ed25519 identity paired through RFC 8628, users and admins see and revoke devices with their active sessions, and Work Zone permission grains exist in the resolver before the WorkSession is completed

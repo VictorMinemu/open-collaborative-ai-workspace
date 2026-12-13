@@ -107,8 +107,19 @@ export const SKILL_TOOL_NAME = "ocw_skill_read";
  * `BUILTIN_TOOLS.connectorFind`, declared here without imports.
  */
 export const CONNECTOR_FIND_TOOL_NAME = "ocw_connector_find";
-/** 07.26 (D-36): the three bootstrap tools, in the contracts' `BOOTSTRAP_TOOL_NAMES` order. */
-export const BOOTSTRAP_TOOL_NAMES = [PROFILE_TOOL_NAME, SKILL_TOOL_NAME, CONNECTOR_FIND_TOOL_NAME] as const;
+/**
+ * 07.27 (D-11): `ocw_skill_draft`, offered on the turns of a bot that may draft a skill for the turn's asker (tainted
+ * turns included: the route decides and flags the draft, D-12); never in `GET /cell`. Same value as contracts
+ * `BUILTIN_TOOLS.skillDraft`, declared here without imports.
+ */
+export const SKILL_DRAFT_TOOL_NAME = "ocw_skill_draft";
+/** 07.26 (D-36) and 07.27 (D-11): the four bootstrap tools, in the contracts' `BOOTSTRAP_TOOL_NAMES` order. */
+export const BOOTSTRAP_TOOL_NAMES = [
+  PROFILE_TOOL_NAME,
+  SKILL_TOOL_NAME,
+  CONNECTOR_FIND_TOOL_NAME,
+  SKILL_DRAFT_TOOL_NAME,
+] as const;
 /**
  * 07.24 (D-18, D-19, D-31): `ocw_reminder_create|list|cancel`, offered by 07.24-31 only on a personal bot's turns run for
  * its owner; never in `GET /cell`. Same values as the mirror's `REMINDER_*_TOOL` (agent-channel-protocol.ts), declared

@@ -7,6 +7,7 @@ import {
   type AiChatListQuery,
   type AiChatSnapshot,
   type AiChatSummary,
+  type AiChatTools,
   type AiPostedMessageResponse,
   type Attachment,
   type ConversationReadEvent,
@@ -83,6 +84,7 @@ import {
   chatDetail,
   chatSettings,
   chatSummary,
+  chatTools,
   directoryOf,
   EMPTY_DIRECTORY,
   emitChatUpdated,
@@ -91,6 +93,7 @@ import {
   generationsFor,
   isShared,
   matchingGrant,
+  mergeChatTools,
   ownerAuthor,
   parseModelRef,
   readUpTo,
@@ -188,8 +191,8 @@ export function createChatGuards(access: ConversationAccess, perms: PermissionSe
 /** How the sender reached the chat (MULTI-02): the owner, or a grant (its id and level). */
 interface SendContext {
   access: { access: "owner" | "grant"; grantId: string | null; level: "owner" | "chat" };
-  /** The chat's effective tools for this message. */
-  tools: { web: boolean };
+  /** The chat's effective tools for this message (`skills` only when on, 07.27-15). */
+  tools: AiChatTools;
   shared: boolean;
 }
 
@@ -277,6 +280,7 @@ export function createAiChatService(deps: AiChatDeps) {
       gateway,
       chat: chatSettings(chat),
       model: parseModelRef(chat.lastModel),
+      conversationId: chat.conversationId,
     });
     const viewerCan = await perms.viewerCan(req, tx, channelResource(facts), VIEWER_CAN);
     return chatDetail(summary, chat, tools, viewerCan);
@@ -468,7 +472,7 @@ export function createAiChatService(deps: AiChatDeps) {
     tx: Tx,
     conv: ConversationRow,
     ref: ModelRef | undefined,
-    tools: { web: boolean } | undefined,
+    tools: AiChatTools | undefined,
     sender: { userId: string; access: "owner" | "chat" | "view"; shared: boolean },
     generating = true,
   ): Promise<AiChatSummary> {
@@ -566,9 +570,11 @@ export function createAiChatService(deps: AiChatDeps) {
       if (named) conv = named;
     }
     const { chat: current } = await loadChat(tx, conv.id);
-    // The sticky Web state is a chat setting: only its manager (the owner) changes it by sending (P-04).
+    // The sticky Web state is a chat setting: only its manager (the owner) changes it by sending (P-04). A send that
+    // does not name Skills keeps the chat's Skills state (07.27-15).
     const manages = await perms.can(req, tx, "ai_chat.manage", channelResource(facts));
-    const sticky = manages ? body.tools : undefined;
+    const sticky =
+      manages && body.tools ? mergeChatTools(chatSettings(current).tools, body.tools) : undefined;
     const viewerAccess = facts.aiAccess ?? (current.ownerUserId === auth.userId ? "owner" : null);
     let sendAccess = OWNER_CONTEXT;
     if (viewerAccess !== "owner") {
@@ -783,7 +789,7 @@ export function createAiChatService(deps: AiChatDeps) {
       addressed,
       answeredByGenerationId: null,
       model: body.model,
-      tools: { web: (sticky ?? chatSettings(current).tools).web === true },
+      tools: sticky ?? chatSettings(current).tools,
       shared,
     });
     const posted = await sharedUserMessage(tx, row);
@@ -875,8 +881,9 @@ export function createAiChatService(deps: AiChatDeps) {
           role: "owner",
         });
         // The member's "Web on by default" applies when the first send says nothing (05-11).
-        const tools = body.tools ??
-          body.settings?.tools ?? { web: (await loadPreferences(tx, auth.userId)).webDefault };
+        const tools = chatTools(
+          body.tools ?? body.settings?.tools ?? { web: (await loadPreferences(tx, auth.userId)).webDefault },
+        );
         await tx.insert(aiChats).values({
           conversationId: conv.id,
           organizationId: auth.organizationId,
@@ -889,7 +896,7 @@ export function createAiChatService(deps: AiChatDeps) {
         });
         const turn = await insertTurn(req, tx, conv, body, resolved, [], {
           access: OWNER_CONTEXT,
-          tools: { web: tools.web === true },
+          tools,
           shared: false,
         });
         const chat = await touchChat(tx, conv, body.model, undefined, {
@@ -946,7 +953,7 @@ export function createAiChatService(deps: AiChatDeps) {
         const { current, sticky, viewerAccess, sendAccess, shared } = prepared;
         const turn = await insertTurn(req, tx, conv, body, resolved, files, {
           access: sendAccess,
-          tools: { web: (sticky ?? chatSettings(current).tools).web === true },
+          tools: sticky ?? chatSettings(current).tools,
           shared,
         });
         const chat = await touchChat(tx, conv, body.model, sticky, {
@@ -1323,7 +1330,8 @@ export function createAiChatService(deps: AiChatDeps) {
     const next = {
       instructions: patch.instructions ?? before.instructions,
       usePersonalInstructions: patch.usePersonalInstructions ?? before.usePersonalInstructions,
-      tools: patch.tools ?? before.tools,
+      // A patch that does not name Skills keeps it (07.27-15); `skills` is stored only when on.
+      tools: patch.tools ? mergeChatTools(before.tools, patch.tools) : before.tools,
     };
     const changed = (Object.keys(next) as Array<keyof typeof next>)
       .filter((k) => JSON.stringify(before[k]) !== JSON.stringify(next[k]))

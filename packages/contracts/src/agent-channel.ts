@@ -137,6 +137,13 @@ export const AgentChannelEventTypes = {
    * Older plugins skip the unknown type.
    */
   turnStop: "agent.turn_stop.v1",
+  /**
+   * Phase 07.27 (D-32, D-53): a person typed `/compact` in a conversation with this bot. The cell compacts the bot's
+   * OpenClaw session for that conversation (`sessions.compact`) and answers on
+   * `POST /agent-channel/v1/compactions/:compactionId/result`. Ids only (`AgentChannelConversationCompact`). Older
+   * plugins skip the unknown type.
+   */
+  conversationCompact: "agent.conversation_compact.v1",
 } as const;
 
 const UUID_RE = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
@@ -482,6 +489,28 @@ export const AgentTurnStopCellEvent = z.strictObject({
   agentId: Id,
 });
 export type AgentTurnStopCellEvent = z.infer<typeof AgentTurnStopCellEvent>;
+
+/**
+ * Phase 07.27 (D-32, D-53): the payload of `AgentChannelEventTypes.conversationCompact`: the pending compaction,
+ * the conversation and its bot. Strict: ids only, never a prompt, a title or content. The cell calls OpenClaw
+ * `sessions.compact` and answers `POST /agent-channel/v1/compactions/:compactionId/result` with
+ * `AgentChannelCompactionResult`.
+ */
+export const AgentChannelConversationCompact = z.strictObject({
+  compactionId: Id,
+  conversationId: Id,
+  agentId: Id,
+});
+export type AgentChannelConversationCompact = z.infer<typeof AgentChannelConversationCompact>;
+
+/**
+ * Phase 07.27 (D-32): the cell's answer to a compaction: `done`, `failed`, or `busy` (a turn of that session was
+ * running). A closed enum, never a summary or an error text; the API binds it to its pending row.
+ */
+export const AgentChannelCompactionResult = z.strictObject({
+  outcome: z.enum(["done", "failed", "busy"]),
+});
+export type AgentChannelCompactionResult = z.infer<typeof AgentChannelCompactionResult>;
 
 export const CellConfigChangedEvent = z.object({
   type: z.literal(AgentChannelEventTypes.configChanged),

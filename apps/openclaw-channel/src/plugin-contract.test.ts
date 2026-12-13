@@ -40,6 +40,9 @@ import {
   AgentChannelReminderCreateResponse,
   AgentChannelReminderList,
   AgentChannelReminderListResponse,
+  AgentChannelSkillDraft,
+  AgentChannelSkillDraftFile,
+  AgentChannelSkillDraftResponse,
   AgentChannelSkillRead,
   AgentChannelSkillReadResponse,
   AgentChannelToolCallDecision,
@@ -106,15 +109,21 @@ import {
   REMINDER_TOOL_DESCRIPTIONS,
   REMINDER_TOOL_SENTENCES,
   ReminderRefusal,
+  SKILL_DRAFT_FLAGS,
   SKILL_LIMITS,
   SKILL_READ_FLAGS,
   SKILL_REFUSAL_CODES,
   SKILL_SENTENCES,
   SkillFileName,
   SkillName,
+  SkillPath,
   SkillRefusalCode,
+  STORE_SKILL_LIMITS,
+  StoreSkillName,
   TOOL_APPROVAL_LIMITS,
   TOOL_APPROVAL_REFUSALS,
+  TURN_INVOKED_SKILL_BYTES,
+  TurnContext,
   TurnToolFlags,
   WORK_ZONE_PROPOSAL_LIMITS,
   WORK_ZONE_PROPOSAL_REFUSALS,
@@ -135,7 +144,7 @@ import { CONSULT_TOOL_NAME, consultIdempotencyKey } from "./consult-tool.js";
 import { createMemoryCursorStore } from "./cursor-store.js";
 import { CommitTracker, runEventStream } from "./event-stream.js";
 import { UNKNOWN_SERVER_ERROR } from "./mcp-probe.js";
-import { type MappedMention, mapMention, openClawAgentIdFor } from "./mention-mapper.js";
+import { INVOKED_SKILL_LABEL, type MappedMention, mapMention, openClawAgentIdFor } from "./mention-mapper.js";
 import { createOpenClawPort, type PluginRuntimeLike } from "./openclaw-port.js";
 import {
   BOOT_CACHE_FILE,
@@ -160,6 +169,7 @@ import {
   BOOTSTRAP_TOOL_NAMES,
   CONNECTOR_FIND_TOOL_NAME,
   PROFILE_TOOL_NAME,
+  SKILL_DRAFT_TOOL_NAME,
   SKILL_TOOL_NAME,
   withTurnScopedTools,
 } from "./turn-scoped-tools.js";
@@ -2380,6 +2390,8 @@ const PLUGIN_TOOLS = [
   "ocw_profile_propose",
   "ocw_skill_read",
   "ocw_connector_find",
+  // 07.27 (D-11): any bot drafts a skill for the turn's asker, turn-scoped.
+  "ocw_skill_draft",
   // 07.24 (D-19): a personal bot sets, lists and cancels its owner's reminders and scheduled tasks.
   "ocw_reminder_create",
   "ocw_reminder_list",
@@ -2511,6 +2523,7 @@ describe("board tool (07.1-13, BOARD-02): a board turn → ocw_board_card → PO
         "ocw_profile_propose",
         "ocw_skill_read",
         "ocw_connector_find",
+        "ocw_skill_draft",
         "ocw_reminder_create",
         "ocw_reminder_list",
         "ocw_reminder_cancel",
@@ -3349,7 +3362,8 @@ describe("memory files mirror parity (07.2-07: plugin ↔ packages/contracts mem
     expect(kept.skills).toEqual(skills);
     expect(kept.importReview).toEqual(review);
     // An invalid block is refused by the contract; the mirror drops that block only and keeps the turn.
-    const tooMany = Array.from({ length: 21 }, (_, i) => ({ name: `s-${i}`, description: "d" }));
+    // 07.27 (D-22): 30 listed skills (20 at 07.26), so 31 is the first list refused.
+    const tooMany = Array.from({ length: 31 }, (_, i) => ({ name: `s-${i}`, description: "d" }));
     for (const [key, bad] of [
       ["onboarding", { ...onboarding, skill: { ...onboarding.skill, version: "x" } }],
       ["skills", tooMany],
@@ -4907,6 +4921,9 @@ describe("07.17.1.1.2 tasks", () => {
     // Phase 07.19 (D-39): the HR pay-run card is platform-owned too.
     expect(m.AGENT_CARD_KINDS).toContain("hr");
     expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("hr");
+    // 07.27 (D-11, D-47): the skill draft card is platform-owned too.
+    expect(m.AGENT_CARD_KINDS).toContain("skill_draft");
+    expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("skill_draft");
     const input = {
       kind: "report",
       title: "Weekly report",
@@ -4920,6 +4937,7 @@ describe("07.17.1.1.2 tasks", () => {
       { ...input, kind: "task" },
       { ...input, kind: "hr" },
       { ...input, kind: "browser" },
+      { ...input, kind: "skill_draft" },
       { ...input, kind: "generic" },
     ]);
   });
@@ -6686,6 +6704,7 @@ describe("bootstrap tools mirror parity (07.26-13 ↔ memory.ts, skills.ts, conn
     expect(PROFILE_TOOL_NAME).toBe(caps.BUILTIN_TOOLS.profilePropose);
     expect(SKILL_TOOL_NAME).toBe(caps.BUILTIN_TOOLS.skillRead);
     expect(CONNECTOR_FIND_TOOL_NAME).toBe(caps.BUILTIN_TOOLS.connectorFind);
+    // 07.27 (D-11): the four bootstrap tools, ocw_skill_draft last, in the contracts' order.
     expect([...BOOTSTRAP_TOOL_NAMES]).toEqual([...caps.BOOTSTRAP_TOOL_NAMES]);
     expect({ ...PROFILE_PROPOSE_FLAGS }).toEqual(caps.PROFILE_PROPOSE_FLAGS);
     expect({ ...SKILL_READ_FLAGS }).toEqual(caps.SKILL_READ_FLAGS);
@@ -6828,11 +6847,12 @@ describe("bootstrap tools mirror parity (07.26-13 ↔ memory.ts, skills.ts, conn
     for (const answer of answers) {
       expect(same(AgentChannelSkillReadResponse, skills.AgentChannelSkillReadResponse, answer)).toBe(true);
     }
+    // 07.27 (D-49): an answer carries at most 64 KiB of text and 100 file names (32 KiB and 20 at 07.26).
     for (const bad of [
-      { ...read, text: "é".repeat(SKILL_LIMITS.fileBytes) },
+      { ...read, text: "é".repeat(STORE_SKILL_LIMITS.readBytes / 2 + 1) },
       { ...read, version: "short" },
       { ...read, files: ["../x.md"] },
-      { ...read, files: Array.from({ length: 21 }, (_, i) => `f${i}.md`) },
+      { ...read, files: Array.from({ length: STORE_SKILL_LIMITS.files + 1 }, (_, i) => `f${i}.md`) },
       { ok: false, code: "skill_not_found" },
     ]) {
       expect(same(AgentChannelSkillReadResponse, skills.AgentChannelSkillReadResponse, bad)).toBe(false);
@@ -6917,5 +6937,434 @@ describe("bootstrap tools mirror parity (07.26-13 ↔ memory.ts, skills.ts, conn
       "state",
     ]);
     expect(connectors.ConnectorFindModelItem.safeParse(hostile).success).toBe(false);
+  });
+});
+
+describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-capabilities.ts (D-11, D-22, D-25, D-38, D-49)", () => {
+  const contracts = (file: string) =>
+    new URL(`../../../packages/contracts/src/${file}`, import.meta.url).href;
+  type Schema = { safeParse: (v: unknown) => { success: boolean; data?: unknown } };
+  const U = (n: number) => `0199a6f0-0000-7000-8000-${String(n).padStart(12, "0")}`;
+  const load = async () => ({
+    skills: (await import(contracts("skills.ts"))) as {
+      SkillName: Schema;
+      StoreSkillName: Schema;
+      SkillPath: Schema;
+      SKILL_LIMITS: Record<string, number>;
+      STORE_SKILL_LIMITS: Record<string, number>;
+      AgentChannelSkillRead: Schema;
+      AgentChannelSkillReadResponse: Schema;
+      AgentChannelSkillDraftFile: Schema;
+      AgentChannelSkillDraft: Schema;
+      AgentChannelSkillDraftResponse: Schema;
+      SKILL_REFUSAL_CODES: readonly string[];
+      SkillRefusalCode: { options: string[] };
+      SKILL_SENTENCES: Record<string, string>;
+    },
+    caps: (await import(contracts("bot-capabilities.ts"))) as {
+      BUILTIN_TOOLS: Record<string, string>;
+      BOOTSTRAP_TOOL_NAMES: readonly string[];
+      SKILL_DRAFT_FLAGS: unknown;
+      TURN_CATALOG_TOOLS_MAX: number;
+      TURN_INVOKED_SKILL_BYTES: number;
+      TURN_SKILLS_LISTED_MAX: number;
+      TurnSkillSummary: Schema;
+      TurnInvokedSkill: Schema;
+      TurnContext: Schema;
+    },
+  });
+  /** Both copies accept or refuse `v` alike; when both accept, they read the same value. */
+  const same = (mine: Schema, theirs: Schema, v: unknown) => {
+    const a = mine.safeParse(v);
+    const b = theirs.safeParse(v);
+    const label = JSON.stringify(v)?.slice(0, 160);
+    expect(a.success, label).toBe(b.success);
+    if (a.success && b.success) expect(a.data, label).toEqual(b.data);
+    return a.success;
+  };
+  const newer = { ok: false, code: "brand_new", sentence: "Not now." };
+
+  it("the mirror's TurnContext accepts 30 skills, moreInstalled and invokedSkill; the mirror's catalog max is 91", async () => {
+    const { caps } = await load();
+    const m = await import("./agent-channel-protocol.js");
+    // The plugin has no catalog max of its own: it reads the contracts' (07.27 D-11: ocw_skill_draft took one slot).
+    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(91);
+    expect(caps.BUILTIN_TOOLS.skillDraft).toBe("ocw_skill_draft");
+    expect(SKILL_DRAFT_TOOL_NAME).toBe(caps.BUILTIN_TOOLS.skillDraft);
+    expect({ ...SKILL_DRAFT_FLAGS }).toEqual(caps.SKILL_DRAFT_FLAGS);
+    expect(TURN_INVOKED_SKILL_BYTES).toBe(caps.TURN_INVOKED_SKILL_BYTES);
+    expect(caps.TURN_SKILLS_LISTED_MAX).toBe(30);
+    const summary = (i: number) => ({ name: `skill-${i}`, description: "Supplier emails in our tone." });
+    for (const v of [
+      summary(0),
+      { ...summary(0), required: true },
+      { ...summary(0), required: false },
+      { ...summary(0), required: "yes" },
+      { ...summary(0), required: null },
+    ]) {
+      same(m.TurnSkillSummary, caps.TurnSkillSummary, v);
+    }
+    const invoked = { name: "supplier-emails", version: "3", text: "# Supplier emails\n" };
+    for (const [v, ok] of [
+      [invoked, true],
+      [{ ...invoked, text: "x".repeat(TURN_INVOKED_SKILL_BYTES) }, true],
+      [{ ...invoked, text: "x".repeat(TURN_INVOKED_SKILL_BYTES + 1) }, false],
+      [{ ...invoked, text: "é".repeat(TURN_INVOKED_SKILL_BYTES / 2 + 1) }, false],
+      [{ ...invoked, version: "" }, false],
+      [{ ...invoked, version: "v".repeat(65) }, false],
+      [{ ...invoked, name: "../x" }, false],
+      [{ ...invoked, path: "/tmp/x" }, false],
+    ] as const) {
+      expect(same(m.TurnInvokedSkill, caps.TurnInvokedSkill, v)).toBe(ok);
+    }
+    const turn = { tools: [], toolFlags: {}, memory: [], now: null, maxToolCalls: 8, maxWebCalls: 5 };
+    const thirty = Array.from({ length: 30 }, (_, i) => ({
+      ...summary(i),
+      ...(i < 2 ? { required: true } : {}),
+    }));
+    const full = { ...turn, skills: thirty, moreInstalled: 12, invokedSkill: invoked };
+    expect(caps.TurnContext.safeParse(full).success).toBe(true);
+    const kept = m.TurnContext.parse(full);
+    expect(kept.skills).toEqual(thirty);
+    expect(kept.moreInstalled).toBe(12);
+    expect(kept.invokedSkill).toEqual(invoked);
+    // An invalid block is refused by the contract; the mirror reads that block as absent and keeps the turn.
+    for (const [key, bad] of [
+      ["skills", [...thirty, summary(30)]],
+      ["moreInstalled", -1],
+      ["moreInstalled", 1.5],
+      ["invokedSkill", { ...invoked, text: "x".repeat(TURN_INVOKED_SKILL_BYTES + 1) }],
+    ] as const) {
+      expect(caps.TurnContext.safeParse({ ...turn, [key]: bad }).success, key).toBe(false);
+      const parsed = m.TurnContext.safeParse({ ...full, [key]: bad });
+      expect(parsed.success, key).toBe(true);
+      expect((parsed.data as Record<string, unknown>)[key], key).toBeUndefined();
+      expect(parsed.data?.maxToolCalls, key).toBe(8);
+    }
+    expect(m.TurnContext.parse(turn)).toEqual(caps.TurnContext.safeParse(turn).data);
+  });
+
+  it("the mirror's skill read and draft schemas parse what the contracts parse", async () => {
+    const { skills } = await load();
+    for (const v of ["supplier-emails", "a".repeat(64), "supplier-", "a--b", "About", "a".repeat(65), ""]) {
+      same(StoreSkillName, skills.StoreSkillName, v);
+    }
+    expect(StoreSkillName.safeParse("supplier-").success).toBe(false);
+    expect(StoreSkillName.safeParse("a--b").success).toBe(false);
+    for (const [v, ok] of [
+      ["SKILL.md", true],
+      ["references/a.md", true],
+      ["assets/logo.png", true],
+      ["scripts/x/y/z/run.sh", true],
+      ["a".repeat(100), true],
+      ["a".repeat(101), false],
+      ["../a", false],
+      ["/etc/x", false],
+      ["a//b", false],
+      ["a/./b", false],
+      [".git/config", false],
+      ["a\\b", false],
+      ["a/b/c/d/e/f.md", false],
+      ["a/", false],
+      ["", false],
+      ["a\u0000b", false],
+    ] as const) {
+      expect(same(SkillPath, skills.SkillPath, v), JSON.stringify(v)).toBe(ok);
+    }
+    const request = { eventId: U(1), name: "supplier-emails" };
+    for (const [v, ok] of [
+      [request, true],
+      [{ ...request, file: "SKILL.md" }, true],
+      [{ ...request, file: "references/a.md" }, true],
+      [{ ...request, file: "references/a.md", offset: 0 }, true],
+      [{ ...request, file: "references/a.md", offset: 65_536 }, true],
+      [{ ...request, toSandbox: true }, true],
+      [{ ...request, offset: -1 }, false],
+      [{ ...request, offset: 1.5 }, false],
+      [{ ...request, toSandbox: "yes" }, false],
+      [{ ...request, file: "../x.md" }, false],
+      [{ ...request, agentId: U(2) }, false],
+    ] as const) {
+      expect(same(AgentChannelSkillRead, skills.AgentChannelSkillRead, v), JSON.stringify(v)).toBe(ok);
+    }
+    const read = {
+      ok: true,
+      name: "supplier-emails",
+      file: "references/a.md",
+      version: "a".repeat(64),
+      text: "# Tone",
+      files: ["SKILL.md", "references/a.md", "scripts/run.sh"],
+    };
+    const copied = { dir: "/workspace/.skills/supplier-emails/", files: 3, bytes: 2048 };
+    const answers: unknown[] = [
+      read,
+      { ...read, text: "x".repeat(STORE_SKILL_LIMITS.readBytes) },
+      { ...read, nextOffset: 1 },
+      { ...read, untrusted: true },
+      { ...read, copied },
+      { ...read, files: Array.from({ length: STORE_SKILL_LIMITS.files }, (_, i) => `f${i}.md`) },
+      ...Object.entries(skills.SKILL_SENTENCES).map(([code, sentence]) => ({ ok: false, code, sentence })),
+    ];
+    for (const answer of answers) {
+      expect(same(AgentChannelSkillReadResponse, skills.AgentChannelSkillReadResponse, answer)).toBe(true);
+    }
+    for (const bad of [
+      { ...read, text: "x".repeat(STORE_SKILL_LIMITS.readBytes + 1) },
+      { ...read, nextOffset: 0 },
+      { ...read, copied: { ...copied, dir: "/workspace/other/" } },
+      { ...read, copied: { ...copied, dir: "/home/ana/.skills/supplier-emails/" } },
+      { ...read, copied: { ...copied, files: 0 } },
+      { ...read, copied: { ...copied, files: 101 } },
+      { ...read, copied: { ...copied, bytes: -1 } },
+      { ...read, files: ["../x.md"] },
+      { ...read, files: Array.from({ length: STORE_SKILL_LIMITS.files + 1 }, (_, i) => `f${i}.md`) },
+    ]) {
+      expect(same(AgentChannelSkillReadResponse, skills.AgentChannelSkillReadResponse, bad)).toBe(false);
+    }
+    expect(AgentChannelSkillReadResponse.safeParse(newer).success).toBe(true);
+    expect(skills.AgentChannelSkillReadResponse.safeParse(newer).success).toBe(false);
+
+    const file = (i: number) => ({ path: `references/f${i}.md`, text: "# Part" });
+    for (const [v, ok] of [
+      [file(0), true],
+      [{ path: "scripts/run.sh", text: "x".repeat(STORE_SKILL_LIMITS.draftFileBytes) }, true],
+      [{ path: "scripts/run.sh", text: "x".repeat(STORE_SKILL_LIMITS.draftFileBytes + 1) }, false],
+      [{ path: "SKILL.md", text: "# Again" }, false],
+      [{ path: "../x.md", text: "x" }, false],
+      [{ ...file(0), bytes: 6 }, false],
+    ] as const) {
+      expect(same(AgentChannelSkillDraftFile, skills.AgentChannelSkillDraftFile, v), JSON.stringify(v)).toBe(
+        ok,
+      );
+    }
+    const draft = {
+      eventId: U(1),
+      name: "supplier-emails",
+      description: "Write supplier emails in our tone.",
+      body: "# Supplier emails\n\nBe brief.\n",
+    };
+    const twenty = Array.from({ length: STORE_SKILL_LIMITS.draftFiles }, (_, i) => file(i));
+    for (const [v, ok] of [
+      [draft, true],
+      [{ ...draft, skillId: U(2), title: "Supplier emails", changelog: "Shorter tone", files: twenty }, true],
+      [{ ...draft, files: [...twenty, file(20)] }, false],
+      [{ ...draft, files: [file(0), file(0)] }, false],
+      [{ ...draft, files: [{ path: "SKILL.md", text: "# Again" }] }, false],
+      [{ ...draft, changelog: "ab" }, false],
+      [{ ...draft, changelog: "x".repeat(STORE_SKILL_LIMITS.changelogMax + 1) }, false],
+      [{ ...draft, title: "" }, false],
+      [{ ...draft, title: "t".repeat(STORE_SKILL_LIMITS.titleMax + 1) }, false],
+      [{ ...draft, description: "" }, false],
+      [{ ...draft, description: "d".repeat(STORE_SKILL_LIMITS.descriptionMax + 1) }, false],
+      [{ ...draft, body: "x".repeat(STORE_SKILL_LIMITS.draftFileBytes + 1) }, false],
+      [{ ...draft, name: "a--b" }, false],
+      [{ ...draft, name: "supplier-" }, false],
+      [{ ...draft, tainted: true }, false],
+      [{ ...draft, agentId: U(3) }, false],
+    ] as const) {
+      expect(
+        same(AgentChannelSkillDraft, skills.AgentChannelSkillDraft, v),
+        JSON.stringify(v).slice(0, 120),
+      ).toBe(ok);
+    }
+    for (const answer of [
+      { ok: true, draftId: U(4), messageId: U(5), state: "pending" },
+      { ok: true, draftId: U(4), messageId: U(5), state: "blocked" },
+      ...Object.entries(skills.SKILL_SENTENCES).map(([code, sentence]) => ({ ok: false, code, sentence })),
+    ]) {
+      expect(same(AgentChannelSkillDraftResponse, skills.AgentChannelSkillDraftResponse, answer)).toBe(true);
+    }
+    for (const bad of [
+      { ok: true, draftId: U(4), messageId: U(5), state: "saved" },
+      { ok: true, draftId: U(4), state: "pending" },
+      { ok: false, code: "skill_invalid" },
+    ]) {
+      expect(same(AgentChannelSkillDraftResponse, skills.AgentChannelSkillDraftResponse, bad)).toBe(false);
+    }
+    expect(AgentChannelSkillDraftResponse.safeParse(newer).success).toBe(true);
+    expect(skills.AgentChannelSkillDraftResponse.safeParse(newer).success).toBe(false);
+  });
+
+  it("SKILL_REFUSAL_CODES, SKILL_SENTENCES and SKILL_LIMITS equal the contracts'", async () => {
+    const { skills } = await load();
+    expect([...SKILL_REFUSAL_CODES]).toEqual([
+      "skill_not_found",
+      "skill_turn_limit",
+      "skill_audience_too_wide",
+      "skill_invalid",
+      "skill_name_reserved",
+      "skill_not_maintainer",
+      "skill_draft_turn_limit",
+      "skill_draft_daily_limit",
+      "sandbox_unavailable",
+    ]);
+    expect([...SKILL_REFUSAL_CODES]).toEqual([...skills.SKILL_REFUSAL_CODES]);
+    expect([...SkillRefusalCode.options]).toEqual(skills.SkillRefusalCode.options);
+    expect({ ...SKILL_SENTENCES }).toEqual({ ...skills.SKILL_SENTENCES });
+    expect(Object.keys(SKILL_SENTENCES)).toEqual([...SKILL_REFUSAL_CODES]);
+    for (const sentence of Object.values(SKILL_SENTENCES)) expect(sentence).not.toMatch(/[{}<$]/);
+    expect(SKILL_LIMITS.listedMax).toBe(30);
+    expect({ ...SKILL_LIMITS }).toEqual({ ...skills.SKILL_LIMITS });
+    // The mirror keeps the subset of the store limits the plugin needs, each the contracts' value.
+    for (const [key, value] of Object.entries(STORE_SKILL_LIMITS)) {
+      expect(value, key).toBe(skills.STORE_SKILL_LIMITS[key]);
+    }
+  });
+
+  it("the skill_draft card kind, the compaction event type and its payload and result are the contracts'", async () => {
+    const cards = (await import(contracts("agent-cards.ts"))) as {
+      AgentCardKind: { options: string[] };
+      PLATFORM_OWNED_CARD_KINDS: readonly string[];
+    };
+    const channel = (await import(contracts("agent-channel.ts"))) as {
+      AgentChannelEventTypes: Record<string, string>;
+      AgentChannelConversationCompact: Schema;
+      AgentChannelCompactionResult: Schema;
+    };
+    const m = await import("./agent-channel-protocol.js");
+    expect([...m.AGENT_CARD_KINDS]).toEqual([...cards.AgentCardKind.options]);
+    expect(m.AGENT_CARD_KINDS.at(-1)).toBe("skill_draft");
+    // Every platform-owned kind of the contracts is a mirror kind no agent may post.
+    for (const kind of cards.PLATFORM_OWNED_CARD_KINDS) {
+      expect(m.AGENT_CARD_KINDS as readonly string[], kind).toContain(kind);
+      expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[], kind).not.toContain(kind);
+    }
+    expect(m.AgentChannelEventTypes.conversationCompact).toBe("agent.conversation_compact.v1");
+    expect(m.AgentChannelEventTypes.conversationCompact).toBe(
+      channel.AgentChannelEventTypes.conversationCompact,
+    );
+    const values = Object.values(m.AgentChannelEventTypes);
+    expect(new Set(values).size).toBe(values.length);
+    const event = { compactionId: U(1), conversationId: U(2), agentId: U(3) };
+    for (const v of [
+      event,
+      { compactionId: U(1), conversationId: U(2) },
+      { conversationId: U(2), agentId: U(3) },
+      { ...event, agentId: 7 },
+      {},
+    ]) {
+      same(m.AgentConversationCompactEvent, channel.AgentChannelConversationCompact, v);
+    }
+    // The one intended difference (the turn-stop precedent): an additive field on the API never silences the event.
+    const additive = { ...event, requestedAt: "2026-12-12T10:00:00.000Z" };
+    expect(m.AgentConversationCompactEvent.parse(additive)).toEqual(event);
+    expect(channel.AgentChannelConversationCompact.safeParse(additive).success).toBe(false);
+    for (const [v, ok] of [
+      [{ outcome: "done" }, true],
+      [{ outcome: "failed" }, true],
+      [{ outcome: "busy" }, true],
+      [{ outcome: "ok" }, false],
+      [{}, false],
+      [{ outcome: "done", summary: "We agreed on Q4." }, false],
+    ] as const) {
+      expect(
+        same(m.AgentChannelCompactionResult, channel.AgentChannelCompactionResult, v),
+        JSON.stringify(v),
+      ).toBe(ok);
+    }
+  });
+});
+
+describe("07.27 turn blocks (07.27-19): the 30-line listing and the invoked skill (D-22, D-31)", () => {
+  const VERSION = "ab12cd34ef56".padEnd(64, "0");
+  const turn = (over: Record<string, unknown> = {}) =>
+    TurnContext.parse({
+      tools: [],
+      toolFlags: {},
+      memory: [],
+      now: null,
+      maxToolCalls: 8,
+      maxWebCalls: 5,
+      ...over,
+    });
+  const inAgentChat = (t: unknown) =>
+    ({
+      ...mention(1, {
+        conversation: { id: "chat-1", kind: "agent_chat", name: null },
+      } as Partial<MentionInput>),
+      seq: 1,
+      type: "agent.mention.v1",
+      organizationId: "o",
+      cellId: "c",
+      turn: t,
+    }) as Parameters<typeof mapMention>[0];
+  const ofType = (t: unknown, type: string) =>
+    mapMention(inAgentChat(t), ARCHIE).contextBlocks.filter((b) => b.type === type);
+  const skill = (i: number) => ({ name: `skill-${i}`, description: `Skill number ${i}.` });
+
+  it("available_skills renders 30 lines and the 'N more installed: type / to see them' line", () => {
+    const skills = [
+      { ...skill(0), required: true },
+      { ...skill(1), required: true },
+      ...Array.from({ length: 28 }, (_, i) => skill(i + 2)),
+    ];
+    const [block, ...rest] = ofType(turn({ skills, moreInstalled: 4 }), "available_skills");
+    expect(rest).toEqual([]);
+    const payload = block?.payload as { text: string; skills: unknown[]; more?: string };
+    expect(payload.skills).toHaveLength(30);
+    expect(payload.skills.slice(0, 3)).toEqual([
+      { ...skill(0), required: true },
+      { ...skill(1), required: true },
+      skill(2),
+    ]);
+    expect(payload.more).toBe("4 more installed: type / to see them");
+    expect(payload.text).toBe("Read one with ocw_skill_read.");
+    // No more installed (0 or absent), no line; `required: false` reads like absent.
+    const exact = [{ ...skill(0), required: false }, skill(1)];
+    for (const t of [turn({ skills: exact, moreInstalled: 0 }), turn({ skills: exact })]) {
+      expect(ofType(t, "available_skills")[0]?.payload).toEqual({
+        text: "Read one with ocw_skill_read.",
+        skills: [skill(0), skill(1)],
+      });
+    }
+  });
+
+  it("a 07.26 turn renders the exact 07.26 payload", () => {
+    const skills = [
+      { name: "about-ocw", description: "What OCW is and where things live." },
+      { name: "connect-tools", description: "How to find and connect a tool." },
+    ];
+    expect(ofType(turn({ skills }), "available_skills")).toEqual([
+      {
+        label: "OCW skills you can read",
+        source: "ocw",
+        type: "available_skills",
+        payload: { text: "Read one with ocw_skill_read.", skills },
+      },
+    ]);
+    expect(ofType(turn({ skills }), "invoked_skill")).toEqual([]);
+  });
+
+  it("invoked_skill renders labelled with its name and version", () => {
+    const invokedSkill = {
+      name: "supplier-emails",
+      version: VERSION,
+      text: "# Supplier emails\n\nBe brief.\n",
+    };
+    expect(INVOKED_SKILL_LABEL("supplier-emails", VERSION)).toBe(
+      "Skill /supplier-emails the person invoked (version ab12cd34ef56)",
+    );
+    expect(ofType(turn({ invokedSkill }), "invoked_skill")).toEqual([
+      {
+        label: "Skill /supplier-emails the person invoked (version ab12cd34ef56)",
+        source: "ocw",
+        type: "invoked_skill",
+        payload: invokedSkill,
+      },
+    ]);
+    // An oversized block reads as absent (the mirror), so no block; no block without it either.
+    expect(
+      ofType(turn({ invokedSkill: { ...invokedSkill, text: "x".repeat(65_537) } }), "invoked_skill"),
+    ).toEqual([]);
+    expect(ofType(turn(), "invoked_skill")).toEqual([]);
+  });
+
+  it("the invoked skill comes right after the listing", () => {
+    const t = turn({
+      skills: [skill(0)],
+      invokedSkill: { name: "skill-0", version: "3", text: "# Skill 0\n" },
+    });
+    const types = mapMention(inAgentChat(t), ARCHIE).contextBlocks.map((b) => b.type);
+    expect(types.indexOf("invoked_skill")).toBe(types.indexOf("available_skills") + 1);
   });
 });

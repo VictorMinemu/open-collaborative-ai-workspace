@@ -1666,8 +1666,13 @@ describe("AgentCardView: the 07.26 platform kinds (D-34, CD-5, UI-SPEC ยง 2.1, ย
   });
 
   describe("keepViewerView (live updates keep the viewer's view until GET /cards/:id answers)", () => {
-    it("the per-viewer kinds are profile, connector_offer and connector_setup", () => {
-      expect([...PER_VIEWER_CARD_KINDS].sort()).toEqual(["connector_offer", "connector_setup", "profile"]);
+    it("the per-viewer kinds are profile, connector_offer and connector_setup (07.27-34 adds skill_draft)", () => {
+      expect([...PER_VIEWER_CARD_KINDS].sort()).toEqual([
+        "connector_offer",
+        "connector_setup",
+        "profile",
+        "skill_draft",
+      ]);
     });
 
     it("a shown card that lost its view takes the viewer's view of the same kind", () => {

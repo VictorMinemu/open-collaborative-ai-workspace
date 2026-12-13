@@ -34,8 +34,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip } from "@/components/ui/tooltip";
 import { isApiError } from "@/lib/api";
 import { useAttachmentsConfig } from "@/lib/attachment-queries";
-import { FILE_REASONS, type FileItem } from "@/lib/file-actions";
-import { type FileLocator, filesPath, locatorKey } from "@/lib/file-refs";
+import { FILE_REASONS, type FileItem, isFilesItem, type ViewerLocator } from "@/lib/file-actions";
+import { filesPath, locatorKey } from "@/lib/file-refs";
 import type { FileSource, FileText } from "@/lib/file-source";
 import { isDirty, useFileDraft } from "@/lib/memory-draft";
 import {
@@ -151,7 +151,7 @@ export function viewerNeedsText(kind: ViewerKind, mode: ViewerMode): boolean {
  * The query key of a file's shown text. It carries no version, so a newer version never replaces the text by itself
  * (only Reload refetches), and it sits outside `fileKeys.all`, so a broad Files invalidation never swaps it either.
  */
-export function viewerTextKey(locator: FileLocator) {
+export function viewerTextKey(locator: ViewerLocator) {
   return ["file-viewer", "text", locatorKey(locator)] as const;
 }
 
@@ -227,7 +227,7 @@ function useWideContainer(ref: RefObject<HTMLElement | null>, min: number): bool
 }
 
 export interface FileViewerProps {
-  source: FileSource;
+  source: FileSource<ViewerLocator>;
   adapters: FileViewerAdapters;
   host: ViewerHost;
   /** Gets the header's `file-viewer-menu` button and returns the host's `FileActionMenu` around it. */
@@ -487,7 +487,7 @@ function ViewerFrame({
   } else if (htmlTextTooLarge) {
     body = <NoPreviewBody reason="too_large" size={item.size} onDownload={onDownload} />;
   } else if (kind === "markdown" && mode === "formatted") {
-    body = textState((t) => <MarkdownBody text={t.text} headingLevel={headingLevel} />);
+    body = textState((t) => <MarkdownBody text={t.text} name={item.name} headingLevel={headingLevel} />);
   } else {
     const codeKind = kind === "markdown" || kind === "html" || kind === "code" ? kind : "text";
     body = textState((t) => <CodeView text={t.text} kind={codeKind} name={item.name} />);
@@ -627,7 +627,7 @@ function ViewerFrame({
           {FILE_REASONS.deleted}
         </p>
       ) : null}
-      {imported ? <ImportedStrip item={item} host={host} returnFocus={nameRef} /> : null}
+      {imported && isFilesItem(item) ? <ImportedStrip item={item} host={host} returnFocus={nameRef} /> : null}
       {changed ? (
         <p data-testid="file-changed" className="shrink-0 border-b px-4 py-2 text-[13px] sm:px-6">
           <span className="text-muted-foreground">This file changed.</span>{" "}

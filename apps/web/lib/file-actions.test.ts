@@ -7,8 +7,11 @@ import {
   type FileHostContext,
   type FileItem,
   fileActions,
+  isFilesItem,
+  isSkillItem,
   viewerActionContext,
 } from "./file-actions";
+import { type SkillFileLocator, skillFileRef } from "./file-refs";
 import { ROOT_FILE_NOTE } from "./memory-edit";
 
 /**
@@ -424,5 +427,55 @@ describe("Ask about this and askTarget (D-19, D-41; § 9.1-9.2, R21)", () => {
 
   it("a deleted file has no Ask target", () => {
     expect(askTarget(saved({ deleted: true }), ctx())).toBeNull();
+  });
+});
+
+describe("fileActions › the skill host (07.27-33, UI-SPEC § 2.4)", () => {
+  const SKILL = "01a11635-d6e7-7c87-9f17-0000000000e1";
+  const skill = (
+    version: number | "working",
+    path: string,
+    over: Partial<FileItem<SkillFileLocator>> = {},
+  ): FileItem<SkillFileLocator> => ({
+    ...base,
+    agent: null,
+    locator: { root: "skill", agentId: null, ref: skillFileRef(SKILL, version, path) },
+    name: path.split("/").pop() ?? path,
+    canChange: version === "working",
+    readOnly: version !== "working",
+    ...over,
+  });
+  const skillCtx = viewerActionContext("skill");
+
+  it("the skill host offers download, copy path, rename and delete only", () => {
+    const working = fileActions(skill("working", "references/tone.md"), skillCtx);
+    expect(ids(working)).toEqual(["download", "copy-path", "rename", "delete"]);
+    expect(working.every((a) => a.enabled)).toBe(true);
+
+    expect(ids(fileActions(skill(3, "references/tone.md"), skillCtx))).toEqual(["download", "copy-path"]);
+    // A reader of the working copy (no change rights) has no Rename or Delete either.
+    expect(ids(fileActions(skill("working", "a.md", { canChange: false }), skillCtx))).toEqual([
+      "download",
+      "copy-path",
+    ]);
+
+    const root = fileActions(skill("working", "SKILL.md"), skillCtx);
+    expect(find(root, "rename")).toMatchObject(off("Every skill needs a SKILL.md at its root."));
+    expect(find(root, "delete")).toMatchObject(off("Every skill needs a SKILL.md at its root."));
+    expect(FILE_REASONS.skillRoot).toBe("Every skill needs a SKILL.md at its root.");
+
+    const gone = fileActions(skill("working", "references/tone.md", { deleted: true }), skillCtx);
+    expect(find(gone, "rename")).toMatchObject(off("This file was deleted."));
+    expect(find(gone, "delete")).toMatchObject(off("This file was deleted."));
+    expect(find(gone, "download")).toMatchObject(enabled);
+  });
+
+  it("isSkillItem and isFilesItem split the skill root from the four Files roots", () => {
+    expect(isSkillItem(skill(3, "a.md"))).toBe(true);
+    expect(isFilesItem(skill(3, "a.md"))).toBe(false);
+    for (const item of [attachment(), sandbox(), memory(), saved()]) {
+      expect(isSkillItem(item)).toBe(false);
+      expect(isFilesItem(item)).toBe(true);
+    }
   });
 });

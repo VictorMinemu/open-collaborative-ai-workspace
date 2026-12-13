@@ -51,7 +51,8 @@ export const RELATION_PERMISSIONS: Record<ResourceType, Partial<Record<Relation,
   browser_context: {},
   // Phase 07.9: grants come from the role, unit leads and allow rules; `project_member` only feeds the precondition.
   // Phase 07.22 (D-15): the same creator relation as on the project's unit, built by `workProjectResource`.
-  work_project: { project_creator: ["unit.members.manage"] },
+  // Phase 07.27 (D-27): the creator also publishes skills to that one project (requiring one stays with its leads).
+  work_project: { project_creator: ["unit.members.manage", "skill.publish"] },
 };
 
 /** Reason reported when a permission is simply not granted (default `missing_permission`). */

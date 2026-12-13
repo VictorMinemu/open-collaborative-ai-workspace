@@ -4,6 +4,7 @@ import {
   type AiChatDetail,
   type AiChatSettings,
   type AiChatSummary,
+  type AiChatTools,
   type AiGeneration,
   type AiSkipReason,
   type AiToolState,
@@ -263,11 +264,27 @@ export async function emitChatUpdated(
   return out;
 }
 
+/**
+ * A chat's tool toggles as stored and sent (05-11, 07.27-15 D-61): `web` always; `skills` only when it is on (absent =
+ * off), so every chat without Skills reads, stores and answers `{ web }` exactly as before.
+ */
+export function chatTools(stored: { web?: boolean; skills?: boolean } | null | undefined): AiChatTools {
+  return { web: stored?.web === true, ...(stored?.skills === true ? { skills: true } : {}) };
+}
+
+/**
+ * A request's toggles applied to the chat's: `web` as given; `skills` as given, or kept when the request does not name
+ * it (a client that only knows Web never turns Skills off by sending).
+ */
+export function mergeChatTools(current: AiChatTools, next: AiChatTools): AiChatTools {
+  return chatTools({ web: next.web, skills: next.skills ?? current.skills });
+}
+
 export function chatSettings(chat: AiChatRow): AiChatSettings {
   return {
     instructions: chat.instructions,
     usePersonalInstructions: chat.usePersonalInstructions,
-    tools: { web: chat.tools?.web === true },
+    tools: chatTools(chat.tools),
   };
 }
 

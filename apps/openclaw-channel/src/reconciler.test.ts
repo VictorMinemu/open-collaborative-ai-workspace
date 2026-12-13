@@ -553,6 +553,7 @@ describe("capabilities in the cell (D-08 layer 1, D-09)", () => {
         "ocw_profile_propose",
         "ocw_skill_read",
         "ocw_connector_find",
+        "ocw_skill_draft",
         "ocw_reminder_create",
         "ocw_reminder_list",
         "ocw_reminder_cancel",

@@ -590,6 +590,39 @@ describe("units: keys and live agent templates block a delete like bots do (Phas
     expect((await audit("unit.deleted")).length).toBe(auditsBefore);
   });
 
+  it("a unit or project holding skills (archived ones too) is 409 unit_has_skills, never a 500; nothing changes", async () => {
+    const skillIn = async (unitId: string, scope: "unit" | "project", state: "active" | "archived") =>
+      (
+        await su.query(
+          `insert into app.skills (organization_id, owner_user_id, scope, scope_unit_id, name, title, state, archived_at)
+           values ($1, $2, $3, $4, $5, 'Held', $6, case when $6 = 'archived' then now() end) returning id`,
+          [orgId, adminId, scope, unitId, `held-${randomUUID().slice(0, 8)}`, state],
+        )
+      ).rows[0].id as string;
+    const team = await create("With Skill");
+    const teamSkill = await skillIn(team, "unit", "archived");
+    const project = (
+      await ok(
+        admin.request("POST", "/api/v1/units", {
+          kind: "project",
+          name: "With Skill Project",
+          parentId: team,
+        }),
+      )
+    ).id as string;
+    const projectSkill = await skillIn(project, "project", "active");
+    const auditsBefore = (await audit("unit.deleted")).length;
+    expect((await fails(admin.request("DELETE", `/api/v1/units/${project}`), 409)).code).toBe(
+      "unit_has_skills",
+    );
+    await su.query("delete from app.skills where id = $1", [projectSkill]);
+    await ok(admin.request("DELETE", `/api/v1/units/${project}`));
+    expect((await fails(admin.request("DELETE", `/api/v1/units/${team}`), 409)).code).toBe("unit_has_skills");
+    expect(await exists("org_units", team)).toBe(true);
+    expect(await exists("skills", teamSkill)).toBe(true);
+    expect((await audit("unit.deleted")).length).toBe(auditsBefore + 1);
+  });
+
   it("archived templates go with the unit (their versions too); an agent started from one keeps its own copy", async () => {
     const unit = await create("Archived Only");
     const archived = await template(unit, true);

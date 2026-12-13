@@ -7,14 +7,14 @@ import {
   type AgentChannelRosterEntry,
   type AgentMentionEvent,
   cellTopic,
+  EventTypes,
   isDirectKind,
   isPrivateBotChat,
   type Mention,
+  MessageInvokedSkill,
   type ModelRef,
   principalMentions,
-  SKILL_LIMITS,
   type TurnOriginKind,
-  type TurnSkillSummary,
 } from "@ocw/contracts";
 import {
   type AfterCommit,
@@ -29,7 +29,7 @@ import { and, desc, eq, inArray, isNull, ne } from "drizzle-orm";
 import type { Core } from "../../core";
 import type { AgentMention } from "../../lib/chat-agent-bridge";
 import { agentDirectory, onboardingBlocksFor } from "../agent";
-import { answerModelsOf, audienceOf, participantsOf } from "../ai-chat";
+import { answerModelsOf, audienceOf, parseSkillInvocation, participantsOf } from "../ai-chat";
 import { type AttachmentRow, attachmentRowsForMessages } from "../artifact";
 import { importReviewFor } from "../assistant-import";
 import {
@@ -40,17 +40,19 @@ import {
   recordLimitReached,
   turnPolicy,
 } from "../bot-capabilities";
-import { agentChatOf, REPLY_MODE_PER_MINUTE } from "../chat";
+import { agentChatOf, convTopic, loadDirectory, REPLY_MODE_PER_MINUTE, toMessage } from "../chat";
 import type { HrAgentService } from "../hr";
 import { personTimeZone } from "../identity";
 import type { MemoryService } from "../memory";
 import { createPermissionService, memberDirectory, type PermissionService } from "../organization";
-import { systemSkills } from "../skills";
+import { recordSkillUse, skillListingForTurn } from "../skills";
 import { workZoneOfferFor } from "../work-session";
 import { consultTargets } from "./agent-message";
 import { messageScopeFilter } from "./attachment-access";
+import { botConversationOf, requestCompaction } from "./compact";
 import { inboundRooted, runLogTainted } from "./inbound-origin";
 import { conversationAudience } from "./memory-files";
+import { type Invocation, narrowByAllowedTools, resolveInvocation } from "./skill-invoke";
 import { markProcessesReported, taskOfferFor } from "./task-offer";
 
 /** Bounded thread context per mention (A2.2). */
@@ -75,6 +77,12 @@ export function registerMentionHandler(
   opts: { modelLabel?: (ref: ModelRef) => string; memory?: MemoryService; hr?: HrAgentService | null } = {},
 ) {
   const perms = createPermissionService(core);
+  // 07.27-30 (D-32): a typed `/compact` in an agent chat or a bot DM is the menu's compaction request (decided the same
+  // way, refusing the same people at the same times); anywhere else it stays an ordinary message (null).
+  core.chatAgent.registerCompactCommand(async (tx, req, conversationId) => {
+    if (!(await botConversationOf(tx, conversationId))) return null;
+    return requestCompaction(tx, core, perms, req, conversationId);
+  });
   core.chatAgent.onAgentMention(async (tx, mention, after) => {
     const events = await buildMentionEvents(tx, mention, {
       core,
@@ -179,14 +187,8 @@ export async function buildMentionEvents(
     ]),
   ];
   const agentsById = await agentDirectory(tx, agentIdsNeeded);
-  // Phase 07.26 (D-21, D-22): OCW's listed system skills, read once per call (the loader caches them per process) and
-  // offered on every turn below; `turnPolicy` keeps them only on a turn that also offers `ocw_skill_read`. Internal
-  // skills (`onboarding`) are never in `listed()`. Every delivery path (mentions, runs, consults, wakes, interview and
-  // import turns) builds its turns here, so this one read covers them all.
-  const skills: TurnSkillSummary[] = (await systemSkills())
-    .listed()
-    .slice(0, SKILL_LIMITS.listedMax)
-    .map(({ name, description }) => ({ name, description }));
+  // Phase 07.27 (D-21, D-22): who reads this conversation, for each bot's skill listing below (read once per call).
+  const skillAudience = await conversationAudience(tx, { conversationId: conv.id });
 
   const authorOf = (kind: "user" | "agent" | "system", id: string | null): AgentChannelAuthor | null => {
     if (!id) return null;
@@ -365,8 +367,27 @@ export async function buildMentionEvents(
     (chain?.depth ?? 0) < A2A_MAX_DEPTH &&
     (conv.kind === "channel" || (conv.kind === "thread" && parent?.kind === "channel"));
 
+  // Phase 07.27-30 (D-25, D-31): a person's own message that starts with `/name` invokes that skill, resolved per
+  // delivered bot below; never a run, a consult, a wake, a task or an answer to a question card (no person typed it).
+  const personMessage =
+    (mention.trigger === undefined || mention.trigger === "mention" || replyMode) && !answersQuestion;
+  const invokedName = personMessage ? (parseSkillInvocation(mention.body)?.name ?? null) : null;
+  let invocationStored = false;
+
   const events: StoredMention[] = [];
   for (const a of delivered) {
+    // D-21, D-33: what `/name` means for this bot and every reader here; an untrusted text starts the turn tainted.
+    const invocation = invokedName
+      ? await resolveInvocation(tx, {
+          name: invokedName,
+          agentId: a.id,
+          personalOwnerId: a.scope === "personal" ? a.ownerUserId : null,
+          askerUserId: mention.author.id,
+          audience: skillAudience,
+        })
+      : null;
+    const used = invocation?.state === "used" ? invocation : null;
+    const botTainted = taintedAtStart || used?.untrusted === true;
     // The event id first: the turn ledger row (`agent_turns`) is keyed by it. A wake brings its own (WR-09).
     const eventId = mention.eventId && delivered.length === 1 ? mention.eventId : randomUUID();
     const targets = mayConsult
@@ -389,7 +410,7 @@ export async function buildMentionEvents(
             agentId: a.id,
             askerUserId: mention.author.id,
             conversationId: conv.id,
-            tainted: taintedAtStart,
+            tainted: botTainted,
             // 07.17.1.1 (D-07): the file tools' limit on the turn, under this server's ceiling.
             fileCeilingBytes: deps.core.env.OCW_ATTACHMENT_MAX_BYTES,
           });
@@ -439,6 +460,16 @@ export async function buildMentionEvents(
             importId: mention.origin.ref,
           })
         : null;
+    // Phase 07.26 / 07.27 (D-21, D-22): the listed system skills, then the bot's effective store skills (a personal
+    // agent's are its owner's) that every reader of this conversation may read; `turnPolicy` keeps the listing only on a
+    // turn that also offers `ocw_skill_read`. Internal skills (`onboarding`) are never listed. Every delivery path
+    // (mentions, runs, consults, wakes, interview and import turns) builds its turns here, so this covers them all.
+    const listing = await skillListingForTurn(tx, {
+      agentId: a.id,
+      personalOwnerId: a.scope === "personal" ? a.ownerUserId : null,
+      askerUserId: mention.author.kind === "user" ? mention.author.id : null,
+      audience: skillAudience,
+    });
     const decision = await turnPolicy(
       tx,
       deps.core,
@@ -452,7 +483,7 @@ export async function buildMentionEvents(
         eventId,
         // The asking human's zone (D-12, D-32); turnPolicy re-validates it and falls back to UTC.
         clientTimeZone: zone,
-        taintedAtStart,
+        taintedAtStart: botTainted,
         unattended,
         chain: chain
           ? {
@@ -472,7 +503,16 @@ export async function buildMentionEvents(
         origin: { kind: originKind, ref: originRef },
         onboarding,
         importReview,
-        skills,
+        skills: listing.skills,
+        moreInstalled: listing.moreInstalled,
+        invoked: used
+          ? {
+              skill: { name: used.name, version: used.version, text: used.text },
+              allowedOcwTools: used.allowedOcwTools,
+              untrusted: used.untrusted,
+              narrowByAllowedTools,
+            }
+          : null,
       },
       {
         audience,
@@ -489,6 +529,23 @@ export async function buildMentionEvents(
         await limitReached(tx, deps, mention, conv, a.id, decision.notice, decision.limit);
       }
       continue;
+    }
+    // D-31: the invoked skill counts as one read of it (ids only); a system skill records none, like its read.
+    if (used?.skillId && used.versionId) {
+      await recordSkillUse(tx, {
+        skillId: used.skillId,
+        versionId: used.versionId,
+        surface: "bot",
+        userId: mention.author.id,
+        agentId: a.id,
+        conversationId: conv.id,
+        workSessionId: null,
+      });
+    }
+    // R17: the first delivered bot's answer is the message's provenance, written once and announced to its readers.
+    if (invocation && !invocationStored) {
+      await storeInvocation(tx, deps.core, mention.messageId, invocation);
+      invocationStored = true;
     }
     // PD-13: the ended processes this control turn lists reach it alone (marked in the delivery transaction).
     if (task?.offer === "control" && decision.turn.task) {
@@ -519,6 +576,29 @@ export async function buildMentionEvents(
     });
   }
   return events;
+}
+
+/**
+ * Phase 07.27-30 (D-31; UI-SPEC R17): writes how the person's `/name` went on their message (`messages.invoked_skill`,
+ * once: never over an earlier answer) and announces it with `message.updated` on the message's conversation. Server data
+ * only: the stable id (null for a system skill, a refused or an unknown name), the typed name, the version used and the
+ * state; never a title (each REST reader resolves their own) and never the skill's text.
+ */
+async function storeInvocation(tx: Tx, core: Core, messageId: string, invocation: Invocation): Promise<void> {
+  const value = MessageInvokedSkill.parse(
+    invocation.state === "used"
+      ? { skillId: invocation.skillId, name: invocation.name, version: invocation.version, state: "used" }
+      : { skillId: null, name: invocation.name, state: invocation.state },
+  );
+  const [row] = await tx
+    .update(messages)
+    .set({ invokedSkill: value })
+    .where(and(eq(messages.id, messageId), isNull(messages.invokedSkill)))
+    .returning();
+  if (!row) return;
+  await core.realtime.appendEvent(tx, convTopic(row.conversationId), EventTypes.messageUpdated, {
+    message: toMessage(row, await loadDirectory(tx)),
+  });
 }
 
 /**
