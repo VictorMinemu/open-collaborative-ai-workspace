@@ -2467,7 +2467,8 @@ Plans:
 
 ### Phase 07.30: Files, activity, connections and Work Zone by the agent: table/media/JSON viewers and typed cards, text history and sandbox snapshots, the live activity line, the connector sheet, member MCP audiences and named accounts, sessions without a project and agent-created projects (INSERTED)
 
-**Goal:** Wave 2 group 4 of the Agentes OCW report (C8, C9, C10, C14, B3, G2, G4, G5, K5, K6); see `.planning/research/WAVE2-GROUPS.md`. Filled in by `/gsd-plan-phase 07.30`. Runs in parallel with 07.28/07.29.
+**Goal:** Files open what people actually send (tables with sheets, sort and filter; audio and video; Word as PDF through the sandbox toolkit; JSON as a tree) and show typed cards for scheduled tasks, connectors and skills, always with "View as text"; every text file has a history with diffs and Restore, and every bot turn keeps copies of what it changed in its sandbox. Every bot tool call shows live in a status line and, under the reply, as a list of calls with a private reasoning summary. Each connector has its own page (status, named accounts with a default, what it sees, asks before and does alone, notes for the agent), member proposals get an audience, and approvals bind the account. Work Zone sessions can start without a project in a temporary server folder and be converted later, and a personal agent creates projects, folders, team assignments and first sessions through a card the person approves. Wave 2, group 4 of the "Agentes OCW" report (C8, C9, C10, C14, B3, G2, G4, G5, K5, K6); grouping in `.planning/research/WAVE2-GROUPS.md`; context in `07.30-CONTEXT.md`.
+**Requirements**: FAW-01, FAW-02, FAW-03, FAW-04, FAW-05, FAW-06, FAW-07, FAW-08, FAW-09, FAW-10, FAW-11
 **Depends on:** Phase 07.27
 **Plans:** TBD
 

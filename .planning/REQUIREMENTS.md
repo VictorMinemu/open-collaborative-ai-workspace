@@ -640,6 +640,20 @@ Deferred to later milestones. Tracked but not in the current roadmap.
 - [x] **SKL-07** (B8): Typing `/` in agent chats, bot DMs and AI chats (Skills on) lists the effective skills after the existing commands; `/name` runs the turn with that skill invoked (full `SKILL.md` as an `invoked_skill` block, tools narrowed by `allowed-tools`, never widened); the per-turn listing shows at most 30 skills (mandatory first) with a "more installed" line; `/compact` compacts the bot conversation's OpenClaw session through a new Agent Channel route decided like a prompt, with a "Context compacted" line
 - [x] **SKL-08**: Proof and docs: real-PostgreSQL tests (RLS and cross-tenant for every new table and query path, the audience rule with canary skills across DMs, channels, shared AI chats and shared Work Zone sessions, mandatory installs only by leads of led units, reviews one-use and hash-bound, the bundle route bound to the device and the session), the scanner and the bounded child against hostile skills and archives, local e2e with `0727-*` screenshots at 390 and 1440 px in both themes, ADR-0063, PRD §60 wording, AGENTS.md row (file stays ≤ 200 lines), STATUS
 
+### Files, Activity and Work Zone by the agent (FAW) — added 2026-12-13 by the owner (phase 07.30)
+
+- [ ] **FAW-01** (C8): CSV/TSV and Excel (`.xlsx`, `.xlsm`; `.xls`/`.ods` through the converter) open as a table with sheet tabs, header row, filter, sort and paging; CSV parsed in the browser by a bounded contracts parser, spreadsheets only in a bounded API child (exceljs, formulas never evaluated); renditions cached per organization after the viewer's own read decision
+- [ ] **FAW-02** (C9): Audio and video play in the browser's player from viewer-issued URLs (Range for sandbox files); Word documents (`.docx`, `.doc`, `.odt`, `.rtf`) are converted to PDF by a network-none one-shot LibreOffice container from the `sbx` image through sandboxd and shown in the PDF viewer; JSON shows as a tree with Formatted and Raw modes
+- [ ] **FAW-03** (C10): A personal agent's Files has Scheduled, Connectors and Skills roots whose entries open as typed cards (automation, connector, skill) composed by their owning modules, always with "View as text" and a link to the owning page; unknown or unreadable = `file_not_found`
+- [ ] **FAW-04** (C14): Every text file root with history shows a History panel with diffs and Restore (memory revisions, skill versions, new owner-only Saved-file revisions, sandbox turn snapshots); sandboxd keeps per-turn copies of what the bot changes outside the workspace (file tools and bounded pre-images for commands), with turn lists, per-file diffs and a person's conditional Restore
+- [ ] **FAW-05** (B3): Every bot tool call (ocw_*, connectors, HTTP, web, built-ins, MCP and plugins) is a server-composed activity step from the plugin's start/end report (never arguments or results); the live status line names the tool in progress with Stop; the reply's summary lists every call with outcome and, only where the asker alone reads, a masked reasoning summary
+- [ ] **FAW-06** (G2): A connector page per server (status, accounts, what it sees, asks before / does alone with the rule's origin, the person's bots, notes for the agent); admins and leads edit company/team rules there; members add stricter-only personal "always ask me first" rules; notes delivered only in turns the asker alone reads
+- [ ] **FAW-07** (G4): Server audiences (only the proposer, chosen teams, everyone) set at proposal approval (bound in the hash) or by admins later, decided by one SQL function on every query path including bot calls; narrowing keeps but disables connections
+- [ ] **FAW-08** (G5): Up to five named accounts per person and server with one default; `account` on connector calls; an admin's "ask which account" rule refuses unchosen calls with the names so the bot asks; approvals bound to the account; per-account sealing for new secrets; backfill keeps every existing connection as the default
+- [ ] **FAW-09** (K5): "No project" starts a private session in a temporary folder on an enabled company server (no Git); Convert to project moves it under the team with optional Git and keeps the session; temporary folders expire after an admin-set period with a notice first
+- [ ] **FAW-10** (K6): A personal agent, in owner turns and never after outside content, posts a project card (name, team, place, access, Git source, first prompt) or an update card (add folder, assign team); Create runs `createWorkProject` (and the first `createWorkSession`) as the person, one-use and hash-bound, followed live on the card
+- [ ] **FAW-11**: Proof and docs: real-PostgreSQL RLS, cross-tenant, other-member and admin tests for every new table and query path; hostile spreadsheets, documents and JSON against the bounded parsers and the converter; local e2e with `0730-*` screenshots at 390 and 1440 px in both themes; regression slices; ADR-0066, AGENTS.md row, STATUS, deferred items
+
 ### Operations backlog (from the 2026-10-08 research, not yet scheduled)
 
 - **OPS-BL-01**: Organization groups — several organizations per user with a switcher, and consolidated aggregate reporting computed per organization under its own tenant context (needs an identity/tenancy ADR)
@@ -1094,6 +1108,17 @@ Phase 1 (the thin part is recorded by the SLICE named in the note) and the mappe
 | SKL-06 | Phase 07.27 | Complete (local gate green; pending owner review) | New (owner, 2026-12-12) |
 | SKL-07 | Phase 07.27 | Complete (local gate green; pending owner review) | New (owner, 2026-12-12) |
 | SKL-08 | Phase 07.27 | Complete (local gate green; pending owner review) | New (owner, 2026-12-12) |
+| FAW-01 | Phase 07.30 | Pending | New (owner, 2026-12-13) |
+| FAW-02 | Phase 07.30 | Pending | New (owner, 2026-12-13) |
+| FAW-03 | Phase 07.30 | Pending | New (owner, 2026-12-13) |
+| FAW-04 | Phase 07.30 | Pending | New (owner, 2026-12-13) |
+| FAW-05 | Phase 07.30 | Pending | New (owner, 2026-12-13) |
+| FAW-06 | Phase 07.30 | Pending | New (owner, 2026-12-13) |
+| FAW-07 | Phase 07.30 | Pending | New (owner, 2026-12-13) |
+| FAW-08 | Phase 07.30 | Pending | New (owner, 2026-12-13) |
+| FAW-09 | Phase 07.30 | Pending | New (owner, 2026-12-13) |
+| FAW-10 | Phase 07.30 | Pending | New (owner, 2026-12-13) |
+| FAW-11 | Phase 07.30 | Pending | New (owner, 2026-12-13) |
 | ART-01 | Phase 12 | Pending | No artifact pipeline |
 | ART-02 | Phase 12 | Pending | No artifact pipeline |
 | ART-03 | Phase 12 | Pending | No artifact policy |
