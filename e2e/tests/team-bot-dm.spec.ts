@@ -118,14 +118,17 @@ test("team bot: each member gets a private chat from the card; histories stay se
     // The channel @mention autocomplete never offers a personal bot, not even to its owner.
     const channelBox = sam.page.getByTestId("composer");
     await channelBox.click();
-    // "@a" matches Alex Kim and, by its last word, "Sam's assistant": only the person is offered.
+    // "@a" matches people and, by its last word, "Sam's assistant": only people are offered. "@al" then narrows to
+    // Alex Kim (the list shows five people, and other specs' people named Ana fill "@a" first).
     await channelBox.pressSequentially("@a");
-    await expect(sam.page.getByTestId("mention-option").filter({ hasText: ALEX.name })).toBeVisible();
+    await expect(sam.page.getByTestId("mention-option").first()).toBeVisible();
     await expect(
       sam.page
         .getByTestId("mention-option")
         .filter({ has: sam.page.getByText(personalHandle, { exact: true }) }),
     ).toHaveCount(0);
+    await channelBox.pressSequentially("l");
+    await expect(sam.page.getByTestId("mention-option").filter({ hasText: ALEX.name })).toBeVisible();
     await channelBox.fill("");
 
     const samDm = await messageFromGallery(sam.page, name, mobile, `team-bot-dm-gallery-${tag}`);
