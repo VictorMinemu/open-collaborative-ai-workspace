@@ -90,18 +90,16 @@ describe("renderConfig", () => {
     }
   });
 
-  it("search is managed and hookable: provider pinned, hosted Codex search off, fetch capped", () => {
+  it("native and hosted web tools stay off so all requests use the Agent Channel", () => {
     const { config } = renderConfig(base);
     assert.deepEqual(config.tools.web.search, {
-      enabled: true,
-      provider: "duckduckgo",
-      maxResults: 5,
+      enabled: false,
       openaiCodex: { enabled: false },
     });
-    assert.deepEqual(config.tools.web.fetch, { enabled: true, maxCharsCap: 20000, maxRedirects: 3 });
+    assert.deepEqual(config.tools.web.fetch, { enabled: false });
   });
 
-  it("bundles DuckDuckGo and SearXNG plugins by default; SearXNG URL switches the provider", () => {
+  it("bundles DuckDuckGo and SearXNG plugins by default; a SearXNG URL still leaves native search off", () => {
     const { config, skipped } = renderConfig(base);
     assert.deepEqual(skipped, []);
     assert.deepEqual(config.plugins.allow, ["ocw", "openai", "duckduckgo", "searxng"]);
@@ -110,7 +108,8 @@ describe("renderConfig", () => {
     assert.equal(config.plugins.entries.searxng, undefined);
 
     const withSearx = renderConfig({ ...base, OCW_SEARXNG_URL: "http://searxng:8080" }).config;
-    assert.equal(withSearx.tools.web.search.provider, "searxng");
+    assert.equal(withSearx.tools.web.search.provider, undefined);
+    assert.equal(withSearx.tools.web.search.enabled, false);
     assert.deepEqual(withSearx.plugins.entries.searxng, {
       enabled: true,
       config: { webSearch: { baseUrl: `$${"{"}OCW_SEARXNG_URL}` } }, // an env reference
@@ -134,21 +133,21 @@ describe("renderConfig", () => {
     assert.deepEqual(skipped, []);
   });
 
-  it("no search provider is pinned until one is loaded: none bundled and none installed leaves it unset", () => {
+  it("no native provider is selected even with installed plugins", () => {
     // OCW_BUNDLED_PLUGINS=none, DuckDuckGo not installed yet: pinning `duckduckgo` would name a missing plugin.
     const none = renderConfig({ ...base, OCW_BUNDLED_PLUGINS: "none" }).config;
     assert.equal("provider" in none.tools.web.search, false);
-    assert.equal(none.tools.web.search.enabled, true);
+    assert.equal(none.tools.web.search.enabled, false);
     assert.deepEqual(none.tools.web.search.openaiCodex, { enabled: false });
     // SearXNG bundled without a URL cannot serve either.
     const noUrl = renderConfig({ ...base, OCW_BUNDLED_PLUGINS: "searxng" }).config;
     assert.equal("provider" in noUrl.tools.web.search, false);
-    // Installed from the marketplace (re-allowed at boot): DuckDuckGo is loaded, so it is pinned again.
+    // Installed from the marketplace (re-allowed at boot): DuckDuckGo being loaded never selects a provider.
     const installed = renderConfig(
       { ...base, OCW_BUNDLED_PLUGINS: "none" },
       { installedPlugins: [{ id: "duckduckgo" }] },
     ).config;
-    assert.equal(installed.tools.web.search.provider, "duckduckgo");
+    assert.equal(installed.tools.web.search.provider, undefined);
   });
 
   it("a bundled plugin missing from the image is skipped (allow, paths, entries), never an error", () => {
@@ -162,7 +161,7 @@ describe("renderConfig", () => {
     assert.equal(config.plugins.load.paths.includes(`${BUNDLED_PLUGINS_DIR}/searxng`), false);
     assert.equal(config.plugins.entries.searxng, undefined);
     // Falls back to the plugin that is actually there.
-    assert.equal(config.tools.web.search.provider, "duckduckgo");
+    assert.equal(config.tools.web.search.provider, undefined);
   });
 
   it("DMs never share a session; dates are deterministic; no background memory flush", () => {

@@ -13,6 +13,7 @@ import {
   type MessageAuthor,
   type MessageInvokedSkillState,
   type MessageMention,
+  MessageResearch,
   type ThreadUpdatedEvent,
   type TurnOriginKind,
   UNREAD_CAP,
@@ -23,6 +24,7 @@ import {
   conversations,
   messages,
   orgUnits,
+  researchRuns,
   type Tx,
   tenantOf,
   unitMemberships,
@@ -771,7 +773,29 @@ export async function withAttachments(tx: Tx, list: Message[]): Promise<Message[
     tx,
     list.filter((m) => !m.deletedAt).map((m) => m.id),
   );
-  return list.map((m) => ({ ...m, attachments: m.deletedAt ? [] : (files.get(m.id) ?? []) }));
+  // The caller has already resolved these messages for this reader. Never enumerate reports by task or organization.
+  const ids = list.filter((m) => !m.deletedAt && m.authorKind === "agent").map((m) => m.id);
+  const meta = new Map<string, MessageResearch>();
+  if (ids.length) {
+    const rows = await tx
+      .select({ id: researchRuns.reportMessageId, report: researchRuns.reportMeta })
+      .from(researchRuns)
+      .where(
+        and(
+          eq(researchRuns.organizationId, tenantOf(tx).organizationId),
+          inArray(researchRuns.reportMessageId, ids),
+        ),
+      );
+    for (const row of rows) {
+      const parsed = MessageResearch.safeParse(row.report);
+      if (row.id && parsed.success) meta.set(row.id, parsed.data);
+    }
+  }
+  return list.map((m) => ({
+    ...m,
+    attachments: m.deletedAt ? [] : (files.get(m.id) ?? []),
+    ...(meta.has(m.id) ? { research: meta.get(m.id) } : {}),
+  }));
 }
 
 /**

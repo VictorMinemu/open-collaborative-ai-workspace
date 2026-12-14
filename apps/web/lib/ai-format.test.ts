@@ -1,5 +1,8 @@
-import type { AiGeneration, AiUsage } from "@ocw/contracts";
+import { type AiGeneration, type AiUsage, Message } from "@ocw/contracts";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { AiMessage } from "@/components/ai-chat/ai-message";
 import {
   footerLabel,
   footerParts,
@@ -272,5 +275,53 @@ describe("queueText (D-05)", () => {
     expect(queueText({ running: null, pending: pending("a") }, nameOf)).toBe(
       "Waiting for the AI · Alex Kim is next",
     );
+  });
+});
+
+describe("web sources on a completed AI answer", () => {
+  const read = { domain: "boe.es", href: "https://boe.es/law", outcome: "read" } as const;
+  function answer(readSources?: AiGeneration["readSources"], streaming = false) {
+    const text = "The filing date is in [the notice](https://news.example/notice).";
+    const message = Message.parse({
+      id: "00000000-0000-4000-8000-000000000002",
+      organizationId: "00000000-0000-4000-8000-000000000003",
+      conversationId: "00000000-0000-4000-8000-000000000004",
+      seq: 1,
+      authorKind: "agent",
+      authorId: null,
+      body: text,
+      mentions: [],
+      status: streaming ? "streaming" : "sent",
+      threadId: null,
+      replyCount: 0,
+      lastReplyAt: null,
+      clientKind: null,
+      createdAt: "2026-10-06T10:00:05.000Z",
+      editedAt: null,
+      generation: gen({ webUsed: true, sourceDomains: ["boe.es", "news.example"], readSources }),
+    });
+    return renderToStaticMarkup(createElement(AiMessage, { message, text, live: false }));
+  }
+
+  it("shows Read before Searched with the page the model read and no repeated domain", () => {
+    const html = answer([read]);
+    expect(html).toMatch(/ai-sources-read.*ai-read-chip.*ai-sources-searched.*ai-source-chip/s);
+    expect(html).toContain('href="https://boe.es/law"');
+    expect(html.match(/data-testid="ai-source-chip"/g)).toHaveLength(1);
+    expect(html).toContain("METERED");
+  });
+
+  it("keeps Sources for an older answer and shows Searched alone when the read list is empty", () => {
+    const legacy = answer();
+    expect(legacy).toContain("Sources");
+    expect(legacy).not.toContain("ai-sources-searched");
+    expect(legacy.match(/data-testid="ai-source-chip"/g)).toHaveLength(2);
+    const searched = answer([]);
+    expect(searched).toContain("ai-sources-searched");
+    expect(searched).not.toContain("ai-sources-read");
+  });
+
+  it("keeps both source groups hidden while the answer is streaming", () => {
+    expect(answer([read], true)).not.toContain("ai-sources");
   });
 });

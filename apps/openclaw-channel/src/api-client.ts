@@ -40,6 +40,7 @@ import {
   AgentChannelMemoryReadResponse,
   type AgentChannelMemorySave,
   AgentChannelMemorySaveResponse,
+  type AgentChannelMemorySearch,
   type AgentChannelMemoryWrite,
   AgentChannelMemoryWriteResponse,
   type AgentChannelNotice,
@@ -55,6 +56,7 @@ import {
   type AgentChannelProfilePropose,
   AgentChannelProfileProposeResponse,
   type AgentChannelProviderAuthReport,
+  type AgentChannelRecall,
   type AgentChannelRecordUpdate,
   AgentChannelRecordUpdateResponse,
   type AgentChannelReminderCancel,
@@ -63,8 +65,14 @@ import {
   AgentChannelReminderCreateResponse,
   type AgentChannelReminderList,
   AgentChannelReminderListResponse,
+  type AgentChannelResearchFinish,
+  type AgentChannelResearchNote,
+  type AgentChannelResearchPlan,
+  AgentChannelResearchResponse,
+  type AgentChannelResearchStart,
   AgentChannelRuntimeHealReport,
   type AgentChannelRuntimeReport,
+  type AgentChannelSearch,
   AgentChannelSentenceAnswer,
   type AgentChannelSkillDraft,
   AgentChannelSkillDraftResponse,
@@ -83,6 +91,8 @@ import {
   type AgentChannelToolCallResult,
   type AgentChannelTurnDone,
   type AgentChannelTyping,
+  type AgentChannelWebRead,
+  type AgentChannelWebSearch,
   type AgentChannelWorkSessionDownload,
   AgentChannelWorkSessionDownloadResponse,
   type AgentChannelWorkSessionPrompt,
@@ -118,6 +128,8 @@ import {
   type SandboxToolBodies,
   type SandboxToolName,
   type SandboxToolResponses,
+  SEARCH_ROUTES,
+  SearchToolResponse,
 } from "./agent-channel-protocol.js";
 import { backoffDelayMs, sleep } from "./backoff.js";
 
@@ -333,6 +345,13 @@ export const REMINDER_REQUEST_TIMEOUT_MS = 15_000;
  */
 export const TASK_REQUEST_TIMEOUT_MS = 10_000;
 
+/** The API owns the per-turn counters. Never retry a claimed search or a research operation. */
+export const WEB_SEARCH_REQUEST_TIMEOUT_MS = 30_000;
+export const WEB_READ_REQUEST_TIMEOUT_MS = 60_000;
+export const SEARCH_REQUEST_TIMEOUT_MS = 15_000;
+export const RESEARCH_REQUEST_TIMEOUT_MS = 15_000;
+const SEARCH_PATHS: ReadonlySet<string> = new Set(Object.values(SEARCH_ROUTES));
+
 /**
  * 07.19 (D-30, PD-19): one attempt of an `ocw_hr_*` call. Each route claims a call on the turn (bounded by the API), so
  * there is no retry; 20 s covers a month computed with an exchange rate the API may fetch first, still under OpenClaw's
@@ -413,8 +432,17 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
           const text = await res.text();
           return text ? (JSON.parse(text) as unknown) : undefined;
         }
-        // Never echo response bodies verbatim into logs beyond a short prefix.
+        // Search errors can quote a query, private hit or passage. Keep only the status, route and closed code.
         const raw = await res.text().catch(() => "");
+        if (SEARCH_PATHS.has(path)) {
+          const fragment = raw.slice(0, 4_000);
+          throw new AgentChannelHttpError(
+            res.status,
+            path,
+            `${method} ${path} → ${res.status}`,
+            errorCodeOf(fragment) ?? sentenceAnswerOf(fragment)?.code ?? undefined,
+          );
+        }
         const detail = raw.slice(0, 200);
         const err = new AgentChannelHttpError(
           res.status,
@@ -461,8 +489,28 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
     }
   }
 
+  function searchCall<T>(route: keyof typeof SEARCH_ROUTES, budget = SEARCH_REQUEST_TIMEOUT_MS) {
+    return async (body: T, signal?: AbortSignal): Promise<SearchToolResponse> =>
+      SearchToolResponse.parse(await request("POST", SEARCH_ROUTES[route], body, signal, 1, budget));
+  }
+  function researchCall<T>(route: keyof typeof SEARCH_ROUTES) {
+    return async (body: T, signal?: AbortSignal): Promise<AgentChannelResearchResponse> =>
+      AgentChannelResearchResponse.parse(
+        await request("POST", SEARCH_ROUTES[route], body, signal, 1, RESEARCH_REQUEST_TIMEOUT_MS),
+      );
+  }
+
   return {
     baseUrl: base,
+    webSearch: searchCall<AgentChannelWebSearch>("ocw_web_search", WEB_SEARCH_REQUEST_TIMEOUT_MS),
+    webRead: searchCall<AgentChannelWebRead>("ocw_web_read", WEB_READ_REQUEST_TIMEOUT_MS),
+    search: searchCall<AgentChannelSearch>("ocw_search"),
+    recall: searchCall<AgentChannelRecall>("ocw_recall"),
+    memorySearch: searchCall<AgentChannelMemorySearch>("ocw_memory_search"),
+    researchStart: researchCall<AgentChannelResearchStart>("ocw_research_start"),
+    researchPlan: researchCall<AgentChannelResearchPlan>("ocw_research_plan"),
+    researchNote: researchCall<AgentChannelResearchNote>("ocw_research_note"),
+    researchFinish: researchCall<AgentChannelResearchFinish>("ocw_research_finish"),
     /** The snapshot carries provider API keys: never log it. */
     async getCell(signal?: AbortSignal): Promise<CellSnapshot> {
       return CellSnapshot.parse(await request("GET", "/cell", undefined, signal));

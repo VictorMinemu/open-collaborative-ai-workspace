@@ -982,3 +982,16 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   `/compact` in AI chats are deferred; a real Claude Code and Codex session with the bundle, real GitHub and GitLab
   imports and the model-driven draft, store read and `sessions.compact` in the real cell are checked by the owner by
   hand. **Follows:** wave 2, groups 2-4.
+
+- **07.28 Unified search and web research** ([ADR-0064](adr/0064-unified-search-and-web-research.md)).
+  - **Workspace.** Search messages, channels, people, cards, files and memory from the palette and results page.
+    Keyword retrieval works with no model. Optional local embeddings and reranking use the `ml` profile. Only
+    readable, current versions reach users. A bot's results also respect the audience of its reply.
+  - **Web.** Bot and AI chat tools share public adapters and a reader for HTML, Markdown and PDF. Administrators
+    can inspect blocks, run a Spanish check, adjust provider order and lower research budgets. Bot-native search
+    stays disabled. A ChatGPT plan keeps hosted search in AI chats.
+  - **Deep research.** A bot task displays a live plan, budget and Stop button. The API checks quotes, numbers
+    sources, posts the report and attaches a Markdown copy when storage permits. Exhaustion and Stop produce
+    partial reports. The bot reserve is now 44 tools and the catalog ceiling is 84.
+  - **Deployment.** PostgreSQL 18 with pgvector ≥ 0.8 in `public` is required. Inference and SearXNG are optional.
+    See the [installation and upgrade steps](INSTALL.md#search-and-web-research).

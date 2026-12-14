@@ -3,6 +3,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sha256Hex } from "../../lib/crypto";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import { useTestWeb } from "../../testing-web";
 
 /**
  * 07.2-11 (MEM-04, MEM-07, D-02, D-08, C-01; WINDOWS 123): the Agent Channel memory routes behind the plugin's
@@ -119,8 +120,12 @@ const toolCalls = async (eventId: string) =>
   (await su.query("select tool_calls from app.agent_turns where event_id = $1", [eventId])).rows[0]
     .tool_calls as number;
 
+const webFixture = useTestWeb();
+
 beforeAll(async () => {
-  stack = await startTestStack({ env: { OCW_CELL_TOKEN: CELL_TOKEN, OCW_MODEL_PROVIDER: "mock" } });
+  stack = await startTestStack({
+    env: { ...webFixture.env(), OCW_CELL_TOKEN: CELL_TOKEN, OCW_MODEL_PROVIDER: "mock" },
+  });
   su = new pg.Client({ connectionString: stack.db.superuserUrl });
   await su.connect();
   admin = new TestClient(stack.baseUrl);
@@ -223,6 +228,9 @@ const MEMORY_DM_TOOLS = [
   "ocw_reminder_create",
   "ocw_reminder_list",
   "ocw_reminder_cancel",
+  "ocw_search",
+  "ocw_recall",
+  "ocw_memory_search",
 ];
 const READ_FLAGS = { untrustedOutput: false, sideEffecting: false };
 const WRITE_FLAGS = { untrustedOutput: false, sideEffecting: true };
@@ -371,6 +379,9 @@ describe("agent reads follow the audience of the conversation (D-08, Pitfall 5)"
       "ocw_connector_find",
       // 07.27-10 (D-11): and draft a skill for its turn's human.
       "ocw_skill_draft",
+      "ocw_search",
+      "ocw_recall",
+      "ocw_memory_search",
     ]);
     expect(ev.turn.memory).toEqual([]);
     expect(ev.turn.memoryFiles).toBeUndefined();
@@ -559,13 +570,12 @@ describe("agents write only their own scopes, before any untrusted content, with
     await ok(sam.request("PATCH", `/api/v1/agents/${samBotId}/capabilities`, { internet: true }));
     try {
       const ev = await turn(sam, samDmId, samBotId, "look it up and remember it", false);
-      const web = await cell("/tool-calls", {
+      const web = await cell("/web/read", {
         eventId: ev.eventId,
         agentId: samBotId,
-        tool: "web_search",
-        params: { query: "x" },
+        targets: [webFixture.page()],
       });
-      expect(web.body).toMatchObject({ allowed: true });
+      expect(web.body).toMatchObject({ pages: [{ outcome: "read" }] });
       expect((await append(ev, "- from the web")).body).toEqual({ refused: "tainted" });
     } finally {
       await ok(sam.request("PATCH", `/api/v1/agents/${samBotId}/capabilities`, { internet: false }));

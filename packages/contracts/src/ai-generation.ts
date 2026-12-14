@@ -1,10 +1,11 @@
 import { z } from "zod";
 import { ModelId, ModelProviderKind } from "./agent";
 import { Id, IsoDateTime } from "./common";
+import { AI_READ_SOURCE_OUTCOMES, WebUrl } from "./web-research";
 
 /**
  * Phase 5 (Direct AI Chat): the generation of one assistant answer. Lives apart from `ai-chat.ts` so `chat.ts`
- * can carry `Message.generation` without an import cycle (P-01): this file imports only `common` and `agent`.
+ * can carry `Message.generation` without an import cycle (P-01): its dependencies do not import chat.
  */
 
 /**
@@ -79,6 +80,14 @@ export const AiUsage = z.object({
 });
 export type AiUsage = z.infer<typeof AiUsage>;
 
+export const AiReadSource = z.object({
+  domain: z.string().min(1).max(253),
+  href: WebUrl,
+  outcome: z.enum(AI_READ_SOURCE_OUTCOMES),
+  archivedAt: IsoDateTime.optional(),
+});
+export type AiReadSource = z.infer<typeof AiReadSource>;
+
 /** Projection of an `ai_generations` row on an assistant message of an AI chat. */
 export const AiGeneration = z.object({
   id: Id,
@@ -95,6 +104,7 @@ export const AiGeneration = z.object({
   usage: AiUsage.nullable(),
   webUsed: z.boolean(),
   sourceDomains: z.array(z.string().max(253)).max(20),
+  readSources: z.array(AiReadSource).max(20).optional(),
   startedAt: IsoDateTime,
   finishedAt: IsoDateTime.nullable(),
   /** Phase 6 (P-07): who asked, and so who pays. Filled from 06-02 on; absent on Phase 5 producers. */

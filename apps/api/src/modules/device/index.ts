@@ -13,6 +13,7 @@ export {
   type GrantRow,
   isRevokedPrincipal,
   loadDeviceAccess,
+  lostDeviceAccess,
 } from "./access";
 // 07.17.1.1 PD-05: the Device Link and the file transfer route authenticate a device JWT with the same check.
 export { authenticateDeviceJwt } from "./auth";

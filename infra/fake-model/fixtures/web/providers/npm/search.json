@@ -1,0 +1,17 @@
+{
+  "objects": [
+    {
+      "package": {
+        "name": "offline-project",
+        "version": "1.2.0",
+        "description": "Example package for testing peer dependency resolution",
+        "links": {
+          "npm": "{{ORIGIN}}/web/pages/doc.md?package=offline-project",
+          "repository": "{{ORIGIN}}/web/pages/doc.md"
+        },
+        "date": "2024-05-06T12:00:00Z"
+      }
+    }
+  ],
+  "total": 1
+}

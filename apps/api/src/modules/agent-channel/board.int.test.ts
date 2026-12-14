@@ -4,6 +4,7 @@ import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { sha256Hex } from "../../lib/crypto";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import { useTestWeb } from "../../testing-web";
 
 /**
  * 07.1-10 (BOARD-02, BOARD-04, D-07, C-01, P-03): agents work a board only through the Agent Channel API, bound to the
@@ -139,8 +140,12 @@ const audits = async (action: string) =>
     )
   ).rows as Json[];
 
+const webFixture = useTestWeb();
+
 beforeAll(async () => {
-  stack = await startTestStack({ env: { OCW_CELL_TOKEN: CELL_TOKEN, OCW_MODEL_PROVIDER: "mock" } });
+  stack = await startTestStack({
+    env: { ...webFixture.env(), OCW_CELL_TOKEN: CELL_TOKEN, OCW_MODEL_PROVIDER: "mock" },
+  });
   su = new pg.Client({ connectionString: stack.db.superuserUrl });
   await su.connect();
   victor = new TestClient(stack.baseUrl);
@@ -512,14 +517,13 @@ describe("agents cannot leave their turn, their tenant or their budget (Task 2)"
     await ok(victor.request("PATCH", `/api/v1/agents/${clerkId}/capabilities`, { internet: true }));
     try {
       const { ev: webTurn } = await cardTurn(victor, opsId, "Supplier price list?\n@clerk look it up");
-      expect(webTurn.turn.tools).toContain("web_search");
-      const gated = await cell("POST", "/tool-calls", {
+      expect(webTurn.turn.tools).toContain("ocw_web_read");
+      const gated = await cell("POST", "/web/read", {
         eventId: webTurn.eventId,
         agentId: clerkId,
-        tool: "web_search",
-        params: { query: "valve supplier" },
+        targets: [webFixture.page()],
       });
-      expect(gated.body).toMatchObject({ allowed: true });
+      expect(gated.body).toMatchObject({ pages: [{ outcome: "read" }] });
       const before = await boardRows(opsId);
       for (const res of [
         await createCard(webTurn.eventId),

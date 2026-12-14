@@ -14,6 +14,12 @@ import {
   type UrlTransform,
 } from "streamdown";
 import { cn } from "@/lib/utils";
+import { CitationContext, CitationRef, type Citations } from "./citation-ref";
+import { EvidenceBadge, isEvidenceLevel, UnverifiedQuoteMark } from "./evidence";
+import { rehypeCitations } from "./rehype-citations";
+
+export type { CitationSource, Citations } from "./citation-ref";
+
 import { type HastNode, rehypeMentions } from "./rehype-mentions";
 import { safeUrl } from "./safe-url";
 
@@ -267,7 +273,13 @@ function shared(variant: MarkdownVariant): Components {
         "text-primary underline underline-offset-4";
   return {
     span: ({ node: _node, ...props }: Props) => {
-      const handle = (props as Record<string, unknown>)["data-mention"];
+      const data = props as Record<string, unknown>;
+      const level = data["data-evidence"];
+      if (isEvidenceLevel(level)) return <EvidenceBadge level={level} />;
+      if ("data-unverified" in data) return <UnverifiedQuoteMark />;
+      const n = data["data-citation"];
+      if (typeof n === "string") return <CitationRef n={Number(n)} />;
+      const handle = data["data-mention"];
       if (typeof handle === "string") return <MentionChip handle={handle}>{props.children}</MentionChip>;
       return <span {...props} />;
     },
@@ -508,7 +520,11 @@ export const Markdown = memo(function Markdown({
   resolveHref,
   resolveRelative,
   headingLevel,
+  citations,
+  evidence,
 }: {
+  evidence?: true;
+  citations?: Citations;
   text: string;
   variant?: MarkdownVariant;
   streaming?: boolean;
@@ -531,7 +547,7 @@ export const Markdown = memo(function Markdown({
   headingLevel?: HeadingDepth;
 }) {
   const resolve = resolveRelative ?? resolveHref;
-  const rehypePlugins = useMemo(
+  const basePlugins = useMemo(
     () =>
       variant === "document" && resolve
         ? [
@@ -543,6 +559,16 @@ export const Markdown = memo(function Markdown({
         : REHYPE_PLUGINS,
     [variant, resolve],
   );
+  const rehypePlugins = useMemo(
+    () =>
+      citations || evidence
+        ? [
+            ...basePlugins,
+            [rehypeCitations, { numbers: citations ? [...citations.sources.keys()] : [], evidence }],
+          ]
+        : basePlugins,
+    [basePlugins, citations, evidence],
+  );
   const rootRef = useRef<HTMLDivElement>(null);
   useFocusableCodeBlocks(rootRef);
   const top = variant === "document" && headingLevel ? topHeadingDepth(text) : null;
@@ -550,22 +576,24 @@ export const Markdown = memo(function Markdown({
     top !== null && headingLevel ? documentComponentsAt(headingLevel, top) : COMPONENTS[variant];
   return (
     <div ref={rootRef} className={cn(ROOT_CLASS[variant], className)} data-variant={variant}>
-      <Streamdown
-        mode={streaming ? "streaming" : "static"}
-        parseIncompleteMarkdown={streaming}
-        isAnimating={streaming}
-        // Explicit list: never streamdown's raw-HTML plugin (D-05).
-        rehypePlugins={rehypePlugins as never}
-        urlTransform={urlTransform}
-        plugins={PLUGINS}
-        controls={CONTROLS}
-        lineNumbers={false}
-        components={components}
-        // streamdown's wrapper adds space-y-4 between blocks; spacing comes from each element instead.
-        className="space-y-0"
-      >
-        {text}
-      </Streamdown>
+      <CitationContext.Provider value={citations}>
+        <Streamdown
+          mode={streaming ? "streaming" : "static"}
+          parseIncompleteMarkdown={streaming}
+          isAnimating={streaming}
+          // Explicit list: never streamdown's raw-HTML plugin (D-05).
+          rehypePlugins={rehypePlugins as never}
+          urlTransform={urlTransform}
+          plugins={PLUGINS}
+          controls={CONTROLS}
+          lineNumbers={false}
+          components={components}
+          // streamdown's wrapper adds space-y-4 between blocks; spacing comes from each element instead.
+          className="space-y-0"
+        >
+          {text}
+        </Streamdown>
+      </CitationContext.Provider>
     </div>
   );
 });

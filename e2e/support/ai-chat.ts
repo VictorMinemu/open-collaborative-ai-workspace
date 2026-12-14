@@ -26,6 +26,8 @@ export async function openNewAiChat(page: Page): Promise<void> {
 export async function sendAi(page: Page, text: string): Promise<void> {
   const composer = page.getByTestId("ai-composer");
   await composer.fill(text);
+  // The draft is editable before the model list arrives. Enter is intentionally inert until Send is ready.
+  await expect(page.getByTestId("ai-send")).toBeEnabled();
   await composer.press("Enter");
   await expect(composer).toHaveValue("");
 }

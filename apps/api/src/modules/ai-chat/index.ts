@@ -64,14 +64,15 @@ export { createGenerationSweeper, type GenerationSweeper } from "./sweeper";
 export { createTitler, heuristicTitle, pickTitleModel, summaryModelFor, type Titler } from "./titles";
 export { toolStates, webAllowed } from "./tools-state";
 export { backendClassOf, type ReportedUsage, recordStandaloneUsage } from "./usage";
-export { searxngWebSearchTool } from "./web-tools";
+
+import type { WebAccess } from "../web-research";
 
 export function createAiChatModule(
   core: Core,
   /** `storage`: where attachment bytes are read for the model (05-12); null = attachments are not configured. */
-  deps: { gateway: ModelGateway; storage?: ObjectStorage | null },
+  deps: { gateway: ModelGateway; webResearch: WebAccess; storage?: ObjectStorage | null },
 ): ApiModule {
-  const runLoop = createRunLoop(core, { gateway: deps.gateway, storage: deps.storage ?? null });
+  const runLoop = createRunLoop(core, deps);
   // Auto titles (05-10): the hook only schedules, after the finalize commits; the call runs in its own transactions.
   const titler = createTitler(core, { gateway: deps.gateway, timeoutMs: core.env.OCW_AI_TITLE_TIMEOUT_MS });
   runLoop.onAfterFinalize(async (tx, done) => {

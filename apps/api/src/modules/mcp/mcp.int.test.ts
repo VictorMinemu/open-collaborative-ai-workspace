@@ -702,6 +702,9 @@ describe("probe results become policy-capped bot capabilities (BOT-10, SC6)", ()
       "ocw_connector_find",
       // 07.27-10 (D-11): then the skill drafter, on every bot.
       "ocw_skill_draft",
+      "ocw_search",
+      "ocw_recall",
+      "ocw_memory_search",
     ]);
     expect(turn.toolFlags[noteName]).toEqual({ untrustedOutput: true, sideEffecting: true });
 

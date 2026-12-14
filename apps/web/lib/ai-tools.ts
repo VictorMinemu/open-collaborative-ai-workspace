@@ -7,19 +7,20 @@ import type { AiModelOption, AiToolKey, AiToolState, AiToolUnavailableReason } f
 
 export const TOOL_REASON_TEXT: Record<AiToolUnavailableReason, string> = {
   not_available_yet: "Not available yet",
+  web_research_off: "Web search is off on this server",
   disabled_by_org: "Turned off by your admin",
   denied: "Not allowed for your role",
-  search_not_configured: "Web search needs the search service (SearXNG) — ask your admin",
+  search_not_configured: "Web search is unavailable — ask your admin",
   not_supported_by_model: "This model can't search the web on your plan",
 };
 
 /** Policy and permission reasons: they hold for every model. */
-const MEMBER_REASONS = new Set<AiToolUnavailableReason>(["disabled_by_org", "denied"]);
+const MEMBER_REASONS = new Set<AiToolUnavailableReason>(["disabled_by_org", "denied", "web_research_off"]);
 
 /**
  * Why Web is unavailable for the next answer, or null when it can be used: the member-wide reason (organization
  * policy, a deny rule) from the model list or the chat, else the selected model's own support (the plan's hosted
- * search, or SearXNG on organization models).
+ * search, or workspace search on organization models).
  */
 export function webToolReason(
   memberTools: readonly AiToolState[] | undefined,

@@ -1,15 +1,17 @@
 "use client";
 
-import { type AgentCard, type AgentCardTaskLink, TASK_CARD_FIELD_LABELS } from "@ocw/contracts";
-import { useQueryClient } from "@tanstack/react-query";
+import { type AgentCard, type AgentCardTaskLink, researchPill, TASK_CARD_FIELD_LABELS } from "@ocw/contracts";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Bell, BellRing, Clock, Hourglass, Square } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { ResearchBody } from "@/components/research/research-body";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { errorMessage } from "@/lib/api";
+import { errorMessage, isApiError } from "@/lib/api";
 import { followCard } from "@/lib/card-queries";
-import { useStopTask } from "@/lib/task-queries";
+import { OFFLINE_SENTENCE } from "@/lib/skills-model";
+import { stopTaskMutation, useStopTask } from "@/lib/task-queries";
 
 /**
  * The live card of a bot's long task (07.17.1.1.2-10; D-05, PD-11, PD-12, PD-20). The server composes it from the
@@ -183,8 +185,10 @@ export function TaskStopButton({
   goal,
   pending,
   onStop,
+  research = false,
 }: {
   goal: string;
+  research?: boolean;
   pending: boolean;
   onStop: () => void;
 }) {
@@ -194,14 +198,15 @@ export function TaskStopButton({
       size="sm"
       variant="outline"
       data-testid="task-stop"
-      aria-label={`Stop task: ${goal}`}
+      aria-label={`Stop ${research ? "research" : "task"}: ${goal}`}
       aria-busy={pending || undefined}
       disabled={pending}
+      focusableWhenDisabled={research && pending}
       onClick={onStop}
       className="max-lg:h-11 max-sm:w-full"
     >
       {pending ? <Spinner className="size-3.5" /> : <Square aria-hidden className="size-3.5" />}
-      Stop
+      {research && pending ? "Stopping…" : "Stop"}
     </Button>
   );
 }
@@ -212,33 +217,109 @@ function StopTask({ taskId, goal }: { taskId: string; goal: string }) {
   return <TaskStopButton goal={goal} pending={stop.isPending} onStop={() => stop.mutate()} />;
 }
 
+type StopNotice = (tone: "success" | "error" | "info", message: string) => void;
+
+/** Use the task endpoint even when its button unmounts before the POST returns. */
+export function researchStopMutation(
+  taskId: string,
+  agentName: string,
+  notify: StopNotice = (tone, text) => toast[tone](text),
+) {
+  const options = stopTaskMutation(taskId, (tone, message) => {
+    notify(tone, tone === "success" ? `Stopped. ${agentName} is posting what it found so far.` : message);
+  });
+  return {
+    ...options,
+    onError: (error: unknown) =>
+      notify(
+        "error",
+        isApiError(error) && error.isNetwork ? OFFLINE_SENTENCE : "Couldn't stop the research. Try again.",
+      ),
+  };
+}
+
+function StopResearch({
+  taskId,
+  question,
+  agentName,
+  onStopChange,
+}: {
+  taskId: string;
+  question: string;
+  agentName: string;
+  onStopChange?: (pending: boolean) => void;
+}) {
+  const stop = useMutation(researchStopMutation(taskId, agentName));
+  // A successful stop is acknowledged by the live task card, which removes this button.
+  const pending = stop.isPending || !!(stop.data && !isActiveTask(stop.data));
+  const onStop = () => {
+    if (pending) return;
+    if (navigator.onLine === false) {
+      toast.error(OFFLINE_SENTENCE);
+      return;
+    }
+    onStopChange?.(true);
+    stop.mutate(undefined, {
+      onError: () => onStopChange?.(false),
+      onSuccess: (response) => {
+        if (isActiveTask(response)) onStopChange?.(false);
+      },
+    });
+  };
+  return <TaskStopButton goal={question} research pending={pending} onStop={onStop} />;
+}
+
 /** The task card's body and footer, under the shell's title and notices. */
 export function TaskCard({
   messageId,
   card,
   task,
+  research,
+  agentName = "the bot",
+  reportHref,
+  onStopChange,
 }: {
   messageId: string;
   card: AgentCard;
   task: AgentCardTaskLink;
+  research?: AgentCard["research"];
+  agentName?: string;
+  reportHref?: string;
+  onStopChange?: (pending: boolean) => void;
 }) {
   const qc = useQueryClient();
   const followAction = card.actions.find((a) => a.kind === "follow");
   const following = card.following === true;
-  const showFollow = !!followAction && (card.viewerCan ?? []).includes("follow");
-  const showStop = taskCanStop(card, task);
+  const active = !research || (isActiveTask(task) && researchPill(research.phase).status === "running");
+  const showFollow = active && !!followAction && (card.viewerCan ?? []).includes("follow");
+  const showStop = active && taskCanStop(card, task);
   const toggleFollow = () =>
     void followCard(qc, messageId, !following, card).catch((err) => toast.error(errorMessage(err)));
 
   return (
     <div data-task-id={task.taskId} data-task-status={task.status} className="min-w-0">
-      <TaskBody card={card} task={task} />
+      {research ? (
+        <ResearchBody research={research} agentName={agentName} reportHref={reportHref} />
+      ) : (
+        <TaskBody card={card} task={task} />
+      )}
       {showStop || showFollow ? (
         <div
           data-testid="agent-card-actions"
           className="flex flex-wrap items-center gap-2 border-t bg-muted/35 px-3.5 py-2.5 dark:bg-white/[0.02]"
         >
-          {showStop ? <StopTask taskId={task.taskId} goal={card.title} /> : null}
+          {showStop ? (
+            research ? (
+              <StopResearch
+                taskId={task.taskId}
+                question={research.question}
+                agentName={agentName}
+                onStopChange={onStopChange}
+              />
+            ) : (
+              <StopTask taskId={task.taskId} goal={card.title} />
+            )
+          ) : null}
           {showFollow ? (
             <Button
               size="sm"

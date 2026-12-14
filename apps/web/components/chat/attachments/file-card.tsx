@@ -74,6 +74,10 @@ const ICONS: Record<FileKind, { icon: LucideIcon; tone: string }> = {
   other: { icon: File, tone: "bg-muted text-muted-foreground" },
 };
 
+export function attachmentTypeIcon(contentType: string, name: string): LucideIcon {
+  return ICONS[fileKind(contentType, name)].icon;
+}
+
 /** A tinted file-type icon (PDF red, sheets green, archives amber…). */
 export function FileIcon({
   contentType,

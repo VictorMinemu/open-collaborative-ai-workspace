@@ -20,6 +20,7 @@ const GOAL = "Read the knowledge pack and summarise it";
 
 function link(over: Partial<AgentCardTaskLink> = {}): AgentCardTaskLink {
   return {
+    kind: "task",
     taskId: TASK_ID,
     status: "running",
     outcome: null,

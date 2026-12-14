@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>arXiv Query</title>
+  <entry>
+    <id>{{ORIGIN}}/web/pages/doc.md</id><title>Modelling participation in elections</title>
+    <published>2024-05-06T12:00:00Z</published><updated>2024-05-06T12:00:00Z</updated>
+    <summary>Estimating changes in voter turnout using historical sources.</summary>
+    <author><name>A. Researcher</name></author>
+    <link href="{{ORIGIN}}/web/pages/doc.md" rel="alternate" type="text/html"/>
+    <link title="pdf" href="{{ORIGIN}}/web/pages/paper.pdf" type="application/pdf"/>
+  </entry>
+</feed>

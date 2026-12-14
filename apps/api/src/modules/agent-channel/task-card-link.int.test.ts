@@ -95,6 +95,7 @@ describe("card.task and viewerCan.stop on every read (tracer, PD-11, PD-12)", ()
     expect(mine.kind).toBe("task");
     expect(mine.platformOwned).toBe(true);
     expect(mine.task).toEqual({
+      kind: "task",
       taskId,
       status: "running",
       outcome: null,

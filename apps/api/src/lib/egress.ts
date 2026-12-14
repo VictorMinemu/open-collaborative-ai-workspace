@@ -148,7 +148,7 @@ export function hostPortOf(url: string | URL): string {
  * listener. Refused even when a call's `privateAllow` or the test hosts list them.
  */
 export function platformHostsFromEnv(env: Env): string[] {
-  const hosts = new Set<string>(PLATFORM_SERVICE_NAMES);
+  const hosts = new Set<string>([...PLATFORM_SERVICE_NAMES, "embeddings", "reranker"]);
   for (const url of [
     env.DATABASE_URL,
     env.AUTH_DATABASE_URL,
@@ -158,6 +158,9 @@ export function platformHostsFromEnv(env: Env): string[] {
     env.OCW_PUBLIC_API_URL,
     // 07.13.1.1.5: the self-hosted dictation engine is the API's own; no admin- or model-chosen URL may reach it.
     env.OCW_WHISPER_URL,
+    // 07.28. Only the fixed internal inference clients can send data to the operator's TEI endpoints.
+    env.OCW_EMBEDDINGS_URL,
+    env.OCW_RERANKER_URL,
   ]) {
     if (!url) continue;
     try {
@@ -585,7 +588,16 @@ export async function readCapped(
   res: Response,
   maxBytes: number,
 ): Promise<{ text: string; truncated: boolean }> {
-  if (!res.body) return { text: "", truncated: false };
+  const { bytes, truncated } = await readCappedBytes(res, maxBytes);
+  return { text: new TextDecoder().decode(bytes), truncated };
+}
+
+/** The same cap on the decoded response stream, before optional text decoding. */
+export async function readCappedBytes(
+  res: Response,
+  maxBytes: number,
+): Promise<{ bytes: Uint8Array; truncated: boolean }> {
+  if (!res.body) return { bytes: new Uint8Array(0), truncated: false };
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -618,7 +630,7 @@ export async function readCapped(
     bytes.set(c, offset);
     offset += c.byteLength;
   }
-  return { text: new TextDecoder().decode(bytes), truncated };
+  return { bytes, truncated };
 }
 
 function hostOf(url: string): string | null {

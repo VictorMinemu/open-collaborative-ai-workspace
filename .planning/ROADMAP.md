@@ -2455,75 +2455,663 @@ Plans:
 
 ### Phase 07.28: Unified search and web research: one internal search (text + semantic, permission-filtered before ranking), one layered web search sharing a reader/reranker, deep research on long tasks, and the bot faces ocw_search / ocw_memory_search / ocw_recall (INSERTED)
 
-**Goal:** Wave 2 group 2 of the Agentes OCW report (D8, D9, D10, D11, D4); see `.planning/research/WAVE2-GROUPS.md`. Filled in by `/gsd-plan-phase 07.28`.
+**Goal:** Search that people and bots share. On the web, one `web-research` module (the same for bots and AI chats) tries free layers chosen by the kind of question — keyless direct sources (Wikipedia, OpenAlex, arXiv, Crossref, PubMed, GitHub, Stack Exchange, Hacker News, npm, BOE, OpenStreetMap), the organization's SearXNG and DuckDuckGo — with real fallback that always says which provider answered and which failed, and a reader that fetches through egress, extracts clean text (Defuddle, Readability, GitHub/X/PDF routes, the sandbox browser for script pages, Wayback for blocked ones), marks it as outside content, caches it and keeps 8–12 relevant passages. Inside OCW, one search over messages, cards, files and memory fuses text and meaning (pgvector, optional open models) and is always filtered to what the searcher may read before ranking; ⌘K uses it and bots get `ocw_search`, `ocw_recall` and `ocw_memory_search` under the audience rule. Deep research runs as a long bot task with a research card, a visible budget, checked quotes, server-numbered citations, evidence levels and an Unresolved section, and delivers a partial report instead of hanging. Wave 2, group 2 of the "Agentes OCW" report (D8, D9, D10, D11, D4); grouping in `.planning/research/WAVE2-GROUPS.md`; context in `07.28-CONTEXT.md`.
+**Requirements**: SRCH-01, SRCH-02, SRCH-03, SRCH-04, SRCH-05, SRCH-06, SRCH-07, SRCH-08
 **Depends on:** Phase 07.27
-**Plans:** TBD
+**Plans:** 42/42 verified locally. [Verification](phases/07.28-unified-search-web-research/07.28-VERIFICATION.md)
+
+- [x] 07.28-01-PLAN.md — W1 · Contracts A: web search and read DTOs, question kinds, outcomes, limits, Settings and Spanish-check DTOs, research budgets, AI chat fields (evidence in `07.28-01-SUMMARY.md`)
+- [x] 07.28-02-PLAN.md — W1 · Contracts B: search hit kinds, overview additions, kind routes, Settings → Search, bot search and recall DTOs, the frozen `ocw_memory_search` contract (evidence in `07.28-02-SUMMARY.md`)
+- [x] 07.28-03-PLAN.md — W1 · Contracts C: the nine tool names, reserve 44 / catalog 84, research task facts, research card and report message fields, plugin mirror (evidence in `07.28-03-SUMMARY.md`)
+- [x] 07.28-04-PLAN.md — W1 · The one migration: pgvector image constant, `vector` bootstrap and guard, ten tables, column adds, triggers, DEFINERs, queues, claim counters (evidence in `07.28-04-SUMMARY.md`)
+- [x] 07.28-05-PLAN.md — W1 · Infra and env: compose pgvector pin, `ml` profile, SearXNG engines, gate strings, env vars, egress platform hosts, e2e hosts and the vector check, CI env parity (evidence in `07.28-05-SUMMARY.md`)
+- [x] 07.28-06-PLAN.md — W1 · Bounded child, extraction worker, sanitizer, text/URL/XML helpers and the five installs (evidence in `07.28-06-SUMMARY.md`)
+- [x] 07.28-07-PLAN.md — W1 · Fakes and spikes: fake web (pages, direct-source APIs, Wayback, X oEmbed, GitHub), TEI `/embed` `/rerank`, hosted + function Responses. S-5, S-6 (evidence in `07.28-07-SUMMARY.md`)
+- [x] 07.28-08-PLAN.md — W1 · Web integration the `web-research` module skeleton, provider HTTP helper, sources, settings, stats, limits, agent-channel registrars and app wiring (evidence in `07.28-08-SUMMARY.md`)
+- [x] 07.28-09-PLAN.md — W1 · Search integration search seams, the readable set, TEI clients and the `seedSearchWorld` fixture (evidence in `07.28-09-SUMMARY.md`)
+- [x] 07.28-10-PLAN.md — W1 · Web foundations: search and web-research models, Settings nav entries, settings primitives, `<Markdown citations evidence>`, hit rows (evidence in `07.28-10-SUMMARY.md`)
+- [x] 07.28-11-PLAN.md — W2 · A bot's web search that never fails silently — classifier, chain, merge, cache, Wikipedia, DuckDuckGo, SearXNG, `/web/search` (evidence in `07.28-11-SUMMARY.md`)
+- [x] 07.28-12-PLAN.md — W2 · Reading pages — `/web/read`, the redirect loop, page cache, passages, BM25 and selection (evidence in `07.28-12-SUMMARY.md`)
+- [x] 07.28-13-PLAN.md — W2 · Internal search for bots — `ocw_search` and the frozen `ocw_memory_search`, hybrid search, the audience rule (evidence in `07.28-13-SUMMARY.md`)
+- [x] 07.28-14-PLAN.md — W2 · Meaning search — `search.embed` on message create, chunks, iterative-scan candidates, Settings → Search status (evidence in `07.28-14-SUMMARY.md`)
+- [x] 07.28-15-PLAN.md — W2 · Deep research — start, plan, note with a checked quote, finish, report message + `research-<slug>.md`, research card (S-7) (evidence in `07.28-15-SUMMARY.md`)
+- [x] 07.28-16-PLAN.md — W2 · Plugin: the nine tools, the gate, turn-scoped research tools, client timeouts, guidance, the reconciler without a native search provider (evidence in `07.28-16-SUMMARY.md`)
+- [x] 07.28-17-PLAN.md — W2 · Turn policy offers the nine tools, the cell's native web tools turn off, HR lock, exact tool lists (evidence in `07.28-17-SUMMARY.md`)
+- [x] 07.28-18-PLAN.md — W2 · E2e harness: fake cell behaviours for the nine tools and research turns, search and web-research helpers (evidence in `07.28-18-SUMMARY.md`)
+- [x] 07.28-19-PLAN.md — W2 · Web components A: Settings → Web search (layers, providers, engines, first engine, model layer, deferred rows, order by kind, off banner, Spanish check, research limits) (evidence in `07.28-19-SUMMARY.md`)
+- [x] 07.28-20-PLAN.md — W2 · Web components B: research card and report, AI chat Read/Searched groups, Settings → Search (evidence in `07.28-20-SUMMARY.md`)
+- [x] 07.28-21-PLAN.md — W3 · Providers A: research and Spanish law (OpenAlex, arXiv, Crossref, PubMed, BOE) (evidence in `07.28-21-SUMMARY.md`)
+- [x] 07.28-22-PLAN.md — W3 · Providers B: code and places (GitHub, Stack Exchange, Hacker News, npm, Nominatim) and the place hint (evidence in `07.28-22-SUMMARY.md`)
+- [x] 07.28-23-PLAN.md — W3 · Engines, stats, learned order and the Settings → Web search API (R5) (evidence in `07.28-23-SUMMARY.md`)
+- [x] 07.28-24-PLAN.md — W3 · The Spanish check (R6): `es-50.json`, the `web.eval` job and its routes (evidence in `07.28-24-SUMMARY.md`)
+- [x] 07.28-25-PLAN.md — W3 · Reader routes: GitHub, X, PDF up to 20 MiB, Wayback, robots, `insecure_http` (evidence in `07.28-25-SUMMARY.md`)
+- [x] 07.28-26-PLAN.md — W3 · Reader quality: sandbox browser fallback, reranked passages, documentation TTL, nightly purge (evidence in `07.28-26-SUMMARY.md`)
+- [x] 07.28-27-PLAN.md — W3 · Corpora documents: file and card text, `search.document`, the sweep and backfill, freshness (evidence in `07.28-27-SUMMARY.md`)
+- [x] 07.28-28-PLAN.md — W3 · Meaning completion: documents and memory embeddings, reindex and model switch, Settings → Search API (R15) (evidence in `07.28-28-SUMMARY.md`)
+- [x] 07.28-29-PLAN.md — W3 · The search API for people: overview additions (R1), kind routes (R2), Best matches, filters (evidence in `07.28-29-SUMMARY.md`)
+- [x] 07.28-30-PLAN.md — W3 · Bot faces completion: `ocw_recall`, the audience matrix, taint per hit, caps, n hidden, stopped-turn fixtures (evidence in `07.28-30-SUMMARY.md`)
+- [x] 07.28-31-PLAN.md — W3 · AI chat web: module-backed `web_search` and `web_read`, ChatGPT plan, `readSources`, `web_research_off` (evidence in `07.28-31-SUMMARY.md`)
+- [x] 07.28-32-PLAN.md — W3 · Research completion A: budgets and org limits, reflect, partial report on budget/Stop/deadline, full card (evidence in `07.28-32-SUMMARY.md`)
+- [x] 07.28-33-PLAN.md — W3 · Research completion B: the report — citations, URL strip, quote checks, evidence levels, sections, R11 metadata, `.md` (evidence in `07.28-33-SUMMARY.md`)
+- [x] 07.28-34-PLAN.md — W3 · Web wiring: ⌘K palette and the /search page (evidence in `07.28-34-SUMMARY.md`)
+- [x] 07.28-35-PLAN.md — W3 · Web wiring: Settings → Web search, Settings → Search and the bot policy line (evidence in `07.28-35-SUMMARY.md`)
+- [x] 07.28-36-PLAN.md — W3 · Web wiring: the research card, the report message and the AI chat source groups (evidence in `07.28-36-SUMMARY.md`)
+- [x] 07.28-37-PLAN.md — W4 · E2e: `web-research.spec.ts` and `deep-research.spec.ts` (5 screenshot names) (evidence in `07.28-37-SUMMARY.md`)
+- [x] 07.28-38-PLAN.md — W4 · E2e: `internal-search.spec.ts` (9 screenshot names) (evidence in `07.28-38-SUMMARY.md`)
+- [x] 07.28-39-PLAN.md — W4 · E2e: `search-settings.spec.ts` (12 screenshot names) (evidence in `07.28-39-SUMMARY.md`)
+- [x] 07.28-40-PLAN.md — W5 · Regression A: search, memory, tasks, skills, files, approvals, boards, chats (evidence in `07.28-40-SUMMARY.md`)
+- [x] 07.28-41-PLAN.md — W5 · Regression B and the security sweep: AI chats, bot tools and limits, sandbox, plugin, hostile pages, SSRF, injection, canaries, the egress Semgrep rule (evidence in `07.28-41-SUMMARY.md`)
+- [x] 07.28-42-PLAN.md — W6 · Gate: ADR-0064, AGENTS.md, PRD, INSTALL, STATUS, deferred items, VALIDATION, ROADMAP/REQUIREMENTS, the local gate (evidence in `07.28-42-SUMMARY.md`)
 
 ### Phase 07.29: Memory that grows and learns: size budgets, topics and people folders with automatic indexes, the nightly dream, writing-style learning, and the dream's proposals of skills, automations and evaluated skill diffs (INSERTED)
 
-**Goal:** Wave 2 group 3 of the Agentes OCW report (D1, D2, D3, D5, F4, F9); see `.planning/research/WAVE2-GROUPS.md`. Filled in by `/gsd-plan-phase 07.29`.
+**Goal:** Organize memory into a short main file and searchable details. Review recent first-party evidence nightly, learn the owner’s writing style and propose reusable skills, automations and evaluated skill improvements. See `.planning/research/WAVE2-GROUPS.md`, group 3.
+**Requirements:** GROW-01, GROW-02, GROW-03, GROW-04, GROW-05, GROW-06, GROW-07
 **Depends on:** Phase 07.28
-**Plans:** TBD
+**Plans:** 42 local implementation plans
+
+- [ ] 07.29-01-PLAN.md — W1 · Show root capacity on a real saved note
+- [ ] 07.29-02-PLAN.md — W1 · Pin the review consent, index and patch boundaries
+- [ ] 07.29-03-PLAN.md — W1 · Specify first-party sends and evaluated skill proposals
+- [ ] 07.29-04-PLAN.md — W1 · Make growth state private and survive upgrade
+- [ ] 07.29-05-PLAN.md — W1 · Exercise reviews with an offline model and an adversarial fixture
+- [ ] 07.29-06-PLAN.md — W2 · Split an oversized root atomically on every ordinary write
+- [ ] 07.29-07-PLAN.md — W2 · Keep a durable first-party origin for posts and edits
+- [ ] 07.29-08-PLAN.md — W2 · Preserve authored Work Zone feedback and the applied skill revision
+- [ ] 07.29-09-PLAN.md — W2 · Account for a bounded generation and show its purpose
+- [ ] 07.29-10-PLAN.md — W2 · Schedule consented windows and survive duplicate jobs
+- [ ] 07.29-11-PLAN.md — W2 · Validate a bounded change set against the original text
+- [ ] 07.29-12-PLAN.md — W2 · Exclude inaccessible people and denied paths before ranking
+- [ ] 07.29-13-PLAN.md — W2 · Enroll or pause one personal agent with a visible payer
+- [ ] 07.29-14-PLAN.md — W2 · Carry first-party input through the supported composers
+- [ ] 07.29-15-PLAN.md — W3 · Serve live indexes and links without persisting audience data
+- [ ] 07.29-16-PLAN.md — W3 · Approve an entire spill as one immutable shared change
+- [ ] 07.29-17-PLAN.md — W3 · Prove personal and shared evidence before reading any text
+- [ ] 07.29-18-PLAN.md — W3 · Claim a generation before dispatch and settle it without rebilling
+- [ ] 07.29-19-PLAN.md — W3 · Trigger qualified skill feedback when a session completes
+- [ ] 07.29-20-PLAN.md — W3 · Recognize three occurrences without counting edits twice
+- [ ] 07.29-21-PLAN.md — W3 · Save versioned examples with the matching skill audience
+- [ ] 07.29-22-PLAN.md — W3 · Expose the cost and control panel in personal memory
+- [ ] 07.29-23-PLAN.md — W4 · Open permission-filtered indexes in bot turns and keep roots bounded
+- [ ] 07.29-24-PLAN.md — W4 · Apply typed personal changes and a weekly journal atomically
+- [ ] 07.29-25-PLAN.md — W4 · Route shared learning through a fresh memory.write decision
+- [ ] 07.29-26-PLAN.md — W4 · Review a precise writing-style change in the existing profile card
+- [ ] 07.29-27-PLAN.md — W4 · Offer a personal skill on the third confirmed occurrence
+- [ ] 07.29-28-PLAN.md — W4 · Offer a private automation without scheduling it
+- [ ] 07.29-29-PLAN.md — W4 · Evaluate exactly two skill versions against identical saved examples
+- [ ] 07.29-30-PLAN.md — W5 · Run the complete review loop through the API workers
+- [ ] 07.29-31-PLAN.md — W5 · Stage evaluated changes from either trigger and require the authorized reviewer
+- [ ] 07.29-32-PLAN.md — W5 · Browse links, person files and overflow from both editors
+- [ ] 07.29-33-PLAN.md — W5 · Inspect a journal, correct the profile and decide a suggestion
+- [ ] 07.29-34-PLAN.md — W5 · Repair historical overflow and stop learning on revocation
+- [ ] 07.29-35-PLAN.md — W6 · Deliver both skill-improvement triggers to authorized reviewers
+- [ ] 07.29-36-PLAN.md — W6 · Run the real workflow offline at deterministic boundaries
+- [ ] 07.29-37-PLAN.md — W7 · Close cross-tenant, stale-reader and replay paths
+- [ ] 07.29-38-PLAN.md — W7 · Prove byte recovery, navigation and visibility end to end
+- [ ] 07.29-39-PLAN.md — W7 · Prove review enrollment, correction and proposal decisions in a browser
+- [ ] 07.29-40-PLAN.md — W7 · Prove that scores and explicit approvals govern improvements
+- [ ] 07.29-41-PLAN.md — W7 · Bind the chat feedback reader when 07.31 joins
+- [ ] 07.29-42-PLAN.md — W8 · Validate integration, review captures and document self-hosted operation
 
 ### Phase 07.30: Files, activity, connections and Work Zone by the agent: table/media/JSON viewers and typed cards, text history and sandbox snapshots, the live activity line, the connector sheet, member MCP audiences and named accounts, sessions without a project and agent-created projects (INSERTED)
 
-**Goal:** Wave 2 group 4 of the Agentes OCW report (C8, C9, C10, C14, B3, G2, G4, G5, K5, K6); see `.planning/research/WAVE2-GROUPS.md`. Filled in by `/gsd-plan-phase 07.30`. Runs in parallel with 07.28/07.29.
+**Goal:** Files open what people actually send (tables with sheets, sort and filter; audio and video; Word as PDF through the sandbox toolkit; JSON as a tree) and show typed cards for scheduled tasks, connectors and skills, always with "View as text"; every text file has a history with diffs and Restore, and every bot turn keeps copies of what it changed in its sandbox. Every bot tool call shows live in a status line and, under the reply, as a list of calls with a private reasoning summary. Each connector has its own page (status, named accounts with a default, what it sees, asks before and does alone, notes for the agent), member proposals get an audience, and approvals bind the account. Work Zone sessions can start without a project in a temporary server folder and be converted later, and a personal agent creates projects, folders, team assignments and first sessions through a card the person approves. Wave 2, group 4 of the "Agentes OCW" report (C8, C9, C10, C14, B3, G2, G4, G5, K5, K6); grouping in `.planning/research/WAVE2-GROUPS.md`; context in `07.30-CONTEXT.md`.
+**Requirements:** FAW-01, FAW-02, FAW-03, FAW-04, FAW-05, FAW-06, FAW-07, FAW-08, FAW-09, FAW-10, FAW-11
 **Depends on:** Phase 07.27
-**Plans:** TBD
+**Plans:** 45 plans in 7 waves. [Local verification](phases/07.30-files-activity/07.30-VERIFICATION.md)
+records the implementation, focused test results and the remaining combined integration gate.
+
+- [ ] 07.30-01-PLAN.md — W1: contracts A (viewer kinds, delimited parser, table document, typed cards, history DTOs)
+- [ ] 07.30-02-PLAN.md — W1: contracts B (activity verbs and reports, reasoning, `account`, K6 tools, card and approval kinds)
+- [ ] 07.30-03-PLAN.md — W1: contracts C (accounts, connector page, notes, rules, audiences, scratch, devices, notices)
+- [ ] 07.30-04-PLAN.md — W1: the one migration [BLOCKING] (tables, columns, RLS, DEFINERs, checks, queues)
+- [ ] 07.30-05-PLAN.md — W1: bounded child, table worker and parser (exceljs widening)
+- [ ] 07.30-06-PLAN.md — W1: sandboxd protocol, converter container, `filesChunk`, API sandbox client
+- [ ] 07.30-07-PLAN.md — W1: API seams, stubs, helper layer and fixtures
+- [ ] 07.30-08-PLAN.md — W1: spikes S1–S5
+- [ ] 07.30-09-PLAN.md — W1: e2e harness and fakes, `captureThemes`
+- [ ] 07.30-10-PLAN.md — W2: TRACER B3 live activity (report route, steps, reasoning)
+- [ ] 07.30-11-PLAN.md — W2: plugin reporter, reasoning, K6 tools, `account`, cell config
+- [ ] 07.30-12-PLAN.md — W2: TRACER K6 agent-made project card
+- [ ] 07.30-13-PLAN.md — W2: TRACER G5 named accounts
+- [ ] 07.30-14-PLAN.md — W2: TRACER G2 connector page, personal rules, notes
+- [ ] 07.30-15-PLAN.md — W2: TRACER C8 tables
+- [ ] 07.30-16-PLAN.md — W3: TRACER C9 media and Word
+- [ ] 07.30-17-PLAN.md — W2: TRACER C14 Saved history
+- [ ] 07.30-18-PLAN.md — W2: sbx image tools `ocw-convert` and `ocw-snap`
+- [ ] 07.30-19-PLAN.md — W2: sandboxd snapshots
+- [ ] 07.30-20-PLAN.md — W2: TRACER K5 scratch session (API + daemon)
+- [ ] 07.30-21-PLAN.md — W2: TRACER G4 audiences
+- [ ] 07.30-22-PLAN.md — W2: TRACER C10 typed cards
+- [ ] 07.30-23-PLAN.md — W2: turn assembly (private chat flag, K6 offering, notes, audience)
+- [ ] 07.30-24-PLAN.md — W2: web components A (table, media, Word, JSON)
+- [ ] 07.30-25-PLAN.md — W2: web components B (cards, History, Files changed)
+- [ ] 07.30-26-PLAN.md — W2: web components C (connector page, audience, account choice)
+- [ ] 07.30-27-PLAN.md — W2: web components D (scratch, K6 cards, Thought for, timer, account fact)
+- [ ] 07.30-28-PLAN.md — W3: bot connector path (account in the hash, account choice, audience, steps)
+- [ ] 07.30-29-PLAN.md — W3: member, admin and agent paths (audience everywhere, OAuth accounts, shares)
+- [ ] 07.30-30-PLAN.md — W3: C14 sandbox API (turns, Files changed, restore)
+- [ ] 07.30-31-PLAN.md — W3: K6 update tool and card
+- [ ] 07.30-32-PLAN.md — W3: K5 convert and expiry (both runtimes)
+- [ ] 07.30-33-PLAN.md — W3: K5 lists and settings
+- [ ] 07.30-34-PLAN.md — W4: web wiring A (Files)
+- [ ] 07.30-35-PLAN.md — W3: web wiring B (chat activity, cards, approvals)
+- [ ] 07.30-36-PLAN.md — W3: web wiring C (connectors)
+- [ ] 07.30-37-PLAN.md — W4: web wiring D (Work Zone)
+- [ ] 07.30-38-PLAN.md — W5: e2e files-table + files-media-json (17 bases)
+- [ ] 07.30-39-PLAN.md — W5: e2e files-cards + file-history + sandbox-snapshots (16 bases)
+- [ ] 07.30-40-PLAN.md — W4: e2e connector-sheet + connector-accounts + connector-audience (16 bases)
+- [ ] 07.30-41-PLAN.md — W5: e2e bot-activity-tools + work-scratch + agent-project-card (17 bases)
+- [ ] 07.30-42-PLAN.md — W6: regression A (Files, editor, memory, skills, sandbox, HR import, sbx image)
+- [ ] 07.30-43-PLAN.md — W6: regression B (bots, DMs, channels, connectors, approvals, notices, plugin, real cell)
+- [ ] 07.30-44-PLAN.md — W6: regression C (Work Zone on both runtimes, devices, policy, Teams)
+- [ ] 07.30-45-PLAN.md — W7: closing (ADR-0066, AGENTS.md, STATUS, CODEOWNERS, deferred items, COVERAGE, VALIDATION, local gate, STOP)
 
 ### Phase 07.31: Approvals that learn: subagent cards in the parent chat, connector defaults, grants for once/task/1 h/always, push notices, reliability per action, admin stats, adaptive approval in shadow, per-task preapproved tools, reactions the agent understands (INSERTED)
 
-**Goal:** Agentes OCW report items H1, H2, H3, H4, H5, H8, H9 (shadow), E4, B6; see `.planning/research/WAVES3-5-GROUPS.md`. Filled in by `/gsd-plan-phase 07.31`.
+**Goal:** Require the right person to approve each sensitive action. Show outcomes and safe suggestions while keeping the adaptive policy in observation mode.
 **Depends on:** Phase 07.27
-**Plans:** TBD
+**Requirements:** H1, H2, H3, H4, H5, H8, H9, E4, B6
+**Plans:** 8 local implementation plans
+
+- [ ] 07.31-01-PLAN.md — W1 · Contracts and pure decisions
+- [ ] 07.31-02-PLAN.md — W2 · Storage and tenant boundary
+- [ ] 07.31-03-PLAN.md — W3 · Parent chat and exact grants
+- [ ] 07.31-04-PLAN.md — W4 · Scheduled consent
+- [ ] 07.31-05-PLAN.md — W3 · Reaction signals and the cell
+- [ ] 07.31-06-PLAN.md — W5 · Reliability and shadow
+- [ ] 07.31-07-PLAN.md — W4 · Approval notices and push
+- [ ] 07.31-08-PLAN.md — W6 · Web and local proof
 
 ### Phase 07.32: Background work: the API-scheduled pulse, factory routines, follow-ups lasting weeks, missions, ocw_subagent_* and visible failures (INSERTED)
 
-**Goal:** Agentes OCW report items E5, E6, E7, E8, E9, E10; see `.planning/research/WAVES3-5-GROUPS.md`. Filled in by `/gsd-plan-phase 07.32`.
+**Goal:** Advance authorized work during working hours. Offer optional routines in the interview, follow sources over days or weeks, execute accepted missions with a progress panel and evidence, coordinate up to five named helpers, and explain recoverable failures through Notices.
+**Requirements:** BGW-01, BGW-02, BGW-03, BGW-04, BGW-05, BGW-06, BGW-07
 **Depends on:** Phase 07.31
-**Plans:** TBD
+**Plans:** 45 local implementation plans
+
+- [ ] 07.32-01-PLAN.md — W1 · Explain a refused model in a real owner notice
+- [ ] 07.32-02-PLAN.md — W2 · Define reviewed schedules and source agreements
+- [ ] 07.32-03-PLAN.md — W3 · Represent missions and authenticated private turns
+- [ ] 07.32-04-PLAN.md — W2 · Store background facts under tenant and owner boundaries
+- [ ] 07.32-05-PLAN.md — W3 · Classify failures from trusted run outcomes
+- [ ] 07.32-06-PLAN.md — W2 · Prove isolated fixtures for schedules, grants and model limits
+- [ ] 07.32-07-PLAN.md — W3 · Claim one due occurrence under the correct owner
+- [ ] 07.32-08-PLAN.md — W3 · Calculate local pulse windows and independent check dates
+- [ ] 07.32-09-PLAN.md — W3 · Reserve and reconcile the daily pulse ceiling
+- [ ] 07.32-10-PLAN.md — W4 · Offer and confirm independent routine templates
+- [ ] 07.32-11-PLAN.md — W4 · Resolve date, mail, webhook and board sources for each review
+- [ ] 07.32-12-PLAN.md — W4 · Check evidence before storing or showing a claim
+- [ ] 07.32-13-PLAN.md — W4 · Review and revise a mission without starting work
+- [ ] 07.32-14-PLAN.md — W4 · Negotiate private dispatch and isolate cell identity
+- [ ] 07.32-15-PLAN.md — W4 · Resolve and repair failures for the current viewer
+- [ ] 07.32-16-PLAN.md — W4 · Confirm a pulse and invalidate old schedules
+- [ ] 07.32-17-PLAN.md — W5 · Review, revise and stop multi-week follow-ups
+- [ ] 07.32-18-PLAN.md — W5 · Wake the correct follow-up from verified events
+- [ ] 07.32-19-PLAN.md — W5 · Start one bounded task for an explicitly accepted mission
+- [ ] 07.32-20-PLAN.md — W5 · Limit background tools to the exact authorized turn
+- [ ] 07.32-21-PLAN.md — W5 · Show a safe recovery action in every notice view
+- [ ] 07.32-22-PLAN.md — W5 · Review routines during the interview or later in Scheduled
+- [ ] 07.32-23-PLAN.md — W4 · Navigate to follow-ups and missions by bot and stable ID
+- [ ] 07.32-24-PLAN.md — W5 · Drive every background journey through local fakes
+- [ ] 07.32-25-PLAN.md — W6 · Advance due follow-ups silently during a pulse
+- [ ] 07.32-26-PLAN.md — W7 · Run a short follow-up assessment and record the outcome
+- [ ] 07.32-27-PLAN.md — W6 · Return mission progress with live evidence to the task
+- [ ] 07.32-28-PLAN.md — W6 · Launch, list, message and stop five named helpers
+- [ ] 07.32-29-PLAN.md — W6 · Run private sessions concurrently without public delivery
+- [ ] 07.32-30-PLAN.md — W6 · Create and manage a source-based follow-up
+- [ ] 07.32-31-PLAN.md — W7 · Review a mission and inspect every criterion in the task card
+- [ ] 07.32-32-PLAN.md — W6 · Preview, enable and turn off the working-hours pulse
+- [ ] 07.32-33-PLAN.md — W7 · Admit private work once and enforce task-wide restrictions
+- [ ] 07.32-34-PLAN.md — W8 · Bind approvals and replay to the originating helper
+- [ ] 07.32-35-PLAN.md — W8 · Return checked claims and wake a yielding parent once
+- [ ] 07.32-36-PLAN.md — W9 · Cancel every queued, running and approving descendant
+- [ ] 07.32-37-PLAN.md — W7 · Register the seven scoped OpenClaw tools
+- [ ] 07.32-38-PLAN.md — W9 · Show helper activity and decisions on the parent task
+- [ ] 07.32-39-PLAN.md — W8 · Keep installed tools and the API offer in agreement
+- [ ] 07.32-40-PLAN.md — W10 · Wire the background API and close every public escape path
+- [ ] 07.32-41-PLAN.md — W11 · Demonstrate recovery, pulse and optional routines locally
+- [ ] 07.32-42-PLAN.md — W11 · Prove multi-week checks, mission evidence and helper control
+- [ ] 07.32-43-PLAN.md — W11 · Prove parallel execution in the pinned local cell
+- [ ] 07.32-44-PLAN.md — W12 · Recheck existing workflows, access loss and screenshot coverage
+- [ ] 07.32-45-PLAN.md — W13 · Record verified installation, consent and recovery behavior
 
 ### Phase 07.33: Chat ergonomics: ask about this, desktop quick chat, queue and steer in the bot DM, model and effort per chat (INSERTED)
 
-**Goal:** Agentes OCW report items A7, A8, B1, B9; see `.planning/research/WAVES3-5-GROUPS.md`. Filled in by `/gsd-plan-phase 07.33`.
+**Goal:** In a chat with a bot, a person keeps writing while it works: messages queue in order (or steer into the running answer when the cell supports it), each chat picks Automatic or a fixed model and how much to think with an honest cost factor, a question can carry what is open (a channel, thread or Work Zone session) that the agent reads only as the asker, and on the desktop a global shortcut opens a quick chat with one's agent.
 **Depends on:** Phase 07.27
-**Plans:** TBD
+**Requirements:** ERG-01, ERG-02, ERG-03, ERG-04, ERG-05, ERG-06, ERG-07, ERG-08
+**Plans:** 34 local implementation plans
+
+- [ ] 07.33-01-PLAN.md — W1 · Contracts A: `bot-chat.ts` (queue, steer, settings, Automatic, effort, ×N, context refs); ERG requirements and ROADMAP lines
+- [ ] 07.33-02-PLAN.md — W1 · Contracts B: agent channel frames, steer event and report, usage, `ocw_context_read` + reserve 38, message DTO fields, realtime ping, `chatModels`; plugin mirror
+- [ ] 07.33-03-PLAN.md — W1 · The one migration [BLOCKING]: queue, settings, context refs, turn columns, `agent_turn` usage kind, RLS, sweep finder
+- [ ] 07.33-04-PLAN.md — W1 · Wave 0 test helpers (API turn factory, plugin fake runtime, desktop shortcut fake, fake cell steer / caps / usage)
+- [ ] 07.33-05-PLAN.md — W1 · Web foundations: composer modes, steer keys and slots; `ROW_BUTTON`
+- [ ] 07.33-06-PLAN.md — W2: TRACER bot chat queue end to end
+- [ ] 07.33-07-PLAN.md — W2: TRACER steer (API route, cell event and report, capability)
+- [ ] 07.33-08-PLAN.md — W2: Plugin steer, run gate, render config, directive escape
+- [ ] 07.33-09-PLAN.md — W2: TRACER per-chat model, Automatic and effort
+- [ ] 07.33-10-PLAN.md — W2: TRACER usage per turn and the ×N factor
+- [ ] 07.33-11-PLAN.md — W2: Plugin model, effort and usage
+- [ ] 07.33-12-PLAN.md — W2: TRACER Ask about this: context refs and `ocw_context_read`
+- [ ] 07.33-13-PLAN.md — W2: Plugin context tool and reference block
+- [ ] 07.33-14-PLAN.md — W2: TRACER desktop quick chat
+- [ ] 07.33-15-PLAN.md — W2: Web components A: queue and steer
+- [ ] 07.33-16-PLAN.md — W2: Web components B: model, effort, ×N, team bot field
+- [ ] 07.33-17-PLAN.md — W2: Web components C: Ask about this, quick-chat parts
+- [ ] 07.33-18-PLAN.md — W3: Queue completion: remove, run next, full, expiry, sweep, DTO
+- [ ] 07.33-19-PLAN.md — W3: Steer completion: refusals, limit, Stop, duplicates
+- [ ] 07.33-20-PLAN.md — W3: Model completion: team bot models, fallback, hard turns, answer line, Automatic factor
+- [ ] 07.33-21-PLAN.md — W3: Context completion: thread and session reads, paging, cap, labels
+- [ ] 07.33-22-PLAN.md — W3: Web wiring A: composer, queue and steer
+- [ ] 07.33-23-PLAN.md — W3: Web wiring B: model and effort controls, answer line, team bot field
+- [ ] 07.33-24-PLAN.md — W3: Web wiring C: context tray, entry points, dock, phone path, message chips
+- [ ] 07.33-25-PLAN.md — W3: Quick chat completion: IPC, tray, config, states
+- [ ] 07.33-26-PLAN.md — W4: e2e `0733-bot-queue`
+- [ ] 07.33-27-PLAN.md — W4: e2e `0733-bot-steer`
+- [ ] 07.33-28-PLAN.md — W4: e2e `0733-bot-model`
+- [ ] 07.33-29-PLAN.md — W4: e2e `0733-ask-about-this`
+- [ ] 07.33-30-PLAN.md — W4: e2e `0733-quick-chat` and the desktop smoke
+- [ ] 07.33-31-PLAN.md — W5: Regression slice
+- [ ] 07.33-32-PLAN.md — W5: Real-cell proof step `s` (steer flag)
+- [ ] 07.33-33-PLAN.md — W5: Review and fix
+- [ ] 07.33-34-PLAN.md — W6: Closing: ADR-0069, AGENTS.md, STATUS, REQUIREMENTS, ROADMAP, deferred items, VALIDATION, local gate (local evidence: `07.33-34-SUMMARY.md`, pending combined verification and commits)
 
 ### Phase 07.34: Messaging channels: WhatsApp through WhatsApp Web (Baileys, never the Meta Cloud API) and Telegram through the Agent Channel API, shared numbers with routing, public bots (INSERTED)
 
-**Goal:** Agentes OCW report items G6, G10, G11; see `.planning/research/WAVES3-5-GROUPS.md`. Filled in by `/gsd-plan-phase 07.34`.
+**Goal:** Connect a WhatsApp Web session through Baileys or a Telegram bot, route incoming contacts, and let a person take responsibility for a conversation. Public bots answer within a declared purpose, hours and budget.
+**Requirements:** MSG-01, MSG-02, MSG-03, MSG-04, MSG-05, MSG-06
 **Depends on:** Phase 07.31
-**Plans:** TBD
+**Plans:** 45 local implementation plans
+
+- [ ] 07.34-01-PLAN.md — W1 · Expose live operator capabilities through the authenticated messaging API
+- [ ] 07.34-02-PLAN.md — W2 · Expose settings and the inbox from the signed-in desktop and phone shell
+- [ ] 07.34-03-PLAN.md — W1 · Qualify the exact Baileys release without installing or executing its archive
+- [ ] 07.34-04-PLAN.md — W2 · Persist an isolated disabled link and its dependent records under tenant restrictions
+- [ ] 07.34-05-PLAN.md — W3 · Seal Telegram credentials and incremental WhatsApp authentication records with fenced revisions
+- [ ] 07.34-06-PLAN.md — W3 · Create a disabled messaging account and grant its operators explicit live access
+- [ ] 07.34-07-PLAN.md — W4 · Publish a single-purpose public identity with explicit consent and bounded behavior
+- [ ] 07.34-08-PLAN.md — W4 · Fence the live provider session and deliver a one-use WhatsApp Web pairing frame to its operator
+- [ ] 07.34-09-PLAN.md — W2 · Authenticate an account-specific control stream between the API, sandboxd and a single WhatsApp worker
+- [ ] 07.34-10-PLAN.md — W3 · Restrict the isolated WhatsApp worker to the reviewed WhatsApp Web protocol destinations
+- [ ] 07.34-11-PLAN.md — W3 · Load the exact Baileys adapter in a frozen worker image and exercise it against an offline socket peer
+- [ ] 07.34-12-PLAN.md — W5 · Recover a linked number after restart from its sealed incremental Baileys store
+- [ ] 07.34-13-PLAN.md — W5 · Start, inspect and stop one isolated broker-owned container per linked WhatsApp number
+- [ ] 07.34-14-PLAN.md — W6 · Pair and revoke a synthetic number through the real API, broker and isolated worker entrypoint
+- [ ] 07.34-15-PLAN.md — W5 · Connect and disconnect one Telegram bot using a sealed token and the fixed Bot API
+- [ ] 07.34-16-PLAN.md — W5 · Persist an idempotent private contact thread and apply opt-out and human requests before routing
+- [ ] 07.34-17-PLAN.md — W7 · Normalize WhatsApp Web batches, reconcile private aliases and enforce offline suppression before resuming
+- [ ] 07.34-18-PLAN.md — W6 · Poll a leased Telegram account and advance its offset only after durable processing
+- [ ] 07.34-19-PLAN.md — W6 · Route shared inbox contacts deterministically and preserve the selected bot on the private thread
+- [ ] 07.34-20-PLAN.md — W7 · Give assignees a private inbox and dispatchers a metadata-only queue
+- [ ] 07.34-21-PLAN.md — W8 · Transfer responsibility atomically and keep automation paused until explicit release
+- [ ] 07.34-22-PLAN.md — W9 · Notify an eligible assignee privately and expire content without dropping suppression or replay protection
+- [ ] 07.34-23-PLAN.md — W9 · Validate local service hours and an enforceable euro ceiling before activating automated replies
+- [ ] 07.34-24-PLAN.md — W10 · Reserve contact, account and bot budgets once before issuing a generation
+- [ ] 07.34-25-PLAN.md — W11 · Deliver an opaque external-turn event only to its authenticated OpenClaw cell
+- [ ] 07.34-26-PLAN.md — W11 · Constrain the actual public generation to its approved model, price and public-only input
+- [ ] 07.34-27-PLAN.md — W12 · Complete or stop a public reply in the Agent Channel without enabling internal tools
+- [ ] 07.34-28-PLAN.md — W13 · Handle external events inside the pinned OpenClaw plugin without entering a workspace session
+- [ ] 07.34-29-PLAN.md — W13 · Accept a single human or bot reply for an existing private thread and stage it durably
+- [ ] 07.34-30-PLAN.md — W14 · Submit one WhatsApp Web reply from the selected isolated worker to its verified contact
+- [ ] 07.34-31-PLAN.md — W14 · Submit an authorized private Telegram reply once and record only its verified Bot API result
+- [ ] 07.34-32-PLAN.md — W15 · Deliver a durably staged response through its selected account and reconcile uncertain submissions safely
+- [ ] 07.34-33-PLAN.md — W5 · Let a manager create an account, select authorized operators and understand its status
+- [ ] 07.34-34-PLAN.md — W10 · Configure and consent to a single public identity, service hours and spending limits
+- [ ] 07.34-35-PLAN.md — W11 · Pair a WhatsApp Web session privately and guide recovery, replacement and revocation
+- [ ] 07.34-36-PLAN.md — W12 · Connect, rotate or disconnect a private Telegram Bot API credential without retaining the token in the browser
+- [ ] 07.34-37-PLAN.md — W13 · Give inbox operators an explicit routing editor with an accurate preview of precedence
+- [ ] 07.34-38-PLAN.md — W16 · Let an eligible person claim a private conversation, reply, transfer it and release the bot deliberately
+- [ ] 07.34-39-PLAN.md — W6 · Drive the production adapters with deterministic offline peers and a redacted E2E control surface
+- [ ] 07.34-40-PLAN.md — W15 · Prove two isolated real worker containers can recover one account without exposing the other
+- [ ] 07.34-41-PLAN.md — W16 · Prove the installed OpenClaw plugin requests one bounded external generation without any internal authority
+- [ ] 07.34-42-PLAN.md — W17 · Verify pairing, restart, account conflict and revocation from both browser layouts
+- [ ] 07.34-43-PLAN.md — W17 · Prove routing, assignment, human replies and transfer privacy with concurrent browser sessions
+- [ ] 07.34-44-PLAN.md — W17 · Verify public-purpose isolation, hard spend admission and offline refusals across both transports
+- [ ] 07.34-45-PLAN.md — W18 · Document the self-hosted rollout and verify the complete operator and privacy contract
 
 ### Phase 07.35: Keys, sign-ins, OCW MCP and approval quorum (INSERTED)
 
-**Goal:** Agentes OCW report items G7, G8, G9, H10; see `.planning/research/WAVES3-5-GROUPS.md`. Filled in by `/gsd-plan-phase 07.35`.
+**Goal:** Make the use of secrets explicit and reviewable, expose eight bounded OCW tools in Work Zone and opt-in external clients, and support approvals by quorum, role and amount.
+**Requirements:** KEYS-01, KEYS-02, KEYS-03, KEYS-04, KEYS-05, KEYS-06, KEYS-07
 **Depends on:** Phase 07.31
-**Plans:** TBD
+**Plans:** 63 local implementation plans
+
+- [ ] 07.35-01-PLAN.md — W1 · Block a suspected secret before an ordinary message leaves the composer
+- [ ] 07.35-02-PLAN.md — W2 · Protect edits, first messages, queued replies and AI chat with the same warning
+- [ ] 07.35-03-PLAN.md — W2 · Enforce secret checks on every human chat write and pending operation
+- [ ] 07.35-04-PLAN.md — W2 · Require recent human verification for sensitive personal decisions
+- [ ] 07.35-05-PLAN.md — W2 · Upgrade existing workspaces without creating new authority
+- [ ] 07.35-06-PLAN.md — W2 · Verify upstream scope, helper and protocol boundaries before exposing a new capability
+- [ ] 07.35-07-PLAN.md — W3 · Invalidate every pending use when a personal key changes
+- [ ] 07.35-08-PLAN.md — W4 · Decide private use once, for a task, for an hour or until revoked
+- [ ] 07.35-09-PLAN.md — W5 · Let a member review, reject and revoke use from Keychain
+- [ ] 07.35-10-PLAN.md — W5 · Give administrators a typed reviewer policy with deterministic amount tiers
+- [ ] 07.35-11-PLAN.md — W6 · Publish a versioned quorum rule through existing approval policy settings
+- [ ] 07.35-12-PLAN.md — W7 · Bind every governed action to a single immutable review digest
+- [ ] 07.35-13-PLAN.md — W8 · Record a vote without prematurely deciding the request
+- [ ] 07.35-14-PLAN.md — W9 · Keep review progress private and actionable in the card and inbox
+- [ ] 07.35-15-PLAN.md — W10 · Let an eligible person vote from either existing approvals surface
+- [ ] 07.35-16-PLAN.md — W9 · Consume permission to use a key and approval to act in one claim
+- [ ] 07.35-17-PLAN.md — W10 · Return a private key request to the original authorized operation
+- [ ] 07.35-18-PLAN.md — W6 · Create a strictly origin-bound private sign-in profile
+- [ ] 07.35-19-PLAN.md — W7 · Manage separate personal and explicitly shared browser profiles
+- [ ] 07.35-20-PLAN.md — W7 · Parse an owner-selected Bitwarden export in a bounded child
+- [ ] 07.35-21-PLAN.md — W11 · Confirm selected import entries exactly once from the same file
+- [ ] 07.35-22-PLAN.md — W12 · Review and cancel a private password-manager import
+- [ ] 07.35-23-PLAN.md — W10 · Reserve an exclusive, confidential browser operation for a verified person
+- [ ] 07.35-24-PLAN.md — W11 · Suppress protected frames and command output before any sensitive entry
+- [ ] 07.35-25-PLAN.md — W12 · Conduct one approved private sign-in through the held browser
+- [ ] 07.35-26-PLAN.md — W13 · Keep optional second-factor configuration inside the single private operation
+- [ ] 07.35-27-PLAN.md — W13 · Verify an approved in-service email through the current person’s mailbox
+- [ ] 07.35-28-PLAN.md — W14 · Offer user-confirmed verification without sharing the request card
+- [ ] 07.35-29-PLAN.md — W15 · Invalidate derived sign-ins on revocation, expiry and browser policy changes
+- [ ] 07.35-30-PLAN.md — W8 · Resolve the acting member and the eight tools from a single server catalog
+- [ ] 07.35-31-PLAN.md — W9 · Authorize a Work Zone invocation from the live running prompt
+- [ ] 07.35-32-PLAN.md — W10 · Keep MCP content within its authorized Work Zone audience
+- [ ] 07.35-33-PLAN.md — W15 · Send whoami from a paired device to the real OCW service
+- [ ] 07.35-34-PLAN.md — W16 · Read one accessible conversation within the current session ceiling
+- [ ] 07.35-35-PLAN.md — W17 · Search only the records readable by the whole invocation audience
+- [ ] 07.35-36-PLAN.md — W18 · Inspect permitted work and stop it through existing task controls
+- [ ] 07.35-37-PLAN.md — W19 · Post an attributed message or reply with the original user controls
+- [ ] 07.35-38-PLAN.md — W20 · Ask a single accessible agent with truthful pending status
+- [ ] 07.35-39-PLAN.md — W21 · Search and read authorized notes and propose reviewed changes
+- [ ] 07.35-40-PLAN.md — W22 · List and read permitted file versions through the owning module
+- [ ] 07.35-41-PLAN.md — W10 · Relay workspace tools on the existing device connection
+- [ ] 07.35-42-PLAN.md — W11 · Offer the OCW server automatically to eligible Claude Code sessions
+- [ ] 07.35-43-PLAN.md — W11 · Offer the same OCW server through Codex stdio
+- [ ] 07.35-44-PLAN.md — W16 · Show the current workspace tool status without disclosing a call
+- [ ] 07.35-45-PLAN.md — W9 · Expose OAuth configuration only on an explicitly enabled installation
+- [ ] 07.35-46-PLAN.md — W16 · Allow an organization administrator to enable or revoke external access
+- [ ] 07.35-47-PLAN.md — W10 · Prove the issuer contract using a loopback authorization journey
+- [ ] 07.35-48-PLAN.md — W11 · Verify access tokens and upstream revocation for every external request
+- [ ] 07.35-49-PLAN.md — W17 · Pair a verified issuer subject to one consenting workspace member
+- [ ] 07.35-50-PLAN.md — W18 · Review, narrow and revoke an external client from personal settings
+- [ ] 07.35-51-PLAN.md — W18 · Serve the protected resource and discovery through the normal API ingress
+- [ ] 07.35-52-PLAN.md — W23 · Execute the same eight operations for a narrowly authorized OAuth client
+- [ ] 07.35-53-PLAN.md — W24 · Prove an installable authorization server profile on a private stack
+- [ ] 07.35-54-PLAN.md — W25 · Compare installed workspace adapters and OAuth behavior on a single matrix
+- [ ] 07.35-55-PLAN.md — W24 · Withdraw all authority when a member loses access
+- [ ] 07.35-56-PLAN.md — W26 · Prevent stale authority from surviving lifecycle changes or a service restart
+- [ ] 07.35-57-PLAN.md — W3 · Run private journeys without touching another project or collecting secrets
+- [ ] 07.35-58-PLAN.md — W13 · Exercise member key permissions, import and chat warnings in the app
+- [ ] 07.35-59-PLAN.md — W14 · Confirm quorum behavior across real policy, card and inbox surfaces
+- [ ] 07.35-60-PLAN.md — W16 · Prove private sign-in through the actual broker and synthetic mailbox
+- [ ] 07.35-61-PLAN.md — W26 · Use workspace tools and external consent through the installed application
+- [ ] 07.35-62-PLAN.md — W27 · Detect private-data leakage and prove ordinary workspace behavior still works
+- [ ] 07.35-63-PLAN.md — W28 · Publish the proved operating procedure and integration evidence
 
 ### Phase 07.36: Folders on your computer: ocw_local_folder and a server Work Zone over your folder (INSERTED)
 
-**Goal:** Agentes OCW report items I4, I8; see `.planning/research/WAVES3-5-GROUPS.md`. Filled in by `/gsd-plan-phase 07.36`.
+**Goal:** Give a bot controlled access to desktop-approved folders. Run a server Work Zone on a snapshot of such a folder and apply its reviewed changes locally with conflicts preserved.
+**Requirements:** FOLD-01, FOLD-02, FOLD-03, FOLD-04, FOLD-05
 **Depends on:** Phase 07.27
-**Plans:** TBD
+**Plans:** 44 local implementation plans
+
+- [ ] 07.36-01-PLAN.md — W1 · Prove native conditional publication on the chosen volume (D-02, D-04, D-05)
+- [ ] 07.36-02-PLAN.md — W1 · Qualify isolated execution on an existing service (D-03, D-05)
+- [ ] 07.36-03-PLAN.md — W2 · Decide and verify the device and service deployment contract (D-01, D-02, D-03, D-04, D-05)
+- [ ] 07.36-04-PLAN.md — W3 · Give both ends one strict folder and file policy (D-01, D-02, D-05)
+- [ ] 07.36-05-PLAN.md — W4 · Negotiate transfers, generations and structured changes (D-03, D-04, D-05)
+- [ ] 07.36-06-PLAN.md — W5 · Migrate private roots, leases and transfer records atomically (D-01, D-02, D-03, D-04, D-05)
+- [ ] 07.36-07-PLAN.md — W3 · Verify desktop, installer and update delivery of native support (D-03, D-05)
+- [ ] 07.36-08-PLAN.md — W4 · Make restarts and update rollbacks respect pending writes (D-03, D-04, D-05)
+- [ ] 07.36-09-PLAN.md — W4 · Restrict daemon reads to the current physical grant (D-01, D-02, D-05)
+- [ ] 07.36-10-PLAN.md — W5 · Publish without overwriting a concurrent editor and recover interrupted writes (D-02, D-04, D-05)
+- [ ] 07.36-11-PLAN.md — W6 · Authorize pathless registration and owner revocation (D-01, D-02, D-05)
+- [ ] 07.36-12-PLAN.md — W7 · Dispatch one authenticated operation to its origin (D-01, D-02, D-03, D-05)
+- [ ] 07.36-13-PLAN.md — W5 · Bind native consent to a trusted owner and one desktop request (D-01, D-05)
+- [ ] 07.36-14-PLAN.md — W8 · Manage grants from the local desktop even across disconnects (D-01, D-05)
+- [ ] 07.36-15-PLAN.md — W9 · Show effective folder grants and their withdrawal (D-01, D-05)
+- [ ] 07.36-16-PLAN.md — W8 · Run tightly bounded list, read, search and write on the device (D-02, D-05)
+- [ ] 07.36-17-PLAN.md — W7 · Make every folder write a single hash-bound decision (D-02, D-05)
+- [ ] 07.36-18-PLAN.md — W9 · Route private bot calls through the Agent Channel (D-02, D-05)
+- [ ] 07.36-19-PLAN.md — W10 · Expose one guarded OpenClaw tool without host filesystem access (D-02, D-05)
+- [ ] 07.36-20-PLAN.md — W10 · Review exact bot file edits in the existing approval card (D-02, D-05)
+- [ ] 07.36-21-PLAN.md — W11 · Prove the end-to-end desktop bot flow independently (D-01, D-02, D-05)
+- [ ] 07.36-22-PLAN.md — W10 · Hold one generation across local and server writers (D-02, D-03, D-05)
+- [ ] 07.36-23-PLAN.md — W5 · Reuse one bounded ZIP implementation on both daemons (D-03, D-05)
+- [ ] 07.36-24-PLAN.md — W11 · Capture a clean archive or a pinned local Git revision (D-03, D-05)
+- [ ] 07.36-25-PLAN.md — W11 · Move bounded private bytes through the existing relay (D-02, D-03, D-04, D-05)
+- [ ] 07.36-26-PLAN.md — W12 · Obtain independent consent before uploading a snapshot (D-01, D-03, D-05)
+- [ ] 07.36-27-PLAN.md — W13 · Materialize only a verified, confined service copy (D-03, D-05)
+- [ ] 07.36-28-PLAN.md — W14 · Start a private server copy through the existing Work Zone constructor (D-03, D-05)
+- [ ] 07.36-29-PLAN.md — W15 · Fence all work admission and keep snapshot sessions private (D-03, D-05)
+- [ ] 07.36-30-PLAN.md — W16 · Confine runtime actions and existing file or approval routes (D-03, D-05)
+- [ ] 07.36-31-PLAN.md — W17 · Run the real adapters without imported configuration or host access (D-03, D-05)
+- [ ] 07.36-32-PLAN.md — W18 · Close admission and prove an exact generation has stopped (D-03, D-05)
+- [ ] 07.36-33-PLAN.md — W19 · Freeze and return a complete, verifiable change set (D-04, D-05)
+- [ ] 07.36-34-PLAN.md — W20 · Release a writer only after the acknowledged stop and durable outcome (D-03, D-04, D-05)
+- [ ] 07.36-35-PLAN.md — W21 · Retain, expire and clean private results without losing the last copy (D-04, D-05)
+- [ ] 07.36-36-PLAN.md — W21 · Verify returned files on the original desktop before human review (D-04, D-05)
+- [ ] 07.36-37-PLAN.md — W22 · Apply the exact human selection locally and recover partial progress (D-04, D-05)
+- [ ] 07.36-38-PLAN.md — W15 · Start server work from an approved folder in Work Zone (D-01, D-03, D-05)
+- [ ] 07.36-39-PLAN.md — W21 · Show writer status and safe Return, Stop and reconnect actions (D-03, D-04, D-05)
+- [ ] 07.36-40-PLAN.md — W23 · Review, resolve and recover returned changes on the originating desktop (D-04, D-05)
+- [ ] 07.36-41-PLAN.md — W23 · Prove private content stays inside the intended audience (D-01, D-02, D-03, D-04, D-05)
+- [ ] 07.36-42-PLAN.md — W24 · Run real two-device Git and archive journeys with recovery (D-01, D-02, D-03, D-04, D-05)
+- [ ] 07.36-43-PLAN.md — W25 · Exercise responsive owner views and the legacy compatibility matrix (D-01, D-02, D-03, D-04, D-05)
+- [ ] 07.36-44-PLAN.md — W26 · Publish the local qualification and recovery runbook (D-01, D-02, D-03, D-04, D-05)
 
 ### Phase 07.37: Mini apps: isolated artifacts and widgets, realtime collections, the ocw.db bridge, bot-built apps, sharing, boards as data, rich replies (INSERTED)
 
-**Goal:** Agentes OCW report items J1, J2, J3, J4, J5, J6, B7; see `.planning/research/WAVES3-5-GROUPS.md`. Filled in by `/gsd-plan-phase 07.37`.
+**Goal:** Let bots build interactive pages and panels with versioned schemas, live data and reviewed sharing. A person uses the app with only their current access.
+**Requirements:** MAPP-01, MAPP-02, MAPP-03, MAPP-04, MAPP-05, MAPP-06, MAPP-07, MAPP-08
 **Depends on:** Phase 07.35
-**Plans:** TBD
+**Plans:** 56 local implementation plans
+
+- [ ] 07.37-01-PLAN.md — W1 · Verify the separate viewer from a signed-in workspace
+- [ ] 07.37-02-PLAN.md — W2 · Validate deployment origins and make failures visible
+- [ ] 07.37-03-PLAN.md — W3 · Enforce the host security policy through a production render
+- [ ] 07.37-04-PLAN.md — W3 · Keep the viewer off member hosts in Compose and behind TLS
+- [ ] 07.37-05-PLAN.md — W3 · Pin inspection documents and executable limits to one schema
+- [ ] 07.37-06-PLAN.md — W4 · Compile only the reviewed declarative language
+- [ ] 07.37-07-PLAN.md — W4 · Bind every database message to a declared capability
+- [ ] 07.37-08-PLAN.md — W5 · Constrain review, grants, cards and anonymous forms
+- [ ] 07.37-09-PLAN.md — W4 · Keep publication with authorized administrators
+- [ ] 07.37-10-PLAN.md — W6 · Persist app history and row authority in the integrated migration
+- [ ] 07.37-11-PLAN.md — W5 · Make the inspection page and contact form work in the fixed renderer
+- [ ] 07.37-12-PLAN.md — W7 · Measure the proposed limits before admitting authoritative writes
+- [ ] 07.37-13-PLAN.md — W8 · Freeze submitted source as a private reviewable version
+- [ ] 07.37-14-PLAN.md — W9 · Let an author open a private draft and request review
+- [ ] 07.37-15-PLAN.md — W10 · Retire discarded source without damaging release history
+- [ ] 07.37-16-PLAN.md — W11 · Share a published view without delegating its sources
+- [ ] 07.37-17-PLAN.md — W12 · Query typed collections without disclosing hidden rows
+- [ ] 07.37-18-PLAN.md — W13 · Serialize document changes and quota accounting
+- [ ] 07.37-19-PLAN.md — W14 · Authorize a mount before issuing its snapshot
+- [ ] 07.37-20-PLAN.md — W15 · Deliver only per-viewer changes and close obsolete subscriptions
+- [ ] 07.37-21-PLAN.md — W16 · Revoke live sessions before replay and in-flight delivery
+- [ ] 07.37-22-PLAN.md — W14 · Preview reversible schema changes before approval
+- [ ] 07.37-23-PLAN.md — W17 · Publish or restore exactly one reviewed release
+- [ ] 07.37-24-PLAN.md — W18 · Require a fresh administrator decision and applicable quorum
+- [ ] 07.37-25-PLAN.md — W19 · Complete review, release history and unpublish routes
+- [ ] 07.37-26-PLAN.md — W20 · Present the exact change and record a deliberate decision
+- [ ] 07.37-27-PLAN.md — W20 · Use a live app through a revocable host session
+- [ ] 07.37-28-PLAN.md — W21 · Open and edit a permitted panel from the workspace
+- [ ] 07.37-29-PLAN.md — W22 · Apply and revoke precise audience grants in the host
+- [ ] 07.37-30-PLAN.md — W20 · Keep board projection and stale errors inside Chat
+- [ ] 07.37-31-PLAN.md — W23 · Subscribe to a live board and clear a removed member
+- [ ] 07.37-32-PLAN.md — W24 · Export only the current authorized projection
+- [ ] 07.37-33-PLAN.md — W24 · Bind each public action to an independently reviewed release
+- [ ] 07.37-34-PLAN.md — W25 · Separate public operations from every member credential
+- [ ] 07.37-35-PLAN.md — W26 · Accept a form exactly once without returning submissions
+- [ ] 07.37-36-PLAN.md — W27 · Render a public-only page and a submit-only form
+- [ ] 07.37-37-PLAN.md — W28 · Let an administrator inspect and rotate a public link
+- [ ] 07.37-38-PLAN.md — W20 · Offer three bounded app tools to eligible agent turns
+- [ ] 07.37-39-PLAN.md — W26 · Keep app replies and forms inert until a viewer opens them
+- [ ] 07.37-40-PLAN.md — W27 · Let the current turn propose an app or link a reviewed page
+- [ ] 07.37-41-PLAN.md — W28 · Read app and board data under the requesting human and audience
+- [ ] 07.37-42-PLAN.md — W29 · Apply one authorized bot change without bypassing board safeguards
+- [ ] 07.37-43-PLAN.md — W30 · Prove Stop, tool ceilings and neutral refusals across all app calls
+- [ ] 07.37-44-PLAN.md — W30 · Call only the registered app routes through OpenClaw
+- [ ] 07.37-45-PLAN.md — W31 · Register the same three tools in real and synthetic cells
+- [ ] 07.37-46-PLAN.md — W32 · Open rich replies intentionally without changing existing questions
+- [ ] 07.37-47-PLAN.md — W6 · Restrict Electron to the connected server’s reviewed frame
+- [ ] 07.37-48-PLAN.md — W33 · Prepare a production-like inspection board with independent sessions
+- [ ] 07.37-49-PLAN.md — W34 · Exercise isolation in the built Electron client
+- [ ] 07.37-50-PLAN.md — W34 · Demonstrate conflicting edits, quota contention and release recovery
+- [ ] 07.37-51-PLAN.md — W35 · Prove revocation across a delayed board read and reconnect
+- [ ] 07.37-52-PLAN.md — W36 · Verify public read-only and one-way anonymous delivery
+- [ ] 07.37-53-PLAN.md — W37 · Attack the channel boundary and exercise the accessible replies
+- [ ] 07.37-54-PLAN.md — W38 · Protect existing clients, secrets and operator boundaries
+- [ ] 07.37-55-PLAN.md — W39 · Record the full local browser matrix and review captured states
+- [ ] 07.37-56-PLAN.md — W40 · Publish self-hosting guidance and hand evidence to integration
 
 ### Phase 07.38: Delegation and sharing: acting on your behalf, adaptive approval active, share or hand off a chat, file sharing, GDPR export (INSERTED)
 
-**Goal:** Agentes OCW report items H6, H9 (active), A13, C13, D7; see `.planning/research/WAVES3-5-GROUPS.md`. Filled in by `/gsd-plan-phase 07.38`.
+**Goal:** Let a member authorize a named bot to act within their shared permissions, review adaptive approvals, share a selected conversation or file safely and take a portable copy of their own data.
+**Requirements:** DELG-01, DELG-02, DELG-03, DELG-04, DELG-05, DELG-06
 **Depends on:** Phase 07.35
-**Plans:** TBD
+**Plans:** 74 local implementation plans
+
+- [ ] 07.38-01-PLAN.md — W1 · Explain a real advisory hold to its owner
+- [ ] 07.38-02-PLAN.md — W2 · Keep every mandatory decision in front of shortcuts
+- [ ] 07.38-03-PLAN.md — W2 · Constrain delegated bot changes to a named pair
+- [ ] 07.38-04-PLAN.md — W2 · Define the evidence that can justify fewer discretionary checks
+- [ ] 07.38-05-PLAN.md — W2 · Specify one reviewed invitation or team hand-off
+- [ ] 07.38-06-PLAN.md — W2 · Model grants without reclassifying private roots
+- [ ] 07.38-07-PLAN.md — W2 · Specify portable categories and verifiable archive entries
+- [ ] 07.38-08-PLAN.md — W3 · Publish strict contracts and inspect each sensitive boundary
+- [ ] 07.38-09-PLAN.md — W4 · Bind each mandate and learning case to one current authority
+- [ ] 07.38-10-PLAN.md — W5 · Represent a private receipt and a revocable file audience
+- [ ] 07.38-11-PLAN.md — W6 · Freeze a personal selection and account for every stored part
+- [ ] 07.38-12-PLAN.md — W7 · Generate one additive migration and enforce the tenant boundary
+- [ ] 07.38-13-PLAN.md — W8 · Invalidate old handles when an owner or source changes
+- [ ] 07.38-14-PLAN.md — W9 · Fence one-time decisions and worker claims at their source
+- [ ] 07.38-15-PLAN.md — W10 · Prove upgrade, revocation and operational readiness
+- [ ] 07.38-16-PLAN.md — W11 · Authorize a named pair and a narrower operation
+- [ ] 07.38-17-PLAN.md — W12 · Preserve direct bot behavior under a reviewed request
+- [ ] 07.38-18-PLAN.md — W13 · Bind every delegated change to its signed decision
+- [ ] 07.38-19-PLAN.md — W14 · Let a personal agent propose a change and nothing else
+- [ ] 07.38-20-PLAN.md — W15 · Connect the official OpenClaw proposal to the cell API
+- [ ] 07.38-21-PLAN.md — W16 · Keep the full plugin inventory and simulation consistent
+- [ ] 07.38-22-PLAN.md — W15 · Show who may act and what each delegation permits
+- [ ] 07.38-23-PLAN.md — W16 · Present the exact requester decision in cards and the inbox
+- [ ] 07.38-24-PLAN.md — W11 · Classify one reviewed read without trusting a provider hint
+- [ ] 07.38-25-PLAN.md — W12 · Enroll an exact operation for genuine human review
+- [ ] 07.38-26-PLAN.md — W15 · Persist a prediction before asking an eligible person
+- [ ] 07.38-27-PLAN.md — W17 · Collect trustworthy manual outcomes from distinct reviewers
+- [ ] 07.38-28-PLAN.md — W18 · Require enough matching evidence for a fresh administrator decision
+- [ ] 07.38-29-PLAN.md — W19 · Activate only the additional check an administrator reviewed
+- [ ] 07.38-30-PLAN.md — W20 · Reserve one eligible operation and block further claims while pending
+- [ ] 07.38-31-PLAN.md — W21 · Record one dispatched result and suspend mistakes immediately
+- [ ] 07.38-32-PLAN.md — W22 · Give affected members a durable stop and report action
+- [ ] 07.38-33-PLAN.md — W23 · Make adaptive review understood and controllable
+- [ ] 07.38-34-PLAN.md — W11 · Select only visible excerpts and authorized recipients
+- [ ] 07.38-35-PLAN.md — W14 · Freeze the exact transfer a person reviewed
+- [ ] 07.38-36-PLAN.md — W15 · Invite a colleague into a fresh AI conversation
+- [ ] 07.38-37-PLAN.md — W16 · Start a distinct team-bot thread with the reviewed task
+- [ ] 07.38-38-PLAN.md — W17 · Keep transferred material untrusted after edits and later reads
+- [ ] 07.38-39-PLAN.md — W18 · Let the owner select, review and send exact text
+- [ ] 07.38-40-PLAN.md — W19 · Prevent private context from returning through secondary surfaces
+- [ ] 07.38-41-PLAN.md — W11 · Check the owning root before a share exists
+- [ ] 07.38-42-PLAN.md — W12 · Bind folder sharing to a reviewed, stable selection
+- [ ] 07.38-43-PLAN.md — W17 · Freeze each subject's approved readers and remove departed members
+- [ ] 07.38-44-PLAN.md — W18 · Issue and revoke explicit grants to reviewed readers
+- [ ] 07.38-45-PLAN.md — W19 · Resolve recipient handles through the same Files decision
+- [ ] 07.38-46-PLAN.md — W20 · Allow a bounded content edit without ownership transfer
+- [ ] 07.38-47-PLAN.md — W21 · Reauthorize every preview and byte range
+- [ ] 07.38-48-PLAN.md — W20 · Index only versioned, authorized shared projections
+- [ ] 07.38-49-PLAN.md — W21 · Filter both retrieval paths before ranking or counting
+- [ ] 07.38-50-PLAN.md — W22 · Require every reader before a bot or shared chat can use an item
+- [ ] 07.38-51-PLAN.md — W22 · Review and manage real file and folder audiences
+- [ ] 07.38-52-PLAN.md — W23 · Open shared results without inheriting owner actions
+- [ ] 07.38-53-PLAN.md — W24 · Remove stale rows, bytes and previews from all attached viewers
+- [ ] 07.38-54-PLAN.md — W20 · Keep anonymous access off until a dedicated origin and policy qualify
+- [ ] 07.38-55-PLAN.md — W21 · Issue a public link for an exact, reviewed set only
+- [ ] 07.38-56-PLAN.md — W22 · Deliver reviewed public content without member sessions
+- [ ] 07.38-57-PLAN.md — W23 · Disclose what anyone holding a public link can obtain
+- [ ] 07.38-58-PLAN.md — W25 · Exercise internal and anonymous readers against actual services
+- [ ] 07.38-59-PLAN.md — W11 · Prove bounded private storage with the installed Garage adapter
+- [ ] 07.38-60-PLAN.md — W11 · Build a bounded ZIP stream compatible with existing archives
+- [ ] 07.38-61-PLAN.md — W21 · Include only personal memory and personally authored skills
+- [ ] 07.38-62-PLAN.md — W21 · Separate a member's own files and requests from material they received
+- [ ] 07.38-63-PLAN.md — W22 · Inspect every candidate without retaining secret-bearing content
+- [ ] 07.38-64-PLAN.md — W23 · Freeze a user-selected inventory with one consistent cutoff
+- [ ] 07.38-65-PLAN.md — W24 · Build and verify every archive part before publication
+- [ ] 07.38-66-PLAN.md — W25 · Exchange one private receipt for one checked download
+- [ ] 07.38-67-PLAN.md — W26 · Remove stale, failed and expired archive objects durably
+- [ ] 07.38-68-PLAN.md — W27 · Put personal data controls beside the member's profile
+- [ ] 07.38-69-PLAN.md — W28 · Extract and verify an actual personal download
+- [ ] 07.38-70-PLAN.md — W17 · Prove delegated action, quorum and a lost mandate in the app
+- [ ] 07.38-71-PLAN.md — W24 · Exercise the full learning timeline without a production clock override
+- [ ] 07.38-72-PLAN.md — W29 · Verify cross-feature races and content-free accountability
+- [ ] 07.38-73-PLAN.md — W30 · Run the local regression matrix and inspect every screen
+- [ ] 07.38-74-PLAN.md — W31 · Record policy decisions and operating limits for the integrated release
 
 ### Phase 07.39: Chat, meetings, usage and mobile: quote and copy, incognito, chat export, meeting notes and prep, your usage, mobile (INSERTED)
 
-**Goal:** Agentes OCW report items B5, B10, B14, I1, I2, I5, I7; see `.planning/research/WAVES3-5-GROUPS.md`. Filled in by `/gsd-plan-phase 07.39`.
+**Goal:** Complete everyday chat controls, private sessions and exports, turn meeting inputs into reviewed work, show personal usage and make the Agent section and pending decisions accessible on phones.
+**Requirements:** CHMU-01, CHMU-02, CHMU-03, CHMU-04, CHMU-05, CHMU-06, CHMU-07, CHMU-08
 **Depends on:** Phase 07.30
-**Plans:** TBD
+**Plans:** 65 local implementation plans
+
+- [ ] 07.39-01-PLAN.md — W1 · Copy a fresh channel message with the keyboard or a touch gesture
+- [ ] 07.39-02-PLAN.md — W2 · Set the private processing, meeting lifecycle and accounting contracts in ADR-0075
+- [ ] 07.39-03-PLAN.md — W2 · Make local evidence reproducible and exclude sensitive recordings
+- [ ] 07.39-04-PLAN.md — W3 · Enforce tenant ownership and uniqueness for references, leases, receipts and consent
+- [ ] 07.39-05-PLAN.md — W4 · Post an independent same-conversation quote reference
+- [ ] 07.39-06-PLAN.md — W5 · Refresh every visible quote from current reader permissions
+- [ ] 07.39-07-PLAN.md — W6 · Compose and navigate quoted replies without disturbing the queue
+- [ ] 07.39-08-PLAN.md — W7 · Prove quote, copy and pin behavior with real conversations
+- [ ] 07.39-09-PLAN.md — W4 · Claim and settle one trusted receipt per generating attempt
+- [ ] 07.39-10-PLAN.md — W5 · Warn on the first 80 and 95 percent budget crossings
+- [ ] 07.39-11-PLAN.md — W6 · Account for AI chat calls, tool steps and genuine upstream retries
+- [ ] 07.39-12-PLAN.md — W7 · Retain title, digest and summary usage under attempt accounting
+- [ ] 07.39-13-PLAN.md — W5 · Carry individual OpenClaw call receipts across the trusted channel
+- [ ] 07.39-14-PLAN.md — W6 · Reconcile bot, task and nested generation receipts once
+- [ ] 07.39-15-PLAN.md — W6 · Bind Work Zone proxy calls to the actual payer
+- [ ] 07.39-16-PLAN.md — W5 · Normalize pinned runtime call evidence and expose its precision
+- [ ] 07.39-17-PLAN.md — W7 · Count direct device executions and ignore duplicate proxy observers
+- [ ] 07.39-18-PLAN.md — W8 · Serve a personal period and model report without changing legacy totals
+- [ ] 07.39-19-PLAN.md — W9 · Open Your usage from the Agent section
+- [ ] 07.39-20-PLAN.md — W9 · Restrict private inference to explicitly reviewed endpoints
+- [ ] 07.39-21-PLAN.md — W10 · Give the owner a server-enforced 30-minute private lease
+- [ ] 07.39-22-PLAN.md — W11 · Stream volatile text inside the existing authorized model caller
+- [ ] 07.39-23-PLAN.md — W12 · Stop every replica and suppress late private output
+- [ ] 07.39-24-PLAN.md — W13 · Open an isolated in-memory chat with a visible countdown
+- [ ] 07.39-25-PLAN.md — W14 · Prove nonretention under sweep, failure and browser restoration
+- [ ] 07.39-26-PLAN.md — W3 · Verify the exact proposed dependency graphs before any installation
+- [ ] 07.39-27-PLAN.md — W10 · Project every visible conversation page into a stable export snapshot
+- [ ] 07.39-28-PLAN.md — W11 · Render authorized snapshots as bounded, offline PDF documents
+- [ ] 07.39-29-PLAN.md — W13 · Download or save the same reviewed export through Files
+- [ ] 07.39-30-PLAN.md — W14 · Offer conversation exports with explicit destinations and recovery
+- [ ] 07.39-31-PLAN.md — W15 · Provide selected transcript, audio and calendar fixtures without external calls
+- [ ] 07.39-32-PLAN.md — W16 · Select one authorized meeting account and source
+- [ ] 07.39-33-PLAN.md — W17 · Import only the chosen generated Plaud transcript
+- [ ] 07.39-34-PLAN.md — W16 · Share measured dictation with meeting audio while keeping it transitory
+- [ ] 07.39-35-PLAN.md — W18 · Process a long recording in ordered, retry-safe segments
+- [ ] 07.39-36-PLAN.md — W19 · Generate structured, source-linked minutes without side effects
+- [ ] 07.39-37-PLAN.md — W20 · Persist only owner-reviewed minutes and edit them safely
+- [ ] 07.39-38-PLAN.md — W21 · Publish exactly the approved minutes to one project channel
+- [ ] 07.39-39-PLAN.md — W21 · Select Plaud or local audio from Meetings on web
+- [ ] 07.39-40-PLAN.md — W22 · Review minutes, edit tasks and confirm a separate publication
+- [ ] 07.39-41-PLAN.md — W22 · Identify recurring meetings and bind explicit scheduling consent
+- [ ] 07.39-42-PLAN.md — W23 · Reconcile event revisions without losing cancellations
+- [ ] 07.39-43-PLAN.md — W24 · Prepare a private brief only from current readable sources
+- [ ] 07.39-44-PLAN.md — W25 · Run meeting preparation and reminders from the existing automation tick
+- [ ] 07.39-45-PLAN.md — W26 · Deliver owner notices at the correct instant with existing preferences
+- [ ] 07.39-46-PLAN.md — W27 · Expose event selection, private preparation and reminder controls
+- [ ] 07.39-47-PLAN.md — W27 · Reconcile seven inference receipts and one separate transcription
+- [ ] 07.39-48-PLAN.md — W22 · Keep the Agent list, chat and right dock usable across breakpoints
+- [ ] 07.39-49-PLAN.md — W23 · Make chat discovery, onboarding and active work touch accessible
+- [ ] 07.39-50-PLAN.md — W28 · Finish responsive decisions, notices, scheduled work and files
+- [ ] 07.39-51-PLAN.md — W29 · Prove the full responsive Agent section before starting native work
+- [ ] 07.39-52-PLAN.md — W30 · Build the reviewed Expo workspace after the responsive web gate
+- [ ] 07.39-53-PLAN.md — W31 · Verify real iOS and Android builds on owned simulators
+- [ ] 07.39-54-PLAN.md — W32 · Authenticate phone users through the existing first-party identity service
+- [ ] 07.39-55-PLAN.md — W33 · Hide protected content until the active session is revalidated
+- [ ] 07.39-56-PLAN.md — W34 · Read pending approvals and notices from their owning services
+- [ ] 07.39-57-PLAN.md — W35 · Review an exact decision, confirm it once and refresh conflicts
+- [ ] 07.39-58-PLAN.md — W34 · Bind optional push consent to a single authenticated installation
+- [ ] 07.39-59-PLAN.md — W35 · Explain and request notification permission only on demand
+- [ ] 07.39-60-PLAN.md — W35 · Queue eligible native alerts without duplicating existing web push
+- [ ] 07.39-61-PLAN.md — W35 · Keep native notification transport optional and self-hosted
+- [ ] 07.39-62-PLAN.md — W36 · Prove delivery, foreground fallback and safe actions on two installations
+- [ ] 07.39-63-PLAN.md — W37 · Review native approvals and notices on iOS and Android
+- [ ] 07.39-64-PLAN.md — W30 · Rehearse operator setup and privacy verification on isolated services
+- [ ] 07.39-65-PLAN.md — W38 · Reproduce all eight outcomes on the integrated local branch
 
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
 

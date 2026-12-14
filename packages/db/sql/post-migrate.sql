@@ -3085,3 +3085,308 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f
 $fn$;
 REVOKE ALL ON FUNCTION app.skill_share_actor(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.skill_share_actor(uuid) TO ocw_app;
+
+-- Unified search (07.28). Tenant isolation above covers every table. Personal memory and saved files keep
+-- their owner's RLS even after extraction or embedding, including in admin and user-less transactions.
+REVOKE TRUNCATE ON app.web_page_cache, app.web_sources, app.web_provider_stats, app.web_research_settings,
+  app.web_eval_runs, app.search_documents, app.search_chunks, app.research_runs, app.research_subquestions,
+  app.research_notes FROM ocw_app;
+
+DROP POLICY IF EXISTS search_documents_owner_only ON app.search_documents;
+CREATE POLICY search_documents_owner_only ON app.search_documents AS RESTRICTIVE FOR ALL
+  USING (owner_user_id IS NULL OR owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (owner_user_id IS NULL OR owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+DROP POLICY IF EXISTS search_chunks_owner_only ON app.search_chunks;
+CREATE POLICY search_chunks_owner_only ON app.search_chunks AS RESTRICTIVE FOR ALL
+  USING (owner_user_id IS NULL OR owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (owner_user_id IS NULL OR owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+
+-- A job can finish after a source changes. Lock and recheck the live parent under the writer's RLS.
+-- A ready upload is eligible only once sent on a live chat message in the same conversation.
+CREATE OR REPLACE FUNCTION app.search_document_source() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = app, pg_temp AS $fn$
+BEGIN
+  IF NEW.saved_file_id IS NOT NULL THEN
+    PERFORM 1 FROM app.saved_files f
+     WHERE f.organization_id = NEW.organization_id AND f.id = NEW.saved_file_id
+       AND f.owner_user_id = NEW.owner_user_id AND f.version = NEW.source_version FOR SHARE;
+  ELSIF NEW.attachment_id IS NOT NULL THEN
+    PERFORM 1 FROM app.attachments a
+      JOIN app.messages m ON m.organization_id = a.organization_id AND m.id = a.message_id
+                         AND m.conversation_id = a.conversation_id
+      JOIN app.conversations c ON c.organization_id = m.organization_id AND c.id = m.conversation_id
+     WHERE a.organization_id = NEW.organization_id AND a.id = NEW.attachment_id
+       AND a.conversation_id = NEW.conversation_id AND NEW.source_version = 1 AND a.work_prompt_id IS NULL
+       AND a.status = 'ready' AND a.deleted_at IS NULL AND a.purged_at IS NULL
+       AND m.deleted_at IS NULL AND m.status IN ('sent', 'completed') AND c.kind <> 'work_session'
+     FOR SHARE OF a, m, c;
+  ELSE
+    PERFORM 1 FROM app.board_cards b
+      JOIN app.messages m ON m.organization_id = b.organization_id AND m.id = b.message_id
+                         AND m.conversation_id = b.conversation_id
+      JOIN app.conversations c ON c.organization_id = m.organization_id AND c.id = m.conversation_id
+     WHERE b.organization_id = NEW.organization_id AND b.message_id = NEW.card_message_id
+       AND b.conversation_id = NEW.conversation_id AND b.version = NEW.source_version
+       AND m.deleted_at IS NULL AND m.status IN ('sent', 'completed') AND c.kind <> 'work_session'
+     FOR SHARE OF b, m, c;
+  END IF;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'search document source unavailable' USING ERRCODE = 'foreign_key_violation';
+  END IF;
+  RETURN NULL;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.search_document_source() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER search_document_source AFTER INSERT OR UPDATE ON app.search_documents
+  FOR EACH ROW EXECUTE FUNCTION app.search_document_source();
+
+-- Composite FKs bind the tenant and the non-null source keys. A nullable owner or conversation in an FK
+-- would bypass the check when NULL. Compare these to the actual parent under the writer's own RLS, and
+-- lock against concurrent changes of that parent until this insert commits.
+CREATE OR REPLACE FUNCTION app.search_chunk_scope() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = app, pg_temp AS $fn$
+DECLARE
+  owner uuid;
+  conversation uuid;
+BEGIN
+  IF NEW.document_id IS NOT NULL THEN
+    SELECT d.owner_user_id, d.conversation_id INTO owner, conversation FROM app.search_documents d
+     WHERE d.organization_id = NEW.organization_id AND d.id = NEW.document_id
+       AND d.source_version = NEW.source_version FOR SHARE;
+  ELSIF NEW.memory_file_id IS NOT NULL THEN
+    SELECT f.personal_owner_user_id INTO owner FROM app.memory_files f
+      JOIN app.memory_scopes s ON s.organization_id = f.organization_id AND s.id = f.scope_id
+                              AND s.personal_owner_user_id IS NOT DISTINCT FROM f.personal_owner_user_id
+     WHERE f.organization_id = NEW.organization_id AND f.id = NEW.memory_file_id
+       AND f.scope_id = NEW.memory_scope_id AND f.deleted_at IS NULL AND f.version = NEW.source_version
+     FOR SHARE OF f, s;
+  ELSE
+    SELECT m.conversation_id INTO conversation FROM app.messages m
+      JOIN app.conversations c ON c.organization_id = m.organization_id AND c.id = m.conversation_id
+     WHERE m.organization_id = NEW.organization_id AND m.id = NEW.message_id AND c.kind <> 'work_session'
+       AND m.deleted_at IS NULL AND m.body <> '' AND m.status IN ('sent', 'completed')
+     FOR SHARE OF m, c;
+    -- A concurrent edit can commit while FOR SHARE waits. Its revision is a different row, so
+    -- read it in a fresh statement after locking the message, outside the locking query's snapshot.
+    IF FOUND THEN
+      PERFORM 1 WHERE NEW.source_version = 1 + coalesce((
+        SELECT max(v.version) FROM app.message_versions v
+         WHERE v.organization_id = NEW.organization_id AND v.message_id = NEW.message_id
+      ), 0);
+    END IF;
+  END IF;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'search chunk source unavailable' USING ERRCODE = 'foreign_key_violation';
+  END IF;
+  IF NEW.owner_user_id IS DISTINCT FROM owner OR NEW.conversation_id IS DISTINCT FROM conversation THEN
+    RAISE EXCEPTION 'search chunk scope mismatch' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NULL;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.search_chunk_scope() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER search_chunk_scope AFTER INSERT OR UPDATE ON app.search_chunks
+  FOR EACH ROW EXECUTE FUNCTION app.search_chunk_scope();
+
+-- Forget indexed text in the editing transaction, even on system edits without a user. Hard deletes
+-- cascade via the FKs. Tombstoning a message also hides its card and sent files.
+CREATE OR REPLACE FUNCTION app.search_forget_source() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_temp AS $fn$
+BEGIN
+  IF TG_TABLE_NAME = 'messages' THEN
+    DELETE FROM app.search_chunks WHERE organization_id = OLD.organization_id AND message_id = OLD.id;
+    IF NEW.deleted_at IS NOT NULL OR NEW.status NOT IN ('sent', 'completed') THEN
+      DELETE FROM app.search_documents WHERE organization_id = OLD.organization_id AND card_message_id = OLD.id;
+      DELETE FROM app.search_documents d USING app.attachments a
+       WHERE d.organization_id = OLD.organization_id AND d.attachment_id = a.id
+         AND a.organization_id = OLD.organization_id AND a.message_id = OLD.id;
+    END IF;
+  ELSIF TG_TABLE_NAME = 'memory_files' THEN
+    DELETE FROM app.search_chunks WHERE organization_id = OLD.organization_id AND memory_file_id = OLD.id;
+  ELSIF TG_TABLE_NAME = 'attachments' THEN
+    DELETE FROM app.search_documents WHERE organization_id = OLD.organization_id AND attachment_id = OLD.id;
+  ELSIF TG_TABLE_NAME = 'board_cards' THEN
+    DELETE FROM app.search_documents WHERE organization_id = OLD.organization_id AND card_message_id = OLD.message_id;
+  ELSIF TG_TABLE_NAME = 'saved_files' THEN
+    DELETE FROM app.search_documents WHERE organization_id = OLD.organization_id AND saved_file_id = OLD.id;
+  ELSIF TG_TABLE_NAME = 'search_documents' THEN
+    DELETE FROM app.search_chunks WHERE organization_id = OLD.organization_id AND document_id = OLD.id;
+  END IF;
+  RETURN NULL;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.search_forget_source() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER search_forget_source AFTER UPDATE OF body, deleted_at, status ON app.messages
+  FOR EACH ROW WHEN (OLD.body IS DISTINCT FROM NEW.body OR OLD.deleted_at IS DISTINCT FROM NEW.deleted_at
+                     OR OLD.status IS DISTINCT FROM NEW.status)
+  EXECUTE FUNCTION app.search_forget_source();
+CREATE OR REPLACE TRIGGER search_forget_source AFTER UPDATE OF content, deleted_at, path, version ON app.memory_files
+  FOR EACH ROW WHEN ((OLD.content, OLD.deleted_at, OLD.path, OLD.version)
+                     IS DISTINCT FROM (NEW.content, NEW.deleted_at, NEW.path, NEW.version))
+  EXECUTE FUNCTION app.search_forget_source();
+CREATE OR REPLACE TRIGGER search_forget_source
+  AFTER UPDATE OF status, message_id, deleted_at, purged_at, filename ON app.attachments
+  FOR EACH ROW WHEN ((OLD.status, OLD.message_id, OLD.deleted_at, OLD.purged_at, OLD.filename)
+                     IS DISTINCT FROM (NEW.status, NEW.message_id, NEW.deleted_at, NEW.purged_at, NEW.filename))
+  EXECUTE FUNCTION app.search_forget_source();
+CREATE OR REPLACE TRIGGER search_forget_source AFTER UPDATE OF title, description, fields, version ON app.board_cards
+  FOR EACH ROW WHEN ((OLD.title, OLD.description, OLD.fields, OLD.version)
+                     IS DISTINCT FROM (NEW.title, NEW.description, NEW.fields, NEW.version))
+  EXECUTE FUNCTION app.search_forget_source();
+CREATE OR REPLACE TRIGGER search_forget_source AFTER UPDATE OF version, name ON app.saved_files
+  FOR EACH ROW WHEN (OLD.version IS DISTINCT FROM NEW.version OR OLD.name IS DISTINCT FROM NEW.name)
+  EXECUTE FUNCTION app.search_forget_source();
+CREATE OR REPLACE TRIGGER search_forget_source
+  AFTER UPDATE OF title, body, source_version, attachment_id, saved_file_id, card_message_id, owner_user_id, conversation_id
+  ON app.search_documents FOR EACH ROW
+  WHEN ((OLD.title, OLD.body, OLD.source_version, OLD.attachment_id, OLD.saved_file_id, OLD.card_message_id,
+         OLD.owner_user_id, OLD.conversation_id)
+        IS DISTINCT FROM
+        (NEW.title, NEW.body, NEW.source_version, NEW.attachment_id, NEW.saved_file_id, NEW.card_message_id,
+         NEW.owner_user_id, NEW.conversation_id))
+  EXECUTE FUNCTION app.search_forget_source();
+
+-- The global tick has neither a tenant nor a user. It only gets a count and can delete expired pages only.
+CREATE OR REPLACE FUNCTION app.purge_web_cache(p_limit int) RETURNS int
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = app, pg_temp AS $fn$
+  WITH due AS (
+    SELECT c.organization_id, c.url_hash FROM app.web_page_cache c
+     WHERE nullif(current_setting('app.organization_id', true), '') IS NULL
+       AND nullif(current_setting('app.user_id', true), '') IS NULL
+       AND c.expires_at <= now()
+     ORDER BY c.expires_at, c.organization_id, c.url_hash
+     LIMIT least(greatest(p_limit, 0), 1000) FOR UPDATE SKIP LOCKED
+  ), removed AS (
+    DELETE FROM app.web_page_cache c USING due d
+     WHERE c.organization_id = d.organization_id AND c.url_hash = d.url_hash RETURNING 1
+  )
+  SELECT count(*)::int FROM removed
+$fn$;
+REVOKE ALL ON FUNCTION app.purge_web_cache(int) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.purge_web_cache(int) TO ocw_app;
+
+-- One internal relation for the sweep, the cursor walk and the four aggregate counts. Only their DEFINERs
+-- can call it. No stored text, embeddings or owner ids leave it. Messages and memory already have words.
+-- An extracted document replaces the original key for the embedding job. An empty model means words only.
+CREATE OR REPLACE FUNCTION app.search_index_state(p_org uuid, p_model text)
+RETURNS TABLE (corpus text, kind text, id uuid, source_version int, words boolean, meaning_indexed boolean)
+LANGUAGE sql STABLE SECURITY INVOKER AS $fn$
+  WITH live_messages AS NOT MATERIALIZED (
+    SELECT m.id, m.organization_id, m.conversation_id, m.body <> '' AS has_body
+      FROM app.messages m
+      JOIN app.conversations c ON c.organization_id = m.organization_id AND c.id = m.conversation_id
+     WHERE m.organization_id = p_org AND c.kind <> 'work_session'
+       AND m.deleted_at IS NULL AND m.status IN ('sent', 'completed')
+  ), documents(corpus, kind, id, version, document_id) AS (
+    SELECT 'files', 'attachment', a.id, 1, d.id
+      FROM app.attachments a
+      JOIN live_messages m ON m.organization_id = a.organization_id AND m.id = a.message_id
+                          AND m.conversation_id = a.conversation_id
+      LEFT JOIN app.search_documents d ON d.organization_id = a.organization_id AND d.attachment_id = a.id
+                                      AND d.source_version = 1
+     WHERE a.organization_id = p_org AND a.status = 'ready' AND a.work_prompt_id IS NULL
+       AND a.deleted_at IS NULL AND a.purged_at IS NULL
+    UNION ALL
+    SELECT 'files', 'saved_file', f.id, f.version, d.id
+      FROM app.saved_files f
+      LEFT JOIN app.search_documents d ON d.organization_id = f.organization_id AND d.saved_file_id = f.id
+                                      AND d.source_version = f.version
+     WHERE f.organization_id = p_org
+    UNION ALL
+    SELECT 'cards', 'card', b.message_id, b.version, d.id
+      FROM app.board_cards b
+      JOIN live_messages m ON m.organization_id = b.organization_id AND m.id = b.message_id
+                          AND m.conversation_id = b.conversation_id
+      LEFT JOIN app.search_documents d ON d.organization_id = b.organization_id AND d.card_message_id = b.message_id
+                                      AND d.source_version = b.version
+     WHERE b.organization_id = p_org
+  ), sources(corpus, kind, id, version, words) AS (
+    SELECT d.corpus, CASE WHEN d.document_id IS NULL THEN d.kind ELSE 'document' END,
+           coalesce(d.document_id, d.id), d.version, d.document_id IS NOT NULL
+      FROM documents d
+    UNION ALL
+    SELECT 'messages', 'message', m.id,
+           1 + coalesce((SELECT max(v.version) FROM app.message_versions v
+                          WHERE v.organization_id = m.organization_id AND v.message_id = m.id), 0), true
+      FROM live_messages m WHERE m.has_body
+    UNION ALL
+    SELECT 'memory', 'memory_file', f.id, f.version, true
+      FROM app.memory_files f
+      JOIN app.memory_scopes s ON s.organization_id = f.organization_id AND s.id = f.scope_id
+                              AND s.personal_owner_user_id IS NOT DISTINCT FROM f.personal_owner_user_id
+     WHERE f.organization_id = p_org AND f.deleted_at IS NULL
+  )
+  SELECT s.corpus, s.kind, s.id, s.version, s.words,
+         s.words AND nullif(p_model, '') IS NOT NULL AND EXISTS (
+           SELECT 1 FROM app.search_chunks c
+            WHERE c.organization_id = p_org AND c.source_kind = s.kind
+              AND coalesce(c.message_id, c.document_id, c.memory_file_id) = s.id
+              AND c.model_id = p_model AND c.source_version = s.version)
+    FROM sources s
+$fn$;
+REVOKE ALL ON FUNCTION app.search_index_state(uuid, text) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION app.search_index_counts(p_org uuid, p_model text)
+RETURNS TABLE (corpus text, words int, meaning_indexed int, total int)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = app, pg_temp AS $fn$
+  SELECT c.corpus, count(*) FILTER (WHERE s.words)::int, count(*) FILTER (WHERE s.meaning_indexed)::int,
+         count(s.id)::int
+    FROM (VALUES ('messages'), ('cards'), ('files'), ('memory')) c(corpus)
+    LEFT JOIN app.search_index_state(p_org, p_model) s ON s.corpus = c.corpus
+   WHERE p_org = nullif(current_setting('app.organization_id', true), '')::uuid
+   GROUP BY c.corpus
+$fn$;
+REVOKE ALL ON FUNCTION app.search_index_counts(uuid, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.search_index_counts(uuid, text) TO ocw_app;
+
+-- Only the tenant-less sweep can enumerate organizations, and only those with work remaining.
+CREATE OR REPLACE FUNCTION app.search_pending_orgs(p_model text, p_limit int)
+RETURNS TABLE (organization_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = app, pg_temp AS $fn$
+  SELECT o.id FROM auth.organization o
+   WHERE nullif(current_setting('app.organization_id', true), '') IS NULL
+     AND nullif(current_setting('app.user_id', true), '') IS NULL
+     AND EXISTS (SELECT 1 FROM app.search_index_state(o.id, p_model) s
+                  WHERE NOT s.words OR (nullif(p_model, '') IS NOT NULL AND NOT s.meaning_indexed))
+   ORDER BY o.id LIMIT least(greatest(p_limit, 0), 1000)
+$fn$;
+REVOKE ALL ON FUNCTION app.search_pending_orgs(text, int) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.search_pending_orgs(text, int) TO ocw_app;
+
+-- The two worker lookups run in a user-less transaction for the job's tenant. A member request cannot
+-- enumerate private source ids or their owners. Jobs re-enter withTenant as that owner to read any text.
+CREATE OR REPLACE FUNCTION app.search_backfill_batch(p_org uuid, p_model text, p_after text, p_limit int)
+RETURNS TABLE (kind text, id uuid, source_version int, cursor text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = app, pg_temp AS $fn$
+  SELECT s.kind, s.id, s.source_version, (s.kind || ':' || s.id::text) COLLATE "C" AS cursor
+    FROM app.search_index_state(p_org, p_model) s
+   WHERE p_org = nullif(current_setting('app.organization_id', true), '')::uuid
+     AND nullif(current_setting('app.user_id', true), '') IS NULL
+     AND (NOT s.words OR (nullif(p_model, '') IS NOT NULL AND NOT s.meaning_indexed))
+     AND (s.kind || ':' || s.id::text) COLLATE "C" > coalesce(p_after, '')
+   ORDER BY cursor LIMIT least(greatest(p_limit, 0), 1000)
+$fn$;
+REVOKE ALL ON FUNCTION app.search_backfill_batch(uuid, text, text, int) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.search_backfill_batch(uuid, text, text, int) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.search_source_owner(p_org uuid, p_kind text, p_id uuid) RETURNS uuid
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = app, pg_temp AS $fn$
+  SELECT CASE p_kind
+    WHEN 'saved_file' THEN (SELECT f.owner_user_id FROM app.saved_files f
+                             WHERE f.organization_id = p_org AND f.id = p_id)
+    WHEN 'memory_file' THEN (
+      SELECT f.personal_owner_user_id FROM app.memory_files f
+        JOIN app.memory_scopes s ON s.organization_id = f.organization_id AND s.id = f.scope_id
+                                AND s.personal_owner_user_id = f.personal_owner_user_id
+       WHERE f.organization_id = p_org AND f.id = p_id AND f.deleted_at IS NULL)
+    WHEN 'document' THEN (
+      SELECT f.owner_user_id FROM app.search_documents d
+        JOIN app.saved_files f ON f.organization_id = d.organization_id AND f.id = d.saved_file_id
+                              AND f.owner_user_id = d.owner_user_id AND f.version = d.source_version
+       WHERE d.organization_id = p_org AND d.id = p_id)
+  END
+  WHERE p_org = nullif(current_setting('app.organization_id', true), '')::uuid
+    AND nullif(current_setting('app.user_id', true), '') IS NULL
+$fn$;
+REVOKE ALL ON FUNCTION app.search_source_owner(uuid, text, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.search_source_owner(uuid, text, uuid) TO ocw_app;

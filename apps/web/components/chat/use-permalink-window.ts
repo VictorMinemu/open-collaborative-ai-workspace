@@ -103,13 +103,20 @@ export function usePermalinkWindow({
 export function useCentreOnce(scroll: Scroll, key: string | null, target: string | null) {
   const done = useRef<string | null>(null);
   useLayoutEffect(() => {
-    if (!key || !target || done.current === key) return;
+    if (!key) {
+      done.current = null;
+      return;
+    }
+    if (!target || done.current === key) return;
     const row = scroll.ref.current?.querySelector<HTMLElement>(
       `[data-testid="message"][data-message-id="${CSS.escape(target)}"]`,
     );
     if (!row) return;
     done.current = key;
     row.scrollIntoView({ block: "center" });
+    // Only the linked report receives focus, never a thread root or the neighbor of a removed message.
+    if (target === key)
+      row.querySelector<HTMLElement>("[data-research-report]")?.focus({ preventScroll: true });
     scroll.onScroll();
   });
 }

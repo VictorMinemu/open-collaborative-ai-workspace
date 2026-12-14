@@ -135,7 +135,7 @@ export interface ResolvedModel {
   /**
    * Provider-executed tools this backend may be offered (05-11): the plan's hosted `web_search` when its
    * `caps.webSearch` is "hosted"; empty on organization keys and the mock (D-04: their web search is the API's
-   * SearXNG function tool, never a provider-hosted, metered one).
+   * workspace search function, never a provider-hosted, metered one).
    */
   hostedTools: ToolSet;
 }
@@ -220,8 +220,9 @@ const STATE_REASON: Record<Exclude<ChatgptPlanState, "connected">, ModelUnavaila
 
 export function createModelGateway(core: Core, opts: { fetch?: typeof fetch } = {}): ModelGateway {
   const fetchImpl = opts.fetch ?? fetch;
-  /** Web search on org keys and the mock is the SearXNG function tool: only when the operator configured it. */
-  const functionSearch = (): ModelCaps["webSearch"] => (core.env.OCW_AI_SEARXNG_URL ? "function" : "none");
+  /** Direct providers work without a configured metasearch service. The operator can switch all web tools off. */
+  const functionSearch = (): ModelCaps["webSearch"] =>
+    core.env.OCW_WEB_RESEARCH === "off" ? "none" : "function";
   const orgCaps = (provider: ModelRef["provider"], modelId: string): ModelCaps => ({
     ...orgModelCaps(provider, modelId),
     webSearch: functionSearch(),
@@ -241,7 +242,7 @@ export function createModelGateway(core: Core, opts: { fetch?: typeof fetch } = 
   }
   const planCapsFor = (slug: string, refused: Set<string>, inputModalities?: string[]): ModelCaps => {
     const caps = planCaps(slug, inputModalities);
-    return refused.has(slug) ? { ...caps, webSearch: "none" } : caps;
+    return core.env.OCW_WEB_RESEARCH === "off" || refused.has(slug) ? { ...caps, webSearch: "none" } : caps;
   };
   /** Catalog labels seen by this process (labels only; the catalog itself is cached per credential in Redis). */
   const labels = new Map<string, string>();

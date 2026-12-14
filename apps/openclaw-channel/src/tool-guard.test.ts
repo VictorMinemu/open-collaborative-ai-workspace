@@ -11,7 +11,10 @@ import {
   HR_TOOL_FLAGS,
   HR_TOOL_NAMES,
   HR_TOOL_SENTENCES,
+  OCW_WEB_TOOL_NAMES,
+  RESEARCH_TOOL_NAMES,
   SANDBOX_LIMITS,
+  SEARCH_TOOL_NAMES,
   type TurnContext,
 } from "./agent-channel-protocol.js";
 import type { AgentChannelClient } from "./api-client.js";
@@ -76,6 +79,45 @@ function guardWith(fake: FakeClient, timeoutMs?: number) {
 }
 
 describe("tool guard: before_tool_call", () => {
+  it("the nine search and research tools are self-validated: the gate neither counts nor taints them", async () => {
+    const fake = fakeClient();
+    const guard = createToolGuard({ client: () => fake.client });
+    const tools = [...OCW_WEB_TOOL_NAMES, ...SEARCH_TOOL_NAMES, ...RESEARCH_TOOL_NAMES];
+    const toolFlags = Object.fromEntries(
+      tools.map((name) => [name, { ...WEB, approval: "always" as const }]),
+    );
+    guard.beginTurn(SESSION, {
+      eventId: "evt-1",
+      agentId: "a1",
+      turn: turn({ tools, toolFlags, maxToolCalls: 0, maxWebCalls: 0 }),
+    });
+    for (const name of tools) {
+      const event = call(name, { query: "private" });
+      expect(await guard.beforeToolCall(event, ctx()), name).toBeUndefined();
+      expect(guard.pinParams(event, ctx())).toBeUndefined();
+      await guard.afterToolCall(event, ctx());
+    }
+    expect(guard.findTurn(ctx())).toMatchObject({ calls: 0, webCalls: 0, tainted: false, toolCallsSeen: 9 });
+    expect(fake.requests).toEqual([]);
+    expect(fake.results).toEqual([]);
+  });
+
+  it("refuses unoffered names, including native web_search and web_fetch on a platform-only turn", async () => {
+    const fake = fakeClient();
+    const guard = createToolGuard({ client: () => fake.client });
+    guard.beginTurn(SESSION, {
+      eventId: "evt-1",
+      agentId: "a1",
+      turn: turn({ tools: [...OCW_WEB_TOOL_NAMES] }),
+    });
+    for (const name of ["web_search", "web_fetch", ...SEARCH_TOOL_NAMES, ...RESEARCH_TOOL_NAMES])
+      expect(await guard.beforeToolCall(call(name), ctx())).toMatchObject({ block: true });
+    expect(
+      await guard.beforeToolCall(call("ocw_web_read"), { ...ctx(), agentId: "ocw-other" }),
+    ).toMatchObject({ block: true });
+    expect(fake.requests).toEqual([]);
+  });
+
   it("blocks any call when no OCW turn is active for the session (fail closed)", async () => {
     const fake = fakeClient();
     const g = createToolGuard({ client: () => fake.client });

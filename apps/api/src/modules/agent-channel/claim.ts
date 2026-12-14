@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { MAX_TOOL_CALLS_PER_TURN, MAX_WEB_CALLS_PER_TURN, type TurnToolFlags } from "@ocw/contracts";
 import { agentChainHops, agentChains, agentToolCalls, agentTurns, conversations, type Tx } from "@ocw/db";
-import { and, eq, isNull, lt, type SQL, sql } from "drizzle-orm";
+import { and, eq, isNull, lt, lte, type SQL, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { BOT_TURN_KINDS, createConversationAccess } from "../chat";
 import type { CellPrincipal } from "./auth";
@@ -31,6 +31,11 @@ export const cellAuditBase = (cell: CellPrincipal) => ({
   sessionId: `cell:${cell.credentialId}`,
 });
 
+// 07.28. Separate read budgets. Research turns claim their own task-wide budget in the route.
+const WEB_SEARCHES_PER_TURN = 5;
+const WEB_PAGES_PER_TURN = 10;
+const SEARCH_CALLS_PER_TURN = 10;
+
 export async function claimToolCall(
   tx: Tx,
   core: Core,
@@ -41,6 +46,10 @@ export async function claimToolCall(
     flags: TurnToolFlags;
     /** A web call: also counted against the turn's web cap. */
     web: boolean;
+    /** 07.28. Count one web search, n web pages or one internal search on its own budget. */
+    webSearch?: boolean;
+    webPage?: number;
+    searchCall?: boolean;
     sourceKind: ClaimSourceKind;
     sourceId: string | null;
     target: string | null;
@@ -86,7 +95,18 @@ export async function claimToolCall(
   },
 ): Promise<ClaimedCall> {
   const { turn, flags } = p;
+  const webRead = p.webSearch === true || p.webPage !== undefined;
+  const separateBudget = !flags.sideEffecting && (webRead || p.searchCall === true);
+  const uncapped = separateBudget || (p.uncapped && !flags.sideEffecting);
+  const legacyWeb = p.web && !separateBudget;
+  const taints = flags.untrustedOutput || webRead;
   let reason = p.reason;
+  if (
+    p.webPage !== undefined &&
+    (!Number.isInteger(p.webPage) || p.webPage < 1 || p.webPage > WEB_PAGES_PER_TURN)
+  ) {
+    reason ??= "cap_reached";
+  }
   if (!reason) {
     const conditions: Array<SQL | undefined> = [
       eq(agentTurns.eventId, turn.eventId),
@@ -98,10 +118,13 @@ export async function claimToolCall(
             lt(agentTurns.attachmentReads, p.attachmentRead.maxReads),
             lt(agentTurns.attachmentChars, p.attachmentRead.maxChars),
           ]
-        : p.uncapped && !flags.sideEffecting
+        : uncapped
           ? []
           : [lt(agentTurns.toolCalls, MAX_TOOL_CALLS_PER_TURN)]),
-      p.web ? lt(agentTurns.webCalls, MAX_WEB_CALLS_PER_TURN) : undefined,
+      legacyWeb ? lt(agentTurns.webCalls, MAX_WEB_CALLS_PER_TURN) : undefined,
+      p.webSearch ? lt(agentTurns.webSearches, WEB_SEARCHES_PER_TURN) : undefined,
+      p.webPage !== undefined ? lte(agentTurns.webPages, WEB_PAGES_PER_TURN - p.webPage) : undefined,
+      p.searchCall ? lt(agentTurns.searchCalls, SEARCH_CALLS_PER_TURN) : undefined,
       flags.sideEffecting && !p.grantApprovalId && !p.outsideContent
         ? eq(agentTurns.tainted, false)
         : undefined,
@@ -114,16 +137,17 @@ export async function claimToolCall(
       .update(agentTurns)
       .set({
         toolCalls:
-          p.countCall === false || (p.uncapped && !flags.sideEffecting)
-            ? sql`${agentTurns.toolCalls}`
-            : sql`${agentTurns.toolCalls} + 1`,
-        webCalls: p.web ? sql`${agentTurns.webCalls} + 1` : sql`${agentTurns.webCalls}`,
-        tainted: flags.untrustedOutput ? true : sql`${agentTurns.tainted}`,
+          p.countCall === false || uncapped ? sql`${agentTurns.toolCalls}` : sql`${agentTurns.toolCalls} + 1`,
+        webCalls: legacyWeb ? sql`${agentTurns.webCalls} + 1` : sql`${agentTurns.webCalls}`,
+        tainted: taints ? true : sql`${agentTurns.tainted}`,
+        ...(p.webSearch ? { webSearches: sql`${agentTurns.webSearches} + 1` } : {}),
+        ...(p.webPage !== undefined ? { webPages: sql`${agentTurns.webPages} + ${p.webPage}` } : {}),
+        ...(p.searchCall ? { searchCalls: sql`${agentTurns.searchCalls} + 1` } : {}),
         ...(p.attachmentRead ? { attachmentReads: sql`${agentTurns.attachmentReads} + 1` } : {}),
       })
       .where(and(...conditions))
       .returning({ eventId: agentTurns.eventId });
-    if (updated.length > 0 && flags.untrustedOutput) await taintReturnTurns(tx, turn.eventId);
+    if (updated.length > 0 && taints) await taintReturnTurns(tx, turn.eventId);
     if (updated.length === 0) {
       // Nothing updated: say why from a fresh read (only on the denial path).
       const [after] = await tx

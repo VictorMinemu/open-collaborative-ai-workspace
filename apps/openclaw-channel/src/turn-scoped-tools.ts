@@ -18,6 +18,8 @@
  * `not_in_turn`. Nothing here widens what any turn may do.
  */
 
+import { RESEARCH_TOOL_NAMES, SEARCH_TOOL_NAMES } from "./agent-channel-protocol.js";
+
 export const BOARD_TOOL_NAME = "ocw_board_card";
 /** 07.5-10: `ocw_work_zone_projects`, `ocw_start_work_zone` (work-zone-tools.ts `WORK_ZONE_TOOL_NAMES`). */
 const WORK_ZONE_TOOLS = ["ocw_work_zone_projects", "ocw_start_work_zone"] as const;
@@ -181,6 +183,8 @@ export function withTurnScopedTools(tools: readonly string[] | undefined): strin
     ...BOOTSTRAP_TOOL_NAMES,
     ...REMINDER_TOOL_NAMES,
     ...TASK_TOOL_NAMES,
+    ...SEARCH_TOOL_NAMES,
+    ...RESEARCH_TOOL_NAMES,
     ...HR_TOOL_NAMES,
   ]) {
     if (!list.includes(name)) list.push(name);

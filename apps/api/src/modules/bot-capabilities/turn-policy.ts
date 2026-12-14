@@ -28,12 +28,18 @@ import {
   MAX_WEB_CALLS_PER_TURN,
   modelAcceptsImages,
   NOTICE_FLAGS,
+  OCW_WEB_TOOL_FLAGS,
   openClawToolCount,
   PROFILE_PROPOSE_FLAGS,
   REMINDER_CANCEL_FLAGS,
   REMINDER_CREATE_FLAGS,
   REMINDER_LIST_FLAGS,
+  RESEARCH_TOOL_FLAGS,
+  RESEARCH_TOOL_NAMES,
+  RESEARCH_TURN_TOOL_NAMES,
   SANDBOX_TOOL_NAMES,
+  SEARCH_TOOL_FLAGS,
+  SEARCH_TOOL_NAMES,
   SKILL_DRAFT_FLAGS,
   SKILL_READ_FLAGS,
   TASK_TOOL_FLAGS,
@@ -195,13 +201,15 @@ const slotsOf = (t: { tools: readonly string[]; connectorTools: ReadonlySet<stri
  * Phase 07.27-30 (D-31, D-55): the turn-scoped platform tools the policy places in their reserved slots, exactly the set
  * `TURN_PLATFORM_RESERVE` counts (sandbox, browser, Work Zone sessions, tasks, `ocw_attachment_read`,
  * `ocw_consult_agent`, `ocw_conversation_open`, the question, notice and reminder tools, `ocw_file_send` and the
- * bootstrap tools). An invoked skill's `allowed-tools` never narrows them away.
+ * bootstrap, search and research tools). An invoked skill's `allowed-tools` never narrows them away.
  */
 export const PLATFORM_RESERVE_TOOLS: ReadonlySet<string> = new Set<string>([
   ...SANDBOX_TOOL_NAMES,
   ...BROWSER_TOOL_NAMES,
   ...WORK_SESSION_TOOL_NAMES,
   ...TASK_TOOL_NAMES,
+  ...SEARCH_TOOL_NAMES,
+  ...RESEARCH_TOOL_NAMES,
   BUILTIN_TOOLS.attachmentRead,
   BUILTIN_TOOLS.consultAgent,
   BUILTIN_TOOLS.conversationOpen,
@@ -229,7 +237,6 @@ export type NarrowByAllowedTools = (
 const evictable = (t: { connectorTools: ReadonlySet<string> }) => (name: string) =>
   !isPlatformTool(name) && !t.connectorTools.has(name);
 
-const WEB_FLAGS: TurnToolFlags = { untrustedOutput: true, sideEffecting: false };
 const MEMORY_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 /** `ocw_memory_list` / `ocw_memory_read`: workspace memory (written or approved by people), changes nothing. */
 const MEMORY_READ_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: false };
@@ -414,8 +421,8 @@ function assemble(
     connectorTools.add(name);
   };
   if (effective.internet.effective) {
-    add(BUILTIN_TOOLS.webSearch, WEB_FLAGS);
-    add(BUILTIN_TOOLS.webFetch, WEB_FLAGS);
+    add(BUILTIN_TOOLS.ocwWebSearch, OCW_WEB_TOOL_FLAGS);
+    add(BUILTIN_TOOLS.ocwWebRead, OCW_WEB_TOOL_FLAGS);
   }
   // Memory (D-02, D-08; 07.2-11). Writes are DM-only (D-10): `ocw_memory_save` and `ocw_memory_write` only in the human's
   // one-person DM with the bot. List, read and propose wherever memory is effective: the Agent Channel routes decide every
@@ -651,8 +658,8 @@ async function computeTurn(
   const sources = new Map(catalog.map((s) => [`${s.sourceKind}:${s.sourceId}`, s]));
   // Web is off for this asker only (their own permission), not for the bot: say so in a shared chat.
   if (audience && effective.internet.enabled && effective.internet.reason === "denied_for_you") {
-    withhold(BUILTIN_TOOLS.webSearch, "denied_for_you");
-    withhold(BUILTIN_TOOLS.webFetch, "denied_for_you");
+    withhold(BUILTIN_TOOLS.ocwWebSearch, "denied_for_you");
+    withhold(BUILTIN_TOOLS.ocwWebRead, "denied_for_you");
   }
   const others = audience ? [...new Set(audience.userIds)].filter((id) => id !== p.humanUserId) : [];
   /** `bot.tool.use` for every other reader of the chat, the agent acting on behalf of each (fail closed). */
@@ -1441,7 +1448,7 @@ export async function turnPolicy(
   const offered = computed.longTasks && !hrLocked ? (p.task ?? null) : null;
   // Code review IN-02: no start where no task may run (`maxRunning` 0).
   const task = offered?.offer === "start" && !computed.longTaskStarts ? null : offered;
-  if (task) {
+  if (task && !task.task?.research) {
     const missing = TASK_OFFER_TOOLS[task.offer].filter((name) => !computed.toolFlags[name]);
     const fits = slotsOf(computed) + missing.length <= MAX_TURN_TOOLS;
     const evictableCount = computed.tools.filter(evictable(computed)).length;
@@ -1653,6 +1660,36 @@ export async function turnPolicy(
     );
     computed.tools = narrowed.tools;
     computed.toolFlags = narrowed.toolFlags;
+  }
+
+  // 07.28: internal search is decided per hit and never grants the HR agent an extra channel.
+  // Only a research task's own control turn carries its state or controls. A viewer cannot drive it.
+  if (!hrLocked) {
+    const reserve = (name: string, flags: TurnToolFlags) => {
+      if (computed.toolFlags[name]) return;
+      if (slotsOf(computed) >= MAX_TURN_TOOLS) {
+        const index = computed.tools.findLastIndex(evictable(computed));
+        if (index < 0) return;
+        const [removed] = computed.tools.splice(index, 1);
+        if (removed) {
+          delete computed.toolFlags[removed];
+          computed.withheld.push({ tool: removed, reason: "turn_full" });
+        }
+      }
+      computed.tools.push(name);
+      computed.toolFlags[name] = flags;
+    };
+    for (const name of SEARCH_TOOL_NAMES) reserve(name, SEARCH_TOOL_FLAGS);
+    if (task?.offer === "control" && task.task?.research) {
+      for (const name of RESEARCH_TURN_TOOL_NAMES) reserve(name, RESEARCH_TOOL_FLAGS);
+    } else if (
+      task?.offer === "start" &&
+      computed.toolFlags[BUILTIN_TOOLS.taskStart] &&
+      computed.toolFlags[BUILTIN_TOOLS.ocwWebSearch] &&
+      computed.toolFlags[BUILTIN_TOOLS.ocwWebRead]
+    ) {
+      reserve(BUILTIN_TOOLS.researchStart, RESEARCH_TOOL_FLAGS);
+    }
   }
 
   // 07.26 (D-22): the listing rides only with the tool that reads it.

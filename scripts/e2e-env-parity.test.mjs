@@ -8,7 +8,10 @@
 // copy proves the tripwire fires. The `--sandbox` mode's case (07.8-24) compares the `sandbox-proof` step of
 // `.woodpecker/sandbox.yaml` with the canonical local command of the real-stack proof and the runner's `--sandbox` mode.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 
 const RUNNER = readFileSync(new URL("./e2e-isolated.sh", import.meta.url), "utf8");
@@ -89,6 +92,8 @@ function defaultMode(script) {
  */
 function runnerExports(script, { sandbox = false, consts = {} } = {}) {
   const vars = { ...constants(script), ...consts };
+  // Mirror the one arithmetic expression in the runner. The Bash test below checks the real calculation.
+  vars.TEI_PORT ??= String(Number(vars.FAKE_PORT) + 5);
   const out = {};
   for (const raw of (sandbox ? script : defaultMode(script)).split("\n")) {
     const line = raw.trim();
@@ -179,6 +184,8 @@ describe("e2e env parity: scripts/e2e-isolated.sh (default mode) ↔ .woodpecker
     const r = runnerExports(RUNNER);
     assert.equal(r.OCW_MODEL_PROVIDER, "mock");
     assert.equal(r.OCW_E2E_FAKE_URL, "http://127.0.0.1:4291");
+    assert.equal(r.OCW_EMBEDDINGS_URL, "http://127.0.0.1:4296");
+    assert.equal(r.OCW_RERANKER_URL, `${r.OCW_EMBEDDINGS_URL}/reranker`);
     assert.equal(r.OCW_SIGNIN_RATE_LIMIT_PER_MINUTE, "600");
     assert.equal(r.OCW_CLAWHUB_URL, "http://127.0.0.1:4291");
     assert.equal(r.OCW_SANDBOX_URL, "http://127.0.0.1:4291/__sandboxd");
@@ -428,5 +435,120 @@ describe("e2e env parity: scripts/e2e-isolated.sh --sandbox ↔ the sandbox-proo
       sandboxParityProblems(RUNNER, otherCmd, PROOF).join("\n"),
       /does not run the canonical command/u,
     );
+  });
+});
+
+describe("07.28 web fixtures and TEI", () => {
+  it("keeps all fixture origins, loopback mappings and the dedicated TEI port in both CI harnesses", () => {
+    const ids = [
+      "wikipedia",
+      "openalex",
+      "arxiv",
+      "crossref",
+      "pubmed",
+      "github",
+      "stackexchange",
+      "hackernews",
+      "npm",
+      "boe",
+      "nominatim",
+      "searxng",
+      "duckduckgo",
+      "github_raw",
+      "x_oembed",
+      "wayback",
+    ];
+    const github = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+    const local = runnerExports(RUNNER);
+    assert.equal(
+      local.OCW_WEB_TEST_ORIGINS,
+      ids.map((id) => `${id}=${local.OCW_E2E_FAKE_URL}/src/${id}`).join(","),
+    );
+    for (const key of [
+      "OCW_WEB_TEST_ORIGINS",
+      "OCW_WEB_TEST_HTTP_HOSTS",
+      "OCW_WEB_RESEARCH",
+      "OCW_WEB_DIRECT_SOURCES",
+      "OCW_EMBEDDINGS_URL",
+      "OCW_RERANKER_URL",
+      "OCW_EMBEDDINGS_MODEL",
+      "OCW_RERANKER_MODEL",
+      "OCW_AI_SEARXNG_URL",
+    ]) {
+      const entry = github.split("\n").find((line) => line.trim().startsWith(`${key}: `));
+      assert.equal(unquote(entry?.trim().slice(key.length + 2) ?? ""), local[key], key);
+    }
+    for (const text of [RUNNER, github, CI]) {
+      assert.ok(text.includes("127.0.0.1=127.0.0.1"));
+      assert.ok(text.includes("infra/ci/tcp-forward.mjs"));
+    }
+    assert.ok(RUNNER.includes("127.0.0.1:$TEI_PORT=127.0.0.1:$FAKE_PORT"));
+    assert.ok(github.includes("127.0.0.1:4296=127.0.0.1:4291"));
+    for (const entry of matrixEntries(CI)) {
+      const ci = forEntry(CI, entry);
+      const { OCW_EMBEDDINGS_URL, OCW_E2E_FAKE_URL } = ciEnv(ci);
+      assert.ok(ci.includes(`${new URL(OCW_EMBEDDINGS_URL).host}=${new URL(OCW_E2E_FAKE_URL).host}`));
+    }
+  });
+
+  it("checks the selected project for vector before stopping storage, resetting or migrating", () => {
+    assert.doesNotMatch(RUNNER, /--env-file-if-exists=\.\.\/\.\.\/\.env|\. \.\/\.env;/u);
+    const check = RUNNER.indexOf("select 1 from pg_available_extensions where name = 'vector'");
+    assert.ok(
+      check > 0 &&
+        check < RUNNER.indexOf("DROP DATABASE IF EXISTS") &&
+        check < RUNNER.indexOf("src/migrate-cli.ts"),
+    );
+    assert.match(RUNNER, /up -d --wait --no-recreate postgres redis/u);
+    // Run only the variable setup and preflight with a shell stub. No locks, cleanup traps or lifecycle commands.
+    const section = (from, to) => {
+      const start = RUNNER.indexOf(from);
+      const end = RUNNER.indexOf(to, start);
+      assert.ok(start >= 0 && end > start);
+      return RUNNER.slice(start, end);
+    };
+    const preflight = [
+      section("E2E_DB=ocw_e2e", "# ---------------------------------------------------------------- lock"),
+      section("project_compose()", "storage_started=0"),
+      `docker() {
+        [[ "$1" = compose && "$2" = --env-file && "$3" = "$PWD/env file" ]] || exit 10
+        [[ "$COMPOSE_PROJECT_NAME" = selected && "$STORAGE_PROJECT" = selected-e2e-storage ]] || exit 11
+        [[ "$DATABASE_URL" = postgres://localhost:5202/ocw_e2e && "$REDIS_URL" = redis://localhost:5203/9 ]] || exit 12
+        case "$4" in
+          ps) echo running ;;
+          exec) echo "$OCW_EMBEDDINGS_URL $OCW_RERANKER_URL" >&2 ;;
+          *) exit 13 ;;
+        esac
+      }`,
+      section("caller_keep=()", "# A Garage left running"),
+    ].join("\n");
+    const cwd = mkdtempSync(join(tmpdir(), "ocw-preflight-"));
+    try {
+      writeFileSync(join(cwd, ".env"), "exit 99\n");
+      writeFileSync(
+        join(cwd, "env file"),
+        "COMPOSE_PROJECT_NAME=selected\nDATABASE_URL=postgres://localhost:5202/demo\nAUTH_DATABASE_URL=$DATABASE_URL\nMIGRATE_SUPERUSER_URL=$DATABASE_URL\nMIGRATOR_DATABASE_URL=$DATABASE_URL\nREDIS_URL=redis://localhost:5203/0\n",
+      );
+      for (const [override, port] of [
+        ["", "5296"],
+        ["5996", "5996"],
+      ]) {
+        const result = spawnSync("bash", ["-euc", preflight], {
+          cwd,
+          env: {
+            PATH: process.env.PATH,
+            OCW_E2E_ENV_FILE: "env file",
+            OCW_E2E_FAKE_PORT: "5291",
+            OCW_E2E_TEI_PORT: override,
+          },
+          encoding: "utf8",
+        });
+        assert.equal(result.status, 1, result.stderr);
+        assert.match(result.stdout, /recreate postgres: docker compose up -d postgres/u);
+        assert.equal(result.stderr.trim(), `http://127.0.0.1:${port} http://127.0.0.1:${port}/reranker`);
+      }
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
   });
 });

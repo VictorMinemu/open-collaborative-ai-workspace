@@ -1,6 +1,7 @@
 import type { IncomingHttpHeaders, Server } from "node:http";
 
-/** Types for the TypeScript tests that run the fake model in-process (implementation: server.mjs). */
+/** The model also serves the offline pages, /src/*, /info, /embed and /rerank on the same listener.
+ * Web research tests needing only those paths can use startFakeWeb from fake-web.mjs. */
 
 export interface FakeModelRequest {
   /**

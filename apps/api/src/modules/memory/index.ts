@@ -80,6 +80,7 @@ export {
   type ProposalPrescan,
 } from "./proposals";
 export type { LoadedScope, ScopeKey, ScopeRow, ToolScope } from "./scopes";
+export { searchMemory } from "./search";
 
 export interface MemoryService {
   /** Phase 07.26 (D-06, D-07, D-56): the person's profile with their personal agent (`registerProfile`). */

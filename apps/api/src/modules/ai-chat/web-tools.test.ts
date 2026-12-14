@@ -1,122 +1,63 @@
-import { AI_MAX_SEARCHES_PER_TURN } from "@ocw/contracts";
+import {
+  AI_MAX_SEARCHES_PER_TURN,
+  AI_MAX_WEB_READS_PER_TURN,
+  type AiReadSource,
+  WEB_RESEARCH_REFUSAL_SENTENCES,
+} from "@ocw/contracts";
 import type { Tool } from "ai";
-import { describe, expect, it, vi } from "vitest";
-import { searxngWebSearchTool, UNTRUSTED_PREFIX } from "./web-tools";
+import { expect, it, vi } from "vitest";
+import { webCollector } from "./run-loop";
+import { buildWebReadTool, buildWebSearchTool, sourceDomain, UNTRUSTED_PREFIX } from "./web-tools";
 
-/**
- * The SearXNG `web_search` function tool of organization-key and mock answers (05-11, D-04, ADR-0010): the API
- * calls only the operator's SearXNG, returns at most five capped results labelled as untrusted, refuses a sixth
- * search in the same answer and never throws a fetch failure at the model.
- */
-
-const BASE = "http://searxng.test:8080";
-
-function payload(n: number, snippet = "short") {
-  return {
-    query: "q",
-    results: Array.from({ length: n }, (_, i) => ({
-      url: `https://site${i}.example/page`,
-      title: `Result ${i}`,
-      content: snippet,
-      engine: "fake",
-    })),
-  };
-}
-
-const jsonResponse = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-
-/** Runs the tool's `execute` the way the AI SDK does. */
-async function run(tool: Tool, input: unknown): Promise<string> {
+function run(tool: Tool, input: unknown) {
   const exec = tool.execute as (input: unknown, opts: unknown) => Promise<string>;
-  return exec(input, { toolCallId: "call-1", messages: [], abortSignal: new AbortController().signal });
+  return exec(input, { toolCallId: "web", messages: [], abortSignal: new AbortController().signal });
 }
-
-describe("searxngWebSearchTool", () => {
-  it("calls <base>/search?q=…&format=json and returns at most five results, snippets ≤ 300 chars, labelled untrusted", async () => {
-    const fetchFn = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
-      jsonResponse(payload(8, "x".repeat(900))),
-    );
-    const seen: string[][] = [];
-    const tool = searxngWebSearchTool({
-      baseUrl: `${BASE}/`,
-      fetchFn: fetchFn as unknown as typeof fetch,
-      onSearch: (d) => seen.push(d),
-    });
-    const out = await run(tool, { query: "ocw release" });
-    expect(fetchFn).toHaveBeenCalledTimes(1);
-    const url = new URL(String(fetchFn.mock.calls[0]?.[0]));
-    expect(`${url.origin}${url.pathname}`).toBe(`${BASE}/search`);
-    expect(url.searchParams.get("q")).toBe("ocw release");
-    expect(url.searchParams.get("format")).toBe("json");
-    expect(out.startsWith(UNTRUSTED_PREFIX)).toBe(true);
-    const parsed = JSON.parse(out.slice(out.indexOf("{"))) as {
-      results: Array<{ title: string; url: string; snippet: string }>;
-    };
-    expect(parsed.results).toHaveLength(5);
-    for (const r of parsed.results) expect(r.snippet.length).toBeLessThanOrEqual(300);
-    expect(seen).toEqual([
-      ["site0.example", "site1.example", "site2.example", "site3.example", "site4.example"],
-    ]);
+it("counts calls rather than queries and labels all search output as outside content", async () => {
+  const search = vi.fn(async () => ({ block: "search block", results: [] }));
+  const tool = buildWebSearchTool({ search, onSearch: vi.fn() });
+  const ask = () => run(tool, { queries: ["a", "b", "c"] });
+  const replies = await Promise.all(Array.from({ length: AI_MAX_SEARCHES_PER_TURN + 1 }, ask));
+  expect(search).toHaveBeenCalledTimes(5);
+  expect(replies[0]).toContain(UNTRUSTED_PREFIX);
+  expect(replies[5]).toBe(WEB_RESEARCH_REFUSAL_SENTENCES.web_search_limit);
+});
+it("limits page targets even with overlapping calls and reports the outcome of each page", async () => {
+  const onRead = vi.fn();
+  const read = vi.fn(async () => ({
+    block: "page",
+    sources: [{ domain: "example.org", href: "https://example.org/", outcome: "read" as const }],
+  }));
+  const tool = buildWebReadTool({ read, onRead });
+  const replies = await Promise.all(
+    Array.from({ length: AI_MAX_WEB_READS_PER_TURN + 1 }, () => run(tool, { targets: ["S1"] })),
+  );
+  expect(replies[0]).toContain(UNTRUSTED_PREFIX);
+  expect(replies[10]).toBe(WEB_RESEARCH_REFUSAL_SENTENCES.web_read_limit);
+  expect(read).toHaveBeenCalledTimes(10);
+  expect(onRead).toHaveBeenCalledTimes(10);
+});
+it("holds the read budget before fetching, including a three-page call and failures", async () => {
+  const read = vi.fn(async () => {
+    throw new Error("sensitive upstream data");
   });
-
-  it(`answers call ${AI_MAX_SEARCHES_PER_TURN + 1} of one answer with the limit message, without fetching`, async () => {
-    const fetchFn = vi.fn(async () => jsonResponse(payload(1)));
-    const tool = searxngWebSearchTool({
-      baseUrl: BASE,
-      fetchFn: fetchFn as unknown as typeof fetch,
-      onSearch: () => {},
-    });
-    for (let i = 0; i < AI_MAX_SEARCHES_PER_TURN; i++) await run(tool, { query: `q${i}` });
-    const sixth = await run(tool, { query: "one more" });
-    expect(fetchFn).toHaveBeenCalledTimes(AI_MAX_SEARCHES_PER_TURN);
-    expect(sixth).toMatch(/search limit reached/iu);
-  });
-
-  it("turns a non-200, a timeout or a network error into a plain 'Search failed' result", async () => {
-    for (const fetchFn of [
-      vi.fn(async () => jsonResponse({ error: "boom" }, 502)),
-      vi.fn(async () => {
-        throw new DOMException("timed out", "TimeoutError");
-      }),
-      vi.fn(async () => {
-        throw new TypeError("fetch failed");
-      }),
-    ]) {
-      const tool = searxngWebSearchTool({
-        baseUrl: BASE,
-        fetchFn: fetchFn as unknown as typeof fetch,
-        onSearch: () => {},
-      });
-      expect(await run(tool, { query: "x" })).toMatch(/^Search failed/u);
-    }
-  });
-
-  it("passes an 8 s timeout signal to the fetch", async () => {
-    const fetchFn = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
-      jsonResponse(payload(1)),
-    );
-    const tool = searxngWebSearchTool({
-      baseUrl: BASE,
-      fetchFn: fetchFn as unknown as typeof fetch,
-      onSearch: () => {},
-    });
-    await run(tool, { query: "x" });
-    expect(fetchFn.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
-  });
-
-  it("rejects a query over 200 characters (and an empty one) in its input schema", async () => {
-    const tool = searxngWebSearchTool({
-      baseUrl: BASE,
-      fetchFn: vi.fn() as unknown as typeof fetch,
-      onSearch: () => {},
-    });
-    const schema = tool.inputSchema as {
-      "~standard"?: unknown;
-      safeParse?: (v: unknown) => { success: boolean };
-    };
-    expect(schema.safeParse?.({ query: "a".repeat(200) }).success).toBe(true);
-    expect(schema.safeParse?.({ query: "a".repeat(201) }).success).toBe(false);
-    expect(schema.safeParse?.({ query: "" }).success).toBe(false);
-  });
+  const tool = buildWebReadTool({ read, onRead: vi.fn() });
+  for (let n = 0; n < 3; n++)
+    expect(await run(tool, { targets: ["S1", "S2", "S3"] })).not.toContain("sensitive");
+  expect(await run(tool, { targets: ["S1", "S2"] })).toBe(WEB_RESEARCH_REFUSAL_SENTENCES.web_read_limit);
+  expect(read).toHaveBeenCalledTimes(3);
+});
+it("bounds domains and read outcomes, keeping only the latest result of each full URL", () => {
+  const collector = webCollector();
+  const entries: AiReadSource[] = Array.from({ length: 21 }, (_, i) => ({
+    href: `https://example.org/${i}`,
+    domain: "example.org",
+    outcome: "read",
+  }));
+  collector.addReads(entries);
+  collector.addReads([{ ...entries[0]!, outcome: "failed" }]);
+  expect(collector.get().readSources).toHaveLength(20);
+  expect(collector.get().readSources[0]?.outcome).toBe("failed");
+  expect(sourceDomain("file:///private")).toBeNull();
+  expect(sourceDomain("https://www.Example.com/path?q=1")).toBe("example.com");
 });

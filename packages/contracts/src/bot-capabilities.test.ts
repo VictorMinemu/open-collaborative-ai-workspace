@@ -44,8 +44,10 @@ import {
   REMINDER_CREATE_FLAGS,
   REMINDER_LIST_FLAGS,
   REMINDER_TOOL_DESCRIPTIONS,
+  RESEARCH_TOOL_NAMES,
   SANDBOX_REFUSED_TOOL_NAMES,
   SANDBOX_TOOL_NAMES,
+  SEARCH_TOOL_NAMES,
   SKILL_DRAFT_FLAGS,
   SKILL_READ_FLAGS,
   TASK_TOOL_FLAGS,
@@ -408,11 +410,13 @@ describe("agent channel additions are backward compatible", () => {
         3 +
         ASK_NOTICE_REMINDER_TOOL_NAMES.length +
         1 +
-        BOOTSTRAP_TOOL_NAMES.length,
+        BOOTSTRAP_TOOL_NAMES.length +
+        SEARCH_TOOL_NAMES.length +
+        RESEARCH_TOOL_NAMES.length,
     );
-    expect(TURN_PLATFORM_RESERVE).toBe(37);
+    expect(TURN_PLATFORM_RESERVE).toBe(44);
     expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - TURN_PLATFORM_RESERVE);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(91);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(84);
   });
 
   it("cell agents default to no tools and the snapshot to DuckDuckGo", () => {
@@ -1060,9 +1064,13 @@ describe("the chat open tool (07.23 D-03, D-12)", () => {
     expect(CHAT_OPEN_TOOL_DESCRIPTION).not.toMatch(/[{}]/);
   });
 
-  it("takes no reserved slot of its own: only the five 07.24 tools, 07.25's ocw_file_send, 07.26's three tools and 07.27's ocw_skill_draft grew the reserve since", () => {
-    expect(TURN_PLATFORM_RESERVE).toBe(32 + ASK_NOTICE_REMINDER_TOOL_NAMES.length);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(96 - ASK_NOTICE_REMINDER_TOOL_NAMES.length);
+  it("takes no reserved slot of its own alongside search and research", () => {
+    expect(TURN_PLATFORM_RESERVE).toBe(
+      32 + ASK_NOTICE_REMINDER_TOOL_NAMES.length + SEARCH_TOOL_NAMES.length + RESEARCH_TOOL_NAMES.length,
+    );
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(
+      96 - ASK_NOTICE_REMINDER_TOOL_NAMES.length - SEARCH_TOOL_NAMES.length - RESEARCH_TOOL_NAMES.length,
+    );
   });
 
   it("a turn can offer it with its flags", () => {
@@ -1104,7 +1112,7 @@ describe("the question, notice and reminder tools (07.24 D-10, D-19, D-31)", () 
     expect(ASK_NOTICE_REMINDER_TOOL_NAMES).toHaveLength(5);
     // 36 since 07.26 (D-36): ocw_profile_propose, ocw_skill_read and ocw_connector_find keep their own slots; 37 since
     // 07.27 (D-11): ocw_skill_draft keeps one more.
-    expect(TURN_PLATFORM_RESERVE).toBe(37);
+    expect(TURN_PLATFORM_RESERVE).toBe(44);
     expect(TURN_PLATFORM_RESERVE + TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX);
     expect(TURN_CATALOG_TOOLS_MAX).toBeGreaterThan(0);
   });
@@ -1352,9 +1360,13 @@ describe("07.19 hr: the fourteen HR agent tools (D-30, PD-19; 07.20 D-32; 07.21 
     }
   });
 
-  it("take no reserved slot of their own: only the five 07.24 tools, 07.25's ocw_file_send, 07.26's three tools and 07.27's ocw_skill_draft grew the reserve since", () => {
-    expect(TURN_PLATFORM_RESERVE).toBe(32 + ASK_NOTICE_REMINDER_TOOL_NAMES.length);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(96 - ASK_NOTICE_REMINDER_TOOL_NAMES.length);
+  it("take no reserved slot of their own alongside search and research", () => {
+    expect(TURN_PLATFORM_RESERVE).toBe(
+      32 + ASK_NOTICE_REMINDER_TOOL_NAMES.length + SEARCH_TOOL_NAMES.length + RESEARCH_TOOL_NAMES.length,
+    );
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(
+      96 - ASK_NOTICE_REMINDER_TOOL_NAMES.length - SEARCH_TOOL_NAMES.length - RESEARCH_TOOL_NAMES.length,
+    );
   });
 });
 
@@ -1381,8 +1393,8 @@ describe("ocw_file_send (07.25 D-06, D-46)", () => {
 
   it("the reserve grows by one", () => {
     // 36 since 07.26 (D-36), 37 since 07.27 (D-11).
-    expect(TURN_PLATFORM_RESERVE).toBe(37);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(91);
+    expect(TURN_PLATFORM_RESERVE).toBe(44);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(84);
     expect(TURN_PLATFORM_RESERVE + TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX);
   });
 });
@@ -1390,8 +1402,8 @@ describe("ocw_file_send (07.25 D-06, D-46)", () => {
 describe("07.26 bootstrap tools and turn blocks (D-22, D-36, D-53)", () => {
   it("the reserve counts the three 07.26 tools: TURN_CATALOG_TOOLS_MAX drops by exactly 3", () => {
     // 36 / 92 at 07.26; 07.27's ocw_skill_draft (D-11) takes one more slot.
-    expect(TURN_PLATFORM_RESERVE).toBe(37);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(91);
+    expect(TURN_PLATFORM_RESERVE).toBe(44);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(84);
     expect(BUILTIN_TOOLS.profilePropose).toBe("ocw_profile_propose");
     expect(BUILTIN_TOOLS.skillRead).toBe("ocw_skill_read");
     expect(BUILTIN_TOOLS.connectorFind).toBe("ocw_connector_find");
@@ -1554,9 +1566,9 @@ describe("07.27 skill draft and turn skill blocks (D-11, D-22, D-25)", () => {
     expect(ToolPattern.safeParse("ocw_skill_draft").success).toBe(false);
   });
 
-  it("TURN_CATALOG_TOOLS_MAX drops by exactly 1 to 91", () => {
-    expect(TURN_PLATFORM_RESERVE).toBe(37);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(91);
+  it("TURN_CATALOG_TOOLS_MAX keeps seven additional slots for search and research", () => {
+    expect(TURN_PLATFORM_RESERVE).toBe(44);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(84);
     expect(TURN_PLATFORM_RESERVE + TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX);
   });
 
@@ -1604,4 +1616,33 @@ describe("07.27 skill draft and turn skill blocks (D-11, D-22, D-25)", () => {
     expect(SKILL_DRAFT_FLAGS).toEqual({ untrustedOutput: false, sideEffecting: true });
     expect(SKILL_DRAFT_FLAGS).toEqual(PROFILE_PROPOSE_FLAGS);
   });
+});
+
+it("reserves the workspace and research tools while web tools use the internet capability", async () => {
+  const c = await import("./index");
+  const tools = [...c.OCW_WEB_TOOL_NAMES, ...c.SEARCH_TOOL_NAMES, ...c.RESEARCH_TOOL_NAMES];
+  expect(tools).toEqual([
+    "ocw_web_search",
+    "ocw_web_read",
+    "ocw_search",
+    "ocw_recall",
+    "ocw_memory_search",
+    "ocw_research_start",
+    "ocw_research_plan",
+    "ocw_research_note",
+    "ocw_research_finish",
+  ]);
+  for (const name of tools) {
+    expect(Object.values(BUILTIN_TOOLS)).toContain(name);
+    expect(isDangerousToolName(name)).toBe(false);
+  }
+  expect(c.OCW_WEB_TOOL_FLAGS).toEqual({ untrustedOutput: true, sideEffecting: false });
+  expect(c.SEARCH_TOOL_FLAGS).toEqual({ untrustedOutput: false, sideEffecting: false });
+  expect(c.RESEARCH_TOOL_FLAGS).toEqual(c.SEARCH_TOOL_FLAGS);
+  expect([
+    c.SEARCH_TOOL_RESERVE,
+    c.RESEARCH_TOOL_RESERVE,
+    c.MAX_TOOL_CALLS_PER_TURN,
+    c.MAX_WEB_CALLS_PER_TURN,
+  ]).toEqual([3, 4, 8, 5]);
 });

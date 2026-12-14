@@ -116,18 +116,18 @@ test("on other models Web searches the self-hosted SearXNG; an admin can turn it
     await pick(page, MOCK_KEY);
     const menu = await openTools(page);
     const web = menu.getByTestId("ai-tool-web");
-    await expect(web).toContainText("Self-hosted search (SearXNG)");
+    await expect(web).toContainText("Workspace web search");
     await web.getByTestId("ai-tool-web-switch").click();
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("ai-tool-chip-web")).toBeVisible();
-    await sendAi(page, '[[call web_search {"query":"ocw"}]]');
+    await sendAi(page, '[[call web_search {"queries":["Clara Campoamor"],"kind":"quick_fact"}]]');
     await expect(page).toHaveURL(/\/chat\/ai\/[0-9a-f-]{36}$/);
     const answer = lastAssistant(page);
     await expect(answer).toHaveAttribute("data-status", "completed", { timeout: 15_000 });
     await expect(answer.getByTestId("ai-message-text")).toContainText(
-      "Tool web_search said: Fake result for ocw",
+      "Tool web_search said: Untrusted web search results",
     );
-    await expect(answer.getByTestId("ai-source-chip")).toHaveText("example.com");
+    await expect(answer.getByTestId("ai-source-chip")).toHaveText("127.0.0.1");
 
     // The admin turns web search off for AI chats in Settings › Models › AI chats.
     const adminUi = await openAs(browser, ADMIN, project);

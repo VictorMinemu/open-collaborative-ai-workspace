@@ -640,6 +640,132 @@ Deferred to later milestones. Tracked but not in the current roadmap.
 - [x] **SKL-07** (B8): Typing `/` in agent chats, bot DMs and AI chats (Skills on) lists the effective skills after the existing commands; `/name` runs the turn with that skill invoked (full `SKILL.md` as an `invoked_skill` block, tools narrowed by `allowed-tools`, never widened); the per-turn listing shows at most 30 skills (mandatory first) with a "more installed" line; `/compact` compacts the bot conversation's OpenClaw session through a new Agent Channel route decided like a prompt, with a "Context compacted" line
 - [x] **SKL-08**: Proof and docs: real-PostgreSQL tests (RLS and cross-tenant for every new table and query path, the audience rule with canary skills across DMs, channels, shared AI chats and shared Work Zone sessions, mandatory installs only by leads of led units, reviews one-use and hash-bound, the bundle route bound to the device and the session), the scanner and the bounded child against hostile skills and archives, local e2e with `0727-*` screenshots at 390 and 1440 px in both themes, ADR-0063, PRD §60 wording, AGENTS.md row (file stays ≤ 200 lines), STATUS
 
+### Unified Search and Web Research (SRCH) — added 2026-12-13 by the owner
+
+- [x] **SRCH-01** (D8): A `web-research` API module with one provider interface searches the web in free layers chosen by question kind (quick fact, news, code, Spanish law, research, general): keyless direct sources (Wikipedia, OpenAlex, arXiv, Crossref, PubMed, GitHub, Stack Exchange, Hacker News, npm, BOE, Nominatim), the organization's SearXNG (per-engine health, blocked told apart from empty) and DuckDuckGo; real fallback with cooldowns that always says which providers answered and which failed (never "no results" on a block); up to 3 queries per call with today's date, repeated queries not re-run; merged, deduplicated, junk-filtered results with server source ids; results cached 10 minutes in Redis; per-provider stats that adjust the order within a layer; a 50-question Spanish check an admin runs; keyed, paid and scraping layers deferred
+- [x] **SRCH-02** (D10): A page reader that fetches only through egress (manual redirects re-checked, size and time caps, Markdown preferred, identifying User-Agent, never solving captchas), with GitHub API, X oEmbed and PDF (unpdf) routes, Defuddle extraction with a Readability fallback, the bot's sandbox browser for script-rendered pages, the Wayback Machine for blocked pages and an honest "blocked"; strips invisible text, marks everything as outside content, caches page text per organization in PostgreSQL (1 day, 7 days for docs), honours robots.txt in automation and research; returns 8–12 passages (BM25, then the shared reranker when configured; ≤ 2 per domain)
+- [x] **SRCH-03** (D8, D10): Bots get `ocw_web_search` and `ocw_web_read` (untrusted output, turn tainted, hosts-only audit, per-turn caps) replacing the cell's native `web_search`/`web_fetch`; AI chats get the module's `web_search` and a new `web_read` (ChatGPT-plan chats keep hosted search and gain `web_read`) with read domains in the source chips; Settings → Web search lets an admin switch providers, see the order per kind, 7-day health and the last Spanish check; `OCW_WEB_RESEARCH=off` turns it all off
+- [x] **SRCH-04** (D9): One internal search over messages, board cards, files (names and extracted text), memory, people, channels and chats, always filtered to the searcher's readable set before ranking; text (stored tsvectors, three configurations) and meaning (pgvector) candidates fused by reciprocal rank and reranked by the same reranker as the web; ⌘K gains Files, Memory, Cards and Best matches, /search gains kind and date filters; deleted or edited sources never come back
+- [x] **SRCH-05** (D9): Meaning search infrastructure: the pgvector image for PostgreSQL 18 in compose, tests and the gate; `search_chunks` (halfvec, HNSW, RLS) written by ids-only embed jobs and an org backfill; an optional `ml` compose profile with open embeddings and reranker models (text-embeddings-inference); everything works without it; Settings → Search shows status and reindexes
+- [x] **SRCH-06** (D9, D4): Bots search as the turn's asker under the audience rule (every reader of the conversation must be able to read each result): `ocw_search` (messages, cards, files, memory), `ocw_recall` (past conversations by words or dates, this agent's by default) and `ocw_memory_search` (memory files through `decideAgentRead`; the contract 07.29 builds on); taint follows the equivalent direct read; caps and ids-only audit
+- [x] **SRCH-07** (D11): Deep research as an ADR-0042 long task: `ocw_research_start` (quick, standard, deep), a research card with plan, sub-questions, budget meters and Stop; plan → up to 3 sub-questions at once → reflect → write; findings recorded with verbatim quotes checked against the cached page; server-numbered citations (the model never writes a URL), evidence levels, Contradictions and Unresolved sections; a deterministic partial report when a budget runs out or it is stopped, never a hang; the report posted and attached as a Markdown file
+- [x] **SRCH-08**: Proof and docs: real-PostgreSQL tests (RLS and cross-tenant for every new table and query path, permission filtering before ranking with canary items, the audience rule for bot search across DMs, channels and agent chats, deleted sources never returned), the reader against hostile pages (redirects to private hosts, oversized bodies, hidden text, prompt-injection text staying labelled data), fallback and honest failure reporting, citation verification, local e2e with `0728-*` screenshots at 390 and 1440 px in both themes, ADR-0064, AGENTS.md row, PRD wording, INSTALL (pgvector, `ml` profile), STATUS
+
+### Memory that grows and learns (GROW)
+
+- [ ] **GROW-01** (D1) The main memory keeps its existing 8 KiB limit. A byte meter and warning make remaining capacity visible before saving.
+- [ ] **GROW-02** (D2) Agents can maintain topics, people by stable user id and a weekly log. Automatic indexes and references respect reader and folder permissions. Excess main memory moves to topics without data loss. Agents reuse `ocw_memory_search`.
+- [ ] **GROW-03** (D3) A nightly API job reviews the past 24 hours, records a journal and requests typed additions, corrections and retirements. It retains history, limits deletion, applies personal edits and proposes shared edits. Imported and tainted sources stay out.
+- [ ] **GROW-04** (D5) A member can review and correct the writing style learned from their own sent messages under “How to talk to you”. Agent drafts never count.
+- [ ] **GROW-05** (F4) At least three observations of one pattern can produce a skill or automation suggestion through the existing proposal and approval routes.
+- [ ] **GROW-06** (F9) Corrections, edits, explicit instructions and available feedback can lead to a skill diff after nightly review or Work Zone completion. Evaluate the old and candidate versions against saved examples. The owner or authorized shared reviewer decides.
+- [ ] **GROW-07** Provide self-hosted operator guidance, metered usage controls, tenant and audience isolation tests, content-free audit and local end-to-end evidence for these changes.
+
+### Files, activity and Work Zone (phase 07.30, wave 2 group 4)
+
+- [ ] **FAW-01** (C8): CSV/TSV and Excel (`.xlsx`, `.xlsm`; `.xls`/`.ods` through the converter) open as a table with sheet tabs, header row, filter, sort and paging; CSV parsed in the browser by a bounded contracts parser, spreadsheets only in a bounded API child (exceljs, formulas never evaluated); renditions cached per organization after the viewer's own read decision
+- [ ] **FAW-02** (C9): Audio and video play in the browser's player from viewer-issued URLs (Range for sandbox files); Word documents (`.docx`, `.doc`, `.odt`, `.rtf`) are converted to PDF by a network-none one-shot LibreOffice container from the `sbx` image through sandboxd and shown in the PDF viewer; JSON shows as a tree with Formatted and Raw modes
+- [ ] **FAW-03** (C10): A personal agent's Files has Scheduled, Connectors and Skills roots whose entries open as typed cards (automation, connector, skill) composed by their owning modules, always with "View as text" and a link to the owning page; unknown or unreadable = `file_not_found`
+- [ ] **FAW-04** (C14): Every text file root with history shows a History panel with diffs and Restore (memory revisions, skill versions, new owner-only Saved-file revisions, sandbox turn snapshots); sandboxd keeps per-turn copies of what the bot changes outside the workspace (file tools and bounded pre-images for commands), with turn lists, per-file diffs and a person's conditional Restore
+- [ ] **FAW-05** (B3): Every bot tool call (ocw_*, connectors, HTTP, web, built-ins, MCP and plugins) is a server-composed activity step from the plugin's start/end report (never arguments or results); the live status line names the tool in progress with Stop; the reply's summary lists every call with outcome and, only where the asker alone reads, a masked reasoning summary
+- [ ] **FAW-06** (G2): A connector page per server (status, accounts, what it sees, asks before / does alone with the rule's origin, the person's bots, notes for the agent); admins and leads edit company/team rules there; members add stricter-only personal "always ask me first" rules; notes delivered only in turns the asker alone reads
+- [ ] **FAW-07** (G4): Server audiences (only the proposer, chosen teams, everyone) set at proposal approval (bound in the hash) or by admins later, decided by one SQL function on every query path including bot calls; narrowing keeps but disables connections
+- [ ] **FAW-08** (G5): Up to five named accounts per person and server with one default; `account` on connector calls; an admin's "ask which account" rule refuses unchosen calls with the names so the bot asks; approvals bound to the account; per-account sealing for new secrets; backfill keeps every existing connection as the default
+- [ ] **FAW-09** (K5): "No project" starts a private session in a temporary folder on an enabled company server (no Git); Convert to project moves it under the team with optional Git and keeps the session; temporary folders expire after an admin-set period with a notice first
+- [ ] **FAW-10** (K6): A personal agent, in owner turns and never after outside content, posts a project card (name, team, place, access, Git source, first prompt) or an update card (add folder, assign team); Create runs `createWorkProject` (and the first `createWorkSession`) as the person, one-use and hash-bound, followed live on the card
+- [ ] **FAW-11**: Proof and docs: real-PostgreSQL RLS, cross-tenant, other-member and admin tests for every new table and query path; hostile spreadsheets, documents and JSON against the bounded parsers and the converter; local e2e with `0730-*` screenshots at 390 and 1440 px in both themes; regression slices; ADR-0066, AGENTS.md row, STATUS, deferred items
+
+### Approval consent (phase 07.31, wave 3 group 1)
+
+- [ ] **H1** Show a named subagent request on its parent card and in Approvals. Bind the parent, child and requester in the API.
+- [ ] **H2** Start personal agents with confirmation before sending, deleting, sharing or publishing. A member may tighten the rules for each connector tool.
+- [ ] **H3** Offer single-use, current-task, one-hour and revocable grants only within policy. Recheck the exact action, account, human, task and effective permissions before each use.
+- [ ] **H4** Notify only the current deciders on desktop and phone. Omit details on locked screens and dismiss the pending item everywhere after the first valid decision or expiry.
+- [ ] **H5** Show owner reliability by action. Account for execution, edits, negative feedback, undo, sample size and elapsed time before offering a suggestion.
+- [ ] **H8** Give administrators group statistics by action, tool, bot and Work Zone, including review time and failure, without scoring individuals.
+- [ ] **H9** Record shadow predictions and exclusions for fourteen days without activating automatic approval. Activation has separate requirements in 07.38.
+- [ ] **E4** Let a person explicitly authorize eligible named tools on a schedule. Recheck each run, revoke on edit and exclude unsafe or untrusted cases.
+- [ ] **B6** Treat reactions as bounded signals to the same audience. Let a bot react through the Agent Channel without waking a turn or writing memory.
+
+### Background work (phase 07.32, wave 3 group 2)
+
+- [ ] **BGW-01** (E5) The Control Plane runs an optional working-hours pulse under an explicit cost ceiling and surfaces only actionable notices.
+- [ ] **BGW-02** (E6) The owner interview offers independent morning, Monday and automation suggestion routines without implicit enrollment.
+- [ ] **BGW-03** (E7) Follow an authorized source over days or weeks. Use calendar, mail, webhook and card events, with visible closure criteria, review and reminder intervals, evidence and limits on independent action.
+- [ ] **BGW-04** (E8) Propose and explicitly accept a mission with three to five criteria, assumptions, steps, progress and verifiable evidence.
+- [ ] **BGW-05** (E9) Start, list, message and stop up to five named parallel subagents in a single level. Inherit authorization, share Stop and parent approvals, and return claims with sources.
+- [ ] **BGW-06** (E10) Explain failed integrations, blocked work and an authorized recovery action through Notices without exposing provider content.
+- [ ] **BGW-07** Prove idempotency, cost limits, approvals, tenant and audience isolation, recovery and cancellation locally. Provide installation and usage guidance.
+
+### Chat ergonomics (phase 07.33, wave 3 group 3)
+
+- [ ] **ERG-01** (B1): In a bot DM or an agent chat, a message sent while the bot's turn runs is queued in the API, shown as queued, can be removed, and runs one turn per message in order with fresh history; at most 10, expiring after 24 h, with a sweep that recovers stale heads.
+- [ ] **ERG-02** (B1): The person can steer a queued message into the running turn (⌘/Ctrl+Enter or Steer now, with confirmation); it joins at the next step without aborting tools, and when it cannot join it runs next, never lost or run twice; without the cell capability the action is Run next.
+- [ ] **ERG-03** (B9): Each bot chat has a model choice, Automatic (Cheapest, Balanced, Smartest) or a fixed model from the bot's policy, decided at each turn start, falling back to the default with a notice when no longer allowed, and recorded on the turn.
+- [ ] **ERG-04** (B9): Each bot chat has an effort choice ("How much to think": Low, Medium, High) for reasoning-capable models, applied from the next turn.
+- [ ] **ERG-05** (B9): Every bot turn that reports model usage records one usage row (`agent_turn`, ids and tokens only, priced or null cost), and the model control shows a ×N factor from 30-day usage or ≈×N from list prices.
+- [ ] **ERG-06** (A7): In one's own personal agent chat, up to 3 context refs (channel, thread, Work Zone session) can be attached from what is open or from "Ask my agent about this"; they are decided at post time and read only through `ocw_context_read` as the asker, bounded, tainting and audited.
+- [ ] **ERG-07** (A8): In the desktop app a global shortcut (default ⌥Space on macOS, Ctrl+Alt+Space on Windows and Linux, changeable from the tray, or off) toggles a small always-on-top quick chat window where one writes or dictates to one's agent, sees the answer and opens it in the app through checked IPC.
+- [ ] **ERG-08**: The phase is proven and documented: real-PostgreSQL tests with cross-tenant and other-member cases for every new query path, e2e `0733-*` specs with screenshots at 390 and 1440 in both themes, the real-cell steer proof (or its recorded deferral), ADR-0069, one AGENTS.md row with the file ≤ 200 lines, and STATUS.
+
+### Messaging channels (phase 07.34, wave 4 group 1)
+
+- [ ] **MSG-01** (G6) Pair a WhatsApp Web account using Baileys in its own isolated service with a one-time QR displayed only to its authorized operator. Store session keys sealed, restart safely and revoke access. Accept no other WhatsApp transport.
+- [ ] **MSG-02** (G6) Connect and disconnect a Telegram bot through the Bot API using a sealed token. Authenticate the bridge and restrict ingress and egress to the selected account in both transports.
+- [ ] **MSG-03** (G10) Route a shared inbox in order by pinned contact, contact owner, explicit keyword or menu choice, then default. Keep the selected bot on the thread until an authorized hand-off. An assigned person can see and reply under the same policy.
+- [ ] **MSG-04** (G11) Bind a public number to a single purpose-specific bot. Disclose AI use at first contact, keep working hours in the configured time zone, honor BAJA and requests for a person, and enforce per-contact, per-day and euro ceilings before spending.
+- [ ] **MSG-05** Preserve the Agent Channel API and check live permissions, conversation ownership and organization isolation at every step. Replayed or stale events must never duplicate messages, decisions, notice delivery or spend. External contacts have no workspace authority.
+- [ ] **MSG-06** Provide a usable phone and desktop interface, audit without message content, operational documentation and repeatable end-to-end tests against a simulated WhatsApp Web peer and a local Telegram fixture.
+
+### Local folders and a server Work Zone (phase 07.36, wave 4 group 3)
+
+- [ ] **FOLD-01** (I4) The device owner chooses a folder in the desktop app and can review, narrow or revoke the agents and capabilities assigned to it. The absolute filesystem mapping never leaves the device.
+- [ ] **FOLD-02** (I4) A bot uses ocw_local_folder to list, read, search and write within the approved root by relative path. Every request checks current identity, membership, device consent and scope. Detect stale content at write time and never clobber local edits.
+- [ ] **FOLD-03** (I8) Start server work on a selected Git revision or a bounded archive. Require a clean immutable baseline, allow one executor and show the folder as in use on the server until the lease ends. Recover safely from disconnect, cancellation and restart.
+- [ ] **FOLD-04** (I8) Return a reviewable patch through OCW. Only a person can apply it locally. Preserve concurrent changes and report conflicts by relative path with clear resolution, cancellation and retry actions. Retain pending changes through transient failures.
+- [ ] **FOLD-05** Constrain the surface at the actual device and server filesystem boundaries. Test confinement, unsupported links and file types, conflict detection, isolation across organizations and people, privacy of absolute paths and credentials, one-writer recovery and realistic desktop flows.
+
+### Keychain, browser sign-ins, the OCW MCP server and quorum (phase 07.35, wave 4 group 2)
+
+- [ ] **KEYS-01** (G7) Keep per-member secrets behind opaque references. Ask for use once, for this task, for an hour or until revoked under the existing 07.31 ceiling. Include revoke, history and server-side rechecks on each use.
+- [ ] **KEYS-02** (G7) Import an owner-selected password-manager export through a bounded, redacted preview. Warn a person before posting a suspected secret in chat without copying the value into notices, logs, analytics or history.
+- [ ] **KEYS-03** (G8) Provide exactly eight tools to search, read, post, ask an agent, handle tasks, use memory, work with files and identify the acting member. Register the ocw server automatically in Work Zone through supported runtime adapters. Each invocation must use established permission and audit paths.
+- [ ] **KEYS-04** (G8) Offer the same server to external clients through OAuth only after explicit enablement, with scoped user consent, audience validation, revocation and off as the installation default.
+- [ ] **KEYS-05** (G9) Add a private secure card for authorized saved sign-ins. Support personal and explicitly shared profiles, exact-domain binding, an expiration up to 90 days, sealed username, password and optional two-factor configuration, and approved in-service email verification through the member's own mailbox. Agents see results only.
+- [ ] **KEYS-06** (H10) Set a quorum of eligible reviewers, including by role and by a validated amount from the bound arguments. One rejection ends the request. The requester never counts. Revalidate membership, permissions and the action hash during the decision and consumption.
+- [ ] **KEYS-07** Prove private data containment, organization and user isolation, default-off external access, cross-runtime tool parity, denial and competing-decision behavior with synthetic accounts, documentation and isolated local tests.
+
+### Interactive artifacts and mini apps (phase 07.37, wave 5 group 1)
+
+- [ ] **MAPP-01** (J1) Preview HTML pages and widgets in an isolated frame on a separate origin with immutable, identified versions. Restrict publication to administrators in the first release. Make a previous known-good version recoverable.
+- [ ] **MAPP-02** (J2) Give each app typed document collections, quotas and realtime changes with personal, shared and edit-your-own modes. Enforce authorization on reads, writes, queries and live updates.
+- [ ] **MAPP-03** (J3) Offer ocw.db.* through a typed message bridge. The app receives neither a token nor arbitrary network access. Check the frame, app, active version, current viewer and allowed operation. Apply a web CSP that keeps existing clients working.
+- [ ] **MAPP-04** (J4) Let a bot prepare an ocw_app_draft and query or change authorized data through the Agent Channel API. Reads are untrusted. Incompatible schema migrations require an explicit preview and approval tied to the exact change.
+- [ ] **MAPP-05** (J5) Share with people, teams or the whole organization. Support a deliberately public read-only page or a submit-only form under the installation policy. Export authorized data to CSV.
+- [ ] **MAPP-06** (J6) Use a board as a live source while preserving its resolver, field visibility, record templates and write decisions. A change to board access must be reflected in the app immediately.
+- [ ] **MAPP-07** (B7) Render forms, questions, HTML pages and app links in rich replies through the existing platform card and preview foundations. Include a usable narrow-screen view, clear empty and denied states and safe keyboard navigation.
+- [ ] **MAPP-08** Demonstrate publication, revocation, sharing, quotas, isolation, version changes and realtime behavior across two actual sessions. Include self-hosted origin configuration, local examples and regression coverage.
+
+### Acting on behalf of a member and sharing (phase 07.38, wave 5 group 2)
+
+- [ ] **DELG-01** (H6) Approve a concrete delegated action, including bot creation or configuration by someone authorized. Intersect the actor's and agent's current rights with higher-level restrictions, attribute both in UI and audit, and prevent a delegated action from granting itself broader access.
+- [ ] **DELG-02** (H9) Require at least fourteen days of shadow results and explicit administrator activation. A failure returns the matching action to asking. Only a new administrator decision can relax it. Keep excluded actions and untrusted turns subject to existing controls.
+- [ ] **DELG-03** (A13) Invite a colleague to a multiplayer AI chat without taking personal memory along, or hand off a task to a team bot with a reviewed summary. Show the selected audience and exactly what they will get before confirmation.
+- [ ] **DELG-04** (C13) Share permitted files and folders with a person, team or channel as viewer or editor. Public links exist only where allowed by organization policy. Apply revocation, version conflicts and the same effective read rules in previews, downloads, tools and search.
+- [ ] **DELG-05** (D7) Let an authenticated member obtain a ZIP of their own eligible memory, files, tasks and skills with a manifest. Exclude secrets, other people's private data, internal runtime paths and future changes to visibility. Audit creation, access, expiration and cleanup without logging content.
+- [ ] **DELG-06** Exercise approval races, loss of access, privacy before and after a hand-off, tenant isolation, stale handles, incomplete exports, and revoked links with real local infrastructure and synthetic participants.
+
+### Chat, meetings, usage and mobile (phase 07.39, wave 5 group 3)
+
+- [ ] **CHMU-01** (B5) Reply quoting another message or one's own. Copy text, copy Markdown and pin from channels and direct messages. Respect deletion, edit history, message authorship and each viewer's read access.
+- [ ] **CHMU-02** (B10) An incognito chat stores no content or memory. End the session after 30 minutes and leave only content-free evidence of its existence. Clearly show the time remaining and what is and is not retained.
+- [ ] **CHMU-03** (B14) Export a readable conversation to Markdown or PDF, or save it under Files. Re-check live visibility when exporting and prevent exports from incognito mode.
+- [ ] **CHMU-04** (I1) Import a selected Plaud recording through a configured connector or upload audio through the organization's dictation engine. Return reviewable minutes, tasks and follow-ups. Let the person decide whether to publish the minutes to an authorized project channel.
+- [ ] **CHMU-05** (I2) Prepare a meeting brief from an authorized calendar event and accessible sources. Send an opt-in personal reminder ten minutes before the meeting. Handle rescheduling, cancellations and duplicate deliveries.
+- [ ] **CHMU-06** (I5) Record usage once per generation including bots and Work Zone. Provide Your usage by period and model across chats, tasks and meetings, with accurate budget warnings at 80 and 95 percent where a budget exists. Distinguish subscription, unknown cost and metered amounts.
+- [ ] **CHMU-07** (I7) Verify the whole Agent section on responsive web, then deliver the mobile approvals and notices surface and notifications with device consent. Require authentication and revalidation before displaying details or acting.
+- [ ] **CHMU-08** Provide local synthetic fixtures, privacy checks, phone and desktop evidence, usage reconciliations and operator guidance, including clear limits when a connector, service or native notification credential is unavailable.
+
 ### Operations backlog (from the 2026-10-08 research, not yet scheduled)
 
 - **OPS-BL-01**: Organization groups — several organizations per user with a switcher, and consolidated aggregate reporting computed per organization under its own tenant context (needs an identity/tenancy ADR)
@@ -1094,6 +1220,96 @@ Phase 1 (the thin part is recorded by the SLICE named in the note) and the mappe
 | SKL-06 | Phase 07.27 | Complete (local gate green; pending owner review) | New (owner, 2026-12-12) |
 | SKL-07 | Phase 07.27 | Complete (local gate green; pending owner review) | New (owner, 2026-12-12) |
 | SKL-08 | Phase 07.27 | Complete (local gate green; pending owner review) | New (owner, 2026-12-12) |
+| SRCH-01 | Phase 07.28 | Complete | New (owner, 2026-12-13) |
+| SRCH-02 | Phase 07.28 | Complete | New (owner, 2026-12-13) |
+| SRCH-03 | Phase 07.28 | Complete | New (owner, 2026-12-13) |
+| SRCH-04 | Phase 07.28 | Complete | New (owner, 2026-12-13) |
+| SRCH-05 | Phase 07.28 | Complete | New (owner, 2026-12-13) |
+| SRCH-06 | Phase 07.28 | Complete | New (owner, 2026-12-13) |
+| SRCH-07 | Phase 07.28 | Complete | New (owner, 2026-12-13) |
+| SRCH-08 | Phase 07.28 | Complete | New (owner, 2026-12-13) |
+| GROW-01 | Phase 07.29 | Pending | Wave 2 group 3 |
+| GROW-02 | Phase 07.29 | Pending | Wave 2 group 3 |
+| GROW-03 | Phase 07.29 | Pending | Wave 2 group 3 |
+| GROW-04 | Phase 07.29 | Pending | Wave 2 group 3 |
+| GROW-05 | Phase 07.29 | Pending | Wave 2 group 3 |
+| GROW-06 | Phase 07.29 | Pending | Wave 2 group 3 |
+| GROW-07 | Phase 07.29 | Pending | Wave 2 group 3 |
+| FAW-01 | Phase 07.30 | Pending | Wave 2 group 4 |
+| FAW-02 | Phase 07.30 | Pending | Wave 2 group 4 |
+| FAW-03 | Phase 07.30 | Pending | Wave 2 group 4 |
+| FAW-04 | Phase 07.30 | Pending | Wave 2 group 4 |
+| FAW-05 | Phase 07.30 | Pending | Wave 2 group 4 |
+| FAW-06 | Phase 07.30 | Pending | Wave 2 group 4 |
+| FAW-07 | Phase 07.30 | Pending | Wave 2 group 4 |
+| FAW-08 | Phase 07.30 | Pending | Wave 2 group 4 |
+| FAW-09 | Phase 07.30 | Pending | Wave 2 group 4 |
+| FAW-10 | Phase 07.30 | Pending | Wave 2 group 4 |
+| FAW-11 | Phase 07.30 | Pending | Wave 2 group 4 |
+| H1 | Phase 07.31 | Pending | Wave 3 group 1 |
+| H2 | Phase 07.31 | Pending | Wave 3 group 1 |
+| H3 | Phase 07.31 | Pending | Wave 3 group 1 |
+| H4 | Phase 07.31 | Pending | Wave 3 group 1 |
+| H5 | Phase 07.31 | Pending | Wave 3 group 1 |
+| H8 | Phase 07.31 | Pending | Wave 3 group 1 |
+| H9 | Phase 07.31 | Pending | Wave 3 group 1 · observation only |
+| E4 | Phase 07.31 | Pending | Wave 3 group 1 |
+| B6 | Phase 07.31 | Pending | Wave 3 group 1 |
+| BGW-01 | Phase 07.32 | Pending | Wave 3 group 2 |
+| BGW-02 | Phase 07.32 | Pending | Wave 3 group 2 |
+| BGW-03 | Phase 07.32 | Pending | Wave 3 group 2 |
+| BGW-04 | Phase 07.32 | Pending | Wave 3 group 2 |
+| BGW-05 | Phase 07.32 | Pending | Wave 3 group 2 |
+| BGW-06 | Phase 07.32 | Pending | Wave 3 group 2 |
+| BGW-07 | Phase 07.32 | Pending | Wave 3 group 2 |
+| ERG-01 | Phase 07.33 | Pending | Wave 3 group 3 |
+| ERG-02 | Phase 07.33 | Pending | Wave 3 group 3 |
+| ERG-03 | Phase 07.33 | Pending | Wave 3 group 3 |
+| ERG-04 | Phase 07.33 | Pending | Wave 3 group 3 |
+| ERG-05 | Phase 07.33 | Pending | Wave 3 group 3 |
+| ERG-06 | Phase 07.33 | Pending | Wave 3 group 3 |
+| ERG-07 | Phase 07.33 | Pending | Wave 3 group 3 |
+| ERG-08 | Phase 07.33 | Pending | Wave 3 group 3 |
+| MSG-01 | Phase 07.34 | Pending | Wave 4 group 1 |
+| MSG-02 | Phase 07.34 | Pending | Wave 4 group 1 |
+| MSG-03 | Phase 07.34 | Pending | Wave 4 group 1 |
+| MSG-04 | Phase 07.34 | Pending | Wave 4 group 1 |
+| MSG-05 | Phase 07.34 | Pending | Wave 4 group 1 |
+| MSG-06 | Phase 07.34 | Pending | Wave 4 group 1 |
+| FOLD-01 | Phase 07.36 | Pending | Wave 4 group 3 |
+| FOLD-02 | Phase 07.36 | Pending | Wave 4 group 3 |
+| FOLD-03 | Phase 07.36 | Pending | Wave 4 group 3 |
+| FOLD-04 | Phase 07.36 | Pending | Wave 4 group 3 |
+| FOLD-05 | Phase 07.36 | Pending | Wave 4 group 3 |
+| KEYS-01 | Phase 07.35 | Pending | Wave 4 group 2 |
+| KEYS-02 | Phase 07.35 | Pending | Wave 4 group 2 |
+| KEYS-03 | Phase 07.35 | Pending | Wave 4 group 2 |
+| KEYS-04 | Phase 07.35 | Pending | Wave 4 group 2 |
+| KEYS-05 | Phase 07.35 | Pending | Wave 4 group 2 |
+| KEYS-06 | Phase 07.35 | Pending | Wave 4 group 2 |
+| KEYS-07 | Phase 07.35 | Pending | Wave 4 group 2 |
+| MAPP-01 | Phase 07.37 | Pending | Wave 5 group 1 |
+| MAPP-02 | Phase 07.37 | Pending | Wave 5 group 1 |
+| MAPP-03 | Phase 07.37 | Pending | Wave 5 group 1 |
+| MAPP-04 | Phase 07.37 | Pending | Wave 5 group 1 |
+| MAPP-05 | Phase 07.37 | Pending | Wave 5 group 1 |
+| MAPP-06 | Phase 07.37 | Pending | Wave 5 group 1 |
+| MAPP-07 | Phase 07.37 | Pending | Wave 5 group 1 |
+| MAPP-08 | Phase 07.37 | Pending | Wave 5 group 1 |
+| DELG-01 | Phase 07.38 | Pending | Wave 5 group 2 |
+| DELG-02 | Phase 07.38 | Pending | Wave 5 group 2 |
+| DELG-03 | Phase 07.38 | Pending | Wave 5 group 2 |
+| DELG-04 | Phase 07.38 | Pending | Wave 5 group 2 |
+| DELG-05 | Phase 07.38 | Pending | Wave 5 group 2 |
+| DELG-06 | Phase 07.38 | Pending | Wave 5 group 2 |
+| CHMU-01 | Phase 07.39 | Pending | Wave 5 group 3 |
+| CHMU-02 | Phase 07.39 | Pending | Wave 5 group 3 |
+| CHMU-03 | Phase 07.39 | Pending | Wave 5 group 3 |
+| CHMU-04 | Phase 07.39 | Pending | Wave 5 group 3 |
+| CHMU-05 | Phase 07.39 | Pending | Wave 5 group 3 |
+| CHMU-06 | Phase 07.39 | Pending | Wave 5 group 3 |
+| CHMU-07 | Phase 07.39 | Pending | Wave 5 group 3 |
+| CHMU-08 | Phase 07.39 | Pending | Wave 5 group 3 |
 | ART-01 | Phase 12 | Pending | No artifact pipeline |
 | ART-02 | Phase 12 | Pending | No artifact pipeline |
 | ART-03 | Phase 12 | Pending | No artifact policy |

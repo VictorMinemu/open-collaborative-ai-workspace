@@ -90,6 +90,7 @@ import { createSecretsModule, createSecretsService } from "./modules/secrets";
 import { createSkillsModule, systemSkills } from "./modules/skills";
 import { createToolApprovalModule, type ToolApprovalService } from "./modules/tool-approval";
 import { createRecordWrites, createWatchedModule } from "./modules/watched";
+import { createWebResearchModule } from "./modules/web-research";
 import { createWorkBrowserModule, type WorkBrowserModule } from "./modules/work-browser";
 import { createWorkMemoryModule } from "./modules/work-memory";
 import {
@@ -465,6 +466,7 @@ export async function buildApp(
     storage: artifactModule.storage,
   });
   // Phase 07.4: members' own connector accounts; 07.26 (D-27): its proposals reach the Agent Channel's connector cards.
+  const webResearch = createWebResearchModule(core);
   const connectors = createConnectorsModule(core, { approvals: approvals.service });
   const modules: ApiModule[] = [
     createIdentityModule({
@@ -486,11 +488,16 @@ export async function buildApp(
     artifactModule,
     // 07.25-14: Files (D-02, D-07): Saved files and the file reference resolver
     createFilesModule(core, { memory, sandbox, storage: artifactModule.storage }),
-    createSearchModule(core, { modelLabel: (ref) => modelGateway.labelOf(ref) }), // Phase 4: full-text search (CHAT-11, D-04); AI chats of their owner (05-10)
+    webResearch,
+    createSearchModule(core, {
+      memory,
+      storage: artifactModule.storage,
+      modelLabel: (ref) => modelGateway.labelOf(ref),
+    }),
     createModelGatewayModule(core, modelGateway), // Phase 5: AI chat models and ChatGPT plan status
     createDictationModule(core, { gateway: modelGateway }), // 07.13.1.1.5: dictation settings, language, transcription
     hr.module, // Phase 07.19: HR (built above)
-    createAiChatModule(core, { gateway: modelGateway, storage: artifactModule.storage }), // Phase 5: direct AI chat (AICHAT-02/03/07/08)
+    createAiChatModule(core, { gateway: modelGateway, webResearch, storage: artifactModule.storage }), // Phase 5: direct AI chat (AICHAT-02/03/07/08)
     // B2; 07.2: a bot deletion closes its pending approvals; 07.8-11: and purges its sandbox; 07.8-28: its sessions;
     // 07.26-30 (D-45): and its fixed connector accounts with their secrets
     createAgentModule(core, {
@@ -512,6 +519,7 @@ export async function buildApp(
     createPluginsModule(core), // Phase 3.1: OpenClaw Marketplace (D-14)
     // B2; 06-10: model labels in persona history; 07.2-11: memory tools and memory files in the turn
     createAgentChannelModule(core, {
+      webResearch,
       modelLabel: (ref) => modelGateway.labelOf(ref),
       memory,
       workZone: workSession.proposals, // 07.5-08: Work Zone proposals (D-03)

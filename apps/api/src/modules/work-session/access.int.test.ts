@@ -4,7 +4,7 @@ import { sql } from "drizzle-orm";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestStack, type TestStack } from "../../testing";
-import { deviceModeCap, type GrantRow, loadDeviceAccess } from "../device";
+import { deviceModeCap, type GrantRow, loadDeviceAccess, lostDeviceAccess } from "../device";
 
 /**
  * Phase 07.9-05 (C-01, P-03, ADR-0030): the one SQL rule and its TypeScript twin agree.
@@ -239,6 +239,26 @@ describe("personal projects: the SQL audience is deviceModeCap(...) !== null (P-
     expect(
       new Set(fixtures.map((f) => JSON.stringify([f.shared, f.userGrant, f.unitGrant, f.membership]))).size,
     ).toBe(fixtures.length);
+  });
+
+  it("batches only confirmed device access losses and keeps explicit revocations distinct", async () => {
+    const users = [OWNER, ADMIN, ...fixtures.map((f) => f.user)];
+    await inTenant(async (tx) => {
+      const access = new Map<string, Awaited<ReturnType<typeof loadDeviceAccess>>>();
+      for (const id of users) access.set(id, await loadDeviceAccess(tx, id));
+      for (const row of await tx.select().from(devices)) {
+        const losses = await lostDeviceAccess(tx, row.id, [...users, ADMIN, OUTSIDER_ORG_USER]);
+        expect(losses?.name).toBe(row.name);
+        const expected = new Map<string, boolean>();
+        for (const [userId, grant] of access) {
+          if (grant.capOf(row) === null) expected.set(userId, grant.revokedOn(row));
+        }
+        expect(losses?.byUser).toEqual(expected);
+      }
+    });
+    await stack.built.core.db.withTenant({ organizationId: OTHER_ORG, userId: null }, async (tx) => {
+      expect(await lostDeviceAccess(tx, fixtures[0]!.device, users)).toBeNull();
+    });
   });
 
   it("for every member and every personal session: viewer ⇔ the member's cap on the device is not null", async () => {

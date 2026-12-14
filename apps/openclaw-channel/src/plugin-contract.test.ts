@@ -1579,7 +1579,7 @@ describe("the two 07.6 tools (AUTO-03, AUTO-04): offered per turn, mirrored from
   type Factory = (ctx: Record<string, unknown>) => {
     name: string;
     execute: (id: string, p: unknown) => Promise<{ content: Array<{ text: string }>; details: unknown }>;
-  };
+  } | null;
   const text = (r: { content: Array<{ text: string }> }) => r.content.map((c) => c.text).join("");
 
   it("the bot's entry configures both; a turn's run may use each only when the turn offers it", () => {
@@ -1702,7 +1702,7 @@ describe("the two 07.6 tools (AUTO-03, AUTO-04): offered per turn, mirrored from
       requesterName: "Víctor",
     });
     const tool = (name: string) => {
-      const found = registered.map((f) => f({ sessionKey: "s-auto" })).find((t) => t.name === name);
+      const found = registered.map((f) => f({ sessionKey: "s-auto" })).find((t) => t?.name === name);
       if (!found) throw new Error(`${name} was not registered`);
       return found;
     };
@@ -1953,7 +1953,7 @@ describe("consult (07.7 A2A-01, D-01, D-04, D-08): ocw_consult_agent, the protoc
   type ToolFactory = (ctx: Record<string, unknown>) => {
     name: string;
     execute: (id: string, p: unknown) => Promise<{ content: Array<{ text: string }> }>;
-  };
+  } | null;
 
   /** The real port, whose fake OpenClaw "model" calls tools through the gate, then answers with their results. */
   function modelPort(calls: Array<{ tool: string; params: Record<string, unknown> }>): FakePort {
@@ -1989,7 +1989,7 @@ describe("consult (07.7 A2A-01, D-01, D-04, D-08): ocw_consult_agent, the protoc
                 results.push(blocked.blockReason);
                 continue;
               }
-              const tool = factories.map((f) => f(ctx)).find((x) => x.name === call.tool);
+              const tool = factories.map((f) => f(ctx)).find((x) => x?.name === call.tool);
               const r = await tool?.execute(toolCallId, call.params);
               results.push(r ? r.content.map((c) => c.text).join("") : "missing tool");
             }
@@ -2375,6 +2375,15 @@ const PLUGIN_TOOLS = [
   "ocw_browser_signin",
   "ocw_browser_close",
   "ocw_attachment_read",
+  "ocw_web_search",
+  "ocw_web_read",
+  "ocw_search",
+  "ocw_recall",
+  "ocw_memory_search",
+  "ocw_research_start",
+  "ocw_research_plan",
+  "ocw_research_note",
+  "ocw_research_finish",
   "ocw_automation_propose",
   "ocw_record_update",
   "ocw_consult_agent",
@@ -2530,6 +2539,13 @@ describe("board tool (07.1-13, BOARD-02): a board turn → ocw_board_card → PO
         "ocw_task_start",
         "ocw_task_continue",
         "ocw_task_finish",
+        "ocw_search",
+        "ocw_recall",
+        "ocw_memory_search",
+        "ocw_research_start",
+        "ocw_research_plan",
+        "ocw_research_note",
+        "ocw_research_finish",
         "ocw_hr_me",
         "ocw_hr_people",
         "ocw_hr_person",
@@ -6984,11 +7000,11 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
   };
   const newer = { ok: false, code: "brand_new", sentence: "Not now." };
 
-  it("the mirror's TurnContext accepts 30 skills, moreInstalled and invokedSkill; the mirror's catalog max is 91", async () => {
+  it("the mirror's TurnContext accepts 30 skills, moreInstalled and invokedSkill; the mirror's catalog max is 84", async () => {
     const { caps } = await load();
     const m = await import("./agent-channel-protocol.js");
     // The plugin has no catalog max of its own: it reads the contracts' (07.27 D-11: ocw_skill_draft took one slot).
-    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(91);
+    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(84);
     expect(caps.BUILTIN_TOOLS.skillDraft).toBe("ocw_skill_draft");
     expect(SKILL_DRAFT_TOOL_NAME).toBe(caps.BUILTIN_TOOLS.skillDraft);
     expect({ ...SKILL_DRAFT_FLAGS }).toEqual(caps.SKILL_DRAFT_FLAGS);
@@ -7367,4 +7383,55 @@ describe("07.27 turn blocks (07.27-19): the 30-line listing and the invoked skil
     const types = mapMention(inAgentChat(t), ARCHIE).contextBlocks.map((b) => b.type);
     expect(types.indexOf("invoked_skill")).toBe(types.indexOf("available_skills") + 1);
   });
+});
+
+it("keeps search, read and research requests in sync with the platform", async () => {
+  const m = await import("./agent-channel-protocol.js");
+  const c = await import(new URL("../../../packages/contracts/src/index.ts", import.meta.url).href);
+  const web = await import("./web-tools.js");
+  const search = await import("./search-tools.js");
+  const research = await import("./research-tools.js");
+  expect(web.WEB_RESEARCH_REFUSAL_SENTENCES).toEqual(c.WEB_RESEARCH_REFUSAL_SENTENCES);
+  expect(search.SEARCH_REFUSAL_SENTENCES).toEqual(c.SEARCH_REFUSAL_SENTENCES);
+  expect(research.RESEARCH_REFUSAL_SENTENCES).toEqual(c.RESEARCH_REFUSAL_SENTENCES);
+  const base = {
+    agentId: "0199b1c2-d3e4-7f5a-8b9c-000000000002",
+    eventId: "0199b1c2-d3e4-7f5a-8b9c-000000000001",
+  };
+  expect([...m.OCW_WEB_TOOL_NAMES, ...m.SEARCH_TOOL_NAMES, ...m.RESEARCH_TOOL_NAMES]).toEqual([
+    ...c.OCW_WEB_TOOL_NAMES,
+    ...c.SEARCH_TOOL_NAMES,
+    ...c.RESEARCH_TOOL_NAMES,
+  ]);
+  const examples = {
+    AgentChannelWebSearch: { queries: ["question"] },
+    AgentChannelWebRead: { targets: ["S1"] },
+    AgentChannelSearch: { query: "notes" },
+    AgentChannelRecall: { from: "2026-12-01" },
+    AgentChannelMemorySearch: { query: "notes", scopes: ["personal"] },
+    AgentChannelResearchStart: { question: "Why?" },
+    AgentChannelResearchPlan: { subQuestions: ["one", "two"] },
+    AgentChannelResearchNote: {
+      sourceId: "S1",
+      subQuestion: 1,
+      quote: "These are the exact words.",
+      finding: "Result",
+    },
+    AgentChannelResearchFinish: { report: "Summary" },
+  };
+  for (const name of Object.keys(examples) as (keyof typeof examples)[]) {
+    const sample = { ...base, ...examples[name] };
+    expect(m[name].parse(sample)).toEqual(c[name].parse(sample));
+    for (const change of [
+      { userId: base.agentId },
+      { agentId: "bad" },
+      { taskId: base.agentId },
+      { limit: 11 },
+      { queries: [] },
+      { targets: ["file:///test"] },
+    ]) {
+      const body = { ...sample, ...change };
+      expect(m[name].safeParse(body).success).toBe(c[name].safeParse(body).success);
+    }
+  }
 });

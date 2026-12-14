@@ -3733,6 +3733,25 @@ accepted the same day:
   desktop notifications, usage indicator, session lifecycle, host consent. Full list and rationale in
   `.planning/research/FEATURES.md` §4; requirement IDs in `.planning/REQUIREMENTS.md`.
 
+### 114. Unified search and web research (2026-12-13)
+
+[ADR-0064](../adr/0064-unified-search-and-web-research.md) extends message search to files, cards and memory.
+The command palette and results page must filter candidates by the live reader set, including after ranking.
+People can narrow a query by kind and date. Bots must respect the entire delivery audience. A result readable
+only by the requester cannot reveal its title or content to a channel. Work Zone conversations stay outside this
+index. Self-hosted word search is required. Meaning search and reranking can use optional local inference.
+
+When permitted, bots and AI chats may search and read public material through the API. A ChatGPT plan can also
+use its hosted search. Show sources and distinguish a blocked provider from an empty result. Users can turn Web
+off. Administrators manage providers and budgets. Only trusted task state can join results across turns.
+Outside content cannot grant a tool, override a restriction or authorize a side effect.
+
+A bot with tasks and Internet enabled can carry out deep research. The requester sees the plan, question states,
+remaining limits and a Stop control. The API schedules the work, checks quotations against the retrieved page,
+assigns source numbers and delivers a report in the conversation with a Markdown download when storage is
+available. Findings distinguish verified, supported, inferred and unresolved claims. Stop or a spent budget
+delivers verified progress and identifies open questions without another model invocation.
+
 ---
 
 **End of PRD v1.0.**

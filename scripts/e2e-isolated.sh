@@ -6,6 +6,8 @@
 # machine-wide lock so concurrent runs queue. CI uses it only for the real-cell proof (.github/workflows/cell-proof.yml).
 #   bash scripts/e2e-isolated.sh [--keep-db] [--rebuild-web] [--sandbox] [playwright args...]
 #   bash scripts/e2e-isolated.sh [--keep-db] [--sandbox] --cmd "<shell command run against the stack>"
+# OCW_E2E_ENV_FILE selects a setup-generated env file (absolute or repo-relative) for this run and its
+# compose commands. With a separate project, set COMPOSE_PROJECT_NAME in that file or the environment.
 # Bot sandboxes (07.8-08, P-13): by default the API's sandboxd is the in-memory fake the fake server mounts at
 # http://127.0.0.1:4291/__sandboxd (no Docker). `--sandbox` runs the REAL broker instead: it builds the `sbx` image as
 # ocw-sandbox-sbx:e2e (and every other sandbox image the broker reads, once its Dockerfile and its env var exist), starts
@@ -57,7 +59,10 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-[ -f .env ] || { echo "e2e-isolated: .env missing (pnpm setup:env)"; exit 1; }
+E2E_ENV_FILE="${OCW_E2E_ENV_FILE:-.env}"
+case "$E2E_ENV_FILE" in /*) ;; *) E2E_ENV_FILE="$PWD/$E2E_ENV_FILE" ;; esac
+[ -f "$E2E_ENV_FILE" ] || { echo "e2e-isolated: selected env file missing (pnpm setup:env)"; exit 1; }
+readonly E2E_ENV_FILE E2E_DB E2E_REDIS_DB
 
 # ---------------------------------------------------------------- lock (portable)
 release_lock() { :; }
@@ -101,7 +106,9 @@ stop_pid() {
   pkill -TERM -P "$pid" 2>/dev/null || true
   kill -TERM "$pid" 2>/dev/null || true
 }
-storage() { docker compose -p "$STORAGE_PROJECT" -f compose.yaml "$@"; }
+project_compose() { docker compose --env-file "$E2E_ENV_FILE" "$@"; }
+storage() { project_compose -p "$STORAGE_PROJECT" -f compose.yaml "$@"; }
+storage_started=0
 # --sandbox: images this script builds (tag :e2e, label ocw.namespace=ocw-e2e). Each row: Dockerfile, build context, tag,
 # and the broker variable that reads it; a row is built only when its Dockerfile exists and apps/sandboxd reads its
 # variable, so the browser and egress images join once their broker plans (07.8-12/13) wire them.
@@ -134,7 +141,7 @@ sandbox_images_rm() {
 }
 cleanup() {
   local code=$?
-  stop_pid "$RUN_DIR/web.pid"; stop_pid "$RUN_DIR/api.pid"; stop_pid "$RUN_DIR/fake.pid"
+  stop_pid "$RUN_DIR/web.pid"; stop_pid "$RUN_DIR/api.pid"; stop_pid "$RUN_DIR/fake.pid"; stop_pid "$RUN_DIR/tei.pid"
   if [ "$sandbox" -eq 1 ]; then
     stop_pid "$RUN_DIR/sandboxd.pid"
     sandbox_clean
@@ -147,7 +154,7 @@ cleanup() {
     fi
   fi
   if [ "$mail" -eq 1 ]; then greenmail stop; fi
-  storage stop garage >/dev/null 2>&1 || true
+  if [ "$storage_started" -eq 1 ]; then storage stop garage >/dev/null 2>&1 || true; fi
   release_lock
   report_sleeps
   echo "e2e-isolated: logs in $RUN_DIR"
@@ -163,7 +170,11 @@ for v in OCW_BUNDLED_PLUGINS OCW_MOCK_MODEL_BASE_URL; do
   if [ -n "${!v-}" ]; then caller_keep+=("$v=${!v}"); fi
 done
 caller_presidio="${OCW_PRESIDIO_URL-}"
-set -a; . ./.env; set +a
+set -a; . "$E2E_ENV_FILE"; set +a
+# An explicitly selected project gets its own Garage unless the caller already chose one.
+if [ -n "${OCW_E2E_ENV_FILE:-}" ] && [ -n "${COMPOSE_PROJECT_NAME:-}" ] && [ -z "${OCW_E2E_STORAGE_PROJECT:-}" ]; then
+  STORAGE_PROJECT="${COMPOSE_PROJECT_NAME}-e2e-storage"
+fi
 for kv in ${caller_keep[@]+"${caller_keep[@]}"}; do export "${kv?}"; done
 export OCW_PRESIDIO_URL="$caller_presidio"
 # 07.13.1.1.5 (D-10): the runner never inherits a demo's self-hosted Whisper engine (the `whisper` profile), so
@@ -195,7 +206,7 @@ export OCW_E2E_FAKE_MCP_TOKEN="e2e-mcp-token"
 # (fake-fx); 07.26 (D-25): the fake MCP registry (fake-registry); 07.27 (D-29, D-50): the fake Git forge of the skills
 # import (fake-forge.test). TEST-ONLY: the API refuses this variable when NODE_ENV is production, and only this script
 # exports it.
-export OCW_EGRESS_TEST_HOSTS="fake-mcp=127.0.0.1,fake-fx=127.0.0.1,fake-registry=127.0.0.1,fake-forge.test=127.0.0.1"
+export OCW_EGRESS_TEST_HOSTS="fake-mcp=127.0.0.1,fake-fx=127.0.0.1,fake-registry=127.0.0.1,fake-forge.test=127.0.0.1,127.0.0.1=127.0.0.1"
 # Mail automations (07.6-04): with OCW_E2E_MAIL=1 an admin registers the mailbox at greenmail:<IMAP port>.
 if [ "$mail" -eq 1 ]; then
   export OCW_EGRESS_TEST_HOSTS="$OCW_EGRESS_TEST_HOSTS,greenmail=127.0.0.1"
@@ -205,6 +216,22 @@ fi
 # point at the fake. The bots' own SearXNG variable stays unset: bot-capabilities.spec expects that option disabled.
 export OCW_CHATGPT_API_BASE_URL="http://127.0.0.1:$FAKE_PORT/v1" OCW_CHATGPT_AUTH_BASE_URL="http://127.0.0.1:$FAKE_PORT/siwc"
 export OCW_AI_MOCK_BASE_URL="http://127.0.0.1:$FAKE_PORT/v1" OCW_AI_SEARXNG_URL="http://127.0.0.1:$FAKE_PORT"
+# 07.28. The fake's public pages use the normal egress guard. The TEI client uses its own loopback
+# port so the entire inference endpoint stays on the platform deny list, even in tests.
+export OCW_WEB_RESEARCH=on OCW_WEB_DIRECT_SOURCES=on
+export OCW_WEB_TEST_ORIGINS="wikipedia=http://127.0.0.1:$FAKE_PORT/src/wikipedia,openalex=http://127.0.0.1:$FAKE_PORT/src/openalex,arxiv=http://127.0.0.1:$FAKE_PORT/src/arxiv,crossref=http://127.0.0.1:$FAKE_PORT/src/crossref,pubmed=http://127.0.0.1:$FAKE_PORT/src/pubmed,github=http://127.0.0.1:$FAKE_PORT/src/github,stackexchange=http://127.0.0.1:$FAKE_PORT/src/stackexchange,hackernews=http://127.0.0.1:$FAKE_PORT/src/hackernews,npm=http://127.0.0.1:$FAKE_PORT/src/npm,boe=http://127.0.0.1:$FAKE_PORT/src/boe,nominatim=http://127.0.0.1:$FAKE_PORT/src/nominatim,searxng=http://127.0.0.1:$FAKE_PORT/src/searxng,duckduckgo=http://127.0.0.1:$FAKE_PORT/src/duckduckgo,github_raw=http://127.0.0.1:$FAKE_PORT/src/github_raw,x_oembed=http://127.0.0.1:$FAKE_PORT/src/x_oembed,wayback=http://127.0.0.1:$FAKE_PORT/src/wayback"
+export OCW_WEB_TEST_HTTP_HOSTS=127.0.0.1
+if [[ ! "$FAKE_PORT" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$FAKE_PORT" -gt 65535 ]; then
+  echo "e2e-isolated: invalid OCW_E2E_FAKE_PORT"; exit 1
+fi
+TEI_PORT="${OCW_E2E_TEI_PORT:-$((FAKE_PORT + 5))}"
+if [[ ! "$TEI_PORT" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$TEI_PORT" -gt 65535 ]; then
+  echo "e2e-isolated: invalid OCW_E2E_TEI_PORT"; exit 1
+fi
+export OCW_EMBEDDINGS_URL="http://127.0.0.1:$TEI_PORT"
+export OCW_RERANKER_URL="$OCW_EMBEDDINGS_URL/reranker"
+export OCW_EMBEDDINGS_MODEL=intfloat/multilingual-e5-small
+export OCW_RERANKER_MODEL=cross-encoder/mmarco-mMiniLMv2-L12-H384-v1
 # 07.13.1.1.5 D-10: Groq and OpenAI dictation answer from the fake (`POST /v1/audio/transcriptions`). TEST-ONLY: the
 # API refuses this variable when NODE_ENV is production.
 export OCW_DICTATION_API_BASE_URL="http://127.0.0.1:$FAKE_PORT/v1"
@@ -237,26 +264,12 @@ export OCW_SANDBOX_URL="http://127.0.0.1:$FAKE_PORT/__sandboxd" OCW_SANDBOX_TOKE
 # Which broker the specs run against (e2e/support/sandbox.ts): `fake` (seed, stats, down/up controls) or `real`.
 export OCW_E2E_SANDBOX=fake
 
-# A Garage left running by an interrupted earlier run of this script is ours to stop (never another project's).
-storage stop garage >/dev/null 2>&1 || true
-# Same for a GreenMail of an interrupted run (only the fixed name ocw-e2e-greenmail).
-if [ "$mail" -eq 1 ]; then greenmail stop; fi
-ports=("$API_PORT" "$WEB_PORT" "$FAKE_PORT" "$STORAGE_PORT")
-if [ "$sandbox" -eq 1 ]; then ports+=("$SANDBOX_PORT"); fi
-if [ "$mail" -eq 1 ]; then ports+=("$IMAP_PORT" "$SMTP_PORT"); fi
-for p in "${ports[@]}"; do
-  if (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then
-    echo "e2e-isolated: port $p is busy (not started by this run); stop that process and retry"; exit 1
-  fi
-done
-
 # ---------------------------------------------------------------- database + redis (e2e only)
 # Reuse the already-running postgres/redis even when this script runs from another git worktree
 # (each worktree would otherwise get its own empty compose project): adopt the compose project of the
 # postgres container that publishes OCW_POSTGRES_PORT.
-if [ -z "${COMPOSE_PROJECT_NAME:-}" ]; then
-  pg_port="$(grep -E '^OCW_POSTGRES_PORT=' .env 2>/dev/null | cut -d= -f2)"
-  pg_port="${pg_port:-54329}"
+if [ -z "${COMPOSE_PROJECT_NAME:-}" ] && [ -z "${OCW_E2E_ENV_FILE:-}" ]; then
+  pg_port="${OCW_POSTGRES_PORT:-54329}"
   for c in $(docker ps -q --filter label=com.docker.compose.service=postgres); do
     if docker port "$c" 5432 2>/dev/null | grep -q ":${pg_port}\$"; then
       COMPOSE_PROJECT_NAME="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$c")"
@@ -265,14 +278,36 @@ if [ -z "${COMPOSE_PROJECT_NAME:-}" ]; then
     fi
   done
 fi
-if [ -z "$(docker compose ps --status running -q postgres)" ] || [ -z "$(docker compose ps --status running -q redis)" ]; then
-  docker compose up -d --wait postgres redis   # only when they are not running; never stops anything
+if [ -z "$(project_compose ps --status running -q postgres)" ] || [ -z "$(project_compose ps --status running -q redis)" ]; then
+  project_compose up -d --wait --no-recreate postgres redis
 fi
+# Check before either reset. The operator recreates an old container in the selected project.
+if [ "$(project_compose exec -T postgres psql -U postgres -d postgres -tAc "select 1 from pg_available_extensions where name = 'vector'")" != 1 ]; then
+  echo "e2e-isolated: vector unavailable, recreate postgres: docker compose up -d postgres"; exit 1
+fi
+
+# A Garage left running by an interrupted earlier run of this script is ours to stop (never another project's).
+storage stop garage >/dev/null 2>&1 || true
+# Same for a GreenMail of an interrupted run (only the fixed name ocw-e2e-greenmail).
+if [ "$mail" -eq 1 ]; then greenmail stop; fi
+ports=("$API_PORT" "$WEB_PORT" "$FAKE_PORT" "$STORAGE_PORT")
+if [ "$sandbox" -eq 1 ]; then ports+=("$SANDBOX_PORT"); fi
+if [ "$mail" -eq 1 ]; then ports+=("$IMAP_PORT" "$SMTP_PORT"); fi
+for p in "${ports[@]}"; do
+  if [ "$p" = "$TEI_PORT" ]; then echo "e2e-isolated: OCW_E2E_TEI_PORT collides with another service"; exit 1; fi
+done
+ports+=("$TEI_PORT")
+for p in "${ports[@]}"; do
+  if (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then
+    echo "e2e-isolated: port $p is busy (not started by this run); stop that process and retry"; exit 1
+  fi
+done
+
 if [ "$keep_db" -eq 0 ]; then
-  docker compose exec -T postgres psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+  project_compose exec -T postgres psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
     -c "DROP DATABASE IF EXISTS $E2E_DB WITH (FORCE)" -c "CREATE DATABASE $E2E_DB" >/dev/null
-  docker compose exec -T redis redis-cli -n "$E2E_REDIS_DB" FLUSHDB >/dev/null
-  pnpm --filter @ocw/db migrate >"$RUN_DIR/migrate.log" 2>&1 || { tail -40 "$RUN_DIR/migrate.log"; exit 1; }
+  project_compose exec -T redis redis-cli -n "$E2E_REDIS_DB" FLUSHDB >/dev/null
+  pnpm --filter @ocw/db exec node --import tsx src/migrate-cli.ts >"$RUN_DIR/migrate.log" 2>&1 || { tail -40 "$RUN_DIR/migrate.log"; exit 1; }
 fi
 
 # ---------------------------------------------------------------- object storage (own compose project)
@@ -280,6 +315,7 @@ fi
 if [ "$keep_db" -eq 0 ]; then
   storage down -v >/dev/null 2>&1 || true
 fi
+storage_started=1
 storage up -d garage >"$RUN_DIR/garage.log" 2>&1 || { tail -20 "$RUN_DIR/garage.log"; exit 1; }
 s3_ready=0
 for _ in $(seq 1 30); do
@@ -363,15 +399,16 @@ pnpm --filter @ocw/local-runtime build:bundle >"$RUN_DIR/bundle.log" 2>&1 || { c
 # The fake's pre-registered OAuth client must redirect to this run's API (OCW_E2E_API_PORT may move it off :4290).
 (PORT="$FAKE_PORT" FAKE_MODEL_HOST=127.0.0.1 FAKE_MCP_TOKEN="$OCW_E2E_FAKE_MCP_TOKEN" FAKE_SANDBOX_TOKEN="$FAKE_SANDBOX_TOKEN" FAKE_MCP_OAUTH_REDIRECTS="http://127.0.0.1:$API_PORT/api/v1/connectors/oauth/callback" \
   nohup node infra/fake-model/server.mjs >"$RUN_DIR/fake.log" 2>&1 & echo $! >"$RUN_DIR/fake.pid")
-(cd apps/api && nohup node --env-file-if-exists=../../.env --import tsx src/main.ts >"$RUN_DIR/api.log" 2>&1 & echo $! >"$RUN_DIR/api.pid")
-(cd apps/web && OCW_NEXT_DIST_DIR="$WEB_DIST" nohup node --env-file-if-exists=../../.env ./node_modules/next/dist/bin/next start -p "$WEB_PORT" -H 127.0.0.1 >"$RUN_DIR/web.log" 2>&1 & echo $! >"$RUN_DIR/web.pid")
+(nohup node infra/ci/tcp-forward.mjs "127.0.0.1:$TEI_PORT=127.0.0.1:$FAKE_PORT" >"$RUN_DIR/tei.log" 2>&1 & echo $! >"$RUN_DIR/tei.pid")
+(cd apps/api && nohup node --import tsx src/main.ts >"$RUN_DIR/api.log" 2>&1 & echo $! >"$RUN_DIR/api.pid")
+(cd apps/web && OCW_NEXT_DIST_DIR="$WEB_DIST" nohup node ./node_modules/next/dist/bin/next start -p "$WEB_PORT" -H 127.0.0.1 >"$RUN_DIR/web.log" 2>&1 & echo $! >"$RUN_DIR/web.pid")
 ready=0
 for _ in $(seq 1 90); do
   if curl -sf "$OCW_E2E_API_URL/health" >/dev/null && curl -sf -o /dev/null "$OCW_E2E_BASE_URL/login" \
-    && curl -sf -o /dev/null "$OCW_E2E_FAKE_URL/v1/models"; then ready=1; break; fi
+    && curl -sf -o /dev/null "$OCW_E2E_FAKE_URL/v1/models" && curl -sf -o /dev/null "$OCW_EMBEDDINGS_URL/v1/models"; then ready=1; break; fi
   sleep 2
 done
-[ "$ready" -eq 1 ] || { tail -40 "$RUN_DIR/api.log"; tail -40 "$RUN_DIR/web.log"; tail -20 "$RUN_DIR/fake.log"; exit 1; }
+[ "$ready" -eq 1 ] || { tail -40 "$RUN_DIR/api.log"; tail -40 "$RUN_DIR/web.log"; tail -20 "$RUN_DIR/fake.log"; tail -20 "$RUN_DIR/tei.log"; exit 1; }
 
 # ---------------------------------------------------------------- run
 status=0

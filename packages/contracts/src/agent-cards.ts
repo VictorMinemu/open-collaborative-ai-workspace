@@ -7,7 +7,14 @@ import {
   ApprovalNote,
   ApprovalRequestStatus,
 } from "./approvals";
-import { AgentCardTaskLink } from "./bot-tasks";
+import {
+  AgentCardTaskLink,
+  RESEARCH_END_REASONS,
+  RESEARCH_PHASES,
+  ResearchActor,
+  SUBQUESTION_STATES,
+  TASK_RESEARCH_DEPTHS,
+} from "./bot-tasks";
 import { BrowserEndReason, BrowserHost, BrowserSignInStatus } from "./browser";
 import { Id, IsoDateTime, PrincipalKind } from "./common";
 import { ProfileSectionKey, ProfileSections } from "./memory";
@@ -67,6 +74,37 @@ export const AgentCardKind = z.enum([
   "skill_draft",
 ]);
 export type AgentCardKind = z.infer<typeof AgentCardKind>;
+
+const researchCount = z.number().int().nonnegative();
+const researchMeter = z.object({ used: researchCount, limit: researchCount.positive() });
+/** A server projection, never part of AgentCardInput or a model-supplied card patch. */
+export const AgentCardResearch = z.object({
+  question: z.string().min(1).max(500),
+  depth: z.enum(TASK_RESEARCH_DEPTHS),
+  phase: z.enum(RESEARCH_PHASES),
+  askedBy: ResearchActor,
+  plan: z
+    .array(
+      z.object({
+        id: Id,
+        text: z.string().min(1).max(300),
+        state: z.enum(SUBQUESTION_STATES),
+        sources: researchCount,
+      }),
+    )
+    .max(10),
+  budgets: z.object({
+    turns: researchMeter,
+    searches: researchMeter,
+    reads: researchMeter,
+    minutes: researchMeter,
+  }),
+  endReason: z.enum(RESEARCH_END_REASONS).optional(),
+  stoppedBy: ResearchActor.optional(),
+  reportMessageId: Id.optional(),
+  counts: z.object({ sources: researchCount, unresolved: researchCount }).optional(),
+});
+export type AgentCardResearch = z.infer<typeof AgentCardResearch>;
 
 export const AgentCardStatus = z.enum(["info", "pending", "running", "succeeded", "failed", "cancelled"]);
 export type AgentCardStatus = z.infer<typeof AgentCardStatus>;
@@ -395,6 +433,7 @@ export const AgentCard = z.object({
    * every reader, never by the bot. Absent on every other card.
    */
   task: AgentCardTaskLink.nullable().optional(),
+  research: AgentCardResearch.optional(),
   /** Phase 07.19 (D-39, PD-23): the pay-run step this `hr` card mirrors. Absent on every other card. */
   hr: AgentCardHrLink.nullable().optional(),
   /**

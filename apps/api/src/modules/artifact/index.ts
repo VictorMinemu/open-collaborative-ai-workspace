@@ -33,6 +33,7 @@ export {
 } from "./copies";
 export { contentDisposition } from "./disposition";
 export { EXTRACT_LIMITS } from "./extract/limits";
+export { pdfText } from "./extract/pdf";
 export {
   type AgentRead,
   type AgentReadCaps,

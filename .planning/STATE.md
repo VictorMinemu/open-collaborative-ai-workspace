@@ -1,19 +1,19 @@
 ---
 gsd_state_version: 1.0
 milestone: v1.0
-current_phase: 07.13
-current_phase_name: MVP 0 — Collaborative Workspace Demo Slice
+current_phase: 07.29
+current_phase_name: Memory that grows and learns
 status: executing
-stopped_at: Phase 07.17 complete, ready to plan Phase 1
-last_updated: "2026-12-10T19:02:09.748Z"
-last_activity: 2026-12-08
-last_activity_desc: Phase 07.17 complete, transitioned to Phase 1
-state_head: 882bf94b14615991706fbbf0a7fe28fd7c198131
+stopped_at: Phase 07.28 verified locally, integrating 07.29 through 07.39
+last_updated: "2026-12-14T01:48:16Z"
+last_activity: 2026-12-13
+last_activity_desc: Unified search, web research and installation verified on the integration ref
+state_head: e8ebbbbabd105727572f7be05f82ebe95aac3aac
 progress:
-  total_phases: 12
-  completed_phases: 8
-  total_plans: 720
-  completed_plans: 632
+  total_phases: 62
+  completed_phases: 9
+  total_plans: 1368
+  completed_plans: 846
 ---
 
 # Project State
@@ -23,22 +23,22 @@ progress:
 See: .planning/PROJECT.md (updated 2026-10-02)
 
 **Core value:** AI sessions are multiplayer — a private AI chat or coding session can be shared live with colleagues, the model knows who each participant is, and everything stays attributed and auditable.
-**Current focus:** Phase 07.18.1 — model-proxy-for-the-account-pool-codex-and-claude-code-on-an
+**Current focus:** Integrate the personal agent waves on `feat/agentes-olas`.
 
 ## Current Position
 
-Phase: 07.18.1 (model-proxy-for-the-account-pool-codex-and-claude-code-on-an) — EXECUTING
-Plan: 17 of 17
-Status: Phase complete — ready for verification
-Last activity: 2026-12-08 — Phase 07.18.1 execution started
+Phase 07.28 passed local verification across all 42 plans. Phase 07.29 is the next integration checkpoint.
+The 07.29–07.39 plans are on disk. Isolated work and browser evidence are reconciled before each phase is marked complete.
+Local checks continue through wave 5. The owner requested a single combined PR and CI run at the end.
 
-Progress: [░░░░░░░░░░] 0%
+The integration ref contains 846 summaries for 1,368 GSD plans. On the separate 103-item agent delivery
+checklist, 40 items are covered through search and research. An isolated implementation is counted only after integration.
 
 ## Performance Metrics
 
 **Velocity:**
 
-- Total plans completed: 70
+- Total plans completed: 846
 - Average duration: — min
 - Total execution time: 0.0 hours
 
@@ -178,6 +178,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-08T20:37:54.130Z
-Stopped at: Completed 07.18.1-17-PLAN.md
-Resume file: None
+Last session: 2026-12-14T01:48:16Z
+Stopped at: Verified 07.28 including upgrade, access, provider simulations and 104 responsive captures.
+Resume file: .planning/phases/07.29-memory-that-grows-and-learns/07.29-CONTEXT.md

@@ -3,8 +3,7 @@ import { SNIPPET_MARK_END as E, SNIPPET_MARK_START as S, splitSnippet } from "@o
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
-import { createConversationAccess } from "../chat";
-import { loadDirectory } from "../chat/directory";
+import { createConversationAccess, loadDirectory } from "../chat";
 import { searchChannels, searchMessages, searchPeople } from "./service";
 
 /**
@@ -530,6 +529,13 @@ describe("GET /search/channels", () => {
 });
 
 describe("overview, tenancy and rate limit", () => {
+  it("a message-only overview keeps the newest matches first and no Best matches", async () => {
+    const r = await ok(pager.request("GET", `/api/v1/search?${qs({ q: "pepino" })}`));
+    expect(r).toMatchObject({ cards: [], files: [], memory: [], meaning: false });
+    expect(r.bestMatches).toBeUndefined();
+    expect(r.messages).toEqual((await search(pager, { q: "pepino", limit: 5 })).hits);
+  });
+
   it("the overview fills people and channels (≤ 5 each)", async () => {
     const r = await ok(admin.request("GET", `/api/v1/search?${qs({ q: "engineering" })}`));
     expect((r.channels as Json[]).map((c) => c.id)).toEqual([ids.engineering]);

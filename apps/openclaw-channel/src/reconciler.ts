@@ -452,7 +452,7 @@ export type ReconcilePlan = {
   env: Record<string, string>;
   /** What to report via POST /agents/:id/status once the write succeeded. */
   results: AgentProvisioningResult[];
-  /** New `tools.web.search.provider` (D-09), or null to leave it alone. */
+  /** Legacy field for the cell adapter. The API now owns web search (07.28). */
   webSearchProvider: string | null;
   /** `mcp.servers.<safeName>` to write (D-13). */
   upsertMcpServers: McpServerEntries;
@@ -502,7 +502,7 @@ export function planReconcile(
   >,
   opts: {
     readySubscriptions?: ReadonlySet<string>;
-    /** Search provider plugins loaded in this cell (`plugins.allow`); a provider not loaded is never set. */
+    /** Kept for callers that still report native search plugins. Ignored since 07.28. */
     searchProviders?: ReadonlySet<string>;
     /**
      * The gateway env as OpenClaw last resolved it (the port passes `process.env`): an MCP header whose value
@@ -599,12 +599,6 @@ export function planReconcile(
   const staleOpenAIId = renameOpenAI ? "openai" : RENAMED_OPENAI_PROVIDER;
   const removeProviders = staleOpenAIId in existingProviders ? [staleOpenAIId] : [];
 
-  const wantedSearch = cell.webSearch?.provider;
-  const webSearchProvider =
-    wantedSearch && wantedSearch !== current.webSearchProvider && opts.searchProviders?.has(wantedSearch)
-      ? wantedSearch
-      : null;
-
   // MCP servers (D-13): only servers with an enabled tool are rendered, so the cell never connects to the rest.
   const existingMcp = current.mcpServers ?? {};
   const upsertMcpServers: McpServerEntries = {};
@@ -642,12 +636,11 @@ export function planReconcile(
     removeProviders,
     env,
     results,
-    webSearchProvider,
+    webSearchProvider: null,
     upsertMcpServers,
     removeMcpServers,
     compaction,
     changed:
-      webSearchProvider !== null ||
       compaction !== null ||
       Object.keys(upsertMcpServers).length > 0 ||
       removeMcpServers.length > 0 ||
@@ -685,11 +678,6 @@ export function applyPlanToDraft(draft: MutableConfig, plan: ReconcilePlan): voi
         memoryFlush: { ...sub(current.memoryFlush), ...plan.compaction.memoryFlush },
       },
     };
-  }
-  if (plan.webSearchProvider) {
-    draft.tools ??= {};
-    draft.tools.web ??= {};
-    draft.tools.web.search = { ...(draft.tools.web.search ?? {}), provider: plan.webSearchProvider };
   }
   if (Object.keys(plan.upsertProviders).length > 0) {
     draft.models ??= {};

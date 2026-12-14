@@ -34,6 +34,7 @@ import { createConversationAccess } from "../chat";
 import type { MemoryService } from "../memory";
 import type { PermissionService } from "../organization";
 import { buildMentionEvents } from "./mentions";
+import { advanceResearchPhase, researchTurnPrompt } from "./research-loop";
 import { refreshTaskCard } from "./task-card";
 import { processWakeOf } from "./task-process-wakes";
 import {
@@ -309,7 +310,10 @@ async function deliver(tx: Tx, core: Core, deps: TaskWakesDeps, plan: ContinuePl
     agentIds: [agent.id],
     author: { kind: "user", id: task.requesterUserId, displayName: "" },
     // P4: a fixed server sentence; the bot's notes travel in `turn.task` only.
-    body: taskContinueSentence(reason, task.turnsUsed, task.maxTurns),
+    body:
+      task.kind === "research"
+        ? await researchTurnPrompt(tx, task)
+        : taskContinueSentence(reason, task.turnsUsed, task.maxTurns),
     createdAt: new Date().toISOString(),
     delivery: direct ? "dm" : "thread",
     trigger: "task",
@@ -580,6 +584,11 @@ export async function taskTurnDone(
       );
     const task = await lockTask(tx, turn.taskId);
     if (!task || !isActiveTask(task)) return;
+    if (task.kind === "research") {
+      if (task.status === "running" && task.currentEventId === turn.eventId)
+        await advanceResearchPhase(tx, core, task);
+      return;
+    }
     if (task.status === "waiting") {
       let wakeAt = task.wakeAt;
       if (task.waitKind === "turn" || task.waitKind === "nudge") {
@@ -641,6 +650,7 @@ async function tickTask(tx: Tx, core: Core, taskId: string): Promise<keyof TaskT
     return "queued";
   }
   if (!clock.currentDone) return null;
+  if (task.kind === "research") return advanceResearchPhase(tx, core, task);
   return nudgeOrStop(tx, core, task);
 }
 

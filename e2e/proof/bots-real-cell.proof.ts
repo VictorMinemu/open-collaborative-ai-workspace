@@ -10,14 +10,14 @@ import { ADMIN, shot } from "../tests/env";
 
 /**
  * The owner's done-criterion of Phase 3.1, in a REAL OpenClaw cell (scripts/cell-proof.sh starts it next to the
- * isolated stack, with egress): bots attach MCP servers and use plugins installed from the OpenClaw Marketplace
- * (ClawHub) in a real conversation.
+ * isolated stack, with egress): bots attach MCP servers, install approved plugins from ClawHub and use the
+ * workspace web tools in a real conversation. The isolated stack supplies the Wikipedia response.
  *
  *   a. the admin sees the cell connected;          b. Sam's personal bot turns Ready through the cell;
- *   c0. before any install the bot is offered no web_search (OCW_BUNDLED_PLUGINS=none), so what follows is the plugin's;
+ *   c0. Sam can control Internet before installing a plugin. Neither web search tool is offered while off;
  *   c. the admin reviews and installs @openclaw/duckduckgo-plugin@2026.9.7 from the real ClawHub (digest, install gate);
- *   d. Sam's bot searches the real web through it;   e. the admin registers the fake MCP, Sam's bot calls its echo;
- *   f. after the uninstall the next turn has no web_search.   Both calls are in the audit log (read-only query).
+ *   d. Sam's bot searches through the API;   e. the admin registers the fake MCP, Sam's bot calls its echo;
+ *   f. after the uninstall the next turn still has only the API web tools.   Both calls are in the audit log (read-only query).
  *   m. (07.24-05, the D-24 spike) one session's model switches through OpenClaw's `sessions.patch`: a DM turn with
  *      `[[echo-model]]` answers the bot's default model; inside the cell the bot's allowlist gets a second fake model
  *      (OpenClaw's own `config set`) and the plugin's `createSessionModelPatcher` patches that DM's session over the
@@ -56,6 +56,7 @@ type AuditRow = {
   status: string | null;
   resultCount: number | null;
   provider: string | null;
+  eventId: string | null;
 };
 type PgClient = {
   connect(): Promise<void>;
@@ -74,10 +75,11 @@ async function auditRows(): Promise<AuditRow[]> {
   try {
     const { rows } = await client.query<AuditRow>(
       `select occurred_at::text as at, action, metadata->>'tool' as tool, metadata->>'target' as target, result,
-              metadata->>'status' as status, (metadata->>'resultCount')::int as "resultCount",
-              metadata->>'provider' as provider
+              metadata->>'status' as status, coalesce(metadata->>'resultCount', metadata->>'count')::int as "resultCount",
+              coalesce(metadata->>'provider', metadata->'providers'->0->>'provider') as provider,
+              metadata->>'eventId' as "eventId"
          from app.audit_events
-        where action like 'bot.tool_call%' or action like 'plugin.%'
+        where action like 'bot.tool_call%' or action like 'plugin.%' or action = 'web.search'
         order by occurred_at, id`,
     );
     return rows;
@@ -437,7 +439,7 @@ test("m2. an automation with a model runs on it through the real plugin (07.24-2
   await sam.context.close();
 });
 
-test("c0. before any install: internet is not set up and the bot is offered no web_search", async ({
+test("c0. before any install Sam can switch internet off and neither web search tool is offered", async ({
   browser,
 }) => {
   test.setTimeout(REAL);
@@ -446,8 +448,17 @@ test("c0. before any install: internet is not set up and the bot is offered no w
   await admin.dispose();
   const sam = await samInDm(browser);
   const sheet = await openBotSettings(sam.page);
-  await expect(sheet.getByTestId("capability-internet")).toBeDisabled();
-  await expect(sheet.getByTestId("capability-reason-internet")).toHaveText("Not set up yet — ask an admin");
+  const internet = sheet.getByTestId("capability-internet");
+  await expect(internet).toBeEnabled();
+  if (await internet.isChecked()) {
+    const saved = sam.page.waitForResponse(
+      (r) =>
+        r.url().endsWith(`/api/v1/agents/${state.botId}/capabilities`) && r.request().method() === "PATCH",
+    );
+    await internet.click();
+    expect((await saved).ok()).toBe(true);
+  }
+  await expect(internet).not.toBeChecked();
   await sam.page.keyboard.press("Escape");
   await expect(sheet).toBeHidden();
 
@@ -456,7 +467,7 @@ test("c0. before any install: internet is not set up and the bot is offered no w
     'search before install [[call web_search {"query":"OpenClaw"}]]',
     "Tool web_search not offered",
   );
-  expect(reply, "no web_search among the offered tools").not.toMatch(/\[tools:[^\]]*web_search/);
+  expect(reply, "internet is off").not.toMatch(/\[tools:[^\]]*\b(?:ocw_)?web_search\b/);
   const rows = await auditRows();
   expect(rows.filter((r) => r.action === "bot.tool_call" && r.tool === "web_search")).toEqual([]);
   await bothThemes(sam.page, "proof-before-install");
@@ -528,7 +539,7 @@ test("c. the admin reviews DuckDuckGo on the real ClawHub and installs the pinne
   await boss.context.close();
 });
 
-test("d. Sam turns internet on and his bot searches the real web through the installed plugin", async ({
+test("d. Sam turns internet on and the API handles the search while the plugin is installed", async ({
   browser,
 }) => {
   test.setTimeout(2 * REAL);
@@ -547,29 +558,38 @@ test("d. Sam turns internet on and his bot searches the real web through the ins
 
   const reply = await askBot(
     sam.page,
-    'what is OpenClaw? [[call web_search {"query":"OpenClaw"}]]',
-    "Tool web_search said:",
+    'who was Clara Campoamor? [[call ocw_web_search {"queries":["Clara Campoamor"],"kind":"quick_fact"}]]',
+    "Tool ocw_web_search said:",
   );
   console.log(`[proof] web search reply: ${reply}`);
-  const said = reply.split("Tool web_search said:")[1]?.split("[tools:")[0]?.trim() ?? "";
+  const said = reply.split("Tool ocw_web_search said:")[1]?.split("[tools:")[0]?.trim() ?? "";
   expect(said.length, "the search returned text").toBeGreaterThan(0);
-  expect(reply).toMatch(/\[tools:[^\]]*web_search/);
+  expect(reply).toMatch(/\[tools:[^\]]*\bocw_web_search\b/);
+  expect(reply).not.toMatch(/\[tools:[^\]]*\bweb_(?:search|fetch)\b/);
 
   await expect
     .poll(
       async () => {
         const rows = await auditRows();
         const call = rows.find(
-          (r) => r.action === "bot.tool_call" && r.tool === "web_search" && r.result === "success",
+          (r) =>
+            r.action === "bot.tool_call" &&
+            r.tool === "ocw_web_search" &&
+            r.result === "success" &&
+            r.at > state.installedAt,
         );
-        const done = rows.find((r) => r.action === "bot.tool_call.completed" && r.tool === "web_search");
-        return call && done && call.at > state.installedAt
-          ? `${call.target} ${done.status} ${done.provider} ${done.resultCount}`
-          : "";
+        if (!call?.eventId || call.target !== null) return "";
+        const done = rows.find(
+          (r) => r.action === "bot.tool_call.completed" && r.tool === call.tool && r.eventId === call.eventId,
+        );
+        const search = rows.find(
+          (r) => r.action === "web.search" && r.result === "success" && r.eventId === call.eventId,
+        );
+        return `${done?.status} ${search?.status} ${search?.provider} ${search?.resultCount}`;
       },
       { timeout: 30_000 },
     )
-    .toMatch(/^duckduckgo\.com ok duckduckgo [1-9]/);
+    .toMatch(/^ok results wikipedia [1-9]/);
   await bothThemes(sam.page, "proof-web-search-reply");
   await sam.context.close();
 });
@@ -640,7 +660,7 @@ test("e. the admin registers an MCP server; Sam's bot calls its tool in the same
   await sam.context.close();
 });
 
-test("f. the admin uninstalls DuckDuckGo; Sam's next turn is offered no web_search", async ({ browser }) => {
+test("f. after DuckDuckGo is uninstalled Sam still has only workspace search", async ({ browser }) => {
   test.setTimeout(2 * REAL);
   const admin = await apiAs(ADMIN);
   const boss = await openAs(browser, ADMIN, PROJECT);
@@ -660,9 +680,10 @@ test("f. the admin uninstalls DuckDuckGo; Sam's next turn is offered no web_sear
     "Tool web_search not offered",
   );
   console.log(`[proof] after uninstall: ${reply}`);
-  expect(reply).not.toMatch(/\[tools:[^\]]*web_search/);
+  expect(reply).not.toMatch(/\[tools:[^\]]*\bweb_(?:search|fetch)\b/);
+  expect(reply).toMatch(/\[tools:[^\]]*\bocw_web_search\b/);
   const sheet = await openBotSettings(sam.page);
-  await expect(sheet.getByTestId("capability-reason-internet")).toHaveText("Not set up yet — ask an admin");
+  await expect(sheet.getByTestId("capability-internet")).toBeChecked();
   await sam.page.keyboard.press("Escape");
   await bothThemes(sam.page, "proof-after-uninstall");
   await sam.context.close();

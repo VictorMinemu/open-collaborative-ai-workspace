@@ -13,6 +13,7 @@ import {
   registerConnector,
   startConnectorsStack,
 } from "../../testing-connectors";
+import { useTestWeb } from "../../testing-web";
 import { invite } from "../../testing-workzone";
 
 /**
@@ -144,8 +145,16 @@ async function rerunOf(approvalId: string): Promise<Json> {
 const turnRow = async (eventId: string) =>
   (await s.su.query("select * from app.agent_turns where event_id = $1", [eventId])).rows[0] as Json;
 
+const webFixture = useTestWeb();
+
 beforeAll(async () => {
-  s = await startConnectorsStack({ env: { OCW_CELL_TOKEN: CELL_TOKEN } });
+  s = await startConnectorsStack({
+    env: {
+      ...webFixture.env(),
+      OCW_EGRESS_TEST_HOSTS: "fake-mcp=127.0.0.1,127.0.0.1=127.0.0.1",
+      OCW_CELL_TOKEN: CELL_TOKEN,
+    },
+  });
   ({ client: marta, userId: martaId } = await invite(
     s.stack,
     s.victor,
@@ -854,13 +863,14 @@ describe("a keychain request cannot bypass the rule", () => {
 });
 
 describe("taint is lifted for the approved call only, and never laundered through the re-run", () => {
-  const webFetch = (ev: Json) => ask(ev, "web_fetch", { params: { url: "https://example.com/page" } });
+  const webFetch = (ev: Json) =>
+    cell("/web/read", { eventId: ev.eventId, agentId: keeperId, targets: [webFixture.page()] });
 
   it("when_tainted: a tainted turn asks; the re-run (tainted by a web call first) runs it once; other writes stay `tainted`", async () => {
     await clearRules();
     await rule({ pattern: WRITE, mode: "when_tainted" });
     const ev = await turnOf(s.sam, samDm);
-    expect((await webFetch(ev)).body).toMatchObject({ allowed: true });
+    expect((await webFetch(ev)).body).toMatchObject({ pages: [{ outcome: "read" }] });
     const asked = await ask(ev, WRITE, { arguments: { text: "after web" } });
     expect(asked.body).toMatchObject({ allowed: false, reason: "approval_required" });
     // A tool with no rule after taint: refused exactly as today.
@@ -869,7 +879,7 @@ describe("taint is lifted for the approved call only, and never laundered throug
     const id = asked.body?.approval.id as string;
     expect((await decide(s.sam, id, "approved")).status).toBe(200);
     const rerun = await rerunOf(id);
-    expect((await webFetch(rerun)).body).toMatchObject({ allowed: true });
+    expect((await webFetch(rerun)).body).toMatchObject({ pages: [{ outcome: "read" }] });
     expect((await ask(rerun, WRITE, { arguments: { text: "after web" } })).body).toMatchObject({
       allowed: true,
       reason: null,
@@ -882,7 +892,7 @@ describe("taint is lifted for the approved call only, and never laundered throug
     await clearRules();
     await rule({ pattern: WRITE, mode: "always" });
     const ev = await turnOf(s.sam, samDm);
-    expect((await webFetch(ev)).body).toMatchObject({ allowed: true });
+    expect((await webFetch(ev)).body).toMatchObject({ pages: [{ outcome: "read" }] });
     const asked = await ask(ev, WRITE, { arguments: { text: "inherited" } });
     expect(asked.body).toMatchObject({ reason: "approval_required" });
     const id = asked.body?.approval.id as string;

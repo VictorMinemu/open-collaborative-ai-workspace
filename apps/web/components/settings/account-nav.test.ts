@@ -1,6 +1,7 @@
 import type { Permission } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
 import { ACCOUNT_SECTIONS, accountSections } from "./account-nav";
+import { SETTINGS_SECTIONS } from "./settings-nav";
 
 const ids = (grainsOff: readonly Permission[], keep: { connections: boolean; keychain: boolean }) =>
   accountSections((p) => grainsOff.includes(p), keep).map((s) => s.id);
@@ -105,4 +106,12 @@ describe("Settings › Account entries (07.3 module gating, 07.4 withdrawal: #19
       "keychain",
     ]);
   });
+});
+
+it("gates Web search and Search after Bot policy by their own organization permissions", () => {
+  const position = SETTINGS_SECTIONS.findIndex((section) => section.id === "bot-policy");
+  expect(SETTINGS_SECTIONS.slice(position + 1, position + 3)).toMatchObject([
+    { id: "web-search", label: "Web search", href: "/settings/web-search", permission: "bot.manage" },
+    { id: "search", label: "Search", href: "/settings/search", permission: "provider.manage" },
+  ]);
 });

@@ -55,7 +55,7 @@ export function strictestMode(modes: readonly ToolApprovalMode[]): ToolApprovalM
 const TOOL_NAME = /^[A-Za-z0-9_.:-]{1,128}$/;
 /** Every tool of one MCP server or per-member connector (`<safe>__*`, safe name `m` + 8 hex). */
 const SERVER_PATTERN = /^m[0-9a-f]{8}__\*$/;
-const WEB_TOOLS: ReadonlySet<string> = new Set(["web_search", "web_fetch"]);
+const WEB_TOOLS: ReadonlySet<string> = new Set(["web_search", "web_fetch", "ocw_web_search", "ocw_web_read"]);
 /**
  * The built-ins whose calls a person may approve: a keychain HTTP request, and (07.6-14) a compare-and-set write to a
  * watched record (`ocw_record_update`, a change in an outside system).

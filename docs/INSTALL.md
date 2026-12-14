@@ -98,7 +98,7 @@ The minimal stack in `compose.yaml`:
 
 | Service | Role | Published port |
 | --- | --- | --- |
-| `postgres` | PostgreSQL 18, the only database | `127.0.0.1:54329` |
+| `postgres` | PostgreSQL 18 with pgvector, the only database | `127.0.0.1:54329` |
 | `redis` | Realtime fan-out, presence, rate limits | `127.0.0.1:63799` |
 | `garage` | S3-compatible object storage for attachments ([ADR-0015](adr/0015-object-storage-garage.md)) | `127.0.0.1:3900` |
 | `migrate` | One-shot: applies migrations and grants and installs the job queue (`pgboss`), then exits 0 | none |
@@ -106,10 +106,9 @@ The minimal stack in `compose.yaml`:
 | `web` | Next.js app | `3000` |
 | `openclaw` | The OpenClaw cell for server-side agents | none |
 
-Six optional profiles stay off until they are named in `COMPOSE_PROFILES` in `.env`: `proxy`, `observability`,
-`vault`, `pii`, `whisper` and `sandbox`. The `pnpm ocw enable …` commands below turn on the first three without a
-reinstall; `pii`, `whisper` and `sandbox` are two lines in `.env` each (see below). Telemetry is off unless an OTLP
-endpoint is configured.
+Enable optional services using `COMPOSE_PROFILES` in `.env`. The `pnpm ocw enable …` commands below handle
+`proxy`, `observability` and `vault`. The profiles `pii`, `whisper`, `sandbox`, `search`, `ml` and `mcp-sandbox` use the
+corresponding service settings. Telemetry is off unless an OTLP endpoint is configured.
 
 ## Expose it (HTTPS through Caddy)
 
@@ -415,6 +414,74 @@ The owner and admins see versions, status and history in Settings › Devices; o
 The runtime itself follows the same level on servers: the **OCW runtime** row in the same list updates it to the
 build your workspace serves ([SERVER.md › Updates](SERVER.md#updates)). On a desktop, the runtime ships inside the
 app and changes when you install a new app release.
+
+## Search and web research
+
+The supplied PostgreSQL 18 image includes pgvector. It retains the PostgreSQL 18 volume layout. Back up the
+database before upgrading. Operators using external PostgreSQL must install the pgvector package for their server
+version first. In the OCW database, a database superuser runs the following before applying the migrations.
+
+```sql
+CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
+SELECT extversion, extnamespace::regnamespace FROM pg_extension WHERE extname = 'vector';
+```
+
+The migration requires pgvector **0.8.0 or newer** in `public`, including for word-only installations. If an
+older extension is installed, update the server package and run `ALTER EXTENSION vector UPDATE;` as its owner.
+The application role never needs superuser rights. The Compose migration service handles initial bootstrap.
+After upgrading, deploy the API, cell and clients together. Search picks up existing content in background
+batches. New messages enter the queue on write. Other content is discovered on the next one-minute sweep.
+
+Public web research is available by default. For a disconnected installation set `OCW_WEB_RESEARCH=off`.
+`OCW_WEB_DIRECT_SOURCES=off` disables only the direct adapters and leaves engines available. Neither variable
+disables workspace word search. Bot Internet access and the Web switch in AI chats are still enforced.
+Administrators can inspect providers, choose the first engine, lower research budgets and explicitly start the
+50-question Spanish check in **Settings → Web search**. This check sends the built-in questions to the configured
+services and should only run where that traffic is appropriate. A provider that returns a challenge can be
+unavailable even when the service is healthy.
+
+DuckDuckGo needs no secret. To add SearXNG, append `search` to `COMPOSE_PROFILES`, set
+`OCW_SEARXNG_URL=http://searxng:8080` and supply a fresh `OCW_SEARXNG_SECRET` via deployment secret management.
+`OCW_AI_SEARXNG_URL` can override the shared endpoint as seen from the API. Keep the engine on the internal network.
+
+### Optional meaning search and reranking
+
+Append `ml` to any existing profiles and add the two endpoints. Leave the URLs empty for word search only.
+
+```dotenv
+COMPOSE_PROFILES=ml
+OCW_EMBEDDINGS_URL=http://embeddings:80
+OCW_RERANKER_URL=http://reranker:80
+```
+
+The default CPU image is for amd64. On arm64, including Apple Silicon, set the digest-pinned `OCW_TEI_IMAGE`
+from `.env.example`. Run `docker compose up -d --build --wait`. The first start downloads the pinned models to
+`ml-models` and needs network access. Allow about 5 GiB of additional RAM for the default pair, with a 3 GiB
+limit per service. The inference containers publish no ports. Keep any operator-supplied alternative endpoints
+private and trusted. Embeddings receive workspace text. Reranking receives the query and candidate text.
+
+In **Settings → Search**, verify that the services and model names appear and watch indexing progress. If a
+service is down, check `docker compose ps embeddings reranker` and inspect the service logs. Word search stays
+available. A new **Reindex** job keeps current vectors until their replacements are ready. A model change
+requires vectors for that model. Vectors from a different model are excluded from comparisons.
+
+The defaults are [multilingual E5 small](https://huggingface.co/intfloat/multilingual-e5-small) with the
+[mMARCO MiniLM reranker](https://huggingface.co/cross-encoder/mmarco-mMiniLMv2-L12-H384-v1). To try the larger
+[BGE-M3](https://huggingface.co/BAAI/bge-m3) and [BGE reranker](https://huggingface.co/BAAI/bge-reranker-v2-m3)
+pair, retain the service URLs and set all four model fields. Budget for larger downloads and more RAM. The
+memory limit below is an example for each container. Check actual usage on the host before rolling it out.
+
+```dotenv
+OCW_EMBEDDINGS_MODEL=BAAI/bge-m3
+OCW_EMBEDDINGS_MODEL_REVISION=5617a9f61b028005a4858fdac845db406aefb181
+OCW_RERANKER_MODEL=BAAI/bge-reranker-v2-m3
+OCW_RERANKER_MODEL_REVISION=953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e
+OCW_TEI_MEMORY_LIMIT=6g
+```
+
+Apply the Compose changes and verify the new identities before reindexing. The default and BGE-M3 input
+formats differ. The API reads the model identity from the service. See [ADR-0064](adr/0064-unified-search-and-web-research.md)
+for access controls, fallback and source handling.
 
 ## Connector search and assistant imports
 

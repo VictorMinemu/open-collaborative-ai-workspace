@@ -1356,8 +1356,186 @@ export const TaskProcessFact = z.object({
 });
 export type TaskProcessFact = z.infer<typeof TaskProcessFact>;
 
+// Search and research run only through the Agent Channel API. All identifiers are supplied by the bridge.
+export const SEARCH_ROUTES = {
+  ocw_web_search: "/web/search",
+  ocw_web_read: "/web/read",
+  ocw_search: "/search",
+  ocw_recall: "/search/recall",
+  ocw_memory_search: "/search/memory",
+  ocw_research_start: "/research/start",
+  ocw_research_plan: "/research/plan",
+  ocw_research_note: "/research/note",
+  ocw_research_finish: "/research/finish",
+} as const;
+const SourceId = z.string().regex(/^S[1-9][0-9]{0,3}$/u);
+const researchPositive = z.number().int().positive();
+const ResearchBudget = z.object({
+  turns: researchPositive,
+  searches: researchPositive,
+  reads: researchPositive,
+  minutes: researchPositive,
+});
+const RESEARCH_DEPTHS = ["quick", "standard", "deep"] as const;
+export const OCW_WEB_TOOL_NAMES = ["ocw_web_search", "ocw_web_read"] as const;
+export const SEARCH_TOOL_NAMES = ["ocw_search", "ocw_recall", "ocw_memory_search"] as const;
+export const RESEARCH_TURN_TOOL_NAMES = [
+  "ocw_research_plan",
+  "ocw_research_note",
+  "ocw_research_finish",
+] as const;
+export const RESEARCH_TOOL_NAMES = ["ocw_research_start", ...RESEARCH_TURN_TOOL_NAMES] as const;
+export const OCW_WEB_TOOL_FLAGS = {
+  untrustedOutput: true,
+  sideEffecting: false,
+} as const satisfies TurnToolFlags;
+// The API marks the turn when an individual hit or note comes from outside content.
+export const SEARCH_TOOL_FLAGS = {
+  untrustedOutput: false,
+  sideEffecting: false,
+} as const satisfies TurnToolFlags;
+export const RESEARCH_TOOL_FLAGS = {
+  untrustedOutput: false,
+  sideEffecting: false,
+} as const satisfies TurnToolFlags;
+export const BOT_TASK_KINDS = ["task", "research"] as const;
+export const TASK_RESEARCH_DEPTHS = RESEARCH_DEPTHS;
+export const RESEARCH_PHASES = [
+  "planning",
+  "researching",
+  "reflecting",
+  "writing",
+  "done",
+  "partial",
+  "stopped",
+  "failed",
+] as const;
+export type ResearchPhase = (typeof RESEARCH_PHASES)[number];
+export const RESEARCH_END_REASONS = [
+  "turns",
+  "searches",
+  "reads",
+  "minutes",
+  "deadline",
+  "stopped",
+  "error",
+] as const;
+export type ResearchEndReason = (typeof RESEARCH_END_REASONS)[number];
+export const SUBQUESTION_STATES = ["pending", "active", "done", "unresolved", "skipped"] as const;
+export const EVIDENCE_LEVELS = ["verified", "supported", "inferred", "unresolved"] as const;
+// The task id, budget and payer always come from the stored turn.
+const researchTurn = { eventId: z.uuid(), agentId: z.uuid() };
+export const AgentChannelResearchStart = z.strictObject({
+  ...researchTurn,
+  question: taskText(500, false),
+  depth: z.enum(TASK_RESEARCH_DEPTHS).default("standard"),
+});
+export type AgentChannelResearchStart = z.infer<typeof AgentChannelResearchStart>;
+export const AgentChannelResearchPlan = z.strictObject({
+  ...researchTurn,
+  subQuestions: z.array(taskText(300, false)).min(2).max(5),
+});
+export type AgentChannelResearchPlan = z.infer<typeof AgentChannelResearchPlan>;
+export const AgentChannelResearchNote = z.strictObject({
+  ...researchTurn,
+  sourceId: SourceId,
+  subQuestion: z.number().int().positive(),
+  quote: taskText(600, true).min(20),
+  finding: taskText(600, true),
+});
+export type AgentChannelResearchNote = z.infer<typeof AgentChannelResearchNote>;
+export const AgentChannelResearchFinish = z.strictObject({ ...researchTurn, report: taskText(60_000, true) });
+export type AgentChannelResearchFinish = z.infer<typeof AgentChannelResearchFinish>;
+export const AgentChannelResearchResponse = z.strictObject({
+  ok: z.boolean(),
+  message: z.string().max(1000).optional(),
+});
+export type AgentChannelResearchResponse = z.infer<typeof AgentChannelResearchResponse>;
+
+const researchCount = z.number().int().nonnegative();
+const sourceInfo = { title: z.string().max(500), host: z.string().max(253) };
+export const TurnResearch = z.object({
+  phase: z.enum(RESEARCH_PHASES),
+  subQuestions: z
+    .array(
+      z.object({ ord: researchCount.min(1), text: taskText(300, false), state: z.enum(SUBQUESTION_STATES) }),
+    )
+    .max(10),
+  used: z.object({ searches: researchCount, reads: researchCount }),
+  limits: ResearchBudget,
+  sources: z.array(z.object({ sourceId: SourceId, ...sourceInfo })).max(240),
+});
+export type TurnResearch = z.infer<typeof TurnResearch>;
+
+const readUrl = z
+  .url({ protocol: /^https?$/u })
+  .max(2048)
+  .refine((value) => {
+    const u = URL.parse(value);
+    return !!u && !u.username && !u.password && /^https?:\/\//iu.test(value);
+  });
+const searchWords = z.string().trim().min(1).max(200);
+const searchLimit = z.number().int().min(1).max(10).default(10);
+const searchDates = { from: z.iso.date().optional(), to: z.iso.date().optional() };
+const orderedDates = (q: { from?: string; to?: string }) => !q.from || !q.to || q.from <= q.to;
+export const AgentChannelWebSearch = z.strictObject({
+  ...researchTurn,
+  queries: z.array(searchWords).min(1).max(3),
+  kind: z.enum(["quick_fact", "news", "code", "legal_es", "research", "general"]).optional(),
+  site: z
+    .string()
+    .max(253)
+    .regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/iu)
+    .optional(),
+  since: z.iso.date().optional(),
+});
+export type AgentChannelWebSearch = z.infer<typeof AgentChannelWebSearch>;
+export const AgentChannelWebRead = z.strictObject({
+  ...researchTurn,
+  targets: z
+    .array(z.union([SourceId, readUrl]))
+    .min(1)
+    .max(3),
+  question: z.string().trim().min(1).max(300).optional(),
+});
+export type AgentChannelWebRead = z.infer<typeof AgentChannelWebRead>;
+export const AgentChannelSearch = z
+  .strictObject({
+    ...researchTurn,
+    ...searchDates,
+    query: searchWords,
+    kinds: z
+      .array(z.enum(["message", "card", "file", "memory"]))
+      .min(1)
+      .max(4)
+      .optional(),
+    limit: searchLimit,
+  })
+  .refine(orderedDates);
+export type AgentChannelSearch = z.infer<typeof AgentChannelSearch>;
+export const AgentChannelRecall = z
+  .strictObject({
+    ...researchTurn,
+    ...searchDates,
+    query: searchWords.optional(),
+    scope: z.enum(["this_agent", "all"]).default("this_agent"),
+  })
+  .refine((q) => !!(q.query || q.from || q.to) && orderedDates(q));
+export type AgentChannelRecall = z.infer<typeof AgentChannelRecall>;
+export const AgentChannelMemorySearch = z.strictObject({
+  ...researchTurn,
+  query: searchWords,
+  scopes: z.array(MemoryToolScope).min(1).max(50).optional(),
+  limit: searchLimit,
+});
+export type AgentChannelMemorySearch = z.infer<typeof AgentChannelMemorySearch>;
+/** The API formats and labels the model block. The plugin consumes no other response fields. */
+export const SearchToolResponse = z.object({ block: z.string().max(150_000) });
+export type SearchToolResponse = z.infer<typeof SearchToolResponse>;
+
 /** `TurnContext.task`: the bot's active task in this thread (its own earlier notes, the platform's numbers). */
 export const TurnTask = z.object({
+  research: TurnResearch.optional(),
   taskId: Id,
   status: z.enum(["running", "waiting"]),
   goal: TaskGoal,

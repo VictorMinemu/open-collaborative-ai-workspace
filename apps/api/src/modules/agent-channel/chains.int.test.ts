@@ -4,6 +4,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sha256Hex } from "../../lib/crypto";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import { useTestWeb } from "../../testing-web";
 import { invite } from "../../testing-workzone";
 import { markSessionOutputRead } from "./claim";
 
@@ -145,6 +146,8 @@ async function replyFor(hopId: string): Promise<Json> {
 }
 
 /** The cell's tool gate call for a delivered turn. */
+const readPage = (ev: Json) =>
+  cell("/web/read", { eventId: ev.eventId, agentId: ev.agent.id, targets: [webFixture.page()] });
 const askTool = (ev: Json, tool: string, params: Json = {}) =>
   cell("/tool-calls", { eventId: ev.eventId, agentId: ev.agent.id, tool, params });
 
@@ -211,8 +214,12 @@ async function channel(name: string, botIds: string[], visibility: "public" | "p
   return id;
 }
 
+const webFixture = useTestWeb();
+
 beforeAll(async () => {
-  stack = await startTestStack({ env: { OCW_CELL_TOKEN: CELL_TOKEN, OCW_MODEL_PROVIDER: "mock" } });
+  stack = await startTestStack({
+    env: { ...webFixture.env(), OCW_CELL_TOKEN: CELL_TOKEN, OCW_MODEL_PROVIDER: "mock" },
+  });
   su = new pg.Client({ connectionString: stack.db.superuserUrl });
   await su.connect();
   victor = new TestClient(stack.baseUrl);
@@ -799,8 +806,8 @@ describe("taint flows forward (Task 2; D-09, P-11, Pitfall 2)", () => {
 
   it("Bea read the web while answering: Archie's return turn starts tainted, without the consult tool, side effects refused", async () => {
     const { answer, bea } = await consulted({ conversationId: trioId });
-    expect(bea.turn.tools).toContain("web_search");
-    expect((await askTool(bea, "web_search", { query: "pump order" })).body).toMatchObject({ allowed: true });
+    expect(bea.turn.tools).toContain("ocw_web_read");
+    expect((await readPage(bea)).body).toMatchObject({ pages: [{ outcome: "read" }] });
     expect((await turnRow(bea.eventId)).tainted).toBe(true);
     await ok(post(bea, ANSWER));
     await ok(done(bea));
@@ -895,7 +902,7 @@ describe("taint flows forward (Task 2; D-09, P-11, Pitfall 2)", () => {
     /** Bea answers while Archie's asking turn still runs: the return turn is delivered untainted. */
     async function answeredWhileAsking() {
       const { archie, answer, bea } = await consulted({ conversationId: trioId });
-      expect(archie.turn.tools).toContain("web_search");
+      expect(archie.turn.tools).toContain("ocw_web_read");
       await ok(post(bea, ANSWER));
       await ok(done(bea));
       const reply = await replyFor(answer.hopId);
@@ -908,9 +915,7 @@ describe("taint flows forward (Task 2; D-09, P-11, Pitfall 2)", () => {
     it("the asking turn becomes tainted afterwards: its live return turn is tainted too, side effects refused", async () => {
       const { archie, reply } = await answeredWhileAsking();
       // The asking turn, still running, reads the web through the real gate.
-      expect((await askTool(archie, "web_search", { query: "pump order" })).body).toMatchObject({
-        allowed: true,
-      });
+      expect((await readPage(archie)).body).toMatchObject({ pages: [{ outcome: "read" }] });
       expect((await turnRow(archie.eventId)).tainted).toBe(true);
       expect((await turnRow(reply.eventId)).tainted).toBe(true);
       const forced = await consult(reply, carlId, { idempotencyKey: `${reply.eventId}:consult:0` });
@@ -955,9 +960,7 @@ describe("taint flows forward (Task 2; D-09, P-11, Pitfall 2)", () => {
       const again = await replyFor(second.hopId as string);
       expect((await turnRow(again.eventId)).tainted).toBe(false);
       // Then the first asking turn reads the web.
-      expect((await askTool(archie, "web_search", { query: "pump order" })).body).toMatchObject({
-        allowed: true,
-      });
+      expect((await readPage(archie)).body).toMatchObject({ pages: [{ outcome: "read" }] });
       expect((await turnRow(reply.eventId)).tainted).toBe(true);
       expect((await turnRow(again.eventId)).tainted).toBe(true);
       // The consulted bots' own turns are not touched: the taint flows to the asker's continuations only.
@@ -969,9 +972,7 @@ describe("taint flows forward (Task 2; D-09, P-11, Pitfall 2)", () => {
       await ok(post(reply, "Víctor: confirmed."));
       await ok(done(reply));
       const other = await answeredWhileAsking();
-      expect((await askTool(archie, "web_search", { query: "pump order" })).body).toMatchObject({
-        allowed: true,
-      });
+      expect((await readPage(archie)).body).toMatchObject({ pages: [{ outcome: "read" }] });
       expect((await turnRow(reply.eventId)).tainted).toBe(false);
       expect((await turnRow(other.reply.eventId)).tainted).toBe(false);
     });

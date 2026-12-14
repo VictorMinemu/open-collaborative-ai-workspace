@@ -9,6 +9,7 @@ import { botTaskProcesses, botTasks, type Tx, tenantOf } from "@ocw/db";
 import { and, asc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import type { AgentMention } from "../../lib/chat-agent-bridge";
 import type { TurnTaskOffer } from "../bot-capabilities";
+import { turnResearchOf } from "./research-view";
 
 /**
  * Phase 07.17.1.1.2 (D-02, D-09, D-10; PD-05, PD-07, PD-13; ADR-0042): decides which task tools and which task facts one
@@ -103,6 +104,7 @@ export async function turnTaskOf(
   }
   const task: TurnTask = {
     taskId: row.id,
+    ...(row.kind === "research" && opts.listProcesses ? { research: await turnResearchOf(tx, row) } : {}),
     status: row.status === "waiting" ? "waiting" : "running",
     goal: row.goal,
     progress: row.progress,
@@ -184,8 +186,12 @@ export async function taskOfferFor(
     // WR-04: besides its own turns, only the requester's own message takes control while it waits (PD-07); a consult
     // hop (another bot's text), an automation run or an item only sees it.
     const control =
-      current ||
-      (PERSON_TRIGGERS.has(p.trigger) && row.requesterUserId === p.askerUserId && row.status === "waiting");
+      row.kind === "research"
+        ? current && p.askerUserId === row.requesterUserId && p.trigger === "task"
+        : current ||
+          (PERSON_TRIGGERS.has(p.trigger) &&
+            row.requesterUserId === p.askerUserId &&
+            row.status === "waiting");
     const { task, reportedProcessIds } = await turnTaskOf(tx, row, { listProcesses: control });
     return { offer: control ? "control" : "view", task, taskId: row.id, reportedProcessIds };
   }

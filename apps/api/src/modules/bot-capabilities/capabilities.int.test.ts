@@ -503,6 +503,7 @@ async function cellSnapshot(): Promise<Json> {
 
 describe("per-turn policy (D-07, SC4)", () => {
   let channelId: string;
+  const INTERNAL = ["ocw_search", "ocw_recall", "ocw_memory_search"];
   const WEB_FLAGS = { untrustedOutput: true, sideEffecting: false };
   /** The memory tools in their fixed position (07.2-11): save and write in a one-person DM only. */
   const DM_MEMORY = [
@@ -513,7 +514,7 @@ describe("per-turn policy (D-07, SC4)", () => {
     "ocw_memory_propose",
   ];
   const SHARED_MEMORY = ["ocw_memory_list", "ocw_memory_read", "ocw_memory_propose"];
-  const DM_TOOLS = ["web_search", "web_fetch", ...DM_MEMORY, "ocw_agent_card"];
+  const DM_TOOLS = ["ocw_web_search", "ocw_web_read", ...DM_MEMORY, "ocw_agent_card"];
   /**
    * 07.5-08: Work Zone proposals, right after the card tool, on every delivered turn whose human holds
    * `work_session.create` (Sam is a developer, the admin an admin). Never in the cell-wide view (no human).
@@ -570,6 +571,8 @@ describe("per-turn policy (D-07, SC4)", () => {
     ...FILE_SEND,
     ...BOOTSTRAP_OWN,
     ...REMINDERS,
+    ...INTERNAL,
+    "ocw_research_start",
   ];
 
   it("Sam's DM message carries the effective turn and an agent_turns row in the same transaction", async () => {
@@ -586,10 +589,12 @@ describe("per-turn policy (D-07, SC4)", () => {
         ...FILE_SEND,
         ...BOOTSTRAP_OWN,
         ...REMINDERS,
+        ...INTERNAL,
+        "ocw_research_start",
       ],
       toolFlags: {
-        web_search: WEB_FLAGS,
-        web_fetch: WEB_FLAGS,
+        ocw_web_search: WEB_FLAGS,
+        ocw_web_read: WEB_FLAGS,
         ocw_memory_save: { untrustedOutput: false, sideEffecting: true },
         // 07.2-11: memory files; write only here (a one-person DM), list/read/propose wherever memory is effective.
         ocw_memory_list: { untrustedOutput: false, sideEffecting: false },
@@ -626,6 +631,8 @@ describe("per-turn policy (D-07, SC4)", () => {
         ...FILE_SEND,
         ...BOOTSTRAP_OWN,
         ...REMINDERS,
+        ...INTERNAL,
+        "ocw_research_start",
       ],
       tool_calls: 0,
       web_calls: 0,
@@ -674,6 +681,7 @@ describe("per-turn policy (D-07, SC4)", () => {
         ...FILE_SEND,
         ...BOOTSTRAP_OWN,
         ...REMINDERS,
+        ...INTERNAL,
       ]);
       // jsonb orders object keys by length: compare as a set.
       expect(Object.keys(ev.turn.toolFlags).sort()).toEqual(
@@ -689,6 +697,7 @@ describe("per-turn policy (D-07, SC4)", () => {
           ...FILE_SEND,
           ...BOOTSTRAP_OWN,
           ...REMINDERS,
+          ...INTERNAL,
         ].sort(),
       );
     } finally {
@@ -719,8 +728,8 @@ describe("per-turn policy (D-07, SC4)", () => {
     const fromAdmin = await say(admin, channelId, "@archie what changed?", mention);
     const evAdmin = await lastMention(teamBotId, fromAdmin);
     expect(evAdmin.turn.tools).toEqual([
-      "web_search",
-      "web_fetch",
+      "ocw_web_search",
+      "ocw_web_read",
       ...SHARED_MEMORY,
       "ocw_agent_card",
       ...WORK_ZONE,
@@ -729,6 +738,8 @@ describe("per-turn policy (D-07, SC4)", () => {
       ...ASK,
       ...FILE_SEND,
       ...BOOTSTRAP_TEAM,
+      ...INTERNAL,
+      "ocw_research_start",
     ]);
     expect(evAdmin.conversation.kind).toBe("channel");
 
@@ -745,6 +756,7 @@ describe("per-turn policy (D-07, SC4)", () => {
         ...ASK,
         ...FILE_SEND,
         ...BOOTSTRAP_TEAM,
+        ...INTERNAL,
       ]);
       const row = (
         await su.query("select tools, user_id from app.agent_turns where event_id = $1", [evSam.eventId])
@@ -759,14 +771,15 @@ describe("per-turn policy (D-07, SC4)", () => {
           ...ASK,
           ...FILE_SEND,
           ...BOOTSTRAP_TEAM,
+          ...INTERNAL,
         ],
         user_id: samId,
       });
 
       const again = await say(admin, channelId, "@archie still there?", mention);
       expect((await lastMention(teamBotId, again)).turn.tools).toEqual([
-        "web_search",
-        "web_fetch",
+        "ocw_web_search",
+        "ocw_web_read",
         ...SHARED_MEMORY,
         "ocw_agent_card",
         ...WORK_ZONE,
@@ -775,6 +788,8 @@ describe("per-turn policy (D-07, SC4)", () => {
         ...ASK,
         ...FILE_SEND,
         ...BOOTSTRAP_TEAM,
+        ...INTERNAL,
+        "ocw_research_start",
       ]);
     } finally {
       await drop();
@@ -799,6 +814,8 @@ describe("per-turn policy (D-07, SC4)", () => {
       ...FILE_SEND,
       ...BOOTSTRAP_OWN,
       ...REMINDERS,
+      ...INTERNAL,
+      "ocw_research_start",
     ]);
     expect(ev.turn.toolFlags[`${SAFE}__echo`]).toEqual({ untrustedOutput: true, sideEffecting: false });
 
@@ -814,6 +831,8 @@ describe("per-turn policy (D-07, SC4)", () => {
         ...FILE_SEND,
         ...BOOTSTRAP_OWN,
         ...REMINDERS,
+        ...INTERNAL,
+        "ocw_research_start",
       ]);
     } finally {
       await drop();
@@ -863,6 +882,7 @@ describe("per-turn policy (D-07, SC4)", () => {
       ...ASK,
       ...FILE_SEND,
       ...BOOTSTRAP_TEAM,
+      ...INTERNAL,
     ]);
     const inChannel = await say(admin, channelId, "@mute hello", [{ kind: "agent", id: mute.id }]);
     expect((await lastMention(mute.id, inChannel)).turn.tools).toEqual([
@@ -873,6 +893,7 @@ describe("per-turn policy (D-07, SC4)", () => {
       ...ASK,
       ...FILE_SEND,
       ...BOOTSTRAP_TEAM,
+      ...INTERNAL,
     ]);
   });
 

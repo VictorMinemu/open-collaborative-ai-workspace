@@ -9,10 +9,10 @@ import {
   type CapabilityPolicyEntry,
   MAX_DAILY_LIMIT,
   modelLabel,
-  type SearchProvider,
   type UpdateBotPolicyRequest,
 } from "@ocw/contracts";
 import {
+  ArrowRight,
   Clock,
   Globe,
   ListChecks,
@@ -23,11 +23,11 @@ import {
   RotateCcw,
   Save,
 } from "lucide-react";
-import { type ReactNode, useEffect, useId, useState } from "react";
+import Link from "next/link";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { ServerUnreachable } from "@/components/common/server-unreachable";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
@@ -36,6 +36,7 @@ import { useModels } from "@/lib/bots-queries";
 import { useBotPolicy, useUpdateBotPolicy } from "@/lib/capability-queries";
 import { useCan, usePermissions } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
+import { NumberField, Section, SwitchRow } from "./settings-primitives";
 
 type Draft = Omit<BotPolicy, "updatedAt">;
 
@@ -153,14 +154,11 @@ export const CONVERSATION_SWITCHES: Array<{ key: ConversationSwitch; label: stri
 const KEEP_TOKENS_MIN = BOT_CONVERSATION_LIMITS.keepRecentTokensMin;
 const KEEP_TOKENS_MAX = BOT_CONVERSATION_LIMITS.keepRecentTokensMax;
 
-const PROVIDERS: Array<{ id: SearchProvider; label: string; description: string }> = [
-  { id: "duckduckgo", label: "DuckDuckGo", description: "Built in, no key or account needed" },
-  { id: "searxng", label: "SearXNG", description: "Your own self-hosted metasearch instance" },
-];
-
 export const toDraft = ({ updatedAt: _u, availableSearchProviders: _a, ...rest }: BotPolicyView): Draft =>
   rest;
-const same = (a: Draft, b: Draft) => JSON.stringify(a) === JSON.stringify(b);
+// Web search owns the provider. Keep it in a compatible draft, but ignore it in both dirty checks and saves.
+const same = (a: Draft, b: Draft) =>
+  JSON.stringify({ ...a, searchProvider: b.searchProvider }) === JSON.stringify(b);
 
 /**
  * The PUT body: only what differs from the saved policy (the API merges capabilities per capability and `tasks` per
@@ -175,7 +173,6 @@ export function toPolicyBody(draft: Draft, saved: Draft, restrictModels: boolean
     if (next.orgWide !== before.orgWide || next.personal !== before.personal) capabilities[name] = next;
   }
   if (Object.keys(capabilities).length > 0) body.capabilities = capabilities;
-  if (draft.searchProvider !== saved.searchProvider) body.searchProvider = draft.searchProvider;
   if (draft.maxPersonalBotsPerUser !== saved.maxPersonalBotsPerUser) {
     body.maxPersonalBotsPerUser = draft.maxPersonalBotsPerUser;
   }
@@ -201,7 +198,7 @@ export function toPolicyBody(draft: Draft, saved: Draft, restrictModels: boolean
 
 /**
  * Settings › Bot policy (D-06, D-09, D-11; BOT-01/05): what every bot of the organization may do, what
- * personal bots additionally may do, the web search provider and the personal-bot limits. One Save; the API
+ * personal bots additionally may do, a link to Web search and the personal-bot limits. One Save; the API
  * re-decides every bot from its next reply. Admins only (`bot.manage`).
  */
 export function BotPolicySettings() {
@@ -323,7 +320,6 @@ export function PolicyForm({
     }
   }
 
-  const available = new Set(policy.availableSearchProviders);
   const modelList = models.data?.models ?? [];
 
   return (
@@ -430,7 +426,7 @@ export function PolicyForm({
         <div className="overflow-hidden rounded-2xl border bg-card shadow-xs">
           <ul className="divide-y">
             {CONVERSATION_SWITCHES.map((c) => (
-              <ConversationSwitchRow
+              <SwitchRow
                 key={c.key}
                 label={c.label}
                 hint={c.hint}
@@ -456,44 +452,23 @@ export function PolicyForm({
         </div>
       </Section>
 
-      <Section title="Web search" description="Where bots with Internet search the web.">
-        <fieldset className="grid gap-2 sm:grid-cols-2">
-          <legend className="sr-only">Search provider</legend>
-          {PROVIDERS.map((p) => {
-            const ok = available.has(p.id);
-            const selected = draft.searchProvider === p.id;
-            return (
-              <label
-                key={p.id}
-                className={cn(
-                  "flex cursor-pointer items-start gap-3 rounded-xl border bg-card p-3.5 shadow-xs transition-colors",
-                  selected && "border-primary/50 bg-brand-soft/40 ring-1 ring-primary/30",
-                  !ok && "cursor-not-allowed opacity-70",
-                )}
-              >
-                <input
-                  type="radio"
-                  name="search-provider"
-                  value={p.id}
-                  checked={selected}
-                  disabled={!ok && !selected}
-                  onChange={() => setDraft((d) => ({ ...d, searchProvider: p.id }))}
-                  data-testid={`policy-search-${p.id}`}
-                  className="mt-0.5 size-4 shrink-0 accent-primary"
-                />
-                <span className="min-w-0">
-                  <span className="block font-medium text-sm">{p.label}</span>
-                  <span className="block text-muted-foreground text-xs leading-snug">{p.description}</span>
-                  {!ok ? (
-                    <span className="mt-1.5 inline-block rounded-md bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
-                      Requires the search profile
-                    </span>
-                  ) : null}
-                </span>
-              </label>
-            );
-          })}
-        </fieldset>
+      <Section title="Web search">
+        <div
+          className="flex min-h-14 flex-col gap-3 rounded-2xl border bg-card px-4 py-3 sm:flex-row sm:items-center"
+          data-testid="policy-web-search"
+        >
+          <p className="flex flex-1 items-center gap-3 text-sm">
+            <Globe className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+            Bots with Internet search and read the web with the providers set in Web search.
+          </p>
+          <Link
+            href="/settings/web-search"
+            data-testid="policy-web-search-link"
+            className={cn(buttonVariants({ variant: "outline", size: "sm" }), "w-full max-lg:h-11 sm:w-auto")}
+          >
+            Open Web search <ArrowRight aria-hidden />
+          </Link>
+        </div>
       </Section>
 
       <Section
@@ -637,26 +612,6 @@ export function PolicyForm({
   );
 }
 
-function Section({
-  title,
-  description,
-  children,
-}: {
-  title: string;
-  description: string;
-  children: ReactNode;
-}) {
-  return (
-    <section className="grid gap-3">
-      <div>
-        <h2 className="font-semibold text-[15px] tracking-tight">{title}</h2>
-        <p className="mt-0.5 text-muted-foreground text-sm">{description}</p>
-      </div>
-      {children}
-    </section>
-  );
-}
-
 function PolicySwitch({
   label,
   ariaLabel,
@@ -693,87 +648,5 @@ function PolicySwitch({
       />
       {hint ? <span className="hidden text-[10.5px] text-muted-foreground sm:block">{hint}</span> : null}
     </label>
-  );
-}
-
-function ConversationSwitchRow({
-  label,
-  hint,
-  checked,
-  onChange,
-  testId,
-}: {
-  label: string;
-  hint: string;
-  checked: boolean;
-  onChange: (v: boolean) => void;
-  testId: string;
-}) {
-  const id = useId();
-  return (
-    <li className="flex min-h-11 items-center justify-between gap-4 px-4 py-3">
-      <span className="min-w-0">
-        <span className="block font-medium text-sm">{label}</span>
-        <span id={`${id}-hint`} className="block text-muted-foreground text-xs leading-snug">
-          {hint}
-        </span>
-      </span>
-      <Switch
-        checked={checked}
-        onCheckedChange={onChange}
-        aria-label={label}
-        aria-describedby={`${id}-hint`}
-        data-testid={testId}
-      />
-    </li>
-  );
-}
-
-function NumberField({
-  label,
-  hint,
-  value,
-  min,
-  max,
-  error,
-  onChange,
-  testId,
-  touch = false,
-}: {
-  label: string;
-  hint: string;
-  value: number;
-  min: number;
-  max: number;
-  error?: string;
-  onChange: (v: number) => void;
-  testId: string;
-  /** 44 px tall on phones (the Long tasks fields); the older fields keep their look. */
-  touch?: boolean;
-}) {
-  const id = useId();
-  return (
-    <div className="grid gap-1.5">
-      <label htmlFor={id} className="font-medium text-sm">
-        {label}
-      </label>
-      <Input
-        id={id}
-        type="number"
-        inputMode="numeric"
-        min={min}
-        max={max}
-        step={1}
-        value={Number.isNaN(value) ? "" : String(value)}
-        onChange={(e) => onChange(e.target.value === "" ? Number.NaN : Number(e.target.value))}
-        aria-invalid={!!error}
-        aria-describedby={`${id}-help`}
-        data-testid={testId}
-        className={cn("w-full tabular-nums", touch ? "h-11 sm:h-9 sm:max-w-40" : "h-9 sm:w-40")}
-      />
-      <span id={`${id}-help`} className={cn("text-xs", error ? "text-destructive" : "text-muted-foreground")}>
-        {error ?? hint}
-      </span>
-    </div>
   );
 }

@@ -6,7 +6,7 @@
 # 127.0.0.1 behind a reverse proxy). Optional profiles live in included files and stay off until named in
 # COMPOSE_PROFILES: proxy (Caddy), observability (OTel Collector, Prometheus, Grafana, Loki, Tempo), vault (OpenBao),
 # pii (Presidio sensitive-data scan for memory proposals), whisper (self-hosted dictation engine). Profiles defined
-# here: search, mcp-sandbox and sandbox (bot sandboxes and browser, see sandboxd below).
+# here: search, ml, mcp-sandbox and sandbox (bot sandboxes and browser, see sandboxd below).
 # Upgrading an install whose .env predates attachments: `pnpm setup:env --add-missing` appends the Garage/S3 keys
 # (it never rotates existing values), then `docker compose up -d`. Without them Garage does not start and the API
 # reports attachments as disabled; nothing else is affected (infra/garage/README.md).
@@ -22,16 +22,40 @@ x-db-urls: &db-urls
   AUTH_DATABASE_URL: postgres://ocw_auth:${OCW_DB_AUTH_PASSWORD:?Set OCW_DB_AUTH_PASSWORD in .env (run pnpm setup:env)}@postgres:5432/ocw
   REDIS_URL: redis://redis:6379
 
+# Profile ml. Only the API and the two CPU inference servers share this network. The servers need
+# outbound access on first start to cache their pinned model revisions in the shared volume.
+x-tei: &tei
+  profiles: ["ml"]
+  image: ${OCW_TEI_IMAGE:-ghcr.io/huggingface/text-embeddings-inference:cpu-1.10.1@sha256:65757d88b73e0a897d63716e4069116e90789b3dd7524dab420133f175e3718f}
+  restart: unless-stopped
+  init: true
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  mem_limit: ${OCW_TEI_MEMORY_LIMIT:-3g}
+  environment:
+    HF_HUB_DISABLE_TELEMETRY: "1"
+  volumes:
+    - ml-models:/data
+  networks:
+    - ml
+  healthcheck:
+    test: ["CMD", "curl", "-fsS", "http://127.0.0.1/health"]
+    interval: 10s
+    timeout: 5s
+    start_period: 3m
+    retries: 12
+
 services:
   postgres:
-    image: postgres:18
+    image: pgvector/pgvector:0.8.7-pg18-trixie@sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa
     restart: unless-stopped
     environment:
       POSTGRES_DB: ocw
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (run pnpm setup:env)}
     volumes:
-      # postgres:18 keeps PGDATA under /var/lib/postgresql/18/docker; mount the parent (not .../data).
+      # pgvector on PostgreSQL 18 keeps PGDATA under /var/lib/postgresql/18/docker; mount the parent (not .../data).
       - pgdata:/var/lib/postgresql
     ports:
       - "127.0.0.1:${OCW_POSTGRES_PORT:-54329}:5432"
@@ -117,8 +141,16 @@ services:
       OCW_CELL_TOKEN: ${OCW_CELL_TOKEN:?Set OCW_CELL_TOKEN in .env (run pnpm setup:env)}
       OCW_MODEL_PROVIDER: ${OCW_MODEL_PROVIDER:-}
       OCW_MOCK_MODEL_BASE_URL: ${OCW_MOCK_MODEL_BASE_URL:-http://fake-model:18999/v1}
-      # Web search for bots (D-09): DuckDuckGo is bundled in the cell; SearXNG needs the `search` profile.
+      # Web research and optional SearXNG. The API URL falls back to OCW_SEARXNG_URL.
       OCW_SEARXNG_URL: ${OCW_SEARXNG_URL:-}
+      OCW_AI_SEARXNG_URL: ${OCW_AI_SEARXNG_URL:-}
+      OCW_WEB_RESEARCH: ${OCW_WEB_RESEARCH:-on}
+      OCW_WEB_DIRECT_SOURCES: ${OCW_WEB_DIRECT_SOURCES:-on}
+      # Set the URLs with the ml profile. Empty keeps word search independent of inference.
+      OCW_EMBEDDINGS_URL: ${OCW_EMBEDDINGS_URL:-}
+      OCW_RERANKER_URL: ${OCW_RERANKER_URL:-}
+      OCW_EMBEDDINGS_MODEL: ${OCW_EMBEDDINGS_MODEL:-intfloat/multilingual-e5-small}
+      OCW_RERANKER_MODEL: ${OCW_RERANKER_MODEL:-cross-encoder/mmarco-mMiniLMv2-L12-H384-v1}
       OCW_BUNDLED_PLUGINS: ${OCW_BUNDLED_PLUGINS:-}
       # OpenClaw Marketplace (D-14): the ClawHub origin the API proxies and the cell downloads approved artifacts from.
       # Keep it identical on api and openclaw (the cell refuses artifact URLs of any other origin).
@@ -185,6 +217,7 @@ services:
       - pii
       - sandbox-control
       - whisper
+      - ml
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -251,9 +284,34 @@ services:
       api:
         condition: service_healthy
 
-  # Optional self-hosted meta-search for bots (D-09). Off by default; enable with
+  # Optional semantic search and reranking. The API reaches each server on port 80.
+  embeddings:
+    <<: *tei
+    command:
+      - --model-id
+      - ${OCW_EMBEDDINGS_MODEL:-intfloat/multilingual-e5-small}
+      - --revision
+      - ${OCW_EMBEDDINGS_MODEL_REVISION:-614241f622f53c4eeff9890bdc4f31cfecc418b3}
+      - --max-client-batch-size
+      - "32"
+      - --tokenization-workers
+      - "2"
+
+  reranker:
+    <<: *tei
+    command:
+      - --model-id
+      - ${OCW_RERANKER_MODEL:-cross-encoder/mmarco-mMiniLMv2-L12-H384-v1}
+      - --revision
+      - ${OCW_RERANKER_MODEL_REVISION:-1427fd652930e4ba29e8149678df786c240d8825}
+      - --max-client-batch-size
+      - "32"
+      - --tokenization-workers
+      - "2"
+
+  # Optional self-hosted metasearch for the API (ADR-0064). Enable with
   #   OCW_SEARXNG_URL=http://searxng:8080 OCW_SEARXNG_SECRET=<random> docker compose --profile search up -d
-  # then choose SearXNG in Settings › Bot policy. Reachable only on the compose network (no ports).
+  # then choose SearXNG in Settings › Web search. Reachable only on the compose network (no ports).
   searxng:
     profiles: ["search"]
     image: searxng/searxng:2026.10.4-d48c4b555@sha256:76b0bf285aca014c7191fc4d9234c4bfb358624ac33d8883833d496c059ec072
@@ -365,6 +423,7 @@ services:
     network_mode: none
 
 networks:
+  ml: {}
   mcp-sandbox:
     internal: true
   # The API ↔ sandboxd control network (07.8, D-11): internal, exactly these two members (infra/compose.test.mjs).
@@ -376,6 +435,7 @@ secrets:
     environment: OCW_CELL_TOKEN
 
 volumes:
+  ml-models:
   pgdata:
   openclaw-state:
   garage-meta:

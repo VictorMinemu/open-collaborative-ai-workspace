@@ -7,6 +7,7 @@ import {
   type AiErrorCode,
   type AiGeneration,
   type AiGenerationStatus,
+  type AiReadSource,
   type AiUsage,
   EphemeralTypes,
   EventTypes,
@@ -27,6 +28,7 @@ import {
   type ResolvedModel,
 } from "../model-gateway";
 import { createPermissionService } from "../organization";
+import { createWebResearchModule, type WebAccess } from "../web-research";
 import {
   addressingFor,
   aiMessage,
@@ -49,7 +51,7 @@ import { sourceDomain } from "./web-tools";
  *
  * Provider errors are logged as `{code, status, provider}` only: AI SDK errors carry the request body (P-10).
  *
- * Web search (05-11): `source` parts (URL citations of the plan's hosted search) and the SearXNG tool's results
+ * Web search (05-11): `source` parts (URL citations of the plan's hosted search) and the workspace tool's results
  * give the answer's source domains (hostnames, deduplicated, at most 20); `web_search` tool calls count the
  * searches. None of them is ever published as a delta: only answer text streams. At finalize the generation records
  * `web_used` / `source_domains` and, when the web was used, `ai_generation.web_used` is audited (domains only).
@@ -93,11 +95,13 @@ const SOURCE_DOMAINS_MAX = 20;
 export interface WebActivity {
   searches: number;
   domains: string[];
+  readSources: AiReadSource[];
 }
 
 /** Collects the domains (≤ 20, first seen first) and searches of one answer. */
 export function webCollector() {
   const domains = new Set<string>();
+  const reads = new Map<string, AiReadSource>();
   let searches = 0;
   return {
     addUrl(url: string) {
@@ -110,8 +114,13 @@ export function webCollector() {
     addSearch() {
       searches++;
     },
+    addReads(sources: AiReadSource[]) {
+      for (const source of sources) {
+        if (reads.has(source.href) || reads.size < SOURCE_DOMAINS_MAX) reads.set(source.href, source);
+      }
+    },
     get(): WebActivity {
-      return { searches, domains: [...domains] };
+      return { searches, domains: [...domains], readSources: [...reads.values()] };
     },
   };
 }
@@ -183,12 +192,14 @@ export function createRunLoop(
   core: Core,
   deps: {
     gateway: ModelGateway;
+    webResearch?: WebAccess;
     now?: () => Date;
     /** Where attachment bytes are read for the model (05-12); null = attachments are not configured. */
     storage?: ObjectStorage | null;
   },
 ): RunLoop {
   const instanceId = randomUUID();
+  const webResearch = deps.webResearch ?? createWebResearchModule(core);
   const now = deps.now ?? (() => new Date());
   const active = new Map<string, Active>();
   const listeners: AfterFinalize[] = [];
@@ -198,6 +209,7 @@ export function createRunLoop(
     organizationId: string,
     generationId: string,
     onSearch: (domains: string[]) => void,
+    onRead: (sources: AiReadSource[]) => void,
   ) {
     const orgName = (await core.identity.organizationName(organizationId)) ?? "your organization";
     return core.db.withTenant({ organizationId }, async (tx) => {
@@ -224,7 +236,9 @@ export function createRunLoop(
         tools: {
           resolved,
           perms,
-          searxngUrl: core.env.OCW_AI_SEARXNG_URL,
+          webResearch,
+          webOff: core.env.OCW_WEB_RESEARCH === "off",
+          onRead,
           onSearch,
           db: core.db,
           storage: deps.storage ?? null,
@@ -293,6 +307,7 @@ export function createRunLoop(
         partialText: text,
         truncated: turn?.truncated ?? false,
         webUsed: outcome.web !== undefined,
+        readSources: outcome.web?.readSources.length ? outcome.web.readSources : null,
         sourceDomains: outcome.web?.domains.slice(0, SOURCE_DOMAINS_MAX) ?? [],
         heartbeatAt: finishedAt,
         finishedAt,
@@ -366,9 +381,14 @@ export function createRunLoop(
 
   async function run(job: { organizationId: string; generationId: string }, entry: Active): Promise<void> {
     const web = webCollector();
-    const prep = await prepare(job.organizationId, job.generationId, (domains) => {
-      for (const d of domains) web.addDomain(d);
-    });
+    const prep = await prepare(
+      job.organizationId,
+      job.generationId,
+      (domains) => {
+        for (const d of domains) web.addDomain(d);
+      },
+      web.addReads,
+    );
     if (!prep) return;
     const { gen, turn, ref } = prep;
     entry.prepared = { gen, ref, turn };
@@ -507,7 +527,10 @@ export function createRunLoop(
     await writing;
 
     const activity = web.get();
-    const webUsed = activity.searches > 0 || activity.domains.length > 0 ? { web: activity } : {};
+    const webUsed =
+      activity.searches > 0 || activity.domains.length > 0 || activity.readSources.length > 0
+        ? { web: activity }
+        : {};
     let outcome: Outcome;
     if (aborted || entry.controller.signal.aborted) {
       const shutdown = entry.reason !== "stop";

@@ -1,15 +1,27 @@
 "use client";
 
 import {
+  INTERNAL_SEARCH_LIMITS,
+  SearchAiChatsResult,
+  SearchCardsResult,
   SearchChannelsResult,
+  SearchFilesResult,
+  SearchMemoryResult,
   SearchMessagesResult,
   SearchOverview,
   SearchPeopleResult,
   type SearchQuery,
 } from "@ocw/contracts";
-import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import {
+  infiniteQueryOptions,
+  keepPreviousData,
+  queryOptions,
+  useInfiniteQuery,
+  useQuery,
+} from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { api, isApiError } from "./api";
+import { filtersForKind, hitPath, type SearchKind } from "./search-model";
 
 /** Typing debounce for every search box (D-04, T-04-06-05). */
 export const SEARCH_DEBOUNCE_MS = 250;
@@ -18,6 +30,8 @@ export const searchKeys = {
   all: ["search"] as const,
   overview: (q: string) => ["search", "overview", q] as const,
   messages: (f: SearchFilters) => ["search", "messages", f] as const,
+  kind: (kind: SearchKind, filters: SearchFilters) =>
+    kind === "messages" ? searchKeys.messages(filters) : (["search", "kind", kind, filters] as const),
   people: (q: string) => ["search", "people", q] as const,
   channels: (q: string) => ["search", "channels", q] as const,
 };
@@ -48,10 +62,10 @@ export function useDebounced<T>(value: T, ms = SEARCH_DEBOUNCE_MS): T {
   return debounced;
 }
 
-/** ⌘K: top messages, people and channels for `q` (≤ 5 each). */
-export function useSearchOverview(q: string) {
+/** Keep the previous overview on screen while the next debounced query loads. */
+export function searchOverviewOptions(q: string) {
   const query = q.trim();
-  return useQuery({
+  return queryOptions({
     queryKey: searchKeys.overview(query),
     queryFn: ({ signal }) =>
       api.get(`/api/v1/search?${qs({ q: query })}`, { schema: SearchOverview, signal }),
@@ -62,23 +76,59 @@ export function useSearchOverview(q: string) {
   });
 }
 
-/** The results page: message hits for the filters, paged with the opaque cursor ("Load more"). */
-export function useSearchMessages(filters: SearchFilters) {
-  const q = filters.q.trim();
-  const f: SearchFilters = { ...filters, q };
-  return useInfiniteQuery({
-    queryKey: searchKeys.messages(f),
-    queryFn: ({ pageParam, signal }) =>
-      api.get(`/api/v1/search/messages?${qs({ ...f, cursor: pageParam ?? undefined })}`, {
-        schema: SearchMessagesResult,
-        signal,
-      }),
+export function useSearchOverview(q: string) {
+  return useQuery(searchOverviewOptions(q));
+}
+
+/** The pickers and the paged People and Channels results share endpoints but have separate cache keys. */
+async function kindPage(kind: SearchKind, path: string, signal: AbortSignal) {
+  switch (kind) {
+    case "messages":
+      return { kind, ...(await api.get(path, { signal, schema: SearchMessagesResult })) };
+    case "cards":
+      return { kind, ...(await api.get(path, { signal, schema: SearchCardsResult })) };
+    case "files": {
+      const page = await api.get(path, { signal, schema: SearchFilesResult });
+      // File destinations depend on the source. A partial reference must never create a blank counted row.
+      return { kind, ...page, hits: page.hits.filter((hit) => hitPath({ kind: "file", hit }) !== null) };
+    }
+    case "memory":
+      return { kind, ...(await api.get(path, { signal, schema: SearchMemoryResult })) };
+    case "ai_chats":
+      return { kind, ...(await api.get(path, { signal, schema: SearchAiChatsResult })) };
+    case "people": {
+      const { people, ...rest } = await api.get(path, { signal, schema: SearchPeopleResult });
+      return { kind, hits: people, ...rest };
+    }
+    case "channels": {
+      const { channels, ...rest } = await api.get(path, { signal, schema: SearchChannelsResult });
+      return { kind, hits: channels, ...rest };
+    }
+  }
+}
+
+export type SearchPage = Awaited<ReturnType<typeof kindPage>>;
+
+export function searchKindOptions(kind: SearchKind, filters: SearchFilters) {
+  const f = filtersForKind(kind, { ...filters, q: filters.q.trim() });
+  const endpoint = kind === "ai_chats" ? "ai-chats" : kind;
+  return infiniteQueryOptions({
+    queryKey: searchKeys.kind(kind, f),
+    queryFn: ({ pageParam, signal }) => {
+      const params = qs({ ...f, limit: INTERNAL_SEARCH_LIMITS.pageSize, cursor: pageParam });
+      return kindPage(kind, `/api/v1/search/${endpoint}?${params}`, signal);
+    },
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.nextCursor,
-    enabled: q.length > 0,
+    enabled: f.q.length > 0,
     staleTime: 15_000,
     retry,
   });
+}
+
+/** One observer for the active kind. Its opaque cursor is scoped to this kind and these filters. */
+export function useSearchKind(kind: SearchKind, filters: SearchFilters) {
+  return useInfiniteQuery(searchKindOptions(kind, filters));
 }
 
 export function useSearchPeople(q: string) {

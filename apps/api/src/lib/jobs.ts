@@ -21,6 +21,18 @@ import { z } from "zod";
  */
 
 const Empty = z.object({}).strict();
+const SearchChunkKind = z.enum(["message", "document", "memory_file"]);
+const SearchDocumentKind = z.enum(["attachment", "saved_file", "card"]);
+const SearchSource = z.object({ organizationId: Id, id: Id, sourceVersion: z.int32().positive() }).strict();
+// The SQL backfill cursor is exactly kind:uuid. No arbitrary text or paths in pg-boss.
+const SearchCursor = z.string().refine((value) => {
+  const [kind, id, extra] = value.split(":");
+  return (
+    extra === undefined &&
+    Id.safeParse(id).success &&
+    (SearchChunkKind.safeParse(kind).success || SearchDocumentKind.safeParse(kind).success)
+  );
+});
 /** `hr.time_changed`: the widest date range one time-fact change may cover (PD-20), in days. */
 const HR_TIME_CHANGED_MAX_DAYS = 400;
 /** `hr.time_notify`: the 07.21 agenda steps, each bound to its `hr_agenda_runs` row (`runId`). */
@@ -47,6 +59,22 @@ export const JOB_QUEUES = {
   "maintenance.daily": Empty,
   // Phase 07.7 (D-11, ADR-0027): the hop timeouts' tick; it reads `app.expired_agent_chain_hops` (ids only).
   "consult.tick": Empty,
+  // 07.28. An empty model id requests word extraction only, even with no inference service.
+  "search.embed": SearchSource.extend({ kind: SearchChunkKind }),
+  "search.document": SearchSource.extend({ kind: SearchDocumentKind }),
+  "search.backfill": z
+    .object({
+      organizationId: Id,
+      model: z
+        .string()
+        .max(256)
+        .regex(/^(?:[\w-][\w.-]*(?:\/[\w-][\w.-]*)?(?:@[\w.-]+)?)?$/),
+      after: SearchCursor.optional(),
+    })
+    .strict(),
+  "search.sweep": Empty,
+  "web.eval": z.object({ organizationId: Id, runId: Id }).strict(),
+  "web.cache_purge": Empty,
   // Phase 07.16 (D-09, PD-16): a bot session's state changed; the handler refreshes its card and decides a wake (ids
   // only; the worker is registered by 07.16-20).
   "work_session.bot_sync": z.object({ organizationId: Id, workSessionId: Id }).strict(),
@@ -238,6 +266,8 @@ export type TickQueue =
   | "watched.tick"
   | "maintenance.daily"
   | "consult.tick"
+  | "search.sweep"
+  | "web.cache_purge"
   | "bot_task.tick"
   | "account_pool.keepalive_tick"
   | "account_pool.daily"

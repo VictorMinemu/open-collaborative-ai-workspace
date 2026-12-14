@@ -7,6 +7,8 @@ import {
   type DirectKind,
   FLAT_KINDS,
   type FlatKind,
+  hasDmKey,
+  isAiChatKind,
   isDirectKind,
   isFlatKind,
   isPrivateBotChat,
@@ -18,6 +20,13 @@ describe("conversation kinds (07.23 D-02, D-16)", () => {
   it("knows agent_chat as a conversation kind", () => {
     expect(ConversationKind.parse("agent_chat")).toBe("agent_chat");
     expect(Object.keys(CONVERSATION_KIND_TRAITS).sort()).toEqual([...ConversationKind.options].sort());
+  });
+
+  it("distinguishes grant-backed AI chats and the two kinds with a stable DM key", () => {
+    expect(ConversationKind.options.filter(isAiChatKind)).toEqual(["ai_chat"]);
+    expect(ConversationKind.options.filter(hasDmKey)).toEqual(["dm", "group"]);
+    expect(isAiChatKind(undefined)).toBe(false);
+    expect(hasDmKey("unknown")).toBe(false);
   });
 
   it("answers every trait per kind", () => {

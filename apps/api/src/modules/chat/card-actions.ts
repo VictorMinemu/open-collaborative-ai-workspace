@@ -8,7 +8,6 @@ import {
   AgentCardParams,
   type AgentCardPatch,
   AgentCardStatus,
-  type AgentCardTaskLink,
   EventTypes,
   Id,
   type Message,
@@ -18,6 +17,7 @@ import {
   QuestionAnswerResponse,
   QuestionState,
   type QuestionView,
+  researchPill,
 } from "@ocw/contracts";
 import { conversations, messageCardFollows, messageCards, messages, type Tx, tenantOf } from "@ocw/db";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
@@ -25,6 +25,7 @@ import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { markDecided } from "../../authz";
 import { type App, authOf, type Core, tenant } from "../../core";
+import type { TaskProjection } from "../../lib/chat-agent-bridge";
 import {
   type CardAction,
   type ChatAgentBridge,
@@ -112,7 +113,7 @@ const signInLink = (link: AgentCardBrowserSignInLink | undefined): Pick<AgentCar
  * The task links of the platform-owned `task` cards among `rows` (07.17.1.1.2-10, PD-11; one query through
  * agent-channel's provider). No provider = no link (the card renders as a generic one).
  */
-async function tasksOf(tx: Tx, rows: CardRow[]): Promise<Map<string, AgentCardTaskLink>> {
+async function tasksOf(tx: Tx, rows: CardRow[]): Promise<Map<string, TaskProjection>> {
   const ids = rows.filter((r) => r.platformOwned && r.kind === "task").map((r) => r.messageId);
   const provider = bridge?.taskCards();
   if (ids.length === 0 || !provider) return new Map();
@@ -120,8 +121,13 @@ async function tasksOf(tx: Tx, rows: CardRow[]): Promise<Map<string, AgentCardTa
 }
 
 /** A task card's link, when there is one (absent on every other card, so their snapshots keep their shape). */
-const taskLink = (link: AgentCardTaskLink | undefined): Pick<AgentCard, "task"> =>
-  link ? { task: link } : {};
+const taskLink = (link: TaskProjection | undefined) => {
+  if (!link) return {};
+  const { research, ...task } = link;
+  if (!research) return { task };
+  const pill = researchPill(research.phase);
+  return { task, research, status: pill.status, statusLabel: pill.label };
+};
 
 /**
  * The pay-run step links of the platform-owned `hr` cards among `rows` (07.19-14, D-39, PD-23; one read through the HR

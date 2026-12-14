@@ -1,0 +1,13 @@
+[
+  {
+    "place_id": 1,
+    "licence": "© OpenStreetMap contributors, ODbL 1.0",
+    "display_name": "Puerta del Sol, Sol, Centro, Madrid, España",
+    "lat": "40.4169",
+    "lon": "-3.7035",
+    "category": "place",
+    "type": "square",
+    "osm_type": "way",
+    "osm_id": 23839454
+  }
+]

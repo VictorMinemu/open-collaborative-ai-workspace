@@ -7,8 +7,10 @@ import {
   Id,
   MAX_TOOL_CALLS_PER_TURN,
   MAX_WEB_CALLS_PER_TURN,
+  OCW_WEB_TOOL_NAMES,
   Ok,
-  type SearchProvider,
+  RESEARCH_TOOL_NAMES,
+  SEARCH_TOOL_NAMES,
   type ToolApprovalRefusal,
   TurnToolFlags,
 } from "@ocw/contracts";
@@ -18,7 +20,7 @@ import { z } from "zod";
 import type { App, Core } from "../../core";
 import { notFound } from "../../lib/errors";
 import { audienceOf } from "../ai-chat";
-import { currentTurnTools, loadCatalog, loadPolicy } from "../bot-capabilities";
+import { currentTurnTools, loadCatalog } from "../bot-capabilities";
 import type { PermissionService } from "../organization";
 import type { ApprovalOutcome, ToolApprovalService } from "../tool-approval";
 import { cellOf } from "./auth";
@@ -48,6 +50,12 @@ const tags = ["agent-channel"];
 const bearer = [{ cellToken: [] as string[] }];
 const cellRoute = { config: { authz: "cell" as const } };
 
+export const RETIRED_WEB_TOOL_SENTENCE = "This tool was replaced: use ocw_web_search or ocw_web_read.";
+const SEARCH_ROUTES_ONLY: ReadonlySet<string> = new Set([
+  ...OCW_WEB_TOOL_NAMES,
+  ...SEARCH_TOOL_NAMES,
+  ...RESEARCH_TOOL_NAMES,
+]);
 const WEB_TOOLS: ReadonlySet<string> = new Set([BUILTIN_TOOLS.webSearch, BUILTIN_TOOLS.webFetch]);
 /**
  * Tools whose own Agent Channel route counts the call against the turn's cap (memory-files.ts, WINDOWS 148): asked
@@ -74,7 +82,7 @@ export type ToolCallDenial =
   | "turn_stopped"
   | "not_in_turn"
   | "policy_changed"
-  | "bad_url"
+  | typeof RETIRED_WEB_TOOL_SENTENCE
   | "cap_reached"
   | "tainted"
   | ToolApprovalRefusal;
@@ -92,11 +100,6 @@ export function httpHost(raw: string | undefined | null): string | null {
   } catch {
     return null;
   }
-}
-
-function searchHost(provider: SearchProvider, env: Core["env"]): string {
-  if (provider === "searxng") return httpHost(env.OCW_SEARXNG_URL) ?? "searxng";
-  return "duckduckgo.com";
 }
 
 function readFlags(stored: unknown, tool: string): TurnToolFlags | null {
@@ -269,7 +272,7 @@ export function registerToolCallRoutes(
       async function decideToolCall(tx: Tx, turn: AgentTurnRow): Promise<AgentChannelToolCallDecision> {
         const source = await toolSource(tx, body.tool);
         const web = WEB_TOOLS.has(body.tool);
-        let target = source.target;
+        const target = source.target;
         let reason: ToolCallDenial | null = null;
         let flags = readFlags(turn.toolFlags, body.tool) ?? UNKNOWN_FLAGS;
         let currentApproval: TurnToolFlags["approval"];
@@ -278,7 +281,13 @@ export function registerToolCallRoutes(
           // 07.23 (D-09): a person stopped this turn. Decided first, so no approval is asked or grant consumed for it;
           // the claim re-checks it in its conditional UPDATE (a Stop landing after this read).
           reason = "turn_stopped";
-        } else if (HR_NAMES.has(body.tool) || !turn.tools.includes(body.tool)) {
+        } else if (web) {
+          reason = RETIRED_WEB_TOOL_SENTENCE;
+        } else if (
+          SEARCH_ROUTES_ONLY.has(body.tool) ||
+          HR_NAMES.has(body.tool) ||
+          !turn.tools.includes(body.tool)
+        ) {
           reason = "not_in_turn";
         } else {
           // Re-decided now, for the human the turn was delivered to: a policy, toggle or rule change bites
@@ -307,14 +316,6 @@ export function registerToolCallRoutes(
             };
             currentApproval = current.approval;
           }
-        }
-
-        if (!reason && body.tool === BUILTIN_TOOLS.webSearch) {
-          target = searchHost((await loadPolicy(tx)).searchProvider, core.env);
-        }
-        if (!reason && body.tool === BUILTIN_TOOLS.webFetch) {
-          target = httpHost(body.params.url);
-          if (!target) reason = "bad_url";
         }
 
         // 07.5-11 (D-04, Pattern 1 rule 5): a rule added after delivery, and the cell (rightly) sent no arguments for an

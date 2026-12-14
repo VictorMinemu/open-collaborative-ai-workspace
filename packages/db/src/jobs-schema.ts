@@ -27,6 +27,13 @@ export const JOB_QUEUE_NAMES = [
   "maintenance.daily",
   // 07.7: hop timeouts, ADR-0027 (one global tick; the worker and its schedule are registered by 07.7-09).
   "consult.tick",
+  // 07.28. Search index, evaluation and cache maintenance. Only ids, versions and empty ticks.
+  "search.embed",
+  "search.document",
+  "search.backfill",
+  "search.sweep",
+  "web.eval",
+  "web.cache_purge",
   // 07.16 (D-09, PD-16): a bot session's state changed; the handler refreshes its card and decides a wake (ids only).
   "work_session.bot_sync",
   // 07.17 (D-04, PD-09): one opened item's own bot turn (ids only).

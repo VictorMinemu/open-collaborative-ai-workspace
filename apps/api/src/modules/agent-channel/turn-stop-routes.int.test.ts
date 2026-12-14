@@ -124,6 +124,35 @@ const auditedStopped = (action: string) => async (t: StoppedTurn) => {
  * prefix). The coverage test below fails when the app registers such a route without a fixture here.
  */
 const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
+  // Search and recall share a budget. A stopped turn may consume none of it.
+  "POST /search": { body: (t) => ({ ...turn(t), query: "delivery" }), expected: STOPPED },
+  "POST /search/memory": { body: (t) => ({ ...turn(t), query: "delivery" }), expected: STOPPED },
+  "POST /search/recall": { body: (t) => ({ ...turn(t), from: "2026-01-01" }), expected: STOPPED },
+  // Web and research calls must stop before they spend a budget or advance a task.
+  "POST /web/search": { body: (t) => ({ ...turn(t), queries: ["delivery"] }), expected: STOPPED },
+  "POST /web/read": { body: (t) => ({ ...turn(t), targets: ["S1"] }), expected: STOPPED },
+  "POST /research/start": { body: (t) => ({ ...turn(t), question: "When is delivery?" }), expected: STOPPED },
+  "POST /research/plan": {
+    body: (t) => ({
+      ...turn(t),
+      subQuestions: ["When will the package arrive?", "Where can we collect it?"],
+    }),
+    expected: STOPPED,
+  },
+  "POST /research/note": {
+    body: (t) => ({
+      ...turn(t),
+      sourceId: "S1",
+      subQuestion: 1,
+      quote: "The package will arrive on Tuesday.",
+      finding: "Delivery is due on Tuesday.",
+    }),
+    expected: STOPPED,
+  },
+  "POST /research/finish": {
+    body: (t) => ({ ...turn(t), report: "Delivery is due on Tuesday." }),
+    expected: STOPPED,
+  },
   // ---------------------------------------------------------------- posts, cards, typing, the done signal
   "POST /messages": {
     body: (t) => ({

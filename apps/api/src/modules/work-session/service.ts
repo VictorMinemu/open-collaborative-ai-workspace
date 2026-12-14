@@ -87,6 +87,7 @@ import {
   type DeviceHub,
   type DeviceRef,
   type DeviceSessionHandler,
+  lostDeviceAccess,
 } from "../device";
 import type { IdentityService } from "../identity";
 import { memberDirectory, type PermissionService, type ResourceFacts, uuidArray } from "../organization";
@@ -644,6 +645,12 @@ export class WorkSessionService implements DeviceSessionHandler {
       if (tenantOf(tx).userId) this.emitAfterCommitAsSystem(tx, sessionId);
       return null;
     }
+    await this.emitSessionSnapshot(tx, dto);
+    return dto;
+  }
+
+  private async emitSessionSnapshot(tx: Tx, dto: WorkSession): Promise<void> {
+    const sessionId = dto.id;
     // The shared, durable stream carries the viewer-neutral DTO (Phase 07.10, PD-03).
     await this.deps.realtime.appendEvent(
       tx,
@@ -652,7 +659,6 @@ export class WorkSessionService implements DeviceSessionHandler {
       withoutViewerFields(dto),
     );
     this.deliverAfterCommit(tx, sessionId);
-    return dto;
   }
 
   /**
@@ -1437,6 +1443,61 @@ export class WorkSessionService implements DeviceSessionHandler {
   // ------------------------------------------------------------------ reauthorization (ADR-0012)
 
   /**
+   * All rows are locked, active and on the same device. A whole-device revocation needs one directory and
+   * visibility read per chunk. Each session keeps its own command, audit, durable stream and viewer delivery.
+   */
+  private async stopForAccessLoss(
+    tx: Tx,
+    losses: { session: SessionRow; revoked: boolean }[],
+    deviceName: string | undefined,
+    reason: ReauthorizeReason,
+    actorUserId: string | null,
+  ): Promise<void> {
+    if (!losses.length) return;
+    const message = `Access to ${deviceName ?? "the device"} was revoked`;
+    const ids = losses.map(({ session }) => session.id);
+    for (const { session: s } of losses) {
+      await this.deps.hub.enqueue(tx, {
+        deviceId: s.deviceId,
+        workSessionId: s.id,
+        kind: "session.stop",
+        payload: {},
+      });
+    }
+    await this.failInFlightFor(tx, ids, message);
+    for (const { session: s, revoked } of losses) {
+      await this.deps.audit.record(tx, {
+        ...(actorUserId ? { userId: actorUserId } : {}),
+        action: "work_session.access_revoked",
+        resourceType: "work_session",
+        resourceId: s.id,
+        deviceId: s.deviceId,
+        sessionId: s.id,
+        result: "denied",
+        metadata: { reason, createdBy: s.createdBy, revoked },
+      });
+    }
+    if (losses.length === 1) {
+      await this.setStatus(tx, losses[0]!.session, "failed", { lastError: message });
+      return;
+    }
+    // Only the system sweep batches these transitions. Bot sessions use their individual control layer.
+    await tx
+      .update(workSessions)
+      .set({ status: "failed", updatedAt: sql`now()`, lastError: message })
+      .where(inArray(workSessions.id, ids));
+    const dtos = new Map(
+      (await this.sessions(tx, inArray(workSessions.id, ids))).map((dto) => [dto.id, dto]),
+    );
+    for (const { session } of losses) {
+      session.status = "failed";
+      const dto = dtos.get(session.id);
+      if (!dto) throw new Error("missing locked session after access revocation");
+      await this.emitSessionSnapshot(tx, dto);
+    }
+  }
+
+  /**
    * Re-check one LOCKED active session against its creator's current access (ADR-0012): a creator with no access
    * of their own to the device any more has the session stopped; otherwise the requested settings are lowered to
    * what the creator may pick now (policy ∩ opt-in ∩ cap ∩ grain ∩ catalog ∩ inventory) and the device is told
@@ -1475,25 +1536,13 @@ export class WorkSessionService implements DeviceSessionHandler {
     if (!creator) return unchanged;
     if (creator.cap === null) {
       const [d] = await tx.select({ name: devices.name }).from(devices).where(eq(devices.id, s.deviceId));
-      const message = `Access to ${d?.name ?? "the device"} was revoked`;
-      await this.deps.hub.enqueue(tx, {
-        deviceId: s.deviceId,
-        workSessionId: s.id,
-        kind: "session.stop",
-        payload: {},
-      });
-      await this.failInFlight(tx, s, message);
-      await this.deps.audit.record(tx, {
-        ...actor,
-        action: "work_session.access_revoked",
-        resourceType: "work_session",
-        resourceId: s.id,
-        deviceId: s.deviceId,
-        sessionId: s.id,
-        result: "denied",
-        metadata: { reason, createdBy: s.createdBy, revoked: creator.revoked },
-      });
-      await this.setStatus(tx, s, "failed", { lastError: message });
+      await this.stopForAccessLoss(
+        tx,
+        [{ session: s, revoked: creator.revoked }],
+        d?.name,
+        reason,
+        actorUserId,
+      );
       return unchanged;
     }
     // 07.27-31 (D-21, D-23, D-47): every caller of a re-check (device grants, the device shared, Assign to me, bot and
@@ -1680,6 +1729,36 @@ export class WorkSessionService implements DeviceSessionHandler {
     );
   }
 
+  private async reauthorizeSweepChunk(tx: Tx, ids: string[], scope: SweepScope): Promise<void> {
+    const locked = await tx
+      .select()
+      .from(workSessions)
+      .where(inArray(workSessions.id, ids))
+      .orderBy(asc(workSessions.id))
+      .for("update");
+    const policy = await loadWorkZonePolicy(tx);
+    const live = locked.filter(
+      (s) => ACTIVE_STATES.includes(s.status) && (scope.deviceId === null || s.deviceId === scope.deviceId),
+    );
+    // The rows, including their current device and creator, are authoritative only after the lock.
+    for (const [deviceId, group] of Map.groupBy(live, (s) => s.deviceId)) {
+      const losses = await lostDeviceAccess(
+        tx,
+        deviceId,
+        group.filter((s) => !s.startedByAgentId).map((s) => s.createdBy),
+      );
+      const denied: { session: SessionRow; revoked: boolean }[] = [];
+      for (const session of group) {
+        const revoked = session.startedByAgentId ? undefined : losses?.byUser.get(session.createdBy);
+        if (revoked === undefined)
+          await this.reauthorize(tx, session, scope.reason, policy, scope.actorUserId);
+        else denied.push({ session, revoked });
+      }
+      if (denied.length)
+        await this.stopForAccessLoss(tx, denied, losses?.name, scope.reason, scope.actorUserId);
+    }
+  }
+
   /**
    * A re-authorization sweep (ADR-0012) as a background task: the active sessions are listed when it runs, then
    * re-checked SWEEP_CHUNK at a time, each chunk in its own system transaction (short row locks; the policy is read
@@ -1693,32 +1772,28 @@ export class WorkSessionService implements DeviceSessionHandler {
       key: `sweep:${scope.deviceId ?? "org"}:${scope.reason}:${scope.actorUserId ?? ""}`,
       ids: () => (scope.deviceId ? [scope.deviceId, ...listed] : listed),
       run: async () => {
-        listed = await this.deps.db.withTenant(sys, async (tx) =>
-          (
-            await tx
-              .select({ id: workSessions.id })
-              .from(workSessions)
-              .where(
-                and(
-                  inArray(workSessions.status, ACTIVE_STATES),
-                  scope.deviceId ? eq(workSessions.deviceId, scope.deviceId) : undefined,
-                ),
-              )
-              .orderBy(asc(workSessions.id))
-          ).map((r) => r.id),
+        const active = await this.deps.db.withTenant(sys, (tx) =>
+          tx
+            .select({ id: workSessions.id, deviceId: workSessions.deviceId })
+            .from(workSessions)
+            .where(
+              and(
+                inArray(workSessions.status, ACTIVE_STATES),
+                scope.deviceId ? eq(workSessions.deviceId, scope.deviceId) : undefined,
+              ),
+            )
+            .orderBy(asc(workSessions.id)),
         );
-        for (let i = 0; i < listed.length; i += SWEEP_CHUNK) {
-          const chunk = listed.slice(i, i + SWEEP_CHUNK);
-          await this.deps.db.withTenant(sys, async (tx) => {
-            const policy = await loadWorkZonePolicy(tx);
-            for (const id of chunk) {
-              const s = await this.lock(tx, id);
-              if (s && (scope.deviceId === null || s.deviceId === scope.deviceId)) {
-                await this.reauthorize(tx, s, scope.reason, policy, scope.actorUserId);
-              }
-            }
-          });
-        }
+        listed = active.map((row) => row.id);
+        // One ordered stream per device. The org queue serializes this task with deliveries, so we can use
+        // the same connection budget. A retry starts only after every in-flight transaction has settled.
+        const devices = Map.groupBy(active, (row) => row.deviceId);
+        await eachBounded([...devices.values()], DELIVER_CONCURRENCY, async (sessions) => {
+          for (let i = 0; i < sessions.length; i += SWEEP_CHUNK) {
+            const ids = sessions.slice(i, i + SWEEP_CHUNK).map((row) => row.id);
+            await this.deps.db.withTenant(sys, (tx) => this.reauthorizeSweepChunk(tx, ids, scope));
+          }
+        });
       },
     };
   }
@@ -1785,16 +1860,20 @@ export class WorkSessionService implements DeviceSessionHandler {
   }
 
   private async failInFlight(tx: Tx, s: SessionRow, reason: string): Promise<void> {
+    await this.failInFlightFor(tx, [s.id], reason);
+  }
+
+  private async failInFlightFor(tx: Tx, sessionIds: string[], reason: string): Promise<void> {
     const failed = await tx
       .update(workPrompts)
       .set({ status: "failed", completedAt: sql`now()`, steeredInto: STEERED_INTO_AT_END })
-      .where(and(eq(workPrompts.workSessionId, s.id), inArray(workPrompts.status, IN_FLIGHT)))
+      .where(and(inArray(workPrompts.workSessionId, sessionIds), inArray(workPrompts.status, IN_FLIGHT)))
       .returning();
     for (const p of failed) await this.emitPrompt(tx, p);
     const expired = await tx
       .update(workApprovals)
       .set({ status: "expired", decision: "expired", decidedAt: sql`now()`, comment: reason })
-      .where(and(eq(workApprovals.workSessionId, s.id), eq(workApprovals.status, "pending")))
+      .where(and(inArray(workApprovals.workSessionId, sessionIds), eq(workApprovals.status, "pending")))
       .returning();
     for (const a of expired) await this.emitApproval(tx, a);
   }

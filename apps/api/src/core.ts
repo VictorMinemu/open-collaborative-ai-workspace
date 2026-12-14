@@ -13,6 +13,7 @@ import type { OriginNames } from "./lib/origin-names";
 import type { PoolHealthEvents } from "./lib/pool-health-events";
 import type { RedisBus } from "./lib/redis";
 import type { SecretStore } from "./lib/secret-store";
+import type { ObjectStorage } from "./modules/artifact";
 import type { AuditService } from "./modules/audit";
 import type { IdentityService } from "./modules/identity";
 import type { RealtimeService } from "./modules/realtime";
@@ -49,6 +50,8 @@ export type App = FastifyInstance<
  * Module factories receive this and return an ApiModule.
  */
 export interface Core {
+  /** The same artifact client for reports finished by the cell, the requester or the deadline tick. */
+  researchStorage?: ObjectStorage | null;
   env: Env;
   log: FastifyBaseLogger;
   db: TenantDb;

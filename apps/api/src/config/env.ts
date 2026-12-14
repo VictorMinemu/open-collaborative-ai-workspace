@@ -309,6 +309,94 @@ export const SkillForgeTestOrigins = z
     return map;
   });
 
+// 07.28. Operator-controlled inference and fixture bases may include a path prefix. The client adds its
+// own endpoint and parameters, so never accept credentials, a query or a fragment in the base.
+function searchBaseUrl(value: string): string | null {
+  if (!/^https?:\/\//i.test(value) || /[?#@\\\s]/.test(value)) return null;
+  const url = URL.parse(value);
+  if (!url || url.username || url.password) return null;
+  return url.origin + url.pathname.replace(/\/+$/, "");
+}
+const InferenceUrl = z
+  .string()
+  .trim()
+  .default("")
+  .transform((v, ctx) => {
+    if (!v) return null;
+    const url = searchBaseUrl(v);
+    if (!url) {
+      ctx.addIssue({
+        code: "custom",
+        message: "must be an http(s) URL without credentials, query or fragment",
+      });
+      return z.NEVER;
+    }
+    return url;
+  });
+const SearchSwitch = z.preprocess((v) => (v === "" ? undefined : v), z.enum(["on", "off"]).default("on"));
+const inferenceModel = (fallback: string) =>
+  withDefault(fallback).pipe(
+    z
+      .string()
+      .max(256)
+      .regex(/^[\w-][\w.-]*(?:\/[\w-][\w.-]*)?$/, "must be a model id"),
+  );
+
+// Same-wave closed lists (WEB_PROVIDER_IDS and WEB_SPECIAL_ORIGIN_IDS). The egress guard still
+// requires an explicit loopback mapping for every test origin and HTTP host.
+const WEB_TEST_IDS = new Set([
+  "wikipedia",
+  "openalex",
+  "arxiv",
+  "crossref",
+  "pubmed",
+  "github",
+  "stackexchange",
+  "hackernews",
+  "npm",
+  "boe",
+  "nominatim",
+  "searxng",
+  "duckduckgo",
+  "github_raw",
+  "x_oembed",
+  "wayback",
+]);
+const WebTestOrigins = z
+  .string()
+  .default("")
+  .transform((raw, ctx) => {
+    const map = new Map<string, string>();
+    for (const item of raw
+      .split(",")
+      .map((x) => x.trim())
+      .filter(Boolean)) {
+      const [id = "", base = "", extra] = item.split("=").map((x) => x.trim());
+      const url = searchBaseUrl(base);
+      if (!WEB_TEST_IDS.has(id) || map.has(id) || extra !== undefined || !url) {
+        ctx.addIssue({
+          code: "custom",
+          message: "must be a comma list of distinct web source ids mapped to http(s) bases",
+        });
+        return z.NEVER;
+      }
+      map.set(id, url);
+    }
+    return map;
+  });
+const WebTestHttpHosts = z
+  .string()
+  .default("")
+  .transform(
+    (raw) =>
+      new Set(
+        raw
+          .split(",")
+          .map((host) => host.trim().toLowerCase())
+          .filter(Boolean),
+      ),
+  );
+
 export const EnvSchema = z
   .object({
     NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
@@ -407,17 +495,16 @@ export const EnvSchema = z
      * raw device token (RFC 8628 device grant).
      */
     /**
-     * Base URL of the optional SearXNG instance (compose profile `search`, D-09), as seen from the cell. Set for
-     * both the API and the cell; without it admins cannot pick `searxng` as the web search provider.
+     * Base URL of the optional SearXNG service (Compose profile `search`, ADR-0064).
+     * Also kept for compatibility with clients that list the former bot policy providers.
      */
     OCW_SEARXNG_URL: z
       .union([z.literal(""), Url])
       .optional()
       .transform((v) => v || null),
     /**
-     * Web search plugins bundled in the cell image (mirrors the cell's variable): comma list, `none` = nothing
-     * bundled. Internet is `configured` only when the chosen provider is bundled or installed (D-06, D-09). Empty or
-     * whitespace (compose's `${OCW_BUNDLED_PLUGINS:-}`) means unset, as in the cell (render-config.mjs): the default.
+     * Cell plugin inventory for the marketplace and legacy policy clients. A comma list or `none`.
+     * Empty or whitespace requests the image default. Internet access is decided independently.
      */
     OCW_BUNDLED_PLUGINS: z.preprocess(
       (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
@@ -539,8 +626,15 @@ export const EnvSchema = z
     ),
     /** The fake model as seen from the API (mock AI chat backend, 05-04); defaults to OCW_MOCK_MODEL_BASE_URL. */
     OCW_AI_MOCK_BASE_URL: optionalUrl,
-    /** SearXNG as seen from the API (AI chat web search on org keys, 05-11); defaults to OCW_SEARXNG_URL. */
+    /** Shared SearXNG endpoint seen by the API. Defaults to OCW_SEARXNG_URL. */
     OCW_AI_SEARXNG_URL: optionalUrl,
+    /** 07.28. With no inference endpoints, word search and web research remain available. */
+    OCW_WEB_RESEARCH: SearchSwitch,
+    OCW_WEB_DIRECT_SOURCES: SearchSwitch,
+    OCW_EMBEDDINGS_URL: InferenceUrl,
+    OCW_RERANKER_URL: InferenceUrl,
+    OCW_EMBEDDINGS_MODEL: inferenceModel("intfloat/multilingual-e5-small"),
+    OCW_RERANKER_MODEL: inferenceModel("cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"),
     /** AI chat sends per user per minute (create + message). Keep the default in production. */
     OCW_AI_SEND_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).max(10_000).default(30),
     /** Deadline of one AI chat title call (05-10, ADR-0014: 20 s); tests shorten it. */
@@ -600,6 +694,8 @@ export const EnvSchema = z
     OCW_OPENBAO_ADDR: optionalUrl,
     /** TEST-ONLY (D-07): egress test hosts (see EgressTestHosts). Refused in production. */
     OCW_EGRESS_TEST_HOSTS: EgressTestHosts,
+    OCW_WEB_TEST_ORIGINS: WebTestOrigins,
+    OCW_WEB_TEST_HTTP_HOSTS: WebTestHttpHosts,
     /**
      * TEST-ONLY (07.27, D-29, D-50): forge host → archive origin for the skills import (see SkillForgeTestOrigins).
      * Each origin's host must be an `OCW_EGRESS_TEST_HOSTS` name; refused in production. Read as `skillForgeTestOrigins`.
@@ -668,6 +764,24 @@ export const EnvSchema = z
           code: "custom",
           path: ["OCW_IMPORT_MAX_BYTES"],
           message: `must be at most ${ceiling} bytes (min(OCW_ATTACHMENT_MAX_BYTES × 4, 256 MiB)); unset it to use the clamped 64 MiB default`,
+        });
+      }
+    }
+    for (const [key, hosts] of [
+      ["OCW_WEB_TEST_ORIGINS", Array.from(v.OCW_WEB_TEST_ORIGINS.values(), (url) => new URL(url).hostname)],
+      ["OCW_WEB_TEST_HTTP_HOSTS", [...v.OCW_WEB_TEST_HTTP_HOSTS]],
+    ] as const) {
+      if (hosts.length && v.NODE_ENV === "production") {
+        ctx.addIssue({
+          code: "custom",
+          path: [key],
+          message: "is test-only and refused when NODE_ENV is production",
+        });
+      } else if (hosts.some((host) => !v.OCW_EGRESS_TEST_HOSTS.has(host))) {
+        ctx.addIssue({
+          code: "custom",
+          path: [key],
+          message: "every host must have an OCW_EGRESS_TEST_HOSTS mapping",
         });
       }
     }

@@ -1113,6 +1113,49 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.conversation_compactions (organization_id, conversation_id, agent_id, requested_by, status, decided_at) values ($1, $2, $3, $4, 'done', now())",
     [org, dm, personal, user],
   );
+
+  // Phase 07.28: one shared board document and its chunk, a research task, and the tenant's web data.
+  const document = randomUUID();
+  const source = randomUUID();
+  const question = randomUUID();
+  await q(
+    "insert into app.search_documents (id, organization_id, source_kind, card_message_id, conversation_id, source_version, title, body) values ($1, $2, 'card', $3, $4, 1, 'Broken pump', 'Acme')",
+    [document, org, cardRoot, board],
+  );
+  await q(
+    "insert into app.search_chunks (organization_id, source_kind, document_id, conversation_id, source_version, chunk_no, model_id, embedding, text) values ($1, 'document', $2, $3, 1, 0, 'test', array_fill(1::real,array[1024])::halfvec, 'Acme')",
+    [org, document, board],
+  );
+  await q(
+    "insert into app.web_page_cache (organization_id, url_hash, final_url, host, title, text, content_type, outcome, expires_at) values ($1, $2, 'https://a.test/', 'a.test', 'Title', 'Page', 'text/html', 'read', now() + interval '1 day')",
+    [org, hex("a")],
+  );
+  await q(
+    "insert into app.web_sources (id, organization_id, scope_kind, scope_key, n, url, url_hash, host, title, provider) values ($1, $2, 'task', $3, 1, 'https://a.test/', $4, 'a.test', 'Title', 'direct')",
+    [source, org, botTask, hex("a")],
+  );
+  await q(
+    "insert into app.web_provider_stats (organization_id, day, provider) values ($1, current_date, 'wikipedia')",
+    [org],
+  );
+  await q("insert into app.web_research_settings (organization_id) values ($1)", [org]);
+  await q("insert into app.web_eval_runs (organization_id, status, started_by) values ($1, 'running', $2)", [
+    org,
+    user,
+  ]);
+  await q("update app.bot_tasks set kind = 'research' where id = $1", [botTask]);
+  await q(
+    "insert into app.research_runs (organization_id, task_id, question, depth, phase, max_turns, max_searches, max_reads, max_minutes) values ($1,$2,'Which pump?', 'quick','researching',4,5,10,5)",
+    [org, botTask],
+  );
+  await q(
+    "insert into app.research_subquestions (id, organization_id, task_id, ord, text, state, added_in) values ($1,$2,$3,1,'Model?', 'pending', 'plan')",
+    [question, org, botTask],
+  );
+  await q(
+    "insert into app.research_notes (organization_id, task_id, sub_question_id, web_source_id, quote, finding, verified) values ($1,$2,$3,$4,'The model number is seven.', 'Seven', true)",
+    [org, botTask, question, source],
+  );
 }
 
 /**

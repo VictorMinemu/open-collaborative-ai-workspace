@@ -1,9 +1,10 @@
-import type { AgentCard, AgentCardApprovalLink } from "@ocw/contracts";
+import type { AgentCard, AgentCardApprovalLink, AgentCardResearch, AgentCardTaskLink } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
-import { keepViewerView, PER_VIEWER_CARD_KINDS } from "@/lib/card-queries";
+import { describe, expect, it, vi } from "vitest";
+import { cardKeys, keepViewerView, PER_VIEWER_CARD_KINDS } from "@/lib/card-queries";
 import { AgentCardView, cardExpiresIn } from "./agent-card";
+import { researchStopMutation, TaskStopButton } from "./task-card";
 
 /**
  * The one Agent Card renderer (06-15, AGENT-04, D-07, D-08, P-11): kind, title, status, fields and the actions the
@@ -39,7 +40,12 @@ function deployment(over: Partial<AgentCard> = {}): AgentCard {
 function render(
   card: AgentCard,
   summary = "Deploying api v2.3 to production",
-  viewer: { me?: string; authorName?: string; author?: { id: string; name: string } } = {},
+  viewer: {
+    me?: string;
+    authorName?: string;
+    author?: { id: string; name: string };
+    reportLinkFor?: (id: string) => string;
+  } = {},
 ): string {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   // The signed-in person, as the app shell caches it (`useMe`).
@@ -55,6 +61,7 @@ function render(
         messageId={MESSAGE_ID}
         card={card}
         summary={summary}
+        reportLinkFor={viewer.reportLinkFor}
         {...(viewer.authorName ? { authorName: viewer.authorName } : {})}
         {...(viewer.author ? { author: viewer.author } : {})}
       />
@@ -1702,5 +1709,176 @@ describe("AgentCardView: the 07.26 platform kinds (D-34, CD-5, UI-SPEC § 2.1, �
       expect(keepViewerView(own, viewer).profile?.state).toBe("saved");
       expect(keepViewerView(own, undefined)).toBe(own);
     });
+  });
+});
+
+const researchTask: AgentCardTaskLink = {
+  kind: "research",
+  taskId: "0b8f5c2e-3a41-4d7e-9c55-7f1e2d3c4b5a",
+  status: "running",
+  outcome: null,
+  turnsUsed: 2,
+  maxTurns: 8,
+  startedAt: "2026-12-13T12:00:00Z",
+  deadlineAt: "2026-12-13T12:03:00Z",
+  finishedAt: null,
+  requesterId: "owner",
+  requesterName: "Ana",
+  waiting: null,
+};
+const researchView: AgentCardResearch = {
+  phase: "planning",
+  question: "What is the deadline for Spain?",
+  depth: "standard",
+  askedBy: { id: "owner", name: "Ana" },
+  plan: [],
+  budgets: {
+    turns: { used: 2, limit: 8 },
+    searches: { used: 6, limit: 6 },
+    reads: { used: 0, limit: 12 },
+    minutes: { used: 1, limit: 3 },
+  },
+};
+const taskWithResearch = (over: Partial<AgentCard> = {}) =>
+  deployment({
+    kind: "task",
+    platformOwned: true,
+    title: "Short goal",
+    task: researchTask,
+    research: researchView,
+    fields: [],
+    actions: [{ kind: "follow", label: "Follow" }],
+    viewerCan: ["follow", "stop"],
+    ...over,
+  });
+
+it("mounts a platform research task with Telescope, the full question, planning and four budget meters", () => {
+  const html = render(taskWithResearch());
+  expect(html).toContain(">Research<");
+  expect(html).toContain("lucide-telescope");
+  expect(html).toContain('aria-label="Status: Planning"');
+  expect(html).toContain("What is the deadline for Spain?");
+  expect(html).toContain("line-clamp-3");
+  expect(html).toContain("Standard · asked by Ana");
+  expect(html).toContain("Making a plan…");
+  expect(html.match(/role="progressbar"/g)).toHaveLength(4);
+  expect(html).toContain("6 of 6 · used up");
+  expect(html).not.toContain("task-turns");
+});
+
+describe("Research task integration", () => {
+  it("falls back to the usual task without both server proofs and never promotes a bot card", () => {
+    for (const card of [
+      taskWithResearch({ research: undefined }),
+      taskWithResearch({ task: { ...researchTask, kind: "task" } }),
+    ]) {
+      const html = render(card);
+      expect(html).toContain(">Task<");
+      expect(html).toContain("task-turns");
+      expect(html).toContain('aria-label="Stop task: Short goal"');
+      expect(html).not.toContain("research-meter");
+    }
+    const bot = render(taskWithResearch({ platformOwned: false }));
+    expect(bot).not.toContain("lucide-telescope");
+    expect(bot).not.toContain("task-stop");
+  });
+  it("provides Stop only from viewerCan and hides Follow once ended", () => {
+    const html = render(taskWithResearch());
+    expect(html).toContain('aria-label="Stop research: What is the deadline for Spain?"');
+    expect(html.indexOf("task-stop")).toBeLessThan(html.indexOf("agent-card-follow"));
+    for (const viewerCan of [undefined, [], ["follow"]] as const) {
+      expect(render(taskWithResearch({ viewerCan: viewerCan ? [...viewerCan] : undefined }))).not.toContain(
+        "task-stop",
+      );
+    }
+    const ended = render(
+      taskWithResearch({
+        task: { ...researchTask, status: "stopped" },
+        research: { ...researchView, phase: "stopped" },
+      }),
+    );
+    expect(ended).not.toContain("task-stop");
+    expect(ended).not.toContain("agent-card-follow");
+    expect(ended).toContain("Nothing was found to report yet.");
+  });
+  it("keeps the button present, busy and named while stopping", () => {
+    const html = renderToStaticMarkup(
+      <TaskStopButton goal={researchView.question} research pending onStop={() => {}} />,
+    );
+    expect(html).toContain('aria-label="Stop research: What is the deadline for Spain?"');
+    expect(html).toContain('aria-busy="true"');
+    expect(html).toMatch(/\s(?:aria-)?disabled="(?:true)?"/);
+    expect(html).toContain("Stopping…");
+  });
+  it.each([
+    ["researching", "Researching", "running"],
+    ["reflecting", "Reflecting", "running"],
+    ["writing", "Writing", "running"],
+    ["done", "Done", "succeeded"],
+    ["partial", "Partial", "pending"],
+    ["stopped", "Stopped", "cancelled"],
+    ["failed", "Failed", "failed"],
+  ] as const)("uses the server phase %s for the pill and report link", (phase, label, tone) => {
+    const card = taskWithResearch({
+      task: { ...researchTask, status: tone === "running" ? "running" : "done" },
+      research: { ...researchView, phase, reportMessageId: "report", counts: { sources: 1, unresolved: 0 } },
+    });
+    const html = render(card, "summary", {
+      authorName: "Scout",
+      reportLinkFor: (id) => `/chat/ops?thread=root&m=${id}`,
+    });
+    expect(html).toContain(`aria-label="Status: ${label}"`);
+    expect(html).toContain(`data-status="${tone}"`);
+    if (phase === "done" || phase === "partial" || phase === "stopped") {
+      expect(html).toContain('href="/chat/ops?thread=root&amp;m=report"');
+      expect(html).toContain("Report posted · 1 source · 0 unresolved");
+      expect(html).not.toContain("agent-card-follow");
+    } else expect(html).not.toContain("research-view-report");
+    if (phase === "failed") expect(html).toContain("Ask Scout to try again.");
+  });
+  it("updates the research meters from a newer event while keeping the viewer-specific Stop grant", () => {
+    const client = new QueryClient();
+    client.setQueryData(cardKeys.card(MESSAGE_ID), taskWithResearch());
+    const next = taskWithResearch({
+      version: 2,
+      viewerCan: undefined,
+      research: {
+        ...researchView,
+        phase: "writing",
+        budgets: { ...researchView.budgets, turns: { used: 7, limit: 8 } },
+      },
+    });
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <AgentCardView messageId={MESSAGE_ID} card={next} summary="Summary" />
+      </QueryClientProvider>,
+    );
+    expect(html).toContain("Status: Writing");
+    expect(html).toContain("7 of 8");
+    expect(html).toContain("task-stop");
+  });
+  it("stops through the existing endpoint once and leaves the card unchanged until realtime", async () => {
+    const client = new QueryClient();
+    const card = taskWithResearch();
+    client.setQueryData(cardKeys.card(MESSAGE_ID), card);
+    const fetch = vi.fn(async (_url: string, _init: RequestInit) =>
+      Response.json({ ok: true, status: "stopped" }),
+    );
+    const notify = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    try {
+      const mutation = client
+        .getMutationCache()
+        .build(client, researchStopMutation(researchTask.taskId, "Nova", notify));
+      await mutation.execute(undefined);
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(fetch.mock.calls[0]?.[0]).toMatch(new RegExp(`/api/v1/bot-tasks/${researchTask.taskId}/stop$`));
+      expect(fetch.mock.calls[0]?.[1].method).toBe("POST");
+      expect(notify).toHaveBeenCalledWith("success", "Stopped. Nova is posting what it found so far.");
+      expect(client.getQueryData(cardKeys.card(MESSAGE_ID))).toEqual(card);
+    } finally {
+      vi.unstubAllGlobals();
+      client.clear();
+    }
   });
 });

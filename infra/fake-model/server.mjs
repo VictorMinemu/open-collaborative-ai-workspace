@@ -213,6 +213,14 @@ try {
   if (error?.code !== "ERR_MODULE_NOT_FOUND") throw error;
   console.warn("fake-model: fake-forge.mjs not found, forge archive routes disabled");
 }
+// Some smoke tests still bind-mount just server.mjs.
+let handleFakeWeb = null;
+try {
+  ({ handleFakeWeb } = await import("./fake-web.mjs"));
+} catch (error) {
+  if (error?.code !== "ERR_MODULE_NOT_FOUND") throw error;
+  console.warn("fake-model: fake-web.mjs not found, web research fixtures disabled");
+}
 // And the fake Responses API (Phase 5).
 let fakeResponses = null;
 try {
@@ -1088,8 +1096,11 @@ export function createFakeModelServer(opts = {}) {
       }
       if (req.method === "GET" && url.pathname === "/search") {
         report("search", req, `${url.pathname}${url.search}`, null);
-        return fakeSearch(res, url);
+        // Keep the old SearXNG echo for existing model tests. The web research adapter uses /src/searxng.
+        if (!handleFakeWeb || !/zq(?:blocked|engines|empty)/iu.test(url.searchParams.get("q") ?? ""))
+          return fakeSearch(res, url);
       }
+      if (handleFakeWeb && (await handleFakeWeb(req, res, url))) return;
       if (req.method === "POST" && url.pathname === "/v1/responses" && fakeResponses) {
         const raw = await readRawBody(req);
         const body = parseJson(raw);

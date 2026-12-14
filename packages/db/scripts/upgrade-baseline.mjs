@@ -4,7 +4,7 @@
 //   pnpm --filter @ocw/db upgrade:baseline <git-ref> [--out FILE] [--seed FILE]
 //
 // 1. `git archive <ref> packages/db/drizzle packages/db/sql` into a temp dir (the migrations and SQL of that release),
-// 2. a fresh, throwaway `postgres:18` testcontainer (removed at the end, never the dev or demo database),
+// 2. a fresh, throwaway `PostgreSQL 18 with pgvector` testcontainer (removed at the end, never the dev or demo database),
 // 3. role bootstrap + that release's migrations + its post-migrate step,
 // 4. the synthetic seed (`test/upgrade/seed-phase-5.sql`) as ocw_migrator,
 // 5. `pg_dump` plain format as ocw_migrator of the whole database (never `-n`: that drops the extensions), with a
@@ -21,6 +21,8 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 
+const POSTGRES_TEST_IMAGE =
+  "pgvector/pgvector:0.8.7-pg18-trixie@sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa";
 const PKG_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_DIR = resolve(PKG_DIR, "..", "..");
 // Test-only role passwords for the throwaway container; the dump never contains them (roles are not dumped).
@@ -68,8 +70,8 @@ try {
   const migrationsFolder = join(work, "packages", "db", "drizzle");
   const sqlDir = join(work, "packages", "db", "sql");
 
-  console.error(`baseline: starting a throwaway postgres:18 for ${sha}`);
-  container = await new PostgreSqlContainer("postgres:18")
+  console.error(`baseline: starting a throwaway PostgreSQL 18 with pgvector for ${sha}`);
+  container = await new PostgreSqlContainer(POSTGRES_TEST_IMAGE)
     .withDatabase("ocw")
     .withUsername("postgres")
     .withPassword("postgres")

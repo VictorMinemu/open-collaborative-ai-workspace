@@ -6,6 +6,7 @@ import {
   check,
   date,
   foreignKey,
+  halfvec,
   index,
   integer,
   jsonb,
@@ -17,6 +18,7 @@ import {
   unique,
   uniqueIndex,
   uuid,
+  varchar,
 } from "drizzle-orm/pg-core";
 import { organization, user } from "./auth";
 
@@ -710,6 +712,7 @@ export const attachments = appSchema.table(
     purgedAt: ts("purged_at"),
   },
   (t) => [
+    unique("attachments_org_id_conv_uq").on(t.organizationId, t.id, t.conversationId),
     index("attachments_org_conv_idx").on(t.organizationId, t.conversationId),
     /** Phase 07.25 (D-03): a conversation's sent files, newest first (the uploads listing; keyset on created_at, id). */
     index("attachments_org_conv_ready_idx")
@@ -895,6 +898,10 @@ export const agentTurns = appSchema.table(
     toolFlags: jsonb("tool_flags").$type<Record<string, unknown>>().notNull().default({}),
     toolCalls: integer("tool_calls").notNull().default(0),
     webCalls: integer("web_calls").notNull().default(0),
+    /** 07.28: independent budgets claimed atomically alongside the stop and taint checks. */
+    webSearches: integer("web_searches").notNull().default(0),
+    webPages: integer("web_pages").notNull().default(0),
+    searchCalls: integer("search_calls").notNull().default(0),
     tainted: boolean("tainted").notNull().default(false),
     createdAt: createdAt(),
     /**
@@ -3377,6 +3384,7 @@ export const savedFiles = appSchema.table(
     updatedAt: ts("updated_at").notNull().defaultNow(),
   },
   (t) => [
+    unique("saved_files_org_id_owner_uq").on(t.organizationId, t.id, t.ownerUserId),
     unique("saved_files_owner_folder_name_uq").on(t.organizationId, t.ownerUserId, t.folder, t.name),
     /** The owner's list, most recently changed first. */
     index("saved_files_owner_updated_idx").on(t.organizationId, t.ownerUserId, t.updatedAt.desc()),
@@ -3499,6 +3507,8 @@ export const aiGenerations = appSchema.table(
     instanceId: text("instance_id").notNull(),
     heartbeatAt: ts("heartbeat_at").notNull().defaultNow(),
     webUsed: boolean("web_used").notNull().default(false),
+    /** 07.28: read chips validated by the AI chat module. URLs stay on the private generation record. */
+    readSources: jsonb("read_sources").$type<Array<Record<string, unknown>>>(),
     sourceDomains: text("source_domains").array().notNull().default(sql`'{}'::text[]`),
     truncated: boolean("truncated").notNull().default(false),
     startedAt: ts("started_at").notNull().defaultNow(),
@@ -3509,6 +3519,10 @@ export const aiGenerations = appSchema.table(
     index("ai_generations_requester_started_idx").on(t.organizationId, t.requesterUserId, t.startedAt),
     index("ai_generations_assistant_message_idx").on(t.organizationId, t.assistantMessageId),
     index("ai_generations_heartbeat_idx").on(t.heartbeatAt).where(sql`status = 'running'`),
+    check(
+      "ai_generations_read_sources_check",
+      sql`${t.readSources} is null or (jsonb_typeof(${t.readSources}) = 'array' and jsonb_array_length(${t.readSources}) <= 20)`,
+    ),
     check("ai_generations_backend_check", sql`${t.backend} in ('chatgpt_plan','org_key','mock')`),
     check(
       "ai_generations_status_check",
@@ -3875,6 +3889,9 @@ export const botTasks = appSchema.table(
   "bot_tasks",
   {
     id: id(),
+    kind: text("kind", { enum: ["task", "research"] })
+      .notNull()
+      .default("task"),
     organizationId: orgId(),
     agentId: uuid("agent_id").notNull(),
     conversationId: uuid("conversation_id").notNull(),
@@ -3953,6 +3970,7 @@ export const botTasks = appSchema.table(
     index("bot_tasks_due_idx").on(t.status, t.wakeAt).where(sql`status = 'waiting'`),
     /** The organization's active count at a start (PD-09). */
     index("bot_tasks_org_active_idx").on(t.organizationId).where(sql`status in ('running','waiting')`),
+    check("bot_tasks_kind_check", sql`${t.kind} in ('task','research')`),
     check("bot_tasks_status_ck", sql`${t.status} in ('running','waiting','done','failed','stopped')`),
     // Every finished task has an outcome; an active one has none.
     check(
@@ -4333,6 +4351,7 @@ export const boardCards = appSchema.table(
     ),
     uniqueIndex("board_cards_number_uq").on(t.conversationId, t.number).where(sql`number is not null`),
     /** Phase 07.6: target of `watched_records_card_fk` (a watched card belongs to the record's board channel). */
+    unique("board_cards_org_message_conv_uq").on(t.organizationId, t.messageId, t.conversationId),
     unique("board_cards_message_conversation_uq").on(t.messageId, t.conversationId),
     check("board_cards_waiting_on_check", sql`${t.waitingOn} in ${WAITING_ON}`),
     check("board_cards_title_source_check", sql`${t.titleSource} in ('user','heuristic','auto')`),
@@ -4428,6 +4447,7 @@ export const memoryFiles = appSchema.table(
     updatedAt: ts("updated_at").notNull().defaultNow(),
   },
   (t) => [
+    unique("memory_files_org_id_scope_uq").on(t.organizationId, t.id, t.scopeId),
     uniqueIndex("memory_files_scope_path_uq")
       .on(t.scopeId, sql`lower(${t.path})`)
       .where(sql`deleted_at is null`),
@@ -9246,5 +9266,425 @@ export const conversationCompactions = appSchema.table(
     }).onDelete("cascade"),
     uniqueIndex("conversation_compactions_pending_uq").on(t.conversationId).where(sql`status = 'pending'`),
     check("conversation_compactions_status_check", sql`${t.status} in ('pending','done','failed','busy')`),
+  ],
+);
+
+// ---------------------------------------------------------------- unified search and web research (Phase 07.28)
+
+// Closed literals only. Keep these independent of the contracts package so drizzle-kit can generate the schema.
+const WEB_PROVIDERS = [
+  "wikipedia",
+  "openalex",
+  "arxiv",
+  "crossref",
+  "pubmed",
+  "github",
+  "stackexchange",
+  "hackernews",
+  "npm",
+  "boe",
+  "nominatim",
+  "searxng",
+  "duckduckgo",
+] as const;
+const SOURCE_PROVIDERS = [...WEB_PROVIDERS, "direct"] as const;
+const WEB_READ_OUTCOMES = [
+  "read",
+  "archived",
+  "blocked",
+  "needs_browser",
+  "failed",
+  "too_large",
+  "timeout",
+  "too_complex",
+  "private_address",
+  "too_many_redirects",
+  "insecure_http",
+  "disallowed_by_robots",
+  "unsupported_type",
+] as const;
+const RESEARCH_PHASES = [
+  "planning",
+  "researching",
+  "reflecting",
+  "writing",
+  "done",
+  "partial",
+  "stopped",
+  "failed",
+] as const;
+const RESEARCH_END_REASONS = [
+  "turns",
+  "searches",
+  "reads",
+  "minutes",
+  "deadline",
+  "stopped",
+  "error",
+] as const;
+const searchLiterals = (values: readonly string[]) => sql.raw(values.map((v) => `'${v}'`).join(","));
+
+/** D-26: normalized URL hash inside the organization only. The nightly job removes expired pages. */
+export const webPageCache = appSchema.table(
+  "web_page_cache",
+  {
+    organizationId: orgId(),
+    urlHash: text("url_hash").notNull(),
+    finalUrl: text("final_url").notNull(),
+    host: text("host").notNull(),
+    title: text("title").notNull(),
+    text: text("text").notNull(),
+    contentType: text("content_type").notNull(),
+    outcome: text("outcome", { enum: ["read", "archived"] }).notNull(),
+    archivedAt: ts("archived_at"),
+    fetchedAt: ts("fetched_at").notNull().defaultNow(),
+    expiresAt: ts("expires_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.urlHash] }),
+    index("web_page_cache_expires_idx").on(t.expiresAt),
+    check("web_page_cache_hash_check", sql`${t.urlHash} ~ '^[0-9a-f]{64}$'`),
+    check("web_page_cache_bytes_check", sql`octet_length(${t.text}) <= 400000`),
+    check("web_page_cache_outcome_check", sql`${t.outcome} in ('read','archived')`),
+  ],
+);
+
+/** D-24: a source number and a URL are unique inside one turn, research task or AI generation. */
+export const webSources = appSchema.table(
+  "web_sources",
+  {
+    id: id(),
+    organizationId: orgId(),
+    scopeKind: text("scope_kind", { enum: ["turn", "task", "generation"] }).notNull(),
+    scopeKey: text("scope_key").notNull(),
+    n: integer("n").notNull(),
+    url: text("url").notNull(),
+    urlHash: text("url_hash").notNull(),
+    host: text("host").notNull(),
+    title: text("title").notNull(),
+    provider: text("provider", { enum: SOURCE_PROVIDERS }).notNull(),
+    readOutcome: text("read_outcome", { enum: WEB_READ_OUTCOMES }),
+    cited: boolean("cited").notNull().default(false),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("web_sources_org_id_uq").on(t.organizationId, t.id),
+    unique("web_sources_scope_n_uq").on(t.organizationId, t.scopeKind, t.scopeKey, t.n),
+    unique("web_sources_scope_url_uq").on(t.organizationId, t.scopeKind, t.scopeKey, t.urlHash),
+    check("web_sources_scope_kind_check", sql`${t.scopeKind} in ('turn','task','generation')`),
+    check("web_sources_n_check", sql`${t.n} between 1 and 9999`),
+    check("web_sources_hash_check", sql`${t.urlHash} ~ '^[0-9a-f]{64}$'`),
+    check("web_sources_provider_check", sql`${t.provider} in (${searchLiterals(SOURCE_PROVIDERS)})`),
+    check("web_sources_read_outcome_check", sql`${t.readOutcome} in (${searchLiterals(WEB_READ_OUTCOMES)})`),
+  ],
+);
+
+/** D-11: provider totals and individual engine totals are distinct rows. */
+export const webProviderStats = appSchema.table(
+  "web_provider_stats",
+  {
+    organizationId: orgId(),
+    day: date("day").notNull(),
+    provider: text("provider", { enum: SOURCE_PROVIDERS }).notNull(),
+    engine: text("engine").notNull().default(""),
+    calls: integer("calls").notNull().default(0),
+    answered: integer("answered").notNull().default(0),
+    empty: integer("empty").notNull().default(0),
+    blocked: integer("blocked").notNull().default(0),
+    errors: integer("errors").notNull().default(0),
+    timeouts: integer("timeouts").notNull().default(0),
+    readHits: integer("read_hits").notNull().default(0),
+    citedHits: integer("cited_hits").notNull().default(0),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.day, t.provider, t.engine] }),
+    check("web_provider_stats_provider_check", sql`${t.provider} in (${searchLiterals(SOURCE_PROVIDERS)})`),
+    check(
+      "web_provider_stats_counts_check",
+      sql`least(${t.calls},${t.answered},${t.empty},${t.blocked},${t.errors},${t.timeouts},${t.readHits},${t.citedHits}) >= 0`,
+    ),
+  ],
+);
+
+export const webResearchSettings = appSchema.table(
+  "web_research_settings",
+  {
+    organizationId: orgId().primaryKey(),
+    disabledProviders: text("disabled_providers", { enum: WEB_PROVIDERS })
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    firstEngine: text("first_engine", { enum: ["duckduckgo", "searxng"] })
+      .notNull()
+      .default("duckduckgo"),
+    researchLimits: jsonb("research_limits").$type<Record<string, unknown>>().notNull().default({}),
+    version: integer("version").notNull().default(1),
+    updatedBy: uuid("updated_by"),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    check(
+      "web_research_settings_providers_check",
+      sql`${t.disabledProviders} <@ array[${searchLiterals(WEB_PROVIDERS)}]::text[]`,
+    ),
+    check("web_research_settings_first_engine_check", sql`${t.firstEngine} in ('duckduckgo','searxng')`),
+    check("web_research_settings_version_check", sql`${t.version} >= 1`),
+  ],
+);
+
+/** D-12: the fixed 50 questions live in code. Only counts and shares are persisted. */
+export const webEvalRuns = appSchema.table(
+  "web_eval_runs",
+  {
+    id: id(),
+    organizationId: orgId(),
+    status: text("status", { enum: ["running", "done", "failed"] }).notNull(),
+    startedBy: uuid("started_by").notNull(),
+    done: integer("done").notNull().default(0),
+    total: integer("total").notNull().default(50),
+    result: jsonb("result").$type<Record<string, unknown>>(),
+    startedAt: ts("started_at").notNull().defaultNow(),
+    finishedAt: ts("finished_at"),
+  },
+  (t) => [
+    uniqueIndex("web_eval_runs_one_running_uq").on(t.organizationId).where(sql`status = 'running'`),
+    check("web_eval_runs_status_check", sql`${t.status} in ('running','done','failed')`),
+    check("web_eval_runs_progress_check", sql`${t.total}=50 and ${t.done} between 0 and ${t.total}`),
+  ],
+);
+
+/**
+ * D-31, D-32: one searchable document per source. The foreign keys bind the owner or conversation to the
+ * original row, including its organization (foreign keys bypass RLS). The STORED search_tsv and its GIN index
+ * are hand-written in the migration, like messages.search_tsv.
+ */
+export const searchDocuments = appSchema.table(
+  "search_documents",
+  {
+    id: id(),
+    organizationId: orgId(),
+    sourceKind: text("source_kind", { enum: ["attachment", "saved_file", "card"] }).notNull(),
+    attachmentId: uuid("attachment_id"),
+    savedFileId: uuid("saved_file_id"),
+    cardMessageId: uuid("card_message_id"),
+    conversationId: uuid("conversation_id"),
+    ownerUserId: uuid("owner_user_id"),
+    sourceVersion: integer("source_version").notNull(),
+    title: text("title").notNull(),
+    body: text("body").notNull(),
+    extractedAt: ts("extracted_at").notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      name: "search_documents_attachment_fk",
+      columns: [t.organizationId, t.attachmentId, t.conversationId],
+      foreignColumns: [attachments.organizationId, attachments.id, attachments.conversationId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "search_documents_saved_fk",
+      columns: [t.organizationId, t.savedFileId, t.ownerUserId],
+      foreignColumns: [savedFiles.organizationId, savedFiles.id, savedFiles.ownerUserId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "search_documents_card_fk",
+      columns: [t.organizationId, t.cardMessageId, t.conversationId],
+      foreignColumns: [boardCards.organizationId, boardCards.messageId, boardCards.conversationId],
+    }).onDelete("cascade"),
+    unique("search_documents_org_id_uq").on(t.organizationId, t.id),
+    unique("search_documents_attachment_uq").on(t.attachmentId),
+    unique("search_documents_saved_uq").on(t.savedFileId),
+    unique("search_documents_card_uq").on(t.cardMessageId),
+    index("search_documents_org_conv_idx").on(t.organizationId, t.conversationId),
+    check("search_documents_source_kind_check", sql`${t.sourceKind} in ('attachment','saved_file','card')`),
+    check(
+      "search_documents_source_check",
+      sql`
+    num_nonnulls(${t.attachmentId},${t.savedFileId},${t.cardMessageId})=1
+    and (${t.sourceKind} = 'attachment') = (${t.attachmentId} is not null)
+    and (${t.sourceKind} = 'saved_file') = (${t.savedFileId} is not null)
+    and (${t.sourceKind} = 'saved_file') = (${t.ownerUserId} is not null)
+    and (${t.sourceKind} = 'saved_file') = (${t.conversationId} is null)`,
+    ),
+    check("search_documents_body_check", sql`char_length(${t.body}) <= 64000`),
+    check("search_documents_version_check", sql`${t.sourceVersion} >= 1`),
+  ],
+);
+
+/** D-33: halfvec lives in public. A chunk's owner and visibility keys must match its source (post-migrate). */
+export const searchChunks = appSchema.table(
+  "search_chunks",
+  {
+    id: id(),
+    organizationId: orgId(),
+    sourceKind: text("source_kind", { enum: ["message", "document", "memory_file"] }).notNull(),
+    messageId: uuid("message_id"),
+    documentId: uuid("document_id"),
+    memoryFileId: uuid("memory_file_id"),
+    conversationId: uuid("conversation_id"),
+    memoryScopeId: uuid("memory_scope_id"),
+    ownerUserId: uuid("owner_user_id"),
+    sourceVersion: integer("source_version").notNull(),
+    chunkNo: integer("chunk_no").notNull(),
+    modelId: text("model_id").notNull(),
+    embedding: halfvec("embedding", { dimensions: 1024 }).notNull(),
+    text: varchar("text", { length: 2048 }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "search_chunks_message_fk",
+      columns: [t.organizationId, t.messageId],
+      foreignColumns: [messages.organizationId, messages.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "search_chunks_message_conv_fk",
+      columns: [t.messageId, t.conversationId],
+      foreignColumns: [messages.id, messages.conversationId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "search_chunks_document_fk",
+      columns: [t.organizationId, t.documentId],
+      foreignColumns: [searchDocuments.organizationId, searchDocuments.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "search_chunks_memory_fk",
+      columns: [t.organizationId, t.memoryFileId, t.memoryScopeId],
+      foreignColumns: [memoryFiles.organizationId, memoryFiles.id, memoryFiles.scopeId],
+    }).onDelete("cascade"),
+    uniqueIndex("search_chunks_source_uq").on(
+      t.sourceKind,
+      sql`coalesce(${t.messageId}, ${t.documentId}, ${t.memoryFileId})`,
+      t.modelId,
+      t.chunkNo,
+    ),
+    index("search_chunks_hnsw")
+      .using("hnsw", t.embedding.op("halfvec_cosine_ops"))
+      .with({ m: 16, ef_construction: 64 }),
+    index("search_chunks_org_conv_idx").on(t.organizationId, t.conversationId),
+    index("search_chunks_org_scope_idx").on(t.organizationId, t.memoryScopeId),
+    index("search_chunks_org_model_idx").on(t.organizationId, t.modelId),
+    // FK cascades and the invalidation triggers use the individual ids, not the expression in the unique index.
+    index("search_chunks_message_idx").on(t.messageId).where(sql`message_id is not null`),
+    index("search_chunks_document_idx").on(t.documentId).where(sql`document_id is not null`),
+    index("search_chunks_memory_idx").on(t.memoryFileId).where(sql`memory_file_id is not null`),
+    check("search_chunks_source_kind_check", sql`${t.sourceKind} in ('message','document','memory_file')`),
+    check(
+      "search_chunks_source_check",
+      sql`
+    num_nonnulls(${t.messageId},${t.documentId},${t.memoryFileId})=1
+    and (${t.sourceKind} = 'message') = (${t.messageId} is not null)
+    and (${t.sourceKind} = 'memory_file') = (${t.memoryFileId} is not null)
+    and (${t.sourceKind} = 'memory_file') = (${t.memoryScopeId} is not null)
+    and (${t.messageId} is null or (${t.conversationId} is not null and ${t.ownerUserId} is null))
+    and (${t.memoryFileId} is null or ${t.conversationId} is null)`,
+    ),
+    check("search_chunks_position_check", sql`${t.sourceVersion} >= 1 and ${t.chunkNo} >= 0`),
+  ],
+);
+
+/** D-43: the task owns its run and the run snapshots the research limits in force at its start. */
+export const researchRuns = appSchema.table(
+  "research_runs",
+  {
+    organizationId: orgId(),
+    taskId: uuid("task_id").primaryKey(),
+    question: varchar("question", { length: 500 }).notNull(),
+    depth: text("depth", { enum: ["quick", "standard", "deep"] }).notNull(),
+    phase: text("phase", { enum: RESEARCH_PHASES }).notNull(),
+    maxTurns: integer("max_turns").notNull(),
+    maxSearches: integer("max_searches").notNull(),
+    maxReads: integer("max_reads").notNull(),
+    maxMinutes: integer("max_minutes").notNull(),
+    searchesUsed: integer("searches_used").notNull().default(0),
+    readsUsed: integer("reads_used").notNull().default(0),
+    endReason: text("end_reason", { enum: RESEARCH_END_REASONS }),
+    stoppedBy: uuid("stopped_by"),
+    // The report can be removed independently of the task. Resolve its ledger ids through the owning modules.
+    reportMessageId: uuid("report_message_id"),
+    reportAttachmentId: uuid("report_attachment_id"),
+    reportMeta: jsonb("report_meta").$type<Record<string, unknown>>(),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      name: "research_runs_task_fk",
+      columns: [t.organizationId, t.taskId],
+      foreignColumns: [botTasks.organizationId, botTasks.id],
+    }).onDelete("cascade"),
+    unique("research_runs_org_task_uq").on(t.organizationId, t.taskId),
+    check("research_runs_depth_check", sql`${t.depth} in ('quick','standard','deep')`),
+    check("research_runs_phase_check", sql`${t.phase} in (${searchLiterals(RESEARCH_PHASES)})`),
+    check("research_runs_end_reason_check", sql`${t.endReason} in (${searchLiterals(RESEARCH_END_REASONS)})`),
+    check(
+      "research_runs_budget_check",
+      sql`least(${t.maxTurns}, ${t.maxSearches}, ${t.maxReads}, ${t.maxMinutes}) > 0
+    and ${t.searchesUsed} between 0 and ${t.maxSearches} and ${t.readsUsed} between 0 and ${t.maxReads}`,
+    ),
+  ],
+);
+
+export const researchSubquestions = appSchema.table(
+  "research_subquestions",
+  {
+    id: id(),
+    organizationId: orgId(),
+    taskId: uuid("task_id").notNull(),
+    ord: integer("ord").notNull(),
+    text: varchar("text", { length: 300 }).notNull(),
+    state: text("state", { enum: ["pending", "active", "done", "unresolved", "skipped"] }).notNull(),
+    addedIn: text("added_in", { enum: ["plan", "reflect"] }).notNull(),
+  },
+  (t) => [
+    foreignKey({
+      name: "research_subquestions_task_fk",
+      columns: [t.organizationId, t.taskId],
+      foreignColumns: [researchRuns.organizationId, researchRuns.taskId],
+    }).onDelete("cascade"),
+    unique("research_subquestions_org_task_id_uq").on(t.organizationId, t.taskId, t.id),
+    unique("research_subquestions_task_ord_uq").on(t.taskId, t.ord),
+    check("research_subquestions_ord_check", sql`${t.ord} >= 1`),
+    check(
+      "research_subquestions_state_check",
+      sql`${t.state} in ('pending','active','done','unresolved','skipped')`,
+    ),
+    check("research_subquestions_added_in_check", sql`${t.addedIn} in ('plan','reflect')`),
+  ],
+);
+
+export const researchNotes = appSchema.table(
+  "research_notes",
+  {
+    id: id(),
+    organizationId: orgId(),
+    taskId: uuid("task_id").notNull(),
+    subQuestionId: uuid("sub_question_id").notNull(),
+    webSourceId: uuid("web_source_id").notNull(),
+    quote: varchar("quote", { length: 600 }).notNull(),
+    finding: varchar("finding", { length: 600 }).notNull(),
+    verified: boolean("verified").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "research_notes_task_fk",
+      columns: [t.organizationId, t.taskId],
+      foreignColumns: [researchRuns.organizationId, researchRuns.taskId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "research_notes_question_fk",
+      columns: [t.organizationId, t.taskId, t.subQuestionId],
+      foreignColumns: [
+        researchSubquestions.organizationId,
+        researchSubquestions.taskId,
+        researchSubquestions.id,
+      ],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "research_notes_source_fk",
+      columns: [t.organizationId, t.webSourceId],
+      foreignColumns: [webSources.organizationId, webSources.id],
+    }),
+    index("research_notes_task_idx").on(t.taskId),
   ],
 );

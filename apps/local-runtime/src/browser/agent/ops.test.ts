@@ -182,6 +182,15 @@ describe.skipIf(!executable)("createBrowserAgent on a real Chromium", () => {
     expect((await agent.snapshot({})).host).toBe(site.host);
   }, 90_000);
 
+  it("keeps an already queued snapshot on the last loaded page after a failed open", async () => {
+    await agent.open({ url: site.url("/next") });
+    const failed = refusal(agent.open({ url: site.url("/redirect-file") }));
+    const queued = agent.snapshot({});
+    const [reason, snap] = await Promise.all([failed, queued]);
+    expect(reason).toBe("navigation_refused");
+    expect(snap).toMatchObject({ host: site.host, title: "Next page" });
+  }, 90_000);
+
   it("reports its sandbox and Chromium version", async () => {
     const info = await agent.info({});
     expect(info.sandbox).toBe(testSandbox() ? "chromium" : "container");

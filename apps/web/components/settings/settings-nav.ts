@@ -3,6 +3,7 @@ import {
   Blocks,
   Container,
   Cpu,
+  Globe,
   Hand,
   KeySquare,
   Laptop,
@@ -14,6 +15,7 @@ import {
   Server,
   ShieldCheck,
   Store,
+  TextSearch,
   Users,
 } from "lucide-react";
 
@@ -72,6 +74,20 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
     href: "/settings/bot-policy",
     icon: ShieldCheck,
     permission: "bot.manage",
+  },
+  {
+    id: "web-search",
+    label: "Web search",
+    href: "/settings/web-search",
+    icon: Globe,
+    permission: "bot.manage",
+  },
+  {
+    id: "search",
+    label: "Search",
+    href: "/settings/search",
+    icon: TextSearch,
+    permission: "provider.manage",
   },
   // 07.8-19 (D-12): the organization switch, isolation, limits, network and the kill switch.
   {

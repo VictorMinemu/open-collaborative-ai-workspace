@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Real-cell proof of the Phase 3.1 owner's done-criterion: a real OpenClaw cell next to the isolated e2e stack installs
-# the official DuckDuckGo plugin from the REAL ClawHub through the admin's pinned approval, a personal bot searches the
-# REAL web with it, calls a (fake) MCP server's tool in the same private chat, both calls are audited, and after the
-# uninstall the next turn has no web_search. The model is the deterministic fake. Run it only through the isolated stack:
+# the official DuckDuckGo plugin from the REAL ClawHub through the admin's pinned approval. A personal bot uses the
+# workspace search and MCP tools. Both calls are audited. Search also works after uninstall. The isolated stack
+# supplies deterministic model, web and MCP fixtures.
 #
 # Then Stop (Phase 07.23, D-09; run in the phase gate, plan 36): Sam (the proof person) posts "[[slow]] Count slowly" in
 # his personal bot's DM, waits for the turn row (read-only), lets the real OpenClaw run start streaming from the fake
@@ -113,7 +113,7 @@ printf '%s' "$OCW_CELL_TOKEN" >"$SECRETS/cell_token"
 node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))' >"$SECRETS/gateway_token"
 
 # ---------------------------------------------------------------- network (with egress), fake model + MCP, cell
-echo "== network $NET (egress allowed: real ClawHub and DuckDuckGo are part of the proof)"
+echo "== network $NET (egress allowed: real ClawHub and the approved install are part of the proof)"
 docker network create --subnet "${PROOF_SUBNET:-10.231.79.0/24}" "$NET" >/dev/null
 OOM=(--oom-score-adj 1000)
 
@@ -271,16 +271,17 @@ process.exit(posts === 0 && turn?.stopped === true ? 0 : 1);
 fi
 
 # ---------------------------------------------------------------- audit rows (read-only) and the cell log
-echo "== audit rows (app.audit_events: bot.tool_call*, plugin.*, agent.turn.stop)"
+echo "== audit rows (app.audit_events: bot.tool_call*, web.search, plugin.*, agent.turn.stop)"
 (cd packages/db && OCW_PROOF_DB_URL="$MIGRATE_SUPERUSER_URL" node --input-type=module -e '
 import pg from "pg";
 const c = new pg.Client({ connectionString: process.env.OCW_PROOF_DB_URL });
 await c.connect();
 const { rows } = await c.query(`select occurred_at::text as at, action, coalesce(metadata->>$$tool$$, $$$$) as tool,
   coalesce(metadata->>$$target$$, $$$$) as target, result, coalesce(metadata->>$$status$$, $$$$) as status,
-  coalesce(metadata->>$$provider$$, $$$$) as provider, coalesce(metadata->>$$resultCount$$, $$$$) as count
+  coalesce(metadata->>$$provider$$, metadata->$$providers$$->0->>$$provider$$, $$$$) as provider,
+  coalesce(metadata->>$$resultCount$$, metadata->>$$count$$, $$$$) as count
   from app.audit_events where action like $$bot.tool_call%$$ or action like $$plugin.%$$
-    or action = $$agent.turn.stop$$ order by occurred_at, id`);
+    or action in ($$web.search$$, $$agent.turn.stop$$) order by occurred_at, id`);
 await c.end();
 const lines = rows.map((r) => [r.at, r.action, r.tool, r.target, r.result, r.status, r.provider, r.count].join("\t"));
 console.log(["at\taction\ttool\ttarget\tresult\tstatus\tprovider\tresultCount", ...lines].join("\n"));
@@ -290,8 +291,10 @@ row() { awk -F'\t' -v a="$1" -v t="$2" -v g="$3" -v r="$4" '$2 == a && $3 ~ t &&
 if [[ $status -eq 0 && -n "${PROOF_GREP:-}" ]]; then
   echo "   PROOF_GREP='$PROOF_GREP': only the selected steps ran; the web, MCP and plugin audit rows are not asserted"
 elif [[ $status -eq 0 ]]; then
-  row bot.tool_call '^web_search$' '^duckduckgo[.]com$' success ||
-    { echo "cell-proof: no successful bot.tool_call row for web_search"; status=1; }
+  row bot.tool_call '^ocw_web_search$' '^$' success ||
+    { echo "cell-proof: no successful bot.tool_call row for ocw_web_search"; status=1; }
+  row web.search '^$' '^$' success ||
+    { echo "cell-proof: no successful web.search row"; status=1; }
   row bot.tool_call '^m[0-9a-f]+__echo$' '^m[0-9a-f]+$' success ||
     { echo "cell-proof: no successful bot.tool_call row for the MCP echo tool"; status=1; }
   for a in plugin.install_requested plugin.installed plugin.uninstall_requested plugin.uninstalled; do

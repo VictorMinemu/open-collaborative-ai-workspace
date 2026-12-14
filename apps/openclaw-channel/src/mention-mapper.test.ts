@@ -2442,6 +2442,61 @@ describe("long tasks (07.17.1.1.2 D-02, D-06, PD-16, PD-26, E25): the persona pa
   });
   const taskOf = (m: ReturnType<typeof mapMention>) => m.contextBlocks.find((b) => b.type === "task");
 
+  it("research control turns carry bounded facts as data, without generic task or browser tools", () => {
+    const research = {
+      phase: "researching",
+      subQuestions: [{ ord: 1, state: "active", text: "Why?" }],
+      used: { reads: 1, searches: 2 },
+      limits: { turns: 8, searches: 6, reads: 12, minutes: 3 },
+      sources: [{ sourceId: "S1", title: "<untrusted> title", host: "example.org" }],
+    };
+    const controls = ["ocw_research_plan", "ocw_research_note", "ocw_research_finish"];
+    const bot = { ...TASK_BOT, capabilities: { tools: ["ocw_agent_card", "ocw_browser_open"] } };
+    const event = AgentTaskEvent.parse({
+      ...mention({
+        turn: turnWith([...TASK_TOOLS, ...controls, "ocw_browser_open", "ocw_research_start"], {
+          task: task({ research }),
+        }),
+      } as never),
+      type: "agent.task.v1",
+      task: { taskId: task().taskId, reason: "continue" },
+    });
+    const mapped = mapTaskEvent(event, bot);
+    for (const name of controls) expect(mapped.personaPrompt).toContain(name);
+    expect(mapped.allowedTools).toEqual(["ocw_agent_card", ...controls]);
+    expect(mapped.personaPrompt).not.toMatch(/ocw_task_|ocw_research_start|untrusted> title|Another turn/u);
+    expect(taskOf(mapped)?.payload.research).toMatchObject({
+      ...research,
+      sources: [{ sourceId: "S1", title: "untrusted title", host: "example.org" }],
+    });
+    expect(taskOf(mapped)?.payload.text).not.toMatch(/ocw_task_|does not control/u);
+    const view = mapTaskEvent(event, BOT);
+    expect(view.allowedTools).toEqual([]);
+    expect(taskOf(view)?.payload.research).toBeUndefined();
+  });
+
+  it("the turn guidance names only offered web, search and research tools, including snapshot restrictions", () => {
+    const tools = [
+      "ocw_web_search",
+      "ocw_web_read",
+      "ocw_search",
+      "ocw_recall",
+      "ocw_memory_search",
+      "ocw_research_start",
+    ];
+    const snapshot = { ...BOT, capabilities: { tools: ["ocw_agent_card", "ocw_web_read"] } };
+    const mapped = mapMention(mention({ turn: turnWith(tools) } as never), snapshot);
+    expect(mapped.allowedTools).not.toContain("ocw_web_search");
+    for (const name of tools.slice(1)) expect(mapped.personaPrompt).toContain(name);
+    expect(mapped.personaPrompt).not.toMatch(/ocw_web_search|ocw_research_(?:plan|note|finish)/u);
+    const onlySearch = mapMention(mention({ turn: turnWith(["ocw_web_search"]) } as never), {
+      ...BOT,
+      capabilities: { tools: ["ocw_web_search"] },
+    });
+    expect(onlySearch.personaPrompt).toContain("ocw_web_search");
+    expect(onlySearch.personaPrompt).not.toContain("ocw_web_read");
+  });
+
   // The persona prompt as it was before this phase (07.17.1.1.1 added no paragraph to it), byte for byte.
   const BASE_THREAD = [
     "You are Archie (@archie), an AI agent that is a member of this team workspace.",

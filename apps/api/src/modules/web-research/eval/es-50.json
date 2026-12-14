@@ -1,0 +1,252 @@
+[
+  {
+    "kind": "quick_fact",
+    "question": "¿Quién fue Clara Campoamor?",
+    "domains": ["wikipedia.org", "congreso.es"]
+  },
+  {
+    "kind": "quick_fact",
+    "question": "¿En qué año nació Rosalía de Castro?",
+    "domains": ["wikipedia.org", "rosalia.gal"]
+  },
+  {
+    "kind": "quick_fact",
+    "question": "¿Qué es una aurora polar?",
+    "domains": ["wikipedia.org", "nasa.gov"]
+  },
+  {
+    "kind": "quick_fact",
+    "question": "¿Cuál es la capital de Senegal?",
+    "domains": ["wikipedia.org", "exteriores.gob.es"]
+  },
+  {
+    "kind": "quick_fact",
+    "question": "¿Qué es el sistema métrico decimal?",
+    "domains": ["wikipedia.org", "cem.es"]
+  },
+  {
+    "kind": "quick_fact",
+    "question": "¿Quién pintó Las meninas?",
+    "domains": ["museodelprado.es", "wikipedia.org"]
+  },
+  {
+    "kind": "quick_fact",
+    "question": "¿Cuándo se inauguró el metro de Madrid?",
+    "domains": ["metromadrid.es", "wikipedia.org"]
+  },
+  {
+    "kind": "quick_fact",
+    "question": "¿Quién fue María Zambrano?",
+    "domains": ["wikipedia.org", "cervantes.es"]
+  },
+  {
+    "kind": "quick_fact",
+    "question": "¿Qué es la fotosíntesis?",
+    "domains": ["wikipedia.org", "britannica.com"]
+  },
+  {
+    "kind": "quick_fact",
+    "question": "¿Qué es el efecto Doppler?",
+    "domains": ["wikipedia.org", "esa.int"]
+  },
+  {
+    "kind": "news",
+    "question": "Últimas noticias de la misión Gaia de la ESA",
+    "domains": ["esa.int", "agenciasinc.es"]
+  },
+  {
+    "kind": "news",
+    "question": "Noticias de hoy de la Agencia EFE",
+    "domains": ["efe.com"]
+  },
+  {
+    "kind": "news",
+    "question": "Últimas notas de prensa sobre turismo del INE",
+    "domains": ["ine.es"]
+  },
+  {
+    "kind": "news",
+    "question": "Noticias de actualidad de RTVE Ciencia",
+    "domains": ["rtve.es"]
+  },
+  {
+    "kind": "news",
+    "question": "Últimos comunicados del Banco de España",
+    "domains": ["bde.es"]
+  },
+  {
+    "kind": "news",
+    "question": "Noticias de hoy de la agencia SINC",
+    "domains": ["agenciasinc.es"]
+  },
+  {
+    "kind": "news",
+    "question": "Últimas alertas de seguridad de INCIBE",
+    "domains": ["incibe.es"]
+  },
+  {
+    "kind": "news",
+    "question": "Últimas noticias del Consejo Superior de Investigaciones Científicas",
+    "domains": ["csic.es"]
+  },
+  {
+    "kind": "code",
+    "question": "TypeScript cómo comprobar un tipo desconocido",
+    "domains": ["typescriptlang.org", "github.com", "stackoverflow.com"]
+  },
+  {
+    "kind": "code",
+    "question": "Releases de Node.js en GitHub",
+    "domains": ["github.com", "nodejs.org"]
+  },
+  {
+    "kind": "code",
+    "question": "Paquete npm de Fastify",
+    "domains": ["npmjs.com", "github.com", "fastify.dev"]
+  },
+  {
+    "kind": "code",
+    "question": "Cómo ordenar una lista en Python",
+    "domains": ["python.org", "stackoverflow.com"]
+  },
+  {
+    "kind": "code",
+    "question": "Documentación de React useEffect en español",
+    "domains": ["react.dev", "github.com"]
+  },
+  {
+    "kind": "code",
+    "question": "Cómo usar una consulta SQL con PostgreSQL",
+    "domains": ["postgresql.org", "stackoverflow.com"]
+  },
+  {
+    "kind": "code",
+    "question": "Proyecto de código abierto redis en GitHub",
+    "domains": ["github.com", "redis.io"]
+  },
+  {
+    "kind": "code",
+    "question": "Instalar paquetes con pnpm",
+    "domains": ["pnpm.io", "github.com", "npmjs.com"]
+  },
+  {
+    "kind": "legal_es",
+    "question": "Ley de Costas texto consolidado",
+    "domains": ["boe.es"]
+  },
+  {
+    "kind": "legal_es",
+    "question": "BOE Ley Orgánica de Protección de Datos Personales",
+    "domains": ["boe.es"]
+  },
+  {
+    "kind": "legal_es",
+    "question": "Texto consolidado de la Constitución Española",
+    "domains": ["boe.es", "congreso.es"]
+  },
+  {
+    "kind": "legal_es",
+    "question": "BOE Estatuto de los Trabajadores texto refundido",
+    "domains": ["boe.es"]
+  },
+  {
+    "kind": "legal_es",
+    "question": "Real Decreto 1514/2007 Plan General de Contabilidad",
+    "domains": ["boe.es"]
+  },
+  {
+    "kind": "legal_es",
+    "question": "Código Civil español texto consolidado",
+    "domains": ["boe.es"]
+  },
+  {
+    "kind": "legal_es",
+    "question": "Ley de Propiedad Horizontal texto consolidado",
+    "domains": ["boe.es"]
+  },
+  {
+    "kind": "legal_es",
+    "question": "BOE Real Decreto Legislativo de la Ley de Sociedades de Capital",
+    "domains": ["boe.es"]
+  },
+  {
+    "kind": "research",
+    "question": "Artículo científico sobre ondas gravitacionales GW150914",
+    "domains": ["aps.org", "arxiv.org", "doi.org", "openalex.org"]
+  },
+  {
+    "kind": "research",
+    "question": "Investigación de la estructura del ADN Watson y Crick 1953",
+    "domains": ["nature.com", "nih.gov", "doi.org", "openalex.org"]
+  },
+  {
+    "kind": "research",
+    "question": "Artículo científico Attention is All You Need",
+    "domains": ["arxiv.org", "neurips.cc", "doi.org", "openalex.org"]
+  },
+  {
+    "kind": "research",
+    "question": "PubMed revisión sistemática del sueño en adolescentes",
+    "domains": ["nih.gov", "doi.org", "openalex.org"]
+  },
+  {
+    "kind": "research",
+    "question": "Ensayo clínico de prevención de diabetes tipo 2",
+    "domains": ["nih.gov", "doi.org", "nejm.org", "openalex.org"]
+  },
+  {
+    "kind": "research",
+    "question": "arXiv detección del bosón de Higgs",
+    "domains": ["arxiv.org", "doi.org", "openalex.org", "cern.ch"]
+  },
+  {
+    "kind": "research",
+    "question": "Metaanálisis del impacto del ejercicio en el sueño",
+    "domains": ["nih.gov", "doi.org", "openalex.org"]
+  },
+  {
+    "kind": "research",
+    "question": "Investigación sobre biodiversidad en el Mediterráneo",
+    "domains": ["doi.org", "csic.es", "openalex.org"]
+  },
+  {
+    "kind": "general",
+    "question": "Horarios del Museo del Prado",
+    "domains": ["museodelprado.es"]
+  },
+  {
+    "kind": "general",
+    "question": "Guía de trámites de la Seguridad Social española",
+    "domains": ["seg-social.es", "seg-social.gob.es"]
+  },
+  {
+    "kind": "general",
+    "question": "Portal de datos abiertos de España",
+    "domains": ["datos.gob.es"]
+  },
+  {
+    "kind": "general",
+    "question": "Cómo consultar el tiempo en Madrid en AEMET",
+    "domains": ["aemet.es"]
+  },
+  {
+    "kind": "general",
+    "question": "Diccionario de la lengua española en línea",
+    "domains": ["rae.es"]
+  },
+  {
+    "kind": "general",
+    "question": "Biblioteca Nacional de España catálogo en línea",
+    "domains": ["bne.es"]
+  },
+  {
+    "kind": "general",
+    "question": "Calendario laboral oficial de la Comunidad de Madrid",
+    "domains": ["comunidad.madrid", "madrid.org"]
+  },
+  {
+    "kind": "general",
+    "question": "Guía de lectura del Instituto Cervantes",
+    "domains": ["cervantes.es"]
+  }
+]

@@ -36,6 +36,14 @@ import {
   type TurnSkillSummary,
   WORK_SESSION_TOOL_NAMES,
 } from "../../packages/contracts/src/bot-capabilities";
+import {
+  AgentChannelResearchFinish,
+  AgentChannelResearchNote,
+  AgentChannelResearchPlan,
+  AgentChannelResearchResponse,
+  AgentChannelResearchStart,
+  type TurnResearch,
+} from "../../packages/contracts/src/bot-tasks";
 import { BrowserRefusal } from "../../packages/contracts/src/browser";
 import {
   AgentChannelConnectorFind,
@@ -66,12 +74,27 @@ import {
 } from "../../packages/contracts/src/questions";
 import { SandboxRefusal } from "../../packages/contracts/src/sandbox";
 import {
+  AgentChannelMemorySearch,
+  AgentChannelMemorySearchResponse,
+  AgentChannelRecall,
+  AgentChannelRecallResponse,
+  AgentChannelSearch,
+  AgentChannelSearchResponse,
+} from "../../packages/contracts/src/search";
+import {
   AgentChannelSkillDraft,
   AgentChannelSkillDraftResponse,
   AgentChannelSkillRead,
   AgentChannelSkillReadResponse,
   SKILL_SENTENCES,
 } from "../../packages/contracts/src/skills";
+import {
+  AgentChannelWebRead,
+  AgentChannelWebReadResponse,
+  AgentChannelWebSearch,
+  AgentChannelWebSearchResponse,
+  webSearchStatusSentence,
+} from "../../packages/contracts/src/web-research";
 
 /**
  * Fake OpenClaw cell plugin — a test double that speaks the Agent Channel API v1 exactly like
@@ -280,6 +303,7 @@ export interface MentionPayload {
       nextStep: string | null;
       turnsUsed: number;
       maxTurns: number;
+      research?: TurnResearch;
     };
   };
   /** 07.7 D-01: the turn answers a question another bot asked (the asking bot, its chain and this hop's depth). */
@@ -360,6 +384,124 @@ export interface AutomationItemPayload extends MentionPayload {
 
 /** One simulated tool call (a `[[call …]]` directive, or what a spec's hook decides). */
 export type SimulatedCall = { tool: string; args: Record<string, unknown> };
+
+export type ResearchStep = "plan" | "sources" | "finish";
+type ResearchEvidence = { source: string; quote: string; archive?: string };
+
+/** Only URLs on the isolated fake. A reporter may cite a server source id, never a manufactured web origin. */
+export function fakeWebUrl(name: string): string {
+  const origin = new URL(process.env.OCW_E2E_FAKE_URL ?? "http://127.0.0.1:4291");
+  if (
+    origin.protocol !== "http:" ||
+    origin.hostname !== "127.0.0.1" ||
+    origin.username ||
+    origin.password ||
+    !/^[a-z\d][a-z\d.-]*\/?$/iu.test(name) ||
+    name.includes("..")
+  )
+    throw new Error("Expected the isolated fake and a web fixture name");
+  return new URL(`/web/pages/${name}`, origin).href;
+}
+
+// Only submit text that arrived with this read. The API verifies every note against the cached page.
+const FIXTURE_QUOTES = [
+  "La Ley de Costas regula la determinación, protección, utilización y policía del dominio público marítimo-terrestre.",
+  "The amendment passed with 161 votes in favour.",
+  "Clara Campoamor defendió el sufragio femenino en las Cortes de 1931.",
+];
+function researchReport({ source, quote, archive }: ResearchEvidence): string {
+  return [
+    "## Summary",
+    `The published text gives the scope of the measure. [${source}]`,
+    "## Findings",
+    `- Verified: "${quote}" [${source}]`,
+    `- Supported: An archived record was also consulted. [${archive ?? source}]`,
+    `- Inferred: The scope needs to be read in its historical context. [${source}]`,
+    `- Unresolved: "The same rule applied everywhere without exception." [${source}]`,
+    "## Contradictions",
+    "The available records do not establish that all local rules were the same.",
+    "## Unresolved",
+    "When did each local authority apply the measure?",
+    "Further reading https://unverified.invalid/typed-link",
+  ].join("\n\n");
+}
+
+const SEARCH_CALLS = {
+  [BUILTIN_TOOLS.ocwWebSearch]: ["/web/search", AgentChannelWebSearch, AgentChannelWebSearchResponse],
+  [BUILTIN_TOOLS.ocwWebRead]: ["/web/read", AgentChannelWebRead, AgentChannelWebReadResponse],
+  [BUILTIN_TOOLS.search]: ["/search", AgentChannelSearch, AgentChannelSearchResponse],
+  [BUILTIN_TOOLS.recall]: ["/search/recall", AgentChannelRecall, AgentChannelRecallResponse],
+  [BUILTIN_TOOLS.memorySearch]: [
+    "/search/memory",
+    AgentChannelMemorySearch,
+    AgentChannelMemorySearchResponse,
+  ],
+  [BUILTIN_TOOLS.researchStart]: ["/research/start", AgentChannelResearchStart, AgentChannelResearchResponse],
+  [BUILTIN_TOOLS.researchPlan]: ["/research/plan", AgentChannelResearchPlan, AgentChannelResearchResponse],
+  [BUILTIN_TOOLS.researchNote]: ["/research/note", AgentChannelResearchNote, AgentChannelResearchResponse],
+  [BUILTIN_TOOLS.researchFinish]: [
+    "/research/finish",
+    AgentChannelResearchFinish,
+    AgentChannelResearchResponse,
+  ],
+} as const;
+type SearchTool = keyof typeof SEARCH_CALLS;
+type SearchAnswer = ReturnType<(typeof SEARCH_CALLS)[SearchTool][2]["parse"]>;
+const isSearchTool = (name: string): name is SearchTool => Object.hasOwn(SEARCH_CALLS, name);
+const webQuery = (text: string) =>
+  /^search the web for (.+)$/imu.exec(text.trim().replace(/^@\S+\s+/u, ""))?.[1]?.trim();
+
+function searchPersona(m: MentionPayload): SimulatedCall[] {
+  if (m.message.author.kind !== "user") return [];
+  const text = m.message.text.trim().replace(/^@\S+\s+/u, "");
+  const research = /^research(?: (deeply|quickly))?:\s*(.+)$/iu.exec(text);
+  if (research) {
+    const speed = research[1]?.toLowerCase();
+    return [
+      {
+        tool: BUILTIN_TOOLS.researchStart,
+        args: {
+          question: research[2],
+          depth: speed === "deeply" ? "deep" : speed === "quickly" ? "quick" : "standard",
+        },
+      },
+    ];
+  }
+  for (const [prefix, tool] of [
+    ["search the workspace for ", BUILTIN_TOOLS.search],
+    ["recall ", BUILTIN_TOOLS.recall],
+    ["search memory for ", BUILTIN_TOOLS.memorySearch],
+  ] as const) {
+    if (text.toLowerCase().startsWith(prefix)) return [{ tool, args: { query: text.slice(prefix.length) } }];
+  }
+  const search = /^search the web for (.+?)(?:\r?\nread (S[1-9]\d{0,3}))?$/iu.exec(text);
+  const read = search?.[2] ?? /^read (S[1-9]\d{0,3}|https?:\/\/\S+)$/iu.exec(text)?.[1];
+  if (!search && !read) return [];
+  // Source ids last for one mention. Reissue this human's last search in a new turn before using an id again.
+  const sourceId = read && /^s\d+$/iu.test(read) ? read.toUpperCase() : undefined;
+  const previous =
+    sourceId && !search
+      ? m.threadHistory.findLast(
+          (line) =>
+            line.author.kind === "user" && line.author.id === m.message.author.id && webQuery(line.text),
+        )
+      : undefined;
+  const query = search?.[1] ?? (previous && webQuery(previous.text));
+  if (sourceId && (!query || !m.turn?.tools.includes(BUILTIN_TOOLS.ocwWebSearch))) return [];
+  const calls: SimulatedCall[] = [];
+  if (query) {
+    // The persona tags this short biographical lookup explicitly. The API chooses and calls the providers.
+    // The engine probes are news queries. They never rest an unrelated direct source for a later journey.
+    const kind = /^Clara Campoamor$/iu.test(query)
+      ? { kind: "quick_fact" }
+      : /\bzq(?:blocked|engines)\b/iu.test(query)
+        ? { kind: "news" }
+        : {};
+    calls.push({ tool: BUILTIN_TOOLS.ocwWebSearch, args: { queries: [query], ...kind } });
+  }
+  if (read) calls.push({ tool: BUILTIN_TOOLS.ocwWebRead, args: { targets: [sourceId ?? read] } });
+  return calls;
+}
 
 /** `agent.task.v1` (07.17.1.1.2 D-02): the platform delivers the next turn of the bot's own task. */
 export const TASK_EVENT = "agent.task.v1";
@@ -573,6 +715,8 @@ export interface FakeCellOptions {
     event: TaskEventPayload,
     ctx: TaskTurnContext,
   ) => SimulatedCall[] | Promise<SimulatedCall[]>;
+  /** Hold a real research turn while a spec examines the live card or exercises Stop. */
+  beforeResearchStep?: (step: ResearchStep, event: TaskEventPayload) => void | Promise<void>;
   /**
    * 07.26-17 (D-03, the interview persona): the calls the persona makes on a mention-like turn that carries
    * `turn.onboarding` (the interview start and each later interview turn), after the message's directives and
@@ -1534,6 +1678,7 @@ export class FakeCellPlugin {
         : { calls: [], lines: [] };
       const calls = [
         ...own,
+        ...(directives && own.length === 0 ? searchPersona(m) : []),
         ...persona.calls,
         ...(this.opts.toolCallsFor?.(m) ?? []),
         // 07.26-17 (D-03): the interview persona answers only the turns that carry the interview block.
@@ -1675,6 +1820,10 @@ export class FakeCellPlugin {
     let replied = false;
     let lines: string[] = [];
     try {
+      if (t.turn?.task?.research) {
+        lines = await this.answerResearch(t, t.turn.task.research);
+        return;
+      }
       const calls = (await this.opts.taskCallsFor?.(t, ctx)) ?? [];
       lines = calls.length > 0 ? await this.simulateToolCalls(t, calls) : [];
       if (this.taskOutcomes.get(t.eventId)?.quiet) return;
@@ -1694,6 +1843,128 @@ export class FakeCellPlugin {
         await this.turnDone(t, replied || this.taskAnswered(t.eventId) ? "replied" : "failed");
       }
     }
+  }
+
+  private readonly researchEvidence = new Map<string, ResearchEvidence>();
+
+  /** Wait for actual task events. Never schedule turns, synthesize a report message, or update the card here. */
+  private async answerResearch(t: TaskEventPayload, research: TurnResearch): Promise<string[]> {
+    const taskId = t.task.taskId;
+    const evidence = this.researchEvidence.get(taskId);
+    const goal = t.turn?.task?.goal.slice(0, 200) ?? "";
+    const lines: string[] = [];
+    const run = async (tool: SearchTool, args: Record<string, unknown>) => {
+      const result = await this.searchCall(t, tool, args);
+      lines.push(`Tool ${tool}: ${result.text}`);
+      return result.body;
+    };
+    if (research.phase === "planning") {
+      await this.opts.beforeResearchStep?.("plan", t);
+      await run(BUILTIN_TOOLS.researchPlan, {
+        subQuestions: [
+          `What does the primary source say about ${goal}?`,
+          "Which details can the archive confirm?",
+        ],
+      });
+      return lines;
+    }
+    if (evidence) {
+      if (research.used.searches >= research.limits.searches) return lines;
+      await this.opts.beforeResearchStep?.("finish", t);
+      const finished = await run(BUILTIN_TOOLS.researchFinish, { report: researchReport(evidence) });
+      if (finished && "ok" in finished && finished.ok) this.researchEvidence.delete(taskId);
+      return lines;
+    }
+    if (research.phase !== "researching") return lines;
+    await this.opts.beforeResearchStep?.("sources", t);
+    const search = await run(BUILTIN_TOOLS.ocwWebSearch, {
+      queries: [goal],
+      ...(/ley de costas/iu.test(goal) ? { kind: "legal_es" } : {}),
+    });
+    const source = search && "results" in search ? search.results[0]?.sourceId : undefined;
+    if (!source) return lines;
+    const read = await run(BUILTIN_TOOLS.ocwWebRead, { targets: [source, fakeWebUrl("blocked-403")] });
+    if (
+      !read ||
+      !("pages" in read) ||
+      !read.pages.some((page) => page.sourceId === source && page.outcome === "read")
+    )
+      return lines;
+    const quote = FIXTURE_QUOTES.find((text) => read.block.replace(/\s+/gu, " ").includes(text));
+    if (!quote) return lines;
+    const note = await run(BUILTIN_TOOLS.researchNote, {
+      sourceId: source,
+      subQuestion: 1,
+      quote,
+      finding: "The primary record supports the stated scope.",
+    });
+    if (!note || !("ok" in note) || !note.ok) return lines;
+    // Make the second query after the first verified note. At the lowered two-search limit the API publishes
+    // a partial report from that note and the still-open question, without a finish request from the cell.
+    const second = await run(BUILTIN_TOOLS.ocwWebSearch, { queries: [`archive ${goal}`.slice(0, 200)] });
+    if (second && "results" in second && research.used.searches + 2 < research.limits.searches)
+      this.researchEvidence.set(taskId, {
+        source,
+        quote,
+        archive: read.pages.find((p) => p.outcome === "archived")?.sourceId,
+      });
+    return lines;
+  }
+
+  readonly searchRequests: Array<{
+    eventId: string;
+    tool: SearchTool;
+    route: string;
+    sent: Record<string, unknown>;
+    status: number;
+    body: SearchAnswer | null;
+  }> = [];
+
+  /** The nine routes enforce the same owner, audience, Stop and counter checks as a production turn. */
+  private async searchCall(
+    m: MentionPayload,
+    tool: SearchTool,
+    args: Record<string, unknown>,
+  ): Promise<{ text: string; body?: SearchAnswer }> {
+    if (!m.turn?.tools.includes(tool)) return { text: "not offered" };
+    const [route, input, output] = SEARCH_CALLS[tool];
+    if (
+      route.startsWith("/research/") &&
+      (tool !== BUILTIN_TOOLS.researchStart) !== Boolean(m.turn.task?.research)
+    )
+      return { text: "not offered" };
+    if ("agentId" in args || "eventId" in args) return { text: "refused (bad_args)" };
+    const request = input.safeParse({ ...args, eventId: m.eventId, agentId: m.agent.id });
+    if (!request.success) return { text: "refused (bad_args)" };
+    const res = await this.request("POST", route, request.data);
+    const body = res.status === 200 ? output.safeParse(res.body).data : undefined;
+    this.searchRequests.push({
+      eventId: m.eventId,
+      tool,
+      route,
+      sent: request.data,
+      status: res.status,
+      body: body ?? null,
+    });
+    if (!body) return { text: `refused (${res.status})` };
+    if ("results" in body) {
+      const first = body.results[0];
+      return {
+        body,
+        text: first ? `[${first.sourceId}] ${first.title}` : webSearchStatusSentence(body.status),
+      };
+    }
+    if ("block" in body) return { body, text: body.block };
+    if (body.ok) {
+      const finish = tool === BUILTIN_TOOLS.researchFinish;
+      this.taskOutcomes.set(m.eventId, {
+        started: tool === BUILTIN_TOOLS.researchStart,
+        continued: !finish,
+        finished: finish,
+        quiet: tool !== BUILTIN_TOOLS.researchStart,
+      });
+    }
+    return { body, text: body.message ?? (body.ok ? "Recorded." : "refused") };
   }
 
   /** Every task route call (07.17.1.1.2-13): the tool, the route, the body sent exactly, the status and the answer. */
@@ -1950,6 +2221,15 @@ export class FakeCellPlugin {
             ? `Tool ${call.tool}: not available for ${m.message.author.displayName} (${withheld.reason})`
             : `Tool ${call.tool}: not offered`,
         );
+        continue;
+      }
+      if (isSearchTool(name)) {
+        const result = await this.searchCall(m, name, args);
+        if (name === BUILTIN_TOOLS.researchStart && result.body && "ok" in result.body && result.body.ok) {
+          lines.push("I’ll check the sources and post the report here.");
+        } else {
+          lines.push(`Tool ${name}: ${result.text}`);
+        }
         continue;
       }
       if (name === CONSULT_TOOL) {

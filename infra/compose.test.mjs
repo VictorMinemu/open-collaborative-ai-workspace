@@ -385,3 +385,119 @@ describe("compose.yaml: the `sandbox` profile (07.8-24; D-01, D-11, D-12, princi
     },
   );
 });
+
+describe("07.28 search infrastructure", () => {
+  const image =
+    "ghcr.io/huggingface/text-embeddings-inference:cpu-1.10.1@sha256:65757d88b73e0a897d63716e4069116e90789b3dd7524dab420133f175e3718f";
+  const arm =
+    "ghcr.io/huggingface/text-embeddings-inference:cpu-arm64-1.10.1@sha256:87deff984691099dd5339bfb9dea0da0cd70536915fd4b7369cc6fdf01163f81";
+  const models = {
+    embeddings: ["intfloat/multilingual-e5-small", "614241f622f53c4eeff9890bdc4f31cfecc418b3"],
+    reranker: ["cross-encoder/mmarco-mMiniLMv2-L12-H384-v1", "1427fd652930e4ba29e8149678df786c240d8825"],
+  };
+  const read = (file) => readFileSync(path.join(ROOT, file), "utf8");
+  const ml = { args: ["--profile", "ml"] };
+
+  it(
+    "postgres uses the pgvector trixie digest and keeps the PostgreSQL 18 data directory",
+    needsDocker,
+    () => {
+      const pg = config(REQUIRED).services.postgres;
+      assert.equal(
+        pg.image,
+        "pgvector/pgvector:0.8.7-pg18-trixie@sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa",
+      );
+      for (const file of [
+        "packages/db/src/testing.ts",
+        "packages/db/scripts/upgrade-baseline.mjs",
+        "scripts/gate/lib.mjs",
+      ]) {
+        assert.ok(read(file).includes(pg.image), file);
+      }
+      assert.ok(pg.volumes.some((v) => v.source === "pgdata" && v.target === "/var/lib/postgresql"));
+    },
+  );
+
+  it(
+    "embeddings and reranker exist only under profile ml with a private port and pinned image and models",
+    needsDocker,
+    () => {
+      const off = config(REQUIRED);
+      const on = config(REQUIRED, ml);
+      const override = config({ ...REQUIRED, OCW_TEI_IMAGE: arm, OCW_TEI_MEMORY_LIMIT: "6g" }, ml);
+      assert.ok(compose.includes(`\${OCW_TEI_IMAGE:-${image}}`));
+      assert.ok(read(".env.example").includes(arm));
+      for (const [name, [id, sha]] of Object.entries(models)) {
+        assert.ok(!(name in off.services));
+        const service = on.services[name];
+        assert.deepEqual(service.profiles, ["ml"]);
+        assert.equal(service.image, image);
+        assert.equal(override.services[name].image, arm);
+        assert.equal(Number(override.services[name].mem_limit), 6 * 1024 ** 3);
+        assert.equal(Number(service.mem_limit), 3 * 1024 ** 3);
+        assert.deepEqual(service.ports ?? [], []);
+        assert.deepEqual(service.command, [
+          "--model-id",
+          id,
+          "--revision",
+          sha,
+          "--max-client-batch-size",
+          "32",
+          "--tokenization-workers",
+          "2",
+        ]);
+        assert.ok(service.volumes.some((v) => v.source === "ml-models" && v.target === "/data"));
+        assert.ok(service.healthcheck.test.some((arg) => arg.endsWith("/health")));
+        assert.deepEqual(Object.keys(service.networks), ["ml"]);
+      }
+      assert.deepEqual(
+        Object.entries(on.services)
+          .filter(([, s]) => s.networks?.ml !== undefined)
+          .map(([k]) => k)
+          .sort(),
+        ["api", "embeddings", "reranker"],
+      );
+    },
+  );
+  it(
+    "leaves inference off without URLs and passes the operator's search settings to the API only",
+    needsDocker,
+    () => {
+      const api = config(REQUIRED).services.api.environment;
+      assert.equal(api.OCW_WEB_RESEARCH, "on");
+      assert.equal(api.OCW_WEB_DIRECT_SOURCES, "on");
+      assert.equal(api.OCW_EMBEDDINGS_URL, "");
+      assert.equal(api.OCW_RERANKER_URL, "");
+      assert.equal(api.OCW_EMBEDDINGS_MODEL, models.embeddings[0]);
+      assert.equal(api.OCW_RERANKER_MODEL, models.reranker[0]);
+      const settings = {
+        OCW_WEB_RESEARCH: "off",
+        OCW_WEB_DIRECT_SOURCES: "off",
+        OCW_EMBEDDINGS_URL: "http://embeddings:80",
+        OCW_RERANKER_URL: "http://reranker:80",
+        OCW_EMBEDDINGS_MODEL: "org/e",
+        OCW_RERANKER_MODEL: "org/r",
+        OCW_AI_SEARXNG_URL: "http://searxng:8080",
+      };
+      const { services } = config(
+        { ...REQUIRED, ...settings, OCW_WEB_TEST_ORIGINS: "fake", OCW_WEB_TEST_HTTP_HOSTS: "fake" },
+        ml,
+      );
+      for (const [key, value] of Object.entries(settings)) {
+        assert.equal(services.api.environment[key], value);
+        assert.equal(services.openclaw.environment[key], undefined);
+      }
+      for (const key of ["OCW_WEB_TEST_ORIGINS", "OCW_WEB_TEST_HTTP_HOSTS"])
+        assert.equal(services.api.environment[key], undefined);
+      assert.equal(services.embeddings.command[1], "org/e");
+      assert.equal(services.reranker.command[1], "org/r");
+    },
+  );
+  it("SearXNG enables bing, yandex, duckduckgo, mwmbl, yep, marginalia and wikipedia with JSON output", () => {
+    const settings = read("infra/searxng/settings.yml");
+    assert.match(settings, /^ {4}- json$/m);
+    for (const name of ["bing", "yandex", "duckduckgo", "mwmbl", "yep", "marginalia", "wikipedia"]) {
+      assert.ok(settings.includes(`  - name: ${name}\n    disabled: false`), name);
+    }
+  });
+});

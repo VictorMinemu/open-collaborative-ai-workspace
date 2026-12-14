@@ -68,12 +68,13 @@ export async function searchMemory(
   viewerUserId: string,
   q: string,
   scopeId?: string,
+  scopeIds?: readonly string[],
 ): Promise<MemorySearchResult> {
   // The viewer's own lens: their private memory and nobody else's (a no-op for a request already read as them).
   return withPersonalOwner(tx, viewerUserId, async () => {
     // An unreadable or unknown `scopeId` throws memory_not_found (404) here, before any search runs.
     const ids = await deps.memory.readableFileIds(tx, viewerUserId, scopeId);
-    if (ids.length === 0) return { hits: [] };
+    if (ids.length === 0 || scopeIds?.length === 0) return { hits: [] };
     // The ranked ids first (the index only, no content); then the 50 hits' bodies, cut to the headline window.
     const res = await tx.execute(sql`
       with q as (select ${tsQuery(q)} as q),
@@ -81,6 +82,7 @@ export async function searchMemory(
         select f.id, f.updated_at, ts_rank(f.search_tsv, q.q) as rank
         from app.memory_files f, q
         where f.id = any(${uuidArray(ids)})
+          ${scopeIds ? sql`and f.scope_id = any(${uuidArray(scopeIds)})` : sql``}
           and f.deleted_at is null
           and f.search_tsv @@ q.q
         order by rank desc, f.updated_at desc, f.id

@@ -376,6 +376,7 @@ describe("07.17.1.1.2 tasks: the turn's task block and process facts (D-03, PD-1
 
 describe("07.17.1.1.2 tasks: the platform task card (D-05, PD-11, PD-12, T-07.17.1.1.2-01-05)", () => {
   const link = {
+    kind: "task",
     taskId: TASK,
     status: "waiting",
     outcome: null,
@@ -420,6 +421,7 @@ describe("07.17.1.1.2 tasks: the platform task card (D-05, PD-11, PD-12, T-07.17
 
   it("AgentCardTaskLink: the platform's numbers and the requester, no viewer field", () => {
     expect(AgentCardTaskLink.parse(link)).toEqual(link);
+    expect(AgentCardTaskLink.parse({ ...link, kind: undefined }).kind).toBe("task");
     const done = { ...link, status: "stopped", outcome: "budget_turns", finishedAt: LATER, waiting: null };
     expect(AgentCardTaskLink.parse(done)).toEqual(done);
     expect(AgentCardTaskLink.safeParse({ ...link, status: "paused" }).success).toBe(false);
@@ -582,5 +584,94 @@ describe("07.17.1.1.2 tasks: labels, cadence and sentences (D-05, D-11, D-12, PD
         200,
       );
     }
+  });
+});
+
+describe("research tasks", () => {
+  const identity = { eventId: EVENT, agentId: AGENT };
+  it("binds findings to a real sub-question and a bounded quote from a server source", async () => {
+    const c = await import("./index");
+    expect(c.BOT_TASK_KINDS).toEqual(["task", "research"]);
+    expect(c.TASK_RESEARCH_DEPTHS).toEqual(c.RESEARCH_DEPTHS);
+    expect(c.AgentChannelResearchStart.parse({ ...identity, question: "Why?" }).depth).toBe("standard");
+    expect(c.AgentChannelResearchStart.safeParse({ ...identity, question: "x".repeat(501) }).success).toBe(
+      false,
+    );
+    expect(
+      c.AgentChannelResearchStart.safeParse({ ...identity, question: "Why?", taskId: TASK }).success,
+    ).toBe(false);
+    for (const n of [1, 2, 5, 6]) {
+      expect(
+        c.AgentChannelResearchPlan.safeParse({ ...identity, subQuestions: Array(n).fill("A question") })
+          .success,
+      ).toBe(n >= 2 && n <= 5);
+    }
+    const note = {
+      ...identity,
+      sourceId: "S3",
+      subQuestion: 1,
+      quote: "This is a quote in the source",
+      finding: "A conclusion",
+    };
+    expect(c.AgentChannelResearchNote.parse(note)).toEqual(note);
+    for (const bad of [
+      { sourceId: "https://example.org" },
+      { quote: "x".repeat(19) },
+      { quote: "x".repeat(601) },
+      { finding: "x".repeat(601) },
+      { subQuestion: 0 },
+    ]) {
+      expect(c.AgentChannelResearchNote.safeParse({ ...note, ...bad }).success).toBe(false);
+    }
+    expect(c.AgentChannelResearchFinish.safeParse({ ...identity, report: "x".repeat(60_001) }).success).toBe(
+      false,
+    );
+    expect(c.quoteNotFoundSentence("S3")).toBe("quote not found in S3");
+    expect(c.RESEARCH_PHASES.map((p) => c.researchPill(p).status)).toEqual([
+      "running",
+      "running",
+      "running",
+      "running",
+      "succeeded",
+      "pending",
+      "cancelled",
+      "failed",
+    ]);
+    expect(c.RESEARCH_PHASES.map((p) => c.researchPill(p).label)).toEqual([
+      "Planning",
+      "Researching",
+      "Reflecting",
+      "Writing",
+      "Done",
+      "Partial",
+      "Stopped",
+      "Failed",
+    ]);
+  });
+  it("keeps report links server-owned and the card plan bounded", async () => {
+    const { AgentCardResearch, MessageResearch } = await import("./index");
+    const meter = { used: 0, limit: 3 };
+    const card = {
+      question: "What changed?",
+      depth: "quick",
+      phase: "planning",
+      askedBy: { id: ANA, name: "Ana" },
+      plan: [],
+      budgets: { turns: meter, minutes: meter, reads: meter, searches: meter },
+    };
+    expect(AgentCardResearch.parse(card)).toEqual(card);
+    const source = { n: 1, url: "https://example.org", title: "Facts", host: "example.org" };
+    const report = {
+      taskId: TASK,
+      depth: "quick",
+      partial: { reason: "searches" },
+      counts: { verified: 1, supported: 0, inferred: 0, unresolved: 1 },
+      sources: [source],
+      removedLinks: 1,
+    };
+    expect(MessageResearch.parse(report)).toEqual(report);
+    expect(
+      MessageResearch.safeParse({ ...report, sources: [{ ...source, url: "javascript:1" }] }).success,
+    ).toBe(false);
   });
 });

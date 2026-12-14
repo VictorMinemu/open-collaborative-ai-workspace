@@ -8,6 +8,7 @@ import {
   type AgentCardStatus,
   APPROVAL_NOTE_MAX,
   type ApprovalRequestStatus,
+  researchPill,
   taskCardStatus,
   taskStatusLabel,
   type WorkZoneProposalView,
@@ -46,6 +47,7 @@ import {
   Rocket,
   ShieldCheck,
   SquareTerminal,
+  Telescope,
   Timer,
   TriangleAlert,
   Users,
@@ -79,6 +81,7 @@ import {
 import { HostChip } from "@/components/browser/host-chip";
 import type { LiveBot } from "@/components/browser/live-store";
 import { SignInCardBody, SignInPill, signInStatusOf } from "@/components/browser/sign-in-card-body";
+import { ResearchQuestion } from "@/components/research/research-body";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
@@ -113,7 +116,7 @@ import {
   skillCardShownState,
 } from "./skill-draft-card";
 import { SkillDraftDiffDialog } from "./skill-draft-diff-dialog";
-import { TaskCard } from "./task-card";
+import { isActiveTask, TaskCard } from "./task-card";
 import { WorkSessionCard, WorkSessionCardHeading, workSessionStatusWord } from "./work-session-card";
 
 /**
@@ -1273,7 +1276,7 @@ function useFocusAfterDecision(decided: boolean) {
       setPending(false);
     }
   }, [pending, decided]);
-  return { ref, arm: () => setPending(true) };
+  return { ref, arm: () => setPending(true), setPending };
 }
 
 /**
@@ -2010,10 +2013,13 @@ export function AgentCardView({
   summary,
   authorName,
   author,
+  reportLinkFor,
 }: {
   messageId: string;
   card: AgentCard;
   summary: string;
+  /** Resolve the live report in the host conversation, including its thread when present. */
+  reportLinkFor?: (id: string) => string;
   /** The posting agent's name, for copy that names the bot (a failed proposal's reason). */
   authorName?: string | undefined;
   /** 07.8-26: the posting bot (id and avatar), so a sign-in card opens its live view. */
@@ -2022,8 +2028,6 @@ export function AgentCardView({
   const qc = useQueryClient();
   const card = useAgentCard(messageId, listed);
   const summaryId = useId();
-  const kind = KIND[card.kind] ?? KIND.generic;
-  const KindIcon = kind.icon;
   const openTarget = openTargetOf(card);
   const openAction = card.actions.find((a) => a.kind === "open");
   const followAction = card.actions.find((a) => a.kind === "follow");
@@ -2051,6 +2055,10 @@ export function AgentCardView({
   // 07.17.1.1.2-10 (D-05, PD-20): a platform task card with its server-composed task renders as `TaskCard` inside this
   // shell, its pill from the task itself; a task card without `card.task` (an older API) stays a generic card (PD-21).
   const task = platform && card.kind === "task" && !link && !signIn && !live ? (card.task ?? null) : null;
+  // Only a workspace-owned task carries the server's research projection. An older API keeps the task body.
+  const research = task?.kind === "research" ? card.research : undefined;
+  const kind = research ? { label: "Research", icon: Telescope } : (KIND[card.kind] ?? KIND.generic);
+  const KindIcon = kind.icon;
   // 07.19-19 (D-39, PD-23): a platform `hr` step card with its server-composed rows renders as `HrCard`; the month card
   // (an approval link, no rows) keeps its approval footer, and an `hr` card without `card.hr` stays generic.
   const hr = platform && card.kind === "hr" && !link && !signIn && !live && !task ? (card.hr ?? null) : null;
@@ -2126,24 +2134,19 @@ export function AgentCardView({
           : null;
   // One body of the 07.26 kinds: it shows its own lines, so the frame's notices, fields and approval parts stay out.
   const own = !!ownPill;
-  const pillStatus = questionPill
-    ? questionPill.status
-    : ownPill
-      ? ownPill.status
-      : task
-        ? taskCardStatus(task.status)
-        : card.status;
+  const projectedPill = questionPill ?? ownPill ?? (research ? researchPill(research.phase) : null);
+  const pillStatus = projectedPill?.status ?? (task ? taskCardStatus(task.status) : card.status);
   const statusLabel = platform
-    ? questionPill
-      ? questionPill.label
-      : ownPill
-        ? ownPill.label
-        : live
-          ? workSessionStatusWord(card.status, card.statusLabel)
-          : task
-            ? taskStatusLabel(task.status, task.outcome)
-            : card.statusLabel
+    ? (projectedPill?.label ??
+      (live
+        ? workSessionStatusWord(card.status, card.statusLabel)
+        : task
+          ? taskStatusLabel(task.status, task.outcome)
+          : card.statusLabel))
     : undefined;
+  const afterStop = useFocusAfterDecision(
+    !!research && !!task && (!isActiveTask(task) || pillStatus !== "running"),
+  );
   const notices = platform && !linkedKind && !signIn && !question && !own ? (card.notices ?? []) : [];
   const agent = author ? { id: author.id, name: author.name } : null;
 
@@ -2175,7 +2178,7 @@ export function AgentCardView({
             // The sign-in pill is long ("Sign-in needed"), and so are a proposal's ("Created with changes") and a
             // question's ("Waiting for you", 07.24-40), a profile's or a connector setup's ("Each person's account",
             // 07.26-32): on a narrow card it drops under the kind and badge instead of covering the badge.
-            (signIn || linkedKind === "automation" || question || own) && "flex-wrap gap-y-1.5",
+            (signIn || linkedKind === "automation" || question || own || research) && "flex-wrap gap-y-1.5",
           )}
         >
           <span
@@ -2198,12 +2201,22 @@ export function AgentCardView({
             <LinkedApprovalPillNow key={link.status} link={link} />
           ) : link && !own ? (
             <ApprovalStatusPill key={link.status} status={link.status} />
+          ) : research ? (
+            <div
+              ref={afterStop.ref}
+              tabIndex={-1}
+              className="rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <StatusPill key={research.phase} status={pillStatus} label={statusLabel} />
+            </div>
           ) : (
             <StatusPill key={`${pillStatus}:${statusLabel ?? ""}`} status={pillStatus} label={statusLabel} />
           )}
         </div>
         {live ? (
           <WorkSessionCardHeading card={card} titleId={`${summaryId}-title`} />
+        ) : research ? (
+          <ResearchQuestion titleId={`${summaryId}-title`} text={research.question} />
         ) : (
           <h3
             id={`${summaryId}-title`}
@@ -2297,7 +2310,15 @@ export function AgentCardView({
       ) : live ? (
         <WorkSessionCard messageId={messageId} card={card} />
       ) : task ? (
-        <TaskCard messageId={messageId} card={card} task={task} />
+        <TaskCard
+          messageId={messageId}
+          card={card}
+          task={task}
+          research={research}
+          agentName={author?.name ?? bot}
+          onStopChange={afterStop.setPending}
+          reportHref={research?.reportMessageId ? reportLinkFor?.(research.reportMessageId) : undefined}
+        />
       ) : hr ? (
         <HrCard messageId={messageId} card={card} hr={hr} summary={summary} />
       ) : question ? (

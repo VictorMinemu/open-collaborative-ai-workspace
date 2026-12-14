@@ -5,6 +5,7 @@ import { MessageConsult } from "./agent-chains";
 import { AiAddressing, AiGeneration } from "./ai-generation";
 import { Attachment, MAX_ATTACHMENTS_PER_MESSAGE } from "./attachments";
 import { ChannelLayout } from "./board";
+import { MessageResearch } from "./bot-tasks";
 import { ClientKind, Id, IsoDateTime, isReservedHandle, MemberKind, PrincipalKind } from "./common";
 import { FileRef, MessageFileRefView } from "./files";
 import { Permission, UnitKind } from "./permissions";
@@ -235,6 +236,7 @@ export const Message = z.object({
   saved: z.boolean().optional(),
   /** Assistant turns of AI chats only (Phase 5, P-13): the generation that produced this answer. */
   generation: AiGeneration.optional(),
+  research: MessageResearch.optional(),
   /** Human messages of AI chats (Phase 6, P-08): whether the message asks the model and where that stands. */
   aiAddressing: AiAddressing.optional(),
   /** Agent Card messages (Phase 6, P-11): the typed card; `body` stays its plain-text summary. */

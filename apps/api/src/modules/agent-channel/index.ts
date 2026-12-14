@@ -53,6 +53,7 @@ import type { SandboxdClient, SandboxEventsConsumer } from "../sandbox";
 import type { SkillsModule } from "../skills";
 // Types only: the watched module reaches modules that import this one (a value import would be a cycle).
 import type { RecordWrites } from "../watched";
+import type { WebAccess } from "../web-research";
 import type { WorkSessionModule, WorkZoneProposalService } from "../work-session";
 import { finishActivity } from "./activity";
 import { registerAttachmentRoutes } from "./attachments";
@@ -98,7 +99,9 @@ import { createProviderAuth } from "./provider-auth";
 import { registerQuestionRoutes } from "./questions";
 import { registerRecordRoutes } from "./records";
 import { registerReminderRoutes } from "./reminders";
+import { registerResearchRoutes } from "./research";
 import { registerSandboxRoutes, type SandboxBudgets } from "./sandbox";
+import { registerSearchToolRoutes } from "./search-tools";
 import { registerSkillDraftRoutes } from "./skill-draft";
 import { registerSkillRoutes } from "./skills";
 import { onProcessEvent } from "./task-process-wakes";
@@ -106,6 +109,7 @@ import { registerTaskRoutes, registerTaskUserRoutes } from "./task-routes";
 import { registerTaskWakes } from "./task-wakes";
 import { registerToolCallRoutes, type ToolApprovalGate } from "./tool-calls";
 import { registerTurnStopUserRoute } from "./turn-stop";
+import { registerWebToolRoutes } from "./web-tools";
 import { registerBotWorkSessionFileRoutes } from "./work-session-files";
 import { registerWorkSessionReadRoute } from "./work-session-read";
 import { registerWorkSessionWakes } from "./work-session-wakes";
@@ -297,12 +301,14 @@ export function createAgentChannelModule(
      * menu go through it (filled by 07.27-10, -18, -29, -30).
      */
     skills: SkillsModule;
+    webResearch: WebAccess;
     /** Test hook: shorter browser call deadlines (contracts BROWSER_TIMEOUTS_MS otherwise); never read from the environment. */
     browserBudgets?: BrowserBudgets;
     /** Test hook: shorter sandbox call budgets (contracts SANDBOX_TIMEOUTS_MS otherwise); never from the environment. */
     sandboxBudgets?: SandboxBudgets;
   },
 ): ApiModule {
+  core.researchStorage = opts.storage ?? null;
   const auth = createCellAuth(core);
   const presence = createCellPresence(core);
   const perms = createPermissionService(core);
@@ -796,6 +802,14 @@ export function createAgentChannelModule(
           registerBoardAgentRoutes(scope, { core, perms });
           // The cell's tool gate (D-08): decision + caps + taint + audit for every gated tool call.
           registerToolCallRoutes(scope, core, perms, opts.toolApproval);
+          registerSearchToolRoutes(scope, { core, perms, memory: opts.memory });
+          registerResearchRoutes(scope, { core, perms });
+          registerWebToolRoutes(scope, {
+            core,
+            perms,
+            web: opts.webResearch,
+            client: opts.sandbox?.client ?? null,
+          });
           // The keychain proxy (07.4-11, D-04): a request with a key by handle, injected towards allowed hosts only.
           registerHttpRequestRoutes(scope, core, perms, opts.toolApproval);
           // The connector proxy (07.4-12, D-02): a per-member connector's tool with the account of the person who asked.

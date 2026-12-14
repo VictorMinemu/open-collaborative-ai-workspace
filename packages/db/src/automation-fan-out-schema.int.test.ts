@@ -9,6 +9,7 @@ import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { bootstrapRoles, MIGRATIONS_DIR, runMigrations } from "./migrate";
+import { POSTGRES_TEST_IMAGE } from "./testing";
 
 /**
  * Phase 07.17 (D-02, D-03, D-07, D-08, D-10, D-11, D-14, PD-04, PD-05, PD-12): the fan-out storage. The shapes a bug in
@@ -246,7 +247,7 @@ let preAutomation: string;
 let preNotification: string;
 
 beforeAll(async () => {
-  container = await new PostgreSqlContainer("postgres:18")
+  container = await new PostgreSqlContainer(POSTGRES_TEST_IMAGE)
     .withDatabase("ocw")
     .withUsername("postgres")
     .withPassword("postgres")
@@ -311,7 +312,7 @@ beforeAll(async () => {
   // Org A's policy still holds the 07.6 defaults (15 / 96); org B's admin chose 30 / 200.
   await mq("insert into app.bot_policies (organization_id) values ($1)", [A.id]);
   await mq(
-    "insert into app.bot_policies (organization_id, min_schedule_minutes, max_runs_per_day_cap) values ($1, 30, 200)",
+    "insert into app.bot_policies (organization_id, min_schedule_minutes, max_runs_per_day_cap, search_provider) values ($1, 30, 200, 'searxng')",
     [B.id],
   );
 
@@ -375,6 +376,11 @@ describe("the upgrade of N-1 rows (07.17, D-11, D-14, PD-04, PD-12)", () => {
     });
     const n = await mq("select kind, unit_id from app.notifications where id = $1", [preNotification]);
     expect(n.rows[0]).toEqual({ kind: "mention", unit_id: null });
+  });
+
+  it("seeds only the previously selected SearXNG engine, leaving the default and missing policies alone", async () => {
+    const settings = await mq("select organization_id,first_engine from app.web_research_settings");
+    expect(settings.rows).toEqual([{ organization_id: B.id, first_engine: "searxng" }]);
   });
 
   it("moves default-valued policies to 5 / 288 and keeps an admin's own values", async () => {

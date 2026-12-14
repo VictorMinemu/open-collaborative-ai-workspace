@@ -1,0 +1,22 @@
+{
+  "status": {
+    "code": "200",
+    "text": "ok"
+  },
+  "data": [
+    {
+      "identificador": "BOE-A-1988-18762",
+      "titulo": "Ley 22/1988, de 28 de julio, de Costas.",
+      "rango": {
+        "codigo": "1300",
+        "texto": "Ley"
+      },
+      "fecha_disposicion": "19880728",
+      "fecha_publicacion": "19880729",
+      "fecha_actualizacion": "20240506",
+      "url_eli": "{{ORIGIN}}/web/pages/ley-costas.html",
+      "url_html_consolidada": "{{ORIGIN}}/web/pages/ley-costas.html",
+      "vigencia_agotada": "N"
+    }
+  ]
+}

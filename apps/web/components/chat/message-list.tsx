@@ -50,6 +50,7 @@ import {
   MessageActionSheet,
   MessageActions,
 } from "./message-actions";
+import { ResearchReport } from "./message-card";
 import { BotBadge, PrincipalAvatar } from "./principal-avatar";
 import { ReactionBar } from "./reactions";
 import { type Typer, TypingDots } from "./typing";
@@ -612,12 +613,23 @@ const MessageRow = memo(function MessageRow({
             card={message.card}
             summary={message.body}
             authorName={author.displayName}
+            reportLinkFor={linkFor ? (id) => linkFor({ ...message, id }) : undefined}
             {...(isBot && author.id
               ? { author: { id: author.id, name: author.displayName, avatarUrl: author.avatarUrl } }
               : {})}
           />
         ) : editing ? (
           <MessageEditor message={message} onDone={() => setEditing(false)} />
+        ) : message.research && isBot ? (
+          <>
+            <ResearchReport
+              messageId={message.id}
+              body={message.body}
+              research={message.research}
+              agentName={author.displayName}
+            />
+            {message.editedAt ? <EditedMarker editedAt={message.editedAt} /> : null}
+          </>
         ) : message.editedAt ? (
           // The marker flows after the last paragraph ("…text (edited)") instead of on a line of its own.
           <div className="[&>:first-child>p:last-child]:inline [&>:first-child]:inline">

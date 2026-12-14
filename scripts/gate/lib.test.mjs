@@ -17,6 +17,7 @@ import {
   createGateEnv,
   DEMO,
   gatePorts,
+  POSTGRES_GATE_IMAGE,
   parseEnvFile,
   playwrightSummary,
 } from "./lib.mjs";
@@ -324,4 +325,11 @@ describe("playwrightSummary", () => {
       mobile: { expected: 1, skipped: 1, unexpected: 0, flaky: 0 },
     });
   });
+});
+
+it("the gate's postgres image equals the POSTGRES_TEST_IMAGE literal", () => {
+  const testing = readFileSync(path.join(ROOT, "packages/db/src/testing.ts"), "utf8");
+  const pin = testing.match(/export const POSTGRES_TEST_IMAGE\s*=\s*"([^"]+)"/)?.[1];
+  assert.match(pin, /^pgvector\/pgvector:0\.8\.7-pg18-trixie@sha256:[0-9a-f]{64}$/);
+  assert.equal(POSTGRES_GATE_IMAGE, pin);
 });

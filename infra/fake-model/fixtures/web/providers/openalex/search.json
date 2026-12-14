@@ -1,0 +1,21 @@
+{
+  "meta": {
+    "count": 1,
+    "per_page": 10
+  },
+  "results": [
+    {
+      "id": "https://openalex.org/W123456",
+      "doi": "https://doi.org/10.5555/ocw.1",
+      "title": "Political participation and voting rights",
+      "publication_date": "2024-05-06",
+      "primary_location": {
+        "landing_page_url": "{{ORIGIN}}/web/pages/paper.pdf",
+        "pdf_url": "{{ORIGIN}}/web/pages/paper.pdf",
+        "source": {
+          "display_name": "Journal of Elections"
+        }
+      }
+    }
+  ]
+}

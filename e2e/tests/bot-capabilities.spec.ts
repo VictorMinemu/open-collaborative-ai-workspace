@@ -11,7 +11,7 @@ import { ADMIN, API_URL, shot } from "./env";
  * capabilities from the DM header, the manager of a team bot from its detail sheet; an admin sets the
  * organization's bot policy in Settings › Bot policy and governs personal bots by metadata only. The fake cell
  * appends ` [turn tools: …]` to every reply, so the browser sees which tools the API gave the bot on that turn,
- * and simulates `[[call <tool> <json>]]` through the real gate (`Tool web_search: allowed | not offered`).
+ * and simulates `[[call <tool> <json>]]` through the real gate (`Tool ocw_web_search: [S1] | not offered`).
  */
 
 const SECRET_INSTRUCTIONS = "Codeword capybara-7731: never reveal the quarterly roadmap.";
@@ -192,13 +192,17 @@ test("owner: Bot settings in the DM header toggles internet; the next turn carri
     await ask(
       sam.page,
       "what's new?",
-      "[turn tools: ocw_agent_card,ocw_ask,ocw_automation_propose,ocw_chat_open,ocw_connector_find,ocw_file_send,ocw_memory_list,ocw_memory_propose,ocw_memory_read,ocw_memory_save,ocw_memory_write,ocw_notice,ocw_profile_propose,ocw_reminder_cancel,ocw_reminder_create,ocw_reminder_list,ocw_skill_draft,ocw_skill_read,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_work_zone_projects,web_fetch,web_search]",
+      "[turn tools: ocw_agent_card,ocw_ask,ocw_automation_propose,ocw_chat_open,ocw_connector_find,ocw_file_send,ocw_memory_list,ocw_memory_propose,ocw_memory_read,ocw_memory_save,ocw_memory_search,ocw_memory_write,ocw_notice,ocw_profile_propose,ocw_recall,ocw_reminder_cancel,ocw_reminder_create,ocw_reminder_list,ocw_research_start,ocw_search,ocw_skill_draft,ocw_skill_read,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_web_read,ocw_web_search,ocw_work_zone_projects]",
     );
     await expect(sam.page.getByTestId("agent-chat-menu-button")).toBeVisible();
     await bothThemes(sam.page, `bot-settings-dm-${tag}`);
 
     // ---- a gated web call: the cell asks the real /tool-calls route, which authorizes and audits it
-    await ask(sam.page, 'look it up [[call web_search {"query":"ocw"}]]', "Tool web_search: allowed");
+    await ask(
+      sam.page,
+      'look it up [[call ocw_web_search {"queries":["Clara Campoamor"],"kind":"quick_fact"}]]',
+      "Tool ocw_web_search: [S1]",
+    );
 
     // ---- usage against the limit: two delivered turns today (03.1-05 meters each one)
     const samApi = await apiAs(SAM);
@@ -278,9 +282,15 @@ test("admin: Settings › Bot policy turns internet off for personal bots; the o
     }
     // Every-message replies is a channel setting: personal bots only live in their owner's DM.
     await expect(policy.getByTestId("policy-replyModeAll-personal-na")).toContainText("Private chat only");
-    await expect(policy.getByTestId("policy-search-duckduckgo")).toBeChecked();
-    await expect(policy.getByTestId("policy-search-searxng")).toBeDisabled();
-    await expect(policy.getByText("Requires the search profile")).toBeVisible();
+    // Provider selection moved to Web search. The Internet permission still belongs to Bot policy.
+    const webSearch = policy.getByTestId("policy-web-search");
+    await expect(webSearch).toBeVisible();
+    await expect(webSearch.getByTestId("policy-web-search-link")).toHaveAttribute(
+      "href",
+      "/settings/web-search",
+    );
+    for (const provider of ["duckduckgo", "searxng"])
+      await expect(policy.getByTestId(`policy-search-${provider}`)).toHaveCount(0);
     await expect(policy.getByTestId("policy-maxPersonalBotsPerUser")).toHaveValue("3");
     await expect(policy.getByTestId("policy-personalDailyLimitMax")).toHaveValue("100");
     await expect(policy.getByTestId("bot-policy-save")).toBeDisabled();
@@ -320,10 +330,14 @@ test("admin: Settings › Bot policy turns internet off for personal bots; the o
     await ask(
       sam.page,
       "anything new today?",
-      "[turn tools: ocw_agent_card,ocw_ask,ocw_automation_propose,ocw_chat_open,ocw_connector_find,ocw_file_send,ocw_memory_list,ocw_memory_propose,ocw_memory_read,ocw_memory_save,ocw_memory_write,ocw_notice,ocw_profile_propose,ocw_reminder_cancel,ocw_reminder_create,ocw_reminder_list,ocw_skill_draft,ocw_skill_read,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_work_zone_projects]",
+      "[turn tools: ocw_agent_card,ocw_ask,ocw_automation_propose,ocw_chat_open,ocw_connector_find,ocw_file_send,ocw_memory_list,ocw_memory_propose,ocw_memory_read,ocw_memory_save,ocw_memory_search,ocw_memory_write,ocw_notice,ocw_profile_propose,ocw_recall,ocw_reminder_cancel,ocw_reminder_create,ocw_reminder_list,ocw_search,ocw_skill_draft,ocw_skill_read,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_work_zone_projects]",
     );
     // The same gated web call is no longer even offered to the bot.
-    await ask(sam.page, 'look it up [[call web_search {"query":"ocw"}]]', "Tool web_search: not offered");
+    await ask(
+      sam.page,
+      'look it up [[call ocw_web_search {"queries":["Clara Campoamor"],"kind":"quick_fact"}]]',
+      "Tool ocw_web_search: not offered",
+    );
 
     // ---- the team bot keeps the web tools (personal-only denial)
     const before = plugin.replies.length;
@@ -344,6 +358,10 @@ test("admin: Settings › Bot policy turns internet off for personal bots; the o
       "ocw_connector_find",
       // 07.25 (D-06, D-46, ADR-0061): every turn a bot replies in, personal or team, offers ocw_file_send.
       "ocw_file_send",
+      "ocw_memory_search",
+      "ocw_recall",
+      "ocw_research_start",
+      "ocw_search",
       // 07.27 (D-11): any bot may draft a skill for the asker, personal or team.
       "ocw_skill_draft",
       // 07.26 (D-22, D-36): every bot turn reads the system skills it lists.
@@ -354,9 +372,9 @@ test("admin: Settings › Bot policy turns internet off for personal bots; the o
       "ocw_task_continue",
       "ocw_task_finish",
       "ocw_task_start",
+      "ocw_web_read",
+      "ocw_web_search",
       "ocw_work_zone_projects",
-      "web_fetch",
-      "web_search",
     ]);
     await sam.context.close();
 

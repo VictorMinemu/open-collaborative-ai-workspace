@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkSchema, createTenantDb, localMigrations } from "@ocw/db";
 import { bootstrapRoles, JOB_QUEUE_NAMES, runMigrations } from "@ocw/db/migrate";
-import { startAllOrNone } from "@ocw/db/testing";
+import { POSTGRES_TEST_IMAGE, startAllOrNone } from "@ocw/db/testing";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import { RedisContainer, type StartedRedisContainer } from "@testcontainers/redis";
 import pg from "pg";
@@ -20,7 +20,7 @@ import { decide } from "./modules/organization/permissions/resolve";
 /**
  * SELF-03 / D-06 / D-18 (plan 07-02): N-1 → N upgrade. N-1 is the Phase 5 merge `3bbcbd9`; its schema and synthetic
  * data are the committed golden dump (regenerate: `pnpm --filter @ocw/db upgrade:baseline 3bbcbd9`). The dump is
- * restored as ocw_migrator with psql inside a fresh postgres:18 testcontainer, HEAD's migrations upgrade it, and the
+ * restored as ocw_migrator with psql inside a fresh PostgreSQL 18 with pgvector testcontainer, HEAD's migrations upgrade it, and the
  * data, tenant isolation, sealed secrets and the API itself must survive. From v0.1.0 on, N-1 = the previous release tag.
  */
 
@@ -141,6 +141,7 @@ const BOOTSTRAP = "20261211172926_bootstrap";
  * version, the session's bundle columns and the messages' invoked skill and system event, chained after 07.26.
  */
 const SKILLS = "20261212185517_skills";
+const SEARCH = "20261212185518_search";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -222,6 +223,7 @@ const HEAD_ONLY = [
   FILES,
   BOOTSTRAP,
   SKILLS,
+  SEARCH,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -326,7 +328,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
 
   beforeAll(async () => {
     [pgc, redis] = await startAllOrNone([
-      new PostgreSqlContainer("postgres:18")
+      new PostgreSqlContainer(POSTGRES_TEST_IMAGE)
         .withDatabase("ocw")
         .withUsername("postgres")
         .withPassword("postgres")
@@ -360,6 +362,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
       { env: { PGPASSWORD: PW.migrator } },
     );
     expect(restore.exitCode, restore.stderr).toBe(0);
+    expect(restore.stderr).not.toMatch(/collation version mismatch/i);
     // Phase 07.2 (D-02): the N-1 dump has no notes; two notes of Max with the helper bot, written at N-1.
     const seed = new pg.Client({ connectionString: urls.migrator });
     await seed.connect();
@@ -450,10 +453,10 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
           "insert into app.permission_rules (organization_id, scope_unit_id, subject_kind, subject_id, permission, effect) values ($1, $2, 'everyone', null, $3, 'deny')",
           [ORG_B, N1_B_TEAM, permission],
         );
-      await seed.query("insert into app.bot_policies (organization_id, updated_by) values ($1, $2)", [
-        ORG_A,
-        ADA_ADMIN,
-      ]);
+      await seed.query(
+        "insert into app.bot_policies (organization_id, updated_by, search_provider) values ($1, $2, 'searxng')",
+        [ORG_A, ADA_ADMIN],
+      );
       await seed.query(
         "insert into app.notifications (id, organization_id, user_id, kind, conversation_id, message_id, actor_kind, actor_id) select $1, organization_id, $3, 'mention', conversation_id, id, 'user', $4 from app.messages where organization_id = $2 order by id limit 1",
         [N1_NOTIFICATION, ORG_A, MAX_MEMBER, ADA_ADMIN],
@@ -532,6 +535,87 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         passwords: PW,
         log: () => {},
       });
+    });
+
+    it("the HEAD baseline upgrades on the new image with no collation version mismatch", async () => {
+      const client = new pg.Client({ connectionString: urls.migrator });
+      await client.connect();
+      try {
+        const result = await client.query(`
+          select datcollversion = pg_database_collation_actual_version(oid) as matches,
+                 (select extversion from pg_extension where extname = 'vector') as vector
+            from pg_database where datname = current_database()`);
+        expect(result.rows).toEqual([{ matches: true, vector: "0.8.7" }]);
+        expect(
+          (
+            await client.query(`
+          select collname from pg_collation where collversion is not null
+            and collversion is distinct from pg_collation_actual_version(oid)`)
+          ).rows,
+        ).toEqual([]);
+      } finally {
+        await client.end();
+      }
+    });
+
+    it("the seed sets first_engine searxng exactly where the bot policy chose searxng", async () => {
+      expect(
+        localMigrations()
+          .slice(-2)
+          .map((m) => m.name),
+      ).toEqual([SKILLS, SEARCH]);
+      const client = new pg.Client({ connectionString: urls.migrator });
+      await client.connect();
+      try {
+        const settings = () =>
+          client.query("select organization_id, first_engine, version from app.web_research_settings");
+        const expected = [{ organization_id: ORG_A, first_engine: "searxng", version: 1 }];
+        expect((await settings()).rows).toEqual(expected);
+        expect(
+          (
+            await client.query(
+              "select web_searches, web_pages, search_calls from app.agent_turns where event_id=$1",
+              [N1_TURN],
+            )
+          ).rows,
+        ).toEqual([{ web_searches: 0, web_pages: 0, search_calls: 0 }]);
+        expect(
+          (await client.query("select id from app.ai_generations where read_sources is not null")).rowCount,
+        ).toBe(0);
+        const tables = [
+          "web_page_cache",
+          "web_sources",
+          "web_provider_stats",
+          "web_research_settings",
+          "web_eval_runs",
+          "search_documents",
+          "search_chunks",
+          "research_runs",
+          "research_subquestions",
+          "research_notes",
+        ];
+        const forced = () =>
+          client.query(
+            "select relname from pg_class where relnamespace = 'app'::regnamespace and relname = any($1) and relrowsecurity and relforcerowsecurity",
+            [tables],
+          );
+        expect((await forced()).rowCount).toBe(tables.length);
+        await client.query(readFileSync(POST_MIGRATE, "utf8"));
+        expect((await settings()).rows).toEqual(expected);
+        expect((await forced()).rowCount).toBe(tables.length);
+      } finally {
+        await client.end();
+      }
+      expect(await pgbossQueues()).toEqual(
+        expect.arrayContaining([
+          "search.embed",
+          "search.document",
+          "search.backfill",
+          "search.sweep",
+          "web.eval",
+          "web.cache_purge",
+        ]),
+      );
     });
 
     it("is ok for the API's own role", async () => {
@@ -1152,7 +1236,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
       // 07.20's code-review migrations, 07.21's hr_onboarding (with its code-review index), 07.18.1's model_proxy and
       // 07.22's work_zone_for_everyone with its Work Zone-off backfill, 07.23's agent_section, 07.24's
       // approvals_notices, 07.25's files and 07.26's bootstrap follow it (the cases below).
-      expect(HEAD_ONLY.at(-16)).toBe("20261208001641_hr_time");
+      expect(HEAD_ONLY.at(-17)).toBe("20261208001641_hr_time");
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1253,7 +1337,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
       expect(localMigrations().map((m) => m.name)).toContain("20261208232113_model_proxy");
       // 07.22's work_zone_for_everyone, its Work Zone-off backfill, 07.23's agent_section, 07.24's approvals_notices,
       // 07.25's files and 07.26's bootstrap follow it (the cases below).
-      expect(HEAD_ONLY.at(-8)).toBe("20261208232113_model_proxy");
+      expect(HEAD_ONLY.at(-9)).toBe("20261208232113_model_proxy");
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1299,7 +1383,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
       // 07.22's two migrations, 07.23's agent_section, 07.24's approvals_notices, 07.25's files and 07.26's bootstrap
       // follow.
       expect(localMigrations().map((m) => m.name)).toContain("20261208173310_hr_profile_confirms_uq");
-      expect(HEAD_ONLY.slice(-10, -8)).toEqual([
+      expect(HEAD_ONLY.slice(-11, -9)).toEqual([
         "20261208151805_hr_onboarding",
         "20261208173310_hr_profile_confirms_uq",
       ]);
@@ -1409,7 +1493,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
     it("applies the Work Zone for everyone migration, opens two empty tables, and keeps every policy, device and project setting with the new defaults (Phase 07.22, D-04, D-06, D-14, D-17, D-21)", async () => {
       // 07.22-01b's data-only Work Zone-off backfill follows it (the next case), then 07.23's agent_section, 07.24's
       // approvals_notices, 07.25's files and 07.26's bootstrap.
-      expect(HEAD_ONLY.at(-7)).toBe("20261209015605_work_zone_for_everyone");
+      expect(HEAD_ONLY.at(-8)).toBe("20261209015605_work_zone_for_everyone");
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1492,8 +1576,8 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
     });
 
     it("completes the old Work Zone-off rule sets at org, unit and person scope, so Work Zone reads off and project creation is denied there; a custom set is untouched (Phase 07.22, 07.22-01b, D-01, ADR-0024)", async () => {
-      expect(localMigrations().at(-6)?.name).toBe(WORK_ZONE_BACKFILL);
-      expect(HEAD_ONLY.at(-6)).toBe(WORK_ZONE_BACKFILL);
+      expect(localMigrations().at(-7)?.name).toBe(WORK_ZONE_BACKFILL);
+      expect(HEAD_ONLY.at(-7)).toBe(WORK_ZONE_BACKFILL);
       const db = createTenantDb(urls.app, { max: 1 });
       try {
         const view = (organizationId: string, userId: string) =>
@@ -1570,8 +1654,8 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
     });
 
     it("applies the Agent section migration before 07.24's: the personal agent's DM becomes its first chat, its owner's alone, the team bot's DM does not, and every existing turn, message, automation, member and agent keeps its meaning; post-migrate re-runs idempotently (Phase 07.23, D-02, D-05, D-07, D-08, D-15)", async () => {
-      expect(localMigrations().at(-5)?.name).toBe(AGENT_SECTION);
-      expect(HEAD_ONLY.at(-5)).toBe(AGENT_SECTION);
+      expect(localMigrations().at(-6)?.name).toBe(AGENT_SECTION);
+      expect(HEAD_ONLY.at(-6)).toBe(AGENT_SECTION);
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1711,8 +1795,8 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
     });
 
     it("applies the approvals and notices migration before 07.25's: every automation and proposal keeps its meaning (cron, not ended, no instant, no model, its action), the four new tables start empty and nothing uses the new values; post-migrate re-runs idempotently (Phase 07.24, D-05, D-10, D-13, D-16, D-26)", async () => {
-      expect(localMigrations().at(-4)?.name).toBe(APPROVALS_NOTICES);
-      expect(HEAD_ONLY.at(-4)).toBe(APPROVALS_NOTICES);
+      expect(localMigrations().at(-5)?.name).toBe(APPROVALS_NOTICES);
+      expect(HEAD_ONLY.at(-5)).toBe(APPROVALS_NOTICES);
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1874,8 +1958,8 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
     });
 
     it("applies the files migration before 07.26's: the two new tables start empty, every existing attachment keeps working as a browser upload (no copy marker, never swept as a copy) and a 07.24-shaped upload stores none; post-migrate re-runs idempotently (Phase 07.25, D-07, D-20, D-33, D-38)", async () => {
-      expect(localMigrations().at(-3)?.name).toBe(FILES);
-      expect(HEAD_ONLY.at(-3)).toBe(FILES);
+      expect(localMigrations().at(-4)?.name).toBe(FILES);
+      expect(HEAD_ONLY.at(-4)).toBe(FILES);
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1941,9 +2025,9 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
       }
     });
 
-    it("applies the bootstrap migration last: the five new tables start empty, every existing memory file and revision reads outside_content false, the eight 07.26 queues exist, post-migrate re-runs idempotently (Phase 07.26, D-17, D-38)", async () => {
-      expect(localMigrations().at(-2)?.name).toBe(BOOTSTRAP);
-      expect(HEAD_ONLY.at(-2)).toBe(BOOTSTRAP);
+    it("applies the bootstrap migration: the five new tables start empty, every existing memory file and revision reads outside_content false, the eight 07.26 queues exist, post-migrate re-runs idempotently (Phase 07.26, D-17, D-38)", async () => {
+      expect(localMigrations().at(-3)?.name).toBe(BOOTSTRAP);
+      expect(HEAD_ONLY.at(-3)).toBe(BOOTSTRAP);
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -2044,9 +2128,9 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
       }
     });
 
-    it("applies the skills migration last: the sixteen new tables start empty, existing messages read invoked_skill and system_event null, devices read skills_version null, the five 07.27 queues exist, post-migrate re-runs idempotently (Phase 07.27, D-38, D-41)", async () => {
-      expect(localMigrations().at(-1)?.name).toBe(SKILLS);
-      expect(HEAD_ONLY.at(-1)).toBe(SKILLS);
+    it("applies the skills migration before unified search: the sixteen new tables start empty, existing messages read invoked_skill and system_event null, devices read skills_version null, the five 07.27 queues exist, post-migrate re-runs idempotently (Phase 07.27, D-38, D-41)", async () => {
+      expect(localMigrations().at(-2)?.name).toBe(SKILLS);
+      expect(HEAD_ONLY.at(-2)).toBe(SKILLS);
       const TABLES = [
         "conversation_compactions",
         "skill_bundles",

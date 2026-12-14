@@ -4,6 +4,7 @@ import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { eventually, type FakeDevice } from "../../testing-device";
+import { useTestWeb } from "../../testing-web";
 import {
   CLAUDE_CATALOG,
   CODEX_CATALOG,
@@ -125,8 +126,12 @@ const cardActionsOf = async (messageId: string) =>
     )
   ).rows.map((r) => AgentCardActionEvent.parse({ ...r.payload, seq: Number(r.seq) }));
 
+const webFixture = useTestWeb();
+
 beforeAll(async () => {
-  stack = await startTestStack({ env: { OCW_CELL_TOKEN: CELL_TOKEN, OCW_MODEL_PROVIDER: "mock" } });
+  stack = await startTestStack({
+    env: { ...webFixture.env(), OCW_CELL_TOKEN: CELL_TOKEN, OCW_MODEL_PROVIDER: "mock" },
+  });
   su = new pg.Client({ connectionString: stack.db.superuserUrl });
   await su.connect();
   victor = new TestClient(stack.baseUrl);
@@ -477,13 +482,12 @@ describe("refusals before any card (D-03, P-08, APPROVE-04)", () => {
     await ok(sam.request("PATCH", `/api/v1/agents/${samBotId}/capabilities`, { internet: true }));
     try {
       const eventId = await freshTurn();
-      const web = await cell("/tool-calls", {
+      const web = await cell("/web/read", {
         eventId,
         agentId: samBotId,
-        tool: "web_search",
-        params: { query: "rounding" },
+        targets: [webFixture.page()],
       });
-      expect(web.body).toMatchObject({ allowed: true });
+      expect(web.body).toMatchObject({ pages: [{ outcome: "read" }] });
       await refused(eventId, {}, "tainted");
     } finally {
       await ok(sam.request("PATCH", `/api/v1/agents/${samBotId}/capabilities`, { internet: false }));
@@ -963,13 +967,12 @@ describe("POST /work-zone/projects: names and ids, devices Sam may use (principl
     await ok(sam.request("PATCH", `/api/v1/agents/${samBotId}/capabilities`, { internet: true }));
     try {
       const eventId = await freshTurn();
-      const web = await cell("/tool-calls", {
+      const web = await cell("/web/read", {
         eventId,
         agentId: samBotId,
-        tool: "web_search",
-        params: { query: "x" },
+        targets: [webFixture.page()],
       });
-      expect(web.body).toMatchObject({ allowed: true });
+      expect(web.body).toMatchObject({ pages: [{ outcome: "read" }] });
       const r = await cell("/work-zone/projects", { eventId, agentId: samBotId });
       expect(r.status).toBe(200);
       expect((r.body.projects as Json[]).length).toBeGreaterThan(0);

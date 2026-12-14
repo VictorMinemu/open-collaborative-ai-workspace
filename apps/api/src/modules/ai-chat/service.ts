@@ -273,6 +273,7 @@ export function createAiChatService(deps: AiChatDeps) {
     facts: Parameters<typeof channelResource>[0],
   ): Promise<AiChatDetail> {
     const tools = await toolStates(tx, {
+      webOff: core.env.OCW_WEB_RESEARCH === "off",
       // The viewer's own tool availability (P-07: whoever sends uses their own permissions and model).
       userId: authOf(req).userId,
       policy: await loadAiChatPolicy(tx),
@@ -299,10 +300,15 @@ export function createAiChatService(deps: AiChatDeps) {
     tx: Tx,
     conversationId: string,
   ): Promise<{ conv: ConversationRow; chat: AiChatRow }> {
-    const [conv] = await tx.select().from(conversations).where(eq(conversations.id, conversationId)).limit(1);
-    const [chat] = await tx.select().from(aiChats).where(eq(aiChats.conversationId, conversationId)).limit(1);
-    if (!conv || !chat) throw notFound(NOT_FOUND);
-    return { conv, chat };
+    // A title and its source are committed together. Under READ COMMITTED they also need one read.
+    const [pair] = await tx
+      .select({ conv: conversations, chat: aiChats })
+      .from(conversations)
+      .innerJoin(aiChats, eq(aiChats.conversationId, conversations.id))
+      .where(eq(conversations.id, conversationId))
+      .limit(1);
+    if (!pair) throw notFound(NOT_FOUND);
+    return pair;
   }
 
   /** The send response for a user message (fresh or retried) and its latest generation. */
@@ -1243,13 +1249,13 @@ export function createAiChatService(deps: AiChatDeps) {
 
     async snapshot(req: FastifyRequest, chatId: string): Promise<AiChatSnapshot> {
       return core.db.withTenant(tenant(req), async (tx) => {
-        const { conv, facts } = await guards.readableChat(req, tx, chatId);
+        const { conv: authorized, facts } = await guards.readableChat(req, tx, chatId);
         // The cursor is read FIRST: every later statement of this (READ COMMITTED) transaction sees at least the
         // state of `lastSeq`, so replaying the events after it only moves the client forward. Read last, a
         // generation finalized between the reads came back `streaming` under a cursor that already covered its
         // final `message.updated`, and the answer stayed "writing" in the browser (05-03).
-        const lastSeq = await core.realtime.lastSeq(tx, convTopic(conv.id));
-        const { chat } = await loadChat(tx, conv.id);
+        const lastSeq = await core.realtime.lastSeq(tx, convTopic(authorized.id));
+        const { conv, chat } = await loadChat(tx, authorized.id);
         const rows = await tx
           .select()
           .from(messages)

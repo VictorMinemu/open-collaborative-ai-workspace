@@ -59,27 +59,27 @@ generateText({ model, prompt, experimental_telemetry: { isEnabled: false } });
 // ok: ocw.ai-telemetry-records-prompts
 const sdk = new NodeSDK({ telemetry: { serviceName: "ocw-api" } });
 
-// ruleid: ocw.raw-egress
+// ruleid: ocw.raw-egress, ocw.web-research-egress
 const r1 = await fetch("https://example.com");
-// ruleid: ocw.raw-egress
+// ruleid: ocw.raw-egress, ocw.web-research-egress
 const r2 = await globalThis.fetch(url);
-// ruleid: ocw.raw-egress
+// ruleid: ocw.raw-egress, ocw.web-research-egress
 import { Agent } from "undici";
-// ruleid: ocw.raw-egress
+// ruleid: ocw.raw-egress, ocw.web-research-egress
 import https from "node:https";
-// ruleid: ocw.raw-egress
+// ruleid: ocw.raw-egress, ocw.web-research-egress
 import { request } from "http";
-// ruleid: ocw.raw-egress
+// ruleid: ocw.raw-egress, ocw.web-research-egress
 import * as net from "node:net";
-// ruleid: ocw.raw-egress
+// ruleid: ocw.raw-egress, ocw.web-research-egress
 import { connect } from "node:net";
-// ruleid: ocw.raw-egress
+// ruleid: ocw.raw-egress, ocw.web-research-egress
 const tls = require("node:tls");
-// ruleid: ocw.raw-egress
+// ruleid: ocw.raw-egress, ocw.web-research-egress
 const lazy = await import("undici");
-// ruleid: ocw.raw-egress
+// ruleid: ocw.raw-egress, ocw.web-research-egress
 import { createConnection } from "node:net";
-// ruleid: ocw.raw-egress
+// ruleid: ocw.raw-egress, ocw.web-research-egress
 import http from "node:http";
 // ok: ocw.raw-egress
 import { createEgressProxy } from "./proxy.ts";

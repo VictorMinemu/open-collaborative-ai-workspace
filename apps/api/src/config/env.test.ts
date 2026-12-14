@@ -1170,3 +1170,91 @@ describe("skills import variables (07.27, D-29, D-50)", () => {
     }
   });
 });
+
+describe("07.28 search and web research configuration", () => {
+  const base = {
+    DATABASE_URL: "postgres://app:x@localhost:5432/ocw",
+    AUTH_DATABASE_URL: "postgres://auth:x@localhost:5432/ocw",
+    REDIS_URL: "redis://localhost:6379",
+    BETTER_AUTH_SECRET: "b".repeat(32),
+    OCW_SETUP_TOKEN: "s".repeat(16),
+    OCW_ENCRYPTION_KEY: "a".repeat(64),
+  };
+  it.each(["OCW_WEB_RESEARCH", "OCW_WEB_DIRECT_SOURCES"] as const)(
+    "%s defaults to on and accepts off",
+    (name) => {
+      expect(loadEnv(base)[name]).toBe("on");
+      expect(loadEnv({ ...base, [name]: "" })[name]).toBe("on");
+      expect(loadEnv({ ...base, [name]: "off" })[name]).toBe("off");
+      expect(() => loadEnv({ ...base, [name]: "yes" })).toThrow(name);
+    },
+  );
+  it("OCW_EMBEDDINGS_URL and OCW_RERANKER_URL are optional http(s) URLs", () => {
+    for (const key of ["OCW_EMBEDDINGS_URL", "OCW_RERANKER_URL"] as const) {
+      expect(loadEnv(base)[key]).toBeNull();
+      expect(loadEnv({ ...base, [key]: "" })[key]).toBeNull();
+      for (const host of ["http://embeddings", "https://host.test:9443/prefix"]) {
+        expect(loadEnv({ ...base, [key]: `${host}/`, NODE_ENV: "production" })[key]).toBe(host);
+      }
+      for (const invalid of [
+        "file:///tmp/x",
+        "//localhost",
+        "bad",
+        "http://user@host",
+        "http://host?",
+        "http://host#x",
+      ]) {
+        expect(() => loadEnv({ ...base, [key]: invalid })).toThrow(key);
+      }
+    }
+    expect(loadEnv(base)).toMatchObject({
+      OCW_EMBEDDINGS_MODEL: "intfloat/multilingual-e5-small",
+      OCW_RERANKER_MODEL: "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1",
+    });
+    for (const key of ["OCW_EMBEDDINGS_MODEL", "OCW_RERANKER_MODEL"] as const) {
+      expect(loadEnv({ ...base, [key]: "org/model-v2" })[key]).toBe("org/model-v2");
+      expect(() => loadEnv({ ...base, [key]: "https://private.test" })).toThrow(key);
+    }
+  });
+  const fake = {
+    OCW_EGRESS_TEST_HOSTS: "127.0.0.1=127.0.0.1,fake-web=127.0.0.1",
+    OCW_WEB_TEST_ORIGINS:
+      "github_raw=http://127.0.0.1:4291/src/github_raw/,wikipedia=http://fake-web:4291/src/wikipedia",
+    OCW_WEB_TEST_HTTP_HOSTS: "127.0.0.1, FAKE-WEB",
+  };
+  it("OCW_WEB_TEST_ORIGINS and OCW_WEB_TEST_HTTP_HOSTS are refused in production", () => {
+    const prod = loadEnv({ ...base, NODE_ENV: "production" });
+    expect(prod.OCW_WEB_TEST_ORIGINS).toEqual(new Map());
+    expect(prod.OCW_WEB_TEST_HTTP_HOSTS).toEqual(new Set());
+    for (const key of ["OCW_WEB_TEST_ORIGINS", "OCW_WEB_TEST_HTTP_HOSTS"]) {
+      expect(() => loadEnv({ ...base, ...fake, NODE_ENV: "production" })).toThrow(key);
+    }
+  });
+  it("permits only declared test hosts and known provider and special ids, with a path prefix", () => {
+    const v = loadEnv({ ...base, ...fake });
+    expect(v.OCW_WEB_TEST_HTTP_HOSTS).toEqual(new Set(["127.0.0.1", "fake-web"]));
+    expect(v.OCW_WEB_TEST_ORIGINS).toEqual(
+      new Map([
+        ["github_raw", "http://127.0.0.1:4291/src/github_raw"],
+        ["wikipedia", "http://fake-web:4291/src/wikipedia"],
+      ]),
+    );
+    for (const origin of [
+      "bogus=http://fake-web",
+      "github=http://unmapped",
+      "github=http://fake-web,github=http://fake-web",
+      "wayback=http://fake-web?x",
+      "npm=http://x@fake-web",
+      "arxiv=ftp://fake-web",
+    ]) {
+      expect(() => loadEnv({ ...base, ...fake, OCW_WEB_TEST_ORIGINS: origin })).toThrow(
+        /OCW_WEB_TEST_ORIGINS/,
+      );
+    }
+    for (const host of ["fake-web:80", "https://fake-web", "unmapped"]) {
+      expect(() => loadEnv({ ...base, ...fake, OCW_WEB_TEST_HTTP_HOSTS: host })).toThrow(
+        /OCW_WEB_TEST_HTTP_HOSTS/,
+      );
+    }
+  });
+});

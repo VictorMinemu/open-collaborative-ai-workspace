@@ -1,6 +1,12 @@
 import { minMode, PERMISSION_MODE_RANK, type PermissionMode } from "@ocw/contracts";
-import { deviceGrants, type devices, type Tx } from "@ocw/db";
-import { deviceResource, loadPrincipalFacts, type ResourceFacts } from "../organization";
+import { deviceGrants, devices, type Tx } from "@ocw/db";
+import { eq } from "drizzle-orm";
+import {
+  deviceResource,
+  loadPrincipalFacts,
+  loadPrincipalFactsMany,
+  type ResourceFacts,
+} from "../organization";
 
 /**
  * A member's cap on a device (Phase 03.2, ADR-0012, P-06, P-07). The pure functions decide; `loadDeviceAccess`
@@ -100,17 +106,47 @@ export interface DeviceAccess {
   facts(row: DeviceRow): ResourceFacts;
 }
 
+const grantColumns = {
+  deviceId: deviceGrants.deviceId,
+  principalKind: deviceGrants.principalKind,
+  principalId: deviceGrants.principalId,
+  maxMode: deviceGrants.maxMode,
+  revokedAt: deviceGrants.revokedAt,
+};
+
+/**
+ * A policy sweep can decide all losses on one device with the same cap rule. Never grant from this
+ * projection. Every remaining session, including a missing principal, still takes the full re-check.
+ */
+export async function lostDeviceAccess(tx: Tx, deviceId: string, userIds: readonly string[]) {
+  if (!userIds.length) return null;
+  const [device] = await tx
+    .select({
+      id: devices.id,
+      name: devices.name,
+      ownerUserId: devices.ownerUserId,
+      shared: devices.shared,
+      shareMaxMode: devices.shareMaxMode,
+    })
+    .from(devices)
+    .where(eq(devices.id, deviceId));
+  if (!device) return null;
+  const byUser = new Map<string, boolean>();
+  if (device.shared) return { name: device.name, byUser };
+  const grants = await tx.select(grantColumns).from(deviceGrants).where(eq(deviceGrants.deviceId, deviceId));
+  const facts = await loadPrincipalFactsMany(tx, userIds);
+  for (const [userId, { memberUnitPaths }] of facts) {
+    const principal = { userId, memberUnitPaths };
+    if (deviceModeCap(device, grants, principal) === null) {
+      byUser.set(userId, isRevokedPrincipal(grants, principal));
+    }
+  }
+  return { name: device.name, byUser };
+}
+
 export async function loadDeviceAccess(tx: Tx, userId: string): Promise<DeviceAccess> {
   // Sequential: one transaction = one connection.
-  const rows = await tx
-    .select({
-      deviceId: deviceGrants.deviceId,
-      principalKind: deviceGrants.principalKind,
-      principalId: deviceGrants.principalId,
-      maxMode: deviceGrants.maxMode,
-      revokedAt: deviceGrants.revokedAt,
-    })
-    .from(deviceGrants);
+  const rows = await tx.select(grantColumns).from(deviceGrants);
   const facts = await loadPrincipalFacts(tx, { kind: "user", userId });
   const principal: CapPrincipal = { userId, memberUnitPaths: facts.memberUnitPaths };
   const byDevice = new Map<string, GrantRow[]>();

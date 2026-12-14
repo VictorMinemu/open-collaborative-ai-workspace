@@ -3,6 +3,7 @@ import { SNIPPET_MARK_END as E, SNIPPET_MARK_START as S, splitSnippet } from "@o
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import { searchMemory } from "./search";
 
 /**
  * 07.2-16 (MEM-02, MEM-07, SC5, D-03, D-08): memory full-text search over the files the viewer may read.
@@ -257,6 +258,17 @@ describe("search never crosses a boundary (MEM-07, SC5)", () => {
       bulk.push(await create(admin, scopeOf.org as string, `bulk/n-${n}.md`, "quokka notes"));
     }
   }, 240_000);
+
+  it("scopeIds narrows allowed files before ranking and cannot restore a denied folder or private scope", async () => {
+    const { core, memory } = stack.built;
+    const org = await core.identity.instanceOrganizationId();
+    await core.db.withTenant({ organizationId: org!, userId: anaId }, async (tx) => {
+      const find = (scopeIds: string[]) =>
+        searchMemory(tx, { core, memory }, anaId, "canaryhr", undefined, scopeIds);
+      expect((await find([scopeOf[A]!, samScope])).hits.map((h) => h.path)).toEqual(["notes/team.md"]);
+      expect((await find([])).hits).toHaveLength(0);
+    });
+  });
 
   it("a deny on hr/ hides every casing of that folder from Ana, and nothing else; Luis finds them", async () => {
     const forAna = await search(ana, "canaryhr");

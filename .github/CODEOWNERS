@@ -309,3 +309,5 @@
 /scripts/guard/                                    @VictorMinemu
 /.github/                                          @VictorMinemu
 /docs/adr/                                         @VictorMinemu
+
+/apps/api/src/modules/web-research/                        @VictorMinemu

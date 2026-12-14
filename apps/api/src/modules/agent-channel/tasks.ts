@@ -9,6 +9,7 @@ import {
   type BotTaskWakeReason,
   composeNoticeTitle,
   DIRECT_KINDS,
+  type ResearchDepth,
   type TaskWaitFor,
   taskQuiet,
   taskStopSentence,
@@ -22,6 +23,7 @@ import {
   conversations,
   messageCardFollows,
   messages,
+  researchRuns,
   type Tx,
   tenantOf,
   workSessions,
@@ -33,7 +35,9 @@ import { agentFacts, findAgent, loadAgentUnit } from "../agent";
 import { loadTaskPolicy } from "../bot-capabilities";
 import { channelFacts, createConversationAccess, loadDirectory } from "../chat";
 import { agentResource, channelResource, type PermissionService } from "../organization";
+import { loadWebResearchSettings } from "../web-research";
 import type { AgentTurnRow } from "./claim";
+import { closeInterruptedResearch } from "./research-delivery";
 import { postTaskCard, refreshTaskCard, taskMaxHours } from "./task-card";
 import { taskThreadKey } from "./task-offer";
 import { judgedConversationId } from "./work-session-calls";
@@ -235,7 +239,12 @@ export type StartTaskResult =
 export async function startTask(
   tx: Tx,
   core: Core,
-  p: { turn: AgentTurnRow; goal: string; auditBase: TaskAuditBase },
+  p: {
+    turn: AgentTurnRow;
+    goal: string;
+    auditBase: TaskAuditBase;
+    research?: { depth: ResearchDepth; question: string };
+  },
 ): Promise<StartTaskResult> {
   const { turn } = p;
   await lockOrganizationTasks(tx);
@@ -263,7 +272,10 @@ export async function startTask(
   if ((count?.n ?? 0) >= policy.maxRunning) return { ok: false, code: "org_cap", task: null };
 
   const now = new Date();
-  const deadline = new Date(now.getTime() + policy.maxHours * 3_600_000);
+  const limits = p.research ? (await loadWebResearchSettings(tx)).researchLimits[p.research.depth] : null;
+  const maxTurns = Math.min(policy.maxTurns, limits?.turns ?? policy.maxTurns);
+  const minutes = Math.min(policy.maxHours * 60, limits?.minutes ?? policy.maxHours * 60);
+  const deadline = new Date(now.getTime() + minutes * 60_000);
   const [inserted] = await tx
     .insert(botTasks)
     .values({
@@ -275,9 +287,10 @@ export async function startTask(
       startedEventId: turn.eventId,
       currentEventId: turn.eventId,
       status: "running",
+      kind: p.research ? "research" : "task",
       goal: p.goal,
       turnsUsed: 1,
-      maxTurns: policy.maxTurns,
+      maxTurns,
       startedAt: now.toISOString(),
       deadlineAt: deadline.toISOString(),
       updatedAt: now.toISOString(),
@@ -293,6 +306,19 @@ export async function startTask(
     .update(agentTurns)
     .set({ taskId: inserted.id })
     .where(and(eq(agentTurns.organizationId, orgOf(tx)), eq(agentTurns.eventId, turn.eventId)));
+  if (p.research && limits) {
+    await tx.insert(researchRuns).values({
+      organizationId: inserted.organizationId,
+      taskId: inserted.id,
+      depth: p.research.depth,
+      question: p.research.question,
+      phase: "planning",
+      maxTurns,
+      maxSearches: limits.searches,
+      maxReads: limits.reads,
+      maxMinutes: minutes,
+    });
+  }
   const cardMessageId = await postTaskCard(tx, core, inserted, turn);
   const [task] = await tx
     .update(botTasks)
@@ -411,7 +437,8 @@ export async function continueTask(
   const backstop = new Date(now.getTime() + BOT_TASK_LIMITS.backstopMinutes * MINUTE);
   let kind: BotTaskWaitKind = "turn";
   let ref: string | null = null;
-  let wake = backstop;
+  let wake =
+    task.kind === "research" ? new Date(now.getTime() + BOT_TASK_LIMITS.minGapSeconds * SECOND) : backstop;
   let next: TaskNext = "after_turn";
   if (p.waitFor && "processId" in p.waitFor) {
     const [proc] = await tx
@@ -625,6 +652,9 @@ async function endTask(
     .returning();
   if (!row) return null;
   const dir = await loadDirectory(tx);
+  if (row.kind === "research" && p.action === "bot.task_stopped") {
+    await closeInterruptedResearch(tx, core, row, p.outcome, p.byUserId ?? null);
+  }
   const stoppedByName = p.byUserId ? (dir.users.get(p.byUserId)?.displayName ?? null) : null;
   await refreshTaskCard(tx, core, row, { stoppedByName });
   const sentence = taskStopSentence(p.outcome, { maxTurns: row.maxTurns, maxHours: taskMaxHours(row) });
@@ -634,7 +664,7 @@ async function endTask(
     reads ??= await requesterReads(tx, core, row);
     return reads;
   };
-  if (sentence && p.notify && handle && (await stillReads())) {
+  if (row.kind !== "research" && sentence && p.notify && handle && (await stillReads())) {
     postTaskMessage(tx, core, row, `@${handle} ${sentence}`);
   }
   // 07.24 (D-06): the person who asked hears the end in their Notices, unless they stopped it themselves or no longer
@@ -750,10 +780,11 @@ export async function mayStopTask(
   tx: Tx,
   _core: Core,
   perms: PermissionService,
-  task: Pick<BotTaskRow, "requesterUserId" | "conversationId" | "agentId">,
+  task: Pick<BotTaskRow, "requesterUserId" | "conversationId" | "agentId"> &
+    Partial<Pick<BotTaskRow, "kind">>,
   userId: string,
 ): Promise<boolean> {
-  return mayStopBotWork(tx, perms, task, userId, { includeManagers: true });
+  return mayStopBotWork(tx, perms, task, userId, { includeManagers: task.kind !== "research" });
 }
 
 /**

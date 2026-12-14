@@ -749,6 +749,15 @@ export type TurnContext = z.infer<typeof TurnContext>;
 export const BUILTIN_TOOLS = {
   webSearch: "web_search",
   webFetch: "web_fetch",
+  ocwWebSearch: "ocw_web_search",
+  ocwWebRead: "ocw_web_read",
+  search: "ocw_search",
+  recall: "ocw_recall",
+  memorySearch: "ocw_memory_search",
+  researchStart: "ocw_research_start",
+  researchPlan: "ocw_research_plan",
+  researchNote: "ocw_research_note",
+  researchFinish: "ocw_research_finish",
   memorySave: "ocw_memory_save",
   /** Phase 6 (AGENT-04, D-07): the persona posts or updates an Agent Card in the conversation of the turn. */
   agentCard: "ocw_agent_card",
@@ -958,6 +967,34 @@ export const BUILTIN_TOOLS = {
    */
   hrProfile: "ocw_hr_profile",
 } as const;
+
+export const OCW_WEB_TOOL_NAMES = [BUILTIN_TOOLS.ocwWebSearch, BUILTIN_TOOLS.ocwWebRead] as const;
+export const SEARCH_TOOL_NAMES = [
+  BUILTIN_TOOLS.search,
+  BUILTIN_TOOLS.recall,
+  BUILTIN_TOOLS.memorySearch,
+] as const;
+export const RESEARCH_TURN_TOOL_NAMES = [
+  BUILTIN_TOOLS.researchPlan,
+  BUILTIN_TOOLS.researchNote,
+  BUILTIN_TOOLS.researchFinish,
+] as const;
+export const RESEARCH_TOOL_NAMES = [BUILTIN_TOOLS.researchStart, ...RESEARCH_TURN_TOOL_NAMES] as const;
+export const OCW_WEB_TOOL_FLAGS = {
+  untrustedOutput: true,
+  sideEffecting: false,
+} as const satisfies TurnToolFlags;
+// The API marks the turn when an individual hit or note comes from outside content.
+export const SEARCH_TOOL_FLAGS = {
+  untrustedOutput: false,
+  sideEffecting: false,
+} as const satisfies TurnToolFlags;
+export const RESEARCH_TOOL_FLAGS = {
+  untrustedOutput: false,
+  sideEffecting: false,
+} as const satisfies TurnToolFlags;
+export const SEARCH_TOOL_RESERVE = SEARCH_TOOL_NAMES.length;
+export const RESEARCH_TOOL_RESERVE = RESEARCH_TOOL_NAMES.length;
 
 /** 07.17.1.1.2 (D-02): the three task tools, in this order (start, continue, finish). */
 export const TASK_TOOL_NAMES = [
@@ -1204,7 +1241,7 @@ export type BrowserToolName = (typeof BROWSER_TOOL_NAMES)[number];
  * tools (the sandbox and browser families, the Work Zone session tools, the long-task tools, `ocw_attachment_read`,
  * `ocw_consult_agent` and `ocw_conversation_open`; then 07.24's question, notice and reminder tools, 07.25's
  * `ocw_file_send`, 07.26's `ocw_profile_propose`, `ocw_skill_read` and `ocw_connector_find` (D-36) and 07.27's
- * `ocw_skill_draft` (D-11)). Organization tools never take a platform capability's place: with every MCP tool on, a
+ * `ocw_skill_draft` (D-11), plus workspace search and research. Organization tools never take a platform capability's place: with every MCP tool on, a
  * bot used to lose its Work Zone sessions, sandbox and tasks silently. 128 (`TURN_TOOLS_MAX`) stays the provider
  * limit.
  */
@@ -1217,6 +1254,8 @@ export const TURN_PLATFORM_RESERVE =
   // 07.24 D-19, D-31: question, notice and reminder tools.
   ASK_NOTICE_REMINDER_TOOL_NAMES.length +
   1 + // 07.25 D-46: ocw_file_send
+  SEARCH_TOOL_RESERVE +
+  RESEARCH_TOOL_RESERVE +
   BOOTSTRAP_TOOL_NAMES.length; // 07.26 D-36 + 07.27 D-11: profile propose, skill read, connector find, skill draft
 
 /** The most turn tools once the bot's MCP and plugin tools are added: the rest of `TURN_TOOLS_MAX` is reserved. */

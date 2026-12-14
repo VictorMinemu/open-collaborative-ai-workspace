@@ -1,6 +1,10 @@
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import { runMigrations } from "./migrate";
 
+/** Shared by every PostgreSQL testcontainer. Match the image and PGDATA layout in compose.yaml. */
+export const POSTGRES_TEST_IMAGE =
+  "pgvector/pgvector:0.8.7-pg18-trixie@sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa";
+
 export interface TestDatabase {
   container: StartedPostgreSqlContainer;
   superuserUrl: string;
@@ -36,9 +40,9 @@ export async function startAllOrNone<const T extends readonly Stoppable[]>(
   return settled.map((r) => (r as PromiseFulfilledResult<Stoppable>).value) as unknown as T;
 }
 
-/** Ephemeral postgres:18 with roles bootstrapped and all migrations + post-migrate applied. */
+/** Ephemeral PostgreSQL 18 with pgvector, roles bootstrapped and all migrations + post-migrate applied. */
 export async function startTestDatabase(): Promise<TestDatabase> {
-  const container = await new PostgreSqlContainer("postgres:18")
+  const container = await new PostgreSqlContainer(POSTGRES_TEST_IMAGE)
     .withDatabase("ocw")
     .withUsername("postgres")
     .withPassword("postgres")

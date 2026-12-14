@@ -80,7 +80,7 @@ export const hasMessageActions = (a: MessageActionSet) =>
   );
 
 const toolbarButton =
-  "inline-flex size-7 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 data-[popup-open]:bg-accent data-[popup-open]:text-foreground";
+  "inline-flex size-11 shrink-0 items-center justify-center rounded-md lg:size-7 text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 data-[popup-open]:bg-accent data-[popup-open]:text-foreground";
 
 /** Hover toolbar (top-right of a message row). Stays visible while its menu is open. */
 export function MessageActions({ actions }: { actions: MessageActionSet }) {
@@ -150,7 +150,7 @@ export function MessageActions({ actions }: { actions: MessageActionSet }) {
       data-testid="message-toolbar"
       className={cn(
         // Pointer devices only (P-09): touch screens use the long-press sheet, so a tapped chip never pops it up.
-        "pointer-events-none absolute -top-3.5 right-4 z-10 flex gap-px rounded-lg border bg-background p-0.5 opacity-0 shadow-sm transition-opacity group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 sm:right-5 [@media(hover:none)]:hidden",
+        "pointer-events-none absolute -top-5 right-2 z-10 flex max-w-[calc(100%-1rem)] flex-wrap justify-end gap-px lg:-top-3.5 lg:max-w-none rounded-lg border bg-background p-0.5 opacity-0 shadow-sm transition-opacity group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 sm:right-5 [@media(hover:none)]:hidden",
         (menuOpen || pickerOpen) && "pointer-events-auto opacity-100",
       )}
     >

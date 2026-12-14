@@ -296,7 +296,7 @@ export function secondPass(s: LooseSnapshot): PassedSnapshot {
  * A snapshot read raw from sandboxd (the generic client's byte stream of the op) and parsed WITHOUT the redaction
  * refinement, so the API's own second pass, not a parse failure, decides what a leaked value becomes.
  */
-async function rawSnapshot(client: SandboxdClient, target: SandboxdTarget, contextId: string) {
+export async function rawSnapshot(client: SandboxdClient, target: SandboxdTarget, contextId: string) {
   const body = await client.stream("contextSnapshot", { target, contextId }, { timeoutMs: OP_TIMEOUT_MS });
   let json: unknown;
   try {
@@ -743,7 +743,7 @@ export function postureRefused(status: {
 }
 
 /** Step 4: sandboxd, outside any transaction. `ensure` pushes the organization's policy, then starts the browser. */
-async function runInSandboxd<R>(
+export async function runInSandboxd<R>(
   core: Core,
   client: SandboxdClient | null,
   target: SandboxdTarget,

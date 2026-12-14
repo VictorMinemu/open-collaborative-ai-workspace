@@ -253,7 +253,8 @@ Phase 3.1 (ADR-0010, ADR-0011). Use two browsers: an admin (`victor@`) and a mem
 1. **Personal bot.** As the member, sidebar **Bots › New personal bot**. The private chat opens ("Personal bot · only
    you can see this chat"); send a plain message, no `@` needed. The admin cannot open this chat.
 2. **Internet.** In the chat header open **Bot settings** and turn **Internet** on. Ask something current ("what's new
-   in OpenClaw this week?"): the bot searches (DuckDuckGo, keyless) and answers from the results.
+   in OpenClaw this week?"). The workspace tries the configured sources. Try “Who was Clara Campoamor?” for
+   Wikipedia. A blocked provider and a search with no matches produce different messages.
 3. **Admin policy, with a reason.** Admin › **Settings › Bot policy** → turn Internet off for personal bots. The
    member's switch turns off with "Turned off for personal bots by your organization". Turn it back on.
 4. **Limit notice.** In Bot settings set the daily limit to 1 and send two messages: the second gets the limit
@@ -274,13 +275,13 @@ Phase 3.1 (ADR-0010, ADR-0011). Use two browsers: an admin (`victor@`) and a mem
 Optional providers (full `docker compose` stack, not the native demo):
 
 ```bash
-# SearXNG as the search provider (then Settings › Bot policy › Search provider: SearXNG)
+# Optional SearXNG engine (then Settings › Web search → First engine)
 OCW_SEARXNG_URL=http://searxng:8080 OCW_SEARXNG_SECRET=$(openssl rand -hex 32) docker compose --profile search up -d
 # Sandboxed stdio MCP servers baked into the sidecar (then MCP servers › Add › Sandboxed stdio)
 OCW_MCP_SANDBOX_URL=http://mcp-sandbox:8080 OCW_MCP_SANDBOX_SERVERS=everything docker compose --profile mcp-sandbox up -d
 ```
 
-The real-cell proof of this flow (real ClawHub and DuckDuckGo, fake model and MCP) runs in CI on demand: add the
+The real-cell proof installs DuckDuckGo from ClawHub and uses offline search, model and MCP fixtures. To run it on demand, add the
 `cell-proof` label to the pull request (`.github/workflows/cell-proof.yml`, `scripts/cell-proof.sh`).
 
 ## Chat (Phase 4)
@@ -348,12 +349,10 @@ New chat** (or the pencil next to *AI chats* in the sidebar). Nobody else sees a
    chat › Preferences holds personal instructions, the default model and *Web on by default*. The paperclip (or
    paste/drop) attaches images, PDFs and small text files when the selected model can read them. ⌘K finds your
    own AI chats by title and text.
-4. **Web.** The composer's **+** menu: Web, Company knowledge, MCP and Skills (the last three say *Not available
-   yet*). On your ChatGPT plan Web uses the plan's own search and answers show source chips. On organization models
-   Web uses a self-hosted **SearXNG**, which the native demo cannot reach (it lives only on the compose network), so
-   there the menu says *Web search needs the search service (SearXNG)*. On the full `docker compose` stack:
-   `OCW_SEARXNG_URL=http://searxng:8080 OCW_SEARXNG_SECRET=$(openssl rand -hex 32) docker compose --profile search up -d`
-   (`OCW_AI_SEARXNG_URL` overrides it for AI chats only). Admins can turn Web off in Settings › Models › AI chats.
+4. **Web.** Turn on Web in the composer's **+** menu. A ChatGPT plan keeps the plan's search. An organization
+   model uses workspace search providers. Both can read pages. Ask for a summary of a public document and inspect
+   the Read and Searched source groups after reloading. The administrator can disable Web under **Settings →
+   Models → AI chats**. The **Web search** settings page shows provider health and search order.
 5. **Limits and usage.** Admin › Settings › Models › **AI chats**: who pays, daily limits per member (organization
    models: answers and dollars; ChatGPT plans: optional), the allowed plan models and the title models; **Usage**
    below shows 7/30/90 days by member or by model, with costs. A member sees their own today and last 30 days in

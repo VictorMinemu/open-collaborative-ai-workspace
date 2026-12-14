@@ -273,7 +273,16 @@ test("Sam approves his bot's note from the review and the bot runs it once", asy
   const sam = await openAs(browser, SAM, project);
   try {
     // ---- the bot asks: approval required, no call yet
-    await sam.page.goto(`${BASE_URL}/chat/dm/${dmId}`);
+    // Start the visibility assertion after this new member's private history has loaded.
+    const [history] = await Promise.all([
+      sam.page.waitForResponse(
+        (res) =>
+          res.request().method() === "GET" &&
+          new URL(res.url()).pathname === `/api/v1/conversations/${dmId}/messages`,
+      ),
+      sam.page.goto(`${BASE_URL}/chat/dm/${dmId}`),
+    ]);
+    expect(history.status()).toBe(200);
     await expect(sam.page.getByTestId("dm-view")).toBeVisible();
     await ask(
       sam.page,
@@ -668,7 +677,16 @@ test("a 32 KB arguments object scrolls inside its viewer and never sideways", as
   expect(bytes).toBeLessThanOrEqual(32_768);
   const sam = await openAs(browser, SAM, project);
   try {
-    await sam.page.goto(`${BASE_URL}/chat/dm/${dmId}`);
+    // Start the visibility assertion after this new member's private history has loaded.
+    const [history] = await Promise.all([
+      sam.page.waitForResponse(
+        (res) =>
+          res.request().method() === "GET" &&
+          new URL(res.url()).pathname === `/api/v1/conversations/${dmId}/messages`,
+      ),
+      sam.page.goto(`${BASE_URL}/chat/dm/${dmId}`),
+    ]);
+    expect(history.status()).toBe(200);
     await expect(sam.page.getByTestId("dm-view")).toBeVisible();
     await ask(sam.page, "Import them all [[big]]", `Tool ${writeNote()}: approval_required`);
     const id = await newestPendingCall(samApi);

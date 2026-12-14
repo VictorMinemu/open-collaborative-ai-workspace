@@ -11,6 +11,8 @@ engineStrict: true
 # bounds). Both sit on exceljs's streaming paths, which we never call (in-memory load/writeBuffer only, enforced by
 # Semgrep `ocw.exceljs-in-memory`); pinned to fixed versions anyway.
 overrides:
+  # Keep the web reader and Defuddle on the same audited DOM implementation.
+  linkedom: 0.18.13
   "exceljs>unzipper": 0.12.5
   "exceljs>uuid": 11.1.1
 

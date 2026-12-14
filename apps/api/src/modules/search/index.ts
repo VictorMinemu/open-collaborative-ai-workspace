@@ -1,7 +1,9 @@
 import {
   AgentChatSearchQuery,
   AgentChatSearchResponse,
+  BOT_SEARCH_KINDS,
   IdParams,
+  INTERNAL_SEARCH_LIMITS,
   PRIVATE_BOT_CHAT_KINDS,
   SearchChannelsResult,
   SearchMessagesResult,
@@ -14,10 +16,16 @@ import type { Tx } from "@ocw/db";
 import type { FastifyRequest } from "fastify";
 import { markDecided } from "../../authz";
 import { type ApiModule, type App, authOf, type Core, tenant } from "../../core";
-import { createConversationAccess, ownPersonalAgent } from "../chat";
-import { loadDirectory } from "../chat/directory";
-import { READABLE_KINDS } from "../chat/readable-kinds";
+import { createEmbeddingsClient, type EmbeddingsClient } from "../../lib/embeddings";
+import { createRerankClient, type RerankClient } from "../../lib/rerank";
+import type { ObjectStorage } from "../artifact";
+import { BOT_TURN_KINDS, createConversationAccess, loadDirectory, ownPersonalAgent } from "../chat";
+import type { MemoryService } from "../memory";
 import { agentResource, createPermissionService } from "../organization";
+import { registerSearchDocumentJobs } from "./document-jobs";
+import { registerSearchEmbedJobs } from "./embed-jobs";
+import { overviewContent, prepareHumanSearch, readForRequest, searchContentPage } from "./human-results";
+import { registerSearchKindRoutes } from "./kind-routes";
 import {
   type ModelLabelOf,
   type PersonCandidate,
@@ -28,6 +36,14 @@ import {
   searchMessages,
   searchPeople,
 } from "./service";
+import { registerSearchSettingsRoutes } from "./settings-routes";
+
+export { enqueueSearchEmbed } from "./embed-jobs";
+export { conversationSnippets } from "./history";
+export { countWordMatches, hybridSearch, type SearchHit, type SearchInput } from "./hybrid";
+export { prepareEmbedding } from "./meaning";
+export { prepareOrder } from "./ranking";
+export { type ReadableSet, readableSet } from "./readable";
 
 export {
   conversationRefs,
@@ -41,12 +57,15 @@ export {
   snippetRanges,
 } from "./service";
 
-/**
- * Every kind a member can search (P-03): AI chats join the readable set here; the resolver keeps each one to its
- * owner and grantees (admins included in the hidden rule), SQL only narrows. Phase 07.23 (D-05): agent chats too, which
- * the resolver keeps to their owner alone (no admin, no other member).
- */
-const SEARCH_KINDS = READABLE_KINDS;
+/** The four kind routes and both admin routes use the same user-scoped limiter as the palette. */
+export interface SearchRouteDeps {
+  core: Core;
+  memory: MemoryService;
+  labelOf: ModelLabelOf | undefined;
+  preHandler: (Core["identity"]["requireUser"] | ReturnType<App["rateLimit"]>)[];
+  embeddings: EmbeddingsClient | null;
+  reranker: RerankClient | null;
+}
 
 /**
  * The conversations a person's chats with one personal agent live in: its DM (the first chat) and the agent chats, the
@@ -64,7 +83,10 @@ const LIST_LIMIT = 20;
  * palette and the results page. Every route computes the caller's readable set through the resolver (P-03)
  * before any search runs, so admins see exactly what they could open, and shares one 30/min/user budget (P-11).
  */
-export function createSearchModule(core: Core, deps: { modelLabel?: ModelLabelOf } = {}): ApiModule {
+export function createSearchModule(
+  core: Core,
+  deps: { modelLabel?: ModelLabelOf; memory: MemoryService; storage: ObjectStorage | null },
+): ApiModule {
   const labelOf = deps.modelLabel;
   const access = createConversationAccess(core);
   const perms = createPermissionService(core);
@@ -105,7 +127,7 @@ export function createSearchModule(core: Core, deps: { modelLabel?: ModelLabelOf
   async function readableFor(req: FastifyRequest, tx: Tx): Promise<string[]> {
     const ids = await access.readableIds(tx, authOf(req).userId, {
       includeArchived: true,
-      kinds: SEARCH_KINDS,
+      kinds: BOT_TURN_KINDS,
     });
     markDecided(req);
     return ids;
@@ -124,6 +146,13 @@ export function createSearchModule(core: Core, deps: { modelLabel?: ModelLabelOf
         keyGenerator: (req: FastifyRequest) => `search:${req.auth?.userId ?? req.ip}`,
       });
       const preHandler = [requireUser, limit];
+      const embeddings = createEmbeddingsClient(core.env);
+      const reranker = createRerankClient(core.env);
+      const routes = { core, memory: deps.memory, labelOf, preHandler, embeddings, reranker };
+      registerSearchEmbedJobs(core, embeddings);
+      registerSearchDocumentJobs(core, deps.storage, embeddings);
+      registerSearchKindRoutes(app, routes);
+      registerSearchSettingsRoutes(app, routes);
 
       app.get(
         "/search",
@@ -132,19 +161,18 @@ export function createSearchModule(core: Core, deps: { modelLabel?: ModelLabelOf
           preHandler,
           schema: { tags, querystring: SearchTextQuery, response: { 200: SearchOverview } },
         },
-        async (req) =>
-          core.db.withTenant(tenant(req), async (tx) => {
+        async (req) => {
+          const { q } = req.query;
+          const input = await prepareHumanSearch(req, routes, BOT_SEARCH_KINDS, q);
+          return core.db.withTenant(tenant(req), async (tx) => {
             const me = authOf(req).userId;
-            const readableIds = await readableFor(req, tx);
+            const readable = await readForRequest(req, tx, routes, input.kinds);
+            const readableIds = [...readable.conversationIds];
             const dir = await loadDirectory(tx);
-            const { q } = req.query;
-            const messages = await searchMessages(tx, {
-              readableIds,
-              viewerId: me,
-              q,
-              limit: OVERVIEW_LIMIT,
-              dir,
-              labelOf,
+            const content = await overviewContent(tx, routes, me, dir, {
+              ...input,
+              readable,
+              limit: INTERNAL_SEARCH_LIMITS.textCandidates,
             });
             const people = await searchPeople(tx, {
               viewerId: me,
@@ -173,8 +201,9 @@ export function createSearchModule(core: Core, deps: { modelLabel?: ModelLabelOf
               q,
               limit: OVERVIEW_LIMIT,
             });
-            return { messages: messages.hits, people, channels, aiChats, agentChats };
-          }),
+            return { ...content, people, channels, aiChats, agentChats };
+          });
+        },
       );
 
       app.get(
@@ -184,8 +213,17 @@ export function createSearchModule(core: Core, deps: { modelLabel?: ModelLabelOf
           preHandler,
           schema: { tags, querystring: SearchQuery, response: { 200: SearchMessagesResult } },
         },
-        async (req) =>
-          core.db.withTenant(tenant(req), async (tx) => {
+        async (req) => {
+          // Legacy cursors keep their keyset ordering. A meaning page has its own filter-bound cursor.
+          if ((embeddings && !req.query.cursor) || req.query.cursor?.includes(".")) {
+            const {
+              messages: hits,
+              nextCursor,
+              meaning,
+            } = await searchContentPage(req, routes, "message", req.query);
+            return { hits, nextCursor, meaning };
+          }
+          return core.db.withTenant(tenant(req), async (tx) => {
             const readableIds = await readableFor(req, tx);
             const { q, in: inConv, from, after, before, cursor, limit: pageSize } = req.query;
             return searchMessages(tx, {
@@ -201,7 +239,8 @@ export function createSearchModule(core: Core, deps: { modelLabel?: ModelLabelOf
               dir: await loadDirectory(tx),
               labelOf,
             });
-          }),
+          });
+        },
       );
 
       // 07.23-12 (D-05, R15, AGS-04): the search of the Agent section's chat list. The agent must be the caller's own

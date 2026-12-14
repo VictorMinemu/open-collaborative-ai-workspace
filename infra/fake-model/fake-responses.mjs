@@ -41,7 +41,8 @@
 // `function_call` and `function_call_output` items after that user message, and the next directive is called. Once
 // every directive has an outcome the reply is one line per directive, `Tool <tool> said: <first 200 chars of the
 // result's text>` (or `Tool <tool> not offered`), plus ` [tool-images:N]` when the tool outputs (and any user item
-// after the directive message) carried N `input_image` parts. Requests without a `[[call]]` behave as before.
+// after the directive message) carried N `input_image` parts. A mixed `[[web …]] [[call web_read …]]` turn
+// emits the hosted search before the first function call, then cites it in the final reply.
 //
 // Plan bearers (`fake-plan-…`) get the ChatGPT-plan preview rules: `store` must be false, `stream` true, no
 // `system` input item and none of PLAN_FORBIDDEN_KEYS, else 400 `fake_preview_violation` naming the key.
@@ -210,6 +211,7 @@ function lastUserItem(input) {
   return null;
 }
 
+const SAMPLE_READ_QUESTION = "Which of the four public sources could you read?";
 const TITLE_REQUEST_RE = /\bshort title\b/iu;
 const FORCED_TITLE_RE = /\[\[title:([^\]]*)\]\]/u;
 const REQUEST_BLOCK_RE = /<request>\s*([\s\S]*?)\s*<\/request>/u;
@@ -235,6 +237,7 @@ export function titleReply(userText, instructionTexts = []) {
   const words = withoutDirectives(inner).split(" ").filter(Boolean).slice(0, 3);
   const agentChat = instructionTexts.some((t) => typeof t === "string" && AGENT_CHAT_TITLE_RE.test(t));
   if (agentChat) return `${FORCED_EMOJI_RE.exec(userText)?.[1] ?? "rocket"} ${words.join(" ")}`;
+  if (inner.trim() === SAMPLE_READ_QUESTION) return "Title: Public source review";
   return `Title: ${words.join(" ")}`;
 }
 
@@ -409,6 +412,28 @@ export function planResponsesToolStep(body) {
   return { reply: `${lines.join("\n")}${images > 0 ? ` [tool-images:${images}]` : ""}` };
 }
 
+function describeSampleRead(items, fallback) {
+  // A page may contribute several passages, each with its own source header.
+  const sources = new Map();
+  for (const item of items) {
+    if (item?.type !== "function_call_output") continue;
+    const headers = toolOutputOf(item.output).text.matchAll(/^\[(S\d+)\] 127\.0\.0\.1 ([a-z_]+)\b/gmu);
+    for (const [, id, outcome] of headers) {
+      if (sources.has(id) && sources.get(id) !== outcome) return fallback;
+      sources.set(id, outcome);
+    }
+  }
+  const outcomes = [...sources.values()];
+  if (outcomes.length !== 4) return fallback;
+  const count = (key) => outcomes.filter((k) => k === key).length;
+  const live = count("read"),
+    archived = count("archived"),
+    blocked = count("blocked"),
+    browser = count("needs_browser");
+  if (live + archived + blocked + browser !== 4) return fallback;
+  return `I could read ${live} live ${live === 1 ? "page" : "pages"} and ${archived} archived ${archived === 1 ? "copy" : "copies"}. The other results include ${blocked} blocked ${blocked === 1 ? "page" : "pages"}. ${browser} ${browser === 1 ? "requires" : "require"} a browser.`;
+}
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function sendJson(res, status, obj) {
@@ -527,20 +552,45 @@ export async function handleResponses(req, res, body, ctx = {}) {
     });
   }
 
-  const toolStep = planResponsesToolStep(body);
-  if (toolStep?.call) {
-    if (!(await openStream(res, slowStream))) return;
-    return functionCallResponse(res, body, toolStep.call);
-  }
-
-  const title = !toolStep && isTitleRequest(responsesInstructions(body));
+  const title = isTitleRequest(responsesInstructions(body));
+  // The offline sample has the same two-call trace as explicit directives. Keep the human's message readable.
+  // Resolve only our own local fixture pages, independent of the Host header or any model-provided URL.
+  const compare = !title && userText.trim() === SAMPLE_READ_QUESTION && req.socket.localPort;
+  const sample = compare
+    ? [
+        ["clara-campoamor.html", "blocked-403"],
+        ["challenge.html", "js-only.html"],
+      ]
+        .map(
+          (pages) =>
+            `[[call web_read ${JSON.stringify({ targets: pages.map((page) => `http://127.0.0.1:${req.socket.localPort}/web/pages/${page}`) })}]]`,
+        )
+        .join(" ")
+    : null;
+  const toolStep = title
+    ? null
+    : planResponsesToolStep(
+        sample
+          ? { ...body, input: body.input.map((i) => (i === user ? { ...i, content: sample } : i)) }
+          : body,
+      );
   const webQuery = title
     ? null
-    : directives
-        .find((d) => /^web\s/u.test(d))
-        ?.slice(4)
-        .trim() || null;
+    : compare
+      ? "public sources"
+      : directives
+          .find((d) => /^web\s/u.test(d))
+          ?.slice(4)
+          .trim() || null;
   const search = webQuery && offersWebSearch(body) ? { query: webQuery, url: fakeResultUrl(webQuery) } : null;
+  // A continuation carries the prior function call. Never charge a second hosted search for the same turn.
+  const firstStep =
+    !toolStep || !body.input.slice(body.input.lastIndexOf(user) + 1).some((i) => i?.type === "function_call");
+  const hosted = firstStep ? search : null;
+  if (toolStep?.call) {
+    if (!(await openStream(res, slowStream))) return;
+    return functionCallResponse(res, body, toolStep.call, hosted);
+  }
   const attributed = title
     ? null
     : attributedReply({ instructions: responsesInstructions(body), lastUserText: userText });
@@ -550,7 +600,9 @@ export async function handleResponses(req, res, body, ctx = {}) {
   )}`;
   const citation = search ? ` ([example.com](${search.url}))` : "";
   const reply = toolStep
-    ? toolStep.reply
+    ? (compare
+        ? describeSampleRead(body.input.slice(body.input.lastIndexOf(user) + 1), toolStep.reply)
+        : toolStep.reply) + citation
     : title
       ? titleReply(userText, responsesInstructions(body))
       : `${echo}${citation}`;
@@ -566,11 +618,11 @@ export async function handleResponses(req, res, body, ctx = {}) {
   const all = slow ? slowPieces(reply) : pieces(reply);
   const deltas = usageLimit || usageLimitEvent ? all.slice(0, 3) : all;
 
-  const id = `resp_fake_${++responseCounter}`;
-  const itemId = `msg_fake_${responseCounter}`;
-  const searchId = `ws_fake_${responseCounter}`;
+  const n = ++responseCounter;
+  const id = `resp_fake_${n}`;
+  const itemId = `msg_fake_${n}`;
   /** The message's output index: after the search call when there is one. */
-  const msgIndex = search ? 1 : 0;
+  const msgIndex = hosted ? 1 : 0;
   const model = body.model ?? "gpt-6-astra";
   const createdAt = Math.floor(Date.now() / 1000);
   let seq = 0;
@@ -588,21 +640,7 @@ export async function handleResponses(req, res, body, ctx = {}) {
   });
 
   ev("response.created", { response: response("in_progress") });
-  const searchItem = search
-    ? {
-        type: "web_search_call",
-        id: searchId,
-        status: "completed",
-        action: { type: "search", query: search.query, sources: [{ type: "url", url: search.url }] },
-      }
-    : null;
-  if (searchItem) {
-    ev("response.output_item.added", {
-      output_index: 0,
-      item: { type: "web_search_call", id: searchId, status: "in_progress" },
-    });
-    ev("response.output_item.done", { output_index: 0, item: searchItem });
-  }
+  const searchItem = emitHostedSearch(ev, hosted, n);
   ev("response.output_item.added", {
     output_index: msgIndex,
     item: { type: "message", id: itemId, role: "assistant", status: "in_progress", content: [] },
@@ -689,8 +727,25 @@ export async function handleResponses(req, res, body, ctx = {}) {
   res.end();
 }
 
+function emitHostedSearch(ev, search, n) {
+  if (!search) return null;
+  const id = `ws_fake_${n}`;
+  const item = {
+    type: "web_search_call",
+    id,
+    status: "completed",
+    action: { type: "search", query: search.query, sources: [{ type: "url", url: search.url }] },
+  };
+  ev("response.output_item.added", {
+    output_index: 0,
+    item: { type: "web_search_call", id, status: "in_progress" },
+  });
+  ev("response.output_item.done", { output_index: 0, item });
+  return item;
+}
+
 /** One `function_call` output item (07.13-04): added, the arguments as one delta, done, completed. */
-function functionCallResponse(res, body, call) {
+function functionCallResponse(res, body, call, hosted) {
   const n = ++responseCounter;
   const id = `resp_fake_${n}`;
   const itemId = `fc_fake_${n}`;
@@ -722,11 +777,13 @@ function functionCallResponse(res, body, call) {
     status,
   });
   ev("response.created", { response: response("in_progress") });
-  ev("response.output_item.added", { output_index: 0, item: item("in_progress", "") });
-  ev("response.function_call_arguments.delta", { item_id: itemId, output_index: 0, delta: args });
-  ev("response.function_call_arguments.done", { item_id: itemId, output_index: 0, arguments: args });
+  const searchItem = emitHostedSearch(ev, hosted, n);
+  const output_index = searchItem ? 1 : 0;
+  ev("response.output_item.added", { output_index, item: item("in_progress", "") });
+  ev("response.function_call_arguments.delta", { item_id: itemId, output_index, delta: args });
+  ev("response.function_call_arguments.done", { item_id: itemId, output_index, arguments: args });
   const done = item("completed", args);
-  ev("response.output_item.done", { output_index: 0, item: done });
+  ev("response.output_item.done", { output_index, item: done });
   const usage = {
     input_tokens: 100 + Math.ceil(JSON.stringify(body.input ?? []).length / 4),
     input_tokens_details: { cached_tokens: 0 },
@@ -734,6 +791,8 @@ function functionCallResponse(res, body, call) {
     output_tokens_details: { reasoning_tokens: 0 },
   };
   usage.total_tokens = usage.input_tokens + usage.output_tokens;
-  ev("response.completed", { response: response("completed", { output: [done], usage }) });
+  ev("response.completed", {
+    response: response("completed", { output: searchItem ? [searchItem, done] : [done], usage }),
+  });
   res.end();
 }

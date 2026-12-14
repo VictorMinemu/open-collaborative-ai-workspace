@@ -1504,3 +1504,55 @@ describe("reportRuntimeHeal (07.13.1.1.1 D-03): one attempt, the strict body, ne
     );
   });
 });
+
+describe("search and research client budgets", () => {
+  const ref = {
+    eventId: "0199a6f0-0000-7000-8000-00000000e028",
+    agentId: "0199a6f0-0000-7000-8000-00000000a028",
+  };
+  it("web search 30 s, web read 60 s, search and research 15 s timeouts, one attempt each", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    const send = vi.fn(async () =>
+      Response.json({ error: { code: "over_limit", message: "private query" } }, { status: 503 }),
+    );
+    const client = createAgentChannelClient({
+      apiUrl: "http://api",
+      token: () => "test-only",
+      fetch: send,
+      requestTimeoutMs: 1,
+    });
+    try {
+      for (const [ms, invoke] of [
+        [30_000, () => client.webSearch({ ...ref, queries: ["Clara"] })],
+        [60_000, () => client.webRead({ ...ref, targets: ["S1"] })],
+        [15_000, () => client.search({ ...ref, query: "notes", limit: 1 })],
+        [15_000, () => client.recall({ ...ref, query: "notes", scope: "this_agent" })],
+        [15_000, () => client.memorySearch({ ...ref, query: "notes", limit: 1 })],
+        [15_000, () => client.researchStart({ ...ref, question: "Why?", depth: "quick" })],
+        [15_000, () => client.researchPlan({ ...ref, subQuestions: ["When?", "Why?"] })],
+        [
+          15_000,
+          () =>
+            client.researchNote({
+              ...ref,
+              sourceId: "S1",
+              subQuestion: 1,
+              quote: "These are the exact words.",
+              finding: "Found.",
+            }),
+        ],
+        [15_000, () => client.researchFinish({ ...ref, report: "Summary" })],
+      ] as const) {
+        timeout.mockClear();
+        send.mockClear();
+        const error = await invoke().catch((e: unknown) => e);
+        expect(error).toMatchObject({ status: 503, code: "over_limit" });
+        expect(String(error)).not.toContain("private query");
+        expect(timeout).toHaveBeenCalledExactlyOnceWith(ms);
+        expect(send).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+});

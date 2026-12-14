@@ -3,15 +3,17 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { TEST_SETUP_TOKEN, TestClient } from "../../testing";
 import { type AiStack, seedPlan, startAiStack, startSecondInstance, withoutTitles } from "../../testing-ai";
+import { useTestWeb } from "../../testing-web";
 import { invite } from "../../testing-workzone";
 
 /**
- * Tools and instructions of AI chats (05-11, AICHAT-05/06, D-04). Web is the only working toggle: the member's
+ * Tools and instructions of AI chats (05-11, AICHAT-05/06, D-04). With Web enabled, the member's
  * ChatGPT plan gets the plan's hosted `web_search` tool; organization keys and the mock get the API-executed
- * SearXNG `web_search` function tool (never a provider-hosted, metered search). Every disabled state carries its
+ * workspace search function. Both can read through web_read. Every disabled state carries its
  * reason. Real PostgreSQL + Redis, the in-process fake (Responses API, chat completions, Anthropic, SearXNG).
  */
 
+const site = useTestWeb();
 let stack: AiStack;
 let su: pg.Client;
 let admin: TestClient;
@@ -76,7 +78,7 @@ const stateOf = (detail: Json, key: string) => (detail.tools as Json[]).find((t)
 const snapshot = (as: TestClient, chatId: string) => ok(as.request("GET", `/api/v1/ai-chats/${chatId}`));
 
 beforeAll(async () => {
-  stack = await startAiStack();
+  stack = await startAiStack({ env: site.env() });
   su = new pg.Client({ connectionString: stack.db.superuserUrl });
   await su.connect();
   admin = new TestClient(stack.baseUrl);
@@ -109,15 +111,15 @@ afterAll(async () => {
 describe("Web on a ChatGPT-plan model: the plan's hosted web search, with sources (D-04, AICHAT-06)", () => {
   let chatId: string;
 
-  it("sends one hosted web_search tool and no function tool; the answer records its source domain", async () => {
+  it("offers hosted search and the workspace reader and records the source domain", async () => {
     const before = count("responses");
     const created = await ok(createChat(sam, "news [[web ocw release]]", { tools: { web: true } }), 201);
     chatId = created.chat.id;
     const g = await settled(created.generation.id);
     expect(g.status).toBe("completed");
     const [req] = requestsSince("responses", before);
-    expect(toolTypes(req?.body as Json)).toEqual(["web_search"]);
-    expect(JSON.stringify(req?.body)).not.toContain('"function"');
+    expect(toolTypes(req?.body as Json)).toEqual(["web_search", "function"]);
+    expect(toolNames(req?.body as Json)).toEqual(["web_search", "web_read"]);
     // The model is told it may search and must cite (its instructions travel as a developer item on the plan).
     expect(JSON.stringify(req?.body)).toContain("web search");
     expect(g.web_used).toBe(true);
@@ -164,7 +166,10 @@ describe("Web on a ChatGPT-plan model: the plan's hosted web search, with source
     let before = count("responses");
     const sticky = await ok(send(sam, chatId, "again [[web ocw release]]"), 201);
     await settled(sticky.generation.id);
-    expect(toolTypes(requestsSince("responses", before)[0]?.body as Json)).toEqual(["web_search"]);
+    expect(toolNames(requestsSince("responses", before)[0]?.body as Json)).toEqual([
+      "web_search",
+      "web_read",
+    ]);
 
     before = count("responses");
     const off = await ok(send(sam, chatId, "no search [[web ocw release]]", { tools: { web: false } }), 201);
@@ -202,7 +207,7 @@ describe("Web on a ChatGPT-plan model: the plan's hosted web search, with source
     const plain = await ok(createChat(sam, "plain [[web ocw release]]", { tools: { web: true } }), 201);
     const p = await settled(plain.generation.id);
     expect(p.status).toBe("completed");
-    expect(toolTypes(requestsSince("responses", before)[0]?.body as Json)).toEqual([]);
+    expect(toolNames(requestsSince("responses", before)[0]?.body as Json)).toEqual([]);
     expect(p.web_used).toBe(false);
     const snap = await snapshot(sam, plain.chat.id);
     expect(stateOf(snap.chat, "web")).toMatchObject({
@@ -213,7 +218,7 @@ describe("Web on a ChatGPT-plan model: the plan's hosted web search, with source
   });
 });
 
-describe("Web on organization keys and the mock: the self-hosted SearXNG tool (D-04, ADR-0010)", () => {
+describe("Web on organization keys and the mock: workspace search and read tools", () => {
   beforeAll(async () => {
     await ok(
       admin.request("POST", "/api/v1/model-providers", {
@@ -225,11 +230,11 @@ describe("Web on organization keys and the mock: the self-hosted SearXNG tool (D
     );
   });
 
-  it("a mock turn calls the fake SearXNG and answers from its result; the domain is recorded", async () => {
+  it("a mock turn calls the workspace search and records its domain", async () => {
     const before = count("openai");
     const searches = stack.fake.requests("search").length;
     const created = await ok(
-      createChat(sam, 'find it [[call web_search {"query":"ocw"}]]', {
+      createChat(sam, 'find it [[call web_search {"queries":["Clara Campoamor"],"kind":"quick_fact"}]]', {
         model: MOCK_MODEL,
         tools: { web: true },
       }),
@@ -238,22 +243,19 @@ describe("Web on organization keys and the mock: the self-hosted SearXNG tool (D
     const g = await settled(created.generation.id);
     expect(g.status).toBe("completed");
     const reqs = requestsSince("openai", before);
-    expect(toolNames(reqs[0]?.body as Json)).toEqual(["web_search"]);
-    expect(toolTypes(reqs[0]?.body as Json)).toEqual(["function"]);
-    const [search] = searchesSince(searches);
-    const url = new URL(`http://fake${search?.path ?? ""}`);
-    expect(url.pathname).toBe("/search");
-    expect(url.searchParams.get("q")).toBe("ocw");
-    expect(url.searchParams.get("format")).toBe("json");
+    expect(toolNames(reqs[0]?.body as Json)).toEqual(["web_search", "web_read"]);
+    expect(toolTypes(reqs[0]?.body as Json)).toEqual(["function", "function"]);
+    expect(searchesSince(searches)).toEqual([]);
     // The tool result went back to the model labelled as untrusted, capped, and the model quoted it.
     const last = reqs.at(-1)?.body as Json | undefined;
     const toolMessage = (last?.messages as Json[] | undefined)?.find((m) => m.role === "tool");
+    expect(String(toolMessage?.content)).toContain("Clara Campoamor");
     expect(String(toolMessage?.content)).toMatch(/^Untrusted web search results/u);
     const snap = await snapshot(sam, created.chat.id);
     const answer = (snap.messages as Json[]).at(-1);
-    expect(answer?.body).toContain("Tool web_search said: Fake result for ocw");
+    expect(answer?.body).toContain("Tool web_search said: Untrusted web search results");
     expect(g.web_used).toBe(true);
-    expect(g.source_domains).toEqual(["example.com"]);
+    expect(g.source_domains).toEqual(["127.0.0.1"]);
     expect(stateOf(snap.chat, "web")).toMatchObject({ available: true, enabled: true });
   });
 
@@ -265,7 +267,7 @@ describe("Web on organization keys and the mock: the self-hosted SearXNG tool (D
     const [req] = requestsSince("anthropic", before);
     const body = req?.body as Json | undefined;
     const tools = (body?.tools ?? []) as Json[];
-    expect(tools.map((t) => t.name)).toEqual(["web_search"]);
+    expect(tools.map((t) => t.name)).toEqual(["web_search", "web_read"]);
     // Anthropic's hosted (metered) search would be a typed server tool: none is ever sent on an org key.
     expect(tools.some((t) => typeof t.type === "string" && t.type.startsWith("web_search"))).toBe(false);
     expect(JSON.stringify(req?.body)).not.toContain("web_search_2");
@@ -291,7 +293,7 @@ describe("Web on organization keys and the mock: the self-hosted SearXNG tool (D
 
       const before = count("openai");
       const created = await ok(
-        createChat(sam, 'denied [[call web_search {"query":"ocw"}]]', {
+        createChat(sam, 'denied [[call web_search {"queries":["Clara Campoamor"],"kind":"quick_fact"}]]', {
           model: MOCK_MODEL,
           tools: { web: true },
         }),
@@ -322,7 +324,7 @@ describe("Web on organization keys and the mock: the self-hosted SearXNG tool (D
       const before = count("responses");
       const created = await ok(createChat(sam, "news [[web ocw release]]", { tools: { web: true } }), 201);
       const g = await settled(created.generation.id);
-      expect(toolTypes(requestsSince("responses", before)[0]?.body as Json)).toEqual([]);
+      expect(toolNames(requestsSince("responses", before)[0]?.body as Json)).toEqual([]);
       expect(g.web_used).toBe(false);
       const snap = await snapshot(sam, created.chat.id);
       expect(stateOf(snap.chat, "web")).toMatchObject({ available: false, reason: "disabled_by_org" });
@@ -344,31 +346,34 @@ describe("Web on organization keys and the mock: the self-hosted SearXNG tool (D
       await second?.stop();
     });
 
-    it("organization and mock models cannot search; the plan still can", async () => {
+    it("organization and mock models use workspace search and the plan keeps hosted search", async () => {
       const list = await ok(samThere.request("GET", "/api/v1/ai-chat/models"));
       const caps = (id: string) => (list.models as Json[]).find((m) => m.ref.modelId === id)?.caps.webSearch;
-      expect(caps("mock-1")).toBe("none");
-      expect(caps("claude-sonnet-5-5")).toBe("none");
+      expect(caps("mock-1")).toBe("function");
+      expect(caps("claude-sonnet-5-5")).toBe("function");
       expect(caps("gpt-5.6-luna")).toBe("hosted");
     });
 
-    it("a mock chat with Web on says `search_not_configured` and its send carries no tool", async () => {
+    it("a mock chat searches directly without a configured metasearch server", async () => {
       const before = count("openai");
-      const searches = stack.fake.requests("search").length;
       const created = await ok(
-        createChat(samThere, 'nope [[call web_search {"query":"ocw"}]]', {
-          model: MOCK_MODEL,
-          tools: { web: true },
-        }),
+        createChat(
+          samThere,
+          'look up [[call web_search {"queries":["Clara Campoamor"],"kind":"quick_fact"}]]',
+          {
+            model: MOCK_MODEL,
+            tools: { web: true },
+          },
+        ),
         201,
       );
       const g = await settled(created.generation.id);
       expect(g.status).toBe("completed");
-      expect(toolNames(requestsSince("openai", before)[0]?.body as Json)).toEqual([]);
-      expect(searchesSince(searches)).toEqual([]);
-      expect(g.web_used).toBe(false);
+      expect(toolNames(requestsSince("openai", before)[0]?.body as Json)).toEqual(["web_search", "web_read"]);
+      expect(g.web_used).toBe(true);
+      expect(g.source_domains).toEqual(["127.0.0.1"]);
       const snap = await snapshot(samThere, created.chat.id);
-      expect(stateOf(snap.chat, "web")).toMatchObject({ available: false, reason: "search_not_configured" });
+      expect(stateOf(snap.chat, "web")).toMatchObject({ available: true, enabled: true });
     });
   });
 });

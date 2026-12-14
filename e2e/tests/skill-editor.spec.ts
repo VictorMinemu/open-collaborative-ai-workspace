@@ -16,6 +16,7 @@ import {
   FAKE_SKILL_DRAFT,
   type FakeCellOptions,
   type FakeCellPlugin,
+  fakeWebUrl,
   type MentionPayload,
   type TurnToolRequest,
 } from "../support/fake-cell-plugin";
@@ -377,7 +378,7 @@ test.describe("the skill editor (07.27-38, D-04, D-13, D-28, D-59)", () => {
       await postAs(
         w.ana,
         w.nova.dmId,
-        `Read it [[call web_fetch {"url":"https://example.org/suppliers"}]] ${asked}`,
+        `Read it [[call ocw_web_read {"targets":["${fakeWebUrl("doc.md")}"]}]] ${asked}`,
       );
       const turn = await turnFor(cell, w.nova.dmId, asked);
       const drafted = await draftOf(cell, turn.eventId);

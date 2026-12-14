@@ -13,6 +13,7 @@ import {
   type HrToolName,
   isConfinedTool,
   SANDBOX_LIMITS,
+  SEARCH_ROUTES,
   TOOL_APPROVAL_LIMITS,
   TOOL_APPROVAL_REFUSALS,
   type ToolApprovalRefusal,
@@ -29,7 +30,7 @@ import { consultTaintedSentence } from "./consult-tool.js";
 import { openClawAgentIdFor } from "./mention-mapper.js";
 // record-tool.ts imports from this module too; the sentence is only called while a call runs (see the note there).
 import { recordTaintedSentence } from "./record-tool.js";
-// No imports of its own: safe to read while this module loads (work-session-tools.ts imports this module).
+// Only depends on the protocol, safe to read while work-session-tools.ts imports this module.
 import {
   ASK_TOOL,
   BOARD_TOOL_NAME,
@@ -219,6 +220,7 @@ export type ToolBlock = { block: true; blockReason: string };
 type Logger = { info?: (m: string) => void; warn?: (m: string) => void };
 
 export const WEB_TOOLS: ReadonlySet<string> = new Set(["web_search", "web_fetch"]);
+const SEARCH_CALLERS: ReadonlySet<string> = new Set(Object.keys(SEARCH_ROUTES));
 /**
  * Validated by their own routes, which check the turn, the tool on it and the taint, and count the call themselves:
  * `ocw_memory_save` (`POST /memories`, 03.1-07), `ocw_memory_write` / `ocw_memory_propose` (`/memory/write|propose`,
@@ -230,6 +232,7 @@ export const WEB_TOOLS: ReadonlySet<string> = new Set(["web_search", "web_fetch"
  * `policy_changed`. `ocw_memory_list` / `ocw_memory_read` change nothing and go through the generic gate.
  */
 const SELF_VALIDATED_TOOLS: ReadonlySet<string> = new Set([
+  ...SEARCH_CALLERS,
   // 07.26 (D-08, D-17, D-22, D-36): `/profile/propose`, `/skills/read` and `/connectors/find` re-decide the turn, the
   // tool on it, the audience, the taint and their own caps; asking `/tool-calls` too would count each call twice.
   PROFILE_TOOL_NAME,
@@ -533,6 +536,10 @@ function callFlags(
   tool: string,
   params: Record<string, unknown> | undefined,
 ): TurnToolFlags | ToolBlock {
+  if (SEARCH_CALLERS.has(tool)) {
+    // The API checks the live turn and taints it on the actual result. These calls cannot accept a grant.
+    return { untrustedOutput: false, sideEffecting: t.turn.toolFlags[tool]?.sideEffecting === true };
+  }
   if (tool === "ocw_connector_list") {
     // Never side-effecting (allowed on a tainted turn), but untrusted once it lists per-member connectors: their tool
     // descriptions are third-party text, so the API taints the turn and the local gate follows (WINDOWS #192).
@@ -958,14 +965,10 @@ export function createToolGuard(
       // 07.26 (D-22): nor is a skill read; the route caps it per turn (`SKILL_LIMITS.readsPerTurn`, 10). 07.27 (D-11):
       // nor is a skill draft; the route allows one per turn (and the tool refuses a second one locally).
       const skillRead = tool === SKILL_TOOL_NAME || tool === SKILL_DRAFT_TOOL_NAME;
-      if (
-        !confined &&
-        !attachmentRead &&
-        !taskTool &&
-        !hrTool &&
-        !skillRead &&
-        t.calls >= t.turn.maxToolCalls
-      ) {
+      // The search and research routes own their per-turn, per-page and per-task budgets.
+      const counted =
+        !confined && !attachmentRead && !taskTool && !hrTool && !skillRead && !SEARCH_CALLERS.has(tool);
+      if (counted && t.calls >= t.turn.maxToolCalls) {
         return block(
           `Tool ${tool} blocked: the turn reached its limit of ${t.turn.maxToolCalls} tool calls.`,
         );
@@ -1031,7 +1034,7 @@ export function createToolGuard(
       // Count before awaiting the API so concurrent calls of one turn can never exceed the caps.
       if (confined) t.sandboxCalls++;
       else if (attachmentRead) t.attachmentReads++;
-      else if (!taskTool && !hrTool && !skillRead) t.calls++;
+      else if (counted) t.calls++;
       if (web) t.webCalls++;
 
       if (!selfValidated) {

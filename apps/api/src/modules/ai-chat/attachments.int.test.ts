@@ -6,6 +6,7 @@ import { createEnvFileSecretStore } from "../../lib/secret-store";
 import { TEST_SETUP_TOKEN, TestClient, WEB_ORIGIN } from "../../testing";
 import { type AiStack, seedPlan, startAiStack, withoutTitles } from "../../testing-ai";
 import { startTestStorage, type TestStorage } from "../../testing-storage";
+import { useTestWeb } from "../../testing-web";
 import { invite } from "../../testing-workzone";
 import { attachmentKey, createObjectStorage, type ObjectStorage } from "../artifact";
 
@@ -19,6 +20,7 @@ import { attachmentKey, createObjectStorage, type ObjectStorage } from "../artif
  */
 
 let storage: TestStorage;
+const site = useTestWeb();
 let stack: AiStack;
 let su: pg.Client;
 let objects: ObjectStorage;
@@ -133,7 +135,7 @@ function dataBytes(v: string): Buffer {
 
 beforeAll(async () => {
   storage = await startTestStorage();
-  stack = await startAiStack({ env: storage.env });
+  stack = await startAiStack({ env: { ...storage.env, ...site.env() } });
   objects = createObjectStorage(stack.env, createEnvFileSecretStore(storage.env))!;
   su = new pg.Client({ connectionString: stack.db.superuserUrl });
   await su.connect();
@@ -506,7 +508,7 @@ describe("attachment content is untrusted and cannot trigger tools (T-05-12-06, 
     expect(block?.text).toMatch(/\n<\/attached_file>$/u);
   });
 
-  it("Web on: the request offers exactly one tool, the read-only web_search, and nothing else", async () => {
+  it("Web on offers only the two read-only web tools", async () => {
     const d = await draft(sam);
     const att = await upload(sam, d.id, "notes.txt", "text/plain", Buffer.from(INJECTION));
     stack.fake.reset();
@@ -518,11 +520,13 @@ describe("attachment content is untrusted and cannot trigger tools (T-05-12-06, 
     const calls = withoutTitles(stack.fake.requests("openai"));
     expect(calls.length).toBeGreaterThanOrEqual(1);
     for (const c of calls) {
-      expect((c.body!.tools as Json[]).map((t) => t.function?.name ?? t.name)).toEqual(["web_search"]);
+      expect((c.body!.tools as Json[]).map((t) => t.function?.name ?? t.name)).toEqual([
+        "web_search",
+        "web_read",
+      ]);
     }
-    // Whatever the file asked for, the only thing that can run is a capped GET to the self-hosted search.
-    for (const s of stack.fake.requests("search")) expect(s.path).toMatch(/^\/search\?/u);
-    expect(stack.fake.requests("search").length).toBeLessThanOrEqual(5);
+    // Attachment instructions cannot bypass the input contract or trigger a request to the old endpoint.
+    expect(stack.fake.requests("search")).toEqual([]);
   });
 });
 

@@ -33,6 +33,10 @@ import { fileURLToPath } from "node:url";
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
+/** Match compose.yaml and the ephemeral PostgreSQL image in @ocw/db/testing. */
+export const POSTGRES_GATE_IMAGE =
+  "pgvector/pgvector:0.8.7-pg18-trixie@sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa";
+
 /** What the owner's running demo uses on this machine. A gate stack may never touch any of it. */
 export const DEMO = Object.freeze({
   project: "t3code-81d72154",
@@ -582,14 +586,14 @@ export function runImages(ctx, runId) {
 }
 
 /**
- * Free bytes on the Docker host's disk (the Desktop VM on macOS), read with `df` in a throwaway postgres:18 container
+ * Free bytes on the Docker host's disk (the Desktop VM on macOS), read with `df` in a throwaway PostgreSQL container
  * named after the run (the stack pulls that image anyway). Docker filled its disk before; a full disk takes the demo
  * down with it, so gate runs refuse to start below a floor.
  */
 export function dockerFreeBytes(ctx, runId) {
   const res = dockerCmd(
     ctx,
-    ["run", "--rm", "--name", `ocw-gate-${runId}-df`, "--entrypoint", "df", "postgres:18", "-Pk", "/"],
+    ["run", "--rm", "--name", `ocw-gate-${runId}-df`, "--entrypoint", "df", POSTGRES_GATE_IMAGE, "-Pk", "/"],
     { check: true, timeoutMs: 5 * 60_000 },
   );
   const line = res.stdout.trim().split("\n").at(-1) ?? "";

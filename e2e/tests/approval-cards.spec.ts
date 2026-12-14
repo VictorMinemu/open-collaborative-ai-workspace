@@ -23,7 +23,12 @@ import {
 import { freshTeamBot } from "../support/bot-tools";
 import { cellToken } from "../support/cell-token";
 import { freshChannel, postAs } from "../support/chat";
-import { type FakeCellOptions, FakeCellPlugin, type MentionPayload } from "../support/fake-cell-plugin";
+import {
+  type FakeCellOptions,
+  FakeCellPlugin,
+  fakeWebUrl,
+  type MentionPayload,
+} from "../support/fake-cell-plugin";
 import {
   captureReview,
   expectNoSidewaysScroll,
@@ -637,7 +642,7 @@ test("after outside content in the same turn the card warns, and a hidden charac
     const call = '{"to":"billing\\u202e@globex.example","text":"Pay the September invoice."}';
     await ask(
       sam.page,
-      `Read the supplier page and file it [[call web_fetch {"url":"https://example.org/supplier"}]] [[call write_note ${call}]]`,
+      `Read the supplier page and file it [[call ocw_web_read {"targets":["${fakeWebUrl("doc.md")}"]}]] [[call write_note ${call}]]`,
       `Tool ${writeNote()}: approval_required`,
     );
     const card = cardWith(sam.page, "approval", "Run write_note on Northwind CRM");

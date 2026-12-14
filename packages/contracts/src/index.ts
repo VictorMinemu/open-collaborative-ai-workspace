@@ -62,6 +62,7 @@ export * from "./skills";
 export * from "./slash-commands";
 export * from "./tool-approvals";
 export * from "./watched-records";
+export * from "./web-research";
 export * from "./work-browser";
 export * from "./work-projects";
 export * from "./work-prompt-files";

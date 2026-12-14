@@ -1,3 +1,5 @@
+export { isOrganizationHrAgent } from "./hr-lock";
+
 import type { ApiModule, Core } from "../../core";
 // Types only: the memory service (07.2-08) is injected; the legacy notes live in its private MEMORY.md (07.2-11).
 import type { MemoryService } from "../memory";

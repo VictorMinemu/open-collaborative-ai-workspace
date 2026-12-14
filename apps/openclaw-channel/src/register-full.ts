@@ -20,11 +20,14 @@ import { registerNoticeTool } from "./notice-tool.js";
 import { registerProfileTool } from "./profile-tool.js";
 import { registerRecordTool } from "./record-tool.js";
 import { registerReminderTools } from "./reminder-tools.js";
+import { registerResearchTools } from "./research-tools.js";
 import { registerSandboxTools } from "./sandbox-tools.js";
+import { registerSearchTools } from "./search-tools.js";
 import { registerSkillDraftTool } from "./skill-draft-tool.js";
 import { registerSkillTool } from "./skill-tool.js";
 import { registerTaskTools } from "./task-tools.js";
 import { sharedToolGuardClient, type ToolGuard, toolGuard } from "./tool-guard.js";
+import { registerWebTools } from "./web-tools.js";
 import { registerWorkSessionTools } from "./work-session-tools.js";
 import { registerWorkZoneTools } from "./work-zone-tools.js";
 
@@ -66,6 +69,9 @@ export function registerFull(
   registerSandboxTools(api, { guard, client });
   registerBrowserTools(api, { guard, client });
   registerAttachmentTools(api, { guard, client });
+  registerWebTools(api, { guard, client });
+  registerSearchTools(api, { guard, client });
+  registerResearchTools(api, { guard, client });
   registerAutomationTool(api, { guard, client });
   registerRecordTool(api, { guard, client });
   registerConsultTool(api, { guard, client });

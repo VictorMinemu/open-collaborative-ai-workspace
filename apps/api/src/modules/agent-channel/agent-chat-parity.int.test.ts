@@ -511,6 +511,7 @@ describe("the agent remembers across its chats: memory behaves in an agent chat 
       "ocw_memory_read",
       "ocw_memory_write",
       "ocw_memory_propose",
+      "ocw_memory_search",
     ]);
     expect(memoryOf(inChat)).toEqual(memoryOf(inDm));
   });

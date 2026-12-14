@@ -138,6 +138,32 @@ rules:
         # pinned after deciding every answer with the shared 07.4 rules.
         - /apps/sandboxd/src/egress/proxy.ts
 
+  - id: ocw.web-research-egress
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      Web research requests, including providers and redirect hops, must go through lib/egress.ts
+      and its public-address checks. Use the shared HTTP or reader helper.
+    paths:
+      include:
+        - /apps/api/src/modules/web-research/
+      exclude:
+        - "*.test.ts"
+    pattern-either:
+      - pattern: fetch(...)
+      - pattern: globalThis.fetch(...)
+      - pattern: global.fetch(...)
+      - pattern: window.fetch(...)
+      - pattern: new WebSocket(...)
+      - pattern: new EventSource(...)
+      - pattern: new XMLHttpRequest(...)
+      - pattern-regex: (?:from|import|require\()\s*\(?\s*["'](?:undici|axios|node-fetch|got|(?:node:)?(?:http|https|http2|dgram|tls|dns|dns/promises))["']
+      - pattern-regex: (?:import|require)\s*\(\s*["'](?:node:)?net["']
+      - pattern-regex: \bimport\s+(?:\*\s+as\s+)?\w+\s+from\s*["'](?:node:)?net["']
+      - pattern-regex: \bimport\s*\{[^}]*\b(?:connect|createConnection|Socket\s+as)\b[^}]*\}\s*from\s*["'](?:node:)?net["']
+      # The DOM worker replaces Socket.prototype.connect with a throwing stub before loading the parsers.
+      - pattern: new Socket(...)
+
   - id: ocw.raw-auth-mode
     languages: [typescript]
     severity: ERROR

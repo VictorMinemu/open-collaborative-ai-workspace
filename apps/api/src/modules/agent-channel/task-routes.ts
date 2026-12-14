@@ -220,6 +220,7 @@ export function registerTaskRoutes(scope: App, core: Core): void {
     const linked = await taskOfTurn(tx, turn.eventId);
     const task = linked ? await lockTask(tx, linked.id) : null;
     if (!task) return no("no_task", null);
+    if (task.kind === "research") return no("not_in_turn", task);
     if (!isActiveTask(task)) return no("task_stopped", task);
     if (task.requesterUserId !== turn.userId || task.agentId !== turn.agentId)
       return no("not_requester", task);
@@ -399,7 +400,9 @@ export function registerTaskUserRoutes(app: App, core: Core, deps: { perms: Perm
               throw new HttpError(
                 403,
                 "not_task_owner",
-                "Only the person this task runs for, a channel moderator or the bot's manager can stop it",
+                found.kind === "research"
+                  ? "Only the requester or a channel moderator can stop this research."
+                  : "Only the person this task runs for, a channel moderator or the bot's manager can stop it",
               );
             }
             const task = await lockTask(tx, found.id);

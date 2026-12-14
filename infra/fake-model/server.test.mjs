@@ -180,6 +180,82 @@ describe("HTTP surface", () => {
   });
   after(() => new Promise((r) => server.close(r)));
 
+  const tei = (endpoint, body) =>
+    fetch(base + endpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+
+  it("/embed returns one deterministic 1024-float vector per input, padded from 384 like e5-small", async () => {
+    const inputs = ["query: automobile", "passage: car", "passage: recipe"];
+    const response = await tei("/embed", { inputs, truncate: true });
+    assert.equal(response.status, 200);
+    const vectors = await response.json();
+    assert.equal(vectors.length, 3);
+    assert.deepEqual(vectors[0], vectors[1]);
+    assert.notDeepEqual(vectors[0], vectors[2]);
+    assert.deepEqual(await (await tei("/embed", { inputs: inputs[0] })).json(), [vectors[0]]);
+    for (const vector of vectors) {
+      assert.equal(vector.length, 1024);
+      assert.ok(vector.every(Number.isFinite));
+      assert.ok(Math.abs(Math.hypot(...vector) - 1) < 1e-6);
+      assert.ok(vector.slice(384).every((v) => v === 0));
+    }
+  });
+
+  it("keeps the shared project name from turning an unrelated deployment into a migration match", async () => {
+    const names = ["zqmxmdthhesua", "Tierra", "Cordillera", "Oriente"];
+    const inputs = names.flatMap((name) => [
+      `query: migracion ${name}`,
+      `passage: Arrancamos el despliegue del clúster ${name}`,
+      `passage: Migración ${name}`,
+      `query: supplier ${name}`,
+      `passage: proveedor ${name}`,
+    ]);
+    const embeddings = await (await tei("/embed", { inputs })).json();
+    const similarity = (a, b) => a.reduce((sum, x, i) => sum + x * b[i], 0);
+    for (let i = 0; i < inputs.length; i += 5) {
+      const [query, other, same, supplier, translated] = embeddings.slice(i, i + 5);
+      assert.ok(similarity(query, other) < 0.35, `unrelated hit for ${inputs[i]}`);
+      assert.deepEqual(query, same);
+      assert.deepEqual(supplier, translated);
+    }
+  });
+
+  it("/rerank returns [{index, score}] sorted by score with stable ties", async () => {
+    const request = {
+      query: "delivery date",
+      texts: ["recipe", "delivery", "delivery date", "other"],
+      truncate: true,
+    };
+    const response = await tei("/rerank", request);
+    assert.equal(response.status, 200);
+    const rows = await response.json();
+    assert.deepEqual(
+      rows.map((row) => row.index),
+      [2, 1, 0, 3],
+    );
+    assert.ok(
+      rows.every(({ score }, i) => Number.isFinite(score) && (i === 0 || rows[i - 1].score >= score)),
+    );
+    assert.deepEqual(Object.keys(rows[0]).sort(), ["index", "score"]);
+    const withText = await (await tei("/rerank", { ...request, return_text: true })).json();
+    assert.equal(withText[0].text, "delivery date");
+  });
+
+  it("/info returns model_id and malformed TEI batches are refused", async () => {
+    assert.equal((await (await fetch(`${base}/info`)).json()).model_id, "intfloat/multilingual-e5-small");
+    assert.equal(
+      (await (await fetch(`${base}/reranker/info`)).json()).model_id,
+      "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1",
+    );
+    const ranked = await (await tei("/reranker/rerank", { query: "car", texts: ["apple", "coche"] })).json();
+    assert.equal(ranked[0].index, 1);
+    assert.equal((await tei("/embed", { inputs: [null] })).status, 422);
+    assert.equal((await tei("/rerank", { texts: [] })).status, 422);
+  });
+
   it("lists models", async () => {
     const res = await fetch(`${base}/v1/models`);
     const body = await res.json();

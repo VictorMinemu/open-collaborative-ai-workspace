@@ -560,6 +560,13 @@ describe("capabilities in the cell (D-08 layer 1, D-09)", () => {
         "ocw_task_start",
         "ocw_task_continue",
         "ocw_task_finish",
+        "ocw_search",
+        "ocw_recall",
+        "ocw_memory_search",
+        "ocw_research_start",
+        "ocw_research_plan",
+        "ocw_research_note",
+        "ocw_research_finish",
         "ocw_hr_me",
         "ocw_hr_people",
         "ocw_hr_person",
@@ -698,20 +705,19 @@ describe("capabilities in the cell (D-08 layer 1, D-09)", () => {
     });
   });
 
-  it("the snapshot's webSearch.provider becomes tools.web.search.provider when that plugin is loaded", () => {
+  it("the cell config no longer sets tools.web.search.provider, even for a loaded legacy plugin", () => {
     const cell = { agents: [], providers: [], webSearch: { provider: "searxng" } };
     const plan = planReconcile({ webSearchProvider: "duckduckgo" }, cell, {
       searchProviders: new Set(["duckduckgo", "searxng"]),
     });
-    expect(plan.webSearchProvider).toBe("searxng");
-    expect(plan.changed).toBe(true);
+    expect(plan.webSearchProvider).toBeNull();
+    expect(plan.changed).toBe(false);
     const draft: MutableConfig = {
-      tools: { profile: "minimal", web: { search: { enabled: true, provider: "duckduckgo" } } },
+      tools: { profile: "minimal", web: { search: { enabled: false } } },
     };
-    applyPlanToDraft(draft, plan);
-    expect(draft).toMatchObject({
-      tools: { profile: "minimal", web: { search: { enabled: true, provider: "searxng" } } },
-    });
+    const original = structuredClone(draft);
+    applyPlanToDraft(draft, { ...plan, webSearchProvider: "searxng" });
+    expect(draft).toEqual(original);
 
     // Already set → nothing to do; provider plugin not loaded in this cell → keep the current one.
     expect(

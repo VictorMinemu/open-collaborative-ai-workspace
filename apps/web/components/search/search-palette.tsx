@@ -5,8 +5,8 @@ import {
   type AgentChatSummary,
   type AiChatSummary,
   agentChatEmojiGlyph,
+  INTERNAL_SEARCH_LIMITS,
   type SearchChannel,
-  type SearchMessageHit,
   type SearchPerson,
 } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
@@ -43,8 +43,8 @@ import { Spinner } from "@/components/ui/spinner";
 import { errorMessage } from "@/lib/api";
 import { useOpenDm } from "@/lib/bots-queries";
 import { createDm } from "@/lib/chat-queries";
-import { permalinkPath } from "@/lib/permalink";
 import { useMe } from "@/lib/queries";
+import { hitPath, seeAllKind } from "@/lib/search-model";
 import {
   readRecentSearches,
   rememberSearch,
@@ -53,6 +53,9 @@ import {
   useSearchOverview,
 } from "@/lib/search-queries";
 import { cn, relativeTime } from "@/lib/utils";
+import { BestMatches, PaletteGroup, type RankedItem, rankedItems } from "./best-matches";
+import { CardHitRow, FileHitRow, MemoryHitRow } from "./hit-rows";
+import { MeaningNote } from "./meaning-note";
 import { Snippet } from "./snippet";
 
 // ---------------------------------------------------------------- context
@@ -105,20 +108,15 @@ export function useSearchPalette(): PaletteApi {
 
 type Item =
   | { key: string; type: "recent"; query: string }
-  | { key: string; type: "message"; hit: SearchMessageHit }
+  | RankedItem
   | { key: string; type: "person"; person: SearchPerson }
   | { key: string; type: "channel"; channel: SearchChannel }
   | { key: string; type: "aiChat"; chat: AiChatSummary }
   | { key: string; type: "agentChat"; chat: AgentChatSummary; agentName: string };
 
-/** Agent chats shown in the palette (UI-SPEC § 9.3: up to 5, like the other sections). */
-const AGENT_CHATS_MAX = 5;
-
-const optionId = (base: string, key: string) => `${base}-${key.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
-
-function isDirect(kind: string): kind is "dm" | "group" {
-  return kind === "dm" || kind === "group";
-}
+const limit = INTERNAL_SEARCH_LIMITS.perSection;
+// Distinct paths in different scripts must never share a combobox option id.
+const optionId = (base: string, index: number) => `${base}-row-${index}`;
 
 /**
  * Where an option opens, or null for the options that do something else (a recent search fills the input, a person
@@ -127,13 +125,14 @@ function isDirect(kind: string): kind is "dm" | "group" {
  */
 export function paletteItemPath(item: Item): string | null {
   switch (item.type) {
-    case "message": {
-      const c = item.hit.conversation;
-      if (c.kind === "ai_chat") return `/chat/ai/${c.id}`;
-      const kind =
-        c.kind === "channel" || c.kind === "agent_chat" ? c.kind : isDirect(c.kind) ? c.kind : null;
-      return kind ? permalinkPath({ id: c.id, kind }, item.hit.messageId, item.hit.threadRootId) : null;
-    }
+    case "message":
+      return hitPath({ kind: "message", hit: item.hit });
+    case "card":
+      return hitPath({ kind: "card", hit: item.hit });
+    case "file":
+      return hitPath({ kind: "file", hit: item.hit });
+    case "memory":
+      return hitPath({ kind: "memory", hit: item.hit });
     case "channel":
       return `/chat/${item.channel.id}`;
     case "aiChat":
@@ -153,7 +152,7 @@ export function SearchPalette() {
   return (
     <DialogPrimitive.Root open={state.open} onOpenChange={(open) => (open ? api.open() : api.close())}>
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Backdrop className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] transition-opacity duration-150 data-ending-style:opacity-0 data-starting-style:opacity-0" />
+        <DialogPrimitive.Backdrop className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] transition-opacity duration-150 data-ending-style:opacity-0 data-starting-style:opacity-0 motion-reduce:transition-none" />
         <DialogPrimitive.Popup
           data-testid="search-palette"
           aria-label="Search"
@@ -162,7 +161,7 @@ export function SearchPalette() {
             // 390: a full-screen sheet; md+: a top-centred command palette.
             "inset-0",
             "md:inset-auto md:top-[12vh] md:left-1/2 md:max-h-[min(600px,76vh)] md:w-[min(640px,calc(100vw-2rem))] md:-translate-x-1/2 md:rounded-xl md:border",
-            "transition-[transform,opacity] duration-150 ease-out data-ending-style:opacity-0 data-starting-style:opacity-0 md:data-starting-style:scale-[0.98] md:data-ending-style:scale-[0.98]",
+            "transition-[transform,opacity] duration-150 ease-out data-ending-style:opacity-0 data-starting-style:opacity-0 md:data-starting-style:scale-[0.98] md:data-ending-style:scale-[0.98] motion-reduce:transition-none",
           )}
         >
           <DialogPrimitive.Title className="sr-only">Search</DialogPrimitive.Title>
@@ -179,7 +178,6 @@ export function PaletteBody({ initialQuery, onClose }: { initialQuery: string; o
   const router = useRouter();
   const base = useId();
   const inputRef = useRef<HTMLInputElement>(null);
-  const listRef = useRef<HTMLDivElement>(null);
   const [q, setQ] = useState(initialQuery);
   const [recent, setRecent] = useState<string[]>([]);
   const [active, setActive] = useState(0);
@@ -197,22 +195,29 @@ export function PaletteBody({ initialQuery, onClose }: { initialQuery: string; o
     return () => cancelAnimationFrame(t);
   }, []);
 
-  const data = query ? overview.data : undefined;
+  const typing = q.trim() !== query;
+  const loading = !!q.trim() && (typing || overview.isFetching);
+  const failed = !!q.trim() && !typing && overview.isError;
+  const data = query && !failed ? overview.data : undefined;
   const items = useMemo<Item[]>(() => {
     if (!q.trim()) return recent.map((r) => ({ key: `recent:${r}`, type: "recent" as const, query: r }));
     if (!data) return [];
     return [
-      ...data.messages.map((hit) => ({ key: `m:${hit.messageId}`, type: "message" as const, hit })),
-      ...data.people.map((person) => ({
+      ...rankedItems(data),
+      ...data.people.slice(0, limit).map((person) => ({
         key: `p:${person.kind}:${person.id}`,
         type: "person" as const,
         person,
       })),
-      ...data.channels.map((channel) => ({ key: `c:${channel.id}`, type: "channel" as const, channel })),
+      ...data.channels
+        .slice(0, limit)
+        .map((channel) => ({ key: `c:${channel.id}`, type: "channel" as const, channel })),
       // The member's own AI chats (05-10): only ever theirs, after the shared results.
-      ...(data.aiChats ?? []).map((chat) => ({ key: `a:${chat.id}`, type: "aiChat" as const, chat })),
+      ...(data.aiChats ?? [])
+        .slice(0, limit)
+        .map((chat) => ({ key: `a:${chat.id}`, type: "aiChat" as const, chat })),
       // 07.23 (UI-SPEC § 9.3): the member's own agent chats, last; absent from older servers.
-      ...(data.agentChats ?? []).slice(0, AGENT_CHATS_MAX).map(({ chat, agentName }) => ({
+      ...(data.agentChats ?? []).slice(0, limit).map(({ chat, agentName }) => ({
         key: `g:${chat.id}`,
         type: "agentChat" as const,
         chat,
@@ -225,12 +230,10 @@ export function PaletteBody({ initialQuery, onClose }: { initialQuery: string; o
   useEffect(() => {
     setActive((a) => (items.length === 0 ? 0 : Math.min(a, items.length - 1)));
   }, [items.length]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll when the active row changes
+  const activeId = !profile && items[active] ? optionId(base, active) : undefined;
   useEffect(() => {
-    const key = items[active]?.key;
-    if (!key) return;
-    document.getElementById(optionId(base, key))?.scrollIntoView({ block: "nearest" });
-  }, [active, base]);
+    if (activeId) document.getElementById(activeId)?.scrollIntoView({ block: "nearest" });
+  }, [activeId]);
 
   const go = useCallback(
     (path: string) => {
@@ -249,6 +252,9 @@ export function PaletteBody({ initialQuery, onClose }: { initialQuery: string; o
           inputRef.current?.focus();
           return;
         case "message":
+        case "card":
+        case "file":
+        case "memory":
         case "channel":
         case "aiChat":
         case "agentChat": {
@@ -268,7 +274,10 @@ export function PaletteBody({ initialQuery, onClose }: { initialQuery: string; o
     [go, openDm],
   );
 
-  const seeAll = () => go(`/search?q=${encodeURIComponent(q.trim())}`);
+  const seeAll = () => {
+    const kind = seeAllKind(typing || overview.isPlaceholderData ? undefined : data);
+    go(`/search?q=${encodeURIComponent(q.trim())}${kind === "messages" ? "" : `&kind=${kind}`}`);
+  };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (profile) {
@@ -289,18 +298,20 @@ export function PaletteBody({ initialQuery, onClose }: { initialQuery: string; o
     }
   };
 
-  const typing = q.trim() !== query;
-  const loading = !!q.trim() && (typing || (overview.isFetching && !overview.data));
-  const sections: Array<{ title: string; type: Item["type"]; testId?: string }> = q.trim()
+  const sections: Array<{ title: string; type: "best" | Item["type"]; testId?: string }> = q.trim()
     ? [
+        { title: "Best matches", type: "best" },
         { title: "Messages", type: "message" },
+        { title: "Cards", type: "card", testId: "search-section-cards" },
+        { title: "Files", type: "file", testId: "search-section-files" },
+        { title: "Memory", type: "memory", testId: "search-section-memory" },
         { title: "People", type: "person" },
         { title: "Channels", type: "channel" },
         { title: "AI chats", type: "aiChat" },
         { title: "Agent chats", type: "agentChat", testId: "search-section-agent-chats" },
       ]
     : [{ title: "Recent searches", type: "recent" }];
-  const activeKey = items[active]?.key;
+  const expanded = !profile && items.length > 0;
   const listboxId = `${base}-list`;
 
   return (
@@ -311,11 +322,11 @@ export function PaletteBody({ initialQuery, onClose }: { initialQuery: string; o
           ref={inputRef}
           data-testid="search-input"
           role="combobox"
-          aria-expanded
-          aria-controls={listboxId}
-          aria-activedescendant={activeKey ? optionId(base, activeKey) : undefined}
-          aria-label="Search messages, people and channels"
-          placeholder="Search messages, people and channels"
+          aria-expanded={expanded}
+          aria-controls={expanded ? listboxId : undefined}
+          aria-activedescendant={activeId}
+          aria-label="Search messages, files, people and more"
+          placeholder="Search messages, files, people and more"
           value={q}
           onChange={(e) => {
             setQ(e.target.value);
@@ -356,13 +367,14 @@ export function PaletteBody({ initialQuery, onClose }: { initialQuery: string; o
       </div>
 
       <div
-        ref={listRef}
-        id={listboxId}
-        role="listbox"
-        aria-label="Search results"
+        role="region"
+        aria-label="Search preview"
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: the list's options use aria-activedescendant, so the scrolling region needs its own tab stop.
+        tabIndex={0}
+        aria-busy={loading}
         className={cn(
-          "scrollbar-thin min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-2 transition-opacity",
-          overview.isPlaceholderData && "opacity-70",
+          "scrollbar-thin min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-2 outline-none transition-opacity focus-visible:ring-[3px] focus-visible:ring-inset focus-visible:ring-ring/40 motion-reduce:transition-none",
+          !!q.trim() && (typing || overview.isPlaceholderData) && "opacity-70",
         )}
       >
         {profile ? (
@@ -376,50 +388,66 @@ export function PaletteBody({ initialQuery, onClose }: { initialQuery: string; o
             }}
             onMessage={go}
           />
-        ) : overview.isError && q.trim() ? (
-          <p className="px-3 py-8 text-center text-muted-foreground text-sm">
-            {searchErrorMessage(overview.error)}
-          </p>
+        ) : failed ? (
+          <div className="grid justify-items-center gap-2 px-3 py-8 text-center text-muted-foreground text-sm">
+            <p role="alert">{searchErrorMessage(overview.error)}</p>
+            <Button
+              size="sm"
+              variant="outline"
+              className="max-lg:min-h-11"
+              onClick={() => {
+                inputRef.current?.focus();
+                void overview.refetch();
+              }}
+            >
+              Retry
+            </Button>
+          </div>
         ) : !q.trim() && recent.length === 0 ? (
           <EmptyHint />
         ) : q.trim() && data && items.length === 0 && !typing ? (
           <p data-testid="search-empty" className="px-3 py-10 text-center text-muted-foreground text-sm">
             No results for “{query}”. Try fewer or different words.
           </p>
-        ) : (
-          sections.map((s) => {
-            const rows = items.filter((i) => i.type === s.type);
-            if (rows.length === 0) return null;
-            return (
-              <div key={s.type} role="group" aria-label={s.title} data-testid={s.testId} className="pb-1">
-                <div className="px-2.5 pt-2 pb-1 font-medium text-[11px] text-muted-foreground uppercase tracking-wide">
-                  {s.title}
-                </div>
-                {rows.map((item) => {
-                  const index = items.indexOf(item);
-                  return (
-                    <Row
-                      key={item.key}
-                      id={optionId(base, item.key)}
-                      item={item}
-                      active={index === active}
-                      onHover={() => setActive(index)}
-                      onSelect={() => run(item)}
-                    />
-                  );
-                })}
-              </div>
-            );
-          })
-        )}
+        ) : expanded ? (
+          <div id={listboxId} role="listbox" aria-label="Search results">
+            {sections.map((s) => {
+              const rows = items.filter(
+                (item) => ("best" in item && item.best ? "best" : item.type) === s.type,
+              );
+              if (rows.length === 0) return null;
+              const options = rows.map((item) => {
+                const index = items.indexOf(item);
+                return (
+                  <Row
+                    key={item.key}
+                    id={optionId(base, index)}
+                    item={item}
+                    active={index === active}
+                    onHover={() => setActive(index)}
+                    onSelect={() => run(item)}
+                  />
+                );
+              });
+              return s.type === "best" ? (
+                <BestMatches key={s.type}>{options}</BestMatches>
+              ) : (
+                <PaletteGroup key={s.type} title={s.title} testId={s.testId}>
+                  {options}
+                </PaletteGroup>
+              );
+            })}
+          </div>
+        ) : null}
       </div>
 
+      {expanded && data?.meaning && !loading && !failed && q.trim() ? <MeaningNote /> : null}
       {q.trim() && !profile ? (
         <button
           type="button"
           data-testid="search-see-all"
           onClick={seeAll}
-          className="flex shrink-0 items-center gap-2 border-t px-4 py-3 text-left font-medium text-primary text-sm outline-none hover:bg-accent/60 focus-visible:bg-accent/60 md:py-2.5"
+          className="flex shrink-0 items-center gap-2 border-t max-lg:min-h-11 px-4 py-3 text-left font-medium text-primary text-sm outline-none hover:bg-accent/60 focus-visible:bg-accent/60 md:py-2.5"
         >
           <Search className="size-4" aria-hidden />
           <span className="min-w-0 flex-1 truncate">See all results for “{q.trim()}”</span>
@@ -471,7 +499,7 @@ function ProfileCard({
       <button
         type="button"
         onClick={onBack}
-        className="mb-3 inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-muted-foreground text-sm outline-none hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40"
+        className="mb-3 inline-flex items-center max-lg:min-h-11 gap-1.5 rounded-md px-2 py-1 text-muted-foreground text-sm outline-none hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40"
       >
         <ArrowLeft className="size-4" /> Back to results
       </button>
@@ -491,7 +519,7 @@ function ProfileCard({
       </div>
       {self ? null : (
         <Button
-          className="mt-3 w-full sm:w-auto"
+          className="mt-3 w-full max-lg:min-h-11 sm:w-auto"
           data-testid="search-profile-message"
           disabled={busy}
           onClick={() => void message()}
@@ -512,7 +540,8 @@ function EmptyHint() {
       </span>
       <p className="font-medium text-sm">Search your workspace</p>
       <p className="max-w-xs text-muted-foreground text-xs">
-        Messages, people and channels you can open. Accents are optional, in Spanish or English.
+        Messages, files, memory, people and channels you can open. Accents are optional, in Spanish or
+        English.
       </p>
     </div>
   );
@@ -542,6 +571,11 @@ function Row({
     onClick: onSelect,
     className: cn(
       "flex w-full cursor-pointer items-start gap-3 rounded-lg px-2.5 py-2 text-left outline-none",
+      item.type === "message"
+        ? "max-md:min-h-[72px]"
+        : item.type === "recent"
+          ? "max-lg:min-h-11"
+          : "max-md:min-h-14",
       active ? "bg-accent text-accent-foreground" : "hover:bg-accent/60",
     ),
   };
@@ -553,6 +587,12 @@ function Row({
           <span className="truncate text-sm">{item.query}</span>
         </div>
       );
+    case "card":
+      return <CardHitRow hit={item.hit} size="palette" option={common} best={item.best} />;
+    case "file":
+      return <FileHitRow hit={item.hit} size="palette" option={common} best={item.best} />;
+    case "memory":
+      return <MemoryHitRow hit={item.hit} size="palette" option={common} best={item.best} />;
     case "message": {
       const { hit } = item;
       const c = hit.conversation;
@@ -574,7 +614,10 @@ function Row({
           </span>
           <span className="min-w-0 flex-1">
             <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground text-xs">
-              <span className="truncate font-medium text-foreground/80">{c.label}</span>
+              <span className="truncate font-medium text-foreground/80">
+                {item.best ? "Message · " : null}
+                {c.label}
+              </span>
               {c.archived ? (
                 <span className="shrink-0 rounded bg-muted px-1 text-[10px]">archived</span>
               ) : null}

@@ -3,14 +3,14 @@ import { expectNoSeriousA11y } from "../support/a11y";
 import { type Actor, apiAs, BASE_URL, ensureMember, openAs, SAM, userIdOf } from "../support/actors";
 import { openPersonalAgentChat } from "../support/bot-tools";
 import { cellToken } from "../support/cell-token";
-import { FakeCellPlugin } from "../support/fake-cell-plugin";
+import { FakeCellPlugin, fakeWebUrl } from "../support/fake-cell-plugin";
 import { memoryScopes, seedMemory } from "../support/memory";
 import { asSuperuser } from "../support/superuser";
 import { ADMIN, API_URL, shot } from "./env";
 
 /**
  * 07.2-17 (MEM-05, MEM-06, D-08, UI-SPEC R4/R6): the chat card is a trustworthy mirror of a memory approval. Sam asks
- * his personal bot to read a web page and keep a summary; the simulated cell runs `web_fetch` (the turn becomes
+ * his personal bot to read a web page and keep a summary; the simulated cell runs `ocw_web_read` (the turn becomes
  * tainted), its `ocw_memory_write` is refused `tainted`, and its `ocw_memory_propose` into Sam's private memory
  * becomes a platform-owned card in the DM: "Created by the workspace", the server's masked preview, the taint line, a
  * Pending pill and Approve / Deny for Sam. Sam approves with a note; the file changes, the decision line quotes the note
@@ -193,12 +193,12 @@ test("Sam approves his bot's private-memory proposal in the DM card with a note;
     // ---- the tainted turn: web read → direct write refused → proposal into Sam's private memory
     const reply = await ask(
       sam.page,
-      'Read it and keep a summary [[call web_fetch {"url":"https://example.org/pumps"}]] ' +
+      `Read it and keep a summary [[call ocw_web_read {"targets":["${fakeWebUrl("doc.md")}"]}]] ` +
         '[[call ocw_memory_write {"scope":"personal","path":"MEMORY.md","mode":"append","content":"- Pumps: 3 plants"}]] ' +
         '[[call ocw_memory_propose {"scope":"personal","path":"MEMORY.md","op":"append","content":"\\n- Pumps: 3 plants"}]]',
       "Tool ocw_memory_propose:",
     );
-    await expect(reply).toContainText("Tool web_fetch: allowed");
+    await expect(reply).toContainText("Tool ocw_web_read: [S1]");
     await expect(reply).toContainText("Tool ocw_memory_write: refused (tainted)");
     await expect(reply).toContainText("Tool ocw_memory_propose: proposed");
 

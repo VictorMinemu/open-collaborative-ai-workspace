@@ -1,0 +1,8 @@
+{
+  "number": 15,
+  "title": "Release notes",
+  "body": "The release checklist describes the build and review steps for every maintainer. The project now publishes its notes alongside the package. See the handbook for details.",
+  "state": "open",
+  "html_url": "{{ORIGIN}}/web/pages/doc.md",
+  "updated_at": "2024-05-06T12:00:00Z"
+}

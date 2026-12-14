@@ -5,6 +5,7 @@ import type {
   AgentCardHrLink,
   AgentCardInput,
   AgentCardKind,
+  AgentCardResearch,
   AgentCardTaskLink,
   ApprovalRequestStatus,
   ApprovalSummary,
@@ -172,6 +173,8 @@ export interface ThreadContext {
 }
 
 export interface PostAgentMessageInput {
+  /** Inert, server-composed report text cannot ping people or teams. */
+  researchReport?: boolean;
   agentId: string;
   conversationId: string;
   threadRootId: string | null;
@@ -273,9 +276,10 @@ export interface SignInCards {
  * Phase 07.17.1.1.2 (07.17.1.1.2-10; D-05, PD-11, PD-12): registered by agent-channel, so chat shows a `task` card's
  * task and offers Stop without importing agent-channel. No registration = no task link and never `stop` (fail closed).
  */
+export type TaskProjection = AgentCardTaskLink & { research?: AgentCardResearch };
 export interface TaskCards {
   /** The task each `task` card among `messageIds` mirrors, composed from its row (no viewer field: every reader sees it). */
-  linkOf(tx: Tx, messageIds: readonly string[]): Promise<Map<string, AgentCardTaskLink>>;
+  linkOf(tx: Tx, messageIds: readonly string[]): Promise<Map<string, TaskProjection>>;
   /** The cards among `messageIds` whose task is active and that `viewerId` may stop now (`mayStopTask`). */
   canStop(tx: Tx, messageIds: readonly string[], viewerId: string): Promise<Set<string>>;
 }
