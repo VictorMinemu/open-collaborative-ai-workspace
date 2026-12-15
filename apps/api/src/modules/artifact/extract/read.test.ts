@@ -27,6 +27,7 @@ function row(over: Partial<AttachmentRow>): AttachmentRow {
     messageId: "00000000-0000-7000-8000-00000000000d",
     workPromptId: null,
     workPromptPosition: null,
+    workResult: false,
     uploaderId: "00000000-0000-7000-8000-00000000000c",
     filename: "file.bin",
     declaredType: "application/octet-stream",

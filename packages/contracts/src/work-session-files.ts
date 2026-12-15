@@ -353,3 +353,25 @@ export const RuntimeFilePutAnswer = z.object({
   sizeBytes: z.number().int().nonnegative(),
 });
 export type RuntimeFilePutAnswer = z.infer<typeof RuntimeFilePutAnswer>;
+
+/** Only direct, explicitly named children of this turn's outbox can become session attachments. */
+export const WORK_RESULT_DIR = "OCW-Results";
+export function workResultPaths(text: string, promptId: string): string[] {
+  const prefix = `${WORK_RESULT_DIR}/${promptId}/`;
+  const paths = new Set<string>();
+  for (const match of text.matchAll(/`(OCW-Results\/[^\n\r`]{1,320})`/gu)) {
+    const path = match[1]!;
+    const leaf = path.slice(prefix.length);
+    if (
+      !path.startsWith(prefix) ||
+      leaf.includes("/") ||
+      leaf.startsWith(".") ||
+      !WorkSessionFilePath.safeParse(path).success ||
+      workSessionFilePathRefusal(path) !== null
+    )
+      continue;
+    paths.add(path);
+    if (paths.size === BOT_FILE_LIMITS.filesPerTurnEachWay) break;
+  }
+  return [...paths];
+}

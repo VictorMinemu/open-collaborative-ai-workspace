@@ -29,6 +29,9 @@ import {
   type TransferRow,
   transferTimes,
 } from "./bot-files";
+import { serverFileMaxBytes } from "./policy";
+import { storeResult } from "./results";
+import type { WorkSessionService } from "./service";
 import { createTransferSlots, guardTransferStream } from "./transfer-slots";
 
 const TransferParams = z.object({ transferId: Id });
@@ -95,7 +98,7 @@ function deviceJwtOnly(core: Core, perms: ReturnType<typeof createPermissionServ
 export function registerFileTransferRoutes(
   app: App,
   core: Core,
-  deps: { storage: ObjectStorage | null; idleMs?: number },
+  deps: { storage: ObjectStorage | null; idleMs?: number; service: WorkSessionService },
 ): void {
   const perms = createPermissionService(core);
   const deviceOnly = deviceJwtOnly(core, perms);
@@ -425,7 +428,17 @@ export function registerFileTransferRoutes(
                 );
                 return false;
               }
-              // ADR-0045: a download is always a bot's (`bot_work_session_files_owner_ck`); a prompt's row never lands.
+              if (row.workPromptId) {
+                return storeResult(
+                  tx,
+                  deps.service,
+                  { perms, audit: core.audit },
+                  row,
+                  path,
+                  stored,
+                  serverFileMaxBytes(core.env),
+                );
+              }
               const { agentId, eventId } = row;
               if (agentId === null || eventId === null) return false;
               // Only from `streaming`: a row the deadline sweep already failed is never revived.

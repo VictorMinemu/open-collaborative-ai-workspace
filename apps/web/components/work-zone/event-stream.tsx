@@ -9,6 +9,7 @@ import {
 import { Check, CircleAlert, Copy, Hand, ShieldCheck, ShieldX, Sparkles } from "lucide-react";
 import { Fragment, memo, type ReactNode, useCallback, useMemo, useState } from "react";
 import { MessageAttachments } from "@/components/chat/attachments/attachment-grid";
+import { FileCard } from "@/components/chat/attachments/file-card";
 import { Lightbox } from "@/components/chat/attachments/lightbox";
 import { UserAvatar } from "@/components/ui/avatar";
 import { Spinner } from "@/components/ui/spinner";
@@ -515,6 +516,13 @@ const TurnBlock = memo(function TurnBlock({
         />
       ))}
       {turn.finalMessage ? <StreamItem item={turn.finalMessage} session={session} /> : null}
+      {turn.prompt?.kind === "prompt" && turn.prompt.prompt?.results?.length ? (
+        <section aria-label="Files to download" aria-live="polite" className="grid gap-2">
+          {turn.prompt.prompt.results.map((file) => (
+            <FileCard key={file.id} attachment={file} />
+          ))}
+        </section>
+      ) : null}
       {changesCard}
       {turn.finalMessage ? <MessageFooter item={turn.finalMessage} /> : null}
     </section>

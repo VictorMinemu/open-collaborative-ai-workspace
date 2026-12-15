@@ -558,6 +558,8 @@ export const attachments = appSchema.table(
     }),
     /** 06.1-02: the image's place in its prompt's request order (0-based); what the device receives and lists show. */
     workPromptPosition: smallint("work_prompt_position"),
+    /** A session output belongs to the turn but must never enter its input list on dispatch or replay. */
+    workResult: boolean("work_result").notNull().default(false),
     uploaderId: uuid("uploader_id").notNull(),
     filename: text("filename").notNull(),
     /** What the browser declared (and the presigned PUT signed). */
@@ -2493,7 +2495,7 @@ export const botWorkSessionFiles = appSchema.table(
     index("bot_work_session_files_prompt_idx").on(t.organizationId, t.workPromptId),
     check(
       "bot_work_session_files_owner_ck",
-      sql`(${t.workPromptId} is null and ${t.agentId} is not null and ${t.eventId} is not null) or (${t.workPromptId} is not null and ${t.agentId} is null and ${t.eventId} is null and ${t.direction} = 'to_device')`,
+      sql`(${t.workPromptId} is null and ${t.agentId} is not null and ${t.eventId} is not null) or (${t.workPromptId} is not null and ${t.agentId} is null and ${t.eventId} is null)`,
     ),
     check("bot_work_session_files_direction_ck", sql`${t.direction} in ('to_device','from_device')`),
     check(
