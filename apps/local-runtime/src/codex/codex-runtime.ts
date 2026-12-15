@@ -1905,7 +1905,8 @@ export class CodexRuntime implements AgentRuntime {
         const p = r.params as CommandExecutionRequestApprovalParams;
         const item = s.mapper.items.get(p.itemId);
         const command = p.command ?? (item?.type === "commandExecution" ? item.command : "");
-        if (command && commandTouchesSecrets(command))
+        const cwd = p.cwd ?? (item?.type === "commandExecution" ? item.cwd : undefined) ?? s.cwd;
+        if (command && (await commandTouchesSecrets(command, cwd === s.cwd ? s.cwd : null)))
           return { decision: "decline" satisfies CommandExecutionApprovalDecision };
         const summary = [
           p.reason,
@@ -1955,7 +1956,7 @@ export class CodexRuntime implements AgentRuntime {
       case "execCommandApproval": {
         const p = r.params as ExecCommandApprovalParams;
         const command = p.command.join(" ");
-        if (commandTouchesSecrets(command))
+        if (await commandTouchesSecrets(command, p.cwd === s.cwd ? s.cwd : null))
           return { decision: { denied: { rejection: "secret access blocked" } } satisfies ReviewDecision };
         const { outcome } = await this.ask(s, "Bash", [p.reason, `$ ${command}`].filter(Boolean).join("\n"), [
           p.cwd,
