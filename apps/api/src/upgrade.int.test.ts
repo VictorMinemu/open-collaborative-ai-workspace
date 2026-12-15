@@ -167,6 +167,7 @@ const HEAD_ONLY = [
   "20261208151805_hr_onboarding",
   "20261208173310_hr_profile_confirms_uq",
   "20261208232113_model_proxy",
+  "20261215151143_work_results",
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -1042,10 +1043,10 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
       for (const q of ["hr.tick", "hr.month_build", "hr.notify"]) expect(queues).toContain(q);
     });
 
-    it("applies the HR time migration last, opens seven empty time tables, and a 07.19-shaped HR write keeps its values and gets the time defaults (Phase 07.20, D-20 … D-35)", async () => {
-      // 07.20's code-review migrations and 07.21's hr_onboarding (with its code-review index) follow it (the 07.21 case
-      // below).
-      expect(HEAD_ONLY.at(-9)).toBe("20261208001641_hr_time");
+    it("applies the HR time migration, opens seven empty time tables, and a 07.19-shaped HR write keeps its values and gets the time defaults (Phase 07.20, D-20 … D-35)", async () => {
+      expect(HEAD_ONLY.indexOf("20261208133033_hr_person_clock_start")).toBe(
+        HEAD_ONLY.indexOf("20261208001641_hr_time") + 1,
+      );
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1142,9 +1143,25 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
       for (const q of ["hr.time_tick", "hr.time_notify", "hr.time_changed"]) expect(queues).toContain(q);
     });
 
-    it("applies the model proxy migration last: every device stays on the 07.18 path, no usage row changes, and a server_chatgpt account and a work_zone usage row are accepted (Phase 07.18.1, D-02, D-03, D-10)", async () => {
-      expect(localMigrations().at(-1)?.name).toBe("20261208232113_model_proxy");
-      expect(HEAD_ONLY.at(-1)).toBe("20261208232113_model_proxy");
+    it("applies Work Zone results after the model proxy and keeps existing attachments out of results", async () => {
+      const names = localMigrations().map((m) => m.name);
+      const proxy = names.indexOf("20261208232113_model_proxy");
+      expect(names[proxy + 1]).toBe("20261215151143_work_results");
+      const c = new pg.Client({ connectionString: urls.migrator });
+      await c.connect();
+      try {
+        const files = await c.query("select work_result from app.attachments");
+        expect(files.rows.length).toBe(COPIES.get("app.attachments")?.rows.length);
+        for (const file of files.rows) expect(file.work_result).toBe(false);
+      } finally {
+        await c.end();
+      }
+    });
+
+    it("applies the model proxy migration: every device stays on the 07.18 path, no usage row changes, and a server_chatgpt account and a work_zone usage row are accepted (Phase 07.18.1, D-02, D-03, D-10)", async () => {
+      expect(HEAD_ONLY.indexOf("20261208232113_model_proxy")).toBe(
+        HEAD_ONLY.indexOf("20261208173310_hr_profile_confirms_uq") + 1,
+      );
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1188,7 +1205,8 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
     it("applies the HR onboarding migration, opens four empty tables, and a 07.20-shaped HR write keeps its values and gets the onboarding defaults (Phase 07.21, D-20 … D-25, D-41, D-45)", async () => {
       // 07.21's code review (IN-02) added the profile confirmation index right after it.
       expect(localMigrations().map((m) => m.name)).toContain("20261208173310_hr_profile_confirms_uq");
-      expect(HEAD_ONLY.slice(-3, -1)).toEqual([
+      const onboarding = HEAD_ONLY.indexOf("20261208151805_hr_onboarding");
+      expect(HEAD_ONLY.slice(onboarding, onboarding + 2)).toEqual([
         "20261208151805_hr_onboarding",
         "20261208173310_hr_profile_confirms_uq",
       ]);

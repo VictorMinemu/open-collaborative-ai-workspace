@@ -212,25 +212,35 @@ describe("tracer: a linked image reaches the device as base64 while the database
     await finish(main, cmd);
   });
 
-  it("a prompt without images is delivered exactly as before", async () => {
+  it("a text-only prompt offers result delivery without any image payload", async () => {
     const prompt = await ok(submit(main, "just text"));
     const cmd = (await main.device.command("prompt", main.sessionId)) as Cmd;
-    // 07.13.1.1 (PD-10): the sent copy adds the turn's session tools grant (a typed title: no rename); never stored.
-    // 07.13.1.1.2 (D-06): its author (the admin, who owns the session) may configure it, so settle is offered.
-    expect(cmd.payload).toEqual({
-      promptId: prompt.id,
-      text: "just text",
-      permissionMode: "default",
-      sessionTools: { rename: false, namingRules: null, settle: true },
-    });
-    const row = await commandRow(main, cmd.id);
-    expect(row.payload).toEqual({ promptId: prompt.id, text: "just text", permissionMode: "default" });
-    const audit = await main.su.query(
-      "select metadata from app.audit_events where action = 'work_prompt.dispatched' and resource_id = $1",
-      [prompt.id],
-    );
-    expect(audit.rows[0].metadata.imageCount).toBeUndefined();
-    await finish(main, cmd);
+    try {
+      // 07.13.1.1 (PD-10): the sent copy adds the turn's session tools grant (a typed title: no rename); never stored.
+      // 07.13.1.1.2 (D-06): its author (the admin, who owns the session) may configure it, so settle is offered.
+      expect(cmd.payload).toEqual({
+        promptId: prompt.id,
+        text: "just text",
+        permissionMode: "default",
+        deliverResults: true,
+        sessionTools: { rename: false, namingRules: null, settle: true },
+      });
+      const row = await commandRow(main, cmd.id);
+      expect(row.payload).toEqual({
+        promptId: prompt.id,
+        text: "just text",
+        permissionMode: "default",
+        deliverResults: true,
+      });
+      const audit = await main.su.query(
+        "select metadata from app.audit_events where action = 'work_prompt.dispatched' and resource_id = $1",
+        [prompt.id],
+      );
+      expect(audit.rows[0].metadata.imageCount).toBeUndefined();
+    } finally {
+      // Leave the shared session idle even if a payload assertion fails.
+      await finish(main, cmd);
+    }
   });
 });
 
