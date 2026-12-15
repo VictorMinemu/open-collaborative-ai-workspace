@@ -240,6 +240,7 @@ fs.renameSync(`${file}.tmp`, file);
   fi
 
   say "Installed ocw-runtime $OCW_VERSION ($OCW_SHA12)."
+  if [ "$os" = Linux ]; then check_linux_tools; fi
   case ":${PATH:-}:" in
     *":$bin_dir:"*) ;;
     *) say "$bin_dir is not on your PATH. Add it (for example in ~/.profile): export PATH=\"$bin_dir:\$PATH\"" ;;
@@ -248,6 +249,27 @@ fs.renameSync(`${file}.tmp`, file);
   if [ "$had_install" = true ]; then
     say "If the service runs, restart it when no session runs: ocw-runtime service restart"
   fi
+}
+
+# The workspace installer prepares packages as an administrator. Check the account that will actually
+# launch commands here. A missing Claude prerequisite must not disable Codex or unrelated runtimes.
+check_linux_tools() {
+  [ "$(id -u)" != 0 ] || return 0
+  missing=
+  command -v bwrap >/dev/null 2>&1 || missing="bubblewrap"
+  command -v socat >/dev/null 2>&1 || missing="$missing socat"
+  command -v rg >/dev/null 2>&1 || missing="$missing ripgrep"
+  command -v libreoffice >/dev/null 2>&1 || missing="$missing libreoffice-writer"
+  command -v unzip >/dev/null 2>&1 || missing="$missing unzip"
+  if [ -n "$missing" ]; then warn "missing Linux Work Zone tools: ${missing# }"; fi
+  if command -v bwrap >/dev/null 2>&1 && ! bwrap --unshare-user --unshare-net --ro-bind /usr /usr --symlink usr/bin /bin \
+      --symlink usr/lib /lib --symlink usr/lib64 /lib64 -- /usr/bin/true 2>/dev/null; then
+    warn "Claude Code cannot create a user namespace as this account. Check AppArmor or container policy."
+  elif [ -z "$missing" ]; then
+    say "Claude Code sandbox ready for this account."
+    return 0
+  fi
+  warn "On Debian or Ubuntu, ask an administrator to run the OCW server installer with --prepare-runtime-only --runtime-user <account> on this machine, then re-run this check."
 }
 
 main "$@"
