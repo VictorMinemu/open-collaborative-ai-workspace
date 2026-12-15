@@ -22,3 +22,10 @@ secret checks and ordinary approval decisions. Refuse other device paths, missin
 
 Six failing regression cases on v0.6.1 passed with the fix. A smoke test generated a Word file with a
 space in its name, checked the extraction command against the policy and confirmed the document text.
+
+## Follow-up in 0.6.3
+
+A second report showed a legacy Word attachment still described as blocked. The exact tool command and
+the device version were unavailable. ADR-0064 removes the dependency on recognizing shell syntax for new
+files. The daemon regression covers the original offer, a filename with spaces and accents, the actual
+path shown to the model, the copy decision and a byte-for-byte copy.
