@@ -114,6 +114,7 @@ import {
   openPromptFileTransfers,
   type PromptFilesDispatchRefusal,
 } from "./prompt-files";
+import { canDeliverResults, enqueueResults } from "./results";
 import { authorMaySettle } from "./settle";
 import { ACTIVE_STATES, IN_FLIGHT, UUID_RE } from "./states";
 import { decideTitleRequest, heuristicTitle, loadTitleContext } from "./title";
@@ -594,9 +595,10 @@ export class WorkSessionService implements DeviceSessionHandler {
       toPrompt(
         r,
         dir.get(r.authorUserId)?.displayName ?? null,
-        images.get(r.id) ?? [],
+        images.get(r.id)?.inputs ?? [],
         proposedByOf(r, bots),
         agentRefOf(r.authorAgentId, bots),
+        images.get(r.id)?.results,
       ),
     );
   }
@@ -825,9 +827,10 @@ export class WorkSessionService implements DeviceSessionHandler {
       toPrompt(
         row,
         dir.get(row.authorUserId)?.displayName ?? null,
-        images.get(row.id) ?? [],
+        images.get(row.id)?.inputs ?? [],
         proposedByOf(row, bots),
         agentRefOf(row.authorAgentId, bots),
+        images.get(row.id)?.results,
       ),
     );
   }
@@ -1096,6 +1099,9 @@ export class WorkSessionService implements DeviceSessionHandler {
         payload: {
           promptId: next.id,
           text: next.body,
+          ...(this.deps.storage && (await canDeliverResults(tx, this.deps.perms, s, next))
+            ? { deliverResults: true }
+            : {}),
           permissionMode: mode,
           ...(images.length > 0 ? { imageAttachmentIds: images.map((a) => a.id) } : {}),
           // ADR-0045: transfer ids, repo-relative paths, sizes and digests; the device fetches the bytes itself.
@@ -2584,6 +2590,9 @@ export class WorkSessionService implements DeviceSessionHandler {
         at: new Date().toISOString(),
         event,
       });
+      if (this.deps.storage && event.type === "assistant.message" && event.text.includes("OCW-Results/")) {
+        await enqueueResults(tx, this.deps, s, event.text, this.promptFileCeiling());
+      }
       await this.apply(tx, device, s, event);
     });
   }
@@ -3018,6 +3027,7 @@ export function toPrompt(
   proposedBy: WorkPrompt["proposedBy"] = null,
   /** 07.16 (D-06): the bot that wrote this prompt (`agentRefOf`); the author stays its sponsor. */
   authorAgent: WorkSessionAgentRef | null = null,
+  results?: Attachment[],
 ): WorkPrompt {
   return {
     id: r.id,
@@ -3032,6 +3042,7 @@ export function toPrompt(
     dispatchedAt: iso(r.dispatchedAt),
     completedAt: iso(r.completedAt),
     attachments,
+    ...(results?.length ? { results } : {}),
     proposedBy,
     authorAgent,
     // D-08: sent from a bot turn after outside content (or the first prompt of a proposal made after it).

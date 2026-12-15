@@ -856,6 +856,7 @@ export const PromptPayload = z.object({
    * ADR-0045: files copied into the working tree before the turn, in the author's order. Sent only to a device that
    * announced `hello.promptFiles`, and never with `delivery: "steer"` (a running turn owns the tree, principle 4).
    */
+  deliverResults: z.literal(true).optional(),
   files: z.array(PromptFile).max(WORK_PROMPT_MAX_ATTACHMENTS).optional(),
   /**
    * `steer` adds the input to the running turn (Codex `turn/steer`, Claude Code a `priority: "next"` message; 07.13.1.1.4

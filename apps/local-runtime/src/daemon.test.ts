@@ -5482,6 +5482,31 @@ describe("ADR-0045 prompt files: copied into the tree before the turn, listed in
     expect(await server.frame("hello")).toMatchObject({ promptFiles: 1 });
   });
 
+  it("offers a turn-specific result directory and streams a Word file back unchanged", async () => {
+    await fileDaemon();
+    await activeSession("result");
+    const promptId = randomUUID();
+    const id = randomUUID();
+    server.send({
+      kind: "prompt",
+      id,
+      sessionId: "result",
+      payload: { promptId, text: "Send the report", deliverResults: true },
+    });
+    expect(await fileAck(id)).toMatchObject({ ok: true });
+    const dir = `OCW-Results/${promptId}`;
+    expect(runtime.prompts.at(-1)?.text).toContain(dir);
+    expect(readFileSync(join(project, ".git", "info", "exclude"), "utf8")).toContain("/OCW-Results/");
+    mkdirSync(join(project, dir), { recursive: true });
+    const path = `${dir}/Informe (revisión).docx`;
+    const bytes = randomBytes(70_000);
+    writeFileSync(join(project, path), bytes);
+    const read = fileCmd("session.file.read", "result", { path, maxBytes: 1_048_576 });
+    server.send(read);
+    expect(await fileAck(read.id)).toMatchObject({ ok: true });
+    expect(server.fileRequests).toMatchObject([{ method: "PUT", sha256: sha256Hex(bytes) }]);
+  });
+
   it("each file is fetched with the device JWT and lands before the runtime gets the prompt with the note", async () => {
     await fileDaemon();
     await activeSession("pf-1");

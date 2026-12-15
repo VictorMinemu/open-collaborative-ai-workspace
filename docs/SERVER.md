@@ -521,3 +521,14 @@ it too to start from scratch.
 - Cloning repositories from the CLI (clone them yourself, then `add-project`).
 - Sharing or granting access from the CLI (use Settings › Devices).
 - A container image of the runtime.
+
+## Download session results
+
+From v0.6.5, ask for the deliverables in the conversation. Claude Code and Codex receive instructions to
+copy requested files into `OCW-Results/<prompt-id>/` in the project and quote the exact relative paths in
+backticks. Each successfully stored file appears below the answer with a download button. The files are
+available to everyone who can read the session. Only send material intended for that audience.
+
+If you see a path without a card, check that both the workspace and the runtime have been updated,
+storage is enabled, and the requesting member can upload files. Ask for a new copy in the current turn.
+The limit is five files per turn and the organization's per-file limit or the server ceiling, whichever is lower.

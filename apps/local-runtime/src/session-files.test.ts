@@ -188,6 +188,11 @@ describe("resolveSessionPath (PD-10)", () => {
 });
 
 describe("openSessionFileForRead (PD-10)", () => {
+  it("never follows a result directory link, even to a readable project folder", async () => {
+    mkdirSync(join(root, "OCW-Results"));
+    symlinkSync(join(root, "docs"), join(root, "OCW-Results", "turn"), "junction");
+    expect(await codeOf(openSessionFileForRead(root, "OCW-Results/turn/a.md", 10))).toBe("path_not_allowed");
+  });
   it("opens a regular file and reports its size; over maxBytes is too_large with the size", async () => {
     const r = await openSessionFileForRead(root, "docs/a.md", 10);
     expect(r.size).toBe(3);

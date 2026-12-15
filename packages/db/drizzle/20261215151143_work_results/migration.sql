@@ -1,0 +1,2 @@
+ALTER TABLE "app"."attachments" ADD COLUMN "work_result" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+ALTER TABLE "app"."bot_work_session_files" DROP CONSTRAINT "bot_work_session_files_owner_ck", ADD CONSTRAINT "bot_work_session_files_owner_ck" CHECK (("work_prompt_id" is null and "agent_id" is not null and "event_id" is not null) or ("work_prompt_id" is not null and "agent_id" is null and "event_id" is null));
