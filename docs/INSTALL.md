@@ -53,6 +53,9 @@ Re-running it resumes a failed install. It never overwrites `.env` or rotates a 
 | `--dir` | Install directory (default `/opt/ocw`) |
 | `--ref` | Branch or tag to install (default `main`) |
 | `--prepare-only` | Install the prerequisites only |
+| `--prepare-runtime-only` | Prepare the Linux Work Zone sandbox and Word tools without changing Docker, the checkout or the workspace |
+| `--runtime-user ocw` | Run the sandbox check as this non-root account. By default the installer uses `ocw` if present, otherwise `nobody` |
+| `--no-runtime-tools` | Skip Work Zone host packages on a server that only hosts the workspace |
 | `--dry-run` | Print the steps without changing anything |
 
 The README walks a team through the first hour after the install: [the tutorial](../README.md#install-it-on-a-server).
@@ -300,6 +303,10 @@ Local Runtime and its installer (`/api/v1/runtime/install.sh`, shown in Settings
 On the server, `ocw-runtime setup` pairs it with a code you approve in the web, registers repositories and installs a
 systemd or launchd service; `ocw-runtime doctor` checks it. You then share the server with members and teams in
 Settings › Devices. Requirements, sign-ins, the service, proxies and troubleshooting: [SERVER.md](SERVER.md).
+
+On Ubuntu and Debian the server installer also prepares the Work Zone tools by default. If the runtime
+runs on another machine, prepare that machine separately. On an existing host, use the
+[one-time preparation command](SERVER.md#prepare-a-linux-host). A runtime self-update cannot install OS packages.
 
 A server's runtime updates itself from your workspace: one click on **Update** in Settings › Devices › the server's
 card › Runtime updates, or by itself at the organization's *Automatic* level. It waits until no turn runs and restarts

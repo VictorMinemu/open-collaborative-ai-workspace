@@ -4,7 +4,15 @@
 // prints the whole plan (clone, `ocw setup`, `ocw enable proxy`, `docker compose up`) without running any of it.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
@@ -17,6 +25,21 @@ const tmp = mkdtempSync(path.join(tmpdir(), "ocw-install-"));
 after(() => rmSync(tmp, { recursive: true, force: true }));
 
 describe("install.sh arguments", () => {
+  it("can plan just the Linux Work Zone tools without touching Docker or the workspace", () => {
+    const r = run(["--prepare-runtime-only", "--runtime-user", "ocw", "--dry-run"]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /bubblewrap socat ripgrep libreoffice-writer/);
+    assert.match(r.stdout, /as ocw/);
+    assert.doesNotMatch(r.stdout, /docker compose|git clone|ocw\.mjs/);
+  });
+
+  it("refuses ambiguous preparation options and invalid service users before installing", () => {
+    for (const arg of ["root", "-u", "one two", "0", "../ocw"]) {
+      assert.match(run(["--prepare-runtime-only", "--runtime-user", arg, "--dry-run"]).stderr, /non-root/);
+    }
+    assert.equal(run(["--prepare-runtime-only", "--no-runtime-tools", "--dry-run"]).status, 1);
+  });
+
   it("--help prints the usage and exits 0", () => {
     const r = run(["--help"]);
     assert.equal(r.status, 0);
@@ -48,6 +71,71 @@ describe("install.sh arguments", () => {
     assert.match(run(["--domain", "ocw.example.com", "--tls", "acme"]).stderr, /--tls only takes 'internal'/);
     assert.match(run(["--local", "--dir", "relative/path"]).stderr, /--dir must be an absolute path/);
     assert.match(run(["--bogus"]).stderr, /unknown option: --bogus/);
+  });
+});
+
+// Exercise the administrator path in a scratch filesystem. No package manager or policy loader runs.
+function runtimeHost() {
+  const dir = mkdtempSync(path.join(tmp, "runtime-"));
+  const bin = path.join(dir, "bin");
+  const profile = path.join(dir, "etc/apparmor.d/bwrap-userns-restrict");
+  const source = path.join(dir, "usr/share/apparmor/extra-profiles/bwrap-userns-restrict");
+  for (const folder of [bin, path.dirname(profile), path.dirname(source)])
+    mkdirSync(folder, { recursive: true });
+  writeFileSync(source, "Ubuntu profile");
+  writeFileSync(path.join(dir, "restriction"), "1\n");
+  const script = readFileSync(INSTALL, "utf8")
+    .replaceAll("/etc/apparmor.d", `${dir}/etc/apparmor.d`)
+    .replaceAll("/usr/share/apparmor", `${dir}/usr/share/apparmor`)
+    .replaceAll("/usr/bin/", `${bin}/`)
+    .replaceAll("/etc/os-release", `${dir}/os-release`)
+    .replace("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", `${dir}/restriction`)
+    .replace("/var/log/ocw-install.log", `${dir}/log`);
+  writeFileSync(path.join(dir, "os-release"), "ID=ubuntu\n");
+  writeFileSync(path.join(dir, "install.sh"), script);
+  const stub = (name, body) => writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  stub("uname", "echo Linux");
+  stub("id", 'if [ "$2" = ocw ]; then echo 1001; else echo 0; fi');
+  stub("dpkg-query", "test -f packages && echo installed");
+  stub("apt-get", 'echo "$*" >> apt; touch packages');
+  stub("apparmor_parser", 'test "$1" = -a && test -f "$2" && touch loaded');
+  stub("runuser", 'echo "$*" >> probes; test "$2" = ocw && test -f loaded');
+  for (const tool of ["bwrap", "socat", "rg", "libreoffice", "unzip"]) stub(tool, "exit 1");
+  return {
+    dir,
+    profile,
+    prepare: () =>
+      spawnSync("bash", ["install.sh", "--prepare-runtime-only", "--runtime-user", "ocw"], {
+        cwd: dir,
+        env: { PATH: `${bin}:/usr/bin:/bin` },
+        encoding: "utf8",
+      }),
+  };
+}
+
+describe("Linux Work Zone host preparation", () => {
+  it("installs the tools once and retries the non-root probe after loading Ubuntu's profile", () => {
+    const { dir, profile, prepare } = runtimeHost();
+    const result = prepare();
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /sandbox ready as ocw/);
+    const apt = readFileSync(path.join(dir, "apt"), "utf8");
+    assert.match(apt, /bubblewrap socat ripgrep libreoffice-writer unzip/);
+    assert.equal(readFileSync(profile, "utf8"), "Ubuntu profile");
+    assert.equal(readFileSync(path.join(dir, "probes"), "utf8").match(/--unshare-user/g)?.length, 2);
+    assert.equal(prepare().status, 0);
+    assert.equal(readFileSync(path.join(dir, "apt"), "utf8"), apt);
+  });
+
+  it("leaves a managed profile alone and reports a denied namespace instead of claiming readiness", () => {
+    const { dir, profile, prepare } = runtimeHost();
+    writeFileSync(profile, "managed");
+    const result = prepare();
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /user namespace as ocw/);
+    assert.doesNotMatch(result.stdout, /sandbox ready/);
+    assert.equal(existsSync(path.join(dir, "loaded")), false);
+    assert.equal(readFileSync(profile, "utf8"), "managed");
   });
 });
 

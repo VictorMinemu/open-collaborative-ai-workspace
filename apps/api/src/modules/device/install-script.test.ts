@@ -194,7 +194,7 @@ describe("renderInstallScript (07.12-06, PD-04)", () => {
   // lockfile checks moved to `runtimeExternalFiles` in contracts; a change to the template or its values breaks it.
   it("renders byte-identical install.sh (golden sha256, 07.17.1-03 E27)", () => {
     const golden = renderInstallScript({ serverUrl: "https://ocw.example.com/", manifest: MANIFEST });
-    expect(sha256Hex(golden)).toBe("368c823ce0d63d1eb43f899e9fd6c88e6cf55d6ea927b289eab087f21e3272fd");
+    expect(sha256Hex(golden)).toBe("03ce2465754239086595d9b37b2f67e8fd6f224de2d0b12feb654f12684d8b40");
   });
 });
 
@@ -347,6 +347,30 @@ afterAll(async () => {
 describe("install.sh run with sh in a scratch HOME (07.12-06, D-01, D-10, PD-04, PD-19)", {
   timeout: 60_000,
 }, () => {
+  it("checks Linux Claude tools as the installing account and reports a failed namespace probe", async () => {
+    const c = await newCase();
+    const fake = async (name: string, body: string) => {
+      await writeFile(join(c.bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    };
+    await fake("uname", "echo Linux");
+    await fake("id", "echo 1001");
+    await fake("claude", "exit 1");
+    stub.bundle = bundleFor("0.1.0");
+    const script = renderInstallScript({ serverUrl: stubUrl, manifest: manifestFor(stub.bundle) });
+    const missing = await install(c, script);
+    expect(missing.stderr).toContain("bubblewrap socat ripgrep libreoffice-writer");
+    expect(missing.stderr).toContain("--prepare-runtime-only");
+    for (const tool of ["socat", "rg", "libreoffice", "unzip"]) await fake(tool, "exit 0");
+    await fake("bwrap", "exit 1");
+    const denied = await install(c, script);
+    expect(denied.stderr).toContain("user namespace");
+    expect(denied.stdout).not.toContain("Claude Code sandbox ready");
+    await fake("bwrap", 'test "$1" = --unshare-user');
+    const ready = await install(c, script);
+    expect(ready.code, ready.stderr).toBe(0);
+    expect(ready.stdout).toContain("Claude Code sandbox ready");
+  });
+
   it("installs the verified bundle with the SDK beside it, current, install.json and a 0755 launcher", async () => {
     stub.bundle = bundleFor("0.1.0");
     const manifest = manifestFor(stub.bundle, "0.1.0");
