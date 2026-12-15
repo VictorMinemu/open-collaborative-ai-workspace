@@ -1776,7 +1776,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       const toolInput = (
         input.tool_input && typeof input.tool_input === "object" ? input.tool_input : {}
       ) as Record<string, unknown>;
-      const reason = secretDenyReason(input.tool_name, toolInput, s.cwd);
+      const reason = await secretDenyReason(input.tool_name, toolInput, s.cwd);
       if (!reason) return {};
       return {
         hookSpecificOutput: {
@@ -1797,7 +1797,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         const foreign = this.ourToolDenyReason(s, toolName, mcpServer);
         return foreign ? { behavior: "deny", message: foreign } : { behavior: "allow", updatedInput: input };
       }
-      const denied = secretDenyReason(toolName, input, s.cwd);
+      const denied = await secretDenyReason(toolName, input, s.cwd);
       if (denied) return { behavior: "deny", message: denied };
       if (s.sessionAllowedTools.has(toolName)) return { behavior: "allow", updatedInput: input };
       if (s.stopping) return { behavior: "deny", message: "Session is stopping." };

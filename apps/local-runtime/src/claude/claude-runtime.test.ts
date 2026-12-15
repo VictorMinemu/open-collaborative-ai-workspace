@@ -1928,13 +1928,13 @@ describe("tool policy", () => {
     ["printenv", true],
     ["pnpm test", false],
     ["node scripts/env-check.js", false],
-  ])("commandTouchesSecrets(%s) = %s", (cmd, expected) => {
-    expect(commandTouchesSecrets(cmd)).toBe(expected);
+  ])("commandTouchesSecrets(%s) = %s", async (cmd, expected) => {
+    expect(await commandTouchesSecrets(cmd, cwd)).toBe(expected);
   });
 
-  it("blocks Glob/Grep searches for .env files", () => {
-    expect(secretDenyReason("Glob", { pattern: "**/.env*" }, cwd, home)).not.toBeNull();
-    expect(secretDenyReason("Grep", { pattern: "TODO" }, cwd, home)).toBeNull();
+  it("blocks Glob/Grep searches for .env files", async () => {
+    expect(await secretDenyReason("Glob", { pattern: "**/.env*" }, cwd, home)).not.toBeNull();
+    expect(await secretDenyReason("Grep", { pattern: "TODO" }, cwd, home)).toBeNull();
   });
 });
 
