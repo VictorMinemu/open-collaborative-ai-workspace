@@ -18,7 +18,7 @@ import { ADMIN } from "./env";
  * second controller on the shared device, sees it on the prompt bubble live and opens it; the fake runtime's reply
  * lists the images it received (`Images: N (types)`, 06.1-03), which proves they reached the device. ADR-0045: any
  * other file (a PDF here) is copied into the session's working tree before the turn; the fake runtime lists what the
- * note names and the size it finds in its tree (`Files: .ocw/uploads/notes.pdf (N bytes)`).
+ * note names and the size it finds in its tree (`Files: OCW-Uploads/notes.pdf (N bytes)`).
  */
 
 test.describe.configure({ mode: "serial" });
@@ -344,7 +344,7 @@ test("Work Zone files: drop or pick any file, a key refused in place, queued thu
     );
     // ADR-0045: the PDF was in the working tree before the turn, and the runtime read the note naming it.
     await expect(page.getByTestId("assistant-message").last()).toContainText(
-      `Files: .ocw/uploads/notes.pdf (${PDF.length} bytes)`,
+      `Files: OCW-Uploads/notes.pdf (${PDF.length} bytes)`,
     );
     await expect(
       page

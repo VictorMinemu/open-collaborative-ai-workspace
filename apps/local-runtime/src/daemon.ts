@@ -94,6 +94,7 @@ import {
   TITLE_TIMEOUT_MS,
   transferDeadlineMs,
   WORK_BROWSER_SIGNIN_ROUTES,
+  WORK_PROMPT_LOCAL_DIR,
   WORK_PROMPT_UPLOADS_DIR,
   withPromptFilesNote,
 } from "@ocw/contracts";
@@ -2161,7 +2162,7 @@ export class Daemon {
   private async landPromptFiles(sessionId: string, s: ActiveSession, files: PromptFile[]): Promise<string[]> {
     // Uploads never reach a commit the runtime makes: the repository's own `info/exclude`, never `.gitignore`.
     try {
-      await excludePromptUploads(s.cwd, WORK_PROMPT_UPLOADS_DIR);
+      await excludePromptUploads(s.cwd, WORK_PROMPT_LOCAL_DIR);
     } catch (err) {
       this.log.warn("could not exclude prompt uploads from git", {
         sessionId,
@@ -2185,8 +2186,14 @@ export class Daemon {
 
   /** One prompt file at the first free name from its offered path (`PROMPT_FILE_MAX_NAMES` candidates at most). */
   private async landPromptFile(cwd: string, file: PromptFile): Promise<string> {
+    // Keep the wire path for older devices. Only the offered leaf may enter the project folder (ADR-0064).
+    const prefix = `${WORK_PROMPT_UPLOADS_DIR}/`;
+    const name = file.path.slice(prefix.length);
+    if (!file.path.startsWith(prefix) || !name || name.includes("/"))
+      throw new SessionFileError("invalid_path");
+    const local = `${WORK_PROMPT_LOCAL_DIR}/${name}`;
     for (let n = 0; n < PROMPT_FILE_MAX_NAMES; n++) {
-      const path = n === 0 ? file.path : promptFileCollisionPath(file.path, n);
+      const path = n === 0 ? local : promptFileCollisionPath(local, n);
       const fetched = this.transferBody(file.transferId, file.sizeBytes);
       try {
         await writeSessionFile(cwd, path, {

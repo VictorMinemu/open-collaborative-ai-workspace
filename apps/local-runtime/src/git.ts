@@ -273,10 +273,10 @@ export async function removeSessionWorktree(repo: string, sessionId: string): Pr
 }
 
 /**
- * ADR-0045: keeps a prompt's uploads (`<cwd>/.ocw/uploads/`, `WORK_PROMPT_UPLOADS_DIR`) out of every commit the runtime
+ * ADR-0045: keeps a prompt's uploads (`<cwd>/OCW-Uploads/`, `WORK_PROMPT_LOCAL_DIR`) out of every commit the runtime
  * makes, without touching the tracked `.gitignore`: when `cwd` is inside a git work tree, the repository's own
  * `info/exclude` (resolved by git, `rev-parse --git-path info/exclude`, so a linked worktree's goes to the common git
- * dir) gets the line `/<prefix>.ocw/uploads/` once, anchored at the work tree's top (`<prefix>` = `cwd` below it).
+ * dir) gets the line `/<prefix>OCW-Uploads/` once, anchored at the work tree's top (`<prefix>` = `cwd` below it).
  * Idempotent. A project without git: nothing to do. Returns whether the line is (now) present.
  */
 export async function excludePromptUploads(cwd: string, uploadsDir: string): Promise<boolean> {
