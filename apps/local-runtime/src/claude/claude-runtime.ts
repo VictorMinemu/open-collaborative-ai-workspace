@@ -1202,13 +1202,12 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     if (full && !this.allowFullAccess()) {
       throw new RuntimeError("Full access is not enabled on this device", "permission_mode_rejected");
     }
-    if (full !== s.bypass) {
-      await this.relaunch(s, target);
-      return;
-    }
-    if (target === s.applied.permissionMode) return;
-    // Only an authorized bypass process may be put back into bypass (e.g. after the runtime left it by itself).
-    await s.q?.setPermissionMode(full ? "bypassPermissions" : sdkPermissionMode(target));
+    if (full !== s.bypass) await this.relaunch(s, target);
+    // The launch mode in applied is optimistic. Claude can start in default and only
+    // report that after receiving input. Confirm each authorized Full access turn first.
+    if (target === s.applied.permissionMode && !(full && s.running)) return;
+    if (!s.q) throw new Error("runtime not started");
+    await s.q.setPermissionMode(full ? "bypassPermissions" : sdkPermissionMode(target));
     s.applied.permissionMode = target;
   }
 

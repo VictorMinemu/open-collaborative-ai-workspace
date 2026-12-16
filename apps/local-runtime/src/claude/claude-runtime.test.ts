@@ -1714,6 +1714,29 @@ describe("ClaudeCodeRuntime — Full access through ADR-0012 only (D-01, D-03, D
   };
   const tool = "mcp__notes__list";
 
+  it.each([undefined, "previous-id"])(
+    "confirms Full access before the first prompt (resume %s)",
+    async (resumeRuntimeSessionId) => {
+      const { start, runtime } = setup({ allowFullAccess: () => true });
+      const q = await start("fullAccess", resumeRuntimeSessionId ? { resumeRuntimeSessionId } : {});
+      await runtime.prompt("s1", { promptId: "p1", text: "list", permissionMode: "fullAccess" });
+      await settle();
+      expect(q.log.slice(-2)).toEqual(['setPermissionMode:"bypassPermissions"', "prompt:list"]);
+    },
+  );
+
+  it("never sends the first prompt when the CLI refuses Full access", async () => {
+    const { start, runtime, events } = setup({ allowFullAccess: () => true });
+    const q = await start("fullAccess");
+    q.failNext.set("setPermissionMode", "mode refused");
+    await runtime.prompt("s1", { promptId: "p1", text: "list", permissionMode: "fullAccess" });
+    await settle();
+    expect(q.prompts).toEqual([]);
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: "prompt.completed", promptId: "p1", isError: true }),
+    );
+  });
+
   it("allows an MCP call only on the live Full access turn without caching it", async () => {
     let enabled = true;
     const { start, runtime, events, queries } = setup({ allowFullAccess: () => enabled });
@@ -1880,6 +1903,7 @@ describe("ClaudeCodeRuntime — Full access through ADR-0012 only (D-01, D-03, D
       permissionMode: "bypassPermissions",
       allowDangerouslySkipPermissions: true,
     });
+    expect(full.log.slice(-2)).toEqual(['setPermissionMode:"bypassPermissions"', "prompt:full"]);
     expect(full.prompts.map((p) => p.message.content)).toEqual(["full"]);
   });
 
@@ -2956,7 +2980,7 @@ describe("ClaudeCodeRuntime — steer: at most once, set up like any turn, bound
     );
     await settle();
     expect(lifecycle(events).at(-1)).toMatchObject({ promptId: STEER, isError: true, interrupted: true });
-    expect(q.methodCalls("setPermissionMode")).toEqual([]);
+    expect(q.methodCalls("setPermissionMode")).toEqual(["bypassPermissions"]);
   });
 
   it("WR-04: a CLI-held steer whose turn never starts ends failed after the wait, and the session goes idle", async () => {
