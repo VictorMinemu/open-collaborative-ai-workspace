@@ -1132,16 +1132,15 @@ export class Daemon {
     // 07.13.1 (D-07): the app's hold keeps its gates sealed; no timer reopens anything and nobody is told.
     this.appHold.stop();
     await this.selfUpdate?.stop();
-    if (this.selfUpdate?.holding) {
-      await this.snapshotChain;
-      await this.link?.stop();
-    }
+    if (this.selfUpdate?.holding) await this.snapshotChain;
+    // A process shutdown is not a session.stop. Both adapters emit terminal events
+    // during stopAll. Disconnect first so the next hello can resume the sessions.
+    await this.link?.stop();
     this.maintenance?.stop();
     await Promise.all([...this.runtimes.values()].map((r) => r.stopAll().catch(() => undefined)));
     this.sessions.clear();
     await this.browser.stopAll();
     await this.sessionTools.stop();
-    await this.link?.stop();
     await this.control?.close();
     this.started = false;
   }

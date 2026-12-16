@@ -530,6 +530,29 @@ describe("Daemon <-> Device Link", () => {
     expect(JSON.stringify(server.last.frames)).not.toContain(home);
   });
 
+  it("an explicit stop completes its session, but daemon teardown leaves the rest resumable", async () => {
+    await activeSession("keep");
+    const projectLocalId = daemon.registry.list()[0]?.localId;
+    server.send({
+      id: "start-done",
+      kind: "session.start",
+      sessionId: "done",
+      payload: { projectLocalId, permissionMode: "acceptEdits" },
+    });
+    await server.frame("ack", (f) => f.commandId === "start-done");
+    server.send({ id: "stop-done", kind: "session.stop", sessionId: "done", payload: {} });
+    await server.frame("ack", (f) => f.commandId === "stop-done");
+    // Both real adapters emit terminal events from stopAll, just as they do for an explicit stop.
+    runtime.stopAll = async () => runtime.stop("keep");
+    await daemon.stop();
+    const ended = server.allFrames.flatMap((f) =>
+      f.type === "event" && f.event.type === "session.state" && f.event.status === "completed"
+        ? [f.sessionId]
+        : [],
+    );
+    expect(ended).toEqual(["done"]);
+  });
+
   it("session.start -> events -> prompt -> approval flow, all acked and sanitised", async () => {
     const localId = await addProject();
     await daemon.start();

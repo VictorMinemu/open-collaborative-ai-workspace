@@ -12,7 +12,7 @@
 //   never `permissions`); each turn runs at min(configured mode, the prompt's cap) (P-07);
 // - settings / unknown slash commands are refused before they can reach the CLI (D-13 backstop);
 // - secret paths are denied three times over: settings deny rules, a PreToolUse hook and canUseTool; the deny
-//   rules and the hook stay in Full access too (canUseTool is not consulted in bypass mode) (D-04);
+//   rules and the hook stay in Full access too (bypass can skip canUseTool) (D-04);
 // - user/local Claude settings are not loaded, so personal allow-rules cannot skip cloud approvals;
 // - OCW_* variables (device token) are stripped from the Claude Code process environment;
 // - billing: runs on the device's own Claude Code login (subscription) through the installed CLI, or on the pool token
@@ -1789,18 +1789,41 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   }
 
   private makeCanUseTool(s: Session): CanUseTool {
-    return async (toolName, input, { signal, blockedPath, title, mcpServer }): Promise<PermissionResult> => {
+    return async (toolName, input, options): Promise<PermissionResult> => {
+      const { signal, blockedPath, title, mcpServer } = options;
       // 07.13 (PD-07): the browser's own manager decides every call (host approvals, admin rules), because auto and
-      // bypass never consult this callback; here the in-process server's tools are only allowed, never asked twice.
+      // bypass can skip this callback; here the in-process server's tools are only allowed, never asked twice.
       // 07.13.1.1 (Pitfall 7): the same for `ocw_session`, whose relay and the API decide every rename.
       if (isOurToolName(toolName)) {
         const foreign = this.ourToolDenyReason(s, toolName, mcpServer);
         return foreign ? { behavior: "deny", message: foreign } : { behavior: "allow", updatedInput: input };
       }
+      const turn = s.running;
       const denied = await secretDenyReason(toolName, input, s.cwd);
       if (denied) return { behavior: "deny", message: denied };
-      if (s.sessionAllowedTools.has(toolName)) return { behavior: "allow", updatedInput: input };
-      if (s.stopping) return { behavior: "deny", message: "Session is stopping." };
+      if (s.stopping || signal.aborted || s.interruptRequested || turn !== s.running)
+        return { behavior: "deny", message: "Tool call cancelled." };
+
+      // Claude can still delegate MCP consent in bypass mode. Require SDK provenance and the
+      // current turn's effective grant. A rule, safety prompt or blocked path still needs a person.
+      const mcp = toolName.startsWith("mcp__");
+      const mandatory =
+        mcp && (options.matchedAskRule || options.decisionReason || options.defaultToNo || blockedPath);
+      if (
+        mcp &&
+        mcpServer?.name &&
+        mcpServer.source &&
+        !mandatory &&
+        turn &&
+        !s.ownWait &&
+        s.mapper.currentPromptId === turn.promptId &&
+        (!turn.permissionMode || turn.permissionMode === "fullAccess") &&
+        this.bypassAuthorized(s)
+      )
+        return { behavior: "allow", updatedInput: input };
+
+      const cacheable = !mandatory && !(mcp && options.suppressAlwaysAllowRule);
+      if (cacheable && s.sessionAllowedTools.has(toolName)) return { behavior: "allow", updatedInput: input };
 
       const approvalId = randomUUID();
       const paths = extractPaths(toolName, input);
@@ -1831,7 +1854,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       this.emit(s, { type: "approval.resolved", approvalId, decision: outcome });
       if (s.approvals.size === 0 && s.running) this.emit(s, { type: "session.state", status: "running" });
 
-      if (outcome === "session") s.sessionAllowedTools.add(toolName);
+      if (cacheable && outcome === "session") s.sessionAllowedTools.add(toolName);
       if (outcome === "once" || outcome === "session") return { behavior: "allow", updatedInput: input };
       const message =
         outcome === "expired"
