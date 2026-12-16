@@ -60,7 +60,21 @@ import {
   workPrompts,
   workSessions,
 } from "@ocw/db";
-import { and, asc, count, desc, eq, inArray, isNotNull, isNull, min, type SQL, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  min,
+  ne,
+  or,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 import type { FastifyBaseLogger } from "fastify";
 import { z } from "zod";
 import type { Jobs } from "../../lib/jobs";
@@ -932,6 +946,23 @@ export class WorkSessionService implements DeviceSessionHandler {
       .where(eq(projects.id, s.projectId));
     const requested = requestedSettings(s);
     const account = await this.commandAccount(tx, s);
+    let resumeId = s.runtimeSessionId;
+    // Codex allocates an id before the first turn creates its on-disk history.
+    // Keep the OCW session and queue. Never discard a thread that may have run.
+    if (resumeId && s.runtime === "codex") {
+      const [prior] = await tx
+        .select({ id: workPrompts.id })
+        .from(workPrompts)
+        .where(
+          and(
+            eq(workPrompts.workSessionId, s.id),
+            // Requeued turns keep their mode. Legacy completed turns may have no mode.
+            or(ne(workPrompts.status, "queued"), isNotNull(workPrompts.permissionMode)),
+          ),
+        )
+        .limit(1);
+      if (!prior) resumeId = null;
+    }
     return {
       projectLocalId: p?.localId ?? "",
       runtime: s.runtime,
@@ -941,7 +972,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       ...(requested.fastMode ? { fastMode: true } : {}),
       ...(requested.contextWindow ? { contextWindow: requested.contextWindow } : {}),
       ...(s.worktree ? { worktree: true } : {}),
-      ...(s.runtimeSessionId ? { resumeRuntimeSessionId: s.runtimeSessionId } : {}),
+      ...(resumeId ? { resumeRuntimeSessionId: resumeId } : {}),
       // 07.18 (PD-02, PD-03): the stored form only (no token); absent for a device without pool support.
       ...(account !== undefined ? { account } : {}),
     };
