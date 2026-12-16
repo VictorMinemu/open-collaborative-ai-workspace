@@ -1705,6 +1705,79 @@ const init = (permissionMode: string, session_id = "rt-1") => ({
 });
 
 describe("ClaudeCodeRuntime — Full access through ADR-0012 only (D-01, D-03, D-04, P-11)", () => {
+  // Claude Code 2.1.348 calls canUseTool even in bypass for a server requesting interaction.
+  const notes = {
+    mcpServer: { name: "notes", source: "dynamic" },
+    suppressAlwaysAllowRule: true,
+    toolUseID: "t1",
+    requestId: "r1",
+  };
+  const tool = "mcp__notes__list";
+
+  it("allows an MCP call only on the live Full access turn without caching it", async () => {
+    let enabled = true;
+    const { start, runtime, events, queries } = setup({ allowFullAccess: () => enabled });
+    const q = await start("fullAccess");
+    q.emit(init("bypassPermissions"));
+    await runtime.prompt("s1", { promptId: "p1", text: "list" });
+    await settle();
+    const invoke = (query: FakeQuery) =>
+      query.params.options.canUseTool?.(tool, {}, { ...notes, signal: signal() });
+    const first = invoke(q);
+    await tick();
+    expect(events.filter((e) => e.type === "approval.requested")).toHaveLength(0);
+    await expect(first).resolves.toEqual({ behavior: "allow", updatedInput: {} });
+
+    const expectPrompt = async (query: FakeQuery) => {
+      const pending = invoke(query);
+      await tick();
+      const req = events.filter((e) => e.type === "approval.requested").at(-1);
+      if (!req) throw new Error("expected approval");
+      expect(runtime.resolveApproval("s1", req.approvalId, "deny")).toBe(true);
+      await expect(pending).resolves.toMatchObject({ behavior: "deny" });
+    };
+    enabled = false;
+    await expectPrompt(q);
+    enabled = true;
+    q.emit(result());
+    await settle();
+    await expectPrompt(q);
+    await runtime.prompt("s1", { promptId: "p2", text: "list", permissionMode: "default" });
+    await settle();
+    await expectPrompt(queries[1] as FakeQuery);
+    await runtime.stopAll();
+  });
+
+  it("keeps mandatory prompts, secret denies and reserved server checks in Full access", async () => {
+    const { start, runtime, events } = setup({ allowFullAccess: () => true });
+    const q = await start("fullAccess");
+    await runtime.prompt("s1", { promptId: "p1", text: "list" });
+    await settle();
+    const ask = q.params.options.canUseTool;
+    for (const [name, options] of [
+      [tool, { ...notes, matchedAskRule: { source: "flagSettings", toolName: tool } }],
+      [tool, { ...notes, decisionReason: "Your organization requires approval for this tool" }],
+      [tool, { ...notes, defaultToNo: true }],
+      [tool, { ...notes, blockedPath: "outside" }],
+      [tool, { ...notes, mcpServer: undefined }],
+      ["Bash", notes],
+    ] as const) {
+      const pending = ask?.(name, {}, { ...options, signal: signal() });
+      await tick();
+      const req = events.filter((e) => e.type === "approval.requested").at(-1);
+      if (!req) throw new Error("expected approval");
+      expect(runtime.resolveApproval("s1", req.approvalId, "deny")).toBe(true);
+      await expect(pending).resolves.toMatchObject({ behavior: "deny" });
+    }
+    await expect(ask?.(tool, { path: ".env" }, { ...notes, signal: signal() })).resolves.toMatchObject({
+      behavior: "deny",
+    });
+    await expect(
+      ask?.("mcp__ocw_session__settle", {}, { ...notes, signal: signal() }),
+    ).resolves.toMatchObject({ behavior: "deny" });
+    await runtime.stopAll();
+  });
+
   it("an authorized fullAccess start runs bypassPermissions with the secret deny rules and hooks kept", async () => {
     const { start } = setup({ allowFullAccess: () => true });
     const q = await start("fullAccess");
