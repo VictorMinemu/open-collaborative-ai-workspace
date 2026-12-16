@@ -688,4 +688,33 @@ describe("07.17.1-09 Task 3: a prompt held while the device restarts runs after 
     await sleep(200);
     expect(wz.pending("prompt")).toEqual([]);
   });
+
+  it("reopens an unused Codex session without a rollout and resumes one with work", async () => {
+    const options = { host: "service", codexLoggedIn: true } as const;
+    await wz.close();
+    wz = await FakeDevice.connect(stack.baseUrl, wzToken, undefined, options);
+    open.push(wz);
+    const empty = await startSession(owen, wz, projectId, { runtime: "codex", title: "Empty" });
+    const used = await startSession(owen, wz, projectId, { runtime: "codex", title: "Used" });
+    const posted = await owen.request("POST", `/api/v1/work-sessions/${used}/prompts`, {
+      body: "first turn",
+    });
+    expect(posted.status).toBe(200);
+    const cmd = await wz.command("prompt", used);
+    const promptId = cmd.payload.promptId as string;
+    wz.ack(cmd.id);
+    wz.event(used, { type: "prompt.started", promptId });
+    wz.event(used, { type: "prompt.completed", promptId, usage: { inputTokens: 1, outputTokens: 1 } });
+    await eventually(async () => (await promptOf(used, promptId))?.status === "completed");
+    await wz.close();
+    wz = await FakeDevice.connect(stack.baseUrl, wzToken, [], options);
+    open.push(wz);
+    const fresh = await wz.command("session.start", empty);
+    expect(fresh.payload).not.toHaveProperty("resumeRuntimeSessionId");
+    wz.ack(fresh.id);
+    const resume = await wz.command("session.start", used);
+    expect(resume.payload.resumeRuntimeSessionId).toBe(`rt-${used}`);
+    wz.ack(resume.id);
+    expect((await promptOf(used, promptId))?.status).toBe("completed");
+  });
 });
