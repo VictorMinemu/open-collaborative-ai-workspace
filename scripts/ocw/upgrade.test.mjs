@@ -86,6 +86,7 @@ const fakes = (projectDir, over = {}) => ({
   projectDir,
   log: (l) => lines.push(l),
   isTTY: false,
+  workZoneBusy: () => false,
   now: new Date("2026-11-05T10:00:00Z"),
   backup: async (argv) => record(["backup", ...argv]),
   setup: (argv) => record(["setup", ...argv]),
@@ -114,7 +115,7 @@ describe("ocw upgrade", () => {
     assert.equal(headOf(dir), "v0.1.0");
   });
 
-  it("goes to the newest stable release: backup, checkout, image tag, setup, then compose up --build --wait", async () => {
+  it("goes to the newest stable release: backup, checkout, image tag, setup, build, then compose up --wait", async () => {
     const dir = install(makeOrigin(["v0.1.0", "v0.2.0", "v0.3.0-rc.1"]), "v0.1.0");
     assert.equal(await run(dir, ["--yes"]), 0);
     assert.equal(headOf(dir), "v0.2.0");
@@ -122,10 +123,42 @@ describe("ocw upgrade", () => {
     assert.deepEqual(calls, [
       ["backup", "--consistent", "--out", backupDir, "--env-file", envFile],
       ["setup", "setup", "--add-missing", "--env-file", envFile],
-      ["compose", "up", "-d", "--build", "--wait"],
+      ["compose", "build"],
+      ["compose", "up", "-d", "--no-build", "--wait"],
     ]);
     assert.match(readFileSync(envFile, "utf8"), /^OCW_IMAGE_TAG=v0\.2\.0$/m);
     assert.match(readFileSync(envFile, "utf8"), /^COMPOSE_PROJECT_NAME=ocw-test-upgrade$/m);
+  });
+
+  it("waits for turns before backup and for new work started during the build before replacing services", async () => {
+    const dir = install(makeOrigin(["v0.1.0", "v0.2.0"]), "v0.1.0");
+    const busy = [true, false, true, false];
+    assert.equal(
+      await run(dir, ["--yes"], {
+        workZoneBusy: () => busy.shift(),
+        sleep: async () => record(["waiting"]),
+      }),
+      0,
+    );
+    assert.deepEqual(
+      calls.map((c) => (c[0] === "compose" ? c[1] : c[0])),
+      ["waiting", "backup", "setup", "build", "waiting", "up"],
+    );
+    assert.equal(busy.length, 0);
+  });
+
+  it("fails closed before stopping services when the activity check fails", async () => {
+    const dir = install(makeOrigin(["v0.1.0", "v0.2.0"]), "v0.1.0");
+    await assert.rejects(
+      run(dir, ["--yes"], {
+        workZoneBusy: () => {
+          throw new Error("activity unavailable");
+        },
+      }),
+      /activity unavailable/,
+    );
+    assert.deepEqual(calls, []);
+    assert.equal(headOf(dir), "v0.1.0");
   });
 
   it("does nothing on the newest release", async () => {
@@ -182,7 +215,7 @@ describe("ocw upgrade", () => {
   it("a failed start prints how to go back: the previous commit, image tag and the backup", async () => {
     const dir = install(makeOrigin(["v0.1.0", "v0.2.0"]), "v0.1.0");
     const before = git(dir, ["rev-parse", "HEAD"]).slice(0, 12);
-    assert.equal(await run(dir, ["--yes"], { compose: () => 1 }), 1);
+    assert.equal(await run(dir, ["--yes"], { compose: (_file, args) => (args[0] === "up" ? 1 : 0) }), 1);
     const out = lines.join("\n");
     assert.match(out, /docker compose up failed/);
     assert.ok(out.includes(`checkout ${before}`), out);
