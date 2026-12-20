@@ -29,11 +29,22 @@ exit codes and reply, built as `ocw-folders.exe` for Windows x64 only:
   changed must have one link, the current user as owner and only its unnamed data stream. It is held without write
   sharing while it moves. The vault must be owned by the user, and its ACL may grant access only to that user,
   LocalSystem and Administrators: the Windows equivalent of an owner-only 0700 directory. The exclusive lock is a
-  user-owned named mutex per root, released by the kernel when the helper exits.
+  file per root inside that verified vault, opened without sharing and deleted on close, so the kernel releases it
+  when the helper exits. No named kernel object is used, so another account cannot pre-create or hold the lock.
+- **Daemon-private state.** `fs.Stats` has no owner or mode bits on Windows, so the daemon never infers privacy from
+  them. A qualified helper's `private` op checks the owner and DACL of each state directory and file (owner and grants
+  limited to the user, LocalSystem and Administrators; one link; no reparse point; exact final path). Until a helper
+  has qualified, every Windows privacy check fails closed. A decision is cached per file ID and change time, which a
+  new security descriptor updates.
+- **Helper trust.** Before hashing the helper, the daemon reads the security descriptors of `ocw-folders.exe` and its
+  directory through the system PowerShell (`Get-Acl`, SDDL). Their owner must be the user, LocalSystem, Administrators
+  or TrustedInstaller, and no other principal may write, append, delete, change permissions or take ownership.
+  Nobody else can therefore replace the verified bytes between the hash and the launch. Any descriptor it cannot parse
+  is refused.
 - **Modes.** Windows keeps one permission bit. The helper reports 0600 (writable) or 0400 (read-only), and the daemon
   journals the same canonical mode.
 - **Qualification.** Before announcing the capability, a Windows daemon probes, locks and lists a disposable private pair
-  once. A failure leaves the device as it was before: no folder capability and the ordinary project catalog.
+  once, including one native privacy decision. A failure leaves the device as it was before: no folder capability and the ordinary project catalog.
 - **Build.** `build-folders.mjs` compiles with the MSVC tools on PATH (compiler and linker from the same directory). The
   release workflows set up that environment with a pinned `ilammy/msvc-dev-cmd`. The protected Windows release signs
   the helper once and verifies it without re-signing. `check-package.mjs` probes the packaged helper on every target.
@@ -47,4 +58,4 @@ are refused because they are cloud reparse points, as are FAT, exFAT, ReFS, netw
 different volume from the daemon's home cannot be probed. NTFS logs renames but the helper cannot flush a directory
 handle. The journal reconciles either outcome after a crash. The helper was compiled and checked for warnings, but has
 not yet run on real Windows. Its protocol tests run on whichever host executes them. The Windows-only cases (device
-names, 8.3 aliases, junctions and streams) need a Windows run before this ADR can be accepted.
+names, 8.3 aliases, junctions, streams, the vault lock and the DACL check) and the PowerShell ACL reader need a Windows run before this ADR can be accepted.
