@@ -128,6 +128,12 @@ jobs:
             writeFileSync(join(archives,pin.archive),bytes,{flag:"wx"});
             appendFileSync(process.env.GITHUB_ENV,"OCW_NODE_ARCHIVES="+archives+"\n");
           '
+      # Windows: the native helpers (checkout, and the folder companion of ADR-0107) build with MSVC's cl.exe.
+      - name: MSVC developer environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
       - name: Ordinary build without publisher credentials
         env:
           CSC_FOR_PULL_REQUEST: "true"
