@@ -7,8 +7,9 @@
 # Who updates from these builds: desktop apps up to v0.6.8 read /releases/latest through electron-updater's GitHub
 # provider and verify only what they verified then (sha512 from latest*.yml; on macOS the zip's ad-hoc seal, bundle id
 # and version; on Windows no publisher, verifyUpdateCodeSignature false; the Linux AppImage). The files below keep the
-# exact names and manifests they expect. An ordinary build's own updater is off ("not_release"), so a device installed
-# from this release updates again only by hand or from a later signed release.
+# exact names and manifests they expect. This workflow builds with OCW_UNSIGNED_RELEASE_BUILD=1 (ADR-0105), so a
+# device installed from this release updates the same way from later unsigned releases; ADR-0084's signed checks stay
+# reserved to release.yml.
 #
 # Manual only, so a tag push never runs both this and release.yml. Dispatch from the branch whose commit should ship:
 #   gh workflow run release-unsigned.yml --ref <branch> -f tag=v0.7.0
@@ -93,6 +94,10 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" == true ]] \
               || { echo "$TAG is already published; delete it or choose a new tag"; exit 1; }
+            # A reused draft must target the commit this run builds, or its tag would land elsewhere on publish.
+            target="$(gh release view "$TAG" --json targetCommitish --jq .targetCommitish)"
+            [[ "$target" == "$REVISION" ]] \
+              || { echo "the $TAG draft targets $target, not $REVISION; delete the draft and run again"; exit 1; }
           else
             args=(--draft --title "OCW $TAG" --target "$REVISION")
             if [[ -f "docs/releases/$TAG.md" ]]; then args+=(--notes-file "docs/releases/$TAG.md"); else args+=(--generate-notes); fi
@@ -118,6 +123,8 @@ jobs:
     env:
       # Ordinary build: never the protected release path (package.mjs would require signing runners and keys).
       OCW_RELEASE_BUILD: "0"
+      # ADR-0105: the app's own updater follows later unsigned releases (checked below in app.asar).
+      OCW_UNSIGNED_RELEASE_BUILD: "1"
       # macOS is ad-hoc signed by electron-builder (identity "-"); never pick up a keychain identity.
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
     defaults:
@@ -166,9 +173,10 @@ jobs:
       - name: Check that the packaged daemon runs
         run: node apps/desktop/scripts/check-package.mjs
       # sha512, size, version and names of every manifest entry, app-update.yml, and on macOS the zip's ad-hoc seal,
-      # bundle id and version: what a v0.6.x updater checks before it installs.
+      # bundle id and version: what a v0.6.x updater checks before it installs. --unsigned-release-build also proves
+      # the packaged app was built with OCW_UNSIGNED_RELEASE_BUILD=1, so its own updater is on.
       - name: Check the update manifests
-        run: node apps/desktop/scripts/check-update-manifest.mjs --version "${TAG#v}"
+        run: node apps/desktop/scripts/check-update-manifest.mjs --version "${TAG#v}" --unsigned-release-build
       # The files exactly as built: the manifests name them, so a rename would break every update. An unmatched
       # pattern stays literal and `cp` fails the step.
       - name: Collect the release files
@@ -224,9 +232,18 @@ jobs:
           fi
           mark="$(node gate/scripts/release-tag.mjs latest "$TAG" "$current")"
           [[ "$WANT_LATEST" == true ]] || mark=false
+          # The draft holds exactly the files this run uploaded (each with --clobber; every upload job succeeded),
+          # plus an earlier attempt's SHA256SUMS that is replaced below. Anything else fails before checksumming.
+          v="${TAG#v}"
+          expected="$(printf '%s\n' install.sh SHA256SUMS latest-mac.yml latest.yml latest-linux.yml \
+            "OCW-v$v-macos-arm64.dmg" "OCW-v$v-macos-arm64.zip" "OCW-v$v-macos-arm64.zip.blockmap" \
+            "OCW-v$v-windows-x64-setup.exe" "OCW-v$v-windows-x64-setup.exe.blockmap" \
+            "OCW-v$v-linux-x86_64.AppImage" "OCW-v$v-linux-amd64.deb" | sort)"
+          unexpected="$(gh release view "$TAG" --json assets --jq '.assets[].name' | sort | comm -23 - <(printf '%s\n' "$expected"))"
+          [[ -z "$unexpected" ]] || { printf 'assets not produced by this run:\n%s\n' "$unexpected"; exit 1; }
           mkdir files && cd files
           gh release download "$TAG" --pattern 'OCW-*' --pattern 'latest*.yml' --pattern 'install.sh'
-          for f in latest-mac.yml latest.yml latest-linux.yml install.sh; do [[ -f "$f" ]] || { echo "missing $f"; exit 1; }; done
+          for f in $(printf '%s\n' "$expected" | grep -vx SHA256SUMS); do [[ -f "$f" ]] || { echo "missing $f"; exit 1; }; done
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
           gh release upload "$TAG" SHA256SUMS --clobber

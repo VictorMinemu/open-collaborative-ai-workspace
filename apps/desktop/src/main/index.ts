@@ -106,7 +106,7 @@ import {
   offeredAction,
   onboardingUpdateView,
 } from "./app-update";
-import { RELEASE_BUILD } from "./build-flags";
+import { RELEASE_BUILD, UNSIGNED_RELEASE_BUILD } from "./build-flags";
 import { CHAT_WINDOW_OPTIONS, createChatWindows } from "./chat-window";
 import {
   awaitChatgptCallback,
@@ -2165,6 +2165,7 @@ async function main(): Promise<void> {
   const updateMode = updaterMode({
     isPackaged: app.isPackaged,
     releaseBuild: RELEASE_BUILD,
+    unsignedReleaseBuild: UNSIGNED_RELEASE_BUILD,
     env: process.env,
   });
   setUpAppUpdate(updateMode);

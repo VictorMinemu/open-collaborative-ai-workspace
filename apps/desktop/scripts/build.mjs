@@ -25,8 +25,16 @@ const withDaemon = process.argv.includes("--daemon");
 const prod = withDaemon || process.env.NODE_ENV === "production";
 // src/main/build-flags.ts: only the release workflow's tag builds set OCW_RELEASE_BUILD=1 (07.13.1, D-02).
 const releaseBuild = process.env.OCW_RELEASE_BUILD === "1";
+// ADR-0105: release-unsigned.yml sets OCW_UNSIGNED_RELEASE_BUILD=1 so an unsigned GitHub release updates from later
+// unsigned releases. It never combines with the protected flag.
+const unsignedReleaseBuild = process.env.OCW_UNSIGNED_RELEASE_BUILD === "1";
+if (releaseBuild && unsignedReleaseBuild)
+  throw new Error("OCW_RELEASE_BUILD and OCW_UNSIGNED_RELEASE_BUILD are exclusive");
 const proof = process.argv.includes("--proof-entry");
-if (proof && (releaseBuild || !withDaemon || outIndex < 0 || dist === join(root, "dist")))
+if (
+  proof &&
+  (releaseBuild || unsignedReleaseBuild || !withDaemon || outIndex < 0 || dist === join(root, "dist"))
+)
   throw new Error("Workspace proof requires an isolated non-release daemon build");
 
 for (const d of ["main", "preload", "renderer", "assets"])
@@ -70,6 +78,7 @@ await Promise.all([
     absWorkingDir: root,
     define: {
       __OCW_RELEASE_BUILD__: releaseBuild ? "true" : "false",
+      __OCW_UNSIGNED_RELEASE_BUILD__: unsignedReleaseBuild ? "true" : "false",
       __OCW_CONTROL_PAYLOAD__: JSON.stringify(JSON.stringify(control)),
     },
   }),
@@ -104,9 +113,12 @@ await Promise.all([
   }),
 ]);
 
-// Review WR-05: the same flag, readable in the packaged app.asar, so the release workflow can prove a tag's build turned
+// Review WR-05: the same flags, readable in the packaged app.asar, so the release workflow can prove a tag's build turned
 // its updater on (scripts/check-update-manifest.mjs --release-build).
-writeFileSync(join(dist, "main", "build-flags.json"), `${JSON.stringify({ releaseBuild })}\n`);
+writeFileSync(
+  join(dist, "main", "build-flags.json"),
+  `${JSON.stringify({ releaseBuild, unsignedReleaseBuild })}\n`,
+);
 
 const rendererDir = join(dist, "renderer", "onboarding");
 for (const f of ["index.html", "offline.html", "styles.css", "logo.svg"]) {

@@ -38,7 +38,7 @@ import type {
   DownloadUpdateOptions,
 } from "electron-updater/out/AppUpdater";
 import { verifyRuntimeExecutable, verifyStandalone } from "../../scripts/runtime-inputs.mjs";
-import { RELEASE_BUILD } from "./build-flags";
+import { RELEASE_BUILD, UNSIGNED_RELEASE_BUILD } from "./build-flags";
 import {
   APP_NAME,
   approvedMacTeam,
@@ -51,6 +51,7 @@ import {
   SwapResult,
   stagingDirName,
   swapBinding,
+  UNSIGNED_PUBLISHER,
 } from "./mac-swap";
 import { selectedReleaseCache } from "./release-proof";
 
@@ -210,8 +211,9 @@ export async function stageUpdate(opts: {
   const { zipPath, version, target } = opts;
   if (!STABLE_VERSION.test(version)) throw new MacUpdateError("bad_version");
   const run = opts.run ?? runTool;
-  const preview = !RELEASE_BUILD && opts.preview === fixtureStage;
-  const team = approvedMacTeam();
+  const preview = !RELEASE_BUILD && !UNSIGNED_RELEASE_BUILD && opts.preview === fixtureStage;
+  // ADR-0105: an unsigned release build accepts the ad-hoc seal (approvedMacPublisher, inlined so tests can stub the team).
+  const team = UNSIGNED_RELEASE_BUILD ? UNSIGNED_PUBLISHER : approvedMacTeam();
   if (!preview && !team) throw new MacUpdateError("wrong_publisher");
   const stagingDir = join(target.parent, stagingDirName(version));
   const stagedApp = join(stagingDir, APP_NAME);
@@ -235,6 +237,12 @@ export async function stageUpdate(opts: {
       throw new MacUpdateError("no_daemon");
     }
     if (!(await frameworkLinksSurvived(stagedApp))) throw new MacUpdateError("symlinks_lost");
+    // ADR-0105, as in v0.6.8: an ad-hoc app keeps no quarantine, or Gatekeeper would refuse it after the swap. The
+    // updater's own download carries none; cleared anyway, its exit status ignored.
+    if (team === UNSIGNED_PUBLISHER)
+      await run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", stagedApp], { timeoutMs: 30_000 }).catch(
+        () => undefined,
+      );
     return { stagingDir, stagedApp, approval };
   } catch (err) {
     await removePath(stagingDir).catch(() => undefined);
@@ -527,7 +535,8 @@ export function createAdhocMacUpdater(opts: {
   run?: RunTool;
   spawn?: SpawnDetached;
 }): CreateAdhocMacUpdaterResult {
-  if (opts.installedAppOverride && RELEASE_BUILD) return { ok: false, reason: "not_bundle" };
+  if (opts.installedAppOverride && (RELEASE_BUILD || UNSIGNED_RELEASE_BUILD))
+    return { ok: false, reason: "not_bundle" };
   const exe = opts.installedAppOverride
     ? join(opts.installedAppOverride, "Contents", "MacOS", "OCW")
     : opts.exePath;

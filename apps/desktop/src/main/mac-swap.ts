@@ -13,6 +13,7 @@ import { lstatSync, realpathSync } from "node:fs";
 import { chmod, lstat, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, normalize } from "node:path";
 import { z } from "zod";
+import { UNSIGNED_RELEASE_BUILD } from "./build-flags.ts";
 import { PRODUCTION_RELEASE_POLICY } from "./release-policy.ts";
 
 /** Only a stable `x.y.z` (D-02); it also names the staging folder, so nothing else may reach a path. */
@@ -27,6 +28,16 @@ export const BUNDLE_ID = "dev.ocw.desktop";
 // A feed, the helper's argv and a local setting cannot provide this value.
 export function approvedMacTeam(): string | undefined {
   return PRODUCTION_RELEASE_POLICY.macTeam ?? undefined;
+}
+
+/** ADR-0105: an unsigned release build accepts an ad-hoc seal instead of a Developer ID team. Compiled in like the
+ * team; a symbol, so no feed, argv or setting can spell it. */
+export const UNSIGNED_PUBLISHER: unique symbol = Symbol("unsigned release build");
+export type MacPublisher = string | typeof UNSIGNED_PUBLISHER | undefined;
+
+/** The publisher this build accepts: the ad-hoc seal in an unsigned release build, else the approved team. */
+export function approvedMacPublisher(): MacPublisher {
+  return UNSIGNED_RELEASE_BUILD ? UNSIGNED_PUBLISHER : approvedMacTeam();
 }
 
 export type RunTool = (
@@ -69,12 +80,14 @@ const seal = /^[0-9a-f]{64}$/;
 const bindingFormat = /^[0-9a-f]{64}\.[0-9a-f]{64}$/;
 
 /** Shared by extraction and both last-use checks. The preview-only call
- * validates the development seal and identity but can never yield a binding. */
+ * validates the development seal and identity but can never yield a binding.
+ * An unsigned release build (ADR-0105) binds the ad-hoc seal's code directory
+ * hash instead of a Developer ID team, ticket, assessment and quarantine. */
 export async function assessMacApp(
   app: string,
   version: string,
   run: RunTool,
-  team: string | undefined,
+  team: MacPublisher,
   previewOnly = false,
 ): Promise<string | null> {
   async function read(code: AssessmentFailure, tool: string, args: string[], timeoutMs = 120_000) {
@@ -100,6 +113,12 @@ export async function assessMacApp(
     if (actual !== expected) throw new MacAssessmentError(reason);
   }
   if (previewOnly) return null;
+  if (team === UNSIGNED_PUBLISHER) {
+    const details = await read("seal_invalid", codesign, ["--display", "--verbose=4", app]);
+    const hash = /^CDHash=([a-f0-9]{40})$/m.exec(details)?.[1];
+    if (!hash) throw new MacAssessmentError("seal_invalid");
+    return sha256(JSON.stringify([BUNDLE_ID, version, "unsigned", hash]));
+  }
   if (!team || !/^[A-Z0-9]{10}$/.test(team)) throw new MacAssessmentError("wrong_publisher");
 
   // Apple's Developer ID Application chain (TN3127), also required on both
@@ -347,7 +366,8 @@ export async function runSwap(args: HelperArgs, deps: SwapDeps = {}): Promise<Sw
 
   const parent = dirname(args.installedApp);
   const old = join(parent, `.OCW.app.old-${now()}`);
-  const assess = deps.assess ?? ((app, version) => assessMacApp(app, version, runTool, approvedMacTeam()));
+  const assess =
+    deps.assess ?? ((app, version) => assessMacApp(app, version, runTool, approvedMacPublisher()));
   const check = async (prior: string, destination: string) => {
     const approved = await assess(args.stagedApp, args.version);
     await requireVacant(destination);

@@ -3,14 +3,14 @@
 // detached with no shell or stdio. The outcome goes to update-result.json.
 // Exit codes: 0 installed, 1 failed (the result says why), 2 refused arguments.
 
-import { approvedMacTeam, assessMacApp, parseHelperArgs, runSwap, runTool } from "./mac-swap";
+import { approvedMacPublisher, assessMacApp, parseHelperArgs, runSwap, runTool } from "./mac-swap";
 
 void (async () => {
   try {
     const args = parseHelperArgs(process.argv.slice(2));
     // Select the trusted publisher in this process, independently of argv.
     const result = await runSwap(args, {
-      assess: (app, version) => assessMacApp(app, version, runTool, approvedMacTeam()),
+      assess: (app, version) => assessMacApp(app, version, runTool, approvedMacPublisher()),
     });
     process.exitCode = result.outcome === "installed" ? 0 : 1;
   } catch {

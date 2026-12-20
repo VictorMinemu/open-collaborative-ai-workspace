@@ -1014,3 +1014,171 @@ describe("updaterMode (D-02, Pitfall 7)", () => {
     }
   });
 });
+
+// ADR-0105: an unsigned GitHub release build (`OCW_UNSIGNED_RELEASE_BUILD=1`, release-unsigned.yml) updates like
+// v0.6.8 did: the canonical GitHub feed, stable only, no downgrade, sha512 from latest*.yml, the ad-hoc macOS updater,
+// NSIS without publisher verification, AppImage only inside an AppImage. Only ADR-0084's signed checks are skipped.
+describe("unsigned release updates (ADR-0105)", () => {
+  const unsigned = () =>
+    updaterMode({ isPackaged: true, releaseBuild: false, unsignedReleaseBuild: true, env: {} });
+  const root = "https://github.com/VictorMinemu/open-collaborative-ai-workspace/releases";
+  const allowed = (url: string, method = "GET") => {
+    let result: boolean | undefined;
+    updates.gate?.({ url, method }, ({ cancel }) => {
+      result = !cancel;
+    });
+    return result;
+  };
+
+  it("only a packaged unsigned release build selects the unsigned mode; the protected flag wins", () => {
+    expect(unsigned()).toEqual({ kind: "unsigned" });
+    expect(
+      updaterMode({ isPackaged: true, releaseBuild: true, unsignedReleaseBuild: true, env: {} }),
+    ).toEqual({ kind: "github" });
+    expect(
+      updaterMode({ isPackaged: true, releaseBuild: false, unsignedReleaseBuild: false, env: {} }),
+    ).toEqual({ kind: "off", reason: "not_release" });
+    expect(
+      updaterMode({ isPackaged: false, releaseBuild: false, unsignedReleaseBuild: true, env: {} }),
+    ).toEqual({ kind: "off", reason: "dev" });
+  });
+
+  it("refuses a fabricated unsigned mode", () => {
+    for (const platform of ["win32", "linux", "darwin"] as const)
+      expect(
+        createPlatformUpdater({
+          platform,
+          env: { APPIMAGE: "/x.AppImage" },
+          mode: { kind: "unsigned" },
+          createMac: noMac,
+          isWritable: () => true,
+        }),
+      ).toEqual({ updater: null, fallback: "not_release" });
+  });
+
+  it("Windows: NSIS on the canonical feed, no publisher check, checks and installs without release keys", async () => {
+    updates.info = {
+      version: "1.2.4",
+      path: "OCW-v1.2.4-windows-x64-setup.exe",
+      files: [{ url: "OCW-v1.2.4-windows-x64-setup.exe", sha512: "c2hh", size: 5 }],
+    };
+    try {
+      const { updater, fallback } = createPlatformUpdater({
+        platform: "win32",
+        env: {},
+        mode: unsigned(),
+        createMac: noMac,
+      });
+      expect(fallback).toBeNull();
+      expect(updater).toMatchObject({
+        kind: "nsis",
+        feeds: [GITHUB_FEED],
+        disableDifferentialDownload: true,
+      });
+      expectConfigured(updater);
+      const nsis = updater as unknown as {
+        verifyUpdateCodeSignature: (names: string[], file: string) => Promise<string | null>;
+        disableWebInstaller: boolean;
+      };
+      expect(await nsis.verifyUpdateCodeSignature(["Anyone"], "C:\\x.exe")).toBeNull();
+      expect(nsis.disableWebInstaller).toBe(true);
+
+      const file = `${root}/download/v1.2.4/OCW-v1.2.4-windows-x64-setup.exe`;
+      expect(allowed(`${root}/latest`)).toBe(true);
+      expect(allowed(`${root}/download/v1.2.4/latest.yml`)).toBe(true);
+      expect(allowed(file)).toBe(false);
+      await expect(updater!.checkForUpdates()).resolves.toMatchObject({ isUpdateAvailable: true });
+      expect(allowed(file)).toBe(true);
+      for (const blocked of [
+        file.replace("https:", "http:"),
+        file.replace("v1.2.4/", "v1.2.5/"),
+        file.replace("VictorMinemu", "Other"),
+        `${root}/download/v1.2.4-beta.1/latest.yml`,
+        `${file}.blockmap`,
+        "https://example.invalid/update",
+      ])
+        expect(allowed(blocked)).toBe(false);
+      expect(allowed(file, "POST")).toBe(false);
+      await expect(updater!.downloadUpdate()).resolves.toBeDefined();
+      // Native install from quit only; no automatic or quit-time install path.
+      expect(Reflect.set(updater!, "autoInstallOnAppQuit", true)).toBe(false);
+      expect(updater!.install(true, true)).toBe(true);
+    } finally {
+      updates.info = undefined;
+      updates.gate = undefined;
+    }
+  });
+
+  it("Windows: a feed naming a file outside the release folder opens no download", async () => {
+    updates.info = { version: "1.2.4", files: [{ url: "../x.exe", sha512: "c2hh", size: 5 }] };
+    try {
+      const { updater } = createPlatformUpdater({
+        platform: "win32",
+        env: {},
+        mode: unsigned(),
+        createMac: noMac,
+      });
+      await updater!.checkForUpdates();
+      expect(allowed(`${root}/download/v1.2.4/x.exe`)).toBe(false);
+      expect(allowed(`${root}/download/v1.2.4/../x.exe`)).toBe(false);
+    } finally {
+      updates.info = undefined;
+      updates.gate = undefined;
+    }
+  });
+
+  it("Linux: the plain AppImage updater inside an AppImage, else the .deb or unwritable fallback", () => {
+    const appImage = createPlatformUpdater({
+      platform: "linux",
+      env: { APPIMAGE: "/home/u/OCW.AppImage" },
+      mode: unsigned(),
+      createMac: noMac,
+      isWritable: () => true,
+    });
+    expect(appImage.fallback).toBeNull();
+    expect(appImage.updater).toMatchObject({ kind: "appimage", feeds: [GITHUB_FEED] });
+    expectConfigured(appImage.updater);
+    expect(createPlatformUpdater({ platform: "linux", env: {}, mode: unsigned(), createMac: noMac })).toEqual(
+      {
+        updater: null,
+        fallback: "deb",
+      },
+    );
+    expect(
+      createPlatformUpdater({
+        platform: "linux",
+        env: { APPIMAGE: "/opt/OCW.AppImage" },
+        mode: unsigned(),
+        createMac: noMac,
+        isWritable: () => false,
+      }),
+    ).toEqual({ updater: null, fallback: "unwritable" });
+  });
+
+  it("macOS: the injected ad-hoc updater on the canonical feed, or its refusal", () => {
+    const mac = new fakes.FakeUpdater();
+    const built = createPlatformUpdater({
+      platform: "darwin",
+      env: {},
+      mode: unsigned(),
+      createMac: () => ({ ok: true, updater: mac as never }),
+    });
+    expect(built).toEqual({ updater: mac, fallback: null });
+    expect(mac.feeds).toEqual([GITHUB_FEED]);
+    expectConfigured(mac);
+    expect(
+      createPlatformUpdater({
+        platform: "darwin",
+        env: {},
+        mode: unsigned(),
+        createMac: () => ({ ok: false, reason: "dmg" }),
+      }),
+    ).toEqual({ updater: null, fallback: "dmg" });
+  });
+
+  it("the protected mode still refuses without release keys", async () => {
+    const { updater } = createPlatformUpdater({ platform: "win32", env: {}, mode: GITHUB, createMac: noMac });
+    await expect(updater!.checkForUpdates()).rejects.toThrow("release verification failed");
+    expect(updater!.install()).toBe(false);
+  });
+});

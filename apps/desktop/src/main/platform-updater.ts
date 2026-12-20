@@ -5,6 +5,8 @@
 // built by the caller (plan 04); everything else gets the release-page notice. Semgrep `ocw.desktop-updater-class`
 // guards the rest of apps/desktop. The feed is set in code: the canonical GitHub releases, stable only, no downgrade.
 // The loopback test feed exists only for unpackaged builds (the e2e test and development).
+// ADR-0105: an unsigned GitHub release build (`UNSIGNED_RELEASE_BUILD`) gets the `unsigned` mode: the same feed, the
+// same classes and request gate, sha512 from latest*.yml, without ADR-0084's signed release proof or Windows publisher.
 
 import { accessSync, constants as fsConstants } from "node:fs";
 import { dirname, isAbsolute } from "node:path";
@@ -33,11 +35,13 @@ import {
 } from "./windows-publisher";
 
 const unpackaged = new WeakSet<UpdaterMode>();
+const unsignedBuild = new WeakSet<UpdaterMode>();
 const OWNER = "VictorMinemu";
 const REPO = "open-collaborative-ai-workspace";
 
 export type UpdaterMode =
   | { kind: "github" }
+  | { kind: "unsigned" }
   | { kind: "test"; feedUrl: string; configPath: string; macTestApp: string | null }
   | { kind: "off"; reason: "not_release" | "dev" };
 
@@ -75,10 +79,22 @@ export function isLoopbackHttpUrl(value: string): boolean {
 /**
  * A packaged build updates only when the release workflow built it (`RELEASE_BUILD`), so a local package or a fork
  * never replaces itself with the upstream release (Pitfall 7); the test variables are ignored when packaged. An
- * unpackaged build updates only against a loopback test feed with an absolute config path.
+ * unsigned GitHub release build (`UNSIGNED_RELEASE_BUILD`, ADR-0105) updates in the unsigned mode; the protected flag
+ * wins. An unpackaged build updates only against a loopback test feed with an absolute config path.
  */
-export function updaterMode(opts: { isPackaged: boolean; releaseBuild: boolean; env: Env }): UpdaterMode {
-  if (opts.isPackaged) return opts.releaseBuild ? { kind: "github" } : { kind: "off", reason: "not_release" };
+export function updaterMode(opts: {
+  isPackaged: boolean;
+  releaseBuild: boolean;
+  unsignedReleaseBuild?: boolean;
+  env: Env;
+}): UpdaterMode {
+  if (opts.isPackaged) {
+    if (opts.releaseBuild) return { kind: "github" };
+    if (!opts.unsignedReleaseBuild) return { kind: "off", reason: "not_release" };
+    const mode = Object.freeze({ kind: "unsigned" as const });
+    unsignedBuild.add(mode);
+    return mode;
+  }
   const feedUrl = opts.env.OCW_DESKTOP_UPDATE_FEED;
   const configPath = opts.env.OCW_DESKTOP_UPDATE_CONFIG;
   if (!feedUrl || !isLoopbackHttpUrl(feedUrl) || !configPath || !isAbsolute(configPath))
@@ -102,7 +118,7 @@ function configure(updater: BaseUpdater, mode: Exclude<UpdaterMode, { kind: "off
   // Set after construction: the constructor turns pre-releases on for a pre-release version.
   updater.allowPrerelease = false;
   updater.allowDowngrade = false;
-  if (mode.kind === "github") {
+  if (mode.kind === "github" || mode.kind === "unsigned") {
     updater.setFeedURL({ provider: "github", owner: OWNER, repo: REPO, releaseType: "release" });
     return;
   }
@@ -122,7 +138,7 @@ function restrictRequests(
   const root = `/${OWNER}/${REPO}/releases`;
   const channel =
     platform === "darwin" ? "latest-mac.yml" : platform === "linux" ? "latest-linux.yml" : "latest.yml";
-  let selected: VerifiedRelease | undefined;
+  let selected: Selected | undefined;
   const permits = (value: string, method: string) => {
     if (method !== "GET" && method !== "HEAD") return false;
     const url = new URL(value);
@@ -141,9 +157,7 @@ function restrictRequests(
     if (!path.startsWith(download)) return false;
     const [tag, name, ...extra] = path.slice(download.length).split("/");
     if (extra.length || !tag || !/^v(?:0|[1-9]\d{0,8})(?:\.(?:0|[1-9]\d{0,8})){2}$/.test(tag)) return false;
-    return (
-      name === channel || (!!selected && tag === `v${selected.version}` && name === selected.files[0]?.name)
-    );
+    return name === channel || (!!selected && tag === `v${selected.version}` && name === selected.name);
   };
   updater.netSession.webRequest.onBeforeRequest(({ url, method }, respond) => {
     let allowed = false;
@@ -167,10 +181,17 @@ function restrictRequests(
       configurable: false,
     },
   });
-  return (release?: VerifiedRelease) => {
+  return (release?: Selected) => {
     selected = release;
   };
 }
+
+/** The one release file the gate lets the updater download, after a check selected it. */
+type Selected = { version: string; name: string | undefined };
+const fromProof = (release: VerifiedRelease): Selected => ({
+  version: release.version,
+  name: release.files[0]?.name,
+});
 
 type Downloaded = { version: string; downloadedFile: string };
 
@@ -223,6 +244,48 @@ class ProtectedNsisUpdater extends NsisUpdater {
       throw new Error("Windows installer refused");
     }
   }
+}
+
+/** ADR-0105: an unsigned release's NSIS installer has no publisher to verify; sha512 from latest.yml stays checked
+ * by electron-updater, and the web installer stays off. */
+class UnsignedNsisUpdater extends NsisUpdater {
+  constructor() {
+    super();
+    this.disableWebInstaller = true;
+    this.verifyUpdateCodeSignature = async () => null;
+  }
+}
+
+const INSTALLER: Partial<Record<NodeJS.Platform, string>> = {
+  win32: ".exe",
+  darwin: ".zip",
+  linux: ".AppImage",
+};
+const STABLE = /^(?:0|[1-9]\d{0,8})(?:\.(?:0|[1-9]\d{0,8})){2}$/;
+const PLAIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$/;
+
+/** ADR-0105: the unsigned mode opens the download of the one installer the checked feed names (a plain release file
+ * name under a stable tag), and nothing before a check. A fresh check forgets the earlier selection. */
+function selectUnsignedDownload(
+  updater: BaseUpdater,
+  platform: NodeJS.Platform,
+  selectRequest: (release?: Selected) => void,
+) {
+  const checked = updater.checkForUpdates.bind(updater);
+  updater.checkForUpdates = async () => {
+    selectRequest();
+    const result = await checked();
+    const info = result?.isUpdateAvailable ? result.updateInfo : undefined;
+    const suffix = INSTALLER[platform];
+    if (!info || !suffix || typeof info.version !== "string" || !STABLE.test(info.version)) return result;
+    const names = (Array.isArray(info.files) ? info.files : [])
+      .map((file) => file?.url)
+      .filter(
+        (url): url is string => typeof url === "string" && PLAIN_NAME.test(url) && url.endsWith(suffix),
+      );
+    if (names.length === 1) selectRequest({ version: info.version, name: names[0] });
+    return result;
+  };
 }
 
 /** Keep the pinned AppImage transport. Its normal installer unlinks first and
@@ -282,7 +345,7 @@ class ProtectedAppImageUpdater extends AppImageUpdater {
 function requirePublisher(
   updater: BaseUpdater,
   platform: NodeJS.Platform,
-  selectRequest: (release?: VerifiedRelease) => void,
+  selectRequest: (release?: Selected) => void,
 ) {
   const windows = updater instanceof ProtectedNsisUpdater ? updater : undefined;
   const linux = updater instanceof ProtectedAppImageUpdater ? updater : undefined;
@@ -329,7 +392,7 @@ function requirePublisher(
     if (current !== generation || result?.downloadPromise) throw denied();
     if (result?.isUpdateAvailable) {
       pending = { info: result.updateInfo, release: authorize(result.updateInfo) };
-      selectRequest(pending.release);
+      selectRequest(fromProof(pending.release));
     }
     return result;
   };
@@ -450,11 +513,17 @@ export function createPlatformUpdater(opts: {
 }): PlatformUpdater {
   const { mode } = opts;
   if (mode.kind === "off") return { updater: null, fallback: mode.reason };
-  if (mode.kind !== "github" && !unpackaged.has(mode)) return { updater: null, fallback: "dev" };
+  if (mode.kind === "unsigned" && !unsignedBuild.has(mode)) return { updater: null, fallback: "not_release" };
+  if (mode.kind === "test" && !unpackaged.has(mode)) return { updater: null, fallback: "dev" };
   let updater: BaseUpdater;
   switch (opts.platform) {
     case "win32":
-      updater = mode.kind === "github" ? new ProtectedNsisUpdater() : new NsisUpdater();
+      updater =
+        mode.kind === "github"
+          ? new ProtectedNsisUpdater()
+          : mode.kind === "unsigned"
+            ? new UnsignedNsisUpdater()
+            : new NsisUpdater();
       break;
     case "linux":
       // Outside an AppImage (the .deb) there is no self-install: the notice names the AppImage (D-06).
@@ -488,6 +557,10 @@ export function createPlatformUpdater(opts: {
     // unverified differential download in this client.
     updater.disableDifferentialDownload = true;
     requirePublisher(updater, opts.platform, selectRequest);
+  } else if (mode.kind === "unsigned") {
+    // Full downloads only, checked against latest*.yml's sha512; native install, started only by the controller.
+    updater.disableDifferentialDownload = true;
+    selectUnsignedDownload(updater, opts.platform, selectRequest);
   } else {
     updater.install = () => false;
   }

@@ -2,7 +2,7 @@
 // every device at exactly the files this runner built, under their release names, and that the packaged app asks the
 // canonical repository for updates. The release workflow runs it on all three runners, for pull requests and tags.
 //   node scripts/check-update-manifest.mjs [--release <dir>] [--version <x.y.z>] [--platform darwin|win32|linux] [--no-seal]
-//                                          [--release-build]
+//                                          [--release-build | --unsigned-release-build]
 //
 // Checks, for this platform's manifest (`latest-mac.yml`, `latest.yml`, `latest-linux.yml`):
 //   - `version` is the expected one (the tag in CI, else apps/desktop/package.json);
@@ -16,6 +16,8 @@
 //   - with `--release-build`: verify the independent proof and all final files before running a native check.
 //     The packaged `app.asar` holds
 //     `dist/main/build-flags.json` with `releaseBuild: true`, so the build that ships really turned its updater on.
+//   - with `--unsigned-release-build` (ADR-0105, release-unsigned.yml): the packaged `app.asar` holds
+//     `unsignedReleaseBuild: true` and `releaseBuild: false`, so an unsigned GitHub release updates from later ones.
 // Inspect the native runtime on the matching runner. The metadata-only
 // --no-seal option is limited to fixtures and cannot qualify a release.
 // On macOS (unless `--no-seal`) it also extracts the zip with `ditto` into a temporary folder, runs `codesign --verify
@@ -50,6 +52,7 @@ const { values } = parseArgs({
     platform: { type: "string" },
     "no-seal": { type: "boolean", default: false },
     "release-build": { type: "boolean", default: false },
+    "unsigned-release-build": { type: "boolean", default: false },
   },
   strict: true,
 });
@@ -195,7 +198,7 @@ function checkAppUpdate(rel, base = release) {
  * Review WR-05: the packaged app was built with `OCW_RELEASE_BUILD=1` (scripts/build.mjs writes the flag beside the
  * main bundle; electron-builder packs it into app.asar). Read with the @electron/asar electron-builder packs with.
  */
-function checkReleaseBuild(resources) {
+function checkReleaseBuild(resources, unsigned = false) {
   const rel = join(resources, "app.asar");
   const file = join(release, rel);
   if (!existsSync(file)) {
@@ -210,6 +213,16 @@ function checkReleaseBuild(resources) {
     flags = JSON.parse(asar.extractFile(file, join("dist", "main", "build-flags.json")).toString("utf8"));
   } catch {
     flags = null;
+  }
+  if (unsigned) {
+    if (flags?.unsignedReleaseBuild !== true || flags.releaseBuild !== false) {
+      fail(
+        `${rel}: the packaged app was not built with only OCW_UNSIGNED_RELEASE_BUILD=1, so its updater would be off`,
+      );
+      return;
+    }
+    console.log(`${rel}: unsigned release build flag present`);
+    return;
   }
   if (flags?.releaseBuild !== true) {
     fail(`${rel}: the packaged app was not built with OCW_RELEASE_BUILD=1, so its updater would be off`);
@@ -300,8 +313,14 @@ if (typeof version !== "string" || !VERSION.test(version)) {
   process.exit(1);
 }
 
+if (values["release-build"] && values["unsigned-release-build"]) {
+  console.error("check-update-manifest: --release-build and --unsigned-release-build are exclusive");
+  process.exit(1);
+}
+
 await checkManifest(layout);
 checkAppUpdate(join(layout.resources, "app-update.yml"));
+if (values["unsigned-release-build"]) checkReleaseBuild(layout.resources, true);
 if (values["release-build"]) {
   checkReleaseBuild(layout.resources);
   try {

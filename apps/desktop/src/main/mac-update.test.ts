@@ -798,3 +798,79 @@ describe("readSwapResult and sweepLeftovers (D-05)", () => {
     expect(readdirSync(dir).sort()).toEqual(names);
   });
 });
+
+// ADR-0105: an unsigned release build stages like v0.6.8 did: ditto, `codesign --verify --deep --strict`, bundle id,
+// version and the daemon, then clears quarantine. No Developer ID team, notarization ticket or Gatekeeper check; the
+// staged app still gets an approval bound to its code directory hash, which the swap helper re-checks.
+describe("stageUpdate in an unsigned release build (ADR-0105)", () => {
+  async function unsignedBuild() {
+    vi.resetModules();
+    vi.doMock("./build-flags", () => ({ RELEASE_BUILD: false, UNSIGNED_RELEASE_BUILD: true }));
+    try {
+      const mod = await import("./mac-update");
+      const swapMod = await import("./mac-swap");
+      return { stage: mod.stageUpdate, swapMod };
+    } finally {
+      vi.doUnmock("./build-flags");
+    }
+  }
+  afterEach(() => vi.resetModules());
+
+  it("accepts an ad-hoc seal with the right bundle id, version and daemon, and approves it", async () => {
+    const { stage, swapMod } = await unsignedBuild();
+    expect(swapMod.approvedMacPublisher()).toBe(swapMod.UNSIGNED_PUBLISHER);
+    const dir = temp();
+    const target = targetIn(dir);
+    const zipPath = join(dir, "update.zip");
+    const { run, calls } = fakeTools({ team: "not set" });
+    const staged = await stage({ zipPath, version: "0.5.1", target, run });
+    const app = join(target.parent, ".ocw-update-0.5.1", "OCW.app");
+    expect(staged).toMatchObject({ stagedApp: app, approval: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    const plist = join(app, "Contents", "Info.plist");
+    expect(calls.map(({ cmd, args }) => [cmd, ...args])).toEqual([
+      ["/usr/bin/ditto", "-x", "-k", zipPath, join(target.parent, ".ocw-update-0.5.1")],
+      ["/usr/bin/codesign", "--verify", "--strict", "--all-architectures", "--deep", app],
+      ["/usr/bin/plutil", "-extract", "CFBundleIdentifier", "raw", "-o", "-", plist],
+      ["/usr/bin/plutil", "-extract", "CFBundleShortVersionString", "raw", "-o", "-", plist],
+      ["/usr/bin/codesign", "--display", "--verbose=4", app],
+      ["/usr/bin/xattr", "-dr", "com.apple.quarantine", app],
+    ]);
+  });
+
+  it.each([
+    ["seal_invalid", { seal: false }],
+    ["wrong_bundle", { id: "dev.example.other" }],
+    ["wrong_version", { version: "0.5.0" }],
+    ["no_daemon", { daemon: false }],
+    ["symlinks_lost", { frameworkSymlink: false }],
+  ] as const)("still fails with %s and removes the staging folder", async (code, opts) => {
+    const { stage } = await unsignedBuild();
+    const dir = temp();
+    const target = targetIn(dir);
+    let err: unknown;
+    try {
+      await stage({ zipPath: join(dir, "u.zip"), version: "0.5.1", target, run: fakeTools(opts).run });
+    } catch (e) {
+      err = e;
+    }
+    expect((err as MacUpdateError).code).toBe(code);
+    expect(existsSync(join(target.parent, ".ocw-update-0.5.1"))).toBe(false);
+    expect(existsSync(target.app)).toBe(true);
+  });
+
+  it("refuses a seal without a code directory hash", async () => {
+    const { swapMod } = await unsignedBuild();
+    const run: RunTool = async (cmd, args) => {
+      if (cmd === "/usr/bin/plutil")
+        return { stdout: args[1] === "CFBundleIdentifier" ? "dev.ocw.desktop" : "0.5.1" };
+      return { stdout: cmd === "/usr/bin/codesign" && args.includes("--display") ? "Signature=adhoc" : "" };
+    };
+    await expect(
+      swapMod.assessMacApp("/Applications/OCW.app", "0.5.1", run, swapMod.UNSIGNED_PUBLISHER),
+    ).rejects.toMatchObject({ code: "seal_invalid" });
+  });
+
+  it("an ordinary or protected build never selects the unsigned publisher", async () => {
+    expect(swap.approvedMacPublisher()).not.toBe(swap.UNSIGNED_PUBLISHER);
+  });
+});

@@ -542,6 +542,39 @@ describe("check-update-manifest.mjs", () => {
     });
   }
 
+  // ADR-0105: an unsigned GitHub release must ship with its updater on, or 0.7.x devices stop updating.
+  it("--unsigned-release-build reads the unsigned flag from the packaged app", async () => {
+    fakeRelease("linux");
+    await packApp("linux", { releaseBuild: false, unsignedReleaseBuild: true });
+    const r = check("linux", ["--unsigned-release-build"], false);
+    expect(r.out).toContain("unsigned release build flag present");
+    expect(r.out).not.toContain("OCW_UNSIGNED_RELEASE_BUILD=1");
+    expectNoAbsolutePath(r.out);
+  });
+
+  for (const [what, flags] of [
+    ["built without OCW_UNSIGNED_RELEASE_BUILD=1", { releaseBuild: false, unsignedReleaseBuild: false }],
+    ["from before the flag existed", { releaseBuild: false }],
+    ["without build-flags.json", null],
+    ["with a protected flag as well", { releaseBuild: true, unsignedReleaseBuild: true }],
+  ] as const) {
+    it(`--unsigned-release-build fails for a packaged app ${what}`, async () => {
+      fakeRelease("win32");
+      await packApp("win32", flags);
+      const r = check("win32", ["--unsigned-release-build"], false);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("OCW_UNSIGNED_RELEASE_BUILD");
+      expectNoAbsolutePath(r.out);
+    });
+  }
+
+  it("--unsigned-release-build and --release-build are exclusive", () => {
+    fakeRelease("linux");
+    const r = check("linux", ["--unsigned-release-build", "--release-build"]);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("exclusive");
+  });
+
   it("--release-build fails when the packaged app.asar is missing", () => {
     fakeRelease("linux");
     const r = check("linux", ["--release-build"]);
