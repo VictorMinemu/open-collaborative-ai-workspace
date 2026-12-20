@@ -172,6 +172,7 @@ const WORK_PROMPT_REFERENCES = "20261216110000_work_prompt_references";
 const ARTIFACT_POLICY = "20261216120000_artifact_policy";
 const SESSION_ARTIFACTS = "20261216121000_session_artifacts";
 const WORK_LAUNCH = "20261216122000_work_launch";
+const LEGACY_DEVICE_APPROVALS = "20261220165127_legacy_device_approvals";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -278,6 +279,7 @@ const HEAD_ONLY = [
   ARTIFACT_POLICY,
   SESSION_ARTIFACTS,
   WORK_LAUNCH,
+  LEGACY_DEVICE_APPROVALS,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -2493,6 +2495,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         ARTIFACT_POLICY,
         SESSION_ARTIFACTS,
         WORK_LAUNCH,
+        LEGACY_DEVICE_APPROVALS,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();

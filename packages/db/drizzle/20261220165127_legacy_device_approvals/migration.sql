@@ -1,0 +1,2 @@
+ALTER TABLE "app"."work_approvals" DROP CONSTRAINT "work_approval_attempt_ck", ADD CONSTRAINT "work_approval_attempt_ck" CHECK ((attempt_id is null and device_id is null and device_generation is null and tool is null and deadline is null and decision_command_id is null)
+      or (attempt_id is not null and prompt_id is not null and device_id is not null and device_generation is not null and device_generation>=0 and tool is not null and length(tool) between 1 and 512 and deadline is not null));
