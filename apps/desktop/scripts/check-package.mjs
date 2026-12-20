@@ -159,7 +159,9 @@ function checkDependencies(daemon, manifest) {
 }
 
 export async function inspectPackagedRuntime(resources, platform, release) {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), "ocw-runtime-check-")));
+  // The native realpath expands Windows 8.3 short names (RUNNER~1), which the checkout helper compares against
+  // the final path of each handle.
+  const home = realpathSync.native(mkdtempSync(join(tmpdir(), "ocw-runtime-check-")));
   let stage = "start";
   try {
     check(platform === process.platform);
