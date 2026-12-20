@@ -274,4 +274,63 @@ describe("ADR-0106 personal projects", () => {
       await app.end();
     }
   });
+
+  /** The device announces exactly these folders (a sync replaces its list). */
+  async function sync(localIds: string[]) {
+    deeServer.device.send({
+      type: "projects.sync",
+      projects: localIds.map((localId) => ({
+        localId,
+        name: localId,
+        gitRemote: null,
+        defaultBranch: "main",
+      })),
+    });
+    await deeServer.device.next((f) => f.type === "projects.ack");
+  }
+  const folderRow = async (localId: string) =>
+    (
+      await su.query(
+        "select id, personal, created_by from app.projects where device_id = $1 and local_id = $2",
+        [deeServer.deviceId, localId],
+      )
+    ).rows[0] as { id: string; personal: boolean; created_by: string } | undefined;
+
+  it("a device's answer never takes over an existing shared folder (no flip, no new creator)", async () => {
+    await sync(["side-quest", "shared-repo"]);
+    const shared = await folderRow("shared-repo");
+    expect(shared).toMatchObject({ personal: false, created_by: deeId });
+    // Dee already works in that folder; Mo may use the shared server and lists it.
+    await startSession(dee, deeServer.device, shared!.id);
+    expect(await deviceProjects(mo)).toContain(shared!.id);
+    const body = WorkProjectCreation.parse(await ok(create(dee, personal("Grab", deeServer.deviceId)), 202));
+    await deeServer.device.command("project.create");
+    deeServer.device.answerProjectCreate(
+      body.id,
+      { localId: "shared-repo", name: "shared-repo" },
+      "personal/grab",
+    );
+    deeServer.device.ack(body.id);
+    const failed = await eventually(async () => {
+      const r = await dee.request("GET", `/api/v1/work-projects/creations/${body.id}`);
+      return r.body?.state === "failed" ? (r.body as Record<string, unknown>) : undefined;
+    });
+    expect(failed.error).toBe("invalid");
+    expect(await folderRow("shared-repo")).toEqual(shared);
+    expect(await deviceProjects(mo)).toContain(shared!.id);
+  });
+
+  it("accepts its own new folder announced before the replayed result (a reconnect), and makes it private", async () => {
+    const body = WorkProjectCreation.parse(
+      await ok(create(dee, personal("Replay", deeServer.deviceId)), 202),
+    );
+    await deeServer.device.command("project.create");
+    await sync(["side-quest", "shared-repo", "replay"]);
+    expect(await folderRow("replay")).toMatchObject({ personal: false });
+    const done = WorkProjectCreation.parse(
+      await succeed(dee, deeServer.device, body.id, "replay", "personal/replay"),
+    );
+    expect(await folderRow("replay")).toMatchObject({ id: done.folderId, personal: true, created_by: deeId });
+    expect(await deviceProjects(mo)).not.toContain(done.folderId);
+  });
 });

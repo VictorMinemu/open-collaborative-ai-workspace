@@ -1067,48 +1067,61 @@ export function createDeviceProjectHandler(deps: DeviceProjectHandlerDeps) {
       await failIn(tx, device, creation.id, "invalid", "device");
       return;
     }
+    // A brand-new folder row only. An existing row (a shared folder, another member's sessions) is never taken over:
+    // its creator is never overwritten and it is never made private by a device's answer. The one exception is the
+    // row this very creation produced when the device re-announced it before the (replayed) result after a reconnect:
+    // a folder of the requester, created after the request, linked to no team project and with no session yet.
     const [existing] = await tx
-      .select({ id: projects.id, linked: workProjectRepos.unitId, kind: projects.kind })
+      .select({
+        id: projects.id,
+        kind: projects.kind,
+        createdBy: projects.createdBy,
+        personal: projects.personal,
+        preparation: projects.folderPreparationId,
+        linked: workProjectRepos.unitId,
+        fresh: sql<boolean>`${projects.createdAt} >= ${creation.createdAt}`,
+        // Every session on the folder, whoever started it (a definer count: the requester's RLS hides others').
+        sessions: sql<number>`app.work_project_repo_session_count(${projects.id})`,
+      })
       .from(projects)
       .leftJoin(workProjectRepos, eq(workProjectRepos.projectId, projects.id))
-      .where(
-        and(
-          eq(projects.deviceId, device.deviceId),
-          eq(projects.localId, announced.localId),
-          isNull(projects.folderPreparationId),
-        ),
-      );
-    if (existing && (existing.linked || existing.kind !== "folder")) {
-      await failIn(tx, device, creation.id, "invalid", "device");
-      return;
-    }
-    const [folder] = await tx
-      .insert(projects)
-      .values({
-        organizationId: device.organizationId,
-        deviceId: device.deviceId,
-        localId: announced.localId,
-        name: announced.name,
-        gitRemote: announced.gitRemote,
-        defaultBranch: announced.defaultBranch,
-        git: announced.git ?? null,
-        createdBy: creation.requestedBy,
-        personal: true,
-      })
-      .onConflictDoUpdate({
-        target: [projects.deviceId, projects.localId],
-        setWhere: and(eq(projects.kind, "folder"), isNull(projects.folderPreparationId)),
-        set: {
+      .where(and(eq(projects.deviceId, device.deviceId), eq(projects.localId, announced.localId)));
+    let folder: { id: string } | undefined;
+    if (existing) {
+      const ours =
+        existing.kind === "folder" &&
+        existing.preparation === null &&
+        existing.linked === null &&
+        existing.createdBy === creation.requestedBy &&
+        existing.fresh &&
+        Number(existing.sessions) === 0;
+      if (!ours) {
+        await failIn(tx, device, creation.id, "invalid", "device");
+        return;
+      }
+      [folder] = await tx
+        .update(projects)
+        .set({ personal: true, removedAt: null })
+        .where(and(eq(projects.id, existing.id), eq(projects.createdBy, creation.requestedBy)))
+        .returning({ id: projects.id });
+    } else {
+      [folder] = await tx
+        .insert(projects)
+        .values({
+          organizationId: device.organizationId,
+          deviceId: device.deviceId,
+          localId: announced.localId,
           name: announced.name,
           gitRemote: announced.gitRemote,
           defaultBranch: announced.defaultBranch,
           git: announced.git ?? null,
-          removedAt: null,
-          personal: true,
           createdBy: creation.requestedBy,
-        },
-      })
-      .returning({ id: projects.id });
+          personal: true,
+        })
+        // A row this transaction cannot see (another member's private one) conflicts: refused below.
+        .onConflictDoNothing({ target: [projects.deviceId, projects.localId] })
+        .returning({ id: projects.id });
+    }
     if (!folder) {
       await failIn(tx, device, creation.id, "invalid", "device");
       return;
