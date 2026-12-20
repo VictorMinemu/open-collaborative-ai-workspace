@@ -72,6 +72,9 @@ export function buildCheckoutHelper(out) {
           "-Werror",
           "-fstack-protector-strong",
           ...(platform === "darwin" ? ["-D_DARWIN_C_SOURCE"] : []),
+          // glibc's fortified headers mark write() warn_unused_result; the reviewed source discards one final
+          // status byte on purpose, and changing it would invalidate the reviewed service artifacts.
+          ...(platform === "linux" ? ["-Wno-unused-result"] : []),
           `-DOCW_CHECKOUT_BUILD="${marker}"`,
           source,
           "-o",

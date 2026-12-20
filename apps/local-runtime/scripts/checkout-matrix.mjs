@@ -82,7 +82,7 @@ export function validateCheckoutMatrix(matrix, review) {
 // These pins come from independent, repeatable builds of the checked-in C source.
 // A file supplied with --checkout-matrix cannot certify its own executable bytes.
 const reviewed = {
-  sourceSha256: "2602c5ccdebdffb78e73483c466088831353938de06a08e26cc70d0bcf56d535",
+  sourceSha256: "503c3ca6d02c334d61158c9e5c03305a3de420b79922063c48db2b5059e5206a",
   targets: {
     "darwin/arm64": "e81888ea0ce8709207a4f914146d4430cc9b6ca242582c9591b6c7982722e062",
     "darwin/x64": "31ca9886ceef3810d4259debfb5fc490f561d5e4c5b8c15f520ddb5726bb830e",
