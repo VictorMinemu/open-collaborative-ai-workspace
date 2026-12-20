@@ -18,31 +18,89 @@ export class FolderFault extends Error {
   }
 }
 export const sha256 = (raw: Uint8Array | string) => createHash("sha256").update(raw).digest("hex");
+/** The helper's file name beside the daemon (ADR-0107). */
+export const folderHelperName = (platform: NodeJS.Platform = process.platform) =>
+  platform === "win32" ? "ocw-folders.exe" : "ocw-folders";
+/** POSIX: owner-only mode bits and this user's uid. Windows reports neither
+ * (ADR-0107): the daemon home inherits the profile's owner-only ACL, and the
+ * helper verifies the owner and DACL of the vault natively on every request. */
+export function ownerOnly(st: { mode: number; uid: number }, platform: NodeJS.Platform = process.platform) {
+  return platform === "win32" || (!(st.mode & 0o077) && st.uid === process.getuid?.());
+}
+/** The mode the host can store. Windows keeps one bit: writable (0600) or read-only (0400). */
+export function hostMode(mode: number, platform: NodeJS.Platform = process.platform) {
+  return platform === "win32" ? (mode & 0o200 ? 0o600 : 0o400) : mode;
+}
+const WINDOWS_DEVICE = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$)$/i;
+/** An absolute root or vault the helper may pin. On Windows only a drive-letter
+ * path with portable components: never UNC, device (`\\.\`, `\\?\`), stream
+ * (`:`), `/`, `.`/`..`, a trailing dot or space or a device name (ADR-0107). */
+export function folderHostPathRefusal(path: string, platform: NodeJS.Platform = process.platform) {
+  if (platform !== "win32")
+    return path.startsWith("/") && path.length > 1 && !path.includes("\0") ? null : "invalid";
+  const drive = /^[A-Za-z]:\\(.+)$/.exec(path);
+  if (!drive || Buffer.byteLength(path) >= 4096) return "invalid";
+  for (const part of drive[1]!.split("\\")) {
+    if (
+      !part ||
+      part === "." ||
+      part === ".." ||
+      Buffer.byteLength(part) > 255 ||
+      [...part].some((c) => c.charCodeAt(0) < 32 || '/:*?"<>|'.includes(c)) ||
+      /[. ]$/.test(part) ||
+      WINDOWS_DEVICE.test(part.split(".")[0]!.trimEnd())
+    )
+      return "invalid";
+  }
+  return null;
+}
+/** `real` (from realpath) names `path` itself. Windows paths compare without
+ * case: a link or junction changes the path, never only its case. */
+export function samePhysical(real: string, path: string, platform: NodeJS.Platform = process.platform) {
+  return platform === "win32" ? real.toLowerCase() === path.toLowerCase() : real === path;
+}
+/** Persist a rename in `dir`. NTFS logs directory metadata and refuses a flush
+ * on a read-only directory handle; the journals reconcile either outcome. */
+export async function syncDirectory(dir: string) {
+  if (process.platform === "win32") return;
+  const parent = await open(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    await parent.sync();
+  } finally {
+    await parent.close();
+  }
+}
 export async function loadFolderHelper(directory: string, metadata: unknown): Promise<FolderHelper | null> {
   try {
     const parsed = Artifact.safeParse(metadata);
+    const windows = process.platform === "win32";
     if (
       !parsed.success ||
       parsed.data.platform !== process.platform ||
       parsed.data.arch !== process.arch ||
       !isAbsolute(directory) ||
-      (await realpath(directory)) !== directory
+      !samePhysical(await realpath(directory), directory)
     )
       return null;
     const parent = await lstat(directory);
-    if (!parent.isDirectory() || (parent.mode & 0o022) !== 0) return null;
-    const path = join(directory, "ocw-folders");
+    if (!parent.isDirectory() || (!windows && (parent.mode & 0o022) !== 0)) return null;
+    const path = join(directory, folderHelperName());
     const info = await lstat(path);
     if (
       !info.isFile() ||
       info.nlink !== 1 ||
       info.size > 1024 * 1024 ||
-      (info.mode & 0o7222) !== 0 ||
-      (info.mode & 0o100) === 0 ||
-      (info.uid !== process.getuid?.() && info.uid !== 0)
+      // Windows has no mode bits or uid here; the sha256 below is the identity.
+      (!windows &&
+        ((info.mode & 0o7222) !== 0 ||
+          (info.mode & 0o100) === 0 ||
+          (info.uid !== process.getuid?.() && info.uid !== 0)))
     )
       return null;
-    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const file = await open(
+      path,
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+    );
     try {
       const actual = await file.stat();
       if (
@@ -112,7 +170,7 @@ async function invoke(
   if (!(await loadFolderHelper(helper.directory, helper.artifact))) throw new FolderFault("unsupported");
   return new Promise<NativeFile>((resolve, reject) => {
     const fail = (code: (typeof refusal)[number] = "io") => reject(new FolderFault(code));
-    const child = spawn(join(helper.directory, "ocw-folders"), [], {
+    const child = spawn(join(helper.directory, folderHelperName()), [], {
       env: {},
       cwd: helper.directory,
       stdio: ["pipe", "pipe", "ignore"],
@@ -171,6 +229,8 @@ export async function retirePrivateCopy(
 }
 export async function probeFolderVolume(helper: FolderHelper, root: string, vault: string) {
   if (
+    folderHostPathRefusal(root) ||
+    folderHostPathRefusal(vault) ||
     !isAbsolute(root) ||
     !isAbsolute(vault) ||
     root === vault ||
@@ -202,7 +262,7 @@ export async function probeFolderVolume(helper: FolderHelper, root: string, vaul
     list: (path: string, limit = 2000) => call("list", path, randomUUID(), "", "", limit),
     lock: async () => {
       if (!(await loadFolderHelper(helper.directory, helper.artifact))) throw new FolderFault("unsupported");
-      const child = spawn(join(helper.directory, "ocw-folders"), [], {
+      const child = spawn(join(helper.directory, folderHelperName()), [], {
         env: {},
         cwd: helper.directory,
         stdio: ["pipe", "pipe", "ignore"],

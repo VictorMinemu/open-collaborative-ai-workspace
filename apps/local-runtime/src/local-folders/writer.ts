@@ -2,7 +2,7 @@ import { canonicalJson, FolderMode } from "@ocw/contracts";
 import { readFolderFile } from "./boundary.js";
 import { type Journal, LocalChange, loadJournal, recordStep, reserveSpace } from "./journal.js";
 import { assertWriterClear } from "./locks.js";
-import { FolderFault, type FolderVolume, sha256 } from "./native.js";
+import { FolderFault, type FolderVolume, hostMode, sha256 } from "./native.js";
 import { reconcileLocked } from "./recovery.js";
 
 export type FolderLock = Awaited<ReturnType<FolderVolume["lock"]>>;
@@ -54,7 +54,8 @@ export async function commitFolderChange(
       (op.parent !== undefined && current && op.parent !== current.parent)
     )
       return "conflict";
-    const mode = op.mode ?? current?.mode ?? 0o600;
+    // Windows stores one permission bit (ADR-0107). Journal the mode the host reports.
+    const mode = hostMode(op.mode ?? current?.mode ?? 0o600);
     if (!FolderMode.safeParse(mode).success || (current && !FolderMode.safeParse(current.mode).success))
       throw new FolderFault("unsupported");
     const bytes = op.text === null ? null : Buffer.from(op.text);

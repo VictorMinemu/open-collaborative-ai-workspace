@@ -17,7 +17,7 @@ import { selectGitBaseline } from "./git-source.js";
 import { inventory } from "./inventory.js";
 import { reserveSpace } from "./journal.js";
 import { decodeFolderImage, encodeFolderImage, type FolderImage, type ImageFile } from "./manifest.js";
-import { FolderFault, type FolderVolume, sha256 } from "./native.js";
+import { FolderFault, type FolderVolume, ownerOnly, sha256, syncDirectory } from "./native.js";
 import { loadState, ordered, privateDirectory, saveState } from "./state.js";
 import type { FolderLock } from "./writer.js";
 
@@ -183,13 +183,7 @@ export async function readPrivateImage(dir: string, filename: string) {
   );
   try {
     const st = await file.stat();
-    if (
-      !st.isFile() ||
-      st.nlink !== 1 ||
-      st.mode & 0o077 ||
-      st.size > L.archive ||
-      st.uid !== process.getuid?.()
-    )
+    if (!st.isFile() || st.nlink !== 1 || !ownerOnly(st) || st.size > L.archive)
       throw new FolderFault("invalid");
     const b = Buffer.alloc(st.size);
     let at = 0;
@@ -224,12 +218,7 @@ export async function savePrivateImage(dir: string, filename: string, bytes: Buf
     } finally {
       await out.close();
     }
-    const parent = await open(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-    try {
-      await parent.sync();
-    } finally {
-      await parent.close();
-    }
+    await syncDirectory(dir);
   });
 }
 export async function sealBaseline(dir: string, preparationId: string, baseline: CapturedBaseline) {

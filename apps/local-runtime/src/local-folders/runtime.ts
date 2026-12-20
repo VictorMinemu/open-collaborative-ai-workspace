@@ -119,7 +119,9 @@ export class FolderRuntime {
     return !!jwt && jwt !== this.opts.channelSecret && this.opts.isCurrentBearer(jwt);
   }
   static async create(opts: Options) {
-    if (!fstatSync(3).isSocket()) return null;
+    // The launcher's private pipe: a socket pair on POSIX, a named pipe (FIFO to libuv) on Windows.
+    const launch = fstatSync(3);
+    if (!launch.isSocket() && !(process.platform === "win32" && launch.isFIFO())) return null;
     const socket = new Socket({ fd: 3, readable: true, writable: true });
     socket.on("error", () => socket.destroy());
     try {

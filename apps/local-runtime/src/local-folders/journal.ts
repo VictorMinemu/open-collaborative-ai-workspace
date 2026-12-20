@@ -10,7 +10,7 @@ import {
   folderTextAllowed,
 } from "@ocw/contracts";
 import { z } from "zod";
-import { FolderFault, sha256 } from "./native.js";
+import { FolderFault, ownerOnly, sha256 } from "./native.js";
 import type { FolderPairing } from "./roots.js";
 import { loadState, saveState } from "./state.js";
 
@@ -69,7 +69,7 @@ export async function reserveSpace(dir: string, extra: number) {
     // A crash or a losing exclusive directory move may leave an empty,
     // owner-only staged directory. Never traverse an arbitrary directory.
     const slot = /^([0-9a-f-]{36})\.dir$/.exec(name)?.[1];
-    if (slot && info.isDirectory() && !(info.mode & 0o077) && info.uid === process.getuid?.()) {
+    if (slot && info.isDirectory() && ownerOnly(info)) {
       const j = await loadJournal(dir, slot);
       if (j?.before.kind !== "absent" || j.id !== slot || (await readdir(join(dir, name))).length)
         throw new FolderFault("unsupported");

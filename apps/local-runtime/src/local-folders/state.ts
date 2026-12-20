@@ -3,19 +3,13 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, realpath, rename } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { z } from "zod";
-import { FolderFault } from "./native.js";
+import { FolderFault, ownerOnly, samePhysical, syncDirectory } from "./native.js";
 
 export async function privateDirectory(path: string) {
   const dir = resolve(path);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const st = await lstat(dir);
-  if (
-    !st.isDirectory() ||
-    st.isSymbolicLink() ||
-    st.mode & 0o077 ||
-    st.uid !== process.getuid?.() ||
-    (await realpath(dir)) !== dir
-  )
+  if (!st.isDirectory() || st.isSymbolicLink() || !ownerOnly(st) || !samePhysical(await realpath(dir), dir))
     throw new FolderFault("unsupported");
   return dir;
 }
@@ -33,12 +27,7 @@ export async function saveState(dir: string, name: string, value: unknown) {
     await out.close();
   }
   await rename(tmp, join(root, name));
-  const parent = await open(root, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-  try {
-    await parent.sync();
-  } finally {
-    await parent.close();
-  }
+  await syncDirectory(root);
 }
 
 export async function loadState<T>(dir: string, name: string, shape: z.ZodType<T>): Promise<T | null> {
@@ -46,17 +35,11 @@ export async function loadState<T>(dir: string, name: string, shape: z.ZodType<T
   try {
     const file = await open(
       join(await privateDirectory(dir), name),
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
     );
     try {
       const st = await file.stat();
-      if (
-        !st.isFile() ||
-        st.nlink !== 1 ||
-        st.mode & 0o077 ||
-        st.uid !== process.getuid?.() ||
-        st.size > 8 * 1024 * 1024
-      )
+      if (!st.isFile() || st.nlink !== 1 || !ownerOnly(st) || st.size > 8 * 1024 * 1024)
         throw new FolderFault("io");
       return shape.parse(JSON.parse(await file.readFile("utf8")));
     } finally {
