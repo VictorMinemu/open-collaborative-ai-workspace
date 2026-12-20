@@ -234,7 +234,16 @@ export async function inspectPackagedRuntime(resources, platform, release) {
     console.log("Verified packaged standalone runtime, browser engine, SDK, adapter and native companions");
   } catch (cause) {
     // Name the stage and an error code or exit status only: no paths or output.
-    const detail = cause?.code ?? (typeof cause?.status === "number" ? `exit ${cause.status}` : cause?.name);
+    // A helper's one-letter verdict (B, X) is safe to show; any other output is not.
+    const verdict = String(cause?.stdout ?? "")
+      .trim()
+      .split("\n")
+      .at(-1);
+    const detail =
+      cause?.code ??
+      (typeof cause?.status === "number"
+        ? `exit ${cause.status}${/^[A-Z]$/.test(verdict ?? "") ? ` ${verdict}` : ""}`
+        : cause?.name);
     throw new Error(`Packaged standalone runtime inspection failed (${stage}${detail ? `: ${detail}` : ""})`);
   } finally {
     rmSync(home, { recursive: true, force: true });
