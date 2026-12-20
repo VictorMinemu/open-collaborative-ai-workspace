@@ -163,6 +163,10 @@ export async function reconcileAllowances(
     .from(devices)
     .where(and(eq(devices.organizationId, s.organizationId), eq(devices.id, s.deviceId)));
   const generation = sources[0]?.grant.deviceGeneration || device?.generation;
+  // ADR-0104 transition mode: an unbound (v0.6.8 token) device has no approval generation to retire, holds no
+  // signed allowance (`sources` is empty) and restarted every provider process when it updated. Its pre-upgrade
+  // session approvals stay historical, as on v0.6.8. Throwing here dropped every hello of such a device.
+  if (!generation && device && !device.generation && !sources.length) return { live: [] };
   if (!generation) throw Error("Missing approval generation");
   let revoke = legacy || gone || !!device?.revoked || !device?.generation;
   for (const { grant, approval, command } of sources) {

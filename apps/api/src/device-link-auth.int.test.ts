@@ -323,6 +323,39 @@ describe("transition mode (OCW_ACCEPT_LEGACY_DEVICE_TOKEN absent = true)", () =>
     }
   });
 
+  it("keeps a legacy device online when a session holds a v0.6.8 session approval", async () => {
+    const { deviceId, deviceToken } = await enroll(ctx, "Legacy approvals server");
+    const first = await connectWithProject(
+      ctx.stack,
+      ctx.admin,
+      deviceToken,
+      { localId: "lp_legacy_approvals", name: "Legacy approvals repo" },
+      { controlTargets: false, host: "service" },
+    );
+    const id = await startSession(ctx.admin, first.device, first.projectId);
+    await first.device.close();
+    // A v0.6.8 "Allow for this session" decision: no attempt, no generation.
+    await ctx.su.query(
+      `insert into app.work_approvals (organization_id, work_session_id, request, status, decision, decided_at)
+       select organization_id, id, '{"tool":"Bash","summary":"ls","paths":[]}'::jsonb, 'approved', 'session', now()
+         from app.work_sessions where id = $1`,
+      [id],
+    );
+    const device = await FakeDevice.connect(ctx.stack.baseUrl, deviceToken, [id], {
+      controlTargets: false,
+      host: "service",
+    });
+    try {
+      await new Promise((r) => setTimeout(r, 1500));
+      expect(device.closed).toBe(false);
+      expect(ctx.logs.some((line) => line.includes("Missing approval generation"))).toBe(false);
+      const { rows } = await ctx.su.query("select status from app.devices where id = $1", [deviceId]);
+      expect(rows[0]?.status).toBe("online");
+    } finally {
+      await device.close();
+    }
+  });
+
   it("never admits a bound device by its former token or an unbound JWT minted before the upgrade", async () => {
     const { deviceId, deviceToken } = await enroll(ctx, "Upgraded Mac");
     const before = await exchange(ctx, deviceToken);
