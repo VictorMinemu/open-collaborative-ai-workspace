@@ -261,6 +261,7 @@ const HEAD_ONLY = [
   APPROVAL_CONSENT,
   FILES_ACTIVITY,
   CHAT_ERGONOMICS,
+  "20261215151143_work_results",
   MESSAGING,
   KEYS,
   MINI_APPS,
@@ -2475,6 +2476,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         APPROVAL_CONSENT,
         FILES_ACTIVITY,
         CHAT_ERGONOMICS,
+        "20261215151143_work_results",
         MESSAGING,
         KEYS,
         MINI_APPS,
@@ -3324,6 +3326,22 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
       }
       const queues = await pgbossQueues();
       for (const q of ["hr.time_tick", "hr.time_notify", "hr.time_changed"]) expect(queues).toContain(q);
+    });
+
+    it("applies Work Zone results between chat ergonomics and messaging and keeps existing attachments out of results", async () => {
+      const names = localMigrations().map((m) => m.name);
+      const results = names.indexOf("20261215151143_work_results");
+      expect(names[results - 1]).toBe(CHAT_ERGONOMICS);
+      expect(names[results + 1]).toBe(MESSAGING);
+      const c = new pg.Client({ connectionString: urls.migrator });
+      await c.connect();
+      try {
+        const files = await c.query("select work_result from app.attachments");
+        expect(files.rows.length).toBe(COPIES.get("app.attachments")?.rows.length);
+        for (const file of files.rows) expect(file.work_result).toBe(false);
+      } finally {
+        await c.end();
+      }
     });
 
     it("applies the model proxy migration before 07.22's two: every device stays on the 07.18 path, no usage row changes, and a server_chatgpt account and a work_zone usage row are accepted (Phase 07.18.1, D-02, D-03, D-10)", async () => {

@@ -23,6 +23,24 @@ The workspace itself is installed with [INSTALL.md](INSTALL.md). This guide is a
 Use a dedicated account (for example `ocw`) on a shared machine. The runtime never needs root: `install.sh` warns when
 run as root, and no `ocw-runtime service` command runs as root.
 
+## Prepare a Linux host
+
+The server installer prepares the host by default on Ubuntu and Debian. For an existing or separate
+runtime host, download the release's server installer from [OCW releases](https://github.com/VictorMinemu/open-collaborative-ai-workspace/releases/latest).
+From a trusted administrator-owned directory, run the following with your existing runtime account name.
+
+```bash
+sudo bash install.sh --prepare-runtime-only --runtime-user ocw
+```
+
+This step installs missing `bubblewrap`, `socat`, `ripgrep`, `libreoffice-writer` and `unzip` packages.
+It does not install Docker, change your workspace, create a user, or restart sessions. It tests a sandbox
+as that account. On Ubuntu, if that fails and AppArmor restricts unprivileged user namespaces, the installer
+can load Ubuntu's packaged `bwrap-userns-restrict` profile and install it for subsequent boots. It leaves
+existing or disabled profiles and the global kernel setting alone. A second failed probe stops preparation.
+If the host is a container, its parent may restrict namespaces. Use a supported host or have its administrator
+review the policy. Once the check succeeds, restart any affected Claude Code session.
+
 ## Install
 
 In the web: **Settings › Devices › Add a device › Server**. It shows the command for your workspace. On the server, as
@@ -42,6 +60,8 @@ The script:
 - writes only to `~/.ocw/runtime/versions/<sha>/`, the `~/.ocw/runtime/current` link, `~/.ocw/runtime/install.json`
   and the launcher `~/.local/bin/ocw-runtime`;
 - never uses sudo and never changes system files. It warns when run as root.
+- checks Linux tools and the sandbox as the runtime account. A warning leaves Codex available and points
+  to the administrator step above.
 
 If `~/.local/bin` is not on your PATH, the script prints the line to add to `~/.profile`.
 
@@ -610,3 +630,14 @@ it too to start from scratch.
 - Cloning repositories from the CLI (clone them yourself, then `add-project`).
 - Sharing or granting access from the CLI (use Settings › Devices).
 - A container image of the runtime.
+
+## Download session results
+
+From v0.6.5, ask for the deliverables in the conversation. Claude Code and Codex receive instructions to
+copy requested files into `OCW-Results/<prompt-id>/` in the project and quote the exact relative paths in
+backticks. Each successfully stored file appears below the answer with a download button. The files are
+available to everyone who can read the session. Only send material intended for that audience.
+
+If you see a path without a card, check that both the workspace and the runtime have been updated,
+storage is enabled, and the requesting member can upload files. Ask for a new copy in the current turn.
+The limit is five files per turn and the organization's per-file limit or the server ceiling, whichever is lower.

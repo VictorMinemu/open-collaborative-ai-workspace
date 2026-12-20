@@ -329,8 +329,10 @@ describe("bot file exchange schema (07.17.1.1, D-05, D-07, PD-05, PD-16)", () =>
     });
   });
 
-  it("ADR-0045: a row belongs to a bot's turn or to a person's prompt (to the device only), never both or neither", async () => {
+  it("ADR-0065: both directions belong to a bot turn or a human prompt, never both or neither", async () => {
     const prompt = { work_prompt_id: randomUUID(), agent_id: null, event_id: null };
+    const result = await transfer(A, { ...prompt, direction: "from_device" });
+    expect(await count("app.bot_work_session_files where id = $1 and agent_id is null", [result])).toBe(1);
     const id = await transfer(A, prompt);
     expect(await count("app.bot_work_session_files where id = $1 and agent_id is null", [id])).toBe(1);
     const cases: Array<Record<string, unknown>> = [
@@ -339,7 +341,7 @@ describe("bot file exchange schema (07.17.1.1, D-05, D-07, PD-05, PD-16)", () =>
       { event_id: null },
       { work_prompt_id: randomUUID() },
       { ...prompt, agent_id: A.agent },
-      { ...prompt, direction: "from_device" },
+      { ...prompt, direction: "from_device", event_id: randomUUID() },
     ];
     for (const cols of cases) {
       await refused(transfer(A, cols), { constraint: "bot_work_session_files_owner_ck" });

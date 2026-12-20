@@ -25,10 +25,12 @@ import {
 export const WORK_PROMPT_MAX_ATTACHMENTS = MAX_ATTACHMENTS_PER_MESSAGE;
 
 /**
- * Where a prompt's files land, relative to the session's working tree. Not on the deny list (`.ocw` is neither
- * `.ocw-worktrees` nor a runtime's configuration), so the device's own check accepts it.
+ * The offered path on the wire stays compatible with older devices and their Git exclusions (ADR-0064).
  */
 export const WORK_PROMPT_UPLOADS_DIR = ".ocw/uploads";
+
+/** The actual project folder for new attachments on runtimes from 0.6.3. */
+export const WORK_PROMPT_LOCAL_DIR = "OCW-Uploads";
 
 /** Room kept in a file name for the collision suffix (`-12`) inside the 255-character segment bound. */
 const NAME_MAX = BOT_FILE_LIMITS.segmentMaxChars - 8;

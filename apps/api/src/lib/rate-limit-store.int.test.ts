@@ -15,13 +15,24 @@ let client: RedisClient;
 
 beforeAll(async () => {
   redis = await new RedisContainer("redis:8").start();
-  client = createClient({ url: redis.getConnectionUrl() });
+  // Docker can still be opening the host port when Redis reports ready. Bound startup retries,
+  // and let connect() reject on exhaustion. Errors after setup must still fail the suite.
+  client = createClient({
+    url: redis.getConnectionUrl(),
+    socket: { reconnectStrategy: (retries) => (retries < 20 ? 100 : false) },
+  });
+  const onStartupError = () => undefined;
+  client.on("error", onStartupError);
   await client.connect();
+  client.off("error", onStartupError);
 }, 120_000);
 
 afterAll(async () => {
-  await client?.quit();
-  await redis?.stop();
+  try {
+    if (client?.isOpen) client.destroy();
+  } finally {
+    await redis?.stop();
+  }
 });
 
 /** One replica's root store, as the plugin builds it from its global options. */

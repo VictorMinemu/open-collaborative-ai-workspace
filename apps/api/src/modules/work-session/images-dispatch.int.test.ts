@@ -243,6 +243,7 @@ describe("tracer: a linked image reaches the device as base64 while the database
       promptId: prompt.id,
       controlTarget: { promptId: prompt.id, attemptId: grant.rows[0].id },
       text: "just text",
+      deliverResults: true,
       permissionMode: "default",
       sessionTools: { rename: false, namingRules: null, settle: true },
     });
@@ -251,6 +252,7 @@ describe("tracer: a linked image reaches the device as base64 while the database
     expect(row.payload).toEqual({
       promptId: prompt.id,
       text: "just text",
+      deliverResults: true,
       permissionMode: "default",
       promptAuthority: {
         grantId: grant.rows[0].id,

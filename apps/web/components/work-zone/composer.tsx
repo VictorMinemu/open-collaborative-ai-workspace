@@ -70,7 +70,7 @@ const ChipDivider = () => <span aria-hidden className="mx-0.5 h-4 w-px shrink-0 
 
 /**
  * ADR-0045: the paperclip takes any file. Images the model reads go to it inline; every other file is copied into the
- * session's working tree (`.ocw/uploads/`) before the turn, and the runtime is told where.
+ * session's working tree (`OCW-Uploads/`) before the turn, and the runtime is told where.
  */
 const ATTACH_HINT = `Attach files · up to ${WORK_PROMPT_MAX_ATTACHMENTS}`;
 /** The paperclip's look, shared with the microphone beside it (44 px below 1024 through the inset). */

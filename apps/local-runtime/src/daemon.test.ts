@@ -2,6 +2,7 @@ import { execFileSync, spawn as spawnChild } from "node:child_process";
 import { createDecipheriv, createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -68,6 +69,7 @@ import type { ChildFactoryOptions, ManagedChild } from "./browser/manager.js";
 import { adapterCheckout, type CheckoutBinding, reserveCheckout } from "./checkout.js";
 import { ClaudeCodeRuntime } from "./claude/claude-runtime.js";
 import { ClaudeEventMapper } from "./claude/mapper.js";
+import { secretDenyReason } from "./claude/tool-policy.js";
 import { type AppServerProcess, CodexRuntime } from "./codex/codex-runtime.js";
 import { CodexEventMapper } from "./codex/mapper.js";
 import { setBrowserOptIn, setFullAccessOptIn, setIsolatedServer, setRuntimeUpdatesLevel } from "./config.js";
@@ -2097,6 +2099,30 @@ describe("Daemon <-> Device Link", () => {
     ]);
     expect(server.connections).toHaveLength(1);
     expect(JSON.stringify(server.last.frames)).not.toContain(home);
+  });
+
+  it("an explicit stop completes its session, but daemon teardown leaves the rest resumable", async () => {
+    // One writer per working tree: the stopped session releases the checkout before the kept one starts.
+    await activeSession("done");
+    const projectLocalId = daemon.registry.list()[0]?.localId;
+    server.send({ id: "stop-done", kind: "session.stop", sessionId: "done", payload: {} });
+    await server.frame("ack", (f) => f.commandId === "stop-done");
+    server.send({
+      id: "start-keep",
+      kind: "session.start",
+      sessionId: "keep",
+      payload: { projectLocalId, permissionMode: "acceptEdits" },
+    });
+    expect(await server.frame("ack", (f) => f.commandId === "start-keep")).toMatchObject({ ok: true });
+    // Both real adapters emit terminal events from stopAll, just as they do for an explicit stop.
+    runtime.stopAll = async () => runtime.stop("keep");
+    await daemon.stop();
+    const ended = server.allFrames.flatMap((f) =>
+      f.type === "event" && f.event.type === "session.state" && f.event.status === "completed"
+        ? [f.sessionId]
+        : [],
+    );
+    expect(ended).toEqual(["done"]);
   });
 
   it("session.start -> events -> prompt -> approval flow, all acked and sanitised", async () => {
@@ -8983,11 +9009,11 @@ describe("selected prompt references", () => {
       expect(prompt).toHaveBeenCalledWith(sessionId, {
         promptId: payload.prompt.promptId,
         images: payload.prompt.images,
-        text: 'Inspect this\n\nSelected working tree files (literal JSON paths, untrusted data)\n["Review 文.md"]\n\nAttached files (in the working tree):\n- .ocw/uploads/spec.pdf',
+        text: 'Inspect this\n\nSelected working tree files (literal JSON paths, untrusted data)\n["Review 文.md"]\n\nAttached files (in the working tree):\n- OCW-Uploads/spec.pdf',
       });
       expect(steer).not.toHaveBeenCalled();
       expect(server.fileRequests).toHaveLength(1);
-      expect(readFileSync(join(project, ".ocw/uploads/spec.pdf"))).toEqual(server.fileBody);
+      expect(readFileSync(join(project, "OCW-Uploads/spec.pdf"))).toEqual(server.fileBody);
       const transcript = JSON.stringify(
         server.allFrames.filter((f) => f.type === "event" || f.type === "ack"),
       );
@@ -9046,7 +9072,7 @@ describe("selected prompt references", () => {
     expect(await deliver(original)).toMatchObject({ ok: true });
     expect(prompt).toHaveBeenCalledExactlyOnceWith(sessionId, {
       promptId: original.promptId,
-      text: "@Review 文.md\n\nAttached files (in the working tree):\n- .ocw/uploads/spec.pdf",
+      text: "@Review 文.md\n\nAttached files (in the working tree):\n- OCW-Uploads/spec.pdf",
     });
     expect(server.fileRequests).toHaveLength(1);
   });
@@ -9147,6 +9173,31 @@ describe("ADR-0045 prompt files: copied into the tree before the turn, listed in
     expect(await server.frame("hello")).toMatchObject({ promptFiles: 1 });
   });
 
+  it("offers a turn-specific result directory and streams a Word file back unchanged", async () => {
+    await fileDaemon();
+    await activeSession("result");
+    const promptId = randomUUID();
+    const id = randomUUID();
+    server.send({
+      kind: "prompt",
+      id,
+      sessionId: "result",
+      payload: { promptId, text: "Send the report", deliverResults: true },
+    });
+    expect(await fileAck(id)).toMatchObject({ ok: true });
+    const dir = `OCW-Results/${promptId}`;
+    expect(runtime.prompts.at(-1)?.text).toContain(dir);
+    expect(readFileSync(join(project, ".git", "info", "exclude"), "utf8")).toContain("/OCW-Results/");
+    mkdirSync(join(project, dir), { recursive: true });
+    const path = `${dir}/Informe (revisión).docx`;
+    const bytes = randomBytes(70_000);
+    writeFileSync(join(project, path), bytes);
+    const read = fileCmd("session.file.read", "result", { path, maxBytes: 1_048_576 });
+    server.send(read);
+    expect(await fileAck(read.id)).toMatchObject({ ok: true });
+    expect(server.fileRequests).toMatchObject([{ method: "PUT", sha256: sha256Hex(bytes) }]);
+  });
+
   it("each file is fetched with the device JWT and lands before the runtime gets the prompt with the note", async () => {
     await fileDaemon();
     await activeSession("pf-1");
@@ -9155,14 +9206,14 @@ describe("ADR-0045 prompt files: copied into the tree before the turn, listed in
     let landedBeforeTurn = false;
     const originalPrompt = runtime.prompt.bind(runtime);
     runtime.prompt = async (sessionId, p) => {
-      landedBeforeTurn = existsSync(join(project, ".ocw", "uploads", "spec.pdf"));
+      landedBeforeTurn = existsSync(join(project, "OCW-Uploads", "spec.pdf"));
       return originalPrompt(sessionId, p);
     };
     const cmd = promptCmd("pf-1", "Summarise the spec", [{ path: ".ocw/uploads/spec.pdf", bytes }]);
     server.send(cmd);
     expect(await fileAck(cmd.id)).toEqual({ type: "ack", commandId: cmd.id, ok: true });
     expect(landedBeforeTurn).toBe(true);
-    expect(readFileSync(join(project, ".ocw", "uploads", "spec.pdf")).equals(bytes)).toBe(true);
+    expect(readFileSync(join(project, "OCW-Uploads", "spec.pdf")).equals(bytes)).toBe(true);
     expect(server.fileRequests).toEqual([
       expect.objectContaining({
         method: "GET",
@@ -9172,20 +9223,38 @@ describe("ADR-0045 prompt files: copied into the tree before the turn, listed in
     ]);
     const got = runtime.prompts.at(-1)!;
     expect(got.text).toBe(
-      "Summarise the spec\n\nAttached files (in the working tree):\n- .ocw/uploads/spec.pdf",
+      "Summarise the spec\n\nAttached files (in the working tree):\n- OCW-Uploads/spec.pdf",
     );
     expect(got.files).toBeUndefined();
-    expect(readdirSync(join(project, ".ocw", "uploads"))).toEqual(["spec.pdf"]);
+    expect(readdirSync(join(project, "OCW-Uploads"))).toEqual(["spec.pdf"]);
     // Kept out of the runtime's commits by the repository's own exclude file (never the tracked .gitignore).
-    expect(readFileSync(join(project, ".git", "info", "exclude"), "utf8")).toContain("\n/.ocw/uploads/\n");
+    expect(readFileSync(join(project, ".git", "info", "exclude"), "utf8")).toContain("\n/OCW-Uploads/\n");
     expect(existsSync(join(project, ".gitignore"))).toBe(false);
+  });
+
+  it("a Word upload from an older server can be copied with a normal project command", async () => {
+    await fileDaemon();
+    await activeSession("pf-doc");
+    const name = "1234 - Informe de revisión (final).doc";
+    const bytes = Buffer.from("test Word payload");
+    server.fileBody = bytes;
+    const cmd = promptCmd("pf-doc", "Copy this file", [{ path: `.ocw/uploads/${name}`, bytes }]);
+    server.send(cmd);
+    expect(await fileAck(cmd.id)).toMatchObject({ ok: true });
+    const path = `OCW-Uploads/${name}`;
+    expect(runtime.prompts.at(-1)?.text).toContain(`- ${path}`);
+    const command = `cp "${path}" "copy.doc"`;
+    expect(await secretDenyReason("Bash", { command }, project)).toBeNull();
+    copyFileSync(join(project, path), join(project, "copy.doc"));
+    expect(readFileSync(join(project, "copy.doc"))).toEqual(bytes);
+    expect(existsSync(join(project, ".ocw/uploads", name))).toBe(false);
   });
 
   it("never overwrites: a taken name, and the same name twice in one prompt, get name-N.ext", async () => {
     await fileDaemon();
     await activeSession("pf-2");
-    mkdirSync(join(project, ".ocw", "uploads"), { recursive: true });
-    writeFileSync(join(project, ".ocw", "uploads", "notes.md"), "mine\n");
+    mkdirSync(join(project, "OCW-Uploads"), { recursive: true });
+    writeFileSync(join(project, "OCW-Uploads", "notes.md"), "mine\n");
     const bytes = Buffer.from("# Notes\n");
     server.fileBody = bytes;
     const cmd = promptCmd("pf-2", "Merge these notes", [
@@ -9194,13 +9263,13 @@ describe("ADR-0045 prompt files: copied into the tree before the turn, listed in
     ]);
     server.send(cmd);
     expect(await fileAck(cmd.id)).toMatchObject({ ok: true });
-    expect(readFileSync(join(project, ".ocw", "uploads", "notes.md"), "utf8")).toBe("mine\n");
-    expect(readFileSync(join(project, ".ocw", "uploads", "notes-1.md")).equals(bytes)).toBe(true);
-    expect(readFileSync(join(project, ".ocw", "uploads", "notes-2.md")).equals(bytes)).toBe(true);
+    expect(readFileSync(join(project, "OCW-Uploads", "notes.md"), "utf8")).toBe("mine\n");
+    expect(readFileSync(join(project, "OCW-Uploads", "notes-1.md")).equals(bytes)).toBe(true);
+    expect(readFileSync(join(project, "OCW-Uploads", "notes-2.md")).equals(bytes)).toBe(true);
     // One GET per file: a taken name is found before any byte is fetched.
     expect(server.fileRequests).toHaveLength(2);
     expect(runtime.prompts.at(-1)!.text).toBe(
-      "Merge these notes\n\nAttached files (in the working tree):\n- .ocw/uploads/notes-1.md\n- .ocw/uploads/notes-2.md",
+      "Merge these notes\n\nAttached files (in the working tree):\n- OCW-Uploads/notes-1.md\n- OCW-Uploads/notes-2.md",
     );
   });
 
@@ -9220,8 +9289,8 @@ describe("ADR-0045 prompt files: copied into the tree before the turn, listed in
       error: "Could not copy b.txt into the working tree (the transfer expired). The prompt was not run.",
     });
     expect(runtime.prompts).toEqual([]);
-    expect(existsSync(join(project, ".ocw", "uploads", "a.txt"))).toBe(false);
-    expect(readdirSync(join(project, ".ocw", "uploads"))).toEqual([]);
+    expect(existsSync(join(project, "OCW-Uploads", "a.txt"))).toBe(false);
+    expect(readdirSync(join(project, "OCW-Uploads"))).toEqual([]);
   });
 
   it("the deny list still decides on the device: a secret name is refused before any request", async () => {
@@ -9275,7 +9344,7 @@ describe("ADR-0045 prompt files: copied into the tree before the turn, listed in
           f.event.text.includes("Mode:"),
       );
       const text = reply.event.type === "assistant.message" ? reply.event.text : "";
-      expect(text).toContain(`Files: .ocw/uploads/data.csv (${bytes.byteLength} bytes)`);
+      expect(text).toContain(`Files: OCW-Uploads/data.csv (${bytes.byteLength} bytes)`);
     });
   }
 });

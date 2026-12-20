@@ -96,7 +96,21 @@ import {
   type ResumeCursor,
   type ResumeFrame,
 } from "@ocw/protocol";
-import { and, asc, count, desc, eq, inArray, isNotNull, isNull, min, or, type SQL, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  min,
+  ne,
+  or,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 import type { FastifyBaseLogger } from "fastify";
 import { z } from "zod";
 import { conflict } from "../../lib/errors";
@@ -189,6 +203,7 @@ import {
   transitionIdentity,
 } from "./prompt-identity";
 import { publishQueue, queueOrder, waitingFor } from "./queue-order";
+import { canDeliverResults, enqueueResults } from "./results";
 import { resumeScratchDeletes, scratchRecap } from "./scratch";
 import { authorMaySettle } from "./settle";
 import {
@@ -1133,7 +1148,9 @@ export class WorkSessionService implements DeviceSessionHandler {
             { kind: "user", userId: viewerId },
             WORK_SESSION_GRAINS.FILES_VIEW,
             sessionId,
-            [...images.values()].flatMap((files) => files.map((file) => file.id)),
+            [...images.values()].flatMap(({ inputs, results }) =>
+              [...inputs, ...results].map((file) => file.id),
+            ),
           )
         : new Set<string>();
     const bots = await promptAgents(tx, rows);
@@ -1144,9 +1161,10 @@ export class WorkSessionService implements DeviceSessionHandler {
       ...toPrompt(
         r,
         dir.get(r.authorUserId)?.displayName ?? null,
-        images.get(r.id)?.filter((file) => allowed.has(file.id)) ?? [],
+        images.get(r.id)?.inputs.filter((file) => allowed.has(file.id)) ?? [],
         proposedByOf(r, bots),
         agentRefOf(r.authorAgentId, bots),
+        images.get(r.id)?.results.filter((file) => allowed.has(file.id)),
       ),
     }));
   }
@@ -2104,6 +2122,23 @@ export class WorkSessionService implements DeviceSessionHandler {
     if (folderGeneration && account?.kind !== "proxy")
       throw new Error("Folder workspace account unavailable");
     const skills = await this.sessionSkills(tx, s);
+    let resumeId = s.runtimeSessionId;
+    // Codex allocates an id before the first turn creates its on-disk history.
+    // Keep the OCW session and queue. Never discard a thread that may have run.
+    if (resumeId && s.runtime === "codex") {
+      const [prior] = await tx
+        .select({ id: workPrompts.id })
+        .from(workPrompts)
+        .where(
+          and(
+            eq(workPrompts.workSessionId, s.id),
+            // Requeued turns keep their mode. Legacy completed turns may have no mode.
+            or(ne(workPrompts.status, "queued"), isNotNull(workPrompts.permissionMode)),
+          ),
+        )
+        .limit(1);
+      if (!prior) resumeId = null;
+    }
     return {
       // This server-only binding distinguishes a new admission from a pre-upgrade start or a restart.
       ...(purpose === "admit" && !s.folderPreparationId && p?.kind === "folder"
@@ -2118,7 +2153,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       ...(requested.fastMode ? { fastMode: true } : {}),
       ...(requested.contextWindow ? { contextWindow: requested.contextWindow } : {}),
       ...(s.worktree ? { worktree: true } : {}),
-      ...(s.runtimeSessionId ? { resumeRuntimeSessionId: s.runtimeSessionId } : {}),
+      ...(resumeId ? { resumeRuntimeSessionId: resumeId } : {}),
       // 07.18 (PD-02, PD-03): the stored form only (no token); absent for a device without pool support.
       ...(account !== undefined ? { account } : {}),
       // 07.27 (D-23): the skills bundle, by id, hash and names; absent for a device without skills support.
@@ -2311,7 +2346,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       const files = await tx
         .select()
         .from(attachments)
-        .where(eq(attachments.workPromptId, p.id))
+        .where(and(eq(attachments.workPromptId, p.id), eq(attachments.workResult, false)))
         .orderBy(asc(attachments.workPromptPosition))
         .for("share");
       if (
@@ -2952,6 +2987,9 @@ export class WorkSessionService implements DeviceSessionHandler {
             : {}),
           // A reference command is never executable as ordinary text, even after restart.
           ...(reference ? {} : { text: next.body }),
+          ...(this.deps.storage && (await canDeliverResults(tx, this.deps.perms, s, next))
+            ? { deliverResults: true }
+            : {}),
           permissionMode: mode,
           ...(images.length > 0 ? { imageAttachmentIds: images.map((a) => a.id) } : {}),
           // ADR-0045: transfer ids, repo-relative paths, sizes and digests; the device fetches the bytes itself.
@@ -6290,6 +6328,9 @@ export class WorkSessionService implements DeviceSessionHandler {
         at: new Date().toISOString(),
         event: sharedSessionEvent(event),
       });
+      if (this.deps.storage && event.type === "assistant.message" && event.text.includes("OCW-Results/")) {
+        await enqueueResults(tx, this.deps, s, event.text, this.promptFileCeiling());
+      }
       await this.apply(tx, device, s, event, issued === true ? undefined : issued, target);
       if (current && !current()) throw new Error("Device link replaced");
       return frame.localSeq;
@@ -6968,6 +7009,7 @@ function agentRefOf(agentId: string | null, names: AgentNames): WorkSessionAgent
 const SharedPrompt = WorkPrompt.omit({
   hostFileRefs: true,
   attachments: true,
+  results: true,
   originSource: true,
   originDeviceId: true,
   clientKind: true,
@@ -6999,6 +7041,7 @@ export function toPrompt(
   proposedBy: WorkPrompt["proposedBy"] = null,
   /** 07.16 (D-06): the bot that wrote this prompt (`agentRefOf`); the author stays its sponsor. */
   authorAgent: WorkSessionAgentRef | null = null,
+  results?: Attachment[],
 ): WorkPrompt {
   return {
     id: r.id,
@@ -7022,6 +7065,7 @@ export function toPrompt(
     dispatchedAt: iso(r.dispatchedAt),
     completedAt: iso(r.completedAt),
     attachments,
+    ...(results?.length ? { results } : {}),
     proposedBy,
     authorAgent,
     // D-08: sent from a bot turn after outside content (or the first prompt of a proposal made after it).

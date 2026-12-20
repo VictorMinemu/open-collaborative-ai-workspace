@@ -27,6 +27,7 @@ import {
   isWindowsReservedName,
   type SessionFileFailure,
   sessionFileAckError,
+  WORK_RESULT_DIR,
   WorkSessionFilePath,
   workSessionFilePathRefusal,
 } from "@ocw/contracts";
@@ -128,6 +129,8 @@ export async function resolveSessionPath(
       continue;
     }
     if (st.isSymbolicLink()) {
+      // A result directory cannot redirect delivery to a different project folder.
+      if (segments[0] === WORK_RESULT_DIR) throw new SessionFileError("path_not_allowed");
       let real: string;
       try {
         real = await realpath(next);

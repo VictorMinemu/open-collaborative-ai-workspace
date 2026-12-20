@@ -6,9 +6,11 @@ import { workspaceToolLabel } from "../ocw-mcp/tools.js";
 // Tool-input helpers for the Claude Code adapter: secret-path deny rules, path extraction and
 // human summaries for tool.started / approval.requested.
 
+import { lstat, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, isAbsolute, resolve, sep } from "node:path";
-import { isSecretBasename } from "@ocw/contracts";
+import { isSecretBasename, WORK_PROMPT_UPLOADS_DIR } from "@ocw/contracts";
+import { resolveSessionPath } from "../session-files.js";
 
 // 07.17.1.1 (PD-09): the secret base-name rule (`.env*` but the templates, private keys, keychains, rc files) lives
 // once in `@ocw/contracts` (`isSecretBasename`), shared with the bot file exchange's deny list both ways.
@@ -41,7 +43,6 @@ const SECRET_COMMAND_PATTERNS: RegExp[] = [
   /Library\/Keychains/,
   /\bsecurity\s+(find|dump|export)-/,
   /\.aws\/credentials/,
-  /\.ocw\//,
   /\bprintenv\b/,
   /^\s*env\s*($|[|;&])/,
 ];
@@ -62,9 +63,51 @@ export function isSecretPath(p: string, cwd: string, home: string = homedir()): 
   return false;
 }
 
-export function commandTouchesSecrets(command: string): boolean {
+// ADR-0045 names uploads relative to the session. Only recognize a complete literal path, never
+// a suffix of a home path, a shell expansion or a traversal. Check every occurrence independently.
+function uploadReference(command: string, at: number, cwd: string): string | null {
+  const before = command.slice(0, at);
+  const absolutePrefix = `${cwd}/`;
+  const prefix = before.endsWith(absolutePrefix) ? absolutePrefix : before.endsWith("./") ? "./" : "";
+  const start = at - prefix.length;
+  const quote = command[start - 1];
+  const quoted = quote === "'" || quote === '"';
+  const boundary = start - (quoted ? 1 : 0);
+  if (boundary > 0 && !/[\s(=,;|&<>]/.test(command[boundary - 1] ?? "")) return null;
+  const rest = command.slice(at);
+  const end = quoted ? rest.indexOf(quote) : rest.search(/[\s);|&<>]/);
+  if (quoted && (end < 0 || !/^[\s),;|&<>]?$/.test(rest[end + 1] ?? ""))) return null;
+  const path = end < 0 ? rest : rest.slice(0, end);
+  const directory = `${WORK_PROMPT_UPLOADS_DIR}/`;
+  if (path === WORK_PROMPT_UPLOADS_DIR || path === directory) return WORK_PROMPT_UPLOADS_DIR;
+  if (!path.startsWith(directory)) return null;
+  const name = path.slice(directory.length);
+  return /[/$\\\x60*?{}[\]]/.test(name) ? null : path;
+}
+
+export async function commandTouchesSecrets(
+  command: string,
+  cwd: string | null,
+  home = homedir(),
+): Promise<boolean> {
   const scrubbed = command.replace(ENV_TEMPLATE_IN_COMMAND, "");
-  return SECRET_COMMAND_PATTERNS.some((re) => re.test(scrubbed));
+  if (SECRET_COMMAND_PATTERNS.some((re) => re.test(scrubbed))) return true;
+  if (!command.includes(".ocw/")) return false;
+  if (!cwd || /\b(cd|pushd|popd|chdir)\b/.test(command)) return true;
+  try {
+    const realHome = await realpath(home);
+    for (const match of command.matchAll(/\.ocw\//g)) {
+      const rel = uploadReference(command, match.index, cwd);
+      if (!rel) return true;
+      const { target, root, relReal } = await resolveSessionPath(cwd, rel, { create: false });
+      if (relReal !== rel || isSecretPath(WORK_PROMPT_UPLOADS_DIR, root, realHome)) return true;
+      const entry = await lstat(target);
+      if (rel === WORK_PROMPT_UPLOADS_DIR ? !entry.isDirectory() : !entry.isFile()) return true;
+    }
+    return false;
+  } catch {
+    return true;
+  }
 }
 
 function str(v: unknown): string | undefined {
@@ -82,12 +125,12 @@ export function extractPaths(_toolName: string, input: Record<string, unknown>):
 }
 
 /** Returns a deny reason if the tool call touches a secret path, else null. */
-export function secretDenyReason(
+export async function secretDenyReason(
   toolName: string,
   input: Record<string, unknown>,
   cwd: string,
   home: string = homedir(),
-): string | null {
+): Promise<string | null> {
   for (const p of extractPaths(toolName, input)) {
     if (isSecretPath(p, cwd, home))
       return `Access to secret files is blocked by workspace policy (${basename(p)}).`;
@@ -98,7 +141,7 @@ export function secretDenyReason(
       return "Searching secret files is blocked by workspace policy.";
   }
   const command = str(input.command);
-  if (command && commandTouchesSecrets(command)) {
+  if (command && (await commandTouchesSecrets(command, cwd, home))) {
     return "Shell access to secret files or environment dumps is blocked by workspace policy.";
   }
   return null;

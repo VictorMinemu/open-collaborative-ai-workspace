@@ -3,7 +3,7 @@ import { WORK_SESSION_GRAINS as G, RUNTIME_FILE_ROUTE, type RuntimeCatalog } fro
 import pg from "pg";
 import sharp from "sharp";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack, WEB_ORIGIN } from "../../testing";
 import { eventually, type FakeDevice, type Frame, sleep } from "../../testing-device";
 import { startTestStorage, type TestStorage } from "../../testing-storage";
 import { grantSessionActions } from "../../testing-work-session-core";
@@ -411,5 +411,126 @@ describe("refusals at submit: nothing is queued, linked or sent (ADR-0045)", () 
     expect(device.pending("prompt").filter((f) => (f as Cmd).sessionId === id)).toEqual([]);
     expect(await ledger(id)).toEqual([]);
     expect(orgId).not.toBe(orgB);
+  });
+});
+
+describe("Work Zone result files", () => {
+  it("delivers only this turn's named outputs, once, to session readers, separate from inputs", async () => {
+    const { id } = await newSession(device, projectId, { title: "Deliver a report" });
+    const p = await ok(prompt(admin, id, "Send the Word file", []));
+    const cmd = (await device.command("prompt", id)) as Cmd;
+    expect(cmd.payload.deliverResults).toBe(true);
+    startTurn(device, cmd);
+    const name = "Informe final (revisión).docx";
+    const path = `OCW-Results/${p.id}/${name}`;
+    const text = [
+      path,
+      path,
+      "OCW-Results/other/file.docx",
+      `OCW-Results/${p.id}/.env`,
+      `OCW-Results/${p.id}/../foo`,
+      "OneDrive/private.doc",
+    ]
+      .map((x) => `\`${x}\``)
+      .join("\n");
+    device.event(id, { type: "assistant.message", messageId: randomUUID(), text });
+    completeTurn(device, cmd);
+    const read = (await device.command("session.file.read", id)) as Cmd;
+    expect(read.payload).toEqual({ path, maxBytes: 25 * MIB });
+    const bytes = Buffer.from("PK\x03\x04word fixture");
+    const put = (d: FakeDevice) =>
+      fetch(`${stack.baseUrl}${RUNTIME_FILE_ROUTE}/${read.id}`, {
+        method: "PUT",
+        headers: { authorization: `Bearer ${d.jwt}`, "content-type": "application/octet-stream" },
+        body: bytes,
+      });
+    expect((await put(oldDevice)).status).toBe(404);
+    expect((await put(device)).status).toBe(200);
+    device.ack(read.id);
+    expect((await put(device)).status).toBe(410);
+    const detail = await ok(admin.request("GET", `/api/v1/work-sessions/${id}`));
+    const turn = detail.prompts.find((x: Json) => x.id === p.id);
+    expect(turn.attachments).toEqual([]);
+    expect(turn.results).toEqual([expect.objectContaining({ filename: name, size: bytes.length })]);
+    const url = turn.results[0].downloadUrl;
+    const get = (client: TestClient) =>
+      fetch(stack.baseUrl + url, {
+        redirect: "manual",
+        headers: { origin: WEB_ORIGIN, cookie: client.cookieHeader },
+      });
+    // ADR-0079: a session reader, even the author, downloads only with the exact files_download rule.
+    expect((await get(dana)).status).toBe(404);
+    expect((await get(admin)).status).toBe(404);
+    const adminId = turn.authorUserId as string;
+    const rules = [
+      ...(await grantSessionActions(admin, danaId, [G.FILES_DOWNLOAD])).values(),
+      ...(await grantSessionActions(admin, adminId, [G.FILES_DOWNLOAD])).values(),
+    ];
+    expect((await get(dana)).status).toBe(302);
+    const { client: outsider } = await invite(
+      stack,
+      admin,
+      "outsider@example.test",
+      "Outside Member",
+      "developer",
+    );
+    expect((await get(outsider)).status).toBe(404);
+    const download = await get(admin);
+    expect(download.status).toBe(302);
+    expect(
+      Buffer.from(
+        await (
+          await fetch(new URL(download.headers.get("location")!, stack.baseUrl), {
+            headers: { origin: WEB_ORIGIN, cookie: admin.cookieHeader },
+          })
+        ).arrayBuffer(),
+      ),
+    ).toEqual(bytes);
+    for (const ruleId of rules)
+      expect((await admin.request("DELETE", `/api/v1/permission-rules/${ruleId}`)).status).toBe(200);
+    expect(await ledger(id)).toEqual([expect.objectContaining({ status: "done", direction: "from_device" })]);
+  });
+
+  it("keeps both simultaneous results on reload and audits their receipt without names", async () => {
+    const { id } = await newSession(device, projectId, { title: "Two results" });
+    const p = await ok(prompt(admin, id, "Send both", []));
+    const cmd = await device.command("prompt", id);
+    startTurn(device, cmd);
+    const names = ["Report.docx", "Certificate.pdf"];
+    const text = names.map((name) => `\`OCW-Results/${p.id}/${name}\``).join("\n");
+    for (let i = 0; i < 2; i++)
+      device.event(id, { type: "assistant.message", messageId: randomUUID(), text });
+    const reads = await Promise.all(names.map(() => device.command("session.file.read", id)));
+    await Promise.all(
+      reads.map(async (read) => {
+        const put = await fetch(`${stack.baseUrl}${RUNTIME_FILE_ROUTE}/${read.id}`, {
+          method: "PUT",
+          headers: { authorization: `Bearer ${device.jwt}`, "content-type": "application/octet-stream" },
+          body: PDF,
+        });
+        expect(put.status).toBe(200);
+        device.ack(read.id);
+      }),
+    );
+    completeTurn(device, cmd);
+    await eventually(
+      async () =>
+        (await su.query("select status from app.work_prompts where id=$1", [p.id])).rows[0].status ===
+        "completed",
+    );
+    const detail = await ok(admin.request("GET", `/api/v1/work-sessions/${id}`));
+    expect(
+      detail.prompts
+        .find((x: Json) => x.id === p.id)
+        .results.map((x: Json) => x.filename)
+        .sort(),
+    ).toEqual(names.sort());
+    expect(await ledger(id)).toHaveLength(2);
+    const audit = await su.query(
+      "select metadata from app.audit_events where session_id=$1 and action='work_session.result_delivered'",
+      [id],
+    );
+    expect(audit.rows).toHaveLength(2);
+    expect(JSON.stringify(audit.rows)).not.toMatch(/OCW-Results|Certificate|Report/);
   });
 });

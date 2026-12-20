@@ -36,6 +36,7 @@ import { sessionFacts, sessionFactsForUsers } from "./facts";
 import { lockFollowAccess } from "./follow";
 import { loadBotFileLimit } from "./policy";
 import { isProjectArchived } from "./projects";
+import { canDeliverResults } from "./results";
 import type { SessionRow } from "./service";
 import { audienceTarget, projectAccessDenial } from "./visibility";
 
@@ -477,6 +478,45 @@ async function promptTransfer(tx: Tx, row: TransferRow): Promise<boolean> {
   );
 }
 
+/** Work Zone results (`0065-work-zone-results`): a server-requested read of the author's own turn output, rechecked like its request. */
+async function resultTransfer(tx: Tx, perms: PermissionService, row: TransferRow): Promise<boolean> {
+  if (!row.workPromptId || row.agentId || row.eventId) return false;
+  const [command] = await tx
+    .select({ payload: deviceCommands.payload })
+    .from(deviceCommands)
+    .where(
+      and(
+        eq(deviceCommands.id, row.id),
+        eq(deviceCommands.deviceId, row.deviceId),
+        eq(deviceCommands.workSessionId, row.workSessionId),
+        eq(deviceCommands.kind, "session.file.read"),
+        inArray(deviceCommands.status, ["pending", "sent", "acked"]),
+      ),
+    );
+  const payload = SessionFileReadPayload.safeParse(command?.payload);
+  if (
+    !payload.success ||
+    workSessionFilePathRefusal(payload.data.path) !== null ||
+    payload.data.path.length !== row.pathLength ||
+    payload.data.maxBytes !== row.maxBytes
+  )
+    return false;
+  const [session] = await tx.select().from(workSessions).where(eq(workSessions.id, row.workSessionId));
+  const [prompt] = await tx
+    .select()
+    .from(workPrompts)
+    .where(and(eq(workPrompts.id, row.workPromptId), eq(workPrompts.workSessionId, row.workSessionId)));
+  if (
+    !session ||
+    !prompt ||
+    session.deviceId !== row.deviceId ||
+    session.conversationId !== row.conversationId ||
+    session.folderPreparationId
+  )
+    return false;
+  return canDeliverResults(tx, perms, session, prompt);
+}
+
 /** Recheck the stored, single-use transfer at claim, after external I/O and before answering the caller. */
 export function transferAuthority(
   perms: PermissionService,
@@ -486,6 +526,12 @@ export function transferAuthority(
   return async (tx, row, bytes) => {
     if (bytes !== null && (bytes > row.maxBytes || bytes < 0)) return false;
     if (row.workPromptId) {
+      if (row.direction === "from_device") {
+        return (
+          (bytes === null || bytes <= (await loadBotFileLimit(tx, null, serverMaxBytes)).bytes) &&
+          resultTransfer(tx, perms, row)
+        );
+      }
       return (
         bytes !== null &&
         bytes <= (await loadBotFileLimit(tx, null, serverMaxBytes)).bytes &&

@@ -564,6 +564,7 @@ export function createWorkSessionModule(
       // 07.17.1.1 (D-08, PD-05): the device side of a bot's file move, `GET /api/v1/runtime/files/:transferId`.
       registerFileTransferRoutes(app, core, {
         checkTransfer,
+        service,
         storage: deps.storage ?? null,
         ...(deps.botFileTransferIdleMs ? { idleMs: deps.botFileTransferIdleMs } : {}),
       });

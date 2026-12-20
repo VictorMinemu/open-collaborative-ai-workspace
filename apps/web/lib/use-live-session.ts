@@ -92,9 +92,12 @@ function upsert<T extends { id: string }>(list: T[], item: T): T[] {
 }
 
 // Even a historical prompt is only a text/status invalidation. File pointers are read from current detail.
-const SharedPrompt = WorkPrompt.omit({ attachments: true, hostFileRefs: true });
+const SharedPrompt = WorkPrompt.omit({ attachments: true, hostFileRefs: true, results: true });
 function withoutFiles(prompts: WorkPrompt[]) {
-  return prompts.map(({ attemptId: _attempt, hostFileRefs: _refs, ...p }) => ({ ...p, attachments: [] }));
+  return prompts.map(({ attemptId: _attempt, hostFileRefs: _refs, results: _results, ...p }) => ({
+    ...p,
+    attachments: [],
+  }));
 }
 
 /** Only the viewer's fresh queue read may authorize a reference. A stale

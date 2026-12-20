@@ -569,6 +569,33 @@ describe("CodexRuntime — turns and approvals", () => {
     await runtime.stop("s1");
   });
 
+  it("asks for normal approval to process a Word upload only in the session directory", async ({
+    onTestFinished,
+  }) => {
+    const { start, runtime, cwd, events } = setup();
+    onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+    const server = await start();
+    mkdirSync(join(cwd, ".ocw/uploads"), { recursive: true });
+    writeFileSync(join(cwd, ".ocw/uploads/draft.docx"), "");
+    const params = {
+      threadId: "thread-1",
+      turnId: "turn-1",
+      itemId: "doc",
+      command: "unzip -p .ocw/uploads/draft.docx word/document.xml",
+      cwd,
+    };
+    const method = "item/commandExecution/requestApproval";
+    const response = server.request(method, params);
+    await vi.waitFor(() => expect(events.some((e) => e.type === "approval.requested")).toBe(true));
+    const request = events.find((e) => e.type === "approval.requested");
+    if (request?.type !== "approval.requested") throw new Error("Missing approval");
+    runtime.resolveApproval("s1", request.approvalId, "once");
+    expect((await response).result).toEqual({ decision: "accept" });
+    expect((await server.request(method, { ...params, cwd: tmpdir() })).result).toEqual({
+      decision: "decline",
+    });
+  });
+
   it("declines commands that touch secrets without asking", async () => {
     const { start, runtime, events } = setup();
     const server = await start();

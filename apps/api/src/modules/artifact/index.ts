@@ -268,8 +268,8 @@ const workPromptOrder = [
 export async function attachmentsForWorkPrompts(
   tx: Tx,
   promptIds: string[],
-): Promise<Map<string, Attachment[]>> {
-  const out = new Map<string, Attachment[]>();
+): Promise<Map<string, { inputs: Attachment[]; results: Attachment[] }>> {
+  const out = new Map<string, { inputs: Attachment[]; results: Attachment[] }>();
   if (promptIds.length === 0) return out;
   const rows = await tx
     .select()
@@ -277,8 +277,8 @@ export async function attachmentsForWorkPrompts(
     .where(and(inArray(attachments.workPromptId, promptIds), eq(attachments.status, "ready")))
     .orderBy(...workPromptOrder);
   for (const row of rows) {
-    const list = out.get(row.workPromptId!) ?? [];
-    list.push(toAttachment(row));
+    const list = out.get(row.workPromptId!) ?? { inputs: [], results: [] };
+    (row.workResult ? list.results : list.inputs).push(toAttachment(row));
     out.set(row.workPromptId!, list);
   }
   return out;
@@ -289,7 +289,13 @@ export async function attachmentRowsForWorkPrompt(tx: Tx, promptId: string): Pro
   return tx
     .select()
     .from(attachments)
-    .where(and(eq(attachments.workPromptId, promptId), eq(attachments.status, "ready")))
+    .where(
+      and(
+        eq(attachments.workPromptId, promptId),
+        eq(attachments.workResult, false),
+        eq(attachments.status, "ready"),
+      ),
+    )
     .orderBy(...workPromptOrder);
 }
 

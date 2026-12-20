@@ -173,7 +173,13 @@ export async function decidePromptFilesAtDispatch(
   const [gone] = await tx
     .select({ id: attachments.id })
     .from(attachments)
-    .where(and(eq(attachments.workPromptId, promptId), ne(attachments.status, "ready")))
+    .where(
+      and(
+        eq(attachments.workPromptId, promptId),
+        eq(attachments.workResult, false),
+        ne(attachments.status, "ready"),
+      ),
+    )
     .limit(1);
   if (gone || (s.folderPreparationId && rows.length > 0)) return { ok: false, reason: "file_unavailable" };
   if (rows.length === 0) return { ok: true, inline: [], files: [], limit: null };
