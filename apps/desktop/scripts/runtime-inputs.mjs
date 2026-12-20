@@ -10,6 +10,7 @@ import {
   fstatSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readdirSync,
   readFileSync,
@@ -17,6 +18,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { isAbsolute, join, win32 } from "node:path";
 
 const inputs = {
@@ -329,12 +331,17 @@ function extract(archive, member, dest, executable) {
   if (windows && (!root || !win32.isAbsolute(root))) refuse("L318");
   const tar = windows ? win32.join(root, "System32", "tar.exe") : "/usr/bin/tar";
   const fd = openSync(dest, "wx", 0o600);
+  const zip = member.startsWith("node-v24.22.1-win-");
+  // Windows tar cannot stream a ZIP from stdin (its directory is at the end). It reads a private copy of the
+  // already verified bytes instead; every extracted byte is still checked against the member pins below.
+  const scratch = zip ? mkdtempSync(join(tmpdir(), "ocw-node-")) : null;
   try {
-    const zip = member.startsWith("node-v24.22.1-win-");
-    const result = spawnSync(tar, [zip ? "-xOf" : "-xzOf", "-", member], {
+    const source = scratch ? join(scratch, "node.zip") : "-";
+    if (scratch) writeFileSync(source, archive, { mode: 0o600, flag: "wx" });
+    const result = spawnSync(tar, [zip ? "-xOf" : "-xzOf", source, member], {
       env: { ...(windows ? { SystemRoot: root } : { PATH: "/usr/bin:/bin" }), NODE_V8_COVERAGE: undefined },
-      stdio: ["pipe", fd, "pipe"],
-      input: archive,
+      stdio: [scratch ? "ignore" : "pipe", fd, "pipe"],
+      ...(scratch ? {} : { input: archive }),
       timeout: 60_000,
       windowsHide: true,
     });
@@ -346,9 +353,16 @@ function extract(archive, member, dest, executable) {
       result.stderr?.length ||
       (result.error && !(zip && result.error.code === "EPIPE"))
     )
-      refuse("L338");
+      refuse(
+        result.status !== 0
+          ? `L338 status ${result.status}`
+          : result.stderr?.length
+            ? "L338 stderr"
+            : "L338 error",
+      );
   } finally {
     closeSync(fd);
+    if (scratch) rmSync(scratch, { force: true, recursive: true });
   }
   chmodSync(dest, executable ? 0o555 : 0o444);
 }
