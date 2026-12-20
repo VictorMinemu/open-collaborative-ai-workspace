@@ -436,6 +436,12 @@ describe("WorkProjectCreationTargets and events", () => {
     expect(WorkProjectCreationTargets.parse(targets)).toEqual(targets);
     const unknown = { ...targets, devices: [{ ...targets.devices[1], reason: "asleep" }] };
     expect(WorkProjectCreationTargets.safeParse(unknown).success).toBe(false);
+    // A device stored in an agent card before ADR-0106 still parses (ready, no reason).
+    const { ready: _r, reason: _n, ...stored } = targets.devices[0]!;
+    expect(WorkProjectCreationTargets.parse({ ...targets, devices: [stored] }).devices[0]).toMatchObject({
+      ready: true,
+      reason: null,
+    });
     const bad = { ...targets, devices: [{ ...targets.devices[0], hostKind: "vm" }] };
     expect(WorkProjectCreationTargets.safeParse(bad).success).toBe(false);
   });

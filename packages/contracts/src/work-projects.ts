@@ -626,8 +626,9 @@ export const WorkProjectCreationTarget = z.object({
    * ADR-0106: whether a project can be created there now. The viewer's own devices are listed even when not, with why:
    * `offline`, `no_root` (no projects folder set up), `off` (creation switched off), `too_old` (the daemon predates it).
    */
-  ready: z.boolean(),
-  reason: z.enum(["offline", "no_root", "off", "too_old"]).nullable(),
+  // Defaults: a stored agent card (`WorkProjectCardView.device`) from before ADR-0106 still parses.
+  ready: z.boolean().default(true),
+  reason: z.enum(["offline", "no_root", "off", "too_old"]).nullable().default(null),
 });
 export type WorkProjectCreationTarget = z.infer<typeof WorkProjectCreationTarget>;
 
