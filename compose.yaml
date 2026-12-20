@@ -179,6 +179,9 @@ services:
       # servers baked into its image (infra/mcp-sandbox/servers.json ids). Empty = admins can only add remote servers.
       OCW_MCP_SANDBOX_URL: ${OCW_MCP_SANDBOX_URL:-}
       OCW_MCP_SANDBOX_SERVERS: ${OCW_MCP_SANDBOX_SERVERS:-}
+      # 0.7 transition (ADR-0104): admit devices paired before signed identity with their device token. Set false once
+      # Settings › Devices shows every device as upgraded.
+      OCW_ACCEPT_LEGACY_DEVICE_TOKEN: ${OCW_ACCEPT_LEGACY_DEVICE_TOKEN:-true}
       # Optional password reset e-mails; without SMTP admins issue reset links.
       OCW_SMTP_URL: ${OCW_SMTP_URL:-}
       OCW_MAIL_FROM: ${OCW_MAIL_FROM:-}

@@ -102,7 +102,7 @@ describe("protected desktop identity", () => {
     ).rejects.toThrow();
   });
 
-  it("keeps the previous encrypted record when locked, basic_text or a round-trip fails", async () => {
+  it("keeps the previous encrypted record when locked or a round-trip fails", async () => {
     const store = new ConfigStore(dir, cipher);
     await store.update(workspace);
     await store.setDevice({
@@ -114,7 +114,6 @@ describe("protected desktop identity", () => {
     const before = readFileSync(store.file);
     for (const unusable of [
       { ...cipher, isAvailable: () => false },
-      { ...cipher, backend: () => "basic_text" },
       {
         ...cipher,
         decrypt: () => {
@@ -176,7 +175,6 @@ describe("reopening protected storage", () => {
     const before = readFileSync(old.file);
     for (const [failure, encryption] of [
       ["unavailable", { ...cipher, isAvailable: () => false }],
-      ["weak", { ...cipher, backend: () => "basic_text" }],
       [
         "locked",
         {
@@ -199,6 +197,39 @@ describe("reopening protected storage", () => {
       await expect(next.preparePairing({ ...workspace, intent: "new" })).rejects.toThrow();
       expect(readFileSync(next.file).equals(before)).toBe(true);
     }
+  });
+
+  // ADR-0078 transition mode: v0.6.8 stored its token with any available backend, including Linux's basic_text.
+  // Keep that token usable so nobody is locked out, but never store a signed key there.
+  it("keeps a v0.6.8 token usable on basic_text while refusing signed key storage there", async () => {
+    const old = await legacy();
+    const identity = old.launchIdentity();
+    const weak = { ...cipher, backend: () => "basic_text" };
+    const next = new ConfigStore(dir, weak);
+    await next.load();
+    expect(next.storageState()).toBe("legacy");
+    await next.migrate();
+    expect(next.storageState()).toBe("legacy");
+    expect(next.identity().state).toBe("legacy");
+    expect(JSON.stringify(next.launchIdentity()) === JSON.stringify(identity)).toBe(true);
+    expect(next.currentControlAuthority()).not.toBeNull();
+    const before = readFileSync(next.file);
+    await expect(next.preparePairing({ ...workspace, intent: "upgrade" })).rejects.toThrow(/Secure storage/);
+    expect(readFileSync(next.file).equals(before)).toBe(true);
+    expect(next.storageState()).toBe("legacy");
+    await next.unpair(async () => true);
+    expect(next.storageState()).toBe("weak");
+    expect(next.identity().state).toBe("locked");
+    await expect(next.preparePairing({ ...workspace, intent: "new" })).rejects.toThrow(/Secure storage/);
+  });
+
+  it("still reports a fresh basic_text profile as weak and refuses to pair it", async () => {
+    const next = new ConfigStore(dir, { ...cipher, backend: () => "basic_text" });
+    await next.load();
+    expect(next.storageState()).toBe("weak");
+    expect(next.identity().state).toBe("locked");
+    expect(next.launchIdentity()).toBeNull();
+    await expect(next.preparePairing({ ...workspace, intent: "new" })).rejects.toThrow(/Secure storage/);
   });
 
   it("rejects incomplete and corrupt records without converting them into first enrollment", async () => {

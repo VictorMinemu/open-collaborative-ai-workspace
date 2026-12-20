@@ -430,7 +430,7 @@ it("admits exactly one simultaneous claim and never accepts a prompt-origin nonc
       target: `/api/v1/work-sessions/${sessionId}/prompts`,
       operationId: claim.operationId,
       deviceId: workspace.deviceId,
-      generation: socket.binding.generation,
+      generation: socket.binding!.generation,
       digest: "c".repeat(64),
     },
     { headers },

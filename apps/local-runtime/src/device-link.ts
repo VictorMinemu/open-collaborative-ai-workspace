@@ -62,10 +62,29 @@ export interface SignedDeviceCredential {
   sign: (challenge: DeviceSocketChallenge) => DeviceProof;
 }
 
+/**
+ * ADR-0104 transition mode (`OCW_ACCEPT_LEGACY_DEVICE_TOKEN`): an unbound device JWT exchanged for a v0.6.8 `ocwd_`
+ * token. The server sends no `socket.challenge` and expects no proof: `hello` goes first, as in v0.6.8. The ids are
+ * checked against `welcome` only when this device knows them (a v0.6.8 install never saved its organization).
+ */
+export interface LegacyDeviceCredential {
+  legacy: true;
+  token: string;
+  expiresAtMs: number;
+  refreshAtMs: number;
+  deviceId?: string;
+  organizationId?: string;
+}
+
+export type DeviceLinkCredential = SignedDeviceCredential | LegacyDeviceCredential;
+
+const isLegacy = (c: DeviceLinkCredential): c is LegacyDeviceCredential =>
+  (c as LegacyDeviceCredential).legacy === true;
+
 export interface DeviceLinkOptions {
   url: string;
-  /** Each transport obtains an independent, time-bound signed credential. */
-  getSignedCredential: (signal: AbortSignal) => Promise<SignedDeviceCredential>;
+  /** Each transport obtains an independent, time-bound signed credential (or, in transition mode, a legacy one). */
+  getSignedCredential: (signal: AbortSignal) => Promise<DeviceLinkCredential>;
   onRevoked?: () => void;
   /** Hello first. Send the remaining initialization frames only after the handshake, before offline replay. */
   onOpenFrames: () => Promise<DeviceToServerFrame[]> | DeviceToServerFrame[];
@@ -160,7 +179,7 @@ export class DeviceLink {
   private stopped = true;
   private revoked = false;
   private exchange?: AbortController;
-  private signed?: SignedDeviceCredential;
+  private signed?: DeviceLinkCredential;
   private renewal?: NodeJS.Timeout;
   private proofTimeout?: NodeJS.Timeout;
   private reconnectTimer: NodeJS.Timeout | null = null;
@@ -216,6 +235,11 @@ export class DeviceLink {
     return this.connected ? this.signed?.token : undefined;
   }
 
+  /** True only while a live socket was admitted with a signed (bound) credential, never a legacy one. */
+  signedConnection(): boolean {
+    return this.connected && !!this.signed && !isLegacy(this.signed);
+  }
+
   get queuedFrames(): number {
     return this.offline.length;
   }
@@ -238,7 +262,9 @@ export class DeviceLink {
       this.stopped ||
       !this.originSelected ||
       signal.aborted ||
-      this.signed?.deviceId !== request.deviceId ||
+      !this.signed ||
+      isLegacy(this.signed) ||
+      this.signed.deviceId !== request.deviceId ||
       this.signed.organizationId !== request.organizationId ||
       deadline <= now ||
       expiresAt > now + PROMPT_ORIGIN_TTL_MS ||
@@ -660,7 +686,7 @@ export class DeviceLink {
       if (!current()) return;
       if (
         !signed.token ||
-        typeof signed.sign !== "function" ||
+        (!isLegacy(signed) && typeof signed.sign !== "function") ||
         !Number.isSafeInteger(signed.refreshAtMs) ||
         !Number.isSafeInteger(signed.expiresAtMs) ||
         signed.refreshAtMs <= Date.now() ||
@@ -692,7 +718,7 @@ export class DeviceLink {
     this.signed = undefined;
   }
 
-  private openSocket(signed: SignedDeviceCredential): void {
+  private openSocket(signed: DeviceLinkCredential): void {
     const headers = { Authorization: `Bearer ${signed.token}` };
     let ws: WebSocket;
     try {
@@ -716,7 +742,8 @@ export class DeviceLink {
     this.connection++;
     this.ws = ws;
     this.signed = signed;
-    let waitingForProof = true;
+    // A legacy (unbound) socket gets no challenge: hello goes first, as in v0.6.8.
+    let waitingForProof = !isLegacy(signed);
     this.renewal = setTimeout(() => {
       if (this.ws === ws && this.signed === signed && !this.stopped)
         ws.close(1000, "renewing device credential");
@@ -725,6 +752,10 @@ export class DeviceLink {
 
     ws.on("open", () => {
       if (this.ws !== ws || this.stopped) return;
+      if (!waitingForProof) {
+        void this.onOpen(ws);
+        return;
+      }
       this.proofTimeout = setTimeout(() => {
         if (this.ws === ws && !this.ready) ws.close(4401, "socket proof timeout");
       }, DEVICE_SOCKET_PROOF_TIMEOUT_MS);
@@ -734,7 +765,7 @@ export class DeviceLink {
       if (this.ws !== ws || ws.readyState !== WebSocket.OPEN || this.stopped || this.wakeTimer) return;
       if (this.clockGap()) return this.resume();
       if (Date.now() >= signed.expiresAtMs) return ws.close(4401, "credential expired");
-      if (waitingForProof) {
+      if (waitingForProof && !isLegacy(signed)) {
         waitingForProof = false;
         try {
           if (binary || Buffer.byteLength(data.toString()) > DEVICE_SOCKET_PROOF_MAX_BYTES) throw new Error();
@@ -851,10 +882,13 @@ export class DeviceLink {
     let committed: Map<string, number> | undefined;
     if (!pending.welcome) {
       if (frame.type !== "welcome") return;
+      const s = this.signed;
       if (
-        !this.signed ||
-        frame.deviceId !== this.signed.deviceId ||
-        frame.organizationId !== this.signed.organizationId ||
+        !s ||
+        (isLegacy(s)
+          ? (!!s.deviceId && frame.deviceId !== s.deviceId) ||
+            (!!s.organizationId && frame.organizationId !== s.organizationId)
+          : frame.deviceId !== s.deviceId || frame.organizationId !== s.organizationId) ||
         frame.resume !== DEVICE_RESUME_VERSION ||
         frame.eventReceipts !== DEVICE_EVENT_RECEIPTS_VERSION
       )

@@ -207,7 +207,8 @@ it("publishes a signed host's verified object and only the approved shares exact
     expect((await state()).status).toBe("pending");
     expect(await read()).toEqual([]);
     const proof = ack[1].artifactReceipt!;
-    const target = ack[0].binding;
+    // A signed peer always has its binding; only an ADR-0104 legacy peer lacks one.
+    const target = ack[0].binding!;
     // Even the real receipt cannot be settled by a member or another organization.
     for (const ctx of [actor, { organizationId: foreignOrg, userId: null }]) {
       await core.db.withTenant(ctx, async (tx) => {

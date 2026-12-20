@@ -139,6 +139,7 @@ import { applyServiceEnv } from "./service-env.js";
 import {
   defaultSetupDeps,
   doctorProbes,
+  LEGACY_SETUP_NOTICE,
   parseSetupArgs,
   runSetup,
   SETUP_USAGE,
@@ -700,7 +701,9 @@ async function enrollCommand(args: string[]): Promise<void> {
       ? `Paired "${out.name}" with ${out.pairedWith.organization} as ${out.pairedWith.owner}.`
       : `Paired "${out.name}" with ${out.serverUrl}.`,
   );
-  print("Protected device key confirmed.");
+  if (out.deviceKeyRef) print("Protected device key confirmed.");
+  // ADR-0104 transition mode: no protected signer on this host, so the device holds a v0.6.8-style token.
+  else print(LEGACY_SETUP_NOTICE);
   if (retirement) {
     const status = await retirement(out);
     if (status === "external")

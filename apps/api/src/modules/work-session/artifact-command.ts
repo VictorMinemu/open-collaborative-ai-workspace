@@ -163,6 +163,7 @@ export async function prepareArtifactCommand(
     new ArtifactDelivery(deps, device, command, null, reason);
   if (
     !isVerifiedDeviceSocket(device) ||
+    !device.binding ||
     !command.workSessionId ||
     command.deviceId !== device.deviceId ||
     command.organizationId !== device.organizationId

@@ -44,6 +44,10 @@ const UPGRADE = "Protected pairing is unavailable. Upgrade the workspace and run
 const REFUSED = "The workspace refused this pairing. Start again and compare the machine and key checksum.";
 const RECOVER = "Could not recover the pairing. Unlock the same key and retry on this machine.";
 const CLIENT_ID = "ocw-runtime";
+const LEGACY_UNREACHABLE = "Could not reach the workspace. Check the server URL and retry.";
+
+/** ADR-0104 transition mode: this runtime has no protected signer, so a new pairing uses v0.6.8's token flow. */
+class LegacyFallback extends Error {}
 
 export interface PairingAuthority {
   context: ServiceKeyContext;
@@ -508,6 +512,7 @@ async function pair(options: PairOptions): Promise<EnrollResult> {
   const http = transport(options, server);
   http.check();
   const saved = await readEnrollment(options.home);
+  const intent = options.intent ?? "new";
   const authority =
     options.authority ??
     (await supervisor?.({
@@ -515,6 +520,9 @@ async function pair(options: PairOptions): Promise<EnrollResult> {
       origin,
       ...(saved.deviceKeyRef ? { reference: saved.deviceKeyRef } : {}),
     }));
+  // Transition mode: no protected signer at all (a headless service without a qualified key store). Only a plain new
+  // device-code pairing may fall back; a typed code, an upgrade or a saved protected reference never does.
+  if (!authority && !options.typedCode && intent === "new" && !saved.deviceKeyRef) throw new LegacyFallback();
   requirePairing(authority, PROTECTED);
   const { context, provider } = authority;
   requirePairing(
@@ -530,7 +538,6 @@ async function pair(options: PairOptions): Promise<EnrollResult> {
   const keys = serviceDeviceKeys(context, provider);
   const state = Metadata.parse(await provider.read(context));
   const active = state?.active?.recovery;
-  const intent = options.intent ?? "new";
   const name = proposedDeviceName(options.name ?? saved.deviceName);
   async function install(binding: DeviceGrantBinding, web?: string) {
     http.check();
@@ -755,7 +762,15 @@ export async function pairByDeviceCode(options: PairOptions): Promise<EnrollResu
   } catch (error) {
     if (options.signal?.aborted) throw new PairingCancelledError();
     if (error instanceof PairingError || error instanceof PairingCancelledError) throw error;
-    throw new PairingError(PROTECTED, "refused");
+    if (!(error instanceof LegacyFallback)) throw new PairingError(PROTECTED, "refused");
+  }
+  try {
+    const { pairLegacyDevice } = await import("./legacy-device.js");
+    return await pairLegacyDevice(options);
+  } catch (error) {
+    if (options.signal?.aborted) throw new PairingCancelledError();
+    if (error instanceof PairingError || error instanceof PairingCancelledError) throw error;
+    throw new PairingError(LEGACY_UNREACHABLE, "refused");
   }
 }
 

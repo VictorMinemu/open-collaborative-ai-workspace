@@ -355,6 +355,14 @@ signed registration. Rehearse owner approval and a signed reconnect on a disposa
 clients and complete the [device upgrade and activation checks](SERVER.md#device-upgrades-and-recovery)
 before retiring older readers. The signed-only release cannot admit a device using its old token.
 
+**Transition mode (0.7).** `OCW_ACCEPT_LEGACY_DEVICE_TOKEN` defaults to `true`. During the 0.7
+transition, devices paired with 0.6.8 keep connecting with their token, and a server without a
+protected signer can still pair with an approved user code. Every legacy use is audited. Once
+Settings › Devices shows every device as upgraded, set `OCW_ACCEPT_LEGACY_DEVICE_TOKEN=false` in
+`.env` and run `docker compose up -d`. Details:
+[SERVER.md › Transition mode](SERVER.md#transition-mode) and
+[ADR-0104](adr/0104-temporary-legacy-device-admission.md).
+
 On Ubuntu and Debian the server installer also prepares the Work Zone tools by default. If the runtime
 runs on another machine, prepare that machine separately. On an existing host, use the
 [one-time preparation command](SERVER.md#prepare-a-linux-host). A runtime self-update cannot install OS packages.

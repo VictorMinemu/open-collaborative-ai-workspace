@@ -128,6 +128,7 @@ export async function confirmPromptOrigin(
     record.organizationId !== device.organizationId ||
     record.userId !== device.ownerUserId ||
     record.deviceId !== device.deviceId ||
+    !device.binding ||
     record.generation !== device.binding.generation ||
     record.connectionId !== device.binding.connectionId ||
     record.keyId !== device.binding.keyId

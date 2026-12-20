@@ -79,23 +79,86 @@ export async function lockLiveDevice(
   return { ...device, organizationId, keyId: device.keyId };
 }
 
+/** ADR-0104 transition mode only. Lock an unbound legacy device, owner first-class as above. Never a bound,
+ * keyed, upgraded or revoked row, so a token can never stand in for a signed identity. */
+export async function lockLegacyDevice(
+  tx: Tx,
+  perms: PermissionService,
+  deviceId: string,
+  lock: "share" | "update" = "share",
+) {
+  const { organizationId } = tenantOf(tx);
+  const [device] = await tx
+    .select({
+      deviceId: devices.id,
+      ownerUserId: devices.ownerUserId,
+      state: devices.identityState,
+      generation: devices.keyGeneration,
+      keyId: devices.keyFingerprint,
+      publicKey: devices.publicKey,
+      tokenHash: devices.tokenHash,
+    })
+    .from(devices)
+    .where(
+      and(eq(devices.id, deviceId), eq(devices.organizationId, organizationId), isNull(devices.revokedAt)),
+    )
+    .for(lock);
+  if (
+    device?.state !== "unbound" ||
+    device.generation !== 0 ||
+    device.keyId !== null ||
+    device.publicKey !== null ||
+    !device.tokenHash
+  )
+    return null;
+  const [owner] = await tx
+    .select({ id: orgMembers.id })
+    .from(orgMembers)
+    .where(
+      and(
+        eq(orgMembers.organizationId, organizationId),
+        eq(orgMembers.userId, device.ownerUserId),
+        isNull(orgMembers.deactivatedAt),
+      ),
+    )
+    .for("share");
+  if (!owner || !(await perms.decide(tx, { kind: "device", deviceId }, "device.link")).allowed) return null;
+  return { deviceId, ownerUserId: device.ownerUserId, organizationId, tokenHash: device.tokenHash };
+}
+
 /** Socket and HTTP authority have different lifetimes. The original frozen
  * object, not its fields alone, is the admission receipt for this process. */
-export type VerifiedDeviceSocket = Readonly<
+export type SignedDeviceSocket = Readonly<
   DeviceRef & {
     transport: "socket";
     expiresAt: number;
     binding: NonNullable<DeviceRef["binding"]>;
+    legacy?: undefined;
   }
 >;
+/** ADR-0104 transition mode: an unbound device admitted by its exchanged token. It has no binding, so the hub
+ * treats it as a legacy peer (no control targets, checkout writers, park or replay authority). */
+export type LegacyDeviceSocket = Readonly<
+  DeviceRef & {
+    transport: "socket";
+    expiresAt: number;
+    binding?: undefined;
+    legacy: true;
+  }
+>;
+export type VerifiedDeviceSocket = SignedDeviceSocket | LegacyDeviceSocket;
 export type VerifiedDeviceHttp = Readonly<
   DeviceRef & {
     transport: "http";
     expiresAt: number;
     generation: number;
     keyId: string;
+    /** ADR-0104: generation 0 and an empty key ID, admitted only where a caller opted in. */
+    legacy?: true;
   }
 >;
+/** A legacy socket lives like a v0.6.8 link: until revocation, upgrade or loss of `device.link`, not until its JWT expires. */
+export const LEGACY_SOCKET_EXPIRY = Number.MAX_SAFE_INTEGER;
 type Authority = VerifiedDeviceSocket | VerifiedDeviceHttp;
 const admissions = new WeakMap<DeviceRef, { perms: PermissionService; current?: () => boolean }>();
 
@@ -133,6 +196,13 @@ export async function assertCurrentDeviceAuthority(
   )
     throw new DeviceAuthorityLost();
   const ref = device as Authority;
+  if (ref.legacy) {
+    const legacy = await lockLegacyDevice(tx, admission.perms, device.deviceId, lock);
+    if (!legacy || legacy.ownerUserId !== ref.ownerUserId) throw new DeviceAuthorityLost();
+    if (ref.transport === "socket") assertLockedSocketCurrent(ref);
+    else if (Date.now() >= ref.expiresAt) throw new DeviceAuthorityLost(4401);
+    return;
+  }
   const current = await lockLiveDevice(tx, admission.perms, device.deviceId, lock);
   if (!current || current.ownerUserId !== ref.ownerUserId) throw new DeviceAuthorityLost();
   const { keyId, generation } = ref.transport === "http" ? ref : ref.binding;
@@ -182,18 +252,51 @@ export function sendDeviceReply(
   });
 }
 
-/** Upgrade authenticates the JWT only. The socket needs a second, connection-specific proof. */
+/** ADR-0104: an unbound device JWT, only while transition mode is on and only for a caller that opted in. */
+async function authenticateLegacyJwt(
+  core: Core,
+  perms: PermissionService,
+  req: FastifyRequest,
+  token: string,
+  transport: "http" | "socket",
+  claims: { deviceId: string; organizationId: string },
+): Promise<Authority | null> {
+  const jwtExpiry = decodeJwt(token).exp! * 1000;
+  const { deviceId, organizationId } = claims;
+  const ref = await core.db.withTenant({ organizationId, userId: null }, async (tx) => {
+    const current = await lockLegacyDevice(tx, perms, deviceId);
+    if (!current) return null;
+    const base = { deviceId, organizationId, ownerUserId: current.ownerUserId, legacy: true } as const;
+    return transport === "socket"
+      ? verified({ ...base, transport: "socket", expiresAt: LEGACY_SOCKET_EXPIRY } as const, perms)
+      : verified(
+          { ...base, transport: "http", expiresAt: jwtExpiry, generation: 0, keyId: "" } as const,
+          perms,
+        );
+  });
+  if (!ref || Date.now() >= jwtExpiry || !(await core.identity.verifyDeviceAccessToken(token))) return null;
+  markDecided(req);
+  req.device = ref;
+  return ref;
+}
+
+/** Upgrade authenticates the JWT only. The socket needs a second, connection-specific proof.
+ * `legacy` (ADR-0104) also admits an unbound device JWT while `OCW_ACCEPT_LEGACY_DEVICE_TOKEN` is on.
+ * Key rotation, recovery and binding never pass it, so a token never authorizes a key. */
 export async function authenticateDeviceJwt(
   core: Core,
   perms: PermissionService,
   req: FastifyRequest,
   token: string,
   transport: "http" | "socket",
+  opts: { legacy?: boolean } = {},
 ): Promise<Authority | null> {
   req.device = undefined;
   req.deviceSocketKey = undefined;
   const started = Math.floor(Date.now() / 1000);
   const claims = await core.identity.verifyDeviceAccessToken(token);
+  if (claims && !("keyId" in claims) && opts.legacy && core.env.OCW_ACCEPT_LEGACY_DEVICE_TOKEN)
+    return authenticateLegacyJwt(core, perms, req, token, transport, claims);
   if (!claims || !("keyId" in claims)) return null;
   // verifyDeviceAccessToken already verified the signature and the strict ten-minute claims.
   const expiresAt = decodeJwt(token).exp! * 1000;
@@ -274,9 +377,22 @@ export async function claimDeviceSocket(
   pending: () => boolean,
   currentSocket: () => boolean,
 ) {
-  const { binding, organizationId, deviceId } = device;
   const admission = admissions.get(device);
   if (!admission || admission.current || !isVerifiedDeviceSocket(device)) return null;
+  if (device.legacy) {
+    // A legacy link never holds the connection column: that is the signed binding's (ADR-0078).
+    const ok = await core.db.withTenant(
+      { organizationId: device.organizationId, userId: null },
+      async (tx) => {
+        const current = await lockLegacyDevice(tx, perms, device.deviceId, "update");
+        return pending() && !!current && current.ownerUserId === device.ownerUserId;
+      },
+    );
+    if (!ok) return null;
+    admission.current = currentSocket;
+    return { previous: null };
+  }
+  const { binding, organizationId, deviceId } = device;
   const claimed = await core.db.withTenant({ organizationId, userId: null }, async (tx) => {
     const current = await lockLiveDevice(tx, perms, deviceId, "update");
     if (!pending() || !current || current.ownerUserId !== device.ownerUserId) return null;
@@ -308,7 +424,9 @@ export function deviceJwtOnly(core: Core, perms: PermissionService) {
   return async (req: FastifyRequest, reply: FastifyReply) => {
     const token = bearerValue(req.headers);
     const found =
-      token && looksLikeJwt(token) ? await authenticateDeviceJwt(core, perms, req, token, "http") : null;
+      token && looksLikeJwt(token)
+        ? await authenticateDeviceJwt(core, perms, req, token, "http", { legacy: true })
+        : null;
     if (!found) {
       req.device = undefined;
       return reply.code(401).send({ error: { code: "unauthorized", message: "Invalid device token" } });

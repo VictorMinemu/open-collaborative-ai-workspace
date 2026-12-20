@@ -553,9 +553,10 @@ export function identityFinding(state: ServiceIdentityState): Finding {
     case "unpaired":
       return fail("Not paired.", "To request owner approval, run `ocw-runtime setup`.");
     case "legacy":
-      return fail(
-        "Legacy device awaiting owner approval.",
-        "Run `ocw-runtime enroll --upgrade` and approve this exact device in Settings › Devices.",
+      // ADR-0104 transition mode: a v0.6.8 token keeps working while the workspace accepts legacy devices.
+      return warn(
+        "Legacy transition mode: paired with a device token, no protected key.",
+        "It works only while the workspace accepts legacy devices. Once this host has a protected key store, run `ocw-runtime enroll --upgrade` and approve this exact device in Settings › Devices.",
       );
     case "unidentified":
       return fail(

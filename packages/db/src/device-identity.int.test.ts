@@ -205,9 +205,17 @@ it("requires exact signed intents, keeps prior requests isolated and prevents pa
   expect(await query(enrollment({ approval }))).toEqual([{ intent: "new" }]);
   await rejected(query(enrollment({ approval })), "23505");
   expect(await query(enrollment(replace))).toEqual([{ intent: "replace_lost_key" }]);
-  const legacy = randomUUID();
+  const legacy = randomUUID(),
+    legacyHash = randomUUID();
   await query(sql`insert into app.devices (id,organization_id,owner_user_id,name,platform,token_hash)
-    values (${legacy},${alpha.organizationId},${alpha.userId},'Legacy','linux',${randomUUID()})`);
+    values (${legacy},${alpha.organizationId},${alpha.userId},'Legacy','linux',${legacyHash})`);
+  // ADR-0104 transition lookup: ids of an unbound live device only, never a bound one.
+  expect(await db.lookups.legacyDeviceByTokenHash(legacyHash)).toEqual({
+    deviceId: legacy,
+    organizationId: alpha.organizationId,
+    ownerUserId: alpha.userId,
+  });
+  expect(await db.lookups.legacyDeviceByTokenHash(randomUUID())).toBeNull();
   expect(await query(enrollment({ intent: "upgrade", target: legacy, expected: 0 }))).toEqual([
     { intent: "upgrade" },
   ]);

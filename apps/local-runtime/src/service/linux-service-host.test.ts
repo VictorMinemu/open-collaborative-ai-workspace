@@ -135,10 +135,20 @@ async function issued(f: Fixture, args: string[], useChannel = true, body = `awa
 
 it("reaches owner review through the issued setup CLI only and keeps the doctor independent of the private store", async () => {
   let offers = 0;
+  let legacyOffers = 0;
   const api = createServer((req, res) => {
     req.resume();
     res.setHeader("content-type", "application/json");
-    if (req.method === "POST" && req.url === "/api/v1/devices/pairings") {
+    // ADR-0078 transition mode: an ordinary CLI has no protected signer and may only start v0.6.8's JSON pairing.
+    if (
+      req.method === "POST" &&
+      req.url === "/api/v1/devices/pairings" &&
+      req.headers["content-type"] === "application/json"
+    ) {
+      legacyOffers++;
+      res.statusCode = 400;
+      res.end(JSON.stringify({ error: { code: "invalid_request", message: "refused" } }));
+    } else if (req.method === "POST" && req.url === "/api/v1/devices/pairings") {
       offers++;
       res.end(
         JSON.stringify({
@@ -165,8 +175,12 @@ it("reaches owner review through the issued setup CLI only and keeps the doctor 
     const setup = ["setup", "--server", origin, "--name", "fixture", "--yes", "--service", "none"];
     expect((await issued(f, setup, false)).code).not.toBe(0);
     expect(offers).toBe(0);
+    expect(legacyOffers).toBeLessThanOrEqual(1);
+    const legacyBefore = legacyOffers;
     const review = await issued(f, setup);
     expect(offers).toBe(1);
+    // The issued (protected) CLI never falls back to a token.
+    expect(legacyOffers).toBe(legacyBefore);
     expect(review.out.includes("ABCD-EFGH")).toBe(true);
     expect(review.code).toBe(1);
     expect(f.calls).toContain("create");

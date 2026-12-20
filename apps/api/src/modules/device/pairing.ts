@@ -9,6 +9,7 @@ import {
   EnrollDeviceRequest,
   EnrollDeviceResponse,
   formatUserCode,
+  LegacyDeviceEnrollment,
   LegacyPairingPoll,
   normalizeUserCode,
   Ok,
@@ -41,6 +42,7 @@ import {
   registerGrantForms,
   secure,
 } from "./device-grant";
+import { enrollLegacyDevice } from "./enroll";
 import type { OfflineCheck } from "./session-reconciliation";
 
 /**
@@ -466,7 +468,7 @@ export function registerDevicePairingRoutes(
         schema: {
           tags: ["device"],
           body: z.union([LegacyPairingPoll, PairingTokenRequest]),
-          response: { 200: PairingTokenResponse },
+          response: { 200: z.union([PairingTokenResponse, LegacyDeviceEnrollment]) },
         },
       },
       async (req, reply) => {
@@ -498,6 +500,23 @@ export function registerDevicePairingRoutes(
         // until its transaction commits or rolls back, then retire it without creating a device.
         if (!(await core.db.lookups.deviceEnrollmentByCodeHash(pairingEnrollmentHash(deviceCode))))
           throw pairingError("authorization_pending");
+        if (core.env.OCW_ACCEPT_LEGACY_DEVICE_TOKEN) {
+          // ADR-0104 transition mode: an unbound device with a token, as v0.6.8 did. Never a key binding.
+          try {
+            const enrolled = await enrollLegacyDevice(core, pairingEnrollmentHash(deviceCode), {
+              name: record.approvedName ?? record.name,
+              platform: record.platform,
+            });
+            await store.remove(deviceCodeHash, record.userCodeHash).catch(() => {});
+            req.log.warn(
+              { deviceId: enrolled.deviceId },
+              "device paired without a key (OCW_ACCEPT_LEGACY_DEVICE_TOKEN); upgrade it in Settings › Devices",
+            );
+            return enrolled;
+          } catch (err) {
+            if (!(err instanceof HttpError) || !["code_used", "code_expired"].includes(err.code)) throw err;
+          }
+        }
         await store.remove(deviceCodeHash, record.userCodeHash);
         throw pairingError("expired_token");
       },

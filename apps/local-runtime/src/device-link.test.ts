@@ -1536,3 +1536,82 @@ describe("DeviceLink binary frames (07.13 D-15, PD-12)", () => {
     expect(l.queuedFrames).toBe(0);
   });
 });
+
+describe("legacy transition mode (unbound device JWT)", () => {
+  const legacyCredential = (deviceId?: string, organizationId?: string) => async () => ({
+    legacy: true as const,
+    token: "legacy-jwt-fixture",
+    expiresAtMs: Date.now() + 600_000,
+    refreshAtMs: Date.now() + 540_000,
+    ...(deviceId ? { deviceId } : {}),
+    ...(organizationId ? { organizationId } : {}),
+  });
+
+  function legacyServer(challenge = false) {
+    server.omitChallenge = true;
+    const seen: Array<{ auth?: string; first?: Record<string, unknown> }> = [];
+    server.wss.on("connection", (ws, req) => {
+      const entry: (typeof seen)[number] = { auth: req.headers.authorization };
+      seen.push(entry);
+      if (challenge) ws.send(JSON.stringify({ type: "socket.challenge", challenge: {} }));
+      ws.on("message", (msg) => {
+        const frame = JSON.parse(String(msg));
+        entry.first ??= frame;
+        if (frame.type === "hello") ws.send(JSON.stringify(welcome()));
+        if (frame.type === "resume") ws.send(JSON.stringify({ type: "resume.ack", cursors: [] }));
+      });
+    });
+    return seen;
+  }
+
+  it("sends hello first without a socket proof and serves its bearer for HTTP", async () => {
+    const seen = legacyServer();
+    link = new DeviceLink({
+      url: server.url,
+      getSignedCredential: legacyCredential(server.fixture.binding.deviceId),
+      onOpenFrames: () => [hello()],
+      onCommand: () => {},
+      backoffMinMs: 10,
+      backoffMaxMs: 20,
+      heartbeatMs: 60_000,
+    });
+    link.start();
+    await server.waitFor(() => (link?.connected ? true : undefined));
+    expect(seen[0]?.auth).toBe("Bearer legacy-jwt-fixture");
+    expect(seen[0]?.first?.type).toBe("hello");
+    expect(link.signedBearer()).toBe("legacy-jwt-fixture");
+    expect(link.signedConnection()).toBe(false);
+  });
+
+  it("refuses a welcome for another device it knows", async () => {
+    legacyServer();
+    link = new DeviceLink({
+      url: server.url,
+      getSignedCredential: legacyCredential(randomUUID()),
+      onOpenFrames: () => [hello()],
+      onCommand: () => {},
+      backoffMinMs: 10,
+      backoffMaxMs: 20,
+      heartbeatMs: 60_000,
+    });
+    link.start();
+    await server.waitFor(() => (server.closeCodes.length ? true : undefined));
+    expect(link.connected).toBe(false);
+  });
+
+  it("closes a legacy socket that receives a socket challenge", async () => {
+    legacyServer(true);
+    link = new DeviceLink({
+      url: server.url,
+      getSignedCredential: legacyCredential(),
+      onOpenFrames: () => [hello()],
+      onCommand: () => {},
+      backoffMinMs: 10,
+      backoffMaxMs: 20,
+      heartbeatMs: 60_000,
+    });
+    link.start();
+    await server.waitFor(() => (server.closeCodes.includes(4426) ? true : undefined));
+    expect(link.connected).toBe(false);
+  });
+});

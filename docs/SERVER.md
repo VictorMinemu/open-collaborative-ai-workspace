@@ -184,7 +184,8 @@ Start `ocw-runtime setup` as the service account, or run `ocw-runtime enroll --s
 for enrollment alone. Check that the URL belongs to your workspace. The runtime needs a
 protected signing service that can confirm the account, service manager and workspace.
 Installing systemd, launchd or the runtime by itself does not establish that protection.
-If the signer is unavailable, stop here. This release has no qualified default service
+If the signer is unavailable, stop here unless your workspace runs in
+[transition mode](#transition-mode). This release has no qualified default service
 provider. The installer can succeed even when service enrollment is unavailable.
 
 1. Start pairing on the computer you control. Keep the terminal private. It shows a
@@ -197,6 +198,25 @@ provider. The installer can succeed even when service enrollment is unavailable.
    The device should come online under the expected owner. Verify the last seen time,
    daemon version and runtime versions. Session links show only work you can read.
    Keep codes, approval links, key material and local paths out of recordings and support tickets.
+
+### Transition mode
+
+During the 0.7 transition, the server keeps admitting devices paired before signed identity
+([ADR-0104](adr/0104-temporary-legacy-device-admission.md)). `OCW_ACCEPT_LEGACY_DEVICE_TOKEN`
+defaults to `true`. With this setting:
+
+- A 0.6.8 desktop or server keeps connecting with its stored device token after the server
+  upgrade. A runtime updated in place keeps working without any action.
+- A server without a protected signer pairs the 0.6.8 way. `ocw-runtime setup` shows a user
+  code, and the owner approves it in **Settings › Devices** without a key checksum.
+- These devices run owner sessions. Approvals, steering, artifacts and shared launches need a
+  signed device, so run legacy sessions in a mode that does not ask, or upgrade the device.
+- Every legacy connection and pairing is logged and audited (`device.legacy_token_used`,
+  `device.enrolled` with `legacy`). A signed device is never admitted by a token.
+
+Turn it off once **Settings › Devices** shows every device as upgraded. Set
+`OCW_ACCEPT_LEGACY_DEVICE_TOKEN=false` in `.env` and run `docker compose up -d`. Any device that
+was not upgraded then gets HTTP 401 and must be upgraded or paired again.
 
 ### Device upgrades and recovery
 
@@ -213,8 +233,9 @@ rollback build. Rehearse this sequence in a separate workspace.
    record lacks a stable ID, ask its owner to retire it before a new enrollment.
 3. **Activate and verify.** Confirm a signed connection, restart the client and verify that
    the same device reconnects once. Exercise an authorized session and check its visibility
-   from another account before moving the deployment to signed-only admission. An older
-   device token or a legacy configuration value cannot enable access on this release.
+   from another account before moving the deployment to signed-only admission. Once
+   [transition mode](#transition-mode) is off, an older device token or a legacy
+   configuration value cannot enable access.
 4. **Rollback.** Use only a signed-capable build that understands the current schema,
    protected identities and generations. If that build is unavailable, keep the affected
    service offline. Preserve the current registration and revocation history.

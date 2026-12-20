@@ -99,7 +99,8 @@ const Packet = z.strictObject({
   nonce: z.string().regex(/^[0-9a-f]{64}$/),
   pid: z.int().positive(),
   parentPid: z.int().positive(),
-  identity: SignedDesktopIdentity.nullable(),
+  // ADR-0104 transition mode: a store that still holds a v0.6.8 token launches the daemon with it.
+  identity: DesktopIdentity.nullable(),
   control: DesktopControl.optional(),
   folderSecret: z
     .string()
@@ -179,7 +180,7 @@ export async function sendDesktopLaunch(
 
 type ExpectedLaunch = { pid: number; parentPid: number; apiUrl: string };
 type PairedLaunch = {
-  identity: z.infer<typeof SignedDesktopIdentity>;
+  identity: DesktopIdentity;
   folderSecret: string;
   control?: DesktopControl;
 };
@@ -209,8 +210,9 @@ export async function receiveDesktopLaunch(
         (!expected.acceptControl ||
           control.token === folderSecret ||
           control.token === identity?.pairingId ||
-          control.token === identity?.privateKey ||
-          control.token === identity?.recovery.fingerprint)
+          (identity?.kind === "signed" &&
+            (control.token === identity.privateKey || control.token === identity.recovery.fingerprint)) ||
+          (identity?.kind === "legacy" && control.token === identity.token))
       )
         throw refused();
       if (
@@ -227,7 +229,9 @@ export async function receiveDesktopLaunch(
         folderSecret === identity.pairingId
       )
         throw refused();
-      if (desktopFingerprint(identity.privateKey) !== identity.recovery.fingerprint) throw refused();
+      if (identity.kind === "legacy") {
+        if (folderSecret === identity.token) throw refused();
+      } else if (desktopFingerprint(identity.privateKey) !== identity.recovery.fingerprint) throw refused();
       return { identity, folderSecret, ...(control ? { control } : {}) };
     } finally {
       nonce.fill(0);

@@ -1129,8 +1129,19 @@ describe("tenant isolation", () => {
     }>;
     const target = aSessions[0]!.id;
     const before = (await detail(target)).events.length;
-    // A live peer in the other tenant must still be unable to affect our session.
-    await expect(FakeDevice.exchange(stack.baseUrl, tokenB)).rejects.toThrow("HTTP 401");
+    // A live peer in the other tenant must still be unable to affect our session. In ADR-0104 transition mode
+    // that includes B's unbound legacy peer, admitted only within its own tenant.
+    const legacyB = await FakeDevice.connect(stack.baseUrl, tokenB, undefined, { controlTargets: false });
+    try {
+      legacyB.event(target, { type: "assistant.message", messageId: "y", text: "injected" });
+      legacyB.event(target, { type: "session.state", status: "failed" });
+      await sleep(400);
+      const after = await detail(target);
+      expect(after.events.length).toBe(before);
+      expect(after.session.status).not.toBe("failed");
+    } finally {
+      await legacyB.close();
+    }
     const pairedB = await pairDevice(stack, ownerB, "B mac", "darwin", devB);
     expect(pairedB.deviceId).toBe(devB);
     const setActive = (active: boolean) =>

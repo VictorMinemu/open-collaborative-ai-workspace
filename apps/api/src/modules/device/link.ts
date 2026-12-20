@@ -96,14 +96,14 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
       schema: { hide: true },
       onRequest: async (req, reply) => {
         const token = bearerValue(req.headers);
-        const found =
-          looksLikeJwt(token) &&
-          req.headers.origin === undefined &&
-          !req.url.includes("?") &&
-          secure(req, core)
-            ? await authenticateDeviceJwt(core, perms, req, token, "socket")
+        // ADR-0104: an unbound legacy JWT is admitted only in transition mode, without a socket proof and,
+        // as in v0.6.8, without the signed path's transport requirement. A signed JWT keeps every check.
+        let found =
+          looksLikeJwt(token) && req.headers.origin === undefined && !req.url.includes("?")
+            ? await authenticateDeviceJwt(core, perms, req, token, "socket", { legacy: true })
             : null;
-        if (!found || !isVerifiedDeviceSocket(found) || !req.deviceSocketKey) {
+        if (found && !found.legacy && !secure(req, core)) found = null;
+        if (!found || !isVerifiedDeviceSocket(found) || (!found.legacy && !req.deviceSocketKey)) {
           req.device = undefined;
           return reply.code(401).send({ error: { code: "unauthorized", message: "Invalid device token" } });
         }
@@ -112,7 +112,7 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
     },
     (socket: WebSocket, req: FastifyRequest) => {
       const device = req.device;
-      if (!isVerifiedDeviceSocket(device) || !req.deviceSocketKey)
+      if (!isVerifiedDeviceSocket(device) || (!device.legacy && !req.deviceSocketKey))
         return socket.close(4403, "device rejected");
       const log = req.log.child({ deviceId: device.deviceId });
       const key = req.deviceSocketKey;
@@ -121,30 +121,35 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
         device.expiresAt,
       );
       const token = bearerValue(req.headers);
-      const challenge = SocketChallengeFrame.parse({
-        type: "socket.challenge",
-        challenge: {
-          version: DEVICE_PROOF_VERSION,
-          algorithm: "Ed25519",
-          purpose: "socket",
-          origin: new URL(core.env.OCW_PUBLIC_API_URL).origin,
-          audience: DEVICE_PROOF_AUDIENCE,
-          clientId: key.clientId,
-          deviceId: device.deviceId,
-          organizationId: device.organizationId,
-          ownerUserId: device.ownerUserId,
-          challengeId: randomUUID(),
-          nonce: randomToken(32),
-          expiresAt: deadline,
-          fingerprint: key.fingerprint,
-          generation: device.binding.generation,
-          connectionId: device.binding.connectionId,
-          protocolVersion: DEVICE_LINK_PROTOCOL_VERSION,
-          jwtDigest: sha256Hex(token),
-        },
-      });
+      if (device.legacy) log.warn("legacy device link opened (OCW_ACCEPT_LEGACY_DEVICE_TOKEN)");
+      // A legacy peer (ADR-0104) has no key to prove: it says hello first, as in v0.6.8.
+      const challenge =
+        device.legacy || !key
+          ? null
+          : SocketChallengeFrame.parse({
+              type: "socket.challenge",
+              challenge: {
+                version: DEVICE_PROOF_VERSION,
+                algorithm: "Ed25519",
+                purpose: "socket",
+                origin: new URL(core.env.OCW_PUBLIC_API_URL).origin,
+                audience: DEVICE_PROOF_AUDIENCE,
+                clientId: key.clientId,
+                deviceId: device.deviceId,
+                organizationId: device.organizationId,
+                ownerUserId: device.ownerUserId,
+                challengeId: randomUUID(),
+                nonce: randomToken(32),
+                expiresAt: deadline,
+                fingerprint: key.fingerprint,
+                generation: device.binding.generation,
+                connectionId: device.binding.connectionId,
+                protocolVersion: DEVICE_LINK_PROTOCOL_VERSION,
+                jwtDigest: sha256Hex(token),
+              },
+            });
       const forgetPending = hub.watchPending(device, socket);
-      let proven = false;
+      let proven = challenge === null;
       const pending = () => socket.readyState === socket.OPEN && Date.now() < deadline;
       let helloDone = false;
       let promptOrigin = false;
@@ -189,12 +194,14 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
           socket.send(JSON.stringify(frame));
       };
 
-      const expiryTimer = setTimeout(
-        () => {
-          socket.close(4401, "credential expired");
-        },
-        Math.max(0, device.expiresAt - Date.now()),
-      );
+      const expiryTimer = device.legacy
+        ? undefined
+        : setTimeout(
+            () => {
+              socket.close(4401, "credential expired");
+            },
+            Math.max(0, device.expiresAt - Date.now()),
+          );
       const helloTimer = setTimeout(
         () => {
           if (!helloDone) socket.close(4401, "handshake timeout");
@@ -463,6 +470,8 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
           try {
             const frame = SocketProofFrame.safeParse(JSON.parse(data.toString()));
             if (
+              !challenge ||
+              !key ||
               !frame.success ||
               frame.data.challengeId !== challenge.challenge.challengeId ||
               !verifySocketProof(challenge.challenge, key.publicKey, frame.data.proof, token)
@@ -529,7 +538,7 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
       });
       socket.on("error", (err) => log.warn({ error: errorName(err) }, "device socket error"));
       if (!pending()) return socket.close(4401, "credential expired");
-      socket.send(JSON.stringify(challenge));
+      if (challenge) socket.send(JSON.stringify(challenge));
     },
   );
 }

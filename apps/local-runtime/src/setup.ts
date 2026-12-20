@@ -82,6 +82,9 @@ export const SETUP_USAGE = [
 ];
 
 const SERVICE_CHOICES: readonly SetupServiceChoice[] = ["user", "system", "none"];
+/** ADR-0104 transition mode: a headless host without a protected key store runs on a v0.6.8-style device token. */
+export const LEGACY_SETUP_NOTICE =
+  "Paired in legacy transition mode (device token, no protected key). It works while the workspace accepts legacy devices; upgrade with `ocw-runtime enroll --upgrade` once this host has a protected key store.";
 
 export function parseSetupArgs(argv: string[]): SetupArgs {
   const args: SetupArgs = { yes: false, projects: [] };
@@ -329,6 +332,7 @@ async function setupSteps(args: SetupArgs, deps: SetupDeps): Promise<number> {
   let paired: PairedState = before;
   const pairNow = current === "unpaired";
   if (current === "valid") deps.out("Already paired with a protected device key.");
+  else if (current === "legacy") deps.out(LEGACY_SETUP_NOTICE);
   else if (!pairNow) return rejectIdentity(current);
   if (pairNow && (before.deviceId || before.deviceKeyRef)) return rejectIdentity("mismatch");
   if (pairNow) {
@@ -343,11 +347,13 @@ async function setupSteps(args: SetupArgs, deps: SetupDeps): Promise<number> {
       if (err instanceof PairingError) stop(1, err.message);
       throw err;
     }
-    if (!result.deviceKeyRef || normalizeServerUrl(result.serverUrl) !== server)
+    // ADR-0104 transition mode: without a protected signer the pairing returns a legacy token enrollment.
+    const legacy = !result.deviceKeyRef && !!result.tokenPath;
+    if ((!result.deviceKeyRef && !legacy) || normalizeServerUrl(result.serverUrl) !== server)
       return rejectIdentity("mismatch");
     const confirmed = await deps.identity(server, args.service, result);
-    if (confirmed !== "valid") return rejectIdentity(confirmed);
-    deps.out("Paired with a protected device key.");
+    if (confirmed !== (legacy ? "legacy" : "valid")) return rejectIdentity(confirmed);
+    deps.out(legacy ? LEGACY_SETUP_NOTICE : "Paired with a protected device key.");
     paired = {
       serverUrl: result.serverUrl,
       deviceName: result.name,

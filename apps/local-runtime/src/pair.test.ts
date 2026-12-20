@@ -417,7 +417,8 @@ describe("protected device pairing", () => {
   });
   it("requires a supervisor, a usable signer and a pinned secure origin before any network call", async () => {
     const f = fixture();
-    await expect(f.run({ authority: undefined })).rejects.toThrow(/protected/i);
+    // Without a signer only a plain new pairing falls back to the legacy flow (legacy-device.test.ts).
+    await expect(f.run({ authority: undefined, intent: "upgrade" })).rejects.toThrow(/protected/i);
     for (const url of [
       "http://workspace.example",
       "https://user:pass@ocw.example.com",

@@ -4,6 +4,7 @@ import {
   NO_POOL_ACCOUNT_TEXT,
   ORG_ACCOUNT_POOL_TEXT,
   onboardingRuntimeState,
+  pairingMenuItems,
   protectedRuntimeState,
   UPDATE_FOR_POOL_TEXT,
 } from "./runtime-state";
@@ -42,12 +43,14 @@ describe("protected runtime startup", () => {
     expect(protectedRuntimeState("signed")).toEqual({ start: true, pair: false, label: null });
   });
 
-  it("requires upgrade before starting a legacy desktop runtime", () => {
-    expect(protectedRuntimeState("legacy")).toEqual({
-      start: false,
-      pair: false,
-      label: "Upgrade this pairing before starting the runtime.",
-    });
+  it("starts a legacy desktop runtime in transition mode and keeps the upgrade offered, not forced", () => {
+    expect(protectedRuntimeState("legacy")).toEqual({ start: true, pair: false, label: null });
+    const onboard = () => {};
+    expect(
+      pairingMenuItems("legacy", "online", { onboard, unpair: () => {}, retry: () => {} }).map(
+        (i) => i.label,
+      ),
+    ).toEqual(["Upgrade this device…"]);
   });
 });
 

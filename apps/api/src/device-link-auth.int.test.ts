@@ -1,9 +1,18 @@
+import { randomUUID } from "node:crypto";
+import { LegacyDeviceEnrollment, StartPairingResponse } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "./testing";
 import { eventually, FakeDevice } from "./testing-device";
-import { connectWithProject, pairDevice, pairLegacyDevice, startSession } from "./testing-workzone";
+import { pairSignedDevice } from "./testing-device-grant";
+import {
+  connectWithProject,
+  pairDevice,
+  pairLegacyDevice,
+  startSession,
+  workPromptIntent,
+} from "./testing-workzone";
 
 /** The Device Link requires short-lived access for a current signed pairing. */
 
@@ -128,12 +137,30 @@ describe("Device Link with a current signed pairing", () => {
     expect(await legacyAuditRows(ctx, deviceId)).toEqual([]);
   });
 
-  it("refuses a raw device token without recording a successful connection", async () => {
+  it("admits an unbound device through the token exchange only, audited (transition mode)", async () => {
     const { deviceId, deviceToken } = await enroll(ctx, "Legacy Mac");
+    // The raw token never opens the socket; only its exchanged, unbound device JWT does.
     await expect(openLink(ctx, deviceToken)).rejects.toThrow("HTTP 401");
-    expect((await exchange(ctx, deviceToken)).status).toBe(401);
-    expect(await legacyAuditRows(ctx, deviceId)).toEqual([]);
-    expect(ctx.logs.some((line) => line.includes(deviceToken))).toBe(false);
+    const outcome = await exchange(ctx, deviceToken);
+    expect(outcome.status).toBe(200);
+    const claims = await ctx.stack.built.core.identity.verifyDeviceAccessToken(outcome.token!);
+    expect(claims && !("keyId" in claims) && claims.deviceId === deviceId).toBe(true);
+    const device = await FakeDevice.connect(ctx.stack.baseUrl, deviceToken, undefined, {
+      controlTargets: false,
+    });
+    try {
+      expect(device.closed).toBe(false);
+      expect(device.frames.some((f) => f.type === "socket.challenge")).toBe(false);
+    } finally {
+      await device.close();
+    }
+    const rows = await legacyAuditRows(ctx, deviceId);
+    expect(rows.length).toBeGreaterThanOrEqual(2);
+    expect(
+      rows.every((r) => r.actor_kind === "device" && r.actor_id === deviceId && r.result === "success"),
+    ).toBe(true);
+    expect(ctx.logs.some((line) => line.includes(deviceToken) || line.includes(outcome.token!))).toBe(false);
+    expect(ctx.logs.some((line) => line.includes("legacy device token"))).toBe(true);
   });
 
   it("a user access JWT never opens the Device Link, and a device JWT is not a user token", async () => {
@@ -193,3 +220,162 @@ describe("Device Link auth with OCW_ACCEPT_LEGACY_DEVICE_TOKEN=false", () => {
     }
   });
 });
+
+/** Start a v0.6.8-style device-code pairing (JSON, no key) and approve it as the admin. */
+async function legacyPairing(ctx: Ctx, name: string) {
+  const res = await fetch(`${ctx.stack.baseUrl}/api/v1/devices/pairings`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name, platform: "linux", runtimeVersion: "0.6.8" }),
+  });
+  expect(res.status).toBe(200);
+  const start = StartPairingResponse.parse(await res.json());
+  const poll = async () => {
+    const r = await fetch(`${ctx.stack.baseUrl}/api/v1/devices/pairings/token`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ deviceCode: start.deviceCode }),
+    });
+    return { status: r.status, body: (await r.json()) as Record<string, unknown> };
+  };
+  const pending = await poll();
+  expect(pending).toMatchObject({ status: 400, body: { error: { code: "authorization_pending" } } });
+  const approved = await ctx.admin.request("POST", "/api/v1/devices/pairings/approve", {
+    userCode: start.userCode,
+    name,
+  });
+  expect(approved.status, JSON.stringify(approved.body)).toBe(200);
+  // RFC 8628 interval: the next poll must wait for it.
+  await new Promise((r) => setTimeout(r, 5_100));
+  return poll;
+}
+
+describe("transition mode (OCW_ACCEPT_LEGACY_DEVICE_TOKEN absent = true)", () => {
+  let ctx: Ctx;
+  beforeAll(async () => {
+    ctx = await start();
+  }, 180_000);
+  afterAll(() => stop(ctx));
+
+  it("runs an owner session on a legacy device exactly like 0.6.8", async () => {
+    const { deviceToken } = await enroll(ctx, "Legacy server");
+    const { device, projectId } = await connectWithProject(
+      ctx.stack,
+      ctx.admin,
+      deviceToken,
+      { localId: "lp_legacy", name: "Legacy repo" },
+      { controlTargets: false, host: "service" },
+    );
+    try {
+      const id = await startSession(ctx.admin, device, projectId);
+      const intent = await workPromptIntent(ctx.admin, id, { body: "Hello from 0.7" });
+      const sent = await intent.send();
+      expect(sent.status, JSON.stringify(sent.body)).toBe(200);
+      const promptId = sent.body!.id as string;
+      const command = await device.command("prompt", id);
+      expect(command.payload.promptId).toBe(promptId);
+      device.ack(command.id);
+      device.event(id, { type: "prompt.started", promptId });
+      // Approvals stay signed-only: work_approvals binds a device generation > 0 (ADR-0104 limits).
+      device.emitApproval(id, { approvalId: randomUUID(), tool: "Bash", paths: [] });
+      device.event(id, { type: "assistant.message", messageId: randomUUID(), text: "Done" });
+      device.event(id, { type: "prompt.completed", promptId, usage: { inputTokens: 1, outputTokens: 1 } });
+      await eventually(async () => {
+        const d = await ctx.admin.request("GET", `/api/v1/work-sessions/${id}`);
+        return (d.body?.prompts as Array<{ status: string }> | undefined)?.[0]?.status === "completed";
+      });
+    } finally {
+      await device.close();
+    }
+  });
+
+  it("never admits a bound device by its former token or an unbound JWT minted before the upgrade", async () => {
+    const { deviceId, deviceToken } = await enroll(ctx, "Upgraded Mac");
+    const before = await exchange(ctx, deviceToken);
+    expect(before.status).toBe(200);
+    const signer = await pairSignedDevice(ctx.stack, ctx.admin, { intent: "upgrade", deviceId });
+    expect(signer.claims.deviceId).toBe(deviceId);
+    expect((await exchange(ctx, deviceToken)).status).toBe(401);
+    await expect(openLink(ctx, before.token!)).rejects.toThrow("HTTP 401");
+    const row = await ctx.su.query("select organization_id from app.devices where id = $1", [deviceId]);
+    const forged = await ctx.stack.built.core.identity.signUnboundDeviceAccessToken({
+      deviceId,
+      organizationId: row.rows[0].organization_id,
+    });
+    await expect(openLink(ctx, forged.token)).rejects.toThrow("HTTP 401");
+    expect((await runtimeFile(ctx, forged.token)).status).toBe(401);
+  });
+
+  it("refuses a revoked legacy device and an unbound JWT naming another tenant", async () => {
+    const { deviceId, deviceToken } = await enroll(ctx, "Revoked legacy");
+    const minted = await exchange(ctx, deviceToken);
+    expect(minted.status).toBe(200);
+    expect((await runtimeFile(ctx, minted.token!)).status).not.toBe(401);
+    const orgB = randomUUID();
+    await ctx.su.query("insert into auth.organization (id, name, slug) values ($1, 'Other', $2)", [
+      orgB,
+      `o-${orgB}`,
+    ]);
+    const crossTenant = await ctx.stack.built.core.identity.signUnboundDeviceAccessToken({
+      deviceId,
+      organizationId: orgB,
+    });
+    await expect(openLink(ctx, crossTenant.token)).rejects.toThrow("HTTP 401");
+    expect((await runtimeFile(ctx, crossTenant.token)).status).toBe(401);
+    expect((await ctx.admin.request("DELETE", `/api/v1/devices/${deviceId}`)).status).toBe(200);
+    expect((await exchange(ctx, deviceToken)).status).toBe(401);
+    await expect(openLink(ctx, minted.token!)).rejects.toThrow("HTTP 401");
+    expect((await runtimeFile(ctx, minted.token!)).status).toBe(401);
+  });
+
+  it("pairs a new keyless device with an approved device code, once, audited", async () => {
+    const poll = await legacyPairing(ctx, "Headless server");
+    const done = await poll();
+    expect(done.status, JSON.stringify(done.body)).toBe(200);
+    const enrolled = LegacyDeviceEnrollment.parse(done.body);
+    expect((await poll()).body).toMatchObject({ error: { code: "expired_token" } });
+    const rows = await ctx.su.query(
+      `select d.identity_state, d.key_generation, d.name, a.metadata->>'legacy' as legacy
+         from app.devices d join app.audit_events a on a.device_id = d.id and a.action = 'device.enrolled'
+        where d.id = $1`,
+      [enrolled.deviceId],
+    );
+    expect(rows.rows).toEqual([
+      { identity_state: "unbound", key_generation: 0, name: "Headless server", legacy: "true" },
+    ]);
+    const device = await FakeDevice.connect(ctx.stack.baseUrl, enrolled.deviceToken, undefined, {
+      controlTargets: false,
+    });
+    try {
+      expect(device.closed).toBe(false);
+    } finally {
+      await device.close();
+    }
+    expect(ctx.logs.some((line) => line.includes(enrolled.deviceToken))).toBe(false);
+  }, 30_000);
+});
+
+describe("legacy pairing with OCW_ACCEPT_LEGACY_DEVICE_TOKEN=false", () => {
+  let ctx: Ctx;
+  beforeAll(async () => {
+    ctx = await start({ OCW_ACCEPT_LEGACY_DEVICE_TOKEN: "false" });
+  }, 180_000);
+  afterAll(() => stop(ctx));
+
+  it("never creates a keyless device from an approved device code", async () => {
+    const before = await ctx.su.query("select count(*)::int as n from app.devices");
+    const poll = await legacyPairing(ctx, "Refused server");
+    expect(await poll()).toMatchObject({ status: 400, body: { error: { code: "expired_token" } } });
+    const after = await ctx.su.query("select count(*)::int as n from app.devices");
+    expect(after.rows[0].n).toBe(before.rows[0].n);
+  }, 30_000);
+});
+
+/** A runtime file route with `access` as Bearer: 401 when the device is not admitted. */
+async function runtimeFile(ctx: Ctx, access: string) {
+  const res = await fetch(`${ctx.stack.baseUrl}/api/v1/runtime/files/${randomUUID()}`, {
+    headers: { authorization: `Bearer ${access}` },
+  });
+  await res.body?.cancel();
+  return { status: res.status };
+}

@@ -112,6 +112,24 @@ export type StartPairingResponse = z.infer<typeof StartPairingResponse>;
 export const LegacyPairingPoll = z.strictObject({ deviceCode: DeviceCode });
 
 /**
+ * ADR-0104 transition mode only (`OCW_ACCEPT_LEGACY_DEVICE_TOKEN`): an approved legacy poll creates an unbound
+ * device and returns its `ocwd_` token exactly once, as v0.6.8 did. The API stores only its SHA-256. A legacy
+ * token never authorizes key binding; the owner upgrades the device to a signed identity separately.
+ */
+export const LegacyDeviceEnrollment = z.object({
+  deviceId: z.uuid(),
+  organizationId: z.uuid(),
+  deviceToken: z.string().regex(/^ocwd_[A-Za-z0-9_-]{16,128}$/),
+  /** The device's name as stored (the approver may have changed the proposed one). */
+  name: z.string().max(80).optional(),
+  /** The workspace's web origin (`OCW_PUBLIC_WEB_URL`), for the Settings › Devices link. */
+  webUrl: z.url().optional(),
+  organizationName: z.string().max(200).optional(),
+  ownerName: z.string().max(200).optional(),
+});
+export type LegacyDeviceEnrollment = z.infer<typeof LegacyDeviceEnrollment>;
+
+/**
  * RFC 8628 §3.5 error codes, answered as HTTP 400 in the API's `{ error: { code, message } }` envelope: keep polling,
  * poll slower, the owner denied it, or it expired / was already used / was never started (start again).
  */

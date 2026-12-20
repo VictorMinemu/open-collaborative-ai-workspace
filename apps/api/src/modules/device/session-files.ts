@@ -28,6 +28,7 @@ import {
   assertCurrentDeviceAuthority,
   isVerifiedDeviceSocket,
   lockLiveDevice,
+  type SignedDeviceSocket,
   type VerifiedDeviceSocket,
 } from "./auth";
 import type { DeviceHub } from "./hub";
@@ -250,7 +251,7 @@ export class SessionFileSocket {
 
   constructor(
     private readonly bus: RedisBus,
-    private readonly device: VerifiedDeviceSocket,
+    private readonly device: SignedDeviceSocket,
     readonly promptFileRefs: boolean,
     readonly sessionArtifacts: boolean,
     private readonly current: () => boolean,
@@ -582,6 +583,7 @@ export async function consumeSessionEditorIntent(
       target.deviceId !== device.deviceId ||
       target.organizationId !== device.organizationId ||
       target.requesterId !== device.ownerUserId ||
+      !device.binding ||
       target.proof.g !== device.binding.generation ||
       target.proof.c !== device.binding.connectionId ||
       target.sessionId !== claim.sessionId ||

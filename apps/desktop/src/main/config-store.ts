@@ -105,6 +105,10 @@ class ProtectedFailure extends Error {
   }
 }
 
+/** A key, a pending request or a binding: never stored on a weak (`basic_text`) backend. */
+const signedMaterial = (data: StoredConfig) =>
+  !!(data.encryptedBinding || data.encryptedPending || data.encryptedKey);
+
 /** Distinguish an absent private key from a different protected enrollment. */
 function identitySeal(data: StoredConfig) {
   return digest(
@@ -219,12 +223,21 @@ export class ConfigStore {
     return !!(this.data.encryptedToken || this.data.encryptedBinding);
   }
 
-  private protectedStore() {
+  /**
+   * Returns true when the backend is Linux's weak `basic_text`. ADR-0104 transition mode (v0.7.0): v0.6.8 stored its
+   * device token with any available backend, so a store holding no signed material (a v0.6.8 token, or nothing) may
+   * still be read and sealed there, keeping the legacy token path open. Signed material (`signed`, the default) is
+   * always refused on it: no key, pending request or binding is ever stored with `basic_text`.
+   */
+  private protectedStore(signed = true): boolean {
     requireStore(!this.damaged);
     try {
       if (!this.cipher.isAvailable()) throw new ProtectedFailure("unavailable");
       const backend = this.cipher.backend?.();
-      if (backend === "basic_text") throw new ProtectedFailure("weak");
+      if (backend === "basic_text") {
+        if (signed) throw new ProtectedFailure("weak");
+        return true;
+      }
       if (
         this.cipher.backend &&
         !["gnome_libsecret", "kwallet", "kwallet5", "kwallet6"].includes(backend ?? "")
@@ -233,10 +246,11 @@ export class ConfigStore {
     } catch (error) {
       throw error instanceof ProtectedFailure ? error : new ProtectedFailure("unavailable");
     }
+    return false;
   }
 
   private decrypt(value: string) {
-    this.protectedStore();
+    this.protectedStore(signedMaterial(this.data));
     const bytes = Buffer.from(value, "base64");
     try {
       return this.cipher.decrypt(bytes);
@@ -248,7 +262,7 @@ export class ConfigStore {
   }
 
   private encrypt(plain: string) {
-    this.protectedStore();
+    this.protectedStore(signedMaterial(this.data));
     const encrypted = this.cipher.encrypt(plain);
     requireStore(encrypted.length > 0 && !encrypted.equals(Buffer.from(plain)));
     const value = encrypted.toString("base64");
@@ -383,7 +397,7 @@ export class ConfigStore {
   }
 
   private validate(data: StoredConfig, control = this.activeControl()): DesktopStorageState {
-    this.protectedStore();
+    const weak = this.protectedStore(signedMaterial(data));
     if (data.version === 2)
       requireStore(
         control &&
@@ -431,7 +445,8 @@ export class ConfigStore {
       return draft.recovery ? "recovery" : "pending";
     }
     if (binding) return data.encryptedKey ? "signed" : "lost";
-    return data.encryptedToken ? "legacy" : "unpaired";
+    // A fresh profile on a weak backend stays "weak": it can never pair a signed key there.
+    return data.encryptedToken ? "legacy" : weak ? "weak" : "unpaired";
   }
 
   storageState(): DesktopStorageState {
@@ -499,7 +514,7 @@ export class ConfigStore {
         this.stale = false;
         let receipt = this.openReceipt();
         if (!receipt) {
-          this.validate(this.data);
+          requireStore(this.validate(this.data) !== "weak");
           requireStore(this.data.version === 1);
           // An older token can decrypt even when the target workspace or subject is missing.
           // Never create an installation receipt for that ambiguous record.
@@ -529,7 +544,7 @@ export class ConfigStore {
   identity() {
     try {
       const state = this.validate(this.data);
-      requireStore(state !== "revoked");
+      requireStore(state !== "revoked" && state !== "weak");
       const binding = this.binding();
       const pending = this.pending();
       if (pending?.recovery)

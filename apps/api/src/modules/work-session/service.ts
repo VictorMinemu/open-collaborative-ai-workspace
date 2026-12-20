@@ -1304,7 +1304,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       !s ||
       s.deviceId !== device.deviceId ||
       s.organizationId !== device.organizationId ||
-      proof.deviceGeneration !== device.binding?.generation
+      proof.deviceGeneration !== (device.binding?.generation ?? 0)
     )
       return false;
     const retirement = await pendingRetirement(tx, s);
@@ -4798,7 +4798,8 @@ export class WorkSessionService implements DeviceSessionHandler {
         if (
           !proof ||
           proof.deviceOwner !== device.ownerUserId ||
-          proof.generation !== device.binding?.generation ||
+          // An ADR-0104 legacy peer has no binding; its unbound row has generation 0.
+          proof.generation !== (device.binding?.generation ?? 0) ||
           proof.sessionOwner !== s.createdBy ||
           proof.projectId !== s.projectId ||
           proof.accountId !== s.poolAccountId ||
@@ -6257,7 +6258,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       const target = ev.type === "approval.requested" ? await this.approvalTurn(tx, s) : null;
       if (
         ev.type === "approval.requested" &&
-        (!ev.tool.trim() || !target || device.binding?.generation !== target.deviceGeneration)
+        (!ev.tool.trim() || !target || (device.binding?.generation ?? 0) !== target.deviceGeneration)
       )
         return;
       const issued =

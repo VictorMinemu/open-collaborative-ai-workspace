@@ -256,10 +256,16 @@ it("leaves drain independent and refuses pre-resume, unsolicited and unsigned no
   // Use the upgrading member for both review decisions and the device inventory.
   const { client } = await invite(stack, owner, "upgrade@power.example.test", "Upgrade", "developer");
   const legacy = await pairLegacyDevice(stack, client, "Legacy sleep");
-  await expect(open(legacy.token)).rejects.toThrow("device token exchange: HTTP 401");
   expect((await client.request("GET", "/api/v1/devices")).body?.devices).toContainEqual(
     expect.objectContaining({ id: legacy.deviceId, status: "offline", lastSeenAt: null }),
   );
+  // ADR-0104 transition mode admits the unbound peer, but never with park authority, even when offered.
+  const unsigned = await open(legacy.token);
+  unsigned.send(hello());
+  expect(await unsigned.next((f) => f.type === "welcome")).not.toHaveProperty("park");
+  await resume(unsigned, []);
+  await rejectPark(unsigned, requestId);
+  await unsigned.close();
   const upgraded = await pairDevice(stack, client, "Legacy sleep", "darwin", legacy.deviceId);
   expect(upgraded.deviceId).toBe(legacy.deviceId);
   const old = await open(upgraded.token);

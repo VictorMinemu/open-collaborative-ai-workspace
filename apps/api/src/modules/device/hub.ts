@@ -1865,7 +1865,8 @@ export class DeviceHub {
             eq(deviceCommands.status, "sent"),
             isNull(deviceCommands.ackedAt),
             inArray(deviceCommands.workSessionId, sessions),
-            sql`${deviceCommands.payload} #>> '{promptAuthority,generation}' = ${String(binding.generation)}`,
+            // A legacy peer (ADR-0104) has generation 0, as every unbound row does.
+            sql`${deviceCommands.payload} #>> '{promptAuthority,generation}' = ${String(binding?.generation ?? 0)}`,
             sql`${deviceCommands.payload} #>> '{promptAuthority,deviceOwner}' = ${ownerUserId}`,
             sql`exists (
           select 1 from app.work_prompts p
@@ -2176,7 +2177,7 @@ export class DeviceHub {
         if (frame.retired) {
           if (
             frame.ok !== true ||
-            frame.retired.deviceGeneration !== device.binding?.generation ||
+            frame.retired.deviceGeneration !== (device.binding?.generation ?? 0) ||
             !(await this.handler?.onApprovalRetired?.(tx, device, frame.commandId, frame.retired))
           )
             return null;
@@ -2245,6 +2246,7 @@ export class DeviceHub {
           const receipt = SessionArtifactAck.safeParse(frame).data;
           const payload = SessionArtifactPublishPayload.safeParse(saved.payload).data;
           if (
+            !device.binding ||
             !receipt ||
             saved.status !== "sent" ||
             !payload ||

@@ -194,11 +194,25 @@ import { provisionServiceControl } from "./control-secret.js";
 import { type ControlRequest, ControlSocketServer, confirmWorkspaceOrigin } from "./control-socket.js";
 import { DESKTOP_REVOKED_EXIT, desktopSigner, readDesktopLaunch } from "./desktop-identity.js";
 import { exchangeDeviceKey, serviceDeviceKeys } from "./device-key-store.js";
-import { DeviceLink, type DeviceLinkOptions, type SignedDeviceCredential } from "./device-link.js";
+import {
+  DeviceLink,
+  type DeviceLinkOptions,
+  type LegacyDeviceCredential,
+  type SignedDeviceCredential,
+} from "./device-link.js";
 import { boundDiffFrame } from "./diff-frame.js";
 import { findExecutable } from "./exec-path.js";
 import { FakeRuntime } from "./fake/fake-runtime.js";
 import { excludePromptUploads, type LinkedTree, readWorkingCopy, resolveDiffCheckout } from "./git.js";
+import {
+  captureLegacyTokenSource,
+  exchangeLegacyToken,
+  LEGACY_MODE_NOTICE,
+  LEGACY_REFUSED_NOTICE,
+  LegacyDeviceRefusedError,
+  type LegacyTokenSource,
+  readLegacyDeviceToken,
+} from "./legacy-device.js";
 import { FolderBusy } from "./local-folders/busy.js";
 import { type FolderBinding, folderFrame } from "./local-folders/dispatch.js";
 import { assertProjectClear } from "./local-folders/roots.js";
@@ -539,6 +553,7 @@ async function daemonIdentity(
   config: RuntimeConfig,
   opts: DaemonOptions,
   env: NodeJS.ProcessEnv,
+  legacySource: LegacyTokenSource,
 ) {
   const marker = env.OCW_DESKTOP_SUPERVISED;
   delete env.OCW_DESKTOP_SUPERVISED;
@@ -553,9 +568,16 @@ async function daemonIdentity(
     delete config.deviceId;
     const control = launch?.control;
     if (!control && opts.controlSocket !== false) throw new Error("Desktop handoff refused");
-    if (!launch?.identity) return { keys: null, folder: null, control };
+    if (!launch?.identity) return { keys: null, legacy: null, folder: null, control };
     const { identity, folderSecret } = launch;
-    if (identity.kind !== "signed") throw new Error("Signed desktop enrollment required");
+    if (identity.kind === "legacy") {
+      // Transition mode: the desktop store still holds a v0.6.8 token (not yet upgraded). Signed-only features
+      // (local folders, prompt origin, session editor) stay off: there is no folder binding and no key.
+      config.deviceId = identity.deviceId;
+      config.organizationId = identity.organizationId;
+      const legacy: LegacyDevice = { token: identity.token };
+      return { keys: null, legacy, folder: null, control };
+    }
     const binding = identity.recovery;
     config.deviceId = binding.deviceId;
     const folder = {
@@ -570,10 +592,22 @@ async function daemonIdentity(
     const { recovery } = identity;
     const signer = await desktopSigner(identity.apiUrl, identity.privateKey, recovery.fingerprint);
     const keys: ActiveKeys = { active: async () => ({ signer, recovery }) };
-    return { keys, folder, control };
+    return { keys, legacy: null, folder, control };
   }
+  // The signed path always wins: a saved protected reference never falls back to a token, even when its key is
+  // unavailable (`activeDeviceKeys` throws). Only a device with no protected reference may use its v0.6.8 token.
   const keys = await activeDeviceKeys(home, config, opts.authority);
-  return { keys, folder: null, control: undefined };
+  // An issued protected service (ADR-0100) is signed-only: it never reads a token from its shared home.
+  if (keys || opts.protectedRelease !== undefined)
+    return { keys, legacy: null, folder: null, control: undefined };
+  const token = await readLegacyDeviceToken(home, config, legacySource);
+  const legacy: LegacyDevice | null = token ? { token } : null;
+  return { keys: null, legacy, folder: null, control: undefined };
+}
+
+/** ADR-0104 transition mode: a v0.6.8 device token, used only when no protected signer applies. */
+interface LegacyDevice {
+  token: string;
 }
 
 /** Bind both rounds to the current protected device, before any signature is requested. */
@@ -897,6 +931,9 @@ export class Daemon {
   private link: DeviceLink | null = null;
   private lastPower?: { cmd: "suspend" | "resume"; issuedAt: number };
   private keys: ActiveKeys | null = null;
+  /** ADR-0104 transition mode only; never set together with `keys`. */
+  private legacy: LegacyDevice | null = null;
+  private legacyRefusedLogged = false;
   private revoked = false;
   private supervisedIdentity = false;
   private shutdownTask?: Promise<void>;
@@ -1107,6 +1144,8 @@ export class Daemon {
 
   static async create(opts: DaemonOptions = {}): Promise<Daemon> {
     const env = opts.env ?? process.env;
+    // Read the v0.6.8 inputs once, then clear them so no child process inherits a device token.
+    const legacySource = captureLegacyTokenSource(env);
     discardLegacyDeviceEnvironment(env);
     if ("token" in opts)
       throw new Error("Legacy device configuration is unsupported. Use signed enrollment.");
@@ -1127,14 +1166,19 @@ export class Daemon {
     try {
       if (typeof opts.controlSocket === "string" && opts.controlSocket !== lease.path)
         throw new Error("runtime control unavailable");
-      return await Daemon.initialize(opts, env, lease);
+      return await Daemon.initialize(opts, env, lease, legacySource);
     } catch (error) {
       await lease.close();
       throw error;
     }
   }
 
-  private static async initialize(opts: DaemonOptions, env: NodeJS.ProcessEnv, lease: InstallationLease) {
+  private static async initialize(
+    opts: DaemonOptions,
+    env: NodeJS.ProcessEnv,
+    lease: InstallationLease,
+    legacySource: LegacyTokenSource,
+  ) {
     const { home } = lease;
     lease.check();
     await ensureOcwHome(home);
@@ -1142,7 +1186,7 @@ export class Daemon {
     const config = { ...loaded, ...opts.config };
     const log = opts.logger ?? createLogger(config.logLevel);
     lease.check();
-    const { keys, folder, control } = await daemonIdentity(home, config, opts, env);
+    const { keys, legacy, folder, control } = await daemonIdentity(home, config, opts, env, legacySource);
     // Public launch correlation only. The protected descriptor still supplies
     // the authority that authenticates this instance on every proof frame.
     const instanceId = control ? env.OCW_DESKTOP_INSTANCE : undefined;
@@ -1193,6 +1237,7 @@ export class Daemon {
     const daemon = new Daemon(home, config, runtimes, log, opts, env, gate, codexSlots, lease, management);
     try {
       daemon.keys = keys;
+      daemon.legacy = legacy;
       // 07.13.1.1.1 (D-07, T-07.13.1.1.1-07-05): the real Codex adapter, or a test's scripted one with its own timers.
       if ((opts.runtimes === undefined && !fake) || opts.slotKeepAlive) daemon.buildSlotKeepAlive();
       // An issued service never derives its identity from the account's writable current link.
@@ -1553,7 +1598,9 @@ export class Daemon {
       this.log.info("control socket listening");
     }
     const keys = this.keys;
-    if (!keys) {
+    const legacy = keys ? null : this.legacy;
+    if (legacy) this.log.warn(LEGACY_MODE_NOTICE);
+    if (!keys && !legacy) {
       this.log.warn(
         "Pair this device with `ocw-runtime setup` or the desktop app, then restart the runtime.",
       );
@@ -1570,6 +1617,7 @@ export class Daemon {
         // During a park the retiring socket still owns a terminal revocation.
         admitted = false;
         proof = undefined;
+        if (!keys) return this.legacyCredential(legacy as LegacyDevice, signal);
         const credential = await signedExchange(this.config, keys, signal);
         return {
           ...credential,
@@ -1614,12 +1662,13 @@ export class Daemon {
           this.cancelApprovals(active, committed?.get(active.sessionId));
         admitted = true;
         if (projectsAtOpen !== this.projectRevision) void this.syncProjects();
-        if (this.link?.signedBearer()) {
+        // Only a signed (bound) reconnect can retire the previous token; a legacy socket never deletes it.
+        if (keys && this.link?.signedConnection()) {
           const link = this.link;
           void retireLegacyToken(
             this.home,
             this.config,
-            () => this.link === link && !this.revoked && !!link.signedBearer(),
+            () => this.link === link && !this.revoked && link.signedConnection(),
           ).catch(() => this.log.warn("Review the previous device credential for manual retirement."));
         }
         if (this.boot) void this.afterBootReported();
@@ -1941,7 +1990,7 @@ export class Daemon {
 
   private statusSnapshot(runtimes?: RuntimeInfo[]) {
     return {
-      paired: !this.revoked && !!this.keys,
+      paired: !this.revoked && (!!this.keys || !!this.legacy),
       connected: this.isConnected,
       serverUrl: this.config.serverUrl,
       deviceName: deviceName(this.config),
@@ -1989,20 +2038,56 @@ export class Daemon {
   // -------------------------------------------------------------------------------------------
   // Device Link
 
+  /**
+   * ADR-0104 transition mode: exchange the v0.6.8 token for an unbound device JWT. A refusal (flag off, device
+   * upgraded or revoked) is logged once until the next success; the Device Link backs off as for any failure.
+   */
+  private async legacyCredential(legacy: LegacyDevice, signal: AbortSignal): Promise<LegacyDeviceCredential> {
+    try {
+      const { token, expiresAtMs } = await exchangeLegacyToken(
+        toDeviceTokenUrl(this.config.serverUrl),
+        legacy.token,
+        AbortSignal.any([signal, AbortSignal.timeout(TOKEN_EXCHANGE_TIMEOUT_MS)]),
+      );
+      this.legacyRefusedLogged = false;
+      const margin = Math.min(ACCESS_TOKEN_REFRESH_MARGIN_MS, Math.floor((expiresAtMs - Date.now()) / 2));
+      return {
+        legacy: true,
+        token,
+        expiresAtMs,
+        refreshAtMs: expiresAtMs - margin,
+        ...(this.config.deviceId ? { deviceId: this.config.deviceId } : {}),
+        ...(this.config.organizationId ? { organizationId: this.config.organizationId } : {}),
+      };
+    } catch (error) {
+      if (error instanceof LegacyDeviceRefusedError) {
+        if (!this.legacyRefusedLogged) this.log.error(LEGACY_REFUSED_NOTICE, { status: error.status });
+        this.legacyRefusedLogged = true;
+        throw new DeviceTokenRejectedError(error.status);
+      }
+      throw error;
+    }
+  }
+
   /** Only the active, accepted connection can supply credentials for related HTTP operations. */
   private async getAccessToken(refresh = false): Promise<string> {
     if (this.revoked || this.stopping) throw new Error("Device authorization ended");
     const link = this.link;
     const keys = this.keys;
+    const legacy = keys ? null : this.legacy;
     const current = link?.signedBearer();
-    if (!current || !link || !keys) throw new Error("Device connection unavailable");
+    if (!current || !link || (!keys && !legacy)) throw new Error("Device connection unavailable");
     if (!refresh) return current;
-    const issued = await signedExchange(this.config, keys, AbortSignal.timeout(TOKEN_EXCHANGE_TIMEOUT_MS));
+    const timeout = AbortSignal.timeout(TOKEN_EXCHANGE_TIMEOUT_MS);
+    const issued = keys
+      ? await signedExchange(this.config, keys, timeout)
+      : await this.legacyCredential(legacy as LegacyDevice, timeout);
     if (
       this.revoked ||
       this.stopping ||
       this.link !== link ||
       this.keys !== keys ||
+      (!keys && this.legacy !== legacy) ||
       link.signedBearer() !== current
     )
       throw new Error("Device connection unavailable");

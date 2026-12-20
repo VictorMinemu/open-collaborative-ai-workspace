@@ -212,6 +212,28 @@ describe("runSetup --yes … --service none (07.12-08 tracer, D-02, D-06, PD-13)
       expect(h.calls).toEqual([`pair ${SERVER} rack-1`]);
       expect(h.stderr.join("\n")).toContain("Unlock");
     });
+    it("keeps a legacy (transition mode) device without asking for another enrollment", async () => {
+      const h = harness({ identity: async () => "legacy" });
+      h.state.paired = { serverUrl: SERVER, deviceName: "private-machine" };
+      expect(await runSetup(flagsArgs(), h.deps)).toBe(0);
+      expect(h.calls.some((v) => v.startsWith("pair "))).toBe(false);
+      expect(h.stdout.join("\n")).toContain("legacy transition mode");
+      expect(h.stdout.join("\n")).toContain("--upgrade");
+    });
+    it("accepts a legacy token pairing on a host without a protected signer", async () => {
+      let calls = 0;
+      const h = harness({ identity: async () => (calls++ === 0 ? "unpaired" : "legacy") });
+      const pair = h.deps.pair;
+      h.deps.pair = async (input) => {
+        const { deviceKeyRef: _ref, ...result } = await pair(input);
+        return { ...result, tokenPath: `${HOME}/device-token` };
+      };
+      expect(await runSetup(flagsArgs(), h.deps)).toBe(0);
+      const text = h.stdout.join("\n");
+      expect(text).toContain("legacy transition mode");
+      expect(text).not.toContain("Paired with a protected device key.");
+      expect(text.includes(HOME)).toBe(false);
+    });
     it("reuses the signed service without asking for another enrollment", async () => {
       const h = harness({ identity: async () => "valid" });
       h.state.paired = { serverUrl: SERVER, deviceName: "private-machine" };
@@ -225,7 +247,6 @@ describe("runSetup --yes … --service none (07.12-08 tracer, D-02, D-06, PD-13)
       ["locked", "Unlock"],
       ["lost", "--replace-lost-key"],
       ["unreachable", "network"],
-      ["legacy", "--upgrade"],
       ["wrong_origin", "workspace"],
       ["mismatch", "identity"],
       ["unavailable", "protected"],

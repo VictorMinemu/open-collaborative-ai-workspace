@@ -87,7 +87,8 @@ async function auditRows(action: string): Promise<Array<Json>> {
 
 beforeAll(async () => {
   stack = await startTestStack({
-    env: { OCW_TRUST_PROXY: "1", LOG_LEVEL: "debug" },
+    // The signed-only protocol. Transition-mode legacy pairing (ADR-0104) is covered in device-link-auth.int.test.ts.
+    env: { OCW_TRUST_PROXY: "1", LOG_LEVEL: "debug", OCW_ACCEPT_LEGACY_DEVICE_TOKEN: "false" },
     logStream: { write: (line) => void logLines.push(line) },
   });
   su = new pg.Client({ connectionString: stack.db.superuserUrl });

@@ -8,7 +8,6 @@ import type { DesktopAccountSource, DesktopStatus, RuntimeInfo } from "./ipc";
 
 const recoveryLabels = {
   locked: "Unlock secure storage, then retry.",
-  legacy: "Upgrade this pairing before starting the runtime.",
   unavailable: "Secure storage is unavailable. Check your account and retry.",
   weak: "Enable a protected system keyring and retry.",
   corrupt: "Saved device settings could not be verified. Restore the original profile.",
@@ -17,12 +16,16 @@ const recoveryLabels = {
   pending: "Resume the unfinished pairing request.",
   recovery: "Resume verification of the saved pairing request.",
 } as const;
-export type DesktopStorageState = keyof typeof recoveryLabels | "signed" | "unpaired";
+export type DesktopStorageState = keyof typeof recoveryLabels | "signed" | "unpaired" | "legacy";
 
-/** Only a clear, readable store permits a new enrollment or an unpaired launch. */
+/**
+ * Only a clear, readable store permits a new enrollment or an unpaired launch. ADR-0104 transition mode (v0.7.0): a
+ * store that still holds a v0.6.8 token starts the runtime with it; "Upgrade this device…" stays offered, not forced.
+ */
 export function protectedRuntimeState(state: DesktopStorageState) {
-  const start = state === "signed" || state === "unpaired";
-  return { start, pair: state === "unpaired", label: start ? null : recoveryLabels[state] };
+  if (state === "signed" || state === "unpaired" || state === "legacy")
+    return { start: true, pair: state === "unpaired", label: null };
+  return { start: false, pair: false, label: recoveryLabels[state] };
 }
 
 /** Both native menus use the protected profile. A failed connection alone

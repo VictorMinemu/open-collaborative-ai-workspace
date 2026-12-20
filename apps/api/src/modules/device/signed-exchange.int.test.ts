@@ -351,7 +351,8 @@ describe("proof of the enrolled key for a fresh device JWT", () => {
   it("refuses raw exchange before and after pairing and invalidates replaced proof", async () => {
     const initial = await pairLegacyDevice(stack, admin, "Upgrading device");
     const legacy = () => left.request("POST", tokenPath, undefined, bearer(initial.token));
-    refused(await legacy());
+    // ADR-0104 transition mode (default): only the bare v0.6.8 exchange of an unbound device is admitted.
+    expect((await legacy()).status).toBe(200);
     refused(await left.request("POST", tokenPath, null, bearer(initial.token)));
     refused(await left.request("POST", tokenPath, { challengeId: randomUUID() }, bearer(initial.token)));
     refused(await left.request("POST", tokenPath, answer(await challenge()), bearer(initial.token)));

@@ -536,11 +536,18 @@ export const EnvSchema = z
       .default("")
       .transform((v) => v.trim() || DEFAULT_MAIL_FROM),
     /**
-     * Accept the raw device token on the Device Link (`/runtime/ws`) from desktop apps built before Phase 2,
-     * which do not exchange it for a device JWT first (D-03). Every use is warned and audited
-     * (`device.legacy_token_used`, at most once per device per hour). Removed in Phase 8 together with the
-     * raw device token (RFC 8628 device grant).
+     * Transition mode for the 0.7 upgrade (ADR-0104): admit unbound devices paired before signed identity
+     * (ADR-0078) with their `ocwd_` token, as v0.6.8 did. With it on, such a device exchanges its token for an
+     * unbound 10-minute device JWT (`POST /devices/token`), opens the Device Link without a socket proof and
+     * uses the runtime routes; a new device can be paired with an approved device code and no key. A bound
+     * device is never admitted by a token and a token never authorizes key binding. Every legacy exchange and
+     * pairing is warned and audited (`device.legacy_token_used`, `device.enrolled` with `legacy`). Default
+     * `true` during the transition; set `false` once every device shows as upgraded in Settings › Devices.
      */
+    OCW_ACCEPT_LEGACY_DEVICE_TOKEN: z
+      .enum(["true", "false"])
+      .default("true")
+      .transform((v) => v === "true"),
     /**
      * Base URL of the optional SearXNG service (Compose profile `search`, ADR-0064).
      * Also kept for compatibility with clients that list the former bot policy providers.

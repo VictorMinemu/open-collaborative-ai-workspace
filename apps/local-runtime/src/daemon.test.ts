@@ -87,7 +87,7 @@ import {
   toBrowserApiUrl,
   toRuntimeFileUrl,
 } from "./daemon.js";
-import { DesktopIdentity, encodeDesktopKey } from "./desktop-identity.js";
+import { DesktopIdentity, encodeDesktopKey, legacyPairingId } from "./desktop-identity.js";
 import { DeviceLink } from "./device-link.js";
 import { FakeRuntime as ScriptedRuntime } from "./fake/fake-runtime.js";
 import { installedBundlePath, installInfoPath } from "./install-info.js";
@@ -361,6 +361,9 @@ class FakeServer {
   readonly exchanges: IncomingHttpHeaders[] = [];
   exchangeStatus?: number;
   retries = 0;
+  /** ADR-0078 transition mode: the v0.6.8 token this server still accepts, and the unbound JWTs it issued. */
+  legacyToken?: string;
+  readonly legacyIssued: string[] = [];
   get paired() {
     if (!this.signed) throw new Error("unpaired peer");
     return { config: this.signed.config, authority: this.signed.authority };
@@ -399,7 +402,17 @@ class FakeServer {
       }
       if (path === "/api/v1/devices/token" && req.headers.authorization) {
         this.exchanges.push(req.headers);
+        if (this.legacyToken && req.headers.authorization === `Bearer ${this.legacyToken}`) {
+          const token = `legacy-jwt-${randomUUID()}`;
+          this.legacyIssued.push(token);
+          res
+            .writeHead(200, { "content-type": "application/json" })
+            .end(JSON.stringify({ token, expiresAt: new Date(Date.now() + 600_000).toISOString() }));
+          for (const l of this.listeners) l();
+          return;
+        }
         res.writeHead(401).end();
+        for (const l of this.listeners) l();
         return;
       }
       if (this.signed && path.startsWith("/api/v1/devices/")) {
@@ -2400,6 +2413,53 @@ describe("Daemon <-> Device Link", () => {
     expect(server.connections.length + server.exchanges.length).toBe(0);
   });
 
+  it("starts a desktop launch that still holds a v0.6.8 token in legacy transition mode", async () => {
+    await daemon.stop();
+    const token = `ocwd_${randomBytes(32).toString("base64url")}`;
+    server.signed = undefined;
+    server.legacyToken = token;
+    server.cursors = [];
+    const identity = DesktopIdentity.parse({
+      kind: "legacy",
+      apiUrl: server.url,
+      deviceId: server.deviceId,
+      organizationId: server.organizationId,
+      token,
+      pairingId: legacyPairingId(token, server.url),
+    });
+    const childSource = [
+      `import {Daemon} from ${JSON.stringify(new URL("./daemon.ts", import.meta.url).href)};`,
+      `import {silentLogger} from ${JSON.stringify(new URL("./logger.ts", import.meta.url).href)};`,
+      "const daemon=await Daemon.create({runtimes:[],controlSocket:false,logger:silentLogger,projects:{gitVersion:async()=>null},link:{backoffMinMs:30,backoffMaxMs:60}});",
+      "await daemon.start();",
+      "const end=Date.now()+3000;while(!daemon.isConnected&&Date.now()<end)await new Promise(r=>setTimeout(r,15));",
+      "const connected=daemon.isConnected;",
+      "await daemon.stop();process.exit(connected?0:20);",
+    ].join("\n");
+    const launch = prepareDesktopLaunch(identity);
+    const env = buildDaemonEnv({ HOME: home, OCW_HOME: home }, { apiUrl: server.url, electronAsNode: false });
+    const args = ["--import", import.meta.resolve("tsx"), "--input-type=module", "--eval", childSource];
+    expect(JSON.stringify({ env, args }).includes(token)).toBe(false);
+    const child = spawnChild(process.execPath, args, {
+      env,
+      cwd: home,
+      stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
+    });
+    const exit = new Promise<number | null>((resolve) => child.once("close", resolve));
+    try {
+      const pipe = child.stdio[4];
+      if (!(pipe instanceof Duplex) || !child.pid) throw new Error("Missing test pipe");
+      await launch.transfer(pipe, child.pid);
+      expect(await exit).toBe(0);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      await exit;
+    }
+    expect(server.exchanges[0]?.authorization).toBe(`Bearer ${token}`);
+    expect(server.connections[0]?.req.headers.authorization).toBe(`Bearer ${server.legacyIssued[0]}`);
+    expect(server.connections[0]?.frames[0]).toMatchObject({ type: "hello", device: { host: "desktop" } });
+  }, 30_000);
+
   it("proves the same supervised identity on restart, keeps children isolated and never falls back on a stale generation", async () => {
     await daemon.stop();
     const key = generateKeyPairSync("ed25519").privateKey;
@@ -3548,9 +3608,9 @@ async function daemonWith(logger: Logger): Promise<Daemon> {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-describe("retired device startup sources", () => {
+describe("legacy transition mode (ADR-0078)", () => {
   it.each(["environment", "file", "reference"])(
-    "keeps %s unpaired without a workspace request",
+    "exchanges a %s token, clears it from the environment and reports a refusal without secrets",
     async (kind) => {
       await daemon.stop();
       const env: NodeJS.ProcessEnv = {};
@@ -3567,17 +3627,67 @@ describe("retired device startup sources", () => {
         controlSocket: false,
         runtimes: [runtime],
         logger,
+        link: { backoffMinMs: 30, backoffMaxMs: 60 },
       });
       await daemon.start();
       expect(env.OCW_DEVICE_TOKEN).toBeUndefined();
       expect(env.OCW_DEVICE_TOKEN_FILE).toBeUndefined();
-      expect(logger.lines.join("\n")).toContain("ocw-runtime setup");
-      expect(logger.lines.join("\n").includes(marker)).toBe(false);
+      await server.waitFor(() => (server.exchanges.length >= 2 ? true : undefined));
+      expect(server.exchanges[0]?.authorization).toBe(`Bearer ${marker}`);
+      const text = logger.lines.join("\n");
+      expect(text).toContain("legacy transition mode");
+      expect(text).toContain("refused this device's legacy token");
+      expect(text.split("refused this device's legacy token").length).toBe(2);
+      expect(text.includes(marker) || text.includes(home)).toBe(false);
       if (kind !== "environment") expect(readFileSync(file, "utf8") === marker).toBe(true);
       expect(daemon.isConnected).toBe(false);
-      expect(server.connections.length + server.exchanges.length).toBe(0);
+      expect(server.connections).toHaveLength(0);
     },
   );
+
+  it("connects an upgraded v0.6.8 install with its token, hello first and no socket proof", async () => {
+    await daemon.stop();
+    const token = `ocwd_${randomBytes(32).toString("base64url")}`;
+    writeFileSync(join(home, "device-token"), `${token}\n`, { mode: 0o600 });
+    server.legacyToken = token;
+    // An unbound peer: no socket challenge, hello first (as v0.6.8).
+    server.signed = undefined;
+    server.cursors = [];
+    daemon = await Daemon.create({
+      home,
+      config: { serverUrl: server.url, deviceId: server.deviceId },
+      env: {},
+      controlSocket: false,
+      runtimes: [runtime],
+      logger: silentLogger,
+    });
+    await daemon.start();
+    const hello = await server.frame("hello");
+    expect(hello.type).toBe("hello");
+    expect(server.last.frames[0]?.type).toBe("hello");
+    expect(server.last.req.headers.authorization).toBe(`Bearer ${server.legacyIssued[0]}`);
+    await server.waitFor(() => (daemon.isConnected ? true : undefined));
+    expect((await daemon.status()).paired).toBe(true);
+    // A legacy socket never retires the token it still depends on.
+    expect(readFileSync(join(home, "device-token"), "utf8").trim()).toBe(token);
+  });
+
+  it("never falls back to a token for a device with a protected reference", async () => {
+    await daemon.stop();
+    const token = `ocwd_${randomBytes(32).toString("base64url")}`;
+    server.legacyToken = token;
+    await expect(
+      Daemon.create({
+        home,
+        config: { serverUrl: server.url, deviceKeyRef: randomUUID(), deviceId: server.deviceId },
+        env: { OCW_DEVICE_TOKEN: token },
+        controlSocket: false,
+        runtimes: [runtime],
+        logger: silentLogger,
+      }),
+    ).rejects.toThrow(/protected/i);
+    expect(server.exchanges).toHaveLength(0);
+  });
 
   it("refuses an obsolete caller before reading its credential", async () => {
     await daemon.stop();

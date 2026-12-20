@@ -223,7 +223,7 @@ describe("protected service observations", () => {
     const d = deps({ identity: async () => state });
     const report = await runDoctor(d);
     const result = check(report, "pairing");
-    expect(result.status).toBe(state === "unreachable" ? "warn" : "fail");
+    expect(result.status).toBe(state === "unreachable" || state === "legacy" ? "warn" : "fail");
     expect(result.fix).toContain(fix);
     const rendered = JSON.stringify(report) + formatDoctorText(report);
     for (const secret of [SERVER, "build-01", "Dana Ruiz", TOKEN, HOME])
@@ -924,6 +924,7 @@ describe("createDoctorDeps (07.12, PD-12)", () => {
       const report = await runDoctor(d);
       expect(report.checks.map((c) => c.id)).toEqual([...DOCTOR_CHECK_IDS]);
       expect(report.device).toBeNull();
+      // A token without a recorded device id (older than 07.12) has no stable identity.
       expect(check(report, "pairing").status).toBe("fail");
       expect(check(report, "pairing").summary).toContain("Legacy");
       expect(readFileSync(join(home, "device-token"), "utf8").trim()).toBe(TOKEN);

@@ -116,6 +116,10 @@ export interface TenantDb {
       expiresAt: string;
       consumedAt: string | null;
     } | null>;
+    /** ADR-0104 transition mode only: an unbound, live device by its legacy token hash. Ids only. */
+    legacyDeviceByTokenHash(
+      tokenHash: string,
+    ): Promise<{ deviceId: string; organizationId: string; ownerUserId: string } | null>;
   };
   /** Health probe. */
   ping(): Promise<void>;
@@ -234,6 +238,11 @@ export function createTenantDb(
       deviceEnrollmentByCodeHash: (h) =>
         one(
           'select organization_id as "organizationId", user_id as "userId", expires_at::text as "expiresAt", consumed_at::text as "consumedAt" from app.lookup_device_enrollment($1)',
+          h,
+        ),
+      legacyDeviceByTokenHash: (h) =>
+        one(
+          'select device_id as "deviceId", organization_id as "organizationId", owner_user_id as "ownerUserId" from app.lookup_legacy_device_token($1)',
           h,
         ),
     },

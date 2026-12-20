@@ -310,26 +310,34 @@ describe("supervised private launch", () => {
     };
   }
 
-  it("keeps a previous pairing local to the upgrade and refuses its launch packet", async () => {
+  it("hands a v0.6.8 pairing to the daemon in legacy transition mode, bound to one pid and challenge", async () => {
     const previous = oldPairing();
     const [main, child] = duplexPair();
     const received = receiveDesktopLaunch(child, {
       pid: 123,
       parentPid: process.pid,
       apiUrl: previous.apiUrl,
+    });
+    const launch = prepareDesktopLaunch(previous);
+    await launch.transfer(main, 123);
+    const packet = await received;
+    expect(packet?.identity).toEqual(previous);
+    expect(packet?.folderSecret === launch.folderSecret && launch.folderSecret !== previous.token).toBe(true);
+    expect(main.destroyed && child.destroyed).toBe(true);
+    // A different origin is still refused.
+    const [again, other] = duplexPair();
+    const refused = receiveDesktopLaunch(other, {
+      pid: 123,
+      parentPid: process.pid,
+      apiUrl: "https://other.example.test",
     }).then(
       () => false,
       () => true,
     );
-    const launch = prepareDesktopLaunch(previous);
-    const refused = await launch.transfer(main, 123).then(
-      () => false,
-      () => true,
-    );
-    child.destroy();
-    expect(refused).toBe(true);
-    expect(await received).toBe(true);
-    expect(main.destroyed).toBe(true);
+    await prepareDesktopLaunch(previous)
+      .transfer(again, 123)
+      .catch(() => undefined);
+    expect(await refused).toBe(true);
   });
 
   it("binds a fresh folder secret to a single pid, challenge and pipe, then closes both ends", async () => {

@@ -437,6 +437,19 @@ GRANT EXECUTE ON FUNCTION app.purge_work_browser_signins(timestamptz) TO ocw_app
 -- Drop the obsolete function and its grants on both earlier and fresh installations.
 DROP FUNCTION IF EXISTS app.lookup_device_token(text);
 
+-- ADR-0104 transition mode only: an unbound device's `ocwd_` token hash → its ids. Never a bound, upgraded
+-- or revoked device (the devices_identity_ck check keeps unbound = generation 0 with a token hash). The API
+-- rechecks the row, its owner and `device.link` inside the device's tenant before it issues anything.
+CREATE OR REPLACE FUNCTION app.lookup_legacy_device_token(p_token_hash text)
+RETURNS TABLE (device_id uuid, organization_id uuid, owner_user_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT d.id, d.organization_id, d.owner_user_id FROM app.devices d
+  WHERE d.token_hash = p_token_hash AND d.identity_state = 'unbound' AND d.key_generation = 0
+    AND d.key_fingerprint IS NULL AND d.revoked_at IS NULL
+$fn$;
+REVOKE ALL ON FUNCTION app.lookup_legacy_device_token(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.lookup_legacy_device_token(text) TO ocw_app;
+
 -- Pre-tenant lookups. Return only the fields needed to open withTenant().
 CREATE OR REPLACE FUNCTION app.lookup_agent_credential(p_token_hash text)
 RETURNS TABLE (credential_id uuid, organization_id uuid, agent_id uuid)

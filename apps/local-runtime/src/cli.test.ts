@@ -830,6 +830,7 @@ function supervisedCli(home: string, args: string[]) {
 
 const STUB_DEVICE_CODE = randomBytes(32).toString("base64url");
 const STUB_TOKEN = "dt_STUB_secret_device_token_0123456789";
+const STUB_LEGACY_TOKEN = `ocwd_${"S".repeat(43)}`;
 const STUB_WEB = "https://web.example";
 const STUB_DEVICE_ID = "3f0c1a8e-6c55-4b8e-9d0e-0d3c6d8b9a11";
 const STUB_ORGANIZATION_ID = "7b3e2c51-41f4-4a3e-a5d8-9c1b2e4f6a70";
@@ -862,6 +863,39 @@ async function pairingStub(intent: "new" | "upgrade" = "new"): Promise<PairingSt
     req.on("end", () => {
       const path = req.url ?? "";
       const typed = path === "/api/v1/devices/enroll";
+      // ADR-0078 transition mode: a runtime without a protected signer speaks v0.6.8's JSON pairing.
+      const legacyJson =
+        !typed &&
+        req.method === "POST" &&
+        req.headers["content-type"] === "application/json" &&
+        raw.startsWith("{");
+      if (legacyJson && path === "/api/v1/devices/pairings") {
+        const body = JSON.parse(raw);
+        requests.push({ path, name: body.name });
+        return answer(res, 200, {
+          deviceCode: STUB_DEVICE_CODE,
+          userCode: "ABCD-EFGH",
+          verificationUri: `${STUB_WEB}/settings/devices`,
+          verificationUriComplete: `${STUB_WEB}/settings/devices?pair=ABCD-EFGH`,
+          expiresIn: 600,
+          interval: 1,
+        });
+      }
+      if (legacyJson && path === "/api/v1/devices/pairings/token") {
+        requests.push({ path });
+        if (JSON.parse(raw).deviceCode !== STUB_DEVICE_CODE)
+          return answer(res, 400, { error: { code: "expired_token" } });
+        if (polls++ === 0) return answer(res, 400, { error: { code: "authorization_pending" } });
+        return answer(res, 200, {
+          deviceId: STUB_DEVICE_ID,
+          organizationId: STUB_ORGANIZATION_ID,
+          deviceToken: STUB_LEGACY_TOKEN,
+          name: "rack-1",
+          webUrl: STUB_WEB,
+          organizationName: "Acme",
+          ownerName: "Ada",
+        });
+      }
       const form = new URLSearchParams(typed ? JSON.parse(raw) : raw);
       requests.push({ path, name: form.get("name") ?? undefined });
       if (req.method === "GET" && path === "/health") return answer(res, 200, { status: "ok" });
@@ -1065,13 +1099,31 @@ describe("ocw-runtime enroll (07.12-03, D-03)", () => {
     30000,
   );
 
-  it("stops before requesting authorization when a trusted supervisor is missing", async () => {
+  it("pairs in legacy transition mode when no trusted supervisor exists (ADR-0078)", async () => {
     const { home, stub } = await setup();
     const result = await cliAsync(home, ["enroll", "--server", stub.url]);
-    expect(result.code).toBe(1);
-    expect(result.stderr).toMatch(/protected/i);
-    expect(stub.requests).toHaveLength(0);
-    expect(existsSync(join(home, "runtime.json"))).toBe(false);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("ABCD-EFGH");
+    expect(result.stdout).toContain("legacy transition mode");
+    expect(result.stdout).not.toContain("Protected device key confirmed");
+    expect(result.stdout + result.stderr).not.toContain(STUB_LEGACY_TOKEN);
+    expect(result.stdout + result.stderr).not.toContain(STUB_DEVICE_CODE);
+    expect(stub.requests[0]?.path).toBe("/api/v1/devices/pairings");
+    expect(readFileSync(join(home, "device-token"), "utf8").trim()).toBe(STUB_LEGACY_TOKEN);
+    expect(JSON.parse(readFileSync(join(home, "runtime.json"), "utf8"))).toMatchObject({
+      deviceId: STUB_DEVICE_ID,
+      organizationId: STUB_ORGANIZATION_ID,
+    });
+  }, 30_000);
+  it("never upgrades or uses a typed code without a trusted supervisor", async () => {
+    for (const args of [["--upgrade"], ["--code", "ZYXW-1234"]]) {
+      const { home, stub } = await setup();
+      const result = await cliAsync(home, ["enroll", "--server", stub.url, ...args]);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toMatch(/protected|invalid code|device/i);
+      expect(stub.requests).toHaveLength(0);
+      expect(existsSync(join(home, "device-token"))).toBe(false);
+    }
   });
   it("without --server: uses the server recorded by install.sh", async () => {
     const { home, stub } = await setup();
@@ -1555,14 +1607,14 @@ describe("ocw-runtime setup (07.12-08, D-02)", () => {
     },
   );
 
-  it("refuses implicit migration and keeps a legacy registration intact on refused approval", async () => {
+  it("keeps a legacy registration in transition mode and never upgrades it without a supervisor", async () => {
     const { home, env, stub } = await scratch(true);
     const config = join(home, "runtime.json");
     const token = join(home, "device-token");
     const before = readFileSync(config, "utf8");
     const setup = await cliAsync(home, ["setup", "--yes", "--server", stub.url, "--service", "none"], env);
-    expect(setup.code).toBe(1);
-    expect(setup.stderr).toContain("enroll --upgrade");
+    expect(setup.stdout).toContain("legacy transition mode");
+    expect(setup.stdout).toContain("enroll --upgrade");
     const refused = await cliAsync(home, ["enroll", "--upgrade"], env);
     expect(refused.code).toBe(1);
     expect(refused.stderr.toLowerCase()).toContain("protected");
@@ -1572,19 +1624,20 @@ describe("ocw-runtime setup (07.12-08, D-02)", () => {
           ![STUB_TOKEN, stub.url, home].some((value) => (result.stdout + result.stderr).includes(value)),
       ),
     ).toBe(true);
-    expect(stub.requests).toHaveLength(0);
+    expect(stub.requests.some((r) => r.path.includes("pairings") || r.path.includes("token"))).toBe(false);
     expect(readFileSync(config, "utf8") === before).toBe(true);
     expect(readFileSync(token, "utf8") === STUB_TOKEN).toBe(true);
   }, 30_000);
 
-  it("stops before pairing an unprotected setup", async () => {
+  it("pairs an unprotected setup in legacy transition mode (ADR-0078)", async () => {
     const { home, env, stub } = await scratch();
     const result = await cliAsync(home, ["setup", "--yes", "--server", stub.url, "--service", "none"], env);
-    expect(result.code).not.toBe(0);
-    expect(result.stderr.toLowerCase().includes("protected")).toBe(true);
-    expect(stub.requests.some((r) => r.path.includes("pairings"))).toBe(false);
-    expect(existsSync(join(home, "device-token"))).toBe(false);
-  });
+    expect(result.stdout).toContain("ABCD-EFGH");
+    expect(result.stdout).toContain("legacy transition mode");
+    expect(result.stdout + result.stderr).not.toContain(STUB_LEGACY_TOKEN);
+    expect(stub.requests.some((r) => r.path === "/api/v1/devices/pairings")).toBe(true);
+    expect(readFileSync(join(home, "device-token"), "utf8").trim()).toBe(STUB_LEGACY_TOKEN);
+  }, 30_000);
 
   async function signedSetup() {
     const { home, repo, userHome, env } = await scratch();

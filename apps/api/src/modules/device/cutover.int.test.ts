@@ -16,7 +16,7 @@ import { invite, pairLegacyDevice } from "../../testing-workzone";
 // authorized transfers while this fixture holds all pre-upgrade references unchanged.
 const families = ["files", "skills", "browser", "folders"] as const;
 type Family = (typeof families)[number];
-async function checkRuntime(stack: DeviceReplicas, family: Family, access: string) {
+async function checkRuntime(stack: DeviceReplicas, family: Family, access: string, admitted = false) {
   const id = randomUUID();
   const routes = {
     files: `files/${id}`,
@@ -40,12 +40,15 @@ async function checkRuntime(stack: DeviceReplicas, family: Family, access: strin
           }
         : {}),
     });
-    expect(response.statusCode).toBe(401);
+    if (admitted) expect(response.statusCode).not.toBe(401);
+    else expect(response.statusCode).toBe(401);
     expect(response.body.includes(access)).toBe(false);
   }
 }
 
 function rehearsal(setting: "false" | "true" | "absent") {
+  // ADR-0104 transition mode: "true" and "absent" admit an unbound device through its exchanged JWT.
+  const transition = setting !== "false";
   let stack: DeviceReplicas;
   let storage: TestStorage;
   let db: pg.Client;
@@ -154,29 +157,37 @@ function rehearsal(setting: "false" | "true" | "absent") {
     return { deviceId, token, previous: previous.token, intact, unchanged, expectParked };
   }
 
-  it("requires re-pairing for the pre-upgrade exchange", async () => {
+  it(`${transition ? "admits" : "requires re-pairing for"} the pre-upgrade exchange`, async () => {
     const f = await history();
     for (const { baseUrl } of [stack, stack.peer]) {
-      await expect(FakeDevice.exchange(baseUrl, f.token).then(() => undefined)).rejects.toThrow("HTTP 401");
+      const exchanged = FakeDevice.exchange(baseUrl, f.token);
+      if (transition) {
+        const claims = await stack.built.core.identity.verifyDeviceAccessToken(await exchanged);
+        expect(claims).toEqual({ deviceId: f.deviceId, organizationId: org });
+      } else await expect(exchanged.then(() => undefined)).rejects.toThrow("HTTP 401");
     }
     await f.intact();
   });
-  for (const [label, kind] of [
-    ["legacy", "token"],
-    ["unbound", "previous"],
-  ] as const) {
-    it(`requires re-pairing for the ${label} link`, async () => {
-      const f = await history();
-      for (const { baseUrl } of [stack, stack.peer]) {
-        await expect(FakeDevice.open(baseUrl, f[kind])).rejects.toThrow("HTTP 401");
-      }
-      await f.intact();
-    });
-  }
+  it("never opens the link with the raw legacy token", async () => {
+    const f = await history();
+    for (const { baseUrl } of [stack, stack.peer]) {
+      await expect(FakeDevice.open(baseUrl, f.token)).rejects.toThrow("HTTP 401");
+    }
+    await f.intact();
+  });
+  it(`${transition ? "admits" : "requires re-pairing for"} the unbound link`, async () => {
+    const f = await history();
+    for (const { baseUrl } of [stack, stack.peer]) {
+      const opened = FakeDevice.open(baseUrl, f.previous);
+      if (transition) await (await opened).close();
+      else await expect(opened).rejects.toThrow("HTTP 401");
+    }
+    await f.intact();
+  });
   for (const family of families) {
-    it(`requires re-pairing for ${family}`, async () => {
+    it(`${transition ? "admits" : "requires re-pairing for"} ${family}`, async () => {
       const f = await history();
-      await checkRuntime(stack, family, f.previous);
+      await checkRuntime(stack, family, f.previous, transition);
       await f.intact();
     });
   }

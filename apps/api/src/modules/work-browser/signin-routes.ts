@@ -56,12 +56,15 @@ const IdParams = z.object({ id: Id });
 const UploadParams = z.object({ uploadId: Id });
 const ResealParams = z.object({ signinId: Id });
 
-/** The device JWT check (the file-transfer routes' rule, 07.17.1.1 PD-05): a JWT only, never the device token. */
+/** The device JWT check (the file-transfer routes' rule, 07.17.1.1 PD-05): a JWT only, never the device token.
+ * An unbound legacy device JWT passes only in ADR-0104 transition mode, as on the other runtime routes. */
 function deviceJwtOnly(core: Core, perms: PermissionService) {
   return async (req: FastifyRequest, reply: FastifyReply) => {
     const token = bearerValue(req.headers);
     const found =
-      token && looksLikeJwt(token) ? await authenticateDeviceJwt(core, perms, req, token, "http") : null;
+      token && looksLikeJwt(token)
+        ? await authenticateDeviceJwt(core, perms, req, token, "http", { legacy: true })
+        : null;
     if (!found) {
       req.device = undefined;
       return reply.code(401).send({ error: { code: "unauthorized", message: "Invalid device token" } });

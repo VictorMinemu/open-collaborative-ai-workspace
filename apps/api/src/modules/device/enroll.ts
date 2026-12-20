@@ -1,8 +1,10 @@
-import { deviceEnrollments } from "@ocw/db";
+import { type DevicePlatform, EventTypes, LegacyDeviceEnrollment } from "@ocw/contracts";
+import { deviceEnrollments, devices } from "@ocw/db";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import type { Core } from "../../core";
-import { sha256Hex } from "../../lib/crypto";
+import { randomToken, sha256Hex } from "../../lib/crypto";
 import { badRequest, gone } from "../../lib/errors";
+import { memberDirectory } from "../organization";
 import {
   bindDeviceIdentity,
   type DeviceBinding,
@@ -79,4 +81,75 @@ export async function enrollWithCodeHash(
   } catch (error) {
     identityFailure(error);
   }
+}
+
+/**
+ * ADR-0104 transition mode only: an approved v0.6.8-style device-code pairing (no key) creates an unbound device
+ * with only the SHA-256 of a new `ocwd_` token and returns the token exactly once. Consumes the `legacy` enrollment
+ * row of that pairing only; a signed intent is never touched. Audited `device.enrolled` with `legacy: true`.
+ *
+ * Errors: unknown hash → 400 `invalid_code` (approval not committed yet); consumed → 410 `code_used`; expired →
+ * 410 `code_expired`.
+ */
+export async function enrollLegacyDevice(
+  core: Core,
+  codeHash: string,
+  opts: { name: string; platform: DevicePlatform },
+): Promise<LegacyDeviceEnrollment> {
+  const { name, platform } = opts;
+  const enrollment = await core.db.lookups.deviceEnrollmentByCodeHash(codeHash);
+  if (!enrollment) throw badRequest("This pairing code is not valid", "invalid_code");
+  if (enrollment.consumedAt) throw gone("This pairing code was already used", "code_used");
+  if (Date.parse(enrollment.expiresAt) <= Date.now())
+    throw gone("This pairing code expired. Start a new pairing", "code_expired");
+  const deviceToken = `ocwd_${randomToken(32)}`;
+  const { organizationId, userId } = enrollment;
+  // Read first and optional: once the enrollment is consumed, the token in this answer is the only copy.
+  const organizationName = await core.identity.organizationName(organizationId).catch(() => null);
+  const enrolled = await core.db.withTenant({ organizationId, userId }, async (tx) => {
+    const consumed = await tx
+      .update(deviceEnrollments)
+      .set({ consumedAt: sql`clock_timestamp()` })
+      .where(
+        and(
+          eq(deviceEnrollments.codeHash, codeHash),
+          eq(deviceEnrollments.intent, "legacy"),
+          isNull(deviceEnrollments.approvalId),
+          isNull(deviceEnrollments.consumedAt),
+          sql`${deviceEnrollments.expiresAt} > clock_timestamp()`,
+        ),
+      )
+      .returning({ codeHash: deviceEnrollments.codeHash });
+    if (consumed.length === 0) throw gone("This pairing code was already used", "code_used");
+    const [row] = await tx
+      .insert(devices)
+      .values({ organizationId, ownerUserId: userId, name, platform, tokenHash: sha256Hex(deviceToken) })
+      .returning({ id: devices.id, name: devices.name, status: devices.status });
+    if (!row) throw new Error("Legacy device unavailable");
+    await core.audit.record(tx, {
+      action: "device.enrolled",
+      resourceType: "device",
+      resourceId: row.id,
+      deviceId: row.id,
+      metadata: { name, platform, via: "device_code", legacy: true },
+    });
+    await core.realtime.appendEvent(tx, `org:${organizationId}`, EventTypes.deviceUpdated, {
+      deviceId: row.id,
+      status: row.status,
+      changed: true,
+    });
+    const ownerName = (await memberDirectory(tx)).get(userId)?.displayName ?? null;
+    return { deviceId: row.id, name: row.name, ownerName };
+  });
+  const optional = (key: "name" | "webUrl" | "organizationName" | "ownerName", value: string | null) =>
+    value && LegacyDeviceEnrollment.shape[key].safeParse(value).success ? { [key]: value } : {};
+  return {
+    deviceId: enrolled.deviceId,
+    organizationId,
+    deviceToken,
+    ...optional("name", enrolled.name),
+    ...optional("webUrl", core.env.OCW_PUBLIC_WEB_URL.replace(/\/+$/u, "")),
+    ...optional("organizationName", organizationName),
+    ...optional("ownerName", enrolled.ownerName),
+  };
 }

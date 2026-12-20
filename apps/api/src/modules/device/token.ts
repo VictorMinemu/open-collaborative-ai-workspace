@@ -17,7 +17,7 @@ import type { App, Core } from "../../core";
 import { randomToken, sha256Hex } from "../../lib/crypto";
 import { unauthorized } from "../../lib/errors";
 import { createPermissionService } from "../organization";
-import { lockLiveDevice } from "./auth";
+import { bearerValue, lockLegacyDevice, lockLiveDevice, looksLikeJwt } from "./auth";
 import { noStore, secure } from "./device-grant";
 import { EXCHANGE_TTL_SECONDS, verifyStoredExchangeProof } from "./device-proof";
 import { startLimitKey } from "./pairing";
@@ -109,6 +109,48 @@ async function credential(core: Core, req: FastifyRequest) {
   return { signed, publicKey: body.publicKey };
 }
 
+/**
+ * ADR-0104 transition mode: an unbound device's `ocwd_` token (Bearer, no body) → an unbound 10-minute device JWT,
+ * exactly v0.6.8's exchange. Never for a bound, upgraded or revoked device. Warned and audited on every use (ids only).
+ */
+async function legacyExchange(
+  core: Core,
+  perms: ReturnType<typeof createPermissionService>,
+  req: FastifyRequest,
+) {
+  const token = bearerValue(req.headers);
+  // v0.6.8 sent the token alone. A body belongs to the signed exchange and is never mixed with a bearer.
+  if (!core.env.OCW_ACCEPT_LEGACY_DEVICE_TOKEN || !token || looksLikeJwt(token) || req.body !== undefined)
+    throw invalid();
+  const tokenHash = sha256Hex(token);
+  const found = await core.db.lookups.legacyDeviceByTokenHash(tokenHash);
+  if (!found) throw invalid();
+  const { deviceId, organizationId } = found;
+  const issued = await core.db.withTenant({ organizationId, userId: null }, async (tx) => {
+    const current = await lockLegacyDevice(tx, perms, deviceId);
+    if (!current || current.tokenHash !== tokenHash) throw invalid();
+    const access = await core.identity.signUnboundDeviceAccessToken({ deviceId, organizationId });
+    await core.audit.record(tx, {
+      action: "device.legacy_token_used",
+      resourceType: "device",
+      resourceId: deviceId,
+      actorKind: "device",
+      actorId: deviceId,
+      deviceId,
+      userId: null,
+      result: "success",
+    });
+    return { access, ownerUserId: current.ownerUserId };
+  });
+  req.log.warn(
+    { deviceId },
+    "device admitted with its legacy device token (OCW_ACCEPT_LEGACY_DEVICE_TOKEN); upgrade it in Settings › Devices",
+  );
+  markDecided(req);
+  req.device = { deviceId, organizationId, ownerUserId: issued.ownerUserId };
+  return issued.access;
+}
+
 export function registerDeviceTokenRoute(app: App, core: Core): void {
   const perms = createPermissionService(core);
   app.register(async (raw) => {
@@ -160,6 +202,7 @@ export function registerDeviceTokenRoute(app: App, core: Core): void {
         schema: { tags: ["device"], response: { 200: DeviceAccessToken } },
       },
       async (req) => {
+        if (req.headers.authorization !== undefined) return legacyExchange(core, perms, req);
         const { signed, publicKey } = await credential(core, req);
         const { organizationId, ownerUserId, deviceId } = signed;
         const issued = await core.db.withTenant({ organizationId, userId: null }, async (tx) => {
