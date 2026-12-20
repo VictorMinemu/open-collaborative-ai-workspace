@@ -4,6 +4,7 @@ import { constants } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { isAbsolute, join, sep } from "node:path";
 import { FolderArtifact as Artifact } from "@ocw/contracts";
+import { readWindowsAcl, sddlTrustedWriters, type WindowsAclReader } from "./windows-acl.js";
 
 export interface FolderHelper {
   readonly directory: string;
@@ -21,11 +22,36 @@ export const sha256 = (raw: Uint8Array | string) => createHash("sha256").update(
 /** The helper's file name beside the daemon (ADR-0107). */
 export const folderHelperName = (platform: NodeJS.Platform = process.platform) =>
   platform === "win32" ? "ocw-folders.exe" : "ocw-folders";
-/** POSIX: owner-only mode bits and this user's uid. Windows reports neither
- * (ADR-0107): the daemon home inherits the profile's owner-only ACL, and the
- * helper verifies the owner and DACL of the vault natively on every request. */
-export function ownerOnly(st: { mode: number; uid: number }, platform: NodeJS.Platform = process.platform) {
-  return platform === "win32" || (!(st.mode & 0o077) && st.uid === process.getuid?.());
+type PrivacyStats = { mode: number; uid: number; ino: number; ctimeMs: number };
+/** Decides, natively, that a Windows path is owned by this user and accessible
+ * only to this user, LocalSystem and Administrators (ADR-0107). */
+export type WindowsPrivacyCheck = (path: string) => Promise<boolean>;
+let windowsPrivacy: WindowsPrivacyCheck | null = null;
+const privateIdentities = new Map<string, string>();
+/** Registered only by a qualified Windows helper. Without one, Windows fails closed. */
+export function registerWindowsPrivacy(check: WindowsPrivacyCheck | null) {
+  windowsPrivacy = check;
+  privateIdentities.clear();
+}
+/** POSIX: owner-only mode bits and this user's uid. Windows reports neither, so
+ * the helper checks the owner and DACL of `path` itself; a change of security
+ * descriptor changes the ctime, which invalidates the cached decision. */
+export async function ownerOnly(
+  path: string,
+  st: PrivacyStats,
+  platform: NodeJS.Platform = process.platform,
+): Promise<boolean> {
+  if (platform !== "win32") return !(st.mode & 0o077) && st.uid === process.getuid?.();
+  const check = windowsPrivacy;
+  if (!check) return false;
+  const key = `${st.ino}:${st.ctimeMs}`;
+  if (privateIdentities.get(path) === key) return true;
+  const ok = await check(path).catch(() => false);
+  if (ok && windowsPrivacy === check) {
+    if (privateIdentities.size > 4096) privateIdentities.clear();
+    privateIdentities.set(path, key);
+  }
+  return ok;
 }
 /** The mode the host can store. Windows keeps one bit: writable (0600) or read-only (0400). */
 export function hostMode(mode: number, platform: NodeJS.Platform = process.platform) {
@@ -70,31 +96,66 @@ export async function syncDirectory(dir: string) {
     await parent.close();
   }
 }
-export async function loadFolderHelper(directory: string, metadata: unknown): Promise<FolderHelper | null> {
+interface HelperHost {
+  platform?: NodeJS.Platform;
+  arch?: string;
+  readAcl?: WindowsAclReader;
+}
+const trustedHelpers = new Map<string, string>();
+/** Windows: only this user, LocalSystem, Administrators or TrustedInstaller may
+ * own or write the helper and its directory, so nobody else can replace the
+ * verified bytes before they run. Cached per file and directory identity. */
+async function windowsHelperTrusted(
+  directory: string,
+  path: string,
+  identity: string,
+  readAcl: WindowsAclReader,
+) {
+  if (trustedHelpers.get(path) === identity) return true;
+  const { user, sddl } = await readAcl([directory, path]);
+  if (sddl.length !== 2 || !sddl.every((d) => sddlTrustedWriters(d, user))) return false;
+  trustedHelpers.set(path, identity);
+  return true;
+}
+export async function loadFolderHelper(
+  directory: string,
+  metadata: unknown,
+  host: HelperHost = {},
+): Promise<FolderHelper | null> {
   try {
+    const platform = host.platform ?? process.platform;
     const parsed = Artifact.safeParse(metadata);
-    const windows = process.platform === "win32";
+    const windows = platform === "win32";
     if (
       !parsed.success ||
-      parsed.data.platform !== process.platform ||
-      parsed.data.arch !== process.arch ||
+      parsed.data.platform !== platform ||
+      parsed.data.arch !== (host.arch ?? process.arch) ||
       !isAbsolute(directory) ||
-      !samePhysical(await realpath(directory), directory)
+      !samePhysical(await realpath(directory), directory, platform)
     )
       return null;
     const parent = await lstat(directory);
     if (!parent.isDirectory() || (!windows && (parent.mode & 0o022) !== 0)) return null;
-    const path = join(directory, folderHelperName());
+    const path = join(directory, folderHelperName(platform));
     const info = await lstat(path);
     if (
       !info.isFile() ||
       info.nlink !== 1 ||
       info.size > 1024 * 1024 ||
-      // Windows has no mode bits or uid here; the sha256 below is the identity.
       (!windows &&
         ((info.mode & 0o7222) !== 0 ||
           (info.mode & 0o100) === 0 ||
           (info.uid !== process.getuid?.() && info.uid !== 0)))
+    )
+      return null;
+    if (
+      windows &&
+      !(await windowsHelperTrusted(
+        directory,
+        path,
+        `${parent.ino}:${parent.ctimeMs}:${info.ino}:${info.ctimeMs}:${info.mtimeMs}`,
+        host.readAcl ?? readWindowsAcl,
+      ))
     )
       return null;
     const file = await open(
@@ -161,7 +222,7 @@ function parseReply(out: Buffer): NativeFile {
 }
 async function invoke(
   helper: FolderHelper,
-  op: Operation | "retire",
+  op: Operation | "retire" | "private",
   fields: string[],
   bytes: Uint8Array = Buffer.alloc(0),
 ) {
@@ -201,6 +262,14 @@ async function invoke(
     });
     child.stdin.end(frame([op, ...fields, bytes]));
   });
+}
+/** Windows only (ADR-0107): the owner and DACL of one daemon-private path. */
+export async function helperPrivate(helper: FolderHelper, path: string) {
+  if (folderHostPathRefusal(path)) return false;
+  return invoke(helper, "private", [path, "", "", "", "", randomUUID(), "", "", ""]).then(
+    () => true,
+    () => false,
+  );
 }
 /** Never expose retirement on a selected FolderVolume. The enclosing
  * installation, both recorded ancestor chains and the nonce are mandatory. */

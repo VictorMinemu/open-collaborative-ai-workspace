@@ -9,7 +9,12 @@ export async function privateDirectory(path: string) {
   const dir = resolve(path);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const st = await lstat(dir);
-  if (!st.isDirectory() || st.isSymbolicLink() || !ownerOnly(st) || !samePhysical(await realpath(dir), dir))
+  if (
+    !st.isDirectory() ||
+    st.isSymbolicLink() ||
+    !(await ownerOnly(dir, st)) ||
+    !samePhysical(await realpath(dir), dir)
+  )
     throw new FolderFault("unsupported");
   return dir;
 }
@@ -33,13 +38,14 @@ export async function saveState(dir: string, name: string, value: unknown) {
 export async function loadState<T>(dir: string, name: string, shape: z.ZodType<T>): Promise<T | null> {
   if (!/^[a-z0-9.-]+$/.test(name) || name.startsWith(".")) throw new FolderFault("invalid");
   try {
+    const path = join(await privateDirectory(dir), name);
     const file = await open(
-      join(await privateDirectory(dir), name),
+      path,
       constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
     );
     try {
       const st = await file.stat();
-      if (!st.isFile() || st.nlink !== 1 || !ownerOnly(st) || st.size > 8 * 1024 * 1024)
+      if (!st.isFile() || st.nlink !== 1 || !(await ownerOnly(path, st)) || st.size > 8 * 1024 * 1024)
         throw new FolderFault("io");
       return shape.parse(JSON.parse(await file.readFile("utf8")));
     } finally {

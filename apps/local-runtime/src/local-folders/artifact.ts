@@ -7,8 +7,10 @@ import {
   FolderFault,
   type FolderHelper,
   folderHelperName,
+  helperPrivate,
   loadFolderHelper,
   probeFolderVolume,
+  registerWindowsPrivacy,
 } from "./native.js";
 
 declare const __OCW_FOLDER_HELPERS__: FolderArtifact[];
@@ -34,7 +36,11 @@ export async function installFolderArtifact(
  * a private, disposable pair (exclusive rename probe, lock, list) before the
  * capability is announced. On failure the device behaves as before: no folder
  * capability and the ordinary project catalog without the helper lock. */
-export async function qualifyFolderHelper(helper: FolderHelper, parent: string = tmpdir()) {
+export async function qualifyFolderHelper(
+  helper: FolderHelper,
+  parent: string = tmpdir(),
+  platform: NodeJS.Platform = process.platform,
+) {
   const base = await realpath(await mkdtemp(join(parent, "ocw-folders-")));
   try {
     const root = join(base, "root"),
@@ -46,6 +52,8 @@ export async function qualifyFolderHelper(helper: FolderHelper, parent: string =
     try {
       lock.assertHeld();
       await volume.list("", 1);
+      // The native privacy decision that replaces POSIX mode bits must work too.
+      if (platform === "win32" && !(await helperPrivate(helper, vault))) return false;
     } finally {
       await lock.release();
     }
@@ -64,6 +72,9 @@ export async function bundledFolderHelper() {
   );
   const helper = target ? await loadFolderHelper(import.meta.dirname, target) : null;
   if (!helper || process.platform !== "win32") return helper;
-  qualified ??= qualifyFolderHelper(helper);
+  qualified ??= qualifyFolderHelper(helper).then((ok) => {
+    if (ok) registerWindowsPrivacy((path) => helperPrivate(helper, path));
+    return ok;
+  });
   return (await qualified) ? helper : null;
 }

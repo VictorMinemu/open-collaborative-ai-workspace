@@ -177,13 +177,11 @@ export async function captureFolderBaseline(
 const key = (id: string) => "baseline-" + z.uuid().parse(id);
 export async function readPrivateImage(dir: string, filename: string) {
   if (!/^[a-z0-9-]+\.image$/.test(filename)) throw new FolderFault("invalid");
-  const file = await open(
-    join(await privateDirectory(dir), filename),
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  );
+  const path = join(await privateDirectory(dir), filename);
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const st = await file.stat();
-    if (!st.isFile() || st.nlink !== 1 || !ownerOnly(st) || st.size > L.archive)
+    if (!st.isFile() || st.nlink !== 1 || !(await ownerOnly(path, st)) || st.size > L.archive)
       throw new FolderFault("invalid");
     const b = Buffer.alloc(st.size);
     let at = 0;
