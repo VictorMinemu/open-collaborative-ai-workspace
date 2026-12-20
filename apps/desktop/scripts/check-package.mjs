@@ -160,8 +160,10 @@ function checkDependencies(daemon, manifest) {
 
 export async function inspectPackagedRuntime(resources, platform, release) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "ocw-runtime-check-")));
+  let stage = "start";
   try {
     check(platform === process.platform);
+    stage = "package";
     const { inspectPackage, checkResourceCopy } = await import("./package-security.mjs");
     const dist = join(dirname(fileURLToPath(import.meta.url)), "..", "dist");
     const installed = realpathSync(resources);
@@ -172,6 +174,7 @@ export async function inspectPackagedRuntime(resources, platform, release) {
       const { verifyReleasePackage } = await import("./release-gate.mjs");
       await verifyReleasePackage(release, installed, archive);
     }
+    stage = "daemon";
     const { command, entry, cwd, manifest } = standaloneDaemon(installed, archive.manifest);
     check(
       lstatSync(resources).isDirectory() &&
@@ -203,12 +206,17 @@ export async function inspectPackagedRuntime(resources, platform, release) {
         stdio: ["pipe", "pipe", "pipe"],
         ...options,
       }).trim();
+    stage = "dependencies";
     checkDependencies(cwd, manifest);
     if (platform === "darwin") run("/usr/bin/codesign", ["--verify", "--strict", command]);
+    stage = "node-version";
     check(run(command, ["--version"]) === `v${runtimeInput(platform, process.arch).version}`);
+    stage = "helpers";
     probeHelpers(cwd, manifest, home, run);
+    stage = "runtime-version";
     const out = run(command, [entry, "version"]);
     check(/^\d+\.\d+\.\d+/.test(out));
+    stage = "browser";
     const files = [];
     try {
       for (const name of ["folder", "identity"]) files.push(openSync(join(home, name), "wx+", 0o600));
@@ -224,8 +232,10 @@ export async function inspectPackagedRuntime(resources, platform, release) {
       for (const fd of files) closeSync(fd);
     }
     console.log("Verified packaged standalone runtime, browser engine, SDK, adapter and native companions");
-  } catch {
-    throw new Error("Packaged standalone runtime inspection failed");
+  } catch (cause) {
+    // Name the stage and an error code or exit status only: no paths or output.
+    const detail = cause?.code ?? (typeof cause?.status === "number" ? `exit ${cause.status}` : cause?.name);
+    throw new Error(`Packaged standalone runtime inspection failed (${stage}${detail ? `: ${detail}` : ""})`);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -237,8 +247,12 @@ if (import.meta.main) {
     const layout = layouts[process.platform];
     check(layout && lstatSync(join(release, layout.exe)).isFile());
     await inspectPackagedRuntime(join(release, layout.resources), process.platform, release);
-  } catch {
-    console.error("Packaged standalone runtime inspection failed");
+  } catch (cause) {
+    console.error(
+      cause instanceof Error && cause.message.startsWith("Packaged standalone runtime inspection failed")
+        ? cause.message
+        : "Packaged standalone runtime inspection failed",
+    );
     process.exitCode = 1;
   }
 }
