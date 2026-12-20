@@ -828,7 +828,7 @@ export class DeviceLink {
       if (wasReady) {
         this.opts.onDisconnect?.("disconnect");
         this.log.info("disconnected from server", { code });
-      }
+      } else if (!this.stopped) this.log.warn("connection closed before the handshake finished", { code });
       this.scheduleReconnect();
     });
   }

@@ -1,8 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { LegacyDeviceEnrollment, StartPairingResponse } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
+import { Daemon, FakeRuntime } from "../../local-runtime/src/index";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "./testing";
 import { eventually, FakeDevice } from "./testing-device";
 import { pairSignedDevice } from "./testing-device-grant";
@@ -284,6 +288,69 @@ describe("transition mode (OCW_ACCEPT_LEGACY_DEVICE_TOKEN absent = true)", () =>
         const d = await ctx.admin.request("GET", `/api/v1/work-sessions/${id}`);
         return (d.body?.prompts as Array<{ status: string }> | undefined)?.[0]?.status === "completed";
       });
+    } finally {
+      await device.close();
+    }
+  });
+
+  it("connects a real 0.7 daemon that still holds its v0.6.8 token, as a service", async () => {
+    const { deviceId, deviceToken } = await enroll(ctx, "Legacy 0.7 server");
+    const home = mkdtempSync(join(tmpdir(), "ocw-legacy-"));
+    chmodSync(home, 0o700);
+    writeFileSync(join(home, "device-token"), `${deviceToken}\n`, { mode: 0o600 });
+    const lines: string[] = [];
+    const log = (level: string) => (msg: string, meta?: unknown) =>
+      void lines.push(`${level} ${msg} ${meta ? JSON.stringify(meta) : ""}`);
+    const daemon = await Daemon.create({
+      home,
+      env: { CODEX_HOME: join(home, "codex"), OCW_RUNTIME_HOST: "service" },
+      config: { serverUrl: ctx.stack.baseUrl, deviceId },
+      controlSocket: false,
+      runtimes: [new FakeRuntime("claude-code")],
+      logger: { info: log("info"), warn: log("warn"), debug: log("debug"), error: log("error") },
+      link: { backoffMinMs: 50, backoffMaxMs: 100 },
+    });
+    try {
+      await daemon.start();
+      await eventually(async () => (daemon.isConnected ? true : undefined), 15_000).catch(() => {
+        throw new Error(`never connected:\n${lines.join("\n")}\n${ctx.logs.slice(-20).join("")}`);
+      });
+      await new Promise((r) => setTimeout(r, 2000));
+      expect(daemon.isConnected, lines.join("\n")).toBe(true);
+    } finally {
+      await daemon.stop();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a legacy device online when a session holds a v0.6.8 session approval", async () => {
+    const { deviceId, deviceToken } = await enroll(ctx, "Legacy approvals server");
+    const first = await connectWithProject(
+      ctx.stack,
+      ctx.admin,
+      deviceToken,
+      { localId: "lp_legacy_approvals", name: "Legacy approvals repo" },
+      { controlTargets: false, host: "service" },
+    );
+    const id = await startSession(ctx.admin, first.device, first.projectId);
+    await first.device.close();
+    // A v0.6.8 "Allow for this session" decision: no attempt, no generation.
+    await ctx.su.query(
+      `insert into app.work_approvals (organization_id, work_session_id, request, status, decision, decided_at)
+       select organization_id, id, '{"tool":"Bash","summary":"ls","paths":[]}'::jsonb, 'approved', 'session', now()
+         from app.work_sessions where id = $1`,
+      [id],
+    );
+    const device = await FakeDevice.connect(ctx.stack.baseUrl, deviceToken, [id], {
+      controlTargets: false,
+      host: "service",
+    });
+    try {
+      await new Promise((r) => setTimeout(r, 1500));
+      expect(device.closed).toBe(false);
+      expect(ctx.logs.some((line) => line.includes("Missing approval generation"))).toBe(false);
+      const { rows } = await ctx.su.query("select status from app.devices where id = $1", [deviceId]);
+      expect(rows[0]?.status).toBe("online");
     } finally {
       await device.close();
     }
