@@ -18,7 +18,7 @@ import { build } from "esbuild";
 import { buildFolderArchive } from "./build-archive.mjs";
 import { controlPayload } from "./build-control.mjs";
 import { buildEditorBridge, signedEditorMetadata } from "./build-editor.mjs";
-import { buildFolderHelper } from "./build-folders.mjs";
+import { buildFolderHelper, folderHelperName } from "./build-folders.mjs";
 import { checkoutPayload } from "./checkout-matrix.mjs";
 import { buildExternalLock, EXTERNAL_LOCK_FILE, findPnpmLock } from "./external-lock.mjs";
 
@@ -244,7 +244,7 @@ async function compileBundle({ out, commit, ...options }, smoke) {
   const folderHelpers = folderHelper ? [folderHelper] : [];
   const nativePayload = folderHelpers.map((metadata) => ({
     metadata,
-    bytes: readFileSync(join(outDir, "ocw-folders")).toString("base64"),
+    bytes: readFileSync(join(outDir, folderHelperName(metadata.platform))).toString("base64"),
   }));
   const archive = await buildFolderArchive();
   const result = await build({
