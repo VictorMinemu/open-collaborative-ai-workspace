@@ -582,7 +582,8 @@ let server: FakeServer;
 let runtime: FakeRuntime;
 let daemon: Daemon;
 const socketPath = () => controlSocketPath(home);
-testControlHost().install();
+const controlHost = testControlHost();
+controlHost.install();
 
 beforeEach(async () => {
   home = realpathSync(mkdtempSync(join(tmpdir(), "ocw-d-")));
@@ -3670,6 +3671,52 @@ describe("legacy transition mode (ADR-0078)", () => {
     expect((await daemon.status()).paired).toBe(true);
     // A legacy socket never retires the token it still depends on.
     expect(readFileSync(join(home, "device-token"), "utf8").trim()).toBe(token);
+  });
+
+  it("runs a v0.6.8 service without a protected control supervisor, without the control socket", async () => {
+    await daemon.stop();
+    const token = `ocwd_${randomBytes(32).toString("base64url")}`;
+    writeFileSync(join(home, "device-token"), `${token}\n`, { mode: 0o600 });
+    server.legacyToken = token;
+    server.signed = undefined;
+    server.cursors = [];
+    const logger = captureLogger();
+    controlHost.lock(true);
+    try {
+      daemon = await Daemon.create({
+        home,
+        config: { serverUrl: server.url, deviceId: server.deviceId },
+        env: {},
+        controlSocket: socketPath(),
+        runtimes: [runtime],
+        logger,
+      });
+      await daemon.start();
+      await server.waitFor(() => (daemon.isConnected ? true : undefined));
+      expect(existsSync(socketPath())).toBe(false);
+      expect(logger.lines.join("\n")).toContain("Protected runtime control is unavailable");
+    } finally {
+      controlHost.lock(false);
+    }
+  });
+
+  it("still refuses to start a signed device when protected control is unavailable", async () => {
+    await daemon.stop();
+    controlHost.lock(true);
+    try {
+      await expect(
+        Daemon.create({
+          home,
+          env: {},
+          ...server.paired,
+          controlSocket: socketPath(),
+          runtimes: [runtime],
+          logger: silentLogger,
+        }),
+      ).rejects.toThrow(/Protected runtime control unavailable/);
+    } finally {
+      controlHost.lock(false);
+    }
   });
 
   it("never falls back to a token for a device with a protected reference", async () => {

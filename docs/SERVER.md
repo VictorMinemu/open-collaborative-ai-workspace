@@ -209,6 +209,9 @@ defaults to `true`. With this setting:
   upgrade. A runtime updated in place keeps working without any action.
 - A server without a protected signer pairs the 0.6.8 way. `ocw-runtime setup` shows a user
   code, and the owner approves it in **Settings › Devices** without a key checksum.
+- A service installed by 0.6.8 has no protected control supervisor. Its runtime starts without the
+  local control socket and logs a warning. CLI commands that change settings write the file only,
+  so run `ocw-runtime service restart` (or `systemctl --user restart ocw-runtime`) afterwards.
 - These devices run owner sessions. Approvals, steering, artifacts and shared launches need a
   signed device, so run legacy sessions in a mode that does not ask, or upgrade the device.
 - Every legacy connection and pairing is logged and audited (`device.legacy_token_used`,
