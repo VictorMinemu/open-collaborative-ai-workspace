@@ -41,7 +41,7 @@ export function readPnpmPackages(text) {
   let current = null;
   let block = null; // "resolution" | "os" | "cpu" | "libc" while reading a block-style field
   const unquote = (s) => s.trim().replace(/^'(.*)'$/, "$1");
-  for (const line of text.split("\n")) {
+  for (const line of text.split(/\r?\n/)) {
     if (/^\S/.test(line)) {
       inPackages = line === "packages:";
       current = null;

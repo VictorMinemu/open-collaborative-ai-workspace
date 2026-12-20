@@ -1,2 +1,5 @@
+# Every checkout uses LF, Windows included: build scripts hash and parse source files and lockfiles byte for byte.
+* text=auto eol=lf
+
 # Retain the upstream license bytes verified by the PDF renderer.
 /apps/api/assets/export-fonts/LICENSE_LIBERATION whitespace=-blank-at-eol

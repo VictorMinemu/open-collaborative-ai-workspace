@@ -529,7 +529,7 @@ static int supervise(void) {
   int result=125;
   if(write(CONTROL,"P",1)==1 && instruction() && !run_writer(&result,mask))return 125;
   if(!intact() || !recheck() || !retire())return 125;
-  if(write(CONTROL,"Q",1)!=1){/* the supervisor already has the result */}
+  (void)write(CONTROL,"Q",1);
   return result;
 }
 #else
