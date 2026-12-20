@@ -1,8 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { LegacyDeviceEnrollment, StartPairingResponse } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
+import { Daemon, FakeRuntime } from "../../local-runtime/src/index";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "./testing";
 import { eventually, FakeDevice } from "./testing-device";
 import { pairSignedDevice } from "./testing-device-grant";
@@ -286,6 +290,36 @@ describe("transition mode (OCW_ACCEPT_LEGACY_DEVICE_TOKEN absent = true)", () =>
       });
     } finally {
       await device.close();
+    }
+  });
+
+  it("connects a real 0.7 daemon that still holds its v0.6.8 token, as a service", async () => {
+    const { deviceId, deviceToken } = await enroll(ctx, "Legacy 0.7 server");
+    const home = mkdtempSync(join(tmpdir(), "ocw-legacy-"));
+    chmodSync(home, 0o700);
+    writeFileSync(join(home, "device-token"), `${deviceToken}\n`, { mode: 0o600 });
+    const lines: string[] = [];
+    const log = (level: string) => (msg: string, meta?: unknown) =>
+      void lines.push(`${level} ${msg} ${meta ? JSON.stringify(meta) : ""}`);
+    const daemon = await Daemon.create({
+      home,
+      env: { CODEX_HOME: join(home, "codex"), OCW_RUNTIME_HOST: "service" },
+      config: { serverUrl: ctx.stack.baseUrl, deviceId },
+      controlSocket: false,
+      runtimes: [new FakeRuntime("claude-code")],
+      logger: { info: log("info"), warn: log("warn"), debug: log("debug"), error: log("error") },
+      link: { backoffMinMs: 50, backoffMaxMs: 100 },
+    });
+    try {
+      await daemon.start();
+      await eventually(async () => (daemon.isConnected ? true : undefined), 15_000).catch(() => {
+        throw new Error(`never connected:\n${lines.join("\n")}\n${ctx.logs.slice(-20).join("")}`);
+      });
+      await new Promise((r) => setTimeout(r, 2000));
+      expect(daemon.isConnected, lines.join("\n")).toBe(true);
+    } finally {
+      await daemon.stop();
+      rmSync(home, { recursive: true, force: true });
     }
   });
 
