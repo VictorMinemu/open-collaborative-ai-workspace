@@ -211,7 +211,7 @@ export function NewProjectForm({
         team={team}
         name={draft.name.trim() || clone?.repoName || ""}
         where={where.deviceName}
-        mine={where.kind === "mine"}
+        mine={false}
         repo={clone?.ownerRepo}
       />
     ) : null;
@@ -524,7 +524,8 @@ export function NewProjectDialog({
       team: teamName,
       name: request.name,
       host: clone ? new URL(clone.url).hostname : null,
-      mine: where?.kind === "mine",
+      // ADR-0106: with several computers "your computer" is ambiguous: the device is always named.
+      mine: false,
       startedAt: Date.now(),
     };
     setSent(ctx);

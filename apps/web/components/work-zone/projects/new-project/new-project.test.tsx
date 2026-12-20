@@ -288,7 +288,8 @@ describe("NewProjectForm (UI-SPEC § 2.1-2.3)", () => {
     const empty = renderToStaticMarkup(<CreationPreview team="Marketing" name="" where="Company server" />);
     expect(text(empty)).toContain("Creates «Marketing / …» on Company server");
     const own = form({ deviceId: MINE });
-    expect(text(own)).toContain("Creates «Marketing / spring-campaign» on your computer");
+    // ADR-0106: each computer is named (a person may have several).
+    expect(text(own)).toContain("Creates «Marketing / spring-campaign» on Ana's MacBook");
   });
 
   it("with no device able to create: the none box, the ask sentence, Create without a folder only for managers", () => {

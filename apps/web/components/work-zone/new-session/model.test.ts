@@ -183,6 +183,16 @@ describe("deviceLabel", () => {
     // A device not (yet) in the list keeps the folder's device name.
     expect(deviceLabel(notes, [], ME)).toBe("Ana's MacBook");
   });
+
+  it("ADR-0106: names each of the viewer's computers once they have more than one", () => {
+    const studio = device({
+      id: "01a11635-d6e7-7c87-9f17-0000000000e1",
+      ownerUserId: ME,
+      name: "Ana's studio",
+      hostKind: "desktop",
+    });
+    expect(deviceLabel(notes, [...devices, studio], ME)).toBe("Ana's MacBook");
+  });
 });
 
 describe("chipSummary (UI-SPEC § 1.4)", () => {
