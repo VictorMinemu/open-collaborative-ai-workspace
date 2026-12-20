@@ -488,7 +488,8 @@ export type WorkProjectCreationSourceKind = z.infer<typeof WorkProjectCreationSo
  */
 export const WorkProjectCreationRequest = z.strictObject({
   name: z.string().trim().min(1).max(WORK_PROJECT_LIMITS.nameMax),
-  parentId: Id,
+  /** The team or department; null = a personal project on one of the requester's own devices (ADR-0106). */
+  parentId: Id.nullable(),
   deviceId: Id,
   source: WorkProjectCreationSource,
 });
@@ -549,6 +550,7 @@ const HostName = z.string().min(1).max(253);
  * the folder; a failed one has an error and no result.
  */
 function isConsistentCreation(creation: {
+  parentId: string | null;
   state: WorkProjectCreationState;
   phase: WorkProjectCreationPhase;
   error: WorkProjectCreationError | null;
@@ -568,7 +570,8 @@ function isConsistentCreation(creation: {
       return (
         creation.phase === "done" &&
         creation.error === null &&
-        creation.unitId !== null &&
+        // ADR-0106: a personal project has no team project.
+        (creation.unitId !== null || creation.parentId === null) &&
         creation.folderId !== null &&
         creation.folder !== null
       );
@@ -589,7 +592,8 @@ export const WorkProjectCreation = z
     state: WorkProjectCreationState,
     phase: WorkProjectCreationPhase,
     name: UnitName,
-    parentId: Id,
+    /** Null for a personal project (ADR-0106), which also has no `unitId` once done. */
+    parentId: Id.nullable(),
     deviceId: Id,
     sourceKind: WorkProjectCreationSourceKind,
     cloneHost: HostName.nullable(),
@@ -618,6 +622,12 @@ export const WorkProjectCreationTarget = z.object({
   online: z.boolean(),
   mine: z.boolean(),
   clone: z.boolean(),
+  /**
+   * ADR-0106: whether a project can be created there now. The viewer's own devices are listed even when not, with why:
+   * `offline`, `no_root` (no projects folder set up), `off` (creation switched off), `too_old` (the daemon predates it).
+   */
+  ready: z.boolean(),
+  reason: z.enum(["offline", "no_root", "off", "too_old"]).nullable(),
 });
 export type WorkProjectCreationTarget = z.infer<typeof WorkProjectCreationTarget>;
 

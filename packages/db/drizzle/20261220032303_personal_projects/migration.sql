@@ -1,0 +1,4 @@
+ALTER TABLE "app"."projects" ADD COLUMN "personal" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+ALTER TABLE "app"."work_project_creations" ALTER COLUMN "parent_unit_id" DROP NOT NULL;--> statement-breakpoint
+ALTER TABLE "app"."projects" ADD CONSTRAINT "projects_personal_check" CHECK (not "personal" or ("kind" = 'folder' and "created_by" is not null));--> statement-breakpoint
+ALTER TABLE "app"."work_project_creations" DROP CONSTRAINT "work_project_creations_done_ck", ADD CONSTRAINT "work_project_creations_done_ck" CHECK ("state" <> 'done' or (("unit_id" is not null or "parent_unit_id" is null) and "project_id" is not null));

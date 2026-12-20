@@ -626,6 +626,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f
   WITH org AS (SELECT nullif(current_setting('app.organization_id', true), '')::uuid AS id),
   s AS (
     SELECT ws.id, ws.visibility, ws.created_by, ws.device_id, ws.mcp_bound, r.unit_id, d.owner_user_id, d.shared, p.kind,
+      p.personal, p.created_by AS project_owner,
       app._work_launch_ceiling(p_session,p_user) AS ceiling
     FROM org
     JOIN app.work_sessions ws ON ws.organization_id = org.id AND ws.id = p_session
@@ -690,7 +691,9 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f
       ) THEN 'project_lead' END
     ], NULL::text) || s.ceiling END
     FROM s CROSS JOIN me CROSS JOIN acc
-    WHERE s.kind <> 'scratch' OR s.created_by = p_user
+    WHERE (s.kind <> 'scratch' OR s.created_by = p_user)
+      -- ADR-0106: a personal project's sessions belong to its creator alone, even on a shared device.
+      AND (NOT s.personal OR s.project_owner = p_user)
   ), '{}'::text[])
 $fn$;
 
@@ -3538,6 +3541,12 @@ DROP POLICY IF EXISTS work_project_proposals_owner_only ON app.work_project_prop
 CREATE POLICY work_project_proposals_owner_only ON app.work_project_proposals AS RESTRICTIVE FOR ALL
  USING (requested_by = nullif(current_setting('app.user_id', true), '')::uuid)
  WITH CHECK (requested_by = nullif(current_setting('app.user_id', true), '')::uuid);
+-- ADR-0106: a personal project is its creator's alone (lists, New session, starts), even on a shared device. User-less
+-- transactions (the device's own sync and result) pass, as for temporary folders.
+DROP POLICY IF EXISTS projects_personal_owner_only ON app.projects;
+CREATE POLICY projects_personal_owner_only ON app.projects AS RESTRICTIVE FOR ALL
+ USING (NOT personal OR nullif(current_setting('app.user_id', true), '') IS NULL OR created_by = nullif(current_setting('app.user_id', true), '')::uuid)
+ WITH CHECK (NOT personal OR nullif(current_setting('app.user_id', true), '') IS NULL OR created_by = nullif(current_setting('app.user_id', true), '')::uuid);
 DROP POLICY IF EXISTS scratch_owner_only ON app.projects;
 CREATE POLICY scratch_owner_only ON app.projects AS RESTRICTIVE FOR ALL
  USING (kind <> 'scratch' OR nullif(current_setting('app.user_id', true), '') IS NULL OR created_by = nullif(current_setting('app.user_id', true), '')::uuid)
