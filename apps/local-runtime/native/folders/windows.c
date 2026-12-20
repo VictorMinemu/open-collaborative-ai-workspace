@@ -60,6 +60,8 @@ enum { MAX_BODY=1048576, MAX_PATH_BYTES=4096, MAX_CHAIN=8192, MAX_NODES=2000, WI
 #define ST_PATH_NOT_FOUND ((NTSTATUS)0xC000003AL)
 #define ST_NAME_COLLISION ((NTSTATUS)0xC0000035L)
 #define ST_REFUSED ((NTSTATUS)0xC0000022L)
+#define ST_SHARING_VIOLATION ((NTSTATUS)0xC0000043L)
+#define ST_DELETE_PENDING ((NTSTATUS)0xC0000056L)
 /* Data that can be recalled from elsewhere, a device or an offline copy is not a plain local file. */
 #define UNSAFE_ATTRIBUTES (FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_OFFLINE|FILE_ATTRIBUTE_DEVICE| \
   0x00040000 /* RECALL_ON_OPEN */|0x00400000 /* RECALL_ON_DATA_ACCESS */)
@@ -222,8 +224,8 @@ static int owned(HANDLE h){
   LocalFree(sd);
   return ok;
 }
-/* The equivalent of an owner-only 0700 directory: owned by this user and
- * readable only by this user, LocalSystem and the Administrators group. */
+/* The equivalent of an owner-only 0700 directory or 0600 file: owned by this
+ * user and accessible only to this user, LocalSystem and the Administrators group. */
 static int private_dir(HANDLE h){
   PSID owner=NULL;
   PACL acl=NULL;
@@ -261,13 +263,48 @@ static int local_ntfs(WCHAR drive){
 }
 /* Cross no reparse point, even in the trusted absolute prefix. The complete
  * identity chain (including every ancestor) is compared on each call. */
-static HANDLE pin(const char *path,char *chain){
+/* A drive-letter path on a fixed local NTFS volume with portable components. */
+static void absolute(const char *path){
   char copy[MAX_PATH_BYTES];
   size_t len=strlen(path);
   require(len>3 && len<sizeof copy && ((path[0]>='A'&&path[0]<='Z')||(path[0]>='a'&&path[0]<='z')) &&
           path[1]==':' && path[2]=='\\',INVALID);
+  strcpy(copy,path+3);
+  for(char *part=copy,*sep;;part=sep+1){
+    sep=strchr(part,'\\');
+    if(sep)*sep=0;
+    require(valid(part),INVALID);
+    if(!sep)break;
+  }
+  require(local_ntfs((WCHAR)path[0]),UNSUPPORTED);
+}
+/* The normalized name of the handle is the requested path: no link, junction,
+ * short name or other alias anywhere along it. */
+static void same_path(HANDLE h,const char *path){
+  WCHAR want[WIDE],got[WIDE];
+  int n=widen(path,want,WIDE);
+  DWORD got_len=GetFinalPathNameByHandleW(h,got,WIDE,FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
+  require(n>0 && got_len==(DWORD)n+4 && !wcsncmp(got,L"\\\\?\\",4) && !_wcsicmp(got+4,want),CONFLICT);
+}
+/* The daemon's private state (ADR-0107): the equivalent of POSIX owner-only
+ * mode bits and uid, decided from the owner and DACL of the object itself. */
+static void private_path(const char *path){
+  absolute(path);
+  WCHAR wide[WIDE],full[WIDE+4]={L'\\',L'\\',L'?',L'\\'};
+  require(widen(path,wide,WIDE)>0,INVALID);
+  wcscpy(full+4,wide);
+  HANDLE h=CreateFileW(full,READ_CONTROL|FILE_READ_ATTRIBUTES,SHARED,NULL,OPEN_EXISTING,
+                       FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,NULL);
+  require(h!=INVALID_HANDLE_VALUE,GetLastError()==ERROR_FILE_NOT_FOUND||GetLastError()==ERROR_PATH_NOT_FOUND?ABSENT:IO);
+  Node st;
+  require(inspect(h,&st)&&!(st.attributes&UNSAFE_ATTRIBUTES)&&(st.directory||st.links==1),CONFLICT);
+  same_path(h,path);
+  require(private_dir(h),UNSUPPORTED);
+}
+static HANDLE pin(const char *path,char *chain){
+  char copy[MAX_PATH_BYTES];
+  absolute(path);
   WCHAR drive=(WCHAR)path[0],root[]={L'\\',L'\\',L'?',L'\\',drive,L':',L'\\',0};
-  require(local_ntfs(drive),UNSUPPORTED);
   HANDLE dir=CreateFileW(root,DIR_ACCESS,PINNED,NULL,OPEN_EXISTING,
                          FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,NULL);
   require(dir!=INVALID_HANDLE_VALUE,IO);
@@ -287,11 +324,7 @@ static HANDLE pin(const char *path,char *chain){
     if(!sep)break;
     rest=sep+1;
   }
-  /* The normalized name is the requested one: no short name or other alias. */
-  WCHAR want[WIDE],got[WIDE];
-  int n=widen(path,want,WIDE);
-  DWORD got_len=GetFinalPathNameByHandleW(dir,got,WIDE,FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
-  require(n>0 && got_len==(DWORD)n+4 && !wcsncmp(got,L"\\\\?\\",4) && !_wcsicmp(got+4,want),CONFLICT);
+  same_path(dir,path);
   return dir;
 }
 static int rename_at(HANDLE src,const char *from,HANDLE dst,const char *to){
@@ -438,29 +471,21 @@ static void probe(HANDLE vault,const char *slot){
   remove_entry(vault,b);
 }
 /* One exclusive holder per selected root, released by the kernel when this
- * process ends, including an abrupt daemon exit. A name the current user does
- * not own is refused rather than shared. */
-static void lock_root(const char *root_id){
+ * process ends, including an abrupt daemon exit. The lock is a file inside
+ * the vault, whose owner and DACL were just verified private to this user, so
+ * no other account can create, squat or hold the name (no shared kernel
+ * object namespace is involved). The handle shares nothing and deletes the
+ * file on close; a stale file left by a power loss is simply reopened. */
+static void lock_root(HANDLE vault,const char *root_id){
   const char *leaf=strrchr(root_id,'/');
   leaf=leaf?leaf+1:root_id;
-  LPWSTR sid=NULL;
-  require(ConvertSidToStringSidW(user,&sid),IO);
-  WCHAR sddl[512],label[256];
-  require(swprintf(sddl,512,L"O:%lsD:P(A;;GA;;;%ls)",sid,sid)>0,IO);
-  require(swprintf(label,256,L"Global\\OCW-folders-v1-%hs",leaf)>0,LIMIT);
-  LocalFree(sid);
-  PSECURITY_DESCRIPTOR descriptor=NULL;
-  require(ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl,SDDL_REVISION_1,&descriptor,NULL),IO);
-  SECURITY_ATTRIBUTES security={sizeof security,descriptor,FALSE};
-  HANDLE gate=CreateMutexW(&security,FALSE,label);
-  require(gate,BUSY);
-  PSID owner=NULL;
-  PSECURITY_DESCRIPTOR sd=NULL;
-  require(GetSecurityInfo(gate,SE_KERNEL_OBJECT,OWNER_SECURITY_INFORMATION,&owner,NULL,NULL,NULL,&sd)
-          ==ERROR_SUCCESS && owner && EqualSid(owner,user),BUSY);
-  LocalFree(sd);
-  DWORD held=WaitForSingleObject(gate,0);
-  require(held==WAIT_OBJECT_0||held==WAIT_ABANDONED,BUSY);
+  char name[MAX_CHAIN+16];
+  require(snprintf(name,sizeof name,".ocw-lock-%s",leaf)<(int)sizeof name,LIMIT);
+  HANDLE gate=below(vault,name,DELETE|FILE_READ_ATTRIBUTES|READ_CONTROL,0,FILE_OPEN_IF,
+                    FILE_NON_DIRECTORY_FILE|FILE_DELETE_ON_CLOSE);
+  require(gate,last==ST_SHARING_VIOLATION||last==ST_DELETE_PENDING?BUSY:IO);
+  Node st;
+  require(inspect(gate,&st)&&!st.directory&&st.links==1&&owned(gate),CONFLICT);
 }
 int main(void){
   _setmode(_fileno(stdin),_O_BINARY);
@@ -474,6 +499,11 @@ int main(void){
   require(load_token(),IO);
   /* Service copies are retired only on a Linux service. */
   if(EQ(op,"retire"))exit(UNSUPPORTED);
+  if(EQ(op,"private")){
+    require(!n&&!*store&&!*base_id&&!*store_id&&!*rel&&!*expected&&!*parents&&!*mode,INVALID);
+    private_path(base);
+    emit("","",0,0);return 0;
+  }
   HANDLE root=pin(base,root_id),vault=pin(store,vault_id);
   Node r,v;
   require(inspect(root,&r)&&inspect(vault,&v)&&r.volume==v.volume&&!SAME(r,v)&&private_dir(vault),UNSUPPORTED);
@@ -485,9 +515,9 @@ int main(void){
   static char stage[64],saved[64],leaf[256],chain[MAX_CHAIN],id[MAX_CHAIN],now[MAX_CHAIN];
   snprintf(stage,sizeof stage,"%s.new",slot);snprintf(saved,sizeof saved,"%s.old",slot);
   if(EQ(op,"lock")){
-    lock_root(root_id);
+    lock_root(vault,root_id);
     emit(root_id,vault_id,0,0);
-    /* The mutex dies with either endpoint, including an abrupt daemon exit. */
+    /* The lock dies with either endpoint, including an abrupt daemon exit. */
     require(getchar()==EOF,INVALID);
     return 0;
   }

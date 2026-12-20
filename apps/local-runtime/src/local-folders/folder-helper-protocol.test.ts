@@ -2,11 +2,11 @@
 // build-folders.mjs produces for the executing OS (main.c on macOS and Linux,
 // windows.c on Windows x64), so the same expectations hold for both sources.
 import { execFileSync } from "node:child_process";
-import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { qualifyFolderHelper } from "./artifact.js";
-import { folderHelperName, loadFolderHelper } from "./native.js";
+import { folderHelperName, helperPrivate, loadFolderHelper } from "./native.js";
 import { nativeFixture } from "./native-fixture.js";
 
 const windows = process.platform === "win32";
@@ -81,12 +81,44 @@ describe("folder helper protocol", () => {
     await next.release();
   });
 
+  // No named kernel object another account could pre-create: the lock is a
+  // no-share, delete-on-close file inside the private vault.
+  it.runIf(windows)("locks through a private vault file that disappears on release", async () => {
+    const { vault, fs } = await nativeFixture();
+    const lock = await fs.lock();
+    const held = (await readdir(vault)).filter((n) => n.startsWith(".ocw-lock-"));
+    expect(held).toHaveLength(1);
+    await expect(readFile(join(vault, held[0]!))).rejects.toThrow();
+    await lock.release();
+    await vi.waitFor(async () =>
+      expect((await readdir(vault)).filter((n) => n.startsWith(".ocw-lock-"))).toEqual([]),
+    );
+    const again = await fs.lock();
+    await again.release();
+  });
+
   it("qualifies a working helper and refuses one that cannot run", async () => {
     const { base, helper } = await nativeFixture();
     expect(await qualifyFolderHelper(helper, base)).toBe(true);
     const broken = Object.freeze({ ...helper, directory: join(base, "absent") });
     expect(await qualifyFolderHelper(broken, base)).toBe(false);
     expect(await loadFolderHelper(join(base, "absent"), helper.artifact)).toBeNull();
+  });
+
+  it("qualifies a Windows helper only if it also decides privacy natively", async () => {
+    const { base, helper } = await nativeFixture();
+    // The POSIX helper has no "private" op, so a win32 host must refuse it.
+    expect(await qualifyFolderHelper(helper, base, "win32")).toBe(windows);
+  });
+
+  it.runIf(windows)("decides private paths from the owner and DACL", async () => {
+    const { base, helper } = await nativeFixture();
+    const dir = join(base, "state");
+    await mkdir(dir);
+    expect(await helperPrivate(helper, dir)).toBe(true);
+    execFileSync("icacls.exe", [dir, "/grant", "*S-1-1-0:(M)"]);
+    expect(await helperPrivate(helper, dir)).toBe(false);
+    expect(await helperPrivate(helper, "relative")).toBe(false);
   });
 
   it("names the helper per host", () => {
