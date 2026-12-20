@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LegacyDeviceEnrollment, StartPairingResponse } from "@ocw/contracts";
@@ -317,6 +317,147 @@ describe("transition mode (OCW_ACCEPT_LEGACY_DEVICE_TOKEN absent = true)", () =>
       });
       await new Promise((r) => setTimeout(r, 2000));
       expect(daemon.isConnected, lines.join("\n")).toBe(true);
+    } finally {
+      await daemon.stop();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("runs the Work Zone end to end on a real 0.7 daemon with a v0.6.8 token, across a restart", async () => {
+    const { deviceId, deviceToken } = await enroll(ctx, "Legacy Work Zone server");
+    const home = mkdtempSync(join(tmpdir(), "ocw-legacy-wz-"));
+    chmodSync(home, 0o700);
+    writeFileSync(join(home, "device-token"), `${deviceToken}\n`, { mode: 0o600 });
+    const lines: string[] = [];
+    const log = (level: string) => (msg: string, meta?: unknown) =>
+      void lines.push(`${level} ${msg} ${meta ? JSON.stringify(meta) : ""}`);
+    const make = () =>
+      Daemon.create({
+        home,
+        env: { CODEX_HOME: join(home, "codex"), OCW_RUNTIME_HOST: "service" },
+        config: { serverUrl: ctx.stack.baseUrl, deviceId },
+        controlSocket: false,
+        runtimes: [new FakeRuntime("claude-code", 20)],
+        logger: { info: log("info"), warn: log("warn"), debug: log("debug"), error: log("error") },
+        link: { backoffMinMs: 50, backoffMaxMs: 100 },
+      });
+    const dump = () => `${lines.join("\n")}\n--- api ---\n${ctx.logs.slice(-30).join("")}`;
+    const session = async (id: string) =>
+      (await ctx.admin.request("GET", `/api/v1/work-sessions/${id}`)).body as {
+        session: { status: string; deviceOnline: boolean };
+        prompts: Array<{ id: string; status: string }>;
+      };
+    const prompt = async (id: string, body: string) => {
+      const sent = await (await workPromptIntent(ctx.admin, id, { body })).send();
+      expect(sent.status, JSON.stringify(sent.body)).toBe(200);
+      const promptId = sent.body!.id as string;
+      await eventually(async () =>
+        (await session(id)).prompts.find((p) => p.id === promptId)?.status === "completed" ? true : undefined,
+      ).catch(async () => {
+        throw new Error(`prompt never completed ${JSON.stringify(await session(id))}\n${dump()}`);
+      });
+    };
+    let daemon = await make();
+    try {
+      const tree = join(home, "repo");
+      mkdirSync(tree);
+      const local = await daemon.registry.add(tree);
+      mkdirSync(join(home, "second"));
+      const second = await daemon.registry.add(join(home, "second"));
+      await daemon.start();
+      const projectId = await eventually(async () => {
+        const res = await ctx.admin.request("GET", "/api/v1/projects");
+        const projects = res.body?.projects as Array<{ id: string; name: string; deviceOnline?: boolean }>;
+        return projects.find((p) => p.name === local.name)?.id;
+      }).catch(() => {
+        throw new Error(`project never synced\n${dump()}`);
+      });
+      const started = await ctx.admin.request("POST", "/api/v1/work-sessions", {
+        projectId,
+        permissionMode: "acceptEdits",
+      });
+      expect(started.status, JSON.stringify(started.body)).toBe(200);
+      const id = started.body!.id as string;
+      await eventually(async () => ((await session(id)).session.status === "idle" ? true : undefined)).catch(
+        async () => {
+          throw new Error(`session never idle ${JSON.stringify(await session(id))}\n${dump()}`);
+        },
+      );
+      expect((await session(id)).session.deviceOnline).toBe(true);
+      await prompt(id, "First turn");
+
+      // The service restarts (self-update, reboot): the same session comes back and takes a prompt.
+      await daemon.stop();
+      await eventually(
+        async () => ((await session(id)).session.deviceOnline === false ? true : undefined),
+        20_000,
+      ).catch(async () => {
+        throw new Error(`device never offline ${JSON.stringify((await session(id)).session)}\n${dump()}`);
+      });
+      daemon = await make();
+      await daemon.start();
+      await eventually(async () => {
+        const s = (await session(id)).session;
+        return s.deviceOnline && s.status !== "host_offline" && s.status !== "provisioning"
+          ? true
+          : undefined;
+      }).catch(async () => {
+        throw new Error(`session stayed parked ${JSON.stringify((await session(id)).session)}\n${dump()}`);
+      });
+      await prompt(id, "Second turn after restart");
+
+      // A new session after the restart, in the default mode: the owner answers its approval.
+      const secondId = await eventually(async () => {
+        const res = await ctx.admin.request("GET", "/api/v1/projects");
+        const projects = (res.body?.projects ?? []) as Array<{ id: string; name: string }>;
+        return projects.find((p) => p.name === second.name)?.id;
+      });
+      const again = await ctx.admin.request("POST", "/api/v1/work-sessions", { projectId: secondId });
+      expect(again.status, JSON.stringify(again.body)).toBe(200);
+      const fresh = again.body!.id as string;
+      await eventually(async () =>
+        (await session(fresh)).session.status === "idle" ? true : undefined,
+      ).catch(async () => {
+        const rows = await ctx.su.query(
+          "select kind, status, created_at from app.device_commands where work_session_id = $1 order by created_at",
+          [fresh],
+        );
+        throw new Error(
+          `fresh session never idle ${JSON.stringify((await session(fresh)).session)}\n${JSON.stringify(rows.rows)}\n${dump()}`,
+        );
+      });
+      const sent = await (await workPromptIntent(ctx.admin, fresh, { body: "Write a file" })).send();
+      expect(sent.status, JSON.stringify(sent.body)).toBe(200);
+      const approvalId = await eventually(async () => {
+        const detail = await session(fresh);
+        const pending = (
+          detail as unknown as { approvals: Array<{ id: string; status: string }> }
+        ).approvals.find((a) => a.status === "pending");
+        return pending?.id;
+      }).catch(async () => {
+        throw new Error(`approval never shown ${JSON.stringify(await session(fresh))}\n${dump()}`);
+      });
+      expect((await session(fresh)).session.status).toBe("waiting_approval");
+      const decided = await ctx.admin.request(
+        "POST",
+        `/api/v1/work-sessions/${fresh}/approvals/${approvalId}`,
+        { decision: "session" },
+      );
+      expect(decided.status, JSON.stringify(decided.body)).toBe(200);
+      // ADR-0108: generation 0 cannot retire a cached grant, so "for this session" answers this call only.
+      const stored = await ctx.su.query(
+        `select a.decision, a.device_generation, (select count(*)::int from app.work_session_allowances g
+           where g.approval_id = a.id) as allowances from app.work_approvals a where a.id = $1`,
+        [approvalId],
+      );
+      expect(stored.rows).toEqual([{ decision: "once", device_generation: 0, allowances: 0 }]);
+      await eventually(async () =>
+        (await session(fresh)).prompts.find((p) => p.id === sent.body!.id)?.status === "completed"
+          ? true
+          : undefined,
+      ).catch(async () => {
+        throw new Error(`approved turn never completed ${JSON.stringify(await session(fresh))}\n${dump()}`);
+      });
     } finally {
       await daemon.stop();
       rmSync(home, { recursive: true, force: true });

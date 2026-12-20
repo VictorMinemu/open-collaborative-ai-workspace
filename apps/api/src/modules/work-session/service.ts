@@ -1177,7 +1177,7 @@ export class WorkSessionService implements DeviceSessionHandler {
     )
       return null;
     const [active, other] = await tx
-      .select({ prompt: workPrompts, generation: devices.keyGeneration })
+      .select({ prompt: workPrompts, generation: devices.keyGeneration, identity: devices.identityState })
       .from(workPrompts)
       .innerJoin(
         devices,
@@ -1200,7 +1200,9 @@ export class WorkSessionService implements DeviceSessionHandler {
     if (
       !active ||
       other ||
-      !active.generation ||
+      // ADR-0108: an unbound (v0.6.8 token) device asks at generation 0, as 0.6.8 did. A bound device never does, and
+      // its first binding moves the generation, so no approval asked before the upgrade can answer a turn after it.
+      (!active.generation && active.identity !== "unbound") ||
       !attemptId ||
       !active.prompt.executionGrant ||
       !(await matchesExistingTurn(tx, s, active.prompt, active.prompt.executionGrant)) ||
@@ -1463,11 +1465,14 @@ export class WorkSessionService implements DeviceSessionHandler {
       !(await this.approvalFilesAllowed(tx, s, approval, userId))
     )
       return null;
+    // ADR-0108: an unbound device's generation never moves, so it cannot retire a cached grant. "Allow for this
+    // session" answers only this call there; the next call asks again.
+    const decided = decision === "session" && approval.deviceGeneration === 0 ? "once" : decision;
     const [row] = await tx
       .update(workApprovals)
       .set({
-        status: decision === "deny" ? "denied" : "approved",
-        decision,
+        status: decided === "deny" ? "denied" : "approved",
+        decision: decided,
         decidedBy: userId,
         comment: decision === "deny" && comment ? comment : null,
         decidedAt: sql`clock_timestamp()`,
@@ -1507,7 +1512,7 @@ export class WorkSessionService implements DeviceSessionHandler {
           eq(workApprovals.id, row.id),
         ),
       );
-    if (decision === "session") {
+    if (decided === "session") {
       await tx.insert(workSessionAllowances).values({
         organizationId: s.organizationId,
         workSessionId: s.id,
@@ -1528,7 +1533,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       actorId: userId,
       userId,
       result: decision === "deny" ? "denied" : "success",
-      metadata: { decision, ...(sourceId ? { sourceId } : {}) },
+      metadata: { decision: decided, ...(sourceId ? { sourceId } : {}) },
     });
     await this.emitApproval(tx, row);
     await this.emitSession(tx, s.id);
