@@ -46,6 +46,8 @@ const {
   nameAfterUrlBlur,
   nameFieldError,
   ownTeam,
+  PERSONAL_PARENT,
+  chosenTeam,
   previewLine,
   readNewProjectPrefs,
   whereRows,
@@ -84,6 +86,8 @@ const target = (over: Partial<WorkProjectCreationTarget>): WorkProjectCreationTa
   online: true,
   mine: false,
   clone: true,
+  ready: true,
+  reason: null,
   ...over,
 });
 const company = target({});
@@ -141,23 +145,52 @@ describe("model (D-05, R5, R7)", () => {
     expect(chosenParent(parents, GROWTH, DESIGN)).toBe(growth);
   });
 
-  it("whereRows: servers first, alphabetical, then My computer; offline servers and others' desktops absent", () => {
+  it("whereRows: shared servers first, alphabetical, then each own device by name; others' desktops absent", () => {
     const rows = whereRows(targets);
-    expect(rows.map((r) => r.label)).toEqual(["Build box", "Company server", "My computer"]);
+    expect(rows.map((r) => r.label)).toEqual(["Build box", "Company server", "Ana's MacBook"]);
     expect(rows.map((r) => r.caption)).toEqual([
       "Server · Online",
       "Server · Online",
-      "Ana's MacBook · Online",
+      "Your computer · Online",
     ]);
     expect(rows.some((r) => r.deviceId === LEO_MAC || r.deviceId === OLD)).toBe(false);
-    const offline = whereRows([{ ...mine, online: false }]);
+    const offline = whereRows([{ ...mine, online: false, ready: false, reason: "offline" }]);
     expect(offline).toEqual([
       expect.objectContaining({
-        label: "My computer",
-        caption: "Offline · open the desktop app",
+        label: "Ana's MacBook",
+        caption: "Offline · open the desktop app on it",
         disabled: true,
       }),
     ]);
+  });
+
+  it("ADR-0106: Personal lists only own devices, each by name, with why one can't create", () => {
+    const studio = target({ deviceId: id("e1"), name: "Studio server", mine: true });
+    const box = target({
+      deviceId: id("e2"),
+      name: "Attic box",
+      hostKind: "desktop",
+      mine: true,
+      ready: false,
+      reason: "no_root",
+    });
+    const rows = whereRows([...targets, studio, box], { personal: true });
+    expect(rows.map((r) => [r.label, r.caption, r.disabled])).toEqual([
+      ["Ana's MacBook", "Your computer · Online", false],
+      ["Attic box", "No projects folder · set one up on it", true],
+      ["Studio server", "Your server · Online", false],
+    ]);
+    expect(defaultWhere([...targets, studio], null, { personal: true })).toBe(MINE);
+    expect(defaultWhere([company, box], null, { personal: true })).toBeNull();
+  });
+
+  it("ADR-0106 chosenTeam: the choice, else the default, else the own team, else Personal", () => {
+    expect(chosenTeam(parents, null)).toBe(marketing);
+    expect(chosenTeam(parents, PERSONAL_PARENT, DESIGN)).toBe(PERSONAL_PARENT);
+    expect(chosenTeam(parents, null, DESIGN)).toBe(design);
+    expect(chosenTeam([design], null)).toBe(design);
+    expect(chosenTeam([design], null, undefined, { ownReady: true })).toBe(PERSONAL_PARENT);
+    expect(chosenTeam([], null)).toBe(PERSONAL_PARENT);
   });
 
   it("defaultWhere: the stored device when listed and online, else the first server, else My computer", () => {
@@ -231,7 +264,7 @@ describe("NewProjectForm (UI-SPEC § 2.1-2.3)", () => {
     const rows = [...out.matchAll(/data-testid="where-row"[^>]*data-device-id="([^"]+)"/g)].map((m) => m[1]);
     expect(rows).toEqual([BUILD, SERVER, MINE]);
     expect(out).toContain('aria-label="Company server, Server · Online"');
-    expect(out).toContain('aria-label="My computer, Ana&#x27;s MacBook · Online"');
+    expect(out).toContain('aria-label="Ana&#x27;s MacBook, Your computer · Online"');
     expect(out).not.toContain("Leo&#x27;s MacBook");
     expect(out).not.toContain("Old box");
     expect(out).toMatch(new RegExp(`aria-checked="true"[^>]*data-device-id="${SERVER}"`));
@@ -244,7 +277,7 @@ describe("NewProjectForm (UI-SPEC § 2.1-2.3)", () => {
     expect(out).toMatch(
       new RegExp(`disabled=""[^>]*data-device-id="${MINE}"|data-device-id="${MINE}"[^>]*disabled=""`),
     );
-    expect(text(out)).toContain("Offline · open the desktop app");
+    expect(text(out)).toContain("Offline · open the desktop app on it");
   });
 
   it("shows the live preview line with the folder name", () => {

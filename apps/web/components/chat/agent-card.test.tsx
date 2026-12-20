@@ -1958,6 +1958,8 @@ it("shows the owner the proposed project, literal prompt and the created session
       online: true,
       mine: false,
       clone: true,
+      ready: true,
+      reason: null,
     },
     extraTeams: [],
     gitHost: null,

@@ -32,56 +32,125 @@ export function ownTeam<P extends { viewerIsMember?: boolean | undefined; trail?
   return best ?? parents[0] ?? null;
 }
 
-// ---------------------------------------------------------------- Where (D-05, U-9)
+// ---------------------------------------------------------------- Personal (ADR-0106)
+
+/** The Team picker's value for a personal project: no team, on one of the viewer's own devices, only they see it. */
+export const PERSONAL_PARENT = "personal";
+export const PERSONAL_LABEL = "Personal";
+
+/**
+ * What the dialog creates in: the person's choice (a unit or Personal), else `defaultParentId` when listed, else their
+ * own team. Someone in no team gets Personal (ADR-0106) when one of their own devices can create now or no unit is
+ * listed at all; otherwise the first unit, as before.
+ */
+export function chosenTeam<
+  P extends { id: string; viewerIsMember?: boolean | undefined; trail?: readonly string[] },
+>(
+  parents: readonly P[],
+  parentId: string | null,
+  defaultParentId?: string,
+  opts: { ownReady?: boolean } = {},
+): P | typeof PERSONAL_PARENT {
+  if (parentId === PERSONAL_PARENT) return PERSONAL_PARENT;
+  const explicit = parents.find((p) => p.id === parentId) ?? parents.find((p) => p.id === defaultParentId);
+  if (explicit) return explicit;
+  if (parents.some((p) => p.viewerIsMember === true)) return ownTeam(parents) ?? PERSONAL_PARENT;
+  return opts.ownReady || parents.length === 0 ? PERSONAL_PARENT : (parents[0] ?? PERSONAL_PARENT);
+}
+
+/** One of the viewer's own devices can create a project now. */
+export const ownDeviceReady = (targets: readonly WorkProjectCreationTarget[]) =>
+  targets.some((t) => t.mine && t.online && t.ready !== false && !t.reason);
+
+// ---------------------------------------------------------------- Where (D-05, U-9, ADR-0106)
 
 export type WhereRow = {
   deviceId: string;
-  /** The device name for a server, "My computer" for the viewer's own desktop device. */
+  /** The device's name. */
   label: string;
   caption: string;
+  /** `server`: a server someone shared with the viewer; `mine`: one of the viewer's own devices. */
   kind: "server" | "mine";
+  hostKind: "desktop" | "service";
   /** The device's own name ("Ana's MacBook"), for messages. */
   deviceName: string;
   disabled: boolean;
 };
 
-export const MY_COMPUTER = "My computer";
+type TargetReason = NonNullable<WorkProjectCreationTarget["reason"]>;
+
+/** Why one of the viewer's own devices can't create a project now: one plain line (never a path or a version). */
+export function notReadyCaption(reason: TargetReason, hostKind: "desktop" | "service"): string {
+  switch (reason) {
+    case "offline":
+      return hostKind === "desktop" ? "Offline · open the desktop app on it" : "Offline";
+    case "no_root":
+      return "No projects folder · set one up on it";
+    case "off":
+      return "Creating projects is turned off on it";
+    case "too_old":
+      return "Needs an update to create projects";
+  }
+}
+
+/** A target's reason, also for a list from an API that predates `ready` (online = ready, as it listed only those). */
+const reasonOf = (t: WorkProjectCreationTarget): TargetReason | null =>
+  t.reason ?? (t.ready === false || !t.online ? "offline" : null);
+
+const byName = (a: WorkProjectCreationTarget, b: WorkProjectCreationTarget) =>
+  a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
 
 /**
- * The Where list: online servers by name, then the viewer's own desktop device (disabled while offline). An offline
- * server is never offered (D-05 "each online device") and another member's desktop device never is (U-9).
+ * The Where list: servers shared with the viewer that can create now (team projects only), then every device of the
+ * viewer's own by name, each with whether it can create now and, when not, why (disabled). Another member's desktop
+ * never appears (U-9); a personal project lists only the viewer's own devices (ADR-0106).
  */
-export function whereRows(targets: readonly WorkProjectCreationTarget[]): WhereRow[] {
-  const servers = targets
-    .filter((t) => t.hostKind === "service" && t.online)
-    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }))
-    .map<WhereRow>((t) => ({
-      deviceId: t.deviceId,
-      label: t.name,
-      caption: "Server · Online",
-      kind: "server",
-      deviceName: t.name,
-      disabled: false,
-    }));
+export function whereRows(
+  targets: readonly WorkProjectCreationTarget[],
+  opts: { personal?: boolean } = {},
+): WhereRow[] {
+  const servers = opts.personal
+    ? []
+    : targets
+        .filter((t) => t.hostKind === "service" && !t.mine && reasonOf(t) === null)
+        .sort(byName)
+        .map<WhereRow>((t) => ({
+          deviceId: t.deviceId,
+          label: t.name,
+          caption: "Server · Online",
+          kind: "server",
+          hostKind: "service",
+          deviceName: t.name,
+          disabled: false,
+        }));
   const mine = targets
-    .filter((t) => t.hostKind === "desktop" && t.mine)
-    .map<WhereRow>((t) => ({
-      deviceId: t.deviceId,
-      label: MY_COMPUTER,
-      caption: t.online ? `${t.name} · Online` : "Offline · open the desktop app",
-      kind: "mine",
-      deviceName: t.name,
-      disabled: !t.online,
-    }));
+    .filter((t) => t.mine)
+    .sort(byName)
+    .map<WhereRow>((t) => {
+      const reason = reasonOf(t);
+      return {
+        deviceId: t.deviceId,
+        label: t.name,
+        caption:
+          reason === null
+            ? `${t.hostKind === "service" ? "Your server" : "Your computer"} · Online`
+            : notReadyCaption(reason, t.hostKind),
+        kind: "mine",
+        hostKind: t.hostKind,
+        deviceName: t.name,
+        disabled: reason !== null,
+      };
+    });
   return [...servers, ...mine];
 }
 
-/** The device Where opens on: the remembered one when listed and enabled, else the first server, else My computer. */
+/** The device Where opens on: the remembered one when listed and enabled, else the first enabled row. */
 export function defaultWhere(
   targets: readonly WorkProjectCreationTarget[],
   stored: string | null | undefined,
+  opts: { personal?: boolean } = {},
 ): string | null {
-  const rows = whereRows(targets).filter((r) => !r.disabled);
+  const rows = whereRows(targets, opts).filter((r) => !r.disabled);
   return (rows.find((r) => r.deviceId === stored) ?? rows[0])?.deviceId ?? null;
 }
 
@@ -236,7 +305,8 @@ export function nameAfterUrlBlur(
  */
 export function buildCreationRequest(input: {
   name: string;
-  parentId: string;
+  /** Null = a personal project (ADR-0106). */
+  parentId: string | null;
   deviceId: string;
   gitOpen: boolean;
   url: string;
@@ -299,7 +369,7 @@ export function writeNewProjectPrefs(
 /** The dialog's `onCreated` for New session: hands the new folder to `onProjectCreated` (plan 16), which chooses it. */
 export function folderCallback(
   onProjectCreated: ((folderId: string) => void) | undefined,
-): (created: { unitId: string; folderId: string; name: string }) => void {
+): (created: { unitId: string | null; folderId: string; name: string }) => void {
   return (created) => onProjectCreated?.(created.folderId);
 }
 
@@ -519,7 +589,8 @@ export function creationErrorPatch(
 // ---------------------------------------------------------------- success (UI-SPEC § 2.6)
 
 export type CreatedView = {
-  unitId: string;
+  /** Null for a personal project (ADR-0106): no project page, only its folder. */
+  unitId: string | null;
   folderId: string;
   name: string;
   team: string;
@@ -535,7 +606,8 @@ export function createdView(
   creation: WorkProjectCreation,
   ctx: { team: string; device: string; mine: boolean },
 ): CreatedView | null {
-  if (creation.state !== "done" || !creation.unitId || !creation.folderId || !creation.folder) return null;
+  if (creation.state !== "done" || !creation.folderId || !creation.folder) return null;
+  if (!creation.unitId && creation.parentId !== null) return null;
   return {
     unitId: creation.unitId,
     folderId: creation.folderId,

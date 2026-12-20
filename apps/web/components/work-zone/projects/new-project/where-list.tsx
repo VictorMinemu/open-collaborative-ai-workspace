@@ -9,8 +9,9 @@ import { onRadioGroupKeyDown, RowCheck, radioRowClass, TOUCH } from "../../new-s
 import type { WhereRow } from "./model";
 
 /**
- * Where (UI-SPEC § 2.3): one radio group, one tab stop, arrows move and choose. Servers first, then My computer; the
- * rows are the API's creation targets (`device.use` decided there), never another member's desktop device.
+ * Where (UI-SPEC § 2.3, ADR-0106): one radio group, one tab stop, arrows move and choose. Shared servers first, then each
+ * of the viewer's own devices by name (one that can't create now is disabled with why); the rows are the API's creation
+ * targets (`device.use` decided there), never another member's desktop device.
  */
 export function WhereList({
   rows,
@@ -35,7 +36,7 @@ export function WhereList({
     >
       {rows.map((r) => {
         const checked = r.deviceId === value;
-        const Icon = r.kind === "server" ? Server : Laptop;
+        const Icon = r.hostKind === "service" ? Server : Laptop;
         return (
           <button
             key={r.deviceId}
@@ -77,12 +78,15 @@ export function WhereList({
  * viewer manages it (`viewerCanManage`, resolver-decided); the API keeps `work_project.manage`.
  */
 export function NoWhere({
+  personal = false,
   canManageWorkZone,
   canCreateWithoutFolder,
   onCreateWithoutFolder,
   creating,
   disabled,
 }: {
+  /** ADR-0106: a personal project needs one of the viewer's own devices. */
+  personal?: boolean;
   canManageWorkZone: boolean;
   canCreateWithoutFolder: boolean;
   onCreateWithoutFolder: () => void;
@@ -92,8 +96,16 @@ export function NoWhere({
   return (
     <div className="grid gap-3">
       <div className="grid gap-1 rounded-lg border border-dashed px-4 py-4 text-[13px] leading-snug">
-        <p className="font-medium text-foreground">No computer can create projects right now.</p>
-        {canManageWorkZone ? (
+        <p className="font-medium text-foreground">
+          {personal
+            ? "None of your computers is connected yet."
+            : "No computer can create projects right now."}
+        </p>
+        {personal ? (
+          <p className="text-muted-foreground">
+            Open the desktop app on a computer and set up its projects folder. It shows up here.
+          </p>
+        ) : canManageWorkZone ? (
           <Link
             href="/settings/devices"
             className={cn(
