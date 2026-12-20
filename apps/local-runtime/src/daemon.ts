@@ -605,6 +605,9 @@ async function daemonIdentity(
   return { keys: null, legacy, folder: null, control: undefined };
 }
 
+export const LEGACY_CONTROL_NOTICE =
+  "Protected runtime control is unavailable on this host; running without the local control socket (transition mode). Restart the service after changing settings.";
+
 /** ADR-0104 transition mode: a v0.6.8 device token, used only when no protected signer applies. */
 interface LegacyDevice {
   token: string;
@@ -1197,7 +1200,15 @@ export class Daemon {
         ? null
         : control
           ? { control: () => control, ...(instanceId !== undefined ? { instanceId } : {}) }
-          : await provisionServiceControl(lease);
+          : await provisionServiceControl(lease).catch((error: unknown) => {
+              // ADR-0104 transition mode: a service installed by v0.6.8 has no protected control supervisor. A
+              // device that still holds its v0.6.8 token then runs without the management socket instead of
+              // crash-looping; local CLI commands fall back to their offline file writes. A signed device, an
+              // issued protected service and an unpaired install still refuse to start.
+              if (!legacy || keys || opts.protectedRelease !== undefined) throw error;
+              log.warn(LEGACY_CONTROL_NOTICE);
+              return null;
+            });
     lease.check();
     const gate: FullAccessGate = resolveFullAccess(config, env);
     if (gate.optIn) log.warn("Full access is enabled on this device", { source: gate.source });
