@@ -14,6 +14,7 @@ import {
 import { attachments, conversations, messages, type Tx, tenantOf } from "@ocw/db";
 import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import type { FastifyReply, FastifyRequest } from "fastify";
+import { z } from "zod";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { conflict, gone, HttpError, notFound } from "../../lib/errors";
 import type { ConversationAccess } from "../chat/access";
@@ -51,9 +52,21 @@ export interface AttachmentScope {
     tx: Tx,
     conversationId: string,
     notFoundMessage: string,
-  ): Promise<{ allowedTypes: readonly string[] | null; typeMessage: string }>;
-  /** The caller may read this conversation's attachments: throws 404 (with `notFoundMessage`) otherwise. */
-  assertRead(req: FastifyRequest, tx: Tx, conversationId: string, notFoundMessage: string): Promise<void>;
+  ): Promise<{
+    allowedTypes: readonly string[] | null;
+    typeMessage: string;
+    sessionId: string;
+    deviceId: string;
+  }>;
+  /** Each part has its own read decision. A rendition is never proof of original-file access. */
+  assertRead(
+    req: FastifyRequest,
+    tx: Tx,
+    conversationId: string,
+    notFoundMessage: string,
+    fileId: string,
+    part: AttachmentPart,
+  ): Promise<{ sessionId: string; deviceId: string }>;
 }
 
 export type AttachmentScopes = Partial<Record<ScopedKind, AttachmentScope>>;
@@ -224,12 +237,8 @@ export function registerAttachmentRoutes(app: App, deps: AttachmentRoutesDeps): 
     return conv ? (scopes[conv.kind as ScopedKind] ?? null) : null;
   }
 
-  /** The caller may read the conversation's attachments: its scope decides, else the readable set (hidden = 404). */
-  async function assertReadable(req: FastifyRequest, tx: Tx, conversationId: string): Promise<void> {
-    const scope = await scopeOf(tx, conversationId);
-    if (scope) return scope.assertRead(req, tx, conversationId, "Attachment not found");
-    await access.readable(req, tx, conversationId, { kinds: KINDS, notFoundMessage: "Attachment not found" });
-  }
+  const ordinaryRead = (req: FastifyRequest, tx: Tx, conversationId: string) =>
+    access.readable(req, tx, conversationId, { kinds: KINDS, notFoundMessage: "Attachment not found" });
   const perms = createPermissionService(core);
   const requireUser = core.identity.requireUser;
   const tags = ["attachments"];
@@ -363,7 +372,9 @@ export function registerAttachmentRoutes(app: App, deps: AttachmentRoutesDeps): 
       const row = await core.db.withTenant(ctx, async (tx) => {
         const r = await loadRow(tx, req.params.id);
         if (!r || r.uploaderId !== auth.userId) throw hidden();
-        await assertReadable(req, tx, r.conversationId);
+        const scope = await scopeOf(tx, r.conversationId);
+        if (scope) await scope.assertUpload(req, tx, r.conversationId, "Attachment not found");
+        else await ordinaryRead(req, tx, r.conversationId);
         return r;
       });
       if (row.status === "ready") return toAttachment(row); // idempotent retry
@@ -409,6 +420,8 @@ export function registerAttachmentRoutes(app: App, deps: AttachmentRoutesDeps): 
 
       // 3. Mark ready (only from pending: a concurrent complete or delete wins) and audit, in one transaction.
       return core.db.withTenant(ctx, async (tx) => {
+        const scope = await scopeOf(tx, row.conversationId);
+        const source = await scope?.assertUpload(req, tx, row.conversationId, "Attachment not found");
         const [ready] = await tx
           .update(attachments)
           .set({
@@ -429,12 +442,18 @@ export function registerAttachmentRoutes(app: App, deps: AttachmentRoutesDeps): 
           action: "attachment.uploaded",
           resourceType: "attachment",
           resourceId: ready.id,
+          ...(source
+            ? {
+                sessionId: source.sessionId,
+                deviceId: source.deviceId,
+                userId: auth.userId,
+                clientKind: auth.clientKind,
+              }
+            : {}),
           metadata: {
             attachmentId: ready.id,
             conversationId: ready.conversationId,
-            size: ready.sizeBytes,
-            contentType: sniffed.contentType,
-            sha256,
+            ...(source ? {} : { size: ready.sizeBytes, contentType: sniffed.contentType, sha256 }),
           },
         });
         return toAttachment(ready);
@@ -453,46 +472,53 @@ export function registerAttachmentRoutes(app: App, deps: AttachmentRoutesDeps): 
     },
   );
 
-  /**
-   * The attachment when the caller may see it: readable conversation (hidden = 404; its scope decides for a scoped
-   * kind), `ready`, and either linked to a live message, linked to a Work Zone prompt (every reader of the session,
-   * 06.1) or still the caller's own unlinked upload.
-   */
-  async function visible(req: FastifyRequest, tx: Tx, id: string): Promise<AttachmentRow> {
+  /** Scoped rows can only be served through their owning module, including at redemption. */
+  async function visible(req: FastifyRequest, tx: Tx, id: string, part: AttachmentPart) {
     const row = await loadRow(tx, id);
-    if (row?.status !== "ready") throw hidden();
-    await assertReadable(req, tx, row.conversationId);
-    // Sent with a prompt: the session's readers see it (the scope above decided).
-    if (row.workPromptId) return row;
-    if (!(await rowRuleAllows(tx, row, authOf(req).userId))) throw hidden();
-    return row;
+    if (row?.status !== "ready" || row.purgedAt || (part !== "original" && !toAttachment(row).isImage))
+      throw hidden();
+    const scope = await scopeOf(tx, row.conversationId);
+    if (scope) {
+      const source = await scope.assertRead(
+        req,
+        tx,
+        row.conversationId,
+        "Attachment not found",
+        row.id,
+        part,
+      );
+      return { row, source };
+    }
+    await ordinaryRead(req, tx, row.conversationId);
+    if (row.workPromptId || !(await rowRuleAllows(tx, row, authOf(req).userId))) throw hidden();
+    return { row, source: null };
   }
 
-  /** 302 to a short-lived presigned GET; the redirect itself is never cached (T-04-04-03). */
-  const redirect = (reply: FastifyReply, url: string) =>
-    reply.header("cache-control", NO_STORE).redirect(url, 302);
+  const query = z.object({ content: z.literal("1").optional() });
+  const contentPath = (id: string, part: AttachmentPart) => {
+    const suffix = part === "original" ? "download" : part === "thumb.webp" ? "preview" : "large";
+    return `/api/v1/attachments/${id}/${suffix}?content=1`;
+  };
+  type Visible = Awaited<ReturnType<typeof visible>>;
+  async function auditRead(req: FastifyRequest, tx: Tx, { row, source }: Visible) {
+    await core.audit.record(tx, {
+      action: "attachment.downloaded",
+      resourceType: "attachment",
+      resourceId: row.id,
+      ...(source ? { ...source, userId: authOf(req).userId, clientKind: authOf(req).clientKind } : {}),
+      metadata: { attachmentId: row.id, conversationId: row.conversationId },
+    });
+  }
+  // The member URL carries no authority. Never return a storage URL for a Work Zone file.
+  async function issue(req: FastifyRequest, id: string, part: AttachmentPart, store: ObjectStorage) {
+    return core.db.withTenant(tenant(req), async (tx) => {
+      const found = await visible(req, tx, id, part);
+      if (found.source) return contentPath(found.row.id, part);
+      if (part === "original") await auditRead(req, tx, found);
+      return presignPart(store, found.row, part);
+    });
+  }
 
-  app.get(
-    "/attachments/:id/download",
-    { config: { authz: "user" }, preHandler: requireUser, schema: { tags, params: IdParams } },
-    async (req, reply) => {
-      if (!storage) throw disabled();
-      const url = await core.db.withTenant(tenant(req), async (tx) => {
-        const row = await visible(req, tx, req.params.id);
-        await core.audit.record(tx, {
-          action: "attachment.downloaded",
-          resourceType: "attachment",
-          resourceId: row.id,
-          metadata: { attachmentId: row.id, conversationId: row.conversationId },
-        });
-        return presignPart(storage, row, "original");
-      });
-      return redirect(reply, url);
-    },
-  );
-
-  // 07.25 R12, D-47: the same decision and audit as the download redirect, as JSON, so a viewer can
-  // `fetch(url, { credentials: "omit" })` the bytes itself (a cross-origin fetch of the 302 is refused by bucket CORS).
   app.get(
     "/attachments/:id/link",
     {
@@ -502,43 +528,70 @@ export function registerAttachmentRoutes(app: App, deps: AttachmentRoutesDeps): 
     },
     async (req, reply) => {
       if (!storage) throw disabled();
-      const url = await core.db.withTenant(tenant(req), async (tx) => {
-        const row = await visible(req, tx, req.params.id);
-        await core.audit.record(tx, {
-          action: "attachment.downloaded",
-          resourceType: "attachment",
-          resourceId: row.id,
-          metadata: { attachmentId: row.id, conversationId: row.conversationId },
-        });
-        return presignPart(storage, row, "original");
-      });
+      const url = await issue(req, req.params.id, "original", storage);
       reply.header("cache-control", NO_STORE);
-      return { url, expiresAt: new Date(Date.now() + GET_TTL_SECONDS * 1000).toISOString() };
+      return {
+        url: new URL(url, core.env.OCW_PUBLIC_API_URL).href,
+        expiresAt: new Date(Date.now() + GET_TTL_SECONDS * 1000).toISOString(),
+      };
     },
   );
 
-  // Inline webp renditions of sniffed raster images. Not audited: a message list loads one per image, and the
-  // original (with its EXIF) is only reachable through the audited download (ADR-0015).
+  /** Open storage outside the transaction. Re-read the exact source and viewer before sending any bytes. */
+  async function redeem(
+    req: FastifyRequest,
+    reply: FastifyReply,
+    id: string,
+    part: AttachmentPart,
+    store: ObjectStorage,
+  ) {
+    const ctx = tenant(req);
+    const first = await core.db.withTenant(ctx, (tx) => visible(req, tx, id, part));
+    if (!first.source) throw hidden();
+    const { row } = first;
+    const stream = await storageCall("stream", () => store.stream(keyOf(row, part)));
+    try {
+      await core.db.withTenant(ctx, async (tx) => {
+        const current = await visible(req, tx, id, part);
+        if (
+          !current.source ||
+          current.source.sessionId !== first.source?.sessionId ||
+          current.row.workPromptId !== row.workPromptId ||
+          current.row.sha256 !== row.sha256
+        )
+          throw hidden();
+        if (part === "original") await auditRead(req, tx, current);
+      });
+      reply.header("content-disposition", dispositionFor(part, row.filename));
+      reply.header("x-content-type-options", "nosniff");
+      reply.header("content-security-policy", "sandbox; default-src 'none'");
+      reply.type(part === "original" ? (row.contentType ?? "application/octet-stream") : "image/webp");
+      return reply.send(stream);
+    } catch (error) {
+      stream.destroy();
+      throw error;
+    }
+  }
+
   for (const [path, part] of [
+    ["download", "original"],
     ["preview", "thumb.webp"],
     ["large", "large.webp"],
   ] as const) {
     app.get(
       `/attachments/:id/${path}`,
-      { config: { authz: "user" }, preHandler: requireUser, schema: { tags, params: IdParams } },
+      {
+        config: { authz: "user" },
+        preHandler: requireUser,
+        schema: { tags, params: IdParams, querystring: query },
+      },
       async (req, reply) => {
         if (!storage) throw disabled();
-        const url = await core.db.withTenant(tenant(req), async (tx) => {
-          const row = await visible(req, tx, req.params.id);
-          if (!toAttachment(row).isImage) throw hidden();
-          return presignPart(storage, row, part);
-        });
-        // The web app embeds these as <img> from its own origin. Helmet's `same-site` CORP blocks that wherever
-        // the web and the API are not same-site, e.g. a self-hosted install on an IP address with two ports
-        // (Chromium treats each IP:port as its own site). The 302 carries no body, the session cookie is
-        // SameSite=Lax (a cross-site page gets a 404 here), and the access check above runs on every request.
-        reply.header("cross-origin-resource-policy", "cross-origin");
-        return redirect(reply, url);
+        reply.header("cache-control", NO_STORE);
+        // Only the bounded WebP renditions can be embedded across the web and API origins.
+        if (part !== "original") reply.header("cross-origin-resource-policy", "cross-origin");
+        if (req.query.content === "1") return redeem(req, reply, req.params.id, part, storage);
+        return reply.redirect(await issue(req, req.params.id, part, storage), 302);
       },
     );
   }

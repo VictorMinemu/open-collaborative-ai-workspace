@@ -53,6 +53,7 @@ import {
   useRenameMemoryFile,
 } from "@/lib/memory-queries";
 import { folderNodeId, type MemoryNode, memoryAncestorIds, memoryHref, scopeNodeId } from "@/lib/memory-tree";
+import { useMembers } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import { useMemoryTreeState } from "./memory-tree";
 
@@ -366,6 +367,32 @@ export function MemoryActionDialogs() {
   return <PathDialog key={key} request={request} onOpenChange={onOpenChange} />;
 }
 
+function PersonPath({ onChoose }: { onChoose: (path: string) => void }) {
+  const members = useMembers();
+  if (!members.isSuccess || members.isFetching) return null;
+  const active = members.data.members.filter((member) => member.status === "active");
+  if (!active.length) return null;
+  return (
+    <label className="grid gap-2 text-sm">
+      Person file
+      <select
+        className="h-10 max-w-full rounded-md border bg-background px-2 max-lg:h-11"
+        value=""
+        onChange={(event) => {
+          if (event.target.value) onChoose(`people/${event.target.value}.md`);
+        }}
+      >
+        <option value="">Choose a person (optional)</option>
+        {active.map((member) => (
+          <option key={member.userId} value={member.userId}>
+            {member.displayName}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 const LIVE_DELAY = 400;
 
 /** The requests the path dialog runs (New file, New folder, Rename and Move). */
@@ -527,6 +554,15 @@ function PathDialog({
               <DialogDescription>{request.scope.label}</DialogDescription>
             )}
           </DialogHeader>
+          {request.kind === "new-file" && (
+            <PersonPath
+              onChoose={(path) => {
+                setValue(path);
+                setServerError(null);
+                inputRef.current?.focus();
+              }}
+            />
+          )}
           <FormField id={id} label={label} hint={hint} error={error}>
             <Input
               ref={inputRef}

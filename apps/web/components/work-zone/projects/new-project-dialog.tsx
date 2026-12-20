@@ -614,6 +614,7 @@ export function NewProjectDialog({
 /** The Team select (the `ChannelUnitSelect` markup): `KindIcon` + name + trail, teams and departments only. */
 export function ParentSelect({
   id,
+  testId = "new-project-parent",
   parents,
   value,
   loading,
@@ -622,6 +623,7 @@ export function ParentSelect({
   onChange,
 }: {
   id: string;
+  testId?: string;
   parents: readonly WorkProjectParent[];
   value: string | null;
   loading: boolean;
@@ -635,7 +637,7 @@ export function ParentSelect({
     <Select items={items} value={value} onValueChange={(v) => (v ? onChange(String(v)) : undefined)}>
       <SelectTrigger
         id={id}
-        data-testid="new-project-parent"
+        data-testid={testId}
         aria-label={NEW_PROJECT_COPY.team}
         aria-invalid={invalid || undefined}
         aria-describedby={describedBy(id, invalid ? "error" : undefined)}

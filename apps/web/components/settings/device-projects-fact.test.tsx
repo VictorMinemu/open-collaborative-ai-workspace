@@ -7,7 +7,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { toast } from "sonner";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "@/lib/api";
-import { setDeviceProjectCreateMutation, wzKeys } from "@/lib/workzone-queries";
+import { queryKeys } from "@/lib/queries";
+import { deviceListKey, setDeviceProjectCreateMutation } from "@/lib/workzone-queries";
 import { DEVICE_PROJECTS_COPY, DeviceProjectsFact } from "./device-projects-fact";
 import { DeviceFacts } from "./devices-settings";
 
@@ -241,11 +242,17 @@ describe("saving the switch (Task 1)", () => {
     const list: DeviceList = {
       devices: [device(), device({ id: OTHER, name: "Laptop", projectCreate: { ...ON, enabled: false } })],
     };
-    qc.setQueryData(wzKeys.devices, list);
+    qc.setQueryData(queryKeys.me, {
+      organization: { id: "org" },
+      user: { id: "viewer" },
+      sessionId: "login",
+    });
+    qc.setQueryData(deviceListKey("org", "viewer", "login"), list);
     return qc;
   }
   const cached = (qc: QueryClient, id: string) =>
-    qc.getQueryData<DeviceList>(wzKeys.devices)?.devices.find((d) => d.id === id)?.projectCreate;
+    qc.getQueryData<DeviceList>(deviceListKey("org", "viewer", "login"))?.devices.find((d) => d.id === id)
+      ?.projectCreate;
 
   it("sends only { projectCreateEnabled }, shows the change at once and toasts it", async () => {
     let resolve: (v: { ok: true }) => void = () => {};
@@ -267,6 +274,34 @@ describe("saving the switch (Task 1)", () => {
     resolve({ ok: true });
     await done;
     expect(toast.success).toHaveBeenCalledWith("Project creation is off on Build server");
+  });
+
+  it("sends no change after sign-out or a change of session while cancelling a stale read", async () => {
+    for (const replace of [false, true]) {
+      const qc = client();
+      if (!replace) qc.removeQueries({ queryKey: queryKeys.me });
+      if (replace) {
+        const cancel = qc.cancelQueries.bind(qc);
+        vi.spyOn(qc, "cancelQueries").mockImplementation(async (...args) => {
+          await cancel(...args);
+          qc.setQueryData(queryKeys.me, {
+            organization: { id: "org" },
+            user: { id: "viewer" },
+            sessionId: "next",
+          });
+        });
+      }
+      vi.mocked(api.patch).mockResolvedValue({ ok: true });
+      const change = new MutationObserver(qc, setDeviceProjectCreateMutation(qc)).mutate({
+        id: DEVICE,
+        name: "Build server",
+        enabled: false,
+      });
+      await expect(change).rejects.toThrow("Device list unavailable");
+      expect(api.patch).not.toHaveBeenCalled();
+      expect(cached(qc, DEVICE)?.enabled).toBe(true);
+      qc.clear();
+    }
   });
 
   it("turning it on toasts the on sentence", async () => {

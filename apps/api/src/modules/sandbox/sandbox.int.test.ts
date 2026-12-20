@@ -171,7 +171,28 @@ describe("cross-tenant guards derived from the authz registry (P-17, 07.4 #169)"
     );
     const ev = await s.turnOf(s.sam, s.samDm);
     const execBefore = calls("exec");
+    const turns = `/api/v1/agents/${s.scoutId}/sandbox/turns`;
+    const turn = `${turns}/${ev.eventId}`;
+    const snapshotCalls = () =>
+      ["snapTurns", "snapChanges", "snapRead", "snapRestore"].map((op) => calls(op));
+    const beforeSnapshots = snapshotCalls();
     const cases: Record<string, () => Promise<void>> = {
+      "GET /api/v1/agents/:id/sandbox/turns": async () => {
+        expect((await s.eve.request("GET", turns)).status).toBe(404);
+      },
+      "GET /api/v1/agents/:id/sandbox/turns/:eventId": async () => {
+        expect((await s.eve.request("GET", turn)).status).toBe(404);
+      },
+      "GET /api/v1/agents/:id/sandbox/turns/:eventId/file": async () => {
+        expect((await s.eve.request("GET", `${turn}/file?path=notes.txt`)).status).toBe(404);
+      },
+      "POST /api/v1/agents/:id/sandbox/turns/:eventId/restore": async () => {
+        const denied = await s.eve.request("POST", `${turn}/restore`, {
+          paths: ["notes.txt"],
+          ifSha: { "notes.txt": sha256Hex("before") },
+        });
+        expect(denied.status).toBe(404);
+      },
       "POST /api/v1/sandbox/kill": async () => {
         await ok(kill(s.eve));
         expect((await policyOf(s.orgA))?.killed_at).toBeNull();
@@ -287,6 +308,7 @@ describe("cross-tenant guards derived from the authz registry (P-17, 07.4 #169)"
       );
       await run();
     }
+    expect(snapshotCalls()).toEqual(beforeSnapshots);
     expect(calls("exec")).toBe(execBefore);
     const rows = (
       await s.su.query("select count(*)::int as n from app.agent_tool_calls where event_id = $1", [

@@ -1,4 +1,5 @@
 import {
+  CODEX_SANDBOX_UNAVAILABLE_MESSAGE,
   type ControlDenialReason,
   type ControlOption,
   DEFERRED_EFFORTS,
@@ -13,6 +14,7 @@ import {
   RuntimeCatalog,
   type RuntimeControls,
   type RuntimeId,
+  type RuntimeInfo,
   type RuntimeModel,
   type SessionControls,
   type SessionSettings,
@@ -36,6 +38,10 @@ import type { AgentControlsLayer } from "./context";
 export interface ControlsContext {
   /** The catalog of the session's runtime on its device; null = the device reported none. */
   catalog: RuntimeCatalog | null;
+  /** An omitted report preserves legacy behavior. An explicit empty set permits no turn. */
+  supportedModes?: readonly PermissionMode[];
+  /** New links report a bounded local refusal independently of login and catalog freshness. */
+  runtimeUnavailable?: RuntimeInfo["unavailable"];
   /** The device's other runtimes (shown disabled, D-08). */
   otherCatalogs: RuntimeCatalog[];
   policy: Omit<WorkZonePolicy, "updatedAt">;
@@ -105,7 +111,11 @@ function modelControl(m: RuntimeModel, runtime: RuntimeId, ctx: ControlsContext)
   // reasons are reported first; absent agent = no change.
   const agent = ctx.agent;
   const inProfile = (option: ControlOption, allows: (a: AgentControlsLayer) => boolean): ControlOption =>
-    option.available && agent && !allows(agent) ? no("bot_profile") : option;
+    option.available && ctx.runtimeUnavailable
+      ? no("runtime", CODEX_SANDBOX_UNAVAILABLE_MESSAGE)
+      : option.available && agent && !allows(agent)
+        ? no("bot_profile")
+        : option;
   return {
     ...inProfile(base, (a) => a.models.includes(m.id)),
     id: m.id,
@@ -166,7 +176,9 @@ function modeControl(
   else if (full && !ctx.deviceOptIn) option = no("device_opt_in");
   else if (!modeWithin(mode, ctx.modeCap)) option = no("device_grant");
   else if (full && !ctx.fullAccessGrain) option = no("denied_for_you");
-  else if (!runtimeModes.includes(mode)) option = no("runtime");
+  else if (ctx.runtimeUnavailable) option = no("runtime", CODEX_SANDBOX_UNAVAILABLE_MESSAGE);
+  else if (!runtimeModes.includes(mode) || (ctx.supportedModes && !ctx.supportedModes.includes(mode)))
+    option = no("runtime");
   else if (mode === "auto" && model && !model.supportsAutoMode)
     option = no("runtime", `${model.displayName} does not support Auto`);
   else if (!exposedFor(ctx, runtime)(`mode.${mode}`)) option = no("not_confirmed");
@@ -281,6 +293,9 @@ export function decideSettings(
       if (!option.available) return { ok: false, field: key, reason: option.reason ?? "runtime" };
     }
   }
+
+  // Clearing a setting or resending an unchanged one still requires a usable execution host.
+  if (ctx.runtimeUnavailable) return { ok: false, field: "permissionMode", reason: "runtime" };
 
   const adjusted: string[] = [];
   if (changed.includes("model") && model) {

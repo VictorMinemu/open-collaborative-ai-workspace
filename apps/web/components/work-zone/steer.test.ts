@@ -8,6 +8,7 @@ import {
   composerSteer,
   firstSteerable,
   isSteering,
+  isSteerKey,
   STEER_TOOLTIP,
   silentSteerFailure,
   steerAvailability,
@@ -38,6 +39,10 @@ const prompt = (over: Partial<WorkPrompt> = {}): WorkPrompt =>
   }) as WorkPrompt;
 
 const file = { id: "a1" } as WorkPrompt["attachments"][number];
+
+it("does not announce an exact queue position while refreshing", () => {
+  expect(composerQueueHint(false, undefined)).toBe("Will show in the chat");
+});
 
 describe("steerAvailability", () => {
   it("offers Steer on a person's queued prompt while a turn runs on a device that steers", () => {
@@ -234,5 +239,55 @@ describe("silentSteerFailure", () => {
   it("any other error is said", () => {
     expect(silentSteerFailure(new Error("boom"))).toBe(false);
     expect(silentSteerFailure(new ApiRequestError(0, "network", "offline"))).toBe(false);
+  });
+});
+
+describe("the current queue owns the shortcut target", () => {
+  const active = session({ queueRevision: 9 });
+  const allow = { steer: true, edit: false, cancel: false, priority: false, reorder: false, runNext: false };
+  const rows = [
+    prompt({ id: "no", runNext: true, version: 4 }),
+    prompt({ id: "late", version: 1, position: 1 }),
+    prompt({ id: "high", priority: "high", version: 2, position: 5 }),
+  ];
+  const input = { session: active, prompts: rows, canPrompt: true };
+  it("skips a denied pin and retargets after a new authoritative decision", () => {
+    const promptActions = { no: { ...allow, steer: false }, late: allow, high: allow };
+    expect(firstSteerable({ ...input, promptActions })?.id).toBe("high");
+    expect(firstSteerable({ ...input, promptActions: { late: allow } })?.id).toBe("late");
+    expect(firstSteerable({ ...input, promptActions: {} })).toBeNull();
+    expect(firstSteerable({ ...input, promptActions: undefined })).toBeNull();
+    expect(firstSteerable({ ...input, session: session(), promptActions })).toBeNull();
+  });
+  it("does not steer a file, a pending join, or an unversioned row", () => {
+    const eligible = (over: Partial<WorkPrompt>) =>
+      firstSteerable({
+        ...input,
+        prompts: [prompt({ id: "p", version: 1, ...over })],
+        promptActions: { p: allow },
+      });
+    expect(eligible({ attachments: [file] })).toBeNull();
+    expect(eligible({ version: undefined })).toBeNull();
+    expect(eligible({ steeredInto: P1 })).toBeNull();
+  });
+  it("ignores held keys, handled events, dialog focus and input method composition", () => {
+    const key = (over: Partial<KeyboardEvent> = {}) =>
+      ({
+        key: "Enter",
+        shiftKey: true,
+        ctrlKey: true,
+        ...over,
+      }) as KeyboardEvent;
+    expect(isSteerKey(key())).toBe(true);
+    for (const guard of [
+      { repeat: true },
+      { keyCode: 229 },
+      { isComposing: true },
+      { altKey: true },
+      { defaultPrevented: true },
+      { target: { closest: () => ({}) } as unknown as EventTarget },
+    ]) {
+      expect(isSteerKey(key(guard))).toBe(false);
+    }
   });
 });

@@ -1,9 +1,24 @@
 // The confined tools' names and refusal codes come from the contracts' source (07.8-08: shared markers, never copied
 // strings). A relative import keeps this file free of package dependencies, so Playwright specs can load it too.
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  type AgentChannelLocalFolderResult,
+  localFolderCall,
+} from "../../apps/openclaw-channel/src/agent-channel-protocol.js";
+import { createAgentChannelClient } from "../../apps/openclaw-channel/src/api-client.js";
+import type { AgentTurnUsage } from "../../packages/contracts/src/agent-chains";
 import {
   AgentChannelCompactionResult,
   AgentChannelEventTypes,
+  AgentChannelMemoryListResponse,
+  AgentChannelMemoryProposeResponse,
+  AgentChannelMemoryReadResponse,
+  AgentChannelMemoryWriteResponse,
+  AgentExternalEvent,
+  AgentTurnSteerEvent,
+  ExternalClaimResult,
+  ExternalResult,
+  type MentionModel,
 } from "../../packages/contracts/src/agent-channel";
 import {
   AgentChannelChatOpen,
@@ -20,6 +35,7 @@ import {
   AgentChannelReminderListResponse,
   REMINDER_TOOL_SENTENCES,
 } from "../../packages/contracts/src/automations";
+import { BACKGROUND_TOOLS } from "../../packages/contracts/src/background-tasks";
 import {
   BROWSER_TOOL_NAMES,
   BUILTIN_TOOLS,
@@ -36,6 +52,15 @@ import {
   type TurnSkillSummary,
   WORK_SESSION_TOOL_NAMES,
 } from "../../packages/contracts/src/bot-capabilities";
+import type { AboutContext, BotEffort, SteerOutcome } from "../../packages/contracts/src/bot-chat";
+import {
+  AgentChannelResearchFinish,
+  AgentChannelResearchNote,
+  AgentChannelResearchPlan,
+  AgentChannelResearchResponse,
+  AgentChannelResearchStart,
+  type TurnResearch,
+} from "../../packages/contracts/src/bot-tasks";
 import { BrowserRefusal } from "../../packages/contracts/src/browser";
 import {
   AgentChannelConnectorFind,
@@ -44,6 +69,7 @@ import {
   ConnectorFindModelItem,
   type ConnectorFindModelResult,
 } from "../../packages/contracts/src/connectors";
+import { AgentChannelDelegate, DelegateResult } from "../../packages/contracts/src/delegation";
 import {
   AgentChannelFileSend,
   AgentChannelFileSendResponse,
@@ -66,12 +92,28 @@ import {
 } from "../../packages/contracts/src/questions";
 import { SandboxRefusal } from "../../packages/contracts/src/sandbox";
 import {
+  AgentChannelMemorySearch,
+  AgentChannelMemorySearchResponse,
+  AgentChannelRecall,
+  AgentChannelRecallResponse,
+  AgentChannelSearch,
+  AgentChannelSearchResponse,
+} from "../../packages/contracts/src/search";
+import {
   AgentChannelSkillDraft,
   AgentChannelSkillDraftResponse,
   AgentChannelSkillRead,
   AgentChannelSkillReadResponse,
   SKILL_SENTENCES,
 } from "../../packages/contracts/src/skills";
+import {
+  AgentChannelWebRead,
+  AgentChannelWebReadResponse,
+  AgentChannelWebSearch,
+  AgentChannelWebSearchResponse,
+  webSearchStatusSentence,
+} from "../../packages/contracts/src/web-research";
+import { type BackgroundCell, backgroundCall } from "./background-cell";
 
 /**
  * Fake OpenClaw cell plugin — a test double that speaks the Agent Channel API v1 exactly like
@@ -163,6 +205,35 @@ import {
  * only when the turn carries it.
  */
 
+type ExternalStep = "claim" | "generate";
+type ExternalBarrier = (step: ExternalStep) => Promise<boolean>;
+type ExternalPost = (route: string, body: unknown) => Promise<{ status: number; body: unknown }>;
+export async function externalTurn(
+  value: unknown,
+  connectionId: string,
+  send: ExternalPost,
+  allow: ExternalBarrier = async () => true,
+) {
+  const parsed = AgentExternalEvent.safeParse(value);
+  if (!parsed.success || Date.parse(parsed.data.expiresAt) <= Date.now()) return "refused" as const;
+  const { eventId, agentId, generationId } = parsed.data;
+  try {
+    if (!(await allow("claim"))) return "stopped" as const;
+    const res = await send("/external/claim", { version: 1, connectionId, eventId, agentId, generationId });
+    if (res.status !== 200) return "refused" as const;
+    const claim = ExternalClaimResult.parse(res.body);
+    if (claim.state !== "claimed") return claim.state;
+    if (!(await allow("generate")) || Date.parse(claim.expiresAt) <= Date.now()) return "stopped" as const;
+    const result = await send("/external/generate", {
+      version: 1,
+      connectionId,
+      operationId: claim.operationId,
+    });
+    return result.status === 200 ? ExternalResult.parse(result.body).state : ("refused" as const);
+  } catch {
+    return "unknown" as const;
+  }
+}
 export interface FakeCellEvent {
   seq: number;
   type: string;
@@ -206,6 +277,9 @@ export interface FakeCellSnapshot {
 }
 
 export interface MentionPayload {
+  model?: MentionModel;
+  effort?: BotEffort;
+  aboutContext?: AboutContext[];
   eventId: string;
   seq: number;
   agent: { id: string; handle: string; displayName: string };
@@ -220,7 +294,10 @@ export interface MentionPayload {
   roster: Array<{ kind: string; id: string; displayName: string }>;
   /** What this bot may do for this human on this turn (03.1-03); absent = no tools (fail closed). */
   turn?: {
+    privateBotChat?: boolean;
+    delegationVersion?: number;
     tools: string[];
+    localFolder?: { rights: string[] };
     memory?: Array<{ id: string; text: string; createdAt: string }>;
     /**
      * 07.2 memory files injected in the turn (at most three since 07.26, D-53); 07.26 (D-08) marks the owner's confirmed
@@ -280,6 +357,7 @@ export interface MentionPayload {
       nextStep: string | null;
       turnsUsed: number;
       maxTurns: number;
+      research?: TurnResearch;
     };
   };
   /** 07.7 D-01: the turn answers a question another bot asked (the asking bot, its chain and this hop's depth). */
@@ -360,6 +438,124 @@ export interface AutomationItemPayload extends MentionPayload {
 
 /** One simulated tool call (a `[[call …]]` directive, or what a spec's hook decides). */
 export type SimulatedCall = { tool: string; args: Record<string, unknown> };
+
+export type ResearchStep = "plan" | "sources" | "finish";
+type ResearchEvidence = { source: string; quote: string; archive?: string };
+
+/** Only URLs on the isolated fake. A reporter may cite a server source id, never a manufactured web origin. */
+export function fakeWebUrl(name: string): string {
+  const origin = new URL(process.env.OCW_E2E_FAKE_URL ?? "http://127.0.0.1:4291");
+  if (
+    origin.protocol !== "http:" ||
+    origin.hostname !== "127.0.0.1" ||
+    origin.username ||
+    origin.password ||
+    !/^[a-z\d][a-z\d.-]*\/?$/iu.test(name) ||
+    name.includes("..")
+  )
+    throw new Error("Expected the isolated fake and a web fixture name");
+  return new URL(`/web/pages/${name}`, origin).href;
+}
+
+// Only submit text that arrived with this read. The API verifies every note against the cached page.
+const FIXTURE_QUOTES = [
+  "La Ley de Costas regula la determinación, protección, utilización y policía del dominio público marítimo-terrestre.",
+  "The amendment passed with 161 votes in favour.",
+  "Clara Campoamor defendió el sufragio femenino en las Cortes de 1931.",
+];
+function researchReport({ source, quote, archive }: ResearchEvidence): string {
+  return [
+    "## Summary",
+    `The published text gives the scope of the measure. [${source}]`,
+    "## Findings",
+    `- Verified: "${quote}" [${source}]`,
+    `- Supported: An archived record was also consulted. [${archive ?? source}]`,
+    `- Inferred: The scope needs to be read in its historical context. [${source}]`,
+    `- Unresolved: "The same rule applied everywhere without exception." [${source}]`,
+    "## Contradictions",
+    "The available records do not establish that all local rules were the same.",
+    "## Unresolved",
+    "When did each local authority apply the measure?",
+    "Further reading https://unverified.invalid/typed-link",
+  ].join("\n\n");
+}
+
+const SEARCH_CALLS = {
+  [BUILTIN_TOOLS.ocwWebSearch]: ["/web/search", AgentChannelWebSearch, AgentChannelWebSearchResponse],
+  [BUILTIN_TOOLS.ocwWebRead]: ["/web/read", AgentChannelWebRead, AgentChannelWebReadResponse],
+  [BUILTIN_TOOLS.search]: ["/search", AgentChannelSearch, AgentChannelSearchResponse],
+  [BUILTIN_TOOLS.recall]: ["/search/recall", AgentChannelRecall, AgentChannelRecallResponse],
+  [BUILTIN_TOOLS.memorySearch]: [
+    "/search/memory",
+    AgentChannelMemorySearch,
+    AgentChannelMemorySearchResponse,
+  ],
+  [BUILTIN_TOOLS.researchStart]: ["/research/start", AgentChannelResearchStart, AgentChannelResearchResponse],
+  [BUILTIN_TOOLS.researchPlan]: ["/research/plan", AgentChannelResearchPlan, AgentChannelResearchResponse],
+  [BUILTIN_TOOLS.researchNote]: ["/research/note", AgentChannelResearchNote, AgentChannelResearchResponse],
+  [BUILTIN_TOOLS.researchFinish]: [
+    "/research/finish",
+    AgentChannelResearchFinish,
+    AgentChannelResearchResponse,
+  ],
+} as const;
+type SearchTool = keyof typeof SEARCH_CALLS;
+type SearchAnswer = ReturnType<(typeof SEARCH_CALLS)[SearchTool][2]["parse"]>;
+const isSearchTool = (name: string): name is SearchTool => Object.hasOwn(SEARCH_CALLS, name);
+const webQuery = (text: string) =>
+  /^search the web for (.+)$/imu.exec(text.trim().replace(/^@\S+\s+/u, ""))?.[1]?.trim();
+
+function searchPersona(m: MentionPayload): SimulatedCall[] {
+  if (m.message.author.kind !== "user") return [];
+  const text = m.message.text.trim().replace(/^@\S+\s+/u, "");
+  const research = /^research(?: (deeply|quickly))?:\s*(.+)$/iu.exec(text);
+  if (research) {
+    const speed = research[1]?.toLowerCase();
+    return [
+      {
+        tool: BUILTIN_TOOLS.researchStart,
+        args: {
+          question: research[2],
+          depth: speed === "deeply" ? "deep" : speed === "quickly" ? "quick" : "standard",
+        },
+      },
+    ];
+  }
+  for (const [prefix, tool] of [
+    ["search the workspace for ", BUILTIN_TOOLS.search],
+    ["recall ", BUILTIN_TOOLS.recall],
+    ["search memory for ", BUILTIN_TOOLS.memorySearch],
+  ] as const) {
+    if (text.toLowerCase().startsWith(prefix)) return [{ tool, args: { query: text.slice(prefix.length) } }];
+  }
+  const search = /^search the web for (.+?)(?:\r?\nread (S[1-9]\d{0,3}))?$/iu.exec(text);
+  const read = search?.[2] ?? /^read (S[1-9]\d{0,3}|https?:\/\/\S+)$/iu.exec(text)?.[1];
+  if (!search && !read) return [];
+  // Source ids last for one mention. Reissue this human's last search in a new turn before using an id again.
+  const sourceId = read && /^s\d+$/iu.test(read) ? read.toUpperCase() : undefined;
+  const previous =
+    sourceId && !search
+      ? m.threadHistory.findLast(
+          (line) =>
+            line.author.kind === "user" && line.author.id === m.message.author.id && webQuery(line.text),
+        )
+      : undefined;
+  const query = search?.[1] ?? (previous && webQuery(previous.text));
+  if (sourceId && (!query || !m.turn?.tools.includes(BUILTIN_TOOLS.ocwWebSearch))) return [];
+  const calls: SimulatedCall[] = [];
+  if (query) {
+    // The persona tags this short biographical lookup explicitly. The API chooses and calls the providers.
+    // The engine probes are news queries. They never rest an unrelated direct source for a later journey.
+    const kind = /^Clara Campoamor$/iu.test(query)
+      ? { kind: "quick_fact" }
+      : /\bzq(?:blocked|engines)\b/iu.test(query)
+        ? { kind: "news" }
+        : {};
+    calls.push({ tool: BUILTIN_TOOLS.ocwWebSearch, args: { queries: [query], ...kind } });
+  }
+  if (read) calls.push({ tool: BUILTIN_TOOLS.ocwWebRead, args: { targets: [sourceId ?? read] } });
+  return calls;
+}
 
 /** `agent.task.v1` (07.17.1.1.2 D-02): the platform delivers the next turn of the bot's own task. */
 export const TASK_EVENT = "agent.task.v1";
@@ -465,6 +661,13 @@ export interface FakeAuthProfileReport extends FakeAuthAccount {
 }
 
 export interface FakeCellOptions {
+  /** Only opt-in fixtures advertise steering. A held result can be reported after the UI has observed it. */
+  steerCaps?: boolean;
+  steerOutcome?: SteerOutcome | "hold";
+  turnUsage?: AgentTurnUsage;
+  /** Test scripts opt into the private protocol. An old cell advertises nothing. */
+  background?: BackgroundCell;
+  external?: { before?: ExternalBarrier };
   apiUrl: string;
   token: string;
   /** Ack every non-disabled bot as `ready` on start and on each `cell.config.changed`. */
@@ -500,6 +703,9 @@ export interface FakeCellOptions {
    * organization server `GET /cell` renders), without simulating probes. Unset = the server's own URL.
    */
   mcpHostMap?: Record<string, string>;
+  /** One API-proxied connector in the dedicated review fixture. A returned
+   * logical grant has the same owner and arguments as the original call. */
+  reviewedConnector?: string;
   /**
    * The calls the simulated persona decides to make for a mention, in addition to the message's own `[[call …]]`
    * directives (07.4-14: a member asks in plain words, the persona calls `ocw_connector_call`).
@@ -512,11 +718,9 @@ export interface FakeCellOptions {
    */
   replyOnDenied?: boolean;
   /**
-   * Like the real bridge's `finally` (07.7-05/06): after answering a turn that can belong to a consult chain (offered
-   * `ocw_consult_agent`, carrying `origin`, or an `agent.consult_reply.v1`), POST `/turns/:eventId/done` with `replied`
-   * (or `failed` when the reply could not be posted). 07.17.1.1.2 (PD-17, the bridge's `reportsDone`): so does every
-   * turn offered a task tool and every `agent.task.v1`, `replied` also when it posted nothing but continued or finished
-   * its task. Other turns report nothing. Off by default.
+   * Report /turns/:eventId/done in finally after each automatic answer, just like the bridge. Otherwise a
+   * subsequent private message can stay queued forever. Defaults to autoReply. Use false for partial protocol
+   * traces or when the test itself controls turn completion. Held agents remain open regardless of this flag.
    */
   autoDone?: boolean;
   /** Never answer (nor report done) for these bot ids: their turns stay open (a Stop or timeout scenario). */
@@ -573,6 +777,12 @@ export interface FakeCellOptions {
     event: TaskEventPayload,
     ctx: TaskTurnContext,
   ) => SimulatedCall[] | Promise<SimulatedCall[]>;
+  /** Hold a real research turn while a spec examines the live card or exercises Stop. */
+  /** Observe the actual Agent Channel result before the rest of this turn can run. */
+  afterMemoryResult?: (result: { eventId: string; route: string; status: number }) => void | Promise<void>;
+  /** A revocation check must have just one source. Keep the full tool receipt out of the synthetic DM. */
+  echoMemorySearch?: boolean;
+  beforeResearchStep?: (step: ResearchStep, event: TaskEventPayload) => void | Promise<void>;
   /**
    * 07.26-17 (D-03, the interview persona): the calls the persona makes on a mention-like turn that carries
    * `turn.onboarding` (the interview start and each later interview turn), after the message's directives and
@@ -1332,9 +1542,71 @@ export class FakeCellPlugin {
   private readonly flows = new Map<string, AbortController>();
   private readonly reporterId = `fake-${Math.random().toString(36).slice(2, 12)}`;
   private ws: WebSocket | null = null;
+  private readonly externalStops = new Set<string>();
+  readonly externalResults: Record<string, number> = {};
   private waiters: Array<() => void> = [];
 
-  constructor(private readonly opts: FakeCellOptions) {}
+  readonly delegationRequests: Array<{
+    eventId: string;
+    agentId: string;
+    status: string;
+    approvalId?: string;
+  }> = [];
+  private readonly delegationReplies = new Map<string, { digest: string; result: Promise<string> }>();
+
+  /** Same caller as the loaded plugin. Keep only stable IDs, a one-way duplicate
+   * comparison and the result. The test trace never records the proposed fields. */
+  private delegatedCall(m: MentionPayload, params: Record<string, unknown>) {
+    const answer = AgentChannelDelegate.safeParse({
+      agentId: m.agent.id,
+      eventId: m.eventId,
+      proposal: params,
+    });
+    if (!answer.success || !m.turn || m.turn.delegationVersion !== 1 || !m.turn.privateBotChat)
+      return "refused";
+    const digest = createHash("sha256").update(JSON.stringify(answer.data)).digest("hex");
+    const prior = this.delegationReplies.get(m.eventId);
+    if (prior) return prior.digest === digest ? prior.result : "refused";
+    const result = this.runDelegation(m, m.turn, params);
+    this.delegationReplies.set(m.eventId, { digest, result });
+    return result;
+  }
+  private async runDelegation(
+    m: MentionPayload,
+    offer: NonNullable<MentionPayload["turn"]>,
+    params: Record<string, unknown>,
+  ) {
+    const [{ createAgentChannelClient }, { requestDelegation }] = await Promise.all([
+      import("../../apps/openclaw-channel/src/api-client"),
+      import("../../apps/openclaw-channel/src/delegation-caller"),
+    ]);
+    const client = createAgentChannelClient({ apiUrl: this.opts.apiUrl, token: () => this.opts.token });
+    const status = DelegateResult.parse(
+      await requestDelegation(
+        client,
+        {
+          agentId: m.agent.id,
+          eventId: m.eventId,
+          tainted: !!offer.tainted,
+          sessionOutputRead: false,
+          turn: { ...offer, toolFlags: offer.toolFlags ?? {} },
+        },
+        params,
+      ),
+    );
+    this.delegationRequests.push({
+      agentId: m.agent.id,
+      eventId: m.eventId,
+      status: status.status,
+      ...(status.status === "proposed" ? { approvalId: status.approvalId } : {}),
+    });
+    return status.status;
+  }
+  private readonly opts: FakeCellOptions;
+
+  constructor(opts: FakeCellOptions) {
+    this.opts = { ...opts, autoDone: opts.autoDone ?? opts.autoReply ?? false };
+  }
 
   private get base() {
     return `${this.opts.apiUrl.replace(/\/+$/, "")}/agent-channel/v1`;
@@ -1344,10 +1616,12 @@ export class FakeCellPlugin {
     method: string,
     path: string,
     body?: unknown,
+    privateHeaders?: { "x-ocw-private-connection": string; "x-ocw-private-lane": string },
   ): Promise<{ status: number; body: T }> {
     const res = await fetch(`${this.base}${path}`, {
       method,
       headers: {
+        ...privateHeaders,
         authorization: `Bearer ${this.opts.token}`,
         ...(body !== undefined ? { "content-type": "application/json" } : {}),
       },
@@ -1464,12 +1738,26 @@ export class FakeCellPlugin {
     // Node's WebSocket (undici) accepts non-standard headers; browsers never can (the API refuses Origin).
     const ws = new WebSocket(url, { headers: { authorization: `Bearer ${this.opts.token}` } } as never);
     this.ws = ws;
+    const connectionId = randomUUID();
     return new Promise((resolve, reject) => {
       ws.onerror = () => reject(new Error("cell WebSocket failed"));
+      ws.addEventListener("close", () => {
+        if (ws === this.ws) this.opts.background?.disconnect();
+      });
       ws.onopen = () => {
         const topic = this.snapshot?.topic;
         if (!topic) return reject(new Error("call fetchCell() first"));
-        ws.send(JSON.stringify({ op: "sub", topic, ...(afterSeq !== undefined ? { afterSeq } : {}) }));
+        const privateTurns = this.opts.background?.negotiate();
+        ws.send(
+          JSON.stringify({
+            op: "sub",
+            topic,
+            ...(this.opts.external ? { external: { version: 1, connectionId } } : {}),
+            ...(this.opts.steerCaps ? { caps: { steer: 1 } } : {}),
+            ...(afterSeq !== undefined ? { afterSeq } : {}),
+            ...(privateTurns ? { privateTurns } : {}),
+          }),
+        );
       };
       ws.onmessage = (msg) => {
         const frame = JSON.parse(String(msg.data)) as {
@@ -1484,6 +1772,53 @@ export class FakeCellPlugin {
           resolve();
         } else if (frame.op === "ev" && frame.seq && frame.type && frame.data) {
           this.lastSeq = frame.seq;
+          const reserved = (t: unknown) =>
+            typeof t === "string" && (t.startsWith("agent.helper.") || t.startsWith("agent.background."));
+          if (reserved(frame.type) || reserved(frame.data.type)) {
+            if (
+              frame.type === frame.data.type &&
+              frame.data.seq === frame.seq &&
+              this.snapshot &&
+              this.ws === ws
+            ) {
+              void this.opts.background
+                ?.handleBackground(frame.data, this.snapshot.topic, (path, body, headers) =>
+                  this.request("POST", path, body, headers),
+                )
+                .finally(() => this.notify());
+            }
+            return;
+          }
+          if (frame.type === TURN_STOP_EVENT && typeof frame.data.eventId === "string")
+            this.externalStops.add(frame.data.eventId);
+          if (frame.type === AgentChannelEventTypes.external) {
+            const { seq, type, ...payload } = frame.data;
+            const cfg = this.opts.external;
+            if (
+              !cfg ||
+              !this.snapshot ||
+              (seq !== undefined && seq !== frame.seq) ||
+              (type !== undefined && type !== frame.type) ||
+              payload.cellId !== this.snapshot.cellId ||
+              payload.organizationId !== this.snapshot.organizationId ||
+              typeof payload.eventId !== "string" ||
+              !this.snapshot.agents.some((a) => a.id === payload.agentId)
+            )
+              return;
+            const id = payload.eventId;
+            const valid = () =>
+              this.ws === ws && ws.readyState === WebSocket.OPEN && !this.externalStops.has(id);
+            void externalTurn(
+              payload,
+              connectionId,
+              (path, body) => this.request("POST", path, body),
+              async (step) => valid() && ((await cfg.before?.(step)) ?? true) && valid(),
+            ).then((result) => {
+              this.externalResults[result] = (this.externalResults[result] ?? 0) + 1;
+              this.notify();
+            });
+            return;
+          }
           this.events.push({ seq: frame.seq, type: frame.type, data: frame.data });
           void this.onEvent(frame.type, frame.data).finally(() => this.notify());
         }
@@ -1507,8 +1842,13 @@ export class FakeCellPlugin {
   async turnDone(m: MentionPayload, outcome: TurnOutcome): Promise<void> {
     let status = 0;
     try {
-      status = (await this.request("POST", `/turns/${m.eventId}/done`, { agentId: m.agent.id, outcome }))
-        .status;
+      status = (
+        await this.request("POST", `/turns/${m.eventId}/done`, {
+          agentId: m.agent.id,
+          outcome,
+          ...(this.opts.turnUsage ? { usage: this.opts.turnUsage } : {}),
+        })
+      ).status;
     } catch {
       /* unreachable: recorded as status 0 */
     }
@@ -1534,6 +1874,7 @@ export class FakeCellPlugin {
         : { calls: [], lines: [] };
       const calls = [
         ...own,
+        ...(directives && own.length === 0 ? searchPersona(m) : []),
         ...persona.calls,
         ...(this.opts.toolCallsFor?.(m) ?? []),
         // 07.26-17 (D-03): the interview persona answers only the turns that carry the interview block.
@@ -1584,6 +1925,34 @@ export class FakeCellPlugin {
 
   /** The mention turns of held bots, by event id, until a stop ends them (07.23-31). */
   private readonly heldTurns = new Map<string, MentionPayload>();
+  readonly steers: AgentTurnSteerEvent[] = [];
+  async reportSteer(event: AgentTurnSteerEvent, outcome: SteerOutcome) {
+    const response = await this.request("POST", `/turns/${event.eventId}/steers/${event.steerEventId}`, {
+      outcome,
+    });
+    if (response.status !== 204) throw new Error(`Could not report the steer (${response.status})`);
+  }
+  async completeHeld(m: MentionPayload, text: string) {
+    if (!this.heldTurns.delete(m.eventId)) throw new Error("This turn is not held");
+    await this.reply(m, text);
+    await this.typing(m, false);
+    await this.turnDone(m, "replied");
+    if (this.doneReports.find((report) => report.eventId === m.eventId)?.status !== 200)
+      throw new Error("The cell could not finish the turn");
+  }
+  private async steerTurn(data: FakeCellEvent["data"]) {
+    const event = AgentTurnSteerEvent.parse(data);
+    const held = this.heldTurns.get(event.eventId);
+    if (
+      !held ||
+      held.agent.id !== event.agentId ||
+      held.conversation.id !== event.conversationId ||
+      this.steers.some((s) => s.steerEventId === event.steerEventId)
+    )
+      return;
+    this.steers.push(event);
+    if (this.opts.steerOutcome !== "hold") await this.reportSteer(event, this.opts.steerOutcome ?? "steered");
+  }
 
   /** Every stopped held turn's probe (`afterStop`): what the API answered to its tool call and its post. */
   private readonly probes: StopProbe[] = [];
@@ -1675,6 +2044,10 @@ export class FakeCellPlugin {
     let replied = false;
     let lines: string[] = [];
     try {
+      if (t.turn?.task?.research) {
+        lines = await this.answerResearch(t, t.turn.task.research);
+        return;
+      }
       const calls = (await this.opts.taskCallsFor?.(t, ctx)) ?? [];
       lines = calls.length > 0 ? await this.simulateToolCalls(t, calls) : [];
       if (this.taskOutcomes.get(t.eventId)?.quiet) return;
@@ -1694,6 +2067,132 @@ export class FakeCellPlugin {
         await this.turnDone(t, replied || this.taskAnswered(t.eventId) ? "replied" : "failed");
       }
     }
+  }
+
+  private readonly researchEvidence = new Map<string, ResearchEvidence>();
+
+  /** Wait for actual task events. Never schedule turns, synthesize a report message, or update the card here. */
+  private async answerResearch(t: TaskEventPayload, research: TurnResearch): Promise<string[]> {
+    const taskId = t.task.taskId;
+    const evidence = this.researchEvidence.get(taskId);
+    const goal = t.turn?.task?.goal.slice(0, 200) ?? "";
+    const lines: string[] = [];
+    const run = async (tool: SearchTool, args: Record<string, unknown>) => {
+      const result = await this.searchCall(t, tool, args);
+      lines.push(`Tool ${tool}: ${result.text}`);
+      return result.body;
+    };
+    if (research.phase === "planning") {
+      await this.opts.beforeResearchStep?.("plan", t);
+      await run(BUILTIN_TOOLS.researchPlan, {
+        subQuestions: [
+          `What does the primary source say about ${goal}?`,
+          "Which details can the archive confirm?",
+        ],
+      });
+      return lines;
+    }
+    if (evidence) {
+      if (research.used.searches >= research.limits.searches) return lines;
+      await this.opts.beforeResearchStep?.("finish", t);
+      const finished = await run(BUILTIN_TOOLS.researchFinish, { report: researchReport(evidence) });
+      if (finished && "ok" in finished && finished.ok) this.researchEvidence.delete(taskId);
+      return lines;
+    }
+    if (research.phase !== "researching") return lines;
+    await this.opts.beforeResearchStep?.("sources", t);
+    const search = await run(BUILTIN_TOOLS.ocwWebSearch, {
+      queries: [goal],
+      ...(/ley de costas/iu.test(goal) ? { kind: "legal_es" } : {}),
+    });
+    const source = search && "results" in search ? search.results[0]?.sourceId : undefined;
+    if (!source) return lines;
+    const read = await run(BUILTIN_TOOLS.ocwWebRead, { targets: [source, fakeWebUrl("blocked-403")] });
+    if (
+      !read ||
+      !("pages" in read) ||
+      !read.pages.some((page) => page.sourceId === source && page.outcome === "read")
+    )
+      return lines;
+    const quote = FIXTURE_QUOTES.find((text) => read.block.replace(/\s+/gu, " ").includes(text));
+    if (!quote) return lines;
+    const note = await run(BUILTIN_TOOLS.researchNote, {
+      sourceId: source,
+      subQuestion: 1,
+      quote,
+      finding: "The primary record supports the stated scope.",
+    });
+    if (!note || !("ok" in note) || !note.ok) return lines;
+    // Make the second query after the first verified note. At the lowered two-search limit the API publishes
+    // a partial report from that note and the still-open question, without a finish request from the cell.
+    const second = await run(BUILTIN_TOOLS.ocwWebSearch, { queries: [`archive ${goal}`.slice(0, 200)] });
+    if (second && "results" in second && research.used.searches + 2 < research.limits.searches)
+      this.researchEvidence.set(taskId, {
+        source,
+        quote,
+        archive: read.pages.find((p) => p.outcome === "archived")?.sourceId,
+      });
+    return lines;
+  }
+
+  readonly searchRequests: Array<{
+    eventId: string;
+    tool: SearchTool;
+    route: string;
+    sent: Record<string, unknown>;
+    status: number;
+    body: SearchAnswer | null;
+  }> = [];
+
+  /** The nine routes enforce the same owner, audience, Stop and counter checks as a production turn. */
+  private async searchCall(
+    m: MentionPayload,
+    tool: SearchTool,
+    args: Record<string, unknown>,
+  ): Promise<{ text: string; body?: SearchAnswer }> {
+    if (!m.turn?.tools.includes(tool)) return { text: "not offered" };
+    const [route, input, output] = SEARCH_CALLS[tool];
+    if (
+      route.startsWith("/research/") &&
+      (tool !== BUILTIN_TOOLS.researchStart) !== Boolean(m.turn.task?.research)
+    )
+      return { text: "not offered" };
+    if ("agentId" in args || "eventId" in args) return { text: "refused (bad_args)" };
+    const request = input.safeParse({ ...args, eventId: m.eventId, agentId: m.agent.id });
+    if (!request.success) return { text: "refused (bad_args)" };
+    const res = await this.request("POST", route, request.data);
+    const body = res.status === 200 ? output.safeParse(res.body).data : undefined;
+    this.searchRequests.push({
+      eventId: m.eventId,
+      tool,
+      route,
+      sent: request.data,
+      status: res.status,
+      body: body ?? null,
+    });
+    if (tool === BUILTIN_TOOLS.memorySearch)
+      await this.opts.afterMemoryResult?.({ eventId: m.eventId, route, status: res.status });
+    if (!body) return { text: `refused (${res.status})` };
+    if ("results" in body) {
+      const first = body.results[0];
+      return {
+        body,
+        text: first ? `[${first.sourceId}] ${first.title}` : webSearchStatusSentence(body.status),
+      };
+    }
+    if (tool === BUILTIN_TOOLS.memorySearch && this.opts.echoMemorySearch === false)
+      return { body, text: "Search completed." };
+    if ("block" in body) return { body, text: body.block };
+    if (body.ok) {
+      const finish = tool === BUILTIN_TOOLS.researchFinish;
+      this.taskOutcomes.set(m.eventId, {
+        started: tool === BUILTIN_TOOLS.researchStart,
+        continued: !finish,
+        finished: finish,
+        quiet: tool !== BUILTIN_TOOLS.researchStart,
+      });
+    }
+    return { body, text: body.message ?? (body.ok ? "Recorded." : "refused") };
   }
 
   /** Every task route call (07.17.1.1.2-13): the tool, the route, the body sent exactly, the status and the answer. */
@@ -1797,7 +2296,12 @@ export class FakeCellPlugin {
       if (type === "agent.mention.v1" && this.opts.autoReply) {
         await this.answerTurn(data as unknown as MentionPayload, true);
       }
-      if (type === TURN_STOP_EVENT) await this.stopTurn(data);
+      if (type === TURN_STOP_EVENT) {
+        if (typeof data.eventId === "string" && typeof data.agentId === "string")
+          this.opts.background?.stop(data.eventId, data.agentId);
+        await this.stopTurn(data);
+      }
+      if (type === AgentChannelEventTypes.turnSteer && this.opts.steerCaps) await this.steerTurn(data);
       if (type === AgentChannelEventTypes.conversationCompact && this.opts.autoReply)
         await this.compact(data);
       if (type === CONSULT_REPLY_EVENT && this.opts.autoReply) {
@@ -1872,6 +2376,9 @@ export class FakeCellPlugin {
             await this.reply(a, `Card ${a.cardAction?.title}: denied by ${by}${note}`);
             return true;
           });
+        } else if (this.opts.autoDone) {
+          // A quiet card decision (e.g. a saved skill) is still a turn. Match the bridge's no-post outcome.
+          await this.answerWithDone(a, async () => false);
         }
       }
       if (this.opts.pluginTools && (type === "plugin.install.v1" || type === "plugin.uninstall.v1")) {
@@ -1939,6 +2446,16 @@ export class FakeCellPlugin {
         lines.push(`Tool ${call.tool}: ${await this.connectorCall(m, call.tool, call.args)}`);
         continue;
       }
+      const connector = this.opts.reviewedConnector;
+      if (connector && offered.includes(call.tool) && call.tool.startsWith(`${connector}__`)) {
+        const result = await this.connectorCall(m, "ocw_connector_call", {
+          connector,
+          tool: call.tool.slice(connector.length + 2),
+          arguments: call.args,
+        });
+        lines.push(`Tool ${call.tool}: ${result}`);
+        continue;
+      }
       const name = offered.find((t) => t === call.tool || t.endsWith(`__${call.tool}`));
       if (!name) {
         // Like apps/openclaw-channel's "Tools withheld in this conversation" block (06-10): say why, for whom.
@@ -1950,6 +2467,23 @@ export class FakeCellPlugin {
             ? `Tool ${call.tool}: not available for ${m.message.author.displayName} (${withheld.reason})`
             : `Tool ${call.tool}: not offered`,
         );
+        continue;
+      }
+      if (name === BUILTIN_TOOLS.localFolder) {
+        lines.push(`Tool ${name}: ${await this.localFolder(m, call.args)}`);
+        continue;
+      }
+      if (name === BUILTIN_TOOLS.delegateBot) {
+        lines.push(`Tool ${call.tool}: ${await this.delegatedCall(m, args)}`);
+        continue;
+      }
+      if (isSearchTool(name)) {
+        const result = await this.searchCall(m, name, args);
+        if (name === BUILTIN_TOOLS.researchStart && result.body && "ok" in result.body && result.body.ok) {
+          lines.push("I’ll check the sources and post the report here.");
+        } else {
+          lines.push(`Tool ${name}: ${result.text}`);
+        }
         continue;
       }
       if (name === CONSULT_TOOL) {
@@ -2006,6 +2540,16 @@ export class FakeCellPlugin {
         lines.push(`Tool ${call.tool}: ${(await this.workSessionCall(m, name, call.args)).line}`);
         continue;
       }
+      if (BACKGROUND_TOOLS.some((t) => t === name)) {
+        const request = backgroundCall({ eventId: m.eventId, agentId: m.agent.id }, name, call.args);
+        if (!request) {
+          lines.push(`Tool ${name}: refused (invalid_request)`);
+          continue;
+        }
+        const res = await this.request<{ ok?: boolean }>("POST", request.path, request.body);
+        lines.push(`Tool ${name}: ${res.status === 200 && res.body?.ok === true ? "accepted" : "refused"}`);
+        continue;
+      }
       if (isTaskTool(name)) {
         lines.push(`Tool ${call.tool}: ${await this.taskCall(m, name, call.args)}`);
         continue;
@@ -2056,6 +2600,37 @@ export class FakeCellPlugin {
   }
 
   /** Every confined route call (07.8-08): the route, the keys sent (never values) and the status it got. */
+  readonly folderRequests: Array<{
+    eventId: string;
+    agentId: string;
+    result: AgentChannelLocalFolderResult;
+  }> = [];
+  /** The bot sees only the result kind in its reply. The synthetic test can compare
+   * bytes through this in-memory log. Reuse the plugin's actual bounded transport. */
+  private async localFolder(m: MentionPayload, args: Record<string, unknown>) {
+    const turn = m.turn?.localFolder;
+    if (!turn?.rights.length) return "refused";
+    const client = createAgentChannelClient({ apiUrl: this.opts.apiUrl, token: () => this.opts.token });
+    const identity = { eventId: m.eventId, agentId: m.agent.id };
+    const card = "cardAction" in m ? (m as CardActionPayload).cardAction : null;
+    if (
+      card &&
+      (card.outcome !== "approved" ||
+        card.grant?.tool !== BUILTIN_TOOLS.localFolder ||
+        card.grant.arguments !== "{}" ||
+        Object.keys(args).length)
+    )
+      return "refused";
+    try {
+      const call = localFolderCall.parse(card ? await client.approvedFolder(identity) : args);
+      if ("folderId" in call && !turn.rights.includes(call.op)) return "refused";
+      const result = await client.localFolder({ ...identity, toolCallId: randomUUID(), call });
+      this.folderRequests.push({ ...identity, result });
+      return result.kind;
+    } catch {
+      return "refused";
+    }
+  }
   readonly confinedRequests: Array<{ eventId: string; route: string; keys: string[]; status: number }> = [];
 
   private async confined(m: MentionPayload, tool: SandboxTool | BrowserTool, args: Record<string, unknown>) {
@@ -2134,7 +2709,12 @@ export class FakeCellPlugin {
     const turn = { eventId: m.eventId, agentId: m.agent.id };
     const send = async <T>(route: string, body: Record<string, unknown>) => {
       const res = await this.request<T & { error?: { code?: string } }>("POST", route, body);
-      this.connectorRequests.push({ eventId: m.eventId, route, status: res.status, body: res.body });
+      // Private request details are not part of the simulated agent's observation.
+      const recorded =
+        route === "/http-requests" && res.status !== 200
+          ? { error: { code: res.body?.error?.code } }
+          : res.body;
+      this.connectorRequests.push({ eventId: m.eventId, route, status: res.status, body: recorded });
       return res;
     };
     const refused = (res: { status: number; body: { error?: { code?: string } } | null }) =>
@@ -2406,8 +2986,16 @@ export class FakeCellPlugin {
       agentId: m.agent.id,
     });
     this.memoryRequests.push({ eventId: m.eventId, route, status: res.status, body: res.body });
+    await this.opts.afterMemoryResult?.({ eventId: m.eventId, route, status: res.status });
     if (res.status !== 200) return `denied (${res.body?.error?.code ?? res.status})`;
-    if (typeof res.body?.refused === "string") return `refused (${res.body.refused})`;
+    const answer = {
+      ocw_memory_list: AgentChannelMemoryListResponse,
+      ocw_memory_read: AgentChannelMemoryReadResponse,
+      ocw_memory_write: AgentChannelMemoryWriteResponse,
+      ocw_memory_propose: AgentChannelMemoryProposeResponse,
+    }[tool].safeParse(res.body);
+    if (!answer.success) return "refused (bad_reply)";
+    if ("refused" in answer.data) return `refused (${answer.data.refused})`;
     return MEMORY_FILE_DONE[tool];
   }
 
@@ -3090,6 +3678,7 @@ export class FakeCellPlugin {
   }
 
   async stop(): Promise<void> {
+    this.opts.background?.disconnect();
     for (const f of this.flows.values()) f.abort();
     const ws = this.ws;
     this.ws = null;

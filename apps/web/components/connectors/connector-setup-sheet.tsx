@@ -69,6 +69,7 @@ import { useConnectors } from "@/lib/connector-queries";
 import { useMcpServers } from "@/lib/mcp-queries";
 import { useCan } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
+import { ConnectorPreferences } from "./connector-preferences";
 
 /**
  * The G3 guided sheet (07.26 D-29…D-33; UI-SPEC § 8): one MCP server for one bot. What the server is, which of its
@@ -95,6 +96,7 @@ const STATUS: Record<
 
 /** The sign-in words (mcp-servers-settings.tsx `MODE_BADGE`, copied; organization headers named, § 8). */
 const MODE_WORDS: Record<ConnectorAuthMode, string> = {
+  inventory_public: "Verified public inventory",
   org_secret: "Organization headers",
   per_member_oauth: "Member sign-in",
   per_member_secret: "Member key",
@@ -305,6 +307,13 @@ function Loaded({ setup, onDone }: { setup: BotConnectorSetup; onDone: () => voi
           </Badge>
         </div>
         <p className="text-muted-foreground text-xs">For {agent} · MCP server</p>
+        <Link
+          href={"/connectors/" + server.id}
+          className="inline-flex min-h-9 w-fit items-center text-primary text-sm hover:underline max-lg:min-h-11"
+          data-testid="setup-connector-page"
+        >
+          Open connector page
+        </Link>
       </div>
 
       <div className="grid min-h-0 flex-1 content-start gap-6 overflow-y-auto px-5 py-5">
@@ -447,7 +456,11 @@ function RulesPart({ setup }: { setup: BotConnectorSetup }) {
       <div className="grid gap-1 text-[13px] leading-snug">
         {none ? (
           <p className="text-muted-foreground">
-            No approval rules. {setup.agentName} uses the tools that are on without asking.
+            {setup.preferences?.length ? (
+              "No additional organization rules."
+            ) : (
+              <>No approval rules. {setup.agentName} uses the tools that are on without asking.</>
+            )}
           </p>
         ) : (
           <>
@@ -463,6 +476,7 @@ function RulesPart({ setup }: { setup: BotConnectorSetup }) {
           </>
         )}
       </div>
+      {setup.preferences?.length ? <ConnectorPreferences setup={setup} /> : null}
     </Section>
   );
 }

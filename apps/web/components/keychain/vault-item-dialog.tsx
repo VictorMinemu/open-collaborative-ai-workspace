@@ -31,14 +31,15 @@ import {
 } from "@/components/ui/panel-dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import { errorMessage } from "@/lib/api";
+
 import { useAgents } from "@/lib/bots-queries";
 import { connectionDate } from "@/lib/connections-format";
-import { useCreateVaultItem, useSetVaultItemAgents, useUpdateVaultItem } from "@/lib/keychain-queries";
+import { useVaultChange } from "@/lib/keychain-queries";
 import { useUnits } from "@/lib/org-queries";
 import { useCan } from "@/lib/permissions";
 import { useMe } from "@/lib/queries";
 import { cn } from "@/lib/utils";
+import { type PrivateChange, PrivateConfirmation } from "./private-confirmation";
 
 /** 44 px touch targets below `md` (UI-SPEC: every control at 390). */
 const TOUCH = "max-md:h-11";
@@ -224,15 +225,16 @@ export function VaultForm({
   const editing = mode.kind === "edit" ? mode.item : null;
   const [init] = useState(() => vaultFormInitial(mode));
   const scope = init.scope;
-  const create = useCreateVaultItem();
-  const update = useUpdateVaultItem();
-  const setAgents = useSetVaultItemAgents();
+  const mutation = useVaultChange();
+  const [change, setChange] = useState<PrivateChange | null>(null);
+  const [preparing, setPreparing] = useState(false);
+  const form = useRef<HTMLFormElement>(null);
   const canOpenMcp = useCan("bot.manage");
   const [name, setName] = useState(init.name);
   const [unitId, setUnitId] = useState<string | null>(init.unitId);
   const [kind, setKind] = useState<VaultKind>(init.kind);
   const [replacing, setReplacing] = useState(init.replacing);
-  const [secret, setSecret] = useState({
+  const material = useRef({
     value: "",
     username: "",
     password: "",
@@ -250,7 +252,19 @@ export function VaultForm({
   const [scheme, setScheme] = useState<"bearer" | "raw">(init.scheme);
   const [path, setPath] = useState(init.path);
   const [errors, setErrors] = useState<Errors>({});
-  const pending = create.isPending || update.isPending || setAgents.isPending;
+  const pending = preparing || !!change;
+  const clearMaterial = () => {
+    for (const input of form.current?.querySelectorAll<HTMLInputElement>("input[data-private-field]") ?? [])
+      input.value = "";
+    material.current = {
+      value: "",
+      username: "",
+      password: "",
+      clientId: "",
+      clientSecret: "",
+      oauthScope: "",
+    };
+  };
   const clear = (...keys: Array<keyof Errors>) =>
     setErrors((e) => {
       const next = { ...e };
@@ -294,11 +308,11 @@ export function VaultForm({
     if (!name.trim()) e.name = "Give the key a name";
     if (allHosts.length === 0) e.hosts = "Add at least one host";
     if (replacing) {
-      if (kind === "api_key" && !secret.value) e.value = "Enter the key";
-      if (kind === "basic" && !secret.username) e.username = "Enter the username";
-      if (kind === "basic" && !secret.password) e.password = "Enter the password";
-      if (kind === "oauth" && !secret.clientId.trim()) e.clientId = "Enter the client ID";
-      if (kind === "oauth" && !secret.clientSecret) e.clientSecret = "Enter the client secret";
+      if (kind === "api_key" && !material.current.value) e.value = "Enter the key";
+      if (kind === "basic" && !material.current.username) e.username = "Enter the username";
+      if (kind === "basic" && !material.current.password) e.password = "Enter the password";
+      if (kind === "oauth" && !material.current.clientId.trim()) e.clientId = "Enter the client ID";
+      if (kind === "oauth" && !material.current.clientSecret) e.clientSecret = "Enter the client secret";
     }
     if (kind === "oauth") {
       if (!tokenUrl.trim().startsWith("https://")) e.tokenUrl = "The token URL must use HTTPS";
@@ -312,24 +326,47 @@ export function VaultForm({
   }
 
   function secretBody() {
-    if (kind === "api_key") return { kind, value: secret.value } as const;
-    if (kind === "basic") return { kind, username: secret.username, password: secret.password } as const;
+    if (kind === "api_key") return { kind, value: material.current.value } as const;
+    if (kind === "basic")
+      return { kind, username: material.current.username, password: material.current.password } as const;
     return {
       kind,
-      clientId: secret.clientId.trim(),
-      clientSecret: secret.clientSecret,
-      ...(secret.oauthScope.trim() ? { scope: secret.oauthScope.trim() } : {}),
+      clientId: material.current.clientId.trim(),
+      clientSecret: material.current.clientSecret,
+      ...(material.current.oauthScope.trim() ? { scope: material.current.oauthScope.trim() } : {}),
     } as const;
   }
 
   async function submit(ev: FormEvent) {
     ev.preventDefault();
+    if (pending) return;
     const allHosts = addHost();
     if (allHosts === null) return;
     const e = validate(allHosts);
     setErrors(e);
     if (Object.keys(e).length > 0) return;
     const prefix = path.trim() || undefined;
+    async function prepare(body: CreateVaultItemRequest | UpdateVaultItemRequest) {
+      setPreparing(true);
+      const request = await mutation.prepare(editing, body, () => {
+        toast.success(editing ? `${name.trim()} updated` : "Key saved");
+        onDone();
+      });
+      setChange({
+        ...request,
+        onError: (status) => {
+          mutation.invalidate();
+          if (status === 409) {
+            toast.error("This key changed. Open the latest version to review it again.");
+            onDone();
+            return;
+          }
+          setErrors({
+            form: "The key was not saved. Check your access and enter any protected values again.",
+          });
+        },
+      });
+    }
     try {
       if (!editing) {
         const common = {
@@ -351,19 +388,7 @@ export function VaultForm({
                 ...(s.scope ? { oauthScope: s.scope } : {}),
               }
             : { ...common, ...s };
-        const item = await create.mutateAsync(body);
-        setSecret({ value: "", username: "", password: "", clientId: "", clientSecret: "", oauthScope: "" });
-        if (agentIds.length > 0) {
-          try {
-            await setAgents.mutateAsync({ id: item.id, agentIds });
-          } catch {
-            toast.warning("Key saved, but its bots weren't updated. Try again in Edit.");
-            onDone();
-            return;
-          }
-        }
-        toast.success("Key saved");
-        onDone();
+        await prepare({ ...body, agentIds });
         return;
       }
       const patch: UpdateVaultItemRequest = {};
@@ -379,15 +404,12 @@ export function VaultForm({
       }
       if (kind === "oauth" && tokenUrl.trim() !== (editing.tokenUrl ?? "")) patch.tokenUrl = tokenUrl.trim();
       if (replacing) patch.secret = secretBody();
-      if (Object.keys(patch).length > 0) await update.mutateAsync({ id: editing.id, body: patch });
-      setSecret({ value: "", username: "", password: "", clientId: "", clientSecret: "", oauthScope: "" });
-      const sameAgents =
-        agentIds.length === editing.agentIds.length && agentIds.every((a) => editing.agentIds.includes(a));
-      if (!sameAgents) await setAgents.mutateAsync({ id: editing.id, agentIds });
-      toast.success(`${name.trim()} updated`);
-      onDone();
-    } catch (err) {
-      setErrors({ form: errorMessage(err) });
+      await prepare({ ...patch, expectedRevision: editing.revision, agentIds });
+    } catch {
+      setErrors({ form: "Review the selected changes and enter protected values again." });
+    } finally {
+      clearMaterial();
+      setPreparing(false);
     }
   }
 
@@ -427,9 +449,10 @@ export function VaultForm({
           ref={opts.ref}
           id={fieldId}
           type={opts.plain ? "text" : "password"}
-          value={secret[id]}
+          defaultValue=""
+          data-private-field=""
           onChange={(e) => {
-            setSecret((s) => ({ ...s, [id]: e.target.value }));
+            material.current[id] = e.target.value;
             if (id !== "oauthScope") clear(id);
           }}
           autoComplete={opts.plain ? "off" : "new-password"}
@@ -444,385 +467,394 @@ export function VaultForm({
   };
 
   return (
-    <form onSubmit={submit} noValidate className="flex min-h-0 flex-1 flex-col">
-      <DialogHeader>
-        <DialogTitle>{title}</DialogTitle>
-        {context ? (
-          <p className="text-[13px] text-muted-foreground leading-snug" data-testid="vault-context">
-            {`For ${context.service}. ${context.agent} sends it only to ${context.host}.`}
-          </p>
-        ) : null}
-        <DialogDescription>
-          Bots use it by handle. The value is sent only to the hosts below and never shown again.
-        </DialogDescription>
-      </DialogHeader>
-      <DialogBody className="grid flex-1 content-start gap-5">
-        <FormField id="vault-name" label="Name" error={errors.name}>
-          <Input
-            id="vault-name"
-            value={name}
-            maxLength={VAULT_LIMITS.nameChars}
-            placeholder="CRM API"
-            onChange={(e) => {
-              setName(e.target.value);
-              clear("name");
-            }}
-            aria-invalid={!!errors.name}
-            aria-describedby={describedBy("vault-name", errors.name)}
-            className={TOUCH}
-            data-testid="vault-name"
-          />
-        </FormField>
-
-        {scope === "unit" && !editing ? (
-          <FormField id="vault-unit" label="Unit">
-            <Select
-              items={units.map((u) => ({ value: u.unitId ?? "org", label: u.name }))}
-              value={unitId ?? "org"}
-              onValueChange={(v) => v && setUnitId(v === "org" ? null : String(v))}
-            >
-              <SelectTrigger id="vault-unit" aria-label="Unit" className={TOUCH} data-testid="vault-unit" />
-              <SelectContent>
-                {units.map((u) => (
-                  <SelectItem key={u.unitId ?? "org"} value={u.unitId ?? "org"}>
-                    {u.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+    <>
+      <form ref={form} onSubmit={submit} noValidate className="flex min-h-0 flex-1 flex-col">
+        <DialogHeader>
+          <DialogTitle>{title}</DialogTitle>
+          {context ? (
+            <p className="text-[13px] text-muted-foreground leading-snug" data-testid="vault-context">
+              {`For ${context.service}. ${context.agent} sends it only to ${context.host}.`}
+            </p>
+          ) : null}
+          <DialogDescription>
+            Bots use it by handle. The value is sent only to the hosts below and never shown again.
+          </DialogDescription>
+        </DialogHeader>
+        <DialogBody className="grid flex-1 content-start gap-5">
+          <FormField id="vault-name" label="Name" error={errors.name}>
+            <Input
+              id="vault-name"
+              value={name}
+              maxLength={VAULT_LIMITS.nameChars}
+              placeholder="CRM API"
+              onChange={(e) => {
+                setName(e.target.value);
+                clear("name");
+              }}
+              aria-invalid={!!errors.name}
+              aria-describedby={describedBy("vault-name", errors.name)}
+              className={TOUCH}
+              data-testid="vault-name"
+            />
           </FormField>
-        ) : null}
 
-        <fieldset className="grid gap-2">
-          <legend className="mb-2 font-medium text-sm">Type</legend>
-          <div className="grid gap-2 sm:grid-cols-3">
-            {VAULT_KINDS.map((k) => {
-              const selected = kind === k.value;
-              const locked = editing !== null && !selected;
-              return (
-                <label
-                  key={k.value}
-                  className={cn(
-                    "flex cursor-pointer items-start gap-2.5 rounded-lg border bg-card p-2.5 transition-colors max-md:min-h-11 sm:flex-col sm:gap-1",
-                    selected && "border-primary/50 bg-brand-soft/40 ring-1 ring-primary/30",
-                    locked && "cursor-not-allowed opacity-60",
-                  )}
-                  data-testid={`vault-kind-${k.value}`}
-                >
-                  <input
-                    type="radio"
-                    name="vault-kind"
-                    value={k.value}
-                    checked={selected}
-                    disabled={locked}
-                    onChange={() => {
-                      setKind(k.value);
-                      clear(
-                        "value",
-                        "username",
-                        "password",
-                        "clientId",
-                        "clientSecret",
-                        "tokenUrl",
-                        "header",
-                      );
-                    }}
-                    className="mt-0.5 size-4 shrink-0 accent-primary sm:sr-only"
-                  />
-                  <span className="min-w-0">
-                    <span className="block font-medium text-[13px]">{k.label}</span>
-                    <span className="block text-[11.5px] text-muted-foreground leading-snug">{k.hint}</span>
-                  </span>
-                </label>
-              );
-            })}
-          </div>
-        </fieldset>
-
-        {replacing ? (
-          <div className="grid gap-4">
-            {kind === "api_key"
-              ? secretField("value", editing ? "New API key" : "API key", { testId: "value", ref: secretRef })
-              : null}
-            {kind === "basic" ? (
-              <>
-                {secretField("username", editing ? "New username" : "Username", {
-                  testId: "username",
-                  plain: true,
-                })}
-                {secretField("password", editing ? "New password" : "Password", { testId: "password" })}
-              </>
-            ) : null}
-            {kind === "oauth" ? (
-              <>
-                {secretField("clientId", editing ? "New client ID" : "Client ID", {
-                  testId: "client-id",
-                  plain: true,
-                })}
-                {secretField("clientSecret", editing ? "New client secret" : "Client secret", {
-                  testId: "client-secret",
-                })}
-                {secretField("oauthScope", "Scope", { testId: "oauth-scope", plain: true, optional: true })}
-              </>
-            ) : null}
-          </div>
-        ) : editing ? (
-          <div className="grid gap-2">
-            <span className="font-medium text-sm">{kindLabel(kind)}</span>
-            <div className="flex items-center gap-2">
-              <span
-                className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-md border border-dashed px-3 text-muted-foreground text-xs max-md:h-11"
-                data-testid="vault-value-state"
+          {scope === "unit" && !editing ? (
+            <FormField id="vault-unit" label="Unit">
+              <Select
+                items={units.map((u) => ({ value: u.unitId ?? "org", label: u.name }))}
+                value={unitId ?? "org"}
+                onValueChange={(v) => v && setUnitId(v === "org" ? null : String(v))}
               >
-                <Lock className="size-3.5 shrink-0" aria-hidden />
-                <span className="truncate">Value set · updated {connectionDate(editing.valueUpdatedAt)}</span>
-              </span>
+                <SelectTrigger id="vault-unit" aria-label="Unit" className={TOUCH} data-testid="vault-unit" />
+                <SelectContent>
+                  {units.map((u) => (
+                    <SelectItem key={u.unitId ?? "org"} value={u.unitId ?? "org"}>
+                      {u.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </FormField>
+          ) : null}
+
+          <fieldset className="grid gap-2">
+            <legend className="mb-2 font-medium text-sm">Type</legend>
+            <div className="grid gap-2 sm:grid-cols-3">
+              {VAULT_KINDS.map((k) => {
+                const selected = kind === k.value;
+                const locked = editing !== null && !selected;
+                return (
+                  <label
+                    key={k.value}
+                    className={cn(
+                      "flex cursor-pointer items-start gap-2.5 rounded-lg border bg-card p-2.5 transition-colors max-md:min-h-11 sm:flex-col sm:gap-1",
+                      selected && "border-primary/50 bg-brand-soft/40 ring-1 ring-primary/30",
+                      locked && "cursor-not-allowed opacity-60",
+                    )}
+                    data-testid={`vault-kind-${k.value}`}
+                  >
+                    <input
+                      type="radio"
+                      name="vault-kind"
+                      value={k.value}
+                      checked={selected}
+                      disabled={locked}
+                      onChange={() => {
+                        clearMaterial();
+                        setKind(k.value);
+                        clear(
+                          "value",
+                          "username",
+                          "password",
+                          "clientId",
+                          "clientSecret",
+                          "tokenUrl",
+                          "header",
+                        );
+                      }}
+                      className="mt-0.5 size-4 shrink-0 accent-primary sm:sr-only"
+                    />
+                    <span className="min-w-0">
+                      <span className="block font-medium text-[13px]">{k.label}</span>
+                      <span className="block text-[11.5px] text-muted-foreground leading-snug">{k.hint}</span>
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </fieldset>
+
+          {replacing ? (
+            <div className="grid gap-4">
+              {kind === "api_key"
+                ? secretField("value", editing ? "New API key" : "API key", {
+                    testId: "value",
+                    ref: secretRef,
+                  })
+                : null}
+              {kind === "basic" ? (
+                <>
+                  {secretField("username", editing ? "New username" : "Username", {
+                    testId: "username",
+                    plain: true,
+                  })}
+                  {secretField("password", editing ? "New password" : "Password", { testId: "password" })}
+                </>
+              ) : null}
+              {kind === "oauth" ? (
+                <>
+                  {secretField("clientId", editing ? "New client ID" : "Client ID", {
+                    testId: "client-id",
+                    plain: true,
+                  })}
+                  {secretField("clientSecret", editing ? "New client secret" : "Client secret", {
+                    testId: "client-secret",
+                  })}
+                  {secretField("oauthScope", "Scope", { testId: "oauth-scope", plain: true, optional: true })}
+                </>
+              ) : null}
+            </div>
+          ) : editing ? (
+            <div className="grid gap-2">
+              <span className="font-medium text-sm">{kindLabel(kind)}</span>
+              <div className="flex items-center gap-2">
+                <span
+                  className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-md border border-dashed px-3 text-muted-foreground text-xs max-md:h-11"
+                  data-testid="vault-value-state"
+                >
+                  <Lock className="size-3.5 shrink-0" aria-hidden />
+                  <span className="truncate">
+                    Value set · updated {connectionDate(editing.valueUpdatedAt)}
+                  </span>
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className={cn("h-9", TOUCH)}
+                  onClick={() => setReplacing(true)}
+                  data-testid="vault-replace"
+                >
+                  Replace value
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
+          {kind === "oauth" ? (
+            <FormField
+              id="vault-token-url"
+              label="Token URL"
+              error={errors.tokenUrl}
+              hint="Its host must be one of the allowed hosts."
+            >
+              <Input
+                id="vault-token-url"
+                type="url"
+                inputMode="url"
+                value={tokenUrl}
+                placeholder="https://auth.example.com/oauth/token"
+                onChange={(e) => {
+                  setTokenUrl(e.target.value);
+                  clear("tokenUrl");
+                }}
+                aria-invalid={!!errors.tokenUrl}
+                aria-describedby={describedBy("vault-token-url", errors.tokenUrl, "x")}
+                autoComplete="off"
+                spellCheck={false}
+                className={cn("font-mono text-[13px]", TOUCH)}
+                data-testid="vault-token-url"
+              />
+            </FormField>
+          ) : null}
+
+          <div className="grid gap-2" data-testid="vault-hosts">
+            <span className="font-medium text-sm" id="vault-hosts-label">
+              Allowed hosts
+            </span>
+            {hosts.length > 0 ? (
+              <ul aria-label="Allowed hosts" className="flex flex-wrap gap-1.5">
+                {hosts.map((h) => (
+                  <li
+                    key={h}
+                    className="inline-flex h-7 max-w-full items-center gap-1 rounded-md border bg-background pr-0.5 pl-2 font-mono text-xs max-md:h-11"
+                    data-testid="vault-host-chip"
+                    data-host={h}
+                  >
+                    <span className="truncate" title={h}>
+                      {h}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={`Remove ${h}`}
+                      onClick={() => setHosts(hosts.filter((x) => x !== h))}
+                      className="size-6 max-md:size-11"
+                    >
+                      <X />
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            <div className="flex gap-2">
+              <Input
+                value={hostDraft}
+                onChange={(e) => {
+                  setHostDraft(e.target.value);
+                  setHostError(undefined);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    addHost();
+                  }
+                }}
+                placeholder="api.example.com or *.example.com"
+                aria-labelledby="vault-hosts-label"
+                aria-invalid={!!(hostError ?? errors.hosts)}
+                aria-describedby="vault-hosts-message"
+                autoComplete="off"
+                spellCheck={false}
+                className={cn("flex-1 font-mono text-[13px]", TOUCH)}
+                data-testid="vault-host-input"
+              />
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 className={cn("h-9", TOUCH)}
-                onClick={() => setReplacing(true)}
-                data-testid="vault-replace"
+                onClick={() => addHost()}
+                data-testid="vault-host-add"
               >
-                Replace value
+                <Plus /> Add host
               </Button>
             </div>
+            {hostError || errors.hosts ? (
+              <p
+                id="vault-hosts-message"
+                role="alert"
+                className="text-[13px] text-destructive"
+                data-testid="vault-hosts-error"
+              >
+                {hostError ?? errors.hosts}
+              </p>
+            ) : (
+              <p id="vault-hosts-message" className="text-[13px] text-muted-foreground">
+                The key is sent only to these hosts.
+              </p>
+            )}
+            {privateHosts.map((h) => (
+              <p
+                key={h}
+                role="note"
+                className="rounded-lg border border-warning/30 bg-warning/8 px-3 py-2 text-[13px] leading-snug"
+                data-testid="vault-private-hint"
+              >
+                {h} is on a private network. It works only if an admin lists it in Private network hosts.
+                {canOpenMcp ? (
+                  <>
+                    {" "}
+                    <Link href="/settings/mcp-servers" className="font-medium text-primary hover:underline">
+                      Open MCP servers
+                    </Link>
+                  </>
+                ) : null}
+              </p>
+            ))}
           </div>
-        ) : null}
 
-        {kind === "oauth" ? (
-          <FormField
-            id="vault-token-url"
-            label="Token URL"
-            error={errors.tokenUrl}
-            hint="Its host must be one of the allowed hosts."
-          >
-            <Input
-              id="vault-token-url"
-              type="url"
-              inputMode="url"
-              value={tokenUrl}
-              placeholder="https://auth.example.com/oauth/token"
-              onChange={(e) => {
-                setTokenUrl(e.target.value);
-                clear("tokenUrl");
-              }}
-              aria-invalid={!!errors.tokenUrl}
-              aria-describedby={describedBy("vault-token-url", errors.tokenUrl, "x")}
-              autoComplete="off"
-              spellCheck={false}
-              className={cn("font-mono text-[13px]", TOUCH)}
-              data-testid="vault-token-url"
-            />
-          </FormField>
-        ) : null}
+          <BotsChecklist scope={scope} unitId={unitId} selected={agentIds} onChange={setAgentIds} />
 
-        <div className="grid gap-2" data-testid="vault-hosts">
-          <span className="font-medium text-sm" id="vault-hosts-label">
-            Allowed hosts
-          </span>
-          {hosts.length > 0 ? (
-            <ul aria-label="Allowed hosts" className="flex flex-wrap gap-1.5">
-              {hosts.map((h) => (
-                <li
-                  key={h}
-                  className="inline-flex h-7 max-w-full items-center gap-1 rounded-md border bg-background pr-0.5 pl-2 font-mono text-xs max-md:h-11"
-                  data-testid="vault-host-chip"
-                  data-host={h}
-                >
-                  <span className="truncate" title={h}>
-                    {h}
-                  </span>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={`Remove ${h}`}
-                    onClick={() => setHosts(hosts.filter((x) => x !== h))}
-                    className="size-6 max-md:size-11"
-                  >
-                    <X />
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-          <div className="flex gap-2">
-            <Input
-              value={hostDraft}
-              onChange={(e) => {
-                setHostDraft(e.target.value);
-                setHostError(undefined);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  addHost();
-                }
-              }}
-              placeholder="api.example.com or *.example.com"
-              aria-labelledby="vault-hosts-label"
-              aria-invalid={!!(hostError ?? errors.hosts)}
-              aria-describedby="vault-hosts-message"
-              autoComplete="off"
-              spellCheck={false}
-              className={cn("flex-1 font-mono text-[13px]", TOUCH)}
-              data-testid="vault-host-input"
-            />
+          <div className="grid gap-3">
             <Button
               type="button"
-              variant="outline"
+              variant="ghost"
               size="sm"
-              className={cn("h-9", TOUCH)}
-              onClick={() => addHost()}
-              data-testid="vault-host-add"
+              className={cn("justify-self-start", TOUCH)}
+              aria-expanded={advanced}
+              onClick={() => setAdvanced((a) => !a)}
+              data-testid="vault-advanced"
             >
-              <Plus /> Add host
+              <ChevronRight className={cn("transition-transform", advanced && "rotate-90")} aria-hidden />
+              Advanced
             </Button>
-          </div>
-          {hostError || errors.hosts ? (
-            <p
-              id="vault-hosts-message"
-              role="alert"
-              className="text-[13px] text-destructive"
-              data-testid="vault-hosts-error"
-            >
-              {hostError ?? errors.hosts}
-            </p>
-          ) : (
-            <p id="vault-hosts-message" className="text-[13px] text-muted-foreground">
-              The key is sent only to these hosts.
-            </p>
-          )}
-          {privateHosts.map((h) => (
-            <p
-              key={h}
-              role="note"
-              className="rounded-lg border border-warning/30 bg-warning/8 px-3 py-2 text-[13px] leading-snug"
-              data-testid="vault-private-hint"
-            >
-              {h} is on a private network. It works only if an admin lists it in Private network hosts.
-              {canOpenMcp ? (
-                <>
-                  {" "}
-                  <Link href="/settings/mcp-servers" className="font-medium text-primary hover:underline">
-                    Open MCP servers
-                  </Link>
-                </>
-              ) : null}
-            </p>
-          ))}
-        </div>
-
-        <BotsChecklist scope={scope} unitId={unitId} selected={agentIds} onChange={setAgentIds} />
-
-        <div className="grid gap-3">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className={cn("justify-self-start", TOUCH)}
-            aria-expanded={advanced}
-            onClick={() => setAdvanced((a) => !a)}
-            data-testid="vault-advanced"
-          >
-            <ChevronRight className={cn("transition-transform", advanced && "rotate-90")} aria-hidden />
-            Advanced
-          </Button>
-          {advanced ? (
-            <div className="grid gap-4 sm:grid-cols-2">
-              {kind === "basic" ? (
-                <>
-                  <ReadOnly label="Header" value="Authorization" />
-                  <ReadOnly label="Scheme" value="Basic" />
-                </>
-              ) : (
-                <>
-                  <FormField id="vault-header" label="Header" error={errors.header}>
-                    <Input
-                      id="vault-header"
-                      value={header}
-                      onChange={(e) => {
-                        setHeader(e.target.value);
-                        clear("header");
-                      }}
-                      aria-invalid={!!errors.header}
-                      aria-describedby={describedBy("vault-header", errors.header)}
-                      spellCheck={false}
-                      className={cn("font-mono text-[13px]", TOUCH)}
-                      data-testid="vault-header"
-                    />
-                  </FormField>
-                  <FormField id="vault-scheme" label="Scheme">
-                    <Select
-                      items={[
-                        { value: "bearer", label: "Bearer" },
-                        { value: "raw", label: "Raw" },
-                      ]}
-                      value={scheme}
-                      onValueChange={(v) => v && setScheme(v === "raw" ? "raw" : "bearer")}
-                    >
-                      <SelectTrigger
-                        id="vault-scheme"
-                        aria-label="Scheme"
-                        className={TOUCH}
-                        data-testid="vault-scheme"
+            {advanced ? (
+              <div className="grid gap-4 sm:grid-cols-2">
+                {kind === "basic" ? (
+                  <>
+                    <ReadOnly label="Header" value="Authorization" />
+                    <ReadOnly label="Scheme" value="Basic" />
+                  </>
+                ) : (
+                  <>
+                    <FormField id="vault-header" label="Header" error={errors.header}>
+                      <Input
+                        id="vault-header"
+                        value={header}
+                        onChange={(e) => {
+                          setHeader(e.target.value);
+                          clear("header");
+                        }}
+                        aria-invalid={!!errors.header}
+                        aria-describedby={describedBy("vault-header", errors.header)}
+                        spellCheck={false}
+                        className={cn("font-mono text-[13px]", TOUCH)}
+                        data-testid="vault-header"
                       />
-                      <SelectContent>
-                        <SelectItem value="bearer">Bearer</SelectItem>
-                        <SelectItem value="raw">Raw</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </FormField>
-                </>
-              )}
-              <FormField
-                id="vault-path"
-                label="Path prefix"
-                error={errors.path}
-                hint="Optional"
-                className="sm:col-span-2"
-              >
-                <Input
+                    </FormField>
+                    <FormField id="vault-scheme" label="Scheme">
+                      <Select
+                        items={[
+                          { value: "bearer", label: "Bearer" },
+                          { value: "raw", label: "Raw" },
+                        ]}
+                        value={scheme}
+                        onValueChange={(v) => v && setScheme(v === "raw" ? "raw" : "bearer")}
+                      >
+                        <SelectTrigger
+                          id="vault-scheme"
+                          aria-label="Scheme"
+                          className={TOUCH}
+                          data-testid="vault-scheme"
+                        />
+                        <SelectContent>
+                          <SelectItem value="bearer">Bearer</SelectItem>
+                          <SelectItem value="raw">Raw</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </FormField>
+                  </>
+                )}
+                <FormField
                   id="vault-path"
-                  value={path}
-                  placeholder="/v2/"
-                  onChange={(e) => {
-                    setPath(e.target.value);
-                    clear("path");
-                  }}
-                  aria-invalid={!!errors.path}
-                  aria-describedby={describedBy("vault-path", errors.path, "x")}
-                  spellCheck={false}
-                  className={cn("font-mono text-[13px]", TOUCH)}
-                  data-testid="vault-path"
-                />
-              </FormField>
-            </div>
-          ) : null}
-        </div>
+                  label="Path prefix"
+                  error={errors.path}
+                  hint="Optional"
+                  className="sm:col-span-2"
+                >
+                  <Input
+                    id="vault-path"
+                    value={path}
+                    placeholder="/v2/"
+                    onChange={(e) => {
+                      setPath(e.target.value);
+                      clear("path");
+                    }}
+                    aria-invalid={!!errors.path}
+                    aria-describedby={describedBy("vault-path", errors.path, "x")}
+                    spellCheck={false}
+                    className={cn("font-mono text-[13px]", TOUCH)}
+                    data-testid="vault-path"
+                  />
+                </FormField>
+              </div>
+            ) : null}
+          </div>
 
-        {errors.form ? (
-          <p
-            role="alert"
-            className="rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-[13px] text-destructive"
-            data-testid="vault-form-error"
-          >
-            {errors.form}
-          </p>
-        ) : null}
-      </DialogBody>
-      <DialogFooter className="max-sm:sticky max-sm:bottom-0 max-sm:pb-[max(env(safe-area-inset-bottom),12px)]">
-        <Button type="button" variant="outline" onClick={onDone} disabled={pending} className={TOUCH}>
-          Cancel
-        </Button>
-        <Button type="submit" disabled={pending || !changed} className={TOUCH} data-testid="vault-save">
-          {pending ? <Spinner /> : editing ? <Save /> : <KeyRound />}
-          {editing ? "Save changes" : "Add key"}
-        </Button>
-      </DialogFooter>
-    </form>
+          {errors.form ? (
+            <p
+              role="alert"
+              className="rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-[13px] text-destructive"
+              data-testid="vault-form-error"
+            >
+              {errors.form}
+            </p>
+          ) : null}
+        </DialogBody>
+        <DialogFooter className="max-sm:sticky max-sm:bottom-0 max-sm:pb-[max(env(safe-area-inset-bottom),12px)]">
+          <Button type="button" variant="outline" onClick={onDone} disabled={pending} className={TOUCH}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={pending || !changed} className={TOUCH} data-testid="vault-save">
+            {pending ? <Spinner /> : editing ? <Save /> : <KeyRound />}
+            {editing ? "Save changes" : "Add key"}
+          </Button>
+        </DialogFooter>
+      </form>
+      {change ? <PrivateConfirmation change={change} onClose={() => setChange(null)} /> : null}
+    </>
   );
 }
 

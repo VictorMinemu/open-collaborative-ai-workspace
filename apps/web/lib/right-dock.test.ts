@@ -23,6 +23,16 @@ const BOT = "01a11635-d6e7-7c87-9f17-0000000000b1";
 const ITEM = { kind: "agent_chat", conversationId: CHAT, agentId: BOT } as const;
 const FILE_ITEM = { kind: "file", root: "sandbox", ref: "reports/q3.md", agentId: BOT } as const;
 
+it("matches the exact shared projection in the main view but never restores it from storage", () => {
+  const item = {
+    kind: "shared",
+    target: { root: "shared", itemId: CHAT, generation: 3, version: 8 },
+  } as const;
+  expect(dockShownInMain(`/agent/files/shared/${CHAT}/3/8`, item)).toBe(true);
+  expect(dockShownInMain(`/agent/files/shared/${CHAT}/4/8`, item)).toBe(false);
+  expect(parseDockItem(item)).toBeNull();
+});
+
 describe("parseDockPrefs (persisted values are untrusted)", () => {
   it("falls back to the default without a value", () => {
     expect(parseDockPrefs(undefined, 1440)).toEqual({

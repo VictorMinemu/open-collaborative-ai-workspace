@@ -53,6 +53,42 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 describe("ocw setup", () => {
+  it("explains signed device setup and never generates a retired option", () => {
+    const fresh = setup();
+    assert.equal(fresh.status, 0);
+    assert.match(fresh.stdout, /signed device enrollment/iu);
+    assert.match(fresh.stdout, /docs\/SERVER\.md#pairing/u);
+    assertNoValuePrinted(fresh);
+    const retired = "OCW_ACCEPT_LEGACY_DEVICE_TOKEN";
+    for (const pathName of [".env.example", "docs/DEMO.md", "docs/INSTALL.md", "docs/SERVER.md"]) {
+      const content = readFileSync(path.join(REPO_ROOT, pathName), "utf8");
+      assert.ok(!content.includes(retired), pathName);
+      assert.ok(!content.includes("older flow still works"), pathName);
+    }
+    assert.ok(!values().has(retired));
+    const missing = setup("--add-missing");
+    assert.equal(missing.status, 0);
+    assert.ok(!values().has(retired));
+    assertNoValuePrinted(missing);
+  });
+
+  it("links the operator handoff to the same recovery choices as the signed runtime", () => {
+    const guide = readFileSync(path.join(REPO_ROOT, "docs/SERVER.md"), "utf8");
+    for (const topic of [
+      "--upgrade",
+      "--replace-lost-key",
+      "--rotate-key",
+      "key checksum",
+      "same key",
+      "signed-capable",
+      "external credentials",
+    ]) {
+      assert.ok(guide.includes(topic), topic);
+    }
+    assert.ok(!guide.includes("ABCD-EFGH"));
+    assert.ok(!guide.includes("the device's token exchange"));
+  });
+
   it("a fresh run writes every template key and every generated secret in its format, at 0600", () => {
     const res = setup();
     assert.equal(res.status, 0, res.stderr);

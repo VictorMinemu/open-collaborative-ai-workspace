@@ -102,6 +102,7 @@ const CATEGORIES: ReadonlyArray<{ match: RegExp; say: (n: number) => string }> =
   { match: /^todowrite$/i, say: repeated("updated the plan") },
   { match: /^(task|agent)$/i, say: counted("ran", "subagent") },
   { match: /^ocw_session/i, say: repeated("updated the session") },
+  { match: /^mcp__ocw__/i, say: times("used OCW tools") },
 ];
 
 /**
@@ -224,7 +225,7 @@ export function buildTurnView(
 ): TurnView {
   const own = turn.prompt?.kind === "prompt" ? turn.prompt : null;
   const mark = own?.steerEnded ?? (own?.fromSteer ? "own_turn" : null);
-  const waiting = turn.promptId
+  let waiting = turn.promptId
     ? prompts.filter((p) => isSteering(p) && p.steeredInto === turn.promptId).sort(byDispatch)
     : [];
   if (own?.steerEnded) return { turn, segments: [], steers: [], before: [], waiting, live: null, mark };
@@ -285,6 +286,11 @@ export function buildTurnView(
       tool: toolsOf(current.items).at(-1) ?? toolsOf(turn.items).findLast((t) => !t.done) ?? null,
     };
   }
+  // A receipt can arrive before the refreshed queue. It supersedes only its own waiting mark.
+  if (waiting.length && steers.length) {
+    const received = new Set(steers.map((item) => item.promptId));
+    waiting = waiting.filter((p) => !received.has(p.id));
+  }
   return { turn, segments, steers, before, waiting, live, mark };
 }
 
@@ -343,3 +349,38 @@ export const QUEUED_SHOWN = 3;
 
 /** D-01: "Show all 4 queued". */
 export const showAllQueuedLabel = (count: number): string => `Show all ${count} queued`;
+
+const workspaceLabels = new Map([
+  ["whoami", "Identify member"],
+  ["search", "Search workspace"],
+  ["read", "Read conversation"],
+  ["post", "Post message"],
+  ["ask_agent", "Asked an agent"],
+  ["memory", "Memory"],
+  ["tasks", "Tasks"],
+  ["files", "Read files"],
+]);
+/** No raw summary, output, reference or SDK diagnostics in an expanded row. */
+export function workspaceOutcome(item: ToolItem) {
+  if (!item.name.startsWith("mcp__ocw__")) return null;
+  const label = workspaceLabels.get(item.name.slice("mcp__ocw__".length)) ?? "OCW tools";
+  const done = item.done;
+  if (!done) return { label, status: "Working" };
+  switch (done.summary) {
+    case "unknown":
+      return { label, status: "Outcome unknown" };
+    case "denied":
+      return { label, status: "Not allowed" };
+    case "pending":
+      return {
+        label,
+        status: item.name === "mcp__ocw__memory" ? "Waiting for approval" : "Waiting for a reply",
+      };
+    case "conflict":
+      return { label, status: "The item changed" };
+    case "invalid":
+      return { label, status: "Request unavailable" };
+    default:
+      return { label, status: done.ok ? "Completed" : "Unavailable" };
+  }
+}

@@ -384,3 +384,53 @@ describe("resolveEgressAddress: the same refusals for a non-HTTP connection (07.
     });
   });
 });
+
+describe("07.28 private inference endpoints", () => {
+  const hosts = platformHostsFromEnv({
+    ...env,
+    OCW_EMBEDDINGS_URL: "http://tei.internal:8000",
+    OCW_RERANKER_URL: "https://rank.internal",
+  });
+  it("platformHostsFromEnv includes the embeddings and reranker hosts", () => {
+    expect(hosts).toEqual(
+      expect.arrayContaining(["embeddings", "reranker", "tei.internal:8000", "rank.internal:443"]),
+    );
+  });
+  it("a model-chosen URL to the reranker host is refused as a platform host", async () => {
+    const egress = createEgress({
+      platformHosts: hosts,
+      lookup: async (h) =>
+        ["rank.internal", "alias.test"].includes(h) ? [{ address: "10.0.0.4", family: 4 }] : noDns(h),
+    });
+    for (const host of ["embeddings", "reranker", "rank.internal", "alias.test"]) {
+      const err = await refusal(
+        egress.fetch(`https://${host}/rerank`, {}, { privateAllow: [`${host}:443`] }),
+      );
+      expect(err.code).toBe("platform_host");
+    }
+  });
+  it("keeps the loopback TEI port private while the web fake uses the normal test host path", async () => {
+    const host = "127.0.0.1";
+    const egress = createEgress({
+      platformHosts: platformHostsFromEnv({ ...env, OCW_EMBEDDINGS_URL: "http://127.0.0.1:4296" }),
+      testHosts: new Map([[host, host]]),
+      lookup: noDns,
+    });
+    await expect(resolveEgressAddress(egress, host, { port: 4291 })).resolves.toMatchObject({
+      address: host,
+      testHost: true,
+    });
+    expect((await refusal(egress.fetch("http://127.0.0.1:4296/info"))).code).toBe("platform_host");
+  });
+});
+
+it("reserves an enabled issuer host from arbitrary egress, including the operator test transport", async () => {
+  const { reviewedMcp, mcpTestBase } = await import("../testing-mcp-profile");
+  const { env: settings, profile } = reviewedMcp();
+  const env = loadEnv({ ...mcpTestBase, ...settings, OCW_EGRESS_TEST_HOSTS: "issuer.ocw.test=127.0.0.1" });
+  expect(platformHostsFromEnv(env)).toContain("issuer.ocw.test");
+  const egress = egressFor(env);
+  for (const endpoint of [profile.token, profile.discovery, "https://issuer.ocw.test:4040/other"]) {
+    expect((await refusal(egress.fetch(endpoint))).code).toBe("platform_host");
+  }
+});

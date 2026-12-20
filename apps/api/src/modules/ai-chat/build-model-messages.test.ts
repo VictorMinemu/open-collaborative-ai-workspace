@@ -993,3 +993,26 @@ describe("agent chat title instructions (07.23 D-04; 07.26 D-52)", () => {
     expect(AGENT_CHAT_EMOJI.map((e) => e.key)).toEqual([...keys, "inbox"]);
   });
 });
+
+it("takes the external path before any private context and attributes contact text as untrusted", () => {
+  const input = {
+    purpose: "external" as const,
+    profile: {
+      name: "Service",
+      purpose: "Tickets",
+      languages: ["en"],
+      instructions: "Only ticket information.",
+    },
+    history: [{ direction: "in" as const, body: "Ticket" }],
+    viewer: { displayName: "PRIVATE_CANARY" },
+    personalInstructions: "PRIVATE_CANARY",
+    skills: "PRIVATE_CANARY",
+  };
+  // @ts-expect-error The runtime boundary still ignores injected private fields.
+  const result = buildModelMessages(input);
+  expect(JSON.stringify(result).includes("PRIVATE_CANARY")).toBe(false);
+  expect(result.instructions).toContain("Tickets");
+  expect(result.messages).toHaveLength(1);
+  expect(result.messages[0]?.role).toBe("user");
+  expect(JSON.stringify(result.messages[0]).includes("outside_content")).toBe(true);
+});

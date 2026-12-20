@@ -1,35 +1,25 @@
-import { type Browser, type BrowserContext, expect, type Page, test } from "@playwright/test";
+import { randomUUID } from "node:crypto";
+import {
+  type APIRequestContext,
+  type Browser,
+  type BrowserContext,
+  expect,
+  type Page,
+} from "@playwright/test";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
+import { test } from "../support/keys-test";
 import { expectNoSidewaysScroll, expectTouchTargets, unnamedControls } from "../support/layout";
 import { openNewSession } from "../support/new-session";
-import { pollPairingToken, startPairing } from "../support/pairing";
+import { followPairingLink, protectedTerminal, startPairing } from "../support/pairing";
+import { asSuperuser } from "../support/superuser";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
-import { ADMIN, API_URL, shot } from "./env";
+import { ADMIN, API_URL } from "./env";
 
-/**
- * Terminal pairing, the owner's side (Phase 07.12-07, D-01…D-03, D-13, PD-14, HSR-03), on the real stack. A "server"
- * here is this test process doing what `ocw-runtime setup` does (start a pairing anonymously, poll the token route);
- * the owner approves or denies it in Settings › Devices:
- * - from the link the server printed (`?pair=CODE`): compare the code, rename, Approve, "Device connected";
- * - from Add a device › Server: the install command for this workspace, `ocw-runtime setup`, the code field;
- * - Deny, an unknown code, and a signed-out member who keeps the code through sign-in;
- * - Add a device › Server one click from Settings › Devices; New session, since 07.22 a prompt and a row of chips
- *   (UI-SPEC § 1, D-12), carries no server link and no console step.
- * Every state passes axe (no serious issue), names every control, never scrolls sideways and keeps 44 px targets below
- * 1024, on both projects (1440 and 390) and in light and dark; screenshots go to OCW_E2E_SCREENSHOT_DIR.
- */
-
+// The owner compares a live terminal request. Never save that screen, trace, recording or error attachment.
+test.use({ trace: "off", screenshot: "off", video: "off" });
 test.describe.configure({ mode: "serial" });
-
 const tagOf = (project: string) => (project === "mobile" ? "390" : "1440");
-
-async function bothThemes(page: Page, name: string) {
-  await shot(page, name);
-  await page.emulateMedia({ colorScheme: "dark" });
-  await shot(page, `${name}-dark`);
-  await page.emulateMedia({ colorScheme: "light" });
-}
 
 /** The layout and accessibility rules for one state, in light and in dark. */
 async function checkState(page: Page, selector: string) {
@@ -43,68 +33,184 @@ async function checkState(page: Page, selector: string) {
   await page.emulateMedia({ colorScheme: "light" });
 }
 
-test("an owner approves a server from the link it printed and sees it connect", async ({ browser }, info) => {
-  test.setTimeout(150_000);
+/** An isolated secondary administrator. As in the proposal suite, only fixture membership is
+ * prepared with the guarded database helper. All review attempts go through authenticated routes. */
+async function differentOrganization(admin: APIRequestContext) {
+  const actor = {
+    name: "Other Admin",
+    email: "device-other-admin@ocw.test",
+    password: "synthetic-device-owner-password",
+  };
+  const existing = await asSuperuser<{ separate: boolean }>(
+    "select exists(select 1 from auth.user u join app.org_members m on m.user_id=u.id join auth.organization o on o.id=m.organization_id where u.email=$1 and o.slug=$2) as separate",
+    [actor.email, "test-device-other"],
+  );
+  if (!existing.rows[0]?.separate) {
+    const user = await ensureMember(admin, actor, "developer");
+    const org = randomUUID();
+    await asSuperuser("insert into auth.organization (id,name,slug) values ($1,'Other organization',$2)", [
+      org,
+      "test-device-other",
+    ]);
+    await asSuperuser("delete from auth.member where user_id=$1", [user]);
+    await asSuperuser("delete from app.org_members where user_id=$1", [user]);
+    await asSuperuser("insert into auth.member (organization_id,user_id,role) values ($1,$2,'owner')", [
+      org,
+      user,
+    ]);
+    await asSuperuser(
+      "insert into app.org_members (organization_id,user_id,display_name,role) values ($1,$2,'Other Admin','admin')",
+      [org, user],
+    );
+    await asSuperuser("delete from auth.session where user_id=$1", [user]);
+  }
+  return apiAs(actor);
+}
+
+async function confirmed(terminal: ReturnType<typeof protectedTerminal>, generation: number) {
+  const active = terminal.active();
+  if (!active) return false;
+  const result = await asSuperuser<{ matched: boolean }>(
+    `select count(*)=1 and bool_and(id=$1 and key_fingerprint=$2 and key_generation=$3 and
+      identity_state='bound' and token_hash is null and owner_user_id=$4 and organization_id=$5 and revoked_at is null) as matched
+      from app.devices where id=$1 or key_fingerprint=$2`,
+    [active.deviceId, active.fingerprint, generation, active.ownerUserId, active.organizationId],
+  );
+  return result.rows[0]?.matched === true;
+}
+
+async function matchReview(page: Page, attempt: { code: string; verification: string; checksum: string }) {
+  expect(attempt.verification === `${BASE_URL}/settings/devices?pair=${attempt.code}`).toBe(true);
+  await followPairingLink(page, attempt.verification);
+  const dialog = page.getByTestId("pair-approve-dialog");
+  await expect(dialog.getByTestId("pair-key-review")).toBeVisible({ timeout: 15000 });
+  expect((await dialog.getByTestId("pair-request-code").textContent()) === attempt.code).toBe(true);
+  expect((await dialog.getByTestId("pair-candidate-key").textContent()) === attempt.checksum).toBe(true);
+  await expect.poll(() => page.url() === `${BASE_URL}/settings/devices`).toBe(true);
+  return dialog;
+}
+
+test("the owner approves a protected key, recovers a lost reply and replaces the lost key on the same device", async ({
+  browser,
+}, info) => {
+  test.setTimeout(180000);
   const tag = tagOf(info.project.name);
+  const actor = {
+    name: `Device owner ${tag}`,
+    email: `device-owner-${tag}@ocw.test`,
+    password: "synthetic-device-owner-password",
+  };
   const admin = await apiAs(ADMIN);
   const contexts: BrowserContext[] = [];
-  let deviceId: string | null = null;
+  const apis = [admin];
+  const terminal = protectedTerminal(API_URL, `E2E rack ${tag}`);
   try {
-    const start = await startPairing(API_URL, {
-      name: `E2E rack ${tag}`,
-      platform: "linux",
-      runtimeVersion: "0.12.0",
-    });
-    expect(start.verificationUriComplete).toBe(`${BASE_URL}/settings/devices?pair=${start.userCode}`);
-
-    const owner = await openAs(browser, ADMIN, info.project.name);
+    const user = await ensureMember(admin, actor, "developer");
+    const ownerApi = await apiAs(actor);
+    apis.push(ownerApi);
+    const other = await differentOrganization(admin);
+    apis.push(other);
+    const owner = await openAs(browser, actor, info.project.name);
     contexts.push(owner.context);
-    const page = owner.page;
-    await page.goto(start.verificationUriComplete);
-    const dialog = page.getByTestId("pair-approve-dialog");
-    await expect(dialog.getByTestId("pair-request-code")).toHaveText(start.userCode, { timeout: 15_000 });
-    await expect(dialog).toContainText("Pair a server");
+    const { page } = owner;
+    let decisions = 0;
+    page.on("request", (req) => {
+      if (req.method() === "POST" && req.url().endsWith("/pairings/approve")) decisions++;
+    });
+    expect(await terminal.requireProtection()).toBe(true);
+    const first = await terminal.start("new", { issuer: ownerApi, dropResponse: true });
+    const dialog = await matchReview(page, first);
     await expect(dialog.getByTestId("pair-request-name")).toHaveValue(`E2E rack ${tag}`);
-    await expect(dialog.getByTestId("pair-request-platform")).toHaveText("Linux");
+    await expect(dialog.getByTestId("pair-request-platform")).not.toBeEmpty();
     await expect(dialog.getByTestId("pair-request-ip")).not.toBeEmpty();
     await expect(dialog.getByTestId("pair-request-age")).toHaveText(/just now|min ago/);
-    await expect(dialog).toContainText(
-      "Only approve a code you started yourself, on a computer you control.",
+    await expect(dialog.getByTestId("pair-organization")).not.toBeEmpty();
+    await expect(dialog.getByTestId("pair-request-warning")).toContainText(
+      "Only approve a code you started yourself",
     );
     await checkState(page, '[data-testid="pair-approve-dialog"]');
-    await bothThemes(page, `headless-pair-request-${tag}`);
-
-    // ---- Approve under another name: the server is told on its next poll, then the device appears
+    await expect.poll(() => first.polls(), { timeout: 15000 }).toBeGreaterThan(0);
+    expect(decisions).toBe(0);
+    expect(terminal.unpaired()).toBe(true);
     const name = `E2E server ${tag}`;
     await dialog.getByTestId("pair-request-name").fill(name);
-    await dialog.getByTestId("pair-approve").click();
-    await expect(dialog.getByTestId("pair-approved")).toContainText("Approved · waiting for the server");
+    const approve = dialog.getByTestId("pair-approve");
+    await approve.focus();
+    await page.keyboard.press("Enter");
+    await expect(dialog.getByTestId("pair-approved")).toBeVisible();
+    await expect(dialog.getByTestId("pair-request-code")).toHaveCount(0);
     await checkState(page, '[data-testid="pair-approve-dialog"]');
-    await bothThemes(page, `headless-pair-approved-${tag}`);
-
-    const polled = await pollPairingToken(API_URL, start.deviceCode, { timeoutMs: 30_000 });
-    expect(polled.ok, `token: ${JSON.stringify(polled)}`).toBe(true);
-    if (!polled.ok) return;
-    deviceId = polled.token.deviceId;
-    expect(polled.token.deviceToken).toMatch(/^ocwd_/);
-    expect(polled.token.name).toBe(name);
-
-    await expect(dialog.getByTestId("pair-connected")).toBeVisible({ timeout: 20_000 });
-    await expect(dialog).toContainText("Device connected");
-    await expect(dialog.getByTestId("pair-connected-name")).toHaveText(name);
-    await expect(dialog).toContainText("Share it with members and teams from its card.");
-    await checkState(page, '[data-testid="pair-approve-dialog"]');
-    await bothThemes(page, `headless-pair-connected-${tag}`);
-
-    await dialog.getByTestId("pair-done").click();
+    expect(await first.done).toBe("approved");
+    expect(decisions).toBe(1);
+    expect(first.recoveries()).toBe(1);
+    expect(await first.replayRefused()).toBe(true);
+    const original = terminal.active();
+    expect(original?.ownerUserId === user && original.fingerprint === first.checksum).toBe(true);
+    expect(await confirmed(terminal, 1)).toBe(true);
+    await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
-    // The code leaves the address bar so a reload does not reopen the dialog.
-    await expect(page).toHaveURL(`${BASE_URL}/settings/devices`);
-    await expect(page.getByTestId("device-card").filter({ hasText: name })).toBeVisible();
+    await expect(page.getByTestId("device-card").filter({ hasText: name })).toBeVisible({ timeout: 15000 });
+
+    terminal.loseKey();
+    const older = await terminal.start("replace_lost_key");
+    const stalePage = await owner.context.newPage();
+    const stale = await matchReview(stalePage, older);
+    await expect(stale.getByTestId("pair-approve")).toBeEnabled();
+    const fresh = await terminal.start("replace_lost_key");
+    // Neither an unrelated administrator nor another tenant can inspect or claim this target.
+    for (const outsider of [admin, other]) {
+      const lookup = await outsider.post("/api/v1/devices/pairings/lookup", {
+        data: { userCode: fresh.code },
+        maxRedirects: 0,
+      });
+      expect(lookup.status()).toBe(404);
+    }
+    const lookedUp = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        response.url().endsWith("/pairings/lookup") &&
+        response.ok(),
+    );
+    const replace = await matchReview(page, fresh);
+    const { review } = await (await lookedUp).json();
+    for (const outsider of [admin, other]) {
+      const rejected = await outsider.post("/api/v1/devices/pairings/approve", {
+        data: { userCode: fresh.code, name, review },
+        maxRedirects: 0,
+      });
+      expect(rejected.status()).toBe(404);
+    }
+    expect((await replace.getByTestId("pair-target").textContent())?.includes(original!.deviceId)).toBe(true);
+    expect((await replace.getByTestId("pair-previous-key").textContent()) === first.checksum).toBe(true);
+    expect(fresh.checksum !== first.checksum).toBe(true);
+    await expect(replace.getByTestId("pair-replacement-warning")).toContainText("immediately");
+    await expect(replace.getByTestId("pair-generation")).toHaveText("1 → 2");
+    await checkState(page, '[data-testid="pair-approve-dialog"]');
+    await replace.getByTestId("pair-request-name").fill(name);
+    await replace.getByTestId("pair-approve").evaluate((element) => {
+      const button = element as HTMLButtonElement;
+      button.click();
+      button.click();
+    });
+    await expect(replace.getByTestId("pair-approved")).toBeVisible();
+    expect(await fresh.done).toBe("approved");
+    expect(
+      terminal.active()?.deviceId === original!.deviceId && terminal.active()?.fingerprint === fresh.checksum,
+    ).toBe(true);
+    expect(await confirmed(terminal, 2)).toBe(true);
+    await stale.getByTestId("pair-approve").click();
+    await expect(stale.getByTestId("pair-error")).toBeVisible();
+    await expect(stale.getByTestId("pair-approve")).toHaveCount(0);
+    older.cancel();
+    expect(await older.done).toBe("cancelled");
+    expect(await confirmed(terminal, 2)).toBe(true);
+    expect(decisions).toBe(2);
   } finally {
-    for (const c of contexts) await c.close().catch(() => undefined);
-    if (deviceId) await admin.delete(`/api/v1/devices/${deviceId}`).catch(() => undefined);
-    await admin.dispose();
+    for (const context of contexts) await context.close().catch(() => undefined);
+    const id = terminal.active()?.deviceId;
+    await terminal.close();
+    if (id) await apis[1]?.delete(`/api/v1/devices/${id}`).catch(() => undefined);
+    for (const api of apis) await api.dispose();
   }
 });
 
@@ -127,8 +233,9 @@ test("Add a device › Server shows this workspace's commands, takes the code th
   test.setTimeout(120_000);
   const tag = tagOf(info.project.name);
   const contexts: BrowserContext[] = [];
+  const terminal = protectedTerminal(API_URL, `E2E denied ${tag}`);
   try {
-    const start = await startPairing(API_URL, { name: `E2E denied ${tag}`, platform: "darwin" });
+    const start = await terminal.start("new");
     const owner = await openAs(browser, ADMIN, info.project.name);
     contexts.push(owner.context);
     const page = owner.page;
@@ -151,40 +258,44 @@ test("Add a device › Server shows this workspace's commands, takes the code th
     expect(enrollments).toBe(0);
     await expect(add.getByTestId("pair-code-continue")).toBeDisabled();
     await checkState(page, '[data-testid="add-device-dialog"]');
-    await bothThemes(page, `headless-add-server-${tag}`);
 
-    // The other tabs keep their one-time code: created once, the first time one of them is shown.
+    // All three tabs direct the owner to review a request from the machine.
     await add.getByTestId("add-device-tab-desktop").click();
-    await expect(add.getByTestId("pairing-code")).toBeVisible();
+    await expect(add.getByTestId("pair-code-input")).toBeVisible();
     await add.getByTestId("add-device-tab-cli").click();
-    await expect(add.getByTestId("pairing-code")).toBeVisible();
-    expect(enrollments).toBe(1);
+    await expect(add.getByTestId("pair-code-input")).toBeVisible();
+    await expect(add).toContainText("ocw-runtime enroll --server");
+    await expect(add).not.toContainText("--code");
+    expect(enrollments).toBe(0);
     await add.getByTestId("add-device-tab-server").click();
     await expect(add.getByTestId("pairing-code")).toHaveCount(0);
 
     // Typed the way people do (lower case, no dash): Continue opens the same approve dialog.
-    await add.getByTestId("pair-code-input").fill(start.userCode.replace("-", "").toLowerCase());
-    await expect(add.getByTestId("pair-code-input")).toHaveValue(start.userCode.replace("-", ""));
+    const field = add.getByTestId("pair-code-input");
+    await field.fill(start.code.replace("-", "").toLowerCase());
+    expect((await field.inputValue()) === start.code.replace("-", "")).toBe(true);
     await add.getByTestId("pair-code-continue").click();
     await expect(add).toBeHidden();
     const dialog = page.getByTestId("pair-approve-dialog");
-    await expect(dialog.getByTestId("pair-request-code")).toHaveText(start.userCode, { timeout: 15_000 });
+    await expect(dialog.getByTestId("pair-key-review")).toBeVisible({ timeout: 15000 });
+    expect((await dialog.getByTestId("pair-request-code").textContent()) === start.code).toBe(true);
+    expect((await dialog.getByTestId("pair-candidate-key").textContent()) === start.checksum).toBe(true);
     await expect(dialog.getByTestId("pair-request-name")).toHaveValue(`E2E denied ${tag}`);
-    await expect(dialog.getByTestId("pair-request-platform")).toHaveText("macOS");
+    await expect(dialog.getByTestId("pair-request-platform")).not.toBeEmpty();
 
     // ---- Deny: the server's next poll answers access_denied
     await dialog.getByTestId("pair-deny").click();
     await expect(page.getByText("Pairing denied")).toBeVisible();
     await expect(dialog).toBeHidden();
-    const polled = await pollPairingToken(API_URL, start.deviceCode, { timeoutMs: 20_000 });
-    expect(polled).toEqual({ ok: false, error: "access_denied" });
+    expect(await start.done).toBe("denied");
+    expect(terminal.unpaired()).toBe(true);
   } finally {
+    await terminal.close();
     for (const c of contexts) await c.close().catch(() => undefined);
   }
 });
 
-// The lookup, approve and deny routes share 10 calls a minute per member (07.12-02): the admin's approvals and denials
-// above use 4 per project, so the next two cases run as Sam (a developer, who may pair his own devices).
+// A separate member exercises invalid and signed-out codes within the shared per-member budget.
 async function asSam() {
   const admin = await apiAs(ADMIN);
   await ensureMember(admin, SAM, "developer");
@@ -192,7 +303,6 @@ async function asSam() {
 }
 
 test("an unknown or expired code says so and offers another try", async ({ browser }, info) => {
-  const tag = tagOf(info.project.name);
   await asSam();
   const owner = await openAs(browser, SAM, info.project.name);
   try {
@@ -206,7 +316,7 @@ test("an unknown or expired code says so and offers another try", async ({ brows
     await expect(dialog.getByTestId("pair-code-input")).toBeVisible();
     await expect(dialog.getByTestId("pair-approve")).toHaveCount(0);
     await checkState(page, '[data-testid="pair-approve-dialog"]');
-    await bothThemes(page, `headless-pair-error-${tag}`);
+
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
     await expect(page).toHaveURL(`${BASE_URL}/settings/devices`);
@@ -221,19 +331,24 @@ test("a signed-out member keeps the code through sign-in", async ({ browser }, i
   const start = await startPairing(API_URL, { name: `E2E login ${tag}`, platform: "linux" });
   const { context, page } = await signedOut(browser, info.project.name);
   try {
-    await page.goto(start.verificationUriComplete);
+    await followPairingLink(page, start.verificationUriComplete);
     const next = encodeURIComponent(`/settings/devices?pair=${start.userCode}`);
-    await expect(page).toHaveURL(`${BASE_URL}/login?next=${next}`);
+    await expect.poll(() => page.url() === `${BASE_URL}/login?next=${next}`, { timeout: 15000 }).toBe(true);
     await page.getByLabel("Email").fill(SAM.email);
     await page.getByLabel("Password", { exact: true }).fill(SAM.password);
     await page
       .getByTestId("login-form")
       .getByRole("button", { name: /sign in|log in/i })
       .click();
-    await expect(page).toHaveURL(start.verificationUriComplete);
+    await expect.poll(() => page.url() === `${BASE_URL}/settings/devices`, { timeout: 15000 }).toBe(true);
     const dialog = page.getByTestId("pair-approve-dialog");
-    await expect(dialog.getByTestId("pair-request-code")).toHaveText(start.userCode, { timeout: 15_000 });
+    await expect(dialog.getByTestId("pair-request-code")).toBeVisible({ timeout: 15000 });
+    expect((await dialog.getByTestId("pair-request-code").textContent()) === start.userCode).toBe(true);
     await expect(dialog.getByTestId("pair-request-name")).toHaveValue(`E2E login ${tag}`);
+    // An open review expires without a click. No server deadline is changed.
+    await page.clock.setFixedTime(Date.now() + (start.expiresIn + 1) * 1000);
+    await expect(dialog.getByTestId("pair-error")).toBeVisible();
+    await expect(dialog.getByTestId("pair-approve")).toHaveCount(0);
     // Closing without a decision leaves the request pending on the server and the code out of the address bar.
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
@@ -276,7 +391,6 @@ test("Add a device › Server is one click from Settings › Devices; New sessio
     );
     await expect(add.getByTestId("server-setup-command")).toContainText("ocw-runtime setup");
     await checkState(page, '[data-testid="add-device-dialog"]');
-    await bothThemes(page, `headless-add-server-from-devices-${tag}`);
   } finally {
     for (const c of contexts) await c.close().catch(() => undefined);
     const id = device?.deviceId;

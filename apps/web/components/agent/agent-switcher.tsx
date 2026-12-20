@@ -189,10 +189,17 @@ export function AgentSwitcher({
       type="button"
       data-testid="agent-switcher"
       aria-label={switcherLabel(current.name)}
-      className="flex h-9 min-w-0 max-w-[13rem] items-center gap-2 rounded-md px-2 text-left outline-none transition-colors hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/40 data-popup-open:bg-accent max-lg:h-11"
+      onFocus={(event) => {
+        // Restoring menu focus can leave the top of the enlarged button clipped.
+        event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+      }}
+      className="flex h-9 min-w-0 max-w-[13rem] scroll-my-1 items-center gap-2 rounded-md px-2 text-left motion-reduce:transition-none max-lg:h-11 max-lg:min-h-11 outline-none transition-colors hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/40 data-popup-open:bg-accent"
     >
       <AgentMark agent={current} ring="ring-sidebar" />
-      <span className="min-w-0 truncate font-semibold text-[14px] leading-5" data-testid="agent-name">
+      <span
+        className="min-w-0 truncate font-semibold text-[14px] leading-5 max-lg:line-clamp-2 max-lg:whitespace-normal max-lg:[overflow-wrap:anywhere]"
+        data-testid="agent-name"
+      >
         {current.name}
       </span>
       <ChevronsUpDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />

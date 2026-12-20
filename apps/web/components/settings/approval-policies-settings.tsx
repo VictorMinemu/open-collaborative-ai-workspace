@@ -6,6 +6,7 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { ApprovalStatisticsPanel } from "@/components/approvals/approval-insights";
 import { EmptyState } from "@/components/common/empty-state";
 import { ServerUnreachable } from "@/components/common/server-unreachable";
 import { buildTree, KindIcon } from "@/components/organization/unit-meta";
@@ -24,6 +25,7 @@ import {
 } from "@/lib/approval-policy-queries";
 import { useUnits } from "@/lib/org-queries";
 import { cn } from "@/lib/utils";
+import { AdaptiveReviewPanel } from "./adaptive-review";
 import { PolicyHistorySheet } from "./policy-history-sheet";
 import { PolicyRuleDialog, type PolicyRuleTarget } from "./policy-rule-dialog";
 import { groupHasRule, groupKey, ToolPolicyGroup } from "./tool-policy-group";
@@ -138,14 +140,17 @@ export function ApprovalPoliciesSettings() {
       />
       <Body>
         <div className="grid gap-6" data-testid="approval-policies">
+          {access.data?.manageable.organization && access.data.canViewStatistics && !selected.unit ? (
+            <ApprovalStatisticsPanel />
+          ) : null}
           <ScopePicker options={options} selected={selected} onPick={(v) => setParam("scope", v)} />
 
           <div className="flex gap-3 rounded-xl border bg-card p-4 text-sm shadow-xs dark:shadow-none">
             <Info className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
             <p>
               When a bot wants to use a tool with a rule, it stops and asks a person. The person sees exactly
-              what will be sent and approves it once. Rules add up: a team can ask more often than the
-              organization, never less.
+              what will be sent. Approval covers one call unless a longer duration is allowed and explicitly
+              chosen. A team can require more reviews.
             </p>
           </div>
 
@@ -211,6 +216,17 @@ export function ApprovalPoliciesSettings() {
               </span>
             </p>
           </div>
+          {page.data?.inherited
+            .filter((rule) => rule.quorum)
+            .map((rule) => (
+              <p key={rule.id} className="text-muted-foreground text-xs">
+                Multiple reviewers required for {rule.toolPattern} by {rule.scopeLabel}. Only that scope can
+                change this requirement.
+              </p>
+            ))}
+          {access.data?.manageable.organization && !selected.unit && page.data ? (
+            <AdaptiveReviewPanel />
+          ) : null}
           <p className="sr-only" aria-live="polite">
             {announce}
           </p>

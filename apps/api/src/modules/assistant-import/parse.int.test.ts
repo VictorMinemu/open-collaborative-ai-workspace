@@ -360,6 +360,8 @@ const facts = {
   input,
   env: Object.keys(process.env).filter((k) => k !== "__CF_USER_TEXT_ENCODING"),
   execArgv: process.execArgv.filter((a) => !a.startsWith("--allow-fs-read=")),
+  readFiles: process.execArgv.filter(a => a.startsWith("--allow-fs-read=")).length,
+  readSibling: tries(() => readFileSync(new URL("./sibling.txt", import.meta.url))),
   readEtc: tries(() => readFileSync("/etc/hosts")),
   write: tries(() => writeFileSync("probe.txt", "x")),
   codeGeneration: tries(() => new Function("return 1")()),
@@ -370,6 +372,7 @@ process.stdout.write(JSON.stringify({ ok: true, source: "chatgpt", items: [{ kin
 
   beforeAll(() => {
     const dir = mkdtempSync(join(realpathSync(tmpdir()), "ocw-import-test-"));
+    writeFileSync(join(dir, "sibling.txt"), "not part of the worker");
     for (const [name, source] of Object.entries(scripts)) {
       const file = join(dir, `${name}.mjs`);
       writeFileSync(file, source);
@@ -415,6 +418,8 @@ process.stdout.write(JSON.stringify({ ok: true, source: "chatgpt", items: [{ kin
       expect(facts).toMatchObject({
         input: 5,
         env: [],
+        readFiles: 2,
+        readSibling: false,
         readEtc: false,
         write: false,
         codeGeneration: false,

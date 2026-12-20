@@ -14,7 +14,13 @@ import { z } from "zod";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { conflict } from "../../lib/errors";
 import type { AuditService } from "../audit";
-import type { DeviceRef, SendResult } from "../device";
+import {
+  DeviceAuthorityLost,
+  type SendResult,
+  sendDeviceReply,
+  type VerifiedDeviceSocket,
+  withDeviceSocket,
+} from "../device";
 import type { PermissionService } from "../organization";
 import type { SessionRow, WorkSessionService } from "./service";
 import { ACTIVE_STATES, IN_FLIGHT, UUID_RE } from "./states";
@@ -153,7 +159,7 @@ export function createSessionToolHandler(
   perms: PermissionService,
 ): {
   onSessionRename(
-    device: DeviceRef,
+    device: VerifiedDeviceSocket,
     frame: SessionRenameFrame,
     reply: (frame: SessionRenameResultFrame) => SendResult,
     receivedAt?: number,
@@ -163,10 +169,11 @@ export function createSessionToolHandler(
     async onSessionRename(device, frame, reply, receivedAt = Date.now()) {
       let result: RenameDecision;
       try {
-        result = await core.db.withTenant({ organizationId: device.organizationId, userId: null }, (tx) =>
+        result = await withDeviceSocket(core, device, null, (tx) =>
           decideAgentRename(tx, core, svc, perms, device, frame, receivedAt),
         );
       } catch (err) {
+        if (err instanceof DeviceAuthorityLost) throw err;
         core.log.warn(
           { deviceId: device.deviceId, sessionId: frame.sessionId, error: (err as Error | undefined)?.name },
           "work session agent rename failed",
@@ -174,8 +181,11 @@ export function createSessionToolHandler(
         result = { ok: false, reason: "not_available" };
       }
       try {
-        reply({ type: "session.rename.result", requestId: frame.requestId, result });
+        await sendDeviceReply(core, device, () =>
+          reply({ type: "session.rename.result", requestId: frame.requestId, result }),
+        );
       } catch (err) {
+        if (err instanceof DeviceAuthorityLost) throw err;
         core.log.warn(
           { deviceId: device.deviceId, sessionId: frame.sessionId, error: (err as Error | undefined)?.name },
           "work session agent rename reply failed",
@@ -190,13 +200,13 @@ async function decideAgentRename(
   core: Core,
   svc: WorkSessionService,
   perms: PermissionService,
-  device: DeviceRef,
+  device: VerifiedDeviceSocket,
   frame: SessionRenameFrame,
   receivedAt: number,
 ): Promise<RenameDecision> {
   const refuse = (reason: SessionRenameRefusal): RenameDecision => ({ ok: false, reason });
   const s = await svc.lock(tx, frame.sessionId);
-  if (!s || s.deviceId !== device.deviceId) return refuse("not_available");
+  if (!s || s.folderPreparationId || s.deviceId !== device.deviceId) return refuse("not_available");
   if (!ACTIVE_STATES.includes(s.status) || !UUID_RE.test(frame.promptId)) return refuse("no_turn");
   const [prompt] = await tx
     .select({

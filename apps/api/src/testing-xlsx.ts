@@ -30,6 +30,7 @@ export type XlsxCell =
   | { number: number; numFmt: string };
 
 export interface XlsxSheet {
+  state?: "visible" | "hidden" | "veryHidden";
   name: string;
   rows: readonly (readonly XlsxCell[])[];
   /** Ranges merged after the rows are written, e.g. `"A2:B2"`. */
@@ -77,6 +78,7 @@ export async function workbookBytes(spec: XlsxSpec): Promise<Uint8Array> {
   if (spec.date1904) wb.properties.date1904 = true;
   for (const sheet of spec.sheets) {
     const ws = wb.addWorksheet(sheet.name);
+    if (sheet.state) ws.state = sheet.state;
     sheet.rows.forEach((row, r) => {
       row.forEach((value, c) => {
         apply(ws.getCell(r + 1, c + 1), value);

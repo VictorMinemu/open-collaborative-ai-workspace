@@ -1,15 +1,21 @@
 "use client";
 
-import { type AgentCard, type AgentCardTaskLink, TASK_CARD_FIELD_LABELS } from "@ocw/contracts";
-import { useQueryClient } from "@tanstack/react-query";
+import { type AgentCard, type AgentCardTaskLink, researchPill, TASK_CARD_FIELD_LABELS } from "@ocw/contracts";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Bell, BellRing, Clock, Hourglass, Square } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { TaskBackground } from "@/components/agent/background/task-background";
+import { ResearchBody } from "@/components/research/research-body";
+import { TransferDialog } from "@/components/sharing/transfer-dialog";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { errorMessage } from "@/lib/api";
+import { errorMessage, isApiError } from "@/lib/api";
 import { followCard } from "@/lib/card-queries";
-import { useStopTask } from "@/lib/task-queries";
+import { OFFLINE_SENTENCE } from "@/lib/skills-model";
+import { stopTaskMutation } from "@/lib/task-queries";
+import { taskElapsedText } from "@/lib/task-time";
+import type { TransferMode } from "@/lib/transfer-queries";
 
 /**
  * The live card of a bot's long task (07.17.1.1.2-10; D-05, PD-11, PD-12, PD-20). The server composes it from the
@@ -28,17 +34,7 @@ export function taskCanStop(card: Pick<AgentCard, "viewerCan">, task: AgentCardT
   return (card.viewerCan ?? []).includes("stop") && isActiveTask(task);
 }
 
-const MINUTE = 60_000;
-
-/** "Elapsed 1 h 12 min" between `fromMs` and `toMs` (whole minutes, rounded down). */
-export function taskElapsedText(fromMs: number, toMs: number): string {
-  const minutes = Math.max(0, Math.floor((toMs - fromMs) / MINUTE));
-  if (minutes < 1) return "Elapsed under a minute";
-  const h = Math.floor(minutes / 60);
-  const m = minutes % 60;
-  if (h === 0) return `Elapsed ${m} min`;
-  return m === 0 ? `Elapsed ${h} h` : `Elapsed ${h} h ${m} min`;
-}
+export { taskElapsedText } from "@/lib/task-time";
 
 const timeFmt = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
 const dayTimeFmt = new Intl.DateTimeFormat(undefined, {
@@ -183,8 +179,10 @@ export function TaskStopButton({
   goal,
   pending,
   onStop,
+  research = false,
 }: {
   goal: string;
+  research?: boolean;
   pending: boolean;
   onStop: () => void;
 }) {
@@ -194,22 +192,74 @@ export function TaskStopButton({
       size="sm"
       variant="outline"
       data-testid="task-stop"
-      aria-label={`Stop task: ${goal}`}
+      aria-label={`Stop ${research ? "research" : "task"}: ${goal}`}
       aria-busy={pending || undefined}
       disabled={pending}
+      focusableWhenDisabled={research && pending}
       onClick={onStop}
       className="max-lg:h-11 max-sm:w-full"
     >
       {pending ? <Spinner className="size-3.5" /> : <Square aria-hidden className="size-3.5" />}
-      Stop
+      {research && pending ? "Stopping…" : "Stop"}
     </Button>
   );
 }
 
-/** Stop wired to the server: one POST per press, no optimistic update, the toast in the mutation's own options. */
-function StopTask({ taskId, goal }: { taskId: string; goal: string }) {
-  const stop = useStopTask(taskId);
-  return <TaskStopButton goal={goal} pending={stop.isPending} onStop={() => stop.mutate()} />;
+type StopNotice = (tone: "success" | "error" | "info", message: string) => void;
+
+/** Use the task endpoint even when its button unmounts before the POST returns. */
+export function researchStopMutation(
+  taskId: string,
+  agentName: string,
+  notify: StopNotice = (tone, text) => toast[tone](text),
+) {
+  const options = stopTaskMutation(taskId, (tone, message) => {
+    notify(tone, tone === "success" ? `Stopped. ${agentName} is posting what it found so far.` : message);
+  });
+  return {
+    ...options,
+    onError: (error: unknown) =>
+      notify(
+        "error",
+        isApiError(error) && error.isNetwork ? OFFLINE_SENTENCE : "Couldn't stop the research. Try again.",
+      ),
+  };
+}
+
+/** Arm the card's focus return only for this viewer's own Stop, never on a remote update. */
+function StopTask({
+  taskId,
+  goal,
+  researchAgent,
+  onStopChange,
+}: {
+  taskId: string;
+  goal: string;
+  researchAgent: string | undefined;
+  onStopChange: ((pending: boolean) => void) | undefined;
+}) {
+  const stop = useMutation(
+    researchAgent === undefined ? stopTaskMutation(taskId) : researchStopMutation(taskId, researchAgent),
+  );
+  // A successful stop is acknowledged by the live task card, which removes this button.
+  const pending = stop.isPending || !!(stop.data && !isActiveTask(stop.data));
+  const onStop = () => {
+    if (pending) return;
+    if (researchAgent !== undefined && navigator.onLine === false) {
+      toast.error(OFFLINE_SENTENCE);
+      return;
+    }
+    onStopChange?.(true);
+    stop.mutate(undefined, {
+      onError: () => onStopChange?.(false),
+      onSuccess: (response) => {
+        if (isActiveTask(response)) onStopChange?.(false);
+      },
+    });
+  };
+  return (
+    <TaskStopButton goal={goal} research={researchAgent !== undefined} pending={pending} onStop={onStop} />
+  );
 }
 
 /** The task card's body and footer, under the shell's title and notices. */
@@ -217,28 +267,112 @@ export function TaskCard({
   messageId,
   card,
   task,
+  research,
+  agentName = "the bot",
+  agentId,
+  reportHref,
+  onStopChange,
 }: {
   messageId: string;
   card: AgentCard;
   task: AgentCardTaskLink;
+  research?: AgentCard["research"];
+  agentName?: string;
+  agentId?: string | undefined;
+  reportHref?: string;
+  onStopChange?: (pending: boolean) => void;
 }) {
   const qc = useQueryClient();
   const followAction = card.actions.find((a) => a.kind === "follow");
   const following = card.following === true;
-  const showFollow = !!followAction && (card.viewerCan ?? []).includes("follow");
-  const showStop = taskCanStop(card, task);
+  const active = !research || (isActiveTask(task) && researchPill(research.phase).status === "running");
+  const showFollow = active && !!followAction && (card.viewerCan ?? []).includes("follow");
+  const showStop = active && taskCanStop(card, task);
+  const [transfer, setTransfer] = useState<TransferMode | null>(null);
+  const shareable =
+    !research &&
+    card.platformOwned &&
+    card.viewerCan?.includes("transfer") &&
+    (isActiveTask(task) || task.status === "done");
   const toggleFollow = () =>
     void followCard(qc, messageId, !following, card).catch((err) => toast.error(errorMessage(err)));
 
   return (
     <div data-task-id={task.taskId} data-task-status={task.status} className="min-w-0">
-      <TaskBody card={card} task={task} />
-      {showStop || showFollow ? (
+      {research ? (
+        <ResearchBody research={research} agentName={agentName} reportHref={reportHref} />
+      ) : (
+        <TaskBody card={card} task={task} />
+      )}
+      {!research && task.background && agentId ? (
+        <TaskBackground taskId={task.taskId} agentId={agentId} version={card.version} />
+      ) : null}
+      {task.background && showStop ? (
+        <p className="px-3.5 pb-2 text-muted-foreground text-sm">
+          Stops this task and all its helpers. Actions already completed will stay in effect.
+        </p>
+      ) : null}
+      {transfer && shareable ? (
+        <TransferDialog
+          key={task.taskId}
+          mode={transfer}
+          source={{ kind: "task", taskId: task.taskId }}
+          onClose={() => setTransfer(null)}
+        />
+      ) : null}
+      {showStop || showFollow || shareable ? (
         <div
           data-testid="agent-card-actions"
           className="flex flex-wrap items-center gap-2 border-t bg-muted/35 px-3.5 py-2.5 dark:bg-white/[0.02]"
         >
-          {showStop ? <StopTask taskId={task.taskId} goal={card.title} /> : null}
+          {showStop ? (
+            <StopTask
+              taskId={task.taskId}
+              goal={research?.question ?? card.title}
+              researchAgent={research ? agentName : undefined}
+              onStopChange={onStopChange}
+            />
+          ) : null}
+          {shareable ? (
+            <>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="max-lg:h-11 max-sm:w-full"
+                onClick={() => setTransfer("invite")}
+              >
+                Invite a colleague
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="max-lg:h-11 max-sm:w-full"
+                onClick={() => setTransfer("handoff")}
+              >
+                Hand off to a team bot
+              </Button>
+            </>
+          ) : null}
+          {shareable ? (
+            <>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="max-lg:h-11 max-sm:w-full"
+                onClick={() => setTransfer("invite")}
+              >
+                Invite a colleague
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="max-lg:h-11 max-sm:w-full"
+                onClick={() => setTransfer("handoff")}
+              >
+                Hand off to a team bot
+              </Button>
+            </>
+          ) : null}
           {showFollow ? (
             <Button
               size="sm"

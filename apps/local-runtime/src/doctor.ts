@@ -1,8 +1,8 @@
 // `ocw-runtime doctor [--json]` (07.12, HSR-05, D-05, D-06, PD-12): one command that tells a server admin everything
 // between this machine and a working Work Zone device, each check `ok | warn | fail` with one fix line. Every probe is
 // injected (`DoctorDeps`); `createDoctorDeps` composes the real ones. The output is safe to paste into an issue: no
-// token, no device JWT, no service.env value and no absolute path outside the home (principle 7). The doctor sends the
-// server nothing beyond `GET /health`, `GET /api/v1/runtime/version` and the device-token exchange.
+// device or workspace name, credentials or private paths. Only public health and version checks accompany
+// the daemon's signed exchange. No credential or session state changes.
 
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -18,6 +18,7 @@ import {
   RUNTIME_ROUTES,
   RuntimeCompatibility,
   type RuntimeCompatibilityManifest,
+  RuntimeDistManifest,
   type RuntimeId,
   type RuntimeInfo,
   RuntimeUpdatesLevel,
@@ -26,6 +27,7 @@ import {
   runtimeAccountStateText,
   runtimeCanStart,
 } from "@ocw/contracts";
+import { DeviceExchangeChallenge } from "@ocw/protocol";
 import { z } from "zod";
 import {
   APPARMOR_PROFILE_PATH,
@@ -42,22 +44,24 @@ import { CFT_VERSION, type CftPlatform, cftPlatformOf } from "./browser/pins.js"
 import { detectClaudeCode } from "./claude/detect.js";
 import { detectCodex } from "./codex/detect.js";
 import {
-  deviceName as configDeviceName,
+  legacyDeviceSource,
   loadConfig,
-  loadDeviceToken,
   ProjectRegistry,
   type RuntimeConfig,
   resolveBrowser,
   resolveHostKind,
   resolveRuntimeUpdates,
+  savedDeviceReference,
 } from "./config.js";
-import { controlRequest, controlSocketPath } from "./control-socket.js";
-import { toDeviceTokenUrl } from "./daemon.js";
+import { controlSocketPath, serviceControlClient } from "./control-socket.js";
+import { DeviceTokenRejectedError, signedExchange } from "./daemon.js";
+import { verifyServiceKey } from "./device-key-store.js";
+import { normalizeServerUrl } from "./enroll.js";
 import { findExecutable } from "./exec-path.js";
 import { isGitRepo } from "./git.js";
 import { installedBundlePath, type RuntimeInstallInfo, readInstallInfo } from "./install-info.js";
-import { errorMessage } from "./logger.js";
 import { readSelfUpdateMarker, type SelfUpdateMarker } from "./maintenance/self-update.js";
+import { type PairingAuthority, resolvePairingAuthority } from "./pair.js";
 import { CLONE_GIT_FIXED_RELEASES, gitVersionSupportsClone, MIN_CLONE_GIT_VERSION } from "./project-clone.js";
 import {
   PROJECTS_ROOT_REFUSAL_SENTENCES,
@@ -65,11 +69,14 @@ import {
   projectsRootStatus,
 } from "./projects-root.js";
 import { contain, redact } from "./sanitize.js";
+import { ServiceDaemonStatus } from "./service/owner.js";
 import type { ServiceEnvSummary, ServiceStatus } from "./service/types.js";
 
 // ---------------------------------------------------------------- report (local only, never sent anywhere)
 
 /** The checks, in the order they run and print (PD-12). Fixed: later plans and `--json` readers rely on it. */
+import { folderIsolationGuidance, probeFolderIsolation } from "./local-folders/isolation.js";
+
 export const DOCTOR_CHECK_IDS = [
   "node",
   "runtime",
@@ -106,10 +113,10 @@ export type DoctorCheck = z.infer<typeof DoctorCheck>;
 export const DoctorReport = z.strictObject({
   /** The OS account whose sign-ins and files were checked (RESEARCH Pitfall 12). */
   account: z.string(),
-  /** The device name from runtime.json (or the host name); null when runtime.json could not be read. */
+  /** Retained for report readers. Private diagnostics omit machine names. */
   device: z.string().nullable(),
   checks: z.array(DoctorCheck),
-  /** `<webUrl>/settings/devices`, where the owner shares the device (D-06); null before a 07.12 pairing. */
+  /** Private diagnostics omit the workspace host. */
   link: z.string().nullable(),
   counts: z.strictObject({
     ok: z.number().int().min(0),
@@ -167,13 +174,14 @@ export interface DoctorProject {
 
 /** Every fact the doctor needs, each one function so tests inject them (no real server, CLI or `~/.ocw`). */
 export interface DoctorDeps {
+  folderIsolation?: () => ReturnType<typeof probeFolderIsolation>;
   /** `process.versions.node`. */
   nodeVersion: () => string;
   /** The OS account running the doctor. */
   account: () => string;
   config: () => Promise<RuntimeConfig>;
-  /** The device token, or null when not paired. Only ever sent in the token exchange's authorization header. */
-  token: () => Promise<string | null>;
+  /** Read-only protected identity check. Never returns credentials or raw provider errors. */
+  identity: (service: ServiceStatus | null) => Promise<ServiceIdentityState>;
   /** The install record; null in a development checkout. */
   installInfo: () => Promise<RuntimeInstallInfo | null>;
   /** sha256 of the installed bundle file; null when there is none. */
@@ -244,13 +252,6 @@ function trimSlash(url: string): string {
   return url.replace(/\/+$/, "");
 }
 
-function fetchFailure(err: unknown): string {
-  const cause = (err as { cause?: { code?: unknown } } | null)?.cause;
-  const code = typeof cause?.code === "string" ? cause.code : null;
-  if ((err as { name?: unknown } | null)?.name === "TimeoutError") return "no answer within 5 s";
-  return code ?? errorMessage(err);
-}
-
 const short = (sha: string) => sha.slice(0, 12);
 
 /** A POSIX account name, safe to print inside a shell command line. */
@@ -294,7 +295,6 @@ interface SignInAccount {
 interface Context {
   deps: DoctorDeps;
   config: () => Promise<RuntimeConfig>;
-  token: () => Promise<string | null>;
   daemon: () => Promise<DaemonStatusView | null>;
   service: () => Promise<ServiceStatus>;
   serviceEnv: () => Promise<ServiceEnvSummary>;
@@ -343,7 +343,6 @@ function createContext(deps: DoctorDeps): Context {
   return {
     deps,
     config: once(deps.config),
-    token: once(deps.token),
     daemon,
     service,
     serviceEnv: once(deps.serviceEnv),
@@ -408,11 +407,13 @@ async function checkRuntime(ctx: Context): Promise<Finding> {
   try {
     const res = await ctx.deps.fetch(`${trimSlash(config.serverUrl)}${RUNTIME_ROUTES.version}`, {
       method: "GET",
+      credentials: "omit",
+      redirect: "error",
       signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS),
     });
     if (res.ok) {
       const parsed = z
-        .object({ version: z.string().max(64), sha256: z.string().regex(/^[0-9a-f]{64}$/) })
+        .object({ version: RuntimeDistManifest.shape.version, sha256: RuntimeDistManifest.shape.sha256 })
         .safeParse(await res.json().catch(() => null));
       if (parsed.success) served = parsed.data;
     } else {
@@ -432,7 +433,7 @@ async function checkRuntime(ctx: Context): Promise<Finding> {
     // 07.17.1 (PD-20): an installed service updates itself from the browser.
     const svc = await ctx.service().catch(() => null);
     return warn(
-      `${installed} differs from the server's ${served.version} (${short(served.sha256)})`,
+      `${installed} differs from the server's ${served.version.split("-")[0]} (${short(served.sha256)})`,
       svc?.installed
         ? "Update it from Settings › Devices (Runtime › Update), or re-run the install command"
         : "re-run the install command from Settings › Devices, then `ocw-runtime service restart` when no session runs",
@@ -441,76 +442,180 @@ async function checkRuntime(ctx: Context): Promise<Finding> {
   return ok(`${installed} matches the server`);
 }
 
-async function checkPairing(ctx: Context): Promise<Finding> {
-  const config = await ctx.config();
-  const token = await ctx.token();
-  if (!token) return fail("Not paired: this machine has no device token", "run `ocw-runtime setup`");
-  let status: number;
+export type ServiceIdentityState =
+  | "valid"
+  | "unpaired"
+  | "legacy"
+  | "unidentified"
+  | "locked"
+  | "lost"
+  | "unavailable"
+  | "wrong_origin"
+  | "mismatch"
+  | "revoked"
+  | "unreachable";
+
+type IdentityOptions = {
+  home: string;
+  serverUrl: string;
+  env: NodeJS.ProcessEnv;
+  account: string;
+  uid: number;
+  manager?: ServiceStatus["manager"];
+  authority?: PairingAuthority;
+  signal?: AbortSignal;
+  expected?: { deviceId: string; organizationId: string; deviceKeyRef?: string };
+};
+
+/** No state changes and no privileged response data at this boundary. An existing
+ * registration always selects its own origin and supervisor, including on a failed probe. */
+export async function probeServiceIdentity(options: IdentityOptions): Promise<ServiceIdentityState> {
   try {
-    const res = await ctx.deps.fetch(toDeviceTokenUrl(config.serverUrl), {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS),
-    });
-    status = res.status;
-    // The answer carries a device JWT: never read, never printed.
-    await res.body?.cancel();
-  } catch (err) {
-    return warn(
-      `could not verify the device token: the server did not answer (${fetchFailure(err)})`,
-      "Fix the server check below, then re-run `ocw-runtime doctor`",
-    );
+    const { home, serverUrl, env, account, uid, manager } = options;
+    const { config, recordedServer } = await savedDeviceReference(home);
+    const { deviceKeyRef: reference, deviceId, organizationId } = config;
+    const expected = options.expected;
+    if (
+      expected &&
+      (deviceId !== expected.deviceId ||
+        organizationId !== expected.organizationId ||
+        reference !== expected.deviceKeyRef)
+    )
+      return "mismatch";
+    const url = new URL(serverUrl);
+    if (
+      url.username ||
+      url.password ||
+      url.hash ||
+      url.search ||
+      !DeviceExchangeChallenge.shape.origin.safeParse(url.origin).success
+    )
+      return "wrong_origin";
+    if (
+      (reference || deviceId) &&
+      (!recordedServer || normalizeServerUrl(recordedServer) !== normalizeServerUrl(serverUrl))
+    )
+      return "wrong_origin";
+    if (!reference) {
+      if (deviceId) return "legacy";
+      if (organizationId || config.pairedWith || (await legacyDeviceSource(home, config, env)) !== "absent")
+        return "unidentified";
+      return "unpaired";
+    }
+    if (!deviceId || !organizationId) return "mismatch";
+    const authority =
+      options.authority ?? (await resolvePairingAuthority({ home, origin: url.origin, reference }));
+    if (!authority) return "unavailable";
+    const signal = options.signal
+      ? AbortSignal.any([options.signal, AbortSignal.timeout(NETWORK_TIMEOUT_MS)])
+      : AbortSignal.timeout(NETWORK_TIMEOUT_MS);
+    let reason: ServiceIdentityState = "unavailable";
+    try {
+      const result = await verifyServiceKey(
+        authority,
+        { origin: url.origin, reference, deviceId, organizationId, account, uid, manager },
+        async (keys) => {
+          try {
+            await signedExchange(config, keys, signal);
+          } catch (err) {
+            if (err instanceof DeviceTokenRejectedError)
+              reason = err.status === 401 || err.status === 403 ? "revoked" : "unreachable";
+            else if (signal.aborted || err instanceof TypeError) reason = "unreachable";
+            else if (!(err instanceof Error && err.message === "Protected device key unavailable"))
+              reason = "mismatch";
+            throw err;
+          }
+        },
+      );
+      if (result !== "valid") return result;
+      const latest = await savedDeviceReference(home);
+      if (signal.aborted) return "unreachable";
+      if (
+        latest.recordedServer !== recordedServer ||
+        latest.config.deviceKeyRef !== reference ||
+        latest.config.deviceId !== deviceId ||
+        latest.config.organizationId !== organizationId
+      )
+        return "mismatch";
+      return "valid";
+    } catch {
+      return reason;
+    }
+  } catch {
+    return "unavailable";
   }
-  if (status === 401 || status === 403) {
-    return fail(
-      "The server refused this device's token",
-      "revoked or unknown: run `ocw-runtime setup` to pair again",
-    );
+}
+
+export function identityFinding(state: ServiceIdentityState): Finding {
+  switch (state) {
+    case "valid":
+      return ok("Paired with a verified protected device key.");
+    case "unpaired":
+      return fail("Not paired.", "To request owner approval, run `ocw-runtime setup`.");
+    case "legacy":
+      // ADR-0104 transition mode: a v0.6.8 token keeps working while the workspace accepts legacy devices.
+      return warn(
+        "Legacy transition mode: paired with a device token, no protected key.",
+        "It works only while the workspace accepts legacy devices. Once this host has a protected key store, run `ocw-runtime enroll --upgrade` and approve this exact device in Settings › Devices.",
+      );
+    case "unidentified":
+      return fail(
+        "Legacy registration has no stable device ID.",
+        "Ask the owner to retire the old registration before authorizing a new identity.",
+      );
+    case "revoked":
+      return fail(
+        "Device identity revoked or refused.",
+        "Confirm revocation in Settings › Devices. A revoked device requires a new identity in a fresh profile.",
+      );
+    case "unreachable":
+      return warn("Could not verify the device.", "Check the network and the workspace, then retry.");
+    case "locked":
+      return fail(
+        "Device key store locked.",
+        "Unlock the protected store for the service account and retry.",
+      );
+    case "lost":
+      return fail(
+        "The supervisor confirmed a lost key.",
+        "Run `ocw-runtime enroll --replace-lost-key` and approve the replacement in Settings › Devices.",
+      );
+    case "wrong_origin":
+      return fail("Workspace mismatch.", "Use the original workspace and service profile.");
+    case "mismatch":
+      return fail("Service identity mismatch.", "Check the saved identity, service account and workspace.");
+    case "unavailable":
+      return fail(
+        "Protected storage unavailable.",
+        "Restore access to the protected service signer and retry.",
+      );
   }
-  if (status === 404) {
-    return warn(
-      "the server has no device token exchange (an older server?)",
-      "Update the workspace server, then re-run `ocw-runtime doctor`",
-    );
-  }
-  if (status < 200 || status >= 300) {
-    return warn(
-      `the device token exchange answered HTTP ${status}`,
-      "Re-run `ocw-runtime doctor` in a minute; if it persists, ask the workspace admin",
-    );
-  }
-  const name = configDeviceName(config);
-  const paired = config.pairedWith;
-  const owner = paired ? ` with ${paired.organization}, owned by ${paired.owner}` : "";
-  return ok(`Paired as "${name}"${owner}`);
+}
+
+async function checkPairing(ctx: Context): Promise<Finding> {
+  const service = await ctx.service().catch(() => null);
+  return identityFinding(await ctx.deps.identity(service));
 }
 
 async function checkServer(ctx: Context): Promise<Finding> {
   const config = await ctx.config();
-  const base = trimSlash(config.serverUrl);
-  let res: Response;
   try {
-    res = await ctx.deps.fetch(`${base}/health`, {
+    const res = await ctx.deps.fetch(`${trimSlash(config.serverUrl)}/health`, {
       method: "GET",
+      credentials: "omit",
+      redirect: "error",
       signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS),
     });
-  } catch (err) {
+    await res.body?.cancel();
+    return res.ok
+      ? ok("The workspace is reachable.")
+      : fail("The workspace is not healthy.", "Ask the workspace administrator to check the server.");
+  } catch {
     return fail(
-      `${base} is unreachable (${fetchFailure(err)})`,
-      "Check the URL and the network from this machine; `ocw-runtime setup --server <url>` changes it",
+      "The workspace is unreachable.",
+      "Check the workspace address and the network from this machine.",
     );
   }
-  const body = z
-    .object({ status: z.string().optional(), version: z.string().optional() })
-    .safeParse(await res.json().catch(() => null));
-  const version = body.success && body.data.version ? ` (API ${body.data.version})` : "";
-  if (!res.ok) {
-    return fail(
-      `${base} answers but is not healthy (HTTP ${res.status})${version}`,
-      "Ask the workspace admin to check the server (`docker compose ps`, its logs)",
-    );
-  }
-  return ok(`${base} is reachable${version}`);
 }
 
 async function checkDaemon(ctx: Context): Promise<Finding> {
@@ -604,7 +709,13 @@ async function checkService(ctx: Context): Promise<Finding> {
     );
   }
   const where = s.unitPath ? ` (${s.unitPath})` : "";
-  return ok(`The ${label} is ${s.active ? "active" : "installed"} as ${s.account}${where}`);
+  const probe = await ctx.deps.folderIsolation?.();
+  const folders = probe?.ready
+    ? ` Folder isolation qualified for ${probe.runtimes.join(", ")}.`
+    : probe
+      ? ` ${folderIsolationGuidance(probe.reason)}`
+      : "";
+  return ok(`The ${label} is ${s.active ? "active" : "installed"} as ${s.account}${where}${folders}`);
 }
 
 async function hasEnvClaudeToken(ctx: Context): Promise<boolean> {
@@ -923,30 +1034,25 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
     let finding: Finding;
     try {
       finding = await fn(ctx);
-    } catch (err) {
+    } catch {
       finding = fail(
-        `could not run this check: ${errorMessage(err)}`,
-        "Re-run `ocw-runtime doctor`; if it persists, report this line",
+        "Could not run this check.",
+        "Re-run `ocw-runtime doctor`. Contact the administrator if it persists.",
       );
     }
     checks.push({ id, ...finding });
   }
-  const config = await ctx.config().catch(() => null);
   const counts = { ok: 0, warn: 0, fail: 0 };
   for (const c of checks) counts[c.status] += 1;
 
   // Every string of the report goes through the same rule here, so the text and the JSON are equally safe (T-05-01/02).
-  const token = await ctx.token().catch(() => null);
   const home = attempt(() => deps.homeDir(), "");
-  const safe = (text: string): string => {
-    const scrubbed = token && token.length >= 8 ? text.split(token).join(DEVICE_TOKEN_PLACEHOLDER) : text;
-    return safeLine(scrubbed, home);
-  };
+  const safe = (text: string) => safeLine(text, home);
   return {
     account: safe(attempt(() => deps.account(), "unknown")),
-    device: config ? safe(configDeviceName(config)) : null,
+    device: null,
     checks: checks.map((c) => ({ ...c, summary: safe(c.summary), fix: c.fix === null ? null : safe(c.fix) })),
-    link: config?.webUrl ? safe(`${trimSlash(config.webUrl)}/settings/devices`) : null,
+    link: null,
     counts,
     checkedAt: attempt(() => deps.now(), new Date()).toISOString(),
   };
@@ -1016,17 +1122,20 @@ async function sha256File(path: string): Promise<string | null> {
   });
 }
 
-async function readDaemonStatus(socketPath: string): Promise<DaemonStatusView | null> {
+async function readDaemonStatus(home: string): Promise<DaemonStatusView | null> {
   let answer: { ok: boolean; result?: unknown; error?: string };
   try {
-    answer = await controlRequest(socketPath, { cmd: "status" }, CONTROL_TIMEOUT_MS);
+    answer = await serviceControlClient(home)(controlSocketPath(home), { cmd: "status" }, CONTROL_TIMEOUT_MS);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ECONNREFUSED") return null;
+    if (code === "ENOENT") return null;
     throw err;
   }
-  if (!answer.ok) throw new Error(`the runtime answered with an error: ${answer.error ?? "unknown"}`);
-  return DaemonStatusView.parse(answer.result);
+  // A display default must never turn an incomplete service status into an idle one.
+  const status = DaemonStatusView.safeParse(answer.result);
+  if (!answer.ok || !ServiceDaemonStatus.safeParse(answer.result).success || !status.success)
+    throw new Error("Cannot verify runtime status");
+  return status.data;
 }
 
 function gitVersion(env: NodeJS.ProcessEnv): Promise<string | null> {
@@ -1047,7 +1156,7 @@ function osAccount(env: NodeJS.ProcessEnv): string {
 }
 
 /**
- * The real probes over `<home>` (the OCW home): runtime.json, the device token, the install record and bundle, the
+ * The real probes over `<home>` (the OCW home): runtime.json, the protected reference, the install record, the
  * control socket (3 s), the CLIs at their `findExecutable` paths (a service's PATH may miss `~/.local/bin`), git, the
  * project registry and the 07.11 level. `service` and `serviceEnv` come from 08's wiring; any other probe may be
  * overridden (tests inject the detectors and `fetch`).
@@ -1062,14 +1171,25 @@ export function createDoctorDeps(
     nodeVersion: () => process.versions.node,
     account: () => osAccount(env),
     config,
-    // A copy: `loadDeviceToken` deletes OCW_DEVICE_TOKEN from the environment it reads.
-    token: async () => loadDeviceToken(home, await config(), { ...env }),
+    identity: async (service) => {
+      const account = osAccount(env);
+      if (service?.installed && service.account !== account) return "mismatch";
+      return probeServiceIdentity({
+        home,
+        env,
+        serverUrl: (await config()).serverUrl,
+        account,
+        uid: process.getuid?.() ?? -1,
+        ...(service?.installed ? { manager: service.manager } : {}),
+      });
+    },
     installInfo: () => readInstallInfo(home),
     bundleSha256: () => sha256File(installedBundlePath(home)),
     fetch: (input, init) => fetch(input, init),
-    controlStatus: () => readDaemonStatus(controlSocketPath(home)),
+    controlStatus: () => readDaemonStatus(home),
     service: probes.service,
     serviceEnv: probes.serviceEnv,
+    folderIsolation: () => probeFolderIsolation(home),
     detectClaude: async () => {
       const c = await config();
       const claudePath = c.claude.path ?? findExecutable("claude", env);
@@ -1124,8 +1244,7 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 /** The human report: a header naming the account and device, one line per check, its fix indented, the link, counts. */
 export function formatDoctorText(report: DoctorReport): string {
-  const device = report.device === null ? "unknown" : `"${report.device}"`;
-  const lines = [`ocw-runtime doctor · account ${report.account} · device ${device}`, ""];
+  const lines = [`ocw-runtime doctor · account ${report.account}`, ""];
   const idWidth = Math.max(...DOCTOR_CHECK_IDS.map((id) => id.length));
   for (const c of report.checks) {
     lines.push(`  ${c.status.padEnd(4)}  ${c.id.padEnd(idWidth)}  ${c.summary}`);

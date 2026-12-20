@@ -1,6 +1,9 @@
 // 07.25 (D-34, D-48): the optional preview origin comes from one `GET <apiUrl>/health`; anything but a clean http(s)
 // origin, and any failure, leaves only the web and API origins allowed for the preview frame.
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { describe, expect, it } from "vitest";
+import { viewerProbe } from "../../e2e/support/preview-probe";
 import { previewOrigin } from "./preview-origin";
 
 const API = "http://localhost:4000";
@@ -112,4 +115,173 @@ describe("previewOrigin", () => {
     expect(calls[0]?.init?.method ?? "GET").toBe("GET");
     expect(calls[0]?.init?.signal).toBeInstanceOf(AbortSignal);
   });
+});
+
+import { previewOriginReader, previewOrigins } from "./preview-origin";
+
+it("accepts the app viewer only on a successful, small health response from the current server", async () => {
+  const web = "https://workspace.test",
+    api = "https://api.test",
+    viewer = "https://viewer.test";
+  const ok = { status: "ok", appViewerOrigin: viewer, filePreviewOrigin: "https://files.test" };
+  const test = fakeFetch(() => json(200, ok));
+  expect(await previewOrigins(api, web, test.fn)).toEqual({ files: "https://files.test", viewer });
+  expect(test.calls).toHaveLength(1);
+  expect(test.calls[0]?.init?.credentials).toBe("omit");
+  for (const origin of [
+    api,
+    web,
+    ok.filePreviewOrigin,
+    "http://viewer.test",
+    "https://viewer.test/#",
+    "https://viewer.test/a/..",
+    "https://user@viewer.test",
+    "https://viewer.test:443",
+    "https://*.test",
+    "https://viewer.test.",
+    null,
+  ]) {
+    expect(
+      (await previewOrigins(api, web, fakeFetch(() => json(200, { ...ok, appViewerOrigin: origin })).fn))
+        .viewer,
+    ).toBeNull();
+  }
+  for (const [status, payload] of [
+    [307, ok],
+    [503, ok],
+    [200, { ...ok, status: "error" }],
+    [200, { ...ok, s: "x".repeat(65536) }],
+  ] as const) {
+    expect((await previewOrigins(api, web, fakeFetch(() => json(status, payload)).fn)).viewer).toBeNull();
+  }
+  const delayed = Promise.withResolvers<Response>();
+  const reader = previewOriginReader();
+  const waiting = reader.refresh(api, web, fakeFetch(() => delayed.promise).fn);
+  expect(reader.current.viewer).toBeNull();
+  await reader.refresh(
+    "https://other.test",
+    web,
+    fakeFetch(() => json(200, { ...ok, appViewerOrigin: "https://next.test" })).fn,
+  );
+  delayed.resolve(json(200, ok));
+  await waiting;
+  expect(reader.current.viewer).toBe("https://next.test");
+  reader.clear();
+  expect(reader.current).toEqual({ files: null, viewer: null });
+});
+
+import { createInstalledViewers } from "./preview-origin";
+
+describe("installed Files grants", () => {
+  const files = "https://files.example";
+  const web = "https://workspace.example",
+    api = "https://api.example";
+  const target = `${files}/api/v1/files/preview?t=fpv1.e30.${"a".repeat(43)}`;
+  const grant = () => ({ url: target, expiresAt: new Date(Date.now() + 100000).toISOString() });
+  it("pins a fresh mint to the exact current server, consumes it once and checks the lease again", async () => {
+    let current = true;
+    const source = health(files);
+    const frames = await createInstalledViewers(api, web, source.fn);
+    expect(frames.sources()).toEqual([`${files}/api/v1/files/preview`]);
+    expect(frames.claim(target)).toBeNull();
+    expect(await frames.approvePreview(grant(), () => current)).toBe(true);
+    expect(source.calls).toHaveLength(2);
+    for (const call of source.calls) expect(call.init?.credentials).toBe("omit");
+    for (const value of [`${target}&file=1`, `${target}#part`, target.replace(files, api), `${files}/other`])
+      expect(frames.claim(value)).toBeNull();
+    const active = frames.claim(target);
+    expect(active?.()).toBe(true);
+    expect(frames.claim(target)).toBeNull();
+    current = false;
+    expect(active?.()).toBe(false);
+    expect(await frames.approvePreview(grant(), () => current)).toBe(false);
+  });
+  it("keeps a single-domain desktop installation working without allowing other resource kinds", async () => {
+    const frames = await createInstalledViewers(api, web, health(null).fn);
+    expect(frames.sources()).toEqual([`${api}/api/v1/files/preview`]);
+    const url = target.replace(files, api);
+    expect(await frames.approvePreview({ ...grant(), url }, () => true)).toBe(true);
+    expect(frames.claim(url)?.()).toBe(true);
+    for (const value of [
+      grant(),
+      { ...grant(), url: `${api}/api/v1/files/document` },
+      { ...grant(), url, expiresAt: new Date(0).toISOString() },
+    ])
+      expect(await frames.approvePreview(value, () => true)).toBe(false);
+  });
+  it("discards late, stale and replaced origins", async () => {
+    const late = Promise.withResolvers<Response>();
+    let n = 0;
+    const source = fakeFetch(() =>
+      ++n === 1 ? json(200, { status: "ok", filePreviewOrigin: files }) : late.promise,
+    );
+    const frames = await createInstalledViewers(api, web, source.fn);
+    let current = true;
+    const waiting = frames.approvePreview(grant(), () => current);
+    current = false;
+    late.resolve(json(200, { status: "ok", filePreviewOrigin: files }));
+    expect(await waiting).toBe(false);
+    expect(frames.claim(target)).toBeNull();
+    for (const bad of [
+      health(files, 503),
+      health("https://files.example/demo"),
+      health("http://files.example"),
+      health("https://*.example"),
+      health("https://user@files.example"),
+    ]) {
+      expect((await createInstalledViewers(api, web, bad.fn)).sources()).toEqual([]);
+    }
+    const replaced = await createInstalledViewers(api, web, health("https://new.example").fn);
+    expect(await replaced.approvePreview(grant(), () => true)).toBe(false);
+  });
+});
+
+it("accounts for exactly one bodyless private viewer discovery on the specified loopback API", async () => {
+  const server = createServer();
+  try {
+    server.listen({ host: "127.0.0.1", port: 0, exclusive: true });
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error();
+    const host = `127.0.0.1:${address.port}`;
+    const origin = `http://${host}`;
+    const metadata = viewerProbe(origin);
+    const read = { method: "GET", url: "/health", headers: { host } };
+    for (const other of [
+      { method: "POST" },
+      { url: "/api/v1/me" },
+      { url: "/health?v=1" },
+      { url: "/health/" },
+    ]) {
+      expect(metadata.accepts({ ...read, ...other })).toBe(false);
+    }
+    for (const key of [
+      "authorization",
+      "cookie",
+      "x-ocw-viewer",
+      "origin",
+      "transfer-encoding",
+      "content-length",
+      "x-ocw-workspace",
+      "x-ocw-client",
+      "proxy-authorization",
+      "referer",
+    ]) {
+      expect(metadata.accepts({ ...read, headers: { host, [key]: "1" } })).toBe(false);
+    }
+    expect(metadata.accepts({ ...read, headers: { host: "127.0.0.1:1" } })).toBe(false);
+    expect(metadata.seen()).toBe(false);
+    server.on("request", (req, res) => {
+      res.statusCode = metadata.accepts(req) ? 200 : 403;
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ status: "ok", filePreviewOrigin: null }));
+    });
+    const approved = await createInstalledViewers(origin, origin);
+    expect(approved.sources()).toEqual([`${origin}/api/v1/files/preview`]);
+    expect(metadata.seen()).toBe(true);
+    expect(metadata.accepts(read)).toBe(false);
+  } finally {
+    server.closeAllConnections();
+    if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

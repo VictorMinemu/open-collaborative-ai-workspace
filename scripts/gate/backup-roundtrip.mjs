@@ -17,18 +17,33 @@
 // to a temp dir that is removed afterwards. stdout: one JSON summary; exit 0 = every check ok.
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { parseArgs } from "node:util";
+import { isDeepStrictEqual, parseArgs } from "node:util";
 import {
   ADMIN,
   ApiClient,
+  artifactDockerArgs,
+  artifactImageTag,
+  assertSafe,
   behindProxy,
   demoSnapshot,
   diffDemo,
   ensureAdmin,
+  GATE_COMPOSE_FILE,
+  gateContext,
   newRunId,
   REPO_ROOT,
   trustCaddyRoot,
@@ -82,18 +97,92 @@ function cliEnv() {
 }
 
 /** `pnpm ocw <args>` against the gate stack; its output goes to stderr (stdout stays the JSON summary). */
-function ocw(args) {
+function ocw(args, binding) {
   const t0 = Date.now();
   const res = spawnSync(process.execPath, ["--", OCW, ...args], {
     cwd: REPO_ROOT,
-    env: cliEnv(),
+    env: { ...cliEnv(), ...binding },
     encoding: "utf8",
     timeout: 45 * 60_000,
     maxBuffer: 64 * 1024 * 1024,
   });
-  process.stderr.write(res.stdout ?? "");
-  process.stderr.write(res.stderr ?? "");
+  if (!binding) {
+    process.stderr.write(res.stdout ?? "");
+    process.stderr.write(res.stderr ?? "");
+  }
   return { status: res.status, ms: Date.now() - t0, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
+}
+
+// The gate and the operator CLI use the same image policy for the lifetime
+// of this one private stack, including each restore on fresh volumes.
+export function artifactBackupRunner(run) {
+  return (args, options) => run(artifactDockerArgs(args, true), options);
+}
+function checkCommand(args, tmp, envFile) {
+  const first = path.join(tmp, "b1");
+  const commands = [
+    ["backup", "--env-file", envFile, "--out", first],
+    ["backup", "--consistent", "--env-file", envFile, "--out", path.join(tmp, "b2")],
+    ["restore", first, "--yes", "--env-file", envFile],
+  ];
+  if (!commands.some((list) => isDeepStrictEqual(list, args))) throw Error("Private backup command refused");
+}
+
+// Use the dispatcher's command directory for these two names only. Each
+// child enters the real CLI and supplies its regular runner with the image
+// options. The files contain no credentials, workspace paths or identifiers.
+export function artifactBackupCommand(ctx, tmp) {
+  if (ctx.artifactSource === undefined) return ocw;
+  const dir = path.join(tmp, "commands");
+  mkdirSync(dir, { mode: 0o700 });
+  for (const name of ["backup", "restore"]) {
+    const script = `import { pathToFileURL } from "node:url";
+const { runArtifactBackup } = await import(pathToFileURL("scripts/gate/backup-roundtrip.mjs"));
+await runArtifactBackup("${name}",process.argv.slice(2));
+`;
+    writeFileSync(path.join(dir, `${name}.mjs`), script, { flag: "wx", mode: 0o600 });
+  }
+  const binding = {
+    OCW_CLI_COMMANDS_DIR: dir,
+    OCW_GATE_ENV_FILE: ctx.envFile,
+    OCW_GATE_PROJECT: ctx.project,
+    OCW_GATE_SOURCE: ctx.artifactSource,
+  };
+  return (args) => {
+    checkCommand(args, tmp, binding.OCW_GATE_ENV_FILE);
+    return ocw(args, binding);
+  };
+}
+
+export async function runArtifactBackup(command, args) {
+  try {
+    const {
+      OCW_CLI_COMMANDS_DIR: dir,
+      OCW_GATE_ENV_FILE: envFile,
+      OCW_GATE_PROJECT: project,
+      OCW_GATE_SOURCE: source,
+    } = process.env;
+    checkCommand([command, ...args], path.dirname(dir), envFile);
+    const tag = artifactImageTag(source, project.slice("ocw-gate-".length));
+    assertSafe({ project, envFile, imageTag: tag });
+    const ctx = gateContext(envFile);
+    if (
+      !project.startsWith("ocw-gate-") ||
+      ctx.project !== project ||
+      ctx.imageTag !== tag ||
+      ctx.env.COMPOSE_FILE !== GATE_COMPOSE_FILE ||
+      ctx.env.OCW_MODEL_PROVIDER !== "mock" ||
+      ctx.env.OCW_PUBLISH_ADDRESS !== "127.0.0.1"
+    )
+      throw Error();
+    const backup = await import("../ocw/backup.mjs");
+    const cli = command === "backup" ? backup : await import("../ocw/restore.mjs");
+    const runner = artifactBackupRunner(backup.composeRunner(envFile, { env: cliEnv() }));
+    await cli.runMain(args, { runner });
+  } catch {
+    process.stderr.write("Private backup command refused\n");
+    process.exitCode = 1;
+  }
 }
 
 function modes(dir) {
@@ -287,8 +376,9 @@ export async function run(ctx) {
   const s = {
     member: { name: "Backup Member", email: `backup-${tag}@ocw.test`, password: `backup-pw-${tag}-123456` },
   };
-  const restore = () => ocw(["restore", b1, "--yes", "--env-file", ctx.envFile]);
   try {
+    const command = artifactBackupCommand(ctx, tmp);
+    const restore = () => command(["restore", b1, "--yes", "--env-file", ctx.envFile]);
     // Presigned object URLs point at the https origin when the stack runs behind Caddy.
     if (behindProxy(ctx)) await trustCaddyRoot(ctx);
     const seeded = await check("seed", async () => {
@@ -334,7 +424,7 @@ export async function run(ctx) {
     if (!seeded) return summary(checks);
 
     await check("backup", async () => {
-      const res = ocw(["backup", "--env-file", ctx.envFile, "--out", b1]);
+      const res = command(["backup", "--env-file", ctx.envFile, "--out", b1]);
       const files = res.status === 0 ? readdirSync(b1).sort() : [];
       const bad = res.status === 0 ? modes(b1) : [];
       const size = (f) => statSync(path.join(b1, f)).size;
@@ -428,7 +518,14 @@ export async function run(ctx) {
     await verifyRestored("restored-on-fresh-volumes");
 
     await check("consistent-backup", async () => {
-      const res = ocw(["backup", "--consistent", "--env-file", ctx.envFile, "--out", path.join(tmp, "b2")]);
+      const res = command([
+        "backup",
+        "--consistent",
+        "--env-file",
+        ctx.envFile,
+        "--out",
+        path.join(tmp, "b2"),
+      ]);
       const running = ctx
         .compose(["ps", "--services", "--status", "running"], { check: true })
         .stdout.split("\n")

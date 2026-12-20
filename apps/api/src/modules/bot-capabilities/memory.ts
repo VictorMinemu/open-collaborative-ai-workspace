@@ -8,6 +8,7 @@ import {
   MEMORY_ROOT_FILE,
   type MemoryFile,
   type MemoryItem,
+  type MemoryReferences,
   PROFILE_FILE_NAME,
   type TurnMemoryFile,
 } from "@ocw/contracts";
@@ -255,6 +256,25 @@ export async function loadTurnMemory(
       })
     ).allowed;
 
+  // Keep structured navigation outside the editable text. A spill reserves 256 bytes for it.
+  const withLinks = async (
+    kind: "personal" | "agent",
+    scopeId: string,
+    file: MemoryFile,
+    audience: MemoryAudience,
+  ) => {
+    const root = forTurn(kind, scopeId, file);
+    const references: MemoryReferences = [];
+    for (const ref of await memory.rootReferences(tx, actor, scopeId, file.id, audience)) {
+      if (Buffer.byteLength(JSON.stringify([...references, ref])) <= 256) references.push(ref);
+    }
+    return {
+      ...root,
+      ...(file.overflow ? { overflow: true } : {}),
+      ...(references.length ? { references } : {}),
+    };
+  };
+
   if (p.oneHumanDm) {
     const ref = await memory.resolveToolScope(tx, {
       agentId: p.agentId,
@@ -271,9 +291,15 @@ export async function loadTurnMemory(
       }
       const file = await readRoot(tx, memory, actor, scopeId);
       if (file && !(await outsideContent(tx, human, file))) {
-        files.push(forTurn("personal", scopeId, file));
+        const head = await withLinks("personal", scopeId, file, only);
+        files.push(head);
+        // If truncation bisects a bullet, don't turn the fragment into an apparent complete fact.
+        const complete =
+          head.truncated && !file.content.slice(head.content.length).startsWith("\n")
+            ? head.content.slice(0, head.content.lastIndexOf("\n") + 1)
+            : head.content;
         items.push(
-          ...bulletsOf(file.id, file.content)
+          ...bulletsOf(file.id, complete)
             .slice(-TURN_MEMORY_LIMIT)
             .map((b) => toItem(b, file)),
         );
@@ -291,7 +317,8 @@ export async function loadTurnMemory(
     const audience = p.oneHumanDm ? only : await p.audience();
     if (await decide(notebook, audience)) {
       const file = await readRoot(tx, memory, actor, notebook.id);
-      if (file && !(await outsideContent(tx, human, file))) files.push(forTurn("agent", notebook.id, file));
+      if (file && !(await outsideContent(tx, human, file)))
+        files.push(await withLinks("agent", notebook.id, file, audience));
     }
   }
   return { items, files: files.slice(0, 3) };
@@ -418,14 +445,24 @@ export async function saveMemory(
       // A savepoint: a refused write (file full, a resolver deny) leaves the counted call and the audit in place.
       const appended = await withSavepoint(
         tx,
-        (sp) => memory.appendToFile(sp, actor, { scopeId, path: ROOT, text: `- ${text}` }),
+        (sp) =>
+          memory.appendToFile(sp, actor, { scopeId, path: ROOT, text: `- ${text}`, deduplicateSpill: true }),
         () => true,
       );
       memoryId = appended.fileId;
-      created = true;
+      created = !appended.repeated;
     }
   } catch (err) {
-    if (err instanceof HttpError && err.code === "memory_file_too_large") return refuse("cap_reached");
+    if (
+      err instanceof HttpError &&
+      [
+        "memory_file_too_large",
+        "memory_scope_full",
+        "memory_version_conflict",
+        "memory_path_exists",
+      ].includes(err.code)
+    )
+      return refuse("cap_reached");
     // A rule denying this human or this bot memory (the resolver's 403, or an unreadable scope's 404): memory is off
     // for them; the legacy refusal set is unchanged.
     if (err instanceof AuthzDeniedError || (err instanceof HttpError && err.code === "memory_not_found")) {

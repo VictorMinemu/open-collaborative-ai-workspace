@@ -80,6 +80,7 @@ const KEYS: ReadonlySet<string> = new Set([
   "timeZone",
   "deliverTo",
   "maxRunsPerDay",
+  "routineTemplate",
 ]);
 const TIME_ZONE = /^[A-Za-z0-9_+\-/]{1,64}$/u;
 
@@ -122,6 +123,13 @@ export function automationProposalOf(
       code: "bad_params",
     };
   }
+  const template = p.routineTemplate;
+  if (
+    template !== undefined &&
+    (p.deliverTo !== "dm" || (template !== "morning" && template !== "monday" && template !== "ideas"))
+  ) {
+    return { error: "Choose a known routine and deliver it privately.", code: "bad_params" };
+  }
   const max = p.maxRunsPerDay;
   if (
     max !== undefined &&
@@ -145,6 +153,7 @@ export function automationProposalOf(
       instructions,
       schedule: { cron, timeZone },
       target: { kind: p.deliverTo },
+      ...(template ? { routineTemplate: template } : {}),
       ...(typeof max === "number" ? { maxRunsPerDay: max } : {}),
     },
   };
@@ -193,6 +202,11 @@ function proposeTool(deps: Deps, ctx: AutomationToolContext): OpenClawAgentTool 
           type: "string",
           enum: ["here", "dm"],
           description: "here: this conversation; dm: your direct messages with the person.",
+        },
+        routineTemplate: {
+          type: "string",
+          enum: ["morning", "monday", "ideas"],
+          description: "For an optional routine only. Requires private delivery and human review.",
         },
         maxRunsPerDay: {
           type: "integer",

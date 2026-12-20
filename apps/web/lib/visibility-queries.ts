@@ -8,9 +8,12 @@ import {
   WorkProjectDetail,
   WorkSessionVisibilityView,
 } from "@ocw/contracts";
-import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useRef, useState } from "react";
+import { keepPreviousData, type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useMemo, useState } from "react";
 import { api } from "./api";
+import type { TranscriptRead } from "./live-answers";
+import { viewInput } from "./session-visibility";
+import { useWorkSessionScope, type WorkSessionScope, workSessionScope, wzKeys } from "./workzone-queries";
 
 /**
  * Who can see a Work Zone session (Phase 07.9, UI-SPEC Surface 1): the panel's data and its one write. Everything
@@ -26,54 +29,200 @@ export const visKeys = {
 };
 
 /**
- * `GET /work-sessions/:id/visibility`, loaded when the panel opens. The cached answer shows at once and is checked
- * again in the background (stale-while-revalidate); the chip never waits for it (its label comes from the session).
+ * Opening the editor requires a fresh audience. The header label comes from the session detail.
  */
 export function useSessionVisibility(sessionId: string, opts: { enabled?: boolean } = {}) {
   return useQuery({
     enabled: opts.enabled ?? true,
     queryKey: visKeys.view(sessionId),
-    queryFn: ({ signal }) =>
-      api.get(`/api/v1/work-sessions/${sessionId}/visibility`, { schema: WorkSessionVisibilityView, signal }),
+    queryFn: ({ signal }) => readVisibility(sessionId, signal),
     staleTime: 0,
     retry: 1,
   });
 }
 
-/**
- * `PUT /work-sessions/:id/visibility`, serialized: one request at a time, and while one runs only the latest choice
- * waits (a choice made in between is dropped, so the last state wins). `update` resolves with the API's answer, or
- * null when a newer choice replaced it before it was sent; it rejects on a refusal. The view cache takes the answer.
- */
-export function useUpdateSessionVisibility(sessionId: string) {
-  const qc = useQueryClient();
-  const chain = useRef<Promise<unknown>>(Promise.resolve());
-  const latest = useRef(0);
-  const [pending, setPending] = useState(0);
+function readVisibility(id: string, signal: AbortSignal) {
+  return api.get(`/api/v1/work-sessions/${id}/visibility`, { schema: WorkSessionVisibilityView, signal });
+}
 
-  const update = useCallback(
-    (input: SessionAudienceInput): Promise<UpdateWorkSessionVisibilityResult | null> => {
-      const ticket = ++latest.current;
-      setPending((n) => n + 1);
-      const run = chain.current
-        .catch(() => undefined)
-        .then(async () => {
-          if (ticket !== latest.current) return null;
-          const result = await api.put(`/api/v1/work-sessions/${sessionId}/visibility`, {
+export function visibilityEditable(view: WorkSessionVisibilityView) {
+  return view.viewerCan.change && view.viewerState !== "left_project" && view.project.kind !== "hidden";
+}
+
+/** A reader can inspect the permitted audience. A write also needs this login's
+ * current detail and the visibility endpoint's independent decision. */
+function currentEditor(qc: QueryClient, scope: WorkSessionScope) {
+  if (!scope.viewer || !scope.current()) return;
+  const detail = qc.getQueryData<TranscriptRead>(wzKeys.session(scope.id));
+  const visibility = qc.getQueryState<WorkSessionVisibilityView>(visKeys.view(scope.id));
+  const view = visibility?.status === "success" ? visibility.data : undefined;
+  if (
+    !view ||
+    !visibilityEditable(view) ||
+    !detail ||
+    detail.rightsPending ||
+    detail.viewerState === "left_project" ||
+    !detail.viewerCan?.includes("work_session.visibility") ||
+    detail.session.id !== scope.id ||
+    detail.session.createdBy !== view.owner.userId ||
+    detail.session.teamProjectHidden ||
+    detail.session.scratch ||
+    detail.session.folderStatus ||
+    detail.session.projectId === scope.id
+  )
+    return;
+  return view;
+}
+
+function sameAudience(a: WorkSessionVisibilityView, b: WorkSessionVisibilityView) {
+  return a.owner.userId === b.owner.userId && JSON.stringify(viewInput(a)) === JSON.stringify(viewInput(b));
+}
+
+/** A successful narrowing also invalidates the sender's own session detail.
+ * Hide private names while checking. Only the same editor and audience can
+ * resume the original eight-second offer, never a later login or decision. */
+export function createAudienceUndo(qc: QueryClient, scope: WorkSessionScope) {
+  type State = "checking" | "allowed" | "denied";
+  type Offer = {
+    from: WorkSessionVisibilityView;
+    show: (duration: number, close: () => void) => void;
+    hide: () => void;
+    suspend?: (() => void) | undefined;
+    expires: number;
+  };
+  type Write = ReturnType<typeof useUpdateSessionVisibility>["update"];
+  let writer: Write | undefined;
+  let state: State = "checking";
+  let offer: Offer | null = null;
+  let visible: (() => void) | null = null;
+
+  function hide() {
+    if (!visible) return;
+    visible = null;
+    if (offer?.suspend) offer.suspend();
+    else offer?.hide();
+  }
+  function clear() {
+    const current = offer;
+    const dismiss = visible || current?.suspend;
+    visible = null;
+    offer = null;
+    if (dismiss) current?.hide();
+  }
+  function sync(next: State, now = Date.now(), update?: Write) {
+    const fresh = workSessionScope(qc, scope.id);
+    if (fresh !== scope) {
+      if (scope.signal.reason === "refresh" && scope.login === fresh.login && scope.viewer === fresh.viewer)
+        hide();
+      else clear();
+      scope = fresh;
+      writer = undefined;
+    }
+    if (update) writer = update;
+    state = next;
+    if (!offer) return;
+    if (!scope.current() || next === "denied" || offer.expires <= now) return clear();
+    if (next === "checking") return hide();
+    // The detail and audience are separate reads. If the detail arrives
+    // first, keep the original deadline and hide names and actions.
+    const audience = qc.getQueryState(visKeys.view(scope.id));
+    if (!audience || audience.status === "pending") return hide();
+    const current = currentEditor(qc, scope);
+    if (!current || !sameAudience(current, offer.from)) return clear();
+    if (visible) return;
+    const close = () => {
+      if (visible !== close) return;
+      visible = null;
+      offer = null;
+    };
+    visible = close;
+    offer.show(offer.expires - now, close);
+  }
+  return {
+    active: () => offer !== null,
+    take(close: () => void, now = Date.now()) {
+      if (!writer || visible !== close || !offer || now >= offer.expires || !scope.current()) return null;
+      clear();
+      return { scope, update: writer };
+    },
+    sync,
+    clear,
+    offer(
+      from: Offer["from"],
+      show: Offer["show"],
+      dismiss: Offer["hide"],
+      now = Date.now(),
+      suspend?: () => void,
+    ) {
+      clear();
+      offer = { from, show, hide: dismiss, suspend, expires: now + 8_000 };
+      sync(state, now);
+    },
+  };
+}
+
+/** Serialize choices within a single decision. A new scope gets its own chain.
+ * A superseded choice or a late response must never restore a withdrawn editor. */
+export function createVisibilityWriter(qc: QueryClient, scope: WorkSessionScope) {
+  let chain: Promise<unknown> = Promise.resolve();
+  let latest = 0;
+  return (input: SessionAudienceInput, undoFrom?: WorkSessionVisibilityView) => {
+    const ticket = ++latest;
+    const run = chain
+      .catch(() => undefined)
+      .then(async () => {
+        const before = currentEditor(qc, scope);
+        if (!before || ticket !== latest) return null;
+        try {
+          if (undoFrom) {
+            // The dialog may have closed since the toast appeared. Never undo another editor's choice.
+            const live = await readVisibility(scope.id, scope.signal);
+            const current = currentEditor(qc, scope);
+            if (!current || ticket !== latest || !sameAudience(current, undoFrom)) return null;
+            if (!visibilityEditable(live) || !sameAudience(live, undoFrom)) {
+              qc.setQueryData(visKeys.view(scope.id), live);
+              return null;
+            }
+          }
+          const result = await api.put(`/api/v1/work-sessions/${scope.id}/visibility`, {
             body: input,
             schema: UpdateWorkSessionVisibilityResult,
+            signal: scope.signal,
           });
-          qc.setQueryData(visKeys.view(sessionId), result.visibility);
+          const current = currentEditor(qc, scope);
+          if (
+            !current ||
+            ticket !== latest ||
+            before.owner.userId !== current.owner.userId ||
+            result.visibility.owner.userId !== current.owner.userId ||
+            (!sameAudience(current, before) && !sameAudience(current, result.visibility))
+          )
+            return null;
+          qc.setQueryData(visKeys.view(scope.id), result.visibility);
           return result;
-        })
-        .finally(() => setPending((n) => n - 1));
-      chain.current = run;
-      return run;
-    },
-    [qc, sessionId],
-  );
+        } catch (error) {
+          if (!currentEditor(qc, scope) || ticket !== latest) return null;
+          throw error;
+        }
+      });
+    chain = run;
+    return run;
+  };
+}
 
-  return { update, pending: pending > 0 };
+export function useUpdateSessionVisibility(sessionId: string) {
+  const qc = useQueryClient();
+  const scope = useWorkSessionScope(sessionId);
+  const write = useMemo(() => createVisibilityWriter(qc, scope), [qc, scope]);
+  const [pending, setPending] = useState(0);
+  const update = useCallback(
+    (input: SessionAudienceInput, undoFrom?: WorkSessionVisibilityView) => {
+      setPending((n) => n + 1);
+      return write(input, undoFrom).finally(() => setPending((n) => n - 1));
+    },
+    [write],
+  );
+  return { update, pending: pending > 0, scope };
 }
 
 /** People an editor may add to an existing session (`GET /work-sessions/:id/visibility/people?q=`, project access). */
@@ -87,8 +236,8 @@ export function useVisibilityPeople(sessionId: string, q: string, enabled: boole
         `/api/v1/work-sessions/${sessionId}/visibility/people${needle ? `?q=${encodeURIComponent(needle)}` : ""}`,
         { schema: AudiencePeople, signal },
       ),
-    placeholderData: keepPreviousData,
-    staleTime: 15_000,
+    gcTime: 0,
+    staleTime: 0,
   });
 }
 

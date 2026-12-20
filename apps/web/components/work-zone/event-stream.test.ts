@@ -11,6 +11,16 @@ import { groupTurns } from "./turn-summary";
 
 const AT = "2026-10-28T12:00:00.000Z";
 
+it("shows one final per attempt even when the provider repeats the message ID", () => {
+  const first = { type: "assistant.message" as const, messageId: "shared", text: "First", attemptId: "one" };
+  const second = { ...first, attemptId: "two", text: "Second" };
+  const rows = buildItems(live([first, first, second]));
+  expect(rows).toMatchObject([
+    { kind: "assistant", text: "First", seq: 1 },
+    { kind: "assistant", text: "Second", seq: 3 },
+  ]);
+});
+
 function live(events: SessionEvent[]): LiveSession {
   return {
     session: {} as WorkSession,

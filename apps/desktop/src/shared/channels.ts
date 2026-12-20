@@ -1,8 +1,29 @@
 // IPC channel names (no dependencies, so the sandboxed preloads can import them cheaply).
 
+// Isolated installed login. Keep its sandbox preload independent of the full schema bundle.
+export const WorkspaceChannels = {
+  request: "workspace:request",
+  socket: "workspace:socket",
+  event: "workspace:event",
+  route: "workspace:route",
+} as const;
+
 export const Channels = {
-  // window.ocwDesktop (web app, remote origin)
+  // window.ocwDesktop (installed main window)
   status: "ocw:status",
+  // Reserved for the checked primary workspace handler. Never a generic workspace request.
+  sessionEditor: "ocw:session-editor",
+  applyFolderSelection: "ocw:apply-folder-selection",
+  stopFolderSelection: "ocw:stop-folder-selection",
+  listFolderRecovery: "ocw:list-folder-recovery",
+  saveFolderRecovery: "ocw:save-folder-recovery",
+  compareFolderResult: "ocw:compare-folder-result",
+  compareFolderFile: "ocw:compare-folder-file",
+  previewFolderExport: "ocw:preview-folder-export",
+  confirmFolderExport: "ocw:confirm-folder-export",
+  localFolderDevice: "ocw:local-folder-device",
+  chooseLocalFolder: "ocw:choose-local-folder",
+  manageLocalFolder: "ocw:manage-local-folder",
   addProject: "ocw:add-project",
   listProjects: "ocw:list-projects",
   statusChanged: "ocw:status-changed",
@@ -21,6 +42,9 @@ export const Channels = {
    * builds the same-origin URL itself and opens (or focuses) one window per chat.
    */
   openChatWindow: "ocw:open-chat-window",
+  quickChatOpenInApp: "ocw:quick-chat-open-in-app",
+  quickChatHide: "ocw:quick-chat-hide",
+  quickChatSize: "ocw:quick-chat-size",
   /**
    * 07.25 (D-24, D-48): "Open in window" for one file. The renderer passes only `{ agentId, root, ref }` (the route's
    * root and root-relative tail); the main process checks them, builds the same-origin URL itself and opens (or

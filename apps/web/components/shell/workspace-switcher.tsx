@@ -66,7 +66,7 @@ export function WorkspaceSwitcher({ me, collapsed = false }: { me: MeResponse; c
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <DropdownMenuItem onClick={() => router.push("/settings")}>
-          <Users /> Members & invitations
+          <Users /> Members &amp; invitations
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

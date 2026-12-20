@@ -1,16 +1,34 @@
+import { EventTypes, SavedFileEvent } from "@ocw/contracts";
+import { dependentMcpTopics } from "../work-session";
+
+export { fileVersion, mcpFileDescription, retainsMcpFile } from "./mcp-file";
+export { filesForMember } from "./member-files";
+
 import type { ApiModule, App, Core } from "../../core";
 import type { FileRefResolver } from "../../lib/file-refs";
 import type { ObjectStorage } from "../artifact";
 import { type ConversationAccess, createConversationAccess } from "../chat";
 import type { MemoryService } from "../memory";
 import type { SandboxModule } from "../sandbox";
+import { registerCardRoutes } from "./card-routes";
 import { registerCopyRoutes } from "./copy-routes";
+import { registerDocumentRoutes } from "./document-routes";
+import { registerMediaRoutes } from "./media-routes";
 import { registerPreviewRoutes } from "./preview-route";
+import { registerPublicFileRoutes } from "./public-routes";
+import { sweepRenditions } from "./renditions";
 import { registerSavedRoutes } from "./saved-routes";
+import { registerShareRoutes } from "./share-routes";
+import { registerSharedDownload } from "./shared-download";
+import { sweepSharedEdits } from "./shared-edit";
+import { registerTableRoutes } from "./table-routes";
 import { registerUploadsRoutes } from "./uploads";
 
+export { evidenceFile } from "./evidence";
+export { registerPublicDelivery } from "./public-delivery";
 export { createFileRefResolver, type FileRefResolverDeps } from "./refs";
 export {
+  createGeneratedSavedFile,
   createSavedFromAttachment,
   listSaved,
   purgeSavedFilesOf,
@@ -18,6 +36,7 @@ export {
   savedKey,
   savedQuota,
 } from "./saved";
+export { sharedBytes } from "./shared-bytes";
 
 /**
  * What every Files route group receives (07.25-14): built once by `createFilesModule`, so later plans add routes to
@@ -47,6 +66,14 @@ export function createFilesModule(
   core: Core,
   deps: { memory: MemoryService; sandbox: SandboxModule; storage: ObjectStorage | null },
 ): ApiModule {
+  for (const type of [EventTypes.savedFileUpdated, EventTypes.savedFileDeleted]) {
+    core.realtime.registerSubscriptionInvalidator(type, async (_topic, payload, tx) => {
+      const parsed = SavedFileEvent.safeParse(payload);
+      if (!parsed.success) return null;
+      const topics = await dependentMcpTopics(tx, "file", parsed.data.savedFileId);
+      return topics.length ? { topics } : null;
+    });
+  }
   return {
     name: "files",
     register(app: App) {
@@ -59,6 +86,19 @@ export function createFilesModule(
         fileRefs: core.fileRefs ?? null,
       };
       registerSavedRoutes(app, ctx);
+      registerShareRoutes(app, ctx);
+      registerPublicFileRoutes(app, ctx);
+      registerSharedDownload(app, ctx);
+      registerCardRoutes(app, ctx);
+      registerTableRoutes(app, ctx);
+      registerMediaRoutes(app, ctx);
+      registerDocumentRoutes(app, ctx);
+      core.jobs.work("file_rendition.sweep", async () => {
+        await sweepSharedEdits(ctx);
+        await sweepRenditions(core, ctx.storage);
+      });
+      core.jobs.schedule("file_rendition.sweep", "41 3 * * *");
+
       // The groups later plans fill (outline § 3.7): uploads and Send to a chat (28), the HTML preview (27).
       registerUploadsRoutes(app, ctx);
       registerPreviewRoutes(app, ctx);
@@ -66,3 +106,5 @@ export function createFilesModule(
     },
   };
 }
+
+export { ownedSavedExport } from "./export-owned";

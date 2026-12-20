@@ -45,7 +45,11 @@ const BoardColumnParams = z.object({ conversationId: Id, columnId: Id });
 const BoardCardParams = z.object({ conversationId: Id, messageId: Id });
 
 /** Everything of a card request that ends up in its message body, for the `@channel` / `@here` decision. */
-const broadcastText = (r: { title?: string; description?: string; fields?: Record<string, unknown> }) =>
+export const broadcastText = (r: {
+  title?: string;
+  description?: string;
+  fields?: Record<string, unknown>;
+}) =>
   [
     r.title ?? "",
     r.description ?? "",
@@ -60,7 +64,8 @@ const broadcastText = (r: { title?: string; description?: string; fields?: Recor
  * `writableBoard`), so hidden and missing boards are the same 404 and another organization's ids do not exist (RLS).
  */
 export function registerBoardRoutes(app: App, ctx: BoardRouteCtx): void {
-  const { core, deps } = ctx;
+  const { core } = ctx;
+  const deps = { ...ctx.deps, jobs: core.jobs };
   const tags = ["chat"];
   const user = { config: { authz: "user" as const }, preHandler: core.identity.requireUser };
 

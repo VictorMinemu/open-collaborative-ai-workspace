@@ -7,12 +7,15 @@ import {
   type ConversationNotifyLevel,
   EventTypes,
   isDirectKind,
+  isFlatKind,
+  type LearningInput,
   MAX_ATTACHMENTS_PER_MESSAGE,
   MENTION_KINDS,
   type Message,
   type MessageAuthor,
   type MessageInvokedSkillState,
   type MessageMention,
+  MessageResearch,
   type ThreadUpdatedEvent,
   type TurnOriginKind,
   UNREAD_CAP,
@@ -23,8 +26,10 @@ import {
   conversations,
   messages,
   orgUnits,
+  researchRuns,
   type Tx,
   tenantOf,
+  transferOrigins,
   unitMemberships,
 } from "@ocw/db";
 import { and, asc, desc, eq, gt, inArray, isNull, lt, type SQL, sql } from "drizzle-orm";
@@ -33,7 +38,7 @@ import type { PlatformCardInput } from "../../lib/chat-agent-bridge";
 import { badRequest, conflict, notFound } from "../../lib/errors";
 import { attachmentsForMessages, linkAttachments, linkCopiedAttachment, notLinkable } from "../artifact";
 import type { AuditService } from "../audit";
-import type { ChannelFacts } from "../organization";
+import type { ChannelFacts, PermissionService } from "../organization";
 import type { RealtimeService } from "../realtime";
 import { withActivity } from "./activity";
 import { createBoard } from "./board/service";
@@ -42,9 +47,13 @@ import { cardOf, insertCard, withCards } from "./card-actions";
 import { withConsults } from "./consults";
 import { authorOf, type Directory } from "./directory";
 import { type PreparedFileRef, type QuestionFile, writeMessageFileRef } from "./file-refs";
+import { feedbackMessages, recordChatOrigin } from "./learning-origin";
 import { pinnedFor } from "./pins";
+import { bindQuote, withQuotes } from "./quotes";
 import { reactionsFor } from "./reactions";
 import { savedFor } from "./saves";
+import { assertSafeChatText } from "./secret-guard";
+import type { ReviewedMessage } from "./transfer-thread";
 
 /**
  * Chat domain logic. Every function runs inside the caller's `withTenant()` transaction, so RLS scopes all
@@ -646,6 +655,8 @@ export async function addMember(
   return true;
 }
 
+import { notifyMiniAppBoards } from "./board/mini-app-events";
+
 export async function removeMember(
   tx: Tx,
   deps: ChatDeps,
@@ -678,6 +689,8 @@ export async function removeMember(
     await deps.realtime.appendEvent(tx, `user:${member.id}`, EventTypes.conversationMemberRemoved, {
       conversationId: conv.id,
     });
+    if (conv.layout === "board")
+      await notifyMiniAppBoards(tx, deps.realtime, { kind: "access", channelId: conv.id, userId: member.id });
   }
   return true;
 }
@@ -722,6 +735,7 @@ export function toMessage(row: MessageRow, dir: Directory, replyParticipants?: M
     authorId: row.authorId,
     author: authorOf(dir, row.authorKind, row.authorId),
     body: row.body,
+    ...(row.quotedMessageId && !row.deletedAt ? { hasQuote: true as const } : {}),
     mentions: row.mentions,
     status: row.status,
     threadId: row.threadId,
@@ -771,7 +785,29 @@ export async function withAttachments(tx: Tx, list: Message[]): Promise<Message[
     tx,
     list.filter((m) => !m.deletedAt).map((m) => m.id),
   );
-  return list.map((m) => ({ ...m, attachments: m.deletedAt ? [] : (files.get(m.id) ?? []) }));
+  // The caller has already resolved these messages for this reader. Never enumerate reports by task or organization.
+  const ids = list.filter((m) => !m.deletedAt && m.authorKind === "agent").map((m) => m.id);
+  const meta = new Map<string, MessageResearch>();
+  if (ids.length) {
+    const rows = await tx
+      .select({ id: researchRuns.reportMessageId, report: researchRuns.reportMeta })
+      .from(researchRuns)
+      .where(
+        and(
+          eq(researchRuns.organizationId, tenantOf(tx).organizationId),
+          inArray(researchRuns.reportMessageId, ids),
+        ),
+      );
+    for (const row of rows) {
+      const parsed = MessageResearch.safeParse(row.report);
+      if (row.id && parsed.success) meta.set(row.id, parsed.data);
+    }
+  }
+  return list.map((m) => ({
+    ...m,
+    attachments: m.deletedAt ? [] : (files.get(m.id) ?? []),
+    ...(meta.has(m.id) ? { research: meta.get(m.id) } : {}),
+  }));
 }
 
 /**
@@ -780,22 +816,32 @@ export async function withAttachments(tx: Tx, list: Message[]): Promise<Message[
  * list shows its files. Tombstones carry no reactions, no pin and no attachments (P-05). Realtime payloads never go
  * through here (they carry `attachments` themselves).
  */
-export async function hydrateViewer(tx: Tx, list: Message[], viewerId: string): Promise<Message[]> {
+export async function hydrateViewer(
+  tx: Tx,
+  list: Message[],
+  viewerId: string,
+  dir: Directory,
+  perms?: PermissionService,
+): Promise<Message[]> {
   const live = list.filter((m) => !m.deletedAt).map((m) => m.id);
   const reactions = await reactionsFor(tx, live, viewerId);
   const pinned = await pinnedFor(tx, live);
   const saved = await savedFor(tx, live, viewerId);
-  const hydrated = (await withAttachments(tx, list)).map((m) =>
+  const hydrated = (await withAttachments(tx, await withQuotes(tx, list, viewerId, dir))).map((m) =>
     m.deletedAt
       ? { ...m, reactions: [], pinned: false, saved: false }
       : { ...m, reactions: reactions.get(m.id) ?? [], pinned: pinned.has(m.id), saved: saved.has(m.id) },
   );
   // Agent Cards (P-11) with the viewer's fields (following, viewerCan); a bot reply's turn activity (07.8-10, R2),
-  // the same for every viewer.
+  // with private fields decided independently for the current reader.
   // Phase 07.7 (D-15): a consult hop's question or answer carries its hop state, the same for every viewer.
   return withConsults(
     tx,
-    await withActivity(tx, await withCards(tx, await withInvokedSkillView(tx, hydrated, viewerId), viewerId)),
+    await withActivity(
+      tx,
+      await withCards(tx, await withInvokedSkillView(tx, hydrated, viewerId), viewerId),
+      perms ? { userId: viewerId, perms } : undefined,
+    ),
   );
 }
 
@@ -832,6 +878,7 @@ async function withInvokedSkillView(tx: Tx, list: Message[], viewerId: string): 
       }
     }
   }
+  const feedback = await feedbackMessages(tx, list, viewerId);
   return list.map((m) => {
     if (!m.invokedSkill) return m;
     const { title: _title, readable: _readable, ...stored } = m.invokedSkill;
@@ -841,10 +888,15 @@ async function withInvokedSkillView(tx: Tx, list: Message[], viewerId: string): 
     const label = stored.version ? labels.get(`${stored.skillId}:${stored.version}`) : undefined;
     return {
       ...m,
+      ...(label && feedback.has(m.id) ? { feedbackForSkill: true as const } : {}),
       invokedSkill: { ...stored, ...(label ? { version: label } : {}), title, readable: true },
     };
   });
 }
+
+/** Run only on authenticated history reads. Keep the matching source rows inside
+ * the transaction and leave shared events, pins and saved views neutral. */
+type HistoryDecorator = (list: Message[], rows: readonly MessageRow[]) => Promise<Message[]>;
 
 /** Top-level messages of a channel, newest page first in the DB, returned oldest → newest. */
 export async function listMessages(
@@ -853,6 +905,8 @@ export async function listMessages(
   dir: Directory,
   page: { before?: number | undefined; limit: number },
   viewerId: string,
+  perms?: PermissionService,
+  decorate?: HistoryDecorator,
 ): Promise<{ messages: Message[]; nextBefore: number | null }> {
   const rows = await tx
     .select()
@@ -869,7 +923,7 @@ export async function listMessages(
   const hasMore = rows.length > page.limit;
   const pageRows = rows.slice(0, page.limit).reverse();
   return {
-    messages: await topLevelDtos(tx, pageRows, dir, viewerId),
+    messages: await topLevelDtos(tx, pageRows, dir, viewerId, perms, decorate),
     nextBefore: hasMore ? (pageRows[0]?.seq ?? null) : null,
   };
 }
@@ -883,17 +937,22 @@ async function topLevelDtos(
   rows: MessageRow[],
   dir: Directory,
   viewerId: string,
+  perms?: PermissionService,
+  decorate?: HistoryDecorator,
 ): Promise<Message[]> {
   const participants = await replyParticipantsFor(
     tx,
     rows.filter((r) => r.replyCount > 0).map((r) => r.id),
     dir,
   );
-  return hydrateViewer(
+  const list = await hydrateViewer(
     tx,
     rows.map((r) => toMessage(r, dir, r.replyCount > 0 ? (participants.get(r.id) ?? []) : [])),
     viewerId,
+    dir,
+    perms,
   );
+  return decorate ? decorate(list, rows) : list;
 }
 
 /**
@@ -908,6 +967,8 @@ export async function listMessagesAround(
   anchor: MessageRow,
   limit: number,
   viewerId: string,
+  perms?: PermissionService,
+  decorate?: HistoryDecorator,
 ): Promise<{ messages: Message[]; nextBefore: number | null; nextAfter: number | null; anchorId: string }> {
   const olderWanted = Math.floor(limit / 2);
   const newerWanted = Math.max(0, limit - 1 - olderWanted);
@@ -928,7 +989,7 @@ export async function listMessagesAround(
   const newerRows = newer.slice(0, newerWanted);
   const rows = [...olderRows, anchor, ...newerRows];
   return {
-    messages: await topLevelDtos(tx, rows, dir, viewerId),
+    messages: await topLevelDtos(tx, rows, dir, viewerId, perms, decorate),
     nextBefore: older.length > olderWanted ? (rows[0]?.seq ?? null) : null,
     nextAfter: newer.length > newerWanted ? (rows.at(-1)?.seq ?? null) : null,
     anchorId: anchor.id,
@@ -943,6 +1004,8 @@ export async function listMessagesAfter(
   after: number,
   limit: number,
   viewerId: string,
+  perms?: PermissionService,
+  decorate?: HistoryDecorator,
 ): Promise<{ messages: Message[]; nextAfter: number | null }> {
   const rows = await tx
     .select()
@@ -954,7 +1017,7 @@ export async function listMessagesAfter(
     .limit(limit + 1);
   const pageRows = rows.slice(0, limit);
   return {
-    messages: await topLevelDtos(tx, pageRows, dir, viewerId),
+    messages: await topLevelDtos(tx, pageRows, dir, viewerId, perms, decorate),
     nextAfter: rows.length > limit ? (pageRows.at(-1)?.seq ?? null) : null,
   };
 }
@@ -991,12 +1054,51 @@ export async function lockNextSeq(tx: Tx, topic: string): Promise<number> {
   return Number((res.rows[0] as { last_seq: number | string }).last_seq) + 1;
 }
 
+/**
+ * Consultations and mini app cards reserve the stream before claiming a turn.
+ * Join the same root queue as postMessage first, or the first ordinary reply
+ * can hold the root while waiting for that stream. The source is the delivered
+ * message, never a root supplied by the cell. Flat chats have no reply counters
+ * and board operations lock their stream first. Posting still checks access.
+ */
+export async function lockAgentReplyStream(tx: Tx, conversationId: string, messageId: string) {
+  const [source] = await tx
+    .select({
+      id: messages.id,
+      threadId: messages.threadId,
+      layout: conversations.layout,
+      kind: conversations.kind,
+    })
+    .from(messages)
+    .innerJoin(conversations, eq(messages.conversationId, conversations.id))
+    .where(and(eq(messages.conversationId, conversationId), eq(messages.id, messageId)));
+  const rootId = source?.threadId ?? source?.id;
+  if (source && rootId && source.layout !== "board" && !isFlatKind(source.kind)) {
+    await tx
+      .select({ id: messages.id })
+      .from(messages)
+      .where(and(eq(messages.conversationId, conversationId), eq(messages.id, rootId)))
+      .for("no key update");
+  }
+  await lockNextSeq(tx, convTopic(conversationId));
+  return rootId;
+}
+
 export interface PostInput {
+  /** Supplied only by the authenticated ordinary post route. */
+  learningInput?: LearningInput | undefined;
+  /** Only the transaction-scoped human transfer path sets this. Never accepted in a message request. */
+  reviewedTransfer?: {
+    deliveryId: string;
+    kind: "invite" | "handoff";
+    links: ReviewedMessage["links"];
+  };
   conv: ConversationRow;
   author: { kind: "user" | "agent"; id: string };
   body: string;
   mentions: MessageMention[];
   threadRootId?: string | null | undefined;
+  quotedMessageId?: string | undefined;
   clientMessageId?: string | null | undefined;
   clientKind: "web" | "desktop" | "mobile" | "agent" | "system";
   sessionId?: string | null;
@@ -1037,6 +1139,8 @@ export interface PostInput {
    * the per-message file limit) and its reference row written with it. Ignored on an idempotent retry.
    */
   fileRef?: PreparedFileRef | undefined;
+  /** The route writes the pointer after insertion. Only its presence is relevant to learning. */
+  hasSharedRef?: boolean;
 }
 
 export interface PostResult {
@@ -1046,6 +1150,25 @@ export interface PostResult {
   root: MessageRow | null;
   /** Phase 07.25-29 (D-20): what the question tells its bot, from the reference row written with it; never content. */
   aboutFile?: QuestionFile;
+}
+
+/**
+ * A reply changes the root's counters. Take that row before the stream, in the
+ * same order as edits and task evidence that will publish a card. Board writers
+ * serialize the whole board on the stream first, including root deletion.
+ */
+async function replyTarget(tx: Tx, { conv, threadRootId, lenientThreadRoot }: PostInput) {
+  if (!threadRootId) return null;
+  const target = lenientThreadRoot
+    ? sql<string>`(select coalesce(src.thread_id, src.id) from app.messages src
+         where src.id = ${threadRootId} and src.conversation_id = ${conv.id})`
+    : threadRootId;
+  const [root] = await tx
+    .select()
+    .from(messages)
+    .where(and(eq(messages.conversationId, conv.id), eq(messages.id, target)))
+    .for("no key update");
+  return root ?? null;
 }
 
 /**
@@ -1059,7 +1182,10 @@ export async function postMessage(
   input: PostInput,
 ): Promise<PostResult> {
   const { conv, author } = input;
+  if (author.kind === "user") assertSafeChatText(input.body);
   const topic = convTopic(conv.id);
+  const board = conv.layout === "board";
+  let root = board ? null : await replyTarget(tx, input);
   // Serialises writers on this conversation; also makes the idempotency check below race-free.
   const nextSeq = await lockNextSeq(tx, topic);
 
@@ -1076,6 +1202,15 @@ export async function postMessage(
       )
       .limit(1);
     if (existing) {
+      if (
+        existing.conversationId !== conv.id ||
+        (author.kind === "user" && existing.clientKind === "agent" && input.clientKind !== "agent") ||
+        existing.quotedMessageId !== (input.quotedMessageId ?? null) ||
+        (existing.quotedMessageId &&
+          (existing.body !== input.body || existing.threadId !== (input.threadRootId ?? null)))
+      ) {
+        throw conflict("This send key already identifies another message", "message_conflict");
+      }
       const root = existing.threadId ? await getMessage(tx, existing.threadId) : null;
       const [message] = await withAttachments(tx, [toMessage(existing, dir)]);
       const card = await cardOf(tx, existing.id);
@@ -1083,22 +1218,20 @@ export async function postMessage(
     }
   }
 
-  let root: MessageRow | null = null;
   if (input.threadRootId) {
-    root = await getMessage(tx, input.threadRootId);
-    if (!root || root.conversationId !== conv.id) throw notFound("Thread not found");
+    if (board) root = await replyTarget(tx, input);
+    // A retry above returns the original result even when the requested target is gone.
+    if (!root) throw notFound("Thread not found");
     if (root.threadId) {
-      if (!input.lenientThreadRoot) {
-        throw badRequest("Threads are single-level: reply to the thread root", "thread_nesting");
-      }
-      root = await getMessage(tx, root.threadId);
-      if (!root) throw notFound("Thread not found");
+      throw badRequest("Threads are single-level: reply to the thread root", "thread_nesting");
     }
   }
 
+  const quotedMessageId = input.quotedMessageId ? await bindQuote(tx, conv.id, input.quotedMessageId) : null;
   const [row] = await tx
     .insert(messages)
     .values({
+      ...(await recordChatOrigin(tx, input)),
       organizationId: conv.organizationId,
       conversationId: conv.id,
       seq: nextSeq,
@@ -1107,6 +1240,7 @@ export async function postMessage(
       body: input.body,
       mentions: input.mentions,
       threadId: root?.id ?? null,
+      quotedMessageId,
       clientKind: input.clientKind,
       sessionId: input.sessionId ?? null,
       clientMessageId: input.clientMessageId ?? null,
@@ -1121,7 +1255,34 @@ export async function postMessage(
     })
     .returning();
   if (!row) throw new Error("message insert returned no row");
+  if (input.reviewedTransfer) {
+    const actor = tenantOf(tx);
+    if (
+      author.kind !== "user" ||
+      actor.userId !== author.id ||
+      !actor.sessionId ||
+      input.sessionId !== actor.sessionId ||
+      input.clientMessageId !== input.reviewedTransfer.deliveryId ||
+      input.mentions.length ||
+      root ||
+      input.attachmentIds?.length ||
+      input.card ||
+      input.onInserted ||
+      input.origin ||
+      input.answersQuestionId ||
+      input.fileRef
+    )
+      throw new Error("Invalid reviewed message context");
+    await tx.insert(transferOrigins).values({
+      ...input.reviewedTransfer,
+      organizationId: conv.organizationId,
+      conversationId: conv.id,
+      messageId: row.id,
+      untrusted: true,
+    });
+  }
   let message = toMessage(row, dir, root ? undefined : []);
+  if (input.reviewedTransfer) message.plainText = true;
   if (input.onInserted) {
     if (author.kind !== "agent") throw new Error("only agent posts run onInserted");
     await input.onInserted(tx, row.id);

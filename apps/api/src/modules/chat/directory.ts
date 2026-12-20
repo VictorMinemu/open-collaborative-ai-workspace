@@ -51,42 +51,41 @@ export interface Directory {
 
 /** Loads the org directory inside the caller's tenant transaction (RLS scopes it to the org). */
 export async function loadDirectory(tx: Tx): Promise<Directory> {
-  const [userRows, agentRows, unitRows] = await Promise.all([
-    tx
-      .select({
-        userId: orgMembers.userId,
-        displayName: orgMembers.displayName,
-        email: orgMembers.email,
-        avatarUrl: orgMembers.avatarUrl,
-        role: orgMembers.role,
-      })
-      .from(orgMembers),
-    tx
-      .select({
-        id: agents.id,
-        name: agents.name,
-        username: agents.username,
-        avatarUrl: agents.avatarUrl,
-        status: agents.status,
-        deletedAt: agents.deletedAt,
-        scope: agents.scope,
-        ownerUserId: agents.ownerUserId,
-        unitPath: orgUnits.path,
-      })
-      .from(agents)
-      .leftJoin(orgUnits, eq(orgUnits.id, agents.unitId)),
-    // Teams and departments only: a `project` unit never resolves as a mention (PD-13).
-    tx
-      .select({
-        id: orgUnits.id,
-        kind: orgUnits.kind,
-        name: orgUnits.name,
-        handle: orgUnits.handle,
-        path: orgUnits.path,
-      })
-      .from(orgUnits)
-      .where(inArray(orgUnits.kind, ["team", "department"])),
-  ]);
+  // The tenant transaction owns one PostgreSQL connection. Finish each read before starting the next.
+  const userRows = await tx
+    .select({
+      userId: orgMembers.userId,
+      displayName: orgMembers.displayName,
+      email: orgMembers.email,
+      avatarUrl: orgMembers.avatarUrl,
+      role: orgMembers.role,
+    })
+    .from(orgMembers);
+  const agentRows = await tx
+    .select({
+      id: agents.id,
+      name: agents.name,
+      username: agents.username,
+      avatarUrl: agents.avatarUrl,
+      status: agents.status,
+      deletedAt: agents.deletedAt,
+      scope: agents.scope,
+      ownerUserId: agents.ownerUserId,
+      unitPath: orgUnits.path,
+    })
+    .from(agents)
+    .leftJoin(orgUnits, eq(orgUnits.id, agents.unitId));
+  // Teams and departments only: a `project` unit never resolves as a mention (PD-13).
+  const unitRows = await tx
+    .select({
+      id: orgUnits.id,
+      kind: orgUnits.kind,
+      name: orgUnits.name,
+      handle: orgUnits.handle,
+      path: orgUnits.path,
+    })
+    .from(orgUnits)
+    .where(inArray(orgUnits.kind, ["team", "department"]));
   const users = new Map<string, DirectoryEntry>();
   const agentMap = new Map<string, DirectoryEntry>();
   const byHandle = new Map<string, DirectoryEntry>();

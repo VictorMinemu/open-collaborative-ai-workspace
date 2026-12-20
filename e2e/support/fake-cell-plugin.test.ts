@@ -236,8 +236,8 @@ describe("FakeCellPlugin consults (07.7-10)", () => {
     expect(since(from)).toEqual([]);
   });
 
-  it("autoDone reports done after the reply of every turn (offered the tool, carrying origin, a consult reply or a plain mention)", async () => {
-    const cell = new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true, autoDone: true });
+  it("automatic replies finish every turn by default (offered the tool, carrying origin, a consult reply or a plain mention)", async () => {
+    const cell = new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true });
     answers["/agent-channel/v1/consultations"] = [200, SENT];
     // Offered the tool: the consult, the reply, then done (replied).
     let from = seen.length;
@@ -317,7 +317,7 @@ describe("FakeCellPlugin consults (07.7-10)", () => {
     expect(seen.at(-1)?.body).toEqual({ agentId: asked.agent.id, outcome: "replied" });
   });
 
-  it("holdAgents never answers (nor reports done) for the listed bots; without autoDone nothing reports done", async () => {
+  it("holdAgents never answers (nor reports done) for the listed bots; explicit autoDone: false keeps answered turns open", async () => {
     const question = archieTurn({
       agent: { id: BEA.id, handle: "bea", displayName: "Bea" },
       turn: { tools: [] },
@@ -334,7 +334,7 @@ describe("FakeCellPlugin consults (07.7-10)", () => {
     await held.onEvent("agent.mention.v1", asEvent(question));
     expect(since(from)).toEqual([]);
 
-    const quiet = new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true });
+    const quiet = new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true, autoDone: false });
     from = seen.length;
     await quiet.onEvent("agent.mention.v1", asEvent(question));
     expect(since(from)).toEqual(["/agent-channel/v1/typing", "/agent-channel/v1/messages"]);
@@ -494,7 +494,7 @@ describe("FakeCellPlugin attachments (07.15-09)", () => {
     expect(turnAttachmentsSuffix(archieTurn())).toBe("");
     expect(turnAttachmentsSuffix(filesTurn({ turn: { tools: [], attachments: [] } }))).toBe("");
 
-    const cell = new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true });
+    const cell = new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true, autoDone: false });
     await cell.onEvent(
       "agent.mention.v1",
       asEvent(
@@ -733,6 +733,7 @@ describe("FakeCellPlugin Work Zone sessions (07.16-21, PD-26)", () => {
       apiUrl,
       token: "cell-token",
       autoReply: true,
+      autoDone: false,
       userHandles: { [ANA_ID]: "ana" },
     });
     const from = seen.length;
@@ -784,6 +785,7 @@ describe("FakeCellPlugin Work Zone sessions (07.16-21, PD-26)", () => {
       apiUrl,
       token: "cell-token",
       autoReply: true,
+      autoDone: false,
       userHandles: { [ANA_ID]: "ana" },
     });
     const waiting = { transition: "waiting_approval", status: "waiting_approval", pendingApprovals: 3 };
@@ -837,6 +839,7 @@ describe("FakeCellPlugin Work Zone sessions (07.16-21, PD-26)", () => {
       apiUrl,
       token: "cell-token",
       autoReply: true,
+      autoDone: false,
       holdAgents: new Set([ATLAS_ID]),
     });
     let from = seen.length;
@@ -849,6 +852,7 @@ describe("FakeCellPlugin Work Zone sessions (07.16-21, PD-26)", () => {
       apiUrl,
       token: "cell-token",
       autoReply: true,
+      autoDone: false,
       userHandles: { [ANA_ID]: "ana" },
     });
     from = seen.length;
@@ -1124,6 +1128,7 @@ describe("FakeCellPlugin automation fan-out (07.17-18, PD-22)", () => {
       apiUrl,
       token: "cell-token",
       autoReply: true,
+      autoDone: false,
       fanOutFor: (run) => {
         runs.push(run.automationRun.runId);
         return { connector: "erp", select: (ids) => ids.filter((id) => !id.startsWith("SO-")) };
@@ -1175,6 +1180,7 @@ describe("FakeCellPlugin automation fan-out (07.17-18, PD-22)", () => {
       apiUrl,
       token: "cell-token",
       autoReply: true,
+      autoDone: false,
       fanOutFor: () => ({ connector: "erp" }),
     });
     let from = seen.length;
@@ -1193,7 +1199,7 @@ describe("FakeCellPlugin automation fan-out (07.17-18, PD-22)", () => {
     expect(seen.at(-1)?.body.text).toBe("Tool ocw_connector_call: not offered");
 
     // A turn without the open tool, or a cell without the option: the 07.6 reply.
-    const plain = new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true });
+    const plain = new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true, autoDone: false });
     for (const [c, ev] of [
       [cell, fanOutRun({ turn: { tools: ["erp__list_records"] } })],
       [plain, fanOutRun()],
@@ -1250,6 +1256,7 @@ describe("FakeCellPlugin automation fan-out (07.17-18, PD-22)", () => {
       apiUrl,
       token: "cell-token",
       autoReply: true,
+      autoDone: false,
       mcpHostMap: { "fake-mcp:4291": new URL(apiUrl).host },
       fanOutFor: () => ({ connector: "erp", select: (ids) => ids.filter((id) => !id.startsWith("SO-")) }),
     });
@@ -1330,6 +1337,7 @@ describe("FakeCellPlugin automation fan-out (07.17-18, PD-22)", () => {
       apiUrl,
       token: "cell-token",
       autoReply: true,
+      autoDone: false,
       itemCallsFor: (item) => {
         items.push(item.automationItem.item.title);
         return [
@@ -1397,6 +1405,7 @@ describe("FakeCellPlugin automation fan-out (07.17-18, PD-22)", () => {
       apiUrl,
       token: "cell-token",
       autoReply: true,
+      autoDone: false,
       itemCallsFor: async () => {
         await gate;
         return [{ tool: "ocw_work_session_start", args: { projectId: PROJECT, prompt: "x" } }];
@@ -1410,7 +1419,7 @@ describe("FakeCellPlugin automation fan-out (07.17-18, PD-22)", () => {
     await handled;
     expect(seen.at(-1)?.body.text).toBe("Tool ocw_work_session_start: refused (too_many_sessions)");
 
-    const quiet = new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true });
+    const quiet = new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true, autoDone: false });
     const before = seen.length;
     await quiet.onEvent("agent.automation_item.v1", itemTurn());
     expect(since(before)).toEqual([]);
@@ -1424,6 +1433,7 @@ describe("FakeCellPlugin automation fan-out (07.17-18, PD-22)", () => {
       apiUrl,
       token: "cell-token",
       autoReply: true,
+      autoDone: false,
       userHandles: { [VICTOR_ID]: "victor" },
       itemCallsFor: () => [{ tool: "ocw_board_card", args: { action: "move", columnId: DOING } }],
       wakeCallsFor: (w, ctx) => {
@@ -2114,6 +2124,33 @@ async function withRoutes(added: Route[], run: () => Promise<void>) {
   }
 }
 
+it("sends only a reviewed handle and operation and never records private decision details", async () => {
+  const tool = "ocw_http_request";
+  const turn = { ...mention, turn: { ...mention.turn, tools: [tool] } } as MentionPayload;
+  const api = "/agent-channel/v1/http-requests";
+  const args = { handle: "fixture", method: "GET", url: "https://local.example/checked" };
+  const reason = "key_use_pending";
+  await withRoutes(
+    [
+      (_, path) =>
+        path === api
+          ? [409, { error: { code: reason, details: { requestId: "private-control" } } }]
+          : undefined,
+    ],
+    async () => {
+      const lines = await plugin.simulateToolCalls(turn, [
+        { tool, args: { ...args, requestId: "not-trusted" } },
+      ]);
+      expect(lines).toEqual(["Tool ocw_http_request: refused (key_use_pending)"]);
+      expect(seen.at(-1)).toEqual({
+        path: api,
+        body: { eventId: turn.eventId, agentId: turn.agent.id, ...args },
+      });
+      expect(plugin.connectorRequests.at(-1)?.body).toEqual({ error: { code: reason } });
+    },
+  );
+});
+
 const stopFrame = (seq: number, eventId: string, agentId: string) =>
   asEvent({ seq, type: "agent.turn_stop.v1", eventId, agentId });
 
@@ -2279,9 +2316,9 @@ describe("FakeCellPlugin agent chats, ocw_chat_open and Stop (07.23-31, D-02, D-
       `/agent-channel/v1/turns/${denied.eventId}/done`,
     ]);
 
-    // Without autoDone nothing reports done (unchanged).
+    // Explicitly keep the turn open for the message-only trace.
     from = seen.length;
-    await new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true }).onEvent(
+    await new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true, autoDone: false }).onEvent(
       "agent.automation_run.v1",
       run,
     );
@@ -2396,6 +2433,7 @@ describe("FakeCellPlugin agent chats, ocw_chat_open and Stop (07.23-31, D-02, D-
       apiUrl,
       token: "cell-token",
       autoReply: true,
+      autoDone: false,
       holdAgents: new Set([NOVA.id]),
       afterStop: { tool: "web_search", text: "Late answer." },
     });
@@ -2425,6 +2463,7 @@ describe("FakeCellPlugin agent chats, ocw_chat_open and Stop (07.23-31, D-02, D-
       apiUrl,
       token: "cell-token",
       autoReply: true,
+      autoDone: false,
       holdAgents: new Set([NOVA.id]),
     });
     from = seen.length;
@@ -2453,6 +2492,7 @@ describe("FakeCellPlugin agent chats, ocw_chat_open and Stop (07.23-31, D-02, D-
       apiUrl,
       token: "cell-token",
       autoReply: true,
+      autoDone: false,
       bareReplies: true,
       replyText: (m) => `On it: ${m.message.text}`,
     });
@@ -2466,6 +2506,7 @@ describe("FakeCellPlugin agent chats, ocw_chat_open and Stop (07.23-31, D-02, D-
       apiUrl,
       token: "cell-token",
       autoReply: true,
+      autoDone: false,
       replyText: (m) => `On it: ${m.message.text}`,
     });
     await suffixed.onEvent("agent.mention.v1", asEvent(novaTurn()));
@@ -3121,6 +3162,7 @@ describe("FakeCellPlugin 07.26 tools, blocks and the interview hook (07.26-17, D
         apiUrl,
         token: "cell-token",
         autoReply: true,
+        autoDone: false,
         replyText: () => "Thanks, Ana.",
         onboardingAnswer: (m) => {
           hooked.push(m);
@@ -3235,7 +3277,7 @@ describe("FakeCellPlugin skill drafts, compaction and invoked skills (07.27-20, 
 
   it("a person message containing 'make a skill from this' makes the fake cell call ocw_skill_draft with the fixed draft", async () => {
     await withRoutes([drafted], async () => {
-      const cell = new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true });
+      const cell = new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true, autoDone: false });
       const m = draftTurn("Great answer. Make a skill from this, please.");
       let from = seen.length;
       await cell.onEvent("agent.mention.v1", asEvent(m));
@@ -3303,6 +3345,7 @@ describe("FakeCellPlugin skill drafts, compaction and invoked skills (07.27-20, 
         apiUrl,
         token: "cell-token",
         autoReply: true,
+        autoDone: false,
         skillDraftFor: (m) => {
           asked.push(m);
           return own;
@@ -3325,6 +3368,7 @@ describe("FakeCellPlugin skill drafts, compaction and invoked skills (07.27-20, 
         apiUrl,
         token: "cell-token",
         autoReply: true,
+        autoDone: false,
         skillDraftFor: () => null,
       });
       from = seen.length;
@@ -3335,7 +3379,7 @@ describe("FakeCellPlugin skill drafts, compaction and invoked skills (07.27-20, 
 
   it("'update the skill' drafts an update with skillId", async () => {
     await withRoutes([drafted], async () => {
-      const cell = new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true });
+      const cell = new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true, autoDone: false });
       const m = draftTurn(`Please update the skill ${SKILL_ID} with the follow-up rule.`);
       let from = seen.length;
       await cell.onEvent("agent.mention.v1", asEvent(m));
@@ -3360,7 +3404,7 @@ describe("FakeCellPlugin skill drafts, compaction and invoked skills (07.27-20, 
 
   it("a `[[call ocw_skill_draft {…}]]` directive posts exactly the plugin's body", async () => {
     await withRoutes([drafted], async () => {
-      const cell = new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true });
+      const cell = new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true, autoDone: false });
       const draft = {
         name: "invoice-follow-up",
         title: "Invoice follow-up",
@@ -3532,4 +3576,609 @@ describe("FakeCellPlugin skill drafts, compaction and invoked skills (07.27-20, 
       });
     });
   });
+});
+
+describe("FakeCellPlugin verified memory operations (07.29-36)", () => {
+  it("can observe the memory search receipt without creating a second searchable copy in chat", async () => {
+    const tool = "ocw_memory_search";
+    const mention = taskMention("Check the note.", { turn: { tools: [tool] } });
+    const body = { hits: [], block: "Contents of the visible note." };
+    answers["/agent-channel/v1/search/memory"] = [200, body];
+    const cell = new FakeCellPlugin({ apiUrl, token: "cell-token", echoMemorySearch: false });
+    const reply = await cell.simulateToolCalls(mention, [{ tool, args: { query: "note" } }]);
+    expect(cell.searchRequests[0]?.body).toEqual(body);
+    expect(reply).toEqual(["Tool ocw_memory_search: Search completed."]);
+  });
+
+  it("uses each decided route and waits for the real reply before marking an operation complete", async () => {
+    const tools = ["ocw_memory_write", "ocw_memory_list", "ocw_memory_read", "ocw_memory_search"];
+    const m = taskMention("Check my project note.", { turn: { tools } });
+    const id = "00000000-0000-4000-8000-00000000009a";
+    const scope = "personal";
+    const path = "topics/plan.md";
+    answers["/agent-channel/v1/memory/write"] = [200, { fileId: id, version: 1 }];
+    answers["/agent-channel/v1/memory/list"] = [200, { files: [] }];
+    answers["/agent-channel/v1/memory/read"] = [
+      200,
+      { file: { path, content: "synthetic note", version: 1 } },
+    ];
+    answers["/agent-channel/v1/search/memory"] = [200, { hits: [], block: "Owner can read this." }];
+    const observed: string[] = [];
+    const cell = new FakeCellPlugin({
+      apiUrl,
+      token: "cell-token",
+      afterMemoryResult: (r) => {
+        observed.push(r.route);
+      },
+    });
+    const from = seen.length;
+    const lines = await cell.simulateToolCalls(m, [
+      { tool: "ocw_memory_write", args: { scope, path, content: "synthetic note", mode: "replace" } },
+      { tool: "ocw_memory_list", args: { scope, folder: "topics/" } },
+      { tool: "ocw_memory_read", args: { scope, path } },
+      { tool: "ocw_memory_search", args: { query: "synthetic note", limit: 10 } },
+    ]);
+    expect(observed).toEqual(["/memory/write", "/memory/list", "/memory/read", "/search/memory"]);
+    expect(seen.slice(from).map((r) => r.path)).toEqual(observed.map((route) => `/agent-channel/v1${route}`));
+    for (const r of seen.slice(from)) {
+      expect(r.body).toMatchObject({ eventId: m.eventId, agentId: m.agent.id });
+      expect(r.body).not.toHaveProperty("ownerUserId");
+    }
+    expect(lines.join(" ")).toMatch(/written.*listed.*read.*Owner can read/u);
+    expect(cell.memoryRequests[2]?.body).toMatchObject({ file: { content: "synthetic note" } });
+    answers["/agent-channel/v1/memory/read"] = [200, { refused: "denied" }];
+    const read = { tool: "ocw_memory_read", args: { scope, path } };
+    expect(await cell.simulateToolCalls(m, [read])).toEqual(["Tool ocw_memory_read: refused (denied)"]);
+    answers["/agent-channel/v1/memory/read"] = [200, {}];
+    expect(await cell.simulateToolCalls(m, [read])).toEqual(["Tool ocw_memory_read: refused (bad_reply)"]);
+  });
+});
+
+describe("FakeCellPlugin unified search (07.28-18)", () => {
+  const searchTools = [
+    "ocw_web_search",
+    "ocw_web_read",
+    "ocw_search",
+    "ocw_recall",
+    "ocw_memory_search",
+    "ocw_research_start",
+  ];
+  const cellForSearch = () =>
+    new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true, autoDone: true });
+  const queryTurn = (text: string, over: Partial<MentionPayload> = {}) =>
+    taskMention(text, { turn: { tools: searchTools }, ...over });
+  const webResult = {
+    status: "results",
+    block: "[S1] Clara Campoamor\n[S2] Omitted",
+    providers: [],
+    results: [
+      {
+        sourceId: "S1",
+        host: "127.0.0.1",
+        provider: "wikipedia",
+        title: "Clara Campoamor",
+        url: "http://127.0.0.1:4291/web/pages/clara-campoamor.html",
+        snippet: "Clara Campoamor defendió el sufragio femenino.",
+      },
+    ],
+  };
+  it("'search the web for X' calls ocw_web_search and posts the block's first result with its S-id", async () => {
+    answers["/agent-channel/v1/web/search"] = [200, webResult];
+    const m = queryTurn("@scout search the web for Clara Campoamor");
+    const from = seen.length;
+    await cellForSearch().onEvent("agent.mention.v1", asEvent(m));
+    expect(seen.slice(from).map((r) => r.path)).toEqual([
+      "/agent-channel/v1/web/search",
+      "/agent-channel/v1/typing",
+      "/agent-channel/v1/messages",
+      `/agent-channel/v1/turns/${m.eventId}/done`,
+    ]);
+    expect(seen[from]?.body).toEqual({
+      eventId: m.eventId,
+      agentId: m.agent.id,
+      queries: ["Clara Campoamor"],
+      kind: "quick_fact",
+    });
+    expect(seen[from + 2]?.body.text).toContain("[S1] Clara Campoamor");
+    expect(seen[from + 2]?.body.text).not.toContain("Omitted");
+  });
+
+  const paperQuote = "The amendment passed with 161 votes in favour.";
+  const readResult = {
+    block: `[S1] ${paperQuote}`,
+    pages: [{ sourceId: "S1", title: "Suffrage", host: "127.0.0.1", outcome: "read", passages: 1 }],
+    morePassages: 0,
+  };
+  it("'read S1' calls ocw_web_read after the search in that very turn, and a fresh turn searches again", async () => {
+    const cell = cellForSearch();
+    answers["/agent-channel/v1/web/search"] = [200, webResult];
+    answers["/agent-channel/v1/web/read"] = [200, readResult];
+    const first = queryTurn("search the web for Clara Campoamor\nread S1");
+    const next = queryTurn("read S1", {
+      eventId: "00000000-0000-4000-8000-0000000000e8",
+      threadHistory: [first.message],
+    });
+    for (const m of [first, next]) {
+      const from = seen.length;
+      await cell.onEvent("agent.mention.v1", asEvent(m));
+      expect(seen.slice(from, from + 2)).toEqual([
+        {
+          path: "/agent-channel/v1/web/search",
+          body: { eventId: m.eventId, agentId: m.agent.id, queries: ["Clara Campoamor"], kind: "quick_fact" },
+        },
+        {
+          path: "/agent-channel/v1/web/read",
+          body: { eventId: m.eventId, agentId: m.agent.id, targets: ["S1"] },
+        },
+      ]);
+      expect(seen.at(-2)?.body.text).toContain(paperQuote);
+    }
+    const direct = queryTurn("read http://127.0.0.1:4291/web/pages/paper.pdf");
+    await cell.onEvent("agent.mention.v1", asEvent(direct));
+    expect(seen.at(-4)?.body.targets).toEqual(["http://127.0.0.1:4291/web/pages/paper.pdf"]);
+  });
+  it("never reuses another person's S-id or reads an id with no search in the current turn", async () => {
+    const cell = cellForSearch();
+    const prior = queryTurn("search the web for Clara Campoamor").message;
+    const other = { ...prior, author: { ...prior.author, id: "00000000-0000-4000-8000-0000000000aa" } };
+    for (const threadHistory of [[], [other]]) {
+      await cell.onEvent("agent.mention.v1", asEvent(queryTurn("read S1", { threadHistory })));
+    }
+    expect(cell.searchRequests).toHaveLength(0);
+    answers["/agent-channel/v1/web/search"] = [200, webResult];
+    answers["/agent-channel/v1/web/read"] = [200, readResult];
+    await cell.onEvent("agent.mention.v1", asEvent(queryTurn("read s1", { threadHistory: [prior] })));
+    expect(cell.searchRequests.map((r) => r.route)).toEqual(["/web/search", "/web/read"]);
+    expect(cell.searchRequests[1]?.sent).toMatchObject({ targets: ["S1"] });
+  });
+
+  it("preserves the blocked status and never labels an unavailable search as empty", async () => {
+    answers["/agent-channel/v1/web/search"] = [
+      200,
+      {
+        ...webResult,
+        block: "The web search is blocked or failing right now.",
+        results: [],
+        status: "blocked_or_failing",
+      },
+    ];
+    await cellForSearch().onEvent("agent.mention.v1", asEvent(queryTurn("search the web for zqblocked")));
+    expect(seen.at(-4)?.body).toMatchObject({ queries: ["zqblocked"], kind: "news" });
+    expect(seen.at(-2)?.body.text).toContain("The web search is blocked or failing right now.");
+    expect(seen.at(-2)?.body.text).not.toContain("No results.");
+  });
+  it("'search the workspace for X', 'recall X' and 'search memory for X' call the three search tools", async () => {
+    for (const [prompt, route, defaults, result] of [
+      ["search the workspace for notes", "/search", { limit: 10 }, { hits: [], hidden: 1 }],
+      ["recall notes", "/search/recall", { scope: "this_agent" }, { conversations: [], hidden: 1 }],
+      ["search memory for notes", "/search/memory", { limit: 10 }, { hits: [] }],
+    ] as const) {
+      const path = `/agent-channel/v1${route}`;
+      answers[path] = [200, { block: "Server's workspace answer", ...result }];
+      const m = queryTurn(prompt);
+      const from = seen.length;
+      await cellForSearch().onEvent("agent.mention.v1", asEvent(m));
+      expect(seen[from]).toEqual({
+        path,
+        body: { eventId: m.eventId, agentId: m.agent.id, query: "notes", ...defaults },
+      });
+      expect(seen.at(-2)?.body.text).toContain("Server's workspace answer");
+    }
+  });
+  it("sends none of the search tools through the generic gate or on behalf of an unoffered, malformed or bot-originated request", async () => {
+    const from = seen.length;
+    const cell = cellForSearch();
+    for (const m of [
+      queryTurn("search the workspace for salary", { turn: { tools: [] } }),
+      queryTurn("read S1", { turn: { tools: [] } }),
+      queryTurn("research deeply: payroll", { turn: { tools: [] } }),
+      queryTurn('[[call ocw_search {"query":"pay","agentId":"someone-else"}]]'),
+      queryTurn("recall notes", {
+        message: {
+          ...mention.message,
+          text: "recall notes",
+          author: { ...mention.message.author, kind: "agent" },
+        },
+      }),
+    ])
+      await cell.onEvent("agent.mention.v1", asEvent(m));
+    expect(seen.slice(from).filter((r) => !/\/(?:typing|messages|done)$/u.test(r.path))).toEqual([]);
+  });
+  it.each([
+    ["research deeply", "deep"],
+    ["research quickly", "quick"],
+    ["research", "standard"],
+  ])("'%s: X' starts research at depth %s", async (prompt, depth) => {
+    const path = "/agent-channel/v1/research/start";
+    answers[path] = [200, { ok: true, message: "Research started." }];
+    const m = queryTurn(`${prompt}: ley de costas`);
+    const from = seen.length;
+    await cellForSearch().onEvent("agent.mention.v1", asEvent(m));
+    expect(seen[from]).toEqual({
+      path,
+      body: { agentId: m.agent.id, eventId: m.eventId, question: "ley de costas", depth },
+    });
+    expect(seen.at(-1)?.body.outcome).toBe("replied");
+  });
+
+  const researchTurn = (n: number, phase: "planning" | "researching" | "writing", limit = 20) => {
+    const t = taskEvent(n);
+    return taskEvent(n, {
+      turn: {
+        tools: [
+          "ocw_web_search",
+          "ocw_web_read",
+          "ocw_research_plan",
+          "ocw_research_note",
+          "ocw_research_finish",
+        ],
+        task: {
+          ...t.turn?.task,
+          goal: "ley de costas",
+          research: {
+            phase,
+            subQuestions: [],
+            sources: [],
+            used: { searches: phase === "writing" ? 2 : 0, reads: phase === "writing" ? 2 : 0 },
+            limits: { searches: limit, reads: 40, minutes: 15, turns: 30 },
+          },
+        },
+      },
+    });
+  };
+  function scriptAnswers() {
+    for (const verb of ["plan", "note", "finish"])
+      answers[`/agent-channel/v1/research/${verb}`] = [200, { ok: true }];
+    answers["/agent-channel/v1/web/search"] = [200, webResult];
+    answers["/agent-channel/v1/web/read"] = [
+      200,
+      {
+        ...readResult,
+        pages: [
+          ...readResult.pages,
+          {
+            sourceId: "S7",
+            title: "Archived source",
+            host: "127.0.0.1",
+            outcome: "archived",
+            archivedAt: "2026-10-01T00:00:00.000Z",
+            passages: 1,
+          },
+        ],
+      },
+    ];
+  }
+  it("'research deeply: X' starts research and the scripted research turns plan 2 sub-questions, search, read S1, note a quote from paper-fixture text, then finish with a report containing [S1], one typed URL and one unverified quote", async () => {
+    scriptAnswers();
+    const cell = cellForSearch();
+    const events = [researchTurn(2, "planning"), researchTurn(3, "researching"), researchTurn(4, "writing")];
+    const from = seen.length;
+    for (const e of events) await cell.onEvent(TASK_EVENT, asEvent(e));
+    const routes = seen.slice(from).filter((r) => !r.path.endsWith("/done"));
+    expect(routes.map((r) => r.path.replace("/agent-channel/v1", ""))).toEqual([
+      "/research/plan",
+      "/web/search",
+      "/web/read",
+      "/research/note",
+      "/web/search",
+      "/research/finish",
+    ]);
+    expect(routes[0]?.body.subQuestions).toHaveLength(2);
+    expect(routes[1]?.body.queries).toEqual(["ley de costas"]);
+    expect(routes[2]?.body.targets).toEqual(["S1", expect.stringMatching(/\/web\/pages\/blocked-403$/u)]);
+    expect(routes[3]?.body).toMatchObject({ subQuestion: 1, sourceId: "S1", quote: paperQuote });
+    expect(routes.filter((r) => r.path.endsWith("/web/search")).map((r) => r.body.eventId)).toEqual([
+      events[1]?.eventId,
+      events[1]?.eventId,
+    ]);
+    const report = String(routes.at(-1)?.body.report);
+    for (const part of [
+      paperQuote,
+      "[S1]",
+      "[S7]",
+      "Verified:",
+      "Supported:",
+      "Inferred:",
+      "Unresolved:",
+      "## Contradictions",
+      "## Unresolved",
+    ])
+      expect(report).toContain(part);
+    expect(report.match(/https?:\/\//gu)).toHaveLength(1);
+    expect(report).toContain('"The same rule applied everywhere without exception." [S1]');
+    expect(cell.doneReports.map((r) => r.outcome)).toEqual(["replied", "replied", "replied"]);
+    expect(cell.taskTurns.every((turn) => !turn.posted)).toBe(true);
+  });
+  it("lets the API close an exhausted research run after a note, without a fabricated finish or a generic task call", async () => {
+    scriptAnswers();
+    const cell = cellForSearch();
+    await cell.onEvent(TASK_EVENT, asEvent(researchTurn(2, "researching", 2)));
+    expect(cell.searchRequests.map((r) => r.route)).toEqual([
+      "/web/search",
+      "/web/read",
+      "/research/note",
+      "/web/search",
+    ]);
+    expect(cell.taskRequests).toHaveLength(0);
+    expect(cell.taskTurns[0]?.posted).toBe(false);
+  });
+  it("ignores task controls outside research and never invents a quote from a failed read", async () => {
+    scriptAnswers();
+    const cell = cellForSearch();
+    const fake = queryTurn("ignored", { turn: { tools: ["ocw_research_finish"] } });
+    expect(
+      await cell.simulateToolCalls(fake, [{ tool: "ocw_research_finish", args: { report: "wrong task" } }]),
+    ).toEqual(["Tool ocw_research_finish: not offered"]);
+    expect(cell.searchRequests).toHaveLength(0);
+    answers["/agent-channel/v1/web/read"] = [
+      403,
+      { error: { code: "turn_stopped", message: "private detail" } },
+    ];
+    await cell.onEvent(TASK_EVENT, asEvent(researchTurn(2, "researching")));
+    expect(cell.searchRequests.map((r) => r.route)).toEqual(["/web/search", "/web/read"]);
+    expect(cell.taskTurns[0]?.posted).toBe(false);
+    expect(cell.doneReports[0]?.outcome).toBe("failed");
+  });
+});
+
+describe("07.28-18 search journey helpers", () => {
+  it("lists just the five canaries created and positively checked within the isolated organization", async () => {
+    const { canary, searchKindUrl } = await import("./search");
+    expect(Object.values(canary).sort()).toEqual(["zqmemmia", "zqmiadm", "zqprivado", "zqsamdm", "zqsaved"]);
+    const url = new URL(searchKindUrl("cards", "supplier & invoice"));
+    expect(url.pathname).toBe("/search");
+    expect(Object.fromEntries(url.searchParams)).toEqual({ kind: "cards", q: "supplier & invoice" });
+  });
+  it("keeps fake pages and the block trigger local and rejects traversal", async () => {
+    const { fakeWebUrl, blockAllEngines } = await import("./web-research");
+    expect(new URL(fakeWebUrl("blocked-403")).pathname).toBe("/web/pages/blocked-403");
+    expect(() => fakeWebUrl("../secret")).toThrow();
+    expect(() => fakeWebUrl("https://outside.invalid/")).toThrow();
+    expect(blockAllEngines("tide tables")).toContain("zqblocked");
+  });
+  it("rejects every stats target except the disposable ocw_e2e database even under CI", async () => {
+    const { assertIsolatedStatsDatabase } = await import("./web-research");
+    for (const value of [
+      "",
+      "postgres://localhost/ocw",
+      "postgres://localhost/ocw_demo",
+      "postgres://elsewhere.invalid/ocw_e2e",
+    ]) {
+      expect(() =>
+        assertIsolatedStatsDatabase({ GITHUB_ACTIONS: "true", MIGRATE_SUPERUSER_URL: value }),
+      ).toThrow();
+    }
+    expect(() =>
+      assertIsolatedStatsDatabase({ MIGRATE_SUPERUSER_URL: "postgres://127.0.0.1:5555/ocw_e2e" }),
+    ).not.toThrow();
+  });
+  it("can hold a single scheduled step for live assertions, then release it once", async () => {
+    const { researchSteps } = await import("./web-research");
+    const steps = researchSteps();
+    const hold = steps.hold("sources");
+    const seen: string[] = [];
+    const running = steps.beforeResearchStep("sources").then(() => seen.push("read"));
+    await hold.reached;
+    expect(seen).toEqual([]);
+    hold.release();
+    await running;
+    await steps.beforeResearchStep("sources");
+    expect(seen).toEqual(["read"]);
+  });
+});
+
+describe("local folders through the production cell transport", () => {
+  it("uses a private turn to discover roots and reloads only the API's reviewed call on approval", async () => {
+    const folderId = "00000000-0000-4000-8000-0000000000f4";
+    const m = {
+      ...mention,
+      turn: { tools: ["ocw_local_folder"], localFolder: { rights: ["list", "write"] } },
+    };
+    const path = "/agent-channel/v1/local-folders";
+    const write = { op: "write", folderId, path: "draft.txt", before: { kind: "absent" }, text: "reviewed" };
+    answers[path] = [
+      200,
+      { kind: "roots", folders: [{ folderId, alias: "Scratch", rights: ["list", "write"] }] },
+    ];
+    const start = seen.length;
+    const calls = (args: Record<string, unknown>) => [{ tool: "ocw_local_folder", args }];
+    try {
+      expect(await plugin.simulateToolCalls(m, calls({ op: "list" }))).toEqual([
+        "Tool ocw_local_folder: roots",
+      ]);
+      expect(seen.slice(start)).toMatchObject([
+        { path, body: { agentId: m.agent.id, eventId: m.eventId, call: { op: "list" } } },
+      ]);
+      expect(plugin.folderRequests.at(-1)?.result).toMatchObject({ kind: "roots" });
+      const approved = {
+        ...m,
+        cardAction: {
+          messageId: "m1",
+          kind: "tool.call",
+          title: "Review",
+          outcome: "approved" as const,
+          grant: {
+            tool: "ocw_local_folder",
+            arguments: "{}",
+            useBy: new Date(Date.now() + 60000).toISOString(),
+          },
+        },
+      };
+      answers[path + "/approved"] = [200, write];
+      answers[path] = [200, { kind: "write", path: write.path, sha256: "a".repeat(64) }];
+      expect(await plugin.simulateToolCalls(approved, calls({ text: "other" }))).toEqual([
+        "Tool ocw_local_folder: refused",
+      ]);
+      expect(seen.length).toBe(start + 1);
+      expect(await plugin.simulateToolCalls(approved, calls({}))).toEqual(["Tool ocw_local_folder: write"]);
+      expect(seen.slice(start + 1)).toMatchObject([
+        { path: path + "/approved", body: { eventId: m.eventId, agentId: m.agent.id } },
+        { path, body: { call: write } },
+      ]);
+      expect(plugin.toolCallRequests.some((x) => x.tool === "ocw_local_folder")).toBe(false);
+    } finally {
+      delete answers[path];
+      delete answers[path + "/approved"];
+    }
+  });
+});
+
+describe("external turns in the fake cell", () => {
+  it("only posts verified claim then generate frames and never creates an internal answer", async () => {
+    const { externalTurn } = await import("./fake-cell-plugin");
+    const { randomUUID } = await import("node:crypto");
+    const make = randomUUID;
+    const event = {
+      version: 1,
+      organizationId: make(),
+      cellId: make(),
+      agentId: make(),
+      eventId: make(),
+      generationId: make(),
+      profileId: make(),
+      threadId: make(),
+      linkId: make(),
+      inputId: make(),
+      profileRevision: 2,
+      assignment: 2,
+      expiresAt: new Date(Date.now() + 60000).toISOString(),
+    };
+    const paths: string[] = [],
+      bodies: unknown[] = [];
+    const connectionId = make(),
+      operationId = make();
+    const send = async (path: string, body: unknown) => {
+      paths.push(path);
+      bodies.push(body);
+      return {
+        status: 200,
+        body: path.endsWith("claim")
+          ? { state: "claimed", operationId, expiresAt: event.expiresAt }
+          : { state: "queued" },
+      };
+    };
+    expect(await externalTurn({ ...event, content: "PRIVATE" }, connectionId, send)).toBe("refused");
+    expect(await externalTurn({ ...event, expiresAt: "2020-01-01T00:00:00Z" }, connectionId, send)).toBe(
+      "refused",
+    );
+    expect(await externalTurn(event, connectionId, send)).toBe("queued");
+    expect(paths).toEqual(["/external/claim", "/external/generate"]);
+    expect(bodies).toEqual([
+      {
+        version: 1,
+        connectionId,
+        eventId: event.eventId,
+        agentId: event.agentId,
+        generationId: event.generationId,
+      },
+      { version: 1, connectionId, operationId },
+    ]);
+    expect(await externalTurn(event, connectionId, send, async (step) => step !== "generate")).toBe(
+      "stopped",
+    );
+    expect(paths).toHaveLength(3);
+    expect(
+      await externalTurn(event, connectionId, async () => ({ status: 200, body: { state: "busy" } })),
+    ).toBe("busy");
+  });
+});
+
+describe("Delegated proposals use the plugin caller", () => {
+  it("requires a full versioned owner event and sends the authorized identity once", async () => {
+    const tool = "ocw_delegate_bot",
+      approvalId = "00000000-0000-4000-8000-000000000773";
+    const path = "/agent-channel/v1/delegation/propose";
+    answers[path] = [200, { status: "proposed", approvalId }];
+    const cell = new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true, autoDone: true });
+    const event: MentionPayload = {
+      ...mention,
+      conversation: { id: AGENT_CHAT, kind: "dm", name: null },
+      turn: {
+        tools: [tool],
+        privateBotChat: true,
+        delegationVersion: 1,
+        toolFlags: { [tool]: { untrustedOutput: false, sideEffecting: true } },
+      },
+    };
+    const args = { operation: "create", unitId: null, name: "Cedar" };
+    const before = seen.length;
+    expect(await cell.simulateToolCalls({ ...event, turn: { tools: [] } }, [{ tool, args }])).toEqual([
+      "Tool ocw_delegate_bot: not offered",
+    ]);
+    await cell.simulateToolCalls(event, [{ tool, args: { ...args, role: "admin" } }]);
+    expect(seen).toHaveLength(before);
+    const answer = await cell.simulateToolCalls(event, [{ tool, args }]);
+    expect(answer).toEqual(["Tool ocw_delegate_bot: proposed"]);
+    expect(await cell.simulateToolCalls(event, [{ tool, args }])).toEqual(answer);
+    expect(seen.slice(before)).toEqual([
+      { path, body: { agentId: event.agent.id, eventId: event.eventId, proposal: args } },
+    ]);
+    expect(cell.delegationRequests).toEqual([
+      { eventId: event.eventId, agentId: event.agent.id, status: "proposed", approvalId },
+    ]);
+    expect(JSON.stringify(cell.delegationRequests)).not.toContain("Cedar");
+  });
+});
+
+describe("Mini app Agent Channel fixture", () => {
+  it("forwards the exact delivered event only for an offered tool and surfaces actual refusals", async () => {
+    const { miniAppAgent } = await import("./mini-app-agent");
+    const scope = {
+      appId: mention.agent.id,
+      releaseId: mention.eventId,
+      generation: 1,
+      digest: "a".repeat(64),
+    };
+    const input = { scope, call: { op: "ocw.db.query" as const, alias: "visits", query: { limit: 1 } } };
+    const count = seen.length;
+    await expect(miniAppAgent(plugin, mention).query(input)).rejects.toThrow();
+    expect(seen.length).toBe(count);
+    const offered = {
+      ...mention,
+      turn: {
+        ...mention.turn,
+        tools: ["ocw_app_query"],
+        toolFlags: { ocw_app_query: { untrustedOutput: true, sideEffecting: false } },
+      },
+    };
+    const path = "/agent-channel/v1/mini-apps/query";
+    const refused = { ok: false, code: "app_unavailable", sentence: "This app is unavailable." };
+    answers[path] = [200, refused];
+    try {
+      await expect(miniAppAgent(plugin, offered).query(input)).resolves.toEqual(refused);
+      expect(seen.at(-1)).toEqual({ path, body: { ...input, eventId: mention.eventId } });
+      answers[path] = [200, { ...refused, sentence: "private diagnostic" }];
+      await expect(miniAppAgent(plugin, offered).query(input)).rejects.toThrow();
+    } finally {
+      delete answers[path];
+    }
+  });
+});
+
+it("only maps the selected logical connector to its real agent-channel proxy when a grant returns", async () => {
+  const tool = "ledger__submit_payment";
+  const turn = { ...mention, turn: { ...mention.turn, tools: [tool] } } as MentionPayload;
+  const args = { recipientId: "64fc1049-bb69-4ed3-a385-7e759b963950", currency: "USD", amountMinor: 125 };
+  const connected = new FakeCellPlugin({ apiUrl, token: "cell-token", reviewedConnector: "ledger" });
+  const route = "/agent-channel/v1/connectors/call";
+  await withRoutes(
+    [(_, path) => (path === route ? [200, { content: "accepted", isError: false }] : undefined)],
+    async () => {
+      const before = seen.length;
+      await connected.simulateToolCalls(turn, [{ tool: "other__submit_payment", args }]);
+      expect(seen.length).toBe(before);
+      const lines = await connected.simulateToolCalls(turn, [{ tool, args }]);
+      expect(lines).toEqual(["Tool ledger__submit_payment: accepted"]);
+      expect(seen.at(-1)).toEqual({
+        path: route,
+        body: {
+          agentId: turn.agent.id,
+          eventId: turn.eventId,
+          connector: "ledger",
+          tool: "submit_payment",
+          arguments: args,
+        },
+      });
+    },
+  );
 });

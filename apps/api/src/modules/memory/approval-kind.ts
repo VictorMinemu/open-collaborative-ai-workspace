@@ -4,6 +4,7 @@ import {
   type ApprovalHeadline,
   type ApprovalTag,
   type ApprovalView,
+  canonicalJson,
   MEMORY_LIMITS,
   type MemoryFile,
   type MemoryProposalOp,
@@ -13,14 +14,17 @@ import {
 } from "@ocw/contracts";
 import { agents, memoryFileRevisions, memoryFiles, memoryProposals, orgMembers, type Tx } from "@ocw/db";
 import { and, eq, isNull, sql } from "drizzle-orm";
+import type { Core } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
 import { conflict, HttpError } from "../../lib/errors";
 import type { ApplyResult, ApprovalKind, ApprovalRow } from "../approval";
 import { memoryResource, type PermissionService } from "../organization";
 import { decideMemory, isPersonalLike, type MemoryActor, personalOwnerOf, proposalExists } from "./access";
 import { type ChangeScan, changeExcerpt, MAX_VIEW_FINDINGS, NO_SCANNER, scanChange } from "./detect";
-import type { WriteFileOp } from "./files";
+import { lineChanges, lockMemoryScope, type WriteFileOp } from "./files";
+import { mayApplyWorkspaceReview } from "./mcp-review";
 import { type LoadedScope, loadScope } from "./scopes";
+import { approvedSpill, previewAvailable, proposalVisible } from "./spill-proposal";
 
 /**
  * The `memory.write` approval kind (MEM-05, MEM-06, MEM-07, D-08, ADR-0023): an agent's proposal into a memory scope,
@@ -37,6 +41,7 @@ const TTL_MS = MEMORY_LIMITS.proposalTtlDays * 24 * 60 * 60 * 1000;
 export type ProposalRow = typeof memoryProposals.$inferSelect;
 
 export interface MemoryWriteKindDeps {
+  core?: Pick<Core, "growthGuard">;
   perms: PermissionService;
   files: {
     writeFile(tx: Tx, actor: MemoryActor, op: WriteFileOp): Promise<MemoryFile | null>;
@@ -164,7 +169,10 @@ async function currentVersionOf(tx: Tx, p: ProposalRow): Promise<number | null> 
   return f?.version ?? null;
 }
 
-async function names(tx: Tx, p: Pick<ProposalRow, "requestedByAgentId" | "requestedForUserId">) {
+async function names(
+  tx: Tx,
+  p: Pick<ProposalRow, "requestedByAgentId" | "requestedForUserId"> & { growthSuggestionId?: string | null },
+) {
   const [bot] = p.requestedByAgentId
     ? await tx.select({ name: agents.name }).from(agents).where(eq(agents.id, p.requestedByAgentId)).limit(1)
     : [];
@@ -176,7 +184,13 @@ async function names(tx: Tx, p: Pick<ProposalRow, "requestedByAgentId" | "reques
         .limit(1)
     : [];
   // 07.6 (ADR-0023 decision 18): a proposal the platform made for a person (a Work Zone session summary) has no bot.
-  const asker = p.requestedByAgentId ? (bot?.name ?? "Deleted bot") : SYSTEM_REQUESTER;
+  const asker = p.requestedByAgentId
+    ? (bot?.name ?? "Deleted bot")
+    : p.growthSuggestionId
+      ? "Memory review"
+      : "workspaceReview" in p && p.workspaceReview
+        ? "OCW MCP"
+        : SYSTEM_REQUESTER;
   return { bot: asker, person: person?.name ?? "Former member" };
 }
 
@@ -236,6 +250,30 @@ export function headlineTags(findings: readonly SensitiveFinding[], tainted: boo
 export function createMemoryWriteKind(deps: MemoryWriteKindDeps): ApprovalKind {
   const { perms } = deps;
 
+  // The server may read an owner receipt only via this proposal and the matching
+  // request. During initial creation the service has not returned the request id yet.
+  async function reviewBinding(tx: Tx, row: ApprovalRow, p: ProposalRow, lock = false) {
+    if (!p.growthSuggestionId || !p.requestedForUserId || p.requestedForUserId !== row.requestedForUserId)
+      return null;
+    const binding = await deps.core?.growthGuard?.binding(
+      tx,
+      {
+        suggestionId: p.growthSuggestionId,
+        ownerUserId: p.requestedForUserId,
+        action: "memory",
+        ...(deps.scans.has(p.id) ? {} : { approvalRequestId: row.id }),
+      },
+      lock,
+    );
+    if (!binding || binding.scopeId !== p.scopeId) return null;
+    if (lock) await lockMemoryScope(tx, p.scopeId);
+    if (p.baseVersion !== (await currentVersionOf(tx, p))) return null;
+    if (p.spill && !(await previewAvailable(tx, p.scopeId, p.spill.path))) return null;
+    return binding;
+  }
+  async function current(tx: Tx, row: ApprovalRow, p: ProposalRow, lock = false) {
+    return !p.growthSuggestionId || Boolean(await reviewBinding(tx, row, p, lock));
+  }
   async function scanOf(tx: Tx, p: ProposalRow): Promise<ChangeScan> {
     const handed = deps.scans.get(p.id);
     if (handed) return handed;
@@ -251,13 +289,44 @@ export function createMemoryWriteKind(deps: MemoryWriteKindDeps): ApprovalKind {
     async hashInput(tx, row) {
       const p = await loadProposal(tx, row);
       if (!p) throw conflict(GONE_COPY, "scope_gone");
-      return [p.id, p.scopeId, p.fileId ?? null, p.path, p.op, p.baseVersion ?? null, sha256Hex(p.content)];
+      const input = [
+        p.id,
+        p.scopeId,
+        p.fileId ?? null,
+        p.path,
+        p.op,
+        p.baseVersion ?? null,
+        sha256Hex(p.content),
+      ];
+      if (p.workspaceReview) input.push(p.requestedForUserId, sha256Hex(canonicalJson(p.workspaceReview)));
+      if (p.spill) {
+        const plan = approvedSpill(p);
+        if (!plan) throw conflict("The proposed files changed.", "approval_action_changed");
+        input.push(
+          "spill-v1",
+          plan.spill.path,
+          null,
+          sha256Hex(plan.spill.content),
+          sha256Hex(plan.head + plan.spill.content),
+        );
+      }
+      if (p.growthSuggestionId) {
+        const binding = await reviewBinding(tx, row, p);
+        if (!binding) throw conflict("The proposal is out of date.", "approval_action_changed");
+        input.push("memory-growth-v1", p.growthSuggestionId, binding.agentId, binding.runId, binding.digest);
+      }
+      return input;
     },
 
     async canDecide(tx, deciderUserId, row) {
       const found = await proposalAndScope(tx, row);
       if (!found) return false;
       const { proposal, scope } = found;
+      if (
+        !(await proposalVisible(tx, perms, scope, proposal, deciderUserId, true)) ||
+        !(await current(tx, row, proposal))
+      )
+        return false;
       const actor: MemoryActor = { kind: "user", userId: deciderUserId };
       // A person's own memory: its owner decides (memory.write there is owner-only, admins included).
       if (isPersonalLike(scope.facts)) {
@@ -272,21 +341,28 @@ export function createMemoryWriteKind(deps: MemoryWriteKindDeps): ApprovalKind {
       const found = await proposalAndScope(tx, row);
       if (!found) return [];
       const { proposal, scope } = found;
+      if (!(await current(tx, row, proposal))) return [];
       if (isPersonalLike(scope.facts)) {
         const owner = personalOwnerOf(scope.facts);
         return owner ? [owner] : [];
       }
-      return perms.usersAllowed(tx, {
+      const promoters = await perms.usersAllowed(tx, {
         candidates: "members",
         permission: "memory.promote",
         resourceFor: (userId) => memoryResource(scope.facts, proposal.path, { kind: "user", id: userId }),
       });
+      if (!proposal.spill && !proposal.growthSuggestionId) return promoters;
+      const readers: string[] = [];
+      for (const promoter of promoters)
+        if (await proposalVisible(tx, perms, scope, proposal, promoter, true)) readers.push(promoter);
+      return readers;
     },
 
     // The gone path (WINDOWS 144, 164): a proposal its unit, bot or a forget took along, or one asked by a bot deleted
     // since, can never be applied: the primitive closes it as failed with this code. A turned-off bot is not gone (it
     // may be turned on again); `apply` refuses it.
     async gone(tx, row) {
+      if (await deps.core?.growthGuard?.closed(tx, row.id)) return "memory_review_closed";
       if ((await requesterBlock(tx, row)) === "bot_deleted") return "bot_deleted";
       return (await proposalExists(tx, row)) ? null : "scope_gone";
     },
@@ -296,9 +372,13 @@ export function createMemoryWriteKind(deps: MemoryWriteKindDeps): ApprovalKind {
       return found ? isPersonalLike(found.scope.facts) : true;
     },
 
-    async view(tx, row): Promise<ApprovalView> {
+    async view(tx, row, viewer): Promise<ApprovalView> {
       const found = await proposalAndScope(tx, row);
-      if (!found) {
+      if (
+        !found ||
+        !(await proposalVisible(tx, perms, found.scope, found.proposal, viewer)) ||
+        !(await current(tx, row, found.proposal))
+      ) {
         return {
           type: "fields",
           title: GONE_COPY,
@@ -307,38 +387,59 @@ export function createMemoryWriteKind(deps: MemoryWriteKindDeps): ApprovalKind {
       }
       const { proposal: p, scope } = found;
       const base = await baseOf(tx, p);
-      const scan = await scanChange({ base, proposed: p.content, op: p.op }, NO_SCANNER);
+      const plan = approvedSpill(p);
+      const scan = await scanChange(
+        plan
+          ? { base: null, proposed: plan.head + plan.spill.content, op: "create" }
+          : { base, proposed: p.content, op: p.op },
+        NO_SCANNER,
+      );
+      const currentVersion = await currentVersionOf(tx, p);
+      const stale =
+        plan &&
+        row.status === "pending" &&
+        (p.baseVersion !== currentVersion || !(await previewAvailable(tx, p.scopeId, plan.spill.path)));
+      const rootDiff = plan ? lineChanges(base ?? "", plan.head) : null;
       const who = await names(tx, p);
+      const review = p.growthSuggestionId ? await reviewBinding(tx, row, p) : null;
       const proposal: MemoryProposalView = {
         proposalId: p.id,
         scope: { id: scope.row.id, kind: scope.row.kind, label: scope.label },
         path: p.path,
         op: p.op,
         baseVersion: p.baseVersion,
-        currentVersion: await currentVersionOf(tx, p),
+        currentVersion,
         base,
-        proposed: scan.result,
-        linesAdded: scan.linesAdded,
-        linesRemoved: scan.linesRemoved,
+        proposed: plan?.head ?? scan.result,
+        ...(plan ? { spill: plan.spill } : {}),
+        ...(stale ? { stale: true } : {}),
+        linesAdded:
+          rootDiff && plan ? rootDiff.added + lineChanges("", plan.spill.content).added : scan.linesAdded,
+        linesRemoved: rootDiff?.removed ?? scan.linesRemoved,
         findings: storedFindings(p),
         spans: scan.spans,
         readerCount: p.readerCount,
         tainted: p.tainted,
         reason: p.reason,
         requestedBy: {
-          agent: { id: p.requestedByAgentId ?? row.id, displayName: who.bot },
+          agent: { id: p.requestedByAgentId ?? review?.agentId ?? row.id, displayName: who.bot },
           forUser: { id: p.requestedForUserId ?? row.id, displayName: who.person },
         },
       };
       return { type: "memory_proposal", proposal };
     },
 
-    async headline(tx, row): Promise<ApprovalHeadline> {
+    async headline(tx, row, viewer): Promise<ApprovalHeadline> {
       const found = await proposalAndScope(tx, row);
-      const who = await names(tx, found?.proposal ?? row);
-      const requester = `${who.bot} for ${who.person}`;
-      if (!found) return { title: GONE_COPY, context: null, requester, tags: [] };
+      if (
+        !found ||
+        !(await proposalVisible(tx, perms, found.scope, found.proposal, viewer)) ||
+        !(await current(tx, row, found.proposal))
+      )
+        return { title: GONE_COPY, context: null, requester: "Member", tags: [] };
       const { proposal: p, scope } = found;
+      const who = await names(tx, p);
+      const requester = `${who.bot} for ${who.person}`;
       return {
         title: proposalTitle(p.op, p.path),
         context: `${scope.label} · ${scopeTag(scope)}`.slice(0, 120),
@@ -349,7 +450,7 @@ export function createMemoryWriteKind(deps: MemoryWriteKindDeps): ApprovalKind {
 
     async card(tx, row) {
       const found = await proposalAndScope(tx, row);
-      if (!found) throw conflict(GONE_COPY, "scope_gone");
+      if (!found || !(await current(tx, row, found.proposal))) throw conflict(GONE_COPY, "scope_gone");
       const { proposal: p, scope } = found;
       const who = await names(tx, p);
       const findings = storedFindings(p);
@@ -361,7 +462,9 @@ export function createMemoryWriteKind(deps: MemoryWriteKindDeps): ApprovalKind {
         ...(p.reason ? [{ label: "Bot's note", value: p.reason }] : []),
       ];
       const title = proposalTitle(p.op, p.path);
-      const excerpt = changeExcerpt(await scanOf(tx, p));
+      const excerpt = p.spill
+        ? "Review the main file and its new topic together."
+        : changeExcerpt(await scanOf(tx, p));
       const warnings: string[] = [];
       if (p.tainted) warnings.push(`${who.bot} read web or tool content in this turn.`);
       if (findings.some((f) => f.kind === "extended_scan_unavailable")) warnings.push(EXTENDED_UNAVAILABLE);
@@ -380,15 +483,36 @@ export function createMemoryWriteKind(deps: MemoryWriteKindDeps): ApprovalKind {
     async applyTopics(tx, row) {
       const p = await loadProposal(tx, row);
       if (!p || !(await scopeOrNull(tx, p.scopeId))) return [];
-      return deps.files.changeTopics(tx, p.scopeId, p.path);
+      const main = await deps.files.changeTopics(tx, p.scopeId, p.path);
+      const plan = approvedSpill(p);
+      return plan
+        ? [...new Set([...main, ...(await deps.files.changeTopics(tx, p.scopeId, plan.spill.path))])].sort()
+        : main;
     },
 
-    async apply(tx, row): Promise<ApplyResult> {
+    async settled(tx, row) {
+      const p = await loadProposal(tx, row);
+      if (p?.growthSuggestionId)
+        await deps.core?.growthGuard?.settle(
+          tx,
+          p.growthSuggestionId,
+          row.id,
+          row.status === "denied" ? "declined" : "stale",
+        );
+    },
+    async apply(tx, row, { deciderUserId }): Promise<ApplyResult> {
       const p = await loadProposal(tx, row);
       if (!p) return { ok: false, code: "scope_gone" };
+      if (!(await current(tx, row, p, true))) return { ok: false, code: "stale_base" };
       // Fail closed: never write on behalf of a bot that was deleted or turned off since it asked (WINDOWS 164).
+      if (!(await mayApplyWorkspaceReview(tx, perms, p))) return { ok: false, code: "stale_base" };
       const blocked = await requesterBlock(tx, row);
       if (blocked) return { ok: false, code: blocked };
+      if (p.growthSuggestionId) {
+        const scope = await scopeOrNull(tx, p.scopeId);
+        if (!scope || !(await proposalVisible(tx, perms, scope, p, deciderUserId, true)))
+          return { ok: false, code: "stale_base" };
+      }
       const actor: MemoryActor = {
         kind: "approved",
         agentId: p.requestedByAgentId,
@@ -396,6 +520,33 @@ export function createMemoryWriteKind(deps: MemoryWriteKindDeps): ApprovalKind {
         approvalRequestId: row.id,
       };
       try {
+        if (p.spill) {
+          const plan = approvedSpill(p);
+          const scope = await scopeOrNull(tx, p.scopeId);
+          if (!plan || !scope || !(await proposalVisible(tx, perms, scope, p, deciderUserId, true)))
+            return { ok: false, code: "stale_base" };
+          const content = plan.head + plan.spill.content;
+          if (p.fileId && p.baseVersion !== null) {
+            await deps.files.writeFile(tx, actor, {
+              op: "update",
+              fileId: p.fileId,
+              content,
+              expectedVersion: p.baseVersion,
+              spill: plan.spill,
+            });
+          } else if (!p.fileId && p.baseVersion === null) {
+            await deps.files.writeFile(tx, actor, {
+              op: "create",
+              scopeId: p.scopeId,
+              path: p.path,
+              content,
+              spill: plan.spill,
+            });
+          } else return { ok: false, code: "stale_base" };
+          if (p.growthSuggestionId)
+            await deps.core?.growthGuard?.settle(tx, p.growthSuggestionId, row.id, "applied");
+          return { ok: true };
+        }
         switch (p.op) {
           case "create":
             await deps.files.writeFile(tx, actor, {
@@ -418,6 +569,8 @@ export function createMemoryWriteKind(deps: MemoryWriteKindDeps): ApprovalKind {
             await deps.files.appendToFile(tx, actor, { scopeId: p.scopeId, path: p.path, text: p.content });
             break;
         }
+        if (p.growthSuggestionId)
+          await deps.core?.growthGuard?.settle(tx, p.growthSuggestionId, row.id, "applied");
         return { ok: true };
       } catch (err) {
         if (err instanceof HttpError) return { ok: false, code: resultCode(p.op, err) };

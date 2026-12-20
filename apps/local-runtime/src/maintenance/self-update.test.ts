@@ -5,6 +5,7 @@
 
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -19,7 +20,12 @@ import {
 import { rename, symlink } from "node:fs/promises";
 import { userInfo } from "node:os";
 import { basename, join } from "node:path";
-import { CLAUDE_AGENT_SDK_PACKAGE, RUNTIME_ROUTES, runtimeExternalFiles } from "@ocw/contracts";
+import {
+  type CheckoutArtifact,
+  CLAUDE_AGENT_SDK_PACKAGE,
+  RUNTIME_ROUTES,
+  runtimeExternalFiles,
+} from "@ocw/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { RuntimeInstallInfo } from "../install-info.js";
 import { runFixedCommand } from "./runner.js";
@@ -49,6 +55,7 @@ import {
   type ScratchHome,
   scratchOcwHome,
   startDistStub,
+  testBundle,
 } from "./self-update-harness.js";
 
 const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
@@ -481,6 +488,172 @@ function marker(over: Partial<SelfUpdateMarker> = {}): SelfUpdateMarker {
 }
 
 const markerFile = () => join(runtime(), "self-update.json");
+
+function serviceCheckout(version = "0.3.2") {
+  const inputs = JSON.parse(
+    readFileSync(join(import.meta.dirname, "../../native/checkout/service-inputs.json"), "utf8"),
+  ) as {
+    targets: Array<
+      CheckoutArtifact & { base64: string; format: string; sourceSha256: string; license: string }
+    >;
+  };
+  const source = {
+    repository: "https://github.com/VictorMinemu/open-collaborative-ai-workspace",
+    commit: null,
+  };
+  const artifacts = inputs.targets.map(({ sourceSha256, license, format, base64, ...metadata }) => ({
+    metadata,
+    bytes: base64,
+  }));
+  const payload = {
+    purpose: "service",
+    source,
+    sourceSha256: inputs.targets[0]!.sourceSha256,
+    license: "AGPL-3.0-only",
+    artifacts,
+  };
+  const serve = () => {
+    const bundle = [
+      "// ocw-runtime OCW_CHECKOUT_REQUIRED_V1",
+      "// commonjs",
+      "// OCW_FOLDER_HELPERS_V1 []",
+      `// OCW_CHECKOUT_HELPERS_V1 ${JSON.stringify(payload)}`,
+      testBundle(version),
+    ].join("\n");
+    stub.serve(version, bundle);
+    return { ...stub.manifest, source, folderHelpers: [], checkoutHelpers: artifacts.map((a) => a.metadata) };
+  };
+  return { artifacts, serve };
+}
+
+describe("service checkout upgrade", () => {
+  it("stages only the matching native bytes, checks them on reuse, and refuses repair", async () => {
+    const { artifacts, serve } = serviceCheckout();
+    const p = await options({ manifest: serve() });
+    const prepared = await prepareVersion(p);
+    const helper = join(runtime(), "versions", prepared.sha12, "ocw-checkout");
+    expect(existsSync(helper)).toBe(true);
+    const target = artifacts.find(
+      (a) => a.metadata.platform === process.platform && a.metadata.arch === process.arch,
+    )!;
+    expect(sha256(readFileSync(helper))).toBe(target.metadata.sha256);
+    expect(statSync(helper).mode & 0o7777).toBe(0o500);
+    expect((await prepareVersion({ ...p, npmPath: null })).reused).toBe(true);
+    const current = readlinkSync(join(runtime(), "current"));
+    chmodSync(helper, 0o700);
+    await failureOf(prepareVersion(p), "checksum");
+    rmSync(helper);
+    await failureOf(prepareVersion(p), "checksum");
+    expect(existsSync(helper)).toBe(false);
+    const link = join(home.ocwHome, "other");
+    writeFileSync(link, Buffer.from(target.bytes, "base64"), { mode: 0o500 });
+    symlinkSync(link, helper);
+    await failureOf(prepareVersion(p), "checksum");
+    expect(readlinkSync(helper)).toBe(link);
+    expect(readlinkSync(join(runtime(), "current"))).toBe(current);
+    expect(existsSync(markerFile())).toBe(false);
+  });
+
+  it("rejects an unsupported service selection without adopting a different platform", async () => {
+    const before = installJsonBytes();
+    const { artifacts, serve } = serviceCheckout();
+    const index = artifacts.findIndex(
+      (a) => a.metadata.platform === process.platform && a.metadata.arch === process.arch,
+    );
+    expect(index).toBeGreaterThanOrEqual(0);
+    artifacts.splice(index, 1);
+    await failureOf(prepareVersion(await options({ manifest: serve() })), "checksum");
+    expectUntouched(before);
+  });
+
+  it("refuses to replace an interrupted producer staging directory", async () => {
+    const before = installJsonBytes();
+    const stage = join(runtime(), "versions", `.staging-${RUN_ID}`);
+    mkdirSync(stage, { mode: 0o700 });
+    writeFileSync(join(stage, "receipt"), "pending");
+    const { serve } = serviceCheckout();
+    await failureOf(prepareVersion(await options({ manifest: serve() })), "checksum");
+    expect(readFileSync(join(stage, "receipt"), "utf8")).toBe("pending");
+    expect(installJsonBytes()).toEqual(before);
+    expect(readlinkSync(join(runtime(), "current"))).toBe(`versions/${home.oldSha12}`);
+  });
+
+  it("checks after preflight before promoting the staged directory", async () => {
+    const before = installJsonBytes();
+    const { serve } = serviceCheckout();
+    const p = await options({
+      manifest: serve(),
+      run: async (command) => {
+        const result = await runFixedCommand(command);
+        if (command.args.at(-1) === "version") rmSync(join(command.cwd!, "ocw-checkout"), { force: true });
+        return result;
+      },
+    });
+    await failureOf(prepareVersion(p), "checksum");
+    expectUntouched(before);
+  });
+
+  it("refuses a changed prepared helper before writing the switch marker", async () => {
+    const before = installJsonBytes();
+    const { serve } = serviceCheckout();
+    const prepared = await prepareVersion(await options({ manifest: serve() }));
+    const file = join(runtime(), "versions", prepared.sha12, "ocw-checkout");
+    rmSync(file, { force: true });
+    writeFileSync(file, "wrong", { mode: 0o500 });
+    await failureOf(
+      switchToVersion({ ocwHome: home.ocwHome, prepared, marker: marker(), serverUrl: stub.url }),
+      "checksum",
+    );
+    expect(readlinkSync(join(runtime(), "current"))).toBe(`versions/${home.oldSha12}`);
+    expect(existsSync(markerFile())).toBe(false);
+    expect(installJsonBytes()).toEqual(before);
+  });
+
+  it("preserves the previous marker and current link if a helper disappears while switching", async () => {
+    const before = installJsonBytes();
+    const prepared = await prepareVersion(await options({ manifest: serviceCheckout().serve() }));
+    const file = join(runtime(), "versions", prepared.sha12, "ocw-checkout");
+    await writeSelfUpdateMarker(home.ocwHome, marker({ runId: "419e1bbb-ba97-4ace-966b-3e30c813f2e4" }));
+    const original = readFileSync(markerFile());
+    await failureOf(
+      switchToVersion({
+        ocwHome: home.ocwHome,
+        prepared,
+        marker: marker(),
+        serverUrl: stub.url,
+        fs: {
+          symlink: async (target, path) => {
+            await symlink(target, path);
+            rmSync(file, { force: true });
+          },
+        },
+      }),
+      "checksum",
+    );
+    expect(readFileSync(markerFile())).toEqual(original);
+    expect(readlinkSync(join(runtime(), "current"))).toBe(`versions/${home.oldSha12}`);
+    expect(installJsonBytes()).toEqual(before);
+  });
+
+  it("allows a second protected update and blocks downgrade even when the legacy manifest parses", async () => {
+    const prepared = await prepareVersion(await options({ manifest: serviceCheckout().serve() }));
+    await switchToVersion({ ocwHome: home.ocwHome, prepared, marker: marker(), serverUrl: stub.url });
+    const current = readlinkSync(join(runtime(), "current"));
+    expect(current).toBe(`versions/${prepared.sha12}`);
+    const before = installJsonBytes(),
+      markerBefore = readFileSync(markerFile());
+    expect((await prepareVersion(await options({ manifest: serviceCheckout("0.3.3").serve() }))).reused).toBe(
+      false,
+    );
+    stub.serve("0.3.4");
+    const legacy = await options();
+    expect(legacy.manifest.checkoutHelpers).toBeUndefined();
+    await failureOf(prepareVersion(legacy), "checksum");
+    expect(readFileSync(markerFile())).toEqual(markerBefore);
+    expect(installJsonBytes()).toEqual(before);
+    expect(readlinkSync(join(runtime(), "current"))).toBe(current);
+  });
+});
 
 describe("the self-update marker (07.17.1, PD-08, PD-12)", () => {
   it("round-trips through a 0600 file", async () => {

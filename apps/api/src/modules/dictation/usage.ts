@@ -30,13 +30,18 @@ export async function msUsedToday(tx: Tx, userId: string, now: Date = new Date()
 export async function recordDictationUsage(
   tx: Tx,
   input: { userId: string; engine: DictationEngine; model: string; audioMs: number; metered: boolean },
-): Promise<void> {
-  await tx.insert(dictationUsageRecords).values({
-    organizationId: tenantOf(tx).organizationId,
-    userId: input.userId,
-    engine: input.engine,
-    model: input.model,
-    audioMs: Math.max(1, Math.round(input.audioMs)),
-    metered: input.metered,
-  });
+): Promise<string> {
+  const [record] = await tx
+    .insert(dictationUsageRecords)
+    .values({
+      organizationId: tenantOf(tx).organizationId,
+      userId: input.userId,
+      engine: input.engine,
+      model: input.model,
+      audioMs: Math.max(1, Math.round(input.audioMs)),
+      metered: input.metered,
+    })
+    .returning({ id: dictationUsageRecords.id });
+  if (!record) throw new Error("No dictation receipt");
+  return record.id;
 }

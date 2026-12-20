@@ -10,6 +10,7 @@ import { agentChatPath, agentColorVar, chatTitle } from "@/components/agent/mode
 import { TurnActivityLine } from "@/components/agent/turn-activity-line";
 import { PrivateBotChatView } from "@/components/chat/private-bot-chat-view";
 import { FileDock } from "@/components/files/file-dock";
+import { SharedViewer } from "@/components/files/shared-with-me";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { SheetTitle } from "@/components/ui/sheet";
 import { Spinner } from "@/components/ui/spinner";
@@ -22,8 +23,10 @@ import {
 } from "@/lib/agent-queries";
 import { isApiError } from "@/lib/api";
 import { useOpenChatWindow } from "@/lib/chat-window";
+import { sharedFilePath } from "@/lib/file-refs";
 import type { DockItem, DockMode } from "@/lib/right-dock";
 import { cn } from "@/lib/utils";
+import { pinSharedFile } from "./shell-context";
 
 /**
  * What the right dock shows for each kind of item (07.23 D-06, UI-SPEC § 7.1, § 7.3). The frame (`right-dock.tsx`) owns
@@ -70,6 +73,58 @@ export function DockContent({ item, children }: { item: DockItem; children: (vie
   switch (item.kind) {
     case "agent_chat":
       return <AgentChatDock item={item}>{children}</AgentChatDock>;
+    case "shared":
+      return children({
+        noun: "file",
+        title: "Shared file",
+        accent: null,
+        soft: null,
+        glyph: "F",
+        unread: false,
+        header: (chrome) => (
+          <div className="flex min-h-12 items-center gap-2 border-b px-3">
+            {chrome.mode === "sheet" ? (
+              <SheetTitle className="flex-1 text-sm">Shared file</SheetTitle>
+            ) : (
+              <span className="flex-1 font-medium text-sm">Shared file</span>
+            )}
+            <Link
+              className={iconButton}
+              href={sharedFilePath(item.target)}
+              aria-label="Open in Files"
+              prefetch={false}
+              onClick={chrome.mode === "sheet" ? chrome.onClose : undefined}
+            >
+              <ArrowUpRight />
+            </Link>
+            {chrome.onCollapse ? (
+              <button
+                type="button"
+                aria-label="Collapse pinned file"
+                className={iconButton}
+                onClick={chrome.onCollapse}
+              >
+                <PanelRightClose />
+              </button>
+            ) : null}
+            {chrome.mode === "sheet" ? (
+              <Button variant="ghost" onClick={chrome.onUnpin}>
+                Unpin
+              </Button>
+            ) : null}
+            <button
+              type="button"
+              aria-label="Close pinned file"
+              ref={chrome.closeRef}
+              className={iconButton}
+              onClick={chrome.onClose}
+            >
+              <X />
+            </button>
+          </div>
+        ),
+        body: () => <SharedViewer target={item.target} host="dock" openCurrent={pinSharedFile} />,
+      });
     case "file":
       return <FileDock item={item}>{children}</FileDock>;
     default: {

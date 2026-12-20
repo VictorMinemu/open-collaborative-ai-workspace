@@ -1,8 +1,13 @@
 "use client";
 
-import type { WorkApproval, WorkBrowserApprovalKind } from "@ocw/contracts";
+import {
+  canonicalBrowserTool,
+  claudeBrowserToolName,
+  type WorkApproval,
+  type WorkBrowserApprovalKind,
+} from "@ocw/contracts";
 import { FileCode2, ShieldAlert, UserRound } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -98,26 +103,60 @@ export function ApprovalBanner({
   const [busy, setBusy] = useState<string | null>(null);
   const browser = browserApprovalWords(approval, { viewerId, asker });
 
+  const inFlight = useRef(false);
   async function decide(decision: "once" | "session" | "deny") {
+    if (
+      inFlight.current ||
+      !canDecide ||
+      approval.status !== "pending" ||
+      approval.workSessionId !== sessionId
+    )
+      return;
+    inFlight.current = true;
     setBusy(decision);
     try {
-      await resolve.mutateAsync({
+      const result = await resolve.mutateAsync({
         id: approval.id,
         decision,
-        ...(comment.trim() ? { comment: comment.trim() } : {}),
+        ...(decision === "deny" && comment.trim() ? { comment: comment.trim() } : {}),
       });
       setDenying(false);
       setComment("");
+      return result;
     } catch (err) {
       toast.error(errorMessage(err));
     } finally {
+      inFlight.current = false;
       setBusy(null);
     }
   }
 
   const { tool, summary, paths } = approval.request;
   if (browser?.kind === "signin") {
-    // D-21: the agent's sign-in request, addressed to the in-flight turn's author only.
+    // A device hint alone must never turn an unrelated approval into a sign-in action.
+    const signIn = canonicalBrowserTool("signin");
+    const matches =
+      approval.workSessionId === sessionId &&
+      paths.length === 0 &&
+      (tool === signIn || tool === claudeBrowserToolName("signin")) &&
+      approval.request.browser?.tool === signIn;
+    async function openRequestedSite() {
+      if (!matches || !browser?.answerable || !onOpenSignIn || approval.status !== "pending") return;
+      // The open-only affordance never submits a decision for a viewer without approval rights.
+      if (canDecide) {
+        const result = await decide("once");
+        if (
+          !result ||
+          result.id !== approval.id ||
+          result.workSessionId !== sessionId ||
+          result.decidedBy !== viewerId ||
+          result.decision !== "once" ||
+          result.status !== "approved"
+        )
+          return;
+      }
+      onOpenSignIn();
+    }
     return (
       <div
         data-testid="approval-banner"
@@ -130,10 +169,11 @@ export function ApprovalBanner({
           approval={approval}
           agentLabel={agentLabel}
           askerName={asker?.name ?? null}
-          viewerIsAsker={browser.answerable}
-          canDecline={browser.answerable && canDecide}
+          viewerIsAsker={browser.answerable && matches}
+          canDecline={browser.answerable && matches && canDecide}
           deviceName={deviceName}
-          onOpen={() => onOpenSignIn?.()}
+          opening={busy === "once"}
+          onOpen={() => void openRequestedSite()}
           onNotNow={() => void decide("deny")}
           declining={busy === "deny"}
         />

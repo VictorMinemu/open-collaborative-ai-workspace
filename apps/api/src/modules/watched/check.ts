@@ -16,7 +16,6 @@ import { ensureAgentDm } from "../chat";
 import {
   type AccessToken,
   accessTokenFor,
-  activeShare,
   ConnectorTokenUnavailableError,
   callTool,
   credentialKeyOf,
@@ -28,6 +27,7 @@ import {
 } from "../connectors";
 import { orgSecretHeaders } from "../mcp";
 import type { PermissionService } from "../organization";
+import { watchAuthority } from "./accounts";
 import { changeCard, changedFields, reconnectCard } from "./cards";
 import { emitUpdated, minutes, type ServerRow, type WatchedRow } from "./service";
 import { refuseTools } from "./tools";
@@ -110,6 +110,25 @@ export type CallOutcome =
   | { ok: true; result: { content: string; truncated: boolean; isError: boolean } }
   | Extract<ReadOutcome, { ok: false }>;
 
+type WatchAccess = {
+  organizationId: string;
+  userId: string;
+  conversationId: string;
+  connectionId: string | null;
+  server: ServerRow;
+};
+
+// A queued dispatch, credential refresh, retry or in-flight read can outlive the grant.
+async function checkAccess(core: Core, p: WatchAccess): Promise<ReadFailure | null> {
+  const access = await core.db.withTenant({ organizationId: p.organizationId, userId: p.userId }, (tx) =>
+    watchAuthority(tx, p.server, p.userId, p.conversationId, p.connectionId),
+  );
+  if (access.code === "connector_error") return fail("error", "connector_unavailable");
+  if (access.code)
+    return fail("not_connected", access.code === "member_account" ? "share_revoked" : "needs_reconnect");
+  return null;
+}
+
 /**
  * Calls one tool of a connector as `userId` (the linker for checks, the caller for previews, the requester for 07.6-14's
  * compare-and-set): an org-secret server with the workspace's headers; a per-member one with that member's own
@@ -123,15 +142,15 @@ export type CallOutcome =
  */
 export async function callWith(
   core: Core,
-  p: {
-    organizationId: string;
-    userId: string;
-    server: ServerRow;
+  p: WatchAccess & {
     tool: string;
     arguments: Record<string, unknown>;
     timeoutMs?: number;
   },
 ): Promise<CallOutcome> {
+  const principal = { organizationId: p.organizationId, userId: p.userId };
+  const denied = await checkAccess(core, p);
+  if (denied) return denied;
   const call = { name: p.tool, arguments: p.arguments };
   const target = targetOf(p.server);
   const egress = egressFor(core.env);
@@ -153,7 +172,7 @@ export async function callWith(
   const org = isOrgCredentialMode(p.server.authMode);
   if (org && !p.server.orgEnabled) return fail("error", "connector_unavailable");
   // The organization's key for the organization modes, `userId`'s own for the member modes; never the other one.
-  const key = credentialKeyOf(p.server, { organizationId: p.organizationId, userId: p.userId });
+  const key = credentialKeyOf(p.server, principal, { connectionId: p.connectionId });
   const refusedCredential = (reason: string): ReadFailure =>
     org ? fail("error", "connector_unavailable") : fail("not_connected", reason);
   const unauthorized = (err: unknown) => err instanceof McpUpstreamError && err.code === "unauthorized";
@@ -166,6 +185,8 @@ export async function callWith(
     if (token.url !== target.url) return refusedCredential("needs_reconnect");
     let result: Awaited<ReturnType<typeof run>>;
     try {
+      const stale = await checkAccess(core, p);
+      if (stale) return stale;
       result = await withToken(token);
     } catch (err) {
       if (!unauthorized(err)) throw err;
@@ -173,6 +194,8 @@ export async function callWith(
       const fresh = await forceRefresh(core, key);
       if (!fresh.ok || fresh.url !== target.url) return refusedCredential("needs_reconnect");
       try {
+        const stale = await checkAccess(core, p);
+        if (stale) return stale;
         result = await withToken(fresh);
       } catch (retryErr) {
         if (!unauthorized(retryErr)) throw retryErr;
@@ -192,10 +215,7 @@ export async function callWith(
 /** Reads one record through a connector as `userId`: `callWith` on the read tool, its answer parsed as JSON. */
 export async function readWith(
   core: Core,
-  p: {
-    organizationId: string;
-    userId: string;
-    server: ServerRow;
+  p: WatchAccess & {
     readTool: string;
     idArg: string;
     externalRef: string;
@@ -206,11 +226,14 @@ export async function readWith(
     organizationId: p.organizationId,
     userId: p.userId,
     server: p.server,
+    conversationId: p.conversationId,
+    connectionId: p.connectionId,
     tool: p.readTool,
     arguments: { [p.idArg]: p.externalRef },
     ...(p.timeoutMs !== undefined ? { timeoutMs: p.timeoutMs } : {}),
   });
-  return called.ok ? parseResult(called.result) : called;
+  if (!called.ok) return called;
+  return (await checkAccess(core, p)) ?? parseResult(called.result);
 }
 
 /** A watch's read: the share rule first for per-member connectors (Pitfall 8), then the connector. */
@@ -226,23 +249,11 @@ export async function readRecord(
     refuseTools(tx, { serverId: server.id, agentId: w.agentId, readTool: w.readTool }),
   );
   if (refused) return fail("error", TOOL_NOT_ALLOWED);
-  // Only a member's own account needs the linker's share; workspace connectors read with one shared credential.
-  if (isPerMemberMode(server.authMode)) {
-    const shared = await core.db.withTenant(
-      { organizationId: w.organizationId, userId: w.checkAsUserId },
-      (tx) =>
-        activeShare(tx, {
-          userId: w.checkAsUserId,
-          conversationId: w.conversationId,
-          resourceKind: "connector",
-          resourceId: server.id,
-        }),
-    );
-    if (!shared) return fail("not_connected", "share_revoked");
-  }
   return readWith(core, {
     organizationId: w.organizationId,
     userId: w.checkAsUserId,
+    connectionId: w.checkConnectionId,
+    conversationId: w.conversationId,
     server,
     readTool: w.readTool,
     idArg: w.idArg,
@@ -366,6 +377,20 @@ export async function checkWatchedRecord(
       };
 
       if (!outcome.ok) return failed(outcome.status, outcome.code);
+      // The share may have been revoked while the remote read was in flight.
+      const current = await watchAuthority(
+        tx,
+        server,
+        w.checkAsUserId,
+        w.conversationId,
+        w.checkConnectionId,
+      );
+      if (current.code === "connector_error") return failed("error", "connector_unavailable");
+      if (current.code)
+        return failed(
+          "not_connected",
+          current.code === "member_account" ? "share_revoked" : "needs_reconnect",
+        );
 
       const fields = w.fields as unknown as WatchedField[];
       const projection = projectFields(outcome.record, fields);

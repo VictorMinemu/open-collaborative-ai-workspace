@@ -58,6 +58,7 @@ import { useReprobeConnector } from "@/lib/org-connection-queries";
 import { useCan, usePermissions } from "@/lib/permissions";
 import { useConnectorProposals } from "@/lib/proposal-queries";
 import { cn, relativeTime } from "@/lib/utils";
+import { AudienceChip } from "./audience-picker";
 import { McpServerDialog, TRANSPORTS } from "./mcp-server-dialog";
 import { McpToolsEmpty, McpToolsList } from "./mcp-tools-list";
 import { OrgConnectionRow } from "./org-connection-row";
@@ -114,6 +115,7 @@ const MODE_BADGE: Record<McpServer["authMode"], string | null> = {
   per_member_secret: "Member key",
   org_oauth: "Organization sign-in",
   org_client_credentials: "Client credentials",
+  inventory_public: "Public inventory",
 };
 
 /**
@@ -609,6 +611,7 @@ function ServerCard({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <h3 className="truncate font-semibold text-[15px] tracking-tight">{server.name}</h3>
+            <AudienceChip audience={server.audience} />
             <Badge variant={status.variant} data-testid="mcp-status" data-status={server.status}>
               {status.busy ? <Spinner className="size-3" /> : null}
               {status.label}

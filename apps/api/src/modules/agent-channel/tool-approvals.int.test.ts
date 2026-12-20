@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import type { TestClient } from "../../testing";
+import { finishFixtureTurns, type TestClient } from "../../testing";
 import {
   assertNoGlobalFetch,
   type ConnectorsStack,
@@ -13,6 +13,8 @@ import {
   registerConnector,
   startConnectorsStack,
 } from "../../testing-connectors";
+import { approveFixtureUse, confirmedVault } from "../../testing-vault";
+import { useTestWeb } from "../../testing-web";
 import { invite } from "../../testing-workzone";
 
 /**
@@ -44,6 +46,7 @@ let crmSafe = "";
 let samDm = "";
 let danaDm = "";
 let ops = "";
+let opsShareId = "";
 
 async function cell(path: string, body: unknown): Promise<Res> {
   const res = await fetch(`${s.stack.baseUrl}/agent-channel/v1${path}`, {
@@ -59,6 +62,7 @@ const codeOf = (r: Res) => (r.body?.error as Json | undefined)?.code;
 
 /** `who` writes in `conversationId` (mentioning Keeper outside a DM); returns Keeper's delivered event (its turn). */
 async function turnOf(who: TestClient, conversationId: string, mention = false): Promise<Json> {
+  await finishFixtureTurns(s.stack, s.su, conversationId);
   const msg = await ok(
     who.request("POST", `/api/v1/conversations/${conversationId}/messages`, {
       body: `${mention ? "@keeper " : ""}please do it ${randomUUID().slice(0, 6)}`,
@@ -144,8 +148,16 @@ async function rerunOf(approvalId: string): Promise<Json> {
 const turnRow = async (eventId: string) =>
   (await s.su.query("select * from app.agent_turns where event_id = $1", [eventId])).rows[0] as Json;
 
+const webFixture = useTestWeb();
+
 beforeAll(async () => {
-  s = await startConnectorsStack({ env: { OCW_CELL_TOKEN: CELL_TOKEN } });
+  s = await startConnectorsStack({
+    env: {
+      ...webFixture.env(),
+      OCW_EGRESS_TEST_HOSTS: "fake-mcp=127.0.0.1,127.0.0.1=127.0.0.1",
+      OCW_CELL_TOKEN: CELL_TOKEN,
+    },
+  });
   ({ client: marta, userId: martaId } = await invite(
     s.stack,
     s.victor,
@@ -229,7 +241,11 @@ beforeAll(async () => {
   ]) {
     await ok(s.victor.request("POST", `/api/v1/channels/${ops}/members`, member));
   }
-  await ok(
+  await shareCrmInOps();
+}, 240_000);
+
+async function shareCrmInOps() {
+  const share = await ok(
     s.sam.request("POST", "/api/v1/member-account-shares", {
       conversationId: ops,
       resourceKind: "connector",
@@ -237,7 +253,8 @@ beforeAll(async () => {
     }),
     201,
   );
-}, 240_000);
+  opsShareId = share.id;
+}
 
 afterEach(async () => {
   assertNoGlobalFetch(s);
@@ -478,6 +495,9 @@ describe("a connector write cannot bypass the rule, and a lead's approval acts w
     expect(rerun.message.author.id).toBe(s.samId);
     expect(rerun.cardAction.decidedBy).toEqual({ id: martaId, displayName: "Marta Gil" });
     expect((await turnRow(rerun.eventId)).user_id).toBe(s.samId);
+    // The lead's decision can re-offer only the approved operation on this shared account.
+    expect(rerun.turn.toolFlags[`${crmSafe}__whoami`]).toMatchObject({ approval: "always" });
+    expect(rerun.turn.toolFlags[`${crmSafe}__create_record`]).toBeUndefined();
 
     const before = await fakeStats(s);
     const r = await cell("/connectors/call", {
@@ -539,6 +559,32 @@ describe("a connector write cannot bypass the rule, and a lead's approval acts w
     });
     expect(again.status).toBe(409);
     expect(codeOf(again)).toBe("approval_used");
+  });
+
+  it("a lead's decision cannot re-offer a revoked share, even if the owner later shares it again", async () => {
+    const first = await turnOf(s.sam, ops, true);
+    const call = {
+      agentId: keeperId,
+      connector: crmSafe,
+      tool: "create_record",
+      arguments: { title: "Cancelled 18" },
+    };
+    const asked = await cell("/connectors/call", { ...call, eventId: first.eventId });
+    expect(codeOf(asked)).toBe("approval_required");
+    const id = asked.body?.error.details.approval.id as string;
+    const before = await fakeStats(s);
+    await ok(s.sam.request("DELETE", `/api/v1/member-account-shares/${opsShareId}`), 204);
+    try {
+      expect((await decide(marta, id, "approved")).status).toBe(200);
+    } finally {
+      await shareCrmInOps();
+    }
+    const rerun = await rerunOf(id);
+    expect(rerun.turn.toolFlags[`${crmSafe}__create_record`]).toBeUndefined();
+    const refused = await cell("/connectors/call", { ...call, eventId: rerun.eventId });
+    expect(codeOf(refused)).toBe("not_in_turn");
+    expect((await fakeStats(s)).mcpCalls).toBe(before.mcpCalls);
+    expect((await approvalRow(id)).consumed_at).toBeNull();
   });
 
   it("a denial with a note: the same call again → 409 approval_denied naming the decider and the note", async () => {
@@ -795,7 +841,7 @@ describe("a keychain request cannot bypass the rule", () => {
   beforeAll(async () => {
     kcHost = `fake-mcp:${s.fakePort}`;
     key = await ok(
-      s.sam.request("POST", "/api/v1/keychain", {
+      confirmedVault(s.sam, "another-long-password", "POST", "/api/v1/keychain", {
         scope: "personal",
         kind: "api_key",
         name: "KC whoami",
@@ -804,7 +850,11 @@ describe("a keychain request cannot bypass the rule", () => {
       }),
       201,
     );
-    await ok(s.sam.request("PUT", `/api/v1/keychain/${key.id}/agents`, { agentIds: [keeperId] }));
+    await ok(
+      confirmedVault(s.sam, "another-long-password", "PUT", `/api/v1/keychain/${key.id}/agents`, {
+        agentIds: [keeperId],
+      }),
+    );
   });
 
   const send = (ev: Json, url: string) =>
@@ -817,7 +867,7 @@ describe("a keychain request cannot bypass the rule", () => {
       body: "ping",
     });
 
-  it("a POST → 409 approval_required and no outbound request; after approval the re-run reaches the target once", async () => {
+  it("a POST waits for the owner and action approval before one exact return", async () => {
     await clearRules();
     await rule({ pattern: "ocw_http_request", mode: "always" });
     const ev = await turnOf(s.sam, samDm);
@@ -830,14 +880,25 @@ describe("a keychain request cannot bypass the rule", () => {
     const before = await fakeStats(s);
     const r = await send(ev, url);
     expect(r.status, JSON.stringify(r.body)).toBe(409);
-    expect(codeOf(r)).toBe("approval_required");
-    expect(r.body?.error.details.approval).toMatchObject({ created: true, requesterName: "Sam Lee" });
+    expect(codeOf(r)).toBe("key_use_pending");
+    expect(r.body?.error.details).toBeUndefined();
     const after = await fakeStats(s);
     expect(after.kc.authorized + after.kc.rejected).toBe(before.kc.authorized + before.kc.rejected);
 
-    const id = r.body?.error.details.approval.id as string;
-    expect((await decide(s.sam, id, "approved")).status).toBe(200);
+    const eventId = await approveFixtureUse(
+      s.su,
+      s.sam,
+      "another-long-password",
+      ev.eventId,
+      key.id,
+      "requester",
+    );
+    const { approval_id: id } = (
+      await s.su.query("select approval_id from app.key_use_requests where continuation_id=$1", [eventId])
+    ).rows[0];
+    expect(id).toBeTruthy();
     const rerun = await rerunOf(id);
+    expect(rerun.eventId).toBe(eventId);
     const done = await send(rerun, url);
     expect(done.status, JSON.stringify(done.body)).toBe(200);
     expect(JSON.parse(done.body?.body as string)).toEqual({ authorized: true, method: "bearer" });
@@ -846,21 +907,29 @@ describe("a keychain request cannot bypass the rule", () => {
       { tool: "ocw_http_request", decision: "allowed", reason: null, approval_id: id },
     ]);
 
-    // The same request to another URL is another action: a new approval.
-    const other = await send(rerun, `${url}?again=1`);
-    expect(codeOf(other)).toBe("approval_required");
-    expect(other.body?.error.details.approval.id).not.toBe(id);
+    // A reviewed return cannot change its URL. A fresh turn must ask both questions again.
+    expect(codeOf(await send(rerun, `${url}?again=1`))).toBe("key_use_unavailable");
+    const fresh = await turnOf(s.sam, samDm);
+    const other = await send(fresh, `${url}?different=1`);
+    expect(codeOf(other)).toBe("key_use_pending");
+    const rows = (
+      await s.su.query("select approval_id from app.key_use_requests where event_id=$1", [fresh.eventId])
+    ).rows;
+    expect(rows).toHaveLength(1);
+    expect(rows[0].approval_id).not.toBe(id);
+    expect((await fakeStats(s)).kc.authorized).toBe(after.kc.authorized + 1);
   });
 });
 
 describe("taint is lifted for the approved call only, and never laundered through the re-run", () => {
-  const webFetch = (ev: Json) => ask(ev, "web_fetch", { params: { url: "https://example.com/page" } });
+  const webFetch = (ev: Json) =>
+    cell("/web/read", { eventId: ev.eventId, agentId: keeperId, targets: [webFixture.page()] });
 
   it("when_tainted: a tainted turn asks; the re-run (tainted by a web call first) runs it once; other writes stay `tainted`", async () => {
     await clearRules();
     await rule({ pattern: WRITE, mode: "when_tainted" });
     const ev = await turnOf(s.sam, samDm);
-    expect((await webFetch(ev)).body).toMatchObject({ allowed: true });
+    expect((await webFetch(ev)).body).toMatchObject({ pages: [{ outcome: "read" }] });
     const asked = await ask(ev, WRITE, { arguments: { text: "after web" } });
     expect(asked.body).toMatchObject({ allowed: false, reason: "approval_required" });
     // A tool with no rule after taint: refused exactly as today.
@@ -869,7 +938,7 @@ describe("taint is lifted for the approved call only, and never laundered throug
     const id = asked.body?.approval.id as string;
     expect((await decide(s.sam, id, "approved")).status).toBe(200);
     const rerun = await rerunOf(id);
-    expect((await webFetch(rerun)).body).toMatchObject({ allowed: true });
+    expect((await webFetch(rerun)).body).toMatchObject({ pages: [{ outcome: "read" }] });
     expect((await ask(rerun, WRITE, { arguments: { text: "after web" } })).body).toMatchObject({
       allowed: true,
       reason: null,
@@ -882,7 +951,7 @@ describe("taint is lifted for the approved call only, and never laundered throug
     await clearRules();
     await rule({ pattern: WRITE, mode: "always" });
     const ev = await turnOf(s.sam, samDm);
-    expect((await webFetch(ev)).body).toMatchObject({ allowed: true });
+    expect((await webFetch(ev)).body).toMatchObject({ pages: [{ outcome: "read" }] });
     const asked = await ask(ev, WRITE, { arguments: { text: "inherited" } });
     expect(asked.body).toMatchObject({ reason: "approval_required" });
     const id = asked.body?.approval.id as string;

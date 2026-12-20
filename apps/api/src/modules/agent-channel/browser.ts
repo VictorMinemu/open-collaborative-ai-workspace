@@ -56,6 +56,7 @@ import {
   hostOf,
   type LoadedContext,
   type LoadedSession,
+  loadedSessionActive,
   loadSessionFor,
   openContextOf,
   type RoutedDownload,
@@ -82,6 +83,7 @@ import { downloadStep, recordStep, type StepOutcomeInput, stepFor } from "./acti
 import { type CellPrincipal, cellOf } from "./auth";
 import { noTrigger } from "./cards";
 import { type AgentTurnRow, auditUnknownTurn, liveTurn } from "./claim";
+import { promoteTaskMark } from "./private-budget";
 import {
   type ConfinedCallRefusal,
   containerStateAfter,
@@ -296,7 +298,7 @@ export function secondPass(s: LooseSnapshot): PassedSnapshot {
  * A snapshot read raw from sandboxd (the generic client's byte stream of the op) and parsed WITHOUT the redaction
  * refinement, so the API's own second pass, not a parse failure, decides what a leaked value becomes.
  */
-async function rawSnapshot(client: SandboxdClient, target: SandboxdTarget, contextId: string) {
+export async function rawSnapshot(client: SandboxdClient, target: SandboxdTarget, contextId: string) {
   const body = await client.stream("contextSnapshot", { target, contextId }, { timeoutMs: OP_TIMEOUT_MS });
   let json: unknown;
   try {
@@ -489,6 +491,7 @@ async function markMemberData(tx: Tx, turn: AgentTurnRow, site: string | null): 
     site,
   });
   if (turn.memberData) return turn;
+  await promoteTaskMark(tx, turn.eventId, "memberData");
   await tx
     .update(agentTurns)
     .set({ memberData: true })
@@ -596,8 +599,12 @@ async function decide<X>(
         : live;
     // The page closed after the precheck (a crash, the bot's own close in a parallel call): refused before the claim,
     // so the budget is not used for a call that cannot run.
+    const invalidSession =
+      prepared.context?.sessionId &&
+      tool !== CLOSE &&
+      !(await loadedSessionActive(tx, core, prepared.context.sessionId));
     const decision: SandboxDecision =
-      !prepared.context && !opts.create && b.available
+      invalidSession || (!prepared.context && !opts.create && b.available)
         ? await refuseSandboxCall(tx, b.callDeps, { turn, tool, reason: "no_context", kind: "browser" })
         : await decideSandboxCall(tx, b.callDeps, {
             turn,
@@ -743,7 +750,7 @@ export function postureRefused(status: {
 }
 
 /** Step 4: sandboxd, outside any transaction. `ensure` pushes the organization's policy, then starts the browser. */
-async function runInSandboxd<R>(
+export async function runInSandboxd<R>(
   core: Core,
   client: SandboxdClient | null,
   target: SandboxdTarget,
@@ -943,17 +950,16 @@ async function crossSiteApproval(
   tool: BrowserToolName,
   args: Record<string, unknown>,
 ): Promise<LaterRefusal> {
-  const verdict = approvalVerdict(
-    await deps.toolApproval.approvalForCall(tx, {
-      turn: { eventId: d.turn.eventId, agentId: d.turn.agentId },
-      tool,
-      args,
-      toolCallId: null,
-      source: { kind: "builtin", id: null, target: "browser" },
-      floor: "always",
-      pendingTtlMs: PENDING_TTL_MS,
-    }),
-  );
+  const prepared = await deps.toolApproval.prepareApprovalForCall(tx, {
+    turn: { eventId: d.turn.eventId, agentId: d.turn.agentId },
+    tool,
+    args,
+    toolCallId: null,
+    source: { kind: "builtin", id: null, target: "browser" },
+    floor: "always",
+    pendingTtlMs: PENDING_TTL_MS,
+  });
+  const verdict = approvalVerdict(prepared.outcome);
   const reason: ConfinedCallRefusal = verdict.reason ?? "approval_used";
   const details = approvalDetails(verdict);
   const decision: SandboxDecision = { ok: false, reason, ...(details ? { details } : {}) };

@@ -3,6 +3,7 @@
 import {
   isWorkspaceAccess,
   type PreviewWatchedRecordResponse,
+  pickWatchAccount,
   type UpdateWatchedRecordRequest,
   type WatchedCheckInterval,
   type WatchedField,
@@ -101,10 +102,14 @@ export function writeTools(c: WatchOptionConnector | undefined, agentId: string)
   return (c?.tools ?? []).filter((t) => !t.readOnly && t.agentIds.includes(agentId));
 }
 
+function hasConnectedAccount(c: WatchOptionConnector) {
+  return c.accounts ? c.accounts.some((a) => a.status === "connected") : c.connection === "connected";
+}
+
 /** The connector selected by default: the first one the viewer can use now. */
 export function defaultConnector(options: WatchOptions | undefined): WatchOptionConnector | undefined {
   const list = options?.connectors ?? [];
-  return list.find((c) => isWorkspaceAccess(c.authMode) || c.connection === "connected") ?? list[0];
+  return list.find((c) => isWorkspaceAccess(c.authMode) || hasConnectedAccount(c)) ?? list[0];
 }
 
 type Errors = Partial<Record<"recordId" | "fields" | "bot" | "form", string>>;
@@ -165,6 +170,7 @@ function WatchForm({
   const update = useUpdateWatch(card.conversationId);
 
   const [connectorId, setConnectorId] = useState<string>(watch?.connector.id ?? "");
+  const [connectionId, setConnectionId] = useState<string>();
   const [recordId, setRecordId] = useState(watch?.externalRef ?? "");
   const [found, setFound] = useState<PreviewWatchedRecordResponse | null>(null);
   const [selected, setSelected] = useState<string[]>(watch?.fields.map((f) => f.pointer) ?? []);
@@ -189,11 +195,20 @@ function WatchForm({
   const effectiveReadTool = tool?.name ?? readTool;
   const effectiveIdArg = idArg || tool?.idArg || "id";
   const name = connector?.name ?? watch?.connector.name ?? "the connector";
-  const usable = connector
-    ? isWorkspaceAccess(connector.authMode) || connector.connection === "connected"
-    : edit;
+  const accounts = connector?.accounts ?? [];
+  const account = pickWatchAccount(accounts, connector?.accountChoice ?? "default", connectionId);
+  const memberReady =
+    connector?.accounts !== undefined
+      ? account?.status === "connected"
+      : connector?.connection === "connected";
+  const accountShared = connector?.accounts !== undefined ? account?.shared : connector?.shared;
+  const usable = connector ? isWorkspaceAccess(connector.authMode) || memberReady : edit;
   const needsShare =
-    !!connector && !isWorkspaceAccess(connector.authMode) && usable && (!connector.shared || shareRefused);
+    !edit &&
+    !!connector &&
+    !isWorkspaceAccess(connector.authMode) &&
+    usable &&
+    (!accountShared || shareRefused);
   const bots = opts?.bots ?? [];
   const botFor = (a: string) => tool?.agentIds.includes(a) ?? true;
   const agent = bots.find((b) => b.id === agentId) ?? (edit ? undefined : bots.find((b) => botFor(b.id)));
@@ -209,6 +224,7 @@ function WatchForm({
       {
         conversationId: card.conversationId,
         mcpServerId: watch.connector.id,
+        watchedRecordId: watch.id,
         externalRef: watch.externalRef,
         readTool: watch.readTool,
         idArg: watch.idArg,
@@ -231,6 +247,8 @@ function WatchForm({
   }, [found, watch]);
 
   const resetFound = () => {
+    // Detach any previous account's outstanding preview before accepting another selection.
+    preview.reset();
     setFound(null);
     setSelected([]);
     setErrors({});
@@ -238,15 +256,19 @@ function WatchForm({
 
   const find = () => {
     const ref = recordId.trim();
+    if (!usable || needsShare) return;
     if (!connector || !ref || !effectiveReadTool) {
       setErrors({ recordId: ref ? undefined : "Enter the record's ID" });
       return;
     }
     setErrors({});
+    setConnectorId(connector.id);
+    setConnectionId(account?.id);
     preview.mutate(
       {
         conversationId: card.conversationId,
         mcpServerId: connector.id,
+        ...(account ? { connectionId: account.id } : {}),
         externalRef: ref,
         readTool: effectiveReadTool,
         idArg: effectiveIdArg,
@@ -323,6 +345,7 @@ function WatchForm({
       {
         cardMessageId: card.messageId,
         mcpServerId: connector.id,
+        ...(account ? { connectionId: account.id } : {}),
         externalRef: ref,
         readTool: effectiveReadTool,
         idArg: effectiveIdArg,
@@ -386,6 +409,7 @@ function WatchForm({
                   onValueChange={(v) => {
                     if (!v || v === effectiveConnectorId) return;
                     setConnectorId(String(v));
+                    setConnectionId(undefined);
                     setReadTool("");
                     setIdArg("");
                     setWriteTool("");
@@ -405,7 +429,7 @@ function WatchForm({
                       <SelectItem
                         key={c.id}
                         value={c.id}
-                        disabled={!isWorkspaceAccess(c.authMode) && c.connection !== "connected"}
+                        disabled={!isWorkspaceAccess(c.authMode) && !hasConnectedAccount(c)}
                         data-testid="watch-connector-option"
                         className="max-md:min-h-11"
                       >
@@ -416,6 +440,42 @@ function WatchForm({
                 </Select>
               )}
             </FormField>
+            {!edit && connector && !isWorkspaceAccess(connector.authMode) && accounts.length > 0 ? (
+              <FormField id={id("account")} label="Account">
+                <Select
+                  items={accounts.map((a) => ({ value: a.id, label: a.label }))}
+                  value={account?.id ?? null}
+                  disabled={pending}
+                  onValueChange={(value) => {
+                    if (!value || value === account?.id) return;
+                    resetFound();
+                    setShareRefused(false);
+                    setConnectorId(connector.id);
+                    setConnectionId(String(value));
+                  }}
+                >
+                  <SelectTrigger
+                    id={id("account")}
+                    data-testid="watch-account"
+                    className={TOUCH}
+                    placeholder="Choose an account"
+                  />
+                  <SelectContent>
+                    {accounts.map((a) => (
+                      <SelectItem
+                        key={a.id}
+                        value={a.id}
+                        disabled={a.status !== "connected"}
+                        className="max-lg:min-h-11"
+                      >
+                        {a.label}
+                        {a.status !== "connected" ? " · reconnect" : a.isDefault ? " · default" : ""}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </FormField>
+            ) : null}
             {!edit ? <ConnectRows options={opts} /> : null}
 
             {connector && !edit && isWorkspaceAccess(connector.authMode) ? (
@@ -429,7 +489,7 @@ function WatchForm({
                   {shareNotice(connector.name, channel, opts?.channel.readers ?? 0)}
                 </span>
                 <Link
-                  href={shareHref(card.conversationId, connector.id)}
+                  href={shareHref(card.conversationId, connector.id, account?.id)}
                   onClick={() =>
                     rememberConnectReturn(
                       connector.id,
@@ -678,7 +738,7 @@ function WatchForm({
 /** Per-member connectors the viewer has not connected: one "Connect in Settings" row each (UI-SPEC 7a). */
 function ConnectRows({ options }: { options: WatchOptions | undefined }) {
   const off = (options?.connectors ?? []).filter(
-    (c) => !isWorkspaceAccess(c.authMode) && c.connection !== "connected",
+    (c) => !isWorkspaceAccess(c.authMode) && !hasConnectedAccount(c),
   );
   if (off.length === 0) return null;
   return (

@@ -115,6 +115,7 @@ describe("shownCard", () => {
 
 describe("a live task card (07.17.1.1.2-10, PD-12, E18)", () => {
   const task = (status: "running" | "waiting" | "stopped") => ({
+    kind: "task" as const,
     taskId: "0b8f5c2e-3a41-4d7e-9c55-7f1e2d3c4b5a",
     status,
     outcome: status === "stopped" ? ("stopped_by_person" as const) : null,

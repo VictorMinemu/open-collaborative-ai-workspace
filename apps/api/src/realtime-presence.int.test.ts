@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import websocket from "@fastify/websocket";
-import { WS_AUTH_PROTOCOL_PREFIX, WS_PROTOCOL } from "@ocw/contracts";
+import { WORK_SESSION_GRAINS as G, WS_AUTH_PROTOCOL_PREFIX, WS_PROTOCOL } from "@ocw/contracts";
 import Fastify from "fastify";
 import { decodeJwt } from "jose";
+import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import type { App } from "./core";
@@ -13,6 +14,14 @@ import {
   presenceKey,
 } from "./modules/realtime";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack, WEB_ORIGIN } from "./testing";
+
+import {
+  deviceBarrier,
+  grantSessionActions,
+  sessionView,
+  submitPrompt,
+  workSessionCore,
+} from "./testing-work-session-core";
 
 /**
  * RT-04 presence (03-01) against the real stack: two users, two sockets, PostgreSQL + Redis. Presence follows
@@ -47,7 +56,9 @@ interface Frame {
   topic?: string;
   full?: boolean;
   code?: string;
-  entries?: Array<{ conn: string; userId: string; state: string }>;
+  type?: string;
+  generation?: number;
+  entries?: Array<{ conn: string; userId: string; state: string; activity?: string }>;
 }
 
 /** An authenticated /ws socket that records every frame with its arrival time. */
@@ -472,4 +483,271 @@ describe("presence rate limit (RT-04, 03-02 T-03-02-02)", () => {
       s.socket.close();
     }
   });
+});
+
+describe("Work Zone presence", () => {
+  let core: Awaited<ReturnType<typeof workSessionCore>>;
+  let sessionId: string;
+  let topic: string;
+  let diffRule: string;
+  const activity = (s: Sock, state: string, extra = {}) =>
+    s.send({ op: "eph", topic, type: "work_session.activity", data: { state, ...extra } });
+  const latest = (s: Sock, userId: string) =>
+    presenceFrames(s, topic)
+      .flatMap((f) => f.entries ?? [])
+      .findLast((e) => e.userId === userId);
+
+  beforeAll(async () => {
+    const su = new pg.Client({ connectionString: stack.db.superuserUrl });
+    await su.connect();
+    try {
+      core = await workSessionCore(stack, admin, su);
+    } finally {
+      await su.end();
+    }
+    diffRule = (await grantSessionActions(admin, core.teammate.userId, [G.DIFF_VIEW], core.unitId)).get(
+      G.DIFF_VIEW,
+    )!;
+    const { id, command } = await core.start();
+    sessionId = id;
+    topic = `ws:${id}`;
+    core.device.ack(command.id);
+    core.device.event(id, {
+      type: "session.started",
+      runtime: "claude-code",
+      runtimeSessionId: randomUUID(),
+    });
+    core.device.event(id, { type: "session.state", status: "idle" });
+    await deviceBarrier(core.device);
+  }, 90000);
+
+  afterAll(async () => {
+    await core?.device.close();
+  });
+
+  it("a foreground typist cannot impersonate the controller", async () => {
+    const { device, teammate, requester } = core;
+    const a = await openSocket(stack.baseUrl, await admin.token());
+    const b = await openSocket(stack.baseUrl, await teammate.client.token());
+    const bg = await openSocket(stack.baseUrl, await requester.client.token());
+    const url = `/api/v1/work-sessions/${sessionId}`;
+    try {
+      await join(a, topic, adminId);
+      await join(b, topic, teammate.userId);
+      const org = `org:${orgId}`;
+      a.send({ op: "sub", topic: org });
+      bg.send({ op: "sub", topic });
+      await waitFor(() => bg.frames.find((f) => f.op === "subscribed" && f.topic === topic));
+      activity(bg, "typing");
+      await waitFor(() => bg.frames.find((f) => f.code === "forbidden"));
+      expect(latest(a, requester.userId)).toBeUndefined();
+      expect(latest(b, adminId)?.activity).toBeUndefined();
+
+      const promptId = await submitPrompt(admin, sessionId);
+      const cmd = await device.command("prompt", sessionId);
+      device.ack(cmd.id);
+      device.event(sessionId, { type: "prompt.started", promptId });
+      await deviceBarrier(device);
+      expect((await sessionView(admin, sessionId)).prompts[0]?.status).toBe("running");
+      await expect.poll(() => latest(b, adminId)?.activity).toBe("controlling");
+      activity(b, "typing");
+      await expect.poll(() => latest(a, teammate.userId)?.activity).toBe("typing");
+      activity(b, "controlling");
+      activity(b, "following");
+      activity(b, "typing", { userId: adminId });
+      b.send({ op: "eph", topic: org, type: "work_session.activity", data: { state: "typing" } });
+      await waitFor(() => b.frames.filter((f) => f.code === "bad_frame").length === 4);
+      expect(latest(a, teammate.userId)?.activity).toBe("typing");
+      expect(latest(b, adminId)?.activity).toBe("controlling");
+
+      const pending = teammate.client.request("GET", `${url}/diff`);
+      const diff = await device.command("diff.request", sessionId);
+      device.send({ type: "diff.result", requestId: diff.id, files: [], patch: "" });
+      device.ack(diff.id);
+      expect((await pending).status).toBe(200);
+      activity(b, "viewing_diff");
+      await expect.poll(() => latest(a, teammate.userId)?.activity).toBe("viewing_diff");
+      b.send({ op: "presence", state: "away" });
+      await expect.poll(() => latest(a, teammate.userId)?.state).toBe("away");
+      expect(latest(a, teammate.userId)?.activity).toBeUndefined();
+      activity(b, "typing");
+      b.send({ op: "presence", state: "online" });
+      await expect.poll(() => latest(a, teammate.userId)?.state).toBe("online");
+      expect(latest(a, teammate.userId)?.activity).toBeUndefined();
+      device.event(sessionId, {
+        type: "prompt.completed",
+        promptId,
+        usage: { inputTokens: 1, outputTokens: 1 },
+      });
+      await deviceBarrier(device);
+      await expect.poll(() => latest(b, adminId)?.activity).toBeUndefined();
+      expect(presenceFrames(bg, topic)).toHaveLength(0);
+      expect(presenceFrames(a, org)).toHaveLength(0);
+      for (const socket of [a, b, bg])
+        expect(socket.frames.some((f) => f.type === "work_session.activity")).toBe(false);
+      const rt = stack.built.core.realtime;
+      for (const t of [topic, org]) {
+        const replay = await rt.replay({ organizationId: orgId, userId: adminId }, t, 0);
+        expect(replay.events.some((f) => f.type === "work_session.activity")).toBe(false);
+        await expect(
+          stack.built.core.db.withTenant({ organizationId: orgId, userId: adminId }, (tx) =>
+            rt.appendEvent(tx, t, "work_session.activity", {}),
+          ),
+        ).rejects.toThrow("Transient");
+      }
+    } finally {
+      for (const socket of [a, b, bg]) socket.socket.close();
+    }
+  }, 30000);
+
+  it("one member has two tabs, sleeps, reconnects and loses read", async () => {
+    const {
+      teammate: { client, userId },
+      device,
+      requester,
+      denied,
+      foreignOrg,
+    } = core;
+    const rt = stack.built.core.realtime;
+    expect(await rt.currentWorkActivity(foreignOrg, sessionId, userId)).toBeNull();
+    expect(await rt.currentWorkActivity(orgId, sessionId, denied.userId)).toBeNull();
+    const gw = await miniGateway();
+    const opened: Sock[] = [];
+    const tab = async (client: TestClient, autoPong = true) => {
+      const s = await openSocket(gw.base, await client.token(), { autoPong });
+      opened.push(s);
+      return s;
+    };
+    const path = `/api/v1/work-sessions/${sessionId}`;
+    const presence = createPresenceStore({ bus: stack.built.core.bus, ttlMs: TTL });
+    const rules: string[] = [];
+    try {
+      const observer = await tab(admin);
+      await join(observer, topic, adminId);
+      expect(snapshotOf(observer, topic)?.generation).toBeGreaterThan(0);
+      const byConn = (conn: string) =>
+        presenceFrames(observer, topic)
+          .flatMap((f) => f.entries ?? [])
+          .findLast((e) => e.conn === conn);
+      const a = await tab(client);
+      const aConn = await join(a, topic, userId);
+      activity(a, "typing");
+      await waitFor(() => byConn(aConn)?.activity === "typing");
+      const b = await tab(client);
+      await join(b, topic, userId);
+      const bConn = snapshotOf(b, topic)?.entries?.find((e) => e.userId === userId && e.conn !== aConn)?.conn;
+      expect(bConn).toBeDefined();
+      activity(b, "viewing_diff");
+      await waitFor(() => byConn(bConn!)?.activity === "viewing_diff");
+      expect(byConn(aConn)?.activity).toBe("typing");
+      b.send({ op: "unsub", topic });
+      await waitFor(() => deltaFor(observer, topic, bConn!, "offline"));
+      expect(byConn(aConn)?.activity).toBe("typing");
+      const crashed = randomUUID();
+      await presence.join(orgId, topic, { conn: crashed, userId: requester.userId, state: "online" });
+      await waitFor(() => byConn(crashed)?.state === "online");
+      await waitFor(() => deltaFor(observer, topic, crashed, "offline"));
+      const lost = await tab(requester.client, false);
+      // Simulate sleep only after the socket has joined and its peer has seen it.
+      // Otherwise a slow initial read can lose the connection before the first snapshot.
+      const respond = (data: Buffer) => lost.socket.pong(data);
+      lost.socket.on("ping", respond);
+      const lostConn = await join(lost, topic, requester.userId);
+      await waitFor(() => byConn(lostConn)?.state === "online");
+      lost.socket.off("ping", respond);
+      await waitFor(() => deltaFor(observer, topic, lostConn, "offline"));
+      const replacement = await tab(requester.client);
+      const newConn = await join(replacement, topic, requester.userId);
+      await waitFor(() => byConn(newConn)?.state === "online");
+      expect(newConn).not.toBe(lostConn);
+
+      const ghost = randomUUID();
+      await presence.join(orgId, topic, {
+        conn: ghost,
+        userId: denied.userId,
+        state: "online",
+        activity: "typing",
+      });
+      const foreign = randomUUID();
+      await presence.join(foreignOrg, topic, { conn: foreign, userId, state: "online" });
+      const check = await tab(admin);
+      await join(check, topic, adminId);
+      expect(snapshotOf(check, topic)?.entries?.some((e) => e.conn === ghost || e.conn === foreign)).toBe(
+        false,
+      );
+
+      const personal = `user:${userId}`;
+      a.send({ op: "sub", topic: personal });
+      await waitFor(() => a.frames.some((f) => f.op === "subscribed" && f.topic === personal));
+      activity(a, "passive");
+      await waitFor(() => byConn(aConn)?.activity === undefined);
+      activity(a, "typing");
+      await waitFor(() => byConn(aConn)?.activity === "typing");
+      // A private access refresh arrives inside the six-second typing lease. Neither
+      // that nor the much faster heartbeat counts as another keystroke.
+      await new Promise((resolve) => setTimeout(resolve, 2400));
+      expect((await client.request("PUT", `${path}/follow`)).status).toBe(200);
+      await waitFor(() =>
+        a.frames.some((f) => f.type === "work_session.access_changed" && f.topic === personal),
+      );
+      expect(byConn(aConn)?.activity).toBe("typing");
+      await waitFor(() => byConn(aConn)?.activity === "following", 5000);
+      activity(a, "viewing_diff");
+      await waitFor(() => byConn(aConn)?.activity === "viewing_diff");
+      expect((await admin.request("DELETE", `/api/v1/permission-rules/${diffRule}`)).status).toBe(200);
+      await waitFor(() => byConn(aConn)?.activity === "following");
+      activity(a, "viewing_diff");
+      activity(a, "typing");
+      await waitFor(() => byConn(aConn)?.activity === "typing");
+      activity(a, "away");
+      await waitFor(() => byConn(aConn)?.state === "away");
+      activity(a, "passive");
+      await waitFor(() => byConn(aConn)?.activity === "following");
+      const promptId = await submitPrompt(client, sessionId);
+      const command = await device.command("prompt", sessionId);
+      device.ack(command.id);
+      device.event(sessionId, { type: "prompt.started", promptId });
+      await deviceBarrier(device);
+      await waitFor(() => byConn(aConn)?.activity === "controlling");
+      const deny = async (permission: string) => {
+        const r = await admin.request("POST", "/api/v1/permission-rules", {
+          subjectKind: "user",
+          subjectId: userId,
+          permission,
+          effect: "deny",
+          scopeUnitId: core.unitId,
+        });
+        expect(r.status).toBe(200);
+        rules.push(String(r.body!.id));
+      };
+      await deny(G.PROMPT);
+      await waitFor(() => byConn(aConn)?.activity === "following");
+      expect((await sessionView(client, sessionId)).following).toBe(true);
+      const cut = presenceFrames(observer, topic).length;
+      activity(a, "typing");
+      activity(a, "viewing_diff");
+      await deny(G.VIEW);
+      await waitFor(() => a.frames.some((f) => f.op === "revoked" && f.topic === topic));
+      await waitFor(() => deltaFor(observer, topic, aConn, "offline"));
+      activity(a, "typing");
+      await waitFor(() => a.frames.some((f) => f.code === "forbidden" && f.topic === topic));
+      expect((await presence.snapshot(orgId, topic)).some((e) => e.userId === userId)).toBe(false);
+      expect(byConn(newConn)?.state).toBe("online");
+      expect(byConn(aConn)?.state).toBe("offline");
+      expect(
+        presenceFrames(observer, topic)
+          .slice(cut)
+          .flatMap((f) => f.entries ?? [])
+          .some((e) => e.userId === userId && e.activity !== undefined && e.activity !== "following"),
+      ).toBe(false);
+      expect(byConn(ghost)).toBeUndefined();
+      expect(byConn(foreign)).toBeUndefined();
+      const generations = presenceFrames(observer, topic).map((f) => f.generation!);
+      expect(generations).toEqual([...new Set(generations)].sort((a, b) => a - b));
+    } finally {
+      for (const s of opened) s.socket.close();
+      await gw.close();
+      for (const rule of rules) await admin.request("DELETE", `/api/v1/permission-rules/${rule}`);
+    }
+  }, 30000);
 });

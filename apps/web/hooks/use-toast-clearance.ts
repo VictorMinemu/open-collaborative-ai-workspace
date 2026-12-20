@@ -5,20 +5,35 @@ import { type RefObject, useEffect } from "react";
 /** Added to the bottom offset of the app's toasts (components/ui/sonner.tsx). */
 export const TOAST_CLEARANCE_VAR = "--toast-clearance";
 
+// A dock and a main pane can be mounted in the same document. Keep both send controls reachable.
+export const TOAST_TOP_CLEARANCE_VAR = "--toast-top-clearance";
+const edges = {
+  top: { property: TOAST_TOP_CLEARANCE_VAR, nodes: new Map<HTMLElement, number>() },
+  bottom: { property: TOAST_CLEARANCE_VAR, nodes: new Map<HTMLElement, number>() },
+};
+function publishClearance(edge: keyof typeof edges) {
+  const { nodes, property } = edges[edge];
+  const style = document.documentElement.style;
+  if (nodes.size) style.setProperty(property, `${Math.max(...nodes.values())}px`);
+  else style.removeProperty(property);
+}
+
 /**
- * Keeps bottom-anchored toasts clear of `ref`, an element pinned to the bottom of the viewport (the Work Zone
- * session's dock: approval banner, agent bar, composer): while mounted, `--toast-clearance` on <html> is the
- * distance from the viewport's bottom edge to the element's top edge, kept current as it grows (an approval, a
- * longer prompt, a hint line) or the window resizes.
+ * Keep notifications clear of the bottom composer or the top navigation on phones.
+ * Use the actual edge of the control so large text and safe-area padding are included.
  */
-export function useToastClearance(ref: RefObject<HTMLElement | null>): void {
+export function useToastClearance(
+  ref: RefObject<HTMLElement | null>,
+  edge: keyof typeof edges = "bottom",
+): void {
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const root = document.documentElement;
     const update = () => {
-      const clearance = Math.max(0, Math.round(window.innerHeight - el.getBoundingClientRect().top));
-      root.style.setProperty(TOAST_CLEARANCE_VAR, `${clearance}px`);
+      const box = el.getBoundingClientRect();
+      const distance = edge === "top" ? box.bottom : window.innerHeight - box.top;
+      edges[edge].nodes.set(el, box.height ? Math.max(0, Math.ceil(distance)) : 0);
+      publishClearance(edge);
     };
     update();
     const observer = new ResizeObserver(update);
@@ -27,7 +42,8 @@ export function useToastClearance(ref: RefObject<HTMLElement | null>): void {
     return () => {
       observer.disconnect();
       window.removeEventListener("resize", update);
-      root.style.removeProperty(TOAST_CLEARANCE_VAR);
+      edges[edge].nodes.delete(el);
+      publishClearance(edge);
     };
-  }, [ref]);
+  }, [ref, edge]);
 }

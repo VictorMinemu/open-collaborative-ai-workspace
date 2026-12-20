@@ -1,35 +1,46 @@
+import type { KeyUseRefusal } from "@ocw/contracts";
 import {
+  AgentChannelConnectorCall,
   type AgentChannelHttpMethod,
   AgentChannelHttpRequest,
   AgentChannelHttpResponse,
   type AgentChannelToolRefusal,
   BUILTIN_TOOLS,
+  ConnectorSafeName,
   HTTP_TOOL_LIMITS,
   type ToolApprovalRefusal,
   type TurnToolFlags,
 } from "@ocw/contracts";
 import { agentTurns } from "@ocw/db";
 import { eq } from "drizzle-orm";
+import { z } from "zod";
 import type { App, Core } from "../../core";
 import { EgressRefusedError, egressFor, readCapped } from "../../lib/egress";
 import { HttpError } from "../../lib/errors";
 import { audienceOf } from "../ai-chat";
 import { currentTurn } from "../bot-capabilities";
 import {
+  claimKeyUse,
   findVaultItemByHandle,
+  finishKeyUse,
   hostAllowed,
   injectionFor,
+  lockKeyUseSources,
   openVaultSecret,
   pathAllowed,
+  prepareKeyUse,
   privateAllowFor,
   recordSecretUsed,
   sanitizeModelHeaders,
   type VaultItemRow,
 } from "../keychain";
 import type { PermissionService } from "../organization";
+import { proxyActivity } from "./activity-report";
 import { cellOf } from "./auth";
 import { noTrigger } from "./cards";
 import { type AgentTurnRow, auditUnknownTurn, claimToolCall, finishToolCall, liveTurn } from "./claim";
+import { callConnector } from "./connectors";
+import { awaitHelperApproval } from "./subagent-return";
 import {
   APPROVAL_MESSAGES,
   approvalDetails,
@@ -91,12 +102,17 @@ type Refusal =
       | "cap_reached"
       | "tainted"
     >
-  | ToolApprovalRefusal;
+  | ToolApprovalRefusal
+  | KeyUseRefusal;
 type Failure = Extract<AgentChannelToolRefusal, "egress_refused" | "upstream_error" | "timeout">;
 
 const MESSAGES: Record<Refusal | Failure, string> = {
   // First, so this route's own wording of a shared code (`policy_changed`) stays exactly as before.
   ...APPROVAL_MESSAGES,
+  key_use_pending: "The key owner must review this request in Keychain.",
+  key_use_declined: "The key owner declined this request.",
+  key_use_unavailable: "This use is no longer available.",
+  key_use_unknown: "The result is uncertain. Stop and have the owner check the status.",
   not_in_turn: "That tool was not offered on this turn",
   policy_changed: "That tool is no longer available on this turn",
   member_account: "That key belongs to a member's own account and is not used in this conversation",
@@ -187,6 +203,53 @@ export function registerHttpRequestRoutes(
       const cell = cellOf(req);
       const body = req.body;
       const url = new URL(body.url);
+      if (ConnectorSafeName.safeParse(body.handle).success) {
+        let payload: unknown;
+        try {
+          payload = JSON.parse(body.body ?? "");
+        } catch {
+          payload = null;
+        }
+        const rpc = z
+          .strictObject({
+            jsonrpc: z.literal("2.0"),
+            id: z.union([z.number().int(), z.string().max(80)]),
+            method: z.literal("tools/call"),
+            params: z.strictObject({
+              name: z.string().min(1).max(128),
+              arguments: z.record(z.string(), z.unknown()).optional(),
+            }),
+          })
+          .safeParse(payload);
+        if (!rpc.success || body.method !== "POST" || body.headers !== undefined)
+          throw new HttpError(
+            400,
+            "invalid_request",
+            "A connector accepts only a tools/call POST without custom headers",
+          );
+        const request = AgentChannelConnectorCall.safeParse({
+          agentId: body.agentId,
+          eventId: body.eventId,
+          account: body.account,
+          toolCallId: body.toolCallId,
+          connector: body.handle,
+          tool: rpc.data.params.name,
+          arguments: rpc.data.params.arguments,
+        });
+        if (!request.success)
+          throw new HttpError(400, "invalid_request", "Check the connector request fields");
+        const result = await callConnector(core, perms, toolApproval, cell, request.data, url);
+        return {
+          status: result.isError ? 422 : 200,
+          contentType: "text/plain",
+          body: result.content,
+          truncated: result.truncated,
+          redirectHost: null,
+        };
+      }
+      if (body.account !== undefined)
+        throw new HttpError(409, "account_not_applicable", "A keychain handle has no account selector");
+
       // Host (and port) only: never the path or the query.
       const target = url.host.toLowerCase();
       const meta = { handle: body.handle, method: body.method, eventId: body.eventId };
@@ -232,10 +295,19 @@ export function registerHttpRequestRoutes(
               reason,
               metadata: { ...meta, ...extra },
             });
+            const approvalId = typeof extra.approvalId === "string" ? extra.approvalId : undefined;
+            await proxyActivity(tx, core, turn, {
+              toolCallId: body.toolCallId,
+              tool: "ocw_http_request",
+              ...(approvalId ? { target, approvalId } : {}),
+              outcome: approvalId ? "waiting_approval" : "refused",
+            });
             return { refused: reason };
           };
 
           if (!turn.tools.includes(TOOL)) return refuse("not_in_turn");
+          const hint = await findVaultItemByHandle(tx, body.handle);
+          if (hint) await lockKeyUseSources(tx, turn.eventId, hint.id);
           const now = await currentTurn(
             tx,
             perms,
@@ -262,32 +334,53 @@ export function registerHttpRequestRoutes(
             return refuse("unit_audience", item);
           }
           const usable = item ? now.keys.usable.find((k) => k.id === item.id) : undefined;
-          if (!item || !usable) return refuse("handle_not_allowed");
+          if (!item || !usable || item.id !== hint?.id) return refuse("handle_not_allowed");
           if (!hostAllowed(item.allowedHosts, url) || !pathAllowed(item.allowedPathPrefix, url)) {
             return refuse("host_not_allowed", item);
           }
 
           // 07.5-11 (D-04, APPROVE-01): the approval decision on exactly this request, before the secret is opened or
-          // anything is sent. With a rule, the caps first (a consumed grant is never given back).
-          if (now.toolFlags[TOOL]?.approval && (await turnAtCap(tx, turn.eventId, false))) {
+          // anything is sent. With a rule, the caps first (a failed claim does not consume the grant).
+          // Personal key use has a separate owner continuation and cannot resume a private lane.
+          if (
+            turn.privateKind &&
+            (item.scope === "personal" || !(await core.guardPrivateTurn?.(tx, turn, TOOL)))
+          )
+            return refuse("policy_changed", item);
+          if (await turnAtCap(tx, turn.eventId, false)) {
             return refuse("cap_reached", item);
           }
-          const verdict = approvalVerdict(
-            await toolApproval.approvalForCall(tx, {
-              turn: { eventId: turn.eventId, agentId: turn.agentId },
-              tool: TOOL,
-              args: {
-                handle: body.handle,
-                method: body.method,
-                url: body.url,
-                ...(body.headers !== undefined ? { headers: body.headers } : {}),
-                ...(body.body !== undefined ? { body: body.body } : {}),
-              },
-              toolCallId: null,
-              source: { kind: "vault", id: item.id, target },
-            }),
-          );
+          const args = {
+            handle: body.handle,
+            method: body.method,
+            url: body.url,
+            ...(body.headers !== undefined ? { headers: body.headers } : {}),
+            ...(body.body !== undefined ? { body: body.body } : {}),
+          };
+          const prepared = await toolApproval.prepareApprovalForCall(tx, {
+            turn: { eventId: turn.eventId, agentId: turn.agentId },
+            tool: TOOL,
+            args,
+            toolCallId: body.toolCallId ?? null,
+            source: { kind: "vault", id: item.id, target },
+          });
+          const verdict = approvalVerdict(prepared.outcome);
+          // The owner and policy are independent. The cell receives a closed code and never a
+          // private request identifier. Neither side of a pending review spends the other.
+          const use =
+            item.scope === "personal" && (!verdict.reason || verdict.approval)
+              ? await prepareKeyUse(tx, core, {
+                  eventId: turn.eventId,
+                  vaultItemId: item.id,
+                  args,
+                  approvalId: verdict.approval?.id ?? verdict.grantApprovalId,
+                })
+              : null;
+          if (use?.kind === "pending") return refuse("key_use_pending", item);
+          if (use?.kind === "refused") return refuse(use.reason, item);
+          if (use && verdict.reason && verdict.approval) return refuse("key_use_pending", item);
           if (verdict.reason) {
+            if (verdict.approval) await awaitHelperApproval(tx, core, turn, verdict.approval.id);
             await refuse(verdict.reason, item, verdict.metadata);
             return { refused: verdict.reason, details: approvalDetails(verdict) };
           }
@@ -304,9 +397,22 @@ export function registerHttpRequestRoutes(
             reason: null,
             metadata: meta,
             grantApprovalId: verdict.grantApprovalId,
+            prepared,
+          });
+          await proxyActivity(tx, core, turn, {
+            toolCallId: body.toolCallId,
+            tool: "ocw_http_request",
+            target,
+            outcome: claim.allowed ? "running" : "refused",
           });
           if (!claim.allowed) return { refused: claim.reason as Refusal };
+          if (item.scope === "personal") {
+            if (use?.kind !== "permitted")
+              throw new HttpError(409, "key_use_unavailable", MESSAGES.key_use_unavailable);
+            await claimKeyUse(tx, core, use, claim.callId);
+          }
           const secret = await openVaultSecret(core, tx, item).catch(() => null);
+          if (!secret) throw new HttpError(409, "key_use_unavailable", MESSAGES.key_use_unavailable);
           return {
             go: { turn, item, callId: claim.callId, privateAllow: await privateAllowFor(tx, item), secret },
           };
@@ -327,6 +433,7 @@ export function registerHttpRequestRoutes(
       const started = Date.now();
       let failure: { code: Failure; outcome: "blocked" | "error" } | null = null;
       let answer: AgentChannelHttpResponse | null = null;
+      let dispatched = false;
       let bytes = 0;
       try {
         if (!secret) throw new Error("value unavailable");
@@ -336,6 +443,7 @@ export function registerHttpRequestRoutes(
           [injection.headerName]: injection.headerValue,
         };
         const sendsBody = body.body !== undefined && !READ_METHODS.has(body.method);
+        dispatched = true;
         const res = await egressFor(core.env).fetch(
           url.href,
           { method: body.method, headers, ...(sendsBody ? { body: body.body } : {}) },
@@ -373,29 +481,61 @@ export function registerHttpRequestRoutes(
       }
       const durationMs = Date.now() - started;
 
+      const uncertain =
+        item.scope === "personal" &&
+        dispatched &&
+        failure?.outcome === "error" &&
+        !READ_METHODS.has(body.method);
       // 4. The outcome, audited without the value, the path, the query or a body.
-      await core.db.withTenant({ organizationId: cell.organizationId, userId: humanUserId }, async (tx) => {
-        const status = answer?.status ?? null;
-        await finishToolCall(tx, core, {
-          cell,
-          callId,
-          status: failure ? failure.outcome : "ok",
-          durationMs,
-          metadata: { target, method: body.method, httpStatus: status, bytes, reason: failure?.code ?? null },
-        });
-        await recordSecretUsed(core, tx, {
-          item,
-          agentId: turn.agentId,
-          userId: turn.userId,
-          eventId: turn.eventId,
-          host: target,
-          method: body.method,
-          status,
-          bytes,
-          durationMs,
-          result: failure ? (failure.outcome === "blocked" ? "denied" : "error") : "success",
-        });
-      });
+      const current = await core.db.withTenant(
+        { organizationId: cell.organizationId, userId: humanUserId },
+        async (tx) => {
+          const active = !turn.privateKind || !!(await core.guardPrivateTurn?.(tx, turn, TOOL));
+          const status = answer?.status ?? null;
+          await finishToolCall(tx, core, {
+            cell,
+            callId,
+            status: !active ? "blocked" : failure ? failure.outcome : "ok",
+            durationMs,
+            metadata: {
+              target,
+              method: body.method,
+              httpStatus: status,
+              bytes,
+              reason: failure?.code ?? null,
+            },
+          });
+          if (item.scope === "personal")
+            await finishKeyUse(tx, core, callId, uncertain ? "unknown" : failure ? "failed" : "consumed");
+          await proxyActivity(tx, core, turn, {
+            toolCallId: body.toolCallId,
+            tool: "ocw_http_request",
+            target,
+            durationMs,
+            outcome:
+              failure?.outcome === "blocked"
+                ? "refused"
+                : failure || (status && status >= 400)
+                  ? "failed"
+                  : "ok",
+          });
+          await recordSecretUsed(core, tx, {
+            item,
+            agentId: turn.agentId,
+            userId: turn.userId,
+            eventId: turn.eventId,
+            host: target,
+            method: body.method,
+            status,
+            bytes,
+            durationMs,
+            result: failure ? (failure.outcome === "blocked" ? "denied" : "error") : "success",
+          });
+          return active;
+        },
+      );
+      if (!current) throw noTrigger();
+      if (uncertain) throw new HttpError(409, "key_use_unknown", MESSAGES.key_use_unknown);
       if (failure || !answer) {
         const code = failure?.code ?? "upstream_error";
         throw new HttpError(502, code, MESSAGES[code]);

@@ -21,6 +21,9 @@ export const FAKE_MCP_TOOLS: ReadonlyArray<{
 export type FakeMcpHandler = (req: IncomingMessage, res: ServerResponse, url: URL) => boolean;
 
 export function createFakeMcp(opts?: {
+  invoiceAccount?: string;
+  inventory?: { calls: number };
+  publication?: boolean;
   token?: string;
   /** Every tools/call exactly as received (name and arguments). */
   onToolCall?: (call: { name: string; arguments: Record<string, unknown> }) => void;

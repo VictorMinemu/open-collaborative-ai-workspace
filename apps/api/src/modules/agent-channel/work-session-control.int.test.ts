@@ -6,11 +6,13 @@ import {
   BOT_WORK_SESSION_SENTENCES,
   type BotWorkSessionRefusal,
   type BotWorkZoneProfileInput,
+  WORK_SESSION_GRAINS as G,
 } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { eventually, FakeDevice } from "../../testing-device";
+import { grantSessionActions } from "../../testing-work-session-core";
 import {
   CLAUDE_CATALOG,
   CODEX_CATALOG,
@@ -313,6 +315,11 @@ beforeAll(async () => {
   await createBotProfile(victor, atlasId, profile());
   await createBotProfile(victor, echoId, profile());
   await grantBotConsent(victor, serverId, atlasId, { allowFullAccess: true });
+  await grantSessionActions(victor, { agentId: atlasId }, [G.VIEW, G.PROMPT, G.QUEUE]);
+  // Atlas queues as its sponsor. Ana adds her own follow-up only in Ledger.
+  await grantSessionActions(victor, victorId, [G.QUEUE]);
+  await grantSessionActions(victor, anaId, [G.QUEUE], unitId);
+  await grantSessionActions(victor, { agentId: echoId }, [G.VIEW, G.PROMPT]);
   await grantBotConsent(victor, serverId, echoId, { allowFullAccess: true });
 }, 180_000);
 
@@ -329,6 +336,31 @@ beforeEach(async () => {
 // ---------------------------------------------------------------- tracer: prompt, then stop (PD-13)
 
 describe("tracer: Atlas sends a follow-up prompt to the session it started, then stops it", () => {
+  it("binds each sponsored prompt to its own trusted tool claim on a shared turn", async () => {
+    const { workSessionId } = await botSession();
+    const eventId = await ask();
+    const first = await queued(eventId, workSessionId);
+    const second = await queued(eventId, workSessionId);
+    expect(first.promptId).not.toBe(second.promptId);
+    const rows = await rowsOf(
+      `select p.id, c.tool, c.decision, c.event_id from app.work_prompts p
+      join app.agent_tool_calls c on c.id=p.operation_id and c.organization_id=p.organization_id
+      where p.organization_id=$1 and p.work_session_id=$2 and p.author_user_id=$3 and p.author_agent_id=$4`,
+      [orgId, workSessionId, victorId, atlasId],
+    );
+    expect(rows).toHaveLength(3);
+    expect(rows).toContainEqual(
+      expect.objectContaining({ tool: "ocw_work_session_start", decision: "allowed" }),
+    );
+    for (const id of [first.promptId, second.promptId])
+      expect(rows).toContainEqual({
+        id,
+        event_id: eventId,
+        tool: "ocw_work_session_prompt",
+        decision: "allowed",
+      });
+  });
+
   it("queues the prompt in the sponsor's name with Atlas as its agent author, and the device receives it", async () => {
     const { workSessionId, first } = await botSession();
     await finishTurn(workSessionId, first);

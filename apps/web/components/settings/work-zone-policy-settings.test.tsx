@@ -7,10 +7,13 @@ import {
   PERMISSION_MODE_LABELS,
   type WorkZonePolicyView,
 } from "@ocw/contracts";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MutationObserver, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
-import { ApiRequestError } from "@/lib/api";
+import { describe, expect, it, vi } from "vitest";
+import { ApiRequestError, api } from "@/lib/api";
+import { permissionKeys } from "@/lib/permissions";
+import { queryKeys } from "@/lib/queries";
+import { cloneHostsMutation, updatePolicyMutation, workZonePolicyKeys } from "@/lib/workzone-policy-queries";
 import {
   BOT_FILE_MAX_COPY,
   BOT_SESSIONS_COPY,
@@ -21,6 +24,9 @@ import {
   sortGovernedModes,
   toDraft,
   toPolicyBody,
+  validArtifactDays,
+  WorkZonePolicySettings,
+  withArchiveEdit,
 } from "./work-zone-policy-settings";
 
 /**
@@ -42,7 +48,14 @@ function policy(over: Partial<WorkZonePolicyView> = {}): WorkZonePolicyView {
 
 function render(
   view: WorkZonePolicyView,
-  initial?: { botSessions?: string; botFileMax?: string; botFileMaxError?: string; namingRule?: string },
+  initial?: {
+    archiveDays?: string;
+    artifactDays?: string;
+    botSessions?: string;
+    botFileMax?: string;
+    botFileMaxError?: string;
+    namingRule?: string;
+  },
 ): string {
   const qc = new QueryClient();
   return renderToStaticMarkup(
@@ -160,6 +173,7 @@ describe("Bot sessions at once (Task 3)", () => {
       // 07.13.1.1 D-08: and the naming rule (none); the draft carries the API's value through.
       sessionNamingRule: null,
       // 07.22-19 D-06: never the allowed Git sites; their card saves them on its own, so Save never sends a stale list.
+      scratchRetentionDays: 14,
       botSessionsMax: 0,
     });
     expect(body).not.toHaveProperty("allowedCloneHosts");
@@ -181,6 +195,9 @@ describe("Bot sessions at once (Task 3)", () => {
       "Maximum effort",
       "Fast mode",
       "Runtime updates",
+      "Completed sessions",
+      "Cloud Artifact Storage",
+      "Temporary folders",
       "Bots",
       // 07.13.1.1-07 (D-08): the naming rule last, so every earlier section keeps its place.
       "Session names",
@@ -243,6 +260,7 @@ describe("Largest file a bot moves (07.17.1.1-09 Task 1)", () => {
       runtimeUpdates: "automatic",
       allowBrowser: false,
       sessionNamingRule: null,
+      scratchRetentionDays: 14,
       botSessionsMax: 10,
       botFileMaxBytes: 41943040,
     });
@@ -443,5 +461,342 @@ describe("Session names (07.13.1.1-07 Task 3)", () => {
     const html = render(policy({ sessionNamingRule: "<img src=x onerror=alert(1)>" }));
     expect(html).not.toContain("<img");
     expect(html).toContain("&lt;img src=x");
+  });
+});
+
+it("sets a bounded period for future temporary folders", () => {
+  const html = render(policy({ scratchRetentionDays: 24 }));
+  const field = tagsOf(html, "policy-scratch-days")[0] ?? "";
+  expect(field).toContain('value="24"');
+  expect(field).toContain('min="1"');
+  expect(field).toContain('max="90"');
+  expect(html).toContain("Keep temporary folders for");
+});
+
+describe("Archive completed sessions", () => {
+  it("only offers archiving when the server supports it, and starts off", () => {
+    expect(render(policy({ completedArchiveDays: undefined }))).not.toContain("Archive completed sessions");
+    const off = render(policy());
+    expect(tagsOf(off, "archive-completed")[0]).toContain('aria-checked="false"');
+    expect(off).not.toContain("policy-archive-days");
+    expect(text(off)).toContain("Marking a session as settled does not start the clock.");
+    expect(text(off)).toContain("Files are kept.");
+    const on = render(policy({ completedArchiveDays: 7 }));
+    expect(tagsOf(on, "archive-completed")[0]).toContain('aria-checked="true"');
+    const field = tagsOf(on, "policy-archive-days")[0];
+    expect(field).toContain('value="7"');
+    expect(field).toContain('inputMode="numeric"');
+    expect(text(on)).toContain("Days after completion");
+  });
+
+  it("keeps another administrator's change when a refetch arrives during an unrelated edit", () => {
+    const saved = toDraft(policy({ completedArchiveDays: null }));
+    const draft = { ...saved, completedArchiveDays: 14, scratchRetentionDays: 5 };
+    const refreshed = withArchiveEdit(draft, saved, undefined);
+    expect(refreshed.completedArchiveDays).toBeNull();
+    const body = toPolicyBody(refreshed, RESTRICT_NONE, saved);
+    expect(body).not.toHaveProperty("completedArchiveDays");
+    expect(body.scratchRetentionDays).toBe(5);
+    const explicit = withArchiveEdit(draft, saved, "90");
+    expect(toPolicyBody(explicit, RESTRICT_NONE, saved).completedArchiveDays).toBe(90);
+    const older = { ...saved, completedArchiveDays: undefined };
+    expect(toPolicyBody(withArchiveEdit(explicit, older, "90"), RESTRICT_NONE, older)).not.toHaveProperty(
+      "completedArchiveDays",
+    );
+    expect(withArchiveEdit(saved, explicit, null).completedArchiveDays).toBeNull();
+  });
+
+  it("sends an explicit disable, but never an unchanged value with another edit", () => {
+    const saved = toDraft(policy({ completedArchiveDays: 7 }));
+    const off = { ...saved, completedArchiveDays: null };
+    expect(toPolicyBody(off, RESTRICT_NONE, saved).completedArchiveDays).toBeNull();
+    expect(toPolicyBody(saved, RESTRICT_NONE, off).completedArchiveDays).toBe(7);
+    expect(toPolicyBody({ ...saved, allowBrowser: true }, RESTRICT_NONE, saved)).not.toHaveProperty(
+      "completedArchiveDays",
+    );
+    expect(
+      toPolicyBody(toDraft(policy({ completedArchiveDays: undefined })), RESTRICT_NONE),
+    ).not.toHaveProperty("completedArchiveDays");
+  });
+
+  it.each(["", "0", "-1", "1e1", "2.7", "3651"])("keeps an invalid draft %j unsaved", (archiveDays) => {
+    const html = render(policy({ completedArchiveDays: 7 }), { archiveDays });
+    expect(text(html)).toContain("Enter a whole number from 1 to 3650.");
+    expect(tagsOf(html, "save-policy")[0]).toContain("disabled");
+  });
+});
+
+describe("Cloud Artifact Storage", () => {
+  it("offers protected publication and explicit retention choices in the existing form", () => {
+    const html = render(policy());
+    expect(text(html)).toContain("Cloud Artifact Storage");
+    for (const label of ["Enabled", "Encrypted only", "Disabled", "7 days", "30 days", "90 days", "Custom"]) {
+      expect(text(html)).toContain(label);
+    }
+    expect(tagsOf(html, "artifact-mode-disabled")[0]).toMatch(/\schecked=""/);
+    expect(tagsOf(html, "artifact-retention-30")[0]).toMatch(/\schecked=""/);
+    expect(tagsOf(html, "save-policy")[0]).toContain("disabled");
+  });
+});
+
+describe("Artifact policy edits", () => {
+  it("uses the read revision only for the changed fields, keeping independent file and scratch limits", () => {
+    const saved = toDraft(
+      policy({
+        artifactStorageMode: "encrypted_only",
+        artifactRetentionDays: 37,
+        artifactPolicyRevision: 14,
+        scratchRetentionDays: 8,
+        serverFileMaxBytes: 25 * 1024 * 1024,
+        botFileMaxBytes: 24.5 * 1024 * 1024,
+      }),
+    );
+    const current = saved.artifacts;
+    if (!current) throw new Error("Missing storage settings");
+    expect(toPolicyBody(saved, RESTRICT_NONE, saved)).toEqual({});
+    expect(toPolicyBody({ ...saved, scratchRetentionDays: 28 }, RESTRICT_NONE, saved)).toEqual({
+      scratchRetentionDays: 28,
+    });
+    expect(
+      toPolicyBody({ ...saved, artifacts: { ...current, mode: "disabled" } }, RESTRICT_NONE, saved),
+    ).toEqual({
+      artifactStorageMode: "disabled",
+      expectedArtifactPolicyRevision: 14,
+    });
+    expect(toPolicyBody({ ...saved, artifacts: { ...current, days: 3650 } }, RESTRICT_NONE, saved)).toEqual({
+      artifactRetentionDays: 3650,
+      expectedArtifactPolicyRevision: 14,
+    });
+    expect(
+      toPolicyBody({ ...saved, artifacts: { ...current, mode: "enabled", days: 1 } }, RESTRICT_NONE, saved),
+    ).toEqual({
+      artifactStorageMode: "enabled",
+      artifactRetentionDays: 1,
+      expectedArtifactPolicyRevision: 14,
+    });
+  });
+
+  it("recognizes a stored custom period and describes the consequences of switching storage", () => {
+    const html = render(policy({ artifactStorageMode: "encrypted_only", artifactRetentionDays: 37 }));
+    expect(tagsOf(html, "artifact-mode-encrypted_only")[0]).toContain('checked=""');
+    expect(tagsOf(html, "artifact-retention-custom")[0]).toContain('checked=""');
+    expect(tagsOf(html, "artifact-custom-days")[0]).toContain('value="37"');
+    expect(text(html)).toContain("A shorter period can expire existing copies immediately.");
+    expect(text(html)).toContain("Sensitive sessions always use live relay.");
+    expect(text(html)).toContain("files cannot be saved");
+    expect(text(render(policy()))).toContain("schedules them for deletion");
+  });
+
+  it("requires a complete server view before offering storage changes", () => {
+    for (const missing of ["artifactPolicyRevision", "artifactStorageMode", "artifactRetentionDays"]) {
+      const policyView = policy({ [missing]: undefined });
+      const saved = toDraft(policyView);
+      expect(render(policyView)).not.toContain("artifact-mode-enabled");
+      expect(toPolicyBody({ ...saved, allowBrowser: true }, RESTRICT_NONE, saved)).toEqual({
+        allowBrowser: true,
+      });
+    }
+  });
+
+  it.each(["", "-1", "0", "3.4", "3e1", " 10", "3651"])(
+    "blocks invalid custom retention %j locally",
+    (artifactDays) => {
+      const html = render(policy(), { artifactDays });
+      const input = tagsOf(html, "artifact-custom-days")[0] ?? "";
+      expect(input).toContain('aria-invalid="true"');
+      const id = input.match(/aria-describedby="([^"]+)"/)?.[1];
+      expect(html).toContain(`id="${id}" role="alert"`);
+      expect(text(html)).toContain("Enter a whole number from 1 to 3650.");
+      expect(text(html)).toContain("Unsaved changes");
+      expect(tagsOf(html, "save-policy")[0]).toContain("disabled");
+    },
+  );
+
+  it.each([1, 7, 30, 90, 3650])("accepts the server period %d", (days) => {
+    expect(validArtifactDays(String(days))).toBe(true);
+  });
+});
+
+function managerClient() {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  qc.setQueryData(queryKeys.me, {
+    sessionId: "session",
+    organization: { id: "team" },
+    user: { id: "manager" },
+  });
+  qc.setQueryData(permissionKeys.mine, { permissions: ["work_zone.manage"] });
+  qc.setQueryData(workZonePolicyKeys.policy, policy());
+  return qc;
+}
+
+describe("Policy management authority", () => {
+  const screen = (qc: QueryClient) =>
+    renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <WorkZonePolicySettings />
+      </QueryClientProvider>,
+    );
+
+  it.each([permissionKeys.mine, queryKeys.me].map((key) => ({ key })))(
+    "removes controls when the current access check fails ($key)",
+    async ({ key }) => {
+      const qc = managerClient();
+      try {
+        expect(screen(qc)).toContain("artifact-mode-disabled");
+        await expect(
+          qc.fetchQuery({
+            queryKey: key,
+            staleTime: 0,
+            queryFn: async () => {
+              throw new Error("Not allowed");
+            },
+          }),
+        ).rejects.toThrow("Not allowed");
+        expect(qc.getQueryData(key)).toBeDefined();
+        expect(screen(qc)).not.toContain("work-zone-policy-settings");
+      } finally {
+        qc.clear();
+      }
+    },
+  );
+});
+
+it.each(["revoked", "replaced", "signed out", "invalidated"])(
+  "aborts a pending save and discards delayed replies when access is %s",
+  async (change) => {
+    const qc = managerClient();
+    const deferred = Promise.withResolvers<WorkZonePolicyView>();
+    const put = vi.spyOn(api, "put").mockReturnValue(deferred.promise);
+    try {
+      const mutation = new MutationObserver(qc, updatePolicyMutation(qc));
+      const result = mutation.mutate({ artifactStorageMode: "enabled", expectedArtifactPolicyRevision: 1 });
+      await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+      const signal = put.mock.calls[0]?.[1]?.signal;
+      if (change === "revoked") qc.setQueryData(permissionKeys.mine, { permissions: [] });
+      if (change === "replaced")
+        qc.setQueryData(queryKeys.me, {
+          sessionId: "new",
+          organization: { id: "team" },
+          user: { id: "other" },
+        });
+      if (change === "signed out") qc.clear();
+      if (change === "invalidated")
+        await qc.invalidateQueries({ queryKey: permissionKeys.mine, refetchType: "none" });
+      expect(signal?.aborted).toBe(true);
+      qc.setQueryData(permissionKeys.mine, { permissions: ["work_zone.manage"] });
+      deferred.resolve(policy({ artifactStorageMode: "enabled", artifactPolicyRevision: 2 }));
+      await expect(result).rejects.toMatchObject({ name: "AbortError" });
+      expect(qc.getQueryData(workZonePolicyKeys.policy)).toBeUndefined();
+    } finally {
+      put.mockRestore();
+      qc.clear();
+    }
+  },
+);
+
+it("refuses a stale management action before issuing a request", async () => {
+  const qc = managerClient();
+  const put = vi.spyOn(api, "put").mockResolvedValue(policy());
+  try {
+    const mutation = new MutationObserver(qc, updatePolicyMutation(qc));
+    qc.setQueryData(permissionKeys.mine, { permissions: [] });
+    await expect(
+      mutation.mutate({ artifactRetentionDays: 7, expectedArtifactPolicyRevision: 1 }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(put).not.toHaveBeenCalled();
+  } finally {
+    put.mockRestore();
+    qc.clear();
+  }
+});
+
+it("shows the effective restriction after a conflicting save and never treats it as a success", async () => {
+  const qc = managerClient();
+  qc.setQueryData(
+    workZonePolicyKeys.policy,
+    policy({ artifactStorageMode: "enabled", artifactPolicyRevision: 2 }),
+  );
+  const conflict = new ApiRequestError(409, "artifact_policy_changed", "Changed");
+  const current = policy({
+    artifactStorageMode: "disabled",
+    artifactPolicyRevision: 3,
+    artifactRetentionDays: 7,
+  });
+  const put = vi.spyOn(api, "put").mockRejectedValue(conflict);
+  const get = vi.spyOn(api, "get").mockResolvedValue(current);
+  try {
+    const mutation = new MutationObserver(qc, updatePolicyMutation(qc));
+    await expect(
+      mutation.mutate({ artifactStorageMode: "encrypted_only", expectedArtifactPolicyRevision: 2 }),
+    ).rejects.toBe(conflict);
+    expect(put).toHaveBeenCalledOnce();
+    expect(get).toHaveBeenCalledOnce();
+    expect(qc.getQueryData(workZonePolicyKeys.policy)).toEqual(current);
+    expect(policyFieldError(conflict)).toEqual({
+      field: "artifacts",
+      message: "Another admin changed storage settings. Review the current settings before saving again.",
+    });
+    expect(policyFieldError(new ApiRequestError(409, "other", "Changed"))).toBeNull();
+  } finally {
+    put.mockRestore();
+    get.mockRestore();
+    qc.clear();
+  }
+});
+
+describe("The Git sites card shares the live policy", () => {
+  it.each(["success", "refusal"])("keeps a newer restriction after a delayed sites %s", async (outcome) => {
+    const qc = managerClient();
+    const deferred = Promise.withResolvers<WorkZonePolicyView>();
+    const put = vi.spyOn(api, "put").mockReturnValue(deferred.promise);
+    try {
+      const older = policy({
+        artifactStorageMode: "enabled",
+        artifactPolicyRevision: 2,
+        allowedCloneHosts: ["one.test"],
+      });
+      qc.setQueryData(workZonePolicyKeys.policy, older);
+      const result = new MutationObserver(qc, cloneHostsMutation(qc)).mutate(["two.test"]);
+      await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+      expect(qc.getQueryData<WorkZonePolicyView>(workZonePolicyKeys.policy)?.allowedCloneHosts).toEqual([
+        "two.test",
+      ]);
+      const restricted = policy({
+        artifactStorageMode: "disabled",
+        artifactPolicyRevision: 3,
+        allowedCloneHosts: ["three.test"],
+      });
+      qc.setQueryData(workZonePolicyKeys.policy, restricted);
+      if (outcome === "success") {
+        deferred.resolve({ ...older, allowedCloneHosts: ["two.test"] });
+        await result;
+      } else {
+        deferred.reject(new ApiRequestError(400, "invalid", "Refused"));
+        await expect(result).rejects.toThrow("Refused");
+      }
+      expect(qc.getQueryData(workZonePolicyKeys.policy)).toEqual(restricted);
+    } finally {
+      put.mockRestore();
+      qc.clear();
+    }
+  });
+
+  it("does not repopulate a dropped policy after a delayed sites answer", async () => {
+    const qc = managerClient();
+    const deferred = Promise.withResolvers<WorkZonePolicyView>();
+    const put = vi.spyOn(api, "put").mockReturnValue(deferred.promise);
+    try {
+      const result = new MutationObserver(qc, cloneHostsMutation(qc)).mutate(["two.test"]);
+      await vi.waitFor(() => expect(put).toHaveBeenCalledOnce());
+      qc.setQueryData(permissionKeys.mine, { permissions: [] });
+      qc.removeQueries({ queryKey: workZonePolicyKeys.policy });
+      deferred.resolve(policy({ allowedCloneHosts: ["two.test"] }));
+      await expect(result).rejects.toMatchObject({ name: "AbortError" });
+      expect(put.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+      expect(qc.getQueryData(workZonePolicyKeys.policy)).toBeUndefined();
+    } finally {
+      put.mockRestore();
+      qc.clear();
+    }
   });
 });

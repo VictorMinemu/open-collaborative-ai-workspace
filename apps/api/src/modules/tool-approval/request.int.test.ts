@@ -40,6 +40,21 @@ beforeEach(async () => {
   await clearRequests(f);
 });
 
+it("an unused accountless grant from before the migration applies once and only to the current default", async () => {
+  await setRule(f, { mode: "always", approverKind: "requester" });
+  const args = { text: "old request" };
+  const id = requiredId(await callFor(f, await seedTurn(f), args));
+  await expectOk(decideAs(f, f.sam, id, "approved"));
+  const extra = await callFor(f, await seedTurn(f), args, {
+    connectionId: randomUUID(),
+    defaultAccount: false,
+  });
+  expect(extra.kind).toBe("required");
+  const key = { connectionId: randomUUID(), defaultAccount: true };
+  expect(await callFor(f, await seedTurn(f), args, key)).toEqual({ kind: "grant", approvalId: id });
+  expect((await callFor(f, await seedTurn(f), args, key)).kind).not.toBe("grant");
+});
+
 describe("tracer: a call that needs approval becomes one request with its card, and its grant is used once (Task 1)", () => {
   it("required → one stored action and card → Sam approves → the same call in a new turn consumes the grant once", async () => {
     await setRule(f, { mode: "always", approverKind: "requester" });

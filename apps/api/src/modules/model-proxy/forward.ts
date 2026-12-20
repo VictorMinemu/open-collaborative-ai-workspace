@@ -118,6 +118,8 @@ export interface ForwardInput {
  */
 export interface ForwardUsage {
   sessionId: string;
+  begin?(accountId: string): Promise<boolean>;
+  refused?(status: number | null): Promise<void>;
   record(usage: ProxyUsage | null, accountId: string): Promise<unknown>;
 }
 
@@ -194,7 +196,12 @@ function usageObserver(
       },
     };
   }
-  return null;
+  // Even a successful nonstandard response has a receipt with unavailable counts.
+  return {
+    onEnd() {
+      finish(() => null);
+    },
+  };
 }
 
 /** Both hooks, the route's first; each method runs only when one of them has it. */
@@ -348,6 +355,13 @@ export async function forwardUpstream(input: ForwardInput): Promise<FastifyReply
   let upstream: Response;
   let peeked: PeekedBody | null = null;
   for (let switches = 0; ; ) {
+    if (input.usage?.begin && !(await input.usage.begin(caller.account.id).catch(() => false))) {
+      reply.raw.off("close", onClose);
+      return sendRefusal(
+        reply,
+        proxyRefusal(provider, 401, "authentication_error", "This execution is no longer available."),
+      );
+    }
     try {
       upstream = await input.egress.fetch(
         input.url,
@@ -360,6 +374,7 @@ export async function forwardUpstream(input: ForwardInput): Promise<FastifyReply
         MODEL_PROXY_STREAM_POLICY,
       );
     } catch (err) {
+      await input.usage?.refused?.(null).catch(() => undefined);
       reply.raw.off("close", onClose);
       const code =
         err instanceof EgressRefusedError ? err.code : abort.signal.aborted ? "client_closed" : "error";
@@ -374,6 +389,7 @@ export async function forwardUpstream(input: ForwardInput): Promise<FastifyReply
     }
     peeked = null;
     if (upstream.status >= 200 && upstream.status < 300) break;
+    await input.usage?.refused?.(upstream.status).catch(() => undefined);
     peeked = await peekBody(upstream.body, MAX_ERROR_BODY_BYTES);
     const verdict = classifyUpstream(provider, upstream.status, upstream.headers, peeked.json);
     // Pitfall 7: a transient answer (a throttle, an overload, a bad request) passes through and cools nothing.

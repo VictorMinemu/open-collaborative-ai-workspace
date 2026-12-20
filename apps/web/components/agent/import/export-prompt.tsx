@@ -94,9 +94,17 @@ export function ExportPrompt() {
           {IMPORT_SENTENCES.promptTitle}
         </span>
         <Tabs value={language} onValueChange={(v) => setPromptLanguage(v === "es" ? "es" : "en")}>
-          <TabsList aria-label={IMPORT_SENTENCES.promptLanguage} data-testid="export-prompt-language">
-            <TabsTrigger value="en">English</TabsTrigger>
-            <TabsTrigger value="es">Español</TabsTrigger>
+          <TabsList
+            className="max-lg:h-auto"
+            aria-label={IMPORT_SENTENCES.promptLanguage}
+            data-testid="export-prompt-language"
+          >
+            <TabsTrigger className="max-lg:min-h-11" value="en">
+              English
+            </TabsTrigger>
+            <TabsTrigger className="max-lg:min-h-11" value="es">
+              Español
+            </TabsTrigger>
           </TabsList>
         </Tabs>
         <Button

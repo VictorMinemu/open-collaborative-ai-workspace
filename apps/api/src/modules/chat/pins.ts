@@ -101,6 +101,8 @@ export function registerPinRoutes(app: App, ctx: ChatRouteCtx): void {
           tx,
           rows.map((r) => toMessage(r.m, dir, r.m.threadId ? undefined : (participants.get(r.m.id) ?? []))),
           authOf(req).userId,
+          dir,
+          perms,
         );
         return {
           pins: rows.map((r, i) => ({

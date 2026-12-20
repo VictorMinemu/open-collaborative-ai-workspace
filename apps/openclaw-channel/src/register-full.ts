@@ -4,6 +4,7 @@ import { registerAskTool } from "./ask-tool.js";
 import { registerAttachmentTools } from "./attachment-tool.js";
 import { registerAutomationTool } from "./automation-tool.js";
 import { type AutostartGuardDeps, registerAutostartGuard } from "./autostart-guard.js";
+import { registerBackgroundTools } from "./background-tools.js";
 import { registerBoardTool } from "./board-tool.js";
 import { registerBrowserTools } from "./browser-tools.js";
 import { registerCardTool } from "./card-tool.js";
@@ -11,20 +12,28 @@ import { registerChatOpenTool } from "./chat-open-tool.js";
 import { registerConnectorFindTool } from "./connector-find-tool.js";
 import { registerConnectorTools } from "./connector-tools.js";
 import { registerConsultTool } from "./consult-tool.js";
+import { registerContextReadTool } from "./context-read-tool.js";
 import { registerConversationOpenTool } from "./conversation-open-tool.js";
+import { registerDelegationTool } from "./delegation-tool.js";
 import { registerFileSendTool } from "./file-send-tool.js";
 import { registerHrTools } from "./hr-tools.js";
+import { registerLocalFolderTool } from "./local-folder-tool.js";
 import { registerMemoryFileTools } from "./memory-files-tool.js";
 import { registerMemoryTool } from "./memory-tool.js";
+import { registerMiniAppTools } from "./mini-app-tools.js";
 import { registerNoticeTool } from "./notice-tool.js";
 import { registerProfileTool } from "./profile-tool.js";
+import { registerReactTool } from "./react-tool.js";
 import { registerRecordTool } from "./record-tool.js";
 import { registerReminderTools } from "./reminder-tools.js";
+import { registerResearchTools } from "./research-tools.js";
 import { registerSandboxTools } from "./sandbox-tools.js";
+import { registerSearchTools } from "./search-tools.js";
 import { registerSkillDraftTool } from "./skill-draft-tool.js";
 import { registerSkillTool } from "./skill-tool.js";
 import { registerTaskTools } from "./task-tools.js";
 import { sharedToolGuardClient, type ToolGuard, toolGuard } from "./tool-guard.js";
+import { registerWebTools } from "./web-tools.js";
 import { registerWorkSessionTools } from "./work-session-tools.js";
 import { registerWorkZoneTools } from "./work-zone-tools.js";
 
@@ -66,6 +75,10 @@ export function registerFull(
   registerSandboxTools(api, { guard, client });
   registerBrowserTools(api, { guard, client });
   registerAttachmentTools(api, { guard, client });
+  registerWebTools(api, { guard, client });
+  registerLocalFolderTool(api, { guard, client });
+  registerSearchTools(api, { guard, client });
+  registerResearchTools(api, { guard, client });
   registerAutomationTool(api, { guard, client });
   registerRecordTool(api, { guard, client });
   registerConsultTool(api, { guard, client });
@@ -74,6 +87,7 @@ export function registerFull(
   registerChatOpenTool(api, { guard, client });
   // 07.24 (D-10, D-05, D-31): any bot asks the turn's human with buttons; personal bots notify their owner. The API decides.
   registerAskTool(api, { guard, client });
+  registerReactTool(api, { guard, client });
   registerNoticeTool(api, { guard, client });
   // 07.25 (D-06, D-46): any bot attaches a text file it wrote to its reply. The API decides.
   registerFileSendTool(api, { guard, client });
@@ -81,12 +95,16 @@ export function registerFull(
   // and searches for a connector the person names. Thin callers: the API decides each call.
   registerProfileTool(api, { guard, client });
   registerSkillTool(api, { guard, client });
+  registerContextReadTool(api, { guard, client });
   registerConnectorFindTool(api, { guard, client });
   // 07.27 (D-11): any bot drafts a skill for the turn's asker as a card they save. Thin caller: the API decides.
   registerSkillDraftTool(api, { guard, client });
+  registerDelegationTool(api, { guard, client });
+  registerMiniAppTools(api, { guard, client });
   // 07.24 (D-19): personal bots set, list and cancel their owner's reminders and scheduled tasks. The API decides.
   registerReminderTools(api, { guard, client });
   registerTaskTools(api, { guard, client });
+  registerBackgroundTools(api, { guard, client });
   registerHrTools(api, { guard, client });
   registerAutostartGuard(api, autostart);
 }

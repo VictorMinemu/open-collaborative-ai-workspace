@@ -16,6 +16,7 @@ import { applyMessage } from "./chat-queries";
 import type { AskTarget, FileItem } from "./file-actions";
 import type { FileSource } from "./file-source";
 import { memoryKeys } from "./memory-queries";
+import { requireSafeChatIntent } from "./secret-preflight";
 
 /**
  * Ask about this file (07.25 D-19, D-20, D-30, D-41; UI-SPEC § 9, R16). The question goes to the chat the file was
@@ -112,6 +113,7 @@ export async function sendQuestion(
   deps: AskDeps,
   input: { target: AskDestination; fileRef: FileRef; body: string },
 ): Promise<AskSent> {
+  requireSafeChatIntent(input.body);
   const zone = (deps.timeZone ?? browserTimeZone)();
   const body: AskBody = {
     body: input.body,

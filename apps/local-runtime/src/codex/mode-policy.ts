@@ -45,7 +45,9 @@ function workspaceWrite(cwd: string): SandboxPolicy {
   };
 }
 
-export function codexModePolicy(mode: CodexPolicyMode, cwd: string): CodexModePolicy {
+export function codexModePolicy(mode: CodexPolicyMode, cwd: string, folder = false): CodexModePolicy {
+  if (folder && (mode === "auto" || mode === "fullAccess"))
+    throw new Error("Mode unavailable for a private folder");
   switch (mode) {
     case "plan":
       return {
@@ -64,7 +66,13 @@ export function codexModePolicy(mode: CodexPolicyMode, cwd: string): CodexModePo
     case "acceptEdits":
       return {
         sandbox: "workspace-write",
-        sandboxPolicy: workspaceWrite(cwd),
+        sandboxPolicy: folder
+          ? {
+              ...(workspaceWrite(cwd) as Extract<SandboxPolicy, { type: "workspaceWrite" }>),
+              excludeTmpdirEnvVar: true,
+              excludeSlashTmp: true,
+            }
+          : workspaceWrite(cwd),
         approvalPolicy: "on-request",
         approvalsReviewer: "user",
       };
@@ -121,4 +129,45 @@ export function codexModeFromSettings(
       return mode;
   }
   return null;
+}
+
+/**
+ * Validate a native policy separately from the conservative display mapping. A single unrestricted
+ * field warrants a full-access warning but never authorizes the combination. The sandbox may narrow
+ * the writable set to the workspace itself, never expand it to another root or enable the network.
+ */
+export function matchesCodexPolicy(
+  actual: {
+    approvalPolicy: AskForApproval | null;
+    approvalsReviewer: ApprovalsReviewer | null;
+    sandboxPolicy: SandboxPolicy | null;
+  },
+  mode: CodexPolicyMode,
+  cwd: string,
+  folder = false,
+): boolean {
+  const expected = codexModePolicy(mode, cwd, folder);
+  const sandbox = actual.sandboxPolicy;
+  if (
+    !sandbox ||
+    sandbox.type !== expected.sandboxPolicy.type ||
+    actual.approvalPolicy !== expected.approvalPolicy ||
+    actual.approvalsReviewer !== expected.approvalsReviewer
+  )
+    return false;
+  switch (sandbox.type) {
+    case "dangerFullAccess":
+      return mode === "fullAccess";
+    case "readOnly":
+      return sandbox.networkAccess === false;
+    case "workspaceWrite":
+      return (
+        sandbox.networkAccess === false &&
+        Array.isArray(sandbox.writableRoots) &&
+        sandbox.writableRoots.every((root) => root === cwd) &&
+        (!folder || (sandbox.excludeSlashTmp === true && sandbox.excludeTmpdirEnvVar === true))
+      );
+    default:
+      return false;
+  }
 }

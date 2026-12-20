@@ -1,4 +1,5 @@
 import type { BoardCard, BoardColumnCategory, WaitingOn } from "@ocw/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -17,8 +18,14 @@ import { WaitingOnBadge } from "./waiting-on-badge";
 const NOW = Date.parse("2026-10-08T11:00:00.000Z");
 const AUTHOR = { kind: "user" as const, name: "Víctor Ruiz", avatarUrl: null };
 
-function tile(over: Partial<BoardCard> = {}, props: Partial<Parameters<typeof CardTile>[0]> = {}): string {
+function renderCard(content: ReactNode) {
   return renderToStaticMarkup(
+    <QueryClientProvider client={new QueryClient()}>{content}</QueryClientProvider>,
+  );
+}
+
+function tile(over: Partial<BoardCard> = {}, props: Partial<Parameters<typeof CardTile>[0]> = {}): string {
+  return renderCard(
     <ol>
       <CardTile
         card={card(7, { title: "EXP-0007 · Acme · Broken pump", ...over })}
@@ -251,7 +258,7 @@ describe("cardMenuModel (UI-SPEC Interaction Contract › Move to…)", () => {
   });
 
   it("the trigger: Card actions, 28 px on desktop, a 44 × 44 hit area below 768 px", () => {
-    const html = renderToStaticMarkup(
+    const html = renderCard(
       <CardMenu
         card={P2}
         columns={columns}

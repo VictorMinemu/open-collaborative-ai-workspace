@@ -13,8 +13,6 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import {
   Check,
-  CheckCircle2,
-  Copy,
   FolderPlus,
   Laptop,
   Lock,
@@ -27,10 +25,12 @@ import {
   Trash2,
   Users,
 } from "lucide-react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ServerUnreachable } from "@/components/common/server-unreachable";
+import { LocalFoldersPanel } from "@/components/local-folders/local-folders-panel";
 import { useGrain } from "@/components/shell/module-gate";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -45,23 +45,27 @@ import {
 } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
-import { OnlineDot, RUNTIMES, RuntimeLogo } from "@/components/work-zone/meta";
-import { useCopy } from "@/hooks/use-copy";
+import { Switch } from "@/components/ui/switch";
+import { OnlineDot, RUNTIMES, RuntimeLogo, STATUS } from "@/components/work-zone/meta";
 import { errorMessage } from "@/lib/api";
 import { useRuntimeConfig } from "@/lib/config";
 import { useDesktop } from "@/lib/desktop";
 import { useCan } from "@/lib/permissions";
-import { useMe } from "@/lib/queries";
+import { signedInMe, useMe } from "@/lib/queries";
 import { cn, relativeTime } from "@/lib/utils";
+import { sessionHref } from "@/lib/work-zone-routes";
+import { useWorkZonePolicy } from "@/lib/workzone-policy-queries";
 import {
-  useCreateEnrollment,
+  prepareDeviceSession,
   useDevices,
   useRevokeDevice,
+  useUpdateDevice,
   useWorkZoneOrgSync,
   wzKeys,
 } from "@/lib/workzone-queries";
 import { CopyLine } from "./copy-line";
 import { DeviceBotConsents, showsBotConsents } from "./device-bot-consents";
+import { DeviceHostConsent } from "./device-host-consent";
 import { DeviceProjectsFact } from "./device-projects-fact";
 import { DeviceSharing } from "./device-sharing";
 import { PairApproveDialog, PairCodeField, PLATFORM_LABEL } from "./pair-approve-dialog";
@@ -78,51 +82,97 @@ export function DevicesSubtitle() {
 
 export function DevicesSettings() {
   const devices = useDevices();
-  const me = useMe({ enabled: false });
+  const me = signedInMe(useMe({ enabled: false }));
+  const revoke = useRevokeDevice();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const [review, setReview] = useState<{ id: string; session: string } | null>(null);
+  const [result, setResult] = useState("");
   const params = useSearchParams();
   const router = useRouter();
   const [adding, setAdding] = useState(false);
   const [addTab, setAddTab] = useState<AddTab>("desktop");
-  // 07.12 (D-03): the code a server printed (`?pair=`) or typed in the Server tab, shown in the approve dialog.
-  const [pairCode, setPairCode] = useState<string | null>(null);
+  const opening = useRef(0);
+  const [pairing, setPairing] = useState<{ id: number; code: string | null; viewer: string } | null>(null);
+  const viewer = me ? JSON.stringify([me.organization.id, me.user.id, me.sessionId]) : null;
   const desktop = useDesktop();
   const qc = useQueryClient();
-  // Pairing belongs to the Work Zone module (07.3, D-01): it leaves once `device.pair` is decided off, never while
-  // loading or after a failed fetch (P-08). The device list, rename, sharing and revoke stay for device hygiene.
-  const canPair = useGrain("device.pair") !== "off";
+  const grain = useGrain("device.pair");
+  const canPair = useCan("device.pair") && grain === "on";
   useWorkZoneOrgSync();
 
+  // Consume the link once. An authorization URL never takes a decision or follows an account switch.
+  const consumed = useRef(false);
   useEffect(() => {
+    if (!viewer) return;
     const add = params.get("add");
+    const pair = params.get("pair");
+    if (pair !== null) {
+      if (!consumed.current) {
+        consumed.current = true;
+        setAdding(false);
+        setPairing({ code: pair.length <= 16 ? pair : "", viewer, id: ++opening.current });
+        router.replace("/settings/devices", { scroll: false });
+      }
+      return;
+    }
+    consumed.current = false;
     if (add === "1" || add === "server") {
-      // `?add=server` is the link a server prints next to its code (07.12, D-01).
       setAddTab(add === "server" ? "server" : "desktop");
       setAdding(true);
     }
-    const pair = params.get("pair");
-    if (pair) setPairCode(pair);
-  }, [params]);
+  }, [params, router, viewer]);
 
+  useEffect(() => {
+    setPairing((previous) => (previous?.viewer === viewer ? previous : null));
+  }, [viewer]);
+  const startReview = (code: string) => {
+    if (!viewer || !canPair) return;
+    setAdding(false);
+    setPairing({ code, viewer, id: ++opening.current });
+  };
   const openAdd = () => {
     setAddTab("desktop");
     setAdding(true);
   };
-
-  const closePairing = () => {
-    setPairCode(null);
-    // A reload must not reopen it: the link's code leaves the address bar once the dialog closes (T-07.12-07-03).
-    if (params.get("pair")) router.replace("/settings/devices");
+  const visible = me && !devices.isError ? (devices.data?.filter((d) => !d.revokedAt) ?? []) : [];
+  const mine = visible.filter((d) => d.ownerUserId === me?.user.id);
+  const others = visible.filter((d) => d.ownerUserId !== me?.user.id);
+  const target =
+    review && review.session === me?.sessionId
+      ? visible.find((d) => d.id === review.id && d.viewerCan?.includes("device.revoke"))
+      : undefined;
+  const requestRevoke = (id: string, opener: HTMLButtonElement) => {
+    if (!me || revoke.isPending) return;
+    trigger.current = opener;
+    revoke.reset();
+    setResult("");
+    setReview({ id, session: me.sessionId });
   };
-
-  const mine = (devices.data ?? []).filter((d) => d.ownerUserId === me.data?.user.id);
-  const others = (devices.data ?? []).filter((d) => d.ownerUserId !== me.data?.user.id);
+  useEffect(() => {
+    if (review && !target) {
+      setReview(null);
+      if (!revoke.isPending && !revoke.isSuccess) setResult("This device is no longer available.");
+    }
+  }, [review, target, revoke.isPending, revoke.isSuccess]);
 
   return (
     <div className="mx-auto grid w-full max-w-3xl gap-8 px-4 py-6 sm:px-6 sm:py-8">
       <section className="grid gap-3">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <h2 className="font-semibold text-[15px] tracking-tight">Your devices</h2>
+            <h2
+              ref={heading}
+              tabIndex={-1}
+              className="rounded-sm font-semibold text-[15px] tracking-tight focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              Your devices
+            </h2>
+            {result ? (
+              <p role="status" className="mt-1 text-sm">
+                {result}
+              </p>
+            ) : null}
             <p className="mt-0.5 text-muted-foreground text-sm">
               Computers that run Claude Code or Codex for the Work Zone, on your own subscription.
             </p>
@@ -184,7 +234,7 @@ export function DevicesSettings() {
         ) : (
           <ul className="grid gap-2" data-testid="device-list">
             {mine.map((d) => (
-              <DeviceCard key={d.id} device={d} owned />
+              <DeviceCard key={d.id} device={d} owned requestRevoke={requestRevoke} />
             ))}
           </ul>
         )}
@@ -200,40 +250,165 @@ export function DevicesSettings() {
           </div>
           <ul className="grid gap-2">
             {others.map((d) => (
-              <DeviceCard key={d.id} device={d} owned={false} />
+              <DeviceCard key={d.id} device={d} owned={false} requestRevoke={requestRevoke} />
             ))}
           </ul>
         </section>
       ) : null}
 
-      <PairApproveDialog
-        code={pairCode}
-        open={pairCode !== null}
-        allowed={canPair}
-        onOpenChange={(o) => {
-          if (!o) closePairing();
+      <Dialog
+        open={!!target}
+        onOpenChange={(open) => {
+          if (!open && !revoke.isPending) setReview(null);
         }}
-      />
+      >
+        <DialogContent
+          showClose={!revoke.isPending}
+          finalFocus={() => (trigger.current?.isConnected ? trigger.current : heading.current)}
+        >
+          <DialogHeader>
+            <DialogTitle className="wrap-anywhere">Revoke {target?.name}?</DialogTitle>
+            <DialogDescription>
+              It disconnects immediately and its running sessions stop. Pair it again with a new code to reuse
+              it.
+            </DialogDescription>
+          </DialogHeader>
+          {revoke.isError && target ? (
+            <p role="alert" className="text-destructive text-sm">
+              Couldn’t revoke this device. Check your connection and try again.
+            </p>
+          ) : null}
+          <DialogFooter>
+            <Button
+              variant="outline"
+              disabled={revoke.isPending}
+              className="max-lg:min-h-11"
+              onClick={() => setReview(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              className="max-lg:min-h-11"
+              disabled={!target || revoke.isPending}
+              data-testid="confirm-revoke"
+              onClick={() => {
+                if (!target || revoke.isPending) return;
+                revoke.mutate(target.id, {
+                  onSuccess: () => {
+                    trigger.current = null;
+                    setReview(null);
+                    setResult("Device revoked.");
+                  },
+                });
+              }}
+            >
+              {revoke.isPending ? (
+                <>
+                  <Spinner />
+                  Revoking…
+                </>
+              ) : (
+                <>
+                  <Trash2 />
+                  Revoke
+                </>
+              )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
-      <AddDeviceDialog
-        open={adding && canPair}
-        onOpenChange={setAdding}
-        initialTab={addTab}
-        onPairCode={(code) => {
-          setAdding(false);
-          setPairCode(code);
-        }}
-      />
+      {pairing && viewer === pairing.viewer && grain !== "loading" ? (
+        <PairApproveDialog
+          key={pairing.id}
+          code={pairing.code}
+          open
+          organization={me?.organization.name ?? ""}
+          allowed={canPair}
+          onOpenChange={(open) => {
+            if (!open) setPairing(null);
+          }}
+          onRetry={startReview}
+          onConsumed={() =>
+            setPairing((current) => (current?.id === pairing.id ? { ...current, code: null } : current))
+          }
+        />
+      ) : null}
+      {adding && canPair && viewer ? (
+        <AddDeviceDialog
+          key={viewer}
+          open
+          onOpenChange={setAdding}
+          initialTab={addTab}
+          onPairCode={startReview}
+        />
+      ) : null}
     </div>
   );
 }
 
-function DeviceCard({ device: d, owned }: { device: Device; owned: boolean }) {
-  const revoke = useRevokeDevice();
-  const [confirm, setConfirm] = useState(false);
+export function DeviceSessions({ device: d, owned }: { device: Device; owned: boolean }) {
+  const qc = useQueryClient();
+  const sessions = d.activeSessions;
+  const known = !d.revokedAt && sessions && sessions.length === d.activeSessionCount;
+  return (
+    <div className="grid min-w-0 gap-2 border-t px-4 py-3 text-sm" data-testid="device-sessions">
+      <div className="flex flex-wrap gap-x-3 gap-y-1 text-muted-foreground text-xs">
+        <span className="wrap-anywhere">
+          {d.daemonVersion ? `Daemon ${d.daemonVersion}` : "Daemon version unknown"}
+        </span>
+        {d.lastSeenAt ? (
+          <span>
+            Last seen <time dateTime={d.lastSeenAt}>{relativeTime(d.lastSeenAt)}</time>
+          </span>
+        ) : (
+          <span>Never connected</span>
+        )}
+        {!owned && d.viewerCan?.includes("device.revoke") ? <span>Administrator access</span> : null}
+      </div>
+      <p className="font-medium">
+        {!known
+          ? "Active sessions unavailable"
+          : sessions.length === 0
+            ? "No active sessions visible to you"
+            : `${sessions.length} active ${sessions.length === 1 ? "session" : "sessions"} visible to you`}
+      </p>
+      {known && sessions.length ? (
+        <ul aria-label={`Active sessions on ${d.name}`} className="grid gap-1">
+          {sessions.map(({ id, status }, i) => (
+            <li key={id} className="min-w-0">
+              <Link
+                href={sessionHref(id)}
+                prefetch={false}
+                onClick={() => prepareDeviceSession(qc, id)}
+                className="flex min-h-11 flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-md border px-3 py-2 hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                <span className="font-medium">Session {i + 1}</span>
+                <span className="text-muted-foreground text-xs">
+                  {d.status === "offline" || status === "host_offline" ? "Parked" : STATUS[status].label}
+                </span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
+function DeviceCard({
+  device: d,
+  owned,
+  requestRevoke,
+}: {
+  device: Device;
+  owned: boolean;
+  requestRevoke: (id: string, opener: HTMLButtonElement) => void;
+}) {
   // Decided by the API resolver: revoke = owner or admin; update (rename, share) = owner only.
   const canRevoke = d.viewerCan?.includes("device.revoke") ?? false;
-  const canUpdate = d.viewerCan?.includes("device.update") ?? false;
+  const canUpdate = owned && d.viewerCan?.includes("device.update");
   // 07.16 (D-22): an admin also decides which bots run on a headless server; the API decides again (`viewerCan.grant`).
   const canManageWorkZone = useCan("work_zone.manage");
   const online = d.status === "online";
@@ -259,12 +434,6 @@ function DeviceCard({ device: d, owned }: { device: Device; owned: boolean }) {
             {PLATFORM[d.platform] ?? d.platform}
             {owned ? "" : ` · ${d.ownerName ?? "teammate"}`} · {d.projectCount} project
             {d.projectCount === 1 ? "" : "s"}
-            {" · "}
-            {online
-              ? "connected"
-              : d.lastSeenAt
-                ? `last seen ${relativeTime(d.lastSeenAt)}`
-                : "never connected"}
           </p>
           <div className="mt-2.5 flex flex-wrap gap-1.5">
             {d.runtimes.length === 0 ? (
@@ -281,49 +450,20 @@ function DeviceCard({ device: d, owned }: { device: Device; owned: boolean }) {
             size="icon-sm"
             variant="ghost"
             aria-label={`Revoke ${d.name}`}
-            className="text-muted-foreground hover:text-destructive max-md:size-11"
-            onClick={() => setConfirm(true)}
+            className="text-muted-foreground hover:text-destructive max-lg:size-11"
+            onClick={(event) => requestRevoke(d.id, event.currentTarget)}
             data-testid="revoke-device"
           >
             <Trash2 />
           </Button>
         ) : null}
       </div>
+      <DeviceSessions device={d} owned={owned} />
       <DeviceFacts device={d} owned={owned} />
+      {owned && d.hostKind === "desktop" ? <LocalFoldersPanel device={d} /> : null}
+      {owned && d.viewerCan?.includes("device.use") ? <DeviceHostConsent device={d} /> : null}
       {canUpdate ? <DeviceSharing device={d} /> : null}
       {showsBotConsents(d, owned, canManageWorkZone) ? <DeviceBotConsents device={d} /> : null}
-      <Dialog open={confirm} onOpenChange={setConfirm}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Revoke {d.name}?</DialogTitle>
-            <DialogDescription>
-              It disconnects immediately and its running sessions stop. Pair it again with a new code to reuse
-              it.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setConfirm(false)}>
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              disabled={revoke.isPending}
-              data-testid="confirm-revoke"
-              onClick={() =>
-                revoke.mutate(d.id, {
-                  onSuccess: () => {
-                    setConfirm(false);
-                    toast.success(`${d.name} revoked`);
-                  },
-                  onError: (err) => toast.error(errorMessage(err)),
-                })
-              }
-            >
-              {revoke.isPending ? <Spinner /> : <Trash2 />} Revoke
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </li>
   );
 }
@@ -451,6 +591,9 @@ export function DeviceFacts({ device: d, owned }: { device: Device; owned: boole
         </div>
       </div>
       <DeviceProjectsFact device={d} canChange={canChangeProjects} />
+      {canManageWorkZone && d.hostKind === "service" && d.scratchEnabled !== undefined ? (
+        <ScratchDeviceSwitch device={d} />
+      ) : null}
       {d.hostKind === "service" ? <IsolatedServerFact on={d.isolatedServer === true} /> : null}
       {d.runtimeMaintenance ? <DeviceRuntimeUpdates device={d} /> : null}
     </div>
@@ -523,51 +666,8 @@ function AddDeviceDialog({
   /** The Server tab's Continue: the code the server shows, opened in the approve dialog. */
   onPairCode: (code: string) => void;
 }) {
-  const create = useCreateEnrollment();
-  const devices = useDevices();
   const { apiUrl } = useRuntimeConfig();
-  const { copy, copied } = useCopy();
-  // The tab the person picked in this opening; until then the one the page asked for (`?add=server`). Reset while
-  // rendering the opening (not in an effect), so its first render already knows it is on the Server tab and no
-  // one-time code is created for it; a closing dialog keeps its tab during the fade.
-  const [picked, setPicked] = useState<AddTab | null>(null);
-  const [wasOpen, setWasOpen] = useState(open);
-  // The devices that existed when this opening began; a device outside it is the one just paired. Taken from the
-  // loaded list only: a page opened at `?add=server` renders before the list arrives, and an empty baseline would
-  // call every existing device "connected".
-  const [baseline, setBaseline] = useState<ReadonlySet<string> | null>(null);
-  if (open !== wasOpen) {
-    setWasOpen(open);
-    setBaseline(null);
-    if (open) setPicked(null);
-  } else if (open && baseline === null && devices.data) {
-    setBaseline(new Set(devices.data.map((d) => d.id)));
-  }
-  const tab = picked ?? initialTab;
-  const [now, setNow] = useState(Date.now());
-  // One one-time code per opening, created only once the Desktop app or Command line tab is shown (07.12, D-01): the
-  // Server tab pairs by the code the server prints instead.
-  const coded = useRef(false);
-
-  // A fresh one-time code each time the dialog opens.
-  useEffect(() => {
-    if (!open) return;
-    coded.current = false;
-  }, [open]);
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new code the first time a code tab is shown
-  useEffect(() => {
-    if (!open || tab === "server" || coded.current) return;
-    coded.current = true;
-    create.mutate();
-  }, [open, tab]);
-
-  useEffect(() => {
-    if (!open) return;
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, [open]);
-
+  const [tab, setPicked] = useState<AddTab>(initialTab);
   const tabRefs = useRef<Partial<Record<AddTab, HTMLButtonElement | null>>>({});
   const onTabKey = (e: KeyboardEvent<HTMLDivElement>) => {
     const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
@@ -579,163 +679,100 @@ function AddDeviceDialog({
     tabRefs.current[next]?.focus();
   };
 
-  const server = tab === "server";
-  const code = create.data?.code;
-  const remaining = create.data ? Math.max(0, new Date(create.data.expiresAt).getTime() - now) : 0;
-  const expired = !!create.data && remaining === 0;
-  const paired = open && baseline ? (devices.data ?? []).find((d) => !baseline.has(d.id)) : undefined;
-  const cli = `ocw-runtime enroll --server ${apiUrl} --code ${code ?? "XXXX-XXXX"}`;
-
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-lg" data-testid="add-device-dialog" data-tab={tab}>
         <DialogHeader>
-          <DialogTitle>{paired ? "Device connected" : "Add a device"}</DialogTitle>
+          <DialogTitle>Add a device</DialogTitle>
           <DialogDescription>
-            {paired
-              ? "It is ready for Work Zone sessions."
-              : server
-                ? "Pair a server, or any computer without a screen, from its terminal. You approve it here."
-                : "Pair a computer with this one-time code. It expires in 10 minutes."}
+            Start pairing on the computer you control, then review its request here.
           </DialogDescription>
         </DialogHeader>
-        <DialogBody className="grid gap-5">
-          {paired ? (
-            <div className="flex flex-col items-center gap-3 py-6 text-center" data-testid="device-paired">
-              <CheckCircle2 className="size-10 text-success" />
-              <p className="font-medium">{paired.name}</p>
-              <p className="max-w-sm text-muted-foreground text-sm">
-                Add a repository from the desktop app (or{" "}
-                <code className="font-mono text-[12px]">ocw-runtime add-project</code>
-                ), then start a session from the Work Zone.
-              </p>
-            </div>
-          ) : (
-            <>
-              {server ? null : (
-                <div className="grid justify-items-center gap-2 rounded-xl border bg-muted/40 px-4 py-5">
-                  {create.isPending || !code ? (
-                    <Skeleton className="h-11 w-56" />
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => void copy(code)}
-                      data-testid="pairing-code"
-                      className={cn(
-                        "group flex items-center gap-3 rounded-lg px-3 py-1 font-mono font-semibold text-3xl tracking-[0.18em] transition-colors hover:bg-background",
-                        expired && "text-muted-foreground line-through",
-                      )}
-                      aria-label="Copy pairing code"
-                    >
-                      {code}
-                      {copied === code ? (
-                        <Check className="size-4 text-success" />
-                      ) : (
-                        <Copy className="size-4 text-muted-foreground group-hover:text-foreground" />
-                      )}
-                    </button>
-                  )}
-                  <p className="text-muted-foreground text-xs" aria-live="polite">
-                    {create.isError ? (
-                      <span className="text-destructive">{errorMessage(create.error)}</span>
-                    ) : expired ? (
-                      "Code expired"
-                    ) : create.data ? (
-                      <>
-                        Expires in {Math.floor(remaining / 60_000)}:
-                        {String(Math.floor((remaining % 60_000) / 1000)).padStart(2, "0")} · waiting for the
-                        device <Spinner className="ml-1 inline size-3" />
-                      </>
-                    ) : (
-                      "Generating…"
-                    )}
-                  </p>
-                </div>
-              )}
-
-              <div className="grid min-w-0 grid-cols-1 gap-3">
-                <div
-                  className="grid grid-cols-3 gap-1 rounded-lg bg-muted p-1"
-                  role="tablist"
-                  aria-label="How to pair"
-                  onKeyDown={onTabKey}
-                >
-                  {ADD_TABS.map(([id, label, icon]) => (
-                    <button
-                      key={id}
-                      ref={(el) => {
-                        tabRefs.current[id] = el;
-                      }}
-                      type="button"
-                      role="tab"
-                      aria-selected={tab === id}
-                      // One tab stop for the list; the arrow keys move between tabs (WAI-ARIA tabs pattern).
-                      tabIndex={tab === id ? 0 : -1}
-                      onClick={() => setPicked(id)}
-                      data-testid={`add-device-tab-${id}`}
-                      className={cn(
-                        "flex h-11 min-w-0 items-center justify-center gap-1.5 rounded-md px-1 font-medium text-[13px] transition-colors sm:h-8 max-sm:[&_svg]:hidden [&_svg]:size-3.5 [&_svg]:shrink-0",
-                        tab === id
-                          ? "bg-background shadow-sm"
-                          : "text-muted-foreground hover:text-foreground",
-                      )}
-                    >
-                      {icon}
-                      <span className="truncate">{label}</span>
-                    </button>
-                  ))}
-                </div>
-                {tab === "desktop" ? (
-                  <Steps
-                    steps={[
-                      "Open the OCW desktop app on the computer that has your code.",
-                      "Paste this code when it asks to pair.",
-                      <>
-                        Choose <strong>Add project</strong> and pick a repository folder.
-                      </>,
-                    ]}
-                  />
-                ) : tab === "cli" ? (
-                  <div className="grid min-w-0 grid-cols-1 gap-2">
-                    <Steps steps={["On the computer with your code, run:"]} />
-                    <CopyLine text={cli} buttonClassName="max-lg:size-11" />
-                    <Steps steps={["Register a repository and start the runtime:"]} start={2} />
-                    <CopyLine
-                      text="ocw-runtime add-project ~/code/my-repo && ocw-runtime run"
-                      buttonClassName="max-lg:size-11"
-                    />
-                  </div>
-                ) : (
-                  <ServerSteps apiUrl={apiUrl} onContinue={onPairCode} />
+        <DialogBody className="grid min-w-0 grid-cols-1 gap-3">
+          <div
+            className="grid grid-cols-3 gap-1 rounded-lg bg-muted p-1"
+            role="tablist"
+            aria-label="How to pair"
+            onKeyDown={onTabKey}
+          >
+            {ADD_TABS.map(([id, label, icon]) => (
+              <button
+                key={id}
+                ref={(el) => {
+                  tabRefs.current[id] = el;
+                }}
+                type="button"
+                role="tab"
+                aria-selected={tab === id}
+                // One tab stop for the list; the arrow keys move between tabs (WAI-ARIA tabs pattern).
+                tabIndex={tab === id ? 0 : -1}
+                onClick={() => setPicked(id)}
+                data-testid={`add-device-tab-${id}`}
+                className={cn(
+                  "flex h-11 min-w-0 items-center justify-center gap-1.5 rounded-md px-1 font-medium text-[13px] transition-colors sm:h-8 max-sm:[&_svg]:hidden [&_svg]:size-3.5 [&_svg]:shrink-0",
+                  tab === id ? "bg-background shadow-sm" : "text-muted-foreground hover:text-foreground",
                 )}
-                <p className="text-muted-foreground text-xs">
-                  Sessions use the Claude Code / Codex login already on that computer. No API keys are
-                  uploaded and file paths never leave the device.
-                </p>
-              </div>
-            </>
+              >
+                {icon}
+                <span className="truncate">{label}</span>
+              </button>
+            ))}
+          </div>
+
+          {tab === "server" ? (
+            <ServerSteps apiUrl={apiUrl} onContinue={onPairCode} />
+          ) : (
+            <DeviceSteps key={tab} tab={tab} apiUrl={apiUrl} onContinue={onPairCode} />
           )}
+          <p className="text-muted-foreground text-xs">
+            Sessions use the Claude Code or Codex login on that computer. File paths stay on the device.
+          </p>
         </DialogBody>
         <DialogFooter>
-          {paired ? (
-            <Button onClick={() => onOpenChange(false)} className="max-lg:h-11">
-              Done
-            </Button>
-          ) : (
-            <>
-              <Button variant="outline" onClick={() => onOpenChange(false)} className="max-lg:h-11">
-                Close
-              </Button>
-              {expired && !server ? (
-                <Button onClick={() => create.mutate()} className="max-lg:h-11">
-                  New code
-                </Button>
-              ) : null}
-            </>
-          )}
+          <Button variant="outline" onClick={() => onOpenChange(false)} className="max-lg:h-11">
+            Close
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+export function DeviceSteps({
+  tab,
+  apiUrl,
+  onContinue,
+}: {
+  tab: "desktop" | "cli";
+  apiUrl: string;
+  onContinue: (code: string) => void;
+}) {
+  const [code, setCode] = useState("");
+  return (
+    <div className="grid min-w-0 grid-cols-1 gap-3">
+      {tab === "desktop" ? (
+        <Steps
+          steps={[
+            "Open the OCW desktop app on the computer you want to pair.",
+            "Start pairing and enter the code it shows below.",
+          ]}
+        />
+      ) : (
+        <>
+          <Steps steps={["Run this command on the computer you want to pair."]} />
+          <CopyLine
+            text={`ocw-runtime enroll --server ${apiUrl.replace(/\/$/, "")}`}
+            buttonClassName="max-lg:size-11"
+            wrap
+          />
+          <Steps start={2} steps={["Enter the code printed by the runtime below."]} />
+        </>
+      )}
+      <PairCodeField value={code} onChange={setCode} onSubmit={onContinue} />
+      <p className="text-sm text-muted-foreground">
+        Compare the machine, organization and key checksum before you approve.
+      </p>
+    </div>
   );
 }
 
@@ -764,7 +801,8 @@ export function ServerSteps({ apiUrl, onContinue }: { apiUrl: string; onContinue
       <Steps steps={["Enter the code the server shows:"]} start={3} />
       <PairCodeField value={value} onChange={setValue} onSubmit={onContinue} label="Code the server shows" />
       <p className="text-muted-foreground text-xs">
-        Needs Node 24 on the server. Linux or macOS. Opening the link the server prints works too.
+        Needs Node 24 on the server. Linux or macOS. Opening the link the server prints works too. Compare the
+        machine, organization and key checksum before you approve.
       </p>
     </div>
   );
@@ -783,5 +821,47 @@ function Steps({ steps, start = 1 }: { steps: ReactNode[]; start?: number }) {
         </li>
       ))}
     </ol>
+  );
+}
+
+export function ScratchDeviceSwitch({ device }: { device: Device }) {
+  const policy = useWorkZonePolicy(true);
+  const update = useUpdateDevice();
+  const days = policy.data?.scratchRetentionDays;
+  return (
+    <div className="flex items-start justify-between gap-4">
+      <div className="grid gap-1">
+        <label className="font-medium text-sm" htmlFor={"scratch-" + device.id}>
+          Temporary folders
+        </label>
+        <p className="text-muted-foreground text-xs" id={"scratch-hint-" + device.id}>
+          {device.supportsScratch ? (
+            <>
+              Lets people start sessions without a project on this server.
+              {days ? ` Folders are deleted after ${days} ${days === 1 ? "day" : "days"}.` : ""}
+            </>
+          ) : (
+            "Update the runtime on this server to use temporary folders."
+          )}
+        </p>
+        {device.scratchEnabled ? (
+          <p className="text-muted-foreground text-xs">{device.scratchCount ?? 0} temporary folders now</p>
+        ) : null}
+      </div>
+      <Switch
+        id={"scratch-" + device.id}
+        data-testid="device-scratch"
+        className="max-lg:after:absolute max-lg:after:-inset-x-1 max-lg:after:-inset-y-3"
+        checked={!!device.scratchEnabled}
+        disabled={update.isPending || !device.supportsScratch}
+        aria-describedby={"scratch-hint-" + device.id}
+        onCheckedChange={(scratchEnabled) =>
+          update.mutate(
+            { id: device.id, scratchEnabled },
+            { onError: (err) => toast.error(errorMessage(err)) },
+          )
+        }
+      />
+    </div>
   );
 }

@@ -1,11 +1,9 @@
-import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
+import { type APIRequestContext, expect, type Page } from "@playwright/test";
 // The catalog is code (ADR-0024): Work Zone is turned off for Sam with exactly the deny rows it lists.
 import { MODULE_CATALOG } from "../../packages/contracts/src/module-access.ts";
+import { WORK_SESSION_GRAINS as G } from "../../packages/contracts/src/permissions";
 import { apiAs, ensureMember, openAs, SAM, userIdOf } from "../support/actors";
+import { test } from "../support/keys-test";
 import {
   openNewSession,
   pickAgentModel,
@@ -13,6 +11,8 @@ import {
   startSession,
   typeFirstPrompt,
 } from "../support/new-session";
+import { grantPromptAction, grantSessionAction } from "../support/work-zone-actions";
+import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { opensOnAskFirst, restoreStartMode } from "../support/work-zone-preferences";
 import {
   createTeamProject,
@@ -24,11 +24,11 @@ import { ADMIN, API_URL, shot } from "./env";
 
 /**
  * Work Zone end to end with the REAL local-runtime daemon process (apps/local-runtime) in fake-runtime mode
- * (OCW_RUNTIME_FAKE=1, so CI needs no Claude/Codex login): pair from Settings › Devices with the CLI, register
- * a scratch repo, start a session from the web, queue a second prompt, approve, see tool cards and the diff.
+ * with signed device approval and a scratch repo. Start a session from the web, queue a second prompt,
+ * approve a tool and check the cards and diff.
  */
 
-const RUNTIME_BIN = join(import.meta.dirname, "..", "..", "apps", "local-runtime", "bin", "ocw-runtime");
+test.use({ trace: "off", screenshot: "off", video: "off" });
 
 async function signIn(page: Page) {
   await page.goto("/login");
@@ -47,24 +47,15 @@ test("Work Zone: pair a device, run a session, approve, review changes", async (
   test.setTimeout(180_000);
   const tag = info.project.name === "mobile" ? "390" : "1440";
   const mobile = info.project.name === "mobile";
-  const home = mkdtempSync(join(tmpdir(), "ocw-e2e-home-"));
-  const repoParent = mkdtempSync(join(tmpdir(), "ocw-e2e-repo-"));
   // A retry gets its own device name, so a device the failed attempt left behind never collides (strict mode).
   const deviceName = `E2E Mac ${tag}${info.retry ? ` retry ${info.retry}` : ""}`;
   const projectName = `acme-web-${tag}`;
-  const repo = join(repoParent, projectName);
-  mkdirSync(repo);
-  writeFileSync(join(repo, "README.md"), "# Acme Web\n\nMarketing site and dashboard.\n");
-  const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, stdio: "ignore" });
-  git("init", "-q", "-b", "main");
-  git("add", "-A");
-  git("-c", "user.email=e2e@ocw.test", "-c", "user.name=E2E", "commit", "-qm", "init");
-
-  const env = { ...process.env, OCW_HOME: home, OCW_RUNTIME_FAKE: "1", OCW_RUNTIME_FAKE_DELAY_MS: "120" };
-  let daemon: ChildProcess | null = null;
+  let device: FakeDeviceHandle | undefined;
   let adminApi: APIRequestContext | null = null;
   /** The deny rows that turned Work Zone off for Sam (deleted in cleanup, so Work Zone is back on for him). */
   const samDenyRules: string[] = [];
+  let queueRule: string | undefined;
+  let diffRule: string | undefined;
   let team: TeamProject | null = null;
   /** The admin's start mode was set to Ask first for this test: put the shipped defaults back (review IN-02). */
   let startModeSet = false;
@@ -82,26 +73,23 @@ test("Work Zone: pair a device, run a session, approve, review changes", async (
   try {
     await signIn(page);
 
-    // ---- pair from Settings › Devices with the CLI
+    // Inspect the empty form before enrolling the isolated runtime with owner approval.
     await page.goto("/settings/devices");
     await page.getByTestId("add-device").click();
-    const codeEl = page.getByTestId("pairing-code");
-    await expect(codeEl).toHaveText(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
-    const code = (await codeEl.textContent())!.trim();
-    await shot(page, `workzone-devices-pairing-${tag}`);
+    const adding = page.getByTestId("add-device-dialog");
+    await expect(adding.getByTestId("pair-code-input")).toBeVisible();
+    await expect(adding.getByTestId("pairing-code")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(adding).toBeHidden();
+    adminApi = await apiAs(ADMIN);
+    const adminId = await userIdOf(adminApi);
+    queueRule = await grantPromptAction(adminApi, adminId, G.QUEUE);
+    diffRule = await grantSessionAction(adminApi, adminId, G.DIFF_VIEW);
+    device = await startFakeDevice(adminApi, { name: deviceName, projectName });
 
-    execFileSync(
-      process.execPath,
-      [RUNTIME_BIN, "enroll", "--server", API_URL, "--code", code, "--name", deviceName],
-      { env, stdio: "pipe" },
-    );
-    execFileSync(process.execPath, [RUNTIME_BIN, "add-project", repo], { env, stdio: "pipe" });
-    daemon = spawn(process.execPath, [RUNTIME_BIN, "run"], { env, stdio: "ignore" });
-
-    await expect(page.getByTestId("device-paired")).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByTestId("device-paired")).toContainText(deviceName);
-    await page.getByRole("button", { name: "Done" }).click();
     const card = page.getByTestId("device-card").filter({ hasText: deviceName });
+    await expect(card).toBeVisible({ timeout: 30000 });
+    await expect(card).toContainText(deviceName);
     await expect(card).toHaveAttribute("data-status", "online");
     await expect(card).toContainText("Claude Code");
     await shot(page, `workzone-devices-${tag}`);
@@ -124,9 +112,28 @@ test("Work Zone: pair a device, run a session, approve, review changes", async (
     const banner = page.getByTestId("approval-banner");
     await expect(banner).toBeVisible({ timeout: 30_000 });
     await expect(banner).toContainText("notes/ocw-change-1.md");
-    await expect(page.getByTestId("tool-card").first()).toContainText("README.md");
+    // The approval can name the proposed write. The shared timeline carries only tool metadata.
+    const verbose = page.getByRole("radio", { name: "Verbose", exact: true });
+    await verbose.click();
+    await expect(verbose).toBeChecked();
+    const readCard = page.getByTestId("tool-card").filter({ hasText: "Read", visible: true }).first();
+    await expect(readCard).toBeVisible();
+    await expect(readCard).toContainText("Read");
+    await expect(readCard).toContainText("Tool started");
+    await expect(page.getByTestId("tool-card").filter({ hasText: "README.md" })).toHaveCount(0);
+    const normal = page.getByRole("radio", { name: "Normal", exact: true });
+    await normal.click();
+    await expect(normal).toBeChecked();
     await page.getByTestId("composer").fill("Then add a changelog entry for the guide");
+    const queuePost = page.waitForRequest(
+      (request) =>
+        request.method() === "POST" &&
+        /^\/api\/v1\/work-sessions\/[^/]+\/prompts$/.test(new URL(request.url()).pathname),
+    );
     await page.getByTestId("send-prompt").click();
+    const { operationId, requestedMode } = (await queuePost).postDataJSON();
+    expect(operationId).toEqual(expect.any(String));
+    expect(requestedMode).toBe("queue");
     // 07.13.1.1.6 (D-01): the queued prompt shows in the chat itself (no "Queued" toast that could sit on the decisions).
     await expect(
       page.getByTestId("timeline-queued").filter({ hasText: "Then add a changelog entry for the guide" }),
@@ -134,6 +141,12 @@ test("Work Zone: pair a device, run a session, approve, review changes", async (
     await expect(page.getByText("Queued #1")).toHaveCount(0);
     await shot(page, `workzone-session-approval-${tag}`);
 
+    // Reconnect during the approval. Only the one durable queue entry may return.
+    await page.reload();
+    await expect(banner).toBeVisible();
+    await expect(
+      page.getByTestId("timeline-queued").filter({ hasText: "Then add a changelog entry for the guide" }),
+    ).toHaveCount(1);
     await banner.getByTestId("approve-once").click();
     await expect(page.getByTestId("approval-line").first()).toHaveAttribute("data-status", "approved");
 
@@ -149,20 +162,22 @@ test("Work Zone: pair a device, run a session, approve, review changes", async (
     await shot(page, `workzone-session-${tag}`);
 
     // ---- who is watching (RT-04, 03-03): Sam opens the session; each sees the other in the header
-    adminApi = await apiAs(ADMIN);
     const samId = await ensureMember(adminApi, SAM, "developer");
-    const adminId = await userIdOf(adminApi);
     // D-06 (07.9): a session on a personal repository is the device owner's; Sam follows it as a member of the team
     // project the repository is linked to (the admin creates the project and links the repository from their device).
     const { devices } = (await (await adminApi.get("/api/v1/devices")).json()) as {
       devices: Array<{ id: string; name: string; status: string }>;
     };
-    const deviceId = devices.find((d) => d.name === deviceName && d.status === "online")?.id;
+    const enrolled = device.deviceId;
+    const deviceId = devices.find(
+      (d) => d.id === enrolled && d.name === deviceName && d.status === "online",
+    )?.id;
+    expect(deviceId === device.deviceId).toBe(true);
     const { projects } = (await (await adminApi.get("/api/v1/projects")).json()) as {
       projects: Array<{ id: string; deviceId: string; name: string }>;
     };
     const repoId = projects.find((p) => p.deviceId === deviceId && p.name === projectName)?.id;
-    expect(repoId, `${projectName} is registered on ${deviceName}`).toBeTruthy();
+    expect(repoId === device.projectId).toBe(true);
     team = await createTeamProject(adminApi, { name: `Acme Web ${tag}`, members: [{ userId: samId }] });
     await linkRepo(adminApi, team.unitId, repoId as string);
     const viewers = (p: Page) => p.getByTestId("session-header").getByTestId("session-viewers");
@@ -250,6 +265,13 @@ test("Work Zone: pair a device, run a session, approve, review changes", async (
     // Work Zone is back on for Sam for the next specs and runs, whatever happened above.
     if (adminApi) {
       const api = adminApi;
+      for (const id of [queueRule, diffRule]) {
+        if (!id) continue;
+        await tidy(async () => {
+          const res = await api.delete(`/api/v1/permission-rules/${id}`, { timeout: CLEANUP_TIMEOUT });
+          expect(res.ok(), "remove the individual Work Zone permission").toBe(true);
+        });
+      }
       for (const id of samDenyRules) {
         await tidy(async () => {
           const res = await api.delete(`/api/v1/permission-rules/${id}`, { timeout: CLEANUP_TIMEOUT });
@@ -260,7 +282,6 @@ test("Work Zone: pair a device, run a session, approve, review changes", async (
         const project = team;
         await tidy(() => removeTeamProject(api, project));
       }
-      await tidy(() => api.dispose());
     }
     if (startModeSet) {
       await tidy(async () => {
@@ -272,7 +293,8 @@ test("Work Zone: pair a device, run a session, approve, review changes", async (
         }
       });
     }
-    daemon?.kill("SIGTERM");
+    const target = device;
+    if (target) await tidy(() => target.shutdown());
     // Archive the e2e session so repeated runs do not clutter the demo workspace.
     const sid = /\/work-zone\/([0-9a-f-]{36})/.exec(page.url())?.[1];
     if (sid) {
@@ -284,20 +306,9 @@ test("Work Zone: pair a device, run a session, approve, review changes", async (
         }),
       );
     }
-    // Leave the workspace tidy: revoke the e2e device (also proves revocation from the API).
-    await tidy(async () => {
-      const res = await page.request.get(`${API_URL}/api/v1/devices`, { timeout: CLEANUP_TIMEOUT });
-      const { devices } = (await res.json()) as { devices?: Array<{ id: string; name: string }> };
-      for (const d of devices?.filter((x) => x.name === deviceName) ?? []) {
-        const del = await page.request.delete(`${API_URL}/api/v1/devices/${d.id}`, {
-          headers: { origin },
-          timeout: CLEANUP_TIMEOUT,
-        });
-        expect(del.ok(), `revoke ${deviceName}`).toBe(true);
-      }
-    });
-    rmSync(home, { recursive: true, force: true });
-    rmSync(repoParent, { recursive: true, force: true });
+    if (target) await tidy(() => target.stop({ requireRevoke: true }));
+    const owner = adminApi;
+    if (owner) await tidy(() => owner.dispose());
   }
   // Reached only when the body passed.
   if (cleanupErrors.length > 0) throw cleanupErrors[0];

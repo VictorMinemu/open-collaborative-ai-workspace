@@ -18,7 +18,7 @@ const sideClass = {
 } as const;
 
 /**
- * The sheet's close button: 32 px from 768 up; below 768 a 44 px target whose icon stays exactly where the 32 px one
+ * The sheet's close button: 32 px from 1024 up; below 1024 a 44 px target whose icon stays exactly where the 32 px one
  * was (the box grows 6 px on each side and moves out by 6 px), so every sheet meets the touch rule (07.9 polish).
  * `SheetContent` renders it unless `showClose={false}`; a sheet that places its own close renders this one.
  */
@@ -27,7 +27,7 @@ export function SheetCloseButton({ className, ...props }: ComponentProps<typeof 
     <Dialog.Close
       aria-label="Close"
       className={cn(
-        "absolute top-3 right-3 inline-flex size-8 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 max-md:top-1.5 max-md:right-1.5 max-md:size-11",
+        "absolute top-3 right-3 inline-flex size-8 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 max-lg:top-1.5 max-lg:right-1.5 max-lg:size-11",
         className,
       )}
       {...props}

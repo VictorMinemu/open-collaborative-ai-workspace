@@ -22,7 +22,7 @@ export type { TaskPolicy } from "./capabilities";
 
 type PolicyRow = typeof botPolicies.$inferSelect;
 /** The only configuration the capability model reads. */
-export type SearchEnv = Pick<Env, "OCW_SEARXNG_URL" | "OCW_BUNDLED_PLUGINS">;
+export type SearchEnv = Pick<Env, "OCW_SEARXNG_URL" | "OCW_BUNDLED_PLUGINS" | "OCW_WEB_RESEARCH">;
 
 function fromRow(row: PolicyRow | undefined): BotPolicy {
   if (!row) return { ...structuredClone(DEFAULT_BOT_POLICY), updatedAt: null };
@@ -77,7 +77,7 @@ export async function loadTaskPolicy(
 }
 
 /**
- * Search providers the cell can run from its bundled plugins plus `installed` plugin names (pure). Must match what
+ * Legacy provider inventory from the cell's bundled plugins plus `installed` plugin names (pure). Must match what
  * infra/openclaw/render-config.mjs loads for the same env (parity test: search-parity.test.ts).
  */
 export function searchProvidersFor(env: SearchEnv, installed: Iterable<string> = []): Set<SearchProvider> {
@@ -89,7 +89,7 @@ export function searchProvidersFor(env: SearchEnv, installed: Iterable<string> =
   return out;
 }
 
-/** Search providers the cell can run right now: bundled in the image or installed from the marketplace. */
+/** Compatibility inventory for pre-07.28 clients. This never grants a bot web access. */
 export async function availableSearchProviders(tx: Tx, env: SearchEnv): Promise<Set<SearchProvider>> {
   const names: string[] = [];
   const installed = await tx
@@ -104,9 +104,9 @@ export async function availableSearchProviders(tx: Tx, env: SearchEnv): Promise<
   return searchProvidersFor(env, names);
 }
 
-/** Internet is `configured` when the policy's search provider is available in the cell. */
-export async function internetConfigured(tx: Tx, env: SearchEnv, policy: BotPolicy): Promise<boolean> {
-  return (await availableSearchProviders(tx, env)).has(policy.searchProvider);
+/** The API has a built-in free chain. The legacy cell plugin choice has no bearing on it. */
+export async function internetConfigured(_tx: Tx, env: SearchEnv, _policy: BotPolicy): Promise<boolean> {
+  return env.OCW_WEB_RESEARCH === "on";
 }
 
 /** Dotted keys that differ between two policies (`capabilities.internet`, `searchProvider`, …). */

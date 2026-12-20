@@ -280,6 +280,10 @@ describe("ocw restore", () => {
       assert.equal(c.env.PGPASSWORD, SECRETS.OCW_DB_MIGRATOR_PASSWORD);
     }
     assert.ok(pgRestore.args.includes("--single-transaction") && pgRestore.args.includes("--exit-on-error"));
+    assert.ok(
+      pgRestore.args.includes("--no-comments"),
+      "bootstrap owns pgvector and its extension comment, even for archives made on older releases",
+    );
     assert.equal(typeof pgRestore.stdin, "number", "the dump is streamed on stdin");
     for (const l of lines) for (const v of Object.values(SECRETS)) assert.ok(!l.includes(v));
   });

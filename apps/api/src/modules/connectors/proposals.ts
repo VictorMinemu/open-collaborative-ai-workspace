@@ -20,7 +20,7 @@ import { egressFor } from "../../lib/egress";
 import { badRequest, conflict, HttpError, notFound } from "../../lib/errors";
 import { createNoticeWriter } from "../../lib/notices";
 import type { ApprovalService } from "../approval";
-import { checkMcpUrl, isMemberProposableUrl } from "../mcp";
+import { checkMcpUrl, isMemberProposableUrl, usableMcpServerSql } from "../mcp";
 import type { PermissionService } from "../organization";
 import { listTools, McpUpstreamError } from "./mcp-client";
 import { discover } from "./oauth";
@@ -318,11 +318,15 @@ function uniqueViolationOn(err: unknown): string | null {
  * The catalog server a proposal would duplicate (D-27): the first of the organization's MCP servers whose URL has the
  * same normalised key. A tenant read of the catalog (every member reads it), compared in memory with the contract's key.
  */
-async function catalogServerWithKey(tx: Tx, urlKey: string): Promise<{ id: string; name: string } | null> {
+async function catalogServerWithKey(
+  tx: Tx,
+  urlKey: string,
+  proposer: string,
+): Promise<{ id: string; name: string } | null> {
   const servers = await tx
     .select({ id: mcpServers.id, name: mcpServers.name, url: mcpServers.url })
     .from(mcpServers)
-    .where(isNotNull(mcpServers.url));
+    .where(and(isNotNull(mcpServers.url), usableMcpServerSql(proposer)));
   const hit = servers.find((sv) => sv.url !== null && normalizeConnectorUrl(sv.url) === urlKey);
   return hit ? { id: hit.id, name: hit.name } : null;
 }
@@ -365,7 +369,7 @@ export async function createConnectorProposal(
   const { organizationId } = tenantOf(tx);
   const note = input.note?.trim() || null;
 
-  const existing = await catalogServerWithKey(tx, urlKey);
+  const existing = await catalogServerWithKey(tx, urlKey, proposer);
   if (existing) throw refused("already_available", { serverId: existing.id, name: existing.name });
 
   // One organization's proposals serialise here: both caps are read under it (T-0726-29-D).

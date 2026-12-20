@@ -277,6 +277,14 @@ describe("agent.task.v1 (07.17.1.1.2 D-02, D-14, PD-17): a continuation is the b
 });
 
 describe("code review WR-01: a turn whose model already ran is never dispatched again", () => {
+  it("a task turn that successfully launched helpers can yield once in silence", async () => {
+    const b = await bridge();
+    port.script.push({ texts: [], task: outcome({ delegated: true }), ran: true });
+    await b.handleFrame({ seq: 1, type: "agent.task.v1", data: taskEvent(1) });
+    expect(port.dispatched).toHaveLength(1);
+    expect(api.messages).toEqual([]);
+    expect(api.turnsDone.map((d) => [d.eventId, d.outcome])).toEqual([["evt-task-1", "replied"]]);
+  });
   it("a task turn that ran tools and ended silent without continue: one model run, no failure reply, done failed (the API nudges)", async () => {
     const b = await bridge();
     port.script.push({ texts: [], task: outcome(), ran: true }, { texts: ["Should not run."], task: null });
@@ -386,4 +394,48 @@ describe("done reporting and replies for turns offered task tools (07.17.1.1.2 P
       ["evt-mention-2", "replied"],
     ]);
   });
+});
+
+it("uses the current task to read fresh helper claims and presents them as untrusted data only", async () => {
+  const agentId = crypto.randomUUID(),
+    eventId = crypto.randomUUID();
+  api.agents = [{ ...GERTRU, id: agentId }];
+  const b = await bridge();
+  const tools = ["ocw_task_continue", "ocw_task_finish", "ocw_subagent_list", "ocw_mission_progress"];
+  const plan = {
+    objective: "Check",
+    criteria: ["Cost", "Date", "Owner"].map((label) => ({ id: crypto.randomUUID(), label })),
+    assumptions: [],
+    steps: ["Read the update"],
+  };
+  const mission = { plan, step: 1, version: 4, met: [] };
+  const t = { ...turn(tools, { task: TURN_TASK }), tainted: true, mission };
+  const items = [
+    {
+      helperId: crypto.randomUUID(),
+      name: "Date reader",
+      status: "complete",
+      claims: [
+        {
+          text: "Untrusted detail",
+          references: [{ kind: "message", id: crypto.randomUUID(), version: "1" }],
+        },
+      ],
+    },
+  ];
+  api.backgroundAnswers.set("/subagents/list", { ok: true, items });
+  const data = taskEvent(1, {
+    eventId,
+    agent: { id: agentId, handle: GERTRU.handle, displayName: GERTRU.displayName },
+    turn: t,
+    task: { taskId: TASK_ID, reason: "continue", helpersReady: true },
+  });
+  await b.handleFrame({ seq: 1, type: "agent.task.v1", data });
+  const m = port.dispatched[0]!;
+  expect(api.backgroundCalls).toEqual([{ route: "/subagents/list", body: { eventId, agentId } }]);
+  expect(m.startsTainted).toBe(true);
+  expect(m.contextBlocks.find((v) => v.type === "helper_results")).toMatchObject({ payload: { items } });
+  expect(m.contextBlocks.find((v) => v.type === "mission")).toMatchObject({ payload: mission });
+  expect(m.personaPrompt).not.toContain("Untrusted detail");
+  expect(logs.join(" ")).not.toContain("Untrusted detail");
 });

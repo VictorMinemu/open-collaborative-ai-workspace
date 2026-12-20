@@ -2,13 +2,17 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
+  CheckoutArtifact,
+  matchesCheckoutExecutable,
   RUNTIME_BUNDLE_FILE,
   RUNTIME_EXTERNAL_LOCK_FILE,
   RUNTIME_ROUTES,
   RuntimeDistManifest,
   runtimeBuildOf,
 } from "@ocw/contracts";
+import { decodeFolderArtifacts } from "@ocw/contracts/folder-artifact";
 import type { FastifyBaseLogger } from "fastify";
+import { z } from "zod";
 import type { App, Core } from "../../core";
 import { HttpError } from "../../lib/errors";
 import { renderInstallScript } from "./install-script";
@@ -31,6 +35,85 @@ import { renderInstallScript } from "./install-script";
  */
 
 const MANIFEST_FILE = "manifest.json";
+
+const folderPrefix = "// OCW_FOLDER_HELPERS_V1 ";
+const checkoutPrefix = "// OCW_CHECKOUT_HELPERS_V1 ";
+const checkoutPayload = z.strictObject({
+  purpose: z.enum(["service", "local"]),
+  source: RuntimeDistManifest.shape.source,
+  sourceSha256: z.string().regex(/^[a-f0-9]{64}$/),
+  license: z.literal("AGPL-3.0-only"),
+  artifacts: z
+    .array(z.strictObject({ metadata: CheckoutArtifact, bytes: z.string().max(1398104).pipe(z.base64()) }))
+    .min(1)
+    .max(4),
+});
+
+/** Validate every target before caching, including those that cannot execute on this API host. */
+function verifyCheckoutArtifacts(bundle: Buffer, manifest: RuntimeDistManifest) {
+  const bad = () => new Error("Invalid checkout distribution");
+  const expected = manifest.checkoutHelpers;
+  const limit = 6 * 1024 * 1024;
+  const first = bundle.indexOf(10);
+  const required = bundle
+    .subarray(0, Math.min(first < 0 ? bundle.length : first, 4096))
+    .includes("OCW_CHECKOUT_REQUIRED_V1");
+  const start = bundle.indexOf(`\n${checkoutPrefix}`);
+  if (start < 0) {
+    if (required || expected !== undefined) throw bad();
+    return;
+  }
+  const second = bundle.indexOf(10, first + 1);
+  const end = bundle.indexOf(10, start + 1);
+  if (
+    !expected ||
+    first < 0 ||
+    first > 4096 ||
+    second < 0 ||
+    second > 8192 ||
+    bundle.indexOf(10, second + 1) !== start ||
+    start - second > limit ||
+    end < 0 ||
+    end - start > limit ||
+    !bundle
+      .subarray(second + 1, second + 1 + folderPrefix.length)
+      .toString()
+      .startsWith(folderPrefix) ||
+    bundle.indexOf(`\n${checkoutPrefix}`, start + 1) !== -1
+  )
+    throw bad();
+  const payload = checkoutPayload.parse(
+    JSON.parse(bundle.toString("utf8", start + 1 + checkoutPrefix.length, end)),
+  );
+  const { source, artifacts, purpose, sourceSha256 } = payload;
+  if (
+    source.commit !== manifest.source.commit ||
+    source.repository !== manifest.source.repository ||
+    source.repository !== "https://github.com/VictorMinemu/open-collaborative-ai-workspace" ||
+    JSON.stringify(artifacts.map((a) => a.metadata)) !== JSON.stringify(expected)
+  )
+    throw bad();
+  if (purpose === "service") {
+    // The contract also requires canonical ordering and unique metadata.
+    if (!required || artifacts.length !== 4 || artifacts.some((a) => a.metadata.platform === "win32"))
+      throw bad();
+  } else if (
+    required ||
+    artifacts.length !== 1 ||
+    artifacts[0]!.metadata.platform !== process.platform ||
+    artifacts[0]!.metadata.arch !== process.arch
+  )
+    throw bad();
+  for (const { metadata, bytes } of artifacts) {
+    const raw = Buffer.from(bytes, "base64");
+    if (
+      raw.toString("base64") !== bytes ||
+      createHash("sha256").update(raw).digest("hex") !== metadata.sha256 ||
+      !matchesCheckoutExecutable(raw, metadata, sourceSha256)
+    )
+      throw bad();
+  }
+}
 
 /** `apps/local-runtime/dist` of this checkout (this file is `apps/api/src/modules/device/distribution.ts`). */
 export function defaultRuntimeDistDir(): string {
@@ -120,6 +203,12 @@ export class RuntimeDistStore {
     }
     const sha256 = createHash("sha256").update(bundle).digest("hex");
     if (sha256 !== manifest.sha256 || bundle.length !== manifest.bytes) return "corrupt";
+    try {
+      decodeFolderArtifacts(bundle, manifest.folderHelpers);
+      verifyCheckoutArtifacts(bundle, manifest);
+    } catch {
+      return "corrupt";
+    }
     // The lockfile install.sh embeds (ME-03): the bytes the build hashed into the manifest, or nothing is served.
     if (createHash("sha256").update(lock).digest("hex") !== manifest.externalLockSha256) return "corrupt";
     this.verified = {

@@ -1579,7 +1579,7 @@ describe("the two 07.6 tools (AUTO-03, AUTO-04): offered per turn, mirrored from
   type Factory = (ctx: Record<string, unknown>) => {
     name: string;
     execute: (id: string, p: unknown) => Promise<{ content: Array<{ text: string }>; details: unknown }>;
-  };
+  } | null;
   const text = (r: { content: Array<{ text: string }> }) => r.content.map((c) => c.text).join("");
 
   it("the bot's entry configures both; a turn's run may use each only when the turn offers it", () => {
@@ -1702,7 +1702,7 @@ describe("the two 07.6 tools (AUTO-03, AUTO-04): offered per turn, mirrored from
       requesterName: "Víctor",
     });
     const tool = (name: string) => {
-      const found = registered.map((f) => f({ sessionKey: "s-auto" })).find((t) => t.name === name);
+      const found = registered.map((f) => f({ sessionKey: "s-auto" })).find((t) => t?.name === name);
       if (!found) throw new Error(`${name} was not registered`);
       return found;
     };
@@ -1953,7 +1953,7 @@ describe("consult (07.7 A2A-01, D-01, D-04, D-08): ocw_consult_agent, the protoc
   type ToolFactory = (ctx: Record<string, unknown>) => {
     name: string;
     execute: (id: string, p: unknown) => Promise<{ content: Array<{ text: string }> }>;
-  };
+  } | null;
 
   /** The real port, whose fake OpenClaw "model" calls tools through the gate, then answers with their results. */
   function modelPort(calls: Array<{ tool: string; params: Record<string, unknown> }>): FakePort {
@@ -1989,7 +1989,7 @@ describe("consult (07.7 A2A-01, D-01, D-04, D-08): ocw_consult_agent, the protoc
                 results.push(blocked.blockReason);
                 continue;
               }
-              const tool = factories.map((f) => f(ctx)).find((x) => x.name === call.tool);
+              const tool = factories.map((f) => f(ctx)).find((x) => x?.name === call.tool);
               const r = await tool?.execute(toolCallId, call.params);
               results.push(r ? r.content.map((c) => c.text).join("") : "missing tool");
             }
@@ -2353,6 +2353,9 @@ const PLUGIN_TOOLS = [
   "ocw_http_request",
   "ocw_work_zone_projects",
   "ocw_start_work_zone",
+  "ocw_work_project_targets",
+  "ocw_work_project_create",
+  "ocw_work_project_update",
   "ocw_work_session_start",
   "ocw_work_session_prompt",
   "ocw_work_session_read",
@@ -2375,6 +2378,16 @@ const PLUGIN_TOOLS = [
   "ocw_browser_signin",
   "ocw_browser_close",
   "ocw_attachment_read",
+  "ocw_web_search",
+  "ocw_web_read",
+  "ocw_local_folder",
+  "ocw_search",
+  "ocw_recall",
+  "ocw_memory_search",
+  "ocw_research_start",
+  "ocw_research_plan",
+  "ocw_research_note",
+  "ocw_research_finish",
   "ocw_automation_propose",
   "ocw_record_update",
   "ocw_consult_agent",
@@ -2383,15 +2396,21 @@ const PLUGIN_TOOLS = [
   "ocw_chat_open",
   // 07.24 (D-10, D-05, D-31): a bot asks the turn's human with buttons; a personal bot leaves its owner a notice.
   "ocw_ask",
+  "ocw_react",
   "ocw_notice",
   // 07.25 (D-06, D-46): any bot attaches a text file it wrote to its reply, turn-scoped.
   "ocw_file_send",
   // 07.26 (D-06, D-22, D-25, D-36): the profile proposal, the skill read and the connector search, turn-scoped.
   "ocw_profile_propose",
   "ocw_skill_read",
+  "ocw_context_read",
   "ocw_connector_find",
   // 07.27 (D-11): any bot drafts a skill for the turn's asker, turn-scoped.
   "ocw_skill_draft",
+  "ocw_delegate_bot",
+  "ocw_app_draft",
+  "ocw_app_query",
+  "ocw_app_change",
   // 07.24 (D-19): a personal bot sets, lists and cancels its owner's reminders and scheduled tasks.
   "ocw_reminder_create",
   "ocw_reminder_list",
@@ -2399,6 +2418,13 @@ const PLUGIN_TOOLS = [
   "ocw_task_start",
   "ocw_task_continue",
   "ocw_task_finish",
+  "ocw_mission_propose",
+  "ocw_mission_progress",
+  "ocw_subagent_launch",
+  "ocw_subagent_list",
+  "ocw_subagent_send",
+  "ocw_subagent_stop",
+  "ocw_subagent_result",
   // 07.19 (D-30), 07.20 (D-32) and 07.21 (D-27): the HR agent's fourteen tools, turn-scoped.
   "ocw_hr_me",
   "ocw_hr_people",
@@ -2439,7 +2465,15 @@ describe("memory tool (D-10): manifest, registration and the fake API", () => {
     expect(tools.map((t) => t.opts.name)).toEqual(PLUGIN_TOOLS);
     registerCapabilities(pluginApi as never, guard);
     // 07.5-04: the gate, the param pin, then after_tool_call.
-    expect(hooks).toEqual(["gateway_start", "before_tool_call", "before_tool_call", "after_tool_call"]);
+    expect(hooks).toEqual([
+      "gateway_start",
+      "before_tool_call",
+      "before_tool_call",
+      "after_tool_call",
+      "before_agent_run",
+      "llm_input",
+      "llm_output",
+    ]);
     expect(tools).toHaveLength(PLUGIN_TOOLS.length);
   });
 
@@ -2505,6 +2539,9 @@ describe("board tool (07.1-13, BOARD-02): a board turn → ocw_board_card → PO
         "ocw_board_card",
         "ocw_work_zone_projects",
         "ocw_start_work_zone",
+        "ocw_work_project_targets",
+        "ocw_work_project_create",
+        "ocw_work_project_update",
         "ocw_automation_propose",
         "ocw_record_update",
         "ocw_consult_agent",
@@ -2518,18 +2555,39 @@ describe("board tool (07.1-13, BOARD-02): a board turn → ocw_board_card → PO
         "ocw_conversation_open",
         "ocw_chat_open",
         "ocw_ask",
+        "ocw_react",
         "ocw_notice",
         "ocw_file_send",
+        "ocw_context_read",
         "ocw_profile_propose",
         "ocw_skill_read",
         "ocw_connector_find",
         "ocw_skill_draft",
+        "ocw_delegate_bot",
+        "ocw_app_draft",
+        "ocw_app_query",
+        "ocw_app_change",
         "ocw_reminder_create",
         "ocw_reminder_list",
         "ocw_reminder_cancel",
         "ocw_task_start",
         "ocw_task_continue",
         "ocw_task_finish",
+        "ocw_local_folder",
+        "ocw_mission_propose",
+        "ocw_mission_progress",
+        "ocw_subagent_launch",
+        "ocw_subagent_list",
+        "ocw_subagent_send",
+        "ocw_subagent_stop",
+        "ocw_subagent_result",
+        "ocw_search",
+        "ocw_recall",
+        "ocw_memory_search",
+        "ocw_research_start",
+        "ocw_research_plan",
+        "ocw_research_note",
+        "ocw_research_finish",
         "ocw_hr_me",
         "ocw_hr_people",
         "ocw_hr_person",
@@ -3117,6 +3175,39 @@ describe("memory files mirror parity (07.2-07: plugin ↔ packages/contracts mem
     expect(m.AgentChannelMemoryReadResponse.parse(refused)).toEqual(refused);
   });
 
+  it("preserves the entire generated index, continuation projection and ordinary file", async () => {
+    const { channel, caps } = await load();
+    const m = await import("./agent-channel-protocol.js");
+    const cursor = "e".repeat(64);
+    const req = { eventId: E, agentId: A, scope: "personal", path: "topics/INDEX.md", view: "index", cursor };
+    const page = {
+      index: { folder: "topics/", entries: [{ kind: "file", path: "one.md", label: "First entry" }], cursor },
+    };
+    const file = {
+      path: "MEMORY.md",
+      content: "Notes",
+      version: 1,
+      references: [{ kind: "continuation", path: "topics/one.md", label: "Open topic" }],
+      overflow: true,
+    };
+    const turn = { ...file, scopeId: S, scopeKind: "personal", truncated: false };
+    for (const [mirror, canonical, value] of [
+      [m.AgentChannelMemoryRead, channel.AgentChannelMemoryRead, req],
+      [m.AgentChannelMemoryReadResponse, channel.AgentChannelMemoryReadResponse, page],
+      [m.AgentChannelMemoryReadResponse, channel.AgentChannelMemoryReadResponse, { file }],
+      [m.TurnMemoryFile, caps.TurnMemoryFile, turn],
+    ] as const) {
+      expect(canonical?.safeParse(value).data).toEqual(value);
+      expect(mirror.parse(value)).toEqual(value);
+    }
+    await expectSameVerdicts(m.AgentChannelMemoryRead, channel.AgentChannelMemoryRead as Schema, [
+      { ...req, path: "notes.md" },
+      { ...req, view: undefined },
+      { ...req, path: "../INDEX.md" },
+      { ...req, ownerId: A },
+    ]);
+  });
+
   it("read request and response: the mirror accepts and refuses what the contract does", async () => {
     const { channel } = await load();
     const m = await import("./agent-channel-protocol.js");
@@ -3452,11 +3543,13 @@ describe("connector tools (07.4 D-07, C-01): registerFull → the real HTTP clie
       "eventId",
       "receivedAt",
       "tool",
+      "toolCallId",
     ]);
     expect(api.httpRequests).toEqual([
       {
         eventId: "evt-c1",
         agentId: ARCHIE.id,
+        toolCallId: "tc-3",
         handle: "k_abcdefgh23",
         method: "GET",
         url: "https://api.example.com/v1/me",
@@ -6966,6 +7059,8 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
       BOOTSTRAP_TOOL_NAMES: readonly string[];
       SKILL_DRAFT_FLAGS: unknown;
       TURN_CATALOG_TOOLS_MAX: number;
+      TURN_TOOLS_MAX: number;
+      TURN_PLATFORM_RESERVE: number;
       TURN_INVOKED_SKILL_BYTES: number;
       TURN_SKILLS_LISTED_MAX: number;
       TurnSkillSummary: Schema;
@@ -6984,11 +7079,12 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
   };
   const newer = { ok: false, code: "brand_new", sentence: "Not now." };
 
-  it("the mirror's TurnContext accepts 30 skills, moreInstalled and invokedSkill; the mirror's catalog max is 91", async () => {
+  it("the mirror's TurnContext accepts 30 skills, moreInstalled and invokedSkill; the mirror follows the catalog limit", async () => {
     const { caps } = await load();
     const m = await import("./agent-channel-protocol.js");
     // The plugin has no catalog max of its own: it reads the contracts' (07.27 D-11: ocw_skill_draft took one slot).
-    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(91);
+    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(caps.TURN_TOOLS_MAX - caps.TURN_PLATFORM_RESERVE);
+    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(67);
     expect(caps.BUILTIN_TOOLS.skillDraft).toBe("ocw_skill_draft");
     expect(SKILL_DRAFT_TOOL_NAME).toBe(caps.BUILTIN_TOOLS.skillDraft);
     expect({ ...SKILL_DRAFT_FLAGS }).toEqual(caps.SKILL_DRAFT_FLAGS);
@@ -7223,7 +7319,13 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
     };
     const m = await import("./agent-channel-protocol.js");
     expect([...m.AGENT_CARD_KINDS]).toEqual([...cards.AgentCardKind.options]);
-    expect(m.AGENT_CARD_KINDS.at(-1)).toBe("skill_draft");
+    expect(m.AGENT_CARD_KINDS.slice(-5)).toEqual([
+      "skill_draft",
+      "work_project",
+      "work_project_update",
+      "mini_app_draft",
+      "mini_app",
+    ]);
     // Every platform-owned kind of the contracts is a mirror kind no agent may post.
     for (const kind of cards.PLATFORM_OWNED_CARD_KINDS) {
       expect(m.AGENT_CARD_KINDS as readonly string[], kind).toContain(kind);
@@ -7366,5 +7468,264 @@ describe("07.27 turn blocks (07.27-19): the 30-line listing and the invoked skil
     });
     const types = mapMention(inAgentChat(t), ARCHIE).contextBlocks.map((b) => b.type);
     expect(types.indexOf("invoked_skill")).toBe(types.indexOf("available_skills") + 1);
+  });
+});
+
+it("keeps search, read and research requests in sync with the platform", async () => {
+  const m = await import("./agent-channel-protocol.js");
+  const c = await import(new URL("../../../packages/contracts/src/index.ts", import.meta.url).href);
+  const web = await import("./web-tools.js");
+  const search = await import("./search-tools.js");
+  const research = await import("./research-tools.js");
+  expect(web.WEB_RESEARCH_REFUSAL_SENTENCES).toEqual(c.WEB_RESEARCH_REFUSAL_SENTENCES);
+  expect(search.SEARCH_REFUSAL_SENTENCES).toEqual(c.SEARCH_REFUSAL_SENTENCES);
+  expect(research.RESEARCH_REFUSAL_SENTENCES).toEqual(c.RESEARCH_REFUSAL_SENTENCES);
+  const base = {
+    agentId: "0199b1c2-d3e4-7f5a-8b9c-000000000002",
+    eventId: "0199b1c2-d3e4-7f5a-8b9c-000000000001",
+  };
+  expect([...m.OCW_WEB_TOOL_NAMES, ...m.SEARCH_TOOL_NAMES, ...m.RESEARCH_TOOL_NAMES]).toEqual([
+    ...c.OCW_WEB_TOOL_NAMES,
+    ...c.SEARCH_TOOL_NAMES,
+    ...c.RESEARCH_TOOL_NAMES,
+  ]);
+  const examples = {
+    AgentChannelWebSearch: { queries: ["question"] },
+    AgentChannelWebRead: { targets: ["S1"] },
+    AgentChannelSearch: { query: "notes" },
+    AgentChannelRecall: { from: "2026-12-01" },
+    AgentChannelMemorySearch: { query: "notes", scopes: ["personal"] },
+    AgentChannelResearchStart: { question: "Why?" },
+    AgentChannelResearchPlan: { subQuestions: ["one", "two"] },
+    AgentChannelResearchNote: {
+      sourceId: "S1",
+      subQuestion: 1,
+      quote: "These are the exact words.",
+      finding: "Result",
+    },
+    AgentChannelResearchFinish: { report: "Summary" },
+  };
+  for (const name of Object.keys(examples) as (keyof typeof examples)[]) {
+    const sample = { ...base, ...examples[name] };
+    expect(m[name].parse(sample)).toEqual(c[name].parse(sample));
+    for (const change of [
+      { userId: base.agentId },
+      { agentId: "bad" },
+      { taskId: base.agentId },
+      { limit: 11 },
+      { queries: [] },
+      { targets: ["file:///test"] },
+    ]) {
+      const body = { ...sample, ...change };
+      expect(m[name].safeParse(body).success).toBe(c[name].safeParse(body).success);
+    }
+  }
+});
+
+it("mirrors the separate external event and operation shapes, including strict negatives", async () => {
+  const url = new URL("../../../packages/contracts/src/agent-channel.ts", import.meta.url).href;
+  type Mirror = Record<string, { safeParse: (input: unknown) => { success: boolean } }>;
+  const contract = (await import(url)) as Mirror;
+  const mirror = (await import("./agent-channel-protocol.js")) as unknown as Mirror;
+  const uuid = "0199a6f0-0000-7000-8000-000000000001";
+  const base = { version: 1, eventId: uuid, agentId: uuid, generationId: uuid };
+  const rows = {
+    AgentExternalEvent: {
+      ...base,
+      organizationId: uuid,
+      cellId: uuid,
+      profileId: uuid,
+      threadId: uuid,
+      linkId: uuid,
+      inputId: uuid,
+      profileRevision: 1,
+      assignment: 1,
+      expiresAt: "2026-12-12T00:00:00Z",
+    },
+    ExternalClaim: { ...base, connectionId: uuid },
+    ExternalGenerate: { version: 1, connectionId: uuid, operationId: uuid },
+  };
+  expect(AgentChannelEventTypes.external).toBe("agent.external.v1");
+  for (const [name, row] of Object.entries(rows))
+    for (const patch of [{}, { version: 2 }, { recipient: uuid }, { text: "invalid" }]) {
+      const data = { ...row, ...patch };
+      expect(mirror[name]?.safeParse(data).success).toBe(contract[name]?.safeParse(data).success);
+    }
+});
+it("keeps legacy sums readable and accepts only distinct bounded numeric receipts", async () => {
+  const { AgentTurnUsage, AgentUsageClaim, AgentUsageReceipt } = await import("./agent-channel-protocol.js");
+  const id = "c47bd568-b29a-4e3f-ad65-077d5f70e007";
+  const other = "c47bd568-b29a-4e3f-ad65-077d5f70e008";
+  const legacy = {
+    provider: "mock",
+    modelId: "mock-1",
+    inputTokens: 30,
+    outputTokens: 12,
+    cachedInputTokens: 10,
+    reasoningTokens: 1,
+  };
+  const claim = {
+    agentId: id,
+    capability: "attempt_v1",
+    ordinal: 1,
+    requestKey: other,
+    modelRef: "mock/mock-1",
+  };
+  const receipt = {
+    id,
+    grantId: other,
+    ordinal: 1,
+    requestKey: other,
+    result: "completed",
+    evidence: {
+      coverage: "measured",
+      inputTokens: 30,
+      outputTokens: 12,
+      cachedInputTokens: 10,
+      reasoningTokens: 1,
+    },
+  };
+  const detailed = { capability: "attempt_v1", receipts: [receipt] };
+  expect(AgentTurnUsage.safeParse(legacy).success).toBe(true);
+  expect(AgentTurnUsage.safeParse({ ...legacy, capability: "aggregate" }).success).toBe(true);
+  expect(AgentTurnUsage.safeParse(detailed).success).toBe(true);
+  expect(AgentUsageClaim.safeParse(claim).success).toBe(true);
+  expect(AgentUsageReceipt.safeParse(receipt).success).toBe(true);
+  for (const x of [
+    { ...receipt, evidence: { ...receipt.evidence, outputTokens: -1 } },
+    { ...receipt, evidence: { ...receipt.evidence, inputTokens: 1 } },
+    { ...receipt, grantId: "invented" },
+    { ...receipt, evidence: { ...receipt.evidence, prompt: "no" } },
+    { ...receipt, costMicrosUsd: 42 },
+  ])
+    expect(AgentUsageReceipt.safeParse(x).success).toBe(false);
+  for (const x of [
+    { ...claim, payer: id },
+    { ...claim, requestKey: "path" },
+    { ...claim, backend: "mock" },
+    { ...claim, ordinal: 0 },
+    { ...claim, ordinal: 129 },
+  ])
+    expect(AgentUsageClaim.safeParse(x).success).toBe(false);
+  for (const receipts of [
+    [receipt, receipt],
+    [receipt, { ...receipt, ordinal: 2 }],
+    [receipt, { ...receipt, id: other }],
+    Array(129).fill(receipt),
+  ])
+    expect(AgentTurnUsage.safeParse({ ...detailed, receipts }).success).toBe(false);
+});
+
+describe("mini app Agent Channel wire parity", () => {
+  const canonical = (name: string) =>
+    import(new URL("../../../packages/contracts/src/" + name + ".ts", import.meta.url).href);
+  type Schema = { safeParse(v: unknown): { success: boolean; data?: unknown } };
+  const uid = (n: number) => "0199a6f0-0000-7000-8000-" + String(n).padStart(12, "0");
+  it("mirrors every operation, narrow response, refusal and tool flag independently", async () => {
+    const source = await canonical("mini-app-tools");
+    const bot = await canonical("bot-capabilities");
+    const samples = await canonical("mini-app-examples");
+    const mirror = await import("./agent-channel-protocol.js");
+    expect(mirror.MINI_APP_TOOL_NAMES).toEqual(source.MINI_APP_TOOL_NAMES);
+    expect(mirror.MINI_APP_TOOL_FLAGS).toEqual(bot.MINI_APP_TOOL_FLAGS);
+    expect(mirror.MINI_APP_SENTENCES).toEqual(source.MINI_APP_SENTENCES);
+    const eventId = uid(1),
+      appId = uid(2),
+      releaseId = uid(3);
+    const scope = { appId, releaseId, digest: "a".repeat(64), generation: 1 };
+    const change = {
+      op: "ocw.db.update",
+      alias: "visits",
+      id: uid(4),
+      version: 1,
+      values: { site: "Plant" },
+      unset: [],
+    };
+    const query = {
+      op: "ocw.db.query",
+      alias: "visits",
+      query: { fields: ["site"], limit: 50, count: true },
+    };
+    const request = { eventId, scope };
+    const draft = { eventId, kind: "draft", ...samples.inspectionExample };
+    const refusals = source.MINI_APP_REFUSAL_CODES.map(source.miniAppToolRefused);
+    const cases: Record<string, unknown[]> = {
+      AgentChannelMiniAppDraft: [
+        draft,
+        { ...draft, base: scope },
+        { eventId, kind: "draft", ...samples.contactExample },
+        { eventId, kind: "draft", manifest: draft.manifest, attachmentId: uid(9) },
+        { ...request, kind: "reference" },
+        { ...draft, source: "é".repeat(131073) },
+        { ...draft, manifest: { ...draft.manifest, kind: "script" } },
+        { ...draft, attachmentId: uid(9) },
+        { ...draft, userId: uid(9) },
+        { ...request, kind: "reference", url: "https://example.test/" },
+      ],
+      AgentChannelMiniAppQuery: [
+        { ...request, call: query },
+        { ...request, call: { ...query, query: { limit: 51 } } },
+        { ...request, call: { op: "ocw.db.get", alias: "visits", id: uid(4) } },
+        { ...request, call: change },
+        { ...request, call: query, agentId: uid(9) },
+      ],
+      AgentChannelMiniAppChange: [
+        { ...request, call: change },
+        { ...request, call: change, toolCallId: "abc" },
+        { ...request, call: { ...change, version: 0 } },
+        { ...request, call: { ...change, unset: ["site"] } },
+        { ...request, call: { op: "ocw.db.create", alias: "notes", values: { note: "Sample" } } },
+        { ...request, call: { op: "ocw.db.delete", alias: "notes", id: uid(3), version: 2 } },
+        { ...request, call: query },
+        { ...request, call: change, scope: { ...scope, digest: "bad" } },
+      ],
+      AgentChannelMiniAppDraftResponse: [
+        { ok: true, messageId: uid(4), kind: "draft", appId, versionId: uid(5) },
+        { ok: true, messageId: uid(4), kind: "reference", appId, releaseId },
+        ...refusals,
+      ],
+      AgentChannelMiniAppQueryResponse: [
+        { ok: true, page: { kind: "page", rows: [], count: 0 } },
+        {
+          ok: true,
+          page: {
+            kind: "page",
+            rows: [
+              {
+                id: uid(7),
+                version: 1,
+                values: { site: "Test" },
+                own: false,
+                editable: false,
+                untrusted: true,
+              },
+            ],
+          },
+        },
+        { ok: true, page: { kind: "page", rows: [], token: "bad" } },
+        ...refusals,
+      ],
+      AgentChannelMiniAppChangeResponse: [
+        { ok: true, receipt: { kind: "saved", id: uid(2), version: 1 } },
+        { ok: true, receipt: { kind: "saved", id: uid(2), version: 1, body: { note: "bad" } } },
+        ...refusals,
+      ],
+    };
+    for (const [key, values] of Object.entries(cases)) {
+      const left = source[key] as Schema,
+        right = Reflect.get(mirror, key) as Schema;
+      for (const v of [
+        ...values,
+        null,
+        [],
+        { ok: false, code: "app_limit", sentence: "altered" },
+        { eventId },
+      ]) {
+        const canonical = left.safeParse(v),
+          local = right.safeParse(v);
+        expect(local.success, key).toBe(canonical.success);
+        if (canonical.success) expect(local.data).toEqual(canonical.data);
+      }
+    }
   });
 });

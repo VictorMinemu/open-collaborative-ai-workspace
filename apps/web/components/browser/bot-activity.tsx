@@ -3,7 +3,9 @@
 import type { ActivityStep, BotTurnActivity, Message } from "@ocw/contracts";
 import { ChevronRight, Wrench } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
+import { ElapsedTimer, elapsedWords } from "@/components/agent/elapsed-timer";
 import { TurnStopButton } from "@/components/agent/turn-stop-button";
+import { FilesChanged } from "@/components/files/files-changed";
 import { Spinner } from "@/components/ui/spinner";
 import { type TurnStopTarget, turnEnded, useTurnStops } from "@/lib/agent-queries";
 import { useAgents, useLiveTurns } from "@/lib/chat-queries";
@@ -35,8 +37,31 @@ export function stepViewerOf(activity: Pick<BotTurnActivity, "requester">, meId:
 /** Total steps of a turn: the ones listed plus the ones counted in `more`. */
 export const stepCount = (a: Pick<BotTurnActivity, "steps" | "more">) => a.steps.length + a.more;
 
+function hasGeneralTools(a: Pick<BotTurnActivity, "steps">) {
+  return a.steps.some((s) => !s.tool.startsWith("ocw_browser_") && !s.tool.startsWith("ocw_sandbox_"));
+}
 /** "Used its sandbox · 2 steps", "Used its browser · 1 step", "Used its sandbox and browser · 6 steps". */
-export function activityLabel(a: Pick<BotTurnActivity, "steps" | "more">): string {
+export function activityLabel(
+  a: Pick<BotTurnActivity, "steps" | "more" | "durationMs" | "reasoning" | "filesChanged">,
+): string {
+  if (!stepCount(a) && a.reasoning) return `Thought for ${a.reasoning.seconds} s`;
+  if (hasGeneralTools(a)) {
+    const count = stepCount(a);
+    const failed = a.steps.filter((s) =>
+      ["failed", "refused", "error", "blocked"].includes(s.outcome.kind),
+    ).length;
+    const suffix = [
+      failed ? failed + " failed" : "",
+      a.filesChanged ? a.filesChanged + (a.filesChanged === 1 ? " file changed" : " files changed") : "",
+    ]
+      .filter(Boolean)
+      .map((text) => " · " + text)
+      .join("");
+    return (
+      `Used ${count} ${count === 1 ? "tool" : "tools"}${a.durationMs === undefined ? "" : ` · ${elapsedWords(a.durationMs)}`}` +
+      suffix
+    );
+  }
   const browser = a.steps.some((s) => s.tool.startsWith("ocw_browser_"));
   const sandbox = a.steps.some((s) => !s.tool.startsWith("ocw_browser_"));
   const what = browser && sandbox ? "sandbox and browser" : browser ? "browser" : "sandbox";
@@ -60,7 +85,7 @@ export function BotActivity({
 }) {
   const [open, setOpen] = useState(defaultOpen);
   const listId = useId();
-  if (stepCount(activity) === 0) return null;
+  if (stepCount(activity) === 0 && !activity.reasoning && !activity.filesChanged) return null;
   const running = activity.running || activity.steps.some((s) => s.outcome.kind === "running");
   return (
     <div
@@ -71,10 +96,11 @@ export function BotActivity({
       <button
         type="button"
         data-testid="bot-activity-toggle"
+        data-label-kind={hasGeneralTools(activity) ? "tools" : "sandbox"}
         aria-expanded={open}
         aria-controls={listId}
         onClick={() => setOpen((v) => !v)}
-        className="flex w-fit max-w-full items-center gap-2 rounded-md py-0.5 text-left text-[13.5px] text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 max-md:h-11"
+        className="flex w-fit max-w-full items-center gap-2 rounded-md py-0.5 text-left text-[13.5px] text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 max-lg:min-h-11 max-lg:min-w-11"
       >
         {running ? <Spinner className="size-3.5" /> : <Wrench aria-hidden className="size-3.5 shrink-0" />}
         <span className="min-w-0">{activityLabel(activity)}</span>
@@ -92,12 +118,32 @@ export function BotActivity({
           open ? "block" : "hidden",
         )}
       >
+        {activity.reasoning ? (
+          <li>
+            <details className="px-3 py-2 text-[13px]" data-testid="activity-thought">
+              <summary className="cursor-pointer py-1 text-muted-foreground hover:text-foreground max-lg:min-h-11 max-lg:py-3">
+                Thought for {activity.reasoning.seconds} s
+              </summary>
+              <p className="max-h-60 overflow-auto whitespace-pre-wrap break-words py-2 text-muted-foreground">
+                {activity.reasoning.text}
+              </p>
+            </details>
+          </li>
+        ) : null}
         {activity.steps.map((s: ActivityStep) => (
           <ActivityStepRow key={s.id} step={s} viewer={viewer} bot={bot} />
         ))}
         {activity.more > 0 ? (
           <li data-testid="activity-more" className="px-3 py-2 text-muted-foreground text-xs">
             {activity.more} more {activity.more === 1 ? "step isn't" : "steps aren't"} shown.
+          </li>
+        ) : null}
+        {open && bot && activity.filesChanged ? (
+          <li>
+            <FilesChanged
+              count={activity.filesChanged}
+              turn={{ agentId: bot.id, eventId: activity.eventId, name: bot.name, time: activity.startedAt }}
+            />
           </li>
         ) : null}
       </ol>
@@ -174,14 +220,16 @@ export function BotActivityLive({
   bot,
   phrase,
   step,
+  startedAt,
   stop,
 }: {
   bot: string;
   phrase: string;
   step: number;
+  startedAt?: number;
   stop?: TurnStopTarget | null;
 }) {
-  const label = liveLabel(bot, phrase, step);
+  const label = liveLabel(bot, phrase, startedAt ? 0 : step);
   const spoken = useAnnouncement(label, phrase);
   return (
     <div
@@ -193,6 +241,7 @@ export function BotActivityLive({
       <span data-testid="bot-activity-live" aria-hidden className="min-w-0 break-words">
         {label}
       </span>
+      {startedAt ? <ElapsedTimer startedAt={startedAt} /> : null}
       <span className="sr-only" aria-live="polite" data-testid="bot-activity-announce">
         {spoken}
       </span>
@@ -252,7 +301,7 @@ export function useLiveActivity(
         agentId: t.agentId,
         name: author?.displayName ?? agent?.name ?? "The bot",
         avatarUrl: author?.avatarUrl ?? agent?.avatarUrl ?? null,
-        phrase: livePhrase(t.activity, t.phrase),
+        phrase: t.activity.startedAt ? (t.activity.current ?? "working") : livePhrase(t.activity, t.phrase),
         step: stepCount(t.activity),
         startedAt: t.startedAt,
       };

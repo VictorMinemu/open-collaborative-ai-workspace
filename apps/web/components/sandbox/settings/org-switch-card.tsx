@@ -77,7 +77,7 @@ export function OrgSwitchCard({
       </span>
       <div className="min-w-0 flex-1">
         <h2 id={titleId} className="font-semibold text-[15px] leading-5 tracking-tight">
-          Sandbox & Browser for the organization
+          Sandbox &amp; Browser for the organization
         </h2>
         <p className="mt-1 text-muted-foreground text-sm" data-testid="org-switch-line">
           {enabled ? ON_LINE : OFF_LINE}

@@ -14,8 +14,7 @@
 //      just because it is not listed.
 //   2. turn: every dispatch caps tools with `toolsAllow = turn.tools ∩ agent tools` (openclaw-port.ts).
 //   3. call: the plugin's `before_tool_call` gate asks the Agent Channel API (tool-guard.ts).
-// Search is a managed, hookable provider (DuckDuckGo by default, SearXNG when configured); OpenAI's
-// hosted search is off so no search bypasses the hook and the audit.
+// OCW alone serves bot web requests through the Agent Channel. Both OpenClaw web switches stay off.
 
 import path from "node:path";
 
@@ -127,6 +126,7 @@ export function renderConfig(env, opts = {}) {
   const useSearxng = searxngUrl !== undefined && bundled.includes("searxng");
 
   const entries = {
+    ocw: { enabled: true, hooks: { allowConversationAccess: true, allowPromptInjection: false } },
     // No OpenAI "friendly personality" layer on top of each bot's own instructions.
     openai: { enabled: true, config: { personality: "off" } },
   };
@@ -138,13 +138,6 @@ export function renderConfig(env, opts = {}) {
   for (const id of installed) {
     entries[id] = { enabled: true, hooks: { allowConversationAccess: false, allowPromptInjection: false } };
   }
-  // Pin only a provider whose plugin this cell loads. With nothing loaded (OCW_BUNDLED_PLUGINS=none before an admin
-  // installs DuckDuckGo from the marketplace) no provider is set; the plugin's reconciler pins the API's choice once
-  // the installed plugin is in plugins.allow.
-  let searchProvider;
-  if (useSearxng) searchProvider = "searxng";
-  else if (bundled.includes("duckduckgo") || installed.includes("duckduckgo")) searchProvider = "duckduckgo";
-
   const config = {
     gateway: {
       mode: "local",
@@ -197,6 +190,7 @@ export function renderConfig(env, opts = {}) {
         },
       },
     },
+    messages: { queue: { mode: "followup" } },
     channels: { ocw: { enabled: true } },
     // 07.6 (C-01, ADR-0028): automations live in the Control Plane (pg-boss schedules, signed webhooks, IMAP), which
     // decides, audits and delivers each run as a turn. OpenClaw's own scheduler and webhook ingress stay off, pinned
@@ -210,6 +204,7 @@ export function renderConfig(env, opts = {}) {
     session: { dmScope: "per-channel-peer" },
     agents: {
       defaults: {
+        reasoningDefault: "on",
         skipBootstrap: true,
         contextInjection: "never",
         // No background model calls (metered): bots only speak when addressed.
@@ -249,15 +244,9 @@ export function renderConfig(env, opts = {}) {
       agentToAgent: { enabled: false },
       sessions: { visibility: "self" },
       web: {
-        search: {
-          enabled: true,
-          // Key-free providers never auto-select: pin one so routing is deterministic and hookable.
-          ...(searchProvider ? { provider: searchProvider } : {}),
-          maxResults: 5,
-          // ChatGPT-subscription hosted search would bypass before_tool_call and the audit.
-          openaiCodex: { enabled: false },
-        },
-        fetch: { enabled: true, maxCharsCap: 20000, maxRedirects: 3 },
+        // A hosted search, native web_search or native web_fetch would bypass the API's grant and audit.
+        search: { enabled: false, openaiCodex: { enabled: false } },
+        fetch: { enabled: false },
       },
     },
   };

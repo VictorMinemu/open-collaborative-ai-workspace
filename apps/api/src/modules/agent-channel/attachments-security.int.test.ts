@@ -377,6 +377,8 @@ describe("WR-04: a turn's reads are bounded in time and to its trigger", () => {
     await post(s.sam, scout.dm, "one more file", { attachmentIds: [later] });
     await refusedAsMissing(ev, scout.id, later);
     expect(await ok(read(ev, scout.id, ids[0] as string))).toMatchObject({ kind: "text" });
+    // Release this turn and let the queued follow-up become the active fixture.
+    await ok(s.cell(`/turns/${ev.eventId}/done`, { agentId: scout.id, outcome: "replied" }));
   });
 });
 

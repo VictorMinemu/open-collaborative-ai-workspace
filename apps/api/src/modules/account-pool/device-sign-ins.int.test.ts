@@ -1,11 +1,14 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { POOL_LIMITS } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { eventually, FakeDevice } from "../../testing-device";
+import { deviceChanges } from "../../testing-device-change";
 import { pairDevice } from "../../testing-workzone";
 import { deviceSignInKey } from "./index";
+import { poolEnvironment } from "./testing-pool-handoff";
 
 /**
  * Phase 07.18-13 (D-02, D-10, D-13, PD-11, PD-20, PD-25, A-08, E10, E11): an admin signs a ChatGPT account in on a
@@ -340,14 +343,14 @@ describe("refusals, failures, cancel and sign-out on removal (07.18-13 T3)", () 
     const tooOld = await fails(start(victor, old.deviceId), 409, "not_a_service_device");
     expect(tooOld.error.message).toContain("Update the OCW runtime on this device first");
 
-    const offline = await pairDevice(stack, victor, "Parked server");
+    const offline = await pairDevice(stack, dana, "Parked server");
     await su.query(
       "update app.devices set host_kind = 'service', account_pool_version = 1, status = 'offline' where id = $1",
       [offline.deviceId],
     );
     await fails(start(victor, offline.deviceId), 409, "device_offline");
 
-    const revoked = await pairDevice(stack, victor, "Revoked server");
+    const revoked = await pairDevice(stack, dana, "Revoked server");
     await su.query(
       "update app.devices set host_kind = 'service', account_pool_version = 1, status = 'online', revoked_at = now() where id = $1",
       [revoked.deviceId],
@@ -784,4 +787,208 @@ describe("07.13.1.1.1 (D-08): Reconnect signs the same slot in again on its own 
       ).rows[0],
     ).toEqual({ removed_at: null, credential_state: "needs_sign_in" });
   });
+});
+
+// The device changes while a login progress event or command result is waiting.
+// Start every case with a genuine command on the original, still-active flow.
+describe.each(["code", "completed", "failed", "ack", "expiry"] as const)("pool handoff during %s", (kind) => {
+  const fixture = poolEnvironment();
+  it.each(deviceChanges)(
+    "does not update the flow after %s",
+    async (change) => {
+      const world = await fixture(change);
+      const { handler, device, deviceId, gate, admin, org, core } = world;
+      const redis = core.bus.pub;
+      const key = deviceSignInKey(org, deviceId);
+      const login = handler.onAccountLogin!.bind(handler);
+      const ack = handler.onAccountCommandResult!.bind(handler);
+      try {
+        await ok(start(admin, deviceId));
+        const cmd = await device.command("account.login");
+        const slotId = cmd.payload.slotId as string;
+        const marker = `ocw:account-pool:sign-in-end:${org}:${cmd.id}`;
+        if (kind === "expiry") {
+          const raw = await redis.get(key);
+          expect(raw).toBeTruthy();
+          await redis.set(
+            key,
+            JSON.stringify({ ...JSON.parse(raw!), startedAt: new Date(Date.now() - 60_000).toISOString() }),
+            { EX: 300 },
+          );
+        }
+        const state = async () => ({
+          db: await world.snapshot(),
+          active: await redis.get(key),
+          end: await redis.get(marker),
+        });
+        const delayed =
+          kind === "ack"
+            ? vi
+                .spyOn(handler, "onAccountCommandResult")
+                .mockImplementation((...args) => gate.run(() => ack(...args)))
+            : vi
+                .spyOn(handler, "onAccountLogin")
+                .mockImplementation((...args) => gate.run(() => login(...args)));
+        try {
+          if (kind === "ack") device.ack(cmd.id);
+          else if (kind === "failed")
+            device.send({
+              type: "account.login",
+              requestId: cmd.id,
+              slotId,
+              phase: "failed",
+              error: { code: "denied", message: "declined" },
+            });
+          else if (kind === "completed")
+            device.send({
+              type: "account.login",
+              requestId: cmd.id,
+              slotId,
+              phase: "completed",
+              planType: "plus",
+            });
+          else device.send(codeFrame(cmd.id, slotId));
+          await gate.entered();
+          await world.replace();
+          const before = await state();
+          expect(before.active !== null && JSON.parse(before.active).id === cmd.id).toBe(true);
+          expect(before.end).toBeNull();
+          gate.release();
+          await gate.finished();
+          const after = await state();
+          expect(after.db).toEqual(before.db);
+          expect(after.active === before.active).toBe(true);
+          expect(after.end === before.end).toBe(true);
+        } finally {
+          delayed.mockRestore();
+        }
+      } finally {
+        await world.close();
+      }
+    },
+    40_000,
+  );
+});
+
+describe("pool handoff after the initial read", () => {
+  const fixture = poolEnvironment();
+  it("a delayed code cannot replace a cancelled flow or its successor", async () => {
+    const world = await fixture("reconnect");
+    const { device, deviceId, admin, org, handler, gate, core } = world;
+    const redis = core.bus.pub;
+    const login = handler.onAccountLogin!.bind(handler);
+    const get = redis.get.bind(redis);
+    const key = deviceSignInKey(org, deviceId);
+    let left = false;
+    let intercepted = false;
+    const inbound = vi.spyOn(handler, "onAccountLogin").mockImplementation(async (...args) => {
+      try {
+        await login(...args);
+      } finally {
+        left = true;
+      }
+    });
+    try {
+      await ok(start(admin, deviceId));
+      const cmd = await device.command("account.login");
+      const marker = `ocw:account-pool:sign-in-end:${org}:${cmd.id}`;
+      const paused = vi.spyOn(redis, "get").mockImplementation(async (...args) => {
+        const value = await get(...args);
+        if (args[0] === marker && !intercepted) {
+          intercepted = true;
+          return gate.run(async () => value);
+        }
+        return value;
+      });
+      try {
+        device.send(codeFrame(cmd.id, cmd.payload.slotId as string));
+        await gate.entered();
+        expect(await ok(cancel(admin, deviceId))).toMatchObject({
+          state: "error",
+          error: { code: "cancelled" },
+          userCode: null,
+        });
+        const next = await ok(start(admin, deviceId, "second"));
+        expect(next.id).not.toEqual(cmd.id);
+        const state = await get(key);
+        const end = await get(marker);
+        expect(Boolean(end)).toBe(true);
+        const before = await world.snapshot();
+        gate.release();
+        await eventually(async () => left);
+        expect((await get(key)) === state).toBe(true);
+        expect((await get(marker)) === end).toBe(true);
+        expect((await ok(current(admin, deviceId))).id).toEqual(next.id);
+        expect(await world.snapshot()).toEqual(before);
+      } finally {
+        paused.mockRestore();
+      }
+    } finally {
+      inbound.mockRestore();
+      await world.close();
+    }
+  }, 40_000);
+
+  it.each(["completed", "code"] as const)(
+    "retains a committed %s once but omits its stale signal",
+    async (phase) => {
+      const world = await fixture(phase === "code" ? "rotate" : "reconnect");
+      const { handler, gate, device, admin, deviceId, org, core } = world;
+      const active = new AsyncLocalStorage<true>();
+      const login = handler.onAccountLogin!.bind(handler);
+      const run = core.db.withTenant.bind(core.db);
+      let left = false;
+      let committed = false;
+      const inbound = vi.spyOn(handler, "onAccountLogin").mockImplementation(async (...args) => {
+        try {
+          await active.run(true, () => login(...args));
+        } finally {
+          left = true;
+        }
+      });
+      const tx = vi.spyOn(core.db, "withTenant").mockImplementation(async (...args) => {
+        const result = await run(...args);
+        if (active.getStore() && !committed) {
+          committed = true;
+          await gate.run(async () => {});
+        }
+        return result;
+      });
+      try {
+        await ok(start(admin, deviceId));
+        const cmd = await device.command("account.login");
+        const slotId = cmd.payload.slotId as string;
+        const key = deviceSignInKey(org, deviceId);
+        const redis = core.bus.pub;
+        const marker = `ocw:account-pool:sign-in-end:${org}:${cmd.id}`;
+        const prior = await world.snapshot();
+        device.send(
+          phase === "code"
+            ? codeFrame(cmd.id, slotId)
+            : { type: "account.login", requestId: cmd.id, slotId, phase, planType: "plus" },
+        );
+        await gate.entered();
+        const stored = await redis.get(key);
+        const end = await redis.get(marker);
+        expect(JSON.parse(stored!).state).toBe(phase === "completed" ? "connected" : "pending");
+        expect(Boolean(end)).toBe(phase === "completed");
+        const durable = await world.snapshot();
+        expect(durable.accounts).toHaveLength(phase === "completed" ? 1 : 0);
+        expect(durable.signals).toBe(prior.signals);
+        await world.replace();
+        const before = await world.snapshot();
+        gate.release();
+        await eventually(async () => left);
+        expect((await redis.get(key)) === stored).toBe(true);
+        expect((await redis.get(marker)) === end).toBe(true);
+        expect(await world.snapshot()).toEqual(before);
+      } finally {
+        gate.release();
+        tx.mockRestore();
+        inbound.mockRestore();
+        await world.close();
+      }
+    },
+    40_000,
+  );
 });

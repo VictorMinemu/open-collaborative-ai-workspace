@@ -2,6 +2,7 @@
 
 import { contextBridge, ipcRenderer } from "electron";
 import { Channels } from "../shared/channels";
+import { EnrollArgs, EnrollResult, parseArgs } from "../shared/ipc";
 
 contextBridge.exposeInMainWorld(
   "ocwOnboarding",
@@ -13,13 +14,11 @@ contextBridge.exposeInMainWorld(
         webUrl: String(input.webUrl),
         ...(input.apiUrl ? { apiUrl: String(input.apiUrl) } : {}),
       }),
-    enroll: (input: { webUrl: string; apiUrl: string; code: string; deviceName: string }): Promise<unknown> =>
-      ipcRenderer.invoke(Channels.onboardingEnroll, {
-        webUrl: String(input.webUrl),
-        apiUrl: String(input.apiUrl),
-        code: String(input.code),
-        deviceName: String(input.deviceName),
-      }),
+    enroll: async (input: EnrollArgs): Promise<EnrollResult> =>
+      parseArgs(
+        EnrollResult,
+        await ipcRenderer.invoke(Channels.onboardingEnroll, parseArgs(EnrollArgs, input)),
+      ),
     finish: (skipPairing: boolean): Promise<unknown> =>
       ipcRenderer.invoke(Channels.onboardingFinish, { skipPairing: skipPairing === true }),
     updateAction: (action: string): Promise<unknown> =>

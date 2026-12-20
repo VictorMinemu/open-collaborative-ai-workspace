@@ -1171,3 +1171,23 @@ describe("fake MCP OAuth: diagnosis scenarios (07.14-03, D-10)", () => {
     assert.equal((await whoami(base, out.body.access_token)).subject, "sub_cc_ocw-e2e-cc");
   });
 });
+
+it("publishes the closed payment example only in the selected local scenario and counts only accepted effects", async () => {
+  const args = { recipientId: "64fc1049-bb69-4ed3-a385-7e759b963950", currency: "USD", amountMinor: 125 };
+  const { tokens } = await grant(base, { scope: "records:read records:write" });
+  const invoke = async (values) => (await callTool(base, tokens.access_token, "submit_payment", values)).body;
+  assert.ok((await invoke(args)).error);
+  await scenario(base, { reviewedPayment: true });
+  const success = await invoke(args);
+  assert.equal(success.result?.content[0].text, '{"accepted":true}');
+  assert.equal((await statsOf(base)).reviewedEffects, 1);
+  for (const invalid of [
+    { currency: "EUR" },
+    { amountMinor: "125" },
+    { amountMinor: 1.5 },
+    { implied: true },
+  ]) {
+    assert.ok((await invoke({ ...args, ...invalid })).error);
+  }
+  assert.equal((await statsOf(base)).reviewedEffects, 1);
+});

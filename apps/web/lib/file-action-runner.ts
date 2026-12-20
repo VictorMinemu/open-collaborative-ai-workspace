@@ -5,6 +5,7 @@ import {
   ChannelList,
   FILE_SENTENCES,
   type FileRef,
+  type FileShareAccessRequest,
   MemoryFile,
   type MemoryFileMeta,
   MemoryScopeList,
@@ -19,7 +20,7 @@ import {
 } from "@ocw/contracts";
 import { type QueryClient, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast as sonner } from "sonner";
 import { OFFLINE } from "@/components/files/dialog-shared";
 import { REVIEW_FAILED } from "@/components/files/mark-reviewed-dialog";
@@ -31,7 +32,14 @@ import { agentKeys } from "./agent-queries";
 import { api, isApiError } from "./api";
 import { chatKeys } from "./chat-queries";
 import { handOffAttachment } from "./composer-handoff";
-import { FILE_REASONS, type FileActionId, type FileHostContext, type FileItem } from "./file-actions";
+import {
+  dispatchFileShare,
+  FILE_REASONS,
+  type FileActionId,
+  type FileHostContext,
+  type FileItem,
+  type ShareIntent,
+} from "./file-actions";
 import {
   downloadFile,
   memoryRefParts,
@@ -45,6 +53,7 @@ import {
 } from "./file-mutations";
 import { fileKeys } from "./file-query-keys";
 import { type FileLocator, filesPath } from "./file-refs";
+import { inspectShare } from "./file-sharing-queries";
 import { type FileViewerOpener, requestFileViewer } from "./file-viewer-request";
 import { useOpenFileWindow } from "./file-window";
 import { PATH_EXISTS } from "./memory-edit";
@@ -59,6 +68,7 @@ import {
 import { permalinkPath } from "./permalink";
 import type { DockItem } from "./right-dock";
 import { sandboxKeys, useDeleteSandboxPath } from "./sandbox-queries";
+import { readLease, useShareScope } from "./shared-visibility";
 
 /**
  * What each item of the file menu does (07.25-22; D-22, D-24, D-32, D-41, D-44; UI-SPEC § 10.2, § 11.4-11.9, § 12).
@@ -72,9 +82,7 @@ import { sandboxKeys, useDeleteSandboxPath } from "./sandbox-queries";
 /** The menu items that open a dialog. */
 export type FileDialogKind = "memory" | "send" | "rename" | "move" | "delete" | "review";
 
-export interface FileDialogState {
-  kind: FileDialogKind;
-}
+export type FileDialogState = { kind: FileDialogKind } | { kind: "share"; target: FileShareAccessRequest };
 
 const DIALOG_IDS: ReadonlySet<FileActionId> = new Set<FileDialogKind>([
   "memory",
@@ -129,6 +137,7 @@ export interface FileActionRunnerDeps {
   focusAsk(): void;
   handOff(conversationId: string, attachment: Attachment): void;
   openDialog(kind: FileDialogKind): void;
+  sharing?: ShareIntent | null | undefined;
   /** The channels the viewer is in (Go to message picks the channel or the DM permalink). */
   channelIds(): Promise<readonly string[]>;
   /** The viewer's first personal agent (Saved and memory open in an agent's Files view). */
@@ -374,6 +383,9 @@ export function createFileActionRunner(deps: FileActionRunnerDeps): FileActionRu
         case "save":
           void save();
           return;
+        case "share":
+          dispatchFileShare(item, deps.sharing);
+          return;
         case "copy-path":
           void copyPath();
           return;
@@ -498,6 +510,7 @@ export function createFileActionRunner(deps: FileActionRunnerDeps): FileActionRu
 
 export interface FileActionRunner extends FileActionRunnerActions {
   dialog: FileDialogState | null;
+  sharing?: ShareIntent | null | undefined;
   closeDialog(): void;
   /** Save to memory: the folders of the viewer's Personal scope with this agent. */
   memoryFolders: readonly string[];
@@ -581,7 +594,7 @@ export function focusAskField(): void {
  * The runner for one file in one place, with the real router, toasts, dock, window, viewer request, handoff and
  * routes, and the data its dialogs show (loaded only while a dialog that needs it is open).
  */
-export function useFileActionRunner(item: FileItem, ctx: FileHostContext): FileActionRunner {
+export function useFileActionRunner(item: FileItem, ctx: FileHostContext, inspect = false): FileActionRunner {
   const router = useRouter();
   const qc = useQueryClient();
   const openWindow = useOpenFileWindow();
@@ -592,6 +605,7 @@ export function useFileActionRunner(item: FileItem, ctx: FileHostContext): FileA
 
   const { root, ref, agentId } = item.locator;
   const sandboxAgent = agentId ?? "";
+  const sharing = useShareIntent(item, inspect, (target) => setDialog({ kind: "share", target }));
 
   const saveToFiles = useSaveToFiles();
   const sendToChat = useSendToChat();
@@ -721,6 +735,7 @@ export function useFileActionRunner(item: FileItem, ctx: FileHostContext): FileA
     focusAsk: focusAskField,
     handOff: handOffAttachment,
     openDialog: (k) => setDialog({ kind: k }),
+    sharing,
     channelIds: async () =>
       (await cachedOrFetched(qc, chatKeys.channels, "/api/v1/channels", ChannelList)).channels.map(
         (c) => c.id,
@@ -779,6 +794,7 @@ export function useFileActionRunner(item: FileItem, ctx: FileHostContext): FileA
 
   return {
     ...actions,
+    sharing,
     dialog,
     closeDialog,
     memoryFolders,
@@ -789,4 +805,47 @@ export function useFileActionRunner(item: FileItem, ctx: FileHostContext): FileA
     scopeLabel,
     saving,
   };
+}
+
+/** Opening a menu authorizes no act. A check belongs to exactly this session,
+ * source and opening. Closing cancels it and the dialog resolves the target anew. */
+function useShareIntent(
+  item: FileItem,
+  open: boolean,
+  show: (target: FileShareAccessRequest) => void,
+): ShareIntent | null | undefined {
+  const qc = useQueryClient(),
+    who = useShareScope();
+  const { root, ref } = item.locator;
+  const key =
+    who && open && !item.deleted && root !== "sandbox"
+      ? JSON.stringify([who, root, ref, item.version])
+      : null;
+  const [current, setCurrent] = useState<{ key: string; target: FileShareAccessRequest }>();
+  useEffect(() => {
+    setCurrent(undefined);
+    if (!key) return;
+    const { signal, release } = readLease(qc);
+    const check = async () => {
+      let target: FileShareAccessRequest;
+      if (root === "saved") target = { ref: { root, savedFileId: ref } };
+      else if (root === "attachment") target = { ref: { root, attachmentId: ref } };
+      else if (root === "memory") {
+        const { scopeId, path } = memoryRefParts(ref);
+        const file = await api.get(
+          `/api/v1/memory/scopes/${encodeURIComponent(scopeId)}/file?${new URLSearchParams({ path })}`,
+          { schema: MemoryFile, signal },
+        );
+        target = { ref: { root, fileId: file.id } };
+      } else return;
+      const eligible = await inspectShare(target, signal);
+      if (eligible && !signal.aborted) setCurrent({ key, target: eligible });
+    };
+    void check().catch(() => {
+      if (!signal.aborted) setCurrent(undefined);
+    });
+    return release;
+  }, [key, qc, root, ref]);
+  if (!key) return;
+  return current?.key === key ? { target: current.target, open: show, memoryRef: ref } : null;
 }

@@ -12,8 +12,7 @@ import { usePermissionCheck, usePermissions } from "@/lib/permissions";
 import { accountSections } from "./account-nav";
 import { SETTINGS_SECTIONS, type SettingsSection } from "./settings-nav";
 
-export function SettingsSidebar() {
-  const pathname = usePathname();
+export function useSettingsSections() {
   const can = usePermissionCheck();
   const perms = usePermissions();
   // Approval policies: shown when the API says the caller manages the organization or at least one unit (R4); hidden
@@ -39,6 +38,12 @@ export function SettingsSidebar() {
   const ownKeys = useKeychain(keysOff);
   const keysToManage = (ownKeys.data?.personal.length ?? 0) > 0 || (ownKeys.data?.unit.length ?? 0) > 0;
   const account = accountSections(grainOff, { connections: withdrawable, keychain: keysToManage });
+  return { account, workspace, perms, approvalAccess };
+}
+
+export function SettingsSidebar() {
+  const pathname = usePathname();
+  const { account, workspace } = useSettingsSections();
   return (
     <SectionSidebar title="Settings">
       <nav aria-label="Settings" className="grid gap-4">

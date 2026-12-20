@@ -3,12 +3,22 @@
 import { Menu } from "@base-ui/react/menu";
 import { AI_CHAT_TITLE_MAX, type AiChatSummary, type Permission } from "@ocw/contracts";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
-import { Archive, ArchiveRestore, ChevronLeft, Ellipsis, Pencil, SquarePen } from "lucide-react";
+import {
+  Archive,
+  ArchiveRestore,
+  ChevronLeft,
+  Ellipsis,
+  Pencil,
+  Rocket,
+  SquarePen,
+  UserPlus,
+} from "lucide-react";
 import Link from "next/link";
 import {
   createContext,
   type ReactElement,
   type ReactNode,
+  type RefObject,
   useContext,
   useEffect,
   useId,
@@ -16,6 +26,7 @@ import {
   useState,
 } from "react";
 import { toast } from "sonner";
+import { TransferDialog } from "@/components/sharing/transfer-dialog";
 import { buttonVariants } from "@/components/ui/button";
 import {
   DropdownMenuContent,
@@ -25,6 +36,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { moveSurfaceFocus, useSheetSurface } from "@/components/work-zone/control-surface";
+import { useChatLaunch } from "@/components/work-zone/new-session-dialog";
 import { updateAiChat } from "@/lib/ai-chat-queries";
 import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -143,8 +155,10 @@ export function AiChatMenu({
   testId,
   align = "end",
   sheet: forceSheet = false,
+  sheetReturnFocus,
   labelled = false,
   contentClassName,
+  portalLabel,
   children,
 }: {
   trigger?: ReactElement;
@@ -154,8 +168,10 @@ export function AiChatMenu({
   testId: string;
   align?: "start" | "end";
   sheet?: boolean;
+  sheetReturnFocus?: RefObject<HTMLElement | null> | undefined;
   labelled?: boolean;
   contentClassName?: string;
+  portalLabel?: string;
   children: ReactNode;
 }) {
   const narrow = useSheetSurface();
@@ -168,13 +184,13 @@ export function AiChatMenu({
           side="bottom"
           data-testid={testId}
           data-surface="sheet"
-          initialFocus={false}
+          {...(sheetReturnFocus ? { finalFocus: sheetReturnFocus } : {})}
           onKeyDown={moveSurfaceFocus}
           className="h-auto max-h-[85dvh] gap-0 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
         >
           <div className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-muted-foreground/25" aria-hidden />
-          <SheetTitle className="truncate px-5 pt-3 pr-12 pb-2 text-[15px]">{title}</SheetTitle>
-          <div className="grid gap-0.5 px-2">
+          <SheetTitle className="shrink-0 truncate px-5 pt-3 pr-12 pb-2 text-[15px]">{title}</SheetTitle>
+          <div className="scrollbar-thin grid min-h-0 gap-0.5 overflow-y-auto overscroll-contain px-2">
             <MenuSurface.Provider value={{ sheet: true, close }}>{children}</MenuSurface.Provider>
           </div>
         </SheetContent>
@@ -184,7 +200,12 @@ export function AiChatMenu({
   return (
     <Menu.Root open={open} onOpenChange={onOpenChange}>
       <Menu.Trigger render={trigger} />
-      <DropdownMenuContent align={align} data-testid={testId} className={cn("min-w-44", contentClassName)}>
+      <DropdownMenuContent
+        align={align}
+        portalLabel={portalLabel}
+        data-testid={testId}
+        className={cn("min-w-44", contentClassName)}
+      >
         <MenuSurface.Provider value={{ sheet: false, close }}>
           {labelled ? (
             <Menu.Group>
@@ -370,7 +391,13 @@ export function AiChatHeader({
   const [editing, setEditing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const canManage = !viewerCan || viewerCan.includes("ai_chat.manage");
-  const hasMenu = canManage || !!extraMenuItems;
+  const [inviting, setInviting] = useState(false);
+  const canInvite =
+    !chat.archived &&
+    (chat.access === undefined || chat.access === "owner") &&
+    viewerCan?.includes("ai_chat.share");
+  const launch = useChatLaunch(canInvite ? { kind: "ai_chat", conversationId: chat.id } : null, chat.title);
+  const hasMenu = canManage || canInvite || !!extraMenuItems;
   // A chat someone shared with the viewer says whose it is (06-03); the owner's own header is unchanged.
   const sharedBy = chat.access !== undefined && chat.access !== "owner" ? chat.owner?.displayName : undefined;
 
@@ -432,6 +459,7 @@ export function AiChatHeader({
           trigger={
             <button
               type="button"
+              ref={launch.trigger}
               aria-label="Chat options"
               title="Chat options"
               data-testid="ai-chat-menu-button"
@@ -446,7 +474,30 @@ export function AiChatHeader({
         >
           <AiChatStandardItems chat={chat} viewerCan={viewerCan} onRename={() => setEditing(true)} />
           {extraMenuItems}
+          {launch.enabled ? (
+            <AiChatMenuItem icon={<Rocket />} testId="ai-chat-menu-create-work-zone" onSelect={launch.open}>
+              Create Work Zone
+            </AiChatMenuItem>
+          ) : null}
+          {canInvite ? (
+            <AiChatMenuItem
+              icon={<UserPlus />}
+              testId="ai-chat-menu-invite-transfer"
+              onSelect={() => requestAnimationFrame(() => setInviting(true))}
+            >
+              Invite to a new chat
+            </AiChatMenuItem>
+          ) : null}
         </AiChatMenu>
+      ) : null}
+      {launch.dialog}
+      {inviting && canInvite ? (
+        <TransferDialog
+          mode="invite"
+          key={chat.id}
+          source={{ kind: "conversation", conversationId: chat.id }}
+          onClose={() => setInviting(false)}
+        />
       ) : null}
       <NewChatLink />
     </header>

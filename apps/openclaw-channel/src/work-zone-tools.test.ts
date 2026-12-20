@@ -131,7 +131,7 @@ describe("ocw_start_work_zone through the real entry and the Agent Channel API (
   });
 });
 
-type Recorded = { route: "projects" | "propose"; body: Record<string, unknown> };
+type Recorded = { route: "projects" | "propose" | "create"; body: Record<string, unknown> };
 
 const PROJECTS: AgentChannelWorkZoneProjectsResponse = {
   projects: [
@@ -155,6 +155,10 @@ function setup(
 ) {
   const calls: Recorded[] = [];
   const client = {
+    workProject: async (route: "create", body: Record<string, unknown>) => {
+      calls.push({ route, body });
+      return { approvalId: "approval", created: true };
+    },
     listWorkZoneProjects: async (body: AgentChannelWorkZoneProjects) => {
       calls.push({ route: "projects", body: { ...body } });
       return respond.projects ? respond.projects(body) : PROJECTS;
@@ -197,10 +201,34 @@ function setup(
 const START = { projectId: PROJECT, deviceId: DEVICE, prompt: PROMPT };
 
 describe("ocw_start_work_zone and ocw_work_zone_projects (07.5 D-03, C-01): thin, credential-free callers", () => {
+  it("only offers owner project tools for a delivered turn and rejects an injected actor", async () => {
+    const { begin, tool, calls } = setup();
+    const create = tool("ocw_work_project_create");
+    expect((await create.execute("tc", {})).details).toMatchObject({ ok: false, code: "no_turn" });
+    begin(turn({ tools: [create.name] }));
+    expect(
+      (await create.execute("tc", { name: "Books", teamUnitId: PROJECT, deviceId: DEVICE, agentId: "fake" }))
+        .details,
+    ).toMatchObject({ ok: false, code: "invalid_input" });
+    expect(calls).toEqual([]);
+    const result = await create.execute("tc", { name: "Books", teamUnitId: PROJECT, deviceId: DEVICE });
+    expect(result.details).toMatchObject({ ok: true });
+    expect(calls).toEqual([
+      {
+        route: "create",
+        body: { name: "Books", teamUnitId: PROJECT, deviceId: DEVICE, eventId: "evt-1", agentId: BOT },
+      },
+    ]);
+  });
   it("registers both tools under their fixed names", () => {
     const { registered } = setup();
     expect(WORK_ZONE_TOOL_NAMES).toEqual(["ocw_work_zone_projects", "ocw_start_work_zone"]);
-    expect(registered.map((r) => r.opts.name)).toEqual([...WORK_ZONE_TOOL_NAMES]);
+    expect(registered.map((r) => r.opts.name)).toEqual([
+      ...WORK_ZONE_TOOL_NAMES,
+      "ocw_work_project_targets",
+      "ocw_work_project_create",
+      "ocw_work_project_update",
+    ]);
   });
 
   it("the proposal posts the turn's ids with the tool's own fields only (never a user), and the runtime when given", async () => {

@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { checkComposeConfig, cleanroomNames, gateKeys } from "./cleanroom.mjs";
-import { assertSafe, gatePorts } from "./lib.mjs";
+import { assertSafe, gatePorts, POSTGRES_GATE_IMAGE } from "./lib.mjs";
 
 const SHA = "8db72c2a1b2c3d4e5f60718293a4b5c6d7e8f901";
 
@@ -57,7 +57,7 @@ describe("checkComposeConfig", () => {
   const config = (over = {}) => ({
     name: "ocw-cleanroom-abc123",
     services: {
-      postgres: { image: "postgres:18", ports: [{ published: "3402", target: 5432 }] },
+      postgres: { image: POSTGRES_GATE_IMAGE, ports: [{ published: "3402", target: 5432 }] },
       api: { image: "ocw-api:cleanroom-8db72c2a1b2c-abc123", ports: [{ published: "3401", target: 4000 }] },
       web: { image: "ocw-web:cleanroom-8db72c2a1b2c-abc123", ports: [{ published: "3400", target: 3000 }] },
       caddy: { image: "caddy:2", ports: [{ published: "3443" }, { published: "3480" }] },
@@ -96,7 +96,7 @@ describe("checkComposeConfig", () => {
     assert.throws(
       () =>
         checkComposeConfig(
-          { name: expected.project, services: { postgres: { image: "postgres:18" } } },
+          { name: expected.project, services: { postgres: { image: POSTGRES_GATE_IMAGE } } },
           expected,
         ),
       /no ocw-\* image/,

@@ -16,6 +16,8 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { errorMessage } from "@/lib/api";
 import { useArchiveSession } from "@/lib/workzone-queries";
+import { useFolderStatus } from "../../local-folders/folder-status-provider";
+import { FolderCloseControl } from "../../local-folders/folder-stop";
 import { ARCHIVE_COPY } from "./model";
 
 /**
@@ -68,12 +70,20 @@ export function ArchiveSessionDialog({
   onOpenChange,
   onArchived,
 }: {
-  session: Pick<WorkSession, "id" | "title">;
+  session: Pick<WorkSession, "id" | "title"> & Partial<Pick<WorkSession, "createdBy" | "projectId">>;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onArchived?: () => void;
 }) {
   const archive = useArchiveSession(session.id);
+  const folders = useFolderStatus();
+  const held = folders.bySession.get(session.id);
+  // The public projection of a private preparation uses the session's ID as
+  // a grouping key. Never silently fall through to a destructive archive
+  // while the origin owner's status is still being confirmed.
+  const checking =
+    session.projectId === session.id && session.createdBy === folders.ownerId && !folders.ready;
+  const needsChoice = held && !held.releasedAt;
   const [error, setError] = useState<string | null>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset only on open
@@ -84,9 +94,9 @@ export function ArchiveSessionDialog({
   }, [open]);
   const confirm = () =>
     archive.mutate(undefined, {
-      onSuccess: () => {
+      onSuccess: (outcome) => {
         onOpenChange(false);
-        toast.success(ARCHIVE_COPY.done);
+        if (outcome === "archived") toast.success(ARCHIVE_COPY.done);
         onArchived?.();
       },
       onError: (err) => setError(errorMessage(err)),
@@ -106,12 +116,46 @@ export function ArchiveSessionDialog({
             {error}
           </p>
         ) : null}
-        <ArchiveConfirmFooter
-          pending={archive.isPending}
-          cancelRef={cancelRef}
-          onCancel={() => onOpenChange(false)}
-          onConfirm={confirm}
-        />
+        {checking ? (
+          <div className="grid gap-2">
+            <p role="status">Checking server status before archiving…</p>
+            <DialogFooter>
+              <Button
+                ref={cancelRef}
+                className="min-h-11"
+                variant="outline"
+                onClick={() => onOpenChange(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                className="min-h-11"
+                disabled={folders.refreshing}
+                onClick={() => void folders.refresh()}
+              >
+                Retry status
+              </Button>
+            </DialogFooter>
+          </div>
+        ) : needsChoice ? (
+          <FolderCloseControl
+            cancelRef={cancelRef}
+            archiving={archive.isPending}
+            key={held.preparationId}
+            status={held}
+            refresh={folders.refresh}
+            archive
+            onArchived={confirm}
+            close={() => onOpenChange(false)}
+          />
+        ) : (
+          <ArchiveConfirmFooter
+            pending={archive.isPending}
+            cancelRef={cancelRef}
+            onCancel={() => onOpenChange(false)}
+            onConfirm={confirm}
+          />
+        )}
       </DialogContent>
     </Dialog>
   );

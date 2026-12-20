@@ -1,5 +1,5 @@
 "use client";
-
+import type { McpServerAudience } from "@ocw/contracts";
 import {
   CONNECTOR_PROPOSAL_LIMITS,
   type ConnectorAuthMode,
@@ -48,6 +48,7 @@ import {
   useTestProposal,
 } from "@/lib/proposal-queries";
 import { cn, relativeTime } from "@/lib/utils";
+import { AudiencePicker, AudienceWords } from "./audience-picker";
 import {
   AuthModeCards,
   ClientCredentialsFields,
@@ -262,6 +263,8 @@ function Review({
   const servers = useMcpServers();
   const oauth = servers.data?.oauth ?? NO_OAUTH;
   const [form, setForm] = useState<ProposalForm>(() => initialProposalForm(p));
+  const [audience, setAudience] = useState<McpServerAudience>({ kind: "user", userId: p.proposer.id });
+  const emptyTeams = audience.kind === "units" && !audience.unitIds.length;
   const [errors, setErrors] = useState<FieldErrors>({});
   const [clientOpen, setClientOpen] = useState(false);
   const [rejectOpen, setRejectOpen] = useState(false);
@@ -352,11 +355,12 @@ function Review({
   /** Approve: only behind a fresh passing test of these settings; no confirmation (the test is the check, U-15). */
   async function approve() {
     const testId = record?.answer.testId;
-    if (!gate.enabled || !testId || approval.isPending || !checked(true)) return;
+    if (emptyTeams || !gate.enabled || !testId || approval.isPending || !checked(true)) return;
     const name = form.name.trim();
     try {
       await approval.mutateAsync({
         testId,
+        audience,
         name,
         transport: form.transport,
         authMode: form.authMode,
@@ -536,6 +540,12 @@ function Review({
               server={serverLabel}
               oauthAvailable={oauth.oauthAvailable}
             />
+            <AudiencePicker
+              value={audience}
+              onChange={setAudience}
+              name={serverLabel}
+              proposer={p.proposer}
+            />
 
             {usesOAuthSignIn(form.authMode) ? (
               <OAuthClientFields
@@ -629,6 +639,9 @@ function Review({
         <DecisionFooter proposal={p} />
       ) : (
         <div className="grid gap-2 border-t bg-muted/30 px-5 py-3" data-testid="proposal-footer">
+          <p className="text-muted-foreground text-xs">
+            Adds {serverLabel} for <AudienceWords value={audience} proposer={p.proposer.name} />.
+          </p>
           {errors.form ? (
             <p
               role="alert"
@@ -648,7 +661,7 @@ function Review({
               <X /> Reject
             </Button>
             <Button
-              aria-disabled={!gate.enabled}
+              aria-disabled={emptyTeams || !gate.enabled}
               aria-describedby={gate.reason ? "proposal-approve-reason" : undefined}
               className={cn(TOUCH, "max-sm:w-full aria-disabled:cursor-not-allowed aria-disabled:opacity-50")}
               onClick={() => void approve()}

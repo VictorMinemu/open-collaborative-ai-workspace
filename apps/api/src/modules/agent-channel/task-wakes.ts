@@ -34,6 +34,9 @@ import { createConversationAccess } from "../chat";
 import type { MemoryService } from "../memory";
 import type { PermissionService } from "../organization";
 import { buildMentionEvents } from "./mentions";
+import { advanceResearchPhase, researchTurnPrompt } from "./research-loop";
+import { helperBarrier } from "./subagent-queue";
+import { releaseHelperWait, takeReadyBatch, withTaskWorker } from "./subagent-wakes";
 import { refreshTaskCard } from "./task-card";
 import { processWakeOf } from "./task-process-wakes";
 import {
@@ -184,6 +187,7 @@ async function decide(tx: Tx, core: Core, taskId: string): Promise<Decision> {
     .where(eq(orgMembers.userId, task.requesterUserId))
     .limit(1);
   if (!requester || requester.deactivatedAt) return stop("access_lost", false);
+  if ((await helperBarrier(tx, task)) === "open") return { kind: "none" };
 
   // D-08, PD-15 (Pitfall 6): taint is sticky. A turn of this task that read outside content (even after it called
   // continue) taints every later turn, and the task itself from then on.
@@ -231,6 +235,24 @@ async function decide(tx: Tx, core: Core, taskId: string): Promise<Decision> {
   return { kind: "deliver", plan: { task: reserved, eventId, reason, process, tainted, previous } };
 }
 
+type InitialTask = Omit<ContinuePlan, "previous"> & { initial: true };
+
+/** An accepted mission already reserved turn one inside this transaction.
+ * Publish through the same metering, origin and policy path as every wake. */
+export async function deliverFirstTask(tx: Tx, core: Core, deps: TaskWakesDeps, task: BotTaskRow) {
+  const eventId = taskEventId(task.id, 0);
+  if (task.kind !== "task" || task.requesterUserId !== tenantOf(tx).userId || task.startedEventId !== eventId)
+    return { delivered: false, reason: "superseded" } as const;
+  return deliver(tx, core, deps, {
+    initial: true,
+    task,
+    eventId,
+    process: null,
+    reason: "continue",
+    tainted: task.tainted,
+  });
+}
+
 type DeliverResult =
   | { delivered: true }
   | { delivered: false; reason: "access_lost" | "bot_unavailable" | "daily_limit" }
@@ -243,13 +265,27 @@ type DeliverResult =
  * that committed in between (the Stop route, the tick, a policy stop) wins, and nothing is built, metered, appended or
  * audited. Holding the lock to the end, a later stop waits for this delivery (the in-flight turn finishes, D-07).
  */
-async function deliver(tx: Tx, core: Core, deps: TaskWakesDeps, plan: ContinuePlan): Promise<DeliverResult> {
+async function deliver(
+  tx: Tx,
+  core: Core,
+  deps: TaskWakesDeps,
+  plan: ContinuePlan | InitialTask,
+): Promise<DeliverResult> {
   const { task, eventId, reason } = plan;
   const taskFacts = { taskId: task.id, reason, ...(plan.process ? { process: plan.process } : {}) };
   const current = await lockTask(tx, task.id);
   // A concurrent run delivered this very wait since tx1 (its turn is keyed by the wait's own id).
   if (await delivered(tx, eventId)) return { delivered: true };
-  if (!holdsReservation(current, plan)) return { delivered: false, reason: "superseded" };
+  if (
+    "initial" in plan
+      ? current?.status !== "running" ||
+        current.startedEventId !== eventId ||
+        current.currentEventId !== eventId ||
+        current.waitSeq !== 1 ||
+        current.turnsUsed !== 1
+      : !holdsReservation(current, plan)
+  )
+    return { delivered: false, reason: "superseded" };
   const [conv] = await tx
     .select({
       id: conversations.id,
@@ -309,7 +345,10 @@ async function deliver(tx: Tx, core: Core, deps: TaskWakesDeps, plan: ContinuePl
     agentIds: [agent.id],
     author: { kind: "user", id: task.requesterUserId, displayName: "" },
     // P4: a fixed server sentence; the bot's notes travel in `turn.task` only.
-    body: taskContinueSentence(reason, task.turnsUsed, task.maxTurns),
+    body:
+      task.kind === "research"
+        ? await researchTurnPrompt(tx, task)
+        : taskContinueSentence(reason, task.turnsUsed, task.maxTurns),
     createdAt: new Date().toISOString(),
     delivery: direct ? "dm" : "thread",
     trigger: "task",
@@ -352,14 +391,26 @@ async function deliver(tx: Tx, core: Core, deps: TaskWakesDeps, plan: ContinuePl
     await tx.update(agentTurns).set({ sessionOutputRead: true }).where(eq(agentTurns.eventId, ev.eventId));
   }
 
+  if (task.helpersAttached) {
+    const [member] = await tx
+      .select({ id: agentTurns.eventId })
+      .from(agentTurns)
+      .where(and(eq(agentTurns.taskId, task.id), eq(agentTurns.memberData, true)))
+      .limit(1);
+    if (member)
+      await tx.update(agentTurns).set({ memberData: true }).where(eq(agentTurns.eventId, ev.eventId));
+  }
+  const helpersReady = await takeReadyBatch(tx, task);
   const payload: Omit<AgentTaskEvent, "seq"> = {
     ...ev,
     type: AgentChannelEventTypes.task,
-    task: taskFacts,
+    task: { ...taskFacts, ...(helpersReady ? { helpersReady: true as const } : {}) },
   };
   await core.realtime.appendEvent(tx, cellTopic(organizationId), AgentChannelEventTypes.task, payload, {
     actorUserId: task.requesterUserId,
   });
+  // The first event is already covered by bot.task_started.
+  if ("initial" in plan) return { delivered: true };
   // Ids, counts and the reason only (P1).
   await auditTask(tx, core, "bot.task_continued", task, {
     eventId: ev.eventId,
@@ -463,9 +514,7 @@ export async function continueBotTask(
   hooks: { afterReserve?: () => Promise<void> } = {},
 ): Promise<TaskContinueOutcome> {
   const { organizationId, taskId } = data;
-  const decision = await core.db.withTenant({ organizationId, userId: null }, (tx) =>
-    decide(tx, core, taskId),
-  );
+  const decision = await withTaskWorker(core, organizationId, { taskId }, (tx) => decide(tx, core, taskId));
   if (decision.kind !== "deliver") return decision.kind;
   const { plan } = decision;
   await hooks.afterReserve?.();
@@ -554,7 +603,7 @@ export async function taskTurnDone(
   core: Core,
   p: { organizationId: string; eventId: string; agentId: string; outcome: AgentChannelTurnDone["outcome"] },
 ): Promise<void> {
-  await core.db.withTenant({ organizationId: p.organizationId, userId: null }, async (tx) => {
+  await withTaskWorker(core, p.organizationId, p, async (tx) => {
     const [turn] = await tx
       .select({ eventId: agentTurns.eventId, taskId: agentTurns.taskId })
       .from(agentTurns)
@@ -563,11 +612,13 @@ export async function taskTurnDone(
           eq(agentTurns.organizationId, orgOf(tx)),
           eq(agentTurns.eventId, p.eventId),
           eq(agentTurns.agentId, p.agentId),
+          isNull(agentTurns.privateKind),
           isNotNull(agentTurns.taskId),
         ),
       )
       .limit(1);
     if (!turn?.taskId) return;
+    const task = await lockTask(tx, turn.taskId);
     await tx
       .update(agentTurns)
       .set({ doneAt: sql`now()` })
@@ -578,8 +629,14 @@ export async function taskTurnDone(
           isNull(agentTurns.doneAt),
         ),
       );
-    const task = await lockTask(tx, turn.taskId);
     if (!task || !isActiveTask(task)) return;
+    if (task.helpersAttached && task.currentEventId !== turn.eventId) return;
+    if (await releaseHelperWait(tx, core, task)) return;
+    if (task.kind === "research") {
+      if (task.status === "running" && task.currentEventId === turn.eventId)
+        await advanceResearchPhase(tx, core, task);
+      return;
+    }
     if (task.status === "waiting") {
       let wakeAt = task.wakeAt;
       if (task.waitKind === "turn" || task.waitKind === "nudge") {
@@ -632,6 +689,7 @@ async function tickTask(tx: Tx, core: Core, taskId: string): Promise<keyof TaskT
     await stopTask(tx, core, task, "budget_time");
     return "stopped";
   }
+  if (task.helpersAttached && (await helperBarrier(tx, task)) === "open") return null;
   if (task.status === "waiting") {
     if (!clock.due) return null;
     await core.jobs.sendInTx(tx, "bot_task.continue", {
@@ -641,6 +699,8 @@ async function tickTask(tx: Tx, core: Core, taskId: string): Promise<keyof TaskT
     return "queued";
   }
   if (!clock.currentDone) return null;
+  if (await releaseHelperWait(tx, core, task)) return "queued";
+  if (task.kind === "research") return advanceResearchPhase(tx, core, task);
   return nudgeOrStop(tx, core, task);
 }
 
@@ -663,7 +723,7 @@ export async function tickBotTasks(
   const out: TaskTickResult = { queued: 0, nudged: 0, stopped: 0 };
   for (const row of due.rows) {
     try {
-      const done = await core.db.withTenant({ organizationId: row.organization_id, userId: null }, (tx) =>
+      const done = await withTaskWorker(core, row.organization_id, { taskId: row.id }, (tx) =>
         tickTask(tx, core, row.id),
       );
       if (done) out[done]++;

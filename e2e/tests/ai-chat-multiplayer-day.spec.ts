@@ -4,6 +4,7 @@ import { type Actor, apiAs, BASE_URL, ensureMember, openAs } from "../support/ac
 import {
   answerText,
   chatIdOf,
+  expectReaderMenu,
   humanTurn,
   lastAssistant,
   openNewAiChat,
@@ -253,7 +254,7 @@ test("a Phase 6 day: private → shared with Alex → the Backend team reads →
       `You can view this chat. Ask ${VICTOR.name} for chat access to write.`,
     );
     await expect(riley.getByTestId("ai-composer")).toHaveCount(0);
-    await expect(riley.getByTestId("ai-chat-menu-button")).toHaveCount(0);
+    await expectReaderMenu(riley);
     // Riley's presence reaches Víctor's header: every page is subscribed before the queue starts.
     await expect(
       page

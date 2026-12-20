@@ -8,13 +8,17 @@ import {
   type WorkSessionAssign,
 } from "@ocw/contracts";
 import { conversationMembers, devices, type Tx, withSavepoint, workPrompts, workSessions } from "@ocw/db";
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { conflict, forbidden } from "../../lib/errors";
 import { type DeviceAccess, deviceFacts, loadDeviceAccess } from "../device";
 import type { PermissionService, ResourceFacts } from "../organization";
+import { sessionFacts } from "./facts";
+import { reviewedHandoff } from "./launch-context";
+import { recordPromptTransition } from "./prompt-identity";
+import { publishQueue, queueOrder } from "./queue-order";
 import { IN_FLIGHT, type SessionRow, type WorkSessionService, wsTopic } from "./service";
 import { readers, stillReading } from "./visibility";
 
@@ -34,7 +38,10 @@ const SessionParams = z.object({ id: z.uuid() });
 type DeviceRow = typeof devices.$inferSelect;
 
 /** What the decision reads of the session (the row, or the detail's DTO with the bot that started it). */
-export type AssignSession = Pick<SessionRow, "id" | "createdBy" | "deviceId" | "status" | "startedByAgentId">;
+export type AssignSession = Pick<
+  SessionRow,
+  "id" | "createdBy" | "deviceId" | "status" | "startedByAgentId" | "folderPreparationId" | "checkoutConflict"
+>;
 
 interface AssignCheck {
   reason: AssignRefusal | null;
@@ -63,9 +70,13 @@ async function checkAssign(
     const { denial } = await perms.decide(tx, { kind: "user", userId }, "work_session.prompt", facts);
     return refuse(denial?.reason === "device_revoked" ? "device_revoked" : "not_allowed");
   }
+  if (s.folderPreparationId || (facts.sessionSourcePermissions && (await reviewedHandoff(tx, s.id))))
+    return refuse("not_allowed");
   if (s.startedByAgentId) return refuse("bot_session");
   if (s.status === "archived") return refuse("archived");
   if (s.createdBy === userId) return refuse("already_owner");
+  // Only the original requester can resolve this checkout. A transfer would strand the pending choice.
+  if (s.checkoutConflict) return refuse("not_allowed");
   const [d] = await tx.select().from(devices).where(eq(devices.id, s.deviceId));
   if (!d || d.revokedAt !== null) return refuse("device_revoked", d ?? null);
   // Pitfall 4: an older daemon reports nothing (null); only a device that said it runs as a service is a server.
@@ -118,12 +129,20 @@ export async function computeTransfer(
   // role swap, cancelled prompt or timeline line claims an owner that did not move.
   const moved = await tx
     .update(workSessions)
-    .set({ createdBy: toUserId, updatedAt: sql`now()` })
+    .set({ createdBy: toUserId, proxyEpoch: sql`uuidv7()`, updatedAt: sql`now()` })
     .where(eq(workSessions.id, s.id))
     .returning({ id: workSessions.id });
   if (moved.length !== 1) throw conflict(ASSIGN_REFUSAL_TEXT.not_allowed, "not_allowed");
   const session: SessionRow = { ...s, createdBy: toUserId };
-  const still = await stillReading(tx, perms, session, before);
+  // Changing the owner changes relations, never a participant's ceiling. Re-evaluate
+  // both principals even when the audience list omits an administrator.
+  const still = await stillReading(tx, perms, session, [...new Set([...before, s.createdBy, toUserId])]);
+  const next = await sessionFacts(tx, toUserId, session);
+  if (
+    !still.has(toUserId) ||
+    !(await perms.decide(tx, { kind: "user", userId: toUserId }, "work_session.prompt", next)).allowed
+  )
+    throw conflict(ASSIGN_REFUSAL_TEXT.not_allowed, "not_allowed");
   const removed = before.filter((id) => !still.has(id));
   // Pitfall 3: the dispatcher re-checks an author's device cap, not their audience, so the queued prompts of the
   // people the transfer removes would run in a session they no longer see. A bot's prompt (author_agent_id) is not
@@ -142,7 +161,7 @@ export async function computeTransfer(
               isNull(workPrompts.authorAgentId),
             ),
           )
-          .orderBy(asc(workPrompts.position), asc(workPrompts.createdAt));
+          .orderBy(...queueOrder());
   const inFlight = await tx
     .select({ id: workPrompts.id })
     .from(workPrompts)
@@ -208,26 +227,15 @@ export function registerAssignRoutes(app: App, core: Core, deps: AssignRouteDeps
             ? []
             : await tx
                 .update(workPrompts)
-                .set({ status: "cancelled", completedAt: sql`now()` })
+                .set({ status: "cancelled", runNext: false, completedAt: sql`now()` })
                 .where(and(inArray(workPrompts.id, t.removedPrompts), eq(workPrompts.status, "queued")))
                 .returning();
-        for (const p of cancelled) {
-          await svc.emitPrompt(tx, p);
-          await core.audit.record(tx, {
-            action: "work_prompt.cancelled",
-            resourceType: "work_prompt",
-            resourceId: p.id,
-            sessionId: s.id,
-            deviceId: s.deviceId,
-            clientKind: auth.clientKind,
-            metadata: {
-              promptId: p.id,
-              authorUserId: p.authorUserId,
-              cancelledBy: auth.userId,
-              cause: "owner_changed",
-            },
+        await publishQueue(tx, svc, s, cancelled);
+        for (const p of cancelled)
+          await recordPromptTransition(tx, core.audit, p, s.deviceId, {
+            action: "cancelled",
+            cause: "owner_changed",
           });
-        }
         // The session's conversation follows its owner (the `joinConversation` shape): new owner `owner`, previous `member`.
         await tx
           .insert(conversationMembers)
@@ -295,10 +303,7 @@ export function registerAssignRoutes(app: App, core: Core, deps: AssignRouteDeps
           event,
         });
         // Re-decides every live `ws:` subscription, the browser live view and the sign-in access watch.
-        await core.realtime.appendEvent(tx, wsTopic(s.id), EventTypes.workSessionVisibilityChanged, {
-          workSessionId: s.id,
-        });
-        const session = await svc.emitSession(tx, s.id);
+        const session = await svc.emitAccessChange(tx, s.id);
         svc.notifyRemovedAfterCommit(tx, s.id, t.removed);
         return {
           session: session!,

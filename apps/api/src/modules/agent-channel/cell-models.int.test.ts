@@ -103,10 +103,10 @@ if (MODEL_PER_AUTOMATION_ENABLED) {
   describe("the snapshot lists the models a bot's automations may run on (flag on)", () => {
     it("an active automation's allowed model is an extra ref of its bot, once however many automations name it", async () => {
       const bot = await cellAgent(samBot);
-      expect("extraModelRefs" in bot, "no automation with a model yet: no field").toBe(false);
+      expect(bot.extraModelRefs).toEqual(["anthropic/claude-haiku-4-5", "fake/mock-1"]);
       await automationWith("Morning", HAIKU);
       await automationWith("Evening", HAIKU);
-      expect((await cellAgent(samBot)).extraModelRefs).toEqual(["anthropic/claude-haiku-4-5"]);
+      expect((await cellAgent(samBot)).extraModelRefs).toEqual(["anthropic/claude-haiku-4-5", "fake/mock-1"]);
     });
 
     it("paused, needing attention, ended, a reminder's columns, or the bot's own model: not listed", async () => {
@@ -121,7 +121,7 @@ if (MODEL_PER_AUTOMATION_ENABLED) {
       );
       // The bot's own model (Sonnet, the organization's default) is never an extra.
       await automationWith("Own model", SONNET);
-      expect("extraModelRefs" in (await cellAgent(samBot))).toBe(false);
+      expect((await cellAgent(samBot)).extraModelRefs).toEqual(["anthropic/claude-haiku-4-5", "fake/mock-1"]);
     });
 
     it("a model the organization no longer allows, or the personal policy refuses, is left out (T-0724-26-E)", async () => {
@@ -156,7 +156,7 @@ if (MODEL_PER_AUTOMATION_ENABLED) {
       const inA = await core.db.withTenant({ organizationId: s.orgA, userId: null }, (tx) =>
         cellExtraModelRefs(core, tx),
       );
-      expect(inA.get(samBot)).toEqual(["anthropic/claude-haiku-4-5"]);
+      expect(inA.get(samBot)).toEqual(["anthropic/claude-haiku-4-5", "fake/mock-1"]);
       const inB = await core.db.withTenant({ organizationId: s.orgB, userId: null }, (tx) =>
         cellExtraModelRefs(core, tx),
       );

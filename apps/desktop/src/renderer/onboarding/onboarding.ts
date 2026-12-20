@@ -1,6 +1,6 @@
 // Onboarding page logic (bundled local renderer, talks to main only via window.ocwOnboarding).
 
-import type { OnboardingStatus, RuntimeInfo } from "../../shared/ipc";
+import type { EnrollArgs, EnrollResult, OnboardingStatus, RuntimeInfo } from "../../shared/ipc";
 import { onboardingRuntimeState } from "../../shared/runtime-state";
 import { updatePanel } from "../../shared/update-panel";
 
@@ -16,16 +16,12 @@ interface CheckResult {
   apiUrl?: string;
   message: string | null;
 }
-interface EnrollResult {
-  ok: boolean;
-  message?: string;
-}
 
 interface OnboardingApi {
   defaults(): Promise<Defaults>;
   status(): Promise<OnboardingStatus>;
   checkServer(input: { webUrl: string; apiUrl?: string }): Promise<CheckResult>;
-  enroll(input: { webUrl: string; apiUrl: string; code: string; deviceName: string }): Promise<EnrollResult>;
+  enroll(input: EnrollArgs): Promise<EnrollResult>;
   finish(skipPairing: boolean): Promise<unknown>;
   /** 07.13.1 (D-09): one of `UpdateActionArgs`; main checks it again. */
   updateAction(action: string): Promise<unknown>;
@@ -44,8 +40,6 @@ function $(id: string): HTMLElement {
 const input = (id: string) => $(id) as HTMLInputElement;
 const button = (id: string) => $(id) as HTMLButtonElement;
 
-let webUrl = "";
-let apiUrl = "";
 let apiTouched = false;
 let skipped = false;
 
@@ -58,7 +52,7 @@ function show(step: Step): void {
     dot?.classList.toggle("active", s === step);
     dot?.classList.toggle("done", order.indexOf(s) < order.indexOf(step));
   }
-  const focus: Record<Step, string> = { server: "web-url", pair: "code", done: "open-workspace" };
+  const focus: Record<Step, string> = { server: "web-url", pair: "device-name", done: "open-workspace" };
   requestAnimationFrame(() => $(focus[step]).focus());
 }
 
@@ -183,45 +177,165 @@ async function onServerSubmit(e: Event): Promise<void> {
     const typedApi = input("api-url").value.trim();
     const res = await api.checkServer({
       webUrl: input("web-url").value,
-      ...(apiTouched && typedApi ? { apiUrl: typedApi } : {}),
+      ...(typedApi ? { apiUrl: typedApi } : {}),
     });
     if (!res.ok || !res.webUrl || !res.apiUrl) {
       setError("server-error", res.message ?? "Could not reach that server.", input("web-url"));
       return;
     }
-    webUrl = res.webUrl;
-    apiUrl = res.apiUrl;
     show("pair");
+    await updatePairing({ action: "status" });
+  } catch {
+    setError("server-error", "Could not check that server. Try again.");
   } finally {
     busy(btn, false);
   }
 }
 
-async function onPairSubmit(e: Event): Promise<void> {
-  e.preventDefault();
-  const code = input("code").value.trim();
-  const deviceName = input("device-name").value.trim();
-  if (code.length < 4)
-    return setError("pair-error", "Enter the pairing code from the Devices page.", input("code"));
-  if (!deviceName) return setError("pair-error", "Give this computer a name.", input("device-name"));
-  const btn = button("pair-submit");
-  busy(btn, true);
-  setError("pair-error", null, input("code"));
+let pairing: EnrollResult | null = null;
+let poll: number | undefined;
+let revision = 0;
+
+function stopPairingPoll() {
+  clearTimeout(poll);
+  revision++;
+}
+
+const errors = {
+  denied: "The owner declined this request. Ask for a new code to try again.",
+  expired: "This code expired. Request a new code.",
+  cancelled: "Request cancelled. You can try again.",
+  refused: "Pairing could not be verified. Check this workspace and try again.",
+  locked: "Unlock secure storage, then try again.",
+  restart: "The device is paired. Reconnect to start the local runtime.",
+};
+
+function displayPairing(view: EnrollResult) {
+  const changed = pairing?.state !== view.state;
+  pairing = view;
+  const waiting = view.state === "waiting";
+  const working = view.state === "working";
+  const active = waiting || working;
+  const ready = view.state === "ready";
+  const recovering = ready && view.recovery;
+  const reconnect = ready && view.intent === "reconnect";
+  const replacement = "intent" in view && view.intent === "replace_lost_key";
+  const upgrade = "intent" in view && view.intent === "upgrade";
+  const target = "targetId" in view ? view.targetId : undefined;
+  const editable = ready && !recovering && !reconnect;
+  $("pair-review").hidden = !waiting;
+  $("pair-name").hidden = !editable;
+  $("pair-options").hidden = active;
+  $("pair-target-row").hidden = !target;
+  $("pair-target").textContent = target ?? "";
+  $("pair-code").textContent = waiting ? view.userCode : "";
+  $("pair-machine").textContent = waiting ? view.deviceName : "";
+  $("pair-checksum").textContent = waiting ? view.fingerprint : "";
+  button("pair-cancel").hidden = !waiting;
+  button("pair-submit").hidden = waiting;
+  busy(button("pair-submit"), working);
+  $("pair-title").textContent = working
+    ? "Checking pairing…"
+    : recovering
+      ? "Recover this pairing"
+      : replacement
+        ? "Replace a lost key"
+        : upgrade
+          ? "Upgrade this device"
+          : reconnect
+            ? "Reconnect this computer"
+            : view.state === "locked"
+              ? "Unlock secure storage"
+              : "Pair this computer";
+  $("pair-lead").textContent = waiting
+    ? "Open Settings › Devices in your workspace. Enter this code and compare the computer, organization and key checksum before approving."
+    : recovering
+      ? "Check the original request using the key saved on this computer."
+      : replacement
+        ? "The owner must approve a new key for this device in Settings. Approval immediately disconnects the old key."
+        : upgrade
+          ? "Ask the owner to link the existing device to a protected key. Your device ID and local folders stay the same."
+          : reconnect
+            ? "The saved device key is available. Reconnect to resume Work Zone."
+            : view.state === "locked"
+              ? "Unlock the protected system keyring. Pairing requires secure storage."
+              : working
+                ? "Keep this window open while your workspace responds."
+                : "Give this computer a name you will recognize in Settings.";
+  $("pair-action").textContent = working
+    ? "Working…"
+    : recovering
+      ? "Recover pairing"
+      : replacement
+        ? "Request key replacement"
+        : upgrade
+          ? "Request upgrade"
+          : reconnect
+            ? "Reconnect"
+            : view.state === "locked"
+              ? "Check again"
+              : "Request pairing";
+  $("pair-progress").textContent = waiting
+    ? `Waiting for approval. Code expires at ${new Date(view.expiresAt).toLocaleTimeString()}.`
+    : "";
+  setError(
+    "pair-error",
+    recovering && !reconnect && view.failure === "refused"
+      ? "Keep this key. If pairing was interrupted, wait up to 10 minutes for the approval to expire, then try recovery again."
+      : ready && view.failure
+        ? errors[view.failure]
+        : null,
+  );
+  if (changed && !working)
+    requestAnimationFrame(() =>
+      $(waiting ? "pair-cancel" : editable ? "device-name" : "pair-submit").focus(),
+    );
+}
+
+async function updatePairing(action: EnrollArgs) {
+  stopPairingPoll();
+  const current = revision;
+  if (action.action !== "status") {
+    displayPairing({ state: "working" });
+  }
   try {
-    const res = await api.enroll({ webUrl, apiUrl, code, deviceName });
-    if (!res.ok) {
-      setError("pair-error", res.message ?? "Pairing failed.", input("code"));
+    const view = await api.enroll(action);
+    if (current !== revision) return;
+    if (view.state === "complete") {
+      displayPairing(view);
+      skipped = false;
+      $("done-title").textContent = "This computer is paired";
+      $("done-lead").textContent = "Work Zone can now use this computer. Check the runtime status below.";
+      show("done");
+      void api.status().then(renderStatus);
       return;
     }
-    skipped = false;
-    $("done-title").textContent = `${deviceName} is paired`;
-    show("done");
-    renderStatus(await api.status());
+    displayPairing(view);
+    if (view.state === "working" || view.state === "waiting")
+      poll = window.setTimeout(() => void updatePairing({ action: "status" }), 500);
   } catch {
-    setError("pair-error", "Pairing failed. Check the code and try again.", input("code"));
-  } finally {
-    busy(btn, false);
+    if (current !== revision) return;
+    displayPairing({ state: "locked" });
+    setError("pair-error", "Could not read pairing status. Try again.");
   }
+}
+
+function cancelPairing() {
+  if (pairing?.state === "waiting") void updatePairing({ action: "cancel" });
+}
+
+async function onPairSubmit(e: Event): Promise<void> {
+  e.preventDefault();
+  if (pairing?.state === "locked") return updatePairing({ action: "status" });
+  if (pairing?.state !== "ready") return;
+  const deviceName = input("device-name").value.trim();
+  if (!deviceName || /[\p{Cc}\p{Cf}\\/]/u.test(deviceName))
+    return setError(
+      "pair-error",
+      "Use a computer name without slashes or control characters.",
+      input("device-name"),
+    );
+  await updatePairing({ action: "start", intent: pairing.intent, deviceName });
 }
 
 async function init(): Promise<void> {
@@ -237,11 +351,22 @@ async function init(): Promise<void> {
   input("api-url").addEventListener("input", () => {
     apiTouched = true;
   });
-  input("code").addEventListener("input", () => setError("pair-error", null, input("code")));
+  input("device-name").addEventListener("input", () => setError("pair-error", null, input("device-name")));
   $("server-form").addEventListener("submit", (e) => void onServerSubmit(e));
   $("pair-form").addEventListener("submit", (e) => void onPairSubmit(e));
-  button("pair-back").addEventListener("click", () => show("server"));
+  button("pair-cancel").addEventListener("click", cancelPairing);
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !button("pair-cancel").hidden) {
+      event.preventDefault();
+      cancelPairing();
+    }
+  });
+  button("pair-back").addEventListener("click", () => {
+    stopPairingPoll();
+    show("server");
+  });
   button("pair-skip").addEventListener("click", () => {
+    stopPairingPoll();
     skipped = true;
     $("done-title").textContent = "You can pair later";
     $("done-lead").textContent =
@@ -258,7 +383,7 @@ async function init(): Promise<void> {
   });
 
   if (d.paired) {
-    // Re-opened from the menu while already paired: start at the server step, ready to re-pair.
+    // The main process determines whether this device can reconnect or requires owner approval.
     $("done-title").textContent = `${d.deviceName} is paired`;
   }
   show("server");

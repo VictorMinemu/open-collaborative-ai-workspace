@@ -81,6 +81,40 @@ afterAll(async () => {
   await s?.stop();
 });
 
+it("shows a delivered activity label only on the owner's authenticated reply read", async () => {
+  const ev = await s.turnOf(s.sam, s.samDm);
+  const text = "Checking available project locations.";
+  const frames: string[] = [];
+  const off = await s.stack.built.core.realtime.listen(`conv:${s.samDm}`, (frame) => {
+    frames.push(JSON.stringify(frame));
+  });
+  try {
+    await ok(
+      s.cell(`/turns/${ev.eventId}/activity`, {
+        agentId: s.scoutId,
+        phase: "reasoning",
+        text,
+        durationMs: 2000,
+      }),
+    );
+    const posted = await ok(reply(ev, "The project locations are ready."));
+    const mine = (await listOf(s.sam, s.samDm)).find((m) => m.id === posted.messageId);
+    expect(mine?.activity).toMatchObject({
+      eventId: ev.eventId,
+      running: false,
+      reasoning: { text, seconds: 2 },
+    });
+    expect(mine?.body).toBe("The project locations are ready.");
+    await expect.poll(() => frames.some((frame) => frame.includes(posted.messageId))).toBe(true);
+    expect(frames.join(" ")).not.toContain(text);
+    const denied = await s.alex.request("GET", `/api/v1/conversations/${s.samDm}/messages`);
+    expect(denied.status).toBe(404);
+    expect(JSON.stringify(denied.body)).not.toContain(text);
+  } finally {
+    off();
+  }
+});
+
 describe("a bot writes a file and every reader sees it on the reply (tracer)", () => {
   it("streams turn.activity to readers only while running, then the reply carries `Wrote reports/late.csv`", async () => {
     const sam = await openSocket(s.sam);
@@ -130,6 +164,9 @@ describe("a bot writes a file and every reader sees it on the reply (tracer)", (
           (f) => f.op === "ev" && f.type === "message.created" && f.data?.message?.id === posted.messageId,
         ),
       );
+      expect(live.data?.activity).not.toHaveProperty("filesChanged");
+      expect(created.data?.message.activity).not.toHaveProperty("filesChanged");
+      expect(created.data?.message.activity).not.toHaveProperty("reasoning");
       expect(created.data?.message.activity).toMatchObject({ eventId: ev.eventId, running: false, more: 0 });
       expect(created.data?.message.activity.steps[0]).toMatchObject({
         verb: "wrote",
@@ -209,6 +246,7 @@ describe("a bot writes a file and every reader sees it on the reply (tracer)", (
       const thread = await ok(who.request("GET", `/api/v1/messages/${msg.id}/thread`) as Promise<Res>);
       const found = [thread.root, ...(thread.replies as Json[])].find((m: Json) => m.id === posted.messageId);
       expect(found?.activity?.steps[0]).toMatchObject({ verb: "wrote", target: "reports/late.csv · 14 B" });
+      expect(found?.activity?.filesChanged).toBe(who === s.victor ? 1 : null);
     }
   });
 

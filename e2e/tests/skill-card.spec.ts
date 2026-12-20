@@ -17,6 +17,7 @@ import {
   FAKE_SKILL_DRAFT,
   type FakeCellOptions,
   type FakeCellPlugin,
+  fakeWebUrl,
   type MentionPayload,
   type TurnToolRequest,
 } from "../support/fake-cell-plugin";
@@ -340,12 +341,11 @@ test.describe("the skill_draft card (07.27-38, D-11, D-12, D-14)", () => {
     const cell = await cellFor(w);
     const { context, page } = await openNovaChat(browser, w, info.project.name);
     try {
-      const asked =
-        'Read it [[call web_fetch {"url":"https://example.org/suppliers"}]] and make a skill from this';
+      const asked = `Read it [[call ocw_web_read {"targets":["${fakeWebUrl("doc.md")}"]}]] and make a skill from this`;
       await send(page, asked);
       const turn = await turnFor(cell, w.nova.dmId, "make a skill from this");
       expect(turn.turn?.tools ?? []).toContain(BUILTIN_TOOLS.skillDraft);
-      expect(turn.turn?.tools ?? []).toContain("web_fetch");
+      expect(turn.turn?.tools ?? []).toContain("ocw_web_read");
       const drafted = await draftOf(cell, turn.eventId);
       expect(drafted.body).toMatchObject({ ok: true, state: "pending" });
       const card = await cardOf(page, String(drafted.body?.messageId));

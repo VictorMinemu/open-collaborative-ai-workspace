@@ -2,10 +2,11 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { FileRef } from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { FileRefResolver, FileViewer } from "../../lib/file-refs";
-import type { TestClient } from "../../testing";
+import { type TestClient, WEB_ORIGIN } from "../../testing";
 import { ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
 import { startTestStorage, type TestStorage, uploadAttachment } from "../../testing-storage";
-import { attachmentKey } from "../artifact";
+import { workbookBytes } from "../../testing-xlsx";
+import { attachmentKey, createObjectStorage } from "../artifact";
 import { savedKey } from "./index";
 
 /**
@@ -195,6 +196,7 @@ describe("core.fileRefs (07.25-14)", () => {
       size: Buffer.byteLength(PLAN),
       contentType: "text/markdown",
       version: sha256(PLAN),
+      sha256: sha256(PLAN),
       agentId: nova,
     });
     const read = await refs.readBytes(sam(), ref, { maxBytes: MIB });
@@ -261,6 +263,7 @@ describe("core.fileRefs (07.25-14)", () => {
       size: Buffer.byteLength(MEMO_V2),
       contentType: "text/markdown",
       version: "2",
+      sha256: sha256(MEMO_V2),
       agentId: null,
       locator: { root: "memory", scopeId: expect.any(String), path: "notes/plan.md" },
     });
@@ -271,6 +274,7 @@ describe("core.fileRefs (07.25-14)", () => {
       size: PDF.length,
       contentType: "application/pdf",
       version: "1",
+      sha256: sha256(PDF),
       agentId: null,
     });
     const attachment = await refs.describe(sam(), { root: "attachment", attachmentId: ids.samPdf });
@@ -280,6 +284,7 @@ describe("core.fileRefs (07.25-14)", () => {
       size: PDF.length,
       contentType: "application/pdf",
       version: sha256(PDF),
+      sha256: sha256(PDF),
       agentId: null,
       locator: { root: "attachment", conversationId: novaDm, messageId: expect.any(String) },
     });
@@ -330,4 +335,177 @@ describe("core.fileRefs (07.25-14)", () => {
     const badMemory = { root: "memory", fileId: "x" } as unknown as FileRef;
     expect(await all(sam(), badMemory)).toEqual(NOTHING);
   });
+});
+
+describe("Files previews use the same resolver for every request", () => {
+  const pathOf = (kind: string, ref: FileRef) =>
+    "/api/v1/files/" + kind + "?ref=" + encodeURIComponent(JSON.stringify(ref));
+  const get = (who: TestClient, path: string, range?: string) =>
+    fetch(s.stack.baseUrl + path, {
+      headers: { origin: WEB_ORIGIN, cookie: who.cookieHeader, ...(range ? { range } : {}) },
+    });
+  const savedRef = async (name: string, data: Buffer): Promise<FileRef> => {
+    const attachmentId = await sendFile(s.sam, novaDm, name, "application/octet-stream", data);
+    const result = await ok(
+      s.sam.request("POST", "/api/v1/me/saved-files", { attachmentId }) as Promise<Res>,
+    );
+    return { root: "saved", savedFileId: result.id as string };
+  };
+  it("opens workbooks only for a current reader, reuses one gzip rendition, and expires inactive previews", async () => {
+    const workbook = Buffer.from(
+      await workbookBytes({
+        sheets: ["Plan", "Actual", "Sales", "Total"].map((name) => ({
+          name,
+          rows: [
+            ["Name", "Count"],
+            [name, 1234],
+          ],
+        })),
+      }),
+    );
+    const ref = await savedRef("summary.xlsx", workbook);
+    const route = pathOf("table", ref);
+    const find = () =>
+      s.su.query(
+        "select id,object_key,bytes,last_used_at from app.file_renditions where organization_id=$1 and source_sha256=$2 and kind='table_json'",
+        [s.orgA, sha256(workbook)],
+      );
+    for (const other of [s.alex, s.victor, s.eve]) expect((await get(other, route)).status).toBe(404);
+    expect((await find()).rowCount).toBe(0);
+    const response = await get(s.sam, route);
+    expect(response.status).toBe(200);
+    const doc = await response.json();
+    expect(doc).toMatchObject({
+      sheets: [{ name: "Plan" }, { name: "Actual" }, { name: "Sales" }, { name: "Total" }],
+    });
+    const rows = (await find()).rows;
+    expect(rows).toHaveLength(1);
+    expect(rows[0].object_key).not.toMatch(/summary|xlsx/);
+    expect(await (await get(s.sam, route)).json()).toEqual(doc);
+    expect((await find()).rows[0].id).toBe(rows[0].id);
+    for (const other of [s.alex, s.victor, s.eve]) expect((await get(other, route)).status).toBe(404);
+    await s.su.query("update app.file_renditions set last_used_at=now()-interval '31 days' where id=$1", [
+      rows[0].id,
+    ]);
+    const { sweepRenditions } = await import("./renditions");
+    await sweepRenditions(
+      s.stack.built.core,
+      createObjectStorage(s.stack.built.core.env, s.stack.built.core.secretStore),
+    );
+    expect((await find()).rowCount).toBe(0);
+  });
+  it("bounds a large delimited table to a UTF-8 prefix before the browser parses it", async () => {
+    const text = "Name,Cost\n" + "Books,20\n".repeat(125000);
+    const path = pathOf("table/text", await savedRef("sales.csv", Buffer.from(text)));
+    const preview = await ok(s.sam.request("GET", path) as Promise<Res>);
+    expect(preview.partial).toBe(true);
+    expect(Buffer.byteLength(preview.text)).toBeLessThanOrEqual(MIB);
+    expect(text.startsWith(preview.text)).toBe(true);
+    expect(preview.text.endsWith("\n")).toBe(true);
+    for (const other of [s.alex, s.eve]) expect((await get(other, path)).status).toBe(404);
+  });
+  it("returns one short-lived, typed inline media link without exposing the saved object to another reader", async () => {
+    const route = pathOf("media", await savedRef("demo.webm", Buffer.from("small webm fixture")));
+    const response = await get(s.sam, route);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    const link = (await response.json()) as { url: string; expiresAt: string; contentType: string };
+    expect(link.contentType).toBe("video/webm");
+    const url = new URL(link.url);
+    expect(url.searchParams.get("X-Amz-Expires")).toBe("300");
+    expect(url.searchParams.get("response-content-type")).toBe("video/webm");
+    expect(url.searchParams.get("response-content-disposition")).toMatch(/^inline/);
+    expect(await (await fetch(link.url)).text()).toBe("small webm fixture");
+    for (const other of [s.alex, s.victor, s.eve]) expect((await get(other, route)).status).toBe(404);
+  });
+  it("serves a single sandbox range, including suffix ranges, and rechecks every request", async () => {
+    await seed(nova, "clip.mp4", "0123456789");
+    const ref: FileRef = { root: "sandbox", agentId: nova, path: "clip.mp4" };
+    const meta = await get(s.sam, pathOf("media", ref));
+    expect(meta.status).toBe(200);
+    const { url, contentType } = (await meta.json()) as { url: string; contentType: string };
+    expect(contentType).toBe("video/mp4");
+    expect(url).toBe(pathOf("media/stream", ref));
+    for (const [range, text, contentRange] of [
+      ["bytes=1-5", "12345", "bytes 1-5/10"],
+      ["bytes=-3", "789", "bytes 7-9/10"],
+      [undefined, "0123456789", "bytes 0-9/10"],
+    ] as const) {
+      const part = await get(s.sam, url, range);
+      expect(part.status).toBe(206);
+      expect(part.headers.get("content-range")).toBe(contentRange);
+      expect(part.headers.get("content-type")).toBe(contentType);
+      expect(await part.text()).toBe(text);
+    }
+    for (const bad of ["bytes=11-", "bytes=8-5", "bytes=1-3,6-8", "bytes=-0"])
+      expect((await get(s.sam, url, bad)).status).toBe(416);
+    for (const other of [s.alex, s.victor, s.eve])
+      expect((await get(other, url, "bytes=0-3")).status).toBe(404);
+  });
+  it("converts a document off the request path and sends the cached PDF with restrictive headers", async () => {
+    const route = pathOf("document", await savedRef("letter.docx", Buffer.from("word fixture")));
+    const pending = await get(s.sam, route);
+    expect(pending.status).toBe(202);
+    expect(await pending.json()).toEqual({ status: "converting" });
+    await expect
+      .poll(async () => {
+        const response = await get(s.sam, route);
+        if (response.status === 200) {
+          expect(response.headers.get("content-type")).toBe("application/pdf");
+          expect(response.headers.get("content-security-policy")).toContain("sandbox");
+          expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+          expect((await response.text()).startsWith("%PDF-")).toBe(true);
+        }
+        return response.status;
+      })
+      .toBe(200);
+    for (const other of [s.alex, s.victor, s.eve]) expect((await get(other, route)).status).toBe(404);
+  });
+  it("reports closed converter failures only to the authorized reader and retries after the short lease", async () => {
+    const route = pathOf("document", await savedRef("stalled.odt", Buffer.from("stalled document")));
+    const refusal = async (code: string | null) => {
+      const r = await fetch(s.sandboxd.url + "/__control/convert", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ code }),
+      });
+      expect(r.status).toBe(200);
+    };
+    const key = "ocw:files:pdf:" + s.orgA + ":" + sha256("stalled document");
+    const redis = s.stack.built.core.bus.pub;
+    try {
+      for (const code of ["timeout", "busy", "update_pending", "failed", "unavailable"]) {
+        await refusal(code);
+        expect((await get(s.sam, route)).status).toBe(202);
+        await expect.poll(() => redis.get(key), { timeout: 10000 }).toBe(code);
+        for (const other of [s.victor, s.alex, s.eve]) expect((await get(other, route)).status).toBe(404);
+        const result = await get(s.sam, route);
+        expect(result.status).toBe(503);
+        expect(await result.json()).toMatchObject({ error: { code } });
+        expect(await redis.ttl(key)).toBeGreaterThan(0);
+        await redis.del(key);
+      }
+    } finally {
+      await refusal(null);
+    }
+    expect((await get(s.sam, route)).status).toBe(202);
+    await expect.poll(async () => (await get(s.sam, route)).status, { timeout: 10000 }).toBe(200);
+  }, 45000);
+  it("charges only uncached conversions to the requester and refuses the 31st per hour", async () => {
+    const key = "ocw:files:convert:" + s.orgA + ":" + s.samId;
+    const redis = s.stack.built.core.bus.pub;
+    const ready = pathOf("document", await savedRef("ready.doc", Buffer.from("quota example")));
+    const fresh = pathOf("document", await savedRef("fresh.rtf", Buffer.from("next document")));
+    await redis.set(key, "29", { EX: 3600 });
+    expect((await get(s.alex, ready)).status).toBe(404);
+    expect(await redis.get(key)).toBe("29");
+    expect((await get(s.sam, ready)).status).toBe(202);
+    await expect.poll(async () => (await get(s.sam, ready)).status, { timeout: 10000 }).toBe(200);
+    expect(await redis.get(key)).toBe("30");
+    const denied = await get(s.sam, fresh);
+    expect(denied.status).toBe(429);
+    expect(await denied.json()).toMatchObject({ error: { code: "rate_limited" } });
+    expect((await get(s.sam, ready)).status).toBe(200);
+    expect(await redis.ttl(key)).toBeGreaterThan(0);
+  }, 30000);
 });

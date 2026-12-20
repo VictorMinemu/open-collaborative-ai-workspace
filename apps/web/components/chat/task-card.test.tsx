@@ -20,6 +20,7 @@ const GOAL = "Read the knowledge pack and summarise it";
 
 function link(over: Partial<AgentCardTaskLink> = {}): AgentCardTaskLink {
   return {
+    kind: "task",
     taskId: TASK_ID,
     status: "running",
     outcome: null,
@@ -68,6 +69,16 @@ function render(card: AgentCard): string {
 }
 
 const stopButton = (html: string) => /<button\b[^>]*data-testid="task-stop"[^>]*>/.exec(html)?.[0] ?? null;
+
+it("offers two transfer actions only on a task marked for this viewer", () => {
+  const html = render(taskCard({ viewerCan: ["follow", "transfer"] }));
+  expect(html).toContain("Invite a colleague");
+  expect(html).toContain("Hand off to a team bot");
+  expect(render(taskCard())).not.toContain("Invite a colleague");
+  expect(render(taskCard({ viewerCan: ["transfer"] }, { status: "stopped" }))).not.toContain(
+    "Hand off to a team bot",
+  );
+});
 
 describe("Stop on the task card (tracer, PD-12)", () => {
   it("an active task with viewerCan.stop shows Stop named after the goal, 44 px on phones", () => {
@@ -299,6 +310,7 @@ describe("the task card's body (PD-20)", () => {
     });
     expect(stopped).toContain('aria-label="Status: Stopped"');
     expect(stopped).toContain("Stopped by Ana.");
+    expect(stopped).toMatch(/<div[^>]*tabindex="-1"[^>]*><span role="status" aria-label="Status: Stopped"/iu);
     expect(stopButton(stopped)).toBeNull();
   });
 

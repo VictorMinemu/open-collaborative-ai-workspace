@@ -50,6 +50,14 @@ export async function enableSandboxOrg(admin: APIRequestContext, enabled = true)
   );
 }
 
+/** The dedicated private broker uses separate shell and browser subnets for each viewport. */
+export async function reservePrivateBotNetworks(admin: APIRequestContext, agentId: string, project: string) {
+  if (process.env.OCW_KEYS_PRIVATE !== "1") return;
+  if (process.env.OCW_E2E_SANDBOX !== "real") throw Error("Real private broker required");
+  const { reservePrivateNetworks } = await import("./keys-networks");
+  reservePrivateNetworks({ project, agentId, orgId: await organizationOf(admin) });
+}
+
 /** A bot's own Sandbox / Browser switches, through the capabilities route (the owner or an admin). */
 export async function enableBotSandbox(
   owner: APIRequestContext,
@@ -136,6 +144,33 @@ export function fakeSandboxd(env: Readonly<Record<string, string | undefined>> =
     });
   };
   return {
+    /** Keep the API step live until the reader observes it. Release on assertion failure too. */
+    async duringTool(
+      target: SandboxTarget,
+      operation: "exec" | "filesWrite",
+      start: () => Promise<string>,
+      observe: (pending: () => Promise<boolean>) => Promise<void>,
+    ): Promise<string> {
+      const control = (action: "arm" | "release" | "status") =>
+        call<{ held: boolean }>("/__control/activity", { target, operation, action });
+      await control("arm");
+      const [result] = await Promise.all([
+        start(),
+        (async () => {
+          let released: { held: boolean };
+          try {
+            await observe(async () => (await control("status")).held);
+          } finally {
+            released = await control("release");
+          }
+          if (!released.held) throw new Error("Expected a pending sandbox response");
+        })(),
+      ]);
+      return result;
+    },
+    async conversionFailure(code: "unavailable" | null) {
+      await call("/__control/convert", { code });
+    },
     /** Writes a file into the bot's workspace (its sandbox is started first, like a first exec would). */
     async seedFile(target: SandboxTarget, path: string, content: string): Promise<void> {
       await seedPolicy(target.orgId);
@@ -216,6 +251,13 @@ export function fakeSandboxd(env: Readonly<Record<string, string | undefined>> =
 /** The fake sites' hosts as the organization's private hosts name them (they resolve to a private address). */
 export const FAKE_SITE_HOSTS = ["panel.fake.test:8080", "idp.fake.test:8080", "evil.fake.test:8080"] as const;
 
+export function fakeSiteHosts(env: NodeJS.ProcessEnv) {
+  return [
+    ...FAKE_SITE_HOSTS,
+    ...(env.OCW_KEYS_PRIVATE === "1" && env.OCW_KEYS_SIGNIN === "1" ? ["signin.ocw.test:443"] : []),
+  ];
+}
+
 function dockerOut(args: string[]): string {
   return execFileSync("docker", args, { encoding: "utf8" }).trim();
 }
@@ -235,7 +277,11 @@ export async function useFakeSites(
     throw new Error("useFakeSites(): run through scripts/e2e-isolated.sh --sandbox");
   }
   await json(
-    await admin.put("/api/v1/keychain/private-hosts", { data: { hosts: [...FAKE_SITE_HOSTS] } }),
+    await admin.put("/api/v1/keychain/private-hosts", {
+      data: {
+        hosts: fakeSiteHosts(process.env),
+      },
+    }),
     "PUT /keychain/private-hosts",
   );
   const view = await json<{ settings: { version: number } }>(

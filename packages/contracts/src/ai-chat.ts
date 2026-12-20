@@ -28,6 +28,7 @@ export const AI_HEARTBEAT_MS = 10_000;
 export const AI_STALE_AFTER_MS = 60_000;
 export const AI_SNAPSHOT_MESSAGES = 100;
 export const AI_MAX_SEARCHES_PER_TURN = 5;
+export const AI_MAX_WEB_READS_PER_TURN = 10;
 export const AI_MAX_FETCHES_PER_TURN = 3;
 export const AI_MAX_STEPS = 6;
 export const AI_TEXT_INLINE_MAX_BYTES = 100 * 1024;
@@ -131,6 +132,7 @@ export type AiChatTools = z.infer<typeof AiChatTools>;
 export const AiToolUnavailableReason = z.enum([
   "not_available_yet",
   "search_not_configured",
+  "web_research_off",
   "disabled_by_org",
   "not_supported_by_model",
   "denied",
@@ -590,7 +592,14 @@ export type AiMyUsageReportQuery = z.infer<typeof AiMyUsageReportQuery>;
  * What a usage record paid for: an AI chat answer, its automatic title, and (Phase 07.6, P-16) a digest's summary or a
  * Work Zone session's memory summary. Only `chat` records count as answers.
  */
-export const AiUsageKind = z.enum(["chat", "title", "digest", "session_summary"]);
+export const AiUsageKind = z.enum([
+  "chat",
+  "title",
+  "digest",
+  "session_summary",
+  "memory_review",
+  "skill_evaluation",
+]);
 export type AiUsageKind = z.infer<typeof AiUsageKind>;
 
 export const AiUsageReportRow = BackendTotals.extend({

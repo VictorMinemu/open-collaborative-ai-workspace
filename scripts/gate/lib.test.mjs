@@ -17,6 +17,7 @@ import {
   createGateEnv,
   DEMO,
   gatePorts,
+  POSTGRES_GATE_IMAGE,
   parseEnvFile,
   playwrightSummary,
 } from "./lib.mjs";
@@ -323,5 +324,239 @@ describe("playwrightSummary", () => {
       desktop: { expected: 2, skipped: 0, unexpected: 0, flaky: 0 },
       mobile: { expected: 1, skipped: 1, unexpected: 0, flaky: 0 },
     });
+  });
+});
+
+it("the gate's postgres image equals the POSTGRES_TEST_IMAGE literal", () => {
+  const testing = readFileSync(path.join(ROOT, "packages/db/src/testing.ts"), "utf8");
+  const pin = testing.match(/export const POSTGRES_TEST_IMAGE\s*=\s*"([^"]+)"/)?.[1];
+  assert.match(pin, /^pgvector\/pgvector:0\.8\.7-pg18-trixie@sha256:[0-9a-f]{64}$/);
+  assert.equal(POSTGRES_GATE_IMAGE, pin);
+});
+
+// The control plane deliberately has no browser or Docker dependency in these
+// tests. The installed package registry is read, never launched or installed.
+describe("protected artifact browser pins", () => {
+  it("checks both exact installed Playwright pins before the runner starts", async () => {
+    const { artifactBrowserPins, verifyArtifactBrowser } = await import("./lib.mjs");
+    const pins = artifactBrowserPins();
+    assert.deepEqual(
+      pins.map((p) => p.name),
+      ["chromium", "chromium-headless-shell"],
+    );
+    for (const p of pins) {
+      assert.match(p.version, /^[0-9]+(?:\.[0-9]+){3}$/u);
+      assert.match(p.revision, /^[0-9]+$/u);
+      assert.ok(path.isAbsolute(p.executable));
+    }
+    const calls = [];
+    const inspect = (file) => {
+      calls.push(file);
+      return { status: 0, stdout: `Google Chrome for Testing ${pins[0].version}\n` };
+    };
+    assert.deepEqual(verifyArtifactBrowser(pins, inspect), { chromium: 1, headless: 1 });
+    assert.deepEqual(
+      calls,
+      pins.map((p) => p.executable),
+    );
+    for (const change of [
+      { version: "" },
+      { revision: null },
+      { executable: undefined },
+      { name: "chrome" },
+    ]) {
+      assert.throws(
+        () => verifyArtifactBrowser([{ ...pins[0], ...change }, pins[1]], inspect),
+        /preinstalled/u,
+      );
+    }
+    for (const altered of [[], [pins[0]], [...pins, pins[0]], [pins[0], pins[0]]])
+      assert.throws(() => verifyArtifactBrowser(altered, inspect), /preinstalled/u);
+    for (const result of [
+      { status: 1 },
+      { status: null },
+      { status: 0, stdout: "" },
+      { status: 0, stdout: "Chromium 9.0.0.0" },
+      { status: 0, stdout: `Chromium ${pins[0].version} unsafe` },
+    ]) {
+      assert.throws(() => verifyArtifactBrowser(pins, () => result), /preinstalled/u);
+    }
+  });
+});
+
+describe("protected artifact source and stage identity", () => {
+  it("tags a disposable build from the exact content digest without asserting a Git commit", async () => {
+    const { artifactImageTag } = await import("./lib.mjs");
+    assert.equal(artifactImageTag("a".repeat(64), "run123"), "gate-aaaaaaaaaaaa-run123");
+    for (const digest of ["", "a".repeat(40), "A".repeat(64), null])
+      assert.throws(() => artifactImageTag(digest, "run123"));
+    for (const id of ["", "demo/other", "-other", "unsafe:tag"])
+      assert.throws(() => artifactImageTag("a".repeat(64), id));
+  });
+  it("requires one attributable build, setup, both projects, all preserved checks and successful teardown", async () => {
+    const { artifactOutcome } = await import("./lib.mjs");
+    const stages = ["compose", "playwright", "proxy", "schema-refusal", "backup"].map((name) => ({
+      name,
+      ms: 1,
+      ok: true,
+    }));
+    const steps = [
+      "ports-free",
+      "disk-free",
+      "build",
+      "up",
+      "migrate-exit-0",
+      "api-health",
+      "runtime-dist",
+      "web-login",
+      "cell-healthy",
+      "playwright",
+      ...[
+        "proxy-enabled",
+        "ports-loopback",
+        "tls-trust",
+        "web-login",
+        "api-health",
+        "docs",
+        "ws-upgrade",
+        "presign-put-get",
+        "presign-tampered-403",
+        "presign-unsigned-403",
+        "xff-ignored",
+        "secure-cookie",
+        "agent-channel-404",
+        "runtime-files-body",
+        "model-proxy-route",
+      ],
+      ...[
+        "schema-refusal-api-down",
+        "schema-refusal-api-recovers",
+        "seed",
+        "backup",
+        "change",
+        "restore",
+        "restored",
+        "fresh-volumes",
+        "restored-on-fresh-volumes",
+        "consistent-backup",
+        "force-recreate",
+      ],
+      "teardown",
+      "demo-untouched",
+    ].map((name) => ({ name, ok: true }));
+    const input = { stages, steps, expected: stages.map((s) => s.name), completed: true, failed: false };
+    assert.deepEqual(artifactOutcome(input), { ok: true, cleanup: 1, complete: 1 });
+    const cache = { name: "build-cache", ok: true };
+    const cached = [...steps.slice(0, -1), cache, steps.at(-1)];
+    assert.deepEqual(artifactOutcome({ ...input, steps: cached }), { ok: true, cleanup: 1, complete: 1 });
+    for (const wrong of [
+      [cache, ...steps],
+      [...steps, cache],
+      [...cached, cache],
+    ]) {
+      assert.equal(artifactOutcome({ ...input, steps: wrong }).ok, false);
+    }
+    for (const key of ["steps", "stages"]) {
+      for (const original of input[key]) {
+        for (const rows of [
+          input[key].filter((row) => row !== original),
+          [...input[key], original],
+          input[key].map((row) => (row === original ? { ...row, ok: false } : row)),
+        ]) {
+          assert.equal(artifactOutcome({ ...input, [key]: rows }).ok, false);
+        }
+      }
+    }
+    for (const change of [
+      { completed: false },
+      { failed: true },
+      { expected: [] },
+      { steps: [] },
+      { stages: stages.slice().reverse() },
+    ])
+      assert.equal(artifactOutcome({ ...input, ...change }).ok, false);
+    assert.deepEqual(
+      artifactOutcome({
+        ...input,
+        steps: [...steps.slice(0, 25), ...steps.slice(-2)],
+        stages: stages.slice(0, 3),
+        expected: input.expected.slice(0, 3),
+      }),
+      { ok: true, cleanup: 1, complete: 0 },
+    );
+    assert.equal(artifactOutcome({ ...input, steps: steps.filter((s) => s.name !== "teardown") }).cleanup, 0);
+  });
+});
+
+describe("protected local images", () => {
+  it("pins every compose image before up and refuses an absent dependency or unexpected tag", async () => {
+    const { preparedArtifactImages } = await import("./lib.mjs");
+    const tag = `gate-${"1".repeat(12)}-abc`;
+    const list = [
+      `ocw-api:${tag}`,
+      `ocw-web:${tag}`,
+      `ocw-openclaw:${tag}`,
+      `ocw-fake-model:${tag}`,
+      "redis:8",
+      "dxflrs/garage:v2.4.1",
+      POSTGRES_GATE_IMAGE,
+      "caddy:2.11.7-alpine",
+    ];
+    const image = `sha256:${"c".repeat(64)}`;
+    const ctx = {
+      imageTag: tag,
+      compose(args) {
+        assert.deepEqual(args, ["config", "--images"]);
+        return { stdout: list.join("\n") };
+      },
+      docker(args) {
+        assert.deepEqual(args.slice(0, -1), ["image", "inspect", "--format", "{{.Id}}"]);
+        return { stdout: args.at(-1) === "missing" ? "" : image };
+      },
+    };
+    assert.equal(preparedArtifactImages(ctx).size, list.length);
+    list.push("missing");
+    assert.throws(() => preparedArtifactImages(ctx));
+    list.pop();
+    list[0] = "ocw-api:local";
+    assert.throws(() => preparedArtifactImages(ctx));
+    list.shift();
+    assert.throws(() => preparedArtifactImages(ctx));
+  });
+  it("keeps both repeated up commands and disk checks local", async () => {
+    const { artifactDockerArgs } = await import("./lib.mjs");
+    assert.deepEqual(artifactDockerArgs(["up", "-d", "--wait"], true), [
+      "up",
+      "--no-build",
+      "--pull",
+      "never",
+      "-d",
+      "--wait",
+    ]);
+    assert.deepEqual(artifactDockerArgs(["run", "--rm", "--no-deps", "api", "node"], true), [
+      "run",
+      "--pull",
+      "never",
+      "--rm",
+      "--no-deps",
+      "api",
+      "node",
+    ]);
+    assert.deepEqual(artifactDockerArgs(["run", "--rm", "pinned"], false), [
+      "run",
+      "--pull=never",
+      "--rm",
+      "pinned",
+    ]);
+    for (const args of [["build"], ["down", "-v"], ["image", "inspect", "pinned"]])
+      assert.deepEqual(artifactDockerArgs(args, true), args);
+    for (const args of [
+      ["up", "--build"],
+      ["up", "--pull=always"],
+      ["up", "--pull", "missing"],
+      ["run", "--build", "api"],
+      ["run", "--pull", "always", "api"],
+    ])
+      assert.throws(() => artifactDockerArgs(args, true));
   });
 });

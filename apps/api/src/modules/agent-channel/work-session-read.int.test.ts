@@ -5,11 +5,19 @@ import {
   BOT_WORK_SESSION_SENTENCES,
   type BotWorkSessionRefusal,
   type BotWorkZoneProfileInput,
+  WORK_SESSION_GRAINS as G,
 } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import {
+  finishFixtureTurns,
+  startTestStack,
+  TEST_SETUP_TOKEN,
+  TestClient,
+  type TestStack,
+} from "../../testing";
 import { eventually, FakeDevice } from "../../testing-device";
+import { grantSessionActions } from "../../testing-work-session-core";
 import {
   CLAUDE_CATALOG,
   CODEX_CATALOG,
@@ -47,6 +55,7 @@ let orgId: string;
 let victorId: string;
 let anaId: string;
 let atlasId: string;
+let diffRule: string;
 let echoId: string;
 let engId: string;
 let server: FakeDevice;
@@ -307,6 +316,9 @@ beforeAll(async () => {
   billingId = list.find((p) => p.name === "billing-api")!.id as string;
 
   // Víctor (admin) gives Atlas and Echo their profiles (he is their sponsor); the server allows both.
+  for (const agentId of [atlasId, echoId]) await grantSessionActions(victor, { agentId }, [G.VIEW, G.PROMPT]);
+  await grantSessionActions(victor, victorId, [G.QUEUE, G.DIFF_VIEW]);
+  diffRule = (await grantSessionActions(victor, { agentId: atlasId }, [G.DIFF_VIEW])).get(G.DIFF_VIEW)!;
   await createBotProfile(victor, atlasId, profile());
   await createBotProfile(victor, echoId, profile());
   await grantBotConsent(victor, serverId, atlasId, { allowFullAccess: true });
@@ -481,10 +493,31 @@ describe("what the bot reads is bounded, relative and scrubbed (PD-14, principle
     ]);
     const body = await read(await ask(), workSessionId);
     expect(body.tools).toEqual([
-      { name: "Bash", ok: true, summary: "npm test" },
-      { name: "Edit", ok: null, summary: "src/invoice.ts" },
+      { name: "Bash", ok: true, summary: "Tool started" },
+      { name: "Edit", ok: null, summary: "Tool started" },
     ]);
-    expect(JSON.stringify(body)).not.toContain(OUT);
+    for (const value of [OUT, "npm test", "src/invoice.ts"])
+      expect(JSON.stringify(body)).not.toContain(value);
+  });
+
+  it("keeps the bot session readable but removes the file summary when its own diff permission ends", async () => {
+    const { workSessionId, first } = await botSession();
+    await finishTurn(workSessionId, first);
+    await answerChanges(workSessionId, [
+      { path: "src/ledger.ts", status: "modified", additions: 1, deletions: 2 },
+    ]);
+    const event = await ask();
+    expect((await read(event, workSessionId)).changes?.files[0]?.path).toBe("src/ledger.ts");
+    expect((await victor.request("DELETE", `/api/v1/permission-rules/${diffRule}`)).status).toBe(200);
+    try {
+      const after = await read(event, workSessionId);
+      expect(after.session.id).toBe(workSessionId);
+      expect(after.changes).toBeNull();
+      expect(JSON.stringify(after)).not.toContain("src/ledger.ts");
+    } finally {
+      diffRule = (await grantSessionActions(victor, { agentId: atlasId }, [G.DIFF_VIEW])).get(G.DIFF_VIEW)!;
+    }
+    expect((await read(event, workSessionId)).changes?.files[0]?.path).toBe("src/ledger.ts");
   });
 
   it("changes and approvals carry repo-relative paths only, from the device and from a raw stored row", async () => {
@@ -495,6 +528,14 @@ describe("what the bot reads is bounded, relative and scrubbed (PD-14, principle
       { path: "/Users/ana/repo/secret.ts", status: "modified", additions: 1, deletions: 0 },
       { path: "src/a.ts", status: "added", additions: 4, deletions: 0 },
     ]);
+    // The completed turn has no live approval owner. Request a real new
+    // turn and bind its approval to that running prompt.
+    const next = await victor.request("POST", `/api/v1/work-sessions/${workSessionId}/prompts`, {
+      body: "Review the edit",
+    });
+    expect(next.status).toBe(200);
+    const command = await server.command("prompt", workSessionId);
+    server.ack(command.id);
     server.emitApproval(workSessionId, {
       approvalId: randomUUID(),
       tool: "Edit",
@@ -566,7 +607,7 @@ describe("what the bot reads is bounded, relative and scrubbed (PD-14, principle
     const text = JSON.stringify(body);
     expect(text).not.toContain(KEY);
     expect(body.output.texts[0]!.text).toContain("[REDACTED:api-key]");
-    expect(body.tools[0]!.summary).toContain("[REDACTED");
+    expect(body.tools[0]!.summary).toBe("Tool started");
   });
 
   it("a failed session → its error, redacted and cut to 500 characters", async () => {
@@ -710,6 +751,7 @@ describe("after a read the turn's other side effects stay blocked (D-20, PD-15)"
 
   /** Ana's turn with Atlas in her DM, offered memory and the session read. */
   async function dmTurn(): Promise<string> {
+    await finishFixtureTurns(stack, su, dmId, atlasId);
     const eventId = await freshBotTurn(su, ana, dmId, `how is it going ${randomUUID().slice(0, 6)}`);
     const [turn] = await rowsOf("select tools from app.agent_turns where event_id = $1", [eventId]);
     expect(turn!.tools).toContain("ocw_memory_save");
@@ -817,7 +859,8 @@ describe("the output is in no record: audit, tool calls or a log line (P1)", () 
     ]);
     const body = await read(await ask(), workSessionId);
     expect(body.output.texts.map((t) => t.text)).toEqual([`Done: ${MARKER}`]);
-    expect(body.tools[0]!.summary).toContain(MARKER);
+    expect(body.tools[0]!.summary).toBe("Tool started");
+    expect(JSON.stringify(body.tools)).not.toContain(MARKER);
 
     const like = `%${MARKER}%`;
     expect(

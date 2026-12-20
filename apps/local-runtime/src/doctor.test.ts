@@ -1,5 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -8,7 +12,7 @@ import {
   type RuntimeDistManifest,
   type RuntimeInfo,
 } from "@ocw/contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { appArmorFixLine } from "./browser/install.js";
 import { CFT_VERSION } from "./browser/pins.js";
 import { ProjectRegistry, RuntimeConfigSchema } from "./config.js";
@@ -29,6 +33,7 @@ import {
 import type { RuntimeInstallInfo } from "./install-info.js";
 import type { SelfUpdateMarker } from "./maintenance/self-update.js";
 import type { ServiceEnvSummary, ServiceStatus } from "./service/types.js";
+import { signedDeviceFixture } from "./testing-signed-device.js";
 
 // ---------------------------------------------------------------- a protocol-faithful fake server
 
@@ -154,7 +159,7 @@ function deps(
         deviceId: "0b9f1c3e-8a7d-4e2b-9c1f-5d6e7f8a9b0c",
         pairedWith: { organization: "Acme", owner: "Dana Ruiz", at: "2026-10-29T09:30:00.000Z" },
       }),
-    token: async () => TOKEN,
+    identity: async () => "valid",
     installInfo: async () => install,
     bundleSha256: async () => SHA,
     fetch,
@@ -204,19 +209,127 @@ function check(report: DoctorReport, id: DoctorCheckId): DoctorCheck {
 
 // ---------------------------------------------------------------- Task 1
 
+describe("protected service observations", () => {
+  it.each([
+    ["revoked", "new identity"],
+    ["locked", "Unlock"],
+    ["lost", "--replace-lost-key"],
+    ["unreachable", "network"],
+    ["legacy", "--upgrade"],
+    ["wrong_origin", "workspace"],
+    ["mismatch", "identity"],
+    ["unavailable", "protected"],
+  ] as const)("reports %s without operator or machine details", async (state, fix) => {
+    const d = deps({ identity: async () => state });
+    const report = await runDoctor(d);
+    const result = check(report, "pairing");
+    expect(result.status).toBe(state === "unreachable" || state === "legacy" ? "warn" : "fail");
+    expect(result.fix).toContain(fix);
+    const rendered = JSON.stringify(report) + formatDoctorText(report);
+    for (const secret of [SERVER, "build-01", "Dana Ruiz", TOKEN, HOME])
+      expect(rendered.includes(secret)).toBe(false);
+    expect(d.requests.every((r) => r.authorization === null && r.method === "GET")).toBe(true);
+  });
+
+  it("performs the real signed exchange read-only and refuses owner, origin and device changes before signing", async () => {
+    const home = mkdtempSync(join(tmpdir(), "ocw-doctor-proof-"));
+    let fixture: Awaited<ReturnType<typeof signedDeviceFixture>>;
+    let refused = false;
+    const server = createServer((req, res) => {
+      if (refused) {
+        res.writeHead(401).end();
+        return;
+      }
+      void fixture.exchange(req, res, req.url ?? "");
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      fixture = await signedDeviceFixture(origin);
+      const file = join(home, "runtime.json");
+      const settings = { ...fixture.config, organizationId: fixture.binding.organizationId };
+      const saved = JSON.stringify(settings);
+      writeFileSync(file, saved, { mode: 0o600 });
+      const raw = join(home, "device-token");
+      writeFileSync(raw, TOKEN, { mode: 0o600 });
+      const options = {
+        home,
+        serverUrl: origin,
+        env: { OCW_DEVICE_TOKEN: TOKEN },
+        uid: 1234,
+        account: "fixture",
+        authority: fixture.authority,
+      };
+      const { probeServiceIdentity } = await import("./doctor.js");
+      expect(await probeServiceIdentity(options)).toBe("valid");
+      expect(await probeServiceIdentity({ ...options, account: "another" })).toBe("mismatch");
+      expect(await probeServiceIdentity({ ...options, uid: 2345 })).toBe("mismatch");
+      expect(await probeServiceIdentity({ ...options, serverUrl: `${origin}/other` })).toBe("wrong_origin");
+      expect(await probeServiceIdentity({ ...options, serverUrl: "https://other.example.test" })).toBe(
+        "wrong_origin",
+      );
+      for (const key of ["deviceId", "deviceKeyRef", "organizationId"]) {
+        writeFileSync(file, JSON.stringify({ ...settings, [key]: randomUUID() }));
+        expect(await probeServiceIdentity(options)).toBe("mismatch");
+      }
+      writeFileSync(file, saved);
+      for (const status of ["locked", "lost"] as const) {
+        expect(
+          await probeServiceIdentity({
+            ...options,
+            authority: { ...fixture.authority, keyStatus: async () => status },
+          }),
+        ).toBe(status);
+      }
+      fixture.control.locked = true;
+      expect(await probeServiceIdentity(options)).toBe("unavailable");
+      fixture.control.locked = false;
+      expect(fixture.counts).toMatchObject({ challenges: 1, tokens: 1, failures: 0 });
+      fixture.control.substitute = "exchange";
+      expect(await probeServiceIdentity(options)).toBe("mismatch");
+      expect(fixture.counts.tokens).toBe(1);
+      fixture.control.substitute = "token";
+      expect(await probeServiceIdentity(options)).toBe("mismatch");
+      fixture.control.substitute = "";
+      expect(await probeServiceIdentity({ ...options, manager: "launchd" })).toBe("mismatch");
+      const wait = Promise.withResolvers<void>();
+      fixture.control.beforeToken = wait.promise;
+      const pending = probeServiceIdentity(options);
+      try {
+        await vi.waitFor(() => expect(fixture.counts.tokens).toBe(3));
+        writeFileSync(file, JSON.stringify({ ...settings, deviceId: randomUUID() }));
+      } finally {
+        wait.resolve();
+      }
+      expect(await pending).toBe("mismatch");
+      writeFileSync(file, saved);
+      refused = true;
+      expect(await probeServiceIdentity(options)).toBe("revoked");
+      expect(readFileSync(file, "utf8")).toBe(saved);
+      expect(readFileSync(raw, "utf8")).toBe(TOKEN);
+      expect(options.env.OCW_DEVICE_TOKEN).toBe(TOKEN);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      expect(await probeServiceIdentity(options)).toBe("unreachable");
+    } finally {
+      if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 15_000);
+});
 describe("ocw-runtime doctor: node, runtime, pairing, server (07.12, D-05, D-06, PD-12)", () => {
-  it("is all ok against a matching server, names the device, the organization and the owner, and links Settings › Devices", async () => {
+  it("confirms a signed identity without operator or workspace details", async () => {
     const report = await runDoctor(deps());
     for (const id of ["node", "runtime", "pairing", "server"] as const) {
       expect(check(report, id), id).toMatchObject({ status: "ok", fix: null });
     }
-    expect(check(report, "pairing").summary).toContain("build-01");
-    expect(check(report, "pairing").summary).toContain("Acme");
-    expect(check(report, "pairing").summary).toContain("Dana Ruiz");
+    expect(check(report, "pairing").summary).toContain("protected device key");
+    for (const privateValue of [SERVER, "build-01", "Acme", "Dana Ruiz"])
+      expect(JSON.stringify(report).includes(privateValue)).toBe(false);
     expect(check(report, "node").summary).toContain("24.22.1");
-    expect(report.link).toBe("https://ocw.example.com/settings/devices");
+    expect(report.link).toBeNull();
     expect(report.account).toBe("build");
-    expect(report.device).toBe("build-01");
+    expect(report.device).toBeNull();
     expect(DoctorReport.parse(report)).toEqual(report);
   });
 
@@ -243,6 +356,13 @@ describe("ocw-runtime doctor: node, runtime, pairing, server (07.12, D-05, D-06,
     expect(runtime.fix).toContain("`ocw-runtime service restart`");
   });
 
+  it("never reflects a host presented as a workspace build version", async () => {
+    const name = "private-service.internal.test";
+    const report = await runDoctor(deps({}, { version: manifest("b".repeat(64), name) }));
+    expect(JSON.stringify(report).includes(name)).toBe(false);
+    expect(check(report, "runtime").status).toBe("warn");
+  });
+
   it("warns when the version route is unreachable or missing", async () => {
     for (const version of ["refused", 404] as const) {
       const runtime = check(await runDoctor(deps({}, { version })), "runtime");
@@ -259,22 +379,22 @@ describe("ocw-runtime doctor: node, runtime, pairing, server (07.12, D-05, D-06,
     expect(d.requests.some((r) => r.path === "/api/v1/runtime/version")).toBe(false);
   });
 
-  it("fails pairing without a token, and with a revoked or unknown one", async () => {
-    const none = check(await runDoctor(deps({ token: async () => null })), "pairing");
+  it("fails pairing without an identity and with a revoked or unknown one", async () => {
+    const none = check(await runDoctor(deps({ identity: async () => "unpaired" })), "pairing");
     expect(none.status).toBe("fail");
     expect(none.summary).toContain("Not paired");
     expect(none.fix).toContain("run `ocw-runtime setup`");
 
-    const revoked = check(await runDoctor(deps({}, { token: 401 })), "pairing");
+    const revoked = check(await runDoctor(deps({ identity: async () => "revoked" })), "pairing");
     expect(revoked.status).toBe("fail");
-    expect(revoked.fix).toContain("revoked or unknown: run `ocw-runtime setup` to pair again");
+    expect(revoked.fix).toContain("new identity");
   });
 
-  it("fails the server check naming the URL when /health is refused", async () => {
+  it("fails the server check privately when health is refused", async () => {
     const report = await runDoctor(deps({}, { health: "refused", token: "refused", version: "refused" }));
     const server = check(report, "server");
     expect(server.status).toBe("fail");
-    expect(server.summary).toContain(SERVER);
+    expect(server.summary).not.toContain(SERVER);
     expect(doctorExitCode(report)).toBe(1);
   });
 
@@ -287,20 +407,21 @@ describe("ocw-runtime doctor: node, runtime, pairing, server (07.12, D-05, D-06,
       }),
     );
     expect(check(report, "node")).toMatchObject({ status: "fail" });
-    expect(check(report, "node").summary).toContain("boom");
+    expect(check(report, "node").summary).not.toContain("boom");
   });
 
   it("prints a header, one line per check with its status word, the fix under it, the link and the counts", async () => {
     const report = await runDoctor(deps({ nodeVersion: () => "22.12.0" }, { version: 404 }));
     const text = formatDoctorText(report);
     const lines = text.split("\n");
-    expect(lines[0]).toBe('ocw-runtime doctor · account build · device "build-01"');
+    expect(lines[0]).toBe("ocw-runtime doctor · account build");
     const nodeLine = lines.findIndex((l) => /^\s*fail\s+node\s/.test(l));
     expect(nodeLine).toBeGreaterThan(0);
     expect(lines[nodeLine + 1]).toMatch(/^\s{4,}.*Install Node 24 or later/);
     expect(lines.some((l) => /^\s*warn\s+runtime\s/.test(l))).toBe(true);
     expect(lines.some((l) => /^\s*ok\s+pairing\s/.test(l))).toBe(true);
-    expect(text).toContain("https://ocw.example.com/settings/devices");
+    expect(text).toContain("Settings › Devices");
+    expect(text).not.toContain(SERVER);
     expect(text).toContain(`${report.counts.warn} warning`);
     expect(text).toMatch(/\d+ warnings?, \d+ failures?/);
   });
@@ -802,14 +923,17 @@ describe("createDoctorDeps (07.12, PD-12)", () => {
       });
       const report = await runDoctor(d);
       expect(report.checks.map((c) => c.id)).toEqual([...DOCTOR_CHECK_IDS]);
-      expect(report.device).toBe("temp-box");
-      expect(check(report, "pairing").status).toBe("ok");
+      expect(report.device).toBeNull();
+      // A token without a recorded device id (older than 07.12) has no stable identity.
+      expect(check(report, "pairing").status).toBe("fail");
+      expect(check(report, "pairing").summary).toContain("Legacy");
+      expect(readFileSync(join(home, "device-token"), "utf8").trim()).toBe(TOKEN);
       expect(check(report, "runtime").summary).toContain("development checkout");
       expect(check(report, "daemon").status).toBe("warn");
       expect(check(report, "git").status).toBe("ok");
       expect(check(report, "projects")).toMatchObject({ status: "ok" });
       expect(check(report, "projects").summary).toContain("temp-repo");
-      expect(requests.map((r) => r.path).sort()).toEqual(["/api/v1/devices/token", "/health"]);
+      expect(requests.map((r) => r.path).sort()).toEqual(["/health"]);
     } finally {
       rmSync(home, { recursive: true, force: true });
       rmSync(repo, { recursive: true, force: true });
@@ -1074,21 +1198,21 @@ describe("doctor output is safe to paste (07.12, D-05, principle 7, T-07.12-05-0
     const projects = check(report, "projects").summary;
     expect(projects).toContain("payments (<outside home>)");
     expect(projects).toContain("app (~/src/app)");
-    expect(check(report, "claude-code").summary).toContain("~/.claude/.credentials.json");
+    expect(check(report, "claude-code").summary).toBe("Could not run this check.");
+    expect(text).not.toContain(".credentials.json");
     expect(DoctorReport.parse(JSON.parse(json))).toEqual(report);
   });
 
-  it("asks the server exactly three things: health, the version and the token exchange (bearer only, no body)", async () => {
+  it("uses only unsigned public health and version probes outside the protected exchange", async () => {
     const d = planted();
     await runDoctor(d);
     expect(d.requests.map((r) => `${r.method} ${r.path}`).sort()).toEqual([
       "GET /api/v1/runtime/version",
       "GET /health",
-      "POST /api/v1/devices/token",
     ]);
     for (const r of d.requests) {
       expect(r.body).toBeNull();
-      expect(r.authorization).toBe(r.path === "/api/v1/devices/token" ? `Bearer ${TOKEN}` : null);
+      expect(r.authorization).toBeNull();
     }
   });
 

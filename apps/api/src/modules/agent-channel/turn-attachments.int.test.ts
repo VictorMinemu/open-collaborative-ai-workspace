@@ -267,10 +267,10 @@ describe("the history window, files-only messages and unsent uploads (E2, E3, E4
     const bot = await s.newBot("Many");
     const older: string[] = [];
     for (let i = 0; i < 10; i++) older.push(await csv(s.sam, bot.dm));
-    await post(s.sam, bot.dm, "batch one", { attachmentIds: older });
+    await s.turnOf(s.sam, bot.dm, bot.id, { body: "batch one", attachmentIds: older });
     const newer: string[] = [];
     for (let i = 0; i < 10; i++) newer.push(await csv(s.sam, bot.dm));
-    await post(s.sam, bot.dm, "batch two", { attachmentIds: newer });
+    await s.turnOf(s.sam, bot.dm, bot.id, { body: "batch two", attachmentIds: newer });
     const last = await csv(s.sam, bot.dm);
     const ev = await s.turnOf(s.sam, bot.dm, bot.id, { body: "all of them", attachmentIds: [last] });
     // Each message's files in upload order; uploads were sequential, so that is the order above.

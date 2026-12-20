@@ -4,8 +4,8 @@ import {
   expect,
   type Locator,
   type Page,
-  test,
 } from "@playwright/test";
+import { WORK_SESSION_GRAINS as G } from "../../packages/contracts/src/permissions";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM, userIdOf } from "../support/actors";
 import {
@@ -23,7 +23,13 @@ import {
 import { freshTeamBot } from "../support/bot-tools";
 import { cellToken } from "../support/cell-token";
 import { freshChannel, postAs } from "../support/chat";
-import { type FakeCellOptions, FakeCellPlugin, type MentionPayload } from "../support/fake-cell-plugin";
+import {
+  type FakeCellOptions,
+  FakeCellPlugin,
+  fakeWebUrl,
+  type MentionPayload,
+} from "../support/fake-cell-plugin";
+import { test } from "../support/keys-test";
 import {
   captureReview,
   expectNoSidewaysScroll,
@@ -32,6 +38,7 @@ import {
 } from "../support/layout";
 import { apiRequests, finishedBodies } from "../support/responses";
 import { asSuperuser } from "../support/superuser";
+import { grantPromptAction } from "../support/work-zone-actions";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { ADMIN, API_URL } from "./env";
 
@@ -89,6 +96,7 @@ function cellOptions(extra: Partial<FakeCellOptions> = {}): FakeCellOptions {
     token: cellToken(),
     autoAck: true,
     autoReply: true,
+    autoDone: true,
     toolCallsFor: (m: MentionPayload) => (m.message.text.includes("[[persona]]") ? personaCalls : []),
     ...extra,
   };
@@ -271,7 +279,7 @@ const visibleText = (el: Locator) =>
     return parts.join(" ").replace(/\s+/g, " ").trim();
   });
 
-test.beforeAll(async () => {
+test.beforeAll(async ({ privateOutput: _privateOutput }) => {
   test.setTimeout(180_000);
   expect(cellToken(), "OCW_CELL_TOKEN is configured").not.toBe("");
   admin = await apiAs(ADMIN);
@@ -313,7 +321,7 @@ test.beforeEach(async () => {
   for (const api of [samApi, martaApi, admin]) await clearPendingApprovals(api);
 });
 
-test.afterAll(async () => {
+test.afterAll(async ({ privateOutput: _privateOutput }) => {
   await clearApprovalPolicies(admin).catch(() => undefined);
   for (const api of [samApi, martaApi, admin]) await clearPendingApprovals(api).catch(() => undefined);
   await admin?.delete(`/api/v1/units/${salesId}/members/${samId}`).catch(() => undefined);
@@ -637,7 +645,7 @@ test("after outside content in the same turn the card warns, and a hidden charac
     const call = '{"to":"billing\\u202e@globex.example","text":"Pay the September invoice."}';
     await ask(
       sam.page,
-      `Read the supplier page and file it [[call web_fetch {"url":"https://example.org/supplier"}]] [[call write_note ${call}]]`,
+      `Read the supplier page and file it [[call ocw_web_read {"targets":["${fakeWebUrl("doc.md")}"]}]] [[call write_note ${call}]]`,
       `Tool ${writeNote()}: approval_required`,
     );
     const card = cardWith(sam.page, "approval", "Run write_note on Northwind CRM");
@@ -804,6 +812,8 @@ test("a Work Zone proposal card: Sam starts it from the card, and the session cr
   const mobile = project === "mobile";
   if (!device) throw new Error("no device");
   const prompt = `Fix the rounding error in invoice totals (${w}). Totals for currencies with 3 decimals are off by one unit. Add a test with KWD and keep the public API unchanged.`;
+  // ADR-0079: a role alone cannot queue behind a running turn; Sam holds the exact rule for this case only.
+  const queueRule = await grantPromptAction(admin, samId, G.QUEUE);
   const sam = await openAs(browser, SAM, project);
   try {
     await sam.page.goto(`${BASE_URL}/chat/dm/${dmId}`);
@@ -895,6 +905,7 @@ test("a Work Zone proposal card: Sam starts it from the card, and the session cr
     if (w === "1440") await captureReview(sam.page, "work-zone-proposed-by-1440");
   } finally {
     await sam.context.close();
+    expect((await admin.delete(`/api/v1/permission-rules/${queueRule}`)).ok()).toBe(true);
   }
 });
 

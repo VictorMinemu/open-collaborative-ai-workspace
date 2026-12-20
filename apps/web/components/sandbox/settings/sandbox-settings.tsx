@@ -7,6 +7,7 @@ import { type ReactNode, useState } from "react";
 import { toast } from "sonner";
 import { EmptyState } from "@/components/common/empty-state";
 import { ServerUnreachable } from "@/components/common/server-unreachable";
+import { Section } from "@/components/settings/settings-primitives";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { errorMessage, isApiError } from "@/lib/api";
@@ -34,7 +35,7 @@ import { SandboxPackages } from "./sandbox-packages";
  * Network and Stop everything; managing them needs `plugin.manage` too (read-only otherwise).
  */
 
-type Section = "limits" | "network";
+type EditableSection = "limits" | "network";
 
 export function SandboxSettings() {
   const permissions = usePermissions();
@@ -69,12 +70,12 @@ export function SandboxSettings() {
 function SettingsBody({ view }: { view: SandboxSettingsView }) {
   const update = useUpdateSandboxSettings();
   const kill = useKillSwitch();
-  const [saving, setSaving] = useState<Section | "switch" | null>(null);
-  const [notice, setNotice] = useState<Section | null>(null);
+  const [saving, setSaving] = useState<EditableSection | "switch" | null>(null);
+  const [notice, setNotice] = useState<EditableSection | null>(null);
   const { settings, isolation } = view;
   const down = unavailableReason(isolation);
 
-  async function save(section: Section | "switch", patch: SandboxSettingsPatch): Promise<SaveResult> {
+  async function save(section: EditableSection | "switch", patch: SandboxSettingsPatch): Promise<SaveResult> {
     setSaving(section);
     setNotice(null);
     try {
@@ -193,26 +194,6 @@ function SettingsBody({ view }: { view: SandboxSettingsView }) {
 /** The settings container (= Keychain, Connections). */
 function Body({ children }: { children: ReactNode }) {
   return <div className="mx-auto w-full max-w-3xl px-4 py-6 sm:px-6 sm:py-8">{children}</div>;
-}
-
-function Section({
-  title,
-  description,
-  children,
-}: {
-  title: string;
-  description?: string;
-  children: ReactNode;
-}) {
-  return (
-    <section className="grid gap-3" aria-label={title}>
-      <div>
-        <h2 className="font-semibold text-[15px] tracking-tight">{title}</h2>
-        {description ? <p className="mt-0.5 text-muted-foreground text-sm">{description}</p> : null}
-      </div>
-      {children}
-    </section>
-  );
 }
 
 function LoadingState() {

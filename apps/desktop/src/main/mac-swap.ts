@@ -1,4 +1,4 @@
-// The macOS swap (07.13.1, D-05), run by the detached helper (`mac-swap-helper.ts`, Electron as Node) that the app
+// The macOS swap (07.13.1, D-05), run by the detached helper (`mac-swap-helper.ts`, standalone Node) that the app
 // starts on its way out. It reads only its argv, validated again here: it waits (bounded) for the app's pid and, when
 // one is given, its daemon's pid to exit, renames the installed `OCW.app` to `.OCW.app.old-<ts>` and the staged
 // bundle to `OCW.app` (one volume, so both are atomic renames), renames the old bundle back if the second rename fails
@@ -7,16 +7,198 @@
 // nothing, spawns no shell and listens on nothing. No Electron imports: the helper bundle must run without Electron's
 // main-process modules (unit-tested).
 
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { lstatSync, realpathSync } from "node:fs";
 import { chmod, lstat, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, normalize } from "node:path";
 import { z } from "zod";
+import { UNSIGNED_RELEASE_BUILD } from "./build-flags.ts";
+import { PRODUCTION_RELEASE_POLICY } from "./release-policy.ts";
 
 /** Only a stable `x.y.z` (D-02); it also names the staging folder, so nothing else may reach a path. */
-export const STABLE_VERSION = /^\d{1,9}\.\d{1,9}\.\d{1,9}$/;
+export const STABLE_VERSION = /^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/;
 export const APP_NAME = "OCW.app";
 export const RESULT_FILE = "update-result.json";
 export const stagingDirName = (version: string) => `.ocw-update-${version}`;
+
+export const BUNDLE_ID = "dev.ocw.desktop";
+
+// A publisher decision is compiled into the app and its standalone helper.
+// A feed, the helper's argv and a local setting cannot provide this value.
+export function approvedMacTeam(): string | undefined {
+  return PRODUCTION_RELEASE_POLICY.macTeam ?? undefined;
+}
+
+/** ADR-0105: an unsigned release build accepts an ad-hoc seal instead of a Developer ID team. Compiled in like the
+ * team; a symbol, so no feed, argv or setting can spell it. */
+export const UNSIGNED_PUBLISHER: unique symbol = Symbol("unsigned release build");
+export type MacPublisher = string | typeof UNSIGNED_PUBLISHER | undefined;
+
+/** The publisher this build accepts: the ad-hoc seal in an unsigned release build, else the approved team. */
+export function approvedMacPublisher(): MacPublisher {
+  return UNSIGNED_RELEASE_BUILD ? UNSIGNED_PUBLISHER : approvedMacTeam();
+}
+
+export type RunTool = (
+  cmd: string,
+  args: readonly string[],
+  opts: { timeoutMs: number },
+) => Promise<{ stdout: string }>;
+
+export const runTool: RunTool = (cmd, args, { timeoutMs }) =>
+  new Promise((resolve, reject) => {
+    execFile(
+      cmd,
+      [...args],
+      { encoding: "utf8", timeout: timeoutMs, maxBuffer: 1024 * 1024, windowsHide: true },
+      (err, stdout, stderr) => {
+        if (err) reject(new Error("Mac verification failed"));
+        else resolve({ stdout: cmd === "/usr/bin/codesign" && args.includes("--display") ? stderr : stdout });
+      },
+    );
+  });
+
+export type AssessmentFailure =
+  | "wrong_publisher"
+  | "wrong_bundle"
+  | "wrong_version"
+  | "seal_invalid"
+  | "ticket_invalid"
+  | "assessment_failed"
+  | "quarantine_invalid";
+export class MacAssessmentError extends Error {
+  readonly code: AssessmentFailure;
+  constructor(code: AssessmentFailure) {
+    super("Mac verification failed");
+    this.code = code;
+  }
+}
+
+const sha256 = (data: string) => createHash("sha256").update(data).digest("hex");
+const seal = /^[0-9a-f]{64}$/;
+const bindingFormat = /^[0-9a-f]{64}\.[0-9a-f]{64}$/;
+
+/** Shared by extraction and both last-use checks. The preview-only call
+ * validates the development seal and identity but can never yield a binding.
+ * An unsigned release build (ADR-0105) binds the ad-hoc seal's code directory
+ * hash instead of a Developer ID team, ticket, assessment and quarantine. */
+export async function assessMacApp(
+  app: string,
+  version: string,
+  run: RunTool,
+  team: MacPublisher,
+  previewOnly = false,
+): Promise<string | null> {
+  async function read(code: AssessmentFailure, tool: string, args: string[], timeoutMs = 120_000) {
+    try {
+      return (await run(tool, args, { timeoutMs })).stdout.trim();
+    } catch {
+      throw new MacAssessmentError(code);
+    }
+  }
+  const codesign = "/usr/bin/codesign";
+  const strict = ["--verify", "--strict", "--all-architectures"];
+  await read("seal_invalid", codesign, [...strict, "--deep", app]);
+  for (const [name, expected, reason] of [
+    ["CFBundleIdentifier", BUNDLE_ID, "wrong_bundle"],
+    ["CFBundleShortVersionString", version, "wrong_version"],
+  ] as const) {
+    const actual = await read(
+      reason,
+      "/usr/bin/plutil",
+      ["-extract", name, "raw", "-o", "-", join(app, "Contents", "Info.plist")],
+      30_000,
+    );
+    if (actual !== expected) throw new MacAssessmentError(reason);
+  }
+  if (previewOnly) return null;
+  if (team === UNSIGNED_PUBLISHER) {
+    const details = await read("seal_invalid", codesign, ["--display", "--verbose=4", app]);
+    const hash = /^CDHash=([a-f0-9]{40})$/m.exec(details)?.[1];
+    if (!hash) throw new MacAssessmentError("seal_invalid");
+    return sha256(JSON.stringify([BUNDLE_ID, version, "unsigned", hash]));
+  }
+  if (!team || !/^[A-Z0-9]{10}$/.test(team)) throw new MacAssessmentError("wrong_publisher");
+
+  // Apple's Developer ID Application chain (TN3127), also required on both
+  // publisher-owned native resources excluded from builder's signing pass.
+  const requirement =
+    "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists " +
+    "and certificate leaf[field.1.2.840.113635.100.6.1.13] exists " +
+    `and certificate leaf[subject.OU] = "${team}"`;
+  const daemon = join(app, "Contents", "Resources", "daemon");
+  for (const [path, identifier] of [
+    [app, BUNDLE_ID],
+    [join(daemon, "ocw-checkout"), "dev.ocw.runtime.checkout"],
+    [join(daemon, "ocw-folders"), "dev.ocw.runtime.folders"],
+  ] as const) {
+    await read("wrong_publisher", codesign, [
+      ...strict,
+      `-R=${requirement} and identifier "${identifier}"`,
+      path,
+    ]);
+  }
+  const details = await read("wrong_publisher", codesign, ["--display", "--verbose=4", app]);
+  const hash = /^CDHash=([a-f0-9]{40})$/m.exec(details)?.[1];
+  if (
+    !hash ||
+    !details.split(/\r?\n/).includes(`TeamIdentifier=${team}`) ||
+    !/^Authority=Developer ID Application: .+$/m.test(details) ||
+    !/^Timestamp=\S/m.test(details) ||
+    !/^CodeDirectory .*flags=.*\bruntime\b/m.test(details)
+  )
+    throw new MacAssessmentError("wrong_publisher");
+  await read("ticket_invalid", "/usr/bin/xcrun", ["stapler", "validate", app]);
+  await read("assessment_failed", "/usr/sbin/spctl", ["--assess", "--type", "execute", app]);
+  // Require the quarantine marker throughout delivery. Never clear it or
+  // propagate its provenance in argv, errors or update-result.json.
+  const quarantine = await read(
+    "quarantine_invalid",
+    "/usr/bin/xattr",
+    ["-p", "com.apple.quarantine", app],
+    30_000,
+  );
+  if (!/^[0-9a-f]{4,8};[0-9a-f]{1,16};[^;\r\n]{0,256};[0-9a-z-]{0,128}$/i.test(quarantine))
+    throw new MacAssessmentError("quarantine_invalid");
+  return sha256(JSON.stringify([BUNDLE_ID, version, team, hash, quarantine]));
+}
+
+/** Track the installation and private stage across process exit. The old
+ * directory retains its device and inode when the first rename succeeds. */
+export function swapBinding(installed: string, staged: string, approved: string) {
+  if (!seal.test(approved)) throw new HelperArgsError();
+  const stage = dirname(staged);
+  const original = bundleIdentity(installed);
+  const proposed = bundleIdentity(staged);
+  const meta = lstatSync(stage, { bigint: true });
+  if (
+    !meta.isDirectory() ||
+    (process.platform !== "win32" &&
+      ((meta.mode & 0o7777n) !== 0o700n || meta.uid !== BigInt(process.getuid?.() ?? -1)))
+  )
+    throw new HelperArgsError();
+  return `${original}.${sha256(JSON.stringify([original, proposed, approved]))}`;
+}
+
+function bundleIdentity(bundle: string) {
+  const ids = [dirname(bundle), bundle].map((path) => {
+    const st = lstatSync(path, { bigint: true });
+    if (!st.isDirectory() || !st.ino || realpathSync(path) !== path) throw new HelperArgsError();
+    return [st.dev.toString(), st.ino.toString()];
+  });
+  return sha256(JSON.stringify(ids));
+}
+
+async function requireVacant(path: string) {
+  try {
+    await lstat(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  throw new HelperArgsError();
+}
 
 /** The last swap's outcome, read (and deleted) at the next start. Strict, and no field can hold a path. */
 export const SwapResult = z.strictObject({
@@ -37,6 +219,7 @@ export interface HelperArgs {
   resultFile: string;
   version: string;
   relaunch: boolean;
+  binding: string;
 }
 
 const PID = /^\d{1,10}$/;
@@ -59,13 +242,14 @@ function pid(value: string | undefined, min: number): number {
 }
 
 /**
- * `[appPid, daemonPid, installedApp, stagedApp, resultFile, version, relaunch]`. The staged app must be
+ * `[appPid, daemonPid, installedApp, stagedApp, resultFile, version, relaunch, binding]`. The staged app must be
  * `<installedApp's folder>/.ocw-update-<version>/OCW.app`; `daemonPid` `0` means there is no daemon to wait for.
  * Throws a fixed error (never naming a path) on anything else.
  */
 export function parseHelperArgs(argv: readonly string[]): HelperArgs {
-  if (argv.length !== 7) throw new HelperArgsError();
-  const [appPidArg, daemonPidArg, installedApp, stagedApp, resultFile, version, relaunch] = argv;
+  if (argv.length !== 8) throw new HelperArgsError();
+  const [appPidArg, daemonPidArg, installedApp, stagedApp, resultFile, version, relaunch, binding] = argv;
+  if (!binding || !bindingFormat.test(binding)) throw new HelperArgsError();
   const appPid = pid(appPidArg, 1);
   const daemon = pid(daemonPidArg, 0);
   if (version === undefined || !STABLE_VERSION.test(version)) throw new HelperArgsError();
@@ -86,6 +270,7 @@ export function parseHelperArgs(argv: readonly string[]): HelperArgs {
     resultFile,
     version,
     relaunch: relaunch === "1",
+    binding,
   };
 }
 
@@ -109,6 +294,7 @@ export interface SwapDeps {
   openApp?: (app: string) => void;
   now?: () => number;
   rename?: (from: string, to: string) => Promise<void>;
+  assess?: (app: string, version: string) => Promise<string | null>;
 }
 
 const POLL_MS = 200;
@@ -154,8 +340,15 @@ export async function runSwap(args: HelperArgs, deps: SwapDeps = {}): Promise<Sw
     }
     return result;
   };
-  const relaunch = () => {
-    if (!args.relaunch) return;
+  const original = (path: string) => {
+    try {
+      return args.binding.startsWith(`${bundleIdentity(path)}.`);
+    } catch {
+      return false;
+    }
+  };
+  const relaunch = (installed = false) => {
+    if (!args.relaunch || (!installed && !original(args.installedApp))) return;
     try {
       openApp(args.installedApp);
     } catch {
@@ -173,7 +366,16 @@ export async function runSwap(args: HelperArgs, deps: SwapDeps = {}): Promise<Sw
 
   const parent = dirname(args.installedApp);
   const old = join(parent, `.OCW.app.old-${now()}`);
+  const assess =
+    deps.assess ?? ((app, version) => assessMacApp(app, version, runTool, approvedMacPublisher()));
+  const check = async (prior: string, destination: string) => {
+    const approved = await assess(args.stagedApp, args.version);
+    await requireVacant(destination);
+    if (!approved || swapBinding(prior, args.stagedApp, approved) !== args.binding)
+      throw new HelperArgsError();
+  };
   try {
+    await check(args.installedApp, old);
     await move(args.installedApp, old);
   } catch {
     const out = await finish("failed", "swap_failed");
@@ -181,20 +383,19 @@ export async function runSwap(args: HelperArgs, deps: SwapDeps = {}): Promise<Sw
     return out;
   }
   try {
+    await check(old, args.installedApp);
     await move(args.stagedApp, args.installedApp);
   } catch {
     // rollback: the original bundle goes back to its path
     try {
+      await requireVacant(args.installedApp);
+      if (!original(old)) throw new HelperArgsError();
       await move(old, args.installedApp);
     } catch {
       const out = await finish("failed", "rollback_failed");
       // Review WR-04: no OCW.app is left; the old bundle, hidden under its dot name, is the only working copy. It is
       // opened where it is (relaunch asked or not), so the person keeps an app and reads the notice.
-      const stillThere = await lstat(old).then(
-        (st) => st.isDirectory(),
-        () => false,
-      );
-      if (stillThere) {
+      if (original(old)) {
         try {
           openApp(old);
         } catch {
@@ -207,9 +408,9 @@ export async function runSwap(args: HelperArgs, deps: SwapDeps = {}): Promise<Sw
     relaunch();
     return out;
   }
-  await rm(old, { recursive: true, force: true }).catch(() => undefined);
+  if (original(old)) await rm(old, { recursive: true, force: true }).catch(() => undefined);
   await rm(dirname(args.stagedApp), { recursive: true, force: true }).catch(() => undefined);
   const out = await finish("installed");
-  relaunch();
+  relaunch(true);
   return out;
 }

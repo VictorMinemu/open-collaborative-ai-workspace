@@ -13,19 +13,29 @@ import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { HttpError, notFound } from "../../lib/errors";
+import { invalidateTurnReviews } from "../approval";
 import {
   agentChatOf,
   announceAgentChat,
   BOT_TURN_KINDS,
   convTopic,
   createConversationAccess,
+  dispatchQueueHead,
+  dmAgentOf,
   lockNextSeq,
+  publishQueueChanged,
+  TURN_RUNNING_MINUTES,
 } from "../chat";
+import { stopFolderOperations } from "../local-folders";
 import type { PermissionService } from "../organization";
 import { finishActivityForTurn } from "./activity";
 import { cancelChain } from "./chains";
 import type { AgentTurnRow } from "./claim";
-import { isActiveTask, lockTask, mayStopBotWork, stopTask } from "./tasks";
+import { lockHelperExecution } from "./private-guard";
+import { cancelHelpers } from "./subagent-mailbox";
+import { settleBatch } from "./subagent-wakes";
+import { refreshTaskCard } from "./task-card";
+import { isActiveTask, lockOrganizationTasks, lockTask, mayStopBotWork, stopTask } from "./tasks";
 import { judgedConversationId } from "./work-session-calls";
 
 /**
@@ -50,7 +60,7 @@ const tags = ["agent-channel"];
 const NOT_FOUND = "Turn not found";
 
 /** The window in which an unfinished turn still counts as running (older = lost; `agent-chat-list.ts`, ADR-0042). */
-export const TURN_RUNNING_MINUTES = 30;
+export { TURN_RUNNING_MINUTES };
 
 const turnNotFound = () => notFound(NOT_FOUND, "turn_not_found");
 
@@ -95,7 +105,8 @@ export async function stopTurn(
   const { core, perms } = deps;
   const { userId } = authOf(p.req);
   const [turn] = await tx.select().from(agentTurns).where(eq(agentTurns.eventId, p.eventId)).limit(1);
-  if (!turn) throw turnNotFound();
+  if (!turn || turn.privateKind === "review" || (turn.privateKind === "helper" && turn.userId !== userId))
+    throw turnNotFound();
   // The resolver: the caller reads the turn's conversation (a thread through its channel), else it does not exist.
   const judged = await judgedConversationId(tx, turn.conversationId);
   try {
@@ -118,7 +129,27 @@ export async function stopTurn(
 
   // Lock order, before the turn row: the task row (the task routes lock it before they claim the turn), then the stream
   // of the chain this turn roots (the consult route holds it while it claims the turn, chains.ts CR-A-02).
+  if (turn.taskId && turn.backgroundScopeHash) await lockOrganizationTasks(tx);
   const task = turn.taskId ? await lockTask(tx, turn.taskId) : null;
+  if (turn.privateKind === "helper") {
+    if (!task || task.requesterUserId !== userId) throw turnNotFound();
+    const [current] = await tx
+      .select({ stopped: agentTurns.stoppedAt, done: agentTurns.doneAt })
+      .from(agentTurns)
+      .where(eq(agentTurns.eventId, turn.eventId));
+    if (current?.stopped) return { stopped: true, alreadyStopped: true };
+    const locked =
+      current && !current.done && isActiveTask(task)
+        ? ((await lockHelperExecution(tx, turn, "admitted")) ??
+          (await lockHelperExecution(tx, turn, "queued")))
+        : null;
+    if (!locked) throw new HttpError(409, "turn_done", "This turn already finished");
+    await cancelHelpers(tx, core, task.id, { helperId: locked.helper.id, byUserId: userId });
+    await tx.update(agentTurns).set({ stoppedByUserId: userId }).where(eq(agentTurns.eventId, turn.eventId));
+    await settleBatch(tx, core, task, locked.helper.batchId);
+    await refreshTaskCard(tx, core, (await lockTask(tx, task.id)) ?? task);
+    return { stopped: true, alreadyStopped: false };
+  }
   const [rooted] = await tx
     .select({ id: agentChains.id, conversationId: agentChains.conversationId })
     .from(agentChains)
@@ -149,6 +180,9 @@ export async function stopTurn(
     throw new HttpError(409, "turn_done", "This turn already finished");
   }
 
+  if (core.localFolders) await stopFolderOperations(tx, core.localFolders, turn.eventId);
+  await core.stopPrivateSignIns?.(tx, turn.eventId);
+  await invalidateTurnReviews(tx, turn.eventId);
   // The live activity stops running at once (its clearing frame goes after the commit).
   await finishActivityForTurn(tx, core, turn);
   // ADR-0042: stopping a task's turn stops the task, as the task's own Stop does (the person acted: no thread message;
@@ -167,6 +201,16 @@ export async function stopTurn(
   const { organizationId, afterCommit } = tenantOf(tx);
   // A personal agent's chat (an agent chat or its DM) is no longer working: the owner's list row updates.
   await announceAgentChat(tx, core, turn.conversationId);
+  if ((await dmAgentOf(tx, turn.conversationId)) === turn.agentId) {
+    await publishQueueChanged(tx, core, { conversationId: turn.conversationId, authorUserId: turn.userId });
+    afterCommit(() =>
+      dispatchQueueHead(
+        core,
+        { organizationId, agentId: turn.agentId, conversationId: turn.conversationId },
+        turn.eventId,
+      ),
+    );
+  }
   // The cell aborts that run (plan 06's fast path); last, after the conversation and user streams (07.5-16 order).
   await core.realtime.appendEvent(
     tx,

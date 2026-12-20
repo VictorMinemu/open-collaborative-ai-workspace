@@ -8,7 +8,9 @@
 // Submitted credentials are compared and dropped; nothing is logged. Positions of the sign-in fields are fixed, so the
 // smoke can click them through takeover input frames and check the screenshot's masks.
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import http from "node:http";
+import https from "node:https";
 
 const PORT = Number(process.env.PORT ?? 8080);
 const PANEL = "panel.fake.test:8080";
@@ -208,4 +210,34 @@ export function createFakeSite() {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   createFakeSite().listen(PORT, "0.0.0.0");
+  if (process.env.OCW_PRIVATE_TEST_SITE === "1") {
+    privateSite({ cert: readFileSync("/tls/server.crt"), key: readFileSync("/tls/server.key") }).listen(
+      443,
+      "0.0.0.0",
+    );
+  }
+}
+
+/** Compute an acknowledgement in the dedicated verifier, never submit data
+ * to a page. The synthetic site accepts no private fields, even by mistake. */
+export function privateSite(tls) {
+  return https.createServer(tls, (req, res) => {
+    if (req.headers.host !== "signin.ocw.test" || req.url !== "/login") return html(res, "Not found", 404);
+    if (req.method !== "GET") return html(res, "No submissions", 405);
+    res.setHeader("cache-control", "no-store");
+    res.setHeader("referrer-policy", "no-referrer");
+    res.setHeader(
+      "content-security-policy",
+      "default-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+    );
+    return html(
+      res,
+      '<!doctype html><html lang="en"><title>Local dashboard</title><h1>Local dashboard</h1><p>Use private sign-in to continue.</p></html>',
+    );
+  });
+}
+
+/** Local test content only. The real browser test routes every request in memory. */
+export function privateFixturePage() {
+  return '<!doctype html><html lang="en"><title>Synthetic application</title><label>Synthetic field<input type="password" autocomplete="off"></label><output></output><script>document.querySelector("input").oninput=(e)=>{document.querySelector("output").textContent=e.target.value;}</script></html>';
 }

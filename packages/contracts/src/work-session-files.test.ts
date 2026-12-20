@@ -24,6 +24,7 @@ import {
   transferLandMarginMs,
   WorkSessionFileDenyReason,
   WorkSessionFilePath,
+  workResultPaths,
   workSessionFilePathRefusal,
 } from "./work-session-files";
 
@@ -440,5 +441,19 @@ describe("device commands, payloads and acks (07.17.1.1 D-04, D-08, D-14, PD-05,
     expect(RUNTIME_FILE_ROUTE).toBe("/api/v1/runtime/files");
     expect(RuntimeFilePutAnswer.parse({ ok: true, sizeBytes: 12 })).toEqual({ ok: true, sizeBytes: 12 });
     expect(RuntimeFilePutAnswer.safeParse({ ok: false, sizeBytes: 12 }).success).toBe(false);
+  });
+});
+
+describe("Work Zone result paths", () => {
+  it("accepts five distinct named files, never other turns, credentials, nested paths or bare prose", () => {
+    const dir = "OCW-Results/turn/";
+    const files = ["A (revisión).docx", "B.doc", "C.pdf", "D.csv", "E.zip", "overflow.md"];
+    const names = ["../outside", "a/b", "x.key", ".env", "a\\b", "a:b", ...files, files[0]];
+    const text = [
+      "`OCW-Results/other/a.doc`",
+      `${dir}bare.doc`,
+      ...names.map((name) => `\`${dir}${name}\``),
+    ].join("\n");
+    expect(workResultPaths(text, "turn")).toEqual(files.slice(0, 5).map((name) => dir + name));
   });
 });

@@ -67,6 +67,13 @@ const rowOf = (html: string, module: string) =>
   html.match(new RegExp(`<li[^>]*data-module="${module}"[\\s\\S]*?</li>`))?.[0] ?? "";
 
 describe("ModuleAccessPanel", () => {
+  it("explains the separate review for individual Bots restrictions", () => {
+    const html = render(view({ modules: [{ module: "bots", state: "custom", inherited: null }] }));
+    const row = rowOf(html, "bots");
+    expect(row).toContain("Individual delegation and configuration restrictions need separate admin review.");
+    expect(row).not.toContain("Turn it on to clear it.");
+  });
+
   it("renders one switch per module in catalog order with its state, Custom, and the Bots warning", () => {
     const html = render(
       view({
@@ -80,12 +87,13 @@ describe("ModuleAccessPanel", () => {
           on("dictation"),
           on("hr"),
           on("skills"),
+          on("mini_apps"),
         ],
         unitBotCount: 2,
       }),
     );
     // 07.8-30: Sandbox and Browser follow Memory; 07.13.1.1.5 (D-04): Dictation; 07.19 (D-25): HR; 07.27 (D-19):
-    // Skills last (exact list updated to the new correct value).
+    // Skills, followed by Mini apps (07.37).
     expect([...html.matchAll(/data-testid="module-switch-([a-z_]+)"/g)].map((m) => m[1])).toEqual([
       "work_zone",
       "ai_chats",
@@ -96,6 +104,7 @@ describe("ModuleAccessPanel", () => {
       "dictation",
       "hr",
       "skills",
+      "mini_apps",
     ]);
     expect(tagOf(html, "module-switch-work_zone")).toContain('aria-checked="true"');
     expect(tagOf(html, "module-switch-work_zone")).toContain(
@@ -223,7 +232,8 @@ describe("ModuleAccessPanel", () => {
         ],
       }),
     );
-    expect(html).toContain("Turned off inside Platform");
+    expect(html).toMatch(/<h4\b[^>]*>Exceptions for people<\/h4>/u);
+    expect(html).toMatch(/<h4\b[^>]*>Turned off inside Platform<\/h4>/u);
     expect(html).toMatch(
       new RegExp(
         `<a[^>]*href="/settings/organization\\?unit=${CORE}"[^>]*>[\\s\\S]*Core[\\s\\S]*AI chats off, Bots custom`,
@@ -247,7 +257,8 @@ describe("ModuleAccessPanel", () => {
       'aria-label="AI chats for everyone in Autofy Labs"',
     );
     expect(html).toContain("Turn a module off for one person in the organization.");
-    expect(html).toContain("Turned off inside Autofy Labs");
+    expect(html).toMatch(/<h3\b[^>]*>Exceptions for people<\/h3>/u);
+    expect(html).toMatch(/<h3\b[^>]*>Turned off inside Autofy Labs<\/h3>/u);
     expect(html).toMatch(
       new RegExp(
         `<a[^>]*href="/settings/organization\\?unit=${ENGINEERING}"[^>]*>[\\s\\S]*Engineering[\\s\\S]*Work Zone off`,
@@ -305,6 +316,13 @@ describe("Sandbox and Browser rows (07.8-19; D-12, P-02, U-1)", () => {
 });
 
 describe("offConfirmation", () => {
+  it("does not promise to clear individual Bots restrictions", () => {
+    const org = view({ scope: { scopeUnitId: null, name: "Organization" } });
+    expect(offConfirmation(org, "bots", "Acme")?.body).toBe(
+      "Everyone in the organization loses Bots right away, admins included. When you turn Bots back on, individual delegation and configuration restrictions still apply.",
+    );
+  });
+
   it("asks before turning a module off for the whole organization, admins included", () => {
     const org = view({ scope: { scopeUnitId: null, name: "Organization" } });
     expect(offConfirmation(org, "ai_chats", "Autofy Labs")).toEqual({

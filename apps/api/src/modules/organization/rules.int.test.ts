@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { privateAction } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AuthContext } from "../../core";
@@ -369,5 +370,64 @@ describe("realtime: org and user topics are resolver decisions", () => {
     const rt = stack.built.core.realtime;
     expect(await rt.authorizeTopic(authOf(otherId), `org:${orgId}`)).toBe(false);
     expect(await rt.authorizeTopic(authOf(otherId), `user:${otherId}`)).toBe(false);
+  });
+});
+
+describe("a delegation grant requires a separate, live, exact human decision", () => {
+  const route = "/api/v1/permission-rules";
+  const botId = randomUUID();
+
+  it("denies a missing proof, an unrelated principal and a changed allow, and revokes just one ID", async () => {
+    await su.query(
+      `insert into app.agents (organization_id,id,name,username,instructions,model_provider,model_id,scope,owner_user_id,status)
+       values ($1,$2,'Cedar','cedar','Test only','mock','mock-1','personal',$3,'ready')`,
+      [orgId, botId, stdId],
+    );
+    const req = (subjectKind: "user" | "agent", subjectId: string) => ({
+      scopeUnitId: backendId,
+      subjectKind,
+      subjectId,
+      permission: "bot.delegate_propose",
+      effect: "allow" as const,
+      pathPrefix: null,
+      tool: null,
+    });
+    const human = req("user", stdId);
+    const actor = req("agent", botId);
+    const confirm = async (body: typeof actor) => {
+      const { revision } = await ok(admin.request("GET", `${route}/delegation-revision`));
+      const action = await privateAction("delegation.rule", orgId, revision, {
+        operation: "create",
+        rule: body,
+      });
+      const { proof } = await ok(
+        admin.request("POST", "/api/v1/me/private-actions", {
+          currentPassword: "correct-horse-battery",
+          action,
+        }),
+      );
+      return { headers: { "x-ocw-confirmation": proof } };
+    };
+    await fails(admin.request("POST", route, human), 403);
+    await fails(dev.request("POST", route, human), 403);
+    await fails(admin.request("POST", route, req("user", randomUUID())), 400);
+    await fails(admin.request("POST", route, req("user", otherId)), 400);
+    await fails(admin.request("POST", route, req("agent", randomUUID())), 400);
+    await fails(admin.request("POST", route, { ...actor, subjectKind: "everyone", subjectId: null }), 400);
+    await fails(admin.request("POST", route, { ...actor, permission: "bot.manage" }), 400);
+    const proof = await confirm(human);
+    const obsolete = await confirm(actor);
+    await fails(admin.request("POST", route, actor, proof), 403);
+    const personRule = await ok(admin.request("POST", route, human, proof));
+    await fails(admin.request("POST", route, actor, obsolete), 403);
+    const agentRule = await ok(admin.request("POST", route, actor, await confirm(actor)));
+    await fails(dev.request("DELETE", `${route}/${agentRule.id}`), 403);
+    await ok(admin.request("DELETE", `${route}/${agentRule.id}`));
+    const remaining = (await ok(admin.request("GET", route))).rules.map((r: { id: string }) => r.id);
+    expect(remaining).toContain(personRule.id);
+    expect(remaining).not.toContain(agentRule.id);
+    await ok(admin.request("DELETE", `${route}/${personRule.id}`));
+    const denied = await audit("delegation.rule");
+    expect(denied.some((r) => r.result === "denied")).toBe(true);
   });
 });

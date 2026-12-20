@@ -155,6 +155,7 @@ export async function browserGrantFor(
   const [row] = await tx
     .select({
       id: workSessions.id,
+      folder: workSessions.folderPreparationId,
       createdBy: workSessions.createdBy,
       deviceId: workSessions.deviceId,
       startedByAgentId: workSessions.startedByAgentId,
@@ -169,7 +170,7 @@ export async function browserGrantFor(
     .innerJoin(devices, eq(devices.id, workSessions.deviceId))
     .where(eq(workSessions.id, a.sessionId))
     .limit(1);
-  if (!row || row.browserVersion === null) return null;
+  if (!row || row.folder || row.browserVersion === null) return null;
   const policy = await loadWorkZonePolicy(tx);
   if (!policy.allowBrowser) return refused(a, "off_policy");
   if (!row.browserOptIn) return refused(a, "off_device");
@@ -407,17 +408,15 @@ export async function pendingApprovers(
   const out = new Map<string, { open: boolean; only: Set<string> }>();
   if (sessionIds.length === 0) return out;
   const ids = [...new Set(sessionIds)];
-  const [pending, pages, inFlight] = await Promise.all([
-    tx
-      .select({ sessionId: workApprovals.workSessionId, request: workApprovals.request })
-      .from(workApprovals)
-      .where(and(inArray(workApprovals.workSessionId, ids), eq(workApprovals.status, "pending"))),
-    tx
-      .select({ sessionId: workBrowsers.workSessionId, signinUserId: workBrowsers.signinUserId })
-      .from(workBrowsers)
-      .where(inArray(workBrowsers.workSessionId, ids)),
-    inFlightPrompts(tx, ids),
-  ]);
+  const pending = await tx
+    .select({ sessionId: workApprovals.workSessionId, request: workApprovals.request })
+    .from(workApprovals)
+    .where(and(inArray(workApprovals.workSessionId, ids), eq(workApprovals.status, "pending")));
+  const pages = await tx
+    .select({ sessionId: workBrowsers.workSessionId, signinUserId: workBrowsers.signinUserId })
+    .from(workBrowsers)
+    .where(inArray(workBrowsers.workSessionId, ids));
+  const inFlight = await inFlightPrompts(tx, ids);
   const signin = new Map(pages.map((p) => [p.sessionId, p.signinUserId]));
   // HI-04: only sessions with a pending browser approval need the member-data read.
   const asked = new Set(pending.filter((a) => isBrowserRequest(a.request)).map((a) => a.sessionId));

@@ -7,16 +7,19 @@ import {
   type BrowserContext,
   expect,
   type Page,
-  test,
+  type Request,
 } from "@playwright/test";
+import { WORK_SESSION_GRAINS as G } from "../../packages/contracts/src/permissions";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { type Actor, apiAs, BASE_URL, ensureMember, openAs } from "../support/actors";
+import { test } from "../support/keys-test";
 import {
   captureReview,
   expectNoSidewaysScroll,
   expectTouchTargets,
   unnamedControls,
 } from "../support/layout";
+import { grantSessionAction } from "../support/work-zone-actions";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { ADMIN } from "./env";
 
@@ -32,7 +35,7 @@ import { ADMIN } from "./env";
  *   reads it `running` with `steeredInto` = the first prompt (D-03, D-08);
  * - released, the turn's answer lists `Steered: <its first line>`, then the third prompt runs as its own turn and the
  *   session ends idle (the D-06 arbiter: the queue moves once the last prompt of the turn ends);
- * - the composer path: with a new turn held, ⌘/Ctrl+Shift+Enter queues and steers in one step, with no "Queued" toast,
+ * - the composer path: with a new turn held, ⌘/Ctrl+Shift+Enter submits one targeted Steer, with no "Queued" toast,
  *   and the steered bubble appears in the running turn.
  * Each check reads the API as well as the page. The review screenshots are `07131114-*` (D-10). `afterAll` archives the
  * spec's sessions, stops the device, removes the temp dirs, closes the contexts and disposes the API contexts.
@@ -67,6 +70,7 @@ let holdDir = "";
 let release = "";
 const contexts: BrowserContext[] = [];
 const sessionIds: string[] = [];
+const actionRules: string[] = [];
 
 async function open(browser: Browser): Promise<Page> {
   const { context, page } = await openAs(browser, STELLA, test.info().project.name);
@@ -107,13 +111,18 @@ async function queuePrompt(page: Page, body: string): Promise<void> {
 const hold = () => rmSync(release, { force: true });
 const releaseHold = () => writeFileSync(release, "go");
 
-test.beforeAll(async () => {
+test.use({ trace: "off", screenshot: "off", video: "off" });
+test.beforeAll(async ({ privateOutput }) => {
+  void privateOutput;
   test.setTimeout(180_000);
   mobile = test.info().project.name === "mobile";
   tag = mobile ? "390" : "1440";
   run = `${tag}-${Date.now().toString(36)}`;
   admin = await apiAs(ADMIN);
-  await ensureMember(admin, STELLA, "developer");
+  const stellaId = await ensureMember(admin, STELLA, "developer");
+  for (const permission of [G.QUEUE, G.STEER, G.REORDER_QUEUE] as const) {
+    actionRules.push(await grantSessionAction(admin, stellaId, permission));
+  }
   stella = await apiAs(STELLA);
   holdDir = mkdtempSync(join(tmpdir(), "ocw-e2e-steer-hold-"));
   release = join(holdDir, "release");
@@ -124,7 +133,8 @@ test.beforeAll(async () => {
   });
 });
 
-test.afterAll(async () => {
+test.afterAll(async ({ privateOutput }) => {
+  void privateOutput;
   // A held turn would keep the session busy: release it before archiving.
   if (release) releaseHold();
   for (const c of contexts) await c.close().catch(() => undefined);
@@ -137,7 +147,13 @@ test.afterAll(async () => {
   await device?.stop().catch(() => undefined);
   if (holdDir) rmSync(holdDir, { recursive: true, force: true });
   await stella?.dispose();
-  await admin?.dispose();
+  try {
+    for (const id of actionRules.reverse()) {
+      expect.soft((await admin.delete(`/api/v1/permission-rules/${id}`)).ok()).toBe(true);
+    }
+  } finally {
+    await admin?.dispose();
+  }
 });
 
 test("Steer a queued prompt into the running turn from the Queue and from the composer", async ({
@@ -191,7 +207,23 @@ test("Steer a queued prompt into the running turn from the Queue and from the co
   await expect(secondItem.getByTestId("steer-prompt")).toBeVisible({ timeout: 15_000 });
   await expect(thirdItem.getByTestId("steer-prompt")).toBeVisible();
   if (!mobile) {
-    await secondItem.getByTestId("steer-prompt").hover();
+    const trigger = secondItem.getByTestId("steer-actions");
+    const steer = trigger.getByTestId("steer-prompt");
+    await expect(steer).toBeEnabled();
+    // A fresh decision can replace this row while its hover delay is running.
+    // Only a detached trigger warrants entering the newly authorized button again.
+    const original = await trigger.elementHandle();
+    await steer.hover();
+    await expect
+      .poll(() => original.evaluate((el) => !el.isConnected || el.hasAttribute("data-popup-open")))
+      .toBe(true);
+    if (!(await original.evaluate((el) => el.isConnected))) {
+      await page.mouse.move(4, 4);
+      await expect(steer).toBeEnabled();
+      await steer.hover();
+    }
+    await original.dispose();
+    await expect(trigger).toHaveAttribute("data-popup-open", "");
     await expect(page.getByText(/^Send into the current turn · (⌘⇧Enter|Ctrl\+Shift\+Enter)$/)).toBeVisible();
     await page.mouse.move(4, 4);
   }
@@ -206,7 +238,16 @@ test("Steer a queued prompt into the running turn from the Queue and from the co
 
   // ---- Steer the second: "Steering…" while it travels (the fake joins at once), then it leaves the queue and
   // appears inside the running turn with Stella's name and the Steer received mark (07.13.1.1.6); the API agrees (D-03, D-08)
+  const promptsPath = `/api/v1/work-sessions/${sessionId}/prompts`;
+  const selected = page.waitForRequest((request) => {
+    const path = new URL(request.url()).pathname;
+    return request.method() === "POST" && path.startsWith(`${promptsPath}/`) && path.endsWith("/steer");
+  });
   await secondItem.getByTestId("steer-prompt").click();
+  const queued = (await selected).postDataJSON();
+  expect(queued.operationId).toEqual(expect.any(String));
+  expect(queued.expectedVersion).toBeGreaterThan(0);
+  expect(queued.expectedQueueRevision).toBeGreaterThan(0);
   await expect(secondItem).toHaveCount(0, { timeout: 15_000 });
   await expect(thirdItem.getByTestId("steer-prompt")).toBeVisible();
   await expect
@@ -245,11 +286,13 @@ test("Steer a queued prompt into the running turn from the Queue and from the co
   await expect(page.locator(`[data-turn="${thirdId}"]`)).toBeVisible({ timeout: 15_000 });
   expect(await promptByBody(sessionId, second)).toMatchObject({ status: "completed", steeredInto: firstId });
 
-  // ---- the composer: with a new turn held, ⌘/Ctrl+Shift+Enter queues and steers in one step, no "Queued" toast
+  // ---- the composer: with a new turn held, ⌘/Ctrl+Shift+Enter submits one targeted Steer, no "Queued" toast
   const fourth = `Write a short release note ${run}`;
   const fifth = `Keep it under five lines ${run}`;
   hold();
-  const next = await stella.post(`/api/v1/work-sessions/${sessionId}/prompts`, { data: { body: fourth } });
+  const next = await stella.post(`/api/v1/work-sessions/${sessionId}/prompts`, {
+    data: { operationId: crypto.randomUUID(), body: fourth },
+  });
   expect(next.ok(), await next.text()).toBe(true);
   const fourthId = ((await next.json()) as { id: string }).id;
   await expect(page.getByTestId("agent-bar")).toContainText("1 agent working", { timeout: 30_000 });
@@ -268,18 +311,91 @@ test("Steer a queued prompt into the running turn from the Queue and from the co
       }
     }).observe(document.body, { childList: true, subtree: true, characterData: true });
   });
+  // Count both endpoints through the acknowledgement to catch a second, racing write.
+  const submissions: string[] = [];
+  const observe = (request: Request) => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() === "POST" && (path === promptsPath || path.startsWith(`${promptsPath}/`))) {
+      submissions.push(path);
+    }
+  };
+  page.on("request", observe);
+  const direct = page.waitForRequest(
+    (request) => request.method() === "POST" && new URL(request.url()).pathname === promptsPath,
+  );
   await page.getByTestId("composer").press("ControlOrMeta+Shift+Enter");
+  const instruction = (await direct).postDataJSON();
+  expect(instruction.operationId).toEqual(expect.any(String));
+  expect(instruction.requestedMode).toBe("steer");
+  expect(instruction.expectedActivePromptId).toBe(fourthId);
+  expect(instruction.expectedAttemptId).toEqual(expect.any(String));
+  expect(instruction.expectedQueueRevision).toBeGreaterThan(0);
   await expect(page.getByTestId("composer")).toHaveValue("");
   const composed = page
     .locator(`[data-turn="${fourthId}"][data-turn-running]`)
     .getByTestId("steered-prompt")
     .filter({ hasText: fifth });
   await expect(composed).toBeVisible({ timeout: 15_000 });
-  // The steered bubble is in the turn, so the composer's request ended: any "Queued" toast would have been recorded.
+  // Waiting and received prompts share a bubble. Check the acknowledgement
+  // before reading the committed join and the complete toast history.
+  await expect(composed.getByTestId("steer-mark")).toHaveText("Steer received");
+  page.off("request", observe);
+  expect(submissions).toEqual([promptsPath]);
+  await expect(composed).toContainText(STELLA.name);
   const toasts = await page.evaluate(() => (window as unknown as { __ocwToasts: string[] }).__ocwToasts);
   expect(toasts.filter((t) => t.includes("Queued"))).toEqual([]);
   expect(await promptByBody(sessionId, fifth)).toMatchObject({ status: "running", steeredInto: fourthId });
   await captureReview(page, `07131114-composer-steer-${tag}`);
+
+  // The empty composer must follow the new first eligible row. Neither a queue
+  // editor nor an active input method may submit that row on the user's behalf.
+  const sixth = `Compare earlier notes ${run}`;
+  const seventh = `Verify release dates ${run}`;
+  await queuePrompt(page, sixth);
+  await queuePrompt(page, seventh);
+  const waiting = page.getByTestId("timeline-queued");
+  await expect(waiting).toHaveCount(2, { timeout: 15_000 });
+  await expect(waiting.first()).toContainText(sixth);
+  const chosen = waiting.filter({ hasText: seventh });
+  const chosenId = (await promptByBody(sessionId, seventh))!.id;
+  const inlinePin = chosen.getByTestId("timeline-run-next");
+  await expect(inlinePin).toBeEnabled();
+  if (mobile) await inlinePin.tap();
+  else await inlinePin.press("Enter");
+  await expect(waiting.first()).toContainText(seventh, { timeout: 15_000 });
+  await expect(chosen.getByTestId("timeline-queue-position")).toHaveText("#1 in queue");
+  await expect(chosen.getByTestId("timeline-edit")).toBeEnabled();
+  const shortcut = "ControlOrMeta+Shift+Enter";
+  submissions.length = 0;
+  page.on("request", observe);
+  await chosen.getByTestId("timeline-edit").press("Enter");
+  const editor = waiting.getByRole("textbox", { name: "Edit prompt" });
+  await editor.press(shortcut);
+  await waiting.getByRole("button", { name: "Cancel" }).press("Enter");
+  const composer = page.getByTestId("composer");
+  await composer.focus();
+  await composer.dispatchEvent("keydown", { key: "Enter", ctrlKey: true, shiftKey: true, isComposing: true });
+  expect((await promptByBody(sessionId, seventh))?.status).toBe("queued");
+  expect(submissions).toHaveLength(0);
+  await expect(chosen.getByTestId("timeline-steer")).toBeEnabled();
+  const target = `${promptsPath}/${chosenId}/steer`;
+  const [response] = await Promise.all([
+    page.waitForResponse((r) => new URL(r.url()).pathname === target && r.request().method() === "POST"),
+    composer.press(shortcut),
+  ]);
+  expect(response.status()).toBe(200);
+  await expect(
+    page
+      .locator(`[data-turn="${fourthId}"]`)
+      .getByTestId("steered-prompt")
+      .filter({ hasText: seventh })
+      .getByTestId("steer-mark"),
+  ).toHaveText("Steer received", { timeout: 15_000 });
+  page.off("request", observe);
+  expect(submissions).toEqual([target]);
+  await expect(waiting).toHaveCount(1);
+  await expect(waiting.first()).toContainText(sixth);
+  expect(await promptByBody(sessionId, seventh)).toMatchObject({ status: "running", steeredInto: fourthId });
 
   releaseHold();
   await expect
@@ -289,4 +405,9 @@ test("Steer a queued prompt into the running turn from the Queue and from the co
     })
     .toBe("idle");
   expect(await promptByBody(sessionId, fifth)).toMatchObject({ status: "completed", steeredInto: fourthId });
+  expect(await promptByBody(sessionId, seventh)).toMatchObject({
+    status: "completed",
+    steeredInto: fourthId,
+  });
+  expect(await promptByBody(sessionId, sixth)).toMatchObject({ status: "completed", steeredInto: null });
 });

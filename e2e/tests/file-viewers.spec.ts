@@ -41,7 +41,7 @@ import { ADMIN, API_URL } from "./env";
  *
  * The other types on Nova's Files page (07.25 D-08…D-12, D-17, D-18, D-26, D-27, D-29, D-39, D-42; AGS3-03, AGS3-05;
  * UI-SPEC § 4, § 5, § 7, § 8), each test seeding its own data through the API and the fake sandboxd: a Ventas memory
- * file Sam reads but cannot write, a JSON file in the read-only code view, the one editor on a sandbox Python file with
+ * file Sam reads but cannot write, a JSON file with its tree and read-only numbered source, the one editor on a sandbox Python file with
  * its version conflict against a second session (Keep mine, then Use theirs), the secret warning on a Saved text file
  * (Save anyway), Edit a copy of a chat attachment, a long rendered Markdown report, the PDF viewer (Fit width, pages,
  * zoom, search, keyboard, password, broken) with scripting off (the OpenAction beacon stays at 0), and the images of a
@@ -294,7 +294,7 @@ async function savedNamed(stem: string, ext: string): Promise<Array<{ id: string
   return items.filter((f) => pattern.test(f.name));
 }
 
-test("a Ventas memory file Sam cannot write opens Read only with View source; a JSON file opens as numbered code", async ({
+test("a read-only Ventas memo shows its source and a JSON file offers a tree and numbered raw code", async ({
   browser,
 }, info) => {
   test.setTimeout(150_000);
@@ -323,9 +323,15 @@ test("a Ventas memory file Sam cannot write opens Read only with View source; a 
   await memo.getByTestId("file-mode-formatted").click();
   await expect(memo.getByTestId("markdown-body")).toBeVisible();
 
-  // ---- (b) Code: highlighted with line numbers, a read-only view (no editable element) with Edit for its manager
-  const code = await openFile(page, "sandbox", "config/settings.json", "code");
-  const view = code.getByTestId("code-view");
+  // The JSON tree is the default. Raw preserves the exact source and its numbered, read-only code view.
+  const code = await openFile(page, "sandbox", "config/settings.json", "json");
+  const tree = code.getByRole("tree", { name: "settings.json as a tree" });
+  await expect(tree).toContainText("q3-dashboard");
+  await expect(code.getByRole("tab", { name: "Tree" })).toHaveAttribute("aria-selected", "true");
+  await code.getByRole("tab", { name: "Raw" }).click();
+  await expect(code.getByRole("tab", { name: "Raw" })).toHaveAttribute("aria-selected", "true");
+  await expect(tree).toHaveCount(0);
+  const view = code.getByTestId("json-raw").getByTestId("code-view");
   await expect(view).toHaveAccessibleName("Contents of settings.json");
   await expect(view).toContainText('"refreshMinutes": 15');
   const lines = SETTINGS.trimEnd().split("\n").length;
@@ -645,6 +651,8 @@ test("the 12-page PDF: Fit width, search total 1 → 2 of 14 by keyboard, page 3
   await zoom.click();
   await page.getByTestId("pdf-zoom-menu").getByText("Fit width", { exact: true }).click();
   await expect(zoom).toHaveText("Fit width");
+  await expect(pageInput).toHaveValue("3");
+  await expect(pages.locator('.page[data-page-number="3"]')).toBeInViewport();
 
   // ---- `]` / `[` move pages while the pages area has focus
   await pages.focus();

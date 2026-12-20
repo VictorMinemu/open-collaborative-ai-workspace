@@ -4,6 +4,7 @@ import {
   BOT_WORK_ZONE_LIMITS,
   type BotFileLimit,
   CloneHostEntry,
+  DEFAULT_ARTIFACT_POLICY,
   DEFAULT_CLONE_HOSTS,
   DEFAULT_WORK_ZONE_POLICY,
   EffortLevel,
@@ -12,7 +13,7 @@ import {
   PermissionMode,
   type RuntimeId,
   RuntimeUpdatesLevel,
-  type UpdateWorkZonePolicyRequest,
+  UpdateWorkZonePolicyRequest,
   WORK_PROJECT_LIMITS,
   type WorkZonePolicy,
   type WorkZonePolicyView,
@@ -22,7 +23,15 @@ import { isRefusedName, normalizeHost, PLATFORM_SERVICE_NAMES, REFUSED_NAMES } f
 import { isNull } from "drizzle-orm";
 import { z } from "zod";
 import type { Env } from "../../config/env";
-import { badRequest, HttpError } from "../../lib/errors";
+import { badRequest, conflict, forbidden, HttpError } from "../../lib/errors";
+import { lockArtifactPolicy, StoredArtifacts } from "../artifact";
+import {
+  AuthzDeniedError,
+  decidePermission,
+  loadPrincipalFacts,
+  loadRules,
+  orgResource,
+} from "../organization";
 import { catalogsOf } from "./controls";
 
 /**
@@ -32,6 +41,7 @@ import { catalogsOf } from "./controls";
  */
 
 type PolicyRow = typeof workZonePolicies.$inferSelect;
+type ResolvedPolicy = WorkZonePolicy & z.infer<typeof StoredArtifacts>;
 const RUNTIMES: readonly RuntimeId[] = ["claude-code", "codex"];
 const ListedMode = PermissionMode.exclude(["fullAccess"]);
 const ModelIds = z.array(z.string().max(200)).max(100);
@@ -99,13 +109,21 @@ function storedCloneHosts(value: unknown): string[] {
 }
 
 /** Tolerant read: every stored key that no longer parses falls back to its default. */
-function fromRow(row: PolicyRow | undefined): WorkZonePolicy {
+function fromRow(row: PolicyRow | undefined): ResolvedPolicy {
   const d = structuredClone(DEFAULT_WORK_ZONE_POLICY);
   // 07.16 (D-15, PD-22): the org cap on bot-started sessions; absent row = the default (10).
   const botSessionsMax = BOT_WORK_ZONE_LIMITS.orgSessionsDefault;
   // 07.17.1.1 (D-07, PD-11): the largest file a bot moves; absent row = 25 MiB (the column's default too).
   const botFileMaxBytes = BOT_FILE_LIMITS.defaultMaxBytes;
-  if (!row) return { ...d, botSessionsMax, botFileMaxBytes, sessionNamingRule: null, updatedAt: null };
+  if (!row)
+    return {
+      ...d,
+      ...DEFAULT_ARTIFACT_POLICY,
+      botSessionsMax,
+      botFileMaxBytes,
+      sessionNamingRule: null,
+      updatedAt: null,
+    };
   const modes = z.array(ListedMode).min(1).max(4).safeParse(row.allowedPermissionModes);
   const models = (row.allowedModels ?? {}) as Record<string, unknown>;
   const efforts = (row.maxEffort ?? {}) as Record<string, unknown>;
@@ -119,6 +137,8 @@ function fromRow(row: PolicyRow | undefined): WorkZonePolicy {
   }
   const runtimeUpdates = RuntimeUpdatesLevel.safeParse(row.runtimeUpdates);
   return {
+    // A missing or malformed legacy tuple cannot grant persistence.
+    ...(StoredArtifacts.safeParse(row).data ?? DEFAULT_ARTIFACT_POLICY),
     allowedPermissionModes: modes.success ? [...new Set(modes.data)] : d.allowedPermissionModes,
     allowFullAccess: row.allowFullAccess,
     allowedModels,
@@ -131,6 +151,8 @@ function fromRow(row: PolicyRow | undefined): WorkZonePolicy {
     allowBrowser: row.allowBrowser,
     // 07.13.1.1 (D-08, PD-16): the organization's naming rule for session titles; null = none.
     sessionNamingRule: storedRule(row.sessionNamingRule),
+    completedArchiveDays: row.completedArchiveDays,
+    scratchRetentionDays: row.scratchRetentionDays,
     // 07.22 (D-06): the Git sites members may copy from; the column defaults to the four public hosts.
     allowedCloneHosts: storedCloneHosts(row.allowedCloneHosts),
     updatedAt: new Date(row.updatedAt).toISOString(),
@@ -150,6 +172,10 @@ function changedKeys(before: WorkZonePolicy, after: WorkZonePolicy): string[] {
   const out: string[] = [];
   if (!sameList(before.allowedPermissionModes, after.allowedPermissionModes))
     out.push("allowedPermissionModes");
+  if (before.artifactStorageMode !== after.artifactStorageMode) out.push("artifactStorageMode");
+  if (before.artifactRetentionDays !== after.artifactRetentionDays) out.push("artifactRetentionDays");
+  if (before.completedArchiveDays !== after.completedArchiveDays) out.push("completedArchiveDays");
+  if (before.scratchRetentionDays !== after.scratchRetentionDays) out.push("scratchRetentionDays");
   if (before.allowFullAccess !== after.allowFullAccess) out.push("allowFullAccess");
   if (RUNTIMES.some((rt) => !sameList(before.allowedModels[rt], after.allowedModels[rt])))
     out.push("allowedModels");
@@ -204,6 +230,18 @@ export async function loadBotFileLimit(
   });
 }
 
+/** Only revisions leave this process. Subscribers always re-read under their tenant. */
+export interface ArtifactPolicyChange {
+  revision: number;
+  disabledRevision: number;
+  cleanup: boolean;
+}
+export function artifactPolicyChannel(organizationId: string): string {
+  return `work-artifact-policy:${organizationId}`;
+}
+
+export { type ArtifactStorageCheck, decideArtifactStorage, lockArtifactPolicy } from "../artifact";
+
 /**
  * Upsert the policy. Returns the new policy and the changed top-level keys (empty = nothing written). 400
  * `empty_modes` when no mode would remain (the contract already refuses `[]`; kept as the domain rule). 400
@@ -216,8 +254,14 @@ export async function saveWorkZonePolicy(
   tx: Tx,
   patch: UpdateWorkZonePolicyRequest,
   actorUserId: string | null,
-  opts: { serverFileMaxBytes: number },
+  opts: {
+    serverFileMaxBytes: number;
+    onArtifactPolicyChange?: (change: ArtifactPolicyChange) => Promise<void>;
+  },
 ): Promise<{ policy: WorkZonePolicy; changed: string[]; cloneHosts?: CloneHostChanges }> {
+  const parsed = UpdateWorkZonePolicyRequest.safeParse(patch);
+  if (!parsed.success) throw badRequest("Invalid policy change", "invalid_work_zone_policy");
+  patch = parsed.data;
   if (patch.allowedCloneHosts !== undefined) assertCloneHostsAllowed(patch.allowedCloneHosts);
   if (patch.botFileMaxBytes !== undefined && patch.botFileMaxBytes > opts.serverFileMaxBytes) {
     throw new HttpError(
@@ -227,9 +271,30 @@ export async function saveWorkZonePolicy(
       { field: "botFileMaxBytes" },
     );
   }
-  const before = await loadWorkZonePolicy(tx);
+  const ctx = tenantOf(tx);
+  if (!actorUserId || ctx.userId !== actorUserId) throw forbidden();
+  // The advisory lock covers first creation. A row lock also serializes older writers.
+  await lockArtifactPolicy(tx, "write");
+  const [existing] = await tx.select().from(workZonePolicies).limit(1).for("update");
+  // Request-scoped facts from the pre-handler can predate a blocked write.
+  const principal = await loadPrincipalFacts(tx, { kind: "user", userId: actorUserId });
+  const access = decidePermission(principal, orgResource(), await loadRules(tx), "work_zone.manage");
+  if (!access.allowed || principal.orgRole !== "admin")
+    throw new AuthzDeniedError(
+      access.denial ?? { permission: "work_zone.manage", layer: "role", reason: "missing_permission" },
+    );
+  const before = fromRow(existing);
+  if (
+    patch.expectedArtifactPolicyRevision !== undefined &&
+    patch.expectedArtifactPolicyRevision !== before.artifactPolicyRevision
+  ) {
+    throw conflict("Artifact settings have changed. Reload the policy and retry.", "artifact_policy_changed");
+  }
   const trimEffort = (e: string | null) => (e === null ? null : e.trim());
-  const next: WorkZonePolicy = {
+  const next: ResolvedPolicy = {
+    artifactStorageMode: patch.artifactStorageMode ?? before.artifactStorageMode,
+    artifactRetentionDays: patch.artifactRetentionDays ?? before.artifactRetentionDays,
+    artifactPolicyRevision: before.artifactPolicyRevision,
     allowedPermissionModes: patch.allowedPermissionModes
       ? [...new Set(patch.allowedPermissionModes)]
       : before.allowedPermissionModes,
@@ -257,6 +322,11 @@ export async function saveWorkZonePolicy(
       patch.sessionNamingRule === undefined
         ? (before.sessionNamingRule ?? null)
         : storedRule(patch.sessionNamingRule),
+    completedArchiveDays:
+      patch.completedArchiveDays === undefined
+        ? (before.completedArchiveDays ?? null)
+        : patch.completedArchiveDays,
+    scratchRetentionDays: patch.scratchRetentionDays ?? before.scratchRetentionDays ?? 14,
     // 07.22 (D-06): absent = unchanged; `[]` = copying off.
     allowedCloneHosts: patch.allowedCloneHosts
       ? [...patch.allowedCloneHosts]
@@ -269,18 +339,40 @@ export async function saveWorkZonePolicy(
   const changed = changedKeys(before, next);
   if (changed.length === 0) return { policy: before, changed };
 
+  const artifactChanged =
+    changed.includes("artifactStorageMode") || changed.includes("artifactRetentionDays");
+  if (artifactChanged) {
+    if (before.artifactPolicyRevision === 2_147_483_647)
+      throw conflict("Artifact policy revision exhausted", "artifact_policy_changed");
+    next.artifactPolicyRevision++;
+  }
+  const disabled = changed.includes("artifactStorageMode") && next.artifactStorageMode === "disabled";
+  const disabledRevision = disabled ? next.artifactPolicyRevision : (existing?.artifactDisabledRevision ?? 0);
+  // Preserve even legacy fields whose tolerant read normalized a value.
   const values = {
-    allowedPermissionModes: next.allowedPermissionModes,
-    allowFullAccess: next.allowFullAccess,
-    allowedModels: next.allowedModels,
-    maxEffort: next.maxEffort,
-    allowFastMode: next.allowFastMode,
-    runtimeUpdates: next.runtimeUpdates,
-    botSessionsMax: next.botSessionsMax ?? BOT_WORK_ZONE_LIMITS.orgSessionsDefault,
-    botFileMaxBytes: next.botFileMaxBytes ?? BOT_FILE_LIMITS.defaultMaxBytes,
-    allowBrowser: next.allowBrowser ?? false,
-    sessionNamingRule: next.sessionNamingRule ?? null,
-    allowedCloneHosts: next.allowedCloneHosts ?? [...DEFAULT_CLONE_HOSTS],
+    ...(artifactChanged
+      ? {
+          artifactStorageMode: next.artifactStorageMode,
+          artifactRetentionDays: next.artifactRetentionDays,
+          artifactPolicyRevision: next.artifactPolicyRevision,
+          artifactDisabledRevision: disabledRevision,
+        }
+      : {}),
+    ...(changed.includes("allowedPermissionModes")
+      ? { allowedPermissionModes: next.allowedPermissionModes }
+      : {}),
+    ...(changed.includes("allowFullAccess") ? { allowFullAccess: next.allowFullAccess } : {}),
+    ...(changed.includes("allowedModels") ? { allowedModels: next.allowedModels } : {}),
+    ...(changed.includes("maxEffort") ? { maxEffort: next.maxEffort } : {}),
+    ...(changed.includes("allowFastMode") ? { allowFastMode: next.allowFastMode } : {}),
+    ...(changed.includes("runtimeUpdates") ? { runtimeUpdates: next.runtimeUpdates } : {}),
+    ...(changed.includes("botSessionsMax") ? { botSessionsMax: next.botSessionsMax } : {}),
+    ...(changed.includes("botFileMaxBytes") ? { botFileMaxBytes: next.botFileMaxBytes } : {}),
+    ...(changed.includes("allowBrowser") ? { allowBrowser: next.allowBrowser } : {}),
+    ...(changed.includes("sessionNamingRule") ? { sessionNamingRule: next.sessionNamingRule } : {}),
+    ...(changed.includes("completedArchiveDays") ? { completedArchiveDays: next.completedArchiveDays } : {}),
+    ...(changed.includes("scratchRetentionDays") ? { scratchRetentionDays: next.scratchRetentionDays } : {}),
+    ...(changed.includes("allowedCloneHosts") ? { allowedCloneHosts: next.allowedCloneHosts } : {}),
     updatedBy: actorUserId,
     updatedAt: new Date().toISOString(),
   };
@@ -289,9 +381,23 @@ export async function saveWorkZonePolicy(
     .values({ organizationId: tenantOf(tx).organizationId, ...values })
     .onConflictDoUpdate({ target: workZonePolicies.organizationId, set: values })
     .returning();
+  // The retirement trigger has already shortened stored deadlines and invalidated
+  // older grants here. Notification is only a hint to other API instances.
   const cloneHosts = changed.includes("allowedCloneHosts")
     ? cloneHostChanges(before.allowedCloneHosts ?? DEFAULT_CLONE_HOSTS, next.allowedCloneHosts ?? [])
     : undefined;
+  if (artifactChanged && opts.onArtifactPolicyChange) {
+    const publish = opts.onArtifactPolicyChange;
+    const change = {
+      revision: next.artifactPolicyRevision,
+      disabledRevision,
+      cleanup:
+        disabled ||
+        next.artifactRetentionDays < before.artifactRetentionDays ||
+        (changed.includes("artifactStorageMode") && next.artifactStorageMode === "encrypted_only"),
+    };
+    ctx.afterCommit(() => publish(change));
+  }
   return { policy: fromRow(row), changed, ...(cloneHosts ? { cloneHosts } : {}) };
 }
 

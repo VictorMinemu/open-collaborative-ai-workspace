@@ -9,7 +9,7 @@ import {
   type ReminderRefusal,
 } from "@ocw/contracts";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import type { TestClient } from "../../testing";
+import { finishFixtureTurns, type TestClient } from "../../testing";
 import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
 import { tickOnce } from "../automation/runner";
 
@@ -73,6 +73,7 @@ async function turnIn(
   extra: Json = {},
 ): Promise<Json> {
   await s.su.query("delete from app.agent_usage_daily");
+  await finishFixtureTurns(s.stack, s.su, conversationId);
   const msg = await ok(
     who.request("POST", `/api/v1/conversations/${conversationId}/messages`, {
       body: `remind me ${randomUUID().slice(0, 6)}`,

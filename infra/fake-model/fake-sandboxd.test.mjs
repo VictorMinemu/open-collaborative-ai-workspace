@@ -225,6 +225,39 @@ describe("fake sandboxd", () => {
     assert.equal(fake.policyOf(ORG), null);
   });
 
+  it("holds only the selected bot's next tool response until released, with the real result", async () => {
+    const change = (action, operation = "exec", target = A) =>
+      op("/__control/activity", { target, operation, action });
+    await ensure(A);
+    await ensure(B);
+    assert.equal((await change("arm", "ensure")).status, 400);
+    assert.equal((await change("arm")).status, 200);
+    assert.equal((await change("arm")).status, 409);
+    let answered = false;
+    const response = exec(A, ["echo", "ready"]).then((result) => {
+      answered = true;
+      return result;
+    });
+    try {
+      for (let i = 0; i < 100; i++) {
+        if ((await change("status")).body.held) break;
+      }
+      assert.equal((await change("status")).body.held, true);
+      assert.equal((await change("release", "exec", B)).status, 409);
+      assert.equal((await exec(B, ["echo", "other"])).status, 200);
+      assert.equal((await exec(A, ["echo", "later"])).status, 200);
+      assert.equal(answered, false);
+    } finally {
+      assert.equal((await change("release")).body.held, true);
+    }
+    assert.equal((await response).status, 200);
+    assert.equal((await response).body.stdout.trim(), "ready");
+    assert.equal((await change("release")).status, 409);
+    assert.equal((await change("arm", "filesWrite")).status, 200);
+    await op("/__control/reset", {});
+    assert.equal((await change("release", "filesWrite")).status, 409);
+  });
+
   it("stats count calls per op and per organization, never bodies", async () => {
     await ensure(A);
     await exec(A, ["echo", "OCW-SENTINEL-FAKE-1234"]);
@@ -235,6 +268,36 @@ describe("fake sandboxd", () => {
     assert.ok(!JSON.stringify(s).includes("OCW-SENTINEL-FAKE-1234"));
   });
 
+  it("turn snapshots keep one earlier copy per bot, support ranges and refuse a stale restore", async () => {
+    const path = "note.md";
+    const turnId = randomUUID();
+    const write = (content, id) =>
+      op("/v1/files/write", { target: A, path, content, encoding: "utf8", mode: "overwrite", turnId: id });
+    await write("first");
+    await write("second", turnId);
+    await write("third", turnId);
+    const snap = (operation, body = {}) => op("/v1/snap/" + operation, { target: A, turnId, ...body });
+    const changes = (await snap("changes")).body.changes;
+    assert.equal(changes[0].kind, "modified");
+    assert.equal((await snap("turns", { path })).body.turns.length, 1);
+    assert.equal((await snap("turns", { target: C })).body.turns.length, 0);
+    assert.equal((await snap("read", { path })).body.data, Buffer.from("first").toString("base64"));
+    const chunk = await op("/v1/files/chunk", { target: A, path, offset: 1, length: 2 });
+    assert.deepEqual(chunk.body, { size: 5, data: Buffer.from("hi").toString("base64") });
+    const restore = () => snap("restore", { paths: [path], ifSha: { [path]: changes[0].sha256 } });
+    assert.equal((await restore()).body.restored, 1);
+    assert.equal((await restore()).status, 409);
+  });
+  it("conversion fakes return a valid document and share the service refusal codes", async () => {
+    const convert = () => op("/v1/convert", { format: "pdf", ext: "docx", bytes: "YWJj" });
+    const pdf = Buffer.from((await convert()).body.bytes, "base64").toString("latin1");
+    assert.match(pdf, /xref/);
+    for (const code of ["busy", "timeout", "unavailable"]) {
+      await op("/__control/convert", { code });
+      if (code === "unavailable") assert.equal((await convert()).status, 503);
+      else assert.deepEqual((await convert()).body, { ok: false, code });
+    }
+  });
   it("files: write, list, read, delete over the same workspace the shell sees", async () => {
     await ensure(A);
     const w = await op("/v1/files/write", {

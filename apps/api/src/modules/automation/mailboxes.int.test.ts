@@ -6,6 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { classifyAddress } from "../../lib/egress";
 import { type GreenMail, type GreenMailUser, startGreenMail } from "../../testing-mail";
 import { codeOf, type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
+import { confirmedVault } from "../../testing-vault";
 import { mailboxTick } from "./mailboxes";
 
 /**
@@ -16,7 +17,8 @@ import { mailboxTick } from "./mailboxes";
  */
 const dnsStub = vi.hoisted(() => new Map<string, string>());
 vi.mock("node:dns/promises", async (importOriginal) => {
-  const real = await importOriginal<typeof import("node:dns/promises")>();
+  type DnsModule = typeof import("node:dns/promises");
+  const real = await importOriginal<DnsModule>();
   const lookup = ((host: string, opts?: unknown) => {
     const address = dnsStub.get(host);
     if (address) return Promise.resolve([{ address, family: address.includes(":") ? 6 : 4 }]);
@@ -30,7 +32,8 @@ vi.mock("node:dns/promises", async (importOriginal) => {
  * it stands for any value the database still refuses once the parser has done its part (07.6 review A CR-01).
  */
 vi.mock("./mail-parse", async (importOriginal) => {
-  const real = await importOriginal<typeof import("./mail-parse")>();
+  type MailParser = typeof import("./mail-parse");
+  const real = await importOriginal<MailParser>();
   return {
     ...real,
     parseMail: async (...args: Parameters<typeof real.parseMail>) => {
@@ -102,14 +105,20 @@ async function mailKey(
   const u = user(address);
   return (
     await ok(
-      (p.as ?? s.victor).request("POST", "/api/v1/keychain", {
-        scope: "personal",
-        kind: "basic",
-        name: p.name ?? `Mailbox ${address}`,
-        allowedHosts: p.hosts ?? [`greenmail:${gm.imapPort}`],
-        username: u.login,
-        password: p.password ?? u.password,
-      }) as Promise<Res>,
+      confirmedVault(
+        p.as ?? s.victor,
+        p.as === s.sam ? "another-long-password" : "correct-horse-battery",
+        "POST",
+        "/api/v1/keychain",
+        {
+          scope: "personal",
+          kind: "basic",
+          name: p.name ?? `Mailbox ${address}`,
+          allowedHosts: p.hosts ?? [`greenmail:${gm.imapPort}`],
+          username: u.login,
+          password: p.password ?? u.password,
+        },
+      ) as Promise<Res>,
       201,
     )
   ).id as string;
@@ -642,7 +651,7 @@ describe("connections fail safely and visibly: fixed codes, verified TLS, no pri
     const u = user("tester@acme.test");
     const unitKey = (
       await ok(
-        s.victor.request("POST", "/api/v1/keychain", {
+        confirmedVault(s.victor, "correct-horse-battery", "POST", "/api/v1/keychain", {
           scope: "unit",
           unitId: null,
           kind: "basic",
@@ -780,7 +789,7 @@ describe("connections fail safely and visibly: fixed codes, verified TLS, no pri
 
     // The owner fixes the password in Keychain: the next tick polls it at once (no 30-minute wait).
     await ok(
-      s.victor.request("PATCH", `/api/v1/keychain/${key}`, {
+      confirmedVault(s.victor, "correct-horse-battery", "PATCH", `/api/v1/keychain/${key}`, {
         secret: {
           kind: "basic",
           username: user("status@acme.test").login,

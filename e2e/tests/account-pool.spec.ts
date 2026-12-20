@@ -23,7 +23,7 @@ import {
   typeFirstPrompt,
 } from "../support/new-session";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
-import { shareDevice } from "../support/work-zone-projects";
+import { authorizeProjectLaunch, shareDevice } from "../support/work-zone-projects";
 import { ADMIN, API_URL } from "./env";
 
 /**
@@ -133,6 +133,7 @@ test("Claude pool: a member's session moves to the next account when the first o
     });
     // Sam may use the admin's device (ADR-0012 grant); he gets no pool rights: only admins write the pool (PD-19).
     await shareDevice(adminApi, device.deviceId, samId);
+    await authorizeProjectLaunch(adminApi, device, "claude-code", "plan");
 
     // ---- the admin adds two Claude accounts with their setup-tokens (D-02, D-10)
     await signInAdmin(page);

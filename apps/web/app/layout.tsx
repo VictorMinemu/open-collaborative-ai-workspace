@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import { headers } from "next/headers";
 import { connection } from "next/server";
 import type { ReactNode } from "react";
 import { toRuntimeConfig } from "@/lib/runtime-config";
@@ -20,12 +21,15 @@ export const viewport: Viewport = {
 export default async function RootLayout({ children }: { children: ReactNode }) {
   // Read the API URL per request (not inlined at build time) so one image serves any deployment.
   await connection();
+  const nonce = (await headers()).get("x-nonce") ?? undefined;
   const config = toRuntimeConfig(process.env.OCW_PUBLIC_API_URL ?? "http://localhost:4000");
 
   return (
     <html lang="en" suppressHydrationWarning>
       <body className="min-h-dvh font-sans">
-        <Providers config={config}>{children}</Providers>
+        <Providers config={config} nonce={nonce}>
+          {children}
+        </Providers>
       </body>
     </html>
   );

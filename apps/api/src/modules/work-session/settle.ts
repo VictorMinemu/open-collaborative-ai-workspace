@@ -12,7 +12,13 @@ import { z } from "zod";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { conflict } from "../../lib/errors";
 import type { AuditService } from "../audit";
-import type { DeviceRef, SendResult } from "../device";
+import {
+  DeviceAuthorityLost,
+  type SendResult,
+  sendDeviceReply,
+  type VerifiedDeviceSocket,
+  withDeviceSocket,
+} from "../device";
 import type { PermissionService } from "../organization";
 import { sessionFactsForUsers } from "./facts";
 import type { SessionRow, WorkSessionService } from "./service";
@@ -186,7 +192,7 @@ export function createSessionSettleHandler(
   perms: PermissionService,
 ): {
   onSessionSettle(
-    device: DeviceRef,
+    device: VerifiedDeviceSocket,
     frame: SessionSettleFrame,
     reply: (frame: SessionSettleResultFrame) => SendResult,
     receivedAt?: number,
@@ -196,10 +202,11 @@ export function createSessionSettleHandler(
     async onSessionSettle(device, frame, reply, receivedAt = Date.now()) {
       let result: SettleDecision;
       try {
-        result = await core.db.withTenant({ organizationId: device.organizationId, userId: null }, (tx) =>
+        result = await withDeviceSocket(core, device, null, (tx) =>
           decideAgentSettle(tx, core, svc, perms, device, frame, receivedAt),
         );
       } catch (err) {
+        if (err instanceof DeviceAuthorityLost) throw err;
         core.log.warn(
           { deviceId: device.deviceId, sessionId: frame.sessionId, error: (err as Error | undefined)?.name },
           "work session agent settle failed",
@@ -207,8 +214,11 @@ export function createSessionSettleHandler(
         result = { ok: false, reason: "not_available" };
       }
       try {
-        reply({ type: "session.settle.result", requestId: frame.requestId, result });
+        await sendDeviceReply(core, device, () =>
+          reply({ type: "session.settle.result", requestId: frame.requestId, result }),
+        );
       } catch (err) {
+        if (err instanceof DeviceAuthorityLost) throw err;
         core.log.warn(
           { deviceId: device.deviceId, sessionId: frame.sessionId, error: (err as Error | undefined)?.name },
           "work session agent settle reply failed",
@@ -223,13 +233,13 @@ async function decideAgentSettle(
   core: Core,
   svc: WorkSessionService,
   perms: PermissionService,
-  device: DeviceRef,
+  device: VerifiedDeviceSocket,
   frame: SessionSettleFrame,
   receivedAt: number,
 ): Promise<SettleDecision> {
   const refuse = (reason: SessionSettleRefusal): SettleDecision => ({ ok: false, reason });
   const s = await svc.lock(tx, frame.sessionId);
-  if (!s || s.deviceId !== device.deviceId) return refuse("not_available");
+  if (!s || s.folderPreparationId || s.deviceId !== device.deviceId) return refuse("not_available");
   if (!ACTIVE_STATES.includes(s.status) || !UUID_RE.test(frame.promptId)) return refuse("no_turn");
   const [prompt] = await tx
     .select({

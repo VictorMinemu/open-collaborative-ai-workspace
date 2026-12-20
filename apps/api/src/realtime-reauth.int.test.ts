@@ -17,6 +17,7 @@ import { eventually, FakeDevice } from "./testing-device";
 import {
   CLAUDE_CATALOG,
   createTeamProject,
+  grantWorkHost,
   invite,
   pairDevice,
   shareDevice,
@@ -762,7 +763,19 @@ describe("narrowing a Work Zone session re-decides its live subscribers, with a 
       who("Dora").client.request("POST", `/api/v1/work-projects/${orion}/repos`, { projectId: apiRepo }),
     );
 
+    await grantWorkHost(stack, who("Dora").client, {
+      deviceId: deviceId,
+      projectId: apiRepo,
+      runtime: "claude-code",
+      maxMode: "default",
+    });
     team = await startSession(who("Ana").client, device, apiRepo, { title: "Orion live view" });
+    await grantWorkHost(stack, who("Dora").client, {
+      deviceId: deviceId,
+      projectId: notesRepo,
+      runtime: "claude-code",
+      maxMode: "default",
+    });
     personal = await startSession(who("Ana").client, device, notesRepo, { title: "Personal live view" });
     for (const name of Object.keys(people)) {
       sockets[name] = await openSocket(stack.baseUrl, await who(name).client.token());

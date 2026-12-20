@@ -488,3 +488,57 @@ describe("filesLevel", () => {
     expect(filesLevel(model, "sandbox:gone/").title).toBe("Files");
   });
 });
+
+describe("virtual file roots", () => {
+  it("adds only readable roots after Uploads and keeps cards out of byte operations", () => {
+    const model = buildFilesTree(
+      input({
+        cards: {
+          automation: [
+            {
+              id: id(81),
+              title: "Weekly invoices",
+              kind: "automation",
+              ref: { id: id(81), root: "automation", agentId: NOVA },
+              trailing: { kind: "schedule", value: "Paused" },
+            },
+          ],
+          connector: [],
+        },
+      }),
+    );
+    expect(model.rootIds.slice(-3)).toEqual(["root:uploads", "root:automation", "root:connector"]);
+    const [row] = children(model, "root:automation");
+    expect(row).toMatchObject({
+      name: "Weekly invoices.card",
+      accessibleName: "Weekly invoices, card, Paused",
+      cardRef: { id: id(81) },
+    });
+    expect(row?.locator).toBeUndefined();
+    expect(labels(model, "root:connector")).toEqual(["No connectors."]);
+    expect(model.nodes.has("root:skill-card")).toBe(false);
+  });
+  it("builds effective skill folders with SKILL.md as the card", () => {
+    const ref = { id: id(82), root: "skill-card", agentId: NOVA } as const;
+    const model = buildFilesTree(
+      input({
+        cards: {
+          "skill-card": [
+            {
+              id: ref.id,
+              title: "Reports",
+              kind: "skill",
+              ref,
+              trailing: { kind: "version", value: "1.0.0" },
+            },
+          ],
+        },
+        skillFiles: { [ref.id]: ["SKILL.md", "notes/guide.md"] },
+      }),
+    );
+    const folder = "skill-folder:" + ref.id;
+    expect(labels(model, "root:skill-card")).toEqual(["Reports"]);
+    expect(children(model, folder)[0]).toMatchObject({ label: "SKILL.md", cardRef: ref, trailing: "card" });
+    expect(children(model, folder)[1]).toMatchObject({ skillPath: "notes/guide.md", cardRef: ref });
+  });
+});

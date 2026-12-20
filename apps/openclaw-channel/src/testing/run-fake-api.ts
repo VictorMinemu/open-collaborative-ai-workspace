@@ -5,9 +5,9 @@
  * Publish any cell event (e.g. provider.auth.start): POST /__test/event {type, data}.
  * Read results: GET /__test/state.
  * FAKE_SUBSCRIPTION=1 adds a connected "ChatGPT subscription" (openai-codex) and a bot on it.
- * FAKE_AGENT_TOOLS=web_search,web_fetch  the bot's snapshot `capabilities.tools` (its alsoAllow).
- * FAKE_WEB_SEARCH_PROVIDER=searxng       snapshot `webSearch.provider`.
- * FAKE_DENY_TOOLS=web_fetch              `/tool-calls` denies these tools (allows everything else).
+ * FAKE_AGENT_TOOLS=ocw_web_search,ocw_web_read  the bot's snapshot `capabilities.tools` (its alsoAllow).
+ * FAKE_WEB_SEARCH_PROVIDER=searxng       legacy snapshot only. The reconciler ignores it.
+ * FAKE_DENY_TOOLS=web_fetch              denies legacy `/tool-calls` requests. Platform searches use their own routes.
  * FAKE_MCP_SERVERS='[{"id":…,"safeName":…,"transport":…,"url":…,"headers":[…],"tools":[…]}]'
  *                                        snapshot `mcpServers` (CellMcpServer[], header values included).
  * FAKE_CONNECTOR_TOKEN=…                the member credential the real API would use for connector calls; held by the

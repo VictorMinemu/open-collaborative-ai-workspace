@@ -1,0 +1,3 @@
+# PDF cross-reference records use fixed-width byte offsets and may end with a space.
+*.pdf binary
+*.xlsx binary

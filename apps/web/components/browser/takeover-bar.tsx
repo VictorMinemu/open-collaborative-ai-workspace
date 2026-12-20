@@ -4,7 +4,7 @@ import { Keyboard, MousePointerClick } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { type LiveView, leaseWarning } from "./live-store";
+import { type LiveView, leaseWarning, livePrivateLink } from "./live-store";
 import { useOptionalLiveView } from "./live-view-provider";
 
 /**
@@ -63,7 +63,11 @@ export function TakeoverBar({
             <MousePointerClick aria-hidden className="size-3.5 shrink-0" />
             <span>You're in control. {bot} is paused.</span>
           </p>
-          {phone ? null : (
+          {live?.privateSignIn && livePrivateLink(view) ? (
+            <Button type="button" size="sm" className="min-h-11" onClick={live.privateSignIn}>
+              Sign in privately
+            </Button>
+          ) : phone ? null : (
             <p className="flex min-w-0 items-center gap-1.5 text-xs">
               <Keyboard aria-hidden className="size-3.5 shrink-0" />
               {/* Both hints share one cell, so the bar's height never depends on focus: a click on a hand back button

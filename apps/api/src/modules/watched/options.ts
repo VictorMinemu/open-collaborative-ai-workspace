@@ -1,6 +1,8 @@
 import {
   isDangerousToolName,
+  isInventoryMode,
   isPerMemberMode,
+  pickWatchAccount,
   type WatchOptionConnector,
   type WatchOptions,
 } from "@ocw/contracts";
@@ -8,8 +10,10 @@ import { botToolGrants, mcpServers, mcpServerTools, type Tx } from "@ocw/db";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { authOf } from "../../core";
-import { activeShare, connectionStatusFor, readersOf } from "../connectors";
+import { readersOf } from "../connectors";
+import { usableMcpServerSql } from "../mcp";
 import { channelResource } from "../organization";
+import { watchAccounts } from "./accounts";
 import { boardBots, boardFor, type WatchedCtx } from "./service";
 
 /**
@@ -48,14 +52,20 @@ export async function watchOptions(
       id: mcpServers.id,
       name: mcpServers.name,
       authMode: mcpServers.authMode,
+      accountChoice: mcpServers.accountChoice,
       orgEnabled: mcpServers.orgEnabled,
       transport: mcpServers.transport,
       url: mcpServers.url,
     })
     .from(mcpServers)
+    .where(usableMcpServerSql(userId))
     .orderBy(asc(mcpServers.name), asc(mcpServers.id));
   const usable = servers.filter(
-    (s) => s.transport !== "sandboxed-stdio" && !!s.url && (isPerMemberMode(s.authMode) || s.orgEnabled),
+    (s) =>
+      !isInventoryMode(s.authMode) &&
+      s.transport !== "sandboxed-stdio" &&
+      !!s.url &&
+      (isPerMemberMode(s.authMode) || s.orgEnabled),
   );
   const serverIds = usable.map((s) => s.id);
   const tools =
@@ -98,7 +108,7 @@ export async function watchOptions(
   }
 
   const perMember = usable.filter((s) => isPerMemberMode(s.authMode)).map((s) => s.id);
-  const connections = await connectionStatusFor(tx, userId, perMember);
+  const connections = await watchAccounts(tx, userId, board.conv.id, perMember);
   const connectors: WatchOptionConnector[] = [];
   for (const s of usable) {
     const own = tools
@@ -115,19 +125,15 @@ export async function watchOptions(
     if (!own.some((t) => t.readOnly && !t.destructive && t.agentIds.length > 0)) continue;
     // Organization headers and the organization's own account alike: one shared credential (workspace access).
     const workspace = !isPerMemberMode(s.authMode);
+    const accounts = connections.get(s.id) ?? [];
+    const account = pickWatchAccount(accounts, s.accountChoice);
     connectors.push({
       id: s.id,
       name: s.name,
       authMode: workspace ? "org_secret" : "per_member",
-      connection: workspace ? null : (connections.get(s.id) ?? "not_connected"),
-      shared:
-        workspace ||
-        (await activeShare(tx, {
-          userId,
-          conversationId: board.conv.id,
-          resourceKind: "connector",
-          resourceId: s.id,
-        })),
+      connection: workspace ? null : (account?.status ?? "not_connected"),
+      shared: workspace || !!account?.shared,
+      ...(!workspace ? { accounts, accountChoice: s.accountChoice } : {}),
       tools: own.slice(0, 200),
     });
   }

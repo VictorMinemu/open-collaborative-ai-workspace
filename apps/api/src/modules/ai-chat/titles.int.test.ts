@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { EventTypes, estimateCostMicros } from "@ocw/contracts";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { FakeModelRequest } from "../../../../../infra/fake-model/server.mjs";
 import { TEST_SETUP_TOKEN, TestClient } from "../../testing";
 import { type AiStack, seedPlan, startAiStack, subscribeTopic } from "../../testing-ai";
@@ -203,6 +203,37 @@ describe("the first answer titles the chat on its own backend (AICHAT-04, D-06)"
     expect(stack.fake.requests().filter(isTitle).length).toBe(before);
     expect(await titleUsage(sent.generation.id)).toEqual([]);
     expect((await chatRow(chatId)).name).toBe("Plan the quarterly");
+  });
+
+  it("a rename committed before the replay cursor changes the title and its source together", async () => {
+    const created = await createChat("Prepare the summit itinerary", PLAN);
+    const id = created.chat.id as string;
+    await settled(created.generation.id);
+    await waitFor(
+      () => chatRow(id),
+      (r) => r.title_source === "auto",
+    );
+    const path = `/api/v1/ai-chats/${id}`;
+    const title = "Revised trip schedule";
+    const realtime = stack.built.core.realtime;
+    const lastSeq = realtime.lastSeq.bind(realtime);
+    let renamed = false;
+    // Commit a real second request after the read guard but before the snapshot takes
+    // its actual cursor. A stale title here can no longer be repaired by replay.
+    const cursor = vi.spyOn(realtime, "lastSeq").mockImplementation(async (tx, topic) => {
+      if (!renamed && topic === `conv:${id}`) {
+        renamed = true;
+        await ok(sam.request("PATCH", path, { title }));
+      }
+      return lastSeq(tx, topic);
+    });
+    try {
+      const snapshot = await ok(sam.request("GET", path));
+      expect(renamed).toBe(true);
+      expect(snapshot.chat).toMatchObject({ id, title, titleSource: "user" });
+    } finally {
+      cursor.mockRestore();
+    }
   });
 
   it("a title Sam typed before the first answer is kept and no title call is made", async () => {

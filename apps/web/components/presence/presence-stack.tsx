@@ -1,5 +1,6 @@
 "use client";
 
+import type { PresentUser } from "@ocw/realtime-client";
 import { useMemo } from "react";
 import { PrincipalAvatar } from "@/components/chat/principal-avatar";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -12,16 +13,49 @@ export interface PresentPerson {
   state: "online" | "away";
   name: string;
   avatarUrl: string | null;
+  /** Work Zone derives these words from the server's per-member state. */
+  label?: string;
 }
 
 const LABEL = { online: "Active", away: "Away" } as const;
 
+const WORK_LABELS = {
+  en: {
+    ...LABEL,
+    controlling: "Controlling",
+    viewing_diff: "Viewing diff",
+    typing: "Typing",
+    following: "Following",
+  },
+  es: {
+    online: "Activo",
+    away: "Ausente",
+    controlling: "Al mando",
+    viewing_diff: "Viendo cambios",
+    typing: "Escribiendo",
+    following: "Siguiendo",
+  },
+};
+
+export function workPresenceLabel(person: PresentUser, locale: string) {
+  const words = /^es(?:-|$)/i.test(locale) ? WORK_LABELS.es : WORK_LABELS.en;
+  return words[person.state === "away" ? "away" : (person.activity ?? "online")];
+}
+
 /** Green (Active) or amber (Away) status dot; a ring in the background colour separates it from the avatar. */
-export function PresenceDot({ state, className }: { state: "online" | "away"; className?: string }) {
+export function PresenceDot({
+  state,
+  label,
+  className,
+}: {
+  state: "online" | "away";
+  label?: string;
+  className?: string;
+}) {
   return (
     <span
       role="img"
-      aria-label={LABEL[state]}
+      aria-label={label ?? LABEL[state]}
       data-testid="presence-dot"
       className={cn(
         "block size-2.5 shrink-0 rounded-full ring-2 ring-background",
@@ -38,12 +72,14 @@ export function PresenceAvatar({
   name,
   avatarUrl,
   state,
+  label,
   className,
 }: {
   userId: string;
   name: string;
   avatarUrl?: string | null;
   state: "online" | "away";
+  label?: string;
   className?: string;
 }) {
   return (
@@ -52,6 +88,7 @@ export function PresenceAvatar({
       data-testid="presence-avatar"
       data-user-id={userId}
       data-state={state}
+      title={label ? `${name} · ${label}` : undefined}
     >
       <PrincipalAvatar
         kind="user"
@@ -65,7 +102,7 @@ export function PresenceAvatar({
           className,
         )}
       />
-      <PresenceDot state={state} className="absolute -right-0.5 -bottom-0.5 size-2" />
+      <PresenceDot state={state} label={label} className="absolute -right-0.5 -bottom-0.5 size-2" />
     </span>
   );
 }
@@ -96,9 +133,9 @@ export function PresenceStack({
           <span className="text-background/70">Here now</span>
           {people.slice(0, 8).map((p) => (
             <span key={p.userId} className="flex items-center gap-1.5">
-              <PresenceDot state={p.state} className="size-2 ring-0" />
+              <PresenceDot state={p.state} label={p.label} className="size-2 ring-0" />
               <span className="max-w-48 truncate">{p.name}</span>
-              <span className="text-background/60">{LABEL[p.state]}</span>
+              <span className="text-background/60">{p.label ?? LABEL[p.state]}</span>
             </span>
           ))}
           {people.length > 8 ? (
@@ -122,7 +159,13 @@ export function PresenceStack({
         <span className="flex items-center -space-x-1.5">
           {shown.map((p, i) => (
             <span key={p.userId} className={cn("inline-flex", i >= narrowMax && "hidden sm:inline-flex")}>
-              <PresenceAvatar userId={p.userId} name={p.name} avatarUrl={p.avatarUrl} state={p.state} />
+              <PresenceAvatar
+                userId={p.userId}
+                name={p.name}
+                avatarUrl={p.avatarUrl}
+                state={p.state}
+                label={p.label}
+              />
             </span>
           ))}
         </span>
@@ -159,11 +202,12 @@ export function usePresentPeople(
           const who = resolve(p.userId);
           return {
             userId: p.userId,
+            ...(topic?.startsWith("ws:") ? { label: workPresenceLabel(p, navigator.language) } : {}),
             state: p.state,
             name: who?.name ?? "Someone",
             avatarUrl: who?.avatarUrl ?? null,
           };
         }),
-    [present, excludeUserId, resolve],
+    [present, topic, excludeUserId, resolve],
   );
 }

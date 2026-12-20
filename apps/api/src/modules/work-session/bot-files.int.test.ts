@@ -5,6 +5,7 @@ import {
   type BotFileLimit,
   type BotWorkSessionRefusal,
   type BotWorkZoneProfileInput,
+  WORK_SESSION_GRAINS as G,
   RUNTIME_FILE_ROUTE,
   transferDeadlineMs,
 } from "@ocw/contracts";
@@ -15,6 +16,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { eventually, FakeDevice, type Frame } from "../../testing-device";
 import { startTestStorage, type TestStorage, uploadAttachment } from "../../testing-storage";
+import { grantSessionActions } from "../../testing-work-session-core";
 import {
   CLAUDE_CATALOG,
   CODEX_CATALOG,
@@ -271,6 +273,10 @@ beforeAll(async () => {
   billingId = list.find((p) => p.name === "billing-api")!.id as string;
   await createBotProfile(victor, atlasId, profile());
   await grantBotConsent(victor, serverId, atlasId, { allowFullAccess: true });
+  await grantSessionActions(victor, { agentId: atlasId }, [G.VIEW, G.PROMPT]);
+  const moves = [G.FILES_VIEW, G.FILES_REQUEST, G.FILES_SHARE, G.FILES_DOWNLOAD] as const;
+  await grantSessionActions(victor, victorId, moves);
+  await grantSessionActions(victor, { agentId: atlasId }, moves);
 }, 240_000);
 
 afterAll(async () => {
@@ -538,10 +544,76 @@ const nextTurn = async (workSessionId: string) => callContext(await ask(), workS
 const sessionStatus = async (id: string) =>
   (await rowsOf("select status, tainted_at from app.work_sessions where id = $1", [id]))[0]!;
 
+describe("current file permissions", () => {
+  it.each(["to_device", "from_device"] as const)(
+    "withdrawal after transfer claim prevents delivery (%s)",
+    async (direction) => {
+      const ctx = await idleSession();
+      const file = await chatFile();
+      await su.query("update app.attachments set message_id = $2 where id = $1", [
+        file.id,
+        ctx.turn.messageId,
+      ]);
+      const toDevice = direction === "to_device";
+      const { transferId, prepared } = toDevice ? await upload(ctx, file) : await download(ctx);
+      expect(prepared.kind).toBe("enqueued");
+      const waiting = botFiles().waitForAck(transferId, 20_000);
+      await server.serveFileCommand(await fileCommand(transferId), { body: randomBytes(32) });
+      const ack = await waiting;
+      expect(ack?.ok).toBe(true);
+      await eventually(async () => (await ledgerOf(transferId))[0]?.status === "streamed");
+      const rule = await ok(
+        victor.request("POST", "/api/v1/permission-rules", {
+          subjectKind: toDevice ? "user" : "agent",
+          subjectId: toDevice ? victorId : atlasId,
+          permission: toDevice ? G.FILES_DOWNLOAD : G.FILES_SHARE,
+          effect: "deny",
+        }),
+      );
+      try {
+        const { answer } = await finishAs(transferId, direction, ack);
+        expect(answer).toEqual({
+          kind: "refused",
+          code: "not_allowed",
+          sentence: BOT_WORK_SESSION_SENTENCES.not_allowed,
+        });
+        const [row] = await ledgerOf(transferId);
+        expect(row).toMatchObject({ status: "failed", failure: "not_allowed" });
+        if (!toDevice)
+          expect(
+            await rowsOf("select status from app.attachments where id=$1", [row!.attachment_id]),
+          ).toEqual([{ status: "rejected" }]);
+        expect(await rowsOf("select payload from app.device_commands where id=$1", [transferId])).toEqual([
+          { payload: {} },
+        ]);
+      } finally {
+        await ok(victor.request("DELETE", `/api/v1/permission-rules/${rule.id}`));
+      }
+    },
+  );
+  it("needs the agent's request grant before a host read", async () => {
+    const ctx = await idleSession();
+    const rule = await ok(
+      victor.request("POST", "/api/v1/permission-rules", {
+        subjectKind: "agent",
+        subjectId: atlasId,
+        permission: G.FILES_REQUEST,
+        effect: "deny",
+      }),
+    );
+    try {
+      await refusedBefore(download(ctx), "not_allowed");
+    } finally {
+      await ok(victor.request("DELETE", `/api/v1/permission-rules/${rule.id}`));
+    }
+  });
+});
+
 describe("uploads into an idle session, and every device answer mapped to its refusal", () => {
   it("an upload writes one to_device row and a session.file.write; the device GETs the bytes and finish answers uploaded", async () => {
     const ctx = await idleSession();
     const file = await chatFile();
+    await su.query("update app.attachments set message_id=$2 where id=$1", [file.id, ctx.turn.messageId]);
     const wait = (id: string) => botFiles().waitForAck(id, 20_000);
     const transferId = randomUUID();
     const waiting = wait(transferId);
@@ -814,6 +886,7 @@ describe("budgets under the bot's lock (PD-12), and the two audit actions (PD-16
       const ctx = await nextTurn(workSessionId);
       const prompted = await asSponsor((tx) =>
         stack.built.workSession.bots.prompt(tx, {
+          actionId: randomUUID(),
           turn: ctx.turn,
           profile: ctx.profile,
           workSessionId,
@@ -840,6 +913,7 @@ describe("budgets under the bot's lock (PD-12), and the two audit actions (PD-16
       const ctx = await nextTurn(workSessionId);
       const prompted = await asSponsor((tx) =>
         stack.built.workSession.bots.prompt(tx, {
+          actionId: randomUUID(),
           turn: ctx.turn,
           profile: ctx.profile,
           workSessionId,

@@ -1,5 +1,43 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
+/** Wait for the initial transitions in the region and any parent fade. A paused animation's
+ * finished promise can stay pending forever, even when it was running at first. */
+export async function waitForTransitions(region: Locator): Promise<void> {
+  const initial = await region.page().evaluateHandle(() => new Set<Animation>());
+  try {
+    await region.evaluateAll((roots, animations) => {
+      for (const root of roots) {
+        for (const a of root.getAnimations({ subtree: true })) animations.add(a);
+        for (let parent = root.parentElement; parent; parent = parent.parentElement) {
+          for (const a of parent.getAnimations()) animations.add(a);
+        }
+      }
+    }, initial);
+    // The page clock may be held to preserve a timed notice. Poll on the runner's
+    // clock while the browser continues to render CSS transitions on its own timeline.
+    await expect
+      .poll(
+        () =>
+          initial.evaluate((animations) => {
+            for (const a of animations) {
+              if (
+                a.playState !== "running" ||
+                a.playbackRate === 0 ||
+                a.timeline !== document.timeline ||
+                !Number.isFinite(a.effect?.getComputedTiming().endTime)
+              )
+                animations.delete(a);
+            }
+            return animations.size;
+          }),
+        { intervals: [16, 32, 64], message: "Wait for the visible transitions to finish" },
+      )
+      .toBe(0);
+  } finally {
+    await initial.dispose();
+  }
+}
+
 /**
  * Accessibility gate for the specs (Phase 07.1, created by 07.1-08; reused by later phases). Runs axe-core through
  * `@axe-core/playwright` on the elements matching `selector` and fails on any violation whose impact is **serious**
@@ -12,20 +50,10 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 export async function expectNoSeriousA11y(
   page: Page,
   selector: string,
-  opts: { failOn?: readonly string[] } = {},
+  opts: { failOn?: readonly string[]; singleWindow?: boolean; requireAxe?: boolean } = {},
 ): Promise<void> {
   await expect(page.locator(selector).first()).toBeVisible();
-  // Opening dialogs, menus and sheets fade in: colours measured mid-transition are blends, not the real contrast.
-  // Infinite animations (a pulse, a spinner, a skeleton shimmer) never finish: waiting on them would hang until the
-  // test times out, so only finite ones are awaited.
-  await page.evaluate(() =>
-    Promise.all(
-      document
-        .getAnimations()
-        .filter((a) => a.effect?.getComputedTiming().iterations !== Number.POSITIVE_INFINITY)
-        .map((a) => a.finished.catch(() => undefined)),
-    ),
-  );
+  await waitForTransitions(page.locator(selector));
   let AxeBuilder: typeof import("@axe-core/playwright")["default"] | null = null;
   try {
     AxeBuilder = (await import("@axe-core/playwright")).default;
@@ -33,6 +61,7 @@ export async function expectNoSeriousA11y(
     AxeBuilder = null;
   }
   if (!AxeBuilder) {
+    if (opts.requireAxe || opts.singleWindow) throw Error("This accessibility check requires axe-core");
     test
       .info()
       .annotations.push({ type: "a11y", description: `axe unavailable: role/name fallback on ${selector}` });
@@ -40,7 +69,15 @@ export async function expectNoSeriousA11y(
     await rolesAndNames(page, selector);
     return;
   }
-  const results = await new AxeBuilder({ page }).include(selector).analyze();
+  const builder = new AxeBuilder({ page }).include(selector);
+  if (opts.singleWindow) {
+    // Electron cannot create the blank target used by axe.finishRun. Run the
+    // same rules in this renderer and refuse a surface with nested frames.
+    expect(page.frames()).toHaveLength(1);
+    builder.setLegacyMode(true);
+  }
+  const results = await builder.analyze();
+  if (opts.singleWindow) expect(page.frames()).toHaveLength(1);
   const failOn = opts.failOn ?? [];
   const blocking = results.violations.filter(
     (v) => v.impact === "serious" || v.impact === "critical" || failOn.includes(v.id),

@@ -10,7 +10,7 @@ import { writesScreenshots } from "./screenshots";
 
 /** Visible controls without an accessible name (aria-label, labelledby, text, a `<label>` or title). */
 export async function unnamedControls(page: Page): Promise<string[]> {
-  return page.evaluate(() => {
+  return page.evaluate((privateRun) => {
     const visible = (el: Element) => {
       const r = el.getBoundingClientRect();
       const s = getComputedStyle(el);
@@ -38,8 +38,8 @@ export async function unnamedControls(page: Page): Promise<string[]> {
       'button, [role="button"], a[href], [role="menuitem"], [role="option"], [role="switch"], [role="tab"], input:not([type="hidden"]), select, textarea';
     return [...document.querySelectorAll(selector)]
       .filter((el) => !el.closest('[aria-hidden="true"], [inert]') && visible(el) && !nameOf(el))
-      .map((el) => el.outerHTML.slice(0, 200));
-  });
+      .map((el, index) => (privateRun ? String(index) : el.outerHTML.slice(0, 200)));
+  }, process.env.OCW_CHMU_EVIDENCE === "1");
 }
 
 /** The page never scrolls sideways (soft, so one screen never hides the others). */
@@ -61,12 +61,13 @@ export async function expectTouchTargets(page: Page, root: string | Locator): Pr
   const width = page.viewportSize()?.width ?? 1440;
   if (width >= 1024) return;
   const locator = typeof root === "string" ? page.locator(root).first() : root;
-  const small = await locator.evaluate((el) => {
+  const privateRun = process.env.OCW_CHMU_EVIDENCE === "1";
+  const small = await locator.evaluate((el, protectedRun) => {
     const out: string[] = [];
     const controls = el.querySelectorAll(
       'button, a[href], [role="tab"], [role="button"], input[type="radio"], input[type="checkbox"]',
     );
-    for (const c of controls) {
+    for (const [index, c] of controls.entries()) {
       if (c.closest('[aria-hidden="true"], [inert]')) continue;
       const s = getComputedStyle(c);
       if (s.display === "none" || s.visibility === "hidden") continue;
@@ -98,11 +99,26 @@ export async function expectTouchTargets(page: Page, root: string | Locator): Pr
         }
       }
       if (w < 43.5 || h < 43.5) {
-        out.push(`${Math.round(w)}×${Math.round(h)} ${c.outerHTML.slice(0, 140)}`);
+        // Protected checks never return markup, identifiers, labels or entered values.
+        out.push(
+          protectedRun
+            ? [
+                index,
+                Math.round(w * 100) / 100,
+                Math.round(h * 100) / 100,
+                Math.round(r.left),
+                Math.round(r.top),
+                Number(c instanceof HTMLInputElement),
+                Number(c instanceof HTMLAnchorElement),
+              ].join(",")
+            : `${Math.round(w)}×${Math.round(h)} ${c.outerHTML.slice(0, 140)}`,
+        );
       }
     }
     return out;
-  });
+  }, privateRun);
+  if (privateRun && small.length)
+    throw new Error("Agent targets " + [width, small.length, ...small.slice(0, 5)].join(","));
   expect.soft(small, "controls under 44 × 44 below 1024").toEqual([]);
 }
 

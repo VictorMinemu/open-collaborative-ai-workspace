@@ -1,11 +1,12 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   type APIRequestContext,
   type BrowserContext,
   expect,
   type Locator,
   type Page,
-  test,
 } from "@playwright/test";
+import type { ApprovalDetail } from "../../packages/contracts/src/approvals.ts";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM, userIdOf } from "../support/actors";
 import {
@@ -24,6 +25,7 @@ import { freshTeamBot } from "../support/bot-tools";
 import { cellToken } from "../support/cell-token";
 import { freshChannel, postAs } from "../support/chat";
 import { type CardActionPayload, FakeCellPlugin, type MentionPayload } from "../support/fake-cell-plugin";
+import { test } from "../support/keys-test";
 import {
   captureReview,
   expectNoSidewaysScroll,
@@ -69,19 +71,13 @@ const writeNote = () => `${safeName}__write_note`;
 const widthOf = (project: string) => (project === "mobile" ? "390" : "1440");
 const toast = (page: Page, text: string) => page.locator("[data-sonner-toast]").filter({ hasText: text });
 
-type DetailJson = {
-  id: string;
-  kind: string;
-  status: string;
-  actionHash: string;
-  decidedBy: { displayName: string } | null;
-  view: { type: string; argumentsJson: string; argumentsBytes: number; usedAt: string | null };
-};
-
-async function detailOf(api: APIRequestContext, id: string): Promise<DetailJson> {
+async function detailOf(api: APIRequestContext, id: string) {
   const res = await api.get(`/api/v1/approvals/${id}`);
   expect(res.ok(), `GET approval ${id}: ${res.status()}`).toBe(true);
-  return (await res.json()) as DetailJson;
+  const detail = (await res.json()) as ApprovalDetail;
+  if (detail.id !== id || detail.kind !== "tool.call" || detail.view.type !== "tool_call")
+    throw new Error("Unexpected tool review");
+  return { ...detail, view: detail.view };
 }
 
 /** The newest pending `tool.call` request `api` may decide (the bot never shows its id). */
@@ -176,7 +172,7 @@ function cardActionFor(text: string): CardActionPayload | undefined {
     );
 }
 
-test.beforeAll(async () => {
+test.beforeAll(async ({ privateOutput: _privateOutput }) => {
   test.setTimeout(180_000);
   const token = cellToken();
   expect(token, "OCW_CELL_TOKEN is configured").not.toBe("");
@@ -222,6 +218,7 @@ test.beforeAll(async () => {
     token,
     autoAck: true,
     autoReply: true,
+    autoDone: true,
     replyOnDenied: true,
     toolCallsFor: (m: MentionPayload) =>
       m.message.text.includes("[[big]]") && bigArgs ? [{ tool: "write_note", args: bigArgs }] : [],
@@ -244,7 +241,7 @@ test.beforeEach(async () => {
   for (const api of [samApi, martaApi, admin]) await clearPendingApprovals(api);
 });
 
-test.afterAll(async () => {
+test.afterAll(async ({ privateOutput: _privateOutput }) => {
   await clearApprovalPolicies(admin).catch(() => undefined);
   for (const api of [samApi, martaApi, admin]) await clearPendingApprovals(api).catch(() => undefined);
   await admin?.delete(`/api/v1/units/${salesId}/members/${samId}`).catch(() => undefined);
@@ -273,7 +270,16 @@ test("Sam approves his bot's note from the review and the bot runs it once", asy
   const sam = await openAs(browser, SAM, project);
   try {
     // ---- the bot asks: approval required, no call yet
-    await sam.page.goto(`${BASE_URL}/chat/dm/${dmId}`);
+    // Start the visibility assertion after this new member's private history has loaded.
+    const [history] = await Promise.all([
+      sam.page.waitForResponse(
+        (res) =>
+          res.request().method() === "GET" &&
+          new URL(res.url()).pathname === `/api/v1/conversations/${dmId}/messages`,
+      ),
+      sam.page.goto(`${BASE_URL}/chat/dm/${dmId}`),
+    ]);
+    expect(history.status()).toBe(200);
     await expect(sam.page.getByTestId("dm-view")).toBeVisible();
     await ask(
       sam.page,
@@ -617,15 +623,35 @@ test("two deciders: the one who comes second is told someone already decided, ne
   try {
     const first = await gotoReview(marta.page, id);
     const second = await gotoReview(boss.page, id);
-    // The admin opens Approve… and pauses; Marta approves meanwhile.
+    // Both people confirm the same pending request. Hold the admin's actual POST in
+    // transit so Marta wins even when the live update closes the other dialog.
     await boss.page.getByTestId("approval-approve").click();
     await expect(boss.page.getByTestId("approval-confirm")).toBeVisible();
-    await marta.page.getByTestId("approval-approve").click();
-    await marta.page.getByTestId("approval-confirm").getByTestId("approval-confirm-submit").click();
-    await expect(toast(marta.page, `Approved. ${BOT} runs it once.`)).toBeVisible({ timeout: 15_000 });
-    await expect(first.getByTestId("approval-status").first()).not.toHaveText("Pending");
-    // The admin confirms what is no longer pending: the API refuses, the review says so and shows the decision.
-    await boss.page.getByTestId("approval-confirm").getByTestId("approval-confirm-submit").click();
+    const release = Promise.withResolvers<void>();
+    const decision = `/api/v1/approvals/${id}/decision`;
+    let held = false;
+    await boss.page.route(`**${decision}`, async (route) => {
+      if (route.request().method() === "POST") {
+        held = true;
+        await release.promise;
+      }
+      await route.continue();
+    });
+    try {
+      await boss.page.getByTestId("approval-confirm").getByTestId("approval-confirm-submit").click();
+      await expect.poll(() => held).toBe(true);
+      await marta.page.getByTestId("approval-approve").click();
+      await marta.page.getByTestId("approval-confirm").getByTestId("approval-confirm-submit").click();
+      await expect(toast(marta.page, `Approved. ${BOT} runs it once.`)).toBeVisible({ timeout: 15_000 });
+      await expect(first.getByTestId("approval-status").first()).not.toHaveText("Pending");
+      const refused = boss.page.waitForResponse(
+        (r) => r.request().method() === "POST" && new URL(r.url()).pathname === decision,
+      );
+      release.resolve();
+      expect((await refused).status()).toBe(409);
+    } finally {
+      release.resolve();
+    }
     await expect(boss.page.getByTestId("approval-notice")).toContainText("Someone already decided this.");
     await expect(
       boss.page.getByTestId("approval-notice").getByRole("button", { name: "Reload" }),
@@ -639,6 +665,14 @@ test("two deciders: the one who comes second is told someone already decided, ne
     await expect
       .poll(() => cell.grantReruns.filter((r) => r.eventId === cardActionFor(`race (${w})`)?.eventId))
       .toHaveLength(1);
+    // The rerun is recorded before the reply and /done. Finish that exact turn
+    // before resetting the policy and asking for a different action.
+    const winner = cardActionFor(`race (${w})`)?.eventId;
+    await expect
+      .poll(() =>
+        cell.doneReports.some((d) => d.eventId === winner && d.outcome === "replied" && d.status === 200),
+      )
+      .toBe(true);
   } finally {
     await marta.context.close();
     await boss.context.close();
@@ -668,10 +702,25 @@ test("a 32 KB arguments object scrolls inside its viewer and never sideways", as
   expect(bytes).toBeLessThanOrEqual(32_768);
   const sam = await openAs(browser, SAM, project);
   try {
-    await sam.page.goto(`${BASE_URL}/chat/dm/${dmId}`);
+    // Start the visibility assertion after this new member's private history has loaded.
+    const [history] = await Promise.all([
+      sam.page.waitForResponse(
+        (res) =>
+          res.request().method() === "GET" &&
+          new URL(res.url()).pathname === `/api/v1/conversations/${dmId}/messages`,
+      ),
+      sam.page.goto(`${BASE_URL}/chat/dm/${dmId}`),
+    ]);
+    expect(history.status()).toBe(200);
     await expect(sam.page.getByTestId("dm-view")).toBeVisible();
     await ask(sam.page, "Import them all [[big]]", `Tool ${writeNote()}: approval_required`);
     const id = await newestPendingCall(samApi);
+    // Resolve Sam's authority and exact arguments on this new request before opening it.
+    const current = await detailOf(samApi, id);
+    expect(current.status).toBe("pending");
+    expect(current.viewerCan).toEqual(["decide"]);
+    expect(current.view.argumentsBytes).toBe(bytes);
+    expect(isDeepStrictEqual(JSON.parse(current.view.argumentsJson), bigArgs)).toBe(true);
     await openApprovals(sam.page);
     const started = Date.now();
     const view = await openReview(sam.page, id);

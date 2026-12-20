@@ -408,6 +408,22 @@ describe("title requests (05-10): instructions asking for a short title answer `
     assert.equal(deltasOf(await sse(res)).join(""), "Overlong");
   });
 
+  it("responses: a request for a title cannot start a tool or echo its refusal", async () => {
+    const res = await post(
+      "/v1/responses",
+      planBody(
+        'Compare the public sources. [[web ocw release]] [[call web_read {"targets":["https://example.com"]}]]',
+        { instructions: TITLE },
+      ),
+    );
+    const events = await sse(res);
+    assert.equal(deltasOf(events).join(""), "Title: Compare the public");
+    assert.deepEqual(
+      events.at(-1).data.response.output.map((item) => item.type),
+      ["message"],
+    );
+  });
+
   it("responses: without title instructions the echo is unchanged", async () => {
     const res = await post("/v1/responses", planBody("Plan the quarterly offsite agenda"));
     assert.equal(deltasOf(await sse(res)).join(""), "Echo: Plan the quarterly offsite agenda");
@@ -524,11 +540,143 @@ describe("agent chat titles (07.23-17, D-04): `<emoji-key> <title>` when the ins
       ),
       "Title: Plan the quarterly",
     );
+    assert.equal(
+      await anthropicText(TITLE, "<request>Which of the four public sources could you read?</request>"),
+      "Title: Public source review",
+    );
   });
 });
 
 describe("hosted web search (05-11): `[[web <q>]]` with a `web_search` tool offered", () => {
   const URL_OF = "https://example.com/ocw-fake/ocw-release";
+
+  it("one request with hosted web_search and a function web_read round-trips both", async () => {
+    const targets = [`${base}/web/pages/doc.md`];
+    const body = planBody(`[[web ocw release]] [[call web_read ${JSON.stringify({ targets })}]]`, {
+      tools: [{ type: "web_search" }, { type: "function", name: "web_read", parameters: { type: "object" } }],
+      include: ["web_search_call.action.sources"],
+    });
+    const first = await sse(await post("/v1/responses", body));
+    const items = first.filter((e) => e.data.type === "response.output_item.done").map((e) => e.data);
+    assert.deepEqual(
+      items.map((i) => [i.output_index, i.item.type]),
+      [
+        [0, "web_search_call"],
+        [1, "function_call"],
+      ],
+    );
+    const output = first.at(-1).data.response.output;
+    assert.deepEqual(
+      output,
+      items.map((i) => i.item),
+    );
+    assert.equal(output[0].action.sources[0].url, URL_OF);
+    assert.equal(output[1].name, "web_read");
+    assert.deepEqual(JSON.parse(output[1].arguments), { targets });
+    assert.equal(
+      first.find((e) => e.data.type === "response.function_call_arguments.done").data.output_index,
+      1,
+    );
+    const next = await sse(
+      await post("/v1/responses", {
+        ...body,
+        input: [
+          ...body.input,
+          ...output,
+          { type: "function_call_output", call_id: output[1].call_id, output: "Verified passage" },
+        ],
+      }),
+    );
+    assert.deepEqual(
+      next.at(-1).data.response.output.map((item) => item.type),
+      ["message"],
+    );
+    assert.match(deltasOf(next).join(""), /Tool web_read said: Verified passage/u);
+    assert.equal(
+      next.find((e) => e.data.type === "response.output_text.annotation.added").data.annotation.url,
+      URL_OF,
+    );
+  });
+
+  it("reviews the offline public sample with two real calls and reports only returned outcomes", async () => {
+    const body = planBody("Which of the four public sources could you read?", {
+      tools: [{ type: "web_search" }, { type: "function", name: "web_read", parameters: { type: "object" } }],
+      include: ["web_search_call.action.sources"],
+    });
+    for (const [index, pages] of [
+      ["clara-campoamor.html", "blocked-403"],
+      ["challenge.html", "js-only.html"],
+    ].entries()) {
+      const step = await sse(await post("/v1/responses", body));
+      const output = step.at(-1).data.response.output;
+      assert.deepEqual(
+        output.map((item) => item.type),
+        index === 0 ? ["web_search_call", "function_call"] : ["function_call"],
+      );
+      const call = output.at(-1);
+      assert.deepEqual(JSON.parse(call.arguments), {
+        targets: pages.map((page) => `${base}/web/pages/${page}`),
+      });
+      body.input.push(...output, {
+        type: "function_call_output",
+        call_id: call.call_id,
+        output:
+          index === 0
+            ? "[S2] 127.0.0.1 archived (archived copy of 2024-01-02)\n[S1] 127.0.0.1 read\nFirst passage\n[S1] 127.0.0.1 read\nAnother passage"
+            : "[S3] 127.0.0.1 blocked\n[S4] 127.0.0.1 needs_browser",
+      });
+    }
+    const text = deltasOf(await sse(await post("/v1/responses", body))).join("");
+    assert.match(text, /1 live page/u);
+    assert.match(text, /1 archived copy/u);
+    assert.match(text, /1 blocked/u);
+    assert.match(text, /1 requires a browser/u);
+  });
+
+  it("charges hosted search only once across both web_read calls for the four-page E2E turn", async () => {
+    const batches = [
+      ["clara-campoamor.html", "blocked-403"],
+      ["challenge.html", "js-only.html"],
+    ].map((pages) => ({ targets: pages.map((page) => `${base}/web/pages/${page}`) }));
+    const body = planBody(
+      ["[[web ocw release]]", ...batches.map((args) => `[[call web_read ${JSON.stringify(args)}]]`)].join(
+        " ",
+      ),
+      {
+        tools: [
+          { type: "web_search" },
+          { type: "function", name: "web_read", parameters: { type: "object" } },
+        ],
+        include: ["web_search_call.action.sources"],
+      },
+    );
+    for (const [index, args] of batches.entries()) {
+      const step = await sse(await post("/v1/responses", body));
+      const output = step.at(-1).data.response.output;
+      assert.deepEqual(
+        output.map((item) => item.type),
+        index === 0 ? ["web_search_call", "function_call"] : ["function_call"],
+      );
+      const call = output.at(-1);
+      assert.equal(call.name, "web_read");
+      assert.deepEqual(JSON.parse(call.arguments), args);
+      body.input.push(...output, {
+        type: "function_call_output",
+        call_id: call.call_id,
+        output: `Read batch ${index}`,
+      });
+    }
+    const final = await sse(await post("/v1/responses", body));
+    assert.deepEqual(
+      final.at(-1).data.response.output.map((item) => item.type),
+      ["message"],
+    );
+    assert.match(deltasOf(final).join(""), /Read batch 0.*Read batch 1/su);
+    assert.equal(
+      final.find((e) => e.data.type === "response.output_text.annotation.added").data.annotation.url,
+      URL_OF,
+    );
+  });
 
   it("streams a web_search_call item, then text carrying a url_citation annotation to the fake result", async () => {
     const res = await post(

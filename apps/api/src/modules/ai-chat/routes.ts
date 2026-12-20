@@ -21,6 +21,14 @@ import type { App, Core } from "../../core";
 import { chatgptPlanSeedEnabled } from "../model-gateway";
 import type { AiChatService } from "./service";
 
+export function aiSendLimit(app: App, core: Core) {
+  return app.rateLimit({
+    max: core.env.OCW_AI_SEND_RATE_LIMIT_PER_MINUTE,
+    timeWindow: "1 minute",
+    keyGenerator: (req: FastifyRequest) => `ai-send:${req.auth?.userId ?? req.ip}`,
+  });
+}
+
 /** Drafts per member per minute (05-12): one per "New chat" that gets a file; generous for many tabs. */
 const DRAFTS_PER_MINUTE = 30;
 
@@ -29,13 +37,9 @@ const DRAFTS_PER_MINUTE = 30;
  * `ai_chat.use`; anyone else, admins included, gets 404). Sends share one per-user rate limit. The session is checked
  * on request (`onRequest`, before the body is parsed or validated), so an anonymous caller always gets 401 (05-15).
  */
-export function registerAiChatRoutes(app: App, core: Core, service: AiChatService): void {
+export function registerAiChatRoutes(app: App, core: Core, service: AiChatService) {
   const tags = ["ai-chat"];
-  const sendLimit = app.rateLimit({
-    max: core.env.OCW_AI_SEND_RATE_LIMIT_PER_MINUTE,
-    timeWindow: "1 minute",
-    keyGenerator: (req: FastifyRequest) => `ai-send:${req.auth?.userId ?? req.ip}`,
-  });
+  const sendLimit = aiSendLimit(app, core);
 
   app.post(
     "/ai-chats",
@@ -164,4 +168,5 @@ export function registerAiChatRoutes(app: App, core: Core, service: AiChatServic
     },
     async (req) => service.page(req, req.params.id, req.query),
   );
+  return sendLimit;
 }

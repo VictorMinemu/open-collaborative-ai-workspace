@@ -2,7 +2,13 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { FakeCellPlugin } from "../../../../../e2e/support/fake-cell-plugin";
-import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import {
+  finishFixtureTurns,
+  startTestStack,
+  TEST_SETUP_TOKEN,
+  TestClient,
+  type TestStack,
+} from "../../testing";
 
 /**
  * 03.1-01 (BOT-01/02/03, SC1): a member creates a personal bot in one click, gets a private DM with it, and
@@ -164,6 +170,7 @@ describe("personal bot: one click → private DM", () => {
       [`agent:${botId}`, `user:${samId}`].sort(),
     );
 
+    await finishFixtureTurns(stack, su, dmId);
     const second = await ok(
       sam.request("POST", `/api/v1/conversations/${dmId}/messages`, { body: "and a follow-up" }),
     );

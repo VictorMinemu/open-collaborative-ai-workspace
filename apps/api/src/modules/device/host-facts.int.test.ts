@@ -3,6 +3,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { eventually, FakeDevice } from "../../testing-device";
+import { deviceBarrier } from "../../testing-work-session-core";
 import { CLAUDE_CATALOG, invite, pairDevice, startSession } from "../../testing-workzone";
 
 /**
@@ -257,11 +258,33 @@ describe("07.16 Wave 0: FakeDevice.emitTurn and emitApproval drive a real sessio
       return prompts.find((x) => x.id === cmd.payload.promptId)?.status === "completed";
     });
 
+    // A finished prompt can no longer own a new approval. Its late request
+    // must stay absent even after a different prompt starts on this session.
+    const late = randomUUID();
+    plain.emitApproval(id, { approvalId: late, tool: "Edit", paths: ["src/app.ts"] });
+    await deviceBarrier(plain);
+    const idle = await sam.request("GET", `/api/v1/work-sessions/${id}`);
+    expect(idle.body?.approvals).toEqual([]);
+
+    const edit = await sam.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "Edit the app" });
+    expect(edit.status).toBe(200);
+    const next = await plain.command("prompt", id);
+    expect(next.payload.promptId).toBe(edit.body!.id);
+    expect(next.payload.promptId).not.toBe(cmd.payload.promptId);
+    plain.ack(next.id);
+    plain.event(id, { type: "prompt.started", promptId: next.payload.promptId });
+    await eventually(async () => {
+      const d = await sam.request("GET", `/api/v1/work-sessions/${id}`);
+      const prompts = (d.body?.prompts ?? []) as Array<{ id: string; status: string }>;
+      return prompts.some((p) => p.id === next.payload.promptId && p.status === "running");
+    });
     const approvalId = randomUUID();
     plain.emitApproval(id, { approvalId, tool: "Edit", paths: ["src/app.ts"] });
     await eventually(async () => {
       const d = await sam.request("GET", `/api/v1/work-sessions/${id}`);
       return ((d.body?.approvals ?? []) as Array<{ id: string }>).some((a) => a.id === approvalId);
     });
+    const detail = await sam.request("GET", `/api/v1/work-sessions/${id}`);
+    expect((detail.body!.approvals as Array<{ id: string }>).map((a) => a.id)).toEqual([approvalId]);
   });
 });

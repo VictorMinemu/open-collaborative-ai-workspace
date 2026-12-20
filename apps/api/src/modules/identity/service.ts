@@ -19,7 +19,14 @@ import { conflict, HttpError, unauthorized } from "../../lib/errors";
 import type { Auth } from "./auth";
 import { type Authenticator, asRole, createAuthenticator } from "./authenticate";
 import { clientFromRequest } from "./client-kind";
-import { createTokenService, type ModelProxyTokenInput, type TokenService } from "./jwt";
+import {
+  type BoundDeviceSubject,
+  createTokenService,
+  type DeviceSubject,
+  type ModelProxyTokenInput,
+  type TokenService,
+  type VerifiedDeviceSubject,
+} from "./jwt";
 import { createSessionStore, type SessionStore } from "./session-store";
 
 /** The realtime surface identity needs: the revoked-session deny-list (Redis, TTL longer than a JWT). */
@@ -93,6 +100,16 @@ export class IdentityService {
     const claims = await this.tokens.verifyUserToken(token);
     if (!claims) return null;
     if (await this.revocations.isSessionRevoked(claims.sid)) return null;
+    // A mobile screen may resume with an unexpired JWT after its first-party
+    // login expired or switched organization. Recheck that exact session.
+    if (
+      claims.ck === "mobile" &&
+      !(await this.isSessionActive(claims.sid, {
+        organizationId: claims.org,
+        userId: claims.sub,
+      }))
+    )
+      return null;
     const m = await this.memberOf(claims.org, claims.sub);
     if (!m || m.deactivatedAt) return null;
     return {
@@ -106,12 +123,17 @@ export class IdentityService {
   }
 
   /** A 10-minute device JWT for the Device Link (02-11); a separate credential class from user tokens. */
-  signDeviceAccessToken(input: { deviceId: string; organizationId: string }): Promise<DeviceAccessToken> {
+  signDeviceAccessToken(input: BoundDeviceSubject): Promise<DeviceAccessToken> {
     return this.tokens.signDeviceToken(input);
   }
 
+  /** Transitional exchange only. The caller locks and rechecks the unbound row first. */
+  signUnboundDeviceAccessToken(input: DeviceSubject): Promise<DeviceAccessToken> {
+    return this.tokens.signUnboundDeviceToken(input);
+  }
+
   /** Device JWT → its device and organization; null for user tokens and every invalid token. */
-  verifyDeviceAccessToken(token: string): Promise<{ deviceId: string; organizationId: string } | null> {
+  verifyDeviceAccessToken(token: string): Promise<VerifiedDeviceSubject | null> {
     return this.tokens.verifyDeviceToken(token);
   }
 
@@ -129,8 +151,8 @@ export class IdentityService {
   }
 
   /** True while the session row exists and has not expired (the long-lived socket recheck, Pitfall 5). */
-  isSessionActive(sessionId: string): Promise<boolean> {
-    return this.sessions.isActive(sessionId);
+  isSessionActive(sessionId: string, owner?: { userId: string; organizationId: string }): Promise<boolean> {
+    return this.sessions.isActive(sessionId, owner);
   }
 
   /** True while the user is a member of the organization and not deactivated. */

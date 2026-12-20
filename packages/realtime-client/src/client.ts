@@ -2,6 +2,7 @@ import {
   ClientFrame,
   type DurableFrame,
   type EphemeralFrame,
+  EphemeralTypes,
   PRESENCE_CLIENT_THROTTLE_MS,
   type PresenceState,
   type RevokedFrame,
@@ -53,20 +54,26 @@ export interface RealtimeClientOptions {
   getToken?: (opts: { force: boolean }) => Promise<string>;
 }
 
+type ResyncListener = (resume: (lastSeq: number) => void) => void;
+
 interface TopicState {
   listeners: Set<TopicListener>;
   lastSeq: number;
   subscribed: boolean;
-  onResync: Set<() => void>;
+  /** A refusal during the subscription handshake revokes the previous Work Zone read. */
+  pendingSub: boolean;
+  onResync: Set<ResyncListener>;
+  onSubscribed: Set<(lastSeq: number) => void>;
+  onInterrupted: Set<() => void>;
   /** Called once when the server drops the topic because access was lost (`revoked`), with that frame (its `cause`). */
   onRevoked: Set<(frame: RevokedFrame) => void>;
   /** A replay is in flight because we observed a gap. */
   replaying: boolean;
   /**
-   * The server answered `resync` (more than REPLAY_LIMIT events to replay): the skipped events are the consumer's
-   * to refetch, and the next `subscribed` frame's `lastSeq` is the cursor live events continue from.
+   * After replay truncation Work Zone needs the HTTP cutoff, including assistant prefixes.
+   * Other topics continue from the server's next subscribed frame.
    */
-  awaitingCursor: boolean;
+  awaitingCursor: symbol | false;
   /** Listeners that show this conversation (RT-04): while > 0 the `sub` carries `presence: true`. */
   presence: number;
 }
@@ -134,7 +141,10 @@ export class RealtimeClient {
     const ws = this.ws;
     this.ws = null;
     ws?.close(1000, "client closed");
-    for (const t of this.topics.values()) t.subscribed = false;
+    for (const t of this.topics.values()) {
+      t.subscribed = false;
+      t.awaitingCursor = false;
+    }
     this.clearPresence();
     this.status.setState({ status: "closed" });
   }
@@ -197,7 +207,11 @@ export class RealtimeClient {
     listener: TopicListener,
     opts: {
       afterSeq?: number;
-      onResync?: () => void;
+      /** Resume from the completed HTTP snapshot only while this subscription owns the gap. */
+      onResync?: ResyncListener;
+      /** Sensitive surfaces may wait for authorization or close immediately on an uncertain cursor. */
+      onSubscribed?: (lastSeq: number) => void;
+      onInterrupted?: () => void;
       presence?: boolean;
       onRevoked?: (frame: RevokedFrame) => void;
     } = {},
@@ -208,7 +222,10 @@ export class RealtimeClient {
         listeners: new Set(),
         lastSeq: opts.afterSeq ?? 0,
         subscribed: false,
+        pendingSub: false,
         onResync: new Set(),
+        onSubscribed: new Set(),
+        onInterrupted: new Set(),
         onRevoked: new Set(),
         replaying: false,
         awaitingCursor: false,
@@ -217,9 +234,17 @@ export class RealtimeClient {
       this.topics.set(topic, state);
     } else if (opts.afterSeq !== undefined && opts.afterSeq > state.lastSeq) {
       state.lastSeq = opts.afterSeq;
+      if (state.awaitingCursor) {
+        state.awaitingCursor = false;
+        state.subscribed = false;
+      }
     }
     state.listeners.add(listener);
-    if (opts.onResync) state.onResync.add(opts.onResync);
+    // A caller may reuse the same function when mounting a replacement view.
+    const onResync: ResyncListener = (resume) => opts.onResync?.(resume);
+    if (opts.onResync) state.onResync.add(onResync);
+    if (opts.onSubscribed) state.onSubscribed.add(opts.onSubscribed);
+    if (opts.onInterrupted) state.onInterrupted.add(opts.onInterrupted);
     if (opts.onRevoked) state.onRevoked.add(opts.onRevoked);
     const becamePresent = opts.presence === true && state.presence++ === 0;
     // Not subscribed yet, or already subscribed without presence: (re-)send the sub with the current flag.
@@ -231,7 +256,9 @@ export class RealtimeClient {
       // Gone (revoked) or replaced by a fresh subscription after a revoke: nothing of ours is left to undo.
       if (!s || s !== own) return;
       s.listeners.delete(listener);
-      if (opts.onResync) s.onResync.delete(opts.onResync);
+      s.onResync.delete(onResync);
+      if (opts.onSubscribed) s.onSubscribed.delete(opts.onSubscribed);
+      if (opts.onInterrupted) s.onInterrupted.delete(opts.onInterrupted);
       if (opts.onRevoked) s.onRevoked.delete(opts.onRevoked);
       const leftPresence = opts.presence === true && --s.presence === 0;
       if (s.listeners.size === 0) {
@@ -249,13 +276,17 @@ export class RealtimeClient {
   /** Reset the cursor for a topic after refetching its snapshot (e.g. after `resync`). */
   setLastSeq(topic: string, seq: number): void {
     const s = this.topics.get(topic);
-    if (!s) return;
+    if (!s || !Number.isSafeInteger(seq) || seq < s.lastSeq) return;
     s.lastSeq = seq;
     s.awaitingCursor = false;
     this.sendSub(topic);
   }
 
   sendEphemeral(topic: string, type: string, data: unknown): void {
+    if (type === EphemeralTypes.workSessionActivity) {
+      const sub = this.topics.get(topic);
+      if (!sub?.presence || !sub.subscribed || sub.pendingSub || sub.awaitingCursor) return;
+    }
     this.send({ op: "eph", topic, type, data });
   }
 
@@ -322,6 +353,7 @@ export class RealtimeClient {
     }
     this.ws = ws;
     ws.onopen = () => {
+      if (this.ws !== ws) return;
       this.status.setState({ status: "open", attempt: 0, lastError: null });
       // A new server connection starts online: report away first, so every join below is stored as away.
       this.sentPresence = "online";
@@ -329,8 +361,11 @@ export class RealtimeClient {
       for (const topic of this.topics.keys()) this.sendSub(topic);
       this.pingTimer = setInterval(() => this.send({ op: "ping" }), this.opts.pingIntervalMs);
     };
-    ws.onmessage = (ev) => this.onMessage(ev.data);
+    ws.onmessage = (ev) => {
+      if (this.ws === ws) this.onMessage(ev.data);
+    };
     ws.onerror = () => {
+      if (this.ws !== ws) return;
       this.status.setState({ lastError: "socket error" });
     };
     ws.onclose = (ev) => {
@@ -392,11 +427,15 @@ export class RealtimeClient {
     const p = this.presence.getState();
     if (!p.topics[topic]) return;
     const { [topic]: _gone, ...rest } = p.topics;
-    this.presence.setState({ topics: rest }, true);
+    const { [topic]: _expired, ...generations } = p.generations ?? {};
+    this.presence.setState(
+      { topics: rest, ...(Object.keys(generations).length ? { generations } : {}) },
+      true,
+    );
   }
 
   private clearPresence(): void {
-    if (Object.keys(this.presence.getState().topics).length) this.presence.setState({ topics: {} });
+    if (Object.keys(this.presence.getState().topics).length) this.presence.setState({ topics: {} }, true);
   }
 
   private sendSub(topic: string): void {
@@ -408,7 +447,18 @@ export class RealtimeClient {
       afterSeq: s.lastSeq,
       ...(s.presence > 0 ? { presence: true } : {}),
     };
-    if (this.send(frame)) s.subscribed = true;
+    if (this.send(frame)) {
+      s.subscribed = true;
+      s.pendingSub = true;
+    }
+  }
+
+  private revoke(frame: RevokedFrame) {
+    const s = this.topics.get(frame.topic);
+    if (!s) return;
+    this.topics.delete(frame.topic);
+    this.dropPresence(frame.topic);
+    for (const cb of s.onRevoked) cb(frame);
   }
 
   private send(frame: ClientFrame): boolean {
@@ -431,11 +481,11 @@ export class RealtimeClient {
     switch (parsed.op) {
       case "ev": {
         const s = this.topics.get(parsed.topic);
-        if (!s) return;
+        if (!s || s.awaitingCursor) return;
         if (parsed.seq <= s.lastSeq) return; // duplicate
         if (parsed.seq > s.lastSeq + 1) {
-          // After a resync, frames before `subscribed` are covered by the consumer's refetch: wait for the cursor.
-          if (s.awaitingCursor) return;
+          for (const cb of s.onInterrupted) cb();
+          if (this.topics.get(parsed.topic) !== s) return;
           // Gap: ask the server to replay from our cursor; frames after the gap will be re-sent.
           if (!s.replaying) {
             s.replaying = true;
@@ -449,7 +499,7 @@ export class RealtimeClient {
       }
       case "eph": {
         const s = this.topics.get(parsed.topic);
-        if (!s) return;
+        if (!s || (s.awaitingCursor && parsed.topic.startsWith("ws:"))) return;
         for (const l of s.listeners) l(parsed);
         return;
       }
@@ -457,26 +507,46 @@ export class RealtimeClient {
         this.authRetried = false;
         const s = this.topics.get(parsed.topic);
         if (s) {
+          s.pendingSub = false;
           s.subscribed = true;
           s.replaying = false;
+          // Buffered live events can postdate the HTTP read. Replay from that read,
+          // never from a later server head which would skip the buffered interval.
+          if (s.awaitingCursor && parsed.topic.startsWith("ws:") && s.onResync.size) return;
           if (s.awaitingCursor && parsed.lastSeq > s.lastSeq) s.lastSeq = parsed.lastSeq;
           s.awaitingCursor = false;
+          for (const cb of s.onSubscribed) cb(parsed.lastSeq);
         }
         return;
       }
       case "resync": {
         const s = this.topics.get(parsed.topic);
-        if (!s) return;
+        if (!s || s.awaitingCursor) return;
         s.replaying = false;
-        s.awaitingCursor = true;
-        for (const cb of s.onResync) cb();
+        const request = Symbol();
+        s.awaitingCursor = request;
+        for (const cb of s.onResync) {
+          cb((lastSeq) => {
+            if (this.topics.get(parsed.topic) === s && s.awaitingCursor === request && s.onResync.has(cb))
+              this.setLastSeq(parsed.topic, lastSeq);
+          });
+        }
         return;
       }
       case "err":
+        if (parsed.topic) {
+          const s = this.topics.get(parsed.topic);
+          if (parsed.code === "forbidden" && parsed.topic.startsWith("ws:") && s?.pendingSub)
+            this.revoke({ op: "revoked", topic: parsed.topic, reason: "forbidden" });
+          else for (const cb of s?.onInterrupted ?? []) cb();
+        } else {
+          for (const state of this.topics.values()) for (const cb of state.onInterrupted) cb();
+        }
         this.opts.onError?.(parsed.code, parsed.topic, parsed.message);
         return;
       case "presence": {
-        if (!this.topics.get(parsed.topic)?.presence) return;
+        const sub = this.topics.get(parsed.topic);
+        if (!sub?.presence || (parsed.generation !== undefined && sub.pendingSub)) return;
         const prev = this.presence.getState();
         const next = applyPresenceFrame(prev, parsed);
         if (next !== prev) this.presence.setState(next, true);
@@ -484,11 +554,7 @@ export class RealtimeClient {
       }
       case "revoked": {
         // The server already dropped the subscription (and our presence): forget the topic, never unsub.
-        const s = this.topics.get(parsed.topic);
-        if (!s) return;
-        this.topics.delete(parsed.topic);
-        this.dropPresence(parsed.topic);
-        for (const cb of s.onRevoked) cb(parsed);
+        this.revoke(parsed);
         return;
       }
       case "pong":

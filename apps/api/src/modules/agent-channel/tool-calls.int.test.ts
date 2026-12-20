@@ -1,7 +1,15 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import {
+  finishFixtureTurns,
+  startTestStack,
+  TEST_SETUP_TOKEN,
+  TestClient,
+  type TestStack,
+} from "../../testing";
+import { useTestWeb } from "../../testing-web";
+import { RETIRED_WEB_TOOL_SENTENCE } from "./tool-calls";
 
 /**
  * 03.1-04 (BOT-06, D-08): the cell's tool gate asks `POST /agent-channel/v1/tool-calls` before every gated
@@ -42,6 +50,7 @@ async function cell(path: string, body: unknown): Promise<{ status: number; body
 
 /** Sam writes in the DM with his personal bot; returns the delivered event id (its turn). */
 async function freshTurn(text = "look something up"): Promise<string> {
+  await finishFixtureTurns(stack, su, samDmId);
   const msg = await ok(sam.request("POST", `/api/v1/conversations/${samDmId}/messages`, { body: text }));
   const rows = (
     await su.query(
@@ -55,6 +64,11 @@ async function freshTurn(text = "look something up"): Promise<string> {
 
 const ask = (eventId: string, tool: string, params: Json = {}, agentId = samBotId) =>
   cell("/tool-calls", { eventId, agentId, tool, params });
+
+const search = (eventId: string) =>
+  cell("/web/search", { eventId, agentId: samBotId, queries: [QUERY], kind: "quick_fact" });
+const read = (eventId: string, target = webFixture.page()) =>
+  cell("/web/read", { eventId, agentId: samBotId, targets: [target] });
 
 /** Superuser-inserted permission rule; returns its removal. */
 async function rule(
@@ -82,8 +96,12 @@ const audits = async (action: string) =>
     )
   ).rows as Json[];
 
+const webFixture = useTestWeb();
+
 beforeAll(async () => {
-  stack = await startTestStack({ env: { OCW_CELL_TOKEN: CELL_TOKEN, OCW_MODEL_PROVIDER: "mock" } });
+  stack = await startTestStack({
+    env: { ...webFixture.env(), OCW_CELL_TOKEN: CELL_TOKEN, OCW_MODEL_PROVIDER: "mock" },
+  });
   su = new pg.Client({ connectionString: stack.db.superuserUrl });
   await su.connect();
   admin = new TestClient(stack.baseUrl);
@@ -120,52 +138,58 @@ afterAll(async () => {
 });
 
 describe("POST /agent-channel/v1/tool-calls (D-08)", () => {
-  it("allows an internet call on a delivered DM turn, records it and audits bot, human, tool and provider host", async () => {
-    const eventId = await freshTurn();
-    const r = await ask(eventId, "web_search", { query: QUERY });
-    expect(r.status).toBe(200);
-    expect(r.body).toEqual({ callId: expect.any(String), allowed: true, reason: null });
-
-    const row = (await su.query("select * from app.agent_tool_calls where id = $1", [r.body.callId])).rows[0];
-    expect(row).toMatchObject({
-      organization_id: orgId,
-      event_id: eventId,
-      agent_id: samBotId,
-      user_id: samId,
-      tool: "web_search",
-      source_kind: "builtin",
-      target: "duckduckgo.com",
-      decision: "allowed",
-      reason: null,
-    });
-    const turn = (await su.query("select * from app.agent_turns where event_id = $1", [eventId])).rows[0];
-    expect(turn).toMatchObject({ tool_calls: 1, web_calls: 1, tainted: true });
-
-    const audit = (await audits("bot.tool_call")).at(-1);
-    expect(audit).toMatchObject({
-      actor_kind: "agent",
-      actor_id: samBotId,
-      agent_id: samBotId,
-      user_id: samId,
-      resource_type: "tool",
-      resource_id: "web_search",
-      result: "success",
-    });
-    expect(audit?.metadata).toMatchObject({
-      tool: "web_search",
-      sourceKind: "builtin",
-      target: "duckduckgo.com",
-      queryChars: QUERY.length,
-    });
-  });
+  it.each(["web_search", "web_fetch"])(
+    "retires %s with an audited refusal and no consumed budget",
+    async (tool) => {
+      const eventId = await freshTurn();
+      const r = await ask(eventId, tool, { query: QUERY });
+      expect(r.status).toBe(200);
+      expect(r.body).toEqual({
+        callId: expect.any(String),
+        allowed: false,
+        reason: RETIRED_WEB_TOOL_SENTENCE,
+      });
+      const row = (await su.query("select * from app.agent_tool_calls where id = $1", [r.body.callId]))
+        .rows[0];
+      expect(row).toMatchObject({
+        organization_id: orgId,
+        event_id: eventId,
+        agent_id: samBotId,
+        user_id: samId,
+        tool,
+        source_kind: "builtin",
+        target: null,
+        decision: "denied",
+        reason: RETIRED_WEB_TOOL_SENTENCE,
+      });
+      const turn = (await su.query("select * from app.agent_turns where event_id = $1", [eventId])).rows[0];
+      expect(turn).toMatchObject({
+        tool_calls: 0,
+        web_calls: 0,
+        web_searches: 0,
+        web_pages: 0,
+        tainted: false,
+      });
+      expect((await audits("bot.tool_call")).at(-1)).toMatchObject({
+        actor_kind: "agent",
+        actor_id: samBotId,
+        agent_id: samBotId,
+        user_id: samId,
+        resource_type: "tool",
+        resource_id: tool,
+        result: "denied",
+        metadata: { tool, sourceKind: "builtin", target: null, queryChars: QUERY.length },
+      });
+    },
+  );
 
   it("the reported outcome is stored and audited as bot.tool_call.completed (no content)", async () => {
     const eventId = await freshTurn();
-    const { body } = await ask(eventId, "web_search", { query: QUERY });
+    const { body } = await ask(eventId, "ocw_agent_card");
     const done = await cell(`/tool-calls/${body.callId}/result`, {
       status: "ok",
       resultCount: 3,
-      provider: "duckduckgo",
+      provider: "internal",
       durationMs: 120,
     });
     expect(done.status).toBe(200);
@@ -180,10 +204,10 @@ describe("POST /agent-channel/v1/tool-calls (D-08)", () => {
       result: "success",
     });
     expect(audit?.metadata).toEqual({
-      tool: "web_search",
+      tool: "ocw_agent_card",
       status: "ok",
       resultCount: 3,
-      provider: "duckduckgo",
+      provider: "internal",
       finalHost: null,
       durationMs: 120,
     });
@@ -214,22 +238,20 @@ describe("POST /agent-channel/v1/tool-calls (D-08)", () => {
     });
   });
 
-  it("web_fetch audits only the host, never the path or the query string", async () => {
+  it("records just the requested origin of a web read, never path or query", async () => {
     const eventId = await freshTurn();
-    const r = await ask(eventId, "web_fetch", { url: "https://docs.example.com/a?b=secret-token" });
-    expect(r.body).toMatchObject({ allowed: true });
-    const row = (await su.query("select target from app.agent_tool_calls where id = $1", [r.body.callId]))
-      .rows[0];
-    expect(row.target).toBe("docs.example.com");
-    const audit = (await audits("bot.tool_call")).at(-1);
-    expect(audit?.metadata.target).toBe("docs.example.com");
-    expect(JSON.stringify(audit)).not.toContain("secret-token");
-    expect(JSON.stringify(audit)).not.toContain("/a");
-
-    expect((await ask(eventId, "web_fetch", { url: "file:///etc/passwd" })).body).toMatchObject({
-      allowed: false,
-      reason: "bad_url",
+    const url = `${webFixture.page()}?b=secret-token`;
+    const r = await read(eventId, url);
+    expect(r.body).toMatchObject({ pages: [{ outcome: "read" }] });
+    const audit = (await audits("web.read")).at(-1);
+    expect(audit).toMatchObject({
+      result: "success",
+      actor_id: samBotId,
+      user_id: samId,
+      metadata: { hosts: [new URL(url).origin] },
     });
+    expect(JSON.stringify(audit)).not.toMatch(/secret-token|doc\.md/);
+    expect((await read(eventId, "file:///etc/passwd")).status).toBe(400);
   });
 
   it("requires the cell token", async () => {
@@ -245,18 +267,17 @@ describe("POST /agent-channel/v1/tool-calls (D-08)", () => {
 describe("the gate holds under abuse (Task 3)", () => {
   it("a deny rule created after delivery bites on the next call: policy_changed (re-decided at call time)", async () => {
     const eventId = await freshTurn();
-    expect((await ask(eventId, "web_search", { query: "x" })).body.allowed).toBe(true);
+    expect((await search(eventId)).status).toBe(200);
     const drop = await rule("deny", "user", samId, "bot.internet");
     try {
-      expect((await ask(eventId, "web_search", { query: "x" })).body).toMatchObject({
-        allowed: false,
-        reason: "policy_changed",
+      expect((await search(eventId)).body).toMatchObject({
+        error: { code: "policy_changed" },
       });
     } finally {
       await drop();
     }
     // The rule is gone: the same turn may search again.
-    expect((await ask(eventId, "web_search", { query: "x" })).body.allowed).toBe(true);
+    expect((await search(eventId)).status).toBe(200);
   });
 
   it("an org policy that denies internet to personal bots after delivery: policy_changed", async () => {
@@ -267,9 +288,8 @@ describe("the gate holds under abuse (Task 3)", () => {
       }),
     );
     try {
-      expect((await ask(eventId, "web_fetch", { url: "https://a.example/" })).body).toMatchObject({
-        allowed: false,
-        reason: "policy_changed",
+      expect((await read(eventId)).body).toMatchObject({
+        error: { code: "policy_changed" },
       });
     } finally {
       await ok(
@@ -280,31 +300,32 @@ describe("the gate holds under abuse (Task 3)", () => {
     }
   });
 
-  it("6 concurrent web_search calls on one turn: exactly 5 allowed (atomic caps)", async () => {
+  it("6 concurrent ocw_web_search calls on one turn: exactly 5 allowed (atomic caps)", async () => {
     const eventId = await freshTurn();
-    const results = await Promise.all(
-      Array.from({ length: 6 }, () => ask(eventId, "web_search", { query: "x" })),
-    );
-    expect(results.map((r) => r.status)).toEqual([200, 200, 200, 200, 200, 200]);
-    expect(results.filter((r) => r.body.allowed)).toHaveLength(5);
-    expect(results.filter((r) => !r.body.allowed).map((r) => r.body.reason)).toEqual(["cap_reached"]);
+    const results = await Promise.all(Array.from({ length: 6 }, () => search(eventId)));
+    expect(results.filter((r) => r.status === 200)).toHaveLength(5);
+    expect(results.filter((r) => r.status === 429).map((r) => r.body.error.code)).toEqual([
+      "web_search_limit",
+    ]);
     const turn = (
-      await su.query("select tool_calls, web_calls from app.agent_turns where event_id = $1", [eventId])
+      await su.query("select tool_calls, web_calls, web_searches from app.agent_turns where event_id = $1", [
+        eventId,
+      ])
     ).rows[0];
-    expect(turn).toEqual({ tool_calls: 5, web_calls: 5 });
+    expect(turn).toEqual({ tool_calls: 0, web_calls: 0, web_searches: 5 });
   });
 
-  it("after an allowed web_search, a memory save on the same turn is refused: tainted", async () => {
+  it("after an allowed ocw_web_search, a memory save on the same turn is refused: tainted", async () => {
     const eventId = await freshTurn();
     // Before any untrusted content, the memory tool is fine.
     expect((await ask(eventId, "ocw_memory_save")).body.allowed).toBe(true);
-    expect((await ask(eventId, "web_search", { query: "x" })).body.allowed).toBe(true);
+    expect((await search(eventId)).status).toBe(200);
     expect((await ask(eventId, "ocw_memory_save")).body).toMatchObject({ allowed: false, reason: "tainted" });
   });
 
   it("after a taint, ocw_memory_read and ocw_memory_propose stay allowed and ocw_memory_write is refused (07.2-11)", async () => {
     const eventId = await freshTurn();
-    expect((await ask(eventId, "web_search", { query: "x" })).body.allowed).toBe(true);
+    expect((await search(eventId)).status).toBe(200);
     // Reads change nothing and a proposal is approved by a person (flagged as tainted): both stay usable.
     expect((await ask(eventId, "ocw_memory_read")).body).toMatchObject({ allowed: true, reason: null });
     expect((await ask(eventId, "ocw_memory_list")).body).toMatchObject({ allowed: true, reason: null });
@@ -325,9 +346,10 @@ describe("the gate holds under abuse (Task 3)", () => {
     await su.query(
       `insert into app.agent_turns (event_id, organization_id, agent_id, user_id, conversation_id, conversation_kind, message_id, tools)
        values ($1, $2, $3, $4, $5, 'dm', $6, $7)`,
-      [otherEvent, otherOrg, samBotId, samId, randomUUID(), randomUUID(), ["web_search"]],
+      [otherEvent, otherOrg, samBotId, samId, randomUUID(), randomUUID(), ["ocw_web_search"]],
     );
-    expect((await ask(otherEvent, "web_search", { query: "x" })).body).toMatchObject({
+    expect((await search(otherEvent)).status).toBe(403);
+    expect((await ask(otherEvent, "ocw_web_search", { query: "x" })).body).toMatchObject({
       allowed: false,
       reason: "unknown_turn",
     });

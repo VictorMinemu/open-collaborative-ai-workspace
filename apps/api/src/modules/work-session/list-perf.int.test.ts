@@ -400,5 +400,28 @@ describe(`the audience rule at ${SESSIONS} sessions (Pitfall 8)`, () => {
     }
     report("orgSweep", Math.round(performance.now() - t0));
     report("orgSweepDelivered", Math.round((await delivered) - t0));
+
+    // Batching must keep one command, one denial and one durable snapshot per affected session.
+    const evidence = await migrator.query(
+      `with affected as (select unnest($1::uuid[]) as id)
+       select s.id from affected s
+       left join (
+         select work_session_id as id, count(*) as n from app.device_commands
+         where organization_id = $2 and kind = 'session.stop' group by work_session_id
+       ) c using (id)
+       left join (
+         select session_id as id, count(*) as n from app.audit_events
+         where organization_id = $2 and action = 'work_session.access_revoked' and result = 'denied'
+           and resource_id = session_id::text and metadata->>'reason' = 'policy' group by session_id
+       ) a on a.id = s.id::text
+       left join (
+         select payload->>'id' as id, count(*) as n from app.stream_events
+         where organization_id = $2 and type = 'work_session.updated' and payload->>'status' = 'failed'
+           and stream_id = 'ws:' || (payload->>'id') group by payload->>'id'
+       ) e on e.id = s.id::text
+       where c.n is distinct from 1 or a.n is distinct from 1 or e.n is distinct from 1`,
+      [live, org],
+    );
+    expect(evidence.rows).toEqual([]);
   }, 600_000);
 });

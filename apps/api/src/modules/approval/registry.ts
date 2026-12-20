@@ -4,7 +4,10 @@ import {
   type ApprovalHeadline,
   ApprovalKindId,
   type ApprovalMode,
+  type ApprovalRequestStatus,
   type ApprovalView,
+  type QuorumProgress,
+  type ReusableScope,
 } from "@ocw/contracts";
 import type { approvalRequests, Tx } from "@ocw/db";
 import type { HashAtom } from "./hash";
@@ -22,11 +25,36 @@ export type ApplyResult = { ok: true } | { ok: false; code: string };
  * the request at all (deciders and the requester; everyone else gets 404).
  */
 export interface ApprovalKind {
+  /** Optional action-specific locks and decisions. A partial review must never run the terminal callback. */
+  lockSources?(tx: Tx, row: ApprovalRow): Promise<void>;
+  quorum?(
+    tx: Tx,
+    row: ApprovalRow,
+    viewerId: string,
+    status: ApprovalRequestStatus,
+  ): Promise<QuorumProgress | null>;
+  reviewAccess?(
+    tx: Tx,
+    row: ApprovalRow,
+    userId: string,
+  ): Promise<{ visible: boolean; decided: boolean } | null>;
+  reviewDecision?(
+    tx: Tx,
+    row: ApprovalRow,
+    userId: string,
+    outcome: "approved" | "denied",
+  ): Promise<{ pending: boolean; personal: boolean } | null>;
+  canConsume?(tx: Tx, row: ApprovalRow): Promise<boolean>;
   readonly kind: string;
   readonly mode: ApprovalMode;
   readonly resourceType: string;
   readonly ttlMs: number;
   hashInput(tx: Tx, row: ApprovalRow): Promise<readonly HashAtom[]>;
+  /** Only a grant kind with both hooks can accept explicit longer consent. */
+  reusableScopes?(tx: Tx, row: ApprovalRow, viewerId: string): Promise<ReusableScope[]>;
+  remember?(tx: Tx, row: ApprovalRow, userId: string, scope: ReusableScope): Promise<void>;
+  /** Additional live proof required for an approval or a grant consumption. Denial stays available. */
+  readyToApprove?(tx: Tx, row: ApprovalRow): Promise<boolean>;
   canDecide(tx: Tx, deciderUserId: string, row: ApprovalRow): Promise<boolean>;
   /** The users told `approval_request.updated {id, status}` (ids only) besides the requester and the decider. */
   audience(tx: Tx, row: ApprovalRow): Promise<readonly string[]>;
@@ -48,9 +76,9 @@ export interface ApprovalKind {
   /**
    * 07.5 (UI-SPEC R6, R7, R9): what the card's approval link adds for every reader (labels, times, ids and routes only,
    * never an argument value: it rides realtime events). Only kinds with this hook add `kind`, `expiresAt` and `usedAt`
-   * too; the others keep the exact 07.2 link. An invalid result is dropped.
+   * too. A REST viewer may additionally see a bound connector account. An invalid result is dropped.
    */
-  link?(tx: Tx, row: ApprovalRow): Promise<ApprovalCardLink>;
+  link?(tx: Tx, row: ApprovalRow, viewerId?: string | null): Promise<ApprovalCardLink>;
   /** `server_apply` only: applies the approved action inside the decision transaction (in a savepoint). */
   apply?(tx: Tx, row: ApprovalRow, ctx: { deciderUserId: string }): Promise<ApplyResult>;
   /**
@@ -96,16 +124,26 @@ export interface ApprovalCardContent {
    * card (platform-only); 07.27 (D-11): `skill.save` mirrors its decision on the `skill_draft` card (platform-only).
    * The service still owns the status and the decision actions.
    */
-  cardKind?: "approval" | "work_zone" | "automation" | "hr" | "profile" | "skill_draft";
+  cardKind?:
+    | "approval"
+    | "work_zone"
+    | "automation"
+    | "hr"
+    | "profile"
+    | "skill_draft"
+    | "work_project"
+    | "work_project_update";
 }
 
 /** The kind-composed fields of a card's approval link (`ApprovalKind.link`). */
 export type ApprovalCardLink = Pick<
   AgentCardApprovalLink,
+  | "privateReview"
   | "display"
   | "useBy"
   | "waitingFor"
   | "actionFields"
+  | "account"
   | "deviceId"
   | "resultRoute"
   | "blocked"

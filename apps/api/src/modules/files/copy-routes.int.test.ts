@@ -4,7 +4,7 @@ import { FILE_SENTENCES, SendToChatResponse } from "@ocw/contracts";
 import sharp from "sharp";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createEnvFileSecretStore } from "../../lib/secret-store";
-import type { TestClient } from "../../testing";
+import { finishFixtureTurns, type TestClient } from "../../testing";
 import { codeOf, type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
 import { startTestStorage, TEST_BUCKET, type TestStorage, uploadAttachment } from "../../testing-storage";
 import {
@@ -47,6 +47,9 @@ async function sendFile(
   name: string,
   file: { type: string; bytes: Buffer } = { type: "application/pdf", bytes: PDF },
 ) {
+  // Each source must be posted before the next one can become a copy or a deletion target.
+  if (conversationId === novaDm || conversationId === anaDm)
+    await finishFixtureTurns(s.stack, s.su, conversationId);
   const attachmentId = await uploadAttachment(who, conversationId, { name, ...file });
   const msg = await ok(
     who.request("POST", `/api/v1/conversations/${conversationId}/messages`, {

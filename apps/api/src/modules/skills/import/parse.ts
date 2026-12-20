@@ -3,10 +3,10 @@ import { existsSync, mkdtempSync, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { FastifyBaseLogger } from "fastify";
 import { z } from "zod";
+import { prepareZipWorker } from "../../../lib/zip-worker";
 
 /**
  * Phase 07.27 (SKL-06; D-02, D-29, D-44, D-52): the reader of a skills import (an uploaded ZIP or a forge archive).
@@ -166,7 +166,7 @@ export type SkillArchiveResult =
 export interface ParseSkillArchiveOptions {
   /** The reader script; tests may point it elsewhere. Defaults to `skills-worker.mjs` next to this file. */
   workerUrl?: URL;
-  /** The shared ZIP reader the worker imports (D-52); defaults to the assistant import's `zip-core.mjs`. */
+  /** The shared ZIP reader the worker imports (D-52); defaults to the standalone contracts core. */
   coreUrl?: URL;
   log?: Pick<FastifyBaseLogger, "warn">;
   /** Called with the child's process id once it is spawned (tests check the process is gone afterwards). */
@@ -186,7 +186,6 @@ const WorkerAnswer = z.discriminatedUnion("ok", [
 ]);
 
 const DEFAULT_WORKER = new URL("./skills-worker.mjs", import.meta.url);
-const DEFAULT_CORE = new URL("../../assistant-import/zip-core.mjs", import.meta.url);
 const SEMI_SPACE_MB = 16;
 const RSS_POLL_MS = process.platform === "linux" ? 20 : 50;
 
@@ -298,9 +297,10 @@ export async function parseSkillArchive(
   let gone: Promise<void> = Promise.resolve();
   let timer: NodeJS.Timeout | undefined;
   let poll: NodeJS.Timeout | undefined;
+  let worker: ReturnType<typeof prepareZipWorker> | undefined;
   try {
-    const script = realpathSync(fileURLToPath(opts.workerUrl ?? DEFAULT_WORKER));
-    const core = realpathSync(fileURLToPath(opts.coreUrl ?? DEFAULT_CORE));
+    worker = prepareZipWorker(DEFAULT_WORKER, opts);
+    const { script, core } = worker;
     const { command, args } = commandLine(script, [script, core], caps, bytes.byteLength);
     const c = spawn(command, args, {
       cwd: workDir(),
@@ -375,7 +375,11 @@ export async function parseSkillArchive(
     clearInterval(poll);
     if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     await gone;
-    release();
+    try {
+      worker?.close();
+    } finally {
+      release();
+    }
   }
 }
 

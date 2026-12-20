@@ -16,9 +16,10 @@ import { agentChatPath, agentColorVar, chatTitle, rowAccessibleName, rowTime } f
 /**
  * A list row's link box (UI-SPEC § 4.3): 36 px on a desktop, 44 px below 1024, 56 px on phones. Shared with the
  * fixed entries (§ 4.2, D-11), so a shortcut row has exactly a chat row's rhythm.
+ * Leave space for the focus ring when the browser rounds a restored scroll position.
  */
 export const AGENT_ROW_LINK_CLASS =
-  "flex h-9 min-w-0 flex-1 items-center gap-2 rounded-md px-2.5 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40 max-lg:min-h-11 max-md:min-h-14";
+  "flex h-9 min-w-0 flex-1 scroll-my-1 items-center gap-2 rounded-md px-2.5 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40 max-lg:h-auto max-lg:min-h-11 max-md:min-h-14";
 
 /** A list row's surface: the active one is the section item's accent, the others take it at 60 % on hover. */
 export function agentRowClass(active: boolean): string {
@@ -191,7 +192,7 @@ export function AgentChatRowRename({
         onDone={onDone}
         onSave={(title) => mutateAsync({ chatId: row.id, agentId: row.agentId, patch: { title } })}
         testId="agent-chat-row-title-input"
-        className="-ml-1.5 h-7 px-1.5 sm:text-[14px] max-lg:h-9"
+        className="-ml-1.5 h-7 min-w-0 px-1.5 lg:text-[14px] max-lg:h-11 max-lg:text-base"
       />
     </div>
   );

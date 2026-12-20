@@ -1,7 +1,7 @@
 import { agents, orgMembers, type Tx } from "@ocw/db";
 import { eq, sql } from "drizzle-orm";
 import { HttpError } from "../../lib/errors";
-import type { ApplyResult, ApprovalKind, ApprovalRow } from "../approval";
+import { type ApplyResult, type ApprovalKind, type ApprovalRow, actionHash } from "../approval";
 import {
   blockingOf,
   closeSkillDraft,
@@ -14,6 +14,7 @@ import {
   saveDraftAsVersion,
   skillDraftHash,
 } from "./drafts";
+import { growthDraftBinding, settleGrowthDraft } from "./growth-drafts";
 import type { SkillsCtx } from "./index";
 import { createPersonalSkill } from "./store";
 
@@ -52,11 +53,35 @@ async function personNameOf(tx: Tx, userId: string | null): Promise<string> {
 }
 
 /** The request's draft, as the caller sees it: only its owner does (RLS owner pair), and only the request's own. */
-async function draftOf(tx: Tx, row: ApprovalRow): Promise<SkillDraftRow | null> {
+async function draftOf(
+  tx: Tx,
+  ctx: SkillsCtx,
+  row: ApprovalRow,
+  lock = false,
+): Promise<SkillDraftRow | null> {
   if (row.kind !== SKILL_SAVE_KIND || row.requestedForUserId === null) return null;
   const draft = await loadSkillDraft(tx, row.resourceId);
   if (!draft || draft.ownerUserId !== row.requestedForUserId) return null;
+  if (
+    draft.growthSuggestionId &&
+    (draft.agentId !== row.requestedByAgentId ||
+      (draft.approvalRequestId && draft.approvalRequestId !== row.id) ||
+      !(await growthDraftBinding(tx, ctx, draft, lock)))
+  )
+    return null;
   return draft;
+}
+
+export async function checkEditedGrowthDraft(tx: Tx, ctx: SkillsCtx, d: SkillDraftRow, row: ApprovalRow) {
+  if (!d.growthSuggestionId) return;
+  if (
+    !d.approvalRequestId ||
+    d.approvalRequestId !== row.id ||
+    d.id !== row.resourceId ||
+    !(await growthDraftBinding(tx, ctx, d, true)) ||
+    actionHash(SKILL_SAVE_KIND, await skillSaveKind(ctx).hashInput(tx, row)) !== row.actionHash
+  )
+    throw gone();
 }
 
 /** "New skill: {title}" / "Update to {title}" (server-composed, never the agent's words for the card). */
@@ -82,10 +107,15 @@ export function skillSaveKind(ctx: SkillsCtx): ApprovalKind {
     resourceType: "skill_draft",
     ttlMs: TTL_MS,
 
+    async gone(tx, row) {
+      return (await ctx.core.growthGuard?.closed(tx, row.id)) ? "memory_review_closed" : null;
+    },
     async hashInput(tx, row) {
-      const draft = await draftOf(tx, row);
+      const draft = await draftOf(tx, ctx, row);
       const payload = draft ? payloadOf(draft) : null;
       if (!draft || !payload) throw gone();
+      const review = draft.growthSuggestionId ? await growthDraftBinding(tx, ctx, draft) : null;
+      if (draft.growthSuggestionId && !review) throw gone();
       return [
         SKILL_SAVE_KIND,
         draft.id,
@@ -94,13 +124,16 @@ export function skillSaveKind(ctx: SkillsCtx): ApprovalKind {
         draft.skillId ?? null,
         draft.baseVersionId ?? null,
         skillDraftHash(payload),
+        ...(review
+          ? ["memory-growth-v1", draft.growthSuggestionId, review.runId, review.digest, draft.conversationId]
+          : []),
       ];
     },
 
     // D-14: only the person the draft was made for decides it (an admin never; the agent never).
     async canDecide(tx, deciderUserId, row) {
       if (row.requestedForUserId !== deciderUserId) return false;
-      return (await draftOf(tx, row)) !== null;
+      return (await draftOf(tx, ctx, row)) !== null;
     },
 
     async audience(_tx, row) {
@@ -112,7 +145,7 @@ export function skillSaveKind(ctx: SkillsCtx): ApprovalKind {
     },
 
     async view(tx, row) {
-      const draft = await draftOf(tx, row);
+      const draft = await draftOf(tx, ctx, row);
       const payload = draft ? payloadOf(draft) : null;
       if (!draft || !payload) return { type: "fields", title: GONE, fields: [] };
       // Never the body: the person reads it on the card itself (their own per-viewer view).
@@ -127,7 +160,7 @@ export function skillSaveKind(ctx: SkillsCtx): ApprovalKind {
     },
 
     async headline(tx, row) {
-      const draft = await draftOf(tx, row);
+      const draft = await draftOf(tx, ctx, row);
       const payload = draft ? payloadOf(draft) : null;
       const agent = await agentNameOf(tx, row.requestedByAgentId);
       const person = await personNameOf(tx, row.requestedForUserId);
@@ -142,11 +175,11 @@ export function skillSaveKind(ctx: SkillsCtx): ApprovalKind {
     },
 
     async card(tx, row) {
-      const draft = await draftOf(tx, row);
+      const draft = await draftOf(tx, ctx, row);
       const payload = draft ? payloadOf(draft) : null;
       if (!draft || !payload) throw gone();
       const agent = await agentNameOf(tx, draft.agentId);
-      const title = skillDraftCardTitle(draft, payload.title);
+      const title = draft.growthSuggestionId ? "Skill suggestion" : skillDraftCardTitle(draft, payload.title);
       // The summary is the message's plain text (search, notifications): the title only, never the body.
       return {
         card: { kind: "generic", title, summary: title, status: "pending", fields: [], actions: [] },
@@ -172,7 +205,7 @@ export function skillSaveKind(ctx: SkillsCtx): ApprovalKind {
      * result code: the service rolls this savepoint back and marks the request `failed` with it, so nothing is written.
      */
     async apply(tx, row, { deciderUserId }): Promise<ApplyResult> {
-      const draft = await draftOf(tx, row);
+      const draft = await draftOf(tx, ctx, row, true);
       const payload = draft ? payloadOf(draft) : null;
       if (!draft || !payload) return { ok: false, code: "skill_draft_gone" };
       const expired = await tx.execute(sql`select ${draft.expiresAt}::timestamptz <= now() as expired`);
@@ -185,6 +218,7 @@ export function skillSaveKind(ctx: SkillsCtx): ApprovalKind {
         const saved = await saveDraftAsVersion(tx, ctx, { draft, deciderUserId });
         if (!saved.ok) return { ok: false, code: saved.code };
         await closeSkillDraft(tx, { draftId: draft.id, state: "saved", savedVersionId: saved.versionId });
+        await settleGrowthDraft(tx, ctx, draft, "applied");
         return { ok: true };
       }
 
@@ -210,6 +244,7 @@ export function skillSaveKind(ctx: SkillsCtx): ApprovalKind {
           actorUserId: draft.ownerUserId,
         });
         await closeSkillDraft(tx, { draftId: draft.id, state: "saved", savedVersionId: versionId });
+        await settleGrowthDraft(tx, ctx, draft, "applied");
         return { ok: true };
       } catch (err) {
         if (err instanceof HttpError && STORE_REFUSALS.has(err.code)) return { ok: false, code: err.code };
@@ -220,8 +255,9 @@ export function skillSaveKind(ctx: SkillsCtx): ApprovalKind {
     // Discard closes the draft `discarded`; a Save that could not apply leaves it `blocked` (`expired` when it ran out of
     // time; a stale update reads `stale` from the request's result code).
     async settled(tx, row) {
-      const draft = await draftOf(tx, row);
+      const draft = await draftOf(tx, ctx, row, true);
       if (!draft) return;
+      await settleGrowthDraft(tx, ctx, draft, row.status === "denied" ? "declined" : "stale");
       if (row.status === "denied") await closeSkillDraft(tx, { draftId: draft.id, state: "discarded" });
       else if (row.status === "failed") {
         await closeSkillDraft(tx, {

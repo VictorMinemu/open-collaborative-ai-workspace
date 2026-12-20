@@ -1,0 +1,42 @@
+{
+  "status": {
+    "code": "200",
+    "text": "ok"
+  },
+  "data": {
+    "sumario": {
+      "diario": [
+        {
+          "numero": "301",
+          "sumario_diario": {
+            "identificador": "BOE-S-2026-301",
+            "url_pdf": {
+              "texto": "{{ORIGIN}}/web/pages/paper.pdf"
+            }
+          },
+          "seccion": [
+            {
+              "codigo": "1",
+              "nombre": "I. Disposiciones generales",
+              "departamento": [
+                {
+                  "nombre": "Ministerio de la Presidencia",
+                  "item": [
+                    {
+                      "identificador": "BOE-A-1988-18762",
+                      "titulo": "Ley 22/1988, de 28 de julio, de Costas.",
+                      "url_html": "{{ORIGIN}}/web/pages/ley-costas.html",
+                      "url_pdf": {
+                        "texto": "{{ORIGIN}}/web/pages/paper.pdf"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

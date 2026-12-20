@@ -242,6 +242,8 @@ test("automatic title: the first prompt comes back as a short title, live for ev
     // ---- a typed title is never replaced, even after its first prompt completed
     const typed = await createSession(adminApi, {
       projectId: device.projectId,
+      // The automatically titled session still owns the original checkout.
+      worktree: true,
       permissionMode: "plan",
       title: `Typed ${tag}`,
       prompt: PROMPT,
@@ -366,6 +368,7 @@ test("fallback and fit: a policy without haiku keeps the first line; titles fit 
       expect(put.ok(), await put.text()).toBe(true);
       fallback = await createSession(adminApi, {
         projectId: device.projectId,
+        worktree: true,
         permissionMode: "plan",
         prompt: LONG,
       });

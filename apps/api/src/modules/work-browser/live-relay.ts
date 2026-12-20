@@ -1,5 +1,6 @@
 import { WORK_BROWSER_FRAME_MAX_BYTES, WORK_BROWSER_LIMITS } from "@ocw/contracts";
 import type { FastifyBaseLogger } from "fastify";
+import { DeviceRelay } from "../device";
 
 /**
  * Cross-instance transit of Work Zone live frames (07.13-10; D-33, PD-12).
@@ -7,7 +8,7 @@ import type { FastifyBaseLogger } from "fastify";
  * The device's frames arrive on the API instance holding its Device Link; a viewer may be on another instance. Each
  * instance with viewers of a session announces `{ i: <instanceId> }` on `ocw:wb:watch:<sessionId>` with every ping; the
  * instance holding the link follows that channel while it receives the session's frames (and while it has viewers of
- * its own) and publishes each frame on `ocw:wb:frames:<sessionId>` as `{ i, w, h, b64 }` ONLY when another instance
+ * its own) and publishes each frame on `ocw:wb:frames:<sessionId>` as `{ i, w, h, b64, r }` ONLY when another instance
  * announced within `WORK_BROWSER_LIMITS.watchLapseMs`. Instances with viewers subscribe to the frames channel while
  * they have them; a frame an instance published itself is ignored there (its own viewers got it directly).
  *
@@ -27,6 +28,7 @@ export interface LiveRelayBus {
 }
 
 export interface RelayFrame {
+  source: DeviceRelay;
   width: number;
   height: number;
   jpeg: Uint8Array;
@@ -151,9 +153,10 @@ export function createLiveRelay(opts: {
     },
     remoteWatching,
     async publishFrame(sessionId, frame) {
-      if (!remoteWatching(sessionId)) return false;
+      if (!remoteWatching(sessionId) || !DeviceRelay.safeParse(frame.source).success) return false;
       const message = JSON.stringify({
         i: instanceId,
+        r: frame.source,
         w: frame.width,
         h: frame.height,
         b64: Buffer.from(frame.jpeg.buffer, frame.jpeg.byteOffset, frame.jpeg.byteLength).toString("base64"),
@@ -163,14 +166,15 @@ export function createLiveRelay(opts: {
     },
     async subscribeFrames(sessionId, cb) {
       return bus.subscribe(framesChannel(sessionId), (raw) => {
-        if (raw.length > B64_MAX + 256) return;
+        if (raw.length > B64_MAX + 512) return;
         const msg = parse(raw);
         if (!msg || typeof msg.i !== "string" || msg.i === instanceId) return;
-        if (!validSize(msg.w) || !validSize(msg.h)) return;
+        const ref = DeviceRelay.safeParse(msg.r);
+        if (!ref.success || ref.data.e <= Date.now() || !validSize(msg.w) || !validSize(msg.h)) return;
         if (typeof msg.b64 !== "string" || msg.b64.length === 0 || msg.b64.length > B64_MAX) return;
         const jpeg = Buffer.from(msg.b64, "base64");
         if (jpeg.length === 0 || jpeg.length > WORK_BROWSER_FRAME_MAX_BYTES) return;
-        cb({ width: msg.w, height: msg.h, jpeg });
+        cb({ width: msg.w, height: msg.h, jpeg, source: ref.data });
       });
     },
     async close() {

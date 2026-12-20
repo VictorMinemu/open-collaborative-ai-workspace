@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { SessionEvent } from "@ocw/contracts";
+import { CommandOutput, type SessionEvent, TERMINAL_COMMAND_BYTES } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
 import { sanitizeEvent } from "../sanitize.js";
 import type { JsonRpcNotification } from "./jsonrpc.js";
@@ -72,8 +72,9 @@ describe.each(PLAN_READ)(
       const types = events.map((e) => e.type).filter((t) => t !== "assistant.delta" && t !== "runtime.raw");
       expect(types).toEqual([
         ...fx.thoughts,
-        "tool.started",
-        "tool.completed",
+        "command.started",
+        "command.output",
+        "command.completed",
         "session.settings",
         "assistant.message",
         "prompt.completed",
@@ -86,15 +87,24 @@ describe.each(PLAN_READ)(
       ]);
     });
 
-    it("maps the command execution", () => {
-      expect(events.find((e) => e.type === "tool.started")).toMatchObject({
-        name: "Bash",
-        summary: expect.stringContaining(fx.command),
-      });
-      expect(events.find((e) => e.type === "tool.completed")).toMatchObject({
-        ok: true,
-        output: fx.output,
-      });
+    it("only an observed adapter command may emit terminal chunks", () => {
+      const start = events.find((e) => e.type === "command.started");
+      const commandId = start?.commandId;
+      expect(commandId).toMatch(/^[a-f0-9-]{36}$/);
+      expect(events.filter((e) => e.type.startsWith("command."))).toEqual([
+        { type: "command.started", commandId, origin: "codex", summary: "Command started" },
+        {
+          type: "command.output",
+          commandId,
+          origin: "codex",
+          stream: "combined",
+          offset: 0,
+          text: fx.output,
+          truncated: false,
+        },
+        { type: "command.completed", commandId, origin: "codex", ok: true, exitCode: 0 },
+      ]);
+      expect(JSON.stringify(start)).not.toContain(fx.command);
     });
 
     it("streams deltas and the final message for the same item", () => {
@@ -564,4 +574,56 @@ describe("CodexEventMapper — Work Zone browser calls (07.13-14, PD-11)", () =>
       expect(all).not.toMatch(/[A-Za-z0-9+/]{200,}/);
     },
   );
+});
+
+it("uses only a matching completed aggregate, redacted before UTF-8 chunking", () => {
+  const fixture = load("codex-0.172.0.plan-read.rpc.jsonl").filter(
+    (l) => (l.msg.params as { item?: { type?: string } } | undefined)?.item?.type === "commandExecution",
+  );
+  const start = fixture[0]!.msg as JsonRpcNotification;
+  const result = fixture[1]!.msg as JsonRpcNotification;
+  const p = result.params as { item: Record<string, unknown>; threadId: string; turnId: string };
+  const completion = (item: Record<string, unknown>, patch: Record<string, unknown> = {}) => ({
+    ...result,
+    params: { ...p, ...patch, item: { ...p.item, ...item } },
+  });
+  const chunks = (input: JsonRpcNotification[]) => {
+    const m = new CodexEventMapper();
+    m.currentPromptId = "current";
+    return input.flatMap((n) => m.map(n)).filter((e) => e.type === "command.output");
+  };
+  for (const input of [
+    [result],
+    [start, completion({ id: "other" })],
+    [start, completion({}, { turnId: "other" })],
+    [start, completion({}, { threadId: "other" })],
+    [start, completion({ status: "declined" })],
+    [start, completion({ source: "userShell" })],
+    [start, completion({ source: "unsupported" })],
+    [start, completion({ source: "agent" })],
+    [start, completion({ exitCode: "0" })],
+    [start, completion({ type: "dynamicToolCall", tool: "Bash", success: true }), result],
+    [start, completion({ aggregatedOutput: "" })],
+    [start, { method: "item/commandExecution/outputDelta", params: { delta: "unsupported" } }],
+    [start, { method: "unknown", params: { ...p } }],
+    [start, completion({ type: "dynamicToolCall", tool: "Bash", success: true })],
+  ])
+    expect(chunks(input)).toEqual([]);
+  expect(chunks([start, result, result])).toHaveLength(1);
+  const secret = ["sk", "proj", "b".repeat(32)].join("-");
+  const text = `${"a".repeat(8187)} ${secret}\n/opt/private C:\\hidden ${"📖".repeat(20000)}`;
+  const parts = chunks([start, completion({ aggregatedOutput: text })]);
+  expect(parts.length).toBeGreaterThan(1);
+  let offset = 0;
+  for (const e of parts) {
+    expect(CommandOutput.safeParse(e).success).toBe(true);
+    expect(e).toMatchObject({ offset, stream: "combined", truncated: e === parts.at(-1) });
+    expect(Buffer.byteLength(e.text)).toBeLessThanOrEqual(8192);
+    offset += Buffer.byteLength(e.text);
+  }
+  expect(offset).toBeLessThanOrEqual(TERMINAL_COMMAND_BYTES);
+  expect(offset).toBeGreaterThan(TERMINAL_COMMAND_BYTES - 4);
+  const joined = parts.map((e) => e.text).join("");
+  expect(joined).toContain("[REDACTED:api-key]");
+  expect(joined).not.toMatch(/sk-proj|b{12}|\/opt|hidden|�/);
 });

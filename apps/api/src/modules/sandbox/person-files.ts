@@ -53,6 +53,13 @@ export type SandboxPersonFileRead =
   | { kind: "too_large"; size: number };
 
 export interface SandboxPersonFiles {
+  chunk(
+    actor: PersonFilesActor,
+    ref: SandboxFileRef,
+    offset: number,
+    length: number,
+  ): Promise<{ size: number; bytes: Buffer } | null>;
+
   /** The file's facts, or null (unknown or refused bot, missing file, a folder, an invalid path). */
   stat(actor: PersonFilesActor, ref: SandboxFileRef): Promise<SandboxPersonFileStat | null>;
   /**
@@ -104,6 +111,21 @@ export function createPersonFiles(
   }
 
   return {
+    async chunk(actor, ref, offset, length) {
+      const d = await decided(actor, ref);
+      if (!d) return null;
+      try {
+        const result = await client.call(
+          "filesChunk",
+          { ...d, offset, length },
+          { timeoutMs: CALL_TIMEOUT_MS },
+        );
+        return { size: result.size, bytes: Buffer.from(result.data, "base64") };
+      } catch (err) {
+        if (isGone(err)) return null;
+        throw fromSandboxd(err);
+      }
+    },
     async stat(actor, ref) {
       const d = await decided(actor, ref);
       return d ? statOf(d) : null;

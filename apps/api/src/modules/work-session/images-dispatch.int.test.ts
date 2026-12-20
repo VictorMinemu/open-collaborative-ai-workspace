@@ -1,11 +1,13 @@
 import { createHash, randomBytes } from "node:crypto";
 import { DeleteObjectCommand, GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { WORK_SESSION_GRAINS as G } from "@ocw/contracts";
 import pg from "pg";
 import sharp from "sharp";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { eventually, type FakeDevice, type Frame } from "../../testing-device";
 import { startTestStorage, TEST_BUCKET, type TestStorage } from "../../testing-storage";
+import { afterPromptDenial, prepareSessionActions } from "../../testing-work-session-core";
 import { CLAUDE_CATALOG, connectWithProject, pairDevice, startSession } from "../../testing-workzone";
 import { attachmentKey } from "../artifact";
 
@@ -115,6 +117,15 @@ async function stored(ctx: Ctx, attId: string, part: "original" | "large.webp"):
 
 const sha = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
 
+async function allowImages(ctx: Ctx) {
+  await prepareSessionActions(ctx.stack, ctx.admin, ctx.admin, ctx.sessionId, [
+    G.PROMPT,
+    G.QUEUE,
+    G.FILES_VIEW,
+    G.FILES_SHARE,
+  ]);
+}
+
 function submit(ctx: Ctx, body: string, attachmentIds?: string[]) {
   return ctx.admin.request("POST", `/api/v1/work-sessions/${ctx.sessionId}/prompts`, {
     body,
@@ -171,6 +182,7 @@ beforeAll(async () => {
     },
   });
   main = await boot();
+  await allowImages(main);
   jpeg = await sharp({
     create: { width: 960, height: 600, channels: 3, background: { r: 200, g: 40, b: 40 } },
   })
@@ -188,7 +200,11 @@ afterAll(async () => {
 describe("tracer: a linked image reaches the device as base64 while the database holds only its id (D-04, P-03)", () => {
   it("a JPEG goes as its large.webp rendition; device_commands keeps imageAttachmentIds only", async () => {
     const att = await upload(main, "photo.jpg", "image/jpeg", jpeg);
-    const prompt = await ok(submit(main, "what is wrong here?", [att.id]));
+    const prompt = await ok(
+      afterPromptDenial(main.admin, main.admin, main.sessionId, () =>
+        submit(main, "what is wrong here?", [att.id]),
+      ),
+    );
 
     const cmd = (await main.device.command("prompt", main.sessionId)) as Cmd;
     expect(cmd.payload.promptId).toBe(prompt.id);
@@ -212,19 +228,45 @@ describe("tracer: a linked image reaches the device as base64 while the database
     await finish(main, cmd);
   });
 
-  it("a prompt without images is delivered exactly as before", async () => {
+  it("a prompt without images carries its control target and no image fields", async () => {
     const prompt = await ok(submit(main, "just text"));
     const cmd = (await main.device.command("prompt", main.sessionId)) as Cmd;
     // 07.13.1.1 (PD-10): the sent copy adds the turn's session tools grant (a typed title: no rename); never stored.
     // 07.13.1.1.2 (D-06): its author (the admin, who owns the session) may configure it, so settle is offered.
+    // The device receives the attempt id for targeted controls, never the full authority record.
+    const grant = await main.su.query(
+      "select execution_grant->>'id' as id from app.work_prompts where id = $1 and work_session_id = $2",
+      [prompt.id, main.sessionId],
+    );
+    expect(grant.rows[0].id).toBeTruthy();
     expect(cmd.payload).toEqual({
       promptId: prompt.id,
+      controlTarget: { promptId: prompt.id, attemptId: grant.rows[0].id },
       text: "just text",
+      deliverResults: true,
       permissionMode: "default",
       sessionTools: { rename: false, namingRules: null, settle: true },
     });
     const row = await commandRow(main, cmd.id);
-    expect(row.payload).toEqual({ promptId: prompt.id, text: "just text", permissionMode: "default" });
+    // The stored command retains the full author and execution grant, without device-only fields.
+    expect(row.payload).toEqual({
+      promptId: prompt.id,
+      text: "just text",
+      deliverResults: true,
+      permissionMode: "default",
+      promptAuthority: {
+        grantId: grant.rows[0].id,
+        sessionOwner: prompt.authorUserId,
+        deviceOwner: prompt.authorUserId,
+        generation: 1,
+        projectId: main.projectId,
+        accountId: null,
+        authorUserId: prompt.authorUserId,
+        authorAgentId: null,
+        controller: null,
+        into: null,
+      },
+    });
     const audit = await main.su.query(
       "select metadata from app.audit_events where action = 'work_prompt.dispatched' and resource_id = $1",
       [prompt.id],
@@ -423,6 +465,7 @@ describe("frame guard (P-01, Pitfall 2): no frame above the limit is ever sent; 
   beforeAll(async () => {
     // Its welcome frame went out under the same guard (boot waits for it).
     small = await boot({ deviceFrameMaxBytes: 64 * 1024 });
+    await allowImages(small);
   }, 240_000);
 
   const enqueue = (ctx: Ctx, kind: "session.configure" | "diff.request", payload: Json) =>

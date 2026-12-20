@@ -22,10 +22,10 @@ import { z } from "zod";
 import { markDecided } from "../../authz";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { badRequest, conflict, HttpError, notFound } from "../../lib/errors";
-import type { ApprovalService } from "../approval";
-import { createMcpServer } from "../mcp";
+import { type ApprovalService, actionHash } from "../approval";
+import { audienceAtom, createMcpServer } from "../mcp";
 import { orgResource, type PermissionService } from "../organization";
-import { lockRequestRow, type ProposalRow, withProposer } from "./proposal-kind";
+import { CONNECTOR_ADD, lockRequestRow, type ProposalRow, requestAgain, withProposer } from "./proposal-kind";
 import { proposalRegistryClient, verifyProposalLabels } from "./proposal-source";
 import { consumeTestRecord, runProposalTest } from "./proposal-test";
 import {
@@ -297,6 +297,14 @@ export function registerProposalRoutes(
         if (!test) throw refusal("test_stale");
         if (!row.approvalRequestId) throw refusal("test_required");
 
+        const audience = body.audience ?? { kind: "user" as const, userId: row.proposerUserId };
+        if (audience.kind === "user" && audience.userId !== row.proposerUserId)
+          throw badRequest("Choose the proposer, teams or everyone", "invalid_audience");
+        const original = await approvals.get(tx, row.approvalRequestId, auth.userId);
+        const identity = [row.id, row.urlKey, row.proposerUserId];
+        if (original.status !== "pending" || original.actionHash !== actionHash(CONNECTOR_ADD, identity))
+          throw refusal("already_decided");
+
         // The pinned URL (D-28): the proposal's, never anything from the body.
         const { clientCredentials: _cc, headers, ...settings } = body.settings;
         const input = CreateMcpServerRequest.safeParse({
@@ -305,6 +313,7 @@ export function registerProposalRoutes(
           authMode: body.authMode,
           ...settings,
           headers: headers ?? [],
+          audience,
           url: row.url,
         });
         if (!input.success) {
@@ -324,12 +333,16 @@ export function registerProposalRoutes(
 
         let decided: Awaited<ReturnType<ApprovalService["decide"]>>;
         try {
-          const shown = await approvals.get(tx, row.approvalRequestId, auth.userId);
+          // A review supplies the audience for the first time. Keep the original request immutable and close
+          // it when the staged, audience-bound action replaces it in the same locked transaction.
+          const boundId = await requestAgain(tx, approvals, row);
+          if (!boundId) throw refusal("proposal_expired");
+          await approvals.closeGone(tx, { ids: [row.approvalRequestId] });
           decided = await approvals.decide(tx, {
-            id: row.approvalRequestId,
+            id: boundId,
             deciderUserId: auth.userId,
             outcome: "approved",
-            actionHash: shown.actionHash,
+            actionHash: actionHash(CONNECTOR_ADD, [...identity, audienceAtom(audience)]),
           });
         } catch (err) {
           if (err instanceof HttpError && err.code === "approval_already_decided")

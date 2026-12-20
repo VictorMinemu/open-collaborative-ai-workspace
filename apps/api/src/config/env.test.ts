@@ -31,6 +31,38 @@ describe("OCW_SIGNIN_RATE_LIMIT_PER_MINUTE", () => {
   });
 });
 
+describe("optional native alert configuration", () => {
+  const base = {
+    DATABASE_URL: "postgres://app:x@localhost:5432/ocw",
+    AUTH_DATABASE_URL: "postgres://auth:x@localhost:5432/ocw",
+    REDIS_URL: "redis://localhost:6379",
+    BETTER_AUTH_SECRET: "b".repeat(32),
+    OCW_SETUP_TOKEN: "s".repeat(16),
+    OCW_ENCRYPTION_KEY: "a".repeat(64),
+  };
+
+  it("leaves both providers off and passes only references supported by the application secret store", () => {
+    const env = loadEnv(base);
+    expect(env.OCW_NATIVE_APNS).toBeUndefined();
+    expect(env.OCW_NATIVE_FCM).toBeUndefined();
+    const apns = { provider: "file", path: "/run/secrets/apns" };
+    const fcm = { provider: "env", key: "OCW_ANDROID_SIGNER" };
+    expect(
+      loadEnv({ ...base, OCW_NATIVE_APNS: JSON.stringify(apns), OCW_NATIVE_FCM: JSON.stringify(fcm) }),
+    ).toMatchObject({ OCW_NATIVE_APNS: apns, OCW_NATIVE_FCM: fcm });
+    for (const value of [
+      { provider: "openbao", mount: "secret", path: "ocw/alerts", field: "apple" },
+      { provider: "db", secretId: "not-an-operator-reference" },
+      { privateKey: "accidental-inline-material" },
+      { ...fcm, endpoint: "https://other.invalid" },
+    ]) {
+      const config = () => loadEnv({ ...base, OCW_NATIVE_APNS: JSON.stringify(value) });
+      expect(config).toThrow(/OCW_NATIVE_APNS/);
+      expect(config).not.toThrow(/accidental-inline-material/);
+    }
+  });
+});
+
 describe("object storage (OCW_S3_*, P-10)", () => {
   const base = {
     DATABASE_URL: "postgres://app:x@localhost:5432/ocw",
@@ -1169,4 +1201,232 @@ describe("skills import variables (07.27, D-29, D-50)", () => {
       );
     }
   });
+});
+
+describe("07.28 search and web research configuration", () => {
+  const base = {
+    DATABASE_URL: "postgres://app:x@localhost:5432/ocw",
+    AUTH_DATABASE_URL: "postgres://auth:x@localhost:5432/ocw",
+    REDIS_URL: "redis://localhost:6379",
+    BETTER_AUTH_SECRET: "b".repeat(32),
+    OCW_SETUP_TOKEN: "s".repeat(16),
+    OCW_ENCRYPTION_KEY: "a".repeat(64),
+  };
+  it.each(["OCW_WEB_RESEARCH", "OCW_WEB_DIRECT_SOURCES"] as const)(
+    "%s defaults to on and accepts off",
+    (name) => {
+      expect(loadEnv(base)[name]).toBe("on");
+      expect(loadEnv({ ...base, [name]: "" })[name]).toBe("on");
+      expect(loadEnv({ ...base, [name]: "off" })[name]).toBe("off");
+      expect(() => loadEnv({ ...base, [name]: "yes" })).toThrow(name);
+    },
+  );
+  it("OCW_EMBEDDINGS_URL and OCW_RERANKER_URL are optional http(s) URLs", () => {
+    for (const key of ["OCW_EMBEDDINGS_URL", "OCW_RERANKER_URL"] as const) {
+      expect(loadEnv(base)[key]).toBeNull();
+      expect(loadEnv({ ...base, [key]: "" })[key]).toBeNull();
+      for (const host of ["http://embeddings", "https://host.test:9443/prefix"]) {
+        expect(loadEnv({ ...base, [key]: `${host}/`, NODE_ENV: "production" })[key]).toBe(host);
+      }
+      for (const invalid of [
+        "file:///tmp/x",
+        "//localhost",
+        "bad",
+        "http://user@host",
+        "http://host?",
+        "http://host#x",
+      ]) {
+        expect(() => loadEnv({ ...base, [key]: invalid })).toThrow(key);
+      }
+    }
+    expect(loadEnv(base)).toMatchObject({
+      OCW_EMBEDDINGS_MODEL: "intfloat/multilingual-e5-small",
+      OCW_RERANKER_MODEL: "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1",
+    });
+    for (const key of ["OCW_EMBEDDINGS_MODEL", "OCW_RERANKER_MODEL"] as const) {
+      expect(loadEnv({ ...base, [key]: "org/model-v2" })[key]).toBe("org/model-v2");
+      expect(() => loadEnv({ ...base, [key]: "https://private.test" })).toThrow(key);
+    }
+  });
+  const fake = {
+    OCW_EGRESS_TEST_HOSTS: "127.0.0.1=127.0.0.1,fake-web=127.0.0.1",
+    OCW_WEB_TEST_ORIGINS:
+      "github_raw=http://127.0.0.1:4291/src/github_raw/,wikipedia=http://fake-web:4291/src/wikipedia",
+    OCW_WEB_TEST_HTTP_HOSTS: "127.0.0.1, FAKE-WEB",
+  };
+  it("OCW_WEB_TEST_ORIGINS and OCW_WEB_TEST_HTTP_HOSTS are refused in production", () => {
+    const prod = loadEnv({ ...base, NODE_ENV: "production" });
+    expect(prod.OCW_WEB_TEST_ORIGINS).toEqual(new Map());
+    expect(prod.OCW_WEB_TEST_HTTP_HOSTS).toEqual(new Set());
+    for (const key of ["OCW_WEB_TEST_ORIGINS", "OCW_WEB_TEST_HTTP_HOSTS"]) {
+      expect(() => loadEnv({ ...base, ...fake, NODE_ENV: "production" })).toThrow(key);
+    }
+  });
+  it("permits only declared test hosts and known provider and special ids, with a path prefix", () => {
+    const v = loadEnv({ ...base, ...fake });
+    expect(v.OCW_WEB_TEST_HTTP_HOSTS).toEqual(new Set(["127.0.0.1", "fake-web"]));
+    expect(v.OCW_WEB_TEST_ORIGINS).toEqual(
+      new Map([
+        ["github_raw", "http://127.0.0.1:4291/src/github_raw"],
+        ["wikipedia", "http://fake-web:4291/src/wikipedia"],
+      ]),
+    );
+    for (const origin of [
+      "bogus=http://fake-web",
+      "github=http://unmapped",
+      "github=http://fake-web,github=http://fake-web",
+      "wayback=http://fake-web?x",
+      "npm=http://x@fake-web",
+      "arxiv=ftp://fake-web",
+    ]) {
+      expect(() => loadEnv({ ...base, ...fake, OCW_WEB_TEST_ORIGINS: origin })).toThrow(
+        /OCW_WEB_TEST_ORIGINS/,
+      );
+    }
+    for (const host of ["fake-web:80", "https://fake-web", "unmapped"]) {
+      expect(() => loadEnv({ ...base, ...fake, OCW_WEB_TEST_HTTP_HOSTS: host })).toThrow(
+        /OCW_WEB_TEST_HTTP_HOSTS/,
+      );
+    }
+  });
+});
+
+describe("independent messaging broker", () => {
+  const base = {
+    DATABASE_URL: "postgres://app:x@localhost:5432/ocw",
+    AUTH_DATABASE_URL: "postgres://auth:x@localhost:5432/ocw",
+    REDIS_URL: "redis://localhost:6379",
+    BETTER_AUTH_SECRET: "b".repeat(32),
+    OCW_SETUP_TOKEN: "s".repeat(16),
+    OCW_ENCRYPTION_KEY: "a".repeat(64),
+  };
+  it("enables only the internal address with a separate env/file secret", () => {
+    const OCW_MESSAGING_URL = "http://sandboxd:8090",
+      OCW_MESSAGING_TOKEN = "m".repeat(48);
+    expect(loadEnv(base).OCW_MESSAGING_URL).toBeNull();
+    expect(loadEnv({ ...base, OCW_MESSAGING_URL, OCW_MESSAGING_TOKEN }).OCW_SANDBOX_URL).toBeNull();
+    expect(() => loadEnv({ ...base, OCW_MESSAGING_URL })).toThrow(/OCW_MESSAGING_TOKEN/);
+    expect(() =>
+      loadEnv({ ...base, OCW_MESSAGING_URL, OCW_MESSAGING_TOKEN, OCW_SANDBOX_TOKEN: OCW_MESSAGING_TOKEN }),
+    ).toThrow(/OCW_MESSAGING_TOKEN/);
+    for (const v of ["http://sandboxd:8090/other", "https://example.org", "http://localhost:8090"])
+      expect(() => loadEnv({ ...base, OCW_MESSAGING_URL: v, OCW_MESSAGING_TOKEN })).toThrow(
+        /OCW_MESSAGING_URL/,
+      );
+  });
+});
+
+describe("mini app deployment", () => {
+  const base = {
+    DATABASE_URL: "postgres://app:x@localhost:5432/ocw",
+    AUTH_DATABASE_URL: "postgres://auth:x@localhost:5432/ocw",
+    REDIS_URL: "redis://localhost:6379",
+    BETTER_AUTH_SECRET: "b".repeat(32),
+    OCW_SETUP_TOKEN: "s".repeat(16),
+    OCW_ENCRYPTION_KEY: "a".repeat(64),
+    OCW_PUBLIC_WEB_URL: "https://web.test",
+    OCW_PUBLIC_API_URL: "https://api.test",
+  };
+  it("requires a distinct, normalized viewer and optional public host", () => {
+    expect(loadEnv(base)).toMatchObject({
+      miniAppViewerOrigin: null,
+      miniAppPublicOrigin: null,
+      miniAppPublicEnabled: false,
+    });
+    const configured = {
+      ...base,
+      OCW_APP_VIEWER_ORIGIN: "https://VIEWER.test:443/",
+      OCW_APP_PUBLIC_ORIGIN: "https://public.test",
+      OCW_APP_PUBLIC_ENABLED: "on",
+    };
+    expect(loadEnv(configured)).toMatchObject({
+      miniAppViewerOrigin: "https://viewer.test",
+      miniAppPublicOrigin: "https://public.test",
+      miniAppPublicEnabled: true,
+    });
+    for (const name of [
+      "OCW_PUBLIC_WEB_URL",
+      "OCW_PUBLIC_API_URL",
+      "OCW_S3_PUBLIC_URL",
+      "OCW_S3_ENDPOINT",
+      "OCW_TRUSTED_ORIGINS",
+      "OCW_FILE_PREVIEW_ORIGIN",
+      "OCW_APP_PUBLIC_ORIGIN",
+    ]) {
+      expect(() => loadEnv({ ...configured, [name]: "https://viewer.test:9000" })).toThrow(/OCW_APP_/);
+    }
+    expect(() =>
+      loadEnv({ ...configured, NODE_ENV: "production", OCW_APP_VIEWER_ORIGIN: "http://viewer.localhost" }),
+    ).toThrow(/OCW_APP_VIEWER_ORIGIN/);
+    expect(() =>
+      loadEnv({ ...configured, OCW_APP_VIEWER_ORIGIN: "https://viewer.test?secret=hidden" }),
+    ).not.toThrow(/hidden/);
+  });
+});
+
+describe("operator private processing declarations", () => {
+  const required = {
+    DATABASE_URL: "postgres://app:x@localhost:5432/ocw",
+    AUTH_DATABASE_URL: "postgres://auth:x@localhost:5432/ocw",
+    REDIS_URL: "redis://localhost:6379",
+    BETTER_AUTH_SECRET: "b".repeat(32),
+    OCW_SETUP_TOKEN: "s".repeat(16),
+    OCW_ENCRYPTION_KEY: "a".repeat(64),
+  };
+  const review = {
+    endpoint: "https://models.example.test/v1",
+    provider: "openai-compatible",
+    modelId: "m1",
+    location: "self_hosted",
+    processor: "Internal inference",
+    retention: "No content retained at the provider or proxy.",
+    basis: "Operator record 120",
+    validUntil: "2027-02-01T00:00:00Z",
+    providerStoresContent: false,
+    proxyStoresContent: false,
+    tracing: false,
+  };
+  const load = (extra: Record<string, unknown>) =>
+    loadEnv({ ...required, OCW_INCOGNITO_REVIEWS: JSON.stringify([{ ...review, ...extra }]) });
+  it("defaults off and rejects unsafe or incomplete evidence", () => {
+    expect(loadEnv(required).OCW_INCOGNITO_REVIEWS).toEqual([]);
+    expect(load({}).OCW_INCOGNITO_REVIEWS).toEqual([review]);
+    for (const x of [
+      { endpoint: "https://name:pass@example.test" },
+      { endpoint: "https://example.test/v1?key=bad" },
+      { endpoint: "http://remote.test" },
+      { retention: "" },
+      { basis: "" },
+      { providerStoresContent: true },
+      { proxyStoresContent: true },
+      { tracing: true },
+      { provider: "openrouter" },
+      { provider: "openai-codex" },
+      { validUntil: "soon" },
+    ])
+      expect(() => load(x)).toThrow(EnvError);
+  });
+});
+
+it("external workspace access is disabled by default and enabled startup rejects incomplete metadata without reflecting it", () => {
+  const base = {
+    DATABASE_URL: "postgres://app:x@localhost:5432/ocw",
+    AUTH_DATABASE_URL: "postgres://auth:x@localhost:5432/ocw",
+    REDIS_URL: "redis://localhost:6379",
+    BETTER_AUTH_SECRET: "b".repeat(32),
+    OCW_SETUP_TOKEN: "s".repeat(16),
+    OCW_ENCRYPTION_KEY: "a".repeat(64),
+  };
+  expect(loadEnv(base).OCW_MCP_EXTERNAL).toBe("off");
+  expect(loadEnv(base).mcpOAuth.enabled).toBe(false);
+  expect(() => loadEnv({ ...base, OCW_MCP_EXTERNAL: "on" })).toThrow(EnvError);
+  expect(() => loadEnv({ ...base, OCW_MCP_EXTERNAL: "true" })).toThrow(EnvError);
+  const marker = "synthetic-do-not-print";
+  let safe = false;
+  try {
+    loadEnv({ ...base, OCW_MCP_EXTERNAL: "on", OCW_MCP_PROFILE: marker });
+  } catch (error) {
+    safe = error instanceof EnvError && !error.message.includes(marker);
+  }
+  expect(safe).toBe(true);
 });

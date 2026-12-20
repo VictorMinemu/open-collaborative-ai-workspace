@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { TEST_SETUP_TOKEN, TestClient } from "../../testing";
+import { finishFixtureTurns, TEST_SETUP_TOKEN, TestClient } from "../../testing";
 import { type AiStack, seedPlan, startAiStack } from "../../testing-ai";
+import { confirmedVault } from "../../testing-vault";
 import { invite } from "../../testing-workzone";
 import { claimToolCall } from "../agent-channel/claim";
 import { createPermissionService } from "../organization";
@@ -81,6 +82,7 @@ async function deliveryOf(messageId: string): Promise<Json> {
 
 /** `who` mentions Scout in a chat conversation; returns the delivered event. */
 async function turnIn(who: TestClient, conversationId: string, text = "@scout who am I on the CRM?") {
+  await finishFixtureTurns(stack, su, conversationId);
   const msg = await ok(
     who.request("POST", `/api/v1/conversations/${conversationId}/messages`, {
       body: text,
@@ -118,6 +120,15 @@ const share = async (
   id: string,
 ) => {
   const shareId = randomUUID();
+  if (kind === "connector") {
+    const [row] = (
+      await su.query(
+        "insert into app.connector_connections(organization_id,user_id,server_id,status) values($1,$2,$3,'needs_reconnect') returning id",
+        [orgId, userId, id],
+      )
+    ).rows;
+    id = row.id;
+  }
   await su.query(
     `insert into app.member_account_shares (id, organization_id, user_id, conversation_id, resource_kind, resource_id, readers_at_grant)
      values ($1, $2, $3, $4, $5, $6, 2)`,
@@ -212,7 +223,7 @@ beforeAll(async () => {
   );
 
   personalKey = await ok(
-    victor.request("POST", "/api/v1/keychain", {
+    confirmedVault(victor, "correct-horse-battery", "POST", "/api/v1/keychain", {
       scope: "personal",
       kind: "api_key",
       name: "Víctor CRM key",
@@ -222,7 +233,9 @@ beforeAll(async () => {
     201,
   );
   await ok(
-    victor.request("PUT", `/api/v1/keychain/${personalKey.id}/agents`, { agentIds: [scoutId, victorBot] }),
+    confirmedVault(victor, "correct-horse-battery", "PUT", `/api/v1/keychain/${personalKey.id}/agents`, {
+      agentIds: [scoutId, victorBot],
+    }),
   );
 
   dmId = (await ok(victor.request("POST", "/api/v1/dms", { participants: [{ kind: "agent", id: scoutId }] })))
@@ -369,7 +382,7 @@ describe("member-account tools follow the audience rule on every delivery", () =
     await revoke();
 
     const orgKey = await ok(
-      victor.request("POST", "/api/v1/keychain", {
+      confirmedVault(victor, "correct-horse-battery", "POST", "/api/v1/keychain", {
         scope: "unit",
         unitId: null,
         kind: "api_key",
@@ -379,7 +392,11 @@ describe("member-account tools follow the audience rule on every delivery", () =
       }),
       201,
     );
-    await ok(victor.request("PUT", `/api/v1/keychain/${orgKey.id}/agents`, { agentIds: [scoutId] }));
+    await ok(
+      confirmedVault(victor, "correct-horse-battery", "PUT", `/api/v1/keychain/${orgKey.id}/agents`, {
+        agentIds: [scoutId],
+      }),
+    );
     const ev = await turnIn(victor, channelId);
     expect(ev.turn.tools).toContain("ocw_http_request");
     // The personal key is still withheld by name, even though the tool stays offered for the unit key.
@@ -398,6 +415,8 @@ describe("flags and the cell-wide view", () => {
         cell: { organizationId: orgId, cellId: orgId, credentialId: "env", source: "env" },
         turn: {
           eventId: turn.event_id,
+          privateKind: turn.private_kind,
+          backgroundScopeHash: turn.background_scope_hash,
           organizationId: turn.organization_id,
           agentId: turn.agent_id,
           userId: turn.user_id,
@@ -408,11 +427,18 @@ describe("flags and the cell-wide view", () => {
           toolFlags: turn.tool_flags,
           toolCalls: turn.tool_calls,
           webCalls: turn.web_calls,
+          webSearches: turn.web_searches,
+          webPages: turn.web_pages,
+          searchCalls: turn.search_calls,
           tainted: turn.tainted,
           createdAt: turn.created_at,
           sandboxCalls: turn.sandbox_calls,
           attachmentReads: turn.attachment_reads,
           attachmentChars: turn.attachment_chars,
+          contextReads: turn.context_reads,
+          modelRef: turn.model_ref,
+          modelChoice: turn.model_choice,
+          effort: turn.effort,
           memberData: turn.member_data,
           chainId: turn.chain_id,
           chainDepth: turn.chain_depth,
@@ -443,8 +469,10 @@ describe("flags and the cell-wide view", () => {
   });
 
   it("with keys only, the list names handles people wrote: trusted", async () => {
+    const ownDm = await personalDm();
+    await finishFixtureTurns(stack, su, ownDm);
     const msg = await ok(
-      victor.request("POST", `/api/v1/conversations/${(await personalDm()) as string}/messages`, {
+      victor.request("POST", `/api/v1/conversations/${ownDm}/messages`, {
         body: "hi",
       }),
     );
@@ -617,8 +645,10 @@ describe("organization-account tools (07.14)", () => {
       }),
     );
     const inPersonalDm = async () => {
+      const ownDm = await personalDm();
+      await finishFixtureTurns(stack, su, ownDm);
       const msg = await ok(
-        victor.request("POST", `/api/v1/conversations/${await personalDm()}/messages`, {
+        victor.request("POST", `/api/v1/conversations/${ownDm}/messages`, {
           body: "the drive?",
         }),
       );

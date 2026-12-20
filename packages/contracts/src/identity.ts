@@ -207,3 +207,17 @@ export const UpdateProfileRequest = z
   })
   .refine((v) => Object.values(v).some((x) => x !== undefined), { message: "nothing to update" });
 export type UpdateProfileRequest = z.infer<typeof UpdateProfileRequest>;
+
+/** Minimal projections of Better Auth's existing first-party responses. Discard extra cookie metadata. */
+export const MobileSession = z
+  .object({
+    user: CurrentUser.pick({ id: true }),
+    session: z.object({ id: Id, userId: Id, expiresAt: IsoDateTime }),
+  })
+  .refine(({ user, session }) => user.id === session.userId);
+export const MobileAccess = z.object({
+  token: z
+    .string()
+    .max(16384)
+    .regex(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/u),
+});

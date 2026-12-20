@@ -194,12 +194,17 @@ describe("07.26 bootstrap seams (07.26-07)", () => {
   });
 
   it("the card view registry holds only the kinds whose plans filled them", () => {
-    // 07.26-10 registered `profile`, 07.26-14 `connector_offer`, 07.26-28 `connector_setup`, 07.27-10 `skill_draft`.
+    // Every registered projection is included exactly once, including those supplied by downstream modules.
     expect([...stack.built.core.chatAgent.cardViews().keys()].sort()).toEqual([
+      "automation",
       "connector_offer",
       "connector_setup",
+      "mini_app",
+      "mini_app_draft",
       "profile",
       "skill_draft",
+      "work_project",
+      "work_project_update",
     ]);
     expect(stack.built.memory.profile).toBeDefined();
   });

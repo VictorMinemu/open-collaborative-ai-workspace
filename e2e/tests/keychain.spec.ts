@@ -1,8 +1,10 @@
-import { type APIRequestContext, expect, type Locator, type Page, test } from "@playwright/test";
+import { type APIRequestContext, expect, type Locator, type Page } from "@playwright/test";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { type Actor, apiAs, BASE_URL, ensureMember, openAs, SAM, userIdOf } from "../support/actors";
 import { freshPersonalBot } from "../support/bot-tools";
 import { bothThemes } from "../support/files";
+import { test } from "../support/keys-test";
+import { confirmChange, createFixtureKey, markerAbsent } from "../support/owner-actions";
 import { apiRequests, finishedBodies } from "../support/responses";
 import { ADMIN, shot } from "./env";
 
@@ -136,7 +138,7 @@ test("member: personal keys are write-only, sent only to their hosts, given to b
   try {
     const me = await openAs(browser, ADMIN, info.project.name);
     const page = me.page;
-    const responses = captureResponses(page);
+    const responses = process.env.OCW_KEYS_PRIVATE === "1" ? null : captureResponses(page);
     await page.goto(`${BASE_URL}/settings/keychain`);
     if (!mobile)
       await expect(page.getByTestId("settings-nav-keychain")).toHaveAttribute("aria-current", "page");
@@ -156,6 +158,7 @@ test("member: personal keys are write-only, sent only to their hosts, given to b
     await dialog.getByTestId("vault-save").click();
     await expect(dialog).toContainText("Give the key a name");
     await expect(dialog).toContainText("Add at least one host");
+    await bothThemes(page, `keychain-dialog-${tag}`);
     await dialog.getByTestId("vault-name").fill("CRM");
     await expect(dialog.getByTestId("vault-value")).toHaveAttribute("type", "password");
     await dialog.getByTestId("vault-value").fill(CANARY);
@@ -174,7 +177,7 @@ test("member: personal keys are write-only, sent only to their hosts, given to b
     await dialog.getByTestId("vault-advanced").click();
     await expect(dialog.getByTestId("vault-header")).toHaveValue("Authorization");
     await noToasts(page);
-    await bothThemes(page, `keychain-dialog-${tag}`);
+
     await a11yBothThemes(page, '[data-testid="vault-item-dialog"]');
     if (mobile) {
       await expectTouchTargets(dialog.locator("form"), "the key dialog");
@@ -184,6 +187,7 @@ test("member: personal keys are write-only, sent only to their hosts, given to b
       await expect(dialog.getByTestId("vault-save")).toBeInViewport();
     }
     await dialog.getByTestId("vault-save").click();
+    await confirmChange(page, ADMIN.password);
     await expect(dialog).toBeHidden();
 
     const crm = await itemNamed(admin, "CRM");
@@ -196,7 +200,7 @@ test("member: personal keys are write-only, sent only to their hosts, given to b
     await expect(row.getByTestId("vault-value-state")).toHaveText("Value set · updated today");
     await expect(row.getByTestId("vault-bots")).toHaveText("1 bot");
     await expect(row.getByTestId("vault-last-used")).toHaveText("never used");
-    expect(await page.content()).not.toContain(CANARY);
+    await markerAbsent(page, CANARY);
     await a11yBothThemes(page, '[data-testid="keychain-personal"]');
     if (mobile) await expectTouchTargets(page.getByTestId("keychain-personal"), "the key list");
 
@@ -212,6 +216,7 @@ test("member: personal keys are write-only, sent only to their hosts, given to b
     await a11yBothThemes(page, '[data-testid="vault-item-dialog"]');
     await addHost(dialog, "*.crm.example");
     await dialog.getByTestId("vault-save").click();
+    await confirmChange(page, ADMIN.password);
     await expect(dialog).toBeHidden();
     const afterHosts = await itemNamed(admin, "CRM");
     expect(afterHosts.allowedHosts).toEqual(["api.crm.example", "*.crm.example"]);
@@ -222,6 +227,7 @@ test("member: personal keys are write-only, sent only to their hosts, given to b
     await expect(dialog).toContainText("New API key");
     await dialog.getByTestId("vault-value").fill(`${CANARY}-2`);
     await dialog.getByTestId("vault-save").click();
+    await confirmChange(page, ADMIN.password);
     await expect(dialog).toBeHidden();
     const afterReplace = await itemNamed(admin, "CRM");
     expect(Date.parse(afterReplace.valueUpdatedAt)).toBeGreaterThan(Date.parse(crm.valueUpdatedAt));
@@ -234,10 +240,12 @@ test("member: personal keys are write-only, sent only to their hosts, given to b
     await dialog.getByTestId("vault-password").fill(`${CANARY}-pw`);
     await addHost(dialog, "billing.example.com:8443");
     await dialog.getByTestId("vault-save").click();
+    await confirmChange(page, ADMIN.password);
     await expect(dialog).toBeHidden();
 
     await page.getByTestId("keychain-add").click();
     await dialog.getByTestId("vault-kind-oauth").click();
+    await bothThemes(page, `keychain-dialog-oauth-${tag}`);
     await dialog.getByTestId("vault-name").fill("Ledger API");
     await expect(dialog).toContainText("Its host must be one of the allowed hosts.");
     await dialog.getByTestId("vault-client-id").fill("ledger-client");
@@ -252,9 +260,10 @@ test("member: personal keys are write-only, sent only to their hosts, given to b
     await expect(dialog).toContainText("The token URL's host must be one of the allowed hosts");
     await addHost(dialog, "auth.ledger.example");
     await noToasts(page);
-    await bothThemes(page, `keychain-dialog-oauth-${tag}`);
+
     await a11yBothThemes(page, '[data-testid="vault-item-dialog"]');
     await dialog.getByTestId("vault-save").click();
+    await confirmChange(page, ADMIN.password);
     await expect(dialog).toBeHidden();
     const ledger = (await (
       await admin.get(`/api/v1/keychain/${(await itemNamed(admin, "Ledger API")).id}`)
@@ -280,9 +289,17 @@ test("member: personal keys are write-only, sent only to their hosts, given to b
     await del.getByTestId("vault-delete-confirm").click();
     await expect(row).toHaveCount(0);
 
-    const seen = await responses();
-    expect(seen).not.toContain(CANARY);
-    expect(await page.content()).not.toContain(CANARY);
+    if (responses) {
+      expect(await responses()).not.toContain(CANARY);
+      await markerAbsent(page, CANARY);
+    } else {
+      expect(
+        await page.evaluate(
+          (marker) => document.documentElement.textContent?.includes(marker) ?? false,
+          CANARY,
+        ),
+      ).toBe(false);
+    }
     await me.context.close();
   } finally {
     await clearKeys(admin).catch(() => undefined);
@@ -306,7 +323,7 @@ test("lead: unit keys for the units you lead, with the private-network hint; a m
   await clearKeys(lead);
   try {
     // A personal key so the page shows both sections.
-    const personal = await lead.post("/api/v1/keychain", {
+    const personal = await createFixtureKey(lead, LEAD.password, {
       data: {
         kind: "api_key",
         scope: "personal",
@@ -339,6 +356,7 @@ test("lead: unit keys for the units you lead, with the private-network hint; a m
       "erp.lan:8443 is on a private network. It works only if an admin lists it in Private network hosts.",
     );
     await dialog.getByTestId("vault-save").click();
+    await confirmChange(page, LEAD.password);
     await expect(dialog).toBeHidden();
     const unitKey = page.getByTestId("keychain-unit");
     await expect(unitKey).toContainText("ERP service");
@@ -444,7 +462,7 @@ test("member with Bots off: Keychain stays in Settings while they have keys, so 
   try {
     expect((await bots(true)).ok(), "Bots on").toBe(true);
     await clearKeys(keeper);
-    const created = await keeper.post("/api/v1/keychain", {
+    const created = await createFixtureKey(keeper, KEEPER.password, {
       data: {
         scope: "personal",
         kind: "api_key",

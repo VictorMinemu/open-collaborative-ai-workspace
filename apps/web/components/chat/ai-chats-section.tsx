@@ -1,7 +1,7 @@
 "use client";
 
 import type { AiChatSummary } from "@ocw/contracts";
-import { ChevronRight, MessageCircle, MessagesSquare, SquarePen } from "lucide-react";
+import { ChevronRight, LockKeyhole, MessageCircle, MessagesSquare, SquarePen } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { sectionItemClass } from "@/components/shell/section-sidebar";
@@ -60,6 +60,16 @@ export function AiChatsSection() {
         </div>
       ) : (
         <nav aria-label="AI chats" className="grid grid-cols-1 gap-px">
+          <Link
+            href="/chat/ai/incognito"
+            prefetch={false}
+            data-testid="sidebar-ai-incognito"
+            aria-current={pathname === "/chat/ai/incognito" ? "page" : undefined}
+            className={cn(sectionItemClass(pathname === "/chat/ai/incognito"), "min-h-11")}
+          >
+            <LockKeyhole aria-hidden className="size-4 shrink-0" />
+            New incognito chat
+          </Link>
           {chats.map((c) => {
             const active = c.id === activeId;
             const unread = unreadOf(c, active);

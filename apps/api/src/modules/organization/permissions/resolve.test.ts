@@ -74,8 +74,24 @@ const allowed = (p: PrincipalFacts, r: ResourceFacts, perm: Permission, rules: R
  * Organization-scope permissions per role, with no relation, no unit and no rule. Reviewed as the
  * human-readable policy ("What can each role do?"); deliberately NOT derived from ROLE_PERMISSIONS.
  */
+// New Work Zone decisions require an explicit allow on a session, including for admins.
+const SESSION_ONLY = {
+  "work_session.comment": false,
+  "work_session.steer": false,
+  "work_session.queue": false,
+  "work_session.reorder_queue": false,
+  "work_session.cancel": false,
+  "work_session.files_view": false,
+  "work_session.files_request": false,
+  "work_session.files_download": false,
+  "work_session.files_share": false,
+  "work_session.diff_view": false,
+  "work_session.terminal_view": false,
+  "work_session.full_control": false,
+} as const;
 const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
   standard: {
+    ...SESSION_ONLY,
     "org.read": true,
     "member.read": true,
     "member.manage": false,
@@ -103,6 +119,9 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "device.read": true,
     "device.pair": false,
     "device.use": false,
+    "local_folder.manage": false,
+    "local_folder.use": false,
+    "local_folder.transfer": false,
     "device.update": false,
     "device.revoke": false,
     "device.maintain": false,
@@ -113,6 +132,9 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "work_session.interrupt": true,
     "work_session.approve": false,
     "work_session.archive": false,
+    "bot.delegate_propose": false,
+    "bot.delegate_create": false,
+    "bot.delegate_configure": false,
     "bot.create_personal": true,
     "bot.configure": false,
     "bot.internet": true,
@@ -169,10 +191,19 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "skill.create": true,
     "skill.use": true,
     "skill.publish": false,
+    "mini_app.use": true,
+    "mini_app.draft": true,
+    "mini_app.publish": false,
+    "mini_app.share": false,
     "skill.enforce": false,
     "skill.manage": false,
+    "messaging.manage": false,
+    "messaging.assign": false,
+    "messaging.read": false,
+    "messaging.reply": false,
   },
   developer: {
+    ...SESSION_ONLY,
     "org.read": true,
     "member.read": true,
     "member.manage": false,
@@ -199,6 +230,9 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "device.read": true,
     "device.pair": true,
     "device.use": false,
+    "local_folder.manage": false,
+    "local_folder.use": false,
+    "local_folder.transfer": false,
     "device.update": false,
     "device.revoke": false,
     "device.maintain": false,
@@ -209,6 +243,9 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "work_session.interrupt": true,
     "work_session.approve": false,
     "work_session.archive": false,
+    "bot.delegate_propose": false,
+    "bot.delegate_create": false,
+    "bot.delegate_configure": false,
     "bot.create_personal": true,
     "bot.configure": false,
     "bot.internet": true,
@@ -265,10 +302,19 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "skill.create": true,
     "skill.use": true,
     "skill.publish": false,
+    "mini_app.use": true,
+    "mini_app.draft": true,
+    "mini_app.publish": false,
+    "mini_app.share": false,
     "skill.enforce": false,
     "skill.manage": false,
+    "messaging.manage": false,
+    "messaging.assign": false,
+    "messaging.read": false,
+    "messaging.reply": false,
   },
   lead: {
+    ...SESSION_ONLY,
     "org.read": true,
     "member.read": true,
     "member.manage": false,
@@ -295,6 +341,9 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "device.read": true,
     "device.pair": true,
     "device.use": false,
+    "local_folder.manage": false,
+    "local_folder.use": false,
+    "local_folder.transfer": false,
     "device.update": false,
     "device.revoke": false,
     "device.maintain": false,
@@ -305,6 +354,9 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "work_session.interrupt": true,
     "work_session.approve": false,
     "work_session.archive": false,
+    "bot.delegate_propose": false,
+    "bot.delegate_create": false,
+    "bot.delegate_configure": false,
     "bot.create_personal": true,
     "bot.configure": false,
     "bot.internet": true,
@@ -361,10 +413,19 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "skill.create": true,
     "skill.use": true,
     "skill.publish": false,
+    "mini_app.use": true,
+    "mini_app.draft": true,
+    "mini_app.publish": false,
+    "mini_app.share": false,
     "skill.enforce": false,
     "skill.manage": false,
+    "messaging.manage": false,
+    "messaging.assign": false,
+    "messaging.read": false,
+    "messaging.reply": false,
   },
   admin: {
+    ...SESSION_ONLY,
     "org.read": true,
     "member.read": true,
     "member.manage": true,
@@ -391,6 +452,9 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "device.read": true,
     "device.pair": true,
     "device.use": false,
+    "local_folder.manage": false,
+    "local_folder.use": false,
+    "local_folder.transfer": false,
     "device.update": false,
     "device.revoke": true,
     "device.maintain": true,
@@ -401,6 +465,9 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "work_session.interrupt": true,
     "work_session.approve": true,
     "work_session.archive": true,
+    "bot.delegate_propose": false,
+    "bot.delegate_create": false,
+    "bot.delegate_configure": false,
     "bot.create_personal": true,
     "bot.configure": true,
     "bot.internet": true,
@@ -457,8 +524,16 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "skill.create": true,
     "skill.use": true,
     "skill.publish": true,
+    "mini_app.use": true,
+    "mini_app.draft": true,
+    "mini_app.publish": true,
+    "mini_app.share": true,
     "skill.enforce": true,
     "skill.manage": true,
+    "messaging.manage": true,
+    "messaging.assign": true,
+    "messaging.read": false,
+    "messaging.reply": false,
   },
 };
 
@@ -3419,13 +3494,10 @@ describe("session audience: who sees a Work Zone session (Phase 07.9, D-04, D-05
       for (const perm of SESSION_GRAINS) {
         const d = decide(user("lead"), session(access), [], perm);
         expect(d.allowed, perm).toBe(false);
-        if (
-          perm !== "work_session.approve" &&
-          perm !== "work_session.archive" &&
-          perm !== "work_session.visibility"
-        ) {
-          expect(d.denial, perm).toMatchObject({ layer: "resource", reason: "not_in_audience" });
-        }
+        const outside = { layer: "resource", reason: "not_in_audience" };
+        // Verify the audience gate even for exact-grant and relation-only actions absent from this role.
+        expect(precondition(perm, user("lead"), session(access)), perm).toMatchObject(outside);
+        if (EXPECTED.lead[perm]) expect(d.denial, perm).toMatchObject(outside);
       }
     }
     expect(decide(developer, session([]), [], "work_session.read").denial).toEqual({
@@ -3821,4 +3893,16 @@ describe("Phase 07.7 agent.message: who may consult whom (D-02, D-04, P-05, ADR-
       denial: { permission: "agent.message", layer: "agent", reason: "agent_disabled" },
     });
   });
+});
+
+it("needs explicit human inbox grants and a live read before reply", () => {
+  const who = user("standard");
+  const permit = rule({ permission: "messaging.reply", effect: "allow" });
+  const read = rule({ permission: "messaging.read", effect: "allow" });
+  expect(allowed(who, orgResource(), "messaging.reply", [permit])).toBe(false);
+  expect(allowed(who, orgResource(), "messaging.reply", [permit, read])).toBe(true);
+  expect(
+    allowed(who, orgResource(), "messaging.read", [rule({ permission: "messaging.*", effect: "allow" })]),
+  ).toBe(false);
+  expect(allowed({ ...who, kind: "agent" }, orgResource(), "messaging.read", [read])).toBe(false);
 });

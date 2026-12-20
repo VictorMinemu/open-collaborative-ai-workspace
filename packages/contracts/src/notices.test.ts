@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   AgentChannelNotice,
   AgentChannelNoticeResponse,
-  type ComposableNoticeKind,
   composeNoticeTitle,
   MUTABLE_NOTICE_KINDS,
   MutableNoticeKind,
@@ -24,6 +23,9 @@ import {
   NoticesClearedEvent,
   NoticeTab,
   NoticeUpdatedEvent,
+  WorkSessionFollowEvent,
+  WorkSessionFollowSource,
+  workSessionFollowKey,
 } from "./notices";
 
 const ID = "6f1c3b8e-2d4a-4b7c-9e1f-0a2b3c4d5e6f";
@@ -49,12 +51,73 @@ const notice = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-const COMPOSABLE = NoticeKind.options.filter((k) => k !== "follow_up.due") as ComposableNoticeKind[];
+const COMPOSABLE = NoticeKind.options;
 
 describe("notice kinds (D-06, D-07, UI-SPEC § 6.7)", () => {
-  it("lists the twenty-three kinds of the closed list, each with its source, flags and mute label", () => {
+  it("the follow notice is composable, mutable and digestible on install and upgrade", () => {
+    const kind = "work_session.follow";
+    expect(NoticeKind.options.slice(-3)).toEqual(["meeting.due", "usage.budget", kind]);
+    expect(MUTABLE_NOTICE_KINDS.at(-1)).toBe(kind);
+    expect(NOTICE_KINDS[kind]).toEqual({
+      source: "system",
+      mutable: true,
+      digestible: true,
+      label: "Followed sessions",
+    });
+    const title = composeNoticeTitle(kind, { name: "Hidden", title: "Secret", person: "Other" });
+    expect(title).toBe("A session you follow has an update");
+    const item = notice({
+      kind,
+      source: "system",
+      title,
+      agentId: null,
+      body: null,
+      link: { kind: "work_session", sessionId: ID },
+    });
+    expect(Notice.parse(item)).toEqual(item);
+    for (const invalid of [
+      { source: "agent" },
+      { body: "Private" },
+      { title: "Private" },
+      { agentId: ID2 },
+      { link: null },
+      { link: { kind: "work_approval", sessionId: ID } },
+    ])
+      expect(Notice.safeParse({ ...item, ...invalid }).success).toBe(false);
+  });
+
+  it("binds only six typed follow events to the occurrence, session, recipient and subscription epoch", () => {
+    expect(WorkSessionFollowEvent.options).toEqual([
+      "waiting_approval",
+      "task_completed",
+      "task_failed",
+      "mention",
+      "prompt_completed",
+      "device_disconnected",
+    ]);
+    const source = { sessionId: ID, userId: ID2, sourceId: ID2, epoch: ID, event: "mention" } as const;
+    expect(WorkSessionFollowSource.parse(source)).toEqual(source);
+    expect(workSessionFollowKey(source)).toBe(`work_session.follow:mention:${ID2}:${ID}`);
+    for (const bad of [
+      { event: "raw" },
+      { sourceId: "id" },
+      { sessionId: null },
+      { userId: "" },
+      { epoch: 0 },
+      { body: "private" },
+    ])
+      expect(WorkSessionFollowSource.safeParse({ ...source, ...bad }).success).toBe(false);
+  });
+
+  it("lists the kinds of the closed list, each with its source, flags and mute label", () => {
     // 07.26 appended five, 07.27 four (the skill kinds, CD-5).
-    expect(NoticeKind.options).toHaveLength(23);
+    expect(NoticeKind.options).toHaveLength(29);
+    expect(NOTICE_KINDS["messaging.assigned"]).toMatchObject({
+      source: "system",
+      mutable: true,
+      digestible: true,
+    });
+    expect(NOTICE_KINDS["approval.waiting"]).toMatchObject({ mutable: false, digestible: false });
     expect(Object.keys(NOTICE_KINDS).sort()).toEqual([...NoticeKind.options].sort());
     expect(NOTICE_KINDS["agent.notice"]).toEqual({
       source: "agent",
@@ -127,7 +190,7 @@ describe("notice kinds (D-06, D-07, UI-SPEC § 6.7)", () => {
 
   it("the four skill kinds are in NOTICE_KINDS with the CD-5 mute labels; skill.required and skill.review_requested are digestible, skill.offered and skill.review_decided are not", () => {
     // Appended after connector.expired (07.27, UI-SPEC § 13, CD-5, D-45, D-46).
-    expect(NoticeKind.options.slice(19)).toEqual([
+    expect(NoticeKind.options.slice(19, 23)).toEqual([
       "skill.offered",
       "skill.required",
       "skill.review_requested",
@@ -167,7 +230,7 @@ describe("notice kinds (D-06, D-07, UI-SPEC § 6.7)", () => {
       expect(MutableNoticeKind.safeParse(kind).success, kind).toBe(true);
       expect(MUTABLE_NOTICE_KINDS).toContain(kind);
     }
-    expect(MUTABLE_NOTICE_KINDS.slice(-4)).toEqual([
+    expect(MUTABLE_NOTICE_KINDS.slice(14, 18)).toEqual([
       "skill.offered",
       "skill.required",
       "skill.review_requested",
@@ -175,10 +238,11 @@ describe("notice kinds (D-06, D-07, UI-SPEC § 6.7)", () => {
     ]);
   });
 
-  it("non-mutable kinds are exactly reminder, system.account_needs_sign_in, system.setup_token_expiring, digest.daily, follow_up.due", () => {
+  it("non-mutable notices include urgent approval requests and the existing fixed kinds", () => {
     const fixed = NoticeKind.options.filter((k) => !NOTICE_KINDS[k].mutable).sort();
     expect(fixed).toEqual(
       [
+        "approval.waiting",
         "digest.daily",
         "follow_up.due",
         "reminder",
@@ -195,16 +259,20 @@ describe("notice kinds (D-06, D-07, UI-SPEC § 6.7)", () => {
     expect(MutableNoticeKind.safeParse("digest.daily").success).toBe(false);
   });
 
-  it("follow_up.due is reserved: no title composer is reachable for it", () => {
+  it("follow_up.due has a fixed title and links only to an agent's follow-up", () => {
     expect(NOTICE_KINDS["follow_up.due"]).toMatchObject({
       source: "follow_up",
-      // Reserved (E7): no producer yet, so nothing to mute or digest; the database's mute list agrees.
+      // Follow-up reminders are requested directly by the owner.
       mutable: false,
       digestible: false,
     });
-    expect(() => composeNoticeTitle("follow_up.due" as ComposableNoticeKind, {})).toThrow(
-      "notice kind has no title",
+    expect(composeNoticeTitle("follow_up.due", { title: "NEVER_SHOW" })).toBe(
+      "A follow-up needs your attention.",
     );
+    const link = { kind: "follow_up", agentId: ID, id: ID2 };
+    expect(NoticeLink.parse(link)).toEqual(link);
+    expect(NoticeLink.safeParse({ ...link, url: "https://private.invalid/" }).success).toBe(false);
+    expect(NoticeLink.safeParse({ kind: "follow_up", id: ID2 }).success).toBe(false);
   });
 
   it("sets the limits exactly", () => {
@@ -626,9 +694,18 @@ describe("composeNoticeTitle (D-25, D-30, UI-SPEC § 6.7)", () => {
         expect(title).not.toMatch(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/);
         expect(title).not.toMatch(/\s{2,}/);
         expect(title).toBe(title.trim());
-        expect(Notice.safeParse(notice({ kind, source: NOTICE_KINDS[kind].source, title })).success).toBe(
-          true,
-        );
+        expect(
+          Notice.safeParse(
+            notice({
+              kind,
+              source: NOTICE_KINDS[kind].source,
+              title,
+              ...(kind === "work_session.follow"
+                ? { agentId: null, body: null, link: { kind: "work_session", sessionId: ID } }
+                : {}),
+            }),
+          ).success,
+        ).toBe(true);
       }
     }
   });
@@ -672,4 +749,16 @@ describe("notice events (D-09)", () => {
     expect(NoticeClearAllResult.safeParse({ count: 1.5 }).success).toBe(false);
     expect(NoticeClearAllResult.safeParse({ count: -1 }).success).toBe(false);
   });
+});
+
+it("links a temporary folder warning only by session id", () => {
+  expect(NOTICE_KINDS["work_session.scratch_expiring"].label).toBe("Temporary folders");
+  expect(
+    NoticeLink.safeParse({ kind: "work_session", sessionId: "0190f1a2-3b4c-7d5e-8f60-718293a4b5c6" }).success,
+  ).toBe(true);
+});
+
+it("allows both owner alerts to be muted and digested", () => {
+  for (const kind of ["meeting.due", "usage.budget"] as const)
+    expect(NOTICE_KINDS[kind]).toMatchObject({ source: "system", mutable: true, digestible: true });
 });

@@ -12,7 +12,7 @@
 # on every shard's own fresh database). All four run next to the other workflows (infra/ci/README.md): each is its own
 # slot e2e-<viewport><shard> (never "e2e-<viewport>-…", so the retired per-viewport slots of an older pipeline never
 # match it), with its own compose project, workspace and port block PORT_BLOCK (web NN00, API NN01, postgres NN02,
-# redis NN03, Garage NN04 from `pnpm setup:env --ports`, the fake on NN91), which infra/ci/slots.test.mjs keeps disjoint
+# redis NN03, Garage NN04 from `pnpm setup:env --ports`, the fake on NN91 and TEI on NN96), which infra/ci/slots.test.mjs keeps disjoint
 # from each other and from the retired blocks 21 and 22.
 # Pull requests and manual runs only: a push to main re-tests the tree its pull request already passed.
 when:
@@ -56,7 +56,7 @@ variables:
     # (http://fake-mcp:<fake port>/mcp-oauth/mcp) through its egress guard, as scripts/e2e-isolated.sh; 07.19 (D-07): the
     # fake FX sources the same way (fake-fx); 07.26 (D-25): the fake MCP registry (fake-registry); 07.27 (D-50): the fake
     # Git forge (fake-forge.test). TEST-ONLY: the API refuses this variable when NODE_ENV is production.
-    OCW_EGRESS_TEST_HOSTS: fake-mcp=127.0.0.1,fake-fx=127.0.0.1,fake-registry=127.0.0.1,fake-forge.test=127.0.0.1
+    OCW_EGRESS_TEST_HOSTS: fake-mcp=127.0.0.1,fake-fx=127.0.0.1,fake-registry=127.0.0.1,fake-forge.test=127.0.0.1,127.0.0.1=127.0.0.1
     # AI chats (Phase 5+, as scripts/e2e-isolated.sh): the ChatGPT plan (Responses API + SIWC), the mock backend and
     # AI web search all point at the fake; the test-only plan seed route exists only with these set.
     OCW_CHATGPT_API_BASE_URL: http://127.0.0.1:${PORT_BLOCK}91/v1
@@ -81,6 +81,15 @@ variables:
     # API's egress guard (an allowed Git site needs two DNS labels).
     # TEST-ONLY: the API refuses it in production.
     OCW_SKILL_FORGE_TEST_ORIGINS: fake-forge.test=http://fake-forge.test:${PORT_BLOCK}91
+    # 07.28. Web fixtures use the egress test host. TEI is on a separate, platform-only port.
+    OCW_WEB_RESEARCH: "on"
+    OCW_WEB_DIRECT_SOURCES: "on"
+    OCW_WEB_TEST_ORIGINS: wikipedia=http://127.0.0.1:${PORT_BLOCK}91/src/wikipedia,openalex=http://127.0.0.1:${PORT_BLOCK}91/src/openalex,arxiv=http://127.0.0.1:${PORT_BLOCK}91/src/arxiv,crossref=http://127.0.0.1:${PORT_BLOCK}91/src/crossref,pubmed=http://127.0.0.1:${PORT_BLOCK}91/src/pubmed,github=http://127.0.0.1:${PORT_BLOCK}91/src/github,stackexchange=http://127.0.0.1:${PORT_BLOCK}91/src/stackexchange,hackernews=http://127.0.0.1:${PORT_BLOCK}91/src/hackernews,npm=http://127.0.0.1:${PORT_BLOCK}91/src/npm,boe=http://127.0.0.1:${PORT_BLOCK}91/src/boe,nominatim=http://127.0.0.1:${PORT_BLOCK}91/src/nominatim,searxng=http://127.0.0.1:${PORT_BLOCK}91/src/searxng,duckduckgo=http://127.0.0.1:${PORT_BLOCK}91/src/duckduckgo,github_raw=http://127.0.0.1:${PORT_BLOCK}91/src/github_raw,x_oembed=http://127.0.0.1:${PORT_BLOCK}91/src/x_oembed,wayback=http://127.0.0.1:${PORT_BLOCK}91/src/wayback
+    OCW_WEB_TEST_HTTP_HOSTS: "127.0.0.1"
+    OCW_EMBEDDINGS_URL: http://127.0.0.1:${PORT_BLOCK}96
+    OCW_RERANKER_URL: http://127.0.0.1:${PORT_BLOCK}96/reranker
+    OCW_EMBEDDINGS_MODEL: intfloat/multilingual-e5-small
+    OCW_RERANKER_MODEL: cross-encoder/mmarco-mMiniLMv2-L12-H384-v1
     # One user types, searches and sends many times a minute; production keeps 30/min/user.
     OCW_SEARCH_RATE_LIMIT_PER_MINUTE: "600"
     OCW_AI_SEND_RATE_LIMIT_PER_MINUTE: "600"
@@ -148,7 +157,7 @@ steps:
       # Compose publishes those on the dind's loopback, outside this namespace: join the stack's network (Woodpecker
       # keeps Docker's default hostname, the container id) and serve the same ports on this step's loopback.
       - docker network connect "$${COMPOSE_PROJECT_NAME}_default" "$$(hostname)"
-      - (nohup node infra/ci/tcp-forward.mjs 127.0.0.1:${PORT_BLOCK}02=postgres:5432 127.0.0.1:${PORT_BLOCK}03=redis:6379 127.0.0.1:${PORT_BLOCK}04=garage:3900 > forward.log 2>&1 &)
+      - (nohup node infra/ci/tcp-forward.mjs 127.0.0.1:${PORT_BLOCK}02=postgres:5432 127.0.0.1:${PORT_BLOCK}03=redis:6379 127.0.0.1:${PORT_BLOCK}04=garage:3900 127.0.0.1:${PORT_BLOCK}96=127.0.0.1:${PORT_BLOCK}91 > forward.log 2>&1 &)
       - for i in $$(seq 1 20); do grep -q "tcp-forward. ready" forward.log && break; sleep 1; done
       - cat forward.log && grep -q "tcp-forward. ready" forward.log
       - pnpm db:migrate

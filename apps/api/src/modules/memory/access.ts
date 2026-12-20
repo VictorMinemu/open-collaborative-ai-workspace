@@ -15,6 +15,7 @@ import {
   type ResourceFacts,
   type RuleFact,
 } from "../organization";
+import { filterPersonPaths, visiblePersonPath } from "./person-path";
 
 /**
  * Who acts on memory (07.2-08 interfaces block):
@@ -108,6 +109,11 @@ export async function decideMemory(
   path: string | undefined,
 ): Promise<MemoryDecision> {
   assertActor(actor);
+  if (path && !(await visiblePersonPath(perms, tx, actor, path)))
+    return {
+      allowed: false,
+      denial: { permission: "member.read", layer: "resource", reason: "unavailable" },
+    };
   let principal: PrincipalRef;
   let resource: ResourceFacts;
   let human: ResourceFacts | undefined;
@@ -165,10 +171,11 @@ export async function filterReadable<T>(
   tx: Tx,
   actor: MemoryActor,
   scope: MemoryScopeFacts,
-  items: readonly T[],
+  candidates: readonly T[],
   pathOf: (item: T) => string,
 ): Promise<T[]> {
   assertActor(actor);
+  const items = await filterPersonPaths(perms, tx, actor, candidates, pathOf);
   if (items.length === 0) return [];
   switch (actor.kind) {
     case "system":
@@ -292,6 +299,8 @@ export async function decideAgentRead(
   const actor: MemoryActor = { kind: "agent", agentId: a.agentId, onBehalfOfUserId: a.onBehalfOfUserId };
   const own = await decideMemory(perms, tx, actor, "memory.read", scope, a.path);
   if (!own.allowed) return { allowed: false, reason: "denied" };
+  if (a.path && !(await visiblePersonPath(perms, tx, actor, a.path, a.audience)))
+    return { allowed: false, reason: "denied" };
   const personalLike = isPersonalLike(scope);
   let allowedReaders: ReadonlySet<string> = new Set();
   let openToEveryone = false;

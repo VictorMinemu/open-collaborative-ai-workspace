@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { MODULE_CATALOG } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -12,6 +13,7 @@ import {
   subscribeTopic,
 } from "../../testing-ai";
 import { sleep } from "../../testing-device";
+import { removeModuleDenies } from "../../testing-module-denies";
 import {
   connectWithProject,
   dropProjectCreator,
@@ -314,6 +316,7 @@ describe("the read model and inheritance through the API (admin)", () => {
       ["hr", "on", null],
       // 07.27 (D-19): Skills, on by default like every module.
       ["skills", "on", null],
+      ["mini_apps", "on", null],
     ]);
     expect((v.people as Json[]).map((p) => [p.displayName, p.canEdit])).toEqual([
       ["Ada Admin", true],
@@ -412,6 +415,7 @@ describe("the read model and inheritance through the API (admin)", () => {
             { module: "dictation", state: "on", inherited: null },
             { module: "hr", state: "on", inherited: null },
             { module: "skills", state: "on", inherited: null },
+            { module: "mini_apps", state: "on", inherited: null },
           ],
         },
       ]);
@@ -620,6 +624,128 @@ describe("lead rights: Lena leads Backend", () => {
       await su.query("delete from app.permission_rules where id = any($1::uuid[])", [
         [consultDeny.id, danaDeny.id],
       ]);
+    }
+  });
+
+  it("restoring Bots preserves individual delegation and configuration denies until each is confirmed", async () => {
+    const subject = person(danaId);
+    const personal: string[] = [];
+    try {
+      for (const permission of [
+        "bot.delegate_propose",
+        "bot.delegate_create",
+        "bot.delegate_configure",
+        "bot.configure",
+      ]) {
+        const rule = await ok(
+          victor.request("POST", "/api/v1/permission-rules", {
+            scopeUnitId: backendId,
+            subjectKind: "user",
+            subjectId: danaId,
+            permission,
+            effect: "deny",
+          }),
+        );
+        personal.push(rule.id);
+      }
+      for (const operator of [victor, lena]) {
+        await ok(put(operator, "bots", backendId, subject, false));
+        const current = await ok(put(operator, "bots", backendId, subject, true));
+        const target = (current.people as Json[]).find((p) => p.userId === danaId);
+        expect(stateOf(target!, "bots").state).toBe("custom");
+        expect((await rowsAt(backendId, subject)).map((r) => r.id).sort()).toEqual([...personal].sort());
+      }
+      for (const id of personal) {
+        const err = await fails(victor.request("DELETE", `/api/v1/permission-rules/${id}`), 403);
+        expect(err.code).toBe("confirmation_required");
+      }
+      await removeModuleDenies(victor, orgId, "correct-horse-battery", personal);
+      expect(await rowsAt(backendId, subject)).toEqual([]);
+    } finally {
+      await su.query("delete from app.permission_rules where id = any($1::uuid[])", [personal]);
+      await ok(put(victor, "bots", backendId, subject, true));
+    }
+  });
+
+  it("keeps an unattributed delegation deny when a full Bots switch is subsequently restored", async () => {
+    const id = randomUUID();
+    await su.query(
+      `insert into app.permission_rules (id,organization_id,scope_unit_id,subject_kind,permission,effect)
+       values ($1,$2,$3,'everyone','bot.delegate_create','deny')`,
+      [id, orgId, backendId],
+    );
+    try {
+      await ok(put(victor, "bots", backendId, everyone, false));
+      expect((await rowsAt(backendId, everyone)).length).toBe(MODULE_CATALOG.bots.patterns.length);
+      const current = await ok(put(victor, "bots", backendId, everyone, true));
+      expect(stateOf(current, "bots").state).toBe("custom");
+      expect((await rowsAt(backendId, everyone)).map((r) => r.id)).toEqual([id]);
+    } finally {
+      await su.query("delete from app.permission_rules where id = $1", [id]);
+      await ok(put(victor, "bots", backendId, everyone, true));
+    }
+  });
+
+  it("restores only delegate rows stamped by the complete legacy Bots-off backfill", async () => {
+    const path = new URL(
+      "../../../../../packages/db/drizzle/20261216073800_delegation_sharing/migration.sql",
+      import.meta.url,
+    );
+    const backfill = readFileSync(path, "utf8")
+      .split("--> statement-breakpoint")
+      .find((statement) => statement.includes("'module_access_backfill'"));
+    if (!backfill) throw new Error("Missing legacy Bots-off migration");
+    const legacy = MODULE_CATALOG.bots.patterns.filter((p) => !p.startsWith("bot.delegate_"));
+    const manual = randomUUID();
+    try {
+      await su.query(
+        `insert into app.permission_rules (organization_id,scope_unit_id,subject_kind,permission,effect)
+         select $1,$2,'everyone',p,'deny' from unnest($3::text[]) as p`,
+        [orgId, backendId, legacy],
+      );
+      await su.query(
+        `insert into app.permission_rules (id,organization_id,scope_unit_id,subject_kind,permission,effect)
+         values ($1,$2,$3,'everyone','bot.delegate_propose','deny')`,
+        [manual, orgId, backendId],
+      );
+      await su.query(backfill);
+      expect(stateOf(await ok(view(lena, backendId)), "bots").state).toBe("off");
+      const restored = await ok(put(lena, "bots", backendId, everyone, true));
+      expect(stateOf(restored, "bots").state).toBe("custom");
+      expect((await rowsAt(backendId, everyone)).map((r) => r.id)).toEqual([manual]);
+    } finally {
+      await su.query("delete from app.permission_rules where id=$1", [manual]);
+      await ok(put(victor, "bots", backendId, everyone, true));
+    }
+  });
+
+  it("preserves protected denies with duplicate or inconsistent switch records", async () => {
+    await ok(put(victor, "bots", backendId, everyone, false));
+    const rows = await rowsAt(backendId, everyone);
+    const duplicate = rows.find((row) => row.permission === "bot.delegate_propose")?.id;
+    const changed = rows.find((row) => row.permission === "bot.delegate_create")?.id;
+    expect(duplicate).toBeTruthy();
+    expect(changed).toBeTruthy();
+    try {
+      await su.query(
+        `insert into app.audit_events (organization_id,actor_kind,actor_id,user_id,resource_type,resource_id,action,result,metadata)
+         select organization_id,actor_kind,actor_id,user_id,resource_type,resource_id,action,result,metadata
+           from app.audit_events where organization_id=$1 and resource_id=$2 and action='permission_rule.created'`,
+        [orgId, duplicate],
+      );
+      // An older snapshot does not attest a new rule, even if the id and author still match.
+      await su.query(
+        "update app.permission_rules set created_at=created_at+interval '1 second' where id=$1",
+        [changed],
+      );
+      const current = await ok(put(victor, "bots", backendId, everyone, true));
+      expect(stateOf(current, "bots").state).toBe("custom");
+      expect((await rowsAt(backendId, everyone)).map((r) => r.id).sort()).toEqual(
+        [duplicate, changed].sort(),
+      );
+    } finally {
+      await su.query("delete from app.permission_rules where id=any($1::uuid[])", [[duplicate, changed]]);
+      await ok(put(victor, "bots", backendId, everyone, true));
     }
   });
 

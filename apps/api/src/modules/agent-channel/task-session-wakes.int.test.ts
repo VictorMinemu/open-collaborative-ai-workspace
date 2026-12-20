@@ -4,10 +4,15 @@ import {
   AgentWorkSessionEvent,
   type BotWorkZoneProfileInput,
   BUILTIN_TOOLS,
+  WORK_SESSION_GRAINS as G,
   TASK_TOOL_NAMES,
 } from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eventually, FakeDevice } from "../../testing-device";
+import { dispatchTestHelper } from "../../testing-helper-delivery";
+import { answerHelper } from "../../testing-helper-results";
+import { helperParent } from "../../testing-helpers";
+import { withPrivateCell } from "../../testing-private";
 import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
 import {
   continueAs,
@@ -20,6 +25,7 @@ import {
   taskEvents,
   taskRow,
 } from "../../testing-tasks";
+import { grantSessionActions } from "../../testing-work-session-core";
 import {
   CLAUDE_CATALOG,
   CODEX_CATALOG,
@@ -122,6 +128,7 @@ beforeAll(async () => {
   billingId = list.find((p) => p.name === "billing-api")?.id as string;
   await createBotProfile(s.victor, builderId, profile(paired.deviceId));
   await grantBotConsent(s.victor, paired.deviceId, builderId, { allowFullAccess: true });
+  await grantSessionActions(s.victor, { agentId: builderId }, [G.VIEW, G.PROMPT]);
 }, 240_000);
 
 afterAll(async () => {
@@ -708,6 +715,51 @@ describe("a session of another person bound to the task (a forged task_id, T-07.
       current_event_id: before.current_event_id,
       wait_seq: before.wait_seq,
       wait_kind: "session",
+    });
+  });
+});
+
+describe("a helper cannot replace the task's Work Zone wait", () => {
+  it.each(["before", "after"])("resumes once when the helper settles %s the session", async (order) => {
+    await quiesce();
+    await withPrivateCell(s, async () => {
+      const p = await helperParent(s, engId, { agentId: builderId, handle: "builder" });
+      const session = await sessionFrom(p.turn);
+      const launched = await p.launch("Check delivery");
+      expect(launched.ok).toBe(true);
+      const x = await dispatchTestHelper(core(), p, launched.helperId);
+      await x.accepted();
+      await waitOnSession(p.turn, session);
+      const waiting = await taskRow(s, p.taskId);
+      if (order === "before") await ok(answerHelper(x));
+      await drainTaskJobs(s);
+      expect(await taskEvents(s, p.taskId)).toHaveLength(1);
+      expect(await taskRow(s, p.taskId)).toMatchObject({
+        status: "waiting",
+        wait_ref: session.workSessionId,
+        wait_kind: "session",
+        wake_at: waiting.wake_at,
+        wait_seq: waiting.wait_seq,
+      });
+      await finishTurn(session);
+      await drainWakes();
+      const [wake] = await wakesOf(session.workSessionId);
+      expect(taskTools(wake as Json)).toEqual([]);
+      expect((await turnOf(wake?.eventId as string))?.task_id).toBeNull();
+      if (order === "after") {
+        await core().jobs.drain("bot_task.continue");
+        expect(await taskEvents(s, p.taskId)).toHaveLength(1);
+        await ok(answerHelper(x));
+      }
+      // No accelerated jobs here. Moving only the task timestamp would leave
+      // the ready session waiting for a later backstop scan.
+      await core().jobs.drain("bot_task.continue");
+      const events = await taskEvents(s, p.taskId);
+      expect(events).toHaveLength(2);
+      expect(events[1]?.task).toMatchObject({ taskId: p.taskId, helpersReady: true });
+      await drainWakes();
+      await drainTaskJobs(s);
+      expect(await taskEvents(s, p.taskId)).toHaveLength(2);
     });
   });
 });

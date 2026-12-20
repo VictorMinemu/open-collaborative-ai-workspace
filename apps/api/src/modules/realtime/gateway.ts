@@ -2,10 +2,21 @@ import { randomUUID } from "node:crypto";
 import {
   ClientFrame,
   type DurableFrame,
+  type EphemeralFrame,
+  EphemeralTypes,
+  EventTypes,
+  INSTALLED_WORKSPACE_ORIGIN,
   isPresenceTopic,
+  MiniAppChanged,
+  PRESENCE_SNAPSHOT_LIMIT,
+  type PresenceEntry,
   type PresenceFrame,
   type ServerFrame,
+  WorkActivitySignal,
+  WorkSessionAccessChanged,
+  WorkSessionTerminal,
   WS_AUTH_PROTOCOL_PREFIX,
+  WS_PROTOCOL,
 } from "@ocw/contracts";
 import type { FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
@@ -19,6 +30,8 @@ interface Subscription {
   phase: "replaying" | "live";
   buffer: DurableFrame[];
   lastSent: number;
+  /** Only protected mounts wait for a second authorization after the complete replay. */
+  mountReplay?: { lastSeq: number };
   stop: () => Promise<void>;
   /** The presence join was issued (set synchronously before awaiting it, so an unsub always leaves). */
   presenceJoined: boolean;
@@ -26,6 +39,15 @@ interface Subscription {
   presenceLive: boolean;
   /** Presence deltas received between listen() and the snapshot, flushed in order after it (Research note 4). */
   presenceBuffer: PresenceFrame[];
+  work?: {
+    state: WorkActivitySignal["state"];
+    revision: number;
+    read: number;
+    pending: boolean;
+    entries?: Map<string, PresenceEntry>;
+    typingUntil?: number;
+    typingTimer?: ReturnType<typeof setTimeout>;
+  };
   /**
    * Privacy first (07.9 fan-out): an invalidation matched this subscription and its re-decision has not answered yet.
    * Every frame for it waits here (at most HOLD_LIMIT); a denial drops them with the subscription, an allow delivers
@@ -47,6 +69,7 @@ interface Connection {
   presenceState: "online" | "away";
   /** Times of the presence changes applied in the current rate-limit window (sliding, oldest first). */
   presenceChanges: number[];
+  presenceGeneration: number;
   /** Liveness: set by every pong and client frame, cleared (with a ping) on every heartbeat tick. */
   alive: boolean;
   /**
@@ -105,8 +128,31 @@ export async function authenticateUpgrade(
   }
   const token = offeredToken(req.headers["sec-websocket-protocol"]);
   const auth = token ? await deps.identity.verifyAccessToken(token) : null;
-  if (!auth)
-    return { refused: { status: 401, error: { code: "unauthorized", message: "Sign in required" } } };
+  const refused: UpgradeRefusal = {
+    status: 401,
+    error: { code: "unauthorized", message: "Sign in required" },
+  };
+  if (!auth) return { refused };
+  if (origin === INSTALLED_WORKSPACE_ORIGIN) {
+    const offered = req.headers["sec-websocket-protocol"];
+    const protocols = typeof offered === "string" ? offered.split(",").map((item) => item.trim()) : [];
+    if (
+      !req.headers.cookie ||
+      req.headers.authorization !== undefined ||
+      protocols.length !== 2 ||
+      !protocols.includes(WS_PROTOCOL)
+    )
+      return { refused };
+    const cookie = await deps.identity.authenticate({ cookie: req.headers.cookie });
+    if (
+      !cookie ||
+      cookie.userId !== auth.userId ||
+      cookie.organizationId !== auth.organizationId ||
+      cookie.sessionId !== auth.sessionId ||
+      !(await deps.identity.isSessionActive(auth.sessionId, auth))
+    )
+      return { refused };
+  }
   return { auth };
 }
 
@@ -138,11 +184,177 @@ export function registerGateway(
   const online = deps.online;
   // Open sockets of this API instance, so a revocation (Redis fan-out from any instance) closes them at once.
   const open = new Set<Connection>();
-  const memberOf = (conn: Connection): PresenceMember => ({
-    conn: conn.id,
-    userId: conn.auth.userId,
-    state: conn.presenceState,
-  });
+  const memberOf = (conn: Connection, sub?: Subscription): PresenceMember => {
+    const hint = sub?.work?.state;
+    const state = conn.presenceState === "away" || hint === "away" ? "away" : "online";
+    return {
+      conn: conn.id,
+      userId: conn.auth.userId,
+      state,
+      ...(state === "online" && (hint === "typing" || hint === "viewing_diff") ? { activity: hint } : {}),
+    };
+  };
+
+  const active = async (auth: AuthContext) =>
+    (await deps.identity.isSessionActive(auth.sessionId, auth)) &&
+    !(await deps.realtime.isSessionRevoked(auth.sessionId));
+
+  // Treat a bus frame only as a reason to look again. The sorted set is tenant-scoped, the
+  // authorization is current and a stale leave can never identify a member to a new reader.
+  const readWork = async (orgId: string, topic: string) => {
+    const members = await presence.snapshot(orgId, topic);
+    const decisions = new Map<string, Awaited<ReturnType<RealtimeService["currentWorkActivity"]>>>();
+    const users = new Set(members.map((m) => m.userId));
+    const ids = users.values();
+    const decide = async () => {
+      for (const userId of ids)
+        decisions.set(userId, await deps.realtime.currentWorkActivity(orgId, topic.slice(3), userId));
+    };
+    await Promise.all(Array.from({ length: Math.min(REAUTH_CONCURRENCY, users.size) }, decide));
+    // Separate reader transactions can straddle a hand-off. Suppress a split
+    // result until the next decision instead of attributing two active turns.
+    const controllers = Array.from(decisions.values()).filter((d) => d?.controlling).length;
+    const entries: PresenceFrame["entries"] = [];
+    for (const { conn, userId, state, activity: hint } of members) {
+      const rights = decisions.get(userId);
+      if (!rights) continue;
+      const activity =
+        state === "away"
+          ? undefined
+          : controllers === 1 && rights.controlling
+            ? "controlling"
+            : hint === "viewing_diff" && rights.canViewDiff
+              ? hint
+              : hint === "typing" && rights.canType
+                ? hint
+                : rights.following
+                  ? "following"
+                  : undefined;
+      entries.push({ conn, userId, state, ...(activity ? { activity } : {}) });
+    }
+    return entries;
+  };
+
+  // A single bus notification fans out to all local readers synchronously. Share that read only
+  // within the notification, never across a later turn or permission change.
+  const reads = new Map<string, ReturnType<typeof readWork>>();
+  const snapshot = (orgId: string, topic: string) => {
+    const key = `${orgId}|${topic}`;
+    const existing = reads.get(key);
+    if (existing) return existing;
+    const task = readWork(orgId, topic);
+    reads.set(key, task);
+    queueMicrotask(() => reads.delete(key));
+    return task;
+  };
+  const refreshWork = (conn: Connection, topic: string, sub: Subscription) => {
+    const work = sub.work;
+    if (!work || !sub.presenceJoined || sub.held) return;
+    work.read++;
+    if (work.pending) return;
+    work.pending = true;
+    const publish = async () => {
+      while (conn.subs.get(topic) === sub && sub.presenceJoined && !sub.held) {
+        const read = work.read;
+        const epoch = conn.authzEpoch;
+        const entries = await snapshot(conn.auth.organizationId, topic);
+        const valid = (await active(conn.auth)) && (await deps.realtime.authorizeTopic(conn.auth, topic));
+        if (read !== work.read) continue;
+        if (
+          !valid ||
+          conn.subs.get(topic) !== sub ||
+          !sub.presenceJoined ||
+          sub.held ||
+          epoch !== conn.authzEpoch
+        )
+          return;
+        const current = new Map(entries.map((e) => [e.conn, e]));
+        if (!sub.presenceLive && !current.has(conn.id) && entries.length < PRESENCE_SNAPSHOT_LIMIT) return;
+        const delta: PresenceEntry[] = [];
+        for (const member of work.entries?.values() ?? []) {
+          if (!current.has(member.conn))
+            delta.push({ conn: member.conn, userId: member.userId, state: "offline" });
+        }
+        for (const e of entries) {
+          const old = work.entries?.get(e.conn);
+          if (!old || old.userId !== e.userId || old.state !== e.state || old.activity !== e.activity)
+            delta.push(e);
+        }
+        const full = !sub.presenceLive || delta.length > PRESENCE_SNAPSHOT_LIMIT;
+        if (full || delta.length)
+          conn.send({
+            op: "presence",
+            topic,
+            full,
+            entries: full ? entries : delta,
+            generation: ++conn.presenceGeneration,
+          });
+        work.entries = current;
+        sub.presenceLive = true;
+        break;
+      }
+    };
+    void publish()
+      .catch(() => app.log.warn("work presence refresh failed"))
+      .finally(() => {
+        work.pending = false;
+      });
+  };
+
+  // A late decision loses to the next hint, focus change, reauthorization or subscription.
+  const setWorkState = async (
+    conn: Connection,
+    topic: string,
+    sub: Subscription,
+    state: WorkActivitySignal["state"],
+    typingUntil = sub.work?.typingUntil ?? 0,
+  ) => {
+    const work = sub.work;
+    if (!work || !sub.presenceJoined || sub.held) return;
+    const revision = ++work.revision;
+    const epoch = conn.authzEpoch;
+    const { organizationId, userId } = conn.auth;
+    const rights = await deps.realtime.currentWorkActivity(organizationId, topic.slice(3), userId);
+    if (
+      !rights ||
+      !(await active(conn.auth)) ||
+      conn.subs.get(topic) !== sub ||
+      !sub.presenceJoined ||
+      sub.held ||
+      work.revision !== revision ||
+      epoch !== conn.authzEpoch
+    )
+      return;
+    const remaining = typingUntil - Date.now();
+    work.state =
+      (state === "typing" && (!rights.canType || remaining <= 0)) ||
+      (state === "viewing_diff" && !rights.canViewDiff)
+        ? "passive"
+        : state;
+    if (work.typingTimer) clearTimeout(work.typingTimer);
+    work.typingUntil = work.state === "typing" ? typingUntil : undefined;
+    if (work.state === "typing") {
+      // An input burst has a finite lease even if the tab still answers WebSocket pings.
+      work.typingTimer = setTimeout(() => {
+        if (conn.subs.get(topic) === sub && work.typingUntil === typingUntil)
+          updateWork(conn, topic, sub, "passive");
+      }, remaining);
+      work.typingTimer.unref();
+    }
+    await presence.join(organizationId, topic, memberOf(conn, sub));
+    if (!sub.presenceLive) refreshWork(conn, topic, sub);
+  };
+  const updateWork = (
+    conn: Connection,
+    topic: string,
+    sub: Subscription,
+    state: WorkActivitySignal["state"],
+    typingUntil?: number,
+  ) => {
+    void setWorkState(conn, topic, sub, state, typingUntil).catch(() =>
+      app.log.warn("work presence update failed"),
+    );
+  };
 
   // Heartbeat (D-02): one tick per PRESENCE_HEARTBEAT_MS for the whole instance.
   //  1. liveness: a socket that did not answer the previous tick's ping (half-open: sleeping laptop, dead
@@ -171,7 +383,17 @@ export function registerGateway(
         for (const [topic, sub] of conn.subs) {
           if (!sub.presenceJoined) continue;
           const orgId = conn.auth.organizationId;
-          items.push({ orgId, topic, m: memberOf(conn) });
+          if (sub.work) {
+            if (sub.held) continue;
+            if (!sub.presenceLive) {
+              updateWork(conn, topic, sub, sub.work.state);
+              continue;
+            }
+            // Periodic fresh decisions heal a missed Redis notification. A heartbeat cannot
+            // extend a typing lease or make a second tab inherit the first tab's focus.
+            refreshWork(conn, topic, sub);
+          }
+          items.push({ orgId, topic, m: memberOf(conn, sub) });
           watched.set(`${orgId}|${topic}`, { orgId, topic });
         }
       }
@@ -219,19 +441,85 @@ export function registerGateway(
    * presence) and tells the client with `revoked`; "error" keeps it for the next check. At most
    * REAUTH_CONCURRENCY re-decisions run at once on this instance.
    */
+  const retireMount = (conn: Connection, topic: string, sub: Subscription) => {
+    if (conn.subs.get(topic) !== sub) return;
+    // unsub deletes synchronously, before it awaits broker cleanup. No late result reaches a replacement.
+    void conn.unsub(topic).catch(() => {});
+    conn.send(
+      sub.mountReplay || sub.phase === "replaying"
+        ? { op: "err", topic, code: "forbidden" }
+        : { op: "revoked", topic, reason: "forbidden" },
+    );
+  };
+
+  // Protected streams never get the generic resync or presence paths. Validate the complete
+  // contiguous batch before emitting even the first frame, with no asynchronous work after authorization.
+  const flushMount = (conn: Connection, topic: string, sub: Subscription) => {
+    if (sub.phase === "replaying") return;
+    if (sub.heldOverflow) return retireMount(conn, topic, sub);
+    const frames: DurableFrame[] = [];
+    for (const frame of sub.held ?? []) {
+      if (
+        frame.op !== "ev" ||
+        frame.topic !== topic ||
+        frame.type !== EventTypes.miniAppChanged ||
+        !Number.isSafeInteger(frame.seq) ||
+        frame.seq <= 0
+      )
+        return retireMount(conn, topic, sub);
+      const payload = MiniAppChanged.safeParse(frame.data);
+      if (!payload.success) return retireMount(conn, topic, sub);
+      frames.push({ op: "ev", topic, type: EventTypes.miniAppChanged, seq: frame.seq, data: payload.data });
+    }
+    frames.sort((a, b) => a.seq - b.seq);
+    let next = sub.lastSent;
+    for (const f of frames) {
+      if (f.seq <= next) continue;
+      if (f.seq !== next + 1) return retireMount(conn, topic, sub);
+      next = f.seq;
+    }
+    if (sub.mountReplay && next < sub.mountReplay.lastSeq) return retireMount(conn, topic, sub);
+    sub.held = null;
+    for (const f of frames)
+      if (f.seq > sub.lastSent) {
+        sub.lastSent = f.seq;
+        conn.send(f);
+      }
+    if (sub.mountReplay) {
+      delete sub.mountReplay;
+      conn.send({ op: "subscribed", topic, lastSeq: sub.lastSent });
+    }
+  };
+
   const reauthorize = async (conn: Connection, topic: string, job: ReauthJob) => {
     const sub = conn.subs.get(topic);
     if (!sub) return;
-    const verdict = await deps.realtime.reauthorizeTopic(conn.auth, topic);
+    const verdict = await deps.realtime.reauthorizeTopic(conn.auth, topic).catch(() => "error" as const);
     // Replaced (a fresh `sub` was decided on its own) or removed meanwhile: nothing to do.
     if (conn.subs.get(topic) !== sub) return;
+    if (topic.startsWith("map:")) {
+      if (verdict !== "allowed") return retireMount(conn, topic, sub);
+      if (!job.again) flushMount(conn, topic, sub);
+      return;
+    }
     if (verdict === "error") {
       app.log.warn({ topic, userId: conn.auth.userId }, "subscription re-decision failed; kept");
       // Kept (D-05), but what waited for this answer is never sent undecided: dropped, and the client re-reads.
       if (!job.again) release(conn, topic, sub, false);
     } else if (verdict === "allowed") {
       // Another invalidation arrived while this ran: the subscription stays held until the next run answers.
-      if (!job.again) release(conn, topic, sub, true);
+      if (!job.again) {
+        // Only a held, retained reader needs to invalidate old controls. Send directly
+        // on this connection's own private topic before any buffered session frame.
+        // The periodic authorization check alone does not refresh the UI.
+        const personal = `user:${conn.auth.userId}`;
+        if (sub.held && topic.startsWith("ws:") && conn.subs.has(personal)) {
+          const data = WorkSessionAccessChanged.parse({ sessionId: topic.slice(3) });
+          conn.send({ op: "eph", topic: personal, type: EventTypes.workSessionAccessChanged, data });
+        }
+        release(conn, topic, sub, true);
+        if (sub.work) updateWork(conn, topic, sub, sub.work.state);
+      }
     } else {
       await conn.unsub(topic);
       // The cause is a fixed code (07.9, D-13), never a name; absent when the authorizer gave none.
@@ -348,6 +636,7 @@ export function registerGateway(
       for (const [topic, sub] of conn.subs) {
         if (sub.presenceJoined) {
           sub.presenceJoined = false;
+          if (sub.work?.typingTimer) clearTimeout(sub.work.typingTimer);
           leaving.push(presence.leave(conn.auth.organizationId, topic, memberOf(conn)));
         }
       }
@@ -380,6 +669,7 @@ export function registerGateway(
     },
     (socket: WebSocket, req: FastifyRequest) => {
       const auth = req.auth as AuthContext;
+      const installed = req.headers.origin === INSTALLED_WORKSPACE_ORIGIN;
       const subs = new Map<string, Subscription>();
       // Per topic, bumped by every `sub` and `unsub` frame: a decision that finishes after a newer frame for the
       // same topic is dropped, so the latest frame always wins (the sidebar watcher and the channel view can
@@ -399,6 +689,7 @@ export function registerGateway(
         subs.delete(topic);
         if (s?.presenceJoined) {
           s.presenceJoined = false;
+          if (s.work?.typingTimer) clearTimeout(s.work.typingTimer);
           // The join was queued first on the same Redis connection, so this leave always lands after it.
           presence
             .leave(auth.organizationId, topic, memberOf(conn))
@@ -416,6 +707,7 @@ export function registerGateway(
         subs,
         presenceState: "online",
         presenceChanges: [],
+        presenceGeneration: 0,
         alive: true,
         authzEpoch: 0,
         send,
@@ -432,7 +724,7 @@ export function registerGateway(
 
       const recheck = setInterval(async () => {
         const still = await Promise.all([
-          deps.identity.isSessionActive(auth.sessionId),
+          deps.identity.isSessionActive(auth.sessionId, installed ? auth : undefined),
           deps.identity.isMemberActive(auth.organizationId, auth.userId),
         ]).then(
           ([session, member]) => session && member,
@@ -447,6 +739,18 @@ export function registerGateway(
         for (const topic of subs.keys()) scheduleReauth(conn, topic);
       }, recheckMs);
 
+      const admitPresence = () => {
+        const now = Date.now();
+        const recent = conn.presenceChanges;
+        while (recent.length && (recent[0] as number) <= now - rateLimit.windowMs) recent.shift();
+        if (recent.length >= rateLimit.max) {
+          send({ op: "err", code: "rate_limited", message: "Too many presence changes" });
+          return false;
+        }
+        recent.push(now);
+        return true;
+      };
+
       /**
        * RT-04 away (03-02, T-03-02-01): the frame names no user, topic or connection, so it can only change this
        * socket's own entries. Every joined presence topic is updated; the commands are queued in order on the one
@@ -455,15 +759,7 @@ export function registerGateway(
        */
       const setOwnState = async (to: "online" | "away") => {
         const from = conn.presenceState;
-        if (to === from) return;
-        const now = Date.now();
-        const recent = conn.presenceChanges;
-        while (recent.length && (recent[0] as number) <= now - rateLimit.windowMs) recent.shift();
-        if (recent.length >= rateLimit.max) {
-          send({ op: "err", code: "rate_limited", message: "Too many presence changes" });
-          return;
-        }
-        recent.push(now);
+        if (to === from || !admitPresence()) return;
         conn.presenceState = to;
         const updates: Promise<void>[] = [
           online
@@ -472,6 +768,10 @@ export function registerGateway(
         ];
         for (const [topic, sub] of subs) {
           if (!sub.presenceJoined) continue;
+          if (sub.work) {
+            updateWork(conn, topic, sub, "passive");
+            continue;
+          }
           updates.push(
             presence
               .setState(auth.organizationId, topic, conn.id, auth.userId, from, to)
@@ -484,6 +784,7 @@ export function registerGateway(
       /** After `subscribed`: join the topic's presence, send the snapshot, then flush buffered deltas. */
       const joinPresence = async (topic: string, sub: Subscription) => {
         sub.presenceJoined = true;
+        if (sub.work) return updateWork(conn, topic, sub, "passive");
         try {
           await presence.join(auth.organizationId, topic, memberOf(conn));
           const entries = await presence.snapshot(auth.organizationId, topic);
@@ -503,6 +804,10 @@ export function registerGateway(
         await unsub(topic);
         const epoch = conn.authzEpoch;
         const allowed = await deps.realtime.authorizeTopic(auth, topic);
+        if (installed && !(await deps.identity.isSessionActive(auth.sessionId, auth))) {
+          socket.close(4401, "session expired");
+          return;
+        }
         if (subGen.get(topic) !== gen) return; // superseded by a newer sub/unsub for this topic
         if (!allowed) {
           send({ op: "err", code: "forbidden", topic, message: "Not allowed to subscribe to this topic" });
@@ -511,6 +816,30 @@ export function registerGateway(
         // Only a subscriber that shows the conversation joins its presence and receives it (background unread
         // watchers do not count as "here").
         const withPresence = wantsPresence && isPresenceTopic(topic);
+        // A slow terminal decision must not hold timeline delivery, checkpoint receipts or
+        // another reader. Keep only a bounded live tail and check each frame at send time.
+        const pending: EphemeralFrame[] = [];
+        const flushTerminal = async () => {
+          while (pending.length && subs.get(topic) === sub && socket.readyState === socket.OPEN) {
+            const frame = pending[0]!;
+            const epoch = conn.authzEpoch;
+            try {
+              if (
+                !sub.held &&
+                (await deps.identity.isSessionActive(auth.sessionId, auth)) &&
+                (await deps.realtime.authorizeEphemeral(auth, frame)) &&
+                epoch === conn.authzEpoch &&
+                subs.get(topic) === sub &&
+                !sub.held
+              )
+                send(frame);
+            } catch {
+              // No retries of transient bytes after a failed read decision.
+            } finally {
+              pending.shift();
+            }
+          }
+        };
         const sub: Subscription = {
           phase: "replaying",
           buffer: [],
@@ -519,12 +848,33 @@ export function registerGateway(
           presenceJoined: false,
           presenceLive: false,
           presenceBuffer: [],
+          ...(withPresence && topic.startsWith("ws:")
+            ? { work: { state: "passive", revision: 0, read: 0, pending: false } }
+            : {}),
           held: null,
           heldOverflow: false,
           deliver: (frame) => {
-            if (frame.op === "eph") return send(frame);
+            if (frame.op === "eph") {
+              if (frame.type === EphemeralTypes.workSessionActivity) return;
+              if (frame.type === EventTypes.workSessionAccessChanged && topic === `user:${auth.userId}`) {
+                const change = WorkSessionAccessChanged.safeParse(frame.data);
+                if (change.success) {
+                  const target = `ws:${change.data.sessionId}`;
+                  const current = subs.get(target);
+                  if (current?.work) updateWork(conn, target, current, current.work.state);
+                }
+              }
+              if (frame.type !== EphemeralTypes.workSessionTerminal) return send(frame);
+              if (frame.topic !== topic || sub.phase !== "live" || pending.length >= 16) return;
+              const payload = WorkSessionTerminal.safeParse(frame.data);
+              if (!payload.success || topic !== `ws:${payload.data.sessionId}`) return;
+              pending.push({ op: "eph", type: frame.type, topic, data: payload.data });
+              if (pending.length === 1) void flushTerminal();
+              return;
+            }
             if (frame.op === "presence") {
               if (!withPresence) return;
+              if (sub.work) return refreshWork(conn, topic, sub);
               if (sub.presenceLive) send(frame);
               else sub.presenceBuffer.push(frame);
               return;
@@ -534,10 +884,39 @@ export function registerGateway(
             else if (frame.seq > sub.lastSent) {
               sub.lastSent = frame.seq;
               send(frame);
+              if (
+                sub.work &&
+                (frame.type === EventTypes.promptUpdated || frame.type === EventTypes.workSessionUpdated)
+              )
+                refreshWork(conn, topic, sub);
             }
           },
         };
         subs.set(topic, sub);
+        if (topic.startsWith("map:")) {
+          // The same bounded queue decides initial replay, held invalidations and every live batch.
+          // A change arriving during a decision forces one more check, even if Redis lost the denial.
+          hold(sub);
+          try {
+            sub.stop = await deps.realtime.listen(topic, (frame) => {
+              if (subs.get(topic) !== sub) return;
+              hold(sub);
+              holdFrame(sub, frame);
+              if (sub.phase === "live") scheduleReauth(conn, topic);
+            });
+            if (subs.get(topic) !== sub) return sub.stop();
+            const replay = await deps.realtime.replay(auth, topic, afterSeq);
+            if (subs.get(topic) !== sub) return;
+            if (replay.truncated) return retireMount(conn, topic, sub);
+            for (const ev of replay.events) holdFrame(sub, ev);
+            sub.mountReplay = { lastSeq: replay.lastSeq };
+            sub.phase = "live";
+            scheduleReauth(conn, topic);
+          } catch {
+            retireMount(conn, topic, sub);
+          }
+          return;
+        }
         // An invalidation arrived while this was being decided: hold it now, decide it again once it is live.
         const raced = conn.authzEpoch !== epoch;
         if (raced) hold(sub);
@@ -548,11 +927,13 @@ export function registerGateway(
         });
         if (subs.get(topic) !== sub) return sub.stop();
 
-        const replay = await deps.realtime.replay(
-          { organizationId: auth.organizationId, userId: auth.userId },
-          topic,
-          afterSeq,
-        );
+        const replay = await deps.realtime
+          .replay({ organizationId: auth.organizationId, userId: auth.userId }, topic, afterSeq)
+          .catch(async (error: unknown) => {
+            // A revoked or failed cut cannot leave its listener alive, even during a new subscribe.
+            if (subs.get(topic) === sub) await unsub(topic);
+            throw error;
+          });
         if (subs.get(topic) !== sub) return;
         // A held subscription (07.9 fan-out) sends nothing of its history until it is decided again.
         const out = (ev: DurableFrame) => {
@@ -609,6 +990,22 @@ export function registerGateway(
             void setOwnState(frame.state);
             return;
           case "eph": {
+            if (frame.type === EphemeralTypes.workSessionActivity) {
+              const sub = subs.get(frame.topic);
+              if (
+                !sub?.work ||
+                sub.phase !== "live" ||
+                !sub.presenceJoined ||
+                sub.held ||
+                conn.presenceState === "away"
+              )
+                return send({ op: "err", code: "forbidden", topic: frame.topic });
+              if (admitPresence()) {
+                const { state } = WorkActivitySignal.parse(frame.data);
+                updateWork(conn, frame.topic, sub, state, state === "typing" ? Date.now() + 6000 : undefined);
+              }
+              return;
+            }
             if (!subs.has(frame.topic) || !CLIENT_EPHEMERAL_TYPE.test(frame.type)) {
               return send({ op: "err", code: "forbidden", topic: frame.topic });
             }

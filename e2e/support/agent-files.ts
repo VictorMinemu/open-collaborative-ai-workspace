@@ -89,11 +89,12 @@ export async function seedSavedFile(
   api: APIRequestContext,
   user: Actor,
   file: SeedFile & { folder?: string },
+  channelPrefix = "saved",
 ): Promise<SavedFile> {
   const userApi = await apiAs(user);
   try {
     const userId = await userIdOf(userApi);
-    const name = `saved-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const name = `${channelPrefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const channelId = await createChannel(api, name, "private");
     if ((await userIdOf(api)) !== userId) {
       await json(

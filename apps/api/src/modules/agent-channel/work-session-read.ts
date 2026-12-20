@@ -147,7 +147,8 @@ export function registerWorkSessionReadRoute(
           // membership, so a deactivated sponsor still reads (and stops) the bot's own session: on purpose, the bot can
           // always report on and end what it started (code review IN-02).
           const own = await ownBotSession(tx, { agentId: turn.agentId, workSessionId: body.workSessionId });
-          if (!own) return refuse(tx, turn, found.own, "not_allowed");
+          // A second bot turn has its own audience and may outlive the original conversation.
+          if (!own || own.session.mcpBound) return refuse(tx, turn, found.own, "not_allowed");
 
           const claimed = await recordCall(tx, cell, turn, null);
           if (!claimed.allowed) return refuse(tx, turn, own, "cap_reached", true);

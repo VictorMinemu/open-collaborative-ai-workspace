@@ -1,4 +1,4 @@
-import { type APIRequestContext, type BrowserContext, expect, type Page, test } from "@playwright/test";
+import { type APIRequestContext, type BrowserContext, expect, type Page } from "@playwright/test";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM, userIdOf } from "../support/actors";
 import {
@@ -17,6 +17,7 @@ import { freshTeamBot } from "../support/bot-tools";
 import { cellToken } from "../support/cell-token";
 import { freshChannel, postAs } from "../support/chat";
 import { type CardActionPayload, FakeCellPlugin, type MentionPayload } from "../support/fake-cell-plugin";
+import { test } from "../support/keys-test";
 import { captureReview, expectNoSidewaysScroll } from "../support/layout";
 import { ADMIN, API_URL } from "./env";
 
@@ -97,7 +98,7 @@ async function frame(page: Page, name: string, target?: ReturnType<Page["getByTe
   await captureReview(page, name);
 }
 
-test.beforeAll(async () => {
+test.beforeAll(async ({ privateOutput: _privateOutput }) => {
   test.setTimeout(180_000);
   expect(cellToken(), "OCW_CELL_TOKEN is configured").not.toBe("");
   admin = await apiAs(ADMIN);
@@ -138,6 +139,7 @@ test.beforeAll(async () => {
     token: cellToken(),
     autoAck: true,
     autoReply: true,
+    autoDone: true,
     toolCallsFor: (m: MentionPayload) => (m.message.text.includes("[[persona]]") ? personaCalls : []),
   });
   await cell.start();
@@ -149,7 +151,7 @@ test.beforeEach(async () => {
   for (const api of [samApi, martaApi, admin]) await clearPendingApprovals(api);
 });
 
-test.afterAll(async () => {
+test.afterAll(async ({ privateOutput: _privateOutput }) => {
   await clearApprovalPolicies(admin).catch(() => undefined);
   for (const api of [samApi, martaApi, admin]) await clearPendingApprovals(api).catch(() => undefined);
   await admin?.delete(`/api/v1/units/${salesId}/members/${samId}`).catch(() => undefined);

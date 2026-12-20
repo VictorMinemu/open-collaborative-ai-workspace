@@ -12,7 +12,14 @@ import { z } from "zod";
 import { markDecided } from "../../authz";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { badRequest, conflict, gone, notFound } from "../../lib/errors";
-import { authenticateDeviceJwt, bearerValue, type DeviceHub, type DeviceRef, looksLikeJwt } from "../device";
+import {
+  authenticateDeviceJwt,
+  bearerValue,
+  type DeviceHub,
+  type DeviceRef,
+  looksLikeJwt,
+  withDeviceHttp,
+} from "../device";
 import type { PermissionService } from "../organization";
 import { listMine, resealWorkSignIn, revokeWorkSignIn, sealWorkSignIn } from "./signins";
 import { loadedPages, unlinkGonePages } from "./sweep";
@@ -49,11 +56,15 @@ const IdParams = z.object({ id: Id });
 const UploadParams = z.object({ uploadId: Id });
 const ResealParams = z.object({ signinId: Id });
 
-/** The device JWT check (the file-transfer routes' rule, 07.17.1.1 PD-05): a JWT only, never the device token. */
+/** The device JWT check (the file-transfer routes' rule, 07.17.1.1 PD-05): a JWT only, never the device token.
+ * An unbound legacy device JWT passes only in ADR-0104 transition mode, as on the other runtime routes. */
 function deviceJwtOnly(core: Core, perms: PermissionService) {
   return async (req: FastifyRequest, reply: FastifyReply) => {
     const token = bearerValue(req.headers);
-    const found = token && looksLikeJwt(token) ? await authenticateDeviceJwt(core, perms, req, token) : null;
+    const found =
+      token && looksLikeJwt(token)
+        ? await authenticateDeviceJwt(core, perms, req, token, "http", { legacy: true })
+        : null;
     if (!found) {
       req.device = undefined;
       return reply.code(401).send({ error: { code: "unauthorized", message: "Invalid device token" } });
@@ -157,23 +168,20 @@ export function registerSignInRoutes(app: App, deps: SignInRouteDeps): void {
         };
 
         // The upload, read in the device's tenant (no user): it must name a session that runs on this device.
-        const found = await core.db.withTenant(
-          { organizationId: device.organizationId, userId: null },
-          async (tx) => {
-            const [row] = await tx
-              .select({
-                sessionId: workBrowsers.workSessionId,
-                userId: workBrowsers.uploadUserId,
-                origin: workBrowsers.uploadOrigin,
-                deviceId: workSessions.deviceId,
-              })
-              .from(workBrowsers)
-              .innerJoin(workSessions, eq(workSessions.id, workBrowsers.workSessionId))
-              .where(eq(workBrowsers.uploadId, uploadId))
-              .limit(1);
-            return row ?? null;
-          },
-        );
+        const found = await withDeviceHttp(core, device, null, async (tx) => {
+          const [row] = await tx
+            .select({
+              sessionId: workBrowsers.workSessionId,
+              userId: workBrowsers.uploadUserId,
+              origin: workBrowsers.uploadOrigin,
+              deviceId: workSessions.deviceId,
+            })
+            .from(workBrowsers)
+            .innerJoin(workSessions, eq(workSessions.id, workBrowsers.workSessionId))
+            .where(eq(workBrowsers.uploadId, uploadId))
+            .limit(1);
+          return row ?? null;
+        });
         if (!found) return refuse((await usedBy(uploadId)) === device.deviceId ? "upload_used" : "not_found");
         if (
           found.deviceId !== device.deviceId ||
@@ -186,47 +194,42 @@ export function registerSignInRoutes(app: App, deps: SignInRouteDeps): void {
         const memberId = found.userId;
 
         // Consumed and sealed in one transaction as the upload's member (the owner-only policy applies).
-        const outcome = await core.db.withTenant(
-          { organizationId: device.organizationId, userId: memberId },
-          async (tx) => {
-            const [row] = await tx
-              .select({
-                origin: workBrowsers.uploadOrigin,
-                expiresAt: workBrowsers.uploadExpiresAt,
-              })
-              .from(workBrowsers)
-              .where(
-                and(eq(workBrowsers.workSessionId, found.sessionId), eq(workBrowsers.uploadId, uploadId)),
-              )
-              .limit(1)
-              .for("update");
-            if (!row?.origin) return "gone" as const;
-            await tx
-              .update(workBrowsers)
-              .set({
-                uploadId: null,
-                uploadUserId: null,
-                uploadOrigin: null,
-                uploadExpiresAt: null,
-                updatedAt: new Date().toISOString(),
-              })
-              .where(eq(workBrowsers.workSessionId, found.sessionId));
-            // Before the commit, so a concurrent repeat that waited on the lock already finds it used.
-            await markUsed(uploadId, device.deviceId);
-            if (!row.expiresAt || Date.parse(String(row.expiresAt)) <= Date.now()) return "expired" as const;
-            if (!body.changed) return "unchanged" as const;
-            const sealed = await sealWorkSignIn(tx, core, {
-              userId: memberId,
-              origin: row.origin,
-              rawState: JSON.stringify(body.state),
-              device: { deviceId: device.deviceId, sessionId: found.sessionId },
-            });
-            return sealed ? ("saved" as const) : ("empty" as const);
-          },
-        );
+        const outcome = await withDeviceHttp(core, device, memberId, async (tx) => {
+          const [row] = await tx
+            .select({
+              origin: workBrowsers.uploadOrigin,
+              expiresAt: workBrowsers.uploadExpiresAt,
+            })
+            .from(workBrowsers)
+            .where(and(eq(workBrowsers.workSessionId, found.sessionId), eq(workBrowsers.uploadId, uploadId)))
+            .limit(1)
+            .for("update");
+          if (!row?.origin) return "gone" as const;
+          await tx
+            .update(workBrowsers)
+            .set({
+              uploadId: null,
+              uploadUserId: null,
+              uploadOrigin: null,
+              uploadExpiresAt: null,
+              updatedAt: new Date().toISOString(),
+            })
+            .where(eq(workBrowsers.workSessionId, found.sessionId));
+          if (!row.expiresAt || Date.parse(String(row.expiresAt)) <= Date.now()) return "expired" as const;
+          if (!body.changed) return "unchanged" as const;
+          const sealed = await sealWorkSignIn(tx, core, {
+            userId: memberId,
+            origin: row.origin,
+            rawState: JSON.stringify(body.state),
+            device: { deviceId: device.deviceId, sessionId: found.sessionId },
+          });
+          return sealed ? ("saved" as const) : ("empty" as const);
+        });
         if (outcome === "gone") {
           return refuse((await usedBy(uploadId)) === device.deviceId ? "upload_used" : "not_found");
         }
+        // The marker describes committed consumption, including expired and unchanged uploads.
+        await markUsed(uploadId, device.deviceId);
         log.info({ uploadId, deviceId: device.deviceId, code: outcome }, "sign-in upload");
         if (outcome === "expired") throw gone("This upload expired", "upload_expired");
         if (outcome === "saved") return reply.code(201).send({ saved: true });
@@ -249,22 +252,19 @@ export function registerSignInRoutes(app: App, deps: SignInRouteDeps): void {
         const log = req.log;
 
         // The page, read in the device's tenant (no user): a session of THIS device with that sign-in loaded now.
-        const page = await core.db.withTenant(
-          { organizationId: device.organizationId, userId: null },
-          async (tx) => {
-            const [row] = await tx
-              .select({
-                signinId: workBrowsers.signinId,
-                userId: workBrowsers.signinUserId,
-                deviceId: workSessions.deviceId,
-              })
-              .from(workBrowsers)
-              .innerJoin(workSessions, eq(workSessions.id, workBrowsers.workSessionId))
-              .where(eq(workBrowsers.workSessionId, body.sessionId))
-              .limit(1);
-            return row ?? null;
-          },
-        );
+        const page = await withDeviceHttp(core, device, null, async (tx) => {
+          const [row] = await tx
+            .select({
+              signinId: workBrowsers.signinId,
+              userId: workBrowsers.signinUserId,
+              deviceId: workSessions.deviceId,
+            })
+            .from(workBrowsers)
+            .innerJoin(workSessions, eq(workSessions.id, workBrowsers.workSessionId))
+            .where(eq(workBrowsers.workSessionId, body.sessionId))
+            .limit(1);
+          return row ?? null;
+        });
         if (!page || page.deviceId !== device.deviceId) {
           log.info({ signinId, deviceId: device.deviceId, code: "not_found" }, "sign-in reseal refused");
           throw notFound("Sign-in not found");
@@ -277,31 +277,28 @@ export function registerSignInRoutes(app: App, deps: SignInRouteDeps): void {
         const memberId = page.userId;
 
         // Re-sealed as its owner, while the page still has it loaded (locked).
-        const outcome = await core.db.withTenant(
-          { organizationId: device.organizationId, userId: memberId },
-          async (tx) => {
-            const [still] = await tx
-              .select({ signinId: workBrowsers.signinId })
-              .from(workBrowsers)
-              .where(
-                and(
-                  eq(workBrowsers.workSessionId, body.sessionId),
-                  eq(workBrowsers.signinId, signinId),
-                  eq(workBrowsers.signinUserId, memberId),
-                ),
-              )
-              .limit(1)
-              .for("update");
-            if (!still) return "not_loaded" as const;
-            if (!body.changed) return "unchanged" as const;
-            const sealed = await resealWorkSignIn(tx, core, {
-              userId: memberId,
-              signinId,
-              rawState: JSON.stringify(body.state),
-            });
-            return sealed ? ("saved" as const) : ("unchanged" as const);
-          },
-        );
+        const outcome = await withDeviceHttp(core, device, memberId, async (tx) => {
+          const [still] = await tx
+            .select({ signinId: workBrowsers.signinId })
+            .from(workBrowsers)
+            .where(
+              and(
+                eq(workBrowsers.workSessionId, body.sessionId),
+                eq(workBrowsers.signinId, signinId),
+                eq(workBrowsers.signinUserId, memberId),
+              ),
+            )
+            .limit(1)
+            .for("update");
+          if (!still) return "not_loaded" as const;
+          if (!body.changed) return "unchanged" as const;
+          const sealed = await resealWorkSignIn(tx, core, {
+            userId: memberId,
+            signinId,
+            rawState: JSON.stringify(body.state),
+          });
+          return sealed ? ("saved" as const) : ("unchanged" as const);
+        });
         if (outcome === "not_loaded") throw notLoaded();
         log.info({ signinId, deviceId: device.deviceId, code: outcome }, "sign-in reseal");
         return reply.code(200).send({ saved: outcome === "saved" });

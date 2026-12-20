@@ -310,6 +310,9 @@ export function agentChatSummary(
     titleSource: row.titleSource,
     emoji: emoji.success ? emoji.data : "chat",
     pinnedAt: viewer.pinnedAt,
+    ...(!row.archivedAt && ["dm", "human", "chat_open"].includes(row.originKind)
+      ? { canTransfer: true as const }
+      : {}),
     archived: row.archivedAt !== null,
     lastActivityAt: iso(row.lastActivityAt),
     unread: viewer.unread,

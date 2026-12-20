@@ -172,6 +172,19 @@ declare module "openclaw/plugin-sdk/channel-core" {
       opts: { name: string; optional?: boolean },
     ): void;
     on(
+      hook: "before_agent_run",
+      handler: (
+        event: unknown,
+        ctx: { sessionKey?: string },
+      ) => { outcome: "block"; reason: string } | undefined,
+      opts?: HookOptions,
+    ): void;
+    on(
+      hook: "llm_input" | "llm_output",
+      handler: (event: unknown, ctx: { sessionKey?: string }) => void,
+      opts?: HookOptions,
+    ): void;
+    on(
       hook: "before_tool_call",
       handler: (
         event: PluginHookToolCallEvent,

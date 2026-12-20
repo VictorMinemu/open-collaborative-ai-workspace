@@ -5,23 +5,40 @@ import {
   type WorkApproval,
   type WorkPrompt,
   type WorkSession,
+  type WorkTranscriptItem,
 } from "@ocw/contracts";
 import { Check, CircleAlert, Copy, Hand, ShieldCheck, ShieldX, Sparkles } from "lucide-react";
-import { Fragment, memo, type ReactNode, useCallback, useMemo, useState } from "react";
+import { Fragment, memo, type ReactNode, useCallback, useId, useMemo, useRef, useState } from "react";
 import { MessageAttachments } from "@/components/chat/attachments/attachment-grid";
+import { FileCard } from "@/components/chat/attachments/file-card";
 import { Lightbox } from "@/components/chat/attachments/lightbox";
 import { UserAvatar } from "@/components/ui/avatar";
+import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useCopy } from "@/hooks/use-copy";
+import { answerKey } from "@/lib/live-answers";
 import { useMembers } from "@/lib/queries";
 import type { LiveSession } from "@/lib/use-live-session";
 import { cn } from "@/lib/utils";
+import type { useWorkTranscript } from "@/lib/workzone-queries";
 import { AgentAuthorLine, OutsideContentChip } from "./agent-author-line";
 import { Markdown } from "./markdown";
 import { RUNTIMES, RuntimeLogo } from "./meta";
 import { ProposedByLine } from "./proposed-by-line";
 import { QueuedBubbles } from "./queued-bubbles";
+import { ThreadResetLine } from "./scratch";
+import {
+  hasSummaryDetails,
+  missingStart,
+  modeLabels,
+  orderedEvents,
+  projectTurn,
+  promptDelivery,
+  type StreamMode,
+  streamModes,
+  toolCategory,
+} from "./stream-modes";
 import { ThoughtLine } from "./thought-line";
 import {
   buildTurnView,
@@ -48,7 +65,7 @@ export type Item = { key: string; at?: string } & (
       /** 07.13.1.1.6 (D-02): a steer that ended without ever starting or joining a turn, and how. */
       steerEnded?: "failed" | "cancelled";
     }
-  | { kind: "assistant"; text: string; streaming?: boolean }
+  | { kind: "assistant"; text: string; streaming?: boolean; interrupted?: boolean; seq?: number }
   /** 07.13.1.1.6 (D-03): one thought of the running turn; empty text = a redacted thought ("Thinking"). */
   | { kind: "thinking"; promptId: string; text: string }
   | {
@@ -93,7 +110,7 @@ export function ownerChangedSentence(
 }
 
 export function buildItems(
-  state: Pick<LiveSession, "events" | "prompts" | "approvals" | "streaming">,
+  state: Pick<LiveSession, "events" | "prompts" | "approvals" | "streaming" | "confirmed">,
   formatTime: (iso: string) => string = hhmm,
   /** The member directory's display name for a user id; null when it does not know them. */
   nameOf?: (userId: string) => string | null,
@@ -106,8 +123,28 @@ export function buildItems(
   const finals = new Set<string>();
   /** 07.13.1.1.4 (D-03): prompts that joined another turn; their own zero-usage completion draws no turn line. */
   const steered = new Set<string>();
+  // A prefix can predate every item left in the event window. Preserve its turn
+  // position even when the original prompt and first checkpoint have scrolled out.
+  const interrupted = [...(state.confirmed ?? [])]
+    .filter(([, p]) => p.interrupted)
+    .sort(([, left], [, right]) => left.firstSeq - right.firstSeq);
+  let pending = 0;
+  function insertThrough(seq: number) {
+    while (pending < interrupted.length && interrupted[pending]![1].firstSeq <= seq) {
+      const [id, row] = interrupted[pending++]!;
+      items.push({
+        kind: "assistant",
+        key: `i${id}`,
+        at: row.at,
+        text: row.text,
+        interrupted: true,
+        seq: row.lastSeq,
+      });
+    }
+  }
 
-  for (const { seq, at, event: e } of state.events) {
+  for (const { seq, at, event: e } of orderedEvents(state.events)) {
+    insertThrough(seq);
     const key = `e${seq}`;
     switch (e.type) {
       case "assistant.thinking":
@@ -149,17 +186,20 @@ export function buildItems(
           intoPromptId: e.intoPromptId,
         });
         break;
-      case "assistant.message":
-        finals.add(e.messageId);
-        if (e.text.trim()) items.push({ kind: "assistant", key, at, text: e.text });
+      case "assistant.message": {
+        const id = answerKey(e);
+        if (finals.has(id)) break;
+        finals.add(id);
+        if (e.text.trim()) items.push({ kind: "assistant", key, at, text: e.text, seq });
         break;
+      }
       case "tool.started": {
         const t: Extract<Item, { kind: "tool" }> = {
           kind: "tool",
           key,
           at,
-          name: e.name,
-          summary: e.summary,
+          name: toolCategory(e.name),
+          summary: "Tool started",
           done: null,
         };
         tools.set(e.toolUseId, t);
@@ -168,9 +208,9 @@ export function buildItems(
       }
       case "tool.completed": {
         const t = tools.get(e.toolUseId);
-        const done = { ok: e.ok, summary: e.summary, output: e.output };
+        const done = { ok: e.ok, summary: e.ok ? "Tool completed" : "Tool failed" };
         if (t) t.done = done;
-        else items.push({ kind: "tool", key, at, name: "Tool", summary: e.summary, done });
+        else items.push({ kind: "tool", key, at, name: "Tool", summary: done.summary, done });
         break;
       }
       case "approval.requested":
@@ -179,8 +219,8 @@ export function buildItems(
           key,
           at,
           approval: approvals.get(e.approvalId),
-          tool: e.tool,
-          summary: e.summary,
+          tool: "a tool",
+          summary: "Approval requested",
         });
         break;
       case "prompt.completed": {
@@ -246,6 +286,9 @@ export function buildItems(
         items.push({ kind: "system", key, at, text, testId: "runtime-update-line" });
         break;
       }
+      case "runtime.thread_reset":
+        items.push({ kind: "system", key, at, text: ThreadResetLine(e), testId: "thread-reset-line" });
+        break;
       case "account.switched":
         // 07.18 (D-08, PD-14): the API writes this event when a session moves to another pool account, so every viewer
         // sees when and why, also after a reload. Labels only; plain text through React.
@@ -272,6 +315,7 @@ export function buildItems(
         break;
     }
   }
+  insertThrough(Number.POSITIVE_INFINITY);
   // Prompts handed to the device that have not started yet. A steer (07.13.1.1.4) is never one: the queue shows it
   // "Steering…" until it joins, then `prompt.steered` places it inside the running turn.
   for (const p of state.prompts) {
@@ -279,16 +323,22 @@ export function buildItems(
       items.push({ kind: "prompt", key: `p${p.id}`, prompt: p, pending: true });
     }
   }
-  items.push(...streamingFrom(finals, state.streaming));
+  items.push(...streamingFrom(finals, state.streaming, state.confirmed));
   return items;
 }
 
 type StreamingItem = Extract<Item, { kind: "assistant" }>;
 
-function streamingFrom(finals: ReadonlySet<string>, streaming: LiveSession["streaming"]): StreamingItem[] {
+function streamingFrom(
+  finals: ReadonlySet<string>,
+  streaming: LiveSession["streaming"],
+  confirmed?: LiveSession["confirmed"],
+): StreamingItem[] {
   const out: StreamingItem[] = [];
   for (const [id, text] of Object.entries(streaming)) {
-    if (!finals.has(id) && text) out.push({ kind: "assistant", key: `s${id}`, text, streaming: true });
+    const seq = confirmed?.get(id)?.lastSeq;
+    if (!finals.has(id) && text)
+      out.push({ kind: "assistant", key: `s${id}`, text, streaming: true, ...(seq ? { seq } : {}) });
   }
   return out;
 }
@@ -296,7 +346,7 @@ function streamingFrom(finals: ReadonlySet<string>, streaming: LiveSession["stre
 /** The ids of the messages the stream already holds finished (`assistant.message`). */
 function finishedMessages(events: LiveSession["events"]): Set<string> {
   const ids = new Set<string>();
-  for (const { event } of events) if (event.type === "assistant.message") ids.add(event.messageId);
+  for (const { event } of events) if (event.type === "assistant.message") ids.add(answerKey(event));
   return ids;
 }
 
@@ -317,19 +367,232 @@ function formatTokens(n: number) {
   return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
 }
 
-export function EventStream({
-  state,
-  session,
-  changesCard,
-  canPrompt = false,
-}: {
+interface StreamProps {
+  activityButton: ReactNode;
+  mode: StreamMode;
+  onModeChange: (mode: StreamMode) => void;
   state: LiveSession;
   session: WorkSession;
   /** The "N changed files · Open diff" card, shown after the latest completed turn (ref-4). */
   changesCard?: ReactNode;
   /** 07.13.1.1.6 (D-01): the viewer may prompt the session (`work_session.prompt`): the inline Steer needs it. */
   canPrompt?: boolean;
+}
+
+export function EventStream({ history, ...props }: StreamProps & { history: HistoryResult }) {
+  const restore = useRef(false);
+  if (history.data || history.pending || history.error) {
+    return (
+      <HistoryTimeline
+        history={history}
+        onClose={() => {
+          restore.current = true;
+          history.close();
+        }}
+      />
+    );
+  }
+  return (
+    <LiveEventStream
+      {...props}
+      onMount={(node) => {
+        if (!restore.current || !node) return;
+        restore.current = false;
+        node.focus({ preventScroll: true });
+        node.lastElementChild?.scrollIntoView({ block: "end" });
+      }}
+    />
+  );
+}
+
+type HistoryResult = ReturnType<typeof useWorkTranscript>;
+
+function HistoryTimeline({ history, onClose }: { history: HistoryResult; onClose: () => void }) {
+  const { data, pending, error, load } = history;
+  const members = useMembers().data?.members;
+  const nameOf = (id: string) => members?.find((m) => m.userId === id)?.displayName ?? null;
+  const matched = useCallback((node: HTMLLIElement | null) => {
+    if (!node) return;
+    node.focus({ preventScroll: true });
+    node.scrollIntoView({ block: "center" });
+  }, []);
+  return (
+    <div data-testid="event-stream" className="mx-auto grid w-full max-w-3xl gap-4 px-4 py-6 sm:px-6">
+      <div className="sticky top-4 z-10 flex items-center justify-between gap-2 rounded-lg border bg-background px-3 py-2">
+        <h2 className="text-sm font-medium">Session history</h2>
+        {pending ? (
+          <span role="status" className="text-sm text-muted-foreground" data-testid="work-history-pending">
+            Loading…
+          </span>
+        ) : null}
+        <Button size="sm" variant="outline" onClick={onClose}>
+          Back to latest
+        </Button>
+      </div>
+      {error ? <p role="alert">This match is no longer available. Search again.</p> : null}
+      {data?.before ? (
+        <Button
+          variant="outline"
+          data-testid="work-history-before"
+          disabled={pending}
+          onClick={() => load("before")}
+        >
+          Earlier events
+        </Button>
+      ) : null}
+      <ol className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2" aria-busy={pending}>
+        {data?.items.map((row) => {
+          const match = row.seq === data.matchSeq;
+          return (
+            <li
+              key={row.seq}
+              data-history-seq={row.seq}
+              ref={match ? matched : undefined}
+              tabIndex={match ? -1 : undefined}
+              data-testid={match ? "work-history-match" : undefined}
+              className={cn(
+                "scroll-mt-24 rounded-lg px-3 py-2 text-sm [overflow-wrap:anywhere]",
+                match && "bg-primary/5 ring-2 ring-primary/50 focus-visible:outline-primary",
+              )}
+            >
+              <div className="mb-1 flex gap-2 text-xs text-muted-foreground">
+                <time dateTime={row.at}>{new Date(row.at).toLocaleString()}</time>
+                {match ? <span className="font-medium text-primary">Search match</span> : null}
+              </div>
+              <HistoryRow row={row} nameOf={nameOf} />
+            </li>
+          );
+        })}
+      </ol>
+      {data?.after ? (
+        <Button
+          variant="outline"
+          data-testid="work-history-after"
+          disabled={pending}
+          onClick={() => load("after")}
+        >
+          Later events
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+/** Chronological records are read-only. A historical request never renders a live approval or a tool action. */
+function HistoryRow({ row, nameOf }: { row: WorkTranscriptItem; nameOf: (id: string) => string | null }) {
+  if (row.kind === "title") return <p className="font-medium">{row.text}</p>;
+  if (row.kind === "prompt" || row.kind === "comment") {
+    const author = row.kind === "prompt" ? (row.authorName ?? nameOf(row.authorUserId)) : nameOf(row.userId);
+    return (
+      <>
+        <p className="font-medium">
+          {author ?? "A former member"} · {row.kind === "prompt" ? "Prompt" : "Comment"}
+        </p>
+        <p className="whitespace-pre-wrap">{row.kind === "prompt" ? row.body : row.text}</p>
+      </>
+    );
+  }
+  const event = row.event;
+  switch (event.type) {
+    case "assistant.message":
+      return <Markdown text={event.text} />;
+    case "assistant.checkpoint":
+      return (
+        <>
+          <p className="text-muted-foreground">Partial answer</p>
+          <p className="whitespace-pre-wrap">{event.text}</p>
+        </>
+      );
+    case "assistant.thinking":
+      return <ThoughtLine text={event.text} />;
+    case "session.owner_changed":
+      return ownerChangedSentence(event, nameOf);
+    case "account.switched":
+      return accountSwitchedSentence(event, hhmm);
+    case "runtime.thread_reset":
+      return ThreadResetLine(event);
+    case "session.state":
+      return `Session ${event.status}`;
+    case "session.settings":
+      return "Session settings applied";
+    case "session.error":
+      return event.message;
+    case "prompt.completed":
+      return event.interrupted ? "Turn interrupted" : event.isError ? "Turn failed" : "Turn finished";
+    case "tool.completed":
+      return event.ok ? "Tool completed" : "Tool failed";
+    case "tool.started":
+    case "tool.requested":
+      return `${toolCategory(event.name)} ${event.type === "tool.started" ? "started" : "requested"}`;
+    case "command.started":
+      return "Command started";
+    case "approval.requested":
+      return "Approval requested";
+    case "approval.resolved":
+      return `Approval ${event.decision}`;
+    case "runtime.raw":
+      return null;
+    case "file.changed":
+      return `File ${event.change}`;
+    default:
+      return "Session update";
+  }
+}
+
+function StreamToolbar({
+  mode,
+  onChange,
+  activityButton,
+}: {
+  mode: StreamMode;
+  onChange: (mode: StreamMode) => void;
+  activityButton: ReactNode;
 }) {
+  const name = useId();
+  return (
+    <div
+      data-testid="stream-toolbar"
+      className="sticky top-3 z-10 flex min-w-0 flex-wrap items-center justify-between gap-1 bg-background py-1"
+    >
+      <fieldset className="inline-flex min-w-0 flex-wrap gap-0.5 rounded-lg bg-muted p-0.5">
+        <legend className="sr-only">Transcript view</legend>
+        {streamModes.map((key) => (
+          <label
+            key={key}
+            className={cn(
+              "relative inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-md px-2 text-[13px] font-medium has-focus-visible:ring-2 has-focus-visible:ring-ring lg:min-h-8",
+              mode === key
+                ? "bg-background text-foreground shadow-xs"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <input
+              className="absolute inset-0 size-full cursor-pointer opacity-0"
+              type="radio"
+              name={name}
+              value={key}
+              checked={mode === key}
+              onChange={() => onChange(key)}
+            />
+            {modeLabels[key]}
+          </label>
+        ))}
+      </fieldset>
+      {activityButton}
+    </div>
+  );
+}
+
+function LiveEventStream({
+  activityButton,
+  mode,
+  onModeChange,
+  state,
+  session,
+  changesCard,
+  canPrompt = false,
+  onMount,
+}: StreamProps & { onMount: (node: HTMLDivElement | null) => void }) {
   const directory = useMembers();
   const members = directory.data?.members;
   const nameOf = useCallback(
@@ -339,10 +602,14 @@ export function EventStream({
   // D-07: 200+ events stay smooth; grouping runs only when the stream, the prompts or the names change (the live
   // block's timer re-renders itself only). Review WR-07: streamed text is a separate tail (`streamingTail`), so a
   // delta re-renders only the open turn, never the model.
-  const { events, prompts, approvals, streaming } = state;
+  const { events, prompts, approvals, streaming, confirmed } = state;
   const status = session.status;
   const { items, turns, views, loose } = useMemo(() => {
-    const items = buildItems({ events, prompts, approvals, streaming: NO_STREAMING }, undefined, nameOf);
+    const items = buildItems(
+      { events, prompts, approvals, confirmed, streaming: NO_STREAMING },
+      undefined,
+      nameOf,
+    );
     const turns = groupTurns(items, prompts);
     // Review WR-03: only the last open turn of a session that runs turns is live.
     const live = liveTurnId(turns, { status });
@@ -355,9 +622,9 @@ export function EventStream({
       turns.flatMap((t) => (t.promptId ? [t.promptId] : [])),
     );
     return { items, turns, views, loose };
-  }, [events, prompts, approvals, nameOf, status]);
+  }, [events, prompts, approvals, confirmed, nameOf, status]);
   const finished = useMemo(() => finishedMessages(events), [events]);
-  const tail = useMemo(() => streamingFrom(finished, streaming), [finished, streaming]);
+  const tail = useMemo(() => streamingFrom(finished, streaming, confirmed), [finished, streaming, confirmed]);
   // The streamed text joins the open turn (the last one not done), else it shows loose at the end.
   const streamingTurn = tail.length > 0 ? turns.findLastIndex((t) => t.promptId !== null && !t.done) : -1;
   const busy = session.status === "running" || session.status === "provisioning";
@@ -369,9 +636,17 @@ export function EventStream({
 
   return (
     <div
+      ref={onMount}
+      tabIndex={-1}
       data-testid="event-stream"
       className="mx-auto grid w-full max-w-3xl grid-cols-[minmax(0,1fr)] gap-5 px-4 py-6 sm:px-6 sm:py-8"
     >
+      <StreamToolbar mode={mode} onChange={onModeChange} activityButton={activityButton} />
+      {missingStart(events) ? (
+        <p data-testid="partial-history" className="text-muted-foreground text-xs">
+          Earlier events may be outside this view.
+        </p>
+      ) : null}
       {items.length === 0 && tail.length === 0 && !busy && !prompts.some((p) => p.status === "queued") ? (
         <div className="rounded-xl border border-dashed px-6 py-10 text-center">
           <Sparkles className="mx-auto mb-3 size-5 text-primary" />
@@ -384,11 +659,21 @@ export function EventStream({
       {turns.map((turn, i) => {
         const view = views[i];
         return turn.promptId === null || !view ? (
-          turn.items.map((item) => <StreamItem key={item.key} item={item} session={session} />)
+          turn.items.map((item) => (
+            <div
+              key={item.key}
+              data-stream-key={item.key}
+              tabIndex={-1}
+              className="rounded-md focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <StreamItem item={item} session={session} />
+            </div>
+          ))
         ) : (
           <TurnBlock
             key={turn.prompt?.key ?? turn.promptId}
             view={view}
+            mode={mode}
             session={session}
             changesCard={i === latestDone ? changesCard : null}
             streaming={i === streamingTurn ? tail : NO_TAIL}
@@ -416,7 +701,12 @@ export function EventStream({
           mark="waiting"
         />
       ))}
-      <QueuedBubbles session={session} prompts={prompts} canPrompt={canPrompt} />
+      <QueuedBubbles
+        session={session}
+        prompts={prompts}
+        canPrompt={canPrompt}
+        promptActions={state.promptActions}
+      />
       {/* Review WR-06 (D-07): "Steer received" is announced once, from one persistent region. */}
       <SteerAnnouncer prompts={prompts} />
     </div>
@@ -436,30 +726,50 @@ const NO_TAIL: StreamingItem[] = [];
  * re-renders the open turn (the only one handed `streaming`) and the turn with the changes card.
  */
 const TurnBlock = memo(function TurnBlock({
+  mode,
   view,
   session,
   changesCard,
   streaming,
 }: {
+  mode: StreamMode;
   view: TurnView;
   session: WorkSession;
   changesCard: ReactNode;
   /** Review WR-07: the open turn's streamed text, after its running segment's entries. */
   streaming: StreamingItem[];
 }) {
-  const { turn, segments } = view;
+  const { turn } = view;
+  const [expanded, setExpanded] = useState(false);
+  const segments = useMemo(() => projectTurn(view, mode, expanded), [view, mode, expanded]);
+  const detailsAvailable = mode === "summary" && hasSummaryDetails(view);
   const renderItem = (item: Item) => <StreamItem item={item} session={session} />;
   const lastIndex = segments.length - 1;
   // Review WR-03: `buildTurnView` sets `live` only on the one turn the session runs now.
   const live = view.live;
   return (
     <section
-      className="grid grid-cols-[minmax(0,1fr)] gap-4"
+      className="grid grid-cols-[minmax(0,1fr)] gap-4 rounded-md focus-visible:ring-2 focus-visible:ring-ring"
+      tabIndex={-1}
+      data-stream-key={turn.prompt?.key}
       data-turn={turn.promptId}
       data-turn-running={live ? "" : undefined}
     >
       {turn.prompt?.kind === "prompt" ? (
         <PromptBubble item={turn.prompt} session={session} mark={view.mark} />
+      ) : null}
+      {detailsAvailable ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="w-fit max-lg:min-h-11"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((value) => !value)}
+          data-testid="turn-details"
+        >
+          {expanded ? "Hide details" : "Show details"}
+        </Button>
       ) : null}
       {view.before.map((item) => (
         <PromptBubble key={item.key} item={item} session={session} mark="received" />
@@ -480,7 +790,7 @@ const TurnBlock = memo(function TurnBlock({
         );
         return (
           <Fragment key={segment.key}>
-            {segment.done ? (
+            {segment.fold ? (
               <TurnSummary
                 turn={turn}
                 session={session}
@@ -499,7 +809,9 @@ const TurnBlock = memo(function TurnBlock({
             {segment.pinned.map((item) => (
               <StreamItem key={item.key} item={item} session={session} />
             ))}
-            {last && live ? <LiveWorkBlock live={live} runtime={session.runtime} /> : null}
+            {last && live ? (
+              <LiveWorkBlock live={live} runtime={session.runtime} showLatest={mode === "normal"} />
+            ) : null}
             {segment.after.map((item) => (
               <PromptBubble key={item.key} item={item} session={session} mark="received" />
             ))}
@@ -514,9 +826,27 @@ const TurnBlock = memo(function TurnBlock({
           mark="waiting"
         />
       ))}
+      {mode !== "normal" && turn.outcome ? (
+        <p
+          data-testid="turn-outcome"
+          className={cn("text-xs text-muted-foreground", turn.outcome.tone === "error" && "text-destructive")}
+        >
+          {turn.outcome.label ?? "Turn finished"}
+          {turn.outcome.tokens ? ` · ${turn.outcome.tokens} tokens` : ""}
+        </p>
+      ) : null}
       {turn.finalMessage ? <StreamItem item={turn.finalMessage} session={session} /> : null}
+      {turn.prompt?.kind === "prompt" && turn.prompt.prompt?.results?.length ? (
+        <section aria-label="Files to download" aria-live="polite" className="grid gap-2">
+          {turn.prompt.prompt.results.map((file) => (
+            <FileCard key={file.id} attachment={file} />
+          ))}
+        </section>
+      ) : null}
       {changesCard}
-      {turn.finalMessage ? <MessageFooter item={turn.finalMessage} /> : null}
+      {turn.finalMessage && !turn.finalMessage.interrupted ? (
+        <MessageFooter item={turn.finalMessage} />
+      ) : null}
     </section>
   );
 });
@@ -563,6 +893,7 @@ function PromptBubble({
   const [open, setOpen] = useState<number | null>(null);
   const p = item.prompt;
   const name = p?.authorName ?? "Someone";
+  const delivery = p && !mark ? promptDelivery(p) : null;
   const attachments = p?.attachments ?? [];
   const images = attachments.filter((a) => a.isImage && a.previewUrl);
   // Multiplayer attribution stays on every prompt (an intentional difference from ref-4).
@@ -574,6 +905,11 @@ function PromptBubble({
       data-prompt-id={item.promptId ?? p?.id}
     >
       {mark ? <SteerMark mark={mark} /> : null}
+      {delivery ? (
+        <span className="text-xs text-muted-foreground" data-testid="prompt-delivery">
+          {delivery}
+        </span>
+      ) : null}
       <p
         className={cn(
           "flex items-center gap-1.5 text-muted-foreground text-xs",
@@ -624,15 +960,22 @@ function StreamItem({ item, session }: { item: Item; session: WorkSession }) {
       return <PromptBubble item={item} session={session} mark={item.steered ? "received" : null} />;
     case "assistant":
       return (
-        <div className="min-w-0 text-[14.5px]" data-testid="assistant-message">
-          <Markdown text={item.text} streaming={item.streaming} />
-          {item.streaming ? (
-            <span
-              data-testid="streaming-caret"
-              className="ml-0.5 inline-block h-4 w-1.5 translate-y-0.5 animate-pulse rounded-sm bg-primary/70"
-            />
+        <>
+          <div className="min-w-0 text-[14.5px]" data-testid="assistant-message" data-answer-seq={item.seq}>
+            <Markdown text={item.text} streaming={item.streaming} />
+            {item.streaming ? (
+              <span
+                data-testid="streaming-caret"
+                className="ml-0.5 inline-block h-4 w-1.5 translate-y-0.5 animate-pulse rounded-sm bg-primary/70"
+              />
+            ) : null}
+          </div>
+          {item.interrupted ? (
+            <p data-testid="answer-interrupted" className="text-xs text-muted-foreground">
+              Interrupted · Partial answer
+            </p>
           ) : null}
-        </div>
+        </>
       );
     case "thinking":
       // 07.13.1.1.6 (D-03): thoughts sit in work groups; a loose one is a muted line where it happened.

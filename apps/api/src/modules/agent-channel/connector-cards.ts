@@ -46,10 +46,11 @@ import {
   mayConfigureBotAccount,
   withProposer,
 } from "../connectors";
+import { mcpServerUsable } from "../mcp";
 import type { PermissionService } from "../organization";
 import { updatePlatformCardNotified } from "./card-followers";
 import type { AgentTurnRow } from "./claim";
-import { chatRouteOf, connectCard, connectTarget } from "./connect-card";
+import { chatRouteOf, connectCard, connectTarget, postConnectorTurnCard } from "./connect-card";
 import { hostOf, keysForViewer, ownKeyFor } from "./connector-find";
 
 /**
@@ -245,34 +246,31 @@ export async function postConnectorOfferCard(
   p: { organizationId: string; turn: AgentTurnRow; offer: ConnectorOfferDraft },
 ): Promise<boolean> {
   const { turn, offer } = p;
+  if (turn.privateKind) return false;
   try {
     const copy = offerCopy(offer.serviceName, offer.variant);
     const queryKey = sha256Hex(offer.query.normalize("NFKC").trim().toLowerCase().replace(/\s+/gu, " "));
-    await core.chatAgent.postAgentMessage(
-      { organizationId: p.organizationId, userId: turn.userId },
-      {
-        agentId: turn.agentId,
-        conversationId: turn.conversationId,
-        // Flat conversations (DMs, group DMs, AI chats) ignore it; a channel turn answers in the asker's thread.
-        threadRootId: turn.messageId,
-        body: copy.summary,
-        idempotencyKey: `offer:${turn.eventId}:${queryKey}`,
-        inReplyToMessageId: turn.messageId,
-        onBehalfOfUserId: turn.userId,
-        cardPlatformOwned: true,
-        card: {
-          kind: "connector_offer",
-          title: copy.title,
-          summary: copy.summary,
-          status: "info",
-          statusLabel: "Not set up",
-          fields: connectorOfferFields(offer, turn.userId),
-          actions: [],
-        },
-        origin: { kind: turn.originKind, refId: turn.originRef, turnEventId: turn.eventId },
+    return await postConnectorTurnCard(core, p.organizationId, turn, {
+      agentId: turn.agentId,
+      conversationId: turn.conversationId,
+      // Flat conversations (DMs, group DMs, AI chats) ignore it; a channel turn answers in the asker's thread.
+      threadRootId: turn.messageId,
+      body: copy.summary,
+      idempotencyKey: `offer:${turn.eventId}:${queryKey}`,
+      inReplyToMessageId: turn.messageId,
+      onBehalfOfUserId: turn.userId,
+      cardPlatformOwned: true,
+      card: {
+        kind: "connector_offer",
+        title: copy.title,
+        summary: copy.summary,
+        status: "info",
+        statusLabel: "Not set up",
+        fields: connectorOfferFields(offer, turn.userId),
+        actions: [],
       },
-    );
-    return true;
+      origin: { kind: turn.originKind, refId: turn.originRef, turnEventId: turn.eventId },
+    });
   } catch (err) {
     // A code only: the card is a courtesy, the model's result already says what was found.
     core.log.warn(
@@ -716,7 +714,8 @@ export async function postApprovedConnectCard(
         .from(mcpServers)
         .where(eq(mcpServers.id, p.serverId))
         .limit(1);
-      if (!server || !isPerMemberMode(server.authMode)) return null;
+      if (!server || !isPerMemberMode(server.authMode) || !(await mcpServerUsable(tx, server.id, proposer)))
+        return null;
       const status = (await connectionStatusFor(tx, proposer, [server.id])).get(server.id) ?? "not_connected";
       if (status === "connected") return null;
       const offers = await tx
@@ -843,6 +842,7 @@ export async function postConnectorSetupCard(
   p: { organizationId: string; turn: AgentTurnRow; server: { id: string; name: string } },
 ): Promise<boolean> {
   const { turn, server } = p;
+  if (turn.privateKind) return false;
   try {
     const ctx = { organizationId: p.organizationId, userId: turn.userId };
     const [bot] = await core.db.withTenant(ctx, (tx) =>
@@ -850,7 +850,7 @@ export async function postConnectorSetupCard(
     );
     if (!bot) return false;
     const summary = `${bot.name} can use ${server.name} with each person's own account, or with one fixed account you connect for everyone who talks to it.`;
-    await core.chatAgent.postAgentMessage(ctx, {
+    return await postConnectorTurnCard(core, p.organizationId, turn, {
       agentId: turn.agentId,
       conversationId: turn.conversationId,
       // Flat conversations (DMs, group DMs, AI chats) ignore it; a channel turn answers in the asker's thread.
@@ -876,7 +876,6 @@ export async function postConnectorSetupCard(
       },
       origin: { kind: turn.originKind, refId: turn.originRef, turnEventId: turn.eventId },
     });
-    return true;
   } catch (err) {
     // A code only: the card is a courtesy, the model's result already says what was found.
     core.log.warn(

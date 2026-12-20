@@ -35,6 +35,8 @@ import {
 } from "./bot-form";
 import { BotSkillsSection } from "./bot-skills-section";
 import { CapabilitiesPanel } from "./capabilities-panel";
+import { ChatModelsField, chatModelChange } from "./chat-models-field";
+import { DelegationSettings } from "./delegation-settings";
 import { InstallOnBotDialog } from "./install-on-bot-dialog";
 import { TemplateUpdateDialog } from "./template-update-dialog";
 import { ConnectorRows } from "./templates-section";
@@ -57,6 +59,7 @@ function toValues(a: Agent): BotFormValues {
     description: a.description ?? "",
     instructions: a.instructions,
     model: modelKey(a.modelProvider, a.modelId),
+    ...(a.scope === "team" ? { chatModels: a.chatModels ?? [] } : {}),
     // 07.23 D-08: personal agents only; a team bot's form has no colour (no field, never sent).
     ...(color ? { color } : {}),
   };
@@ -205,7 +208,10 @@ export function BotDetailSheet({
   const unitMoved = place.unitId !== originalPlacement.unitId;
   const ownerChanged = place.ownerUserId !== originalPlacement.ownerUserId;
   const dirty =
-    (Object.keys(values) as Array<keyof BotFormValues>).some((k) => values[k] !== original[k]) ||
+    (Object.keys(values) as Array<keyof BotFormValues>).some(
+      (k) => k !== "chatModels" && values[k] !== original[k],
+    ) ||
+    !!chatModelChange(values.chatModels, original.chatModels).chatModels ||
     (!personal && (unitMoved || ownerChanged));
   // Shared personas (AGENT-01): moving is offered only where the caller may take it from and put it.
   const allUnits = units.data?.units ?? [];
@@ -249,6 +255,7 @@ export function BotDetailSheet({
       ...(!personal && ownerChanged ? { ownerUserId: place.ownerUserId || null } : {}),
       // 07.23 D-08: a personal agent's colour, only when the owner changed it.
       ...(personal ? colorChange(values, original) : {}),
+      ...(!personal && canConfigure ? chatModelChange(values.chatModels, original.chatModels) : {}),
     } as Record<string, unknown>);
     if (result.errors) {
       const e = result.errors as Record<string, string>;
@@ -406,6 +413,11 @@ export function BotDetailSheet({
             </SheetSection>
           ) : null}
 
+          {isOwnPersonal && me.data?.organization.id === agent.organizationId && (
+            <SheetSection title="Act on my behalf">
+              <DelegationSettings key={me.data.sessionId} agent={agent} />
+            </SheetSection>
+          )}
           <SheetSection title="Skills">
             <BotSkills agent={agent} canConfigure={canConfigure} viewerId={me.data?.user.id} />
           </SheetSection>
@@ -429,6 +441,7 @@ export function BotDetailSheet({
                 values={values}
                 errors={errors}
                 models={modelOptions}
+                canConfigureModels={canConfigure}
                 onChange={(patch) => {
                   setValues((v) => (v ? { ...v, ...patch } : v));
                   setErrors({});
@@ -440,6 +453,16 @@ export function BotDetailSheet({
           ) : (
             <SheetSection title="About">
               <p className="text-sm">{agent.description || "No description."}</p>
+              {!personal ? (
+                <ChatModelsField
+                  readOnly
+                  name={agent.name}
+                  models={modelOptions}
+                  defaultRef={values.model.replace("::", "/")}
+                  value={values.chatModels ?? []}
+                  onChange={() => {}}
+                />
+              ) : null}
               <pre className="whitespace-pre-wrap rounded-lg border bg-muted/40 p-3 font-mono text-[12px] leading-relaxed">
                 {agent.instructions}
               </pre>

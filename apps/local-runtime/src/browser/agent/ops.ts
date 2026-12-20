@@ -1140,12 +1140,23 @@ export function createBrowserAgent(opts: BrowserAgentOptions): BrowserAgent {
       if (!WorkBrowserOpenInput.safeParse({ url }).success) return fail("invalid_request");
       return serial(async () => {
         const s = await openSession();
+        const before = s.navCount;
         s.refused = null;
         try {
           await s.page.goto(url, { waitUntil: "load", timeout: WORK_BROWSER_TIMEOUTS_MS.navigation });
         } catch (err) {
-          // Chromium commits its error page (an unsafe redirect, a network error) after `goto` rejects.
-          await settle(s);
+          // Chromium can commit the error document after goto rejects. The previous document is already
+          // loaded, so waiting for its load state alone lets a queued snapshot race that commit. An
+          // explicitly aborted request keeps the previous document and has no commit to wait for.
+          const aborted = err instanceof Error && /^(?:page\.goto: )?net::ERR_ABORTED\b/.test(err.message);
+          if (s.navCount === before && !aborted && !isTimeout(err)) {
+            await s.page
+              .waitForEvent("framenavigated", {
+                predicate: (frame) => frame === s.page.mainFrame(),
+                timeout: 10_000,
+              })
+              .catch(() => {});
+          }
           await restore(s);
           if (s.refused) return fail(s.refused);
           if (isTimeout(err)) return fail("timeout");

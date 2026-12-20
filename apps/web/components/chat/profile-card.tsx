@@ -321,7 +321,7 @@ export function ProfileCardView(props: ProfileCardViewProps) {
           data-testid="profile-card-not-now"
         >
           {busy === "not_now" ? <Spinner /> : null}
-          Not now
+          {view.origin === "memory_review" ? "Dismiss" : "Not now"}
         </Button>
       </div>
     );
@@ -369,6 +369,9 @@ export function ProfileCardView(props: ProfileCardViewProps) {
           </div>
         ) : null}
 
+        {view.origin === "memory_review" ? (
+          <p className="text-muted-foreground text-xs">From your own sent messages</p>
+        ) : null}
         <dl data-testid="profile-card-sections" className="grid min-w-0 gap-2.5">
           {sections.map((s) => (
             <div key={s.key} className="grid min-w-0 gap-0.5">
@@ -553,6 +556,12 @@ export function ProfileCard({
     } catch (err) {
       if (isApiError(err, 409) && err.code === "already_decided") {
         showAlready();
+      } else if (
+        view.origin === "memory_review" &&
+        (isApiError(err, 404) || (isApiError(err, 409) && err.code === "memory_version_conflict"))
+      ) {
+        toast.error("This suggestion is unavailable. Check for a new review.");
+        void refreshCard(qc, messageId);
       } else if (isApiError(err, 409) && err.code === "memory_version_conflict") {
         setLocal({ stale: true });
         void refreshCard(qc, messageId);

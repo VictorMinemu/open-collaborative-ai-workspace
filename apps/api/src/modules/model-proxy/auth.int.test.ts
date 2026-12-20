@@ -236,6 +236,10 @@ describe("refusals before any upstream call: 401 authentication_error (D-05, PRO
     await addToken("A", TA);
     const before = upstreamCount();
     const deviceJwt = await FakeDevice.exchange(stack.baseUrl, fresh.deviceToken);
+    const verified = await stack.built.core.identity.verifyDeviceAccessToken(deviceJwt);
+    expect(verified?.deviceId === fresh.deviceId && "keyId" in verified && verified.generation === 1).toBe(
+      true,
+    );
     await expectAuthRefusal(await messages(`Bearer ${deviceJwt}`), before);
     await expectAuthRefusal(await messages(`Bearer ${await sam.token()}`), before);
   });

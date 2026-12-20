@@ -325,6 +325,7 @@ export function SignInCardBody({
           <Button
             size="sm"
             data-testid="signin-open"
+            aria-haspopup="dialog"
             disabled={openingNow || skipping}
             onClick={openAndSignIn}
             className="max-lg:h-11 @[26rem]:ml-auto"

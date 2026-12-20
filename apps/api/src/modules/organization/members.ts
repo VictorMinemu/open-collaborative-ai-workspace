@@ -9,14 +9,38 @@ import {
   UserIdParams,
 } from "@ocw/contracts";
 import { orgMembers, orgUnits, type Tx, unitMemberships } from "@ocw/db";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { badRequest, conflict, notFound } from "../../lib/errors";
+import { organizationAccessChanged } from "./access-changes";
+import { invalidateDelegationEpochs, lockDelegationEpoch } from "./delegation-epochs";
+import type { OrganizationDeps } from "./index";
 import { memberResource } from "./permissions/policy";
 import type { PermissionService } from "./permissions/service";
 
 /** The organization must always keep one active member holding this role (D-06, Pitfall 7). */
 const GOVERNING_ROLE: OrgRole = "admin";
+/** Explicit principals and active administrators whose IDs must be covered
+ * by a folder consent. This roster never grants access to a session. */
+export async function consentRoster(tx: Tx, required: readonly string[]) {
+  const rows = await tx
+    .select({ userId: orgMembers.userId, role: orgMembers.role })
+    .from(orgMembers)
+    .where(
+      and(
+        isNull(orgMembers.deactivatedAt),
+        or(eq(orgMembers.role, GOVERNING_ROLE), inArray(orgMembers.userId, [...required])),
+      ),
+    );
+  return {
+    present: required.every((id) => rows.some((r) => r.userId === id)),
+    admins: rows
+      .filter((r) => r.role === GOVERNING_ROLE)
+      .map((r) => r.userId)
+      .sort(),
+  };
+}
+
 /** Org roles that cannot lead a unit: demoting to them downgrades every unit lead membership. */
 const NON_LEAD_ROLES: readonly OrgRole[] = ["standard", "developer"];
 
@@ -106,7 +130,12 @@ async function assertNotLastAdmin(tx: Tx, userId: string): Promise<void> {
   }
 }
 
-export function registerMemberRoutes(app: App, core: Core, perms: PermissionService): void {
+export function registerMemberRoutes(
+  app: App,
+  core: Core,
+  perms: PermissionService,
+  deps: OrganizationDeps,
+): void {
   app.get(
     "/members",
     {
@@ -145,13 +174,21 @@ export function registerMemberRoutes(app: App, core: Core, perms: PermissionServ
       const auth = authOf(req);
       const { userId } = req.params;
       return core.db.withTenant(tenant(req), async (tx, afterCommit) => {
+        await lockDelegationEpoch(tx, [userId, auth.userId]);
         await perms.assertCan(req, tx, "member.manage", memberResource(userId, auth.userId));
         const target = await memberRow(tx, userId);
         if (userId === auth.userId)
           throw badRequest("You cannot deactivate yourself", "cannot_deactivate_self");
         if (target.deactivatedAt) throw conflict("This member is already deactivated", "already_deactivated");
+        await core.backgroundLifecycle?.lock(tx, { userId });
         if (target.role === GOVERNING_ROLE) await assertNotLastAdmin(tx, userId);
         await tx.update(orgMembers).set({ deactivatedAt: sql`now()` }).where(eq(orgMembers.userId, userId));
+        await core.growthGuard?.deactivated(tx, userId);
+        await organizationAccessChanged(core, tx, { userId, disabled: true });
+        await invalidateDelegationEpochs(tx, deps.approvals);
+        await core.backgroundLifecycle?.suspend(tx, { userId });
+        if (!core.revokeMemberAuthority) throw Error("Member revocation is unavailable");
+        await core.revokeMemberAuthority(tx, userId);
         // 07.25-26 (D-07, D-38): their Saved files go with them, rows now, objects once this commits.
         const purged = await core.savedFilesPurge?.(tx, userId);
         if (purged && purged.count > 0) afterCommit(purged.removeObjects);
@@ -185,10 +222,12 @@ export function registerMemberRoutes(app: App, core: Core, perms: PermissionServ
       const auth = authOf(req);
       const { userId } = req.params;
       return core.db.withTenant(tenant(req), async (tx) => {
+        await lockDelegationEpoch(tx, [userId, auth.userId]);
         await perms.assertCan(req, tx, "member.manage", memberResource(userId, auth.userId));
         const target = await memberRow(tx, userId);
         if (!target.deactivatedAt) throw conflict("This member is active", "not_deactivated");
         await tx.update(orgMembers).set({ deactivatedAt: null }).where(eq(orgMembers.userId, userId));
+        await invalidateDelegationEpochs(tx, deps.approvals);
         await core.audit.record(tx, {
           action: "member.reactivated",
           resourceType: "member",
@@ -222,6 +261,7 @@ export function registerMemberRoutes(app: App, core: Core, perms: PermissionServ
       const { userId } = req.params;
       const to = req.body.role;
       return core.db.withTenant(tenant(req), async (tx) => {
+        await lockDelegationEpoch(tx, [userId, auth.userId]);
         await perms.assertCan(req, tx, "member.manage", memberResource(userId, auth.userId));
         const target = await memberRow(tx, userId);
         const from = target.role;
@@ -245,6 +285,8 @@ export function registerMemberRoutes(app: App, core: Core, perms: PermissionServ
           }
         }
         await tx.update(orgMembers).set({ role: to }).where(eq(orgMembers.userId, userId));
+        await organizationAccessChanged(core, tx, { userId, disabled: false });
+        await invalidateDelegationEpochs(tx, deps.approvals);
         await core.audit.record(tx, {
           action: "member.role_changed",
           resourceType: "member",

@@ -2,11 +2,24 @@ import { randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { SNIPPET_MARK_END, SNIPPET_MARK_START, WS_AUTH_PROTOCOL_PREFIX, WS_PROTOCOL } from "@ocw/contracts";
+import {
+  SearchOverview,
+  SNIPPET_MARK_END,
+  SNIPPET_MARK_START,
+  WS_AUTH_PROTOCOL_PREFIX,
+  WS_PROTOCOL,
+} from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
-import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack, WEB_ORIGIN } from "../../testing";
+import {
+  finishFixtureTurns,
+  startTestStack,
+  TEST_SETUP_TOKEN,
+  TestClient,
+  type TestStack,
+  WEB_ORIGIN,
+} from "../../testing";
 
 /**
  * 07.2-15 Task 1 (MEM-07, MEM-01, SC5, D-08, T-07.2-15-01/02): one canary per memory write path travels through the
@@ -133,6 +146,7 @@ async function cell(path: string, body: unknown): Promise<{ status: number; body
 
 /** Sam writes in his DM with Scout; returns the delivered turn's event id. */
 async function turn(text: string): Promise<string> {
+  await finishFixtureTurns(stack, su, dmId);
   const msg = await ok(
     sam.request("POST", `/api/v1/conversations/${dmId}/messages`, { body: text, mentions: [] }),
   );
@@ -387,8 +401,10 @@ describe("one canary per memory write path never reaches anyone who may not read
   it("global search: the DM card excerpt is found by Sam only", async () => {
     const pending = canaries.find((c) => c.name === "proposal-pending") as Canary;
     const search = async (who: TestClient, q: string) =>
-      JSON.stringify(await ok(who.request("GET", `/api/v1/search?q=${encodeURIComponent(q)}`)));
-    expect(found(await search(sam, pending.content), [pending]), "positive control").not.toEqual([]);
+      ok(who.request("GET", `/api/v1/search?q=${encodeURIComponent(q)}`));
+    const own = SearchOverview.parse(await search(sam, pending.content));
+    expect(found(JSON.stringify(own.messages), [pending]), "DM card positive control").not.toEqual([]);
+    expect(found(JSON.stringify(own.memory ?? []), [pending]), "no file until approval").toEqual([]);
     for (const [who, client] of [
       ["Víctor", admin],
       ["Lena", lena],
@@ -396,7 +412,38 @@ describe("one canary per memory write path never reaches anyone who may not read
       ["Eve", eve],
     ] as const) {
       for (const c of canaries) {
-        expect(found(await search(client, c.content), [c]), `${who} searching ${c.name}`).toEqual([]);
+        const result = await search(client, c.content);
+        const label = `${who} searching ${c.name}`;
+        const canReadTeam = client === admin || client === lena;
+        // Unified search also returns live files. Only authorized Ventas hits may carry these tokens,
+        // never the original DM, its cards, pending or denied proposals, or the requester's private files.
+        const live = canReadTeam
+          ? canaries.filter((item) => item.name === "lena-rest" || item.name === "proposal-approved")
+          : [];
+        const allowed = (hit: { scopeId: string; path: string }) =>
+          hit.scopeId === ventasScope && live.some((item) => item.path === hit.path);
+        const { memory = [], bestMatches = [] } = SearchOverview.parse(result);
+        const remaining = {
+          ...result,
+          memory: memory.filter((hit) => !allowed(hit)),
+          bestMatches: bestMatches.filter((entry) => entry.kind !== "memory" || !allowed(entry.hit)),
+        };
+        expect(found(JSON.stringify(remaining)), label).toEqual([]);
+        // Inspect every field of authorized hits as well, so another file cannot leak through its snippet.
+        expect(
+          found(
+            JSON.stringify(result),
+            canaries.filter((item) => !live.includes(item)),
+          ),
+          label,
+        ).toEqual([]);
+        if (live.includes(c)) {
+          expect(
+            memory.some((hit) => allowed(hit) && hit.path === c.path),
+            label,
+          ).toBe(true);
+          expect(found(JSON.stringify(memory), [c]), label).toContain(`${c.name}: ${c.content}`);
+        }
       }
     }
   });
@@ -481,18 +528,24 @@ describe("one canary per memory write path never reaches anyone who may not read
 
 /**
  * The only files that may reference `withPersonalOwner` (ADR-0023 decision 3, T-07.2-15-02). Each switches the
- * transaction's `app.user_id` to the human an agent or an approved apply acts for, and nothing else. Adding a call
- * elsewhere is a reviewed change to this list.
+ * transaction's `app.user_id` to the human an agent or an approved apply acts for, or the owner of one
+ * indexed source in a userless job. Adding a call elsewhere is a reviewed change to this list.
  */
 const PERSONAL_OWNER_CALL_SITES = [
   "apps/api/src/modules/agent-channel/memory-files.ts",
+  // 07.29 D-07. An immutable reviewed association, or the member already marked inactive, for erasure only.
+  "apps/api/src/modules/memory-growth/guard.ts",
   "apps/api/src/modules/memory/access.ts",
   "apps/api/src/modules/memory/index.ts",
+  // 07.35. Recheck the recorded requester's live grant and shared note revision before apply.
+  "apps/api/src/modules/memory/mcp-review.ts",
   // 07.26-10 (D-09): the owner's profile proposal, its per-viewer card view and her save, each as that one owner.
   "apps/api/src/modules/memory/profile.ts",
   "apps/api/src/modules/memory/proposals.ts",
   "apps/api/src/modules/memory/scopes.ts",
   "apps/api/src/modules/memory/search.ts",
+  // 07.28 D-31: only an ID from the worker-only app.search_source_owner, within its source transaction.
+  "apps/api/src/modules/search/worker-source.ts",
 ];
 /** Files that name it without calling it (the re-export that keeps one definition). */
 const PERSONAL_OWNER_RE_EXPORTS = ["apps/api/src/modules/memory/files.ts"];
@@ -504,8 +557,8 @@ const PERSONAL_OWNER_RE_EXPORTS = ["apps/api/src/modules/memory/files.ts"];
  */
 const PERSONAL_OWNER_COPIES = [
   "apps/api/src/modules/agent/onboarding.ts",
-  // 07.27-15 (D-25): `asRequester`, the requester's own view of her skills in her own AI chat turn.
-  "apps/api/src/modules/ai-chat/skills.ts",
+  // 07.27 and 07.39. The run uses the recorded member's skills, limits and usage ledger.
+  "apps/api/src/modules/ai-chat/requester.ts",
   "apps/api/src/modules/skills/bundle.ts",
 ];
 

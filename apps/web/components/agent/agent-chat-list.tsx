@@ -8,6 +8,7 @@ import { useMinuteClock } from "@/components/chat/views/all-view";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
+import { useToastClearance } from "@/hooks/use-toast-clearance";
 import { useAgentChatRows } from "@/lib/agent-queries";
 import { type AiChatGroupKey, groupAiChats } from "@/lib/ai-chat-groups";
 import { cn } from "@/lib/utils";
@@ -20,6 +21,7 @@ import {
   useAgentSearch,
 } from "./agent-chat-search";
 import { FixedEntries, useAgentFixedEntries } from "./fixed-entries";
+import { useListReturn } from "./list-return";
 import { newAgentChatPath, newestFirst, splitPinned } from "./model";
 
 /** One group of the list: Pinned, then the date groups, then Archived while search browses the archive. */
@@ -46,6 +48,24 @@ export function agentChatSections(
   return split.pinned.length > 0
     ? [{ key: "pinned", label: "Pinned", chats: split.pinned }, ...groups]
     : groups;
+}
+
+// The interview acknowledgement can remain visible on return to the list.
+// Measure the real link when it mounts, including after a loading or search row.
+function NewChatLink({ agentId }: { agentId: string }) {
+  const link = useRef<HTMLAnchorElement>(null);
+  useToastClearance(link, "top");
+  return (
+    <Link
+      ref={link}
+      href={newAgentChatPath(agentId)}
+      data-testid="agent-new-chat"
+      className={cn(buttonVariants({ variant: "outline" }), "mx-2 mt-2 h-9 justify-start gap-2 max-lg:h-11")}
+    >
+      <SquarePen />
+      New chat
+    </Link>
+  );
 }
 
 /**
@@ -83,11 +103,18 @@ export function AgentChatList({
   const navRef = useRef<HTMLElement>(null);
   const keepFocus = useKeepRowFocus(navRef);
   const fixedEntries = useAgentFixedEntries(agent.id);
+  const origin = useListReturn(
+    agent.id,
+    query.isPending || (browseArchive && archived.query.isPending),
+    query.isError,
+  );
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: `/` from the column's own controls (rows, buttons) opens search; the container itself does nothing
     <div
       className="flex min-h-0 flex-1 flex-col"
+      ref={origin.ref}
+      onClickCapture={origin.onClickCapture}
       data-testid="agent-chat-list"
       onKeyDown={onSearchShortcut(agent.id)}
     >
@@ -97,21 +124,15 @@ export function AgentChatList({
         query.isPending ? (
           <Skeleton className="mx-2 mt-2 h-9 max-lg:h-11" />
         ) : (
-          <Link
-            href={newAgentChatPath(agent.id)}
-            data-testid="agent-new-chat"
-            className={cn(
-              buttonVariants({ variant: "outline" }),
-              "mx-2 mt-2 h-9 justify-start gap-2 max-lg:h-11",
-            )}
-          >
-            <SquarePen />
-            New chat
-          </Link>
+          <NewChatLink agentId={agent.id} />
         )
       ) : null}
 
-      <div className="scrollbar-thin relative min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+      <div
+        ref={origin.scroller}
+        data-agent-scroll=""
+        className="scrollbar-thin relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-[max(.75rem,env(safe-area-inset-bottom))]"
+      >
         {/* The shortcuts sit above whatever the chats query shows (UI-SPEC § 1, R2); search results replace them. */}
         {search.open ? null : <FixedEntries entries={fixedEntries} />}
         {searching ? (

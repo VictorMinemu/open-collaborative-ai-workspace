@@ -2,11 +2,13 @@ import {
   AGENT_CARD_FIELDS_MAX,
   type AgentCardField,
   type AgentCardInput,
+  BUILTIN_TOOLS,
   isPrivateBotChat,
 } from "@ocw/contracts";
 import { conversations, type Tx } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import type { ApprovalCardContent, ApprovalRow } from "../approval";
+import { governed } from "./binding";
 import {
   agentName,
   humanMembersOf,
@@ -93,6 +95,8 @@ export async function cardDisplayOf(
   tx: Tx,
   t: ToolCallRow,
 ): Promise<{ display: CardDisplay; actionFields: number; preview: PreviewResult }> {
+  if (t.tool === "ocw_local_folder")
+    return { display: "summary", actionFields: 2, preview: orderPreview({}) };
   const [conv] = await tx
     .select({ kind: conversations.kind })
     .from(conversations)
@@ -109,13 +113,17 @@ export async function cardDisplayOf(
       : orderPreview(await previewArgsOf(tx, t, args));
   // A browser action's card is its R8 fields alone (Action, Element, Page, Session, Value or Option).
   const exactActionFields = browser ? 0 : shownTarget(t) ? 3 : 2;
-  const display = cardDisplay({
-    conversationKind: conv?.kind ?? null,
-    humanIds,
-    requesterId: t.requestedForUserId,
-    preview,
-    actionFields: exactActionFields,
-  });
+  // App collection values stay off conversation cards even in a private DM.
+  const display =
+    t.tool === BUILTIN_TOOLS.appChange
+      ? "summary"
+      : cardDisplay({
+          conversationKind: conv?.kind ?? null,
+          humanIds,
+          requesterId: t.requestedForUserId,
+          preview,
+          actionFields: exactActionFields,
+        });
   return { display, actionFields: display === "summary" ? 2 : exactActionFields, preview };
 }
 
@@ -130,7 +138,9 @@ function sourceLabel(s: SourceInfo, exact: boolean): string {
       return exact ? `${s.name} · plugin` : s.name;
     case "http":
       return exact && s.keyName ? `Keychain key ${s.keyName}` : "Web request";
+    case "local_folder":
     case "sandbox":
+    case "mini_app":
     case "browser":
       return s.name;
   }
@@ -147,6 +157,20 @@ export async function composeToolCallCard(
   t: ToolCallRow,
   waitingFor: string,
 ): Promise<ApprovalCardContent> {
+  if (governed(t)) {
+    return {
+      card: {
+        kind: "approval",
+        title: "Review requested",
+        fields: [],
+        status: "pending",
+        actions: [{ kind: "open", label: "Review", target: `/approvals/${row.id}` }],
+        summary: "An action needs review. Open the request to see what you can decide.",
+      },
+      inlineDecision: false,
+      labels: CARD_LABELS,
+    };
+  }
   const source = await sourceOf(tx, t);
   const bot = await agentName(tx, t.agentId);
   const { display, actionFields, preview } = await cardDisplayOf(tx, t);

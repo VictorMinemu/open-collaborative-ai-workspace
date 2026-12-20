@@ -1,5 +1,7 @@
 import { STORE_SKILL_LIMITS } from "@ocw/contracts";
-import type { ApprovalKind } from "../approval";
+import type { Tx } from "@ocw/db";
+import { sql } from "drizzle-orm";
+import type { ApprovalKind, ApprovalRow } from "../approval";
 import type { SkillsCtx } from "./index";
 import {
   applyReview,
@@ -32,6 +34,15 @@ const reviewGoneError = () => new Error("skill_review_gone");
  * only inside these hooks, which the approval engine calls after its visibility rule or as part of it (`canDecide`).
  */
 export function skillPublishKind(ctx: SkillsCtx): ApprovalKind {
+  async function visible(tx: Tx, row: ApprovalRow) {
+    const review = await reviewOfRequest(tx, row);
+    if (
+      review?.growthSuggestionId &&
+      !(await ctx.core.growthGuard?.improvements.publication(tx, review, false))
+    )
+      return null;
+    return review;
+  }
   return {
     kind: SKILL_PUBLISH_KIND,
     mode: "server_apply",
@@ -40,16 +51,23 @@ export function skillPublishKind(ctx: SkillsCtx): ApprovalKind {
     async hashInput(tx, row) {
       const review = await reviewOfRequest(tx, row);
       if (!review) throw reviewGoneError();
+      const digest = review.growthSuggestionId
+        ? await ctx.core.growthGuard?.improvements.publication(tx, review, false)
+        : null;
+      if (review.growthSuggestionId && !digest) throw reviewGoneError();
       return [
         review.id,
         review.manifestSha256,
         review.targetScope,
         review.targetUnitId ?? "",
         review.versionId,
+        ...(digest && review.growthSuggestionId
+          ? ["memory-growth-v1", review.growthSuggestionId, digest]
+          : []),
       ];
     },
     async canDecide(tx, deciderUserId, row) {
-      const review = await reviewOfRequest(tx, row);
+      const review = await visible(tx, row);
       return review ? mayDecideReview(tx, ctx.perms, review, deciderUserId) : false;
     },
     async audience(tx, row) {
@@ -57,7 +75,7 @@ export function skillPublishKind(ctx: SkillsCtx): ApprovalKind {
       return review ? deciderAudience(tx, ctx.perms, review) : [];
     },
     async view(tx, row) {
-      const review = await reviewOfRequest(tx, row);
+      const review = await visible(tx, row);
       const line = review ? await reviewHeadline(tx, review) : null;
       const facts = review ? await reviewFacts(tx, review) : null;
       if (!review || !line || !facts) return { type: "fields", title: "Skill review", fields: [] };
@@ -73,7 +91,7 @@ export function skillPublishKind(ctx: SkillsCtx): ApprovalKind {
       };
     },
     async headline(tx, row) {
-      const review = await reviewOfRequest(tx, row);
+      const review = await visible(tx, row);
       const line = review ? await reviewHeadline(tx, review) : null;
       return {
         title: line?.title ?? "Skill review",
@@ -93,6 +111,11 @@ export function skillPublishKind(ctx: SkillsCtx): ApprovalKind {
       await settleReview(ctx, tx, row, deciderUserId);
     },
     async gone(tx, row) {
+      if (await ctx.core.growthGuard?.closed(tx, row.id)) {
+        await tx.execute(sql`update app.skill_reviews set status='expired',decided_at=now()
+         where approval_request_id=${row.id} and id=${row.resourceId} and growth_suggestion_id is not null and status='pending'`);
+        return "memory_review_closed";
+      }
       return reviewGone(tx, row);
     },
     async isPrivate() {

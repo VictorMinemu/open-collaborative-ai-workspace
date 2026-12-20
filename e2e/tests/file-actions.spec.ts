@@ -239,6 +239,11 @@ async function expectMenuSurface(page: Page, mobile: boolean, name: string): Pro
     await expect(surface.getByRole("heading", { name })).toBeVisible();
   } else {
     await expect(surface).not.toHaveAttribute("data-surface", "sheet");
+    await expect(
+      page
+        .getByRole("region", { name: `Actions for ${name}`, exact: true })
+        .getByTestId("file-action-surface"),
+    ).toBeVisible();
   }
 }
 

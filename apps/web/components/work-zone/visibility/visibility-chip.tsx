@@ -1,12 +1,22 @@
 "use client";
 
-import type { SessionVisibilityKind, WorkSession } from "@ocw/contracts";
-import { useState } from "react";
+import { type SessionVisibilityKind, topic, type WorkSession } from "@ocw/contracts";
+import { useQueryClient } from "@tanstack/react-query";
+import { useId, useLayoutEffect, useMemo, useState } from "react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Sheet, SheetCloseButton, SheetContent, SheetTrigger } from "@/components/ui/sheet";
 import { useSheetSurface } from "@/components/work-zone/control-surface";
+import { useMe } from "@/lib/queries";
+import { useTopic } from "@/lib/realtime";
 import { chipName, type LongLabelInput, longLabel, sessionPlace, shortLabel } from "@/lib/session-visibility";
 import { cn } from "@/lib/utils";
+import {
+  createAudienceUndo,
+  useSessionVisibility,
+  useUpdateSessionVisibility,
+  visKeys,
+} from "@/lib/visibility-queries";
+import { resetSessionRights, sessionListStale, workSessionScope } from "@/lib/workzone-queries";
 import { CHOICE_ICON } from "./audience-rows";
 import { VisibilityPanel } from "./visibility-panel";
 
@@ -49,13 +59,47 @@ export function VisibilityChip({
   session,
   viewerId,
   canChange,
+  checking,
 }: {
   session: ChipSession;
   viewerId: string | null | undefined;
   canChange: boolean;
+  checking: boolean;
 }) {
   const sheet = useSheetSurface();
   const [open, setOpen] = useState(false);
+  const qc = useQueryClient();
+  const me = useMe({ enabled: false }).data;
+  const { update, pending, scope } = useUpdateSessionVisibility(session.id);
+  const editable = canChange && !checking && !!viewerId && !session.teamProjectHidden;
+  const triggerId = useId();
+  const undo = useMemo(() => createAudienceUndo(qc, workSessionScope(qc, session.id)), [qc, session.id]);
+  // Keep observing while the popup is closed. Reuse the panel's read or
+  // finish it here if the panel unmounted during the rights refresh.
+  const needAudience = editable && undo.active() && !qc.getQueryData(visKeys.view(session.id));
+  const audience = useSessionVisibility(session.id, { enabled: needAudience });
+  const renewed = audience.data;
+  const failed = audience.isError;
+  useLayoutEffect(() => () => undo.clear(), [undo]);
+  useLayoutEffect(() => {
+    // A visibility change invalidates even the editor's own projection.
+    // Only the newly authorized writer may receive a pending Undo.
+    const hide = () => undo.sync("checking");
+    scope.signal.addEventListener("abort", hide, { once: true });
+    return () => scope.signal.removeEventListener("abort", hide);
+  }, [scope, undo]);
+  useLayoutEffect(() => {
+    if (checking || (editable && !renewed && !failed)) undo.sync("checking", Date.now(), update);
+    else undo.sync(editable && !failed ? "allowed" : "denied", Date.now(), update);
+  }, [checking, editable, failed, renewed, undo, update]);
+
+  // Reuse the org stream and the session's normal rights reset. A new rule
+  // can withdraw editing while leaving the session itself readable.
+  useTopic(me ? topic("org", me.organization.id) : null, (frame) => {
+    if ((open || pending || undo.active()) && scope.current() && sessionListStale(frame, viewerId ?? null)) {
+      resetSessionRights(qc, session.id, "refresh");
+    }
+  });
   const v = session.visibility ?? {
     kind: "project",
     activeCount: 0,
@@ -67,20 +111,21 @@ export function VisibilityChip({
   const ctx: LongLabelInput & { firstTeamName: string | null } = {
     kind: v.kind,
     activeCount: v.activeCount,
-    firstTeamName: v.firstTeamName,
+    firstTeamName: session.teamProjectHidden ? null : v.firstTeamName,
     ownerName: session.createdByName,
     viewerIsOwner: viewerId === session.createdBy,
     // 07.10-07 (ME-01): a project the viewer can't open is "a project you can't open", never the device's users.
-    ...sessionPlace(session),
+    ...sessionPlace(session.teamProjectHidden ? { ...session, teamProject: null } : session),
   };
-  const label = shortLabel(ctx);
-  const name = chipName(longLabel(ctx), canChange);
+  const label = checking ? "Checking access" : shortLabel(ctx);
+  const name = checking ? label : chipName(longLabel(ctx), editable);
   const quiet = !v.differsFromDefault;
   const Icon = CHOICE_ICON[kind];
 
   const trigger = (
     <button
       type="button"
+      id={triggerId}
       data-testid="visibility-chip"
       data-kind={kind}
       aria-haspopup="dialog"
@@ -104,10 +149,42 @@ export function VisibilityChip({
     </button>
   );
 
+  // Keep the trigger and popup mounted when Share becomes inspect-only.
+  const entry = (
+    <div
+      data-testid={editable ? "session-share" : undefined}
+      className="flex min-w-0 items-center gap-2 text-[12px] font-medium max-md:[&_button]:min-w-[32px]"
+    >
+      {editable ? (
+        <label className="cursor-pointer" htmlFor={triggerId}>
+          Share
+        </label>
+      ) : null}
+      {sheet ? (
+        <SheetTrigger id={triggerId} render={trigger} />
+      ) : (
+        <PopoverTrigger id={triggerId} render={trigger} />
+      )}
+    </div>
+  );
+  const panel = (
+    <VisibilityPanel
+      key={`${scope.generation}:${session.createdBy}:${editable}:${checking}`}
+      mode="edit"
+      sessionId={session.id}
+      surface={sheet ? "sheet" : "popover"}
+      canChange={editable}
+      checking={checking}
+      update={update}
+      scope={scope}
+      undo={undo}
+      triggerId={triggerId}
+    />
+  );
   if (sheet) {
     return (
       <Sheet open={open} onOpenChange={setOpen}>
-        <SheetTrigger render={trigger} />
+        {entry}
         <SheetContent
           side="bottom"
           data-testid="visibility-sheet"
@@ -118,21 +195,21 @@ export function VisibilityChip({
           {/* The primitive's close, first in the tab order; 44 px on a phone (§1.6). */}
           <SheetCloseButton />
           <div className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-muted-foreground/25" aria-hidden />
-          <VisibilityPanel mode="edit" sessionId={session.id} surface="sheet" />
+          {panel}
         </SheetContent>
       </Sheet>
     );
   }
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger render={trigger} />
+      {entry}
       <PopoverContent
         align="end"
         data-testid="visibility-popover"
         initialFocus={focusTarget}
         className="w-[22rem] max-w-[calc(100vw-1rem)] p-0"
       >
-        <VisibilityPanel mode="edit" sessionId={session.id} surface="popover" />
+        {panel}
       </PopoverContent>
     </Popover>
   );

@@ -40,8 +40,6 @@ import { memberDirectory, orgResource, type PermissionService } from "../organiz
  *   holds a grant (ADR-0019 decision 7); a thread → its channel.
  */
 
-/** Every kind a bot's turn is delivered in, agent chats included (07.23 D-02). */
-const READABLE_KINDS = BOT_TURN_KINDS;
 type ShareRow = typeof memberAccountShares.$inferSelect;
 
 const missing = (what = "Conversation not found") => notFound(what, "not_found");
@@ -172,20 +170,22 @@ async function ownResource(
   userId: string,
   kind: MemberAccountResourceKind,
   resourceId: string,
-): Promise<{ name: string } | null> {
+): Promise<{ name: string; connectionId?: string } | null> {
   if (kind === "connector") {
     const [row] = await tx
-      .select({ name: mcpServers.name, authMode: mcpServers.authMode, status: connectorConnections.status })
+      .select({ name: mcpServers.name, authMode: mcpServers.authMode, id: connectorConnections.id })
       .from(mcpServers)
       .innerJoin(
         connectorConnections,
         and(eq(connectorConnections.serverId, mcpServers.id), eq(connectorConnections.userId, userId)),
       )
-      .where(eq(mcpServers.id, resourceId))
+      .where(
+        sql`(${connectorConnections.id}=${resourceId}::uuid or (${mcpServers.id}=${resourceId}::uuid and ${connectorConnections.isDefault}))`,
+      )
       .limit(1);
     // 07.14 PD-09: only a member mode is a member's own account; an organization account is never theirs to share,
     // even with a stray connection row.
-    return row && isPerMemberMode(row.authMode) ? { name: row.name } : null;
+    return row && isPerMemberMode(row.authMode) ? { name: row.name, connectionId: row.id } : null;
   }
   // Personal keys are their owner's alone (RLS restrictive policy too); unit keys are never "a member's account".
   const [item] = await tx
@@ -252,7 +252,7 @@ export async function previewReaders(
   tx: Tx,
   conversationId: string,
 ): Promise<ReadersPreview> {
-  await d.access.readable(req, tx, conversationId, { kinds: READABLE_KINDS });
+  await d.access.readable(req, tx, conversationId, { kinds: BOT_TURN_KINDS });
   const r = await readersOf(tx, conversationId, authOf(req).userId);
   return { conversationId, conversationName: r.name, readers: r.readers, unbounded: r.unbounded };
 }
@@ -265,12 +265,14 @@ export async function createShare(
   input: CreateMemberAccountShareRequest,
 ): Promise<MemberAccountShare> {
   await d.perms.assertCan(req, tx, permissionOf(input.resourceKind), orgResource());
-  await d.access.readable(req, tx, input.conversationId, { kinds: READABLE_KINDS });
+  await d.access.readable(req, tx, input.conversationId, { kinds: BOT_TURN_KINDS });
   const resource = await ownResource(tx, userId, input.resourceKind, input.resourceId);
   if (!resource) {
     throw missing(input.resourceKind === "connector" ? "Connection not found" : "Key not found");
   }
-  if (await activeShare(tx, { userId, ...input })) {
+  // Older clients submit the server id. Resolve it once and persist only the current connection.
+  const resourceId = resource.connectionId ?? input.resourceId;
+  if (await activeShare(tx, { userId, ...input, resourceId })) {
     throw conflict("It's already allowed in this conversation", "share_exists");
   }
   const r = await readersOf(tx, input.conversationId, userId);
@@ -281,7 +283,7 @@ export async function createShare(
       userId,
       conversationId: input.conversationId,
       resourceKind: input.resourceKind,
-      resourceId: input.resourceId,
+      resourceId,
       readersAtGrant: r.readers,
     })
     .onConflictDoNothing()
@@ -294,7 +296,7 @@ export async function createShare(
     metadata: {
       conversationId: input.conversationId,
       resourceKind: input.resourceKind,
-      resourceId: input.resourceId,
+      resourceId,
       readers: r.readers,
       ...(r.unbounded ? { unbounded: true } : {}),
     },
@@ -313,7 +315,7 @@ export async function listShares(d: SharesDeps, tx: Tx, userId: string): Promise
   for (const row of rows) {
     const resource = await ownResource(tx, userId, row.resourceKind, row.resourceId);
     if (!resource) continue;
-    const readable = await d.access.isReadable(tx, userId, row.conversationId, { kinds: READABLE_KINDS });
+    const readable = await d.access.isReadable(tx, userId, row.conversationId, { kinds: BOT_TURN_KINDS });
     out.push(
       toDto(row, readable ? (await readersOf(tx, row.conversationId, userId)).name : null, resource.name),
     );
@@ -341,4 +343,20 @@ export async function revokeShare(d: SharesDeps, tx: Tx, userId: string, shareId
     resourceId: row.id,
     metadata: { shareId: row.id },
   });
+}
+
+/** Exact, live people behind a shared account. A count cannot detect a reader substitution. */
+export async function accountAudience(tx: Tx, conversationId: string) {
+  const conv = await judged(tx, conversationId);
+  if (!conv) return [];
+  const where =
+    conv.kind === "ai_chat"
+      ? sql`${aiAccessSql(sql`om.user_id`, sql`${conv.id}::uuid`)} is not null`
+      : conv.kind === "channel" && conv.visibility !== "private"
+        ? sql`true`
+        : sql`exists(select 1 from app.conversation_members cm where cm.conversation_id=${conversationId} and cm.member_kind='user' and cm.member_id=om.user_id)`;
+  const result = await tx.execute<{ id: string }>(
+    sql`select om.user_id as id from app.org_members om where om.deactivated_at is null and ${where} order by om.user_id limit 2001`,
+  );
+  return result.rows.length > 2000 ? [] : result.rows.map((row) => row.id);
 }

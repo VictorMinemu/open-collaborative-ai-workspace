@@ -1,5 +1,6 @@
 "use client";
 
+import { JSON_EXTENSIONS } from "@ocw/contracts";
 import {
   type CodeHighlighterPlugin,
   code,
@@ -33,7 +34,7 @@ const HIGHLIGHT_MAX_CHARS = 100_000;
 
 /** Extension → shiki language id for the code list (UI-SPEC § 3.2, F3). SVG is shown as its XML source. */
 const CODE_LANGUAGES: Readonly<Record<string, string>> = {
-  json: "json",
+  ...Object.fromEntries(JSON_EXTENSIONS.map((extension) => [extension, "json"])),
   js: "javascript",
   mjs: "javascript",
   cjs: "javascript",

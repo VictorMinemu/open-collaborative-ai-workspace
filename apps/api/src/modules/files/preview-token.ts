@@ -1,5 +1,5 @@
 import { createHmac, hkdfSync, timingSafeEqual } from "node:crypto";
-import { canonicalJson, FileRef } from "@ocw/contracts";
+import { canonicalJson, FileLocator } from "@ocw/contracts";
 import { decodeKey } from "../../config/env";
 
 /**
@@ -23,7 +23,7 @@ const MAX_TOKEN_CHARS = 4096;
 export interface PreviewClaims {
   organizationId: string;
   userId: string;
-  ref: FileRef;
+  ref: FileLocator;
   version: string;
   exp: number;
 }
@@ -82,7 +82,7 @@ export function readPreviewToken(key: Buffer, token: string, now: Date): Preview
   if (typeof organizationId !== "string" || typeof userId !== "string" || typeof version !== "string")
     return null;
   if (typeof exp !== "number" || !Number.isSafeInteger(exp)) return null;
-  const ref = FileRef.safeParse(rawRef);
+  const ref = FileLocator.safeParse(rawRef);
   if (!ref.success) return null;
   if (now.getTime() >= exp * 1000) return "expired";
   return { organizationId, userId, ref: ref.data, version, exp };

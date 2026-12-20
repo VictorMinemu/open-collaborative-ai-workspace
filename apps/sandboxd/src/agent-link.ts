@@ -109,6 +109,7 @@ export const AGENT_OPS = [
   "contextWait",
   "contextFrames",
   "contextTakeover",
+  "contextPrivate",
   "contextInput",
   "contextResize",
   "contextHold",

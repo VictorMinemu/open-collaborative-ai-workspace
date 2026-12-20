@@ -72,7 +72,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   stack.fake.reset();
-  await su.query("truncate app.dictation_usage_records");
+  await su.query("truncate app.meeting_segments, app.dictation_usage_records");
   await seedDictationSettings(su, orgId, { engine: "self_hosted" });
 });
 

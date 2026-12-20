@@ -8,7 +8,7 @@ import type {
   VaultItemList,
   VaultScope,
 } from "@ocw/contracts";
-import { vaultHostAllowed } from "@ocw/contracts";
+import { vaultAgentsAction, vaultCreateAction, vaultHostAllowed, vaultUpdateAction } from "@ocw/contracts";
 import { agentVaultGrants, botPolicies, orgUnits, type Tx, tenantOf, vaultItems } from "@ocw/db";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
@@ -16,6 +16,7 @@ import { authOf, type Core } from "../../core";
 import { classifyAddress, egressFor, platformHostsFromEnv } from "../../lib/egress";
 import { badRequest, notFound } from "../../lib/errors";
 import { findBot, loadBotFacts } from "../bot-capabilities";
+import { confirmPrivateAction, privatePerson } from "../identity";
 import {
   agentResource,
   loadPrincipalFactsMany,
@@ -27,6 +28,7 @@ import {
 } from "../organization";
 import { clientCredentialsToken, forgetClientCredentialsToken } from "./client-credentials";
 import { buildInjectionHeader, KeychainError, StoredSecret, secretParts } from "./inject";
+import { assertVaultRevision, bumpVaultRevision, lockVaultItem } from "./revision";
 
 /**
  * Keychain (Phase 07.4, D-04, D-06, D-07 items 1-3; CONN-05): secrets agents use BY HANDLE. The value is sealed in
@@ -66,6 +68,7 @@ const iso = (v: string) => new Date(v).toISOString();
 function toDto(row: VaultItemRow, agentIds: readonly string[]): VaultItem {
   return {
     id: row.id,
+    revision: row.revision,
     scope: row.scope,
     unitId: row.unitId,
     ownerUserId: row.ownerUserId,
@@ -357,6 +360,7 @@ export async function createVaultItem(
     await perms.assertCan(req, tx, "vault.manage", resource);
   }
 
+  await confirmPrivateAction(core, req, await vaultCreateAction(body));
   const id = randomUUID();
   const secret = secretOf(body);
   // The id exists before the value is sealed, so the AAD binds the ciphertext to this one row.
@@ -404,7 +408,8 @@ export async function createVaultItem(
     resourceId: row.id,
     metadata: itemAudit(row),
   });
-  return toDto(row, []);
+  if (body.agentIds?.length) await replaceAgents(core, perms, req, tx, row, body.agentIds);
+  return getVaultItemDto(tx, row);
 }
 
 function isUniqueViolation(err: unknown): boolean {
@@ -432,6 +437,7 @@ export async function updateVaultItem(
   id: string,
   body: UpdateVaultItemRequest,
 ): Promise<VaultItem> {
+  await lockVaultItem(tx, id);
   const row = await itemForCaller(perms, req, tx, id);
   const hosts = body.allowedHosts ? [...new Set(body.allowedHosts)] : row.allowedHosts;
   if (row.scope === "personal" && body.allowedHosts) await assertPersonalHosts(tx, hosts);
@@ -482,10 +488,13 @@ export async function updateVaultItem(
     changed.push("tokenUrl");
   }
   const valueChanged = body.secret !== undefined;
+  if (body.secret && body.secret.kind !== row.kind)
+    throw badRequest("The new value must be of the key's kind", "secret_kind_mismatch");
+  assertVaultRevision(row, body.expectedRevision);
+  await confirmPrivateAction(core, req, await vaultUpdateAction(id, row.revision, body));
+  if (body.agentIds && (await replaceAgents(core, perms, req, tx, row, body.agentIds)))
+    changed.push("agents");
   if (body.secret) {
-    if (body.secret.kind !== row.kind) {
-      throw badRequest("The new value must be of the key's kind", "secret_kind_mismatch");
-    }
     const ref = ownDbRef(tx, row);
     if (!ref) throw badRequest("This key's value cannot be replaced here", "value_unavailable");
     const { kind: _kind, ...material } = body.secret;
@@ -500,6 +509,7 @@ export async function updateVaultItem(
     patch.valueUpdatedAt = now;
   }
   if (changed.length === 0 && !valueChanged) return getVaultItemDto(tx, row);
+  patch.revision = await bumpVaultRevision(core, tx, row);
   patch.updatedAt = now;
   const [next] = await tx.update(vaultItems).set(patch).where(eq(vaultItems.id, row.id)).returning();
   if (!next) throw itemNotFound();
@@ -524,7 +534,10 @@ export async function deleteVaultItem(
   tx: Tx,
   id: string,
 ): Promise<void> {
+  await lockVaultItem(tx, id);
   const row = await itemForCaller(perms, req, tx, id);
+  await privatePerson(core, req);
+  await bumpVaultRevision(core, tx, row);
   // Grants cascade with the row; the sealed value goes with it.
   await tx.delete(vaultItems).where(eq(vaultItems.id, row.id));
   const ref = ownDbRef(tx, row);
@@ -550,8 +563,35 @@ export async function setVaultItemAgents(
   tx: Tx,
   id: string,
   agentIds: readonly string[],
+  expectedRevision?: number,
 ): Promise<VaultItem> {
+  await lockVaultItem(tx, id);
   const row = await itemForCaller(perms, req, tx, id);
+  const changed = await replaceAgents(core, perms, req, tx, row, agentIds, async (added) => {
+    assertVaultRevision(row, expectedRevision);
+    if (added) await confirmPrivateAction(core, req, await vaultAgentsAction(id, row.revision, agentIds));
+    else await privatePerson(core, req);
+  });
+  if (!changed) return getVaultItemDto(tx, row);
+  const revision = await bumpVaultRevision(core, tx, row);
+  const [next] = await tx
+    .update(vaultItems)
+    .set({ revision, updatedAt: new Date().toISOString() })
+    .where(eq(vaultItems.id, id))
+    .returning();
+  if (!next) throw itemNotFound();
+  return getVaultItemDto(tx, next);
+}
+
+async function replaceAgents(
+  core: Core,
+  perms: PermissionService,
+  req: FastifyRequest,
+  tx: Tx,
+  row: VaultItemRow,
+  agentIds: readonly string[],
+  verify?: (added: boolean) => Promise<void>,
+) {
   const caller = authOf(req).userId;
   const wanted = [...new Set(agentIds)];
   for (const agentId of wanted) {
@@ -564,6 +604,7 @@ export async function setVaultItemAgents(
   const current = (await grantsOf(tx, [row.id])).get(row.id) ?? [];
   const added = wanted.filter((a) => !current.includes(a));
   const removed = current.filter((a) => !wanted.includes(a));
+  await verify?.(added.length > 0);
   if (removed.length > 0) {
     await tx
       .delete(agentVaultGrants)
@@ -587,7 +628,7 @@ export async function setVaultItemAgents(
       metadata: { ...itemAudit(row), agentIds: wanted.sort(), added, removed },
     });
   }
-  return getVaultItemDto(tx, row);
+  return added.length > 0 || removed.length > 0;
 }
 
 // ---------------------------------------------------------------- use by agents (D-04)
@@ -673,12 +714,11 @@ export type BasicCredentials =
  * check sees it) and request-less otherwise (the mailbox poller). The value opens through the sealed path with the
  * item's own AAD; an unreadable value is `not_usable`. The tx must carry `userId` = that person (owner-only RLS).
  */
-export async function basicCredentialsFor(
-  core: Core,
+export async function basicItemAccess(
   tx: Tx,
   perms: PermissionService,
   p: { vaultItemId: string; userId: string; req?: FastifyRequest },
-): Promise<BasicCredentials> {
+): Promise<{ ok: true; item: VaultItemRow } | Extract<BasicCredentials, { ok: false }>> {
   const row = await findVaultItem(tx, p.vaultItemId);
   if (!row) return { ok: false, code: "not_found" };
   if (row.scope === "personal" && row.ownerUserId !== p.userId) return { ok: false, code: "not_found" };
@@ -691,6 +731,20 @@ export async function basicCredentialsFor(
     ? await perms.can(p.req, tx, "vault.use", resource)
     : (await perms.decide(tx, { kind: "user", userId: p.userId }, "vault.use", resource)).allowed;
   if (!allowed) return { ok: false, code: "not_usable" };
+  return { ok: true, item: row };
+}
+
+/** Only the mailbox worker opens credentials. Source review uses the same
+ * authorization and host checks without reading the sealed value. */
+export async function basicCredentialsFor(
+  core: Core,
+  tx: Tx,
+  perms: PermissionService,
+  p: { vaultItemId: string; userId: string; req?: FastifyRequest },
+): Promise<BasicCredentials> {
+  const access = await basicItemAccess(tx, perms, p);
+  if (!access.ok) return access;
+  const row = access.item;
   let secret: StoredSecret;
   try {
     secret = await openVaultSecret(core, tx, row);

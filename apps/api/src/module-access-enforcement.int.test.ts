@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { TEST_SETUP_TOKEN, TestClient } from "./testing";
 import { type AiStack, seedPlan, startAiStack } from "./testing-ai";
 import { FakeDevice } from "./testing-device";
+import { removeModuleDenies } from "./testing-module-denies";
 import { createTeamProject, invite, linkRepo, pairDevice, startSession } from "./testing-workzone";
 
 /**
@@ -23,6 +24,7 @@ import { createTeamProject, invite, linkRepo, pairDevice, startSession } from ".
 let stack: AiStack;
 let su: pg.Client;
 let victor: TestClient;
+let organizationId: string;
 let dana: TestClient;
 let sam: TestClient;
 let ada: TestClient;
@@ -79,7 +81,7 @@ async function denyModule(module: ModuleId, subject: string | "everyone", scopeU
 }
 
 async function deleteRules(ids: readonly string[]) {
-  for (const id of ids) await ok(victor.request("DELETE", `/api/v1/permission-rules/${id}`));
+  await removeModuleDenies(victor, organizationId, "correct-horse-battery", ids);
 }
 
 const myPermissions = async (c: TestClient) =>
@@ -180,7 +182,7 @@ beforeAll(async () => {
   su = new pg.Client({ connectionString: stack.db.superuserUrl });
   await su.connect();
   victor = new TestClient(stack.baseUrl);
-  await ok(
+  const setup = await ok(
     victor.request("POST", "/api/v1/setup", {
       token: TEST_SETUP_TOKEN,
       name: "Víctor Ruiz",
@@ -189,6 +191,7 @@ beforeAll(async () => {
       orgName: "Autofy Labs",
     }),
   );
+  organizationId = setup.organization.id;
   ({ client: dana, userId: danaId } = await invite(
     stack,
     victor,

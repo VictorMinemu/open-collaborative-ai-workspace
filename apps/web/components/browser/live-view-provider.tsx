@@ -20,8 +20,10 @@ import { LiveFullSheet } from "./live-full-sheet";
 import { phoneViewport } from "./live-input";
 import { connectLive, type LiveConnection } from "./live-socket";
 import {
+  acceptLiveFrame,
   canTake,
   type LiveBot,
+  livePrivateLink,
   nextLeaseDeadline,
   refusalSentence,
   showsFrames,
@@ -29,6 +31,7 @@ import {
   useLiveStore,
 } from "./live-store";
 import { LiveWindow } from "./live-window";
+import { SecureSignInCard } from "./secure-signin-card";
 
 /**
  * The live view of a bot's browser, mounted once in the app shell (07.8-22; D-06, D-07, BRW-02, BRW-03, UI-SPEC §1,
@@ -69,6 +72,7 @@ export interface LiveActions {
   expand(): void;
   minimize(): void;
   take(): void;
+  privateSignIn?(): void;
   release(): void;
   keep(): void;
   retry(): void;
@@ -129,12 +133,14 @@ export function LiveViewProvider({ children }: { children: ReactNode }) {
 
   // ---------------------------------------------------------------- the socket of the open context
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` is the Try again trigger (a new socket)
   useEffect(() => {
     if (!contextId) return;
     const id = contextId;
     const store = useLiveStore.getState;
-    const patch = (p: Parameters<ReturnType<typeof store>["patch"]>[1]) => store().patch(id, p);
+    let active = true;
+    const patch = (p: Parameters<ReturnType<typeof store>["patch"]>[1]) => {
+      if (active && store().view?.attempt === attempt) store().patch(id, p);
+    };
     const frames = bus.current;
     const dropFrames = () => {
       frames.latest = null;
@@ -144,9 +150,15 @@ export function LiveViewProvider({ children }: { children: ReactNode }) {
 
     const onServer = (frame: LiveServerFrame) => {
       const v = store().view;
-      if (!v || v.contextId !== id) return;
+      if (!active || !v || v.contextId !== id || v.attempt !== attempt) return;
       switch (frame.type) {
         case "viewerCan":
+          if (v.privateMode && !frame.control) {
+            dropFrames();
+            toast("Private sign-in ended. Ask for a new request.");
+            finishClose();
+            return;
+          }
           if (!frame.control && v.wantControl && v.closeOnRefuse) {
             // A sign-in card's open that the server will not let take control: the card stays as it was.
             toast(refusalSentence("not_allowed", v));
@@ -166,11 +178,14 @@ export function LiveViewProvider({ children }: { children: ReactNode }) {
             Date.now(),
           );
           leaseSeen.current = frame.expiresAt;
-          patch({ leaseDeadline: deadline });
+          patch({
+            leaseDeadline: deadline,
+            ...(frame.privateId && v.signIn ? { privateId: frame.privateId } : {}),
+          });
           return;
         }
         case "focus":
-          patch({ sensitive: frame.sensitive });
+          if (!v.privateMode) patch({ sensitive: frame.sensitive });
           return;
         case "refused":
           patch({ pending: null, wantControl: false });
@@ -178,10 +193,20 @@ export function LiveViewProvider({ children }: { children: ReactNode }) {
           if (v.closeOnRefuse) finishClose();
           return;
         case "state": {
+          if (
+            v.privateMode &&
+            (frame.state !== "controlling" ||
+              frame.controller !== "self" ||
+              (frame.host && frame.host !== v.signIn?.host))
+          ) {
+            dropFrames();
+            finishClose();
+            return;
+          }
           const before = uiStateOf(v);
           const after = uiStateOf({ conn: v.conn, server: frame });
           const next: Parameters<typeof patch>[0] = { server: frame };
-          if (!showsFrames(after)) {
+          if (v.privateMode || !showsFrames(after)) {
             frames.latest = null;
             next.hasFrame = false;
           }
@@ -226,6 +251,13 @@ export function LiveViewProvider({ children }: { children: ReactNode }) {
 
     const connection = connectLive(id, {
       onStatus(status) {
+        if (!active || store().view?.contextId !== id || store().view?.attempt !== attempt) return;
+        if (status !== "open" && store().view?.privateMode) {
+          dropFrames();
+          toast("Private sign-in ended. Ask for a new request.");
+          finishClose();
+          return;
+        }
         patch({ conn: status });
         if (status === "error" || status === "closed") dropFrames();
       },
@@ -233,7 +265,7 @@ export function LiveViewProvider({ children }: { children: ReactNode }) {
       onFrame(jpeg) {
         const v = store().view;
         // Defense in depth (F-5, U-2): a frame that arrives while the view shows a placeholder is dropped unseen.
-        if (!v || v.contextId !== id || !showsFrames(uiStateOf(v))) return;
+        if (!active || !v || !acceptLiveFrame(v, id, attempt)) return;
         frames.latest = jpeg;
         if (!v.hasFrame) patch({ hasFrame: true });
         for (const listener of frames.listeners) listener(jpeg);
@@ -241,6 +273,7 @@ export function LiveViewProvider({ children }: { children: ReactNode }) {
     });
     conn.current = connection;
     return () => {
+      active = false;
       connection.close();
       if (conn.current === connection) conn.current = null;
       frames.latest = null;
@@ -263,7 +296,9 @@ export function LiveViewProvider({ children }: { children: ReactNode }) {
       return;
     }
     if (!canTake({ viewerCan }, state)) return;
-    if (send({ type: "take" })) {
+    if (
+      send({ type: "take", ...(useLiveStore.getState().view?.signIn ? { privateVersion: 1 as const } : {}) })
+    ) {
       useLiveStore.getState().patch(contextId, { wantControl: false, pending: "take" });
     }
   }, [wantControl, contextId, connOpen, state, viewerCan, send, closeOnRefuse, finishClose]);
@@ -358,7 +393,15 @@ export function LiveViewProvider({ children }: { children: ReactNode }) {
           return;
         }
         if (v.pending) return;
-        if (send({ type: "take" })) useLiveStore.getState().patch(v.contextId, { pending: "take" });
+        if (send({ type: "take", ...(v.signIn ? { privateVersion: 1 as const } : {}) }))
+          useLiveStore.getState().patch(v.contextId, { pending: "take" });
+      },
+      privateSignIn() {
+        const store = useLiveStore.getState(),
+          v = store.view;
+        if (!v || !livePrivateLink(v) || v.privateMode) return;
+        bus.current.latest = null;
+        store.patch(v.contextId, { privateMode: true, hasFrame: false, sensitive: false });
       },
       release() {
         const v = useLiveStore.getState().view;
@@ -382,7 +425,7 @@ export function LiveViewProvider({ children }: { children: ReactNode }) {
       },
       input(frame) {
         const v = useLiveStore.getState().view;
-        if (!v || uiStateOf(v) !== "controlling") return;
+        if (!v || v.privateMode || uiStateOf(v) !== "controlling") return;
         send(frame);
       },
       announce,
@@ -404,7 +447,23 @@ export function LiveViewProvider({ children }: { children: ReactNode }) {
                 {announcement.text}
                 {announcement.n % 2 === 1 ? " " : ""}
               </div>
-              {view ? (
+              {view?.privateMode && view.privateId && view.signIn ? (
+                <SecureSignInCard
+                  key={view.privateId}
+                  bot={view.bot}
+                  host={view.signIn.host}
+                  link={{
+                    contextId: view.contextId,
+                    leaseId: view.privateId,
+                    messageId: view.signIn.messageId,
+                  }}
+                  close={finishClose}
+                  manual={() => {
+                    const s = useLiveStore.getState();
+                    if (s.view?.privateId === view.privateId) s.patch(view.contextId, { privateMode: false });
+                  }}
+                />
+              ) : view ? (
                 isDesktop ? (
                   view.expanded ? (
                     <LiveExpanded view={view} />

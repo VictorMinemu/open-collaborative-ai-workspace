@@ -168,7 +168,7 @@ export async function setupEveryone(admin: APIRequestContext, tag: string, run: 
       env: { PATH: `${gitShim}:${process.env.PATH ?? ""}` },
     });
     try {
-      // Shared with everyone (ADR-0012, Ask first cap): members use it without a grant of their own.
+      // Members can choose the server with an Ask first ceiling. Launch consent stays separate.
       await ok(
         `PATCH /api/v1/devices/${server.deviceId}`,
         await admin.patch(`/api/v1/devices/${server.deviceId}`, {

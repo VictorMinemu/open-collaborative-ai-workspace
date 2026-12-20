@@ -1,10 +1,11 @@
-import { createHash, randomUUID } from "node:crypto";
-import type { ServerFrame } from "@ocw/contracts";
+import { WORK_SESSION_GRAINS as G, type ServerFrame } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { eventually, FakeDevice, sleep } from "../../testing-device";
+import { grantSessionActions } from "../../testing-work-session-core";
 import { CLAUDE_CATALOG, CODEX_CATALOG, model, pairDevice } from "../../testing-workzone";
+import { connectOtherOrganizationDevice } from "../../testing-workzone-peer";
 
 /**
  * Automatic session titles (Phase 03.2 Plan 12, D-18 … D-20, P-14 … P-18) against a real PostgreSQL + Redis and a
@@ -231,29 +232,16 @@ describe("refused title results (D-20, T-03.2-12-02)", () => {
 
   it("(h) a device of another organization cannot title this session", async () => {
     const { s, cmd } = await untitled();
-    const orgB = randomUUID();
-    const userB = randomUUID();
-    const devB = randomUUID();
-    const tokenB = `ocwd_${randomUUID()}`;
-    await su.query("insert into auth.organization (id, name, slug) values ($1, 'Other', $2)", [
-      orgB,
-      `o-${orgB}`,
-    ]);
-    await su.query("insert into auth.user (id, name, email) values ($1, 'B', $2)", [
-      userB,
-      `${userB}@b.test`,
-    ]);
-    await su.query(
-      "insert into app.devices (id, organization_id, owner_user_id, name, platform, token_hash, shared, status, runtime_info) values ($1, $2, $3, 'B mac', 'darwin', $4, true, 'online', '[]')",
-      [devB, orgB, userB, createHash("sha256").update(tokenB).digest("hex")],
-    );
-    const intruder = await FakeDevice.connect(stack.baseUrl, tokenB);
-    intruder.titleResult(cmd.id, s.id, TITLE, "haiku");
-    await sleep(400);
-    const after = await detail(s.id);
-    expect([after.title, after.titleSource]).toEqual([PROMPT, "heuristic"]);
-    expect(await audits("work_session.title_failed", s.id)).toEqual([]);
-    await intruder.close();
+    const intruder = await connectOtherOrganizationDevice(stack, su, admin);
+    try {
+      intruder.titleResult(cmd.id, s.id, TITLE, "haiku");
+      await sleep(400);
+      const after = await detail(s.id);
+      expect([after.title, after.titleSource]).toEqual([PROMPT, "heuristic"]);
+      expect(await audits("work_session.title_failed", s.id)).toEqual([]);
+    } finally {
+      await intruder.close();
+    }
   });
 });
 
@@ -376,6 +364,11 @@ describe("fallbacks never block the session (D-19)", () => {
 });
 
 describe("a session created without a prompt (D-19)", () => {
+  beforeAll(async () => {
+    // The first turn is still running when the same person submits the follow-up.
+    await grantSessionActions(admin, adminId, [G.QUEUE]);
+  });
+
   const BODY =
     "Add a dark mode toggle to the account settings page\nKeep the current colors as the light theme.";
   const FIRST = "Add a dark mode toggle to the account settings page";

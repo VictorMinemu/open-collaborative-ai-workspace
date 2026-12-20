@@ -33,6 +33,7 @@ export interface IdentityRouteDeps {
   audit: AuditService;
   realtime: RealtimeService;
   apiUrl: string;
+  allowedOrigins: ReadonlySet<string>;
   /** Sign-in attempts per IP per minute (env OCW_SIGNIN_RATE_LIMIT_PER_MINUTE, default 30). */
   signInRatePerMinute?: number;
 }
@@ -115,6 +116,13 @@ export function registerIdentityRoutes(app: App, deps: IdentityRouteDeps) {
       schema: { tags: ["auth"], hide: false },
       config: { authz: "public", ...(route.path.includes("sign-in") ? signInRate : {}) },
       handler: async (req: FastifyRequest, reply: FastifyReply) => {
+        // A mobile client follows the same first-party origin list as the
+        // web app. Its kind never grants a session or skips the cookie checks.
+        if (
+          clientFromRequest(req.headers).kind === "mobile" &&
+          (!req.headers.origin || !deps.allowedOrigins.has(req.headers.origin))
+        )
+          throw new HttpError(403, "invalid_origin", "Use the configured workspace origin.");
         const isSignIn = route.path.endsWith("/sign-in/email");
         const isSignOut = route.path.endsWith("/sign-out");
         // Resolve who is signing out before better-auth deletes the session. A failed check (503) only skips the

@@ -31,6 +31,7 @@ import {
   updateChat,
   waitAgentMessages,
 } from "../support/agent-section";
+import { expectAgentShortcuts } from "../support/agent-shortcuts";
 import { runNow, waitRun } from "../support/automations";
 import { cellToken, freshTeamBot } from "../support/bot-tools";
 import { postAs } from "../support/chat";
@@ -270,27 +271,7 @@ test("home: the grouped list with unread and working rows, an open chat with its
     await expect(groupOf(page, "week").locator(`[data-chat-id="${home.invoice}"]`)).toBeVisible();
     await expect(groupOf(page, "older").locator(`[data-chat-id="${nova.dmId}"]`)).toBeVisible();
     await expect(rowOf(page, home.retro)).toHaveCount(0);
-    // The fixed-entries slot between New chat and Pinned (07.23 § 4.2) now holds the 07.24 shortcuts (D-01, D-05,
-    // D-20): Approvals and Notices (viewer-wide), then this agent's Scheduled and (07.25 D-01) Files; the chat groups
-    // follow them.
-    const shortcuts = page.getByTestId("agent-fixed-entries");
-    await expect(shortcuts).toHaveCount(1);
-    await expect(shortcuts.getByRole("link")).toHaveText([
-      /^Approvals/,
-      /^Notices/,
-      /^Scheduled$/,
-      /^Files$/,
-    ]);
-    await expect(shortcuts.getByTestId("agent-entry-approvals")).toHaveAttribute("href", "/agent/approvals");
-    await expect(shortcuts.getByTestId("agent-entry-notices")).toHaveAttribute("href", "/agent/notices");
-    await expect(shortcuts.getByTestId("agent-entry-scheduled")).toHaveAttribute(
-      "href",
-      `/agent/${nova.id}/scheduled`,
-    );
-    await expect(shortcuts.getByTestId("agent-entry-files")).toHaveAttribute(
-      "href",
-      `/agent/${nova.id}/files`,
-    );
+    const shortcuts = await expectAgentShortcuts(page, nova.id);
     const shortcutsBox = await shortcuts.boundingBox();
     const pinnedBox = await groupOf(page, "pinned").boundingBox();
     expect(shortcutsBox && pinnedBox && shortcutsBox.y + shortcutsBox.height <= pinnedBox.y).toBe(true);
@@ -475,9 +456,11 @@ test("a new chat names itself, the owner's rename wins over a title in flight, t
       "Rename",
       "Change emoji",
       "Mark as unread",
+      "Invite a colleague",
+      "Hand off to a team bot",
       "Archive",
     ]);
-    if (!mobile) await expect(menu.getByRole("menuitem")).toHaveCount(5);
+    if (!mobile) await expect(menu.getByRole("menuitem")).toHaveCount(7);
     await reviewScreen(page, "0723-agent-row-menu", { touch: menu });
     await page.getByTestId("agent-row-pin").click();
     await expect(row).toHaveAttribute("data-pinned", "true");
@@ -794,10 +777,10 @@ test("a scheduled task: A new chat each run by default, two runs open two chats 
     const sheet = page.getByTestId("automation-editor");
     await expect(sheet).toBeVisible();
     await sheet.getByTestId("automation-name-input").fill(name);
-    // Nova is picked by name: the first bot offered can be a team bot an earlier test created (Helpdesk).
+    // A team bot can have the same name. Pick Sam's personal agent and check its ID after saving.
     const bot = sheet.getByTestId("automation-bot");
     await bot.click();
-    await page.getByRole("option", { name: /^Nova\b/ }).click();
+    await page.getByRole("option", { name: "Nova · your personal bot", exact: true }).click();
     await expect(page.getByRole("listbox")).toHaveCount(0);
     await expect(bot).toContainText("Nova", { timeout: 15_000 });
     await sheet
@@ -814,9 +797,15 @@ test("a scheduled task: A new chat each run by default, two runs open two chats 
     await sheet.getByTestId("automation-submit").click();
     await expect(sheet).toBeHidden({ timeout: 15_000 });
     const listed = (await (await api.get("/api/v1/automations")).json()) as {
-      automations: Array<{ id: string; name: string; dmDelivery?: string }>;
+      automations: Array<{
+        id: string;
+        name: string;
+        agent: { id: string; personal: boolean };
+        dmDelivery?: string;
+      }>;
     };
     const automation = listed.automations.find((a) => a.name === name);
+    expect(automation?.agent).toMatchObject({ id: nova.id, personal: true });
     expect(automation?.dmDelivery).toBe("new_chat");
     const automationId = automation?.id ?? "";
 

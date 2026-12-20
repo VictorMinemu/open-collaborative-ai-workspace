@@ -1,6 +1,12 @@
 "use client";
 
-import { ATTACHMENT_DEFAULT_MAX_BYTES, FILE_LIMITS, type ViewerKind, viewerKindOf } from "@ocw/contracts";
+import {
+  ATTACHMENT_DEFAULT_MAX_BYTES,
+  FILE_LIMITS,
+  isTextFile,
+  type ViewerKind,
+  viewerKindOf,
+} from "@ocw/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Code,
@@ -8,11 +14,13 @@ import {
   Download,
   Ellipsis,
   Eye,
+  History,
   Import,
   Lock,
   type LucideIcon,
   Pencil,
   RotateCcw,
+  Rows3,
   X,
 } from "lucide-react";
 import dynamic from "next/dynamic";
@@ -35,9 +43,11 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { isApiError } from "@/lib/api";
 import { useAttachmentsConfig } from "@/lib/attachment-queries";
 import { FILE_REASONS, type FileItem, isFilesItem, type ViewerLocator } from "@/lib/file-actions";
+import { saveViewerFile } from "@/lib/file-mutations";
 import { filesPath, locatorKey } from "@/lib/file-refs";
 import type { FileSource, FileText } from "@/lib/file-source";
 import { isDirty, useFileDraft } from "@/lib/memory-draft";
+import { memoryHref } from "@/lib/memory-tree";
 import {
   isNewerVersion,
   type TextFileAdapter,
@@ -45,6 +55,9 @@ import {
   type TextWriteResult,
 } from "@/lib/text-file-adapter";
 import { cn } from "@/lib/utils";
+import { JsonBody } from "./json-body";
+import { ServerPreview } from "./server-preview";
+import { DelimitedBody } from "./table-body";
 
 /**
  * The one file viewer of every host (07.25 D-09, D-12…D-19, D-21, D-24; UI-SPEC § 3): the Files page, the dock, the
@@ -76,7 +89,7 @@ export interface ModeButton {
   next: ViewerMode;
 }
 
-const TEXT_KINDS: ReadonlySet<ViewerKind> = new Set(["markdown", "html", "code", "text"]);
+const TEXT_KINDS: ReadonlySet<ViewerKind> = new Set(["markdown", "html", "code", "text", "json"]);
 const isTextKind = (kind: ViewerKind) => TEXT_KINDS.has(kind);
 
 /**
@@ -108,6 +121,7 @@ const MODE_ICONS: Readonly<Record<string, LucideIcon>> = {
   "file-mode-edit": Pencil,
   "file-mode-copy": CopyPlus,
   "file-mode-source": Code,
+  "file-mode-table": Rows3,
   "file-mode-code": Code,
   "file-mode-formatted": Eye,
   "file-mode-preview": Eye,
@@ -133,6 +147,11 @@ export function modeButtons(
       if (mode === "preview") return [CODE];
       if (mode === "code") return [PREVIEW, ...change];
       return [];
+    case "table":
+      if (mode === "source")
+        return [{ testId: "file-mode-table", label: "View table", next: "view" }, ...change];
+      return mode === "view" ? [SOURCE, ...change] : [];
+    case "json":
     case "code":
     case "text":
       return mode === "view" ? change : [];
@@ -152,6 +171,8 @@ export function viewerNeedsText(kind: ViewerKind, mode: ViewerMode): boolean {
  * (only Reload refetches), and it sits outside `fileKeys.all`, so a broad Files invalidation never swaps it either.
  */
 export function viewerTextKey(locator: ViewerLocator) {
+  if (locator.root === "shared")
+    return ["files", "shared", locator.scope, locatorKey(locator), "text"] as const;
   return ["file-viewer", "text", locatorKey(locator)] as const;
 }
 
@@ -163,6 +184,7 @@ const TextFileEditor = dynamic<TextFileEditorProps>(
 
 /** pdf.js and its viewer, loaded only for a PDF (D-17). */
 const PdfViewer = dynamic(() => import("./pdf-viewer"), { ssr: false, loading: () => <BoxSkeleton /> });
+const FileHistory = dynamic(() => import("./file-history"), { ssr: false, loading: () => <BoxSkeleton /> });
 
 function LinesSkeleton() {
   return (
@@ -293,7 +315,10 @@ function ViewerFrame({
   const describedBy =
     [item.readOnly ? readOnlyId : null, imported ? importedId : null].filter(Boolean).join(" ") || undefined;
   const kind = viewerBodyKind(item);
-  const fitsEditor = isTextKind(kind) && item.size <= FILE_LIMITS.textEditMaxBytes && !item.deleted;
+  const delimited = kind === "table" && isTextFile(item.name);
+  const prefix = delimited && item.size > FILE_LIMITS.textEditMaxBytes;
+  const fitsEditor =
+    (isTextKind(kind) || delimited) && item.size <= FILE_LIMITS.textEditMaxBytes && !item.deleted;
   const editable = fitsEditor && !!adapters.edit && item.editable && !item.readOnly;
   const copy = fitsEditor && !editable && !!adapters.editCopy;
 
@@ -308,6 +333,34 @@ function ViewerFrame({
   });
   const [returnTo, setReturnTo] = useState<ViewerMode>(initialMode(kind));
   const editing = mode === "edit" || mode === "copy";
+  const hasHistory = fitsEditor && item.locator.root !== "attachment" && item.locator.root !== "shared";
+  const historyTrigger = useRef<HTMLButtonElement>(null);
+  const [history, setHistory] = useState(false);
+  const [historical, setHistorical] = useState<string | null>(null);
+  useEffect(() => {
+    if (host !== "files" || !hasHistory) return;
+    const readHistory = () => {
+      const query = new URLSearchParams(window.location.search);
+      setHistory(query.get("history") === "1");
+      setHistorical(query.get("v"));
+    };
+    readHistory();
+    window.addEventListener("popstate", readHistory);
+    return () => window.removeEventListener("popstate", readHistory);
+  }, [hasHistory, host]);
+  function showHistory(open: boolean, version: string | null = null) {
+    setHistory(open);
+    setHistorical(version);
+    if (host === "files") {
+      const url = new URL(window.location.href);
+      if (open) url.searchParams.set("history", "1");
+      else url.searchParams.delete("history");
+      if (version) url.searchParams.set("v", version);
+      else url.searchParams.delete("v");
+      window.history.replaceState(window.history.state, "", url);
+    }
+    if (!open) historyTrigger.current?.focus();
+  }
 
   const sourceRef = useRef(source);
   useEffect(() => {
@@ -321,9 +374,11 @@ function ViewerFrame({
   const textQuery = useQuery<FileText>({
     queryKey: textKey,
     queryFn: () => sourceRef.current.readText(),
-    enabled: viewerNeedsText(kind, mode) && !htmlTextTooLarge,
+    enabled:
+      (viewerNeedsText(kind, mode) || (delimited && !prefix) || (hasHistory && history)) && !htmlTextTooLarge,
     staleTime: Number.POSITIVE_INFINITY,
-    retry: retryRead,
+    retry: item.locator.root === "shared" ? false : retryRead,
+    ...(item.locator.root === "shared" ? { gcTime: 0 } : {}),
   });
   const text = textQuery.data;
   const changed =
@@ -338,6 +393,7 @@ function ViewerFrame({
 
   const section = useRef<HTMLElement>(null);
   const wide = useWideContainer(section, 560);
+  const historyWide = useWideContainer(section, 640);
   const [actionsSlot, setActionsSlot] = useState<HTMLDivElement | null>(null);
 
   const nameRef = useRef<HTMLHeadingElement>(null);
@@ -373,20 +429,29 @@ function ViewerFrame({
 
   const download = async () => {
     try {
-      saveBlob(await sourceRef.current.readBytes(), item.name);
-    } catch {
+      await saveViewerFile(sourceRef.current, saveBlob);
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") return;
       toast.error(`Couldn't download “${item.name}”. Try again.`);
     }
   };
   const onDownload = () => void download();
 
   const choose = (next: ViewerMode) => {
-    if (next === "edit" || next === "copy") setReturnTo(mode);
+    if (next === "edit" || next === "copy") {
+      if (history) showHistory(false);
+      setReturnTo(mode);
+    }
     setMode(next);
   };
   const leaveEditor = () => setMode(returnTo);
 
   const onEditSaved = (result: TextWriteResult) => {
+    const topic = result.continuation;
+    if (topic)
+      toast("Moved the rest to Topics.", {
+        action: { label: "Open topic", onClick: () => router.push(memoryHref(topic.scopeId, topic.path)) },
+      });
     queryClient.setQueryData<FileText>(textKey, { text: result.text, version: result.version });
     setMode(returnTo);
   };
@@ -408,7 +473,8 @@ function ViewerFrame({
     if (savedId) onCopySaved?.(savedId);
   };
 
-  const buttons = modeButtons(kind, mode, { editable, copy });
+  const buttons =
+    kind === "table" && (!delimited || prefix) ? [] : modeButtons(kind, mode, { editable, copy });
   const Heading = host === "window" || host === "dialog" ? "h1" : "h2";
   const headingLevel = Heading === "h1" ? 2 : 3;
 
@@ -439,6 +505,21 @@ function ViewerFrame({
           />
         ))
       : null;
+  } else if (kind === "json") {
+    body = textState((t) => <JsonBody name={item.name} text={t.text} />);
+  } else if (delimited && !prefix) {
+    body = textState((t) => (
+      <DelimitedBody name={item.name} text={t.text} source={mode === "source"} onDownload={onDownload} />
+    ));
+  } else if (kind === "table" || kind === "audio" || kind === "video" || kind === "document") {
+    body = (
+      <ServerPreview
+        kind={prefix ? "prefix" : kind}
+        locator={item.locator}
+        name={item.name}
+        onDownload={onDownload}
+      />
+    );
   } else if (kind === "pdf") {
     body =
       pdfLimit === null ? (
@@ -493,23 +574,41 @@ function ViewerFrame({
     body = textState((t) => <CodeView text={t.text} kind={codeKind} name={item.name} />);
   }
 
-  const showModes = buttons.length > 0 || (editing && wide);
-  const modeButtonsRow = buttons.map((b) => {
-    const Icon = MODE_ICONS[b.testId] ?? Code;
-    return (
-      <Button
-        key={b.testId}
-        variant="outline"
-        size="sm"
-        data-testid={b.testId}
-        className="max-lg:h-11"
-        onClick={() => choose(b.next)}
-      >
-        <Icon aria-hidden />
-        {b.label}
-      </Button>
-    );
-  });
+  const showModes = buttons.length > 0 || (editing && wide) || (hasHistory && !editing);
+  const modeButtonsRow = (
+    <>
+      {buttons.map((b) => {
+        const Icon = MODE_ICONS[b.testId] ?? Code;
+        return (
+          <Button
+            key={b.testId}
+            variant="outline"
+            size="sm"
+            data-testid={b.testId}
+            className="max-lg:h-11"
+            onClick={() => choose(b.next)}
+          >
+            <Icon aria-hidden />
+            {b.label}
+          </Button>
+        );
+      })}
+      {hasHistory && !editing ? (
+        <Button
+          variant="outline"
+          size="sm"
+          ref={historyTrigger}
+          data-testid="file-mode-history"
+          aria-pressed={history}
+          className="max-lg:h-11"
+          onClick={() => showHistory(!history)}
+        >
+          <History aria-hidden />
+          History
+        </Button>
+      ) : null}
+    </>
+  );
   const menuTrigger = (
     <Button
       variant="ghost"
@@ -601,7 +700,11 @@ function ViewerFrame({
                 size="icon-sm"
                 aria-label={`Download ${item.name}`}
                 data-testid="file-download"
-                className="hidden @min-[560px]:inline-flex max-lg:size-11"
+                className={
+                  item.locator.root === "shared"
+                    ? "inline-flex max-lg:size-11"
+                    : "hidden @min-[560px]:inline-flex max-lg:size-11"
+                }
                 onClick={onDownload}
               >
                 <Download />
@@ -641,7 +744,23 @@ function ViewerFrame({
           </Button>
         </p>
       ) : null}
-      <div className="flex min-h-0 flex-1 flex-col">{body}</div>
+      <div className="flex min-h-0 flex-1 flex-col">
+        {history && hasHistory && !editing ? (
+          <FileHistory
+            item={item}
+            current={text}
+            wide={historyWide}
+            selected={historical}
+            select={(version) => showHistory(true, version)}
+            close={() => showHistory(false)}
+            reload={() => textQuery.refetch()}
+          >
+            {body}
+          </FileHistory>
+        ) : (
+          body
+        )}
+      </div>
       {ask}
     </section>
   );

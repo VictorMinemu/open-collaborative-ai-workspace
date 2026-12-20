@@ -1,0 +1,21 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'dev.ocw.inbox'
+version = '0.1.0'
+
+android {
+  namespace 'dev.ocw.inbox'
+  defaultConfig {
+    versionCode 1
+    versionName '0.1.0'
+  }
+}
+
+// Use the transport API already exported by this app's pinned React Android.
+// The app plugin selects the matching React artifact for the installed SDK.
+dependencies {
+  compileOnly 'com.facebook.react:react-android'
+}

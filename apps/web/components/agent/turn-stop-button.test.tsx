@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BotActivityLive } from "@/components/browser/bot-activity";
 import { type Typer, TypingIndicator, type TypingStop } from "@/components/chat/typing";
+import * as media from "@/hooks/use-media-query";
 import {
   agentKeys,
   putTurnStop,
@@ -278,6 +279,18 @@ describe("the Agent chat header carries the activity line (§ 5.1)", () => {
     expect(stopButton(html)).toContain('aria-label="Stop Nova"');
   });
 
+  it("includes the phone Stop strip in the measured header above transient notifications", () => {
+    const width = vi.spyOn(media, "useMediaQuery").mockReturnValue(false);
+    try {
+      const html = render(<AgentChatHeader agent={agent} chat={chat} backHref="/agent" typers={[typer()]} />);
+      const header = html.match(/<header\b[^>]*data-testid="agent-chat-header"[\s\S]*?<\/header>/u)?.[0];
+      expect(header).toContain('data-variant="strip"');
+      expect(header).toContain('data-testid="turn-stop"');
+    } finally {
+      width.mockRestore();
+    }
+  });
+
   it("idle: no activity line", () => {
     const html = render(<AgentChatHeader agent={agent} chat={chat} backHref={null} typers={[]} />);
     expect(html).not.toContain("agent-activity");
@@ -330,13 +343,15 @@ describe("Stop outside the Agent section (Task 2, § 8)", () => {
     expect(stopButtons(onlyTara)).toHaveLength(1);
   });
 
-  it("the line keeps its 24 px; below 1024 Stop reaches 44 px through an after: box", () => {
+  it("grows the typing row and Stop to 44 px on a phone only when a visible Stop needs it", () => {
     const html = line([tara], stopFor({ meId: ME }));
-    expect(html).toMatch(/data-testid="typing-indicator"[^>]*class="[^"]*\bh-6\b/);
+    expect(html).toMatch(/data-testid="typing-indicator"[^>]*class="[^"]*\bmin-h-6\b[^"]*max-lg:min-h-11/);
     const button = stopButtons(html)[0] ?? "";
-    expect(button).toContain("max-lg:after:-inset-y-2.5");
-    expect(button).toContain("max-lg:after:absolute");
-    expect(button).not.toContain("max-lg:h-11");
+    expect(button).toContain("max-lg:h-11");
+    expect(button).not.toContain("max-lg:after:absolute");
+    const passive = line([tara], stopFor({ meId: OTHER }));
+    expect(passive).toContain("min-h-6");
+    expect(passive).not.toContain("max-lg:min-h-11");
   });
 
   it("a turn with a live activity row keeps its Stop there (never both)", () => {

@@ -1,5 +1,7 @@
 import type { Core } from "../../core";
 import type { SandboxdClient } from "../sandbox";
+import { retryPrivateCloses } from "./private-close";
+import { expirePrivateLeases } from "./private-teardown";
 import { PURGE_AFTER_MS, purgeExpired } from "./sessions";
 import { expireSignIns } from "./signin";
 import { announce, clearDeadLeases } from "./takeover";
@@ -59,13 +61,15 @@ export function createBrowserSweeper(core: Core, client: SandboxdClient | null):
         for (const organizationId of await organizations(nowMs)) {
           try {
             const result = await core.db.withTenant({ organizationId, userId: null }, async (tx) => ({
+              derived: await retryPrivateCloses(tx, core, client, nowMs),
+              privateExpired: await expirePrivateLeases(tx, core, client, nowMs),
               released: await expireSignIns(tx, core, nowMs),
               purged: await purgeExpired(tx, core, nowMs),
               leases: await clearDeadLeases(tx, core, nowMs),
             }));
             expired += result.released.length;
-            purged += result.purged;
-            leases += result.leases.length;
+            purged += result.purged + result.derived;
+            leases += result.leases.length + result.privateExpired;
             for (const page of result.leases) {
               const target = { orgId: organizationId, agentId: page.agentId };
               // ADR-0029: a lease abandoned after input closed its page (`takeover_abandoned`): sandboxd closes it too.

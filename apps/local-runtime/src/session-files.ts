@@ -8,7 +8,7 @@
 // code and at most a number as detail, never a path.
 
 import { createHash } from "node:crypto";
-import { constants, type Stats } from "node:fs";
+import { type BigIntStats, constants, type Stats } from "node:fs";
 import {
   copyFile,
   type FileHandle,
@@ -27,6 +27,7 @@ import {
   isWindowsReservedName,
   type SessionFileFailure,
   sessionFileAckError,
+  WORK_RESULT_DIR,
   WorkSessionFilePath,
   workSessionFilePathRefusal,
 } from "@ocw/contracts";
@@ -91,7 +92,7 @@ export interface ResolvedSessionPath {
 export async function resolveSessionPath(
   root: string,
   rel: string,
-  opts: { create: boolean; windows?: boolean },
+  opts: { create: boolean; windows?: boolean; assertCurrent?: () => Promise<void> },
 ): Promise<ResolvedSessionPath> {
   const parsed = WorkSessionFilePath.safeParse(rel);
   if (!parsed.success) throw new SessionFileError("invalid_path");
@@ -116,6 +117,7 @@ export async function resolveSessionPath(
       if (!opts.create) throw new SessionFileError("not_found");
       // Never create a folder below a link: its real place was not decided segment by segment.
       if (throughLink) throw new SessionFileError("path_not_allowed");
+      await opts.assertCurrent?.();
       try {
         await mkdir(next);
       } catch (err) {
@@ -127,6 +129,8 @@ export async function resolveSessionPath(
       continue;
     }
     if (st.isSymbolicLink()) {
+      // A result directory cannot redirect delivery to a different project folder.
+      if (segments[0] === WORK_RESULT_DIR) throw new SessionFileError("path_not_allowed");
       let real: string;
       try {
         real = await realpath(next);
@@ -246,15 +250,40 @@ export async function openSessionFileForRead(
   }
 }
 
+/** Recheck the named file and the held descriptor against one pre-existing selection.
+ * The caller's proof includes nanosecond timestamps, device, inode and size. */
+export async function assertOpenSessionFile(
+  root: string,
+  rel: string,
+  handle: FileHandle,
+  matches: (info: BigIntStats) => boolean,
+): Promise<void> {
+  const resolved = await resolveSessionPath(root, rel, { create: false, windows: true });
+  if (
+    resolved.root !== root ||
+    resolved.relReal !== rel ||
+    !matches(await lstat(resolved.target, { bigint: true })) ||
+    !matches(await handle.stat({ bigint: true }))
+  )
+    throw new SessionFileError("mismatch");
+}
+
 /**
  * ADR-0045: removes a file this daemon just landed for a prompt whose next file failed, so a retry does not leave a
  * `spec-1.pdf` beside the first copy. Contained like every other move (`resolveSessionPath`, no folder created); only
  * a regular file is removed, never a link or a folder.
  */
-export async function removeLandedSessionFile(root: string, rel: string): Promise<void> {
+export async function removeLandedSessionFile(
+  root: string,
+  rel: string,
+  assertCurrent?: () => Promise<void>,
+): Promise<void> {
   const { target } = await resolveSessionPath(root, rel, { create: false });
   const st = await lstatOrNull(target);
-  if (st?.isFile()) await unlink(target);
+  if (st?.isFile()) {
+    await assertCurrent?.();
+    await unlink(target);
+  }
 }
 
 /** The command id as it appears in the temp file's name; anything else is never written. */
@@ -264,6 +293,8 @@ const TRANSFER_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const NO_HARD_LINK = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EXDEV"]);
 
 export interface WriteSessionFileParams {
+  /** Device-only authority, checked again after asynchronous preparation and before publication. */
+  assertCurrent?: () => Promise<void>;
   /** The command id (= the transfer id); names the temp file `.ocw-upload-<id>.part`. */
   transferId: string;
   sizeBytes: number;
@@ -281,10 +312,16 @@ export interface WriteSessionFileParams {
   statfs?: (path: string) => Promise<{ bavail: number | bigint; bsize: number | bigint }>;
 }
 
-async function writeAll(handle: FileHandle, chunk: Uint8Array): Promise<void> {
+async function writeAll(
+  handle: FileHandle,
+  chunk: Uint8Array,
+  assertPart: () => Promise<void>,
+): Promise<void> {
   let off = 0;
   while (off < chunk.byteLength) {
+    await assertPart();
     const { bytesWritten } = await handle.write(chunk, off, chunk.byteLength - off);
+    if (!bytesWritten) throw new SessionFileError("transfer_failed");
     off += bytesWritten;
   }
 }
@@ -299,7 +336,14 @@ async function writeAll(handle: FileHandle, chunk: Uint8Array): Promise<void> {
  */
 export async function writeSessionFile(root: string, rel: string, p: WriteSessionFileParams): Promise<void> {
   if (!TRANSFER_ID.test(p.transferId)) throw new SessionFileError("transfer_failed");
-  const { root: realRoot, parent, target } = await resolveSessionPath(root, rel, { create: true });
+  const {
+    root: realRoot,
+    parent,
+    target,
+  } = await resolveSessionPath(root, rel, {
+    create: true,
+    ...(p.assertCurrent ? { assertCurrent: p.assertCurrent } : {}),
+  });
   const existing = await lstatOrNull(target);
   if (existing) {
     if (existing.isSymbolicLink() || !existing.isFile()) throw new SessionFileError("not_a_file");
@@ -309,6 +353,11 @@ export async function writeSessionFile(root: string, rel: string, p: WriteSessio
   if (free && Number(free.bavail) * Number(free.bsize) < p.sizeBytes) throw new SessionFileError("no_space");
 
   const tmp = join(parent, `.ocw-upload-${p.transferId}.part`);
+  const current = async () => {
+    if ((await realpath(parent)) !== parent) throw new SessionFileError("path_not_allowed");
+    await p.assertCurrent?.();
+  };
+  await current();
   let handle: FileHandle;
   try {
     handle = await open(tmp, "wx", 0o644);
@@ -317,7 +366,21 @@ export async function writeSessionFile(root: string, rel: string, p: WriteSessio
   }
   let handleOpen = true;
   let tmpLeft = true;
+  let original: { dev: bigint; ino: bigint } | undefined;
   try {
+    const part = await handle.stat({ bigint: true });
+    original = part;
+    const assertPart = async () => {
+      await current();
+      const named = await lstat(tmp, { bigint: true });
+      if (named.dev !== part.dev || named.ino !== part.ino || named.nlink !== 1n || !named.isFile())
+        throw new SessionFileError("path_not_allowed");
+    };
+    const publish = async () => {
+      await assertPart();
+      const landBy = p.landBy?.() ?? null;
+      if (landBy !== null && Date.now() >= landBy) throw new SessionFileError("expired");
+    };
     const hash = createHash("sha256");
     let n = 0;
     try {
@@ -325,7 +388,7 @@ export async function writeSessionFile(root: string, rel: string, p: WriteSessio
         n += chunk.byteLength;
         if (n > p.sizeBytes) throw new SessionFileError("mismatch");
         hash.update(chunk);
-        await writeAll(handle, chunk);
+        await writeAll(handle, chunk, assertPart);
       }
     } catch (err) {
       if (err instanceof SessionFileError) throw err;
@@ -334,18 +397,19 @@ export async function writeSessionFile(root: string, rel: string, p: WriteSessio
     }
     if (n !== p.sizeBytes) throw new SessionFileError("mismatch");
     if (p.sha256 !== null && hash.digest("hex") !== p.sha256) throw new SessionFileError("mismatch");
+    await assertPart();
     await handle.chmod(0o644);
     await handle.close();
     handleOpen = false;
     // Review WR-01: the server has given up (or is about to): the bot was told the move timed out, so nothing lands.
-    const landBy = p.landBy?.() ?? null;
-    if (landBy !== null && Date.now() >= landBy) throw new SessionFileError("expired");
     if (!p.overwrite) {
+      await publish();
       try {
         await link(tmp, target);
       } catch (err) {
         if (errno(err) === "EEXIST") throw new SessionFileError("exists");
         if (!NO_HARD_LINK.has(errno(err) ?? "")) throw err;
+        await publish();
         try {
           await copyFile(tmp, target, constants.COPYFILE_EXCL);
         } catch (copyErr) {
@@ -358,6 +422,7 @@ export async function writeSessionFile(root: string, rel: string, p: WriteSessio
       if (now && (now.isSymbolicLink() || !now.isFile())) throw new SessionFileError("not_a_file");
       // Review CR-02: the file being replaced, named as stored, is decided once more.
       if (now) await recheckStoredName(realRoot, target);
+      await publish();
       await rename(tmp, target);
       tmpLeft = false;
     }
@@ -366,6 +431,12 @@ export async function writeSessionFile(root: string, rel: string, p: WriteSessio
     throw new SessionFileError(errno(err) === "ENOSPC" ? "no_space" : "transfer_failed");
   } finally {
     if (handleOpen) await handle.close().catch(() => undefined);
-    if (tmpLeft) await unlink(tmp).catch(() => undefined);
+    if (tmpLeft && original) {
+      // Remove only the part we opened. A new occupant of the same pathname
+      // belongs to neither this transfer nor this lease.
+      const named = await lstat(tmp, { bigint: true }).catch(() => null);
+      if (named?.isFile() && named.dev === original.dev && named.ino === original.ino)
+        await unlink(tmp).catch(() => undefined);
+    }
   }
 }

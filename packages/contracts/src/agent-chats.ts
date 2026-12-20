@@ -138,6 +138,7 @@ export const AgentChatSummary = z.object({
   emoji: AgentChatEmojiKey,
   /** Pinned to the top of the list by the viewer (`conversation_members.pinned_at`); null = not pinned. */
   pinnedAt: IsoDateTime.nullable(),
+  canTransfer: z.literal(true).optional(),
   archived: z.boolean(),
   lastActivityAt: IsoDateTime,
   /** Something the viewer has not read (or marked unread). */
@@ -178,7 +179,7 @@ export type AgentChatListResponse = z.infer<typeof AgentChatListResponse>;
  * strict so a thread reply is refused rather than silently dropped. `fileRef` (07.25 D-30) comes from there too.
  */
 export const CreateAgentChatRequest = z
-  .strictObject(PostMessageFields.omit({ threadRootId: true }).shape)
+  .strictObject(PostMessageFields.omit({ threadRootId: true, quotedMessageId: true }).shape)
   .refine(hasMessageContent, EMPTY_MESSAGE_ISSUE);
 export type CreateAgentChatRequest = z.infer<typeof CreateAgentChatRequest>;
 

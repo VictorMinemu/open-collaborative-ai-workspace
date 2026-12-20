@@ -50,6 +50,7 @@ export async function setApprovalPolicy(
     mode: PolicyJson["mode"];
     approverKind: PolicyJson["approverKind"];
     approverUserIds?: string[];
+    reusableScopes?: Array<"task" | "hour" | "always">;
   },
 ): Promise<PolicyJson> {
   const res = await api.post("/api/v1/tool-approval-policies", { data: body });

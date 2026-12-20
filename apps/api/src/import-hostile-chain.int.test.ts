@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { importTurnEventId } from "./modules/agent-channel/import-turns";
 import { previewOf } from "./modules/assistant-import";
 import type { ParsedItem } from "./modules/assistant-import/parse";
-import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "./testing";
+import { finishFixtureTurns, startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "./testing";
 
 /**
  * 07.26-27 Task 2 (AGS4-02; D-17, D-18, D-57; T-0726-27-E): a hostile import cannot steer Nova, end to end. Ana imports
@@ -286,6 +286,7 @@ describe("a hostile import cannot steer Nova (D-17, D-18, D-57)", () => {
 
   it("Ana's DM with Nova stays untainted", async () => {
     await su.query("delete from app.agent_usage_daily");
+    await finishFixtureTurns(stack, su, novaDm, novaId);
     const msg = await ok(
       ana.request("POST", `/api/v1/conversations/${novaDm}/messages`, { body: "What do you know about me?" }),
     );
@@ -326,6 +327,7 @@ describe("a hostile import cannot steer Nova (D-17, D-18, D-57)", () => {
       );
     }
     await su.query("delete from app.agent_usage_daily");
+    await finishFixtureTurns(stack, su, novaDm, novaId);
     const msg = await ok(
       ana.request("POST", `/api/v1/conversations/${novaDm}/messages`, { body: "And now?" }),
     );

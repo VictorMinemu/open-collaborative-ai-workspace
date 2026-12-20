@@ -209,7 +209,18 @@ import type {
   CellSubscription,
 } from "../agent-channel-protocol.js";
 // A value import runs under plain `node` in the smoke (type stripping, no extension rewrite): hence `.ts`.
-import { AgentChannelPoolHealthReport, AgentChannelRuntimeHealReport } from "../agent-channel-protocol.ts";
+import {
+  AgentChannelDelegate,
+  AgentChannelMissionProgress,
+  AgentChannelMissionPropose,
+  AgentChannelPoolHealthReport,
+  AgentChannelRuntimeHealReport,
+  AgentChannelSubagentLaunch,
+  AgentChannelSubagentList,
+  AgentChannelSubagentResult,
+  AgentChannelSubagentSend,
+  AgentChannelSubagentStop,
+} from "../agent-channel-protocol.ts";
 
 export type StoredEvent = { seq: number; type: string; data: Record<string, unknown> };
 export type StoredMessage = AgentChannelPostMessage & { messageId: string; receivedAt: number };
@@ -648,6 +659,21 @@ const REMINDER_KEYS: Readonly<Record<FakeReminderRoute, readonly string[]>> = {
   cancel: ["eventId", "agentId", "automationId"],
 };
 /** 07.17.1.1.2: the three task routes. */
+const backgroundRoutes = {
+  "/missions/propose": AgentChannelMissionPropose,
+  "/missions/progress": AgentChannelMissionProgress,
+  "/subagents/launch": AgentChannelSubagentLaunch,
+  "/subagents/list": AgentChannelSubagentList,
+  "/subagents/send": AgentChannelSubagentSend,
+  "/subagents/stop": AgentChannelSubagentStop,
+  "/subagents/result": AgentChannelSubagentResult,
+};
+type BackgroundCall = {
+  route: string;
+  body: Record<string, unknown>;
+  laneId?: string;
+  connectionId?: string;
+};
 export type FakeTaskRoute = "start" | "continue" | "finish";
 /** 07.17.1.1.2: the task routes' knobs (`POST /__test/tasks` replaces them). */
 export type FakeTasks = {
@@ -847,6 +873,7 @@ export type FakeAgentChannelApi = {
   conversationOpen: FakeConversationOpen;
   /** Every POST /chats/open body, in order (refused ones included; 07.23). */
   chatOpens: Array<Record<string, unknown>>;
+  readonly delegationRequests: ReadonlyArray<{ eventId: string; agentId: string; approvalId: string }>;
   /** The chat-open route's knobs (07.23). */
   chatOpen: FakeChatOpen;
   /** Every POST /questions body, in order (refused ones included; 07.24). */
@@ -870,6 +897,8 @@ export type FakeAgentChannelApi = {
   /** The reminder routes' knobs (07.24). */
   reminders: FakeReminders;
   /** Every POST /tasks/{start,continue,finish} body, in order (refused ones included; 07.17.1.1.2). */
+  backgroundCalls: BackgroundCall[];
+  backgroundAnswers: Map<string, unknown>;
   taskCalls: Array<{ route: FakeTaskRoute; body: Record<string, unknown> }>;
   /** The task routes' knobs (07.17.1.1.2). */
   tasks: FakeTasks;
@@ -902,6 +931,8 @@ export type FakeAgentChannelApi = {
   runtimeReports: AgentChannelRuntimeReport[];
   /** `afterSeq` of every accepted `sub` (null = live), in order. */
   subscriptions: Array<number | null>;
+  steerSubscriptions: boolean[];
+  privateSubscriptions: unknown[];
   authFailures: number;
   publish(type: string, data: Record<string, unknown>): StoredEvent;
   publishMention(input: MentionInput): StoredEvent;
@@ -976,8 +1007,8 @@ function boardCardOut(c: StoredBoardCard) {
 /** The keys each connector / keychain body may carry: never a user (the API reads the stored turn's human). */
 const CONNECTOR_BODY_KEYS = {
   list: ["eventId", "agentId"],
-  call: ["eventId", "agentId", "connector", "tool", "arguments"],
-  http: ["eventId", "agentId", "handle", "method", "url", "headers", "body"],
+  call: ["eventId", "agentId", "connector", "tool", "arguments", "account", "toolCallId"],
+  http: ["eventId", "agentId", "handle", "method", "url", "headers", "body", "account", "toolCallId"],
 } as const;
 
 /** The refusal (and the approval it waits on) a tool's approval control answers; undefined = allowed. */
@@ -1039,6 +1070,7 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
 export async function startFakeAgentChannelApi(
   opts: {
     token?: string;
+    external?: (route: string, body: unknown) => Promise<unknown>;
     cellId?: string;
     agents?: CellAgent[];
     providers?: CellProvider[];
@@ -1082,6 +1114,8 @@ export async function startFakeAgentChannelApi(
     statusReports: [] as StatusReport[],
     runtimeReports: [] as AgentChannelRuntimeReport[],
     subscriptions: [] as Array<number | null>,
+    steerSubscriptions: [] as boolean[],
+    privateSubscriptions: [] as unknown[],
     authFailures: 0,
     webSearchProvider: opts.webSearchProvider,
     denyTools: new Set(opts.denyTools ?? []),
@@ -1117,6 +1151,7 @@ export async function startFakeAgentChannelApi(
     conversationOpens: [] as Array<Record<string, unknown>>,
     conversationOpen: {} as FakeConversationOpen,
     chatOpens: [] as Array<Record<string, unknown>>,
+    delegationRequests: [] as Array<{ eventId: string; agentId: string; approvalId: string }>,
     chatOpen: {} as FakeChatOpen,
     questions: [] as Array<Record<string, unknown>>,
     question: {} as FakeAskNotice,
@@ -1128,6 +1163,8 @@ export async function startFakeAgentChannelApi(
     reminderLists: [] as Array<Record<string, unknown>>,
     reminderCancels: [] as Array<Record<string, unknown>>,
     reminders: {} as FakeReminders,
+    backgroundCalls: [] as BackgroundCall[],
+    backgroundAnswers: new Map<string, unknown>(),
     taskCalls: [] as Array<{ route: FakeTaskRoute; body: Record<string, unknown> }>,
     tasks: {} as FakeTasks,
     consultations: [] as Array<Record<string, unknown>>,
@@ -1423,6 +1460,12 @@ export async function startFakeAgentChannelApi(
         return json(res, 401, { error: { code: "invalid_cell_token" } });
       }
       const route = url.pathname.slice(BASE.length);
+      if (
+        req.method === "POST" &&
+        (route === "/external/claim" || route === "/external/generate") &&
+        opts.external
+      )
+        return json(res, 200, await opts.external(route, await readJson(req)));
       if (req.method === "GET" && route === "/cell") {
         state.cellReads++;
         return json(res, 200, snapshot());
@@ -1768,6 +1811,17 @@ export async function startFakeAgentChannelApi(
           knobs.answer ?? fakeConversationOpenAnswer(items as Array<Record<string, unknown>>),
         );
       }
+      if (req.method === "POST" && route === "/delegation/propose") {
+        const parsed = AgentChannelDelegate.safeParse(await readJson(req));
+        if (!parsed.success) return json(res, 400, { error: { code: "bad_request" } });
+        const { agentId, eventId } = parsed.data;
+        if (state.endedTurns.has(eventId)) return json(res, 404, { error: { code: "unknown_turn" } });
+        const prior = state.delegationRequests.find((r) => r.eventId === eventId);
+        if (prior) return json(res, 409, { error: { code: "delegation_conflict" } });
+        const approvalId = randomUUID();
+        state.delegationRequests.push({ eventId, agentId, approvalId });
+        return json(res, 200, { status: "proposed", approvalId });
+      }
       if (req.method === "POST" && route === "/chats/open") {
         // 07.23 (D-03): only the turn's ids, the bot's key and the chat's own fields; the real API takes the owner from
         // the stored turn and decides.
@@ -1924,6 +1978,34 @@ export async function startFakeAgentChannelApi(
                 ? { ok: true, status: "proposed", approvalId: FAKE_REMINDER_APPROVAL_ID }
                 : { ok: true, status: "created", automationId: FAKE_REMINDER_ID };
         return json(res, 200, knobs.answers?.[reminderRoute] ?? fallback);
+      }
+      if (req.method === "POST" && Object.hasOwn(backgroundRoutes, route)) {
+        const schema = backgroundRoutes[route as keyof typeof backgroundRoutes];
+        const body = await readJson(req);
+        const parsed = schema.safeParse(body);
+        if (!parsed.success)
+          return json(res, 400, { error: { code: "bad_request", message: "Invalid background request" } });
+        const laneId = req.headers["x-ocw-private-lane"],
+          connectionId = req.headers["x-ocw-private-connection"];
+        const binding =
+          typeof laneId === "string" && typeof connectionId === "string" ? { laneId, connectionId } : null;
+        if ((route === "/subagents/result") !== !!binding || state.endedTurns.has(parsed.data.eventId))
+          return json(res, 404, { error: { code: "unknown_turn", message: "Unknown turn" } });
+        state.backgroundCalls.push({ route, body: parsed.data, ...binding });
+        const answer =
+          route === "/missions/propose"
+            ? { missionId: randomUUID(), version: 1 }
+            : route === "/missions/progress"
+              ? { version: 2, met: 1 }
+              : route === "/subagents/list"
+                ? { items: [] }
+                : route === "/subagents/result"
+                  ? { status: "complete" }
+                  : {
+                      status: route === "/subagents/stop" ? "stopped" : "queued",
+                      helperId: "helperId" in parsed.data ? parsed.data.helperId : randomUUID(),
+                    };
+        return json(res, 200, state.backgroundAnswers.get(route) ?? { ok: true, ...answer });
       }
       const taskRoute = /^\/tasks\/(start|continue|finish)$/u.exec(route)?.[1] as FakeTaskRoute | undefined;
       if (req.method === "POST" && taskRoute) {
@@ -2388,7 +2470,7 @@ export async function startFakeAgentChannelApi(
         subscribed.delete(ws);
       });
       ws.on("message", (raw) => {
-        let frame: { op?: string; topic?: string; afterSeq?: number };
+        let frame: { op?: string; topic?: string; afterSeq?: number; privateTurns?: unknown };
         try {
           frame = JSON.parse(raw.toString());
         } catch {
@@ -2409,6 +2491,8 @@ export async function startFakeAgentChannelApi(
         }
         const afterSeq = typeof frame.afterSeq === "number" ? frame.afterSeq : null;
         state.subscriptions.push(afterSeq);
+        state.steerSubscriptions.push((frame as { caps?: { steer?: unknown } }).caps?.steer === 1);
+        state.privateSubscriptions.push(frame.privateTurns);
         if (afterSeq !== null) for (const ev of state.events) if (ev.seq > afterSeq) ws.send(frameFor(ev));
         subscribed.add(ws);
         ws.send(JSON.stringify({ op: "subscribed", topic, lastSeq: state.events.at(-1)?.seq ?? 0 }));
@@ -2560,6 +2644,9 @@ export async function startFakeAgentChannelApi(
     set conversationOpen(value: FakeConversationOpen) {
       state.conversationOpen = value;
     },
+    get delegationRequests() {
+      return state.delegationRequests;
+    },
     get chatOpens() {
       return state.chatOpens;
     },
@@ -2610,6 +2697,12 @@ export async function startFakeAgentChannelApi(
     },
     set reminders(value: FakeReminders) {
       state.reminders = value;
+    },
+    get backgroundCalls() {
+      return state.backgroundCalls;
+    },
+    get backgroundAnswers() {
+      return state.backgroundAnswers;
     },
     get taskCalls() {
       return state.taskCalls;
@@ -2676,6 +2769,12 @@ export async function startFakeAgentChannelApi(
     },
     get runtimeReports() {
       return state.runtimeReports;
+    },
+    get steerSubscriptions() {
+      return state.steerSubscriptions;
+    },
+    get privateSubscriptions() {
+      return state.privateSubscriptions;
     },
     get subscriptions() {
       return state.subscriptions;

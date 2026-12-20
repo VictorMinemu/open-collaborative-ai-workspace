@@ -1,17 +1,31 @@
 import { createHash, randomUUID } from "node:crypto";
 import { AgentCard, AgentCardActionEvent, ApprovalDetail, ApprovalSummary } from "@ocw/contracts";
+import { approvalRequests, withSavepoint } from "@ocw/db";
+import { eq } from "drizzle-orm";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import {
+  finishFixtureTurns,
+  startTestStack,
+  TEST_SETUP_TOKEN,
+  TestClient,
+  type TestStack,
+} from "../../testing";
 import { eventually, type FakeDevice } from "../../testing-device";
+import { useTestWeb } from "../../testing-web";
 import {
   CLAUDE_CATALOG,
   CODEX_CATALOG,
   connectWithProject,
+  errorCode,
+  grantWorkHost,
   invite,
   pairDevice,
+  shareDevice,
 } from "../../testing-workzone";
 import { poolTokenAad } from "../account-pool/tokens";
+import { createPermissionService } from "../organization";
+import { workZoneStartKind } from "./proposals";
 
 /**
  * Phase 07.5-08 (D-03, D-04, P-08, APPROVE-03, APPROVE-04): a bot proposes a Work Zone session as a `work_zone` card;
@@ -63,6 +77,7 @@ async function freshTurn(
   dmId = samDmId,
   text = "please start a session for this",
 ): Promise<string> {
+  await finishFixtureTurns(stack, su, dmId);
   // This file delivers more turns than a personal bot's daily limit (30); that limit is not what is tested here.
   await su.query("delete from app.agent_usage_daily");
   const msg = await ok(as.request("POST", `/api/v1/conversations/${dmId}/messages`, { body: text }));
@@ -125,8 +140,12 @@ const cardActionsOf = async (messageId: string) =>
     )
   ).rows.map((r) => AgentCardActionEvent.parse({ ...r.payload, seq: Number(r.seq) }));
 
+const webFixture = useTestWeb();
+
 beforeAll(async () => {
-  stack = await startTestStack({ env: { OCW_CELL_TOKEN: CELL_TOKEN, OCW_MODEL_PROVIDER: "mock" } });
+  stack = await startTestStack({
+    env: { ...webFixture.env(), OCW_CELL_TOKEN: CELL_TOKEN, OCW_MODEL_PROVIDER: "mock" },
+  });
   su = new pg.Client({ connectionString: stack.db.superuserUrl });
   await su.connect();
   victor = new TestClient(stack.baseUrl);
@@ -306,6 +325,21 @@ describe("tracer: a bot proposes, the person who asked starts it (APPROVE-03)", 
     expect(prompts.map((p) => [p.author_user_id, p.proposed_by_agent_id, p.body])).toEqual([
       [samId, samBotId, PROMPT],
     ]);
+    expect(prompts[0]).toMatchObject({
+      operation_id: approvalId,
+      origin_device_id: null,
+      execution_device_id: deviceId,
+      author_agent_id: null,
+    });
+    expect(await rowOf("work_prompt_operations", "work_session_id = $1", [session.id])).toMatchObject([
+      {
+        operation_id: approvalId,
+        actor_kind: "user",
+        actor_id: samId,
+        prompt_id: prompts[0]!.id,
+        verb: "start",
+      },
+    ]);
     expect((await rowOf("work_zone_proposals", "event_id = $1", [eventId]))[0]!.work_session_id).toBe(
       session.id,
     );
@@ -477,13 +511,12 @@ describe("refusals before any card (D-03, P-08, APPROVE-04)", () => {
     await ok(sam.request("PATCH", `/api/v1/agents/${samBotId}/capabilities`, { internet: true }));
     try {
       const eventId = await freshTurn();
-      const web = await cell("/tool-calls", {
+      const web = await cell("/web/read", {
         eventId,
         agentId: samBotId,
-        tool: "web_search",
-        params: { query: "rounding" },
+        targets: [webFixture.page()],
       });
-      expect(web.body).toMatchObject({ allowed: true });
+      expect(web.body).toMatchObject({ pages: [{ outcome: "read" }] });
       await refused(eventId, {}, "tainted");
     } finally {
       await ok(sam.request("PATCH", `/api/v1/agents/${samBotId}/capabilities`, { internet: false }));
@@ -612,6 +645,35 @@ describe("refusals before any card (D-03, P-08, APPROVE-04)", () => {
       expect((await detail(sam, p.approvalId)).view).toMatchObject({ startBlocked: null });
     } finally {
       await ok(victor.request("DELETE", `/api/v1/account-pool/accounts/${account.id}`));
+      await expirePending();
+    }
+  });
+
+  it("does not offer or propose an isolated runtime after a sandbox refusal despite a ready pool", async () => {
+    const t = await seedDevice({
+      owner: samId,
+      name: "Restricted peer",
+      runtimeInfo: [CLAUDE_READY, CODEX_SIGNED_OUT],
+      project: "sandbox-repo",
+    });
+    await su.query("update app.devices set account_pool_version = 1, model_proxy_version=1 where id=$1", [
+      t.deviceId,
+    ]);
+    const account = await seedServerChatgpt("Sandbox fixture");
+    try {
+      const available = async () => {
+        const list = await cell("/work-zone/projects", { eventId: await freshTurn(), agentId: samBotId });
+        return (list.body.projects as Json[]).find((p) => p.projectId === t.projectId)?.runtimes;
+      };
+      expect(await available()).toContainEqual({ id: "codex", label: "Codex", available: true });
+      await su.query("update app.devices set runtime_info=$2 where id=$1", [
+        t.deviceId,
+        JSON.stringify([CLAUDE_READY, { ...CODEX_SIGNED_OUT, unavailable: "sandbox_unavailable" }]),
+      ]);
+      expect(await available()).toContainEqual({ id: "codex", label: "Codex", available: false });
+      await refused(await freshTurn(), { ...t, runtime: "codex" }, "runtime_unavailable");
+    } finally {
+      await su.query("update app.account_pool_accounts set removed_at=now() where id=$1", [account]);
       await expirePending();
     }
   });
@@ -963,13 +1025,12 @@ describe("POST /work-zone/projects: names and ids, devices Sam may use (principl
     await ok(sam.request("PATCH", `/api/v1/agents/${samBotId}/capabilities`, { internet: true }));
     try {
       const eventId = await freshTurn();
-      const web = await cell("/tool-calls", {
+      const web = await cell("/web/read", {
         eventId,
         agentId: samBotId,
-        tool: "web_search",
-        params: { query: "x" },
+        targets: [webFixture.page()],
       });
-      expect(web.body).toMatchObject({ allowed: true });
+      expect(web.body).toMatchObject({ pages: [{ outcome: "read" }] });
       const r = await cell("/work-zone/projects", { eventId, agentId: samBotId });
       expect(r.status).toBe(200);
       expect((r.body.projects as Json[]).length).toBeGreaterThan(0);
@@ -1072,6 +1133,7 @@ describe("team projects: proposals only where the person may start, with the pro
   let victorId: string;
   let portalUnit: string;
   let opsUnit: string;
+  let teamPeer: FakeDevice;
   let teamMac: { deviceId: string; portal: string; ops: string };
 
   /** A unit of `kind` under `parentId`, made by the admin. */
@@ -1082,12 +1144,14 @@ describe("team projects: proposals only where the person may start, with the pro
     victorId = (await ok(victor.request("GET", "/api/v1/me"))).user.id as string;
     // A Mac shared with everyone, with two repositories: one in Portal (Sam is a member, new sessions start as
     // "Only me"), one in Ops (Sam is not in it).
-    const seeded = await seedDevice({
-      owner: victorId,
-      name: "Team Mac",
-      shared: true,
-      project: "portal-app",
+    const paired = await pairDevice(stack, victor, "Team Mac");
+    const signed = await connectWithProject(stack, victor, paired.token, {
+      localId: "lp_portal",
+      name: "portal-app",
     });
+    teamPeer = signed.device;
+    const seeded = { deviceId: paired.deviceId, projectId: signed.projectId };
+    await ok(victor.request("PATCH", `/api/v1/devices/${paired.deviceId}`, { shared: true }));
     const ops = randomUUID();
     await su.query(
       "insert into app.projects (id, organization_id, device_id, local_id, name) values ($1, $2, $3, $4, 'ops-scripts')",
@@ -1114,6 +1178,101 @@ describe("team projects: proposals only where the person may start, with the pro
   });
   beforeEach(expirePending);
 
+  afterAll(async () => {
+    await teamPeer?.close();
+  });
+
+  it("missing host consent leaves the identical proposal pending and consumable", async () => {
+    const paired = await pairDevice(stack, victor, "Grant review host");
+    const { device: peer, projectId: repo } = await connectWithProject(stack, victor, paired.token, {
+      localId: "lp_grant_review",
+      name: "grant-review",
+    });
+    try {
+      const target = { deviceId: paired.deviceId, projectId: repo };
+      await shareDevice(victor, paired.deviceId, samId, "default");
+      const p = await proposed(target);
+      const snapshot = async () => ({
+        request: (await rowOf("approval_requests", "id=$1", [p.approvalId]))[0],
+        votes: await rowOf("approval_votes", "approval_id=$1", [p.approvalId]),
+        proposal: (await rowOf("work_zone_proposals", "event_id=$1", [p.eventId]))[0],
+        card: await cardFor(sam, p.cardMessageId),
+        actions: await cardActionsOf(p.cardMessageId),
+        projectSessions: await rowOf("work_sessions", "project_id=$1", [repo]),
+        admissions: await rowOf("work_session_admissions", "project_id=$1", [repo]),
+        commands: await rowOf("device_commands", "device_id=$1", [paired.deviceId]),
+        ...(await traces()),
+      });
+      const before = await snapshot();
+      expect(before.request).toMatchObject({
+        status: "pending",
+        action_hash: p.actionHash,
+        consumed_at: null,
+        card_message_id: p.cardMessageId,
+      });
+      expect(before.proposal).toMatchObject({ work_session_id: null });
+      expect(before.votes).toEqual([]);
+      expect(before.actions).toEqual([]);
+      expect(before.admissions).toEqual([]);
+      expect(before.commands).toEqual([]);
+      const start = (actionHash = p.actionHash) =>
+        decide(sam, p.approvalId, { outcome: "approved", actionHash });
+      const pending = await start();
+      expect(pending.status).toBe(409);
+      expect(errorCode(pending)).toBe("host_consent_required");
+      expect(await snapshot()).toEqual(before);
+      // The apply boundary carries only a retry code. The outer approval transaction owns consumption.
+      const kind = workZoneStartKind({
+        perms: createPermissionService(stack.built.core),
+        start: stack.built.workSession.start,
+      });
+      const outcome = await stack.built.core.db.withTenant(
+        { organizationId: orgId, userId: samId },
+        async (tx) => {
+          const [request] = await tx
+            .select()
+            .from(approvalRequests)
+            .where(eq(approvalRequests.id, p.approvalId));
+          return withSavepoint(
+            tx,
+            (sp) => kind.apply!(sp, request!, { deciderUserId: samId }),
+            () => false,
+          );
+        },
+      );
+      expect(outcome).toEqual({ ok: false, code: "host_consent_required" });
+      await grantWorkHost(stack, victor, { ...target, runtime: "claude-code", maxMode: "default" });
+      expect((await start("a".repeat(64))).status).toBe(409);
+      expect(await snapshot()).toEqual(before);
+      const attempts = await Promise.all([start(), start()]);
+      expect(attempts.map((a) => a.status).sort()).toEqual([200, 409]);
+      const [applied] = await rowOf("approval_requests", "id=$1", [p.approvalId]);
+      expect(applied).toMatchObject({
+        status: "applied",
+        action_hash: p.actionHash,
+        consumed_at: expect.any(Date),
+        card_message_id: p.cardMessageId,
+      });
+      const sessions = await rowOf("work_sessions", "project_id=$1", [repo]);
+      expect(sessions).toHaveLength(1);
+      const session = sessions[0]!;
+      expect(session).toMatchObject({ created_by: samId, permission_mode: "default" });
+      expect(await rowOf("work_prompts", "work_session_id=$1", [session.id])).toMatchObject([
+        { author_user_id: samId, proposed_by_agent_id: samBotId },
+      ]);
+      expect(await cardActionsOf(p.cardMessageId)).toHaveLength(1);
+      const cmd = await peer.command("session.start", session.id);
+      expect(
+        (await rowOf("device_commands", "work_session_id=$1 and kind='session.start'", [session.id])).map(
+          (c) => c.id,
+        ),
+      ).toEqual([cmd.id]);
+      peer.ack(cmd.id);
+    } finally {
+      await peer.close();
+    }
+  });
+
   it("the list leaves out a repository of a team project the person is not in", async () => {
     const eventId = await freshTurn();
     const r = await cell("/work-zone/projects", { eventId, agentId: samBotId });
@@ -1132,6 +1291,12 @@ describe("team projects: proposals only where the person may start, with the pro
   });
 
   it("Start takes the project's default (Only me) and the bot can name no audience", async () => {
+    await grantWorkHost(stack, victor, {
+      deviceId: teamMac.deviceId,
+      projectId: teamMac.portal,
+      runtime: "claude-code",
+      maxMode: "default",
+    });
     const p = await proposed({ projectId: teamMac.portal, deviceId: teamMac.deviceId });
     const r = await decide(sam, p.approvalId, { outcome: "approved", actionHash: p.actionHash });
     expect(ApprovalSummary.parse(r.body)).toMatchObject({ status: "applied" });

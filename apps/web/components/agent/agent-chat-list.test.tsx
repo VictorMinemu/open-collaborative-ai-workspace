@@ -3,13 +3,15 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Bell } from "lucide-react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import * as toastLayout from "@/hooks/use-toast-clearance";
 import { agentKeys } from "@/lib/agent-queries";
+import type * as ApiModule from "@/lib/api";
 import { inboxKeys } from "@/lib/inbox-queries";
 import { noticeKeys } from "@/lib/notice-queries";
 import { AgentChatList, agentChatSections } from "./agent-chat-list";
 import { AGENT_ROW_LINK_CLASS, AgentChatRow, agentRowClass } from "./agent-chat-row";
 import { agentSearch } from "./agent-chat-search";
-import { FixedEntries } from "./fixed-entries";
+import { FixedEntries, ViewerShortcuts } from "./fixed-entries";
 import { rowAccessibleName, rowTime } from "./model";
 
 // The page the list sits beside (the fixed rows are active on their own page), set per case.
@@ -21,7 +23,7 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 vi.mock("@/lib/api", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/api")>();
+  const actual = await importOriginal<typeof ApiModule>();
   return { ...actual, api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), put: vi.fn(), del: vi.fn() } };
 });
 
@@ -163,6 +165,18 @@ describe("AgentChatList: groups (UI-SPEC § 4.1, § 4.2)", () => {
     expect(out.indexOf('data-testid="agent-new-chat"')).toBeLessThan(out.indexOf('data-group="pinned"'));
   });
 
+  it("reserves the New chat row for taps only after it replaces the loading placeholder", () => {
+    const clearance = vi.spyOn(toastLayout, "useToastClearance");
+    try {
+      expect(render(null)).not.toContain('data-testid="agent-new-chat"');
+      expect(clearance).not.toHaveBeenCalled();
+      expect(html()).toContain('data-testid="agent-new-chat"');
+      expect(clearance).toHaveBeenCalledExactlyOnceWith(expect.anything(), "top");
+    } finally {
+      clearance.mockRestore();
+    }
+  });
+
   it("shows no Load more on the last page", () => {
     expect(html()).not.toContain("agent-chats-more");
   });
@@ -175,7 +189,7 @@ describe("AgentChatList: the Approvals row (07.24 D-01, UI-SPEC § 1)", () => {
 
   it("the Approvals row is first, above Pinned", () => {
     const out = render(page, null, 2);
-    const entries = [...out.matchAll(/data-testid="(agent-entry-[a-z]+)"/g)].map((m) => m[1]);
+    const entries = [...out.matchAll(/data-testid="(agent-entry-[a-z-]+)"/g)].map((m) => m[1]);
     expect(entries[0]).toBe("agent-entry-approvals");
     expect(out.indexOf('data-testid="agent-entry-approvals"')).toBeGreaterThan(
       out.indexOf('data-testid="agent-new-chat"'),
@@ -240,7 +254,7 @@ describe("AgentChatList: the Approvals row (07.24 D-01, UI-SPEC § 1)", () => {
 
   it("lists Approvals then Notices; Notices is named with its new count and active on /agent/notices", () => {
     const out = render(page, null, 2, 5);
-    const entries = [...out.matchAll(/data-testid="(agent-entry-[a-z]+)"/g)].map((m) => m[1]);
+    const entries = [...out.matchAll(/data-testid="(agent-entry-[a-z-]+)"/g)].map((m) => m[1]);
     expect(entries.slice(0, 2)).toEqual(["agent-entry-approvals", "agent-entry-notices"]);
     const notices = (html: string) =>
       html.match(/<a [^>]*data-testid="agent-entry-notices"[^>]*>/)?.[0] ?? "";
@@ -257,17 +271,23 @@ describe("AgentChatList: the Approvals row (07.24 D-01, UI-SPEC § 1)", () => {
     expect(active.match(/aria-current="page"/g)).toHaveLength(1);
   });
 
-  it("lists Approvals, Notices, Scheduled, Files; Files has no count and is active on any Files route", () => {
+  it("lists the shortcuts in order and activates Files on any Files route", () => {
     const out = render(page, null, 2, 5);
-    const entries = [...out.matchAll(/data-testid="(agent-entry-[a-z]+)"/g)].map((m) => m[1]);
+    const entries = [...out.matchAll(/data-testid="(agent-entry-[a-z-]+)"/g)].map((m) => m[1]);
     expect(entries).toEqual([
       "agent-entry-approvals",
       "agent-entry-notices",
+      "agent-entry-meetings",
+      "agent-entry-usage",
       "agent-entry-scheduled",
       "agent-entry-files",
+      "agent-entry-follow-ups",
+      "agent-entry-missions",
+      "agent-entry-public-replies",
     ]);
     const link = (html: string, which: string) =>
       html.match(new RegExp(`<a [^>]*data-testid="agent-entry-${which}"[^>]*>`))?.[0] ?? "";
+    expect(link(out, "public-replies")).toContain('href="/agent/public-replies"');
     expect(link(out, "scheduled")).toContain(`href="/agent/${AGENT}/scheduled"`);
     expect(link(out, "scheduled")).toContain('aria-label="Scheduled"');
     expect(link(out, "scheduled")).not.toContain("aria-current");
@@ -459,6 +479,20 @@ describe("AgentChatRow (UI-SPEC § 4.3)", () => {
 });
 
 describe("FixedEntries (D-11, UI-SPEC § 4.2; 07.24 UI-SPEC § 1)", () => {
+  it("keeps viewer-wide entries available without a personal agent and marks the meeting deep link", () => {
+    nav.pathname = "/agent/meetings/00000000-0000-4000-8000-000000000002";
+    const out = renderToStaticMarkup(
+      <QueryClientProvider client={new QueryClient()}>
+        <ViewerShortcuts />
+      </QueryClientProvider>,
+    );
+    const meeting = out.match(/<a [^>]*data-testid="agent-entry-meetings"[^>]*>/u)?.[0];
+    expect(meeting).toContain('href="/agent/meetings"');
+    expect(meeting).toContain('aria-current="page"');
+    expect(out).toContain("agent-entry-usage");
+    expect(out).not.toContain("agent-entry-files");
+    expect(out).not.toContain("agent-entry-scheduled");
+  });
   it("renders nothing for an empty list", () => {
     expect(renderToStaticMarkup(<FixedEntries entries={[]} />)).toBe("");
   });

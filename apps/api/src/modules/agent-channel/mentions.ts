@@ -19,13 +19,14 @@ import {
 import {
   type AfterCommit,
   agents,
+  botChatQueue,
   conversationMembers,
   conversations,
   messages,
   type Tx,
   tenantOf,
 } from "@ocw/db";
-import { and, desc, eq, inArray, isNull, ne } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import type { AgentMention } from "../../lib/chat-agent-bridge";
 import { agentDirectory, onboardingBlocksFor } from "../agent";
@@ -40,9 +41,19 @@ import {
   recordLimitReached,
   turnPolicy,
 } from "../bot-capabilities";
-import { agentChatOf, convTopic, loadDirectory, REPLY_MODE_PER_MINUTE, toMessage } from "../chat";
+import {
+  aboutContextFor,
+  agentChatOf,
+  convTopic,
+  loadDirectory,
+  REPLY_MODE_PER_MINUTE,
+  reactionSignalsInHistory,
+  resolveChatTurnModel,
+  toMessage,
+} from "../chat";
 import type { HrAgentService } from "../hr";
 import { personTimeZone } from "../identity";
+import { availableRoots } from "../local-folders";
 import type { MemoryService } from "../memory";
 import { createPermissionService, memberDirectory, type PermissionService } from "../organization";
 import { recordSkillUse, skillListingForTurn } from "../skills";
@@ -50,10 +61,11 @@ import { workZoneOfferFor } from "../work-session";
 import { consultTargets } from "./agent-message";
 import { messageScopeFilter } from "./attachment-access";
 import { botConversationOf, requestCompaction } from "./compact";
+import { folderAudience } from "./folder-turn";
 import { inboundRooted, runLogTainted } from "./inbound-origin";
 import { conversationAudience } from "./memory-files";
 import { type Invocation, narrowByAllowedTools, resolveInvocation } from "./skill-invoke";
-import { markProcessesReported, taskOfferFor } from "./task-offer";
+import { markProcessesReported, scopeTaskOffer, taskOfferFor } from "./task-offer";
 
 /** Bounded thread context per mention (A2.2). */
 export const HISTORY_LIMIT = 50;
@@ -175,7 +187,21 @@ export async function buildMentionEvents(
           .from(messages)
           // Deleted text never reaches a model (Pitfall 8): tombstones are not history.
           .where(and(threadFilter, ne(messages.id, mention.messageId), isNull(messages.deletedAt)))
-          .orderBy(desc(messages.createdAt), desc(messages.seq))
+          .orderBy(
+            isPrivateBotChat(conv.kind)
+              ? desc(
+                  // The displayed order is (stream sequence, delivery position). An answer comes
+                  // before all dispatches anchored to it, including any number of silent turns.
+                  sql`coalesce(
+                    (select array[${botChatQueue.shownAfterSeq}, ${botChatQueue.position}]
+                       from ${botChatQueue}
+                       where ${botChatQueue.messageId}=${messages.id} and ${botChatQueue.shownAfterSeq} is not null),
+                    array[${messages.seq}, 0]
+                  )`,
+                )
+              : desc(messages.createdAt),
+            desc(messages.seq),
+          )
           .limit(HISTORY_LIMIT)
       ).reverse();
 
@@ -274,6 +300,10 @@ export async function buildMentionEvents(
   const answersQuestion = mention.answersQuestion ?? null;
   // Phase 07.25-29 (D-20): the file the question is about, set by chat from its reference row (never message text).
   const aboutFile = mention.aboutFile ?? null;
+  const aboutContext =
+    isPrivateBotChat(conv.kind) && (!mention.trigger || mention.trigger === "mention")
+      ? await aboutContextFor(tx, deps.core, mention.messageId, mention.author.id)
+      : [];
   const mentions: Mention[] =
     stored && (principals.length > 0 || replyMode || answersQuestion)
       ? principals
@@ -305,7 +335,18 @@ export async function buildMentionEvents(
   const agentChatTainted = agentChat?.tainted === true;
   const taintedAtStart =
     mention.taintedAtStart === true ||
+    historyRows.some(
+      (m) => m.originKind === "workspace_mcp" || (m.authorKind === "user" && m.clientKind === "agent"),
+    ) ||
     agentChatTainted ||
+    // Destination trust outlives the receipt, edits and the history window. A channel has independent roots.
+    (
+      await tx.execute(
+        sql`select app.transfer_untrusted(${conv.id},${aiChat ? null : (root ?? mention.messageId)}::uuid)
+          or exists(select from app.message_file_refs r where r.root='shared' and r.conversation_id=${conv.id}
+             and r.message_id in ${[mention.messageId, ...historyRows.map((m) => m.id)]}) as untrusted`,
+      )
+    ).rows[0]?.untrusted === true ||
     (await inboundRooted(
       tx,
       root,
@@ -324,6 +365,8 @@ export async function buildMentionEvents(
   // Phase 07.26 (D-57): neither has the interview's first turn nor an import's review turn (delivered by their jobs,
   // nobody watching); a person's own message keeps its trigger, so a `/perfil` turn stays attended.
   const unattended =
+    mention.origin?.kind === "workspace_mcp" ||
+    (mention.origin?.kind === "work_session" && !mention.origin.ref) ||
     mention.trigger === "automation" ||
     mention.trigger === "consult" ||
     workSessionWake ||
@@ -470,6 +513,43 @@ export async function buildMentionEvents(
       askerUserId: mention.author.kind === "user" ? mention.author.id : null,
       audience: skillAudience,
     });
+    if (task?.offer === "control" && originKind === "task" && task.taskId && !task.task?.research && !chain) {
+      await scopeTaskOffer(tx, deps, task, { agent: a, conversationId: conv.id });
+    }
+    const chatModel =
+      isPrivateBotChat(conv.kind) && (personTurn || taskTurn)
+        ? await resolveChatTurnModel(
+            deps.core,
+            tx,
+            {
+              organizationId: conv.organizationId,
+              conversationId: conv.id,
+              agentId: a.id,
+              authorUserId: mention.author.id,
+            },
+            {
+              chars: mention.body.length,
+              attachments: attachments.filter((f) => f.messageId === mention.messageId).length,
+              fileRef: !!aboutFile,
+              contextRefs: aboutContext.length,
+              skillInvoked: !!used,
+              taskContinuation: taskTurn,
+            },
+          )
+        : null;
+    const source = deps.core.localFolders;
+    const mayOfferFolders =
+      !!source &&
+      !unattended &&
+      !chain &&
+      mention.author.kind === "user" &&
+      tenantOf(tx).userId === mention.author.id &&
+      ["mention", "reply_mode", "question_answer"].includes(originKind) &&
+      (await folderAudience(tx, conv.id, mention.author.id, a.id));
+    const rights = mayOfferFolders
+      ? [...new Set((await availableRoots(tx, source, a.id)).flatMap((r) => r.rights))]
+      : [];
+    const localFolder = rights.length ? { rights } : undefined;
     const decision = await turnPolicy(
       tx,
       deps.core,
@@ -481,10 +561,13 @@ export async function buildMentionEvents(
         conversationKind: conv.kind,
         messageId: mention.messageId,
         eventId,
+        ...(chatModel ? { chatModel: chatModel.ledger } : {}),
+        contextRefs: aboutContext.length,
         // The asking human's zone (D-12, D-32); turnPolicy re-validates it and falls back to UTC.
         clientTimeZone: zone,
         taintedAtStart: botTainted,
         unattended,
+        localFolder,
         chain: chain
           ? {
               chainId: chain.chainId,
@@ -535,6 +618,7 @@ export async function buildMentionEvents(
       await recordSkillUse(tx, {
         skillId: used.skillId,
         versionId: used.versionId,
+        messageId: mention.messageId,
         surface: "bot",
         userId: mention.author.id,
         agentId: a.id,
@@ -551,6 +635,14 @@ export async function buildMentionEvents(
     if (task?.offer === "control" && decision.turn.task) {
       await markProcessesReported(tx, task.reportedProcessIds);
     }
+    const reactionSignals =
+      personTurn && mention.author.kind === "user"
+        ? await reactionSignalsInHistory(tx, {
+            agentId: a.id,
+            userId: mention.author.id,
+            messageIds: threadHistory.map((m) => m.id),
+          })
+        : [];
     events.push({
       eventId,
       type: AgentChannelEventTypes.mention,
@@ -567,12 +659,17 @@ export async function buildMentionEvents(
         mentions,
       },
       threadHistory,
+      ...(reactionSignals.length ? { reactionSignals } : {}),
       roster,
       turn: decision.turn,
       // Phase 07.24 (D-12): the question this person's message answers (set by chat's answer path from the row).
       ...(answersQuestion ? { answersQuestion } : {}),
       // Phase 07.25-29 (D-20): which file the question is about; the bot reads it only with its decided tools.
       ...(aboutFile ? { aboutFile } : {}),
+      ...(aboutContext.length ? { aboutContext } : {}),
+      ...(chatModel
+        ? { model: chatModel.model, ...(chatModel.effort ? { effort: chatModel.effort } : {}) }
+        : {}),
     });
   }
   return events;

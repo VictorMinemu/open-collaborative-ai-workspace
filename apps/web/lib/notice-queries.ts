@@ -2,6 +2,7 @@
 
 import {
   EventTypes,
+  Id,
   isKnownTimeZone,
   MutableNoticeKind,
   NOTICE_KINDS,
@@ -19,6 +20,7 @@ import {
   type NoticeTab,
   NoticeUpdatedEvent,
   topic,
+  WorkAlertNotice,
 } from "@ocw/contracts";
 import {
   type InfiniteData,
@@ -32,7 +34,10 @@ import {
 } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { toast } from "sonner";
+import { meetingsPath, usagePath } from "@/components/agent/model";
 import { api, isApiError } from "./api";
+import { backgroundViewer, currentBackgroundViewer, useBackgroundViewer } from "./background-viewer";
+import { safeRecoveryRow } from "./notice-recovery";
 import { permalinkPath } from "./permalink";
 import { useMe } from "./queries";
 import { useTopic } from "./realtime";
@@ -45,16 +50,43 @@ import { deviceTimeZone } from "./time-zone";
  * optimistic (`useUpdateNotice`): the row moves at once and moves back, with a sentence, when the server says no.
  */
 
+export const noticeViewer = backgroundViewer;
+const partition = (viewer?: string) => (viewer ? (["notices", viewer] as const) : (["notices"] as const));
 export const noticeKeys = {
   all: ["notices"] as const,
-  tab: (tab: NoticeTab) => ["notices", tab] as const,
+  tab: (tab: NoticeTab, viewer?: string) => [...partition(viewer), tab] as const,
+  countFor: (viewer?: string) => [...partition(viewer), "count"] as const,
   count: ["notices", "count"] as const,
-  one: (id: string) => ["notices", "one", id] as const,
+  one: (id: string, viewer?: string) => [...partition(viewer), "one", id] as const,
   /** The person's notice settings (`GET /me/notice-preferences`): outside `all`, so notice frames never refetch it. */
   preferences: ["notice-preferences"] as const,
 };
 
 type NoticePages = InfiniteData<NoticeList, string | null>;
+const revisions = new WeakMap<QueryClient, number>();
+/** A failed activation invalidates the whole projection, including digest copies and optimistic rollback snapshots. */
+export function redactRecovery(qc: QueryClient, id: string, viewer?: string) {
+  revisions.set(qc, (revisions.get(qc) ?? 0) + 1);
+  const queryKey = partition(viewer);
+  void qc.cancelQueries({ queryKey });
+  for (const tab of ["open", "snoozed", "done"] as const) {
+    qc.setQueryData<NoticePages>(noticeKeys.tab(tab, viewer), (data) =>
+      data
+        ? {
+            ...data,
+            pages: data.pages.map((p) => ({
+              ...p,
+              items: p.items.map((n) =>
+                n.id === id || n.kind === "digest.daily" ? safeRecoveryRow(n, true) : n,
+              ),
+            })),
+          }
+        : data,
+    );
+  }
+  qc.removeQueries({ queryKey: noticeKeys.one(id, viewer) });
+  void qc.invalidateQueries({ queryKey });
+}
 
 /** 4xx answers are decisions, never retried; a network or server error is tried once more. */
 function noRetryOn4xx(failureCount: number, err: unknown): boolean {
@@ -65,7 +97,7 @@ function noRetryOn4xx(failureCount: number, err: unknown): boolean {
 /** One tab of the Notices page (`GET /me/notices?tab=&cursor=`), 50 a page, in the server's order. */
 export function useNotices(tab: NoticeTab) {
   return useInfiniteQuery({
-    queryKey: noticeKeys.tab(tab),
+    queryKey: noticeKeys.tab(tab, useBackgroundViewer()),
     queryFn: ({ pageParam, signal }) => {
       const p = new URLSearchParams({ tab });
       if (pageParam) p.set("cursor", pageParam);
@@ -85,7 +117,7 @@ export function useNotices(tab: NoticeTab) {
  */
 export function useNoticeCount() {
   return useQuery({
-    queryKey: noticeKeys.count,
+    queryKey: noticeKeys.countFor(useBackgroundViewer()),
     queryFn: ({ signal }) => api.get("/api/v1/me/notices/count", { schema: NoticeCount, signal }),
     retry: noRetryOn4xx,
     staleTime: 30_000,
@@ -94,8 +126,20 @@ export function useNoticeCount() {
 }
 
 /** One of the caller's notices by id (`GET /me/notices/:id`): what a toast or a popup reads after a frame. */
-export async function fetchNotice(id: string, signal?: AbortSignal): Promise<Notice> {
-  return api.get(`/api/v1/me/notices/${encodeURIComponent(id)}`, { schema: Notice, signal });
+export function fetchNotice(id: string, signal?: AbortSignal): Promise<Notice>;
+export function fetchNotice(
+  id: string,
+  signal: AbortSignal | undefined,
+  mode: "workAlert",
+): Promise<WorkAlertNotice>;
+export async function fetchNotice(
+  id: string,
+  signal?: AbortSignal,
+  mode?: "workAlert",
+): Promise<Notice | WorkAlertNotice> {
+  const path = `/api/v1/me/notices/${encodeURIComponent(id)}`;
+  if (mode === "workAlert") return api.get(`${path}?workAlert=1`, { schema: WorkAlertNotice, signal });
+  return api.get(path, { schema: Notice, signal });
 }
 
 /**
@@ -133,12 +177,17 @@ export function useNoticeLiveUpdates() {
  * and system notices lead to the Agent section and the rest to DMs.
  */
 export function noticeHref(
-  notice: Pick<Notice, "link" | "source"> & { kind?: Notice["kind"] },
+  notice: Pick<Notice, "link" | "source" | "recovery"> & { id?: Notice["id"]; kind?: Notice["kind"] },
   isChannel?: (conversationId: string) => boolean,
 ): string | null {
+  if (notice.recovery !== undefined) return null;
   const link = notice.link;
   if (!link) return null;
   switch (link.kind) {
+    case "meeting":
+      return meetingsPath(link.occurrenceId) + (notice.id ? "?notice=" + encodeURIComponent(notice.id) : "");
+    case "usage":
+      return usagePath;
     case "conversation":
     case "message": {
       const channel = isChannel?.(link.conversationId) === true;
@@ -150,6 +199,8 @@ export function noticeHref(
     }
     case "automation":
       return `/bots/automations?edit=${encodeURIComponent(link.automationId)}`;
+    case "follow_up":
+      return `/agent/${encodeURIComponent(link.agentId)}/follow-ups/${encodeURIComponent(link.id)}`;
     case "scheduled":
       return `/agent/${encodeURIComponent(link.agentId)}/scheduled`;
     case "account_pool":
@@ -164,6 +215,17 @@ export function noticeHref(
       const page = `/skills/${encodeURIComponent(link.skillId)}`;
       return notice.kind === "skill.review_decided" ? `${page}?tab=versions` : page;
     }
+    case "approval":
+      return `/approvals/${encodeURIComponent(link.approvalId)}`;
+    case "messaging_thread":
+      return `/messaging?thread=${encodeURIComponent(link.threadId)}`;
+    case "messaging_queue":
+      return "/messaging";
+    case "work_approval":
+    case "work_session":
+      if (link.kind === "work_session" && notice.kind === "work_session.scratch_expiring")
+        return `/work-zone/${encodeURIComponent(link.sessionId)}?convert=1`;
+      return Id.safeParse(link.sessionId).success ? `/work-zone/${encodeURIComponent(link.sessionId)}` : null;
     case "skill_review":
       return `/agent/approvals?review=${encodeURIComponent(link.reviewId)}`;
     default:
@@ -277,11 +339,11 @@ export interface NoticeUpdateInput {
 type Snapshot = ReadonlyArray<readonly [readonly unknown[], unknown]>;
 
 /** Moves `notice` in every cached tab and the count as `next` says (the optimistic half of an action). */
-function moveInCache(qc: QueryClient, notice: Notice, next: Notice): void {
+function moveInCache(qc: QueryClient, notice: Notice, next: Notice, viewer?: string): void {
   const from = tabOf(notice);
   const to = tabOf(next);
   for (const tab of ["open", "snoozed", "done"] as const) {
-    qc.setQueryData<NoticePages>(noticeKeys.tab(tab), (data) => {
+    qc.setQueryData<NoticePages>(noticeKeys.tab(tab, viewer), (data) => {
       if (!data) return data;
       if (tab === to) return placed(data, tab, next);
       if (tab === from) return without(data, notice.id);
@@ -290,7 +352,7 @@ function moveInCache(qc: QueryClient, notice: Notice, next: Notice): void {
   }
   const delta = Number(isUnseen(next)) - Number(isUnseen(notice));
   if (delta !== 0) {
-    qc.setQueryData<NoticeCount>(noticeKeys.count, (c) =>
+    qc.setQueryData<NoticeCount>(noticeKeys.countFor(viewer), (c) =>
       c ? { unseen: Math.max(0, c.unseen + delta) } : c,
     );
   }
@@ -306,24 +368,32 @@ function moveInCache(qc: QueryClient, notice: Notice, next: Notice): void {
  */
 export function noticeMutationOptions(
   qc: QueryClient,
-): MutationOptions<Notice, unknown, NoticeUpdateInput, { snapshot: Snapshot }> {
-  const options: MutationOptions<Notice, unknown, NoticeUpdateInput, { snapshot: Snapshot }> = {
+): MutationOptions<Notice, unknown, NoticeUpdateInput, { snapshot: Snapshot; revision: number }> {
+  const viewer = currentBackgroundViewer(qc);
+  const options: MutationOptions<
+    Notice,
+    unknown,
+    NoticeUpdateInput,
+    { snapshot: Snapshot; revision: number }
+  > = {
     mutationFn: ({ notice, update }) => {
       const body: NoticeStateUpdate = update;
       return api.patch(`/api/v1/me/notices/${encodeURIComponent(notice.id)}`, { body, schema: Notice });
     },
     onMutate: async ({ notice, update }) => {
-      await qc.cancelQueries({ queryKey: noticeKeys.all });
-      const snapshot = qc.getQueriesData({ queryKey: noticeKeys.all }) as Snapshot;
-      moveInCache(qc, notice, applyNoticeUpdate(notice, update, new Date()));
-      return { snapshot };
+      await qc.cancelQueries({ queryKey: partition(viewer) });
+      const snapshot = qc.getQueriesData({ queryKey: partition(viewer) }) as Snapshot;
+      moveInCache(qc, notice, applyNoticeUpdate(notice, update, new Date()), viewer);
+      return { snapshot, revision: revisions.get(qc) ?? 0 };
     },
     onError: (err, { notice, update }, context) => {
-      for (const [key, data] of context?.snapshot ?? []) qc.setQueryData(key, data);
+      if (currentBackgroundViewer(qc) !== viewer) return;
+      if (context?.revision === (revisions.get(qc) ?? 0))
+        for (const [key, data] of context.snapshot) qc.setQueryData(key, data);
       toast.error(noticeErrorText(err, failureText(notice, update)));
     },
     onSuccess: (saved, { notice, update, undo, when }) => {
-      if (undo) return;
+      if (undo || currentBackgroundViewer(qc) !== viewer) return;
       const message =
         update.state === "done"
           ? "Moved to Done"
@@ -335,6 +405,7 @@ export function noticeMutationOptions(
         action: {
           label: "Undo",
           onClick: () => {
+            if (currentBackgroundViewer(qc) !== viewer) return;
             const input: NoticeUpdateInput = {
               notice: saved,
               update: restoreUpdate(notice, new Date()),
@@ -346,7 +417,7 @@ export function noticeMutationOptions(
         },
       });
     },
-    onSettled: () => qc.invalidateQueries({ queryKey: noticeKeys.all }),
+    onSettled: () => qc.invalidateQueries({ queryKey: partition(viewer) }),
   };
   return options;
 }
@@ -392,25 +463,28 @@ export function useSnoozeNotice() {
  */
 export function useClearAllNotices() {
   const qc = useQueryClient();
-  return useMutation<NoticeClearAllResult, unknown, void, { snapshot: Snapshot }>({
+  const viewer = useBackgroundViewer();
+  return useMutation<NoticeClearAllResult, unknown, void, { snapshot: Snapshot; revision: number }>({
     mutationFn: () => api.post("/api/v1/me/notices/clear-all", { schema: NoticeClearAllResult }),
     onMutate: async () => {
-      await qc.cancelQueries({ queryKey: noticeKeys.all });
-      const snapshot = qc.getQueriesData({ queryKey: noticeKeys.all }) as Snapshot;
-      qc.setQueryData<NoticePages>(noticeKeys.tab("open"), (data) =>
+      await qc.cancelQueries({ queryKey: partition(viewer) });
+      const snapshot = qc.getQueriesData({ queryKey: partition(viewer) }) as Snapshot;
+      qc.setQueryData<NoticePages>(noticeKeys.tab("open", viewer), (data) =>
         data ? { pages: [{ items: [], nextCursor: null }], pageParams: [null] } : data,
       );
-      qc.setQueryData<NoticeCount>(noticeKeys.count, (c) => (c ? { unseen: 0 } : c));
-      return { snapshot };
+      qc.setQueryData<NoticeCount>(noticeKeys.countFor(viewer), (c) => (c ? { unseen: 0 } : c));
+      return { snapshot, revision: revisions.get(qc) ?? 0 };
     },
     onError: (err, _vars, context) => {
-      for (const [key, data] of context?.snapshot ?? []) qc.setQueryData(key, data);
+      if (currentBackgroundViewer(qc) !== viewer) return;
+      if (context?.revision === (revisions.get(qc) ?? 0))
+        for (const [key, data] of context.snapshot) qc.setQueryData(key, data);
       toast.error(noticeErrorText(err, "Couldn't clear your notices. Try again."));
     },
     onSuccess: ({ count }) => {
       toast(count === 1 ? "Moved 1 notice to Done" : `Moved ${count} notices to Done`);
     },
-    onSettled: () => qc.invalidateQueries({ queryKey: noticeKeys.all }),
+    onSettled: () => qc.invalidateQueries({ queryKey: partition(viewer) }),
   });
 }
 

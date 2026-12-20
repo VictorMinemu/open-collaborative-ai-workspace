@@ -3,7 +3,9 @@ import {
   Bot,
   BotMessageSquare,
   Hand,
+  LayoutGrid,
   type LucideIcon,
+  MessageSquareLock,
   MessagesSquare,
   NotebookText,
   Puzzle,
@@ -27,6 +29,7 @@ export interface NavItem {
   secondary?: boolean;
   /** Shown only to callers holding this organization-scope permission (decided by the API). */
   permission?: Permission;
+  anyOf?: readonly Permission[];
   /** Other path prefixes that belong to this section (e.g. a shared AI chat reads inside Chat). */
   also?: readonly `/${string}`[];
   /**
@@ -74,6 +77,14 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { id: "skills", label: "Skills", href: "/skills", icon: Puzzle, permission: "skill.use" },
   // Phase 07.22 (D-13): every member sees who works with whom and who leads each team; no permission.
   { id: "teams", label: "Teams", href: "/teams", icon: UsersRound },
+  {
+    id: "messaging",
+    label: "Messaging",
+    href: "/messaging",
+    icon: MessageSquareLock,
+    anyOf: ["messaging.assign", "messaging.read"],
+  },
+  { id: "mini-apps", label: "Mini apps", href: "/mini-apps", icon: LayoutGrid, permission: "mini_app.use" },
   { id: "bots", label: "Bots", href: "/bots", icon: Bot, permission: "bot.read" },
   {
     id: "memory",

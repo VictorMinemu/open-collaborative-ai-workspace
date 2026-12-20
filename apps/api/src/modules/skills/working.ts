@@ -31,9 +31,12 @@ import {
   SKILL_SAVE_KIND,
   skillMdOf,
 } from "./drafts";
+import { growthDraftBinding, settleGrowthDraft } from "./growth-drafts";
+import { growthVersionPair } from "./growth-manifests";
 import type { SkillsCtx } from "./index";
 import { maintains, type SkillBase } from "./lists";
 import { getSkillObject, SkillStorageUnavailableError, skillObjectKey, skillStagingKey } from "./objects";
+import { checkEditedGrowthDraft } from "./save-kind";
 import { notFound, readableSkill } from "./skill-detail";
 import { createSkillVersion } from "./store";
 
@@ -471,11 +474,26 @@ function viewOf(
 }
 
 /** Everything one act needs: the skill, its versions, the copy (or the newest version as its base), the tree. */
-async function loadState(tx: Tx, ctx: SkillsCtx, p: Actor, write: boolean) {
+async function checkGrowthCopy(tx: Tx, ctx: SkillsCtx, copy: Copy | null, p: Actor) {
+  if (!copy?.draftId) return;
+  const d = await loadSkillDraft(tx, copy.draftId);
+  if (
+    d?.growthSuggestionId &&
+    (d.skillId !== p.skillId ||
+      d.ownerUserId !== p.userId ||
+      d.baseVersionId !== copy.baseVersionId ||
+      !d.approvalRequestId ||
+      !(await growthDraftBinding(tx, ctx, d)))
+  )
+    throw notFound();
+}
+
+async function loadState(tx: Tx, ctx: SkillsCtx, p: Actor, write: boolean, discard = false) {
   const skill = await maintained(tx, ctx, p, write);
   if (write) await lockCopy(tx, p);
   const versions = await versionsOf(tx, skill.id);
   const copy = await copyOf(tx, p);
+  if (!discard) await checkGrowthCopy(tx, ctx, copy, p);
   const baseVersion = (copy && versions.find((v) => v.id === copy.baseVersionId)) || newestOf(versions);
   const base = await baseFilesOf(tx, baseVersion.id, false);
   const rows = await rowsOf(tx, copy, p.userId);
@@ -718,7 +736,7 @@ async function holds(
 
 /** `DELETE /skills/:id/working`: Discard every change (a never-saved upload is swept later). */
 export async function discardWorkingCopy(tx: Tx, ctx: SkillsCtx, p: Actor): Promise<WorkingCopyView> {
-  const s = await loadState(tx, ctx, p, true);
+  const s = await loadState(tx, ctx, p, true, true);
   if (s.copy) {
     if (s.rows.some((r) => r.objectKey !== null)) await queueSweep(tx, ctx);
     await tx.execute(sql`delete from app.skill_working_copies where id = ${s.copy.id}::uuid`);
@@ -749,6 +767,12 @@ export async function loadDraftIntoWorkingCopy(
   ) {
     throw notFound();
   }
+  if (draft.growthSuggestionId) {
+    if (!draft.approvalRequestId || !draft.baseVersionId || !(await growthDraftBinding(tx, ctx, draft, true)))
+      throw notFound();
+    if (s.copy && s.rows.length)
+      throw skillInvalid("Save or discard your changes before opening this suggestion.");
+  }
   const expired = await tx.execute(sql`select ${draft.expiresAt}::timestamptz <= now() as expired`);
   if (draft.state === "expired" || (expired.rows[0] as { expired: boolean } | undefined)?.expired) {
     throw new HttpError(409, "skill_draft_expired", "This draft expired");
@@ -757,7 +781,19 @@ export async function loadDraftIntoWorkingCopy(
   const baseVersion = s.versions.find((v) => v.id === draft.baseVersionId) ?? newestOf(s.versions);
   const base = baseVersion.id === s.baseVersion.id ? s.base : await baseFilesOf(tx, baseVersion.id, false);
   const tree = new Map<string, Entry>();
-  const texts = [{ path: SKILL_MD, text: skillMdOf(payload) }, ...payload.files];
+  const pair = draft.growthSuggestionId
+    ? await growthVersionPair(tx, ctx, {
+        skillId: p.skillId,
+        baseVersionId: baseVersion.id,
+        body: payload.body,
+      })
+    : null;
+  if (draft.growthSuggestionId && !pair) throw notFound();
+  const texts = pair
+    ? pair.candidate.files.flatMap((f) =>
+        f.kind === "text" && f.text !== undefined ? [{ path: f.path, text: f.text }] : [],
+      )
+    : [{ path: SKILL_MD, text: skillMdOf(payload) }, ...payload.files];
   for (const f of texts) {
     const text = normalizeSkillText(f.text);
     tree.set(f.path, {
@@ -902,6 +938,7 @@ export async function saveWorkingCopy(
   const versions = await versionsOf(tx, skill.id);
   const newest = newestOf(versions);
   const copy = await copyOf(tx, p);
+  await checkGrowthCopy(tx, ctx, copy, p);
   let rows = await rowsOf(tx, copy, p.userId);
   if (!copy || rows.length === 0) throw skillInvalid("There is nothing to save");
 
@@ -966,6 +1003,8 @@ export async function saveWorkingCopy(
     await tx.execute(sql`delete from app.skill_working_copies where id = ${copy.id}::uuid`);
     if (ownDraft && (ownDraft.state === "pending" || ownDraft.state === "blocked")) {
       await closeSkillDraft(tx, { draftId: ownDraft.id, state: "saved", savedVersionId: versionId });
+      // Manual edits supersede the evaluation of the original change.
+      await settleGrowthDraft(tx, ctx, ownDraft, "stale");
     }
     return { seq, version: semver };
   };
@@ -976,7 +1015,10 @@ export async function saveWorkingCopy(
       ref = await ctx.approvals.applyOwn(
         tx,
         { id: ownDraft.approvalRequestId, kind: SKILL_SAVE_KIND, userId: p.userId },
-        act,
+        async (locked) => {
+          await checkEditedGrowthDraft(tx, ctx, ownDraft, locked);
+          return act();
+        },
       );
     } catch (err) {
       // The card was decided or ran out meanwhile: the version is still hers to save, the card stays as it is.
@@ -985,7 +1027,7 @@ export async function saveWorkingCopy(
         (err.code === "approval_not_found" ||
           err.code === "approval_already_decided" ||
           err.code === "approval_expired");
-      if (!closed) throw err;
+      if (!closed || ownDraft.growthSuggestionId) throw err;
       ref = await act();
     }
   } else {

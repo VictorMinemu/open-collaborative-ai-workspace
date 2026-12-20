@@ -4,6 +4,8 @@ import {
   NO_POOL_ACCOUNT_TEXT,
   ORG_ACCOUNT_POOL_TEXT,
   onboardingRuntimeState,
+  pairingMenuItems,
+  protectedRuntimeState,
   UPDATE_FOR_POOL_TEXT,
 } from "./runtime-state";
 import { deriveStatus, sameStatus } from "./status";
@@ -15,6 +17,42 @@ import { deriveStatus, sameStatus } from "./status";
  */
 
 const claude = { id: "claude-code", installed: true, loggedIn: false, version: "2.1.337" };
+
+describe("protected runtime startup", () => {
+  it("offers first pairing only to an unpaired profile and blocks competing starts while recovering", () => {
+    const states = [
+      "locked",
+      "weak",
+      "corrupt",
+      "unavailable",
+      "revoked",
+      "lost",
+      "pending",
+      "recovery",
+    ] as const;
+    const labels = new Set<string>();
+    for (const state of states) {
+      const outcome = protectedRuntimeState(state);
+      expect(outcome.start).toBe(false);
+      expect(outcome.pair).toBe(false);
+      expect(outcome.label).toMatch(/^[A-Za-z ,.]+$/);
+      labels.add(outcome.label!);
+    }
+    expect(labels.size).toBe(states.length);
+    expect(protectedRuntimeState("unpaired")).toMatchObject({ start: true, pair: true });
+    expect(protectedRuntimeState("signed")).toEqual({ start: true, pair: false, label: null });
+  });
+
+  it("starts a legacy desktop runtime in transition mode and keeps the upgrade offered, not forced", () => {
+    expect(protectedRuntimeState("legacy")).toEqual({ start: true, pair: false, label: null });
+    const onboard = () => {};
+    expect(
+      pairingMenuItems("legacy", "online", { onboard, unpair: () => {}, retry: () => {} }).map(
+        (i) => i.label,
+      ),
+    ).toEqual(["Upgrade this device…"]);
+  });
+});
 
 describe("onboardingRuntimeState", () => {
   it("the copied sentences equal the contracts constants byte for byte", () => {
@@ -125,5 +163,58 @@ describe("DaemonStatusPayload.accountSources (07.18.1-14)", () => {
         }),
       ),
     ).toBe(true);
+  });
+});
+
+describe("the shell's one authenticated status", () => {
+  const report = {
+    paired: true,
+    connected: true,
+    deviceName: "Synthetic",
+    projects: 2,
+    runtimes: [claude],
+    sessions: [{}],
+    fullAccessOptIn: true,
+  };
+  it.each([
+    ["external", "External runtime detected"],
+    ["unavailable", "Runtime unavailable"],
+    ["locked", "Unlock secure storage, then retry."],
+    ["restarting", "Restarting runtime…"],
+    ["stopped", "Runtime stopped"],
+  ] as const)("immediately clears stale report fields while %s", (daemon, label) => {
+    const view = deriveStatus({ paused: false, paired: true, daemon, report });
+    expect(view).toMatchObject({
+      label,
+      state: "offline",
+      deviceName: null,
+      projects: 0,
+      activeSessions: 0,
+      runtimes: [],
+      fullAccessOptIn: false,
+    });
+  });
+  it("shows a lost proof as unavailable and never publishes private instance metadata", () => {
+    const live = DaemonStatusPayload.parse({ ...report, desktopOwner: { pid: 123, instanceId: "private" } });
+    const owned = deriveStatus({ paused: false, paired: true, daemon: "running", report: live });
+    expect(owned.state).toBe("online");
+    expect(owned).not.toHaveProperty("desktopOwner");
+    const lost = deriveStatus({ paused: false, paired: true, daemon: "running", report: null });
+    expect(lost).toMatchObject({
+      label: "Runtime unavailable",
+      state: "offline",
+      deviceName: null,
+      activeSessions: 0,
+    });
+    expect(sameStatus(owned, lost)).toBe(false);
+  });
+  it("retires online fields on pause and recovers only after a fresh owned status", () => {
+    const paused = deriveStatus({ paused: true, paired: true, daemon: "running", report });
+    expect(paused.state).toBe("paused");
+    expect(paused.activeSessions).toBe(0);
+    expect(deriveStatus({ paused: false, paired: true, daemon: "starting", report }).state).toBe(
+      "connecting",
+    );
+    expect(deriveStatus({ paused: false, paired: true, daemon: "running", report }).activeSessions).toBe(1);
   });
 });

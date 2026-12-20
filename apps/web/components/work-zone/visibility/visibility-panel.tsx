@@ -12,7 +12,16 @@ import {
 } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 import { UserAvatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
@@ -45,14 +54,17 @@ import {
 } from "@/lib/session-visibility";
 import { cn } from "@/lib/utils";
 import {
+  type createAudienceUndo,
   useAudiencePeople,
   useAudiencePreview,
   useProjectTeams,
   useSessionVisibility,
-  useUpdateSessionVisibility,
+  type useUpdateSessionVisibility,
   useVisibilityPeople,
+  visibilityEditable,
   visKeys,
 } from "@/lib/visibility-queries";
+import { resetSessionRights } from "@/lib/workzone-queries";
 import { AudienceRows, type ChoiceLines, CurrentChoice } from "./audience-rows";
 import { PeoplePicker, type PeopleSearch, type PickerPerson } from "./people-picker";
 import { type PickerTeam, TeamPicker } from "./team-picker";
@@ -64,8 +76,6 @@ export const ADD_TEAMS_LINK = "Add teams";
 /** Where the panel renders: the header's popover (≥ 640), the bottom sheet (< 640) or plainly (tests, dialogs). */
 export type PanelSurface = "popover" | "sheet" | "inline";
 
-/** Undo after a narrowing stays for 8 s (UI-SPEC rule 4). */
-const UNDO_MS = 8_000;
 /** An arrow-key choice saves only after focus rests on it this long (UI-SPEC Interaction, keyboard backstop). */
 const ARROW_REST_MS = 400;
 
@@ -121,14 +131,26 @@ export function modelFromView(
   v: WorkSessionVisibilityView,
   viewerId: string | null | undefined,
   projectCount: number | null,
+  canChange = true,
 ): PanelModel {
   const owner = { userId: v.owner.userId, name: v.owner.name, viewerIsOwner: viewerId === v.owner.userId };
   const ownerCtx = { ownerName: owner.name, viewerIsOwner: owner.viewerIsOwner };
   const place = viewPlace(v);
   // 07.10-07 (HI-01): a project the viewer can't open comes without its teams and people, so the panel only reads.
   const hidden = v.project.kind === "hidden";
-  const people = v.people.map((p) => ({ ...p }));
-  const active = activeCountOf(v.kind, v.teams, people);
+  const editable = !!viewerId && canChange && visibilityEditable(v);
+  const teams = hidden
+    ? []
+    : editable
+      ? v.teams
+      : v.teams.filter((team) => v.kind === "teams" && team.selected && team.active);
+  const people = hidden
+    ? []
+    : editable
+      ? v.people
+      : v.people.filter((person) => v.kind === "people" && person.active);
+  const viewers = hidden ? v.viewers.people.map((person) => ({ ...person, via: null })) : v.viewers.people;
+  const active = activeCountOf(v.kind, teams, people);
   // Nobody but the owner: "Only you can see this", whatever the choice (a personal repository nobody shares). In the
   // hidden form the stored teams and people are not sent: only the viewer count says it.
   const ownerOnly =
@@ -137,7 +159,7 @@ export function modelFromView(
     v.viewers.count <= 1;
   return {
     mode: "edit",
-    editable: v.viewerCan.change && !hidden,
+    editable,
     hiddenProject: hidden,
     kind: v.kind,
     defaultKind: v.projectDefault ?? "project",
@@ -145,22 +167,22 @@ export function modelFromView(
     unitId: v.project.kind === "team" ? v.project.id : null,
     owner,
     viewerId: viewerId ?? null,
-    teams: v.teams,
+    teams,
     people,
     lines: choiceLines({
       ...ownerCtx,
       ...place,
       projectCount: v.kind === "project" ? v.viewers.count : projectCount,
-      hasTeams: v.teams.some((t) => t.active),
+      hasTeams: teams.some((t) => t.active),
     }),
     leftProject: v.viewerState === "left_project" && v.project.kind === "team" ? v.project.name : null,
     footer: {
       count: v.viewers.count,
       loading: false,
       countText: footerCount(v.viewers.count, { ...ownerCtx, ownerOnly }),
-      stack: v.viewers.people,
+      stack: viewers,
       alwaysLine: footerAlwaysLine({ deviceOwner: v.alwaysVisible.deviceOwner }),
-      viewers: v.viewers.people,
+      viewers,
       more: v.viewers.more,
     },
   };
@@ -313,27 +335,30 @@ export function PanelBody({
   const seq = useRef(0);
   const timer = useRef<number | null>(null);
   const root = useRef<HTMLDivElement>(null);
-  // Opening the popover focuses the chosen radio (§Focus). The first open waits for the API's answer, so when the
-  // radios arrive and focus still rests on the popup or its title, it moves to the checked one (never in a sheet,
-  // which keeps it on its title, nor away from a control the person already reached).
-  // biome-ignore lint/correctness/useExhaustiveDependencies: once, when the radios first render
-  useEffect(() => {
-    if (surface !== "popover" || !model.editable) return;
+  // A withdrawn editor loses its focused radio or search field. Keep focus on
+  // the title in the surviving sheet or reader, including after a fresh read.
+  useLayoutEffect(() => {
     const el = root.current;
+    if (surface === "inline" || !el) return;
     const active = document.activeElement;
     const resting =
       !active ||
       active === document.body ||
       active.hasAttribute("data-visibility-title") ||
       active.getAttribute("data-slot") === "popover-content";
-    if (el && resting) el.querySelector<HTMLInputElement>('input[type="radio"]:checked')?.focus();
-  }, []);
+    if (!resting && model.editable) return;
+    const radio =
+      surface === "popover" && model.editable
+        ? el.querySelector<HTMLInputElement>('input[type="radio"]:checked')
+        : null;
+    (radio ?? el.querySelector<HTMLElement>("[data-visibility-title]"))?.focus();
+  }, [surface, model.editable]);
   const clearTimer = useCallback(() => {
     if (timer.current !== null) window.clearTimeout(timer.current);
     timer.current = null;
   }, []);
   // Closing the panel before 400 ms of rest saves nothing (focus did not rest on that choice).
-  useEffect(() => clearTimer, [clearTimer]);
+  useLayoutEffect(() => clearTimer, [clearTimer]);
 
   const choice = local?.kind ?? model.kind;
   const serverTeams = model.kind === "teams" ? model.teams.filter((t) => t.selected).map((t) => t.id) : [];
@@ -347,6 +372,7 @@ export function PanelBody({
   }, [choice, model.editable, onOpenPeople]);
 
   const run = async (input: SessionAudienceInput, key: string, next: Local, confirmed = false) => {
+    if (!model.editable) return;
     if (!confirmed && wouldLoseAccess?.(input)) {
       setLocal(next);
       setConfirm({ input, key, local: next });
@@ -609,20 +635,32 @@ function PanelTitle({
 }) {
   if (surface === "popover") {
     return (
-      <PopoverTitle data-visibility-title tabIndex={-1} className={cn("outline-none", className)}>
+      <PopoverTitle
+        data-visibility-title
+        tabIndex={-1}
+        className={cn("rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring", className)}
+      >
         {children}
       </PopoverTitle>
     );
   }
   if (surface === "sheet") {
     return (
-      <SheetTitle data-visibility-title tabIndex={-1} className={cn("outline-none", className)}>
+      <SheetTitle
+        data-visibility-title
+        tabIndex={-1}
+        className={cn("rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring", className)}
+      >
         {children}
       </SheetTitle>
     );
   }
   return (
-    <h2 data-visibility-title tabIndex={-1} className={cn("outline-none", className)}>
+    <h2
+      data-visibility-title
+      tabIndex={-1}
+      className={cn("rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring", className)}
+    >
       {children}
     </h2>
   );
@@ -703,8 +741,17 @@ export function PanelError({
   );
 }
 
+type EditProps = Pick<ReturnType<typeof useUpdateSessionVisibility>, "update" | "scope"> & {
+  sessionId: string;
+  surface: PanelSurface;
+  canChange: boolean;
+  checking: boolean;
+  triggerId: string;
+  undo: ReturnType<typeof createAudienceUndo>;
+};
+
 export type VisibilityPanelProps =
-  | { mode: "edit"; sessionId: string; surface: PanelSurface }
+  | ({ mode: "edit" } & EditProps)
   | {
       mode: "draft";
       /** The repository the session would start on (`/projects/:projectId/audience/*`). */
@@ -721,115 +768,139 @@ export type VisibilityPanelProps =
  * the footer shows the API's preview, nothing is saved and nothing toasts).
  */
 export function VisibilityPanel(props: VisibilityPanelProps) {
-  return props.mode === "edit" ? (
-    <EditPanel sessionId={props.sessionId} surface={props.surface} />
-  ) : (
-    <DraftPanel {...props} />
-  );
+  return props.mode === "edit" ? <EditPanel {...props} /> : <DraftPanel {...props} />;
 }
 
-function EditPanel({ sessionId, surface }: { sessionId: string; surface: PanelSurface }) {
+function EditPanel({ sessionId, surface, canChange, checking, update, scope, undo, triggerId }: EditProps) {
   const qc = useQueryClient();
-  const me = useMe({ enabled: false }).data;
-  const viewerId = me?.user.id ?? null;
-  const view = useSessionVisibility(sessionId);
-  const { update } = useUpdateSessionVisibility(sessionId);
+  const viewerId = useMe({ enabled: false }).data?.user.id ?? null;
+  const view = useSessionVisibility(sessionId, { enabled: !checking });
+  // Reopening always checks the endpoint. The previous search and audience are
+  // private to the decision under which they were read.
+  const current = !checking && view.isFetchedAfterMount && !view.isError ? view.data : undefined;
+  const editable = canChange && !!current && visibilityEditable(current);
   const [announce, setAnnounce] = useState("");
   const [q, setQ] = useState("");
   const [peopleOpen, setPeopleOpen] = useState(false);
-  const people = useVisibilityPeople(sessionId, q, peopleOpen && view.data?.viewerCan.change === true);
+  const people = useVisibilityPeople(sessionId, q, peopleOpen && editable);
   const projectCount = useRef<number | null>(null);
-  if (view.data?.kind === "project") projectCount.current = view.data.viewers.count;
+  if (current?.kind === "project") projectCount.current = current.viewers.count;
+  useLayoutEffect(() => {
+    if (checking || editable || !view.isFetchedAfterMount) return;
+    undo.clear();
+    setQ("");
+    setPeopleOpen(false);
+    setAnnounce("");
+  }, [checking, editable, undo, view.isFetchedAfterMount]);
 
   const refresh = useCallback(
-    () => void qc.invalidateQueries({ queryKey: visKeys.view(sessionId) }),
+    () => void qc.invalidateQueries({ queryKey: visKeys.view(sessionId), exact: true }),
     [qc, sessionId],
   );
-  // Another editor's change (or a session update) refreshes the open panel in place (§Interaction, live updates).
   useTopic(`ws:${sessionId}`, (frame) => {
     if (
-      frame.type === EventTypes.workSessionVisibilityChanged ||
-      frame.type === EventTypes.workSessionUpdated
+      scope.current() &&
+      !checking &&
+      (frame.type === EventTypes.workSessionVisibilityChanged || frame.type === EventTypes.workSessionUpdated)
     )
       refresh();
   });
 
-  const announceView = useCallback(
-    (v: WorkSessionVisibilityView) => setAnnounce(announcement(viewLongLabel(v, viewerId), v.viewers.count)),
-    [viewerId],
-  );
-  const failed = useCallback(
-    (err: unknown) => {
-      toast.error(CHANGE_FAILED);
-      // The panel shows the server's state again; a lost right (403) turns it read-only in place.
-      if (isApiError(err, 403)) void qc.invalidateQueries({ queryKey: ["wz", "session", sessionId] });
-      refresh();
-      return false;
-    },
-    [refresh, qc, sessionId],
-  );
+  function announceView(v: WorkSessionVisibilityView) {
+    setAnnounce(announcement(viewLongLabel(v, viewerId), v.viewers.count));
+  }
+  function returnFocus() {
+    const trigger = document.getElementById(triggerId);
+    if (!trigger) return;
+    const title = document.querySelector<HTMLElement>(
+      '[data-testid="visibility-panel"] [data-visibility-title]',
+    );
+    (title ?? trigger).focus();
+  }
+  function failed(err: unknown, active = scope) {
+    if (!active.current()) return false;
+    toast.error(CHANGE_FAILED);
+    if (isApiError(err, 403) || isApiError(err, 404)) resetSessionRights(qc, sessionId, "refresh");
+    else refresh();
+    returnFocus();
+    return false;
+  }
 
-  const apply = useCallback(
-    async (input: SessionAudienceInput) => {
-      const before = view.data;
-      try {
-        const r = await update(input);
-        if (!r) return true;
-        announceView(r.visibility);
-        if (r.removedCount > 0 && before) {
-          const previous = viewInput(before);
-          toast(narrowToast(r.removedCount, r.removedNames), {
-            duration: UNDO_MS,
-            action: {
-              label: "Undo",
-              onClick: () => {
-                update(previous)
-                  .then((u) => {
-                    if (u) announceView(u.visibility);
-                  })
-                  .catch(failed);
+  async function apply(input: SessionAudienceInput) {
+    if (!editable || !current || !scope.current()) return false;
+    undo.clear();
+    try {
+      const r = await update(input);
+      if (!r || !scope.current() || !visibilityEditable(r.visibility)) return false;
+      announceView(r.visibility);
+      if (r.removedCount > 0) {
+        const previous = viewInput(current);
+        let id: string | number | undefined;
+        undo.offer(
+          r.visibility,
+          (duration, close) => {
+            id = toast(narrowToast(r.removedCount, r.removedNames), {
+              ...(id === undefined ? {} : { id }),
+              duration,
+              dismissible: true,
+              onDismiss: close,
+              onAutoClose: close,
+              action: {
+                label: "Undo",
+                onClick: async () => {
+                  const live = undo.take(close);
+                  if (!live) return;
+                  try {
+                    const undone = await live.update(previous, r.visibility);
+                    if (!live.scope.current()) return;
+                    if (undone) announceView(undone.visibility);
+                    else toast.error(CHANGE_FAILED);
+                    returnFocus();
+                  } catch (error) {
+                    failed(error, live.scope);
+                  }
+                },
               },
-            },
-          });
-        }
-        return true;
-      } catch (err) {
-        return failed(err);
+            });
+          },
+          () => {
+            if (id !== undefined) toast.dismiss(id);
+          },
+          Date.now(),
+          () => {
+            // Replace the sensitive contents in place. Dismissing and adding
+            // a second toast leaves the old action in the DOM during its exit.
+            if (id !== undefined) toast("Checking access", { id, action: null, dismissible: false });
+          },
+        );
       }
-    },
-    [view.data, update, announceView, failed],
-  );
-
-  const wouldLoseAccess = useCallback(
-    (input: SessionAudienceInput) => (view.data ? loseAccessOnChange(view.data, viewerId, input) : false),
-    [view.data, viewerId],
-  );
+      return true;
+    } catch (err) {
+      return failed(err);
+    }
+  }
 
   const onOpen = useCallback(() => setPeopleOpen(true), []);
-  const model = useMemo(
-    () => (view.data ? modelFromView(view.data, viewerId, projectCount.current) : null),
-    [view.data, viewerId],
-  );
-
-  if (!model) {
-    if (view.isError)
+  if (!current) {
+    if (view.isError && !checking)
       return <PanelError surface={surface} onRetry={() => void view.refetch()} retrying={view.isFetching} />;
     return <PanelSkeleton surface={surface} />;
   }
   return (
     <PanelBody
-      model={model}
+      key={editable ? "editor" : "reader"}
+      model={modelFromView(current, viewerId, projectCount.current, canChange)}
       surface={surface}
       apply={apply}
-      wouldLoseAccess={wouldLoseAccess}
+      wouldLoseAccess={(input) => loseAccessOnChange(current, viewerId, input)}
       search={{
-        q,
+        q: editable ? q : "",
         onQuery: setQ,
-        results: people.data?.people,
-        searching: people.isFetching,
+        results: editable && !people.isError ? people.data?.people : undefined,
+        searching: editable && people.isFetching,
         onOpen,
       }}
-      announce={announce}
+      announce={editable ? announce : ""}
     />
   );
 }

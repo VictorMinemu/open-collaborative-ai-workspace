@@ -290,3 +290,10 @@ describe("exec output tail: linear on a hostile newline run (sandbox output is t
     expect(exec("a \n").details?.outputTail).toBe("a ");
   });
 });
+
+it("describes an outstanding approval without revealing any target", () => {
+  const step = stepFor("ocw_sandbox_read", { path: "report.txt" }, ok());
+  expect(currentPhrase({ ...step, outcome: { ...step.outcome, kind: "waiting_approval" } })).toBe(
+    "waiting for approval",
+  );
+});

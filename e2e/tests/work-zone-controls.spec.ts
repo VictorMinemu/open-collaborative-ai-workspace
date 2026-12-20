@@ -1,7 +1,8 @@
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 // The inventory is code (WZC-06): the spec asserts what the UI offers against it, not against a copy.
 import { isExposed } from "../../packages/contracts/src/runtime-controls/index.ts";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
+import { test } from "../support/keys-test";
 import {
   closeSurface,
   openNewSession,
@@ -29,6 +30,7 @@ import { ADMIN, shot } from "./env";
  * reloading, and the next turn runs on the new model (the fake says `Model: <id>`).
  */
 
+test.use({ trace: "off", screenshot: "off", video: "off" });
 test.describe.configure({ mode: "serial" });
 
 async function signIn(page: Page) {

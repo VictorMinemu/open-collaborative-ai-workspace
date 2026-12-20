@@ -1,26 +1,48 @@
+import { randomUUID } from "node:crypto";
 import {
-  DEVICE_LINK_PROTOCOL_VERSION,
-  type DeviceProjectAnnouncement,
-  DeviceToServerFrame,
+  DEVICE_ISSUANCE_MARGIN_MS,
+  DEVICE_PROOF_AUDIENCE,
+  DEVICE_PROOF_VERSION,
+  DEVICE_SOCKET_PROOF_MAX_BYTES,
+  DEVICE_SOCKET_PROOF_TIMEOUT_MS,
   EventTypes,
-  type ServerToDeviceFrame,
+  offersPromptOrigin,
+  SocketChallengeFrame,
+  SocketProofFrame,
 } from "@ocw/contracts";
 import { projects } from "@ocw/db";
+import {
+  DEVICE_LINK_PROTOCOL_VERSION,
+  DEVICE_RESUME_TIMEOUT_MS,
+  type DeviceProjectAnnouncement,
+  DeviceToServerFrame,
+  SESSION_FILE_LOOKUP_LIMITS,
+  type ServerToDeviceFrame,
+  SessionFilesResultFrame,
+} from "@ocw/protocol";
 import { and, eq, isNull, notInArray, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import type { RawData, WebSocket } from "ws";
 import type { App, Core } from "../../core";
-import { sha256Hex } from "../../lib/crypto";
+import { randomToken, sha256Hex } from "../../lib/crypto";
 import { createPermissionService } from "../organization";
-import { authenticateDeviceJwt } from "./auth";
-import type { DeviceHub, DeviceRef } from "./hub";
+import {
+  authenticateDeviceJwt,
+  claimDeviceSocket,
+  DeviceAuthorityLost,
+  isVerifiedDeviceSocket,
+} from "./auth";
+import { secure } from "./device-grant";
+import { verifySocketProof } from "./device-proof";
+import type { DeviceHub } from "./hub";
+import { startLimitKey } from "./pairing";
+import { confirmPromptOrigin } from "./prompt-origin";
 import { bearerValue, looksLikeJwt } from "./token";
 
-/** A device still using its raw token is warned and audited at most once per this window. */
-export const LEGACY_TOKEN_AUDIT_EVERY_MS = 60 * 60_000;
-const HELLO_TIMEOUT_MS = 10_000;
 const IDLE_TIMEOUT_MS = 60_000;
 const TOUCH_EVERY_MS = 30_000;
+// Retain a burst of live snapshots while checking authority. At 256 KiB per frame this caps the queue at 8 MiB.
+const MAX_PENDING_BROWSER_FRAMES = 32;
 
 /** Anything that looks like a host path (POSIX, home, Windows drive, UNC, file URL). */
 export function looksAbsolute(value: string): boolean {
@@ -31,7 +53,13 @@ export function looksAbsolute(value: string): boolean {
 export function sanitizeAnnouncements(list: DeviceProjectAnnouncement[]): DeviceProjectAnnouncement[] {
   const out: DeviceProjectAnnouncement[] = [];
   for (const p of list) {
-    if (looksAbsolute(p.localId) || looksAbsolute(p.name) || /[\\/]/.test(p.name)) continue;
+    if (
+      p.localId.startsWith("folder:") ||
+      looksAbsolute(p.localId) ||
+      looksAbsolute(p.name) ||
+      /[\\/]/.test(p.name)
+    )
+      continue;
     out.push({ ...p, gitRemote: p.gitRemote && looksAbsolute(p.gitRemote) ? null : p.gitRemote });
   }
   return out;
@@ -49,79 +77,33 @@ function errorName(err: unknown): string {
   return err instanceof Error ? err.name : typeof err;
 }
 
-/**
- * `GET /runtime/ws` — the Device Link. The credential is verified BEFORE the upgrade:
- * - a 10-minute device JWT (aud `ocw:device-link`, from `POST /api/v1/devices/token`) verified against the
- *   JWKS, then the device row re-checked (a revoked device is refused even with a JWT it still holds), through
- *   `authenticateDeviceJwt` (`auth.ts`, shared with the file transfer route, 07.17.1.1 PD-05);
- * - the raw device token (SHA-256 lookup), only while `OCW_ACCEPT_LEGACY_DEVICE_TOKEN` is true, for desktop
- *   apps built before Phase 2 (D-03): warned and audited (`device.legacy_token_used`) once per device per hour.
- * Either way the resolver decides `device.link` for the device principal. A user JWT never verifies here.
- * The first frame must be `hello`; afterwards frames are processed strictly in order.
- */
+/** Authenticate the signed pairing and resolve device.link before the upgrade.
+ * Every connector must prove possession on this socket before sending hello. */
 export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
   const perms = createPermissionService(core);
-  const acceptLegacyToken = core.env.OCW_ACCEPT_LEGACY_DEVICE_TOKEN;
-  /** deviceId → when its legacy-token use was last warned and audited (this API instance). */
-  const legacyAuditedAt = new Map<string, number>();
-
-  /** Raw device token (pre-Phase 2 desktop apps) → its non-revoked device, with `device.link` decided. */
-  async function deviceFromLegacyToken(req: FastifyRequest, token: string): Promise<DeviceRef | null> {
-    if (!acceptLegacyToken) return null;
-    const found = await core.db.lookups.deviceByTokenHash(sha256Hex(token));
-    if (!found) return null;
-    req.device = found;
-    const allowed = await core.db.withTenant({ organizationId: found.organizationId, userId: null }, (tx) =>
-      perms.can(req, tx, "device.link"),
-    );
-    if (!allowed) return null;
-    await noteLegacyUse(req, found);
-    return found;
-  }
-
-  /** Warn and audit a legacy-token connection, at most once per device per hour. Never fails the upgrade. */
-  async function noteLegacyUse(req: FastifyRequest, device: DeviceRef): Promise<void> {
-    const now = Date.now();
-    const last = legacyAuditedAt.get(device.deviceId);
-    if (last !== undefined && now - last < LEGACY_TOKEN_AUDIT_EVERY_MS) return;
-    legacyAuditedAt.set(device.deviceId, now);
-    req.log.warn(
-      { deviceId: device.deviceId },
-      "device connected with its legacy device token; rebuild the desktop app (OCW_ACCEPT_LEGACY_DEVICE_TOKEN)",
-    );
-    try {
-      await core.db.withTenant({ organizationId: device.organizationId, userId: null }, (tx) =>
-        core.audit.record(tx, {
-          action: "device.legacy_token_used",
-          resourceType: "device",
-          resourceId: device.deviceId,
-          actorKind: "device",
-          actorId: device.deviceId,
-          deviceId: device.deviceId,
-          userId: null,
-          result: "success",
-        }),
-      );
-    } catch (err) {
-      legacyAuditedAt.delete(device.deviceId);
-      req.log.warn({ err, deviceId: device.deviceId }, "could not audit a legacy device token use");
-    }
-  }
-
   app.get(
     "/runtime/ws",
     {
       websocket: true,
-      config: { authz: "device" },
+      config: {
+        authz: "device",
+        rateLimit: {
+          max: 60,
+          timeWindow: "1 minute",
+          keyGenerator: (req: FastifyRequest) => `device-socket:${startLimitKey(req.ip)}`,
+        },
+      },
       schema: { hide: true },
       onRequest: async (req, reply) => {
         const token = bearerValue(req.headers);
-        const found = !token
-          ? null
-          : looksLikeJwt(token)
-            ? await authenticateDeviceJwt(core, perms, req, token)
-            : await deviceFromLegacyToken(req, token);
-        if (!found) {
+        // ADR-0104: an unbound legacy JWT is admitted only in transition mode, without a socket proof.
+        // Both paths keep the transport requirement (HTTPS, or loopback-only plain HTTP).
+        let found =
+          looksLikeJwt(token) && req.headers.origin === undefined && !req.url.includes("?")
+            ? await authenticateDeviceJwt(core, perms, req, token, "socket", { legacy: true })
+            : null;
+        if (found && !secure(req, core)) found = null;
+        if (!found || !isVerifiedDeviceSocket(found) || (!found.legacy && !req.deviceSocketKey)) {
           req.device = undefined;
           return reply.code(401).send({ error: { code: "unauthorized", message: "Invalid device token" } });
         }
@@ -129,43 +111,136 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
       },
     },
     (socket: WebSocket, req: FastifyRequest) => {
-      const device = req.device as DeviceRef;
+      const device = req.device;
+      if (!isVerifiedDeviceSocket(device) || (!device.legacy && !req.deviceSocketKey))
+        return socket.close(4403, "device rejected");
       const log = req.log.child({ deviceId: device.deviceId });
+      const key = req.deviceSocketKey;
+      const deadline = Math.min(
+        Date.now() + DEVICE_SOCKET_PROOF_TIMEOUT_MS - DEVICE_ISSUANCE_MARGIN_MS,
+        device.expiresAt,
+      );
+      const token = bearerValue(req.headers);
+      if (device.legacy) log.warn("legacy device link opened (OCW_ACCEPT_LEGACY_DEVICE_TOKEN)");
+      // A legacy peer (ADR-0104) has no key to prove: it says hello first, as in v0.6.8.
+      const challenge =
+        device.legacy || !key
+          ? null
+          : SocketChallengeFrame.parse({
+              type: "socket.challenge",
+              challenge: {
+                version: DEVICE_PROOF_VERSION,
+                algorithm: "Ed25519",
+                purpose: "socket",
+                origin: new URL(core.env.OCW_PUBLIC_API_URL).origin,
+                audience: DEVICE_PROOF_AUDIENCE,
+                clientId: key.clientId,
+                deviceId: device.deviceId,
+                organizationId: device.organizationId,
+                ownerUserId: device.ownerUserId,
+                challengeId: randomUUID(),
+                nonce: randomToken(32),
+                expiresAt: deadline,
+                fingerprint: key.fingerprint,
+                generation: device.binding.generation,
+                connectionId: device.binding.connectionId,
+                protocolVersion: DEVICE_LINK_PROTOCOL_VERSION,
+                jwtDigest: sha256Hex(token),
+              },
+            });
+      const forgetPending = hub.watchPending(device, socket);
+      let proven = challenge === null;
+      const pending = () => socket.readyState === socket.OPEN && Date.now() < deadline;
       let helloDone = false;
+      let promptOrigin = false;
+      let resumeTimer: NodeJS.Timeout | undefined;
       let lastFrameAt = Date.now();
       let lastTouch = Date.now();
       let chain: Promise<void> = Promise.resolve();
+      const browserFrames: Buffer[] = [];
+      let checkingBrowser = false;
 
-      const send = (frame: ServerToDeviceFrame) => {
-        if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(frame));
+      // Keep one row check in flight outside the JSON chain. Start handlers in receive order under the lock,
+      // releasing it without waiting for any consumer. Check authority even after a missed notification.
+      const flushBrowser = async () => {
+        if (checkingBrowser) return;
+        checkingBrowser = true;
+        try {
+          while (browserFrames.length) {
+            const allowed = await hub.withCurrentSocket(device, socket, () => {
+              for (const bytes of browserFrames.splice(0)) {
+                if (!hub.isReadySocket(device.deviceId, socket)) return;
+                try {
+                  const result = hub.browserHandler?.onBinary?.(device, bytes);
+                  if (result)
+                    result.catch((err: unknown) =>
+                      log.warn({ error: errorName(err) }, "browser frame failed"),
+                    );
+                } catch (err) {
+                  log.warn({ error: errorName(err) }, "browser frame failed");
+                }
+              }
+            });
+            if (!allowed) break;
+          }
+        } finally {
+          checkingBrowser = false;
+          browserFrames.length = 0;
+        }
       };
 
-      const helloTimer = setTimeout(() => {
-        if (!helloDone) socket.close(4400, "hello expected");
-      }, HELLO_TIMEOUT_MS);
+      const send = (frame: ServerToDeviceFrame) => {
+        if (socket.readyState === socket.OPEN && (!helloDone || hub.isCurrentSocket(device.deviceId, socket)))
+          socket.send(JSON.stringify(frame));
+      };
+
+      const expiryTimer = device.legacy
+        ? undefined
+        : setTimeout(
+            () => {
+              socket.close(4401, "credential expired");
+            },
+            Math.max(0, device.expiresAt - Date.now()),
+          );
+      const helloTimer = setTimeout(
+        () => {
+          if (!helloDone) socket.close(4401, "handshake timeout");
+        },
+        Math.max(0, deadline - Date.now()),
+      );
       const idleTimer = setInterval(() => {
         if (Date.now() - lastFrameAt > IDLE_TIMEOUT_MS) socket.terminate();
       }, 15_000);
 
-      const handle = async (raw: string, receivedAt: number) => {
-        let json: unknown;
-        try {
-          json = JSON.parse(raw);
-        } catch {
+      const handle = async (json: unknown, receivedAt: number) => {
+        if (socket.readyState !== socket.OPEN || (helloDone && !hub.isCurrentSocket(device.deviceId, socket)))
+          return;
+        if (helloDone && !(await hub.withCurrentSocket(device, socket))) return;
+        if (json === undefined) {
+          if (!helloDone) return socket.close(4426, "invalid handshake");
           return send({ type: "error", code: "bad_frame", message: "frames must be JSON" });
         }
+        const type = (json as { type?: unknown } | null)?.type;
+        if (type === "socket.proof" || type === "socket.challenge")
+          return socket.close(4426, "unexpected proof");
         const parsed = DeviceToServerFrame.safeParse(json);
         if (!parsed.success) {
-          const type = (json as { type?: unknown } | null)?.type;
-          log.warn({ type: String(type) }, "invalid device frame");
-          return send({ type: "error", code: "invalid_frame", message: `invalid ${String(type)} frame` });
+          if (!helloDone) return socket.close(4426, "invalid handshake");
+          log.warn("invalid device frame");
+          return send({ type: "error", code: "invalid_frame", message: "invalid device frame" });
         }
         const frame = parsed.data;
-        if (!helloDone && frame.type !== "hello") {
-          return send({ type: "error", code: "hello_required", message: "send hello first" });
-        }
+        if (!helloDone && frame.type !== "hello") return socket.close(4426, "hello required");
+        if (frame.type !== "hello" && frame.type !== "resume" && !hub.isReadySocket(device.deviceId, socket))
+          return send({ type: "error", code: "resume_required", message: "confirm inventory first" });
         switch (frame.type) {
           case "hello": {
+            // A rejected peer can have another hello queued before the close handshake finishes.
+            if (socket.readyState !== socket.OPEN) return;
+            if (helloDone) {
+              socket.close(4426, "duplicate hello");
+              return;
+            }
             if (frame.protocolVersion !== DEVICE_LINK_PROTOCOL_VERSION) {
               send({
                 type: "error",
@@ -175,13 +250,62 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
               socket.close(4426, "unsupported protocol version");
               return;
             }
+            if (!proven || !pending()) return socket.close(4401, "handshake expired");
+            const claimed = await claimDeviceSocket(core, perms, device, key, pending, () =>
+              hub.ownsSocket(device.deviceId, socket),
+            );
+            if (!pending()) return socket.close(4401, "handshake expired");
+            if (!claimed) return socket.close(4403, "device rejected");
             helloDone = true;
+            promptOrigin = offersPromptOrigin(frame);
             clearTimeout(helloTimer);
-            await hub.attach(device, socket, frame);
+            if (frame.resume) {
+              resumeTimer = setTimeout(() => {
+                if (
+                  hub.isCurrentSocket(device.deviceId, socket) &&
+                  !hub.isReadySocket(device.deviceId, socket)
+                )
+                  socket.close(4400, "resume timeout");
+              }, DEVICE_RESUME_TIMEOUT_MS);
+            }
+            try {
+              await hub.attach(device, socket, frame, claimed.previous);
+            } finally {
+              forgetPending();
+            }
             return;
           }
+          case "session.editor.claim":
+            if (!hub.onSessionEditorClaim(core, perms, device, socket, frame))
+              send({ type: "error", code: "invalid_frame", message: "invalid device frame" });
+            return;
+          case "prompt.origin.confirm": {
+            const accepted = promptOrigin && (await confirmPromptOrigin(core, device, frame));
+            await hub.withCurrentSocket(device, socket, () =>
+              send({
+                type: "prompt.origin.receipt",
+                challengeId: frame.challengeId,
+                operationId: frame.operationId,
+                accepted,
+              }),
+            );
+            return;
+          }
+          case "resume":
+            await hub.resume(device, socket, frame);
+            clearTimeout(resumeTimer);
+            return;
           case "projects.sync":
             return syncProjects(frame.projects);
+          case "park":
+            // Never forward a receipt to another link or treat an ordered drain as suspension.
+            if (!(await hub.park(device, socket, frame)))
+              send({ type: "error", code: "park_unavailable", message: "park unavailable" });
+            return;
+          case "drain":
+            // This callback runs on the ordered chain after all earlier
+            // frame handlers. Never route the reply to a replacement link.
+            return send({ type: "drain.ack", requestId: frame.requestId });
           case "heartbeat":
             if (Date.now() - lastTouch > TOUCH_EVERY_MS) {
               lastTouch = Date.now();
@@ -189,14 +313,31 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
             }
             return;
           case "ack":
-            return hub.onAck(device, frame);
+            if (frame.checkoutConflict)
+              return hub.onCheckoutConflict(device, frame.commandId, frame.checkoutConflict, socket);
+            return hub.onAck(device, frame, socket);
+          case "usage.receipt": {
+            const accepted = await hub.sessionHandler?.onUsageReceipt?.(device, frame.receipt);
+            await hub.withCurrentSocket(device, socket, () =>
+              send({ type: "usage.ack", id: frame.receipt.id, accepted: accepted === true }),
+            );
+            return;
+          }
           case "event":
-            return hub.sessionHandler?.onEvent(device, frame);
+            await hub.onEvent(device, frame, socket);
+            if (frame.event.type === "prompt.completed")
+              hub.workspaceOn(device.deviceId, socket)?.retire(frame.sessionId, true, frame.event.promptId);
+            return;
+          case "workspace.mcp.call":
+            // Bounded off-chain calls let stop, revocation and capability loss interrupt a slow operation.
+            hub.workspaceOn(device.deviceId, socket)?.dispatchWorkspaceMcp(frame, receivedAt);
+            return;
           case "diff.result":
             return hub.onDiffResult(device, frame);
           case "title.result":
             return hub.onTitleResult(device, frame);
           case "capabilities":
+            hub.workspaceOn(device.deviceId, socket)?.capabilities(frame.workspaceMcp);
             return hub.onCapabilities(device, frame);
           case "runtime.maintenance":
             return hub.onRuntimeMaintenance(device, frame);
@@ -251,7 +392,22 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
           { organizationId: device.organizationId, userId: device.ownerUserId },
           async (tx) => {
             const out: Array<{ localId: string; projectId: string }> = [];
+            if (!(await hub.lockCurrentSocket(tx, device, socket))) return out;
             for (const p of list) {
+              // A sync never creates or promotes temporary folders. A converted folder retains the same local id.
+              if (p.localId.startsWith("scratch_")) {
+                const [converted] = await tx
+                  .select({ id: projects.id })
+                  .from(projects)
+                  .where(
+                    and(
+                      eq(projects.deviceId, device.deviceId),
+                      eq(projects.localId, p.localId),
+                      eq(projects.kind, "folder"),
+                    ),
+                  );
+                if (!converted) continue;
+              }
               const [row] = await tx
                 .insert(projects)
                 .values({
@@ -266,6 +422,7 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
                 })
                 .onConflictDoUpdate({
                   target: [projects.deviceId, projects.localId],
+                  setWhere: isNull(projects.folderPreparationId),
                   set: {
                     name: p.name,
                     gitRemote: p.gitRemote,
@@ -275,7 +432,7 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
                   },
                 })
                 .returning({ id: projects.id });
-              out.push({ localId: p.localId, projectId: row!.id });
+              if (row) out.push({ localId: p.localId, projectId: row.id });
             }
             const keep = list.map((p) => p.localId);
             await tx
@@ -284,7 +441,9 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
               .where(
                 and(
                   eq(projects.deviceId, device.deviceId),
+                  eq(projects.kind, "folder"),
                   isNull(projects.removedAt),
+                  isNull(projects.folderPreparationId),
                   ...(keep.length > 0 ? [notInArray(projects.localId, keep)] : []),
                 ),
               );
@@ -292,43 +451,94 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
               deviceId: device.deviceId,
               count: out.length,
             });
+            if (!hub.isCurrentSocket(device.deviceId, socket)) throw new Error("Device link replaced");
             return out;
           },
         );
-        send({ type: "projects.ack", projects: acked });
+        await hub.withCurrentSocket(device, socket, () => send({ type: "projects.ack", projects: acked }));
       };
 
       socket.on("message", (data, isBinary) => {
+        if (socket.readyState !== socket.OPEN) return;
         lastFrameAt = Date.now();
-        // 07.13 (D-15, PD-12, research Pattern 6): a binary frame is a live browser frame. It never enters the JSON
-        // chain (a stream of JPEGs must never delay an ack) and is never parsed as JSON; ws `maxPayload` caps its
-        // size. Before hello it is dropped. A handler failure is logged by its error name only, never the bytes.
-        if (isBinary) {
-          if (!helloDone) return;
+        if (lastFrameAt >= device.expiresAt) return socket.close(4401, "credential expired");
+        if (!proven) {
+          // Consume exactly one bounded frame before any await or application dispatch.
+          if (!pending()) return socket.close(4401, "handshake expired");
+          if (isBinary || asBuffer(data).length > DEVICE_SOCKET_PROOF_MAX_BYTES)
+            return socket.close(4426, "proof required");
           try {
-            const pending = hub.browserHandler?.onBinary?.(device, asBuffer(data));
-            if (pending)
-              pending.catch((err: unknown) => log.warn({ error: errorName(err) }, "browser frame failed"));
-          } catch (err) {
-            log.warn({ error: errorName(err) }, "browser frame failed");
+            const frame = SocketProofFrame.safeParse(JSON.parse(data.toString()));
+            if (
+              !challenge ||
+              !key ||
+              !frame.success ||
+              frame.data.challengeId !== challenge.challenge.challengeId ||
+              !verifySocketProof(challenge.challenge, key.publicKey, frame.data.proof, token)
+            )
+              return socket.close(4403, "invalid proof");
+            proven = true;
+          } catch {
+            socket.close(4426, "invalid proof");
           }
           return;
         }
+        // 07.13 (D-15, PD-12, research Pattern 6): a binary frame is a live browser frame. It never enters the JSON
+        // chain (a stream of JPEGs must never delay an ack) and is never parsed as JSON; ws `maxPayload` caps its
+        // size. Drop it until this connection is ready. Log only the error name, never the bytes.
+        if (isBinary) {
+          // A superseded socket can still have queued binary frames during its replacement close.
+          if (helloDone && !hub.isCurrentSocket(device.deviceId, socket)) return;
+          if (!hub.isReadySocket(device.deviceId, socket))
+            return socket.close(4426, "unexpected binary frame");
+          if (browserFrames.length === MAX_PENDING_BROWSER_FRAMES) browserFrames.shift();
+          browserFrames.push(asBuffer(data));
+          void flushBrowser();
+          return;
+        }
         const raw = data.toString();
+        let decoded: unknown;
+        try {
+          decoded = JSON.parse(raw);
+        } catch {
+          /* Preserve ordered invalid-frame handling. */
+        }
+        // A waiting turn may own the ordered handler. Only the live, bounded correlation
+        // can enter this side path. It never acknowledges a command or advances a cursor.
+        if (helloDone && (decoded as { type?: unknown } | null)?.type === "session.files.result") {
+          if (Buffer.byteLength(raw) > SESSION_FILE_LOOKUP_LIMITS.maxBytes) return;
+          const parsed = SessionFilesResultFrame.safeParse(decoded);
+          if (parsed.success) hub.onSessionFilesResult(device, socket, parsed.data);
+          return;
+        }
         // 07.13.1.1 (IN-03): when the frame arrived, before it waits behind the frames ahead of it.
-        const receivedAt = Date.now();
+        const receivedAt = lastFrameAt;
         chain = chain
-          .then(() => handle(raw, receivedAt))
+          .then(() => handle(decoded, receivedAt))
           .catch((err) => {
+            if (err instanceof DeviceAuthorityLost) return socket.close(err.code, "device authority lost");
+            if (!helloDone) {
+              socket.close(pending() ? 1011 : 4401, "handshake failed");
+              return;
+            }
+            // A superseded inventory rolls back on the next row lock. Never close the replacement.
+            if (helloDone && !hub.isCurrentSocket(device.deviceId, socket)) return;
+            if (helloDone && !hub.isReadySocket(device.deviceId, socket))
+              socket.close(1011, "handshake failed");
             log.error({ err }, "device frame handling failed");
           });
       });
       socket.on("close", () => {
+        browserFrames.length = 0;
+        clearTimeout(expiryTimer);
         clearTimeout(helloTimer);
+        clearTimeout(resumeTimer);
         clearInterval(idleTimer);
         if (helloDone) hub.detach(device, socket);
       });
-      socket.on("error", (err) => log.warn({ err }, "device socket error"));
+      socket.on("error", (err) => log.warn({ error: errorName(err) }, "device socket error"));
+      if (!pending()) return socket.close(4401, "credential expired");
+      if (challenge) socket.send(JSON.stringify(challenge));
     },
   );
 }

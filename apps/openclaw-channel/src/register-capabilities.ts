@@ -1,4 +1,5 @@
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/channel-core";
+import { registerRunGate } from "./run-gate.js";
 import {
   registerToolGate,
   TOOL_GATE_PRIORITY,
@@ -6,6 +7,7 @@ import {
   type ToolGuard,
   toolGuard,
 } from "./tool-guard.js";
+import { registerUsageHook } from "./usage-hook.js";
 
 /**
  * The plugin's capability registrations (`defineChannelPluginEntry({ registerCapabilities })`): the call-time
@@ -23,6 +25,8 @@ import {
  */
 export function registerCapabilities(api: OpenClawPluginApi, guard: ToolGuard = toolGuard): void {
   registerToolGate(api, guard);
+  registerRunGate(api, guard);
+  registerUsageHook(api, guard);
   announce(api);
 }
 

@@ -487,3 +487,29 @@ describe("Phase 6 multiplayer AI chat contracts (06-01)", () => {
     );
   });
 });
+
+describe("search and reader compatibility", () => {
+  it("retains the old search reason and reads at most twenty server-captured sources", async () => {
+    const { AiToolUnavailableReason, AI_MAX_SEARCHES_PER_TURN, AI_MAX_WEB_READS_PER_TURN } = await import(
+      "./ai-chat"
+    );
+    for (const reason of ["web_research_off", "search_not_configured"])
+      expect(AiToolUnavailableReason.parse(reason)).toBe(reason);
+    expect([AI_MAX_SEARCHES_PER_TURN, AI_MAX_WEB_READS_PER_TURN]).toEqual([5, 10]);
+    const readSources = ["read", "archived", "blocked", "needs_browser", "failed"].map((outcome) => ({
+      domain: "example.org",
+      href: "https://example.org/news",
+      outcome,
+    }));
+    expect(AiGeneration.parse({ ...generation, readSources }).readSources).toEqual(readSources);
+    expect(
+      AiGeneration.safeParse({ ...generation, readSources: Array(21).fill(readSources[0]) }).success,
+    ).toBe(false);
+    expect(
+      AiGeneration.safeParse({
+        ...generation,
+        readSources: [{ ...readSources[0], href: "javascript:alert(1)" }],
+      }).success,
+    ).toBe(false);
+  });
+});

@@ -1,6 +1,13 @@
 "use client";
 
-import { type AgentColor, type AgentList, agentColorOf, type Notice, type NoticeTab } from "@ocw/contracts";
+import {
+  type AgentColor,
+  type AgentList,
+  agentColorOf,
+  modelRefusalText,
+  type Notice,
+  type NoticeTab,
+} from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   AlarmClock,
@@ -9,6 +16,7 @@ import {
   Check,
   CircleCheck,
   Eye,
+  FolderClock,
   ListChecks,
   type LucideIcon,
   Newspaper,
@@ -32,11 +40,13 @@ import { usePersonalAgents } from "@/lib/agent-queries";
 import { botKeys } from "@/lib/bots-queries";
 import { useChannels } from "@/lib/chat-queries";
 import { noticeHref, useNoticeZone, useUpdateNotice } from "@/lib/notice-queries";
+import { safeRecoveryRow } from "@/lib/notice-recovery";
 import { type SkillOfferView, useDecideSkillOffer, useSkillOffer } from "@/lib/skill-surface-queries";
 import { cn } from "@/lib/utils";
 import { AgentColorDot } from "../agent-color-dot";
 import { noticeTime, untilText } from "../time";
 import { NoticeRowMenu, WIDE_ROW_QUERY } from "./notice-row-menu";
+import { RecoveryAction } from "./recovery-action";
 import { SnoozeMenu } from "./snooze-menu";
 
 export { untilText };
@@ -52,7 +62,9 @@ const SECURITY_KINDS: ReadonlySet<Notice["kind"]> = new Set([
  * § 7.6): a proposal's note, a rejection's reason and the paused interview's sentence, all plain text.
  */
 const BODY_KINDS: ReadonlySet<Notice["kind"]> = new Set([
+  "work_session.scratch_expiring",
   "agent.notice",
+  "automation.model_refused",
   "reminder",
   "digest.daily",
   "connector.proposed",
@@ -80,6 +92,7 @@ const SKILL_KINDS: ReadonlySet<Notice["kind"]> = new Set([
 
 /** The tile icon of a notice that is not an agent's own (UI-SPEC § 6.2 "Source icon"). */
 function sourceIcon(n: Pick<Notice, "kind" | "source">): { icon: LucideIcon; name: string } {
+  if (n.kind === "work_session.scratch_expiring") return { icon: FolderClock, name: "temporary-folder" };
   if (SECURITY_KINDS.has(n.kind)) return { icon: ShieldAlert, name: "security" };
   if (n.kind === "system.agent_chat_opened") return { icon: BotMessageSquare, name: "chat-opened" };
   if (n.kind === "digest.daily") return { icon: Newspaper, name: "summary" };
@@ -308,7 +321,19 @@ function SkillOfferActs({
  * holds Open, Mark as seen / Mark as new and Snooze… (`NoticeRowMenu`, which also holds Mute everywhere). Each is
  * optimistic (`useUpdateNotice`, `useSnoozeNotice`).
  */
-export function NoticeRow({ notice, tab }: { notice: Notice; tab: NoticeTab }) {
+export function NoticeRow({
+  notice: stored,
+  tab,
+  checking = false,
+}: {
+  notice: Notice;
+  tab: NoticeTab;
+  checking?: boolean;
+}) {
+  const notice =
+    stored.recovery === undefined && stored.kind === "automation.model_refused"
+      ? { ...stored, ...modelRefusalText(stored.link) }
+      : safeRecoveryRow(stored, checking);
   const titleId = `notice-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const article = useRef<HTMLElement>(null);
   const update = useUpdateNotice();
@@ -427,6 +452,7 @@ export function NoticeRow({ notice, tab }: { notice: Notice; tab: NoticeTab }) {
               </>
             )}
           </h2>
+          {notice.recovery ? <RecoveryAction id={notice.id} recovery={notice.recovery} /> : null}
           {body ? (
             <div className="relative z-10 text-[13px] text-muted-foreground leading-5">
               <UntrustedText text={body} clampLines={2} data-testid="notice-body" />

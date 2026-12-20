@@ -1,6 +1,8 @@
 "use client";
 
 import {
+  ArtifactRetentionDays,
+  type ArtifactStorageMode,
   BOT_FILE_LIMITS,
   BOT_WORK_ZONE_LIMITS,
   EFFORT_LABELS,
@@ -24,10 +26,11 @@ import {
   Tags,
   Zap,
 } from "lucide-react";
-import { type ReactNode, useEffect, useId, useState } from "react";
+import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ServerUnreachable } from "@/components/common/server-unreachable";
 import { Button } from "@/components/ui/button";
+import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -41,19 +44,29 @@ import {
   namingRuleValue,
 } from "@/components/work-zone/projects/project-naming-rule";
 import { errorMessage, isApiError } from "@/lib/api";
-import { useCan, usePermissions } from "@/lib/permissions";
+import { usePermissions } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
-import { useUpdateWorkZonePolicy, useWorkZonePolicy } from "@/lib/workzone-policy-queries";
+import { usePolicyManager, useUpdateWorkZonePolicy, useWorkZonePolicy } from "@/lib/workzone-policy-queries";
 import { CloneHostsCard } from "./clone-hosts-card";
 
 /**
  * 07.22-19 (D-06): `allowedCloneHosts` is not in the draft. The allowed Git sites card saves it on its own, so this
  * form's Save never sends a list the card has changed since the page loaded.
  */
+type ArtifactDraft = { mode: ArtifactStorageMode; days: number; revision: number };
+
 type Draft = Omit<
   WorkZonePolicyView,
-  "updatedAt" | "knownModels" | "botSessionsMax" | "botFileMaxBytes" | "allowedCloneHosts"
+  | "updatedAt"
+  | "knownModels"
+  | "botSessionsMax"
+  | "botFileMaxBytes"
+  | "allowedCloneHosts"
+  | "artifactStorageMode"
+  | "artifactRetentionDays"
+  | "artifactPolicyRevision"
 > & {
+  artifacts: ArtifactDraft | null;
   /** 07.16 (D-15, PD-22): always a number in the form (absent on the API = the default). */
   botSessionsMax: number;
   /**
@@ -108,6 +121,8 @@ const FULL_ACCESS_LEGS = [
 
 const NO_LIMIT = "none";
 
+const validArchiveDays = (value: string) => /^[1-9]\d{0,3}$/.test(value) && Number(value) <= 3650;
+
 /** 07.11 (D-02): how far devices may update their coding CLIs; each device can only lower it. */
 const RUNTIME_UPDATE_LEVELS: Array<{ value: RuntimeUpdatesLevel; label: string; description: string }> = [
   {
@@ -133,10 +148,16 @@ export const toDraft = ({
   updatedAt: _u,
   knownModels: _k,
   allowedCloneHosts: _c,
+  // An unrelated save must never replay another administrator's artifact settings.
+  artifactStorageMode: mode,
+  artifactRetentionDays: days,
+  artifactPolicyRevision: revision,
   botFileMaxBytes,
   ...rest
 }: WorkZonePolicyView): Draft => ({
   ...rest,
+  artifacts:
+    mode !== undefined && days !== undefined && revision !== undefined ? { mode, days, revision } : null,
   botSessionsMax: rest.botSessionsMax ?? BOT_WORK_ZONE_LIMITS.orgSessionsDefault,
   // A server ceiling below the stored value shows what applies: the lower of the two wins at every call (PD-11).
   botFileMaxMb: Math.min(
@@ -178,31 +199,57 @@ export function botFileMaxError(value: string, ceilingBytes: number | undefined)
   return n >= 1 && n <= max ? null : BOT_FILE_MAX_COPY.invalid(max);
 }
 
+const ARTIFACT_CONFLICT =
+  "Another admin changed storage settings. Review the current settings before saving again.";
+
 /** A refused save that names a field of the form (400 `invalid_work_zone_policy` with `details.field`). */
 export function policyFieldError(err: unknown): { field: string; message: string } | null {
+  if (isApiError(err, 409) && err.code === "artifact_policy_changed")
+    return { field: "artifacts", message: ARTIFACT_CONFLICT };
   if (!isApiError(err, 400) || err.code !== "invalid_work_zone_policy") return null;
   const field = (err.details as { field?: unknown } | null | undefined)?.field;
   return typeof field === "string" ? { field, message: err.message } : null;
 }
 
-/**
- * The Save body: the whole draft, a runtime left on "any model" sending no list. The bot file limit goes in bytes,
- * only to an API that reported its ceiling (an older one does not know the field), and, given the `saved` draft,
- * only when the field changed (review IN-06): the form shows a stored value floored to whole MB and clamped to the
- * ceiling, which an unrelated save would otherwise write back.
- */
+// An untouched switch follows the live policy. Only a deliberate edit may
+// override another administrator's change while the form is open.
+export function withArchiveEdit(draft: Draft, saved: Draft, edit: string | null | undefined): Draft {
+  let value = saved.completedArchiveDays;
+  if (value !== undefined && edit !== undefined) {
+    if (edit === null) value = null;
+    else if (validArchiveDays(edit)) value = Number(edit);
+  }
+  return { ...draft, completedArchiveDays: value };
+}
+
+/** Without a baseline older callers still receive a complete legacy payload.
+ * The form has a baseline and sends only deliberate edits, including after a refetch. */
 export function toPolicyBody(draft: Draft, restrict: Restrict, saved?: Draft): UpdateWorkZonePolicyRequest {
-  const { botFileMaxMb, serverFileMaxBytes, ...rest } = draft;
-  return {
+  const { botFileMaxMb, serverFileMaxBytes, completedArchiveDays, artifacts, ...rest } = draft;
+  const body: UpdateWorkZonePolicyRequest = {
     ...rest,
     allowedModels: {
       "claude-code": restrict["claude-code"] ? draft.allowedModels["claude-code"] : [],
       codex: restrict.codex ? draft.allowedModels.codex : [],
     },
-    ...(serverFileMaxBytes !== undefined && (saved === undefined || botFileMaxMb !== saved.botFileMaxMb)
-      ? { botFileMaxBytes: botFileMaxMb * MIB }
-      : {}),
   };
+  if (saved) {
+    for (const key of Object.keys(body) as (keyof typeof rest)[]) {
+      if (JSON.stringify(body[key]) === JSON.stringify(saved[key])) delete body[key];
+    }
+  }
+  if (completedArchiveDays !== undefined && completedArchiveDays !== (saved?.completedArchiveDays ?? null))
+    body.completedArchiveDays = completedArchiveDays;
+  // A displayed whole MB may have been rounded down or clamped to the server limit.
+  if (serverFileMaxBytes !== undefined && botFileMaxMb !== saved?.botFileMaxMb)
+    body.botFileMaxBytes = botFileMaxMb * MIB;
+  if (artifacts && saved?.artifacts) {
+    if (artifacts.mode !== saved.artifacts.mode) body.artifactStorageMode = artifacts.mode;
+    if (artifacts.days !== saved.artifacts.days) body.artifactRetentionDays = artifacts.days;
+    if (body.artifactStorageMode !== undefined || body.artifactRetentionDays !== undefined)
+      body.expectedArtifactPolicyRevision = artifacts.revision;
+  }
+  return body;
 }
 const restrictOf = (d: Draft): Restrict => ({
   "claude-code": d.allowedModels["claude-code"].length > 0,
@@ -229,21 +276,33 @@ function canonical(d: Draft): string {
  */
 export function WorkZonePolicySettings() {
   const permissions = usePermissions();
-  const canManage = useCan("work_zone.manage");
-  const policy = useWorkZonePolicy(canManage);
+  const owner = usePolicyManager();
+  const policy = useWorkZonePolicy(!!owner);
+  const notice = useRef<HTMLDivElement>(null);
+  const denied = !owner || isApiError(policy.error, 401) || isApiError(policy.error, 403);
+  const waiting = permissions.isPending || (!owner && permissions.isFetching);
+  useLayoutEffect(() => {
+    if (denied && !waiting) notice.current?.focus();
+  }, [denied, waiting]);
 
-  if (!canManage) {
-    return permissions.isPending ? (
+  if (denied) {
+    return waiting ? (
       <Skeleton className="h-40 rounded-2xl" />
     ) : (
-      <div className="rounded-xl border border-dashed px-4 py-10 text-center text-muted-foreground text-sm">
+      <div
+        ref={notice}
+        role="alert"
+        tabIndex={-1}
+        className="rounded-xl border border-dashed px-4 py-10 text-center text-muted-foreground text-sm"
+      >
         Only workspace admins can change the Work Zone policy.
       </div>
     );
   }
   if (policy.isPending) {
     return (
-      <div className="grid gap-3">
+      <div className="grid gap-3" role="status">
+        <span className="sr-only">Loading Work Zone policy</span>
         <Skeleton className="h-6 w-48" />
         <Skeleton className="h-32 rounded-2xl" />
         <Skeleton className="h-48 rounded-2xl" />
@@ -258,7 +317,7 @@ export function WorkZonePolicySettings() {
     );
   }
   return (
-    <div className="grid gap-8">
+    <div key={owner} className="grid gap-8">
       <PolicyForm policy={policy.data} />
       {/* 07.22-19 (D-06): an older API that does not report the list cannot store it either. */}
       {policy.data.allowedCloneHosts ? <CloneHostsCard hosts={policy.data.allowedCloneHosts} /> : null}
@@ -276,17 +335,59 @@ export function PolicyForm({
 }: {
   policy: WorkZonePolicyView;
   initial?:
-    | { botSessions?: string; botFileMax?: string; botFileMaxError?: string; namingRule?: string }
+    | {
+        archiveDays?: string;
+        artifactDays?: string;
+        botSessions?: string;
+        botFileMax?: string;
+        botFileMaxError?: string;
+        namingRule?: string;
+      }
     | undefined;
 }) {
   const save = useUpdateWorkZonePolicy();
   const namingRuleId = useId();
-  const saved = toDraft(policy);
-  const [draft, setDraft] = useState<Draft>(saved);
+  const [saved, setSaved] = useState(() => toDraft(policy));
+  const [seen, setSeen] = useState(policy);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const message = useRef<HTMLParagraphElement>(null);
+  const active = useRef(false);
+  const submitting = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+  useLayoutEffect(() => {
+    if (feedback) message.current?.focus();
+  }, [feedback]);
+  const [fields, setDraft] = useState<Draft>(saved);
   const [restrict, setRestrict] = useState<Restrict>(restrictOf(saved));
   const [modelErrors, setModelErrors] = useState<Partial<Record<RuntimeId, string>>>({});
   // The field's text, so an out-of-range value stays visible with its error; the draft keeps the last valid number.
   const [botSessions, setBotSessions] = useState(initial?.botSessions ?? String(saved.botSessionsMax));
+  const savedArchive = saved.completedArchiveDays?.toString() ?? null;
+  // A blank enabled field is an unfinished edit. Only the switch can disable the policy.
+  const [archiveEdit, setArchiveEdit] = useState<string | null | undefined>(initial?.archiveDays);
+  const archiveDays =
+    archiveEdit === undefined || saved.completedArchiveDays === undefined ? savedArchive : archiveEdit;
+  const draft = withArchiveEdit(fields, saved, archiveEdit);
+  const [customDays, setCustomDays] = useState<string | undefined>(initial?.artifactDays);
+  const artifactError = customDays !== undefined && !validArtifactDays(customDays) ? RETENTION_ERROR : null;
+  function changeArtifactDays(value: number | string) {
+    setFeedback(null);
+    setCustomDays(typeof value === "string" ? value : undefined);
+    if (typeof value === "string" && !validArtifactDays(value)) return;
+    setDraft((d) => (d.artifacts ? { ...d, artifacts: { ...d.artifacts, days: Number(value) } } : d));
+  }
+  const archiveError =
+    archiveDays !== null && !validArchiveDays(archiveDays) ? "Enter a whole number from 1 to 3650." : null;
+  const [scratchDays, setScratchDays] = useState(String(saved.scratchRetentionDays ?? 14));
+  const scratchError =
+    /^\d{1,2}$/.test(scratchDays) && Number(scratchDays) > 0 && Number(scratchDays) <= 90
+      ? null
+      : "Enter a number of days from 1 to 90.";
   const botError = botSessionsError(botSessions);
   // 07.17.1.1 (D-07): the same pattern for the bot file limit, plus the API's own refusal of the field.
   const [botFileMax, setBotFileMax] = useState(initial?.botFileMax ?? String(saved.botFileMaxMb));
@@ -302,6 +403,9 @@ export function PolicyForm({
   const dirty =
     canonical(draft) !== canonical(saved) ||
     RUNTIME_IDS.some((rt) => restrict[rt] !== savedRestrict[rt]) ||
+    archiveDays !== savedArchive ||
+    artifactError !== null ||
+    scratchDays !== String(saved.scratchRetentionDays ?? 14) ||
     botSessions.trim() !== String(saved.botSessionsMax) ||
     botFileMax.trim() !== String(saved.botFileMaxMb) ||
     (hasNamingRule && namingRuleValue(namingRule) !== (saved.sessionNamingRule ?? null));
@@ -332,15 +436,45 @@ export function PolicyForm({
     });
   }
 
-  function reset() {
+  function loadPolicy(saved: Draft) {
+    setSaved(saved);
     setDraft(saved);
-    setRestrict(savedRestrict);
+    setRestrict(restrictOf(saved));
     setModelErrors({});
+    setArchiveEdit(undefined);
+    setCustomDays(undefined);
+    setScratchDays(String(saved.scratchRetentionDays ?? 14));
     setBotSessions(String(saved.botSessionsMax));
     setBotFileMax(String(saved.botFileMaxMb));
     setBotFileMaxRefused(null);
     setNamingRule(saved.sessionNamingRule ?? "");
     setNamingRefused(null);
+  }
+
+  function reset() {
+    loadPolicy(toDraft(policy));
+    setFeedback(null);
+  }
+
+  // Untouched controls follow the server. Keep the original baseline for other edits
+  // so a storage change cannot accidentally write another admin's settings back.
+  if (seen !== policy && !save.isPending && !submitting.current) {
+    setSeen(policy);
+    const next = toDraft(policy);
+    if (!dirty) loadPolicy(next);
+    else {
+      setSaved({ ...saved, completedArchiveDays: next.completedArchiveDays, artifacts: next.artifacts });
+      if (saved.artifacts?.revision !== next.artifacts?.revision) {
+        if (
+          customDays !== undefined ||
+          fields.artifacts?.mode !== saved.artifacts?.mode ||
+          fields.artifacts?.days !== saved.artifacts?.days
+        )
+          setFeedback(ARTIFACT_CONFLICT);
+        setDraft({ ...fields, artifacts: next.artifacts });
+        setCustomDays(undefined);
+      }
+    }
   }
 
   function changeNamingRule(value: string) {
@@ -371,25 +505,32 @@ export function PolicyForm({
       }
     }
     setModelErrors(errors);
+    if (scratchError || archiveError || artifactError || !dirty || save.isPending) return;
     if (noModes || botError || fileError || namingError || Object.keys(errors).length > 0) return;
+    if (submitting.current) return;
+    submitting.current = true;
+    setFeedback(null);
     try {
       const updated = await save.mutateAsync(toPolicyBody(draft, restrict, saved));
-      const next = toDraft(updated);
-      setDraft(next);
-      setRestrict(restrictOf(next));
-      setBotSessions(String(next.botSessionsMax));
-      setBotFileMax(String(next.botFileMaxMb));
-      setBotFileMaxRefused(null);
-      setNamingRule(next.sessionNamingRule ?? "");
-      setNamingRefused(null);
+      if (!active.current) return;
+      loadPolicy(toDraft(updated));
       toast.success("Work Zone policy saved", {
-        description: "Every Work Zone session follows it from its next turn.",
+        description: "The workspace now uses the saved settings.",
       });
     } catch (err) {
+      if (!active.current || (err instanceof DOMException && err.name === "AbortError")) return;
       const refused = policyFieldError(err);
       if (refused?.field === "botFileMaxBytes") setBotFileMaxRefused(refused.message);
       else if (refused?.field === "sessionNamingRule") setNamingRefused(refused.message);
+      else if (refused?.field === "artifacts") setFeedback(refused.message);
+      else if (
+        draft.artifacts?.mode !== saved.artifacts?.mode ||
+        draft.artifacts?.days !== saved.artifacts?.days
+      )
+        setFeedback("Could not save storage settings. Review your changes and try again.");
       else toast.error("Could not save the Work Zone policy", { description: errorMessage(err) });
+    } finally {
+      submitting.current = false;
     }
   }
 
@@ -597,6 +738,94 @@ export function PolicyForm({
         />
       </Section>
 
+      {policy.completedArchiveDays !== undefined ? (
+        <Section
+          title="Completed sessions"
+          description="The clock starts when a session completes. Marking a session as settled does not start the clock. Files are kept."
+        >
+          <div className="grid gap-3">
+            <div className="flex min-h-11 items-center justify-between gap-3">
+              <label className="cursor-pointer text-sm font-medium" htmlFor="archive-completed">
+                Archive completed sessions
+              </label>
+              <Switch
+                id="archive-completed"
+                data-testid="archive-completed"
+                checked={archiveDays !== null}
+                onCheckedChange={(enabled) => setArchiveEdit(enabled ? (savedArchive ?? "") : null)}
+              />
+            </div>
+            {archiveDays !== null ? (
+              <FormField
+                id="policy-archive-days"
+                label="Days after completion"
+                error={archiveError ?? undefined}
+              >
+                <Input
+                  id="policy-archive-days"
+                  data-testid="policy-archive-days"
+                  inputMode="numeric"
+                  value={archiveDays}
+                  className="sm:w-32 max-lg:min-h-11 max-md:text-base"
+                  onChange={(event) => setArchiveEdit(event.target.value)}
+                />
+              </FormField>
+            ) : null}
+          </div>
+        </Section>
+      ) : null}
+
+      {feedback ? (
+        <p
+          data-testid="artifact-policy-feedback"
+          role="alert"
+          tabIndex={-1}
+          ref={message}
+          className="-mb-5 scroll-mt-16 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-destructive text-sm outline-none focus:ring-2 focus:ring-ring/50"
+        >
+          {feedback}
+        </p>
+      ) : null}
+      <ArtifactFields
+        value={draft.artifacts}
+        customDays={customDays}
+        error={artifactError}
+        onMode={(mode) => {
+          setFeedback(null);
+          setDraft((d) => (d.artifacts ? { ...d, artifacts: { ...d.artifacts, mode } } : d));
+        }}
+        onDays={changeArtifactDays}
+        pending={save.isPending}
+      />
+
+      {policy.scratchRetentionDays !== undefined ? (
+        <Section
+          title="Temporary folders"
+          description="People get a notice 2 days before. A new period applies to folders created from now on."
+        >
+          <FormField id="scratch-days" label="Keep temporary folders for" error={scratchError ?? undefined}>
+            <div className="flex items-center gap-2 text-sm">
+              <Input
+                id="scratch-days"
+                type="number"
+                min={1}
+                max={90}
+                className="w-24"
+                data-testid="policy-scratch-days"
+                value={scratchDays}
+                onChange={(e) => {
+                  const value = e.target.value;
+                  setScratchDays(value);
+                  if (/^\d{1,2}$/.test(value) && Number(value) >= 1 && Number(value) <= 90)
+                    setDraft((d) => ({ ...d, scratchRetentionDays: Number(value) }));
+                }}
+              />{" "}
+              days
+            </div>
+          </FormField>
+        </Section>
+      ) : null}
+
       <Section
         title="Bots"
         description="How many Work Zone sessions bots may run at once, and the largest file they move."
@@ -638,20 +867,32 @@ export function PolicyForm({
           className={cn("mr-auto text-xs", noModes ? "text-destructive" : "text-muted-foreground")}
           aria-live="polite"
         >
-          {noModes
-            ? "Allow at least one mode to save"
-            : dirty
-              ? "Unsaved changes"
-              : policy.updatedAt
-                ? "All changes saved"
-                : "Defaults: Full access and fast mode off"}
+          {feedback
+            ? "Review storage settings"
+            : noModes
+              ? "Allow at least one mode to save"
+              : dirty
+                ? "Unsaved changes"
+                : policy.updatedAt
+                  ? "All changes saved"
+                  : "Defaults: Full access and fast mode off"}
         </span>
         <Button variant="outline" onClick={reset} disabled={!dirty || save.isPending}>
           <RotateCcw /> Discard
         </Button>
         <Button
           onClick={submit}
-          disabled={!dirty || noModes || !!botError || !!fileError || !!namingError || save.isPending}
+          disabled={
+            !dirty ||
+            noModes ||
+            !!archiveError ||
+            !!artifactError ||
+            !!scratchError ||
+            !!botError ||
+            !!fileError ||
+            !!namingError ||
+            save.isPending
+          }
           data-testid="save-policy"
         >
           {save.isPending ? <Spinner /> : <Save />}
@@ -990,6 +1231,150 @@ function BotFileMaxField({
         </div>
       </div>
     </div>
+  );
+}
+
+const STORAGE_MODES = [
+  { mode: "disabled", label: "Disabled", hint: "Only relay files while the host is online." },
+  { mode: "enabled", label: "Enabled", hint: "Store encrypted copies for later access." },
+  {
+    mode: "encrypted_only",
+    label: "Encrypted only",
+    hint: "Also verify the format and key before opening each copy.",
+  },
+] as const;
+const RETENTION_PRESETS = [7, 30, 90] as const;
+const RETENTION_ERROR = "Enter a whole number from 1 to 3650.";
+
+export function validArtifactDays(value: string) {
+  return /^[0-9]+$/.test(value) && ArtifactRetentionDays.safeParse(Number(value)).success;
+}
+
+function ArtifactFields({
+  value,
+  customDays,
+  error,
+  onMode,
+  onDays,
+  pending,
+}: {
+  value: ArtifactDraft | null;
+  customDays: string | undefined;
+  error: string | null;
+  onMode: (mode: ArtifactStorageMode) => void;
+  onDays: (days: number | string) => void;
+  pending: boolean;
+}) {
+  const id = useId();
+  const custom = customDays !== undefined || !RETENTION_PRESETS.some((days) => days === value?.days);
+  return (
+    <section className="grid min-w-0 gap-3" aria-labelledby={id} data-testid="artifact-storage">
+      <div>
+        <h2 id={id} className="font-semibold text-[15px] tracking-tight">
+          Cloud Artifact Storage
+        </h2>
+        <p className="mt-0.5 text-muted-foreground text-sm">
+          Saving files requires protected storage and a secure upload connection. Sensitive sessions always
+          use live relay.
+        </p>
+      </div>
+      {value ? (
+        <div className="grid min-w-0 gap-4 rounded-2xl border bg-card p-4 shadow-xs">
+          <fieldset disabled={pending} className="grid min-w-0 gap-2">
+            <legend className="sr-only">Storage mode</legend>
+            {STORAGE_MODES.map(({ mode, label, hint }) => (
+              <label
+                key={mode}
+                className={cn(
+                  "flex min-h-11 cursor-pointer items-start gap-3 rounded-xl border px-3 py-2 text-sm focus-within:ring-2 focus-within:ring-ring/50",
+                  value.mode === mode && "border-primary/50 bg-brand-soft/40",
+                )}
+              >
+                <input
+                  className="mt-0.5 size-4 shrink-0 accent-primary"
+                  type="radio"
+                  name={id}
+                  value={mode}
+                  checked={value.mode === mode}
+                  aria-label={label}
+                  aria-describedby={`${id}-${mode}`}
+                  data-testid={`artifact-mode-${mode}`}
+                  onChange={() => onMode(mode)}
+                />
+                <span className="min-w-0 font-medium">
+                  {label}
+                  <span
+                    className="mt-0.5 block font-normal text-muted-foreground text-xs leading-relaxed"
+                    id={`${id}-${mode}`}
+                  >
+                    {hint}
+                  </span>
+                </span>
+              </label>
+            ))}
+          </fieldset>
+          <p className="text-muted-foreground text-sm" aria-live="polite">
+            {value.mode === "disabled"
+              ? "Disabling storage blocks access to existing copies immediately and schedules them for deletion. Turning storage back on won’t restore them."
+              : "If protected storage or secure uploads are unavailable, files cannot be saved."}
+          </p>
+          <fieldset
+            disabled={pending}
+            className="grid min-w-0 gap-2 border-t pt-2"
+            aria-describedby={`${id}-expiry`}
+          >
+            <legend className="pr-2 font-medium text-sm">Keep artifacts for</legend>
+            <div className="flex min-w-0 flex-wrap gap-2">
+              {[...RETENTION_PRESETS, "custom" as const].map((choice) => {
+                const selected = choice === "custom" ? custom : !custom && value.days === choice;
+                return (
+                  <label
+                    key={choice}
+                    className={cn(
+                      "flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-sm focus-within:ring-2 focus-within:ring-ring/50",
+                      selected && "border-primary/50 bg-brand-soft/40",
+                    )}
+                  >
+                    <input
+                      className="size-4 shrink-0 accent-primary"
+                      type="radio"
+                      name={`${id}-days`}
+                      value={choice}
+                      checked={selected}
+                      data-testid={`artifact-retention-${choice}`}
+                      onChange={() => onDays(choice === "custom" ? "" : choice)}
+                    />
+                    {choice === "custom" ? "Custom" : `${choice} days`}
+                  </label>
+                );
+              })}
+            </div>
+            {custom ? (
+              <FormField id={`${id}-custom`} label="Custom retention in days" error={error ?? undefined}>
+                <Input
+                  id={`${id}-custom`}
+                  data-testid="artifact-custom-days"
+                  inputMode="numeric"
+                  aria-invalid={!!error}
+                  aria-describedby={error ? `${id}-custom-error` : undefined}
+                  value={customDays ?? String(value.days)}
+                  className="w-full max-lg:min-h-11 max-md:text-base sm:w-36"
+                  onChange={(event) => onDays(event.target.value)}
+                />
+              </FormField>
+            ) : null}
+            <p id={`${id}-expiry`} className="text-muted-foreground text-xs leading-relaxed">
+              Retention starts at publication. A shorter period can expire existing copies immediately. A
+              longer period applies only to new copies.
+            </p>
+          </fieldset>
+        </div>
+      ) : (
+        <p className="text-muted-foreground text-sm">
+          This server does not support artifact storage settings.
+        </p>
+      )}
+    </section>
   );
 }
 

@@ -39,6 +39,8 @@ export const ModelProxyTokenClaims = z.strictObject({
   rt: RuntimeId,
   use: ModelProxyUse,
   typ: z.literal("model_proxy"),
+  epoch: Id.optional(),
+  owner: Id.optional(),
   jti: z.uuid(),
   iat: z.number().int(),
   exp: z.number().int(),

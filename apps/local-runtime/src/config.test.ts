@@ -40,6 +40,28 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
+describe("legacy device migration", () => {
+  it("exposes only the migration classification and removes credential loading", async () => {
+    const module = await import("./config.js");
+    const folder = home();
+    const config = RuntimeConfigSchema.parse({});
+    const file = join(folder, "device-token");
+    expect(await module.legacyDeviceSource(folder, config, {})).toBe("absent");
+    expect(await module.legacyDeviceSource(folder, config, { OCW_DEVICE_TOKEN: "marker" })).toBe("external");
+    expect(await module.legacyDeviceSource(folder, config, { OCW_DEVICE_TOKEN_FILE: file })).toBe("external");
+    expect(await module.legacyDeviceSource(folder, { ...config, deviceTokenPath: file }, {})).toBe(
+      "external",
+    );
+    writeFileSync(file, "legacy-marker", { mode: 0o600 });
+    expect(await module.legacyDeviceSource(folder, config, {})).toBe("managed");
+    const second = home();
+    symlinkSync(file, join(second, "device-token"));
+    expect(await module.legacyDeviceSource(second, config, {})).toBe("external");
+    expect(readFileSync(file, "utf8")).toBe("legacy-marker");
+    expect("loadDeviceToken" in module).toBe(false);
+  });
+});
+
 describe("Full access opt-in (ADR-0012, D-02, P-12)", () => {
   it("is off when runtime.json has no fullAccess key (or no file at all)", async () => {
     const h = home();

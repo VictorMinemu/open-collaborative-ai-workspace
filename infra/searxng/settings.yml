@@ -1,4 +1,4 @@
-# SearXNG for OCW bots (compose profile `search`, D-09). Mounted read-only at /etc/searxng/settings.yml.
+# SearXNG for web research (compose profile `search`, D-09). Mounted read-only at /etc/searxng/settings.yml.
 # The secret key is NOT here: SearXNG reads it from the SEARXNG_SECRET env var (compose sets it from
 # OCW_SEARXNG_SECRET). The instance is reachable only on the compose network (no published port).
 use_default_settings: true
@@ -7,14 +7,30 @@ general:
   instance_name: "OCW search"
 
 search:
-  # The OpenClaw searxng plugin calls /search?format=json.
+  # The API calls /search?format=json.
   formats:
     - html
     - json
 
 server:
-  # Only the cell talks to this instance, from the internal network: no per-client rate limiter
-  # (it needs Valkey), no image proxy.
+  # The instance is unpublished. The API enforces rate limits.
   limiter: false
   image_proxy: false
   public_instance: false
+
+# Merge by name with the pinned image’s defaults. Keep each engine’s own settings.
+engines:
+  - name: bing
+    disabled: false
+  - name: yandex
+    disabled: false
+  - name: duckduckgo
+    disabled: false
+  - name: mwmbl
+    disabled: false
+  - name: yep
+    disabled: false
+  - name: marginalia
+    disabled: false
+  - name: wikipedia
+    disabled: false

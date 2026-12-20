@@ -20,6 +20,11 @@ const NAME = /^[A-Z_][A-Z0-9_]*$/;
 /** Never taken from the file: it decides where the file is. */
 const RESERVED = new Set(["OCW_HOME"]);
 
+// A service receives its signer from a protected provider. Directory hints, private
+// descriptors and signer configuration must never reach tools or diagnostics.
+const SIGNER_INPUT =
+  /^(?:(?:ENCRYPTED_)?CREDENTIALS_DIRECTORY$|OCW_(?:DEVICE_(?:KEY|CREDENTIAL)|(?:DEVICE_)?(?:PRIVATE_KEY|SIGNING_KEY|SIGNER|KEYCHAIN))(?:_|$))/i;
+
 export interface ServiceEnvDeps {
   /** The file's mode and owner (tests simulate another owner); defaults to `fstat` of the opened file. */
   stat?: (path: string) => Promise<{ mode: number; uid: number }>;
@@ -75,7 +80,7 @@ export async function readServiceEnv(home: string, deps: ServiceEnvDeps = {}): P
     if (line === "" || line.startsWith("#")) continue;
     const eq = line.indexOf("=");
     const name = eq > 0 ? line.slice(0, eq) : "";
-    if (!NAME.test(name) || RESERVED.has(name)) {
+    if (!NAME.test(name) || RESERVED.has(name) || SIGNER_INPUT.test(name)) {
       invalidLines += 1;
       continue;
     }
@@ -102,6 +107,8 @@ export async function applyServiceEnv(
   log: Logger,
   deps: ServiceEnvDeps = {},
 ): Promise<ServiceEnvSummary> {
+  // Do this even when service.env is absent, malformed or refused by the ownership checks.
+  for (const name of Object.keys(env)) if (SIGNER_INPUT.test(name)) delete env[name];
   const display = serviceEnvDisplayPath(home, deps.userHome);
   const { summary, values } = await readServiceEnv(home, deps);
   if (summary.status === "absent") {

@@ -1,4 +1,10 @@
-import { AUTOMATION_LIMITS, type AutomationRunReason, EventTypes, ONCE_MISSED_HOURS } from "@ocw/contracts";
+import {
+  AUTOMATION_LIMITS,
+  type AutomationRunReason,
+  BackgroundFailureCause,
+  EventTypes,
+  ONCE_MISSED_HOURS,
+} from "@ocw/contracts";
 import { automationConversations, automationRuns, automations, messageCards, type Tx } from "@ocw/db";
 import { and, count, eq, gte, sql } from "drizzle-orm";
 import type { Core } from "../../core";
@@ -12,6 +18,7 @@ import type {
   RunRow,
   SettledFireResult,
 } from "./actions";
+import { saveFailure } from "./automation-failure";
 import { boardDateFire, decideBoardDate } from "./board-date";
 import {
   decideFire,
@@ -22,9 +29,11 @@ import {
   writeAutomationNotice,
 } from "./budget";
 import { escalationFor } from "./escalation";
+import { classifyFailure } from "./failure-action";
 import { requeueDayWaitingItem } from "./fan-out";
 import { inboundDelivery } from "./inbound";
 import { checkAutomationModel, noticeModelRefused, storedModel } from "./model";
+import { routineDefaultAllowed } from "./routines";
 import { endReasonOf, missedPolicy, nextInstant, storedSchedule } from "./schedule";
 import { isRefusal, postAnchor, reasonSentence, refusalReason, runCardFields, runPeople } from "./targets";
 
@@ -195,18 +204,30 @@ async function markNoReply(
   runId: string,
   before: Date,
 ): Promise<boolean> {
-  return core.db.withTenant({ organizationId }, async (tx) => {
+  const [actor] = await core.db.withTenant({ organizationId }, (tx) =>
+    tx
+      .select({ userId: automations.runAsUserId })
+      .from(automationRuns)
+      .innerJoin(automations, eq(automationRuns.automationId, automations.id))
+      .where(eq(automationRuns.id, runId)),
+  );
+  if (!actor) return false;
+  return core.db.withTenant({ organizationId, userId: actor.userId }, async (tx) => {
     const [run] = await tx.select().from(automationRuns).where(eq(automationRuns.id, runId)).for("update");
     if (run?.status !== "delivered" || !run.deliveredAt) return false;
     if (new Date(run.deliveredAt).getTime() >= before.getTime()) return false;
+    if (await settleBlockedRun(tx, core, runId)) return true;
     // Run, then its automation, then any stream: the one lock order of every writer (fire, tick, reply), so the
     // breaker's update below never waits on a fire while this holds the conversation's stream (07.6 review A MD-01).
     const [a] = await tx.select().from(automations).where(eq(automations.id, run.automationId)).for("update");
     if (!a) return false;
-    await tx
+    await saveFailure(tx, { agentId: a.agentId, runId, automationId: a.id }, { cause: "timed_out" });
+    const [settled] = await tx
       .update(automationRuns)
       .set({ status: "no_reply", reason: "no_reply", updatedAt: sql`now()` })
-      .where(eq(automationRuns.id, run.id));
+      .where(and(eq(automationRuns.id, run.id), eq(automationRuns.status, "delivered")))
+      .returning({ id: automationRuns.id });
+    if (!settled) return false;
     if (run.anchorMessageId) {
       const people = await runPeople(tx, a);
       await settleCard(
@@ -236,7 +257,7 @@ async function markNoReply(
       dedupeKey: `run:${run.id}:failed`,
       runId: run.id,
     });
-    await recordOutcome(tx, { core }, a, "failure", "no_reply");
+    await recordOutcome(tx, { core }, a, "failure", "no_reply", run.id);
     return true;
   });
 }
@@ -344,7 +365,7 @@ async function settleRun(
   result: { status: "skipped" | "failed"; reason: AutomationRunReason; anchorMessageId?: string },
   now: Date = new Date(),
 ) {
-  await tx
+  const [settled] = await tx
     .update(automationRuns)
     .set({
       status: result.status,
@@ -356,7 +377,23 @@ async function settleRun(
         : {}),
       updatedAt: sql`now()`,
     })
-    .where(and(eq(automationRuns.id, run.id), eq(automationRuns.status, "queued")));
+    .where(
+      and(
+        eq(automationRuns.id, run.id),
+        eq(automationRuns.status, run.status === "delivered" ? "delivered" : "queued"),
+      ),
+    )
+    .returning({ id: automationRuns.id });
+  if (!settled) return;
+  if (
+    result.status === "failed" ||
+    ["model_not_allowed", "runs_per_day", "board_not_readable", "agent_daily_limit"].includes(result.reason)
+  ) {
+    const cause = classifyFailure(result.reason);
+    if (cause !== "connection_lost" && cause !== "managed_connection_lost") {
+      await saveFailure(tx, { agentId: a.agentId, runId: run.id, automationId: a.id }, { cause });
+    }
+  }
   if (result.status === "failed" && result.anchorMessageId) {
     const people = await runPeople(tx, a);
     await settleCard(
@@ -393,7 +430,24 @@ async function settleRun(
       runId: run.id,
     });
   }
-  await recordOutcome(tx, { core }, a, outcomeOf(result.status, result.reason), result.reason);
+  await recordOutcome(tx, { core }, a, outcomeOf(result.status, result.reason), result.reason, run.id);
+}
+
+/** The durable refusal wins over both a later post and the timeout worker. An ordinary
+ * answer cannot verify a repair, reset this streak or claim the same outcome twice. */
+export async function settleBlockedRun(tx: Tx, core: Core, runId: string): Promise<boolean> {
+  const [run] = await tx.select().from(automationRuns).where(eq(automationRuns.id, runId)).for("update");
+  if (!run || (run.status !== "queued" && run.status !== "delivered")) return true;
+  const parsed = BackgroundFailureCause.safeParse(run.reason);
+  if (!parsed.success) return false;
+  const [a] = await tx.select().from(automations).where(eq(automations.id, run.automationId)).for("update");
+  if (a)
+    await settleRun(core, tx, a, run, {
+      status: "failed",
+      reason: parsed.data,
+      ...(run.anchorMessageId ? { anchorMessageId: run.anchorMessageId } : {}),
+    });
+  return true;
 }
 
 /**
@@ -467,7 +521,11 @@ export async function fireRun(
       // 07.24 (D-15; T-0724-17-E): the automation's own model, re-checked as the run-as person at every fire. A model the
       // organization (or the personal bot policy) no longer allows stops the run: no other model is tried.
       const model = storedModel(a);
-      if (model && !(await checkAutomationModel(core, tx, { agentId: a.agentId, model })).ok) {
+      if (
+        model
+          ? !(await checkAutomationModel(core, tx, { agentId: a.agentId, model })).ok
+          : !(await routineDefaultAllowed(tx, core, a.id))
+      ) {
         await settleRun(core, tx, a, run, { status: "skipped", reason: "model_not_allowed" });
         await noticeModelRefused(tx, core, a, run.id);
         return null;

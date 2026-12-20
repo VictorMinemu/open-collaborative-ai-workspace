@@ -1,10 +1,17 @@
-import { type MessageAuthor, type Notice, type NotificationPrefs, UNREAD_CAP } from "@ocw/contracts";
+import {
+  type MessageAuthor,
+  type Notice,
+  type NotificationPrefs,
+  UNREAD_CAP,
+  type WorkAlertNotice,
+  type WorkSessionFollowEvent,
+} from "@ocw/contracts";
 import { permalinkPath } from "./permalink";
 
 /**
  * OS notifications while the web app or the desktop app runs (CHAT-10, D-02): the Web Notifications API, which the
- * Electron renderer supports too, so there is one code path. No service worker, no push subscription: a closed tab
- * gets nothing (closed-tab Web Push is deferred, P-12). Permission is asked only from a click handler, never on
+ * Electron renderer supports too. Approvals also have an opt-in service worker for closed tabs (ADR-0067).
+ * Permission is asked only from a click handler, never on
  * load. Each pop-up's `tag` is the notification id, so the same browser replaces instead of stacking (Pitfall 12).
  */
 
@@ -49,11 +56,48 @@ export function shouldPopup(i: {
   return true;
 }
 
-/** The notice kinds that pop up (07.24 D-30, UI-SPEC § 9.3): an agent opening a chat, and a reminder coming due. */
+/** The only kinds eligible for OS delivery. Work Zone also requires a current owner projection. */
 export const POPUP_NOTICE_KINDS: ReadonlySet<Notice["kind"]> = new Set([
   "system.agent_chat_opened",
   "reminder",
+  "approval.waiting",
+  "work_session.follow",
 ]);
+
+const WORK_COPY = {
+  task_completed: { title: "Task completed", body: "A task finished in Work Zone." },
+  task_failed: { title: "Task failed", body: "A task could not finish in Work Zone." },
+  waiting_approval: { title: "Approval required", body: "A Work Zone session needs a decision." },
+  mention: { title: "You were mentioned", body: "Someone mentioned you in Work Zone." },
+  device_disconnected: { title: "Device offline", body: "A Work Zone device disconnected." },
+} satisfies Record<Exclude<WorkSessionFollowEvent, "prompt_completed">, { title: string; body: string }>;
+
+/** Only the owner lookup can supply a canonical occurrence. Never copy the session or device label. */
+export function workAlertOf(notice: Notice, recipient: string, approval?: WorkAlertNotice["workApproval"]) {
+  if (notice.silent || notice.seenAt !== null || notice.state !== "open" || notice.recovery != null)
+    return null;
+  if (
+    notice.kind === "approval.waiting" &&
+    notice.link?.kind === "work_approval" &&
+    approval?.recipientId === recipient
+  ) {
+    return {
+      sessionId: notice.link.sessionId,
+      sourceId: approval.approvalId,
+      event: "waiting_approval" as const,
+      ...WORK_COPY.waiting_approval,
+    };
+  }
+  if (approval || notice.kind !== "work_session.follow" || notice.link?.kind !== "work_session") return null;
+  const source = notice.follow;
+  if (!source || source.recipientId !== recipient || source.event === "prompt_completed") return null;
+  return {
+    sessionId: notice.link.sessionId,
+    sourceId: source.sourceId,
+    event: source.event,
+    ...WORK_COPY[source.event],
+  };
+}
 
 const REMINDER_POPUP_BODY_MAX = 120;
 
@@ -67,12 +111,23 @@ export interface NoticePopup {
 }
 
 /**
- * The OS pop-up of a notice, or null when it has none (07.24 D-30, R13). The title is the server-composed notice title,
- * never re-composed here: "Nova opened «Q1 launch plan»" with no body, opening the chat; "Reminder «{name}»" with the
- * note's first 120 characters (the person's own note). Silent notices and every other kind never pop up.
+ * Waiting approvals use only a fixed title on the lock screen (ADR-0067). An opened chat uses its
+ * server-supplied title, and a reminder can include the first 120 characters of the person's own note.
+ * Silent notices and every other kind stay quiet.
  */
 export function noticePopupOf(notice: Notice): NoticePopup | null {
-  if (notice.silent || !POPUP_NOTICE_KINDS.has(notice.kind)) return null;
+  if (notice.silent || notice.kind === "work_session.follow" || !POPUP_NOTICE_KINDS.has(notice.kind))
+    return null;
+  if (notice.kind === "approval.waiting") {
+    if (notice.link?.kind === "work_approval" || notice.state === "done" || notice.state === "snoozed")
+      return null;
+    return {
+      title: "Your approval is needed",
+      body: undefined,
+      path: "/agent/approvals",
+      conversationId: null,
+    };
+  }
   if (notice.kind === "reminder") {
     const body = notice.body ? Array.from(notice.body).slice(0, REMINDER_POPUP_BODY_MAX).join("") : undefined;
     return { title: notice.title, body, path: undefined, conversationId: null };
@@ -89,24 +144,58 @@ export function noticePopupOf(notice: Notice): NoticePopup | null {
   return { title: notice.title, body: undefined, path, conversationId: link.conversationId };
 }
 
+const openAlerts = new Map<string, Notification>();
+export function dismissOsPopup(id: string) {
+  const alert = openAlerts.get(id);
+  if (!alert) return;
+  openAlerts.delete(id);
+  alert.onclick = null;
+  alert.close?.();
+}
+
+export function dismissApprovalPopup(id: string) {
+  dismissOsPopup(id);
+  if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+    void navigator.serviceWorker
+      .getRegistration("/approval-push/")
+      .then((reg) => reg?.active?.postMessage({ type: "approval.closed", noticeId: id }))
+      .catch(() => {});
+  }
+}
+
 /** Shows one pop-up (a no-op without permission or the API). Clicking it focuses the app and runs `onClick`. */
 export function showOsNotification(i: {
   id: string;
   title: string;
   body?: string | undefined;
   onClick(): void;
-}): void {
+  tracked?: boolean;
+  onClose?(): void;
+  authorizeFocus?: boolean;
+}): boolean {
   const N = api();
-  if (N?.permission !== "granted") return;
+  if (N?.permission !== "granted") return false;
   try {
     const n = new (N as typeof Notification)(i.title, { body: i.body, tag: i.id, silent: false });
+    if (i.tracked) {
+      openAlerts.set(i.id, n);
+      n.onclose = () => {
+        if (openAlerts.get(i.id) === n) openAlerts.delete(i.id);
+        i.onClose?.();
+      };
+    }
     n.onclick = () => {
-      window.focus();
+      if (i.tracked && openAlerts.get(i.id) !== n) return;
+      if (i.tracked) openAlerts.delete(i.id);
+      n.onclick = null;
+      if (!i.authorizeFocus) window.focus();
       i.onClick();
       n.close?.();
     };
+    return true;
   } catch {
-    // Some platforms (Android Chrome) only show notifications through a service worker, which D-02 rules out.
+    // Some platforms (Android Chrome) only show notifications through a service worker, used for opted-in approval alerts.
+    return false;
   }
 }
 

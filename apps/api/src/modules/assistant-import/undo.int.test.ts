@@ -413,14 +413,13 @@ describe("the retention sweep (D-19)", () => {
   });
 
   it("removes raw objects older than 24 h, previews older than 7 days and file lists older than 30 days", async () => {
-    const before = Object.fromEntries(
-      await Promise.all(
-        ["freshUploading", "freshParsing", "freshReady", "freshApplied"].map(async (k) => [
-          k,
-          await row(ids[k] as string),
-        ]),
-      ),
-    );
+    const retained = ["freshUploading", "freshParsing", "freshReady", "freshApplied"];
+    const before: Record<string, Json> = {};
+    for (const key of retained) {
+      const original = await row(ids[key] as string);
+      if (!original) throw new Error(`Missing fresh import fixture for ${key}`);
+      before[key] = original;
+    }
     const freshFiles = await fileRows(ids.freshApplied as string);
     expect(freshFiles).toHaveLength(5);
     const info = vi.spyOn(stack.built.core.log, "info");
@@ -472,7 +471,7 @@ describe("the retention sweep (D-19)", () => {
     }
 
     // Fresh rows of every status are untouched.
-    for (const k of ["freshUploading", "freshParsing", "freshReady", "freshApplied"]) {
+    for (const k of retained) {
       expect(await row(ids[k] as string), k).toEqual(before[k]);
     }
     expect(await fileRows(ids.freshApplied as string)).toEqual(freshFiles);

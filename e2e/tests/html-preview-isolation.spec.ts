@@ -12,6 +12,7 @@ import {
   request,
   test,
 } from "@playwright/test";
+import { waitForTransitions } from "../support/a11y";
 import { type Actor, apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
 import {
   beaconHits,
@@ -549,14 +550,7 @@ test("a preview token is dead 120 s after its mint: 410 preview_token_expired", 
 async function htmlScreenChecks(page: Page, label: string, touch: Locator): Promise<void> {
   for (const theme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme: theme });
-    await page.evaluate(() =>
-      Promise.all(
-        document
-          .getAnimations()
-          .filter((a) => a.effect?.getComputedTiming().iterations !== Number.POSITIVE_INFINITY)
-          .map((a) => a.finished.catch(() => undefined)),
-      ),
-    );
+    await waitForTransitions(page.locator("body"));
     const results = await new AxeBuilder({ page })
       .include("body")
       .exclude('[data-testid="html-preview"]')

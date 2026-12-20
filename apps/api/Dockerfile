@@ -14,6 +14,8 @@ WORKDIR /app
 COPY --from=pruner /repo/out/json/ .
 RUN --mount=type=cache,id=pnpm,target=/pnpm/store pnpm install --frozen-lockfile --prod
 COPY --from=pruner /repo/out/full/ .
+COPY scripts/chmu-fonts.mjs scripts/chmu-fonts.mjs
+RUN node scripts/chmu-fonts.mjs
 
 # Phase 07.12-06 (D-01, D-10, PD-03, PD-05): the Local Runtime as one file plus manifest.json, served by this API under
 # /api/v1/runtime/*. Built from its own pruned workspace (dev dependencies included: esbuild); only /out reaches the
@@ -24,15 +26,20 @@ COPY . .
 RUN npx --yes turbo@2.11.4 prune @ocw/local-runtime --docker
 
 FROM base AS runtime-bundle
+# Compile only the independent folder companion on this builder.
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev linux-libc-dev
 WORKDIR /app
 COPY --from=runtime-pruner /repo/out/json/ .
 # No --no-optional: it would also drop esbuild's platform binary, which esbuild's postinstall then fetches with npm
 # outside the lockfile. The SDK's optional platform package stays in this builder layer only.
 RUN --mount=type=cache,id=pnpm,target=/pnpm/store pnpm install --frozen-lockfile --filter @ocw/local-runtime...
 COPY --from=runtime-pruner /repo/out/full/ .
+# Keep the reviewed checkout executables and their corresponding source in the build context.
+COPY apps/local-runtime/native/checkout/main.c apps/local-runtime/native/checkout/service-inputs.json ./apps/local-runtime/native/checkout/
+COPY apps/local-runtime/native/control/main.c apps/local-runtime/native/control/service-inputs.json ./apps/local-runtime/native/control/
 # The corresponding source (AGPL): pass --build-arg OCW_SOURCE_COMMIT=<40-hex sha>; without it the manifest says null.
 ARG OCW_SOURCE_COMMIT=""
-RUN OCW_SOURCE_COMMIT="$OCW_SOURCE_COMMIT" pnpm --filter @ocw/local-runtime build:bundle --out /out
+RUN OCW_SOURCE_COMMIT="$OCW_SOURCE_COMMIT" pnpm --filter @ocw/local-runtime build:bundle --out /out --require-checkout-matrix --checkout-matrix native/checkout/service-inputs.json
 
 FROM base AS runner
 ENV NODE_ENV=production
@@ -43,6 +50,8 @@ COPY --from=runtime-bundle /out /app/runtime-dist
 ENV OCW_RUNTIME_DIST_DIR=/app/runtime-dist
 USER node
 WORKDIR /app/apps/api
+# The private importer must be shipped with the pruned API and parse under the restricted runtime.
+RUN node --permission --allow-fs-read=/app/apps/api/src/modules/keychain/import-worker.mjs --check src/modules/keychain/import-worker.mjs
 EXPOSE 4000
 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=5 \
   CMD node -e "fetch('http://127.0.0.1:4000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"

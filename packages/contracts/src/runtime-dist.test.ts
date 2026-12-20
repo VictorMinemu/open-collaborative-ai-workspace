@@ -34,6 +34,67 @@ const manifest = {
   builtAt: "2026-10-29T10:00:00.000Z",
 };
 
+describe("checkout helper manifest extension", () => {
+  const entries = ["darwin", "linux"].flatMap((platform) =>
+    ["arm64", "x64"].map((arch) => ({
+      platform,
+      arch,
+      protocol: 1,
+      basename: "ocw-checkout",
+      bytes: 256,
+      sha256: "d".repeat(64),
+    })),
+  );
+  const checked = { ...manifest, checkoutHelpers: entries };
+  it("accepts the ordered service set, the separate desktop target and the legacy projection", () => {
+    expect(RuntimeDistManifest.parse(checked)).toEqual(checked);
+    expect(parseServedRuntimeManifest({ ...checked, signature: "future" })).toMatchObject({
+      success: true,
+      data: checked,
+    });
+    const olderReader = RuntimeDistManifest.omit({ checkoutHelpers: true }).strip();
+    expect(olderReader.parse(checked)).toEqual(manifest);
+    const desktop = {
+      ...manifest,
+      checkoutHelpers: [{ ...entries[0], platform: "win32", basename: "ocw-checkout.exe" }],
+    };
+    expect(RuntimeDistManifest.parse(desktop)).toEqual(desktop);
+    expect(parseServedRuntimeManifest(manifest)).toMatchObject({ success: true, data: manifest });
+  });
+
+  it("refuses malformed known checkout metadata even in the tolerant reader", () => {
+    const row = entries[0]!;
+    for (const checkoutHelpers of [
+      [],
+      null,
+      {},
+      [row, row],
+      entries.slice().reverse(),
+      [...entries, row],
+      ...[
+        { platform: "windows" },
+        { arch: "arm" },
+        { protocol: 2 },
+        { basename: "ocw-checkout.exe" },
+        { basename: "../ocw-checkout" },
+        { basename: "ocw-folders" },
+        { platform: "win32" },
+        { bytes: 0 },
+        { bytes: 0.5 },
+        { bytes: 1048577 },
+        { sha256: "f".repeat(65) },
+        { sha256: "F".repeat(64) },
+        { extra: "unknown" },
+      ].map((change) => [{ ...row, ...change }]),
+    ]) {
+      expect(RuntimeDistManifest.safeParse({ ...manifest, checkoutHelpers }).success).toBe(false);
+      expect(parseServedRuntimeManifest({ ...manifest, checkoutHelpers, additional: true }).success).toBe(
+        false,
+      );
+    }
+  });
+});
+
 describe("RuntimeDistManifest (07.12, D-01, D-10, D-13)", () => {
   it("parses a manifest with every field, and one without a known commit", () => {
     expect(RuntimeDistManifest.parse(manifest)).toEqual(manifest);

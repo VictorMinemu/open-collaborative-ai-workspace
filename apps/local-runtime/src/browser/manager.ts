@@ -567,17 +567,29 @@ export class BrowserManager {
    * The Codex shim's call over the control socket (PD-08): only with the session's own token, read from its 0600 file
    * now (a removed file refuses). Throws `not allowed` otherwise; the token is never logged.
    */
-  async shimCall(req: {
-    session: string;
-    token: string;
-    tool: WorkBrowserTool;
-    args: unknown;
-  }): Promise<WorkBrowserToolResult> {
+  async shimCall(
+    req: {
+      session: string;
+      token: string;
+      tool: WorkBrowserTool;
+      args: unknown;
+    },
+    signal?: AbortSignal,
+  ): Promise<WorkBrowserToolResult> {
     const s = this.sessions.get(req.session);
-    if (!s || !UUID.test(req.session) || !(await verifyShimToken(this.runDir(req.session), req.token))) {
+    const turn = s?.turn;
+    if (
+      !s ||
+      signal?.aborted ||
+      !UUID.test(req.session) ||
+      !(await verifyShimToken(this.runDir(req.session), req.token)) ||
+      signal?.aborted ||
+      this.sessions.get(req.session) !== s ||
+      s.turn !== turn
+    ) {
       throw new Error("not allowed");
     }
-    return s.tools.call(req.tool, req.args);
+    return s.tools.call(req.tool, req.args, signal);
   }
 
   // ------------------------------------------------------------------ sign-ins (19: D-22, PD-15)

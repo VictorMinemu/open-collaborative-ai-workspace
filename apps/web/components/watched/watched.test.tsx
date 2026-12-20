@@ -1,4 +1,4 @@
-import type { WatchedRecord, WatchOptionConnector } from "@ocw/contracts";
+import { pickWatchAccount, type WatchedRecord, type WatchOptionConnector } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -349,6 +349,25 @@ describe("watch dialog rules (UI-SPEC 7a)", () => {
       { name: "add_note", title: null, readOnly: false, destructive: false, idArg: "id", agentIds: [] },
     ],
   };
+
+  it("keeps the chosen watch account separate from the default and never replaces a missing choice", () => {
+    const first = { id: ID, label: "Finance", status: "connected" as const, isDefault: false, shared: true };
+    const second = {
+      id: OPS,
+      label: "Operations",
+      status: "connected" as const,
+      isDefault: true,
+      shared: false,
+    };
+    expect(pickWatchAccount([first, second], "default")).toEqual(second);
+    expect(pickWatchAccount([first, second], "ask")).toBeUndefined();
+    expect(pickWatchAccount([second], "ask")).toEqual(second);
+    expect(pickWatchAccount([first, second], "ask", ID)).toEqual(first);
+    expect(pickWatchAccount([second], "default", ID)).toBeUndefined();
+    expect(shareHref(BOARD, OPS, ID)).toBe(
+      `/settings/connections?share=${BOARD}&connector=${OPS}&account=${ID}`,
+    );
+  });
 
   it("Advanced: read tools are read-only, non-destructive and usable by a board bot, get_* first", () => {
     expect(readTools(erp).map((t) => t.name)).toEqual(["get_record", "list_records"]);

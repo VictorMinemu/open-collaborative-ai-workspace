@@ -5,6 +5,7 @@ import {
   answerText,
   askAiToggle,
   chatIdOf,
+  expectReaderMenu,
   humanTurn,
   lastAssistant,
   openNewAiChat,
@@ -142,8 +143,7 @@ test("Scenario B 1–4: Víctor shares a private chat with Alex, both write and 
     await expect(victorsTurn).toContainText("Propose an architecture");
     await expect(victorsTurn.getByTestId("ai-message-avatar")).toBeVisible();
     // Owner-only actions are not offered to a grantee (the server's viewerCan).
-    await expect(alex.getByTestId("ai-chat-menu-button")).toHaveCount(0);
-    await expect(alex.getByTestId("ai-chat-menu-rename")).toHaveCount(0);
+    await expectReaderMenu(alex);
 
     // 4. Both write; the model answers each of them by name, live on both pages.
     await sendAi(alex, "But we need multi-tenancy");
@@ -233,7 +233,7 @@ test("grantees get safe defaults: their own model, read-only for Can view, no ow
       `You can view this chat. Ask ${VICTOR.name} for chat access to write.`,
     );
     await expect(sam.getByTestId("ai-chat-shared-by")).toHaveText(`Shared by ${VICTOR.name}`);
-    await expect(sam.getByTestId("ai-chat-menu-button")).toHaveCount(0);
+    await expectReaderMenu(sam);
     await expect(sam.getByTestId("ai-regenerate-menu")).toHaveCount(0);
     await bothThemes(sam, `multiplayer-view-only-${w}`);
 

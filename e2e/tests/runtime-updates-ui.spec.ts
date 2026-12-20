@@ -535,7 +535,9 @@ test("a prompt sent while Claude Code updates says it waits, then which version 
         })
         .toBe("running");
       await ok(
-        await admin.post(`/api/v1/work-sessions/${session.id}/prompts`, { data: { body: "Now plan it" } }),
+        await admin.post(`/api/v1/work-sessions/${session.id}/prompts`, {
+          data: { operationId: crypto.randomUUID(), body: "Now plan it" },
+        }),
         "prompt",
       );
 

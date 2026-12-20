@@ -12,8 +12,9 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { main as backupMain } from "./backup.mjs";
+import { asMigrator, main as backupMain, composeRunner as backupRunner, must } from "./backup.mjs";
 import {
   composeArgs,
   parseArgs,
@@ -52,6 +53,33 @@ export function stableReleases(lsRemote) {
     .map((l) => l.split("\t")[1]?.replace(/^refs\/tags\//, ""))
     .filter((t) => t && STABLE.test(t));
   return [...new Set(tags)].sort((a, b) => compareReleases(b, a));
+}
+
+// Same operator role as the backup. Only the busy bit leaves PostgreSQL. Queued
+// prompts survive a restart, but a dispatched turn may already be executing.
+export function workZoneBusy(envFile, projectDir) {
+  const run = backupRunner(envFile, { projectDir });
+  const sql = `SELECT EXISTS (SELECT 1 FROM app.work_prompts WHERE status IN ('dispatched', 'running'))
+    OR EXISTS (SELECT 1 FROM app.work_sessions WHERE status IN ('running', 'waiting_approval'))`;
+  const { stdout } = must(
+    run,
+    "checking Work Zone activity",
+    asMigrator("psql", ["-XAt", "-v", "ON_ERROR_STOP=1", "-c", sql]),
+    { capture: true, env: { PGPASSWORD: readEnv(envFile).values.get("OCW_DB_MIGRATOR_PASSWORD") ?? "" } },
+  );
+  const answer = stdout.trim();
+  if (answer !== "t" && answer !== "f") throw new Error("Cannot determine Work Zone activity");
+  return answer === "t";
+}
+
+async function waitForIdle(envFile, projectDir, deps, log) {
+  let waiting = false;
+  while ((deps.workZoneBusy ?? workZoneBusy)(envFile, projectDir)) {
+    if (!waiting) log("Waiting for Work Zone turns to finish. Resolve pending approvals in the workspace.");
+    waiting = true;
+    await (deps.sleep ?? sleep)(5000);
+  }
+  if (waiting) log("Work Zone is idle. Continuing the upgrade.");
 }
 
 function gitRunner(projectDir) {
@@ -166,11 +194,9 @@ export async function main(argv, deps = {}) {
 
   const backupDir = path.join(projectDir, "backups", `pre-${target}-${timestamp(deps.now ?? new Date())}`);
   log(`Upgrade ${currentLabel} → ${target}`);
-  log(`  1. backup (api, web and openclaw stop meanwhile) into ${backupDir}`);
+  log(`  1. wait for Work Zone turns, then backup (api, web and openclaw stop meanwhile) into ${backupDir}`);
   log(`  2. git checkout ${target}, images tagged ${target}, new keys added to the env file`);
-  log(
-    "  3. docker compose up -d --build --wait (the image build takes a while; migrate upgrades the schema)",
-  );
+  log("  3. build images, wait for Work Zone turns, then start services and migrate");
   if (!opts.yes) {
     const tty = deps.isTTY ?? Boolean(process.stdin.isTTY);
     if (!tty) throw usageError("Nothing was changed; re-run with --yes to proceed.");
@@ -180,6 +206,7 @@ export async function main(argv, deps = {}) {
     }
   }
 
+  await waitForIdle(envFile, projectDir, deps, log);
   const backupStatus = await (deps.backup ?? backupMain)(["--consistent", "--out", backupDir, ...envArgs], {
     log,
   });
@@ -205,7 +232,16 @@ export async function main(argv, deps = {}) {
   const setup = (deps.setup ?? runNewOcw(projectDir))(["setup", "--add-missing", ...envArgs]);
   if (setup !== 0) return fail("ocw setup --add-missing failed");
 
-  const up = (deps.compose ?? composeRunner(projectDir))(envFile, ["up", "-d", "--build", "--wait"]);
+  // The consistent backup restarts the old services. Work can arrive during
+  // the build, so check again immediately before replacing the API.
+  const compose = deps.compose ?? composeRunner(projectDir);
+  if (compose(envFile, ["build"]) !== 0) return fail("docker compose build failed");
+  try {
+    await waitForIdle(envFile, projectDir, deps, log);
+  } catch (err) {
+    return fail(err.message);
+  }
+  const up = compose(envFile, ["up", "-d", "--no-build", "--wait"]);
   if (up !== 0) return fail("docker compose up failed (docker compose logs migrate api)");
 
   log(`Upgraded to ${target}. Backup: ${backupDir}`);

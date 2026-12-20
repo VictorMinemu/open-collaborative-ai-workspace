@@ -539,6 +539,16 @@ describe("the skill page (D-06, D-16, D-62; T-0727-11-I, -I3)", () => {
     expect(new Set(unreadable).size).toBe(1);
   });
 
+  it("filters skill history to versions that changed a file, respecting the same viewer and tenant", async () => {
+    const list = (path: string) => page(s.ana, `/${kit.skillId}/versions?path=${encodeURIComponent(path)}`);
+    expect(await ok(list("scripts/run.py"))).toMatchObject([{ seq: 1 }]);
+    expect(await ok(list("SKILL.md"))).toMatchObject([{ seq: 2 }, { seq: 1 }]);
+    expect(await ok(list("references/new.md"))).toMatchObject([{ seq: 2 }]);
+    expect(await ok(list("not-here.md"))).toEqual([]);
+    for (const who of [s.sam, s.mia, s.leo])
+      await fails(page(who, `/${kit.skillId}/versions?path=SKILL.md`), 404, "skill_not_found");
+  });
+
   it("versions, file tree and file content page at 256 KiB; binary files answer a download only", async () => {
     const versions = await ok(page(s.ana, `/${kit.skillId}/versions`));
     expect((versions as unknown as Json[]).map((v) => v.seq)).toEqual([2, 1]);

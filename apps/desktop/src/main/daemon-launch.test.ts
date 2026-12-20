@@ -1,11 +1,23 @@
-import { describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { duplexPair } from "node:stream";
+import { describe, expect, it, vi } from "vitest";
+import { legacyPairingId, receiveDesktopLaunch } from "../../../local-runtime/src/desktop-identity.js";
+import * as runtime from "../../scripts/runtime-inputs.mjs";
 import {
   augmentPath,
   buildDaemonEnv,
+  folderRestoreState,
   installRoot,
   killTreeCommand,
+  prepareDesktopLaunch,
   resolveDaemonCommand,
 } from "./daemon-launch";
+import { signedLaunchFixture } from "./testing-signed-launch.js";
 
 // Review WR-03: the folder an update replaces, to tell whether a daemon started by hand runs from it.
 describe("installRoot", () => {
@@ -77,9 +89,27 @@ describe("resolveDaemonCommand", () => {
       electronAsNode: true,
     });
   });
-  it("uses the bundled daemon when packaged", () => {
-    const c = resolveDaemonCommand({ ...base, isPackaged: true, env: {} });
-    expect(c.args[0]).toBe("/Applications/OCW.app/Contents/Resources/daemon/bin/ocw-runtime");
+  it("refuses a missing or substituted runtime before opening either protected pipe", () => {
+    const resourcesPath = mkdtempSync(join(tmpdir(), "ocw-runtime-"));
+    try {
+      const start = () =>
+        resolveDaemonCommand({
+          ...base,
+          resourcesPath,
+          isPackaged: true,
+          protectedLaunch: true,
+          env: { OCW_DAEMON_ENTRY: "rogue", OCW_DAEMON_NODE: "rogue" },
+        });
+      expect(start).toThrow("Standalone runtime refused");
+      mkdirSync(join(resourcesPath, "runtime"));
+      writeFileSync(
+        join(resourcesPath, "runtime", process.platform === "win32" ? "node.exe" : "node"),
+        "substituted",
+      );
+      expect(start).toThrow("Standalone runtime refused");
+    } finally {
+      rmSync(resourcesPath, { recursive: true, force: true });
+    }
   });
   it("honours OCW_DAEMON_NODE / OCW_DAEMON_ENTRY overrides", () => {
     const c = resolveDaemonCommand({
@@ -93,7 +123,80 @@ describe("resolveDaemonCommand", () => {
 });
 
 describe("buildDaemonEnv", () => {
-  it("passes the token and API URL, strips Electron and stale token variables", () => {
+  it("prevents automatic Node coverage inheritance in a real subprocess", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ocw-child-"));
+    try {
+      vi.stubEnv("NODE_V8_COVERAGE", join(dir, "private"));
+      const env = buildDaemonEnv(
+        { NODE_OPTIONS: "--throw-deprecation", NODE_DEBUG: "*", HOME: dir },
+        { apiUrl: null, electronAsNode: false, home: dir },
+      );
+      const result = execFileSync(
+        process.execPath,
+        ["-p", "Object.keys(process.env).some(k=>k.startsWith('NODE_'))"],
+        { env, cwd: dir, encoding: "utf8", timeout: 10000 },
+      );
+      expect(result.trim()).toBe("false");
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dir, { force: true, recursive: true });
+    }
+  });
+  it("passes only runtime settings, never inspection hooks, loader settings or unrelated secrets", () => {
+    const inherited = Object.fromEntries(
+      [
+        "Node_Options",
+        "NODE_PATH",
+        "NODE_CHANNEL_FD",
+        "NODE_INSPECT_RESUME_ON_START",
+        "NODE_DEBUG",
+        "NODE_V8_COVERAGE",
+        "NODE_EXTRA_CA_CERTS",
+        "VSCODE_INSPECTOR_OPTIONS",
+        "ELECTRON_RUN_AS_NODE",
+        "npm_config_node_options",
+        "NODE_REPL_EXTERNAL_MODULE",
+        "NODE_REDIRECT_WARNINGS",
+        "OCW_NODE_ARCHIVES",
+        "LD_PRELOAD",
+        "DYLD_INSERT_LIBRARIES",
+        "BASH_ENV",
+        "ENV",
+        "SSLKEYLOGFILE",
+        "OCW_DATABASE_URL",
+        "GITHUB_TOKEN",
+        "AWS_SECRET_ACCESS_KEY",
+        "OTHER_PASSWORD",
+        "OCW_DEVICE_TOKEN",
+        "OCW_FOLDER_SECRET",
+        "OCW_DESKTOP_CONTROL",
+        "OCW_SERVER_URL",
+      ].map((name) => [name, "foreign"]),
+    );
+    const env = buildDaemonEnv(
+      {
+        ...inherited,
+        Path: "/tools",
+        HOME: "/fixture",
+        OCW_HOME: "/profile",
+        OCW_ALLOW_BROWSER: "0",
+        OCW_ALLOW_FULL_ACCESS: "0",
+      },
+      { apiUrl: null, electronAsNode: false, home: "/fixture" },
+    );
+    expect(Object.values(env)).not.toContain("foreign");
+    expect(env).toMatchObject({
+      HOME: "/fixture",
+      OCW_HOME: "/profile",
+      OCW_ALLOW_BROWSER: "0",
+      OCW_ALLOW_FULL_ACCESS: "0",
+      OCW_DESKTOP_SUPERVISED: "2",
+      OCW_RUNTIME_HOST: "desktop",
+    });
+    expect(env.PATH?.startsWith("/tools")).toBe(true);
+    expect(env.Path).toBeUndefined();
+  });
+  it("passes the API URL and strips Electron and all device credentials", () => {
     const env = buildDaemonEnv(
       {
         PATH: "/usr/bin:/bin",
@@ -104,9 +207,9 @@ describe("buildDaemonEnv", () => {
         OCW_DEVICE_TOKEN_FILE: "/tmp/t",
         OCW_HOME: "/tmp/ocw",
       },
-      { token: "ocwdt_fresh", apiUrl: "http://localhost:4000", electronAsNode: true, home: "/Users/v" },
+      { apiUrl: "http://localhost:4000", electronAsNode: true, home: "/Users/v" },
     );
-    expect(env.OCW_DEVICE_TOKEN).toBe("ocwdt_fresh");
+    expect(env.OCW_DEVICE_TOKEN).toBeUndefined();
     expect(env.OCW_DEVICE_TOKEN_FILE).toBeUndefined();
     expect(env.OCW_SERVER_URL).toBe("http://localhost:4000");
     expect(env.ELECTRON_RUN_AS_NODE).toBe("1");
@@ -144,25 +247,29 @@ describe("buildDaemonEnv host kind (07.16, PD-18, A-02)", () => {
     );
     const env = buildDaemonEnv(
       { OCW_RUNTIME_HOST: "service", PATH: "/usr/bin" },
-      { token: "ocwdt_x", apiUrl: "http://localhost:4000", electronAsNode: true },
+      { apiUrl: "http://localhost:4000", electronAsNode: true },
     );
     expect(env.OCW_RUNTIME_HOST).toBe("desktop");
     expect(env.OCW_SERVER_URL).toBe("http://localhost:4000");
-    expect(env.OCW_DEVICE_TOKEN).toBe("ocwdt_x");
+    expect(env.OCW_DEVICE_TOKEN).toBeUndefined();
   });
 
   // 07.13.1.1 (D-04, D-12, T-07.13.1.1-04-07): Assign to me is offered only on server devices, so the app's daemon must
   // never be able to announce `service`, whatever the app inherited.
   const inherited = ["service", "SERVICE", " service ", "laptop"];
-  const combos = [null, "ocwdt_x"].flatMap((token) =>
+  const combos = [undefined, "stale"].flatMap((inheritedToken) =>
     [null, "http://localhost:4000"].flatMap((apiUrl) =>
-      [false, true].map((electronAsNode) => ({ token, apiUrl, electronAsNode })),
+      [false, true].map((electronAsNode) => ({ inheritedToken, apiUrl, electronAsNode })),
     ),
   );
   it.each(inherited.flatMap((value) => combos.map((opts) => [value, opts] as const)))(
     "an inherited OCW_RUNTIME_HOST=%j with %j always yields desktop",
     (value, opts) => {
-      const env = buildDaemonEnv({ OCW_RUNTIME_HOST: value, PATH: "/usr/bin" }, opts);
+      const env = buildDaemonEnv(
+        { OCW_RUNTIME_HOST: value, PATH: "/usr/bin", OCW_DEVICE_TOKEN: opts.inheritedToken },
+        opts,
+      );
+      expect(env.OCW_DEVICE_TOKEN).toBeUndefined();
       expect(env.OCW_RUNTIME_HOST).toBe("desktop");
     },
   );
@@ -189,10 +296,320 @@ describe("buildDaemonEnv app version (07.13, D-18, PD-21)", () => {
   });
 });
 
+describe("supervised private launch", () => {
+  function oldPairing() {
+    const token = randomBytes(32).toString("base64url"),
+      apiUrl = "https://api.example.test";
+    return {
+      kind: "legacy" as const,
+      deviceId: randomUUID(),
+      organizationId: randomUUID(),
+      token,
+      apiUrl,
+      pairingId: legacyPairingId(token, apiUrl),
+    };
+  }
+
+  it("hands a v0.6.8 pairing to the daemon in legacy transition mode, bound to one pid and challenge", async () => {
+    const previous = oldPairing();
+    const [main, child] = duplexPair();
+    const received = receiveDesktopLaunch(child, {
+      pid: 123,
+      parentPid: process.pid,
+      apiUrl: previous.apiUrl,
+    });
+    const launch = prepareDesktopLaunch(previous);
+    await launch.transfer(main, 123);
+    const packet = await received;
+    expect(packet?.identity).toEqual(previous);
+    expect(packet?.folderSecret === launch.folderSecret && launch.folderSecret !== previous.token).toBe(true);
+    expect(main.destroyed && child.destroyed).toBe(true);
+    // A different origin is still refused.
+    const [again, other] = duplexPair();
+    const refused = receiveDesktopLaunch(other, {
+      pid: 123,
+      parentPid: process.pid,
+      apiUrl: "https://other.example.test",
+    }).then(
+      () => false,
+      () => true,
+    );
+    await prepareDesktopLaunch(previous)
+      .transfer(again, 123)
+      .catch(() => undefined);
+    expect(await refused).toBe(true);
+  });
+
+  it("binds a fresh folder secret to a single pid, challenge and pipe, then closes both ends", async () => {
+    const identity = signedLaunchFixture();
+    let prior: string | undefined;
+    for (let i = 0; i < 2; i++) {
+      const launch = prepareDesktopLaunch(identity);
+      const [main, daemon] = duplexPair();
+      const received = receiveDesktopLaunch(daemon, {
+        pid: 123,
+        parentPid: process.pid,
+        apiUrl: identity.apiUrl,
+      });
+      await launch.transfer(main, 123);
+      const packet = await received;
+      expect(
+        packet?.identity.kind === "signed" &&
+          packet.identity.privateKey === identity.privateKey &&
+          packet.identity.recovery.deviceId === identity.recovery.deviceId &&
+          packet.identity.recovery.generation === identity.recovery.generation,
+      ).toBe(true);
+      expect(
+        packet?.folderSecret === launch.folderSecret &&
+          packet?.identity.pairingId === identity.pairingId &&
+          packet.folderSecret !== identity.pairingId &&
+          packet?.folderSecret !== identity.privateKey &&
+          packet?.folderSecret !== identity.recovery.fingerprint &&
+          packet?.folderSecret !== prior,
+      ).toBe(true);
+      prior = packet?.folderSecret;
+      expect(main.destroyed && daemon.destroyed).toBe(true);
+      const [again, other] = duplexPair();
+      await expect(launch.transfer(again, 123)).rejects.toThrow();
+      expect(again.destroyed).toBe(true);
+      other.destroy();
+    }
+  });
+
+  it("keeps folder relaunch explicit and unavailable outside a paired idle native owner", () => {
+    const report = { paired: true, connected: true, appUpdate: { state: "idle" as const, running: 0 } };
+    expect(folderRestoreState("darwin", report)).toEqual({
+      enabled: true,
+      message: "Local folders need a new private connection.",
+    });
+    expect(folderRestoreState("linux", { ...report, appUpdate: { state: "idle", running: 1 } })).toEqual({
+      enabled: false,
+      message: "Local folders are unavailable while work is running.",
+    });
+    expect(folderRestoreState("win32", report)).toEqual({
+      enabled: false,
+      message: "Local folders are unavailable on this platform.",
+    });
+    for (const status of [
+      null,
+      { ...report, connected: false },
+      { ...report, paired: false },
+      { ...report, appUpdate: { state: "held" as const, running: 0 } },
+    ])
+      expect(folderRestoreState("darwin", status).enabled).toBe(false);
+  });
+
+  it("closes a stalled handoff on both sides within ten seconds", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const identity = signedLaunchFixture();
+    const [sender, idleChild] = duplexPair();
+    const [idleParent, receiver] = duplexPair();
+    try {
+      const send = prepareDesktopLaunch(identity).transfer(sender, 123);
+      const receive = receiveDesktopLaunch(receiver, {
+        pid: 123,
+        parentPid: process.pid,
+        apiUrl: identity.apiUrl,
+      });
+      const failures = Promise.all(
+        [send, receive].map((p) => expect(p).rejects.toThrow("Desktop handoff refused")),
+      );
+      await vi.advanceTimersByTimeAsync(10_001);
+      await failures;
+      expect(sender.destroyed && receiver.destroyed).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      idleChild.destroy();
+      idleParent.destroy();
+    }
+  });
+
+  it("refuses a replay or a reused folder identity even when process ids match", async () => {
+    const identity = signedLaunchFixture();
+    for (const replay of [true, false]) {
+      const [main, daemon] = duplexPair();
+      const received = receiveDesktopLaunch(daemon, {
+        pid: 123,
+        parentPid: process.pid,
+        apiUrl: identity.apiUrl,
+      });
+      main.once("data", (nonce: Buffer) =>
+        main.end(
+          JSON.stringify({
+            version: 1,
+            pid: 123,
+            parentPid: process.pid,
+            identity,
+            nonce: replay ? randomBytes(32).toString("hex") : nonce.toString("hex"),
+            folderSecret: replay ? randomBytes(32).toString("hex") : identity.pairingId,
+          }),
+        ),
+      );
+      await expect(received).rejects.toThrow("Desktop handoff refused");
+      expect(daemon.destroyed).toBe(true);
+      main.destroy();
+    }
+  });
+
+  it("discards an interrupted, oversized, wrong pid or cross-origin identity", async () => {
+    const identity = signedLaunchFixture();
+    for (const mode of ["short", "large", "pid", "origin"]) {
+      const [main, daemon] = duplexPair();
+      const received = receiveDesktopLaunch(daemon, {
+        pid: 123,
+        parentPid: process.pid,
+        apiUrl: mode === "origin" ? "https://other.example.test" : identity.apiUrl,
+      });
+      const refused = expect(received).rejects.toThrow("Desktop handoff refused");
+      if (mode === "pid" || mode === "origin")
+        await prepareDesktopLaunch(identity).transfer(main, mode === "pid" ? 222 : 123);
+      else main.once("data", () => main.end(mode === "short" ? Buffer.from("{") : Buffer.alloc(8193)));
+      await refused;
+      expect(daemon.destroyed).toBe(true);
+      main.destroy();
+    }
+  });
+
+  it("does not route a protected identity through developer overrides or inherited launch variables", () => {
+    const command = resolveDaemonCommand({
+      isPackaged: false,
+      protectedLaunch: true,
+      appPath: "/synthetic",
+      resourcesPath: "/synthetic",
+      execPath: "/synthetic/node",
+      env: { OCW_DAEMON_NODE: "foreign", OCW_DAEMON_ENTRY: "foreign" },
+    });
+    expect(command.command).toBe("/synthetic/node");
+    expect(command.args.includes("foreign")).toBe(false);
+    const env = buildDaemonEnv(
+      {
+        OCW_DEVICE_KEY: "foreign",
+        OCW_DEVICE_TOKEN: "foreign",
+        OCW_FOLDER_SECRET: "foreign",
+        OCW_DESKTOP_SUPERVISED: "foreign",
+        OCW_DEVICE_TOKEN_FILE: "foreign",
+        NODE_OPTIONS: "foreign",
+        NODE_CHANNEL_FD: "foreign",
+        OCW_SERVER_URL: "foreign",
+      },
+      { apiUrl: null, electronAsNode: false },
+    );
+    expect(Object.values(env).includes("foreign")).toBe(false);
+  });
+});
+
 describe("augmentPath", () => {
   it("does not duplicate entries", () => {
     expect(augmentPath("/opt/homebrew/bin:/usr/bin", "/h")).toBe(
       "/opt/homebrew/bin:/usr/bin:/h/.local/bin:/usr/local/bin",
     );
+  });
+});
+
+it("uses only the verified command, bundled module and cwd even with packaged overrides", () => {
+  const resourcesPath = join(tmpdir(), "synthetic", "resources");
+  const cwd = join(resourcesPath, "daemon");
+  const entry = join(cwd, "ocw-runtime.mjs");
+  const command = join(resourcesPath, "runtime", "node");
+  // This verifies launch wiring only. The fixture is never run as a native binary.
+  const verify = vi.spyOn(runtime, "standaloneDaemon").mockReturnValue({ command, entry, cwd, manifest: {} });
+  try {
+    const cmd = resolveDaemonCommand({
+      isPackaged: true,
+      appPath: "/synthetic/app",
+      resourcesPath,
+      execPath: "/synthetic/OCW",
+      env: { OCW_DAEMON_ENTRY: "rogue", OCW_DAEMON_NODE: "rogue", PATH: "rogue", ELECTRON_RUN_AS_NODE: "1" },
+    });
+    expect(verify).toHaveBeenCalledWith(resourcesPath);
+    expect(cmd).toEqual({ command, args: [entry, "run"], cwd, electronAsNode: false });
+  } finally {
+    verify.mockRestore();
+  }
+});
+
+describe("reviewed standalone inputs", () => {
+  it("loads the isolated hook's build-local verifier without the source scripts directory", async () => {
+    const projectDir = mkdtempSync(join(tmpdir(), "ocw-build-"));
+    try {
+      const scripts = join(projectDir, "scripts");
+      mkdirSync(scripts);
+      mkdirSync(join(projectDir, "dist", "daemon", "node_modules"), { recursive: true });
+      mkdirSync(join(projectDir, "resources"));
+      const hook = join(scripts, "after-pack.cjs");
+      copyFileSync(new URL("../../scripts/after-pack.cjs", import.meta.url), hook);
+      copyFileSync(
+        new URL("../../scripts/runtime-inputs.mjs", import.meta.url),
+        join(projectDir, "dist", "runtime-inputs.mjs"),
+      );
+      const afterPack = createRequire(import.meta.url)(hook).default;
+      vi.stubEnv("OCW_NODE_ARCHIVES", join(projectDir, "missing"));
+      await expect(
+        afterPack({
+          arch: 1,
+          electronPlatformName: "linux",
+          appOutDir: projectDir,
+          packager: { projectDir, appInfo: { productFilename: "OCW" } },
+        }),
+      ).rejects.toThrow("Standalone runtime refused");
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
+  it.each([
+    [
+      "darwin",
+      "arm64",
+      "node-v24.22.1-darwin-arm64.tar.gz",
+      "89c682593d76cd44233fa53b1563264e7de9cbb189cad169135c5b4fadfbc0a7",
+    ],
+    [
+      "win32",
+      "x64",
+      "node-v24.22.1-win-x64.zip",
+      "d2046d28c2c3dcd211ac5145c0bf30e2047ef9dfb306693c8c6e2eccd8b95fa5",
+    ],
+    [
+      "linux",
+      "x64",
+      "node-v24.22.1-linux-x64.tar.gz",
+      "eb6728e77c576a35162c122c45ccadf224d89ff00abc8dae46cc2897c6002d7c",
+    ],
+  ])(
+    "requires an authenticated archive for %s %s before creating resources",
+    (platform, arch, archive, archiveSha256) => {
+      const pin = runtime.runtimeInput(platform, arch);
+      expect(pin).toMatchObject({ version: "24.22.1", platform, arch, archive, archiveSha256 });
+      expect(pin.executableSha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(pin.licenseSha256).toMatch(/^[0-9a-f]{64}$/);
+      const dir = mkdtempSync(join(tmpdir(), "ocw-invalid-"));
+      try {
+        const stage = () => runtime.stageStandalone({ platform, arch, resources: dir, archives: dir });
+        expect(stage).toThrow("Standalone runtime refused");
+        writeFileSync(join(dir, archive), "unreviewed");
+        expect(stage).toThrow("Standalone runtime refused");
+        expect(() => mkdirSync(join(dir, "runtime"))).not.toThrow();
+        // A self-consistent receipt with a substituted digest cannot supply trust.
+        writeFileSync(
+          join(dir, "runtime", "manifest.json"),
+          `${JSON.stringify({ ...pin, executableSha256: "0".repeat(64) })}\n`,
+        );
+        writeFileSync(join(dir, "runtime", "LICENSE"), "substituted");
+        writeFileSync(join(dir, "runtime", platform === "win32" ? "node.exe" : "node"), "substituted");
+        expect(() => runtime.verifyStandalone(dir, platform, arch)).toThrow("Standalone runtime refused");
+      } finally {
+        rmSync(dir, { force: true, recursive: true });
+      }
+    },
+  );
+  it.each([
+    ["darwin", "x64"],
+    ["linux", "arm64"],
+    ["win32", "ia32"],
+    ["win", "x64"],
+    ["freebsd", "x64"],
+  ])("rejects unreviewed %s %s", (platform, arch) => {
+    expect(() => runtime.runtimeInput(platform, arch)).toThrow("Standalone runtime refused");
   });
 });

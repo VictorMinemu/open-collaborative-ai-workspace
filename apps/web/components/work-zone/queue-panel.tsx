@@ -1,8 +1,32 @@
 "use client";
 
-import { STEER_FILES_NOTE, type WorkPrompt, type WorkSession } from "@ocw/contracts";
-import { ArrowDown, ArrowUp, CornerDownRight, GripVertical, ListOrdered, Pencil, Trash2 } from "lucide-react";
-import { type DragEvent, useState } from "react";
+import {
+  STEER_FILES_NOTE,
+  WorkPrompt,
+  type WorkPromptActions,
+  type WorkSession,
+  type WorkSessionDetail,
+} from "@ocw/contracts";
+import {
+  ArrowDown,
+  ArrowUp,
+  CornerDownRight,
+  FileText,
+  GripVertical,
+  ListOrdered,
+  Pencil,
+  Trash2,
+} from "lucide-react";
+import {
+  createContext,
+  type ReactNode,
+  useContext,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { toast } from "sonner";
 import { FileIcon } from "@/components/chat/attachments/file-card";
 import { formatBytes } from "@/components/chat/attachments/files";
@@ -11,11 +35,19 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip } from "@/components/ui/tooltip";
-import { errorMessage } from "@/lib/api";
+import { errorMessage, isApiError } from "@/lib/api";
 import { useRuntimeConfig } from "@/lib/config";
 import { cn, relativeTime } from "@/lib/utils";
-import { useSteerPrompt, useUpdatePrompt } from "@/lib/workzone-queries";
+import { type QueueOperation, useSteerPrompt, useUpdatePrompt } from "@/lib/workzone-queries";
 import { AgentAuthorLine, OutsideContentChip } from "./agent-author-line";
+import {
+  type QueueTarget,
+  queueBand,
+  queuedPrompts,
+  queueOperation,
+  queuePositionLabel,
+  queueRow,
+} from "./prompt-state";
 import { ProposedByLine } from "./proposed-by-line";
 import {
   isSteering,
@@ -26,132 +58,611 @@ import {
   steerShortcutLabel,
 } from "./steer";
 
-/**
- * The shared queue: anyone can edit, remove or reorder queued prompts (drag, or the arrow buttons). 07.13.1.1.4 (D-08):
- * a person's queued prompt can be steered into the running turn; it reads "Steering…" in place until it joins, then
- * leaves the queue for that turn's timeline.
- */
+type Decisions = WorkSessionDetail["promptActions"];
+type Priority = NonNullable<WorkPrompt["priority"]>;
+type Change = QueueOperation &
+  (
+    | { body: string }
+    | { status: "cancelled" }
+    | { index: number }
+    | { priority: Priority }
+    | { runNext: boolean }
+  );
+interface Handlers {
+  onError: (err: unknown) => void;
+  onSuccess?: () => void;
+}
+interface SteerMutation {
+  mutate(input: QueueOperation, options: Handlers): void;
+  isPending?: boolean;
+}
+interface UpdateMutation {
+  mutate(input: Change, options: Handlers): void;
+}
+
+/** Keep the two harmless races silent. A capability refusal still explains the fallback. */
+export function steerQueued(steer: SteerMutation, target: QueueTarget): void {
+  if (steer.isPending) return;
+  steer.mutate(queueOperation(target), {
+    onError: (err) => {
+      if (!silentSteerFailure(err)) toast.error(errorMessage(err));
+    },
+  });
+}
+
+/** One control produces one verb and one operation identity. */
+export function queuedActions({ steer, update }: { steer: SteerMutation; update: UpdateMutation }) {
+  const act = (input: Change, handlers?: Handlers) =>
+    update.mutate(input, {
+      onSuccess: handlers?.onSuccess,
+      onError: (err) => {
+        handlers?.onError(err);
+        toast.error(errorMessage(err));
+      },
+    });
+  return {
+    steer: (target: QueueTarget) => steerQueued(steer, target),
+    edit: (target: QueueTarget, body: string, handlers?: Handlers) =>
+      act({ ...queueOperation(target), body }, handlers),
+    remove: (target: QueueTarget) => act({ ...queueOperation(target), status: "cancelled" }),
+    move: (target: QueueTarget, index: number) => act({ ...queueOperation(target), index }),
+    priority: (target: QueueTarget, priority: Priority) => act({ ...queueOperation(target), priority }),
+    pin: (target: QueueTarget, runNext: boolean) => act({ ...queueOperation(target), runNext }),
+  };
+}
+
+type QueueActions = ReturnType<typeof queuedActions>;
+
+/** Only the server can identify the original author. Never turn other grants into an edit. */
+export function canEditPrompt(p: WorkPrompt, rights?: WorkPromptActions) {
+  return (
+    !!rights?.edit &&
+    p.status === "queued" &&
+    !p.authorAgent &&
+    !p.proposedBy &&
+    !p.dispatchedAt &&
+    !p.steeredInto &&
+    !p.executionMode
+  );
+}
+
+const bandRule =
+  "Move prompts within the same priority. Change the priority or unpin to move between groups.";
+export function queueMove(
+  waiting: WorkPrompt[],
+  from: QueueTarget,
+  to: string,
+  revision: number | undefined,
+  decisions: Decisions,
+) {
+  const source = waiting.find((p) => p.id === from.id);
+  const index = waiting.findIndex((p) => p.id === to);
+  const destination = waiting[index];
+  if (
+    !source ||
+    !destination ||
+    source.id === to ||
+    revision !== from.expectedQueueRevision ||
+    source.version !== from.expectedVersion ||
+    !queueRow(source, revision, decisions)?.rights.reorder
+  )
+    return { reason: "The queue changed. Choose the prompt again." };
+  return queueBand(source) === queueBand(destination) ? { index } : { reason: bandRule };
+}
+
+interface Confirmation {
+  target: QueueTarget;
+  before: string[];
+  remove: boolean;
+}
+
+/** PATCH returns only Ok. Announce the position from the next complete snapshot, never a projected index. */
+export function queueFeedback(
+  { target, before, remove }: Confirmation,
+  waiting: WorkPrompt[],
+  revision: number | undefined,
+) {
+  if (!revision || revision <= target.expectedQueueRevision) return;
+  const index = waiting.findIndex((p) => p.id === target.id);
+  if (!remove && index !== -1)
+    return { focus: target.id, message: `Prompt is now ${queuePositionLabel(index + 1)}.` };
+  const old = before.indexOf(target.id);
+  const neighbors = [...before.slice(old + 1), ...before.slice(0, old).reverse()];
+  const focus = neighbors.find((id) => waiting.some((p) => p.id === id));
+  return { focus, message: remove ? "Prompt removed." : "Prompt left the queue." };
+}
+
+interface QueueEdit {
+  opened: QueueTarget;
+  draft: string;
+  conflict: boolean;
+}
+
+/** One mounted login and session own these drafts and the current intent.
+ * Re-parsing an identical revision or moving a tab does not create a new owner. */
+export function createQueueState() {
+  const edits = new Map<string, QueueEdit>();
+  let active: { revision: number; id: string; operationId: string; steer: boolean } | undefined;
+  const subscribers = new Set<() => void>();
+  function notify() {
+    for (const listener of subscribers) listener();
+  }
+  function write(key: string, value?: QueueEdit) {
+    if (value) edits.set(key, value);
+    else if (!edits.delete(key)) return;
+    notify();
+  }
+  return {
+    subscribe(listener: () => void) {
+      subscribers.add(listener);
+      return () => {
+        subscribers.delete(listener);
+      };
+    },
+    read: (key: string) => edits.get(key),
+    write,
+    pending: (revision: number | undefined) => (active?.revision === revision ? active : undefined),
+    claim({ id, operationId }: QueueOperation, revision: number, steer = false) {
+      if (active && active.revision >= revision) return false;
+      active = { id, operationId, revision, steer };
+      notify();
+      return true;
+    },
+    refuse(operationId: string) {
+      if (active?.operationId !== operationId) return;
+      active = undefined;
+      notify();
+    },
+    reconcile(
+      waiting: readonly WorkPrompt[],
+      revision: number | undefined,
+      decisions: Decisions,
+      checking: boolean,
+    ) {
+      if (checking) return;
+      if (active && revision && revision > active.revision) {
+        active = undefined;
+        notify();
+      }
+      for (const [key, edit] of edits) {
+        const p = waiting.find((row) => row.id === edit.opened.id);
+        if (!p || !canEditPrompt(p, queueRow(p, revision, decisions)?.rights)) write(key);
+      }
+    },
+  };
+}
+
+type QueueState = ReturnType<typeof createQueueState>;
+export const QueueContext = createContext<QueueState | null>(null);
+function useQueueState() {
+  const shared = useContext(QueueContext);
+  const [state] = useState(() => shared ?? createQueueState());
+  return shared ?? state;
+}
+
+export function queueSteer(
+  state: QueueState,
+  waiting: readonly WorkPrompt[],
+  revision: number | undefined,
+  decisions: Decisions,
+  send: (operation: QueueOperation) => Promise<unknown>,
+): SteerMutation {
+  return {
+    get isPending() {
+      return !!state.pending(revision);
+    },
+    mutate(input, handlers) {
+      const row = waiting.find((p) => p.id === input.id);
+      if (
+        !row ||
+        !revision ||
+        !queueRow(row, revision, decisions)?.rights.steer ||
+        input.expectedVersion !== row.version ||
+        input.expectedQueueRevision !== revision ||
+        !state.claim(input, revision, true)
+      )
+        return;
+      void send(input).catch((err: unknown) => {
+        if (isApiError(err) && err.status >= 400 && err.status < 500) state.refuse(input.operationId);
+        handlers.onError(err);
+      });
+    },
+  };
+}
+
+export function useQueueChanges(
+  session: WorkSession,
+  waiting: WorkPrompt[],
+  decisions: Decisions,
+  reveal?: () => void,
+) {
+  const update = useUpdatePrompt(session.id);
+  const state = useQueueState();
+  const mutation = useSteerPrompt(session.id);
+  const steer = queueSteer(state, waiting, session.queueRevision, decisions, mutation.mutateAsync);
+  const container = useRef<HTMLDivElement>(null);
+  const [confirmation, setConfirmation] = useState<Confirmation>();
+  const [message, announce] = useState("");
+  const revision = session.queueRevision;
+  const read = () => state.pending(revision);
+  const busy = useSyncExternalStore(state.subscribe, read, read);
+  const pending = !!busy || update.isPending || !!confirmation;
+  useLayoutEffect(() => {
+    if (!confirmation) return;
+    const result = queueFeedback(confirmation, waiting, revision);
+    if (!result) return;
+    setConfirmation(undefined);
+    announce(result.message);
+    const root = container.current;
+    const row = Array.from(root?.querySelectorAll<HTMLElement>("[data-prompt-id]") ?? []).find(
+      (el) => el.dataset.promptId === result.focus,
+    );
+    (row ?? root?.querySelector<HTMLElement>("[data-queue-heading]"))?.focus();
+  }, [confirmation, revision, waiting]);
+
+  const actions = queuedActions({
+    steer,
+    update: {
+      mutate(input, handlers) {
+        if (!decisions || pending) return;
+        const prompt = waiting.find((p) => p.id === input.id);
+        const grant = prompt && queueRow(prompt, revision, decisions);
+        if (!grant || !prompt) return;
+        const { rights, target } = grant;
+        // Save deliberately carries the opening versions, even after a newer render.
+        if ("body" in input) {
+          if (!canEditPrompt(prompt, rights)) return;
+        } else if (
+          target.expectedQueueRevision !== input.expectedQueueRevision ||
+          target.expectedVersion !== input.expectedVersion ||
+          ("status" in input && !rights.cancel) ||
+          ("index" in input && !rights.reorder) ||
+          ("priority" in input && !rights.priority) ||
+          ("runNext" in input && !rights.runNext)
+        )
+          return;
+        if (!state.claim(input, target.expectedQueueRevision)) return;
+        reveal?.();
+        announce("");
+        const before = waiting.map((p) => p.id);
+        // An accepted revision stays spent even if the panel unmounts before
+        // the following detail read. A refused request releases only its own claim.
+        void update.mutateAsync(input).then(
+          () => {
+            handlers.onSuccess?.();
+            setConfirmation({ target, before, remove: "status" in input });
+          },
+          (error: unknown) => {
+            state.refuse(input.operationId);
+            handlers.onError(error);
+          },
+        );
+      },
+    },
+  });
+  return { actions, pending, steeringId: busy?.steer ? busy.id : undefined, message, announce, container };
+}
+
+export function useQueueEditor(
+  p: WorkPrompt,
+  session: WorkSession,
+  decisions: Decisions,
+  actions: QueueActions,
+  surface: "panel" | "timeline",
+) {
+  const state = useQueueState();
+  const key = `${surface}:${p.id}`;
+  const read = () => state.read(key);
+  const edit = useSyncExternalStore(state.subscribe, read, read);
+  return makeQueueEditor(state, key, p, session.queueRevision, decisions, actions, edit);
+}
+
+export function makeQueueEditor(
+  state: QueueState,
+  key: string,
+  p: WorkPrompt,
+  revision: number | undefined,
+  decisions: Decisions,
+  actions: QueueActions,
+  edit = state.read(key),
+) {
+  const grant = queueRow(p, revision, decisions);
+  const allowed = canEditPrompt(p, grant?.rights);
+  const { draft = "", opened, conflict = false } = edit ?? {};
+  function cancel() {
+    if (state.read(key) === edit) state.write(key);
+  }
+  const canRetry = !!(grant && opened && grant.target.expectedQueueRevision > opened.expectedQueueRevision);
+  return {
+    editing: !!opened && allowed,
+    draft,
+    conflict,
+    canRetry,
+    onDraft: (draft: string) => {
+      if (allowed && edit && state.read(key) === edit) state.write(key, { ...edit, draft });
+    },
+    onStartEdit: () => {
+      if (!allowed || !grant || (conflict && !canRetry)) return;
+      state.write(key, { opened: grant.target, draft: conflict ? draft : p.body, conflict: false });
+    },
+    onCancelEdit: cancel,
+    onSave: (body: string) => {
+      if (!allowed || !opened || !edit || state.read(key) !== edit || conflict || !body.trim()) return;
+      actions.edit(opened, body.trim(), {
+        onSuccess: cancel,
+        onError: (err) => {
+          if (isApiError(err, 409) && state.read(key) === edit) state.write(key, { ...edit, conflict: true });
+          else if (isApiError(err, 403) || isApiError(err, 404)) cancel();
+        },
+      });
+    },
+  };
+}
+
+export const queueLabel = (p: WorkPrompt, position: number) =>
+  `prompt ${position} by ${p.authorAgent?.displayName ?? p.authorName ?? "Someone"}`;
+
+export function QueuePriority({
+  p,
+  position,
+  decisions,
+  session,
+  actions,
+  pending,
+  inline = false,
+}: {
+  p: WorkPrompt;
+  position: number;
+  decisions: Decisions;
+  session: WorkSession;
+  actions: QueueActions;
+  pending: boolean;
+  inline?: boolean;
+}) {
+  const grant = queueRow(p, session.queueRevision, decisions);
+  const name = queueLabel(p, position);
+  const priority = p.priority ?? "normal";
+  const surface = inline ? "timeline" : "queue";
+  return (
+    <div className={cn("mt-2 flex min-w-0 flex-wrap items-center gap-1.5 text-xs", inline && "justify-end")}>
+      {p.runNext ? (
+        <span className="rounded bg-primary/10 px-2 py-1 font-medium text-primary">Runs next</span>
+      ) : null}
+      {grant?.rights.priority ? (
+        <select
+          data-testid={`${surface}-priority`}
+          data-queue-control="priority"
+          value={priority}
+          aria-label={`Priority for ${name}`}
+          className="min-h-8 min-w-0 max-w-full rounded-md border bg-background px-1 text-[13px] text-foreground focus-visible:ring-2 focus-visible:ring-ring max-lg:min-h-11"
+          disabled={pending}
+          onChange={(e) => {
+            const value = e.currentTarget.value;
+            if (value !== priority && (value === "normal" || value === "low" || value === "high"))
+              actions.priority(grant.target, value);
+          }}
+        >
+          {(["high", "normal", "low"] as const).map((level) => (
+            <option key={level} value={level}>
+              {level === "high" ? "High" : level === "low" ? "Low" : "Normal"}
+              {level === priority ? " priority" : ""}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <span className="text-muted-foreground">
+          {priority === "high" ? "High priority" : priority === "low" ? "Low priority" : "Normal priority"}
+        </span>
+      )}
+      {grant?.rights.runNext ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="max-lg:min-h-11"
+          data-testid={`${surface}-run-next`}
+          data-queue-control="pin"
+          aria-label={`${p.runNext ? "Unpin" : "Run next"} ${name}`}
+          disabled={pending}
+          onClick={() => actions.pin(grant.target, !p.runNext)}
+        >
+          {p.runNext ? "Unpin" : "Run next"}
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+/** Running and unconfirmed joins do not consume a waiting index. */
 export function QueuePanel({
   session,
   prompts,
   canPrompt,
+  promptActions,
 }: {
   session: WorkSession;
   prompts: WorkPrompt[];
-  /** The viewer may prompt the session (`work_session.prompt`): steering needs it too. */
   canPrompt: boolean;
+  promptActions?: Decisions;
 }) {
-  const sessionId = session.id;
-  const update = useUpdatePrompt(sessionId);
-  const steer = useSteerPrompt(sessionId);
-  const [dragId, setDragId] = useState<string | null>(null);
-  const [overIndex, setOverIndex] = useState<number | null>(null);
-  // A steering prompt keeps its place until the device confirms it joined (D-08).
-  const queued = prompts
-    .filter((p) => p.status === "queued" || isSteering(p))
-    .sort((a, b) => a.position - b.position || a.createdAt.localeCompare(b.createdAt));
-  const movable = queued.filter((p) => p.status === "queued");
-  // "Running now" is the turn's own prompt, never a prompt steered into it.
+  const waiting = queuedPrompts(prompts);
+  const joining = prompts.filter(isSteering);
   const current = prompts.find(
     (p) => (p.status === "dispatched" || p.status === "running") && !p.steeredInto,
   );
-  const shortcut = steerShortcutLabel();
   const done = prompts.filter((p) => ["completed", "failed", "cancelled"].includes(p.status)).length;
-
-  function act(body: Parameters<typeof update.mutate>[0]) {
-    update.mutate(body, { onError: (err) => toast.error(errorMessage(err)) });
+  const { actions, pending, steeringId, container, message, announce } = useQueueChanges(
+    session,
+    waiting,
+    promptActions,
+  );
+  const [drag, setDrag] = useState<QueueTarget>();
+  const [over, setOver] = useState<string>();
+  const helpId = useId();
+  function endDrag() {
+    setDrag(undefined);
+    setOver(undefined);
   }
-
-  function onDrop(e: DragEvent, index: number) {
-    e.preventDefault();
-    if (dragId) act({ id: dragId, index });
-    setDragId(null);
-    setOverIndex(null);
+  function move(source: QueueTarget, destination: string) {
+    if (source.id === destination || pending) return;
+    const result = queueMove(waiting, source, destination, session.queueRevision, promptActions);
+    if (result.index === undefined) announce(result.reason);
+    else actions.move(source, result.index);
   }
-
   return (
-    <div className="grid gap-3" data-testid="queue-panel">
+    <div ref={container} className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3" data-testid="queue-panel">
+      <h3 data-queue-heading="" tabIndex={-1} className="sr-only focus:not-sr-only">
+        Prompt queue
+      </h3>
+      <div
+        role="status"
+        aria-atomic="true"
+        data-testid="queue-result"
+        className={message ? "text-sm" : "sr-only"}
+      >
+        {message}
+      </div>
       {current ? (
-        <div className="rounded-lg border border-primary/30 bg-primary/5 p-3">
+        <div className="min-w-0 rounded-lg border border-primary/30 bg-primary/5 p-3">
           <p className="mb-1.5 flex items-center gap-1.5 font-medium text-[11px] text-primary uppercase tracking-wider">
             <Spinner className="size-3" /> Running now
           </p>
           <PromptMeta p={current} />
-          <p className="mt-1.5 line-clamp-3 whitespace-pre-wrap text-[13px]">{current.body}</p>
+          <p className="mt-1.5 line-clamp-3 whitespace-pre-wrap break-words text-[13px]">{current.body}</p>
           <PromptThumbs p={current} />
+          {current.requestedMode === "steer" && current.executionMode === "queue" ? (
+            <p className="mt-1 text-muted-foreground text-xs">Steer ran as a separate turn</p>
+          ) : null}
         </div>
       ) : null}
-
-      {queued.length === 0 ? (
+      {waiting.some((p) => queueRow(p, session.queueRevision, promptActions)?.rights.reorder) ? (
+        <p id={helpId} className="text-muted-foreground text-xs">
+          {bandRule}
+        </p>
+      ) : null}
+      {!waiting.length && !joining.length ? (
         <div className="rounded-lg border border-dashed px-4 py-6 text-center">
           <ListOrdered className="mx-auto mb-2 size-5 text-muted-foreground" />
           <p className="font-medium text-sm">Queue is empty</p>
           <p className="mt-0.5 text-muted-foreground text-xs">
-            Prompts sent while the agent works line up here. Anyone can reorder them.
+            Prompts sent while the agent works line up here.
           </p>
         </div>
       ) : (
-        <ol className="grid gap-2">
-          {queued.map((p) => {
-            if (isSteering(p)) {
-              return (
-                <li
-                  key={p.id}
-                  data-testid="queued-prompt"
-                  className="rounded-lg border border-dashed bg-card"
-                >
-                  <SteeringItem p={p} />
-                </li>
-              );
-            }
-            // Moves and the number count only prompts still waiting (what the API's `index` means).
-            const i = movable.indexOf(p);
+        <ol className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2">
+          {joining.map((p) => (
+            <li key={p.id} data-testid="queued-prompt" className="rounded-lg border border-dashed bg-card">
+              <SteeringItem p={p} />
+            </li>
+          ))}
+          {waiting.map((p, index) => {
+            const grant = queueRow(p, session.queueRevision, promptActions);
+            const { rights, target } = grant ?? {};
+            const neighbor = (offset: number) => {
+              const other = waiting[index + offset];
+              return other && queueBand(other) === queueBand(p) ? other.id : undefined;
+            };
+            const label = queueLabel(p, index + 1);
             return (
               <li
                 key={p.id}
                 data-testid="queued-prompt"
-                draggable
-                onDragStart={(e) => {
-                  setDragId(p.id);
-                  e.dataTransfer.effectAllowed = "move";
-                }}
-                onDragEnd={() => {
-                  setDragId(null);
-                  setOverIndex(null);
-                }}
+                data-prompt-id={p.id}
+                tabIndex={-1}
+                aria-label={label}
                 onDragOver={(e) => {
+                  if (!drag) return;
                   e.preventDefault();
-                  setOverIndex(i);
+                  setOver(p.id);
                 }}
-                onDrop={(e) => onDrop(e, i)}
+                onDrop={(e) => {
+                  if (!drag) return;
+                  e.preventDefault();
+                  move(drag, p.id);
+                  endDrag();
+                }}
                 className={cn(
-                  "group rounded-lg border bg-card transition-[box-shadow,opacity,border-color]",
-                  dragId === p.id && "opacity-50",
-                  overIndex === i &&
-                    dragId &&
-                    dragId !== p.id &&
-                    "border-primary/60 ring-[3px] ring-primary/15",
+                  "min-w-0 rounded-lg border bg-card p-2.5 focus-visible:ring-2 focus-visible:ring-ring",
+                  drag?.id === p.id && "opacity-50",
+                  over === p.id && drag && drag.id !== p.id && "border-primary ring-2 ring-primary/30",
                 )}
               >
                 <QueuedItem
                   p={p}
-                  index={i}
-                  last={i === movable.length - 1}
-                  steer={steerAvailability({ session, prompt: p, canPrompt })}
-                  steerTooltip={STEER_TOOLTIP(shortcut)}
-                  steerPending={steer.isPending && steer.variables === p.id}
-                  onSteer={() =>
-                    steer.mutate(p.id, {
-                      // Review IN-04: the races the composer keeps silent (the turn ended, the prompt left the queue)
-                      // stay silent here too: the prompt simply runs next.
-                      onError: (err) => {
-                        if (!silentSteerFailure(err)) toast.error(errorMessage(err));
-                      },
-                    })
+                  position={index + 1}
+                  session={session}
+                  decisions={promptActions}
+                  actions={actions}
+                  pending={pending}
+                  reorder={
+                    target && rights?.reorder ? (
+                      <>
+                        <button
+                          type="button"
+                          draggable={!pending}
+                          disabled={pending}
+                          data-testid="queue-handle"
+                          data-queue-control="drag"
+                          aria-label={`Drag ${label}`}
+                          aria-describedby={helpId}
+                          className="inline-flex size-7 cursor-grab items-center justify-center rounded-md text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing max-lg:size-11"
+                          onDragStart={(e) => {
+                            setDrag(target);
+                            e.dataTransfer.effectAllowed = "move";
+                            e.dataTransfer.setData("text/plain", "");
+                          }}
+                          onDragEnd={endDrag}
+                          onClick={() => announce("Use Move up or Move down to change position.")}
+                          onKeyDown={(e) => {
+                            if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+                            e.preventDefault();
+                            const to = neighbor(e.key === "ArrowUp" ? -1 : 1);
+                            if (to) move(target, to);
+                            else announce(bandRule);
+                          }}
+                        >
+                          <GripVertical aria-hidden className="size-4" />
+                        </button>
+                        {([-1, 1] as const).map((offset) => {
+                          const to = neighbor(offset);
+                          return (
+                            <Button
+                              key={offset}
+                              type="button"
+                              size="icon-xs"
+                              variant="ghost"
+                              className="max-lg:size-11"
+                              aria-describedby={helpId}
+                              aria-label={`Move ${offset === -1 ? "up" : "down"} ${label}`}
+                              data-queue-control={offset === -1 ? "up" : "down"}
+                              disabled={!to || pending}
+                              onClick={() => {
+                                if (to) move(target, to);
+                              }}
+                            >
+                              {offset === -1 ? <ArrowUp /> : <ArrowDown />}
+                            </Button>
+                          );
+                        })}
+                      </>
+                    ) : null
                   }
-                  onMove={(index) => act({ id: p.id, index })}
-                  onEdit={(body) => act({ id: p.id, body })}
-                  onRemove={() => act({ id: p.id, status: "cancelled" })}
+                  steer={
+                    <SteerAction
+                      steer={steerAvailability({
+                        session,
+                        prompt: p,
+                        canPrompt: canPrompt && !!rights,
+                        granted: !!rights?.steer,
+                      })}
+                      tooltip={STEER_TOOLTIP(steerShortcutLabel())}
+                      pending={pending}
+                      steering={steeringId === p.id}
+                      onSteer={() => {
+                        if (target && canPrompt && rights?.steer && !pending) actions.steer(target);
+                      }}
+                    />
+                  }
                 />
               </li>
             );
@@ -172,7 +683,7 @@ export function PromptMeta({ p }: { p: WorkPrompt }) {
   return (
     <span
       className={cn(
-        "flex items-center gap-1.5 text-muted-foreground text-xs",
+        "flex min-w-0 flex-wrap items-center gap-1.5 text-muted-foreground text-xs",
         // A bot line with its marks may not fit a narrow queue: it wraps (a person's line is unchanged).
         (p.authorAgent || p.tainted) && "flex-wrap gap-y-1",
       )}
@@ -194,18 +705,63 @@ export function PromptMeta({ p }: { p: WorkPrompt }) {
   );
 }
 
+/** Only fresh, versioned rows can carry the author's display projection.
+ * Reference names never enter the editable text, preview or download path. */
+function PromptReferences({ references }: { references: NonNullable<WorkPrompt["hostFileRefs"]> }) {
+  const expiry = Math.min(...references.files.map((file) => Date.parse(file.expiresAt)));
+  const [expired, setExpired] = useState(0);
+  useLayoutEffect(() => {
+    const remaining = expiry - Date.now();
+    if (remaining <= 0) return;
+    const timer = setTimeout(() => setExpired(expiry), remaining);
+    return () => clearTimeout(timer);
+  }, [expiry]);
+  if (expiry <= Date.now() || expiry === expired) return null;
+  return (
+    <ul aria-label="Checkout references" className="mt-2 flex min-w-0 max-w-full flex-wrap gap-1.5">
+      {references.files.map((file) => (
+        <li
+          key={file.path}
+          data-testid="prompt-file-reference"
+          className="flex min-w-0 max-w-full items-center gap-1.5 rounded-md border bg-muted/50 px-2 py-1 text-xs"
+        >
+          <FileText aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+          <bdi className="min-w-0 [overflow-wrap:anywhere]">{file.path}</bdi>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /**
  * A prompt's attachments in the queue (06.1, WZ-IMG-04; ADR-0045): images as small square previews (the API's webp
  * preview, never the original), other files as name chips, in send order, for every controller.
  */
-export function PromptThumbs({ p }: { p: WorkPrompt }) {
+export function PromptThumbs({
+  p,
+  canShowReferences = false,
+}: {
+  p: WorkPrompt;
+  canShowReferences?: boolean;
+}) {
   const { apiUrl } = useRuntimeConfig();
   const images = p.attachments.filter((a) => a.isImage && a.previewUrl);
   // ADR-0045: every other file of the prompt, as a small chip with its name (it goes into the working tree).
   const files = p.attachments.filter((a) => !(a.isImage && a.previewUrl));
-  if (images.length === 0 && files.length === 0) return null;
+  const references =
+    canShowReferences &&
+    p.status === "queued" &&
+    p.version &&
+    !p.steeredInto &&
+    !p.dispatchedAt &&
+    !p.authorAgent &&
+    p.hostFileRefs
+      ? WorkPrompt.shape.hostFileRefs.safeParse(p.hostFileRefs).data
+      : undefined;
+  if (images.length === 0 && files.length === 0 && !references) return null;
   return (
     <>
+      {references ? <PromptReferences references={references} /> : null}
       {images.length > 0 ? <ImageThumbs images={images} apiUrl={apiUrl} /> : null}
       {files.length > 0 ? (
         <ul
@@ -262,7 +818,7 @@ function SteeringItem({ p }: { p: WorkPrompt }) {
         <CornerDownRight aria-hidden className="size-4 text-primary/70" />
       </div>
       <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <PromptMeta p={p} />
           <span
             data-testid="steering"
@@ -287,11 +843,13 @@ function SteerAction({
   steer,
   tooltip,
   pending,
+  steering,
   onSteer,
 }: {
   steer: SteerAvailability;
   tooltip: string;
   pending: boolean;
+  steering: boolean;
   onSteer: () => void;
 }) {
   if (steer === "hidden") return null;
@@ -303,7 +861,7 @@ function SteerAction({
     );
   }
   return (
-    <div className="mt-2 flex">
+    <div className="flex">
       <Tooltip content={tooltip}>
         <span data-testid="steer-actions" className="inline-flex">
           <Button
@@ -311,11 +869,12 @@ function SteerAction({
             size="sm"
             variant="secondary"
             data-testid="steer-prompt"
+            data-queue-control="steer"
             disabled={pending}
             onClick={onSteer}
             className="max-lg:min-h-11 max-lg:min-w-11"
           >
-            {pending ? <Spinner /> : <CornerDownRight />}
+            {steering ? <Spinner /> : <CornerDownRight />}
             Steer
           </Button>
         </span>
@@ -326,117 +885,154 @@ function SteerAction({
 
 function QueuedItem({
   p,
-  index,
-  last,
+  session,
+  decisions,
+  position,
+  actions,
+  pending,
+  reorder,
   steer,
-  steerTooltip,
-  steerPending,
-  onSteer,
-  onMove,
-  onEdit,
-  onRemove,
 }: {
   p: WorkPrompt;
-  index: number;
-  last: boolean;
-  steer: SteerAvailability;
-  steerTooltip: string;
-  steerPending: boolean;
-  onSteer: () => void;
-  onMove: (index: number) => void;
-  onEdit: (body: string) => void;
-  onRemove: () => void;
+  position: number;
+  session: WorkSession;
+  decisions: Decisions;
+  actions: QueueActions;
+  pending: boolean;
+  reorder: ReactNode;
+  steer: ReactNode;
 }) {
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(p.body);
+  const editor = useQueueEditor(p, session, decisions, actions, "panel");
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  // A responsive remount restores the prior control in SessionPanels.
+  // Only a new edit or deliberate retry should move focus here.
+  const wasEditing = useRef(editor.editing);
+  const wasConflicted = useRef(editor.conflict);
+  useLayoutEffect(() => {
+    if (editor.editing && (!wasEditing.current || (wasConflicted.current && !editor.conflict))) {
+      textarea.current?.focus();
+    }
+    wasEditing.current = editor.editing;
+    wasConflicted.current = editor.conflict;
+  }, [editor.editing, editor.conflict]);
+  const grant = queueRow(p, session.queueRevision, decisions);
+  const label = queueLabel(p, position);
+  const id = useId();
   return (
-    <div className="flex gap-2 p-2.5">
-      <div className="flex flex-col items-center gap-1 pt-0.5">
-        <GripVertical
-          className="size-4 cursor-grab text-muted-foreground/60 active:cursor-grabbing"
-          aria-hidden
-        />
-        <span className="font-medium text-[11px] text-muted-foreground tabular-nums">#{index + 1}</span>
+    <>
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <span className="font-medium text-[11px] text-muted-foreground tabular-nums">#{position}</span>
+        <PromptMeta p={p} />
       </div>
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
-          <PromptMeta p={p} />
-          {editing ? null : (
-            <div className="-my-1 ml-auto flex shrink-0 gap-0.5 opacity-100 transition-opacity md:opacity-0 md:group-focus-within:opacity-100 md:group-hover:opacity-100">
+      <span id={id} className="sr-only">
+        {label}
+      </span>
+      {editor.editing ? (
+        <form
+          className="mt-1.5 grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            editor.onSave(editor.draft);
+          }}
+        >
+          {editor.conflict ? (
+            <div className="grid gap-1">
+              <p className="text-sm">Review the current prompt before trying again.</p>
+              <p className="whitespace-pre-wrap break-words text-sm">{p.body}</p>
               <Button
-                size="icon-xs"
-                variant="ghost"
-                aria-label="Move up"
-                disabled={index === 0}
-                onClick={() => onMove(index - 1)}
+                type="button"
+                variant="outline"
+                size="sm"
+                className="justify-self-start max-lg:min-h-11"
+                disabled={!editor.canRetry || pending}
+                data-queue-control="retry"
+                onClick={editor.onStartEdit}
               >
-                <ArrowUp />
+                Retry edit
               </Button>
+            </div>
+          ) : null}
+          <Textarea
+            ref={textarea}
+            data-queue-control="draft"
+            value={editor.draft}
+            disabled={pending}
+            onChange={(e) => editor.onDraft(e.target.value)}
+            rows={3}
+            aria-label={`Edit ${label}`}
+          />
+          <PromptThumbs p={p} canShowReferences={!!grant} />
+          <div className="flex flex-wrap justify-end gap-1.5">
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="max-lg:min-h-11"
+              disabled={pending}
+              onClick={editor.onCancelEdit}
+              data-queue-control="cancel"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              size="sm"
+              className="max-lg:min-h-11"
+              aria-label={`Save ${label}`}
+              data-queue-control="save"
+              disabled={pending || editor.conflict || !editor.draft.trim()}
+            >
+              Save
+            </Button>
+          </div>
+        </form>
+      ) : (
+        <>
+          <p className="mt-1 line-clamp-4 whitespace-pre-wrap break-words text-[13px]">{p.body}</p>
+          <PromptThumbs p={p} canShowReferences={!!grant} />
+          <QueuePriority {...{ p, position, session, decisions, actions, pending }} />
+          <div className="mt-1 flex min-w-0 flex-wrap items-center gap-0.5">
+            {reorder}
+            {canEditPrompt(p, grant?.rights) ? (
               <Button
+                type="button"
                 size="icon-xs"
                 variant="ghost"
-                aria-label="Move down"
-                disabled={last}
-                onClick={() => onMove(index + 1)}
-              >
-                <ArrowDown />
-              </Button>
-              <Button
-                size="icon-xs"
-                variant="ghost"
+                className="max-lg:size-11"
                 aria-label="Edit"
-                onClick={() => {
-                  setDraft(p.body);
-                  setEditing(true);
-                }}
+                data-queue-control="edit"
+                aria-labelledby={`${id}-edit ${id}`}
+                disabled={pending}
+                onClick={editor.onStartEdit}
               >
+                <span className="sr-only" id={`${id}-edit`}>
+                  Edit
+                </span>
                 <Pencil />
               </Button>
+            ) : null}
+            {grant?.rights.cancel ? (
               <Button
+                type="button"
                 size="icon-xs"
                 variant="ghost"
+                className="hover:text-destructive max-lg:size-11"
                 aria-label="Remove"
-                onClick={onRemove}
-                className="hover:text-destructive"
+                data-queue-control="remove"
+                aria-labelledby={`${id}-remove ${id}`}
+                disabled={pending}
+                onClick={() => actions.remove(grant.target)}
               >
+                <span className="sr-only" id={`${id}-remove`}>
+                  Remove
+                </span>
                 <Trash2 />
               </Button>
-            </div>
-          )}
-        </div>
-        {editing ? (
-          <form
-            className="mt-1.5 grid gap-2"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (draft.trim()) onEdit(draft.trim());
-              setEditing(false);
-            }}
-          >
-            <Textarea
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              rows={3}
-              autoFocus
-              aria-label="Edit prompt"
-            />
-            <div className="flex justify-end gap-1.5">
-              <Button type="button" size="sm" variant="ghost" onClick={() => setEditing(false)}>
-                Cancel
-              </Button>
-              <Button type="submit" size="sm">
-                Save
-              </Button>
-            </div>
-          </form>
-        ) : (
-          <>
-            <p className="mt-1 line-clamp-4 whitespace-pre-wrap break-words text-[13px]">{p.body}</p>
-            <PromptThumbs p={p} />
-            <SteerAction steer={steer} tooltip={steerTooltip} pending={steerPending} onSteer={onSteer} />
-          </>
-        )}
-      </div>
-    </div>
+            ) : null}
+            {steer}
+          </div>
+        </>
+      )}
+    </>
   );
 }

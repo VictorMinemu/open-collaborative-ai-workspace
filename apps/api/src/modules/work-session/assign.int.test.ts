@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   AssignPreview,
   AssignWorkSessionResult,
+  WORK_SESSION_GRAINS as G,
   type RuntimeCatalog,
   WS_AUTH_PROTOCOL_PREFIX,
   WS_PROTOCOL,
@@ -11,10 +12,12 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack, WEB_ORIGIN } from "../../testing";
 import { eventually, FakeDevice } from "../../testing-device";
+import { deviceBarrier, grantSessionActions, sessionView } from "../../testing-work-session-core";
 import {
   CLAUDE_CATALOG,
   CODEX_CATALOG,
   createTeamProject,
+  grantWorkHost,
   invite,
   linkRepo,
   pairDevice,
@@ -123,9 +126,17 @@ const commandsOf = async (sessionId: string, kind: string) =>
 const statusOf = async (id: string) =>
   (await su.query("select status from app.work_sessions where id = $1", [id])).rows[0].status as string;
 
-const streamCount = async (topic: string) =>
-  (await su.query("select count(*)::int as n from app.stream_events where stream_id = $1", [topic])).rows[0]
-    .n as number;
+/** Read the owner and event count for each session in one database snapshot. */
+async function assignmentSnapshot(ids: string[]) {
+  const { rows } = await su.query<{ id: string; created_by: string; events: number }>(
+    `select s.id, s.created_by,
+       (select count(*)::int from app.stream_events e where e.stream_id = 'ws:' || s.id::text) as events
+     from app.work_sessions s where s.id = any($1::uuid[]) order by s.id`,
+    [ids],
+  );
+  expect(rows.map((row) => row.id)).toEqual(ids.toSorted());
+  return rows;
+}
 
 /** A paired device that said hello with `host` (none = an older daemon) and announced `projects`. */
 async function host(
@@ -135,8 +146,30 @@ async function host(
   kind?: "desktop" | "service",
 ): Promise<Host> {
   const paired = await pairDevice(stack, owner, name);
-  const device = await FakeDevice.connect(stack.baseUrl, paired.token, undefined, kind ? { host: kind } : {});
+  const device =
+    kind === "service"
+      ? await FakeDevice.openPaired(stack.baseUrl, paired.token)
+      : await FakeDevice.connect(stack.baseUrl, paired.token, undefined, kind ? { host: kind } : {});
   open.push(device);
+  if (kind === "service") {
+    const features = { eventReceipts: 1, controlTargets: 1, assistantSegments: 1, terminalOutput: 1 };
+    device.send({
+      type: "hello",
+      protocolVersion: 1,
+      resume: 1,
+      sessions: [],
+      ...features,
+      device: { name, platform: "linux", host: kind },
+      runtimes: [
+        { id: "claude-code", installed: true, loggedIn: true, version: "2.1.336" },
+        { id: "codex", installed: true, loggedIn: true, version: "0.160.0" },
+      ],
+      usageReceipts: { version: 1, "claude-code": "aggregate", codex: "partial" },
+    });
+    expect(await device.next((f) => f.type === "welcome")).toMatchObject(features);
+    device.send({ type: "resume", sessions: [] });
+    await device.next((f) => f.type === "resume.ack");
+  }
   device.send({
     type: "projects.sync",
     projects: projects.map((p) => ({ localId: `lp_${p}`, name: p, gitRemote: null, defaultBranch: "main" })),
@@ -262,10 +295,23 @@ beforeAll(async () => {
   });
   await shareDevice(admin, srv.id, anaId, "acceptEdits");
   await shareDevice(admin, srv.id, piaId, "fullAccess");
+  await grantSessionActions(admin, piaId, [G.QUEUE]);
+  await grantWorkHost(stack, admin, {
+    deviceId: srv.id,
+    projectId: srv.repo.checkout!,
+    runtime: "claude-code",
+    maxMode: "fullAccess",
+  });
 
   anaSrv = await host(ana, "Ana's server", ["notes"], "service");
   await shareDevice(ana, anaSrv.id, piaId);
   await shareDevice(ana, anaSrv.id, leoId);
+  await grantWorkHost(stack, ana, {
+    deviceId: anaSrv.id,
+    projectId: anaSrv.repo.notes!,
+    runtime: "claude-code",
+    maxMode: "default",
+  });
   laptop = await host(ana, "Ana's laptop", ["scratch"], "desktop");
   await shareDevice(ana, laptop.id, piaId);
   legacy = await host(ana, "Old daemon", ["legacy"]);
@@ -273,6 +319,12 @@ beforeAll(async () => {
   retired = await host(admin, "Retired server", ["retired"], "service");
   await shareDevice(admin, retired.id, anaId);
   await shareDevice(admin, retired.id, piaId);
+  await grantWorkHost(stack, admin, {
+    deviceId: retired.id,
+    projectId: retired.repo.retired!,
+    runtime: "claude-code",
+    maxMode: "default",
+  });
 }, 300_000);
 
 afterAll(async () => {
@@ -393,8 +445,7 @@ describe("refusals (D-04, D-05, D-12): decided by the API, nothing written", () 
     await settled(stack, orgId);
 
     const all = [onLaptop, onLegacy, botSession, archived, piaOwn, onRetired];
-    const ownersBefore = await Promise.all(all.map(ownerOf));
-    const streamsBefore = await Promise.all(all.map((id) => streamCount(`ws:${id}`)));
+    const before = await assignmentSnapshot(all);
 
     expect((await fails(assign(pia, onLaptop), 409)).code).toBe("not_on_server");
     expect((await fails(assign(pia, onLegacy), 409)).code).toBe("not_on_server");
@@ -422,8 +473,7 @@ describe("refusals (D-04, D-05, D-12): decided by the API, nothing written", () 
     expect(same).toMatchObject({ removedCount: 0, cancelledPrompts: 0, settingsDowngraded: false });
 
     await settled(stack, orgId);
-    expect(await Promise.all(all.map(ownerOf))).toEqual(ownersBefore);
-    expect(await Promise.all(all.map((id) => streamCount(`ws:${id}`)))).toEqual(streamsBefore);
+    expect(await assignmentSnapshot(all)).toEqual(before);
     for (const id of all) expect(await audits("work_session.assigned", id)).toEqual([]);
   });
 });
@@ -441,6 +491,21 @@ describe("the takeover never cuts a turn (D-05, D-13, PD-03)", () => {
     srv.device.ack(cmd.id as string);
     srv.device.event(id, { type: "prompt.started", promptId: running });
     await eventually(async () => (await promptStatus(running)) === "running");
+    const grant = cmd.payload.executionGrant as { id: string; model: string };
+    const attemptId = grant.id;
+    const messageId = "first-answer";
+    srv.device.event(id, { type: "assistant.segment", attemptId, messageId, text: "One", start: 0, end: 3 });
+    await deviceBarrier(srv.device);
+    expect((await sessionView(pia, id)).events.map((row) => row.event)).toContainEqual({
+      type: "assistant.checkpoint",
+      text: "One",
+      start: 0,
+      end: 3,
+      messageId,
+      attemptId,
+    });
+    const seenByAna = await openSocket(ana);
+    await seenByAna.sub(`ws:${id}`);
     const queued = await prompt(pia, id, "then the backfill");
     expect(await promptStatus(queued)).toBe("queued");
 
@@ -478,7 +543,143 @@ describe("the takeover never cuts a turn (D-05, D-13, PD-03)", () => {
       cancelledPrompts: 0,
     });
     expect(await audits("work_prompt.cancelled", queued)).toEqual([]);
+    const command = { commandId: randomUUID(), attemptId, origin: "claude-code" };
+    srv.device.event(id, { type: "command.started", ...command, summary: "Check the fixture" });
+    srv.device.event(id, { type: "command.completed", ...command, exitCode: 0 });
+    srv.device.event(id, {
+      type: "assistant.segment",
+      attemptId,
+      messageId,
+      text: " answer",
+      start: 3,
+      end: 10,
+    });
+    const answer = { type: "assistant.message", attemptId, messageId, text: "One answer" };
+    srv.device.event(id, answer);
+    srv.device.event(id, {
+      type: "prompt.completed",
+      promptId: running,
+      usage: { inputTokens: 8, outputTokens: 3 },
+    });
+    await deviceBarrier(srv.device);
+    expect(await promptStatus(running)).toBe("completed");
+    for (const user of [ana, pia]) {
+      const events = (await sessionView(user, id)).events.map((row) => row.event);
+      expect(events.filter((event) => event.type === "assistant.message")).toEqual([answer]);
+      expect(events.filter((event) => event.type === "command.completed")).toEqual([
+        { type: "command.completed", ...command, exitCode: 0 },
+      ]);
+    }
+    const answers = () =>
+      seenByAna.frames.filter(
+        (f) => f.type === "work_session.event" && (f.data as Json)?.event?.type === "assistant.message",
+      );
+    await eventually(async () => answers().length > 0);
+    expect(answers()).toMatchObject([{ data: { event: answer } }]);
+    const receipt = {
+      version: 1,
+      id: attemptId,
+      sessionId: id,
+      promptId: running,
+      grantId: attemptId,
+      runtime: "claude-code",
+      model: grant.model,
+      result: "completed",
+      ordinal: 1,
+      evidence: { coverage: "aggregate", inputTokens: 8, outputTokens: 3 },
+    };
+    // Even a well-formed delayed receipt needs the original command binding.
+    const proof = (
+      await su.query(
+        "select payload->'promptAuthority' as proof from app.device_commands where id=$1 and work_session_id=$2",
+        [cmd.id, id],
+      )
+    ).rows[0].proof;
+    expect(proof).toMatchObject({ grantId: attemptId, sessionOwner: piaId, authorUserId: piaId });
+    const replaceProof = async (value: unknown) => {
+      const updated = await su.query(
+        "update app.device_commands set payload=jsonb_set(payload,'{promptAuthority}',$1::jsonb) where id=$2 and work_session_id=$3",
+        [JSON.stringify(value), cmd.id, id],
+      );
+      expect(updated.rowCount).toBe(1);
+    };
+    try {
+      for (const delta of [
+        { sessionOwner: anaId },
+        { grantId: randomUUID() },
+        { authorUserId: anaId },
+        { generation: proof.generation + 1 },
+      ]) {
+        await replaceProof({ ...proof, ...delta });
+        srv.device.send({ type: "usage.receipt", receipt });
+        const refusal = await srv.device.next((f) => f.type === "usage.ack" && f.id === attemptId);
+        expect(refusal.accepted).toBe(false);
+      }
+      expect(
+        (await su.query("select count(*)::int as n from app.ai_usage_records where work_session_id=$1", [id]))
+          .rows[0].n,
+      ).toBe(0);
+    } finally {
+      await replaceProof(proof);
+    }
+    for (let n = 0; n < 2; n++) {
+      srv.device.send({ type: "usage.receipt", receipt });
+      expect((await srv.device.next((f) => f.type === "usage.ack" && f.id === attemptId)).accepted).toBe(
+        true,
+      );
+    }
+    expect(
+      (
+        await su.query(
+          "select requester_user_id, input_tokens, output_tokens from app.ai_usage_records where work_session_id=$1",
+          [id],
+        )
+      ).rows,
+    ).toEqual([{ requester_user_id: piaId, input_tokens: 8, output_tokens: 3 }]);
   });
+
+  for (const control of ["approval", "interrupt"] as const) {
+    it(`keeps the issued attempt bound for ${control} after ownership changes`, async () => {
+      const id = await startSession(pia, srv.device, srv.repo.checkout!);
+      const promptId = await prompt(pia, id, "Check the fixture");
+      const cmd = await srv.device.command("prompt", id);
+      const { attemptId } = cmd.payload.controlTarget as { attemptId: string };
+      srv.device.ack(cmd.id);
+      srv.device.event(id, { type: "prompt.started", promptId });
+      await deviceBarrier(srv.device);
+      expect((await assign(ana, id)).status).toBe(200);
+      expect(await ownerOf(id)).toBe(anaId);
+      if (control === "approval") {
+        const approvalId = randomUUID();
+        srv.device.event(id, {
+          type: "approval.requested",
+          approvalId,
+          tool: "Edit",
+          summary: "Check fixture",
+          paths: [],
+        });
+        await deviceBarrier(srv.device);
+        expect(
+          (
+            await su.query("select status,prompt_id,attempt_id from app.work_approvals where id=$1", [
+              approvalId,
+            ])
+          ).rows,
+        ).toEqual([{ status: "pending", prompt_id: promptId, attempt_id: attemptId }]);
+      } else {
+        const stop = (as: TestClient) =>
+          as.request("POST", `/api/v1/work-sessions/${id}/interrupt`, {
+            expectedActivePromptId: promptId,
+            expectedAttemptId: attemptId,
+          });
+        expect((await stop(ana)).status).toBe(200);
+        expect((await srv.device.command("interrupt", id)).payload.controlTarget).toEqual({
+          promptId,
+          attemptId,
+        });
+      }
+    });
+  }
 });
 
 describe("people who lose access by the transfer (D-13, D-15, PD-05)", () => {
@@ -508,6 +709,14 @@ describe("people who lose access by the transfer (D-13, D-15, PD-05)", () => {
     const p1 = await prompt(pia, id, "first");
     const p2 = await prompt(pia, id, "second");
     expect([await promptStatus(p1), await promptStatus(p2)]).toEqual(["queued", "queued"]);
+    const revision = async () =>
+      (
+        await su.query("select queue_revision from app.work_sessions where organization_id=$1 and id=$2", [
+          orgId,
+          id,
+        ])
+      ).rows[0].queue_revision as number;
+    const original = await revision();
 
     // The detail: Ana may take it (she owns the server, so she sees it); Pia already owns it.
     expect((await ok(ana.request("GET", `/api/v1/work-sessions/${id}`))).assign).toEqual({
@@ -575,8 +784,27 @@ describe("people who lose access by the transfer (D-13, D-15, PD-05)", () => {
     }
 
     expect([await promptStatus(p1), await promptStatus(p2)]).toEqual(["cancelled", "cancelled"]);
+    expect(await revision()).toBe(original + 1);
     expect((await audits("work_prompt.cancelled", p1)).map((r) => r.metadata)).toEqual([
-      { promptId: p1, authorUserId: piaId, cancelledBy: anaId, cause: "owner_changed" },
+      {
+        promptId: p1,
+        authorUserId: piaId,
+        cancelledBy: anaId,
+        cause: "owner_changed",
+        workSessionId: id,
+        executionDeviceId: anaSrv.id,
+        operationId: expect.any(String),
+        createdAt: expect.any(String),
+        originSource: "web",
+        clientKind: "web",
+        originDeviceId: null,
+        status: "cancelled",
+        requestedMode: "queue",
+        requestedDelivery: "queue",
+        executionMode: null,
+        version: 1,
+        attemptId: null,
+      },
     ]);
     expect((await audits("work_prompt.cancelled", p2)).map((r) => r.user_id)).toEqual([anaId]);
     expect((await audits("work_session.assigned", id))[0]!.metadata).toEqual({

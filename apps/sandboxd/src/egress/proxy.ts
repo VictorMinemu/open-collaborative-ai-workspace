@@ -35,7 +35,9 @@ export type ProxyLookup = (host: string) => Promise<Array<{ address: string; fam
 export interface EgressNetworkPolicy {
   orgId: string;
   agentId: string;
-  kind: "sbx" | "brw" | "installer" | "review";
+  kind: "sbx" | "brw" | "installer" | "review" | "messaging";
+  until?: number;
+  epoch?: number;
   mode: EgressMode;
   allowHosts: readonly string[];
   privateHosts: readonly string[];
@@ -74,7 +76,7 @@ export function interfaceNetworks(): LocalNetworks {
 const MAX_HOSTS = 64;
 const MAX_NETWORKS = 4096;
 const MODES: readonly EgressMode[] = ["off", "allowlist", "public"];
-const KINDS: readonly EgressNetworkPolicy["kind"][] = ["sbx", "brw", "installer", "review"];
+const KINDS: readonly EgressNetworkPolicy["kind"][] = ["sbx", "brw", "installer", "review", "messaging"];
 
 class PolicyError extends Error {
   constructor(what: string) {
@@ -118,7 +120,16 @@ export function parseEgressPolicy(value: unknown): EgressPolicySnapshot {
     if (!isRecord(raw)) throw new PolicyError("network entry");
     onlyKeys(
       raw,
-      ["address", "orgId", "agentId", "kind", "mode", "allowHosts", "privateHosts"],
+      [
+        "address",
+        "orgId",
+        "agentId",
+        "kind",
+        "mode",
+        "allowHosts",
+        "privateHosts",
+        ...(raw.kind === "messaging" ? ["epoch", "until"] : []),
+      ],
       "network entry",
     );
     const address = typeof raw.address === "string" ? normalizeHost(raw.address) : "";
@@ -126,7 +137,22 @@ export function parseEgressPolicy(value: unknown): EgressPolicySnapshot {
     if (networks.has(address)) throw new PolicyError("duplicate network address");
     if (!MODES.includes(raw.mode as EgressMode)) throw new PolicyError("mode");
     if (!KINDS.includes(raw.kind as EgressNetworkPolicy["kind"])) throw new PolicyError("kind");
+    const messaging = raw.kind === "messaging";
+    if (
+      messaging &&
+      (raw.mode !== "allowlist" ||
+        stringList(raw.allowHosts, "allowHosts").length ||
+        stringList(raw.privateHosts, "privateHosts").length ||
+        typeof raw.epoch !== "number" ||
+        !Number.isSafeInteger(raw.epoch) ||
+        raw.epoch < 1 ||
+        typeof raw.until !== "number" ||
+        !Number.isSafeInteger(raw.until) ||
+        raw.until > Date.now() + 92000)
+    )
+      throw new PolicyError("messaging grant");
     networks.set(address, {
+      ...(messaging ? { epoch: raw.epoch as number, until: raw.until as number } : {}),
       orgId: idString(raw.orgId, "orgId"),
       agentId: idString(raw.agentId, "agentId"),
       kind: raw.kind as EgressNetworkPolicy["kind"],
@@ -246,6 +272,28 @@ function headersOut(raw: string[]): Array<[string, string]> {
   });
 }
 
+// CONNECT cannot inspect paths inside TLS. The matching worker checks the two protocol paths.
+const MESSAGING_ORIGINS = ["web.whatsapp.com", "mmg.whatsapp.net"] as const;
+export function allowMessagingConnect(
+  entry: EgressNetworkPolicy,
+  host: string,
+  port: number,
+  now = Date.now(),
+) {
+  return (
+    entry.kind === "messaging" &&
+    !!entry.epoch &&
+    entry.mode === "allowlist" &&
+    !!entry.until &&
+    entry.until > now &&
+    entry.until <= now + 92000 &&
+    port === 443 &&
+    MESSAGING_ORIGINS.some((origin) => origin === host) &&
+    !entry.privateHosts.length &&
+    !entry.allowHosts.length
+  );
+}
+
 export function createEgressProxy(options: CreateEgressProxyOptions): http.Server {
   const lookup = options.lookup ?? defaultLookup;
   const localNetworks = options.localNetworks ?? interfaceNetworks;
@@ -268,12 +316,14 @@ export function createEgressProxy(options: CreateEgressProxyOptions): http.Serve
   };
 
   type Outcome =
-    | { allowed: true; address: string }
+    | { allowed: true; address: string; grant?: EgressNetworkPolicy }
     | { allowed: false; reason: Exclude<DecisionReason, "allowed">; status: 403 | 502 };
 
   /** Decide one request: policy by arrival network, host rules, one lookup, every answer, pinned address. */
-  async function decide(network: string, host: string, port: number): Promise<Outcome> {
+  async function decide(network: string, host: string, port: number, tunnel: boolean): Promise<Outcome> {
+    let messaging = false;
     const finish = (outcome: Outcome): Outcome => {
+      if (messaging) return outcome;
       report({
         network,
         host,
@@ -298,9 +348,12 @@ export function createEgressProxy(options: CreateEgressProxyOptions): http.Serve
     if (!entry || snapshot.ownAddresses.length === 0) {
       return finish({ allowed: false, reason: "unknown_network", status: 403 });
     }
+    messaging = entry.kind === "messaging";
+    if (messaging && (!tunnel || !allowMessagingConnect(entry, host, port)))
+      return finish({ allowed: false, reason: "not_allowlisted", status: 403 });
     const policy: EgressHostPolicy = {
       mode: entry.mode,
-      allowHosts: entry.allowHosts,
+      allowHosts: messaging ? MESSAGING_ORIGINS : entry.allowHosts,
       privateHosts: entry.privateHosts,
       botNetworks: snapshot.botNetworks,
       ownAddresses: [...snapshot.ownAddresses, ...local.addresses],
@@ -324,12 +377,16 @@ export function createEgressProxy(options: CreateEgressProxyOptions): http.Serve
       const d = decideAddress({ ...policy, host, port, address: answer.address });
       if (!d.allowed) return finish({ allowed: false, reason: d.reason, status: 403 });
     }
-    return finish({ allowed: true, address: normalizeHost((answers[0] as { address: string }).address) });
+    return finish({
+      allowed: true,
+      ...(messaging ? { grant: entry } : {}),
+      address: normalizeHost((answers[0] as { address: string }).address),
+    });
   }
 
   /** Never rejects: anything unexpected is a refusal, never a hanging client. */
-  const decideSafely = (network: string, host: string, port: number): Promise<Outcome> =>
-    decide(network, host, port).catch(() => ({
+  const decideSafely = (network: string, host: string, port: number, tunnel = false): Promise<Outcome> =>
+    decide(network, host, port, tunnel).catch(() => ({
       allowed: false as const,
       reason: "unknown_network" as const,
       status: 403 as const,
@@ -371,7 +428,7 @@ export function createEgressProxy(options: CreateEgressProxyOptions): http.Serve
     const target = parseAuthority(req.url ?? "");
     if (!target) return rawRefusal(client, 400, "bad_request");
     const network = arrivalAddress(req.socket);
-    void decideSafely(network, target.host, target.port).then(async (outcome) => {
+    void decideSafely(network, target.host, target.port, true).then(async (outcome) => {
       if (!outcome.allowed) return rawRefusal(client, outcome.status, outcome.reason);
       let upstream: net.Socket;
       try {
@@ -380,6 +437,32 @@ export function createEgressProxy(options: CreateEgressProxyOptions): http.Serve
         return rawRefusal(client, 502, "upstream_failed");
       }
       if (client.destroyed) return upstream.destroy();
+      const original = outcome.grant;
+      if (original) {
+        // A broker restart or revoked grant also cuts an already-established tunnel.
+        const current = () => {
+          try {
+            const p = options.policies().networks.get(network);
+            return (
+              p &&
+              p.orgId === original.orgId &&
+              p.agentId === original.agentId &&
+              p.epoch === original.epoch &&
+              allowMessagingConnect(p, target.host, target.port)
+            );
+          } catch {
+            return false;
+          }
+        };
+        if (!current()) {
+          upstream.destroy();
+          return rawRefusal(client, 403, "egress_off");
+        }
+        const guard = setInterval(() => {
+          if (!current()) client.destroy();
+        }, 500).unref();
+        client.once("close", () => clearInterval(guard));
+      }
       client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
       if (head.length > 0) upstream.write(head);
       upstream.setTimeout(idleTimeoutMs, () => upstream.destroy());

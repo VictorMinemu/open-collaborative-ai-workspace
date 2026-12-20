@@ -6,8 +6,6 @@ import {
   type Device,
   DeviceList,
   type DeviceRuntimeCompatibility,
-  EnrollDeviceRequest,
-  EnrollDeviceResponse,
   EventTypes,
   IdParams,
   Ok,
@@ -19,23 +17,27 @@ import {
   RuntimeInfo,
   type RuntimeServedBuild,
   type RuntimeUpdatesLevel,
+  SCRATCH_LIMITS,
   UpdateDeviceRequest,
 } from "@ocw/contracts";
 import {
   deviceEnrollments,
   devices,
+  orgMembers,
   orgUnits,
   projects,
   type Tx,
   workProjectRepos,
   workProjectSettings,
+  workZonePolicies,
 } from "@ocw/db";
 import { and, asc, count, eq, isNull, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
-import { conflict, notFound } from "../../lib/errors";
+import { conflict, forbidden, notFound } from "../../lib/errors";
+import type { invalidateUseBindings as revokeKeyBindings } from "../keychain";
 import {
   createPermissionService,
   deviceResource,
@@ -43,8 +45,10 @@ import {
   type PermissionService,
   workProjectResource,
 } from "../organization";
-import { type DeviceAccess, loadDeviceAccess } from "./access";
-import { enrollWithCodeHash } from "./enroll";
+import type { activeSessionsByDevice as readActiveSessions } from "../work-session";
+import { type DeviceAccess, liveScratchSessions, loadDeviceAccess } from "./access";
+import { noStore } from "./device-grant";
+import { normalizePairingCode } from "./enroll";
 import { FULL_ACCESS_OPT_IN_MESSAGE, loadGrants, registerDeviceGrantRoutes } from "./grants";
 import type { DeviceHub } from "./hub";
 import {
@@ -53,6 +57,7 @@ import {
   toDeviceRuntimeMaintenance,
 } from "./maintenance";
 import { registerDevicePairingRoutes } from "./pairing";
+import { type OfflineCheck, reconcileAfterCommit } from "./session-reconciliation";
 
 export const ENROLLMENT_TTL_MS = 10 * 60_000;
 /** Crockford-ish alphabet without look-alikes (0/O, 1/I/L). */
@@ -64,10 +69,7 @@ export function generatePairingCode(): string {
   return `${raw.slice(0, 4)}-${raw.slice(4)}`;
 }
 
-/** Case/separator-insensitive form that is hashed (users type codes by hand). */
-export function normalizePairingCode(code: string): string {
-  return code.toUpperCase().replace(/[^A-Z0-9]/g, "");
-}
+export { normalizePairingCode };
 
 const runtimesOf = (value: unknown) => z.array(RuntimeInfo).catch([]).parse(value);
 
@@ -103,7 +105,9 @@ export function deviceRuntimeCompatibility(
   runtimes: RuntimeInfo[],
 ): DeviceRuntimeCompatibility {
   const out: DeviceRuntimeCompatibility = {};
-  for (const r of runtimes) if (r.installed) out[r.id] = compatibilityOf(manifest, r.id, r.version);
+  for (const r of runtimes) {
+    if (r.installed) out[r.id] = r.unavailable ? "broken" : compatibilityOf(manifest, r.id, r.version);
+  }
   return out;
 }
 
@@ -122,32 +126,47 @@ async function listDevices(
   orgLevelOf: (tx: Tx) => Promise<RuntimeUpdatesLevel>,
   servedOf: () => Promise<RuntimeServedBuild | null>,
   accountSourcesOf: (tx: Tx, deviceIds: readonly string[]) => Promise<Map<string, AccountPoolPreview> | null>,
+  activeSessionsByDevice: typeof readActiveSessions,
 ): Promise<Device[]> {
   const access = await loadDeviceAccess(tx, userId);
-  const [rows, dir, counts] = await Promise.all([
-    tx.select().from(devices).where(isNull(devices.revokedAt)).orderBy(asc(devices.createdAt)),
-    memberDirectory(tx),
-    tx
-      .select({ deviceId: projects.deviceId, n: count() })
-      .from(projects)
-      .where(isNull(projects.removedAt))
-      .groupBy(projects.deviceId),
-  ]);
+  const candidates = await tx
+    .select()
+    .from(devices)
+    .where(isNull(devices.revokedAt))
+    .orderBy(asc(devices.createdAt));
+  const rows = await perms.filter(req, tx, candidates, "device.read", (r) => deviceFacts(r, userId, access));
+  const ids = rows.map((r) => r.id);
+  const sessions = await activeSessionsByDevice(tx, userId, ids, (items, permission, resource) =>
+    perms.filter(req, tx, items, permission, resource),
+  );
+  const dir = await memberDirectory(tx);
+  const counts = await tx
+    .select({ deviceId: projects.deviceId, n: count() })
+    .from(projects)
+    .where(and(eq(projects.kind, "folder"), isNull(projects.folderPreparationId), isNull(projects.removedAt)))
+    .groupBy(projects.deviceId);
+  const temporary = (await perms.can(req, tx, "work_zone.manage"))
+    ? new Map(
+        (
+          await tx
+            .select({ id: devices.id, n: sql<number>`app.scratch_live(${devices.id})` })
+            .from(devices)
+            .where(eq(devices.hostKind, "service"))
+        ).map((r) => [r.id, r.n]),
+      )
+    : new Map<string, number>();
   const byDevice = new Map(counts.map((c) => [c.deviceId, Number(c.n)]));
   // 07.18.1 (D-12): what serves each runtime of every listed device, one batch read (counts and strategy only).
-  const sources = await accountSourcesOf(
-    tx,
-    rows.map((r) => r.id),
-  );
+  const sources = await accountSourcesOf(tx, ids);
   const out: Device[] = [];
-  const managed: string[] = [];
+  const managed = new Set<string>();
   /** Read once per request, only when some device shows its maintenance (07.17.1 PD-15: with the served build). */
   let orgLevel: RuntimeUpdatesLevel | undefined;
   let served: RuntimeServedBuild | null | undefined;
   for (const r of rows) {
     const viewerCan = await perms.viewerCan(req, tx, deviceFacts(r, userId, access), DEVICE_VIEWER_CAN);
     // The list of grants is for the owner (device.update) and admins (device.revoke) only (T-03.2-05-05).
-    if (viewerCan.includes("device.update") || viewerCan.includes("device.revoke")) managed.push(r.id);
+    if (viewerCan.includes("device.update") || viewerCan.includes("device.revoke")) managed.add(r.id);
     const device = toDevice(r, dir.get(r.ownerUserId)?.displayName ?? null, byDevice.get(r.id) ?? 0);
     // 07.11 (PD-05): install method, location, update command, state and levels only for the owner and admins.
     const stored = viewerCan.includes("device.maintain") ? storedMaintenance(r.runtimeMaintenance) : null;
@@ -155,8 +174,12 @@ async function listDevices(
       orgLevel ??= await orgLevelOf(tx);
       if (served === undefined) served = await servedOf();
     }
+    const activeSessions = sessions.get(r.id) ?? [];
     out.push({
       ...device,
+      activeSessions,
+      activeSessionCount: activeSessions.length,
+      ...(temporary.has(r.id) ? { scratchCount: temporary.get(r.id) } : {}),
       viewerMaxMode: access.capOf(r),
       viewerCan,
       runtimeCompatibility: deviceRuntimeCompatibility(manifest, device.runtimes),
@@ -166,8 +189,8 @@ async function listDevices(
         : {}),
     });
   }
-  const grants = await loadGrants(tx, managed);
-  for (const d of out) if (managed.includes(d.id)) d.grants = grants.get(d.id) ?? [];
+  const grants = await loadGrants(tx, [...managed]);
+  for (const d of out) if (managed.has(d.id)) d.grants = grants.get(d.id) ?? [];
   return out;
 }
 
@@ -175,6 +198,8 @@ export function toDevice(r: DeviceRow, ownerName: string | null, projectCount: n
   return {
     id: r.id,
     ownerUserId: r.ownerUserId,
+    scratchEnabled: r.scratchEnabled,
+    supportsScratch: r.supportsScratch,
     ownerName,
     name: r.name,
     platform: r.platform,
@@ -217,6 +242,8 @@ function toProject(
     deviceId: d.id,
     deviceName: d.name,
     deviceOnline: d.status === "online",
+    kind: p.kind,
+    expiresAt: p.expiresAt ? new Date(p.expiresAt).toISOString() : null,
     name: p.name,
     gitRemote: p.gitRemote,
     defaultBranch: p.defaultBranch,
@@ -227,20 +254,28 @@ function toProject(
   };
 }
 
-export function registerDeviceRoutes(app: App, core: Core, hub: DeviceHub): void {
+export function registerDeviceRoutes(
+  app: App,
+  core: Core,
+  hub: DeviceHub,
+  invalidateUseBindings: typeof revokeKeyBindings,
+  activeSessionsByDevice: typeof readActiveSessions,
+  checkOffline: OfflineCheck,
+): void {
   const perms = createPermissionService(core);
   const requireUser = core.identity.requireUser;
   const user = { config: { authz: "user" as const }, preHandler: requireUser };
 
   registerDeviceGrantRoutes(app, core, hub, perms);
   registerDeviceMaintenanceRoutes(app, core, hub, perms);
-  registerDevicePairingRoutes(app, core, perms);
+  registerDevicePairingRoutes(app, core, perms, checkOffline);
 
   app.post(
     "/devices/enrollments",
     {
       config: { authz: "user" },
       preHandler: [requireUser, perms.requirePermission("device.pair")],
+      onRequest: async (_req, reply) => noStore(reply),
       schema: { tags: ["device"], response: { 200: CreateEnrollmentResponse } },
     },
     async (req) =>
@@ -263,19 +298,6 @@ export function registerDeviceRoutes(app: App, core: Core, hub: DeviceHub): void
       }),
   );
 
-  app.post(
-    "/devices/enroll",
-    {
-      // Authenticated by the one-time pairing code itself (no session yet).
-      config: { authz: "public", rateLimit: { max: 20, timeWindow: "1 minute" } },
-      schema: { tags: ["device"], body: EnrollDeviceRequest, response: { 200: EnrollDeviceResponse } },
-    },
-    async (req) => {
-      const { code, name, platform } = req.body;
-      return enrollWithCodeHash(core, sha256Hex(normalizePairingCode(code)), { name, platform, via: "code" });
-    },
-  );
-
   app.get(
     "/devices",
     {
@@ -294,6 +316,7 @@ export function registerDeviceRoutes(app: App, core: Core, hub: DeviceHub): void
           (t) => hub.runtimePolicy(t),
           () => hub.servedRuntime(),
           (t, ids) => hub.accountSourcesFor(t, ids),
+          activeSessionsByDevice,
         ),
       ),
     }),
@@ -306,7 +329,7 @@ export function registerDeviceRoutes(app: App, core: Core, hub: DeviceHub): void
       schema: { tags: ["device"], params: IdParams, body: UpdateDeviceRequest, response: { 200: Ok } },
     },
     async (req) => {
-      const { name, shared, shareMaxMode, projectCreateEnabled } = req.body;
+      const { name, shared, shareMaxMode, projectCreateEnabled, scratchEnabled } = req.body;
       const result = await core.db.withTenant(tenant(req), async (tx) => {
         const auth = authOf(req);
         const [row] = await tx.select().from(devices).where(eq(devices.id, req.params.id)).for("update");
@@ -316,7 +339,13 @@ export function registerDeviceRoutes(app: App, core: Core, hub: DeviceHub): void
         // anyone's device; every other field stays the owner's (`device.update`, ADR-0012). A refusal names
         // `device.update`.
         const ownerFields = name !== undefined || shared !== undefined || shareMaxMode !== undefined;
-        const switchOnly = projectCreateEnabled !== undefined && !ownerFields;
+        const switchOnly =
+          (projectCreateEnabled !== undefined || scratchEnabled !== undefined) && !ownerFields;
+        if (scratchEnabled !== undefined) {
+          await perms.assertCan(req, tx, "work_zone.manage");
+          if (scratchEnabled && row.hostKind !== "service")
+            throw forbidden("Temporary folders require a server.", "scratch_disabled");
+        }
         if (
           !(await perms.can(req, tx, "device.update", facts)) &&
           !(switchOnly && (await perms.can(req, tx, "work_zone.manage")))
@@ -336,11 +365,15 @@ export function registerDeviceRoutes(app: App, core: Core, hub: DeviceHub): void
         // query error (07.16-05: it answered 500).
         const switchChanged =
           projectCreateEnabled !== undefined && projectCreateEnabled !== row.projectCreateEnabled;
-        const writes = { ...changes, ...(switchChanged ? { projectCreateEnabled } : {}) };
+        const writes = {
+          ...changes,
+          ...(scratchEnabled !== undefined ? { scratchEnabled } : {}),
+          ...(switchChanged ? { projectCreateEnabled } : {}),
+        };
         if (Object.keys(writes).length > 0)
           await tx.update(devices).set(writes).where(eq(devices.id, row.id));
         // The switch has its own audit event below; `device.updated` keeps every other request (an empty one too).
-        if (ownerFields || projectCreateEnabled === undefined) {
+        if (ownerFields || projectCreateEnabled === undefined || scratchEnabled !== undefined) {
           const { projectCreateEnabled: _switch, ...rest } = req.body;
           await core.audit.record(tx, {
             action: "device.updated",
@@ -395,11 +428,39 @@ export function registerDeviceRoutes(app: App, core: Core, hub: DeviceHub): void
     { ...user, schema: { tags: ["device"], params: IdParams, response: { 200: Ok } } },
     async (req) => {
       const auth = authOf(req);
-      const revoked = await core.db.withTenant(tenant(req), async (tx) => {
-        const [row] = await tx.select().from(devices).where(eq(devices.id, req.params.id));
+      await core.db.withTenant(tenant(req), async (tx) => {
+        // Binding locks a pending grant before the device. Match that order, and
+        // never consume a recovery grant on a denied or losing request.
+        const pending = and(
+          eq(deviceEnrollments.organizationId, auth.organizationId),
+          eq(deviceEnrollments.targetDeviceId, req.params.id),
+          isNull(deviceEnrollments.consumedAt),
+        );
+        await tx
+          .select({ id: deviceEnrollments.approvalId })
+          .from(deviceEnrollments)
+          .where(pending)
+          .orderBy(asc(deviceEnrollments.approvalId))
+          .for("update");
+        const [row] = await tx
+          .select()
+          .from(devices)
+          .where(and(eq(devices.id, req.params.id), eq(devices.organizationId, auth.organizationId)))
+          .for("update");
         if (!row) throw notFound("Device not found");
         if (row.revokedAt) throw conflict("Device already revoked");
-        // The owner (relation) or an admin (role).
+        const [actor] = await tx
+          .select({ id: orgMembers.id })
+          .from(orgMembers)
+          .where(
+            and(
+              eq(orgMembers.organizationId, auth.organizationId),
+              eq(orgMembers.userId, auth.userId),
+              isNull(orgMembers.deactivatedAt),
+            ),
+          )
+          .for("share");
+        if (!actor) throw forbidden("Active membership required");
         await perms.assertCan(
           req,
           tx,
@@ -408,8 +469,16 @@ export function registerDeviceRoutes(app: App, core: Core, hub: DeviceHub): void
         );
         await tx
           .update(devices)
-          .set({ revokedAt: sql`now()`, status: "offline" })
+          .set({
+            revokedAt: sql`clock_timestamp()`,
+            status: "offline",
+            currentConnectionId: null,
+            // Legacy rows must stay at zero. At exhaustion revoked_at is terminal.
+            keyGeneration: row.identityState === "bound" ? Math.min(row.keyGeneration + 1, 2_147_483_647) : 0,
+          })
           .where(eq(devices.id, row.id));
+        await tx.update(deviceEnrollments).set({ consumedAt: sql`clock_timestamp()` }).where(pending);
+        await invalidateUseBindings(tx, { kind: "device", id: row.id });
         await core.audit.record(tx, {
           action: "device.revoked",
           resourceType: "device",
@@ -422,10 +491,16 @@ export function registerDeviceRoutes(app: App, core: Core, hub: DeviceHub): void
           status: "revoked",
           changed: true,
         });
-        return { deviceId: row.id, organizationId: row.organizationId, ownerUserId: row.ownerUserId };
+        await reconcileAfterCommit(
+          core,
+          tx,
+          { deviceId: row.id, organizationId: row.organizationId, ownerUserId: row.ownerUserId },
+          async (revoked) => {
+            await hub.disconnect(revoked.deviceId, 4403, "device revoked");
+            await checkOffline(revoked);
+          },
+        );
       });
-      await hub.disconnect(revoked.deviceId, 4403, "device revoked");
-      await hub.sessionHandler?.onOffline(revoked);
       return { ok: true as const };
     },
   );
@@ -437,8 +512,8 @@ export function registerDeviceRoutes(app: App, core: Core, hub: DeviceHub): void
       preHandler: [requireUser, perms.requirePermission("work_session.read")],
       schema: { tags: ["device"], response: { 200: ProjectList } },
     },
-    async (req) => ({
-      projects: await core.db.withTenant(tenant(req), async (tx) => {
+    async (req) =>
+      core.db.withTenant(tenant(req), async (tx) => {
         const userId = authOf(req).userId;
         const rows = await tx
           .select({
@@ -458,7 +533,14 @@ export function registerDeviceRoutes(app: App, core: Core, hub: DeviceHub): void
           .leftJoin(orgUnits, eq(orgUnits.id, workProjectRepos.unitId))
           .leftJoin(workProjectSettings, eq(workProjectSettings.unitId, workProjectRepos.unitId))
           // Phase 07.22 (D-17): the folders of an archived team project leave New session (no new session there).
-          .where(and(isNull(devices.revokedAt), isNull(workProjectSettings.archivedAt)))
+          .where(
+            and(
+              eq(projects.kind, "folder"),
+              isNull(projects.folderPreparationId),
+              isNull(devices.revokedAt),
+              isNull(workProjectSettings.archivedAt),
+            ),
+          )
           .orderBy(asc(projects.name));
         // Projects on devices the caller may use: their own, shared with everyone, or granted (device.use).
         const access = await loadDeviceAccess(tx, userId);
@@ -476,7 +558,7 @@ export function registerDeviceRoutes(app: App, core: Core, hub: DeviceHub): void
         );
         // D-14: the device owner always lists their own repositories; one in a project they cannot open comes
         // without the project (`teamProjectHidden`), and starting a session there is still refused (`not_in_project`).
-        return usable
+        const folders = usable
           .filter((r) => r.unitId === null || openLinked.has(r.p.id) || r.d.ownerUserId === userId)
           .map((r) => {
             if (r.unitId !== null && !openLinked.has(r.p.id)) {
@@ -489,7 +571,36 @@ export function registerDeviceRoutes(app: App, core: Core, hub: DeviceHub): void
                 : null,
             );
           });
+        const servers = await tx
+          .select({ d: devices, n: sql<number>`app.scratch_live(${devices.id})` })
+          .from(devices)
+          .where(
+            and(isNull(devices.revokedAt), eq(devices.hostKind, "service"), eq(devices.scratchEnabled, true)),
+          )
+          .orderBy(asc(devices.name), asc(devices.id));
+        const allowed = await perms.filter(req, tx, servers, "device.use", ({ d }) =>
+          deviceFacts(d, userId, access),
+        );
+        const [policy] = await tx
+          .select({ days: workZonePolicies.scratchRetentionDays })
+          .from(workZonePolicies)
+          .limit(1);
+        const mine = await liveScratchSessions(tx, userId);
+        return {
+          projects: folders,
+          scratch: {
+            days: policy?.days ?? SCRATCH_LIMITS.defaultDays,
+            live: mine,
+            cap: SCRATCH_LIMITS.perPerson,
+            devices: allowed.map(({ d, n }) => ({
+              id: d.id,
+              name: d.name,
+              online: d.status === "online",
+              supported: d.supportsScratch && d.projectRootConfigured,
+              full: n >= SCRATCH_LIMITS.perDevice,
+            })),
+          },
+        };
       }),
-    }),
   );
 }

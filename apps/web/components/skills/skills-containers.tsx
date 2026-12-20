@@ -87,6 +87,8 @@ import { DeleteSkillDialog } from "./delete-skill-dialog";
 import { ExportDialog } from "./export-dialog";
 import { FilesTab } from "./files-tab";
 import { GrantRow } from "./grant-row";
+import { GrowthExamples } from "./growth-examples";
+import { GrowthReviews } from "./growth-review";
 import { ImportSkillsPage, type ImportSkillsPhase, type ImportSkillsRefusalCode } from "./import-skills-page";
 import { ImportSkillsPreview } from "./import-skills-preview";
 import { ImportSkillsResult } from "./import-skills-result";
@@ -619,6 +621,27 @@ export function SkillPageContainer({
         onTab={(tab) => go({ tab, path: tab === "files" ? url.path : null })}
         onRetry={() => void q.refetch()}
         retrying={q.isFetching}
+        growth={
+          viewerId &&
+          me.data &&
+          maintainer &&
+          (detail.scope.kind !== "personal" || detail.owner.id === viewerId) ? (
+            <>
+              <GrowthReviews
+                key={`${me.data.organization.id}:${viewerId}:${id}:${params.get("improvement") ?? ""}`}
+                skillId={id}
+                initial={params.get("improvement")}
+              />
+              <GrowthExamples
+                key={`${me.data.organization.id}:${viewerId}:${id}`}
+                skillId={id}
+                viewerKey={`${me.data.organization.id}:${viewerId}`}
+                shared={detail.scope.kind !== "personal"}
+                version={detail.stable?.seq}
+              />
+            </>
+          ) : null
+        }
         unsavedLine={maintainer && (detail.workingCopy?.changedFiles ?? 0) > 0}
         header={
           <SkillHeader

@@ -49,7 +49,14 @@ const RootParams = z.object({ rootId: Id });
 
 export async function listThreadsFor(
   tx: Tx,
-  input: { userId: string; readableIds: string[]; cursor?: string; limit: number; dir: Directory },
+  input: {
+    perms?: ChatRouteCtx["perms"];
+    userId: string;
+    readableIds: string[];
+    cursor?: string;
+    limit: number;
+    dir: Directory;
+  },
 ): Promise<ThreadList> {
   const { userId: me, readableIds, limit, dir } = input;
   const after = input.cursor ? decodeCursor(input.cursor) : null;
@@ -145,11 +152,15 @@ export async function listThreadsFor(
     tx,
     page.map((r) => toMessage(r.m, dir, participants.get(r.m.id) ?? [])),
     me,
+    dir,
+    input.perms,
   );
   const replies = await hydrateViewer(
     tx,
     replyRows.map((r) => toMessage(r, dir)),
     me,
+    dir,
+    input.perms,
   );
   const threads: ThreadSummary[] = page.flatMap((r, i) => {
     const conversation = refs.get(r.m.conversationId);
@@ -220,6 +231,7 @@ export function registerThreadRoutes(app: App, ctx: ChatRouteCtx): void {
         const readableIds = await access.readableIds(tx, me);
         markDecided(req);
         return listThreadsFor(tx, {
+          perms: ctx.perms,
           userId: me,
           readableIds,
           ...(req.query.cursor ? { cursor: req.query.cursor } : {}),

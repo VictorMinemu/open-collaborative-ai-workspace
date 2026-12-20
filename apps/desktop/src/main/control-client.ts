@@ -1,85 +1,189 @@
 // Client for the daemon's local control socket (`<OCW_HOME>/runtime.sock`, JSON lines). The
 // desktop app talks to the daemon ONLY through this socket — never a TCP port.
 
-import { createConnection } from "node:net";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import {
+  ConfirmPromptOrigin,
+  LOCAL_CONTROL_PROOF_MS,
+  type LocalControlCommand,
+  LocalEditorOperation,
+  LocalSessionEditor,
+  LocalSessionEditorResult,
+  type PromptOriginChallenge,
+  PromptOriginReceiptFrame,
+  WorkSessionEditorChallenge,
+  WorkspaceViewer,
+  workspaceViewerKey,
+} from "@ocw/contracts";
+import {
+  type AuthenticatedAnswer,
+  controlExchange,
+  type LocalControlAuthority,
+} from "@ocw/contracts/local-control-proof";
+import { controlSocketPath, exchangeControlFrames } from "../../../local-runtime/src/singleton.js";
 
-export type ControlCommand =
-  | { cmd: "status" }
-  | { cmd: "listProjects" }
-  | { cmd: "addProject"; path: string; name?: string }
-  | { cmd: "removeProject"; localId: string }
-  /** Re-read runtime.json (Full access opt-in, ADR-0012); carries no value. */
-  | { cmd: "reloadConfig" }
-  /** 07.13.1 (D-07): hold every runtime gate for the app update's restart (`drain` closes them at once). */
-  | { cmd: "appUpdateHold"; drain: boolean }
-  /** 07.13.1 (D-07): reopen the gates after a cancelled or failed restart, for the hold it names (review CR-01). */
-  | { cmd: "appUpdateRelease"; holdId: string }
-  /** Review WR-03: the daemon stops itself (as on SIGTERM); Windows cannot signal its process tree. */
-  | { cmd: "shutdown" }
-  /** Review WR-03: whether the daemon runs from this absolute folder (a boolean comes back, never a path). */
-  | { cmd: "runsFromFolder"; folder: string };
-
+export { controlSocketPath };
+export type ControlCommand = LocalControlCommand;
 export class ControlError extends Error {}
+/** Only a missing endpoint proves absence. A refused socket also needs a
+ * matching dead process and the native lease before stale recovery. */
+export class ControlAbsent extends ControlError {}
+export class ControlRefused extends ControlError {}
 
-export function controlSocketPath(ocwHome: string): string {
-  return process.platform === "win32" ? "\\\\.\\pipe\\ocw-runtime" : join(ocwHome, "runtime.sock");
+/** Main retains the verified instance for a later ownership check. Only the
+ * existing projected result may cross the renderer's IPC boundary. */
+async function checkedRequest(
+  source: LocalControlAuthority,
+  socketPath: string,
+  command: ControlCommand,
+  timeoutMs: number,
+  signal?: AbortSignal,
+) {
+  let reply: AuthenticatedAnswer;
+  try {
+    const exchange = controlExchange(source, command, timeoutMs);
+    reply = await exchangeControlFrames(socketPath, exchange, timeoutMs, signal);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT")
+      throw new ControlAbsent("runtime is not running");
+    if ((error as NodeJS.ErrnoException | null)?.code === "ECONNREFUSED")
+      throw new ControlRefused("runtime control unavailable");
+    throw new ControlError("runtime control unavailable");
+  }
+  if (!reply.ok) throw new ControlError(reply.error);
+  return reply;
 }
 
-let nextId = 1;
+export async function authenticatedControlStatus(
+  source: LocalControlAuthority,
+  socketPath: string,
+  timeoutMs = 5000,
+  signal?: AbortSignal,
+) {
+  const { instanceId, result } = await checkedRequest(
+    source,
+    socketPath,
+    { cmd: "status" },
+    timeoutMs,
+    signal,
+  );
+  return { instanceId, result };
+}
 
-/** Send one request and resolve with its `result` (or reject with the daemon's error). */
-export function controlRequest(socketPath: string, req: ControlCommand, timeoutMs = 5000): Promise<unknown> {
-  return new Promise((resolve, reject) => {
-    const id = nextId++;
-    const socket = createConnection(socketPath);
-    let buffer = "";
-    let settled = false;
-    const settle = (fn: () => void) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      socket.destroy();
-      fn();
-    };
-    const timer = setTimeout(
-      () => settle(() => reject(new ControlError("runtime did not answer"))),
-      timeoutMs,
-    );
-    socket.setEncoding("utf8");
-    socket.on("connect", () => socket.write(`${JSON.stringify({ id, ...req })}\n`));
-    socket.on("data", (chunk: string) => {
-      buffer += chunk;
-      if (buffer.length > 4 * 1024 * 1024)
-        return settle(() => reject(new ControlError("response too large")));
-      let idx = buffer.indexOf("\n");
-      while (idx >= 0) {
-        const line = buffer.slice(0, idx);
-        buffer = buffer.slice(idx + 1);
-        idx = buffer.indexOf("\n");
-        let msg: { id?: unknown; ok?: unknown; result?: unknown; error?: unknown };
-        try {
-          msg = JSON.parse(line) as typeof msg;
-        } catch {
-          return settle(() => reject(new ControlError("malformed response from runtime")));
-        }
-        if (msg.id !== undefined && msg.id !== id) continue;
-        if (msg.ok === true) return settle(() => resolve(msg.result));
-        const error = typeof msg.error === "string" ? msg.error : "runtime request failed";
-        return settle(() => reject(new ControlError(error)));
-      }
-    });
-    socket.on("error", (err: NodeJS.ErrnoException) =>
-      settle(() =>
-        reject(
-          new ControlError(
-            err.code === "ENOENT" || err.code === "ECONNREFUSED"
-              ? "runtime is not running"
-              : "runtime unreachable",
-          ),
-        ),
-      ),
-    );
-    socket.on("close", () => settle(() => reject(new ControlError("runtime closed the connection"))));
+/** Bind the challenge to the desktop's verified owner. None of these fields is selected by IPC. */
+export async function confirmDesktopPrompt(
+  source: LocalControlAuthority & { instanceId: string },
+  socketPath: string,
+  api: string,
+  owner: Pick<ConfirmPromptOrigin, "organizationId" | "ownerUserId" | "deviceId" | "generation">,
+  challenge: PromptOriginChallenge,
+  signal: AbortSignal,
+) {
+  const command = ConfirmPromptOrigin.parse({
+    cmd: "confirmPromptOrigin",
+    instanceId: source.instanceId,
+    workspaceHash: createHash("sha256").update(new URL(api).origin).digest("hex"),
+    ...owner,
+    ...challenge,
   });
+  const reply = await checkedRequest(source, socketPath, command, 5000, signal);
+  const receipt = PromptOriginReceiptFrame.parse(reply.result);
+  if (
+    signal.aborted ||
+    reply.instanceId !== source.instanceId ||
+    !receipt.accepted ||
+    receipt.challengeId !== command.challengeId ||
+    receipt.operationId !== command.operationId
+  )
+    throw new ControlError("Prompt origin unavailable");
+  return receipt;
+}
+
+/** Only the verified workspace main process holds the selected row, current
+ * viewer and API intent. Send a digest of the viewer to the supervised host. */
+export async function requestDesktopEditor(
+  source: LocalControlAuthority & { instanceId: string },
+  socketPath: string,
+  api: string,
+  owner: Pick<LocalSessionEditor, "organizationId" | "ownerUserId" | "deviceId" | "generation">,
+  viewer: WorkspaceViewer,
+  challenge: WorkSessionEditorChallenge,
+  operation: LocalEditorOperation,
+  signal: AbortSignal,
+): Promise<LocalSessionEditorResult> {
+  const unavailable = { status: "unavailable" } as const;
+  try {
+    const selected = LocalEditorOperation.parse(operation);
+    const intent = WorkSessionEditorChallenge.parse(challenge);
+    const current = WorkspaceViewer.parse(viewer);
+    const { organizationId, ownerUserId, deviceId, generation } = owner;
+    const { instanceId } = source;
+    const remaining = intent.expiresAt - Date.now();
+    if (
+      signal.aborted ||
+      remaining <= 0 ||
+      remaining > 30_000 ||
+      intent.expiresAt > Date.parse(selected.selectionExpiresAt) ||
+      current.organizationId !== organizationId ||
+      current.userId !== ownerUserId ||
+      intent.operationId !== selected.operationId ||
+      source.control()?.kind !== "desktop-control-v1"
+    )
+      return unavailable;
+    const command = LocalSessionEditor.parse({
+      cmd: "sessionEditor",
+      instanceId,
+      organizationId,
+      ownerUserId,
+      deviceId,
+      generation,
+      ...selected,
+      challengeId: intent.challengeId,
+      expiresAt: intent.expiresAt,
+      workspaceHash: createHash("sha256").update(new URL(api).origin).digest("hex"),
+      viewerDigest: createHash("sha256")
+        .update(
+          JSON.stringify(["ocw.session.editor.viewer.v1", selected.operationId, workspaceViewerKey(current)]),
+        )
+        .digest("hex"),
+    });
+    const reply = await checkedRequest(
+      source,
+      socketPath,
+      command,
+      Math.min(remaining, LOCAL_CONTROL_PROOF_MS),
+      signal,
+    );
+    const result = LocalSessionEditorResult.parse(reply.result);
+    if (
+      signal.aborted ||
+      Date.now() >= intent.expiresAt ||
+      source.instanceId !== instanceId ||
+      reply.instanceId !== instanceId ||
+      workspaceViewerKey(current) !== workspaceViewerKey(viewer) ||
+      owner.deviceId !== deviceId ||
+      owner.generation !== generation ||
+      owner.organizationId !== organizationId ||
+      owner.ownerUserId !== ownerUserId ||
+      source.control()?.kind !== "desktop-control-v1" ||
+      result.status !== (selected.kind === "editorOpen" ? "opened" : "available")
+    )
+      return unavailable;
+    return result;
+  } catch {
+    return unavailable;
+  }
+}
+
+/** Only the main process binds this client. A protected call has no plain retry. */
+export function authenticatedControlRequest(source: LocalControlAuthority) {
+  return async (
+    socketPath: string,
+    command: ControlCommand,
+    timeoutMs = 5000,
+    signal?: AbortSignal,
+  ): Promise<unknown> => {
+    const reply = await checkedRequest(source, socketPath, command, timeoutMs, signal);
+    return reply.result;
+  };
 }

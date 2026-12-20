@@ -3,6 +3,8 @@
 import type { ActivityStep } from "@ocw/contracts";
 import {
   Ban,
+  Bot,
+  CalendarClock,
   Camera,
   Check,
   ChevronRight,
@@ -16,11 +18,20 @@ import {
   LockKeyhole,
   LogIn,
   type LucideIcon,
+  MessageCircleQuestionMark,
   MousePointerClick,
+  NotebookPen,
+  NotebookText,
+  Paperclip,
+  Plug,
   ScanText,
+  Search,
+  SquareTerminal,
+  StickyNote,
   Terminal,
   Trash2,
   Upload,
+  Wrench,
   X,
 } from "lucide-react";
 import Link from "next/link";
@@ -142,6 +153,29 @@ export function stepWords(step: ActivityStep, viewer: StepViewer): StepWords {
   const hostOnly = (verb: string): StepWords =>
     isHost(t) ? { verb, target: null, host: t } : { verb, target: t, host: null };
   switch (step.verb) {
+    case "searched":
+      return { verb: "Searched", target: t, host: null };
+    case "fetched":
+      return { verb: "Read", target: t, host: null };
+    case "read_memory":
+      return { verb: "Read", target: t, host: null };
+    case "wrote_memory":
+      return { verb: "Wrote to", target: t, host: null };
+    case "called":
+      return { verb: "Called", target: t, host: null };
+    case "posted_card":
+      return { verb: "Posted", target: t, host: null };
+    case "asked":
+      return { verb: "Asked", target: t, host: null };
+    case "scheduled":
+      return { verb: "Scheduled", target: t, host: null };
+    case "started_session":
+      return { verb: "Started", target: t, host: null };
+    case "consulted":
+      return { verb: "Asked", target: t, host: null };
+    case "sent_file":
+      return { verb: "Sent", target: t, host: null };
+
     case "ran":
       return { verb: "Ran", target: t, host: null };
     case "checked_process":
@@ -199,6 +233,18 @@ export function stepWords(step: ActivityStep, viewer: StepViewer): StepWords {
 }
 
 const ICONS: Partial<Record<ActivityStep["verb"], LucideIcon>> = {
+  searched: Search,
+  fetched: Globe,
+  read_memory: NotebookText,
+  wrote_memory: NotebookPen,
+  called: Plug,
+  posted_card: StickyNote,
+  asked: MessageCircleQuestionMark,
+  scheduled: CalendarClock,
+  started_session: SquareTerminal,
+  consulted: Bot,
+  sent_file: Paperclip,
+  used_tool: Wrench,
   ran: Terminal,
   checked_process: Terminal,
   stopped_process: Terminal,
@@ -238,6 +284,10 @@ export function outcomeOf(step: ActivityStep): { text: string | null; spoken: st
   switch (o.kind) {
     case "ok":
       return { text: o.durationMs !== null ? formatDuration(o.durationMs) : null, spoken: "done" };
+    case "refused":
+      return { text: "It wasn't allowed here.", spoken: "not allowed" };
+    case "failed":
+      return { text: "It didn't work.", spoken: "failed" };
     case "error": {
       const exit = o.exitCode ?? step.details?.exitCode ?? null;
       if (exit !== null) return { text: `Exit ${exit}`, spoken: `failed, exit ${exit}` };
@@ -248,6 +298,7 @@ export function outcomeOf(step: ActivityStep): { text: string | null; spoken: st
       return isCommand(step)
         ? { text: "Still running", spoken: "still running" }
         : { text: null, spoken: "running" };
+    case "waiting_approval":
     case "approval":
       return { text: "Needs approval", spoken: "needs approval" };
     default:
@@ -256,14 +307,19 @@ export function outcomeOf(step: ActivityStep): { text: string | null; spoken: st
 }
 
 /** A permalink the server composed for the approval card; only an internal path is ever a link. */
-const internalRoute = (route: string | null) => (route && /^\/(?!\/)/.test(route) ? route : null);
+const internalRoute = (route: string | null) =>
+  route && /^\/(?:agent|chat|ai)(?:\/|\?)/u.test(route) && !route.includes("\\") ? route : null;
 
 function Outcome({ step }: { step: ActivityStep }) {
   const o = step.outcome;
   const { text } = outcomeOf(step);
-  if (o.kind === "approval") return null; // rendered after the toggle (a link never sits inside a button)
+  if (o.kind === "approval" || o.kind === "waiting_approval") return null; // rendered after the toggle (a link never sits inside a button)
   return (
-    <span data-testid="activity-outcome" data-kind={o.kind} className="flex h-6 shrink-0 items-center gap-1">
+    <span
+      data-testid="activity-outcome"
+      data-kind={o.kind}
+      className="flex min-h-6 shrink-0 items-center gap-1"
+    >
       {o.kind === "ok" ? (
         <Check aria-hidden className="size-3.5 text-emerald-600 dark:text-emerald-400" />
       ) : o.kind === "running" ? (
@@ -274,10 +330,12 @@ function Outcome({ step }: { step: ActivityStep }) {
       {text ? (
         <span
           className={cn(
-            "whitespace-nowrap text-xs",
+            "text-xs",
+            o.kind === "failed" || o.kind === "refused" ? "max-md:max-w-28" : "whitespace-nowrap",
             o.kind === "ok" && "font-mono text-muted-foreground",
             o.kind === "running" && "text-muted-foreground",
-            (o.kind === "error" || o.kind === "blocked") && "text-red-600 dark:text-red-400",
+            (o.kind === "error" || o.kind === "blocked" || o.kind === "failed" || o.kind === "refused") &&
+              "text-red-600 dark:text-red-400",
           )}
         >
           {text}
@@ -289,6 +347,24 @@ function Outcome({ step }: { step: ActivityStep }) {
 
 function ApprovalOutcome({ step }: { step: ActivityStep }) {
   const route = internalRoute(step.approvalMessageRoute);
+  if (step.outcome.kind === "waiting_approval")
+    return (
+      <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs max-md:w-full">
+        <Badge variant="warning">
+          <Hand className="size-3" />
+          Waiting for approval
+        </Badge>
+        {route ? (
+          <Link
+            href={route}
+            className="inline-flex items-center text-primary-text hover:underline max-lg:min-h-11"
+            data-testid="activity-step-approval"
+          >
+            View request
+          </Link>
+        ) : null}
+      </div>
+    );
   const body = (
     <>
       <Hand aria-hidden className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
@@ -451,7 +527,12 @@ export function ActivityStepRow({
       data-outcome={step.outcome.kind}
       className="min-w-0 overflow-hidden"
     >
-      <div className="flex min-w-0 items-start">
+      <div
+        className={cn(
+          "flex min-w-0 items-start",
+          step.outcome.kind === "waiting_approval" && "max-md:flex-col",
+        )}
+      >
         {hasDetails ? (
           <button
             type="button"
@@ -472,10 +553,15 @@ export function ActivityStepRow({
         ) : (
           <div className="flex min-w-0 flex-1 items-start gap-2.5 px-3 py-2">{inner}</div>
         )}
-        {step.outcome.kind === "approval" ? (
-          <span className="flex shrink-0 items-start py-2 pr-3">
+        {step.outcome.kind === "approval" || step.outcome.kind === "waiting_approval" ? (
+          <div
+            className={cn(
+              "flex shrink-0 items-start py-2 pr-3",
+              step.outcome.kind === "waiting_approval" && "max-md:w-full max-md:py-0.5 max-md:pl-3",
+            )}
+          >
             <ApprovalOutcome step={step} />
-          </span>
+          </div>
         ) : null}
         {bot && watchable(step, bot) ? (
           <span className="flex shrink-0 items-start py-2 pr-3 max-md:py-0.5">

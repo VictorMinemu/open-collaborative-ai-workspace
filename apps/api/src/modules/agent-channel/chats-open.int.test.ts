@@ -8,7 +8,7 @@ import {
 } from "@ocw/contracts";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { sha256Hex } from "../../lib/crypto";
-import type { TestClient } from "../../testing";
+import { finishFixtureTurns, type TestClient } from "../../testing";
 import { codeOf, type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
 
 /**
@@ -38,6 +38,7 @@ async function turnIn(
   body?: string,
 ): Promise<Json> {
   await s.su.query("delete from app.agent_usage_daily");
+  await finishFixtureTurns(s.stack, s.su, conversationId);
   const msg = await ok(
     who.request("POST", `/api/v1/conversations/${conversationId}/messages`, {
       body: body ?? `please look into it ${randomUUID().slice(0, 6)}`,

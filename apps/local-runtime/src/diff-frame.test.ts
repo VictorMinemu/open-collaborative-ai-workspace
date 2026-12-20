@@ -29,6 +29,85 @@ function addedLines(n: number, width: number, ch = "x"): string {
   return `${lines.join("\n")}\n`;
 }
 
+describe("bounded checkout evidence", () => {
+  const file: DiffFile = { path: "a", status: "modified", additions: 1, deletions: 0 };
+  it("redacts complete values before applying the escaped byte and file limits", () => {
+    const secret = ["ghp", "X".repeat(300_000)].join("_");
+    const input = {
+      ...frame(`diff --git a/a b/a\n+${secret}\n`, [file], false),
+      dirty: true,
+      baseState: "unknown" as const,
+    };
+    const result = boundDiffFrame(input, DEVICE_LINK_MAX_DEVICE_FRAME_BYTES);
+    expect(result.patch).toContain("[REDACTED");
+    expect(result.patch).not.toContain(secret.slice(0, 32));
+    expect(result.truncated).toBe(false);
+    expect(input.patch.endsWith(`${secret}\n`)).toBe(true);
+    expect(DiffResultFrame.parse(result)).toEqual(result);
+  });
+  it("preserves dirty and the two commits when no complete UTF-8 file or patch line fits", () => {
+    const huge = { ...file, path: "界".repeat(960) };
+    const input = {
+      ...frame(`+${"🙂".repeat(20_000)}\n`, [huge]),
+      baseState: "commit" as const,
+      baseSha: "a".repeat(40),
+      dirty: true,
+    };
+    const result = boundDiffFrame(input, 4096 + 320);
+    expect(result).toMatchObject({
+      files: [],
+      patch: "",
+      truncated: true,
+      dirty: true,
+      headSha: input.headSha,
+      baseSha: input.baseSha,
+    });
+    expect(bytesOf(result)).toBeLessThanOrEqual(320);
+    expect(DiffResultFrame.parse(result)).toEqual(result);
+    expect(() => boundDiffFrame(input, 4096 + 10)).toThrow();
+  });
+  it("redacts absolute paths throughout a patch without rewriting escaped punctuation", () => {
+    const payload = [
+      "diff --git a/a b/a",
+      "@@ -1 +1 @@ /tmp/private-context",
+      "+\\\\private-unc\\share\\foo",
+      "-C:\\private-drive\\file",
+      " file:///tmp/private-uri",
+      "+\\\\\\\\",
+      "",
+    ].join("\n");
+    const result = boundDiffFrame(frame(payload, [file]), DEVICE_LINK_MAX_DEVICE_FRAME_BYTES);
+    expect(result.patch).not.toContain("private-");
+    expect(result.patch).toContain("+\\\\\\\\\n");
+    expect(result.patch).toContain("diff --git a/a b/a");
+  });
+  it("bounds item count independently of transport bytes", () => {
+    const files = Array.from({ length: 5001 }, (_, i) => ({ ...file, path: String(i) }));
+    const result = boundDiffFrame({ ...frame("", files), dirty: true }, 2 * 1024 * 1024);
+    expect(result.files).toHaveLength(5000);
+    expect(result).toMatchObject({ truncated: true, dirty: true });
+    expect(DiffResultFrame.parse(result)).toEqual(result);
+  });
+  it("checks branch and every header before cutting a frame", () => {
+    for (const bad of [
+      { ...frame("", [file]), branch: "/local/branch" },
+      { ...frame("", [file]), branch: "topic/%2E%2E" },
+      frame(`${addedLines(5400, 100)}diff --git a/safe b/new b/more\n`, [file]),
+      frame(`${addedLines(5400, 100)}rename to %5cshare\n`, [file]),
+    ])
+      expect(() => boundDiffFrame(bad, DEVICE_LINK_MAX_DEVICE_FRAME_BYTES)).toThrow("checkout_unavailable");
+  });
+
+  it("refuses unsafe raw rename paths and headers before shortening", () => {
+    for (const bad of [
+      frame("", [{ ...file, path: "/outside" }]),
+      frame("", [{ ...file, oldPath: "../outside", status: "renamed" }]),
+      frame(`${addedLines(5200, 100)}rename from /outside\n`, [file]),
+    ])
+      expect(() => boundDiffFrame(bad, DEVICE_LINK_MAX_DEVICE_FRAME_BYTES)).toThrow();
+  });
+});
+
 describe("boundDiffFrame (PD-19)", () => {
   it("a 500 KiB patch is cut at a newline under the bound, truncated: true, a prefix of the original", () => {
     const patch = addedLines(5200, 100);

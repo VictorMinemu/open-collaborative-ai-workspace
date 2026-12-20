@@ -3,11 +3,15 @@ import {
   ATTACHMENT_DEFAULT_MAX_BYTES,
   DEFAULT_SELF_HOSTED_WHISPER_MODEL,
   isMultilingualWhisperModel,
+  isolatedAppOrigin,
+  miniAppLoopback,
+  OptionalAppOrigin,
   TITLE_TIMEOUT_MS,
 } from "@ocw/contracts";
 import { readEnvOrFile } from "@ocw/db";
 import { z } from "zod";
 import { createOpenBaoSecretStore, type OpenBaoConfig } from "../lib/openbao";
+import { validPublicSite } from "../lib/public-file-host";
 import {
   formatSecretUri,
   OPENBAO_SCHEME,
@@ -15,6 +19,10 @@ import {
   parseSecretUri,
   type SecretStore,
 } from "../lib/secret-store";
+import { readMcpOAuthPolicy } from "./mcp-oauth";
+import { MessagingTariffs } from "./messaging-tariffs";
+import { nativeReference } from "./native-push";
+import { privateReviews } from "./private-reviews";
 
 /**
  * API configuration. Every secret accepts `NAME` or `NAME_FILE` (Docker secrets). Boot fails fast with a
@@ -309,6 +317,94 @@ export const SkillForgeTestOrigins = z
     return map;
   });
 
+// 07.28. Operator-controlled inference and fixture bases may include a path prefix. The client adds its
+// own endpoint and parameters, so never accept credentials, a query or a fragment in the base.
+function searchBaseUrl(value: string): string | null {
+  if (!/^https?:\/\//i.test(value) || /[?#@\\\s]/.test(value)) return null;
+  const url = URL.parse(value);
+  if (!url || url.username || url.password) return null;
+  return url.origin + url.pathname.replace(/\/+$/, "");
+}
+const InferenceUrl = z
+  .string()
+  .trim()
+  .default("")
+  .transform((v, ctx) => {
+    if (!v) return null;
+    const url = searchBaseUrl(v);
+    if (!url) {
+      ctx.addIssue({
+        code: "custom",
+        message: "must be an http(s) URL without credentials, query or fragment",
+      });
+      return z.NEVER;
+    }
+    return url;
+  });
+const SearchSwitch = z.preprocess((v) => (v === "" ? undefined : v), z.enum(["on", "off"]).default("on"));
+const inferenceModel = (fallback: string) =>
+  withDefault(fallback).pipe(
+    z
+      .string()
+      .max(256)
+      .regex(/^[\w-][\w.-]*(?:\/[\w-][\w.-]*)?$/, "must be a model id"),
+  );
+
+// Same-wave closed lists (WEB_PROVIDER_IDS and WEB_SPECIAL_ORIGIN_IDS). The egress guard still
+// requires an explicit loopback mapping for every test origin and HTTP host.
+const WEB_TEST_IDS = new Set([
+  "wikipedia",
+  "openalex",
+  "arxiv",
+  "crossref",
+  "pubmed",
+  "github",
+  "stackexchange",
+  "hackernews",
+  "npm",
+  "boe",
+  "nominatim",
+  "searxng",
+  "duckduckgo",
+  "github_raw",
+  "x_oembed",
+  "wayback",
+]);
+const WebTestOrigins = z
+  .string()
+  .default("")
+  .transform((raw, ctx) => {
+    const map = new Map<string, string>();
+    for (const item of raw
+      .split(",")
+      .map((x) => x.trim())
+      .filter(Boolean)) {
+      const [id = "", base = "", extra] = item.split("=").map((x) => x.trim());
+      const url = searchBaseUrl(base);
+      if (!WEB_TEST_IDS.has(id) || map.has(id) || extra !== undefined || !url) {
+        ctx.addIssue({
+          code: "custom",
+          message: "must be a comma list of distinct web source ids mapped to http(s) bases",
+        });
+        return z.NEVER;
+      }
+      map.set(id, url);
+    }
+    return map;
+  });
+const WebTestHttpHosts = z
+  .string()
+  .default("")
+  .transform(
+    (raw) =>
+      new Set(
+        raw
+          .split(",")
+          .map((host) => host.trim().toLowerCase())
+          .filter(Boolean),
+      ),
+  );
+
 export const EnvSchema = z
   .object({
     NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
@@ -347,6 +443,25 @@ export const EnvSchema = z
      * `sandbox-control` network). Empty = not configured: no bot is offered sandbox tools and every sandbox call answers
      * `service_unavailable`. The API never holds the Docker socket; it only calls this URL.
      */
+    OCW_MESSAGING_URL: z.preprocess(
+      (v) => (v === "" ? undefined : v),
+      z
+        .literal("http://sandboxd:8090")
+        .optional()
+        .transform((v) => v ?? null),
+    ),
+    OCW_MESSAGING_TOKEN: z.preprocess(
+      (v) => (v === "" ? undefined : v),
+      z
+        .string()
+        .min(32)
+        .max(512)
+        .optional()
+        .transform((v) => v ?? null),
+    ),
+    OCW_MESSAGING_TARIFFS: MessagingTariffs,
+    OCW_MESSAGING_TEST_URL: optionalUrl,
+    OCW_MESSAGING_TELEGRAM: z.enum(["off", "on"]).default("off"),
     OCW_SANDBOX_URL: optionalUrl,
     /**
      * Bearer token of every sandboxd call (shared with sandboxd; `NAME` or `NAME_FILE`). Required with the URL; without
@@ -386,6 +501,26 @@ export const EnvSchema = z
      * only test harnesses that sign many browsers in from one IP raise it.
      */
     OCW_SIGNIN_RATE_LIMIT_PER_MINUTE: SignInRatePerMinute,
+    // Only the local, synthetic test deployment includes a reviewed profile handler.
+    OCW_SIGNIN_SERVICES: z.enum(["disabled", "local-fixture"]).default("disabled"),
+    // Synthetic service account verifier, scoped to the local test application only.
+    OCW_SIGNIN_FIXTURE_MAIL_PORT: z.coerce.number().int().positive().max(65535).optional(),
+    OCW_SIGNIN_FIXTURE_MAIL_KEY: z
+      .string()
+      .regex(/^[a-zA-Z0-9_-]{59}$/)
+      .optional(),
+    OCW_SIGNIN_FIXTURE_FACTOR: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
+    OCW_SIGNIN_FIXTURE_SHARED_ACCOUNT: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
+    OCW_SIGNIN_FIXTURE_ACCOUNT: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
     /**
      * Search requests per user per minute, shared by every /search route (P-11). Keep the default in
      * production; only test harnesses that drive many searches as one user raise it.
@@ -401,23 +536,29 @@ export const EnvSchema = z
       .default("")
       .transform((v) => v.trim() || DEFAULT_MAIL_FROM),
     /**
-     * Accept the raw device token on the Device Link (`/runtime/ws`) from desktop apps built before Phase 2,
-     * which do not exchange it for a device JWT first (D-03). Every use is warned and audited
-     * (`device.legacy_token_used`, at most once per device per hour). Removed in Phase 8 together with the
-     * raw device token (RFC 8628 device grant).
+     * Transition mode for the 0.7 upgrade (ADR-0104): admit unbound devices paired before signed identity
+     * (ADR-0078) with their `ocwd_` token, as v0.6.8 did. With it on, such a device exchanges its token for an
+     * unbound 10-minute device JWT (`POST /devices/token`), opens the Device Link without a socket proof and
+     * uses the runtime routes; a new device can be paired with an approved device code and no key. A bound
+     * device is never admitted by a token and a token never authorizes key binding. Every legacy exchange and
+     * pairing is warned and audited (`device.legacy_token_used`, `device.enrolled` with `legacy`). Default
+     * `true` during the transition; set `false` once every device shows as upgraded in Settings › Devices.
      */
+    OCW_ACCEPT_LEGACY_DEVICE_TOKEN: z
+      .enum(["true", "false"])
+      .default("true")
+      .transform((v) => v === "true"),
     /**
-     * Base URL of the optional SearXNG instance (compose profile `search`, D-09), as seen from the cell. Set for
-     * both the API and the cell; without it admins cannot pick `searxng` as the web search provider.
+     * Base URL of the optional SearXNG service (Compose profile `search`, ADR-0064).
+     * Also kept for compatibility with clients that list the former bot policy providers.
      */
     OCW_SEARXNG_URL: z
       .union([z.literal(""), Url])
       .optional()
       .transform((v) => v || null),
     /**
-     * Web search plugins bundled in the cell image (mirrors the cell's variable): comma list, `none` = nothing
-     * bundled. Internet is `configured` only when the chosen provider is bundled or installed (D-06, D-09). Empty or
-     * whitespace (compose's `${OCW_BUNDLED_PLUGINS:-}`) means unset, as in the cell (render-config.mjs): the default.
+     * Cell plugin inventory for the marketplace and legacy policy clients. A comma list or `none`.
+     * Empty or whitespace requests the image default. Internet access is decided independently.
      */
     OCW_BUNDLED_PLUGINS: z.preprocess(
       (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
@@ -464,6 +605,40 @@ export const EnvSchema = z
      * registry step off. Read as `mcpRegistryUrl` (see McpRegistryUrl).
      */
     OCW_MCP_REGISTRY_URL: McpRegistryUrl,
+    /** Operator-vetted v1 availability adapters. Empty by default. Only full canonical endpoint URLs. */
+    OCW_INVENTORY_ENDPOINTS: z
+      .string()
+      .optional()
+      .transform((value) => (value?.trim() ? value.split(",").map((v) => v.trim()) : []))
+      .pipe(
+        z
+          .array(
+            z
+              .string()
+              .max(200)
+              .refine((value) => {
+                try {
+                  const url = new URL(value);
+                  return (
+                    value === url.href &&
+                    !/[?#@%]/.test(value) &&
+                    !url.username &&
+                    !url.password &&
+                    /^https?:$/.test(url.protocol) &&
+                    /^\/[a-zA-Z0-9_./-]+$/.test(url.pathname)
+                  );
+                } catch {
+                  return false;
+                }
+              }, "Choose an exact inventory adapter URL without credentials or parameters"),
+          )
+          .max(20),
+      ),
+    OCW_MCP_EXTERNAL: z.enum(["off", "on"]).default("off"),
+    OCW_MCP_ISSUER: z.string().optional(),
+    OCW_MCP_RESOURCE: z.string().optional(),
+    OCW_MCP_GENERATION: z.string().optional(),
+    OCW_MCP_PROFILE: z.string().optional(),
     /**
      * S3-compatible object storage for chat attachments (Garage in compose, ADR-0015, P-10). Storage is configured
      * only when the endpoint, the key id and the secret (`OCW_S3_SECRET_ACCESS_KEY` or `_FILE`, resolved through the
@@ -498,10 +673,14 @@ export const EnvSchema = z
      * `/health` (`filePreviewOrigin`); with it set, the preview host serves only the preview route (lib/preview-host.ts).
      */
     OCW_FILE_PREVIEW_ORIGIN: FilePreviewOrigin,
-    OCW_ACCEPT_LEGACY_DEVICE_TOKEN: z
-      .enum(["true", "false"])
-      .default("true")
-      .transform((v) => v === "true"),
+    OCW_APP_VIEWER_ORIGIN: OptionalAppOrigin,
+    OCW_APP_PUBLIC_ORIGIN: OptionalAppOrigin,
+    OCW_APP_PUBLIC_ENABLED: z.enum(["off", "on"]).default("off"),
+    /** Dedicated, cookie-free public site. Never derive a site from an inbound request. */
+    OCW_PUBLIC_FILE_ORIGIN: z
+      .string()
+      .optional()
+      .transform((value) => value || null),
     /**
      * TEST-ONLY (P-12): the OpenAI API the ChatGPT-plan backend calls (`/responses`, `/models`). Unset = the real
      * https://api.openai.com/v1. Refused when NODE_ENV is production.
@@ -539,8 +718,18 @@ export const EnvSchema = z
     ),
     /** The fake model as seen from the API (mock AI chat backend, 05-04); defaults to OCW_MOCK_MODEL_BASE_URL. */
     OCW_AI_MOCK_BASE_URL: optionalUrl,
-    /** SearXNG as seen from the API (AI chat web search on org keys, 05-11); defaults to OCW_SEARXNG_URL. */
+    OCW_INCOGNITO_REVIEWS: privateReviews,
+    OCW_NATIVE_APNS: nativeReference,
+    OCW_NATIVE_FCM: nativeReference,
+    /** Shared SearXNG endpoint seen by the API. Defaults to OCW_SEARXNG_URL. */
     OCW_AI_SEARXNG_URL: optionalUrl,
+    /** 07.28. With no inference endpoints, word search and web research remain available. */
+    OCW_WEB_RESEARCH: SearchSwitch,
+    OCW_WEB_DIRECT_SOURCES: SearchSwitch,
+    OCW_EMBEDDINGS_URL: InferenceUrl,
+    OCW_RERANKER_URL: InferenceUrl,
+    OCW_EMBEDDINGS_MODEL: inferenceModel("intfloat/multilingual-e5-small"),
+    OCW_RERANKER_MODEL: inferenceModel("cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"),
     /** AI chat sends per user per minute (create + message). Keep the default in production. */
     OCW_AI_SEND_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).max(10_000).default(30),
     /** Deadline of one AI chat title call (05-10, ADR-0014: 20 s); tests shorten it. */
@@ -600,6 +789,8 @@ export const EnvSchema = z
     OCW_OPENBAO_ADDR: optionalUrl,
     /** TEST-ONLY (D-07): egress test hosts (see EgressTestHosts). Refused in production. */
     OCW_EGRESS_TEST_HOSTS: EgressTestHosts,
+    OCW_WEB_TEST_ORIGINS: WebTestOrigins,
+    OCW_WEB_TEST_HTTP_HOSTS: WebTestHttpHosts,
     /**
      * TEST-ONLY (07.27, D-29, D-50): forge host → archive origin for the skills import (see SkillForgeTestOrigins).
      * Each origin's host must be an `OCW_EGRESS_TEST_HOSTS` name; refused in production. Read as `skillForgeTestOrigins`.
@@ -629,13 +820,67 @@ export const EnvSchema = z
     ),
   })
   .superRefine((v, ctx) => {
+    try {
+      readMcpOAuthPolicy(v);
+    } catch {
+      ctx.addIssue({
+        code: "custom",
+        path: ["OCW_MCP_EXTERNAL"],
+        message: "Invalid external MCP configuration",
+      });
+    }
     // The URL configures the sandbox broker and needs its token (07.8-05). A token alone configures nothing: `pnpm ocw
     // setup` writes it for every install, and the URL is set only with the `sandbox` compose profile (07.8-24).
+    if (
+      v.OCW_MESSAGING_TEST_URL &&
+      (v.NODE_ENV === "production" ||
+        v.OCW_TEST_ROUTES !== "on" ||
+        v.OCW_MODEL_PROVIDER !== "mock" ||
+        !/^http:\/\/fake-messaging:\d{1,5}$/.test(v.OCW_MESSAGING_TEST_URL) ||
+        !v.OCW_EGRESS_TEST_HOSTS.has("fake-messaging") ||
+        v.OCW_MESSAGING_TELEGRAM !== "on")
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["OCW_MESSAGING_TEST_URL"],
+        message: "Requires the isolated loopback fixture and test routes.",
+      });
+    }
+    if (
+      (v.OCW_MESSAGING_URL && !v.OCW_MESSAGING_TOKEN) ||
+      (v.OCW_MESSAGING_TOKEN && v.OCW_MESSAGING_TOKEN === v.OCW_SANDBOX_TOKEN)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["OCW_MESSAGING_TOKEN"],
+        message: "Use a dedicated messaging broker secret.",
+      });
+    }
     if (v.OCW_SANDBOX_URL && !v.OCW_SANDBOX_TOKEN) {
       ctx.addIssue({
         code: "custom",
         path: ["OCW_SANDBOX_TOKEN"],
         message: "is required when OCW_SANDBOX_URL is set",
+      });
+    }
+    if (
+      v.OCW_PUBLIC_FILE_ORIGIN &&
+      !validPublicSite(v.OCW_PUBLIC_FILE_ORIGIN, v.NODE_ENV === "production", [
+        v.OCW_PUBLIC_WEB_URL,
+        v.OCW_PUBLIC_API_URL,
+        ...v.OCW_TRUSTED_ORIGINS,
+        v.OCW_FILE_PREVIEW_ORIGIN,
+        v.OCW_APP_VIEWER_ORIGIN,
+        v.OCW_APP_PUBLIC_ORIGIN,
+        v.OCW_S3_PUBLIC_URL,
+        v.OCW_S3_ENDPOINT,
+      ])
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["OCW_PUBLIC_FILE_ORIGIN"],
+        message:
+          "must be an exact dedicated HTTPS origin outside the workspace, storage and viewer cookie scopes",
       });
     }
     // A preview origin the app itself is served on would void the separation (07.25-06, T-0725-06-S).
@@ -646,6 +891,46 @@ export const EnvSchema = z
           code: "custom",
           path: ["OCW_FILE_PREVIEW_ORIGIN"],
           message: "must be a separate origin from the web and API URLs",
+        });
+      }
+    }
+    const memberOrigins = [v.OCW_PUBLIC_WEB_URL, v.OCW_PUBLIC_API_URL];
+    const local =
+      v.NODE_ENV !== "production" &&
+      memberOrigins.every((origin) => miniAppLoopback(new URL(origin).hostname));
+    const protectedOrigins = [
+      ...memberOrigins,
+      ...v.OCW_TRUSTED_ORIGINS,
+      v.OCW_S3_ENDPOINT,
+      v.OCW_S3_PUBLIC_URL,
+      v.OCW_FILE_PREVIEW_ORIGIN,
+    ];
+    for (const [key, other] of [
+      ["OCW_APP_VIEWER_ORIGIN", v.OCW_APP_PUBLIC_ORIGIN],
+      ["OCW_APP_PUBLIC_ORIGIN", v.OCW_APP_VIEWER_ORIGIN],
+    ] as const) {
+      if (
+        v[key] &&
+        (!isolatedAppOrigin(v[key], [...protectedOrigins, other], local) ||
+          (!local && memberOrigins.some((origin) => new URL(origin).protocol !== "https:")))
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          path: [key],
+          message: "requires a dedicated HTTPS hostname and secure member origins",
+        });
+      }
+    }
+    for (const endpoint of v.OCW_INVENTORY_ENDPOINTS) {
+      const url = new URL(endpoint);
+      if (
+        url.protocol !== "https:" &&
+        (v.NODE_ENV === "production" || !v.OCW_EGRESS_TEST_HOSTS.has(url.hostname))
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["OCW_INVENTORY_ENDPOINTS"],
+          message: "Inventory adapters require https outside declared local test hosts.",
         });
       }
     }
@@ -671,6 +956,24 @@ export const EnvSchema = z
         });
       }
     }
+    for (const [key, hosts] of [
+      ["OCW_WEB_TEST_ORIGINS", Array.from(v.OCW_WEB_TEST_ORIGINS.values(), (url) => new URL(url).hostname)],
+      ["OCW_WEB_TEST_HTTP_HOSTS", [...v.OCW_WEB_TEST_HTTP_HOSTS]],
+    ] as const) {
+      if (hosts.length && v.NODE_ENV === "production") {
+        ctx.addIssue({
+          code: "custom",
+          path: [key],
+          message: "is test-only and refused when NODE_ENV is production",
+        });
+      } else if (hosts.some((host) => !v.OCW_EGRESS_TEST_HOSTS.has(host))) {
+        ctx.addIssue({
+          code: "custom",
+          path: [key],
+          message: "every host must have an OCW_EGRESS_TEST_HOSTS mapping",
+        });
+      }
+    }
     // A forge test origin only ever names a declared egress test host (loopback through the guard; 07.27, D-50).
     for (const [host, origin] of v.OCW_SKILL_FORGE_TEST_ORIGINS) {
       if (!v.OCW_EGRESS_TEST_HOSTS.has(new URL(origin).hostname)) {
@@ -692,6 +995,12 @@ export const EnvSchema = z
     // egress test hosts let outbound calls reach loopback: never in production (T-05-02-07, T-07.4-03-06,
     // T-07.18.1-02-01).
     if (v.NODE_ENV === "production") {
+      if (v.OCW_INCOGNITO_REVIEWS.some((r) => r.provider === "mock"))
+        ctx.addIssue({
+          code: "custom",
+          path: ["OCW_INCOGNITO_REVIEWS"],
+          message: "synthetic reviews are test only",
+        });
       for (const name of [
         "OCW_CHATGPT_API_BASE_URL",
         "OCW_CHATGPT_AUTH_BASE_URL",
@@ -736,6 +1045,10 @@ export const EnvSchema = z
   })
   .transform((v) => ({
     ...v,
+    miniAppViewerOrigin: v.OCW_APP_VIEWER_ORIGIN,
+    miniAppPublicOrigin: v.OCW_APP_PUBLIC_ORIGIN,
+    miniAppPublicEnabled:
+      v.OCW_APP_PUBLIC_ENABLED === "on" && Boolean(v.OCW_APP_VIEWER_ORIGIN && v.OCW_APP_PUBLIC_ORIGIN),
     OCW_JOBS_WORKER: v.OCW_JOBS_WORKER ?? (v.NODE_ENV === "test" ? ("off" as const) : ("on" as const)),
     OCW_TEST_ROUTES: v.OCW_TEST_ROUTES ?? (v.NODE_ENV === "test" ? ("on" as const) : ("off" as const)),
     OCW_S3_PUBLIC_URL: v.OCW_S3_PUBLIC_URL ?? v.OCW_S3_ENDPOINT,
@@ -743,6 +1056,7 @@ export const EnvSchema = z
     OCW_AI_SEARXNG_URL: v.OCW_AI_SEARXNG_URL ?? v.OCW_SEARXNG_URL,
     /** The MCP registry base URL, or null when the registry step is off (07.26, D-25). */
     mcpRegistryUrl: v.OCW_MCP_REGISTRY_URL,
+    mcpOAuth: readMcpOAuthPolicy(v),
     /** The effective import upload limit in bytes (07.26, D-15, D-50). */
     importMaxBytes:
       v.OCW_IMPORT_MAX_BYTES ??
@@ -764,6 +1078,7 @@ const SECRET_VARS = [
   "OCW_CELL_TOKEN",
   "OCW_SMTP_URL",
   "OCW_SANDBOX_TOKEN",
+  "OCW_MESSAGING_TOKEN",
 ] as const;
 
 export function decodeKey(v: string): Buffer | null {
@@ -797,7 +1112,13 @@ export interface LoadConfigDeps {
 
 /** Every variable the API reads as configuration (plus the S3 secret, resolved through the SecretStore). */
 const CONFIG_VARS = [
-  ...new Set([...Object.keys(EnvSchema.in.shape), ...SECRET_VARS, "OCW_S3_SECRET_ACCESS_KEY"]),
+  ...new Set([
+    ...Object.keys(EnvSchema.in.shape),
+    ...SECRET_VARS,
+    "OCW_S3_SECRET_ACCESS_KEY",
+    "OCW_MCP_LINK_SECRET",
+    "OCW_MCP_INTROSPECTION_SECRET",
+  ]),
 ];
 
 const configError = (lines: string[]) =>

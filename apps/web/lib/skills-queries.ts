@@ -56,6 +56,7 @@ import type { FileSource } from "./file-source";
 import { uploadImportFile } from "./import-queries";
 import { useDebounced } from "./search-queries";
 import { channelToast, GENERIC_REFUSAL, OFFLINE_SENTENCE, refusalText } from "./skills-model";
+import { installedTransfer, workspaceFetch } from "./workspace-transfer";
 
 /**
  * The Skills section's data (07.27 D-13, D-15, D-16, D-17, D-36, D-60, D-62; UI-SPEC R1, R3-R13, CD-1, CD-6, CD-10):
@@ -323,14 +324,36 @@ export function skillFileSource({
   return {
     item,
     readText: async () => ({ text: file.text ?? "", version: file.sha256 }),
+    async saveInstalled() {
+      if (!installedTransfer()) throw new Error("Download unavailable");
+      const target = { name, expectedBytes: file.bytes };
+      if (file.kind === "text") {
+        const path = `${base(skillId)}/versions/${version}/files/${encodeSkillPath(file.path)}`;
+        const result = await workspaceFetch(path, {}, undefined, { ...target, textVersion: file.sha256 });
+        if (result.status !== 204) throw new Error("Download unavailable");
+        return;
+      }
+      const fresh = await readSkillFile(skillId, version, file.path);
+      if (
+        !fresh.downloadUrl ||
+        fresh.path !== file.path ||
+        fresh.sha256 !== file.sha256 ||
+        fresh.bytes !== file.bytes
+      )
+        throw new Error("Download unavailable");
+      const result = await workspaceFetch(fresh.downloadUrl, {}, undefined, target);
+      if (result.status !== 204) throw new Error("Download unavailable");
+    },
     async readBytes() {
       if (file.kind === "text") return new Blob([file.text ?? ""], { type: "text/plain;charset=utf-8" });
       // The presigned link is short-lived: read it again when it is missing.
-      const url = file.downloadUrl ?? (await readSkillFile(skillId, version, file.path)).downloadUrl;
+      const url =
+        (installedTransfer() ? undefined : file.downloadUrl) ??
+        (await readSkillFile(skillId, version, file.path)).downloadUrl;
       if (!url) throw new ApiRequestError(404, "skill_not_found", "This file isn't available");
       let res: Response;
       try {
-        res = await fetch(url, { credentials: "omit" });
+        res = await workspaceFetch(url, { credentials: "omit" });
       } catch {
         throw new ApiRequestError(0, "network_error", "Can't reach the server");
       }
@@ -690,8 +713,10 @@ async function downloadFrom(path: string, init: RequestInit, fallback: string): 
   const { apiUrl } = getRuntimeConfig();
   let res: Response;
   try {
-    res = await fetch(`${apiUrl}${path}`, { ...init, credentials: "include" });
-  } catch {
+    res = await workspaceFetch(`${apiUrl}${path}`, { ...init, credentials: "include" }, undefined, fallback);
+    if (installedTransfer() && res.status === 204) return;
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") return;
     throw new ApiRequestError(0, "network_error", "Can't reach the server");
   }
   if (!res.ok) {

@@ -1,11 +1,16 @@
 "use client";
 
-import { MEMORY_ROOT_TEMPLATE, type MemoryFile as MemoryFileDto, type MemoryScope } from "@ocw/contracts";
+import {
+  MEMORY_ROOT_TEMPLATE,
+  type MemoryFile as MemoryFileDto,
+  type MemoryScope,
+  memoryRootUsage,
+} from "@ocw/contracts";
 import { ArrowLeft, ChevronRight, Eye, FileText, History, Lock, Pencil, RotateCcw, X } from "lucide-react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { PrincipalAvatar } from "@/components/chat/principal-avatar";
 import { EmptyState } from "@/components/common/empty-state";
 import { Markdown } from "@/components/markdown/markdown";
@@ -25,7 +30,11 @@ import { useMemoryDraft } from "@/lib/memory-draft";
 import { actorLabel } from "@/lib/memory-edit";
 import { useMemoryFile } from "@/lib/memory-queries";
 import { memoryHref, resolveMemoryLink } from "@/lib/memory-tree";
+import { memoryMeter, memoryNotice } from "@/lib/text-file-adapter";
 import { cn, shortAge } from "@/lib/utils";
+import { useJournalHeading } from "./growth/growth-history";
+import { FolderIndexLink, RelatedFiles } from "./growth/index-view";
+import { LegacyOverflow } from "./growth/overflow";
 import { MemoryFileMenu } from "./memory-file-actions";
 import { MemoryHistory, MemoryRevisionView } from "./memory-history";
 import { scopeIcon, scopeTag } from "./memory-tree";
@@ -99,8 +108,8 @@ export function MemoryFile({
   const file = q.data;
   const loadedId = file?.id;
 
-  // Keyboard opens (and every phone file screen) move focus to the file's <h1>, once per opened file.
-  useEffect(() => {
+  // Set the default focus before a more specific target, such as a linked week, takes focus.
+  useLayoutEffect(() => {
     if (!loadedId) return;
     if (focusHeadingOnOpen || stacked) {
       focusHeadingOnOpen = false;
@@ -301,13 +310,38 @@ function LoadedFile({
       compact={compact}
     />
   );
+  const journal = useRef<HTMLDivElement>(null);
+  useJournalHeading(
+    journal,
+    file.content,
+    mode === "view" && file.path.toLowerCase() === "weekly-log.md" ? search.get("week") : null,
+  );
   const reading = (
-    <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
+    <div ref={journal} className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
       <div className={cn("mx-auto w-full max-w-[760px]", stacked ? "px-4 py-6" : "px-6 py-8")}>
+        {file.overflow && (
+          <LegacyOverflow
+            key={file.version}
+            file={file}
+            allowed={!readOnly && (canWrite || scope.kind === "unit" || scope.kind === "org")}
+          />
+        )}
         <Markdown text={file.content} variant="document" headingLevel={2} resolveHref={resolveHref} />
         {path === "MEMORY.md" && file.content.trim() === MEMORY_ROOT_TEMPLATE.trim() ? (
           <p className="mt-2 text-muted-foreground text-sm">Nothing saved here yet.</p>
         ) : null}
+        {!readOnly && (
+          <>
+            <RelatedFiles
+              scopeId={file.scopeId}
+              references={file.references ?? []}
+              onNavigate={focusHeadingNext}
+            />
+            <div className="mt-4">
+              <FolderIndexLink scopeId={file.scopeId} path={file.path} onNavigate={focusHeadingNext} />
+            </div>
+          </>
+        )}
       </div>
     </div>
   );
@@ -601,6 +635,7 @@ function MetaRow({
   /** In Edit the row says which version is being edited instead of the last editor. */
   editingVersion?: number | null;
 }) {
+  const usage = editingVersion === null ? memoryRootUsage(file.path, file.content) : null;
   const Icon = scopeIcon(scope);
   const isPrivate = scope.kind === "personal";
   const badge = (
@@ -618,7 +653,7 @@ function MetaRow({
       data-testid="memory-file-meta"
       className={cn(
         "flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground text-xs",
-        stacked ? "border-b px-4 py-2.5" : "h-10 px-6",
+        stacked ? "border-b px-4 py-2.5" : "min-h-10 px-6 py-2",
       )}
     >
       {isPrivate && !stacked ? (
@@ -647,6 +682,21 @@ function MetaRow({
             Read only
           </Badge>
         </Tooltip>
+      )}
+      {usage && (
+        <>
+          {dot}
+          <span role="group" aria-label="Main memory usage" className="tabular-nums text-foreground">
+            {memoryMeter(usage.bytes)}
+          </span>
+          {usage.status !== "normal" && (
+            <span className="font-medium text-foreground">
+              {usage.status === "overflow"
+                ? "This file exceeds the chat limit. You can still read all of it here."
+                : memoryNotice(usage.bytes)}
+            </span>
+          )}
+        </>
       )}
       {isPrivate && stacked ? (
         <span className="flex basis-full items-center gap-1">

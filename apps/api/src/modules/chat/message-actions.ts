@@ -1,32 +1,40 @@
 import {
+  BOT_QUEUE_LIVE_STATES,
   EditMessageRequest,
   EventTypes,
   IdParams,
   isPrivateBotChat,
+  type LearningInput,
   Message,
+  MessageCopy,
   type MessageDeletedEvent,
   type MessageMention,
   Ok,
   type PinUpdatedEvent,
+  QuotePreview,
   type ThreadUpdatedEvent,
 } from "@ocw/contracts";
 import {
   attachments,
   boardCards,
+  botChatQueue,
   messagePins,
   messageReactions,
   messages,
   messageVersions,
   type Tx,
 } from "@ocw/db";
-import { and, count, eq, ne, sql } from "drizzle-orm";
+import { and, count, eq, inArray, ne, sql } from "drizzle-orm";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { badRequest, conflict, forbidden, gone, notFound } from "../../lib/errors";
 import { channelResource, type PermissionService } from "../organization";
 import type { ConversationAccess } from "./access";
 import { type Directory, loadDirectory } from "./directory";
+import { editedChatOrigin, excludedChatOrigin } from "./learning-origin";
 import { type ResolveMentionOptions, resolveMentions, unitMentionGate } from "./mentions";
+import { previewOf } from "./quotes";
 import { MESSAGE_ACTION_KINDS } from "./readable-kinds";
+import { assertSafeChatText } from "./secret-guard";
 import {
   type ChatDeps,
   convTopic,
@@ -37,6 +45,10 @@ import {
   toMessage,
   withAttachments,
 } from "./service";
+import { transferMessage } from "./transfer-rendering";
+import { transferText } from "./transfer-text";
+import { visibleMarkdown } from "./visible-markdown";
+import { isWorkCardNotice } from "./work-cards";
 
 /**
  * Message actions (CHAT-06, D-01): edit and soft delete with an append-only version history. Every change locks
@@ -66,6 +78,8 @@ async function peekMessage(tx: Tx, id: string): Promise<{ id: string; conversati
 }
 
 /** True when the message is the root of a board card (07.1). */
+import { notifyMiniAppBoards } from "./board/mini-app-events";
+
 async function isCardRoot(tx: Tx, messageId: string): Promise<boolean> {
   const [card] = await tx
     .select({ messageId: boardCards.messageId })
@@ -103,7 +117,9 @@ export async function dtoOf(tx: Tx, row: MessageRow, dir: Directory): Promise<Me
       : ((await replyParticipantsFor(tx, [row.id], dir)).get(row.id) ?? []);
   const [dto] = await withAttachments(tx, [toMessage(row, dir, participants)]);
   if (!dto) throw new Error("message DTO missing");
-  return dto;
+  return !row.deletedAt && row.authorKind === "user" && (await transferMessage(tx, row))
+    ? { ...dto, plainText: true }
+    : dto;
 }
 
 /**
@@ -117,13 +133,18 @@ export async function editMessage(
   dir: Directory,
   input: {
     message: MessageRow;
+    learningInput?: LearningInput | undefined;
     body: string;
     editor: { kind: "user"; id: string };
     /** Phase 07.17 (PD-13): the editor's `unitMentionGate` (absent = no unit resolves, as in a DM). */
     mentionOptions?: ResolveMentionOptions;
   },
 ): Promise<{ row: MessageRow; version: number; previousMentions: MessageMention[] }> {
+  assertSafeChatText(input.body);
   const { message } = input;
+  const plain = await transferMessage(tx, message);
+  if (plain && !transferText(input.body))
+    throw badRequest("Use plain text without links or private information.");
   const version = await nextVersion(tx, message.id);
   await tx.insert(messageVersions).values({
     organizationId: message.organizationId,
@@ -138,8 +159,9 @@ export async function editMessage(
   const [row] = await tx
     .update(messages)
     .set({
+      ...editedChatOrigin(tx, message, input.body, input.learningInput),
       body: input.body,
-      mentions: resolveMentions(input.body, dir, input.mentionOptions),
+      mentions: plain ? [] : resolveMentions(input.body, dir, input.mentionOptions),
       editedAt: sql`now()`,
     })
     .where(eq(messages.id, message.id))
@@ -183,7 +205,15 @@ export async function deleteMessage(
   });
   const [row] = await tx
     .update(messages)
-    .set({ body: "", mentions: [], deletedAt: sql`now()`, deletedBy: by.id })
+    // Work notices have no learning provenance. The database retires their
+    // binding on tombstone and keeps every other attribute immutable.
+    .set({
+      ...(isWorkCardNotice(message) ? {} : excludedChatOrigin),
+      body: "",
+      mentions: [],
+      deletedAt: sql`now()`,
+      deletedBy: by.id,
+    })
     .where(eq(messages.id, message.id))
     .returning();
   if (!row?.deletedAt) throw new Error("message delete returned no row");
@@ -241,12 +271,91 @@ export async function deleteMessage(
     resourceId: row.id,
     metadata: { messageId: row.id, conversationId: row.conversationId, version, moderated: input.moderated },
   });
+  if (!row.threadId && (await isCardRoot(tx, row.id)))
+    await notifyMiniAppBoards(tx, deps.realtime, { kind: "rows", channelId: row.conversationId });
   return { version };
+}
+
+async function refuseQueuedChange(tx: Tx, messageId: string) {
+  const [waiting] = await tx
+    .select({ id: botChatQueue.id })
+    .from(botChatQueue)
+    .where(
+      and(eq(botChatQueue.messageId, messageId), inArray(botChatQueue.state, [...BOT_QUEUE_LIVE_STATES])),
+    )
+    .limit(1);
+  if (waiting) throw conflict("Remove the message from the queue before changing it.", "message_queued");
 }
 
 export function registerMessageActionRoutes(app: App, ctx: MessageActionsContext): void {
   const { core, deps, access, perms } = ctx;
   const tags = ["chat"];
+
+  app.get(
+    "/messages/:id/quote-preview",
+    {
+      config: { authz: "user" },
+      preHandler: core.identity.requireUser,
+      schema: { tags, params: IdParams, response: { 200: QuotePreview } },
+    },
+    async (req, reply) => {
+      reply.header("cache-control", "private, no-store");
+      return core.db.withTenant(tenant(req), async (tx) => {
+        const target = await peekMessage(tx, req.params.id);
+        await access.readable(req, tx, target.conversationId, {
+          kinds: MESSAGE_ACTION_KINDS,
+          notFoundMessage: NOT_FOUND,
+        });
+        const [source] = await tx
+          .select()
+          .from(messages)
+          .where(
+            and(
+              eq(messages.id, target.id),
+              sql`${messages.deletedAt} is null`,
+              inArray(messages.status, ["sent", "completed"]),
+            ),
+          );
+        if (!source) return { state: "unavailable" as const };
+        return previewOf(source, await loadDirectory(tx));
+      });
+    },
+  );
+
+  app.get(
+    "/messages/:id/copy-message",
+    {
+      config: { authz: "user" },
+      preHandler: core.identity.requireUser,
+      schema: { tags, params: IdParams, response: { 200: MessageCopy } },
+    },
+    async (req, reply) => {
+      reply.header("cache-control", "private, no-store");
+      return core.db.withTenant(tenant(req), async (tx) => {
+        const target = await peekMessage(tx, req.params.id);
+        await access.readable(req, tx, target.conversationId, {
+          kinds: MESSAGE_ACTION_KINDS,
+          notFoundMessage: NOT_FOUND,
+        });
+        // Read the version and its body in the same snapshot, after checking access.
+        const [row] = await tx
+          .select({
+            body: messages.body,
+            revision: sql<number>`(select count(*)::integer+1 from app.message_versions v where v.message_id=${target.id}::uuid)`,
+          })
+          .from(messages)
+          .where(
+            and(
+              eq(messages.id, target.id),
+              sql`${messages.deletedAt} is null`,
+              inArray(messages.status, ["sent", "completed"]),
+            ),
+          );
+        if (!row?.body) throw notFound(NOT_FOUND);
+        return { markdown: visibleMarkdown(row.body), revision: row.revision };
+      });
+    },
+  );
 
   app.patch(
     "/messages/:id",
@@ -272,10 +381,13 @@ export function registerMessageActionRoutes(app: App, ctx: MessageActionsContext
         if (await isCardRoot(tx, message.id))
           throw badRequest("Edit this card from the board", "board_card_use_board");
         if (message.deletedAt) throw conflict("This message was deleted", "message_deleted");
+        if (isPrivateBotChat(conv.kind)) await refuseQueuedChange(tx, message.id);
         const dir = await loadDirectory(tx);
+        assertSafeChatText(req.body.body);
         if (req.body.body === message.body) return dtoOf(tx, message, dir);
         const { row, previousMentions } = await editMessage(tx, deps, dir, {
           message,
+          learningInput: req.body.learningInput,
           body: req.body.body,
           editor: { kind: "user", id: auth.userId },
           // Phase 07.17 (PD-13): the stored list follows the text under the author's own rules.
@@ -334,6 +446,7 @@ export function registerMessageActionRoutes(app: App, ctx: MessageActionsContext
         const own = message.authorKind === "user" && message.authorId === auth.userId;
         // Someone else's message: the resolver decides moderation (admins; never in a DM, policy precondition).
         if (!own) await perms.assertCan(req, tx, "message.delete_any", channelResource(facts));
+        if (isPrivateBotChat(conv.kind)) await refuseQueuedChange(tx, message.id);
         await deleteMessage(tx, deps, { message, by: { kind: "user", id: auth.userId }, moderated: !own });
         return { ok: true as const };
       }),

@@ -3,11 +3,14 @@
 import {
   type Attachment,
   extractMentionHandles,
+  hasChatSecret,
+  type LearningInput,
   MENTION_ALL_WARN_AT,
   mentionAllOf,
+  removeChatSecrets,
   TEAM_MENTION_LIMITS,
 } from "@ocw/contracts";
-import { ArrowUp, AtSign, Building2, Megaphone, Paperclip, Users } from "lucide-react";
+import { ArrowUp, AtSign, Building2, ListPlus, Megaphone, Paperclip, Users } from "lucide-react";
 import {
   type ClipboardEvent,
   Fragment,
@@ -33,6 +36,7 @@ import {
 } from "@/components/ui/dialog";
 import { useAttachmentsConfig } from "@/lib/attachment-queries";
 import { takeHandoff, useHandoffCount } from "@/lib/composer-handoff";
+import type { FeedbackChoice } from "@/lib/growth-input";
 import {
   type SlashContext,
   type SlashMatch,
@@ -42,10 +46,15 @@ import {
   slashMenuKey,
 } from "@/lib/slash-commands";
 import { useDictation } from "@/lib/use-dictation";
+import { useGrowthInput } from "@/lib/use-growth-input";
 import { cn } from "@/lib/utils";
 import { AttachmentTray, useAttachmentQueue } from "./attachments/attachment-tray";
 import { formatBytes } from "./attachments/files";
+import { ChatSecretWarning } from "./chat-secret-warning";
+import { dispatchOnce } from "./composer-viewport";
+import { FeedbackSelector } from "./feedback-selector";
 import { BotBadge, PrincipalAvatar } from "./principal-avatar";
+import { type QuoteDraft, QuotePreview } from "./quote-preview";
 import { SlashCommandMenu } from "./slash-command-menu";
 import type { DirEntry, UnitMentionCandidate } from "./use-chat-directory";
 
@@ -85,6 +94,24 @@ export interface ComposerApi {
   addServerAttachment(attachment: Attachment): void;
   /** Focus the field (after an act above the composer, such as the interview strips' Start or Skip). */
   focus(): void;
+  /** Restore a refused send without discarding newer typing. */
+  restoreDraft?(text: string): void;
+}
+
+type ComposerMode = "send" | "queue";
+type SteerKey = "steer" | "run_next" | null;
+export function composerKeyAction(
+  e: { key: string; shiftKey: boolean; metaKey: boolean; ctrlKey: boolean; isComposing?: boolean },
+  { steer }: { steer: boolean },
+) {
+  if (e.key !== "Enter" || e.isComposing) return null;
+  if (e.metaKey || e.ctrlKey) return steer ? "steer" : "submit";
+  return e.shiftKey ? "newline" : "submit";
+}
+export function composerHint(mode: ComposerMode, steerKey: SteerKey, apple: boolean) {
+  const action = steerKey === "steer" ? "steer into the current answer" : "run it next";
+  const shortcut = mode === "queue" && steerKey ? ` · ${apple ? "⌘Enter" : "Ctrl+Enter"} to ${action}` : "";
+  return `Enter to ${mode}${shortcut} · Shift + Enter for a new line`;
 }
 
 /** The Commands listbox's id, named by the field's `aria-controls` while it is open (UI-SPEC § 3). */
@@ -166,6 +193,20 @@ export type SlashKeyResult =
 /** The slash menu's state: the active row and dismissal, both for the draft they were set on. */
 export type SlashState = { draft: string; active: number; dismissed: boolean };
 
+const idleSlash: SlashState = { draft: "", active: 0, dismissed: false };
+
+/** Once the text changes, retyping the old word starts a fresh selection. */
+export function slashStateForDraft(state: SlashState, draft: string): SlashState {
+  return state.draft === draft ? state : idleSlash;
+}
+
+export function useSlashState(draft: string) {
+  const [previous, setSlash] = useState(idleSlash);
+  const current = slashStateForDraft(previous, draft);
+  if (previous !== current) setSlash(current);
+  return [current, setSlash] as const;
+}
+
 /**
  * The menu state a handled key or click leaves: a move keeps the menu open on the draft, Escape closes it on the draft,
  * and a skill's insertion closes it on the inserted draft (the row is chosen; `/name ` is still a slash word, so the
@@ -246,12 +287,17 @@ const TOKEN_BEFORE_CARET = /(^|[\s([{,;:!?"'])@([a-zA-Z0-9._-]{0,40})$/;
 const MAX_SUGGESTIONS = 8;
 /** The paperclip's look (a 44 px target on phones whose extra height overlaps the padding), shared with the microphone. */
 const ICON_BUTTON =
-  "inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 disabled:opacity-50 max-md:-my-1.5 max-md:size-11";
+  "inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 disabled:opacity-50 max-lg:-my-1.5 max-lg:size-11 motion-reduce:transition-none";
 
 /** The Phase 4 mention ranking (handle, then name, then any word; members first, agents just after); also the AI composer's (06-11). */
 /** True when `el` is inside an open dialog (a modal, sheet or the search palette), whose keyboard must not be taken. */
 export function focusInDialog(el: Pick<Element, "closest"> | null | undefined): boolean {
   return !!el?.closest('[role="dialog"], [role="alertdialog"], [aria-modal="true"]');
+}
+
+/** A newly opened chat may finish loading while the member is already using Agent list controls. */
+export function keepComposerFocus(el: Pick<Element, "closest"> | null | undefined) {
+  return focusInDialog(el) || !!el?.closest('[data-agent-list-column],[data-testid="right-dock"]');
 }
 
 export function rankMention(c: MentionCandidate, q: string): number {
@@ -400,6 +446,7 @@ export const unitMentionMeta = (u: UnitMentionCandidate) =>
  * text, files or both once every upload finished.
  */
 export function Composer({
+  quoteDraft,
   placeholder,
   candidates,
   onSend,
@@ -414,13 +461,26 @@ export function Composer({
   memberCount,
   conversationId,
   attachments = true,
+  mode,
+  steerKey = null,
+  onSteerKey,
+  controls,
+  contextTray,
+  quick,
+  errorId,
+  queueAnchor,
   unitMentions,
   commands,
+  feedbackChoices,
+  senderId,
 }: {
+  feedbackChoices?: readonly FeedbackChoice[];
+  senderId?: string;
+  quoteDraft?: QuoteDraft | undefined;
   placeholder: string;
   candidates: MentionCandidate[];
   /** `attachmentIds` are the verified uploads (in tray order); `files` their DTOs, for the optimistic row. */
-  onSend: (body: string, attachmentIds: string[], files: Attachment[]) => void;
+  onSend: (body: string, attachmentIds: string[], files: Attachment[], learningInput: LearningInput) => void;
   onTyping?: () => void;
   disabled?: boolean;
   autoFocus?: boolean;
@@ -437,6 +497,19 @@ export function Composer({
   conversationId?: string;
   /** false hides the paperclip even when storage is on (e.g. a DM with a bot, which reads text only). */
   attachments?: boolean;
+  mode?: ComposerMode;
+  steerKey?: SteerKey;
+  onSteerKey?: (
+    body: string,
+    attachmentIds: string[],
+    files: Attachment[],
+    learningInput: LearningInput,
+  ) => void;
+  controls?: ReactNode;
+  contextTray?: ReactNode;
+  quick?: "browser" | "desktop";
+  errorId?: string | undefined;
+  queueAnchor?: RefObject<HTMLButtonElement | null>;
   /**
    * Teams and departments offered in a "Teams" group (07.17 PD-19). Channels and their threads only: DMs, group DMs
    * and AI chats leave it unset. The API resolves and notifies; the composer only suggests and confirms.
@@ -451,6 +524,23 @@ export function Composer({
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const [value, setValue] = useState("");
+  const growth = useGrowthInput(
+    `${senderId ?? ""}/${conversationId ?? ""}`,
+    quoteDraft ? undefined : feedbackChoices,
+  );
+  const exclude = growth.exclude;
+  const [warned, setWarned] = useState(false);
+  const safe = (body: string) => {
+    if (!hasChatSecret(body)) return true;
+    setWarned(true);
+    setQuery(null);
+    ref.current?.focus({ preventScroll: true });
+    return false;
+  };
+  const [dispatch] = useState(dispatchOnce);
+  // All paths into commit, including Enter, Queue and mention confirmation,
+  // share a latch until React has committed the new draft state.
+  useLayoutEffect(() => dispatch.reset());
   const [query, setQuery] = useState<{ q: string; start: number } | null>(null);
   const [active, setActive] = useState(0);
   const lastTyping = useRef(0);
@@ -471,6 +561,7 @@ export function Composer({
   const canAttach = !!conversationId && attachments && !disabled && filesConfig.data?.enabled === true;
   const queue = useAttachmentQueue(conversationId ?? "", canAttach ? filesConfig.data : null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const pickAttachment = useRef<HTMLButtonElement>(null);
 
   // The slash menu (07.26): its rows for the draft, and the active row and dismissal of the draft they were set on, so
   // both reset whenever the draft changes (typing, dictation, a send).
@@ -482,13 +573,9 @@ export function Composer({
   useEffect(() => {
     if (opensSlashMenu(value)) onMenuOpen.current?.();
   }, [value]);
-  const [slash, setSlash] = useState<SlashState>({
-    draft: "",
-    active: 0,
-    dismissed: false,
-  });
-  const slashActive = slash.draft === value && slash.active < slashMatches.length ? slash.active : 0;
-  const slashDismissed = slash.draft === value && slash.dismissed;
+  const [slash, setSlash] = useSlashState(value);
+  const slashActive = slash.active < slashMatches.length ? slash.active : 0;
+  const slashDismissed = slash.dismissed;
   const slashOpen = slashMatches.length > 0 && !slashDismissed;
 
   const suggestions = useMemo<Suggestion[]>(
@@ -520,7 +607,7 @@ export function Composer({
     if (!autoFocus || disabled) return;
     // Never take the keyboard from an open dialog: the search palette opened while the channel was still loading
     // kept losing the rest of the query to the composer behind it.
-    if (focusInDialog(document.activeElement)) return;
+    if (keepComposerFocus(document.activeElement)) return;
     ref.current?.focus({ preventScroll: true });
   }, [autoFocus, disabled]);
 
@@ -534,6 +621,7 @@ export function Composer({
     textareaRef: ref,
     value,
     onValueChange: (next, caret) => {
+      exclude();
       setValue(next);
       detect(next, caret);
     },
@@ -549,12 +637,26 @@ export function Composer({
     const insert = `@${handleOf(x)} `;
     const next = `${before}${insert}${after.startsWith(" ") ? after.slice(1) : after}`;
     pendingCaret.current = { pos: before.length + insert.length, detect: false };
+    exclude();
     setValue(next);
     setQuery(null);
   };
 
-  const commit = (body: string) => {
-    onSend(body, queue.readyIds, queue.ready);
+  const commit = (body: string, submit = onSend) => {
+    if (!safe(body) || !dispatch.claim()) return;
+    try {
+      setWarned(false);
+      submit(
+        body,
+        queue.readyIds,
+        queue.ready,
+        growth.chat(queue.readyIds.length > 0 || body.startsWith("/") || !senderId),
+      );
+      growth.reset();
+    } catch (error) {
+      dispatch.reset();
+      throw error;
+    }
     queue.reset();
     setValue("");
     setQuery(null);
@@ -563,7 +665,7 @@ export function Composer({
 
   const send = () => {
     const body = value.trim();
-    if (!canSend) return;
+    if (!canSend || !safe(body)) return;
     // Pitfall 6: notifying a whole channel is confirmed above MENTION_ALL_WARN_AT members (like Slack); a team
     // reaching more than TEAM_MENTION_LIMITS.confirmAbove people is confirmed too (07.17 D-18).
     if (mentionConfirmation(body, { specialMentions, memberCount, unitMentions })) {
@@ -583,6 +685,10 @@ export function Composer({
     const files = Array.from(e.clipboardData?.files ?? []);
     if (files.length === 0) return;
     const text = e.clipboardData.getData("text/plain").trim();
+    if (hasChatSecret(text)) {
+      setWarned(true);
+      return;
+    }
     if (!text || files.some((f) => f.name === text)) e.preventDefault();
     addFiles(files);
   };
@@ -601,14 +707,17 @@ export function Composer({
       commit(result.send);
     } else if ("insert" in result) {
       pendingCaret.current = { pos: result.insert.length, detect: false };
+      exclude();
       setValue(result.insert);
       setQuery(null);
     } else if ("compact" in result) {
       commands?.onCompact?.();
+      growth.reset();
       setValue("");
       setQuery(null);
     } else if ("navigate" in result) {
       commands?.onImport?.();
+      growth.reset();
       setValue("");
       setQuery(null);
     }
@@ -655,9 +764,17 @@ export function Composer({
         return;
       }
     }
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Escape" && quoteDraft) {
       e.preventDefault();
-      send();
+      e.stopPropagation();
+      quoteDraft.remove();
+      return;
+    }
+    const action = composerKeyAction(e, { steer: !!onSteerKey });
+    if (action === "submit" || action === "steer") {
+      e.preventDefault();
+      if (action === "steer" && onSteerKey && canSend) commit(value.trim(), onSteerKey);
+      else send();
     }
   };
 
@@ -669,24 +786,38 @@ export function Composer({
     const next = `${value.slice(0, caret)}${needsSpace ? " " : ""}@${value.slice(caret)}`;
     const pos = caret + (needsSpace ? 2 : 1);
     pendingCaret.current = { pos, detect: true };
+    exclude();
     setValue(next);
   };
 
   const addFiles = (files: File[]) => {
     if (!canAttach || files.length === 0) return;
+    if (!safe(value)) return;
+    exclude();
     queue.add(files);
     ref.current?.focus({ preventScroll: true });
   };
 
   const addServerAttachment = (attachment: Attachment) => {
     if (!canAttach) return;
+    exclude();
     queue.addReady?.(attachment);
     ref.current?.focus({ preventScroll: true });
   };
 
   const focus = () => ref.current?.focus({ preventScroll: true });
 
-  if (apiRef) apiRef.current = { insertMention: insertAt, addFiles, addServerAttachment, focus };
+  if (apiRef)
+    apiRef.current = {
+      insertMention: insertAt,
+      addFiles,
+      addServerAttachment,
+      focus,
+      restoreDraft(text) {
+        setValue((draft) => (draft ? `${draft}\n${text}` : text));
+        focus();
+      },
+    };
 
   // Send to a chat (07.25-12, D-22): a copy left for this conversation joins the tray once attachments are on. It runs
   // after the queue's reset on a conversation change, so the copy survives the navigation that brought the person here.
@@ -695,16 +826,50 @@ export function Composer({
   useEffect(() => {
     if (!canAttach || !conversationId || handoffs === 0 || !addReady) return;
     const taken = takeHandoff(conversationId);
+    if (taken.length) exclude();
     for (const attachment of taken) addReady(attachment);
     if (taken.length > 0) ref.current?.focus({ preventScroll: true });
-  }, [canAttach, conversationId, handoffs, addReady]);
+  }, [canAttach, conversationId, handoffs, addReady, exclude]);
 
   // Text, files or both; never while a file is still uploading or one failed (it must be removed or retried).
   const canSend =
-    (value.trim().length > 0 || queue.readyIds.length > 0) && !disabled && !queue.busy && !queue.blocked;
+    (!quoteDraft || quoteDraft.preview?.state === "available") &&
+    (value.trim().length > 0 || queue.readyIds.length > 0) &&
+    !disabled &&
+    !queue.busy &&
+    !queue.blocked;
 
   return (
     <div className="relative">
+      {warned && hasChatSecret(value) ? (
+        <ChatSecretWarning
+          onEdit={() => {
+            setWarned(false);
+            focus();
+          }}
+          onRemove={() => {
+            setValue(removeChatSecrets(value));
+            setWarned(false);
+            setQuery(null);
+            focus();
+          }}
+        />
+      ) : null}
+      {quoteDraft ? (
+        quoteDraft.preview ? (
+          <QuotePreview quote={quoteDraft.preview} href={quoteDraft.href} onRemove={quoteDraft.remove} />
+        ) : (
+          <div
+            role="status"
+            className="flex min-h-11 items-center justify-between gap-2 px-2 text-muted-foreground text-sm"
+          >
+            Loading original message…
+            <button type="button" className="min-h-11 underline" onClick={quoteDraft.remove}>
+              Remove quote
+            </button>
+          </div>
+        )
+      ) : null}
       {slashOpen ? (
         <SlashCommandMenu
           id={SLASH_MENU_ID}
@@ -724,9 +889,13 @@ export function Composer({
           disabled && "opacity-60",
         )}
       >
+        {contextTray}
+        {!disabled && !value.trimStart().startsWith("/") ? <FeedbackSelector {...growth.selector} /> : null}
         <DictationBar dictation={dictation} className="px-0 pt-1 pb-1.5" />
-        {canAttach ? <AttachmentTray queue={queue} /> : null}
-        <div className="flex items-end gap-1.5">
+        {canAttach ? (
+          <AttachmentTray queue={queue} onRemoved={() => pickAttachment.current?.focus()} />
+        ) : null}
+        <div className={cn("flex items-end gap-1.5", controls && "@container flex-wrap justify-end")}>
           <textarea
             ref={ref}
             data-testid={testId}
@@ -735,9 +904,12 @@ export function Composer({
             disabled={disabled}
             placeholder={placeholder}
             aria-label={placeholder}
+            aria-describedby={errorId}
             // The mention pattern (UI-SPEC § 3): the field keeps the focus and names the open menu and its active row.
             {...slashFieldAria(slashOpen ? slashRowKey(slashMatches[slashActive]) : null)}
+            {...growth.fields}
             onChange={(e) => {
+              growth.change(e.nativeEvent);
               setValue(e.target.value);
               detect(e.target.value, e.target.selectionStart ?? e.target.value.length);
               const now = Date.now();
@@ -758,8 +930,20 @@ export function Composer({
             }}
             onKeyDown={onKeyDown}
             onPaste={onPaste}
-            className="scrollbar-thin max-h-60 min-h-8 flex-1 resize-none overflow-x-hidden text-ellipsis bg-transparent py-1.5 text-[14.5px] leading-[1.45] outline-none placeholder:truncate placeholder:text-muted-foreground/70 disabled:cursor-not-allowed"
+            className={cn(
+              controls ? "w-full basis-full" : "flex-1",
+              quick ? "max-h-16" : "max-h-[var(--chat-editor,15rem)] max-lg:min-h-11 max-lg:text-base",
+              "scrollbar-thin min-h-8 min-w-0 resize-none overflow-x-hidden text-ellipsis bg-transparent py-1.5 text-[14.5px] leading-[1.45] outline-none placeholder:truncate placeholder:text-muted-foreground/70 disabled:cursor-not-allowed",
+            )}
           />
+          {controls ? (
+            <div
+              className="mr-auto flex min-w-0 max-w-full flex-1 flex-wrap items-center gap-1 max-sm:basis-full"
+              data-testid="chat-controls"
+            >
+              {controls}
+            </div>
+          ) : null}
           <DictationButton dictation={dictation} className={ICON_BUTTON} iconClassName="size-4" />
           {canAttach ? (
             <>
@@ -779,10 +963,11 @@ export function Composer({
                 type="button"
                 aria-label="Attach files"
                 title="Attach files"
+                ref={pickAttachment}
                 data-testid="attach-button"
                 onClick={() => fileInput.current?.click()}
                 // Phones: a 44 px target whose extra height overlaps the composer's padding, so the row keeps its height.
-                className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 max-md:-my-1.5 max-md:size-11"
+                className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 max-lg:-my-1.5 max-lg:size-11 motion-reduce:transition-none"
               >
                 <Paperclip className="size-4" />
               </button>
@@ -795,34 +980,64 @@ export function Composer({
               onClick={insertAt}
               disabled={disabled}
               // Phones: a 44 px target, like the paperclip, whose extra height overlaps the composer's padding.
-              className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 disabled:opacity-50 max-md:-my-1.5 max-md:size-11"
+              className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 disabled:opacity-50 max-lg:-my-1.5 max-lg:size-11 motion-reduce:transition-none"
             >
               <AtSign className="size-4" />
             </button>
           ) : null}
-          <button
-            type="button"
-            aria-label="Send message"
-            data-testid={`${testId}-send`}
-            onClick={send}
-            disabled={!canSend}
-            // Phones: a 44 px target around the same 32 px filled square, so the square never grows into the padding.
-            className="group inline-flex size-8 shrink-0 items-center justify-center rounded-lg outline-none max-md:-my-1.5 max-md:size-11"
-          >
-            <span
-              aria-hidden="true"
-              className={cn(
-                "inline-flex size-8 items-center justify-center rounded-lg transition-[background-color,color,opacity] group-focus-visible:ring-[3px] group-focus-visible:ring-ring/40",
-                canSend
-                  ? "bg-primary text-primary-foreground group-hover:bg-primary/90"
-                  : "bg-muted text-muted-foreground",
-              )}
+          {mode === "queue" ? (
+            <Button
+              type="button"
+              ref={queueAnchor}
+              aria-label="Add to queue"
+              data-testid="composer-queue"
+              title="Runs after the current answer · Enter"
+              onClick={send}
+              disabled={!canSend}
+              className="h-8 shrink-0 gap-1.5 rounded-lg px-2.5 disabled:bg-muted disabled:text-muted-foreground max-lg:h-11"
             >
-              <ArrowUp className="size-4" strokeWidth={2.4} />
-            </span>
-          </button>
+              <ListPlus className="size-4" />
+              Queue
+            </Button>
+          ) : (
+            <button
+              type="button"
+              aria-label="Send message"
+              data-testid={`${testId}-send`}
+              onClick={send}
+              disabled={!canSend}
+              // Phones: a 44 px target around the same 32 px filled square, so the square never grows into the padding.
+              className="group inline-flex size-8 shrink-0 items-center justify-center rounded-lg outline-none max-lg:-my-1.5 max-lg:size-11 motion-reduce:transition-none"
+            >
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "inline-flex size-8 items-center justify-center rounded-lg transition-[background-color,color,opacity] group-focus-visible:ring-[3px] group-focus-visible:ring-ring/40",
+                  canSend
+                    ? "bg-primary text-primary-foreground group-hover:bg-primary/90"
+                    : "bg-muted text-muted-foreground",
+                )}
+              >
+                <ArrowUp className="size-4" strokeWidth={2.4} />
+              </span>
+            </button>
+          )}
         </div>
       </div>
+      {mode ? (
+        <p
+          data-testid="composer-hint"
+          data-mode={mode}
+          className={cn("mt-1.5 px-1 text-[11px] text-muted-foreground", !quick && "hidden md:block")}
+        >
+          {composerHint(
+            mode,
+            steerKey,
+            typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform),
+          )}
+          {quick === "desktop" && mode === "send" ? " · Esc to hide" : null}
+        </p>
+      ) : null}
       {footer}
 
       <Dialog open={confirming !== null} onOpenChange={(o) => !o && setConfirming(null)}>
@@ -847,7 +1062,8 @@ export function Composer({
               onClick={() => {
                 const body = confirming;
                 setConfirming(null);
-                if (body) commit(body);
+                if (body && body === value.trim() && canSend) commit(body);
+                else if (body) safe(value.trim());
               }}
             >
               {team ? <Users /> : <Megaphone />}

@@ -1,9 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { RuntimeCatalog } from "@ocw/contracts";
+import { WORK_SESSION_GRAINS as G } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { eventually, type FakeDevice, sleep } from "../../testing-device";
+import { afterPromptDenial, prepareSessionActions } from "../../testing-work-session-core";
 import {
   CLAUDE_CATALOG,
   CODEX_CATALOG,
@@ -112,6 +114,7 @@ beforeAll(async () => {
     .organization_id as string;
   await optIn(false);
   sessionId = await startSession(admin, device, projectId, { title: "Slash" });
+  await prepareSessionActions(stack, admin, admin, sessionId, [G.PROMPT, G.QUEUE]);
 }, 180_000);
 
 afterAll(async () => {
@@ -273,7 +276,7 @@ describe("refused and passthrough commands (Task 2, D-13)", () => {
   });
 
   it("/compact runs as a normal prompt", async () => {
-    const res = await command(admin, sessionId, "/compact");
+    const res = await afterPromptDenial(admin, admin, sessionId, () => command(admin, sessionId, "/compact"));
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     const body = res.body as unknown as CommandResult;
     expect(body).toMatchObject({ kind: "prompt", command: "compact", prompt: { body: "/compact" } });

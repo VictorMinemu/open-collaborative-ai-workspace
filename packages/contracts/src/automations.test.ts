@@ -655,6 +655,18 @@ describe("natural-language proposals from the bot (AUTO-03, D-03, C-01)", () => 
   };
 
   it("carries only the event, the agent and the intent; the target is here or the DM", () => {
+    const routine = { ...propose, target: { kind: "dm" }, routineTemplate: "ideas" };
+    expect(AgentChannelAutomationPropose.safeParse(routine).success).toBe(true);
+    expect(
+      AgentChannelAutomationPropose.safeParse({ ...routine, preapprovedTools: ["ocw_notice"] }).success,
+    ).toBe(false);
+    expect(
+      AgentChannelAutomationPropose.safeParse({
+        ...routine,
+        schedule: { ...propose.schedule, endsOn: "2028-03-24" },
+      }).success,
+    ).toBe(false);
+    expect(CreateAutomationRequest.safeParse({ ...weekly, routineTemplate: "ideas" }).success).toBe(false);
     expect(AgentChannelAutomationPropose.parse(propose).target).toEqual({ kind: "here" });
     const dm = AgentChannelAutomationPropose.parse({ ...propose, target: { kind: "dm" }, maxRunsPerDay: 2 });
     expect(dm.maxRunsPerDay).toBe(2);

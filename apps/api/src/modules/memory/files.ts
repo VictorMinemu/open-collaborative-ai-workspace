@@ -11,6 +11,7 @@ import {
   type MemoryRevision,
   type MemoryRevisionMeta,
   type MemoryRevisionOp,
+  type MemorySpill,
   memoryPathKey,
   PROFILE_FILE_NAME,
   parseMemoryFolder,
@@ -22,8 +23,10 @@ import {
   memoryFileRevisions,
   memoryFiles,
   memoryProposals,
+  memorySpillLinks,
   orgMembers,
   type Tx,
+  withSavepoint,
 } from "@ocw/db";
 import { diffLines } from "diff";
 import { and, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
@@ -37,11 +40,15 @@ import {
   capabilitiesOf,
   decideMemory,
   filterReadable,
+  isPersonalLike,
   type MemoryActor,
   organizationWide,
   personalOwnerOf,
   withPersonalOwner,
 } from "./access";
+import { rootReferences } from "./growth-index";
+import { planRootSpill, type RootSpill, requireContainedRead } from "./growth-spill";
+import { directoryReaders, filterPersonPaths, personPathId } from "./person-path";
 import {
   createRootFile,
   type LoadedScope,
@@ -82,8 +89,10 @@ export type WriteFileOp =
        * every revision. Sticky: no other op sets or clears it, except a restore (file OR revision) and `review`.
        */
       outsideContent?: true;
+      /** Set only by a server-bound preview or a two-file approval. */
+      spill?: MemorySpill;
     }
-  | { op: "update"; fileId: string; content: string; expectedVersion: number }
+  | { op: "update"; fileId: string; content: string; expectedVersion: number; spill?: MemorySpill }
   | { op: "rename"; fileId: string; path: string; expectedVersion: number }
   | { op: "delete"; fileId: string; expectedVersion: number }
   | { op: "restore"; fileId: string; version: number; expectedVersion: number }
@@ -263,6 +272,9 @@ export async function guarded<T>(fn: () => Promise<T>): Promise<T> {
 
 const lock = (tx: Tx, key: string) =>
   tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
+
+/** Acquire this before any per-file row lock when a single operation touches several files. */
+export const lockMemoryScope = (tx: Tx, scopeId: string) => lock(tx, `memory:scope:${scopeId}`);
 
 // ---------------------------------------------------------------- actors: authorship, audit, display
 
@@ -453,6 +465,7 @@ export function createFileOps(d: FilesDeps) {
   /** 403 with the resolver's denial (audited by the error handler); callers already proved the actor may read. */
   async function requireWrite(tx: Tx, actor: MemoryActor, scope: LoadedScope, path: string): Promise<void> {
     const r = await decideMemory(perms, tx, actor, "memory.write", scope.facts, path);
+    if (!r.allowed && r.denial.permission === "member.read") throw memoryNotFound();
     if (!r.allowed) throw new AuthzDeniedError(r.denial);
   }
 
@@ -497,7 +510,12 @@ export function createFileOps(d: FilesDeps) {
 
   async function toFile(tx: Tx, actor: MemoryActor, scope: LoadedScope, f: FileRow): Promise<MemoryFile> {
     const who = await directory(tx, [fileWho(f)]);
+    const root = isRootPath(f.path);
+    const references =
+      root && actor.kind === "user" ? await rootReferences(perms, tx, actor, scope.row.id, f.id) : [];
     return {
+      ...(root && f.bytes > MEMORY_LIMITS.turnFileBytes ? { overflow: true } : {}),
+      ...(references.length ? { references } : {}),
       ...toMeta(f, who),
       content: f.content,
       viewerCan: await capabilitiesOf(perms, tx, actor, scope.facts, f.path),
@@ -550,6 +568,7 @@ export function createFileOps(d: FilesDeps) {
     const owner = scope.row.personalOwnerUserId;
     if (owner) return [`user:${owner}`];
     if (
+      !personPathId(path) &&
       organizationWide(scope.facts) &&
       !anyReadDeny(await loadRules(tx), memoryResource(scope.facts, path, null))
     ) {
@@ -560,7 +579,8 @@ export function createFileOps(d: FilesDeps) {
       permission: "memory.read",
       resourceFor: (userId) => memoryResource(scope.facts, path, { kind: "user", id: userId }),
     });
-    return [...readers].sort().map((userId) => `user:${userId}`);
+    const visible = personPathId(path) ? await directoryReaders(perms, tx, readers) : readers;
+    return [...visible].sort().map((userId) => `user:${userId}`);
   }
 
   /** `changeTopicsOf` by scope id: what an approved proposal's apply will announce on (taken up front, #224). */
@@ -612,6 +632,61 @@ export function createFileOps(d: FilesDeps) {
     assertNotFlaggedRoot(f.path, f.outsideContent);
   }
 
+  /** Scope before path for every writer. A caller may already hold the scope for a larger patch. */
+  async function lockPaths(tx: Tx, scopeId: string, ...paths: string[]) {
+    await lockMemoryScope(tx, scopeId);
+    for (const key of [...new Set(paths.map(memoryPathKey))].sort())
+      await lock(tx, `memory:file:${scopeId}:${key}`);
+  }
+
+  async function prepareSpill(
+    tx: Tx,
+    actor: MemoryActor,
+    scope: LoadedScope,
+    path: string,
+    content: string,
+    bound?: MemorySpill,
+  ): Promise<RootSpill | null> {
+    const planned = planRootSpill(path, content, bound?.path);
+    if (bound && (!planned || planned.spill.content !== bound.content))
+      throw conflict("This preview changed", "memory_version_conflict");
+    if (!planned) return null;
+    if (actor.kind === "approved" && !bound)
+      throw conflict("This change needs a new approval", "memory_version_conflict");
+    const { head, spill } = planned;
+    await lockPaths(tx, scope.row.id, path, spill.path);
+    await requireRead(tx, actor, scope, path);
+    await requireWrite(tx, actor, scope, path);
+    await requireRead(tx, actor, scope, spill.path);
+    await requireWrite(tx, actor, scope, spill.path);
+    await requireContainedRead(tx, path, spill.path);
+    if (await findByPath(tx, scope.row.id, spill.path)) throw pathExists();
+    assertNoSecret(content);
+    assertNoSecret(head);
+    assertNoSecret(spill.content);
+    return planned;
+  }
+
+  async function saveContinuation(
+    tx: Tx,
+    actor: MemoryActor,
+    scope: LoadedScope,
+    root: FileRow,
+    plan: RootSpill,
+  ) {
+    const topic = await createFile(tx, actor, scope, plan.spill.path, plan.spill.content);
+    await guarded(() =>
+      tx.insert(memorySpillLinks).values({
+        organizationId: root.organizationId,
+        scopeId: root.scopeId,
+        rootFileId: root.id,
+        rootVersion: root.version,
+        topicFileId: topic.id,
+        topicVersion: topic.version,
+      }),
+    );
+  }
+
   /** A new file (checks done by the caller: decisions; here: size, secrets, uniqueness, the scope's file limit). */
   async function createFile(
     tx: Tx,
@@ -619,14 +694,18 @@ export function createFileOps(d: FilesDeps) {
     scope: LoadedScope,
     path: string,
     content: string,
-    opts: { outsideContent?: true } = {},
+    opts: { outsideContent?: true; spill?: MemorySpill } = {},
   ): Promise<FileRow> {
-    const bytes = assertSize(content);
+    assertSize(content);
     assertNoSecret(content);
     assertFinalState(actor, scope, { path, content, outsideContent: opts.outsideContent === true });
-    await lock(tx, `memory:scope:${scope.row.id}`);
+    await lockPaths(tx, scope.row.id, path);
     if (await findByPath(tx, scope.row.id, path)) throw pathExists();
-    if ((await liveFileCount(tx, scope.row.id)) >= MEMORY_LIMITS.filesPerScope) throw scopeFull();
+    const plan = await prepareSpill(tx, actor, scope, path, content, opts.spill);
+    if ((await liveFileCount(tx, scope.row.id)) + (plan ? 2 : 1) > MEMORY_LIMITS.filesPerScope)
+      throw scopeFull();
+    const body = plan?.head ?? content;
+    const bytes = byteLength(body);
     const a = authorship(actor);
     const [file] = await guarded(() =>
       tx
@@ -635,7 +714,7 @@ export function createFileOps(d: FilesDeps) {
           organizationId: scope.row.organizationId,
           scopeId: scope.row.id,
           path,
-          content,
+          content: body,
           version: 1,
           bytes,
           outsideContent: opts.outsideContent === true,
@@ -646,8 +725,9 @@ export function createFileOps(d: FilesDeps) {
         .returning(),
     );
     if (!file) throw new Error("memory file insert failed");
-    await addRevision(tx, file, "create", lineChanges("", content), a);
+    await addRevision(tx, file, "create", lineChanges("", body), a);
     await recordChange(tx, actor, "memory.file_created", scope, file);
+    if (plan) await saveContinuation(tx, actor, scope, file, plan);
     return file;
   }
 
@@ -662,20 +742,40 @@ export function createFileOps(d: FilesDeps) {
     scope: LoadedScope,
     file: FileRow,
     expectedVersion: number,
-    next: { content?: string; path?: string; deleted?: boolean; outsideContent?: boolean },
+    next: {
+      content?: string;
+      path?: string;
+      deleted?: boolean;
+      outsideContent?: boolean;
+      spill?: MemorySpill;
+    },
     op: MemoryRevisionOp,
     action: string,
     changes: { added: number; removed: number },
   ): Promise<FileRow> {
     if (file.version !== expectedVersion) throw versionConflict(file.version);
-    const content = next.content ?? file.content;
+    const original = next.content ?? file.content;
+    const path = next.path ?? file.path;
     if (!next.deleted) {
       assertFinalState(actor, scope, {
-        path: next.path ?? file.path,
-        content,
+        path,
+        content: original,
         outsideContent: next.outsideContent ?? file.outsideContent,
       });
     }
+    const plan = next.deleted ? null : await prepareSpill(tx, actor, scope, path, original, next.spill);
+    if (plan) {
+      if (
+        actor.kind !== "approved" &&
+        isRootPath(file.path) &&
+        file.bytes > MEMORY_LIMITS.turnFileBytes &&
+        !isPersonalLike(scope.facts)
+      )
+        throw conflict("Organize this shared file through a proposal.", "memory_approval_required");
+      await requireContainedRead(tx, file.path, path);
+      if ((await liveFileCount(tx, scope.row.id)) >= MEMORY_LIMITS.filesPerScope) throw scopeFull();
+    }
+    const content = plan?.head ?? original;
     const a = authorship(actor);
     const [updated] = await guarded(() =>
       tx
@@ -710,23 +810,41 @@ export function createFileOps(d: FilesDeps) {
       if (!current || current.deletedAt !== null) throw memoryNotFound();
       throw versionConflict(current.version);
     }
-    await addRevision(tx, updated, op, changes, a);
+    await addRevision(tx, updated, op, plan ? lineChanges(file.content, content) : changes, a);
     await recordChange(tx, actor, action, scope, updated);
+    if (plan) await saveContinuation(tx, actor, scope, updated, plan);
     return updated;
   }
 
-  async function writeFile(tx: Tx, actor: MemoryActor, op: WriteFileOp): Promise<MemoryFile | null> {
+  async function writeFile(parent: Tx, actor: MemoryActor, op: WriteFileOp): Promise<MemoryFile | null> {
+    return withSavepoint(
+      parent,
+      (tx) => writeLocked(tx, actor, op),
+      () => true,
+    );
+  }
+
+  async function writeLocked(tx: Tx, actor: MemoryActor, op: WriteFileOp): Promise<MemoryFile | null> {
     return asActor(tx, actor, async () => {
       if (op.op === "create") {
         const path = parsePathOrThrow(op.path);
         const scope = await loadScope(tx, op.scopeId);
+        await lockPaths(tx, scope.row.id, path);
         await requireRead(tx, actor, scope);
         await requireWrite(tx, actor, scope, path);
         const file = await createFile(tx, actor, scope, path, op.content, {
           ...(op.outsideContent === true ? { outsideContent: true as const } : {}),
+          ...(op.spill ? { spill: op.spill } : {}),
         });
         return toFile(tx, actor, scope, file);
       }
+      const before = await loadLiveFile(tx, op.fileId);
+      await lockPaths(
+        tx,
+        before.scopeId,
+        before.path,
+        ...(op.op === "rename" ? [parsePathOrThrow(op.path)] : []),
+      );
       if (op.op === "review") return markReviewed(tx, actor, op.fileId);
 
       const { file, scope } = await readable(tx, actor, op.fileId);
@@ -742,7 +860,7 @@ export function createFileOps(d: FilesDeps) {
             scope,
             file,
             op.expectedVersion,
-            { content: op.content },
+            { content: op.content, ...(op.spill ? { spill: op.spill } : {}) },
             "update",
             "memory.file_updated",
             changes,
@@ -752,6 +870,8 @@ export function createFileOps(d: FilesDeps) {
         case "rename": {
           const path = parsePathOrThrow(op.path);
           if (isRootPath(file.path)) throw rootFile();
+          if (personPathId(file.path) && personPathId(file.path) !== personPathId(path))
+            throw memoryNotFound();
           await requireWrite(tx, actor, scope, path);
           if (file.version !== op.expectedVersion) throw versionConflict(file.version);
           // Before the name clash: onto an existing root file the refusal is still the one that applies (D-49, D-56).
@@ -760,7 +880,7 @@ export function createFileOps(d: FilesDeps) {
             content: file.content,
             outsideContent: file.outsideContent,
           });
-          await lock(tx, `memory:scope:${scope.row.id}`);
+          await lockMemoryScope(tx, scope.row.id);
           if (await findByPath(tx, scope.row.id, path, file.id)) throw pathExists();
           const updated = await changeFile(
             tx,
@@ -799,6 +919,9 @@ export function createFileOps(d: FilesDeps) {
           if (!rev) throw memoryNotFound("Version not found");
           // Its old path may lie under a folder the actor may not read (a file moved out of `hr/`).
           await requireRead(tx, actor, scope, rev.path);
+          if (personPathId(rev.path) && personPathId(rev.path) !== personPathId(file.path))
+            throw memoryNotFound();
+          if (isRootPath(file.path)) await requireContainedRead(tx, rev.path, file.path);
           assertSize(rev.content);
           const changes = lineChanges(file.content, rev.content);
           if (file.version === op.expectedVersion) assertNoSecret(rev.content, changes.addedLines);
@@ -857,47 +980,101 @@ export function createFileOps(d: FilesDeps) {
     return toFile(tx, actor, scope, updated);
   }
 
+  /** A retry of ocw_memory_save can land just after the note moved into a topic.
+   * Check only the current, unedited pair, while holding the scope lock. */
+  async function repeatsSplitNote(
+    tx: Tx,
+    actor: MemoryActor,
+    scope: LoadedScope,
+    root: FileRow,
+    body: string,
+  ) {
+    if (
+      actor.kind !== "agent" ||
+      scope.row.kind !== "personal" ||
+      scope.row.agentId !== actor.agentId ||
+      scope.row.ownerUserId !== actor.onBehalfOfUserId ||
+      root.outsideContent ||
+      !isRootPath(root.path)
+    )
+      return false;
+    const [link] = await tx
+      .select({ id: memorySpillLinks.topicFileId, version: memorySpillLinks.topicVersion })
+      .from(memorySpillLinks)
+      .where(
+        and(
+          eq(memorySpillLinks.scopeId, scope.row.id),
+          eq(memorySpillLinks.rootFileId, root.id),
+          eq(memorySpillLinks.rootVersion, root.version),
+        ),
+      );
+    if (!link) return false;
+    try {
+      const { file } = await readable(tx, actor, link.id);
+      if (
+        file.version !== link.version ||
+        file.outsideContent ||
+        file.updatedByKind !== "agent" ||
+        file.updatedById !== actor.agentId ||
+        file.onBehalfOfUserId !== actor.onBehalfOfUserId
+      )
+        return false;
+      return (root.content + file.content).endsWith(`\n${body}`);
+    } catch (err) {
+      if (err instanceof HttpError && err.statusCode === 404) return false;
+      throw err;
+    }
+  }
+
   /**
    * Appends `text` as new lines at the end of a file, creating it when missing; concurrent appends to one path are
    * serialised by an advisory lock, so both land with sequential versions (agents' `ocw_memory_write`, legacy save).
    */
   async function appendToFile(
-    tx: Tx,
+    parent: Tx,
     actor: MemoryActor,
-    a: { scopeId: string; path: string; text: string },
-  ): Promise<{ fileId: string; version: number }> {
-    return asActor(tx, actor, async () => {
-      const path = parsePathOrThrow(a.path);
-      const scope = await loadScope(tx, a.scopeId);
-      await requireRead(tx, actor, scope);
-      await requireWrite(tx, actor, scope, path);
-      await lock(tx, `memory:file:${scope.row.id}:${memoryPathKey(path)}`);
-      const body = a.text.endsWith("\n") ? a.text : `${a.text}\n`;
-      const existing = await findByPath(tx, scope.row.id, path);
-      if (!existing) {
-        const created = await createFile(tx, actor, scope, path, body);
-        return { fileId: created.id, version: created.version };
-      }
-      const content =
-        existing.content === "" || existing.content.endsWith("\n")
-          ? existing.content + body
-          : `${existing.content}\n${body}`;
-      assertSize(content);
-      const changes = lineChanges(existing.content, content);
-      assertNoSecret(content, changes.addedLines);
-      const updated = await changeFile(
-        tx,
-        actor,
-        scope,
-        existing,
-        existing.version,
-        { content },
-        "append",
-        "memory.file_appended",
-        changes,
-      );
-      return { fileId: updated.id, version: updated.version };
-    });
+    a: { scopeId: string; path: string; text: string; deduplicateSpill?: true },
+  ): Promise<{ fileId: string; version: number; repeated?: true }> {
+    return withSavepoint(
+      parent,
+      (tx) =>
+        asActor(tx, actor, async () => {
+          const path = parsePathOrThrow(a.path);
+          const scope = await loadScope(tx, a.scopeId);
+          await lockPaths(tx, scope.row.id, path);
+          await requireRead(tx, actor, scope);
+          await requireWrite(tx, actor, scope, path);
+          const body = a.text.endsWith("\n") ? a.text : `${a.text}\n`;
+          const existing = await findByPath(tx, scope.row.id, path);
+          if (!existing) {
+            const created = await createFile(tx, actor, scope, path, body);
+            return { fileId: created.id, version: created.version };
+          }
+          if (a.deduplicateSpill && (await repeatsSplitNote(tx, actor, scope, existing, body))) {
+            return { fileId: existing.id, version: existing.version, repeated: true as const };
+          }
+          const content =
+            existing.content === "" || existing.content.endsWith("\n")
+              ? existing.content + body
+              : `${existing.content}\n${body}`;
+          assertSize(content);
+          const changes = lineChanges(existing.content, content);
+          assertNoSecret(content, changes.addedLines);
+          const updated = await changeFile(
+            tx,
+            actor,
+            scope,
+            existing,
+            existing.version,
+            { content },
+            "append",
+            "memory.file_appended",
+            changes,
+          );
+          return { fileId: updated.id, version: updated.version };
+        }),
+      () => true,
+    );
   }
 
   async function readFile(
@@ -976,7 +1153,8 @@ export function createFileOps(d: FilesDeps) {
       "memory.read",
       (f) => memoryResource(f.facts, f.path, viewer),
     );
-    return visible.map((f) => f.id);
+    const files = await filterPersonPaths(perms, tx, actor, visible, (f) => f.path);
+    return files.map((f) => f.id);
   }
 
   /** History, newest first; a revision whose path the actor may not read (an old folder) is left out. */
@@ -1031,6 +1209,8 @@ export function createFileOps(d: FilesDeps) {
       if (actor.kind !== "user" || owner === null || owner !== actor.userId) {
         throw forbidden("Only the owner can forget private memory", "memory_forget_owner_only");
       }
+      if (scope.row.agentId) await core.growthGuard?.forget(tx, scope.row.agentId);
+      await lockPaths(tx, scopeId);
       const count = async (table: "memory_files" | "memory_file_revisions" | "memory_proposals") => {
         const res = await tx.execute(
           sql`select count(*)::int as n from ${sql.identifier("app")}.${sql.identifier(table)} where scope_id = ${scope.row.id}`,

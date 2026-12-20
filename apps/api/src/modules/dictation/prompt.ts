@@ -126,7 +126,12 @@ export async function dictationTerms(
     .select({ name: projects.name })
     .from(projects)
     .innerJoin(devices, eq(devices.id, projects.deviceId))
-    .where(and(eq(devices.ownerUserId, who.userId), isNull(projects.removedAt)))
+    .where(
+      and(
+        eq(devices.ownerUserId, who.userId),
+        and(isNull(projects.removedAt), isNull(projects.folderPreparationId)),
+      ),
+    )
     .orderBy(asc(projects.name))
     .limit(MAX_TERMS);
   terms.push(...own.map((p) => p.name));

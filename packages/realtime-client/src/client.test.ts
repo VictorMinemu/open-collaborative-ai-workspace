@@ -54,6 +54,149 @@ const flush = async () => {
 };
 
 describe("RealtimeClient", () => {
+  it("resumes a truncated Work Zone replay only at the consumer's actual cut", () => {
+    const topic = T.replace("conv:", "ws:");
+    const client = new RealtimeClient({ url: "ws://x/ws", WebSocket: FakeWS });
+    const received = vi.fn(),
+      resync = vi.fn();
+    client.subscribe(topic, received, { afterSeq: 6, onResync: resync });
+    client.connect();
+    const ws = FakeWS.last!;
+    ws.open();
+    ws.push({ op: "resync", topic });
+    ws.push({ op: "resync", topic });
+    ws.push({ op: "subscribed", topic, lastSeq: 1608 });
+    ws.push({ ...ev(1609), topic });
+    ws.push({ op: "eph", topic, type: "assistant.delta", data: {} });
+    expect(resync).toHaveBeenCalledOnce();
+    expect(received).not.toHaveBeenCalled();
+    expect(client.lastSeq(topic)).toBe(6);
+    client.setLastSeq(topic, 1607);
+    expect(ws.sent.at(-1)).toEqual({ op: "sub", topic, afterSeq: 1607 });
+    ws.push({ ...ev(1608), topic });
+    ws.push({ ...ev(1609), topic });
+    expect(received).toHaveBeenCalledTimes(2);
+    expect(client.lastSeq(topic)).toBe(1609);
+    client.close();
+  });
+
+  it("accepts one replacement snapshot per gap from the original Work Zone subscriber only", () => {
+    const topic = T.replace("conv:", "ws:");
+    const client = new RealtimeClient({ url: "ws://x/ws", WebSocket: FakeWS });
+    const delivered: number[] = [];
+    const snapshots: ((seq: number) => void)[] = [];
+    const watch = () =>
+      client.subscribe(topic, () => {}, { presence: true, onResync: (resume) => snapshots.push(resume) });
+    client.subscribe(
+      topic,
+      (frame) => {
+        if (frame.op === "ev") delivered.push(frame.seq);
+      },
+      { afterSeq: 6 },
+    );
+    const stop = watch();
+    client.connect();
+    try {
+      const ws = FakeWS.last!;
+      ws.open();
+      ws.push({ op: "resync", topic });
+      ws.push({ op: "subscribed", topic, lastSeq: 1608 });
+      snapshots[0]?.(1607);
+      ws.push({ ...ev(1608), topic });
+      expect(delivered).toEqual([1608]);
+      ws.push({ op: "resync", topic });
+      snapshots[0]?.(5000);
+      expect(client.lastSeq(topic)).toBe(1608);
+      stop();
+      watch();
+      snapshots[1]?.(5000);
+      expect(client.lastSeq(topic)).toBe(1608);
+      client.setNetwork(false);
+      client.setNetwork(true);
+      const next = FakeWS.last!;
+      next.open();
+      next.push({ op: "resync", topic });
+      client.setNetwork(false);
+      client.setNetwork(true);
+      const current = FakeWS.last!;
+      current.open();
+      current.push({ op: "resync", topic });
+      snapshots[2]?.(5000);
+      snapshots[3]?.(3211);
+      expect(current.sent.at(-1)).toEqual({ op: "sub", topic, afterSeq: 3211, presence: true });
+      current.push({ ...ev(3212), topic });
+      expect(delivered).toEqual([1608, 3212]);
+    } finally {
+      client.close();
+    }
+  });
+
+  it("forgets a refused Work Zone subscription on reconnect and ignores the retired socket", () => {
+    const topic = T.replace("conv:", "ws:");
+    const client = new RealtimeClient({ url: "ws://x/ws", WebSocket: FakeWS });
+    const received = vi.fn(),
+      revoked = vi.fn();
+    client.subscribe(topic, received, { afterSeq: 6, onRevoked: revoked, presence: true });
+    client.connect();
+    const ws = FakeWS.last!;
+    ws.open();
+    const deliverLate = ws.onmessage!;
+    client.setNetwork(false);
+    client.setNetwork(true);
+    const replacement = FakeWS.last!;
+    replacement.open();
+    deliverLate({ data: JSON.stringify({ ...ev(7), topic }) });
+    replacement.push({ op: "err", topic, code: "forbidden" });
+    replacement.push({ ...ev(7), topic });
+    expect(revoked).toHaveBeenCalledWith({ op: "revoked", topic, reason: "forbidden" });
+    expect(received).not.toHaveBeenCalled();
+    expect(client.lastSeq(topic)).toBe(0);
+    client.close();
+  });
+  it("drops a single Work Zone generation on unsubscribe and all generations on network or account reset", () => {
+    const wsTopic = T.replace("conv:", "ws:");
+    const other = `${wsTopic.slice(0, -1)}0`;
+    const c = new RealtimeClient({ url: "ws://x/ws", WebSocket: FakeWS });
+    const off = c.subscribe(wsTopic, vi.fn(), { presence: true });
+    c.subscribe(other, vi.fn(), { presence: true });
+    c.connect();
+    const ws = FakeWS.last!;
+    ws.open();
+    const value = {
+      op: "presence",
+      full: true,
+      generation: 5,
+      entries: [
+        {
+          conn: "0190d5e2-7c3a-7cc2-9d2e-0000000000c1",
+          userId: "0190d5e2-7c3a-7cc2-9d2e-000000000001",
+          state: "online",
+          activity: "typing",
+        },
+      ],
+    };
+    for (const topic of [wsTopic, other]) {
+      ws.push({ op: "subscribed", topic, lastSeq: 0 });
+      ws.push({ ...value, topic });
+    }
+    off();
+    expect(c.presence.getState().generations).toEqual({ [other]: 5 });
+    ws.push({ ...value, topic: other, generation: 3, entries: [] });
+    expect(Object.values(c.presence.getState().topics[other] ?? {})).toHaveLength(1);
+    const late = ws.onmessage!;
+    c.setNetwork(false);
+    expect(c.presence.getState()).toEqual({ topics: {} });
+    c.setNetwork(true);
+    const next = FakeWS.last!;
+    next.open();
+    next.push({ op: "subscribed", topic: other, lastSeq: 0 });
+    next.push({ ...value, topic: other, generation: 1 });
+    late({ data: JSON.stringify({ ...value, topic: other, generation: 7, entries: [] }) });
+    expect(c.presence.getState().generations).toEqual({ [other]: 1 });
+    c.close();
+    expect(c.presence.getState()).toEqual({ topics: {} });
+  });
+
   it("subscribes with afterSeq, dedupes and delivers in order", () => {
     const c = new RealtimeClient({ url: "ws://x/ws", WebSocket: FakeWS });
     const got: TopicFrame[] = [];
@@ -648,4 +791,55 @@ describe("RealtimeClient", () => {
     expect(backoffDelay(10, 1000, 30_000, () => 0.999)).toBeLessThan(30_000);
     expect(backoffDelay(3, 1000, 30_000, () => 0)).toBe(0);
   });
+});
+
+it("lets an isolated consumer retire on the first missing frame or denied subscription", () => {
+  const client = new RealtimeClient({ url: "ws://x/ws", WebSocket: FakeWS });
+  const topic = T.replace("conv:", "map:");
+  const ready = vi.fn(),
+    failed = vi.fn();
+  const unsubscribe = client.subscribe(topic, vi.fn(), {
+    afterSeq: 7,
+    onSubscribed: ready,
+    onInterrupted: failed,
+  });
+  client.connect();
+  const ws = FakeWS.last!;
+  ws.open();
+  ws.push({ op: "subscribed", topic, lastSeq: 7 });
+  expect(ready).toHaveBeenCalledWith(7);
+  ws.push({ ...ev(9), topic });
+  expect(failed).toHaveBeenCalledOnce();
+  ws.push({ op: "err", topic: T, code: "denied" });
+  expect(failed).toHaveBeenCalledOnce();
+  ws.push({ op: "err", topic, code: "denied" });
+  expect(failed).toHaveBeenCalledTimes(2);
+  unsubscribe();
+  ws.push({ op: "err", topic, code: "denied" });
+  expect(failed).toHaveBeenCalledTimes(2);
+  client.close();
+});
+
+it("sends Work Zone activity only after foreground confirmation and leaves chat typing alone", () => {
+  const topic = T.replace("conv:", "ws:");
+  const c = new RealtimeClient({ url: "ws://x/ws", WebSocket: FakeWS });
+  const signal = () => c.sendEphemeral(topic, "work_session.activity", { state: "typing" });
+  const off = c.subscribe(topic, vi.fn(), { presence: true });
+  c.connect();
+  const ws = FakeWS.last!;
+  ws.open();
+  const sent = () => ws.sent.filter((f) => f.op === "eph");
+  signal();
+  expect(sent()).toHaveLength(0);
+  ws.push({ op: "subscribed", topic, lastSeq: 0 });
+  signal();
+  expect(sent()).toHaveLength(1);
+  off();
+  signal();
+  c.subscribe(topic, vi.fn());
+  ws.push({ op: "subscribed", topic, lastSeq: 0 });
+  signal();
+  c.sendEphemeral(T, "user.typing", {});
+  expect(sent().map((f) => f.topic)).toEqual([topic, T]);
+  c.close();
 });

@@ -3,6 +3,7 @@ import { BotMessageSquare, Puzzle } from "lucide-react";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import type * as ApprovalQueriesModule from "@/lib/approval-queries";
 import { activeItem, agentNavName, agentUnreadLabel, isActive, isVisible, NAV_ITEMS } from "./nav";
 import { NavLinkView, NavList } from "./nav-list";
 
@@ -19,7 +20,7 @@ vi.mock("@/lib/permissions", () => ({
 }));
 // The live counts behind the badges and the dot read no server in these tests.
 vi.mock("@/lib/approval-queries", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/approval-queries")>()),
+  ...(await importOriginal<typeof ApprovalQueriesModule>()),
   usePendingActionApprovalCount: () => 0,
   usePendingApprovalCount: () => 0,
 }));
@@ -219,4 +220,45 @@ describe("the Skills entry", () => {
     expect(isActive(skills, "/skillset")).toBe(false);
     expect(activeItem("/skills/abc")?.id).toBe("skills");
   });
+});
+
+describe("the private Messaging entry", () => {
+  const me = { personalAgents: undefined } as MeResponse;
+  it("admits explicit readers and dispatchers independently and hides from a manager without either", () => {
+    try {
+      const render = () => renderToStaticMarkup(createElement(NavList, { me }));
+      for (const denied of ["messaging.assign", "messaging.read"]) {
+        perms.denied.clear();
+        perms.denied.add(denied);
+        expect(render()).toContain('href="/messaging"');
+      }
+      perms.denied.add("messaging.assign");
+      expect(render()).not.toContain('href="/messaging"');
+      expect(activeItem("/messaging")?.id).toBe("messaging");
+      expect(activeItem("/settings/messaging")?.id).toBe("settings");
+    } finally {
+      perms.denied.clear();
+    }
+  });
+});
+
+it("shows Mini apps on the rail and mobile menu only with module access and keeps existing destinations", () => {
+  const item = activeItem("/mini-apps/authorised");
+  expect(item).toMatchObject({
+    id: "mini-apps",
+    permission: "mini_app.use",
+    label: "Mini apps",
+    href: "/mini-apps",
+  });
+  const nav = () =>
+    renderToStaticMarkup(createElement(NavList, { me: { personalAgents: undefined } as MeResponse }));
+  expect(nav()).toContain('href="/mini-apps"');
+  perms.denied.add("mini_app.use");
+  try {
+    expect(nav()).not.toContain('href="/mini-apps"');
+    expect(nav()).toContain('href="/chat"');
+    expect(nav()).toContain('href="/skills"');
+  } finally {
+    perms.denied.clear();
+  }
 });

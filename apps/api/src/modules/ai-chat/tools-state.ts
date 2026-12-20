@@ -12,16 +12,9 @@ import { type ModelGateway, webPolicyReason } from "../model-gateway";
 import { orgResource, type PermissionService } from "../organization";
 import { aiChatSkillsFor, chatSkillAudience } from "./skills";
 
-/**
- * The four tool toggles of an AI chat (05-11, AICHAT-06). Web is the only one built. It is available when the
- * organization allows web search in AI chats (policy `webEnabled`), the member holds `ai_chat.web` through the
- * resolver (explicit deny wins, principle 6) and the model can search on its backend (D-04: the plan's hosted
- * search; SearXNG on organization keys and the mock, so without `OCW_AI_SEARXNG_URL` they cannot). The same rule
- * (`webAllowed`) decides at every turn whether a search tool is attached. Company Knowledge, MCP and Skills are
- * visible but always `not_available_yet` in Phase 5 (`aiToolStates`) and never reach a model.
- */
-
+/** The server switch, organization policy, requester's permissions and model capabilities all apply to Web. */
 export interface WebRuleInput {
+  webOff: boolean;
   userId: string;
   policy: AiChatPolicy;
   perms: PermissionService;
@@ -32,6 +25,7 @@ export interface WebRuleInput {
 
 /** Why Web cannot be used right now, or null when it can (policy → permission → model support). */
 export async function webUnavailableReason(tx: Tx, i: WebRuleInput): Promise<AiToolUnavailableReason | null> {
+  if (i.webOff) return "web_research_off";
   const policyReason = await webPolicyReason(tx, i.perms, i.userId, i.policy);
   if (policyReason) return policyReason;
   if (i.caps?.webSearch === "none") {
@@ -62,6 +56,7 @@ export async function toolStates(
     userId: string;
     policy: AiChatPolicy;
     perms: PermissionService;
+    webOff: boolean;
     gateway: ModelGateway;
     chat: AiChatSettings;
     model: ModelRef | null;

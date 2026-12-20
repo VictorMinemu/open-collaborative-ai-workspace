@@ -50,6 +50,7 @@ function generateSecrets() {
     // Bot sandboxes (07.8-24, D-11): the bearer token the API and sandboxd share (sandboxd refuses < 32 characters).
     // Written for every install; it is used only once the `sandbox` profile and OCW_SANDBOX_URL are enabled.
     OCW_SANDBOX_TOKEN: `ocw_sbx_${gen.base64url(32)}`,
+    OCW_MESSAGING_TOKEN: `ocw_msg_${gen.base64url(32)}`,
   };
 }
 
@@ -244,9 +245,6 @@ export function main(argv) {
       "OCW_S3_* keys were rotated too: restart garage and api (docker compose up -d) to apply them.",
     );
   }
-  // OCW_ACCEPT_LEGACY_DEVICE_TOKEN (default true, see .env.example) keeps pre-Phase-2 desktop apps connecting
-  // with their raw device token; set it to false once every desktop app is rebuilt (docs/DEMO.md).
-
   const isDefaultFile = target === path.join(REPO_ROOT, ".env");
   const compose = isDefaultFile ? "docker compose" : `docker compose --env-file ${shellQuote(target)}`;
   const webUrl =
@@ -256,6 +254,7 @@ export function main(argv) {
   console.log(`  2. Open ${webUrl}/setup and create the first organization and admin.`);
   console.log(`  3. The setup token it asks for is OCW_SETUP_TOKEN in ${target}. Read it with:`);
   console.log(`       grep '^OCW_SETUP_TOKEN=' ${shellQuote(target)}`);
+  console.log("  4. For Work Zone, check signed device enrollment requirements in docs/SERVER.md#pairing.");
   return 0;
 }
 

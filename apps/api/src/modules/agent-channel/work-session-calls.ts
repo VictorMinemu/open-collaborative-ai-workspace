@@ -163,7 +163,7 @@ export function createWorkSessionCalls(core: Core) {
   }
 
   /** The claim of a call on the turn (the call counts), with the tool's options; refused → its audited answer. */
-  async function claim(
+  async function claimAction(
     tx: Tx,
     p: {
       cell: CellPrincipal;
@@ -172,7 +172,7 @@ export function createWorkSessionCalls(core: Core) {
       outsideContent?: boolean;
       sessionOutputExempt?: boolean;
     },
-  ): Promise<BotWorkSessionRefused | null> {
+  ): Promise<BotWorkSessionRefused | { actionId: string }> {
     const { cell, turn, call } = p;
     const claimed = await claimToolCall(tx, core, {
       cell,
@@ -188,10 +188,14 @@ export function createWorkSessionCalls(core: Core) {
       ...(p.outsideContent ? { outsideContent: true } : {}),
       ...(p.sessionOutputExempt ? { sessionOutputExempt: true } : {}),
     });
-    if (claimed.allowed) return null;
+    if (claimed.allowed) return { actionId: claimed.callId };
     const code: BotWorkSessionRefusal = claimed.reason === "tainted" ? "outside_content" : "cap_reached";
     return auditRefusal(tx, { cell, turn, call, answer: refusedAnswer(code) });
   }
 
-  return { auditRefusal, refuseBeforeClaim, claim };
+  async function claim(tx: Tx, input: Parameters<typeof claimAction>[1]) {
+    const result = await claimAction(tx, input);
+    return "actionId" in result ? null : result;
+  }
+  return { auditRefusal, refuseBeforeClaim, claim, claimAction };
 }

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { skillManifestSha256 } from "@ocw/contracts";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { TestClient } from "../../testing";
+import { finishFixtureTurns, type TestClient } from "../../testing";
 import { fails, type Json, ok, type Res, type SkillsStack, startSkillsStack } from "../../testing-skills";
 import { effectiveSkillsForUser } from "./access";
 
@@ -53,6 +53,7 @@ async function cell(path: string, body: unknown): Promise<Res> {
 
 /** A delivered Nova turn in Ana's agent chat (the daily budget cleared first: this file runs several). */
 async function novaTurn(): Promise<Json> {
+  await finishFixtureTurns(s.stack, s.su, chatId);
   await s.su.query("delete from app.agent_usage_daily");
   const msg = await ok(
     s.ana.request("POST", `/api/v1/conversations/${chatId}/messages`, {

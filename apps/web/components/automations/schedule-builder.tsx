@@ -24,7 +24,7 @@ import { cn } from "@/lib/utils";
 /** Field errors the editor shows inside the schedule (UI-SPEC § Copy › Schedule errors). */
 export type ScheduleErrors = Partial<Record<"days" | "time" | "timeZone" | "cron", string>>;
 
-const TOUCH = "max-md:h-11";
+const TOUCH = "max-lg:h-11";
 const MONTH_DAYS = [...Array.from({ length: 28 }, (_, i) => String(i + 1)), "L"];
 const monthDayLabel = (d: string) => (d === "L" ? "Last day" : d);
 
@@ -68,7 +68,7 @@ export function ScheduleBuilder({
           <SelectTrigger id={id("repeat")} data-testid="schedule-repeat" className={TOUCH} />
           <SelectContent>
             {SCHEDULE_PRESETS.map((p) => (
-              <SelectItem key={p.value} value={p.value} className="max-md:min-h-11">
+              <SelectItem key={p.value} value={p.value} className="max-lg:min-h-11">
                 {p.label}
               </SelectItem>
             ))}
@@ -95,7 +95,7 @@ export function ScheduleBuilder({
                   key={o.value}
                   value={String(o.value)}
                   disabled={o.disabled}
-                  className="max-md:min-h-11"
+                  className="max-lg:min-h-11"
                 >
                   {o.label}
                 </SelectItem>
@@ -116,7 +116,7 @@ export function ScheduleBuilder({
             <SelectTrigger id={id("minute")} data-testid="schedule-minute" className={cn("w-32", TOUCH)} />
             <SelectContent>
               {HOURLY_MINUTES.map((m) => (
-                <SelectItem key={m} value={m} className="max-md:min-h-11">
+                <SelectItem key={m} value={m} className="max-lg:min-h-11">
                   :{m}
                 </SelectItem>
               ))}
@@ -135,7 +135,7 @@ export function ScheduleBuilder({
                 <label
                   key={d.n}
                   className={cn(
-                    "inline-flex h-8 min-w-11 cursor-pointer select-none items-center justify-center rounded-md border bg-card px-2 font-medium text-[13px] transition-colors max-md:size-11 max-md:min-w-0",
+                    "inline-flex h-8 min-w-11 cursor-pointer select-none items-center justify-center rounded-md border bg-card px-2 font-medium text-[13px] transition-colors max-lg:size-11 max-lg:min-w-0",
                     "has-[:focus-visible]:ring-[3px] has-[:focus-visible]:ring-ring/40",
                     checked
                       ? "border-primary/50 bg-brand-soft/40 text-foreground ring-1 ring-primary/30"
@@ -180,7 +180,7 @@ export function ScheduleBuilder({
             <SelectTrigger id={id("day")} data-testid="schedule-month-day" className={cn("w-40", TOUCH)} />
             <SelectContent>
               {MONTH_DAYS.map((d) => (
-                <SelectItem key={d} value={d} className="max-md:min-h-11">
+                <SelectItem key={d} value={d} className="max-lg:min-h-11">
                   {monthDayLabel(d)}
                 </SelectItem>
               ))}

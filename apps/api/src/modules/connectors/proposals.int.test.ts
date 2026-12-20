@@ -15,6 +15,7 @@ import {
   ok,
   startConnectorsStack,
 } from "../../testing-connectors";
+import { actionHash } from "../approval";
 import { expireProposals } from "./proposals";
 
 /**
@@ -262,6 +263,7 @@ describe("Ana proposes, Sam tests and approves (tracer)", () => {
 
     const server = await ok(approve(sam, proposal.id, body));
     expect(server).toMatchObject({ name: "Holded", url: url(), authMode: "org_secret" });
+    expect(server.audience).toMatchObject({ kind: "user", userId: anaId });
     expect(await serversWithUrl(url())).toEqual([{ id: server.id, url: url() }]);
     expect(await serversWithUrl(evil)).toEqual([]);
 
@@ -269,6 +271,15 @@ describe("Ana proposes, Sam tests and approves (tracer)", () => {
     expect(row).toMatchObject({ status: "approved", server_id: server.id, decided_by: samId });
     expect(row?.decided_at).not.toBeNull();
     expect((await requestRow(row?.approval_request_id))?.status).toBe("applied");
+    expect((await requestRow(row?.approval_request_id))?.action_hash).toBe(
+      actionHash("connector.add", [
+        proposal.id,
+        normalizeConnectorUrl(url()),
+        anaId,
+        "audience:user:" + anaId,
+      ]),
+    );
+
     const audits = (await auditRows(s, s.orgA, ["connector.approved"])).filter(
       (a) => a.resource_id === proposal.id,
     );
@@ -878,4 +889,37 @@ describe("lists", () => {
     expect((leos.proposals as Json[]).filter((p) => acme.has(p.id))).toEqual([]);
     expect(leos.pendingCount).toBe(0);
   });
+});
+
+it("the reviewed teams are part of the exact approved action, and a proposal cannot target an unrelated individual", async () => {
+  const url = openUrl("/scoped-proposal/mcp");
+  const p = await anaProposes(url);
+  const unit = await ok(
+    sam.request("POST", "/api/v1/units", { name: "Support", kind: "department", parentId: null }),
+  );
+  const a = await ok(runTest(sam, p.id));
+  await fails(
+    approve(
+      sam,
+      p.id,
+      testBody({ name: "Scoped", testId: a.testId, audience: { kind: "user", userId: miaId } }),
+    ),
+    400,
+    "invalid_audience",
+  );
+  const b = await ok(runTest(sam, p.id));
+  const server = await ok(
+    approve(
+      sam,
+      p.id,
+      testBody({ name: "Scoped", testId: b.testId, audience: { kind: "units", unitIds: [unit.id] } }),
+    ),
+  );
+  expect(server.audience).toEqual({ kind: "units", units: [{ id: unit.id, name: "Support" }] });
+  const row = await proposalRow(p.id);
+  const approval = await requestRow(row?.approval_request_id);
+  expect(approval?.action_hash).toBe(
+    actionHash("connector.add", [p.id, normalizeConnectorUrl(url), anaId, "audience:units:" + unit.id]),
+  );
+  expect((await ana.request("GET", "/api/v1/connectors/" + server.id)).status).toBe(404);
 });

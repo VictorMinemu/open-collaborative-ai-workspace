@@ -17,6 +17,7 @@ import { freshTeamBot } from "../support/bot-tools";
 import { cellToken } from "../support/cell-token";
 import { freshChannel } from "../support/chat";
 import { FakeCellPlugin } from "../support/fake-cell-plugin";
+import { privateOptions } from "../support/keys-private";
 import {
   captureReview,
   expectNoSidewaysScroll,
@@ -39,6 +40,7 @@ import { ADMIN, API_URL } from "./env";
  */
 
 test.describe.configure({ mode: "serial" });
+if (mailEnabled()) test.use(privateOptions);
 
 const widthOf = (project: string) => (project === "mobile" ? "390" : "1440");
 
@@ -450,12 +452,16 @@ test("mail through Keychain: test, save, a mail arrives as a Received card; fail
   const w = widthOf(info.project.name);
   const address = `purchasing-${info.project.name}-${Date.now().toString(36)}@ocw.test`;
   await clearBasicKeychainItems(admin);
-  const key = await createKeychainBasicItem(admin, {
-    name: "Purchasing mailbox",
-    hosts: [`${MAIL_HOST}:${IMAP_PORT}`],
-    username: address,
-    password: PASSWORD_CANARY,
-  });
+  const key = await createKeychainBasicItem(
+    admin,
+    {
+      name: "Purchasing mailbox",
+      hosts: [`${MAIL_HOST}:${IMAP_PORT}`],
+      username: address,
+      password: PASSWORD_CANARY,
+    },
+    ADMIN.password,
+  );
   const { context, page } = await openStill(browser, ADMIN, info.project.name);
   await recordToasts(page);
   try {

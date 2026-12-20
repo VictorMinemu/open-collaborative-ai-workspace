@@ -1,0 +1,17 @@
+{
+  "query": "Clara Campoamor",
+  "number_of_results": 1,
+  "results": [
+    {
+      "url": "{{ORIGIN}}/web/pages/clara-campoamor.html",
+      "title": "Clara Campoamor",
+      "content": "Clara Campoamor defendió el sufragio femenino en las Cortes de 1931.",
+      "engine": "wikipedia",
+      "engines": ["wikipedia"],
+      "publishedDate": "2024-05-06T12:00:00Z"
+    }
+  ],
+  "answers": [],
+  "suggestions": [],
+  "unresponsive_engines": []
+}

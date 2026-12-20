@@ -1,9 +1,24 @@
+import { randomUUID } from "node:crypto";
 import WebSocket from "ws";
-import { type AgentChannelClientFrame, AgentChannelServerFrame } from "./agent-channel-protocol.js";
+import {
+  type AgentChannelClientFrame,
+  AgentChannelEventTypes,
+  AgentChannelServerFrame,
+  PrivateEvent,
+  type PrivateTurns,
+} from "./agent-channel-protocol.js";
 import { backoffDelayMs, sleep } from "./backoff.js";
 import type { CursorStore } from "./cursor-store.js";
+import { STEER_SUPPORTED } from "./steer.js";
+import { withPrivateTurn } from "./turn-auth.js";
 
-export type DurableFrame = { type: string; seq: number; data: unknown };
+export type DurableFrame = {
+  type: string;
+  seq: number;
+  data: unknown;
+  connectionId?: string;
+  replay?: () => void;
+};
 
 export type EventStreamLogger = {
   info?: (msg: string) => void;
@@ -11,7 +26,14 @@ export type EventStreamLogger = {
   error?: (msg: string) => void;
 };
 
+type PrivateHandler = (event: PrivateEvent, signal: AbortSignal) => Promise<void>;
+const reserved = (name: unknown) =>
+  typeof name === "string" && /^agent\.(helper|background)(?:\.|$)/.test(name);
+
 export type EventStreamOptions = {
+  steerSupported?: boolean;
+  /** Each installed handler owns a separate execution lane. No handlers means no capability. */
+  privateTurns?: { helper?: PrivateHandler; review?: PrivateHandler };
   /** `ws(s)://…/agent-channel/v1/ws` */
   wsUrl: () => string;
   authHeader: () => string;
@@ -108,6 +130,14 @@ export async function runEventStream(opts: EventStreamOptions): Promise<void> {
     try {
       await handle(durable);
     } catch (error) {
+      if (durable.type === AgentChannelEventTypes.external) {
+        // Reconnect from the last contiguous acknowledgment. Only the API can grant the same operation again.
+        if (current === tracker && !opts.signal.aborted) {
+          tracker = new CommitTracker(current.cursor);
+          durable.replay?.();
+        }
+        return;
+      }
       log.error?.(
         `${kind} seq=${durable.seq} type=${durable.type} failed: ${error instanceof Error ? error.message : String(error)}`,
       );
@@ -131,8 +161,16 @@ export async function runEventStream(opts: EventStreamOptions): Promise<void> {
 
     await new Promise<void>((resolve) => {
       let settled = false;
+      const connection = new AbortController();
+      const helper = opts.privateTurns?.helper,
+        review = opts.privateTurns?.review;
+      const offer: PrivateTurns | undefined =
+        helper || review
+          ? { version: 1, connectionId: randomUUID(), helpers: Boolean(helper), reviews: Boolean(review) }
+          : undefined;
       let alive = true;
       let queue: Promise<void> = Promise.resolve();
+      const connectionId = randomUUID();
       const socket = new WebSocket(opts.wsUrl(), {
         headers: { authorization: opts.authHeader() },
         handshakeTimeout: 15_000,
@@ -155,6 +193,7 @@ export async function runEventStream(opts: EventStreamOptions): Promise<void> {
       const finish = () => {
         if (settled) return;
         settled = true;
+        connection.abort();
         clearInterval(heartbeat);
         opts.signal.removeEventListener("abort", onAbort);
         resolve();
@@ -168,7 +207,14 @@ export async function runEventStream(opts: EventStreamOptions): Promise<void> {
       socket.on("open", () => {
         opened = true;
         attempt = 0;
-        send(socket, { op: "sub", topic: opts.topic, afterSeq: tracker.cursor });
+        send(socket, {
+          op: "sub",
+          topic: opts.topic,
+          afterSeq: tracker.cursor,
+          external: { version: 1, connectionId },
+          ...(offer ? { privateTurns: offer } : {}),
+          ...((opts.steerSupported ?? STEER_SUPPORTED) ? { caps: { steer: 1 as const } } : {}),
+        });
         log.info?.(`agent channel connected (${opts.topic}, afterSeq=${tracker.cursor})`);
         opts.onStatus?.({ connected: true, lastSeq: tracker.cursor });
       });
@@ -194,7 +240,38 @@ export async function runEventStream(opts: EventStreamOptions): Promise<void> {
             if (current.isKnown(frame.seq)) return; // replay overlap / duplicate delivery
             current.begin(frame.seq);
             const durable: DurableFrame = { type: frame.type, seq: frame.seq, data: frame.data };
-            if (onControl && opts.controlTypes?.has(durable.type)) {
+            let handle = opts.onEvent;
+            const inner = frame.data;
+            if (
+              reserved(frame.type) ||
+              (inner && typeof inner === "object" && "type" in inner && reserved(inner.type))
+            ) {
+              // Unknown private versions and invalid bindings are committed as
+              // withheld. They never enter the ordinary event or control bridge.
+              const parsed = PrivateEvent.safeParse(inner);
+              handle = async () => {
+                if (!parsed.success || !offer || connection.signal.aborted) return;
+                const e = parsed.data;
+                if (
+                  e.type !== durable.type ||
+                  e.seq !== durable.seq ||
+                  e.connectionId !== offer.connectionId ||
+                  e.organizationId !== e.cellId ||
+                  `cell:${e.cellId}` !== opts.topic
+                )
+                  return;
+                const run = e.type === "agent.helper.v1" ? helper : review;
+                if (!run) return;
+                try {
+                  await withPrivateTurn(e, () => run(e, connection.signal));
+                } catch {
+                  log.warn?.("Private turn ended without a result");
+                }
+              };
+            } else if (durable.type === AgentChannelEventTypes.external) {
+              durable.connectionId = connectionId;
+              durable.replay = () => socket.close(4000, "resume");
+            } else if (onControl && opts.controlTypes?.has(durable.type)) {
               // 07.23 (D-17, Pitfall 3): a control frame (a Stop) is handled now, at admission: it never waits behind
               // the admission chain or for a free slot, so it reaches the turn it targets even with every slot taken.
               const control = runAndCommit(current, durable, onControl, "control");
@@ -205,7 +282,7 @@ export async function runEventStream(opts: EventStreamOptions): Promise<void> {
             // Admission is ordered; execution is concurrent up to `concurrency`.
             queue = queue.then(async () => {
               while (inflight.size >= concurrency) await Promise.race(inflight);
-              const task = runAndCommit(current, durable, opts.onEvent, "event");
+              const task = runAndCommit(current, durable, handle, "event");
               inflight.add(task);
               void task.finally(() => inflight.delete(task));
             });

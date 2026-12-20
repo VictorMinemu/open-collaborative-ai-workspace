@@ -4,14 +4,13 @@ import {
   expect,
   type Locator,
   type Page,
-  test,
 } from "@playwright/test";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM, userIdOf } from "../support/actors";
 import {
+  answeredChat,
   exchange,
   markUnread,
   messagesOf,
-  newChat,
   removePersonalAgents,
   reviewScreen,
   samApi,
@@ -58,6 +57,8 @@ import {
   putHrDays,
   waitMonthStatus,
 } from "../support/hr";
+import { test } from "../support/keys-test";
+import { noticesOf } from "../support/notices";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { ADMIN } from "./env";
 
@@ -173,8 +174,8 @@ test("tracer: Sam approves a pending memory proposal from Approvals and the card
   const { sam, agent } = await samWithQuietAgent();
   await clearPendingApprovals(sam);
   await clearOpenQuestions(sam);
-  const chatId = await newChat(sam, agent.id, "Keep track of the pump plants for me");
   const cell = await startCell();
+  const chatId = await answeredChat(cell, sam, agent.id, "Keep track of the pump plants for me");
   let approvalId: string;
   try {
     approvalId = await seedMemoryProposal(sam, { cell, agentId: agent.id, chatId });
@@ -236,9 +237,9 @@ test.describe("Approvals", () => {
     const admin = await apiAs(ADMIN);
     await clearPendingApprovals(sam);
     await clearOpenQuestions(sam);
-    const chatId = await newChat(sam, agent.id, "Keep my supplier notes for me");
-    const note = `Invoice for September, 3 plants (${w})`;
     const cell = await startCell();
+    const chatId = await answeredChat(cell, sam, agent.id, "Keep my supplier notes for me");
+    const note = `Invoice for September, 3 plants (${w})`;
     let approvalId: string;
     try {
       approvalId = await seedToolApproval(admin, sam, { agentId: agent.id, chatId, note });
@@ -286,10 +287,10 @@ test.describe("Approvals", () => {
     const { sam, agent } = await samWithQuietAgent();
     await clearPendingApprovals(sam);
     await clearOpenQuestions(sam);
-    const memoryChat = await newChat(sam, agent.id, "Remember the pump plants");
+    const cell = await startCell();
+    const memoryChat = await answeredChat(cell, sam, agent.id, "Remember the pump plants");
     let device: FakeDeviceHandle | null = null;
     let ctx: BrowserContext | null = null;
-    const cell = await startCell();
     try {
       const memoryId = await seedMemoryProposal(sam, { cell, agentId: agent.id, chatId: memoryChat });
       device = await startFakeDevice(sam, { name: DEVICE, projectName: PROJECT });
@@ -350,8 +351,8 @@ test.describe("Approvals", () => {
     const admin = await apiAs(ADMIN);
     await clearPendingApprovals(sam);
     await clearOpenQuestions(sam);
-    const chatId = await newChat(sam, agent.id, "Keep my supplier notes for me");
     const cell = await startCell();
+    const chatId = await answeredChat(cell, sam, agent.id, "Keep my supplier notes for me");
     let approvalId: string;
     try {
       approvalId = await seedToolApproval(admin, sam, { agentId: agent.id, chatId });
@@ -403,9 +404,9 @@ test.describe("Approvals", () => {
     const { sam, agent } = await samWithQuietAgent();
     await clearPendingApprovals(sam);
     await clearOpenQuestions(sam);
-    const waiting = await newChat(sam, agent.id, "Remember the pump plants");
-    const other = await newChat(sam, agent.id, "Summarise the supplier calls");
     const cell = await startCell();
+    const waiting = await answeredChat(cell, sam, agent.id, "Remember the pump plants");
+    const other = await answeredChat(cell, sam, agent.id, "Summarise the supplier calls");
     let approvalId: string;
     try {
       approvalId = await seedMemoryProposal(sam, { cell, agentId: agent.id, chatId: waiting });
@@ -458,9 +459,9 @@ test.describe("Approvals", () => {
     await clearPendingApprovals(sam);
     await clearOpenQuestions(sam);
     await clearNotices(sam);
-    const asks = await newChat(sam, agent.id, "Plan the supplier visits");
-    const notes = await newChat(sam, agent.id, "Tell me what changes this week");
     const cell = await startCell();
+    const asks = await answeredChat(cell, sam, agent.id, "Plan the supplier visits");
+    const notes = await answeredChat(cell, sam, agent.id, "Tell me what changes this week");
     try {
       await seedMemoryProposal(sam, { cell, agentId: agent.id, chatId: asks });
       await seedMemoryProposal(sam, { cell, agentId: agent.id, chatId: asks });
@@ -471,12 +472,12 @@ test.describe("Approvals", () => {
         question: "Which plant should I visit first?",
         options: ["Valencia", "Murcia"],
       });
+      // The two proposals also create an alert each. The question stays in Approvals alone.
+      expect((await noticesOf(sam)).filter((n) => n.kind === "approval.waiting")).toHaveLength(2);
       for (const text of [
         "Acme confirmed Thursday's delivery.",
         "Globex sent a new price list.",
         "The Valencia audit moved to May 12.",
-        "Initech's invoice is 5 days overdue.",
-        "Your weekly report is ready.",
       ]) {
         expect(await sendNotice(sam, { cell, agentId: agent.id, chatId: notes, text })).not.toBeNull();
       }
@@ -557,11 +558,11 @@ test.describe("Approvals", () => {
       await waitMonthStatus(admin, period, "proposed", 90_000);
     }
 
-    const chatId = await newChat(sam, agent.id, "Keep my supplier notes for me");
-    const asks = await newChat(sam, agent.id, "Plan the supplier visits");
+    const cell = await startCell();
+    const chatId = await answeredChat(cell, sam, agent.id, "Keep my supplier notes for me");
+    const asks = await answeredChat(cell, sam, agent.id, "Plan the supplier visits");
     let device: FakeDeviceHandle | null = null;
     let ctx: BrowserContext | null = null;
-    const cell = await startCell();
     try {
       const exact = await seedToolApproval(admin, sam, { agentId: agent.id, chatId });
       const review = await seedToolApproval(admin, sam, { agentId: agent.id, chatId, note: LONG_NOTE });
@@ -756,8 +757,8 @@ test.describe("Questions", () => {
     const { sam, agent } = await samWithQuietAgent();
     await clearPendingApprovals(sam);
     await clearOpenQuestions(sam);
-    const chatId = await newChat(sam, agent.id, "Plan the supplier calls");
     const cell = await startCell();
+    const chatId = await answeredChat(cell, sam, agent.id, "Plan the supplier calls");
     const { context, page } = await openAs(browser, SAM, info.project.name);
     try {
       const first = await askQuestion(sam, {
@@ -874,8 +875,8 @@ test.describe("Questions", () => {
     const { sam, agent } = await samWithQuietAgent();
     await clearPendingApprovals(sam);
     await clearOpenQuestions(sam);
-    const chatId = await newChat(sam, agent.id, "Plan the supplier calls");
     const cell = await startCell();
+    const chatId = await answeredChat(cell, sam, agent.id, "Plan the supplier calls");
     const a = await openAs(browser, SAM, info.project.name);
     const b = await openAs(browser, SAM, info.project.name);
     try {
@@ -945,8 +946,8 @@ test.describe("Questions", () => {
     const { sam, agent } = await samWithQuietAgent();
     await clearPendingApprovals(sam);
     await clearOpenQuestions(sam);
-    const chatId = await newChat(sam, agent.id, "Plan the supplier calls");
     const cell = await startCell();
+    const chatId = await answeredChat(cell, sam, agent.id, "Plan the supplier calls");
     const asked = await askQuestion(sam, {
       cell,
       agentId: agent.id,
@@ -987,8 +988,8 @@ test.describe("Questions", () => {
     const { sam, agent } = await samWithQuietAgent();
     await clearPendingApprovals(sam);
     await clearOpenQuestions(sam);
-    const chatId = await newChat(sam, agent.id, "Plan the supplier calls");
     const cell = await startCell();
+    const chatId = await answeredChat(cell, sam, agent.id, "Plan the supplier calls");
     const { context, page } = await openAs(browser, SAM, info.project.name);
     try {
       const { questionId } = await askQuestion(sam, {

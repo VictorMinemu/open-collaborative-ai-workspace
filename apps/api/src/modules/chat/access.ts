@@ -8,6 +8,9 @@ import {
   type ChannelFacts,
   channelResource,
   createPermissionService,
+  decidePermission,
+  loadPrincipalFacts,
+  loadRules,
   orgResource,
 } from "../organization";
 import type { ReadableKind } from "./readable-kinds";
@@ -98,17 +101,34 @@ function asMissing(err: unknown, notFoundMessage: string): unknown {
     : err;
 }
 
+/** The conversation and `userId`'s decision on its own access (`channel.read`), module gates aside. */
+async function ownAccess(tx: Tx, userId: string, conversationId: string, kinds: readonly ReadableKind[]) {
+  const conv = await getConversation(tx, conversationId, kinds);
+  if (!conv) return null;
+  const facts = await channelFacts(tx, conv, { kind: "user", id: userId });
+  const principal = await loadPrincipalFacts(tx, { kind: "user", userId });
+  const rules = await loadRules(tx);
+  const d = decidePermission(principal, channelResource(facts), rules, "channel.read");
+  return { conv, allowed: d.allowed, principal, rules };
+}
+
+/** The event-time read check, also used when an earlier result is part of a retained transcript. */
+export async function readableConversation(
+  tx: Tx,
+  userId: string,
+  conversationId: string,
+  kinds: readonly ReadableKind[],
+) {
+  const own = await ownAccess(tx, userId, conversationId, kinds);
+  if (!own?.allowed) return false;
+  return (
+    own.conv.kind !== "ai_chat" ||
+    decidePermission(own.principal, orgResource(), own.rules, "ai_chat.read").allowed
+  );
+}
+
 export function createConversationAccess(core: Core): ConversationAccess {
   const perms = createPermissionService(core);
-
-  /** The conversation and `userId`'s decision on its own access (`channel.read`), module gates aside. */
-  async function ownAccess(tx: Tx, userId: string, conversationId: string, kinds: readonly ReadableKind[]) {
-    const conv = await getConversation(tx, conversationId, kinds);
-    if (!conv) return null;
-    const facts = await channelFacts(tx, conv, { kind: "user", id: userId });
-    const d = await perms.decide(tx, { kind: "user", userId }, "channel.read", channelResource(facts));
-    return { conv, allowed: d.allowed };
-  }
 
   const access: ConversationAccess = {
     async readableRow(req, tx, conv, notFoundMessage = "Conversation not found") {
@@ -213,10 +233,7 @@ export function createConversationAccess(core: Core): ConversationAccess {
     },
 
     async isReadable(tx, userId, conversationId, opts = {}) {
-      const own = await ownAccess(tx, userId, conversationId, opts.kinds ?? ALL_KINDS);
-      if (!own?.allowed) return false;
-      if (own.conv.kind !== "ai_chat") return true;
-      return (await perms.decide(tx, { kind: "user", userId }, "ai_chat.read", orgResource())).allowed;
+      return readableConversation(tx, userId, conversationId, opts.kinds ?? ALL_KINDS);
     },
   };
   return access;

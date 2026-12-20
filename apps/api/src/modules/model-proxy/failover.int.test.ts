@@ -743,13 +743,16 @@ describe("after the first byte, throttles, dead credentials and the switch cap (
       expect((first.payload.account as Json).kind).toBe("token");
       await before.close();
 
-      after = await FakeDevice.connect(stack.baseUrl, paired.token, undefined, {
+      // A restarted daemon explicitly reports zero live sessions. Omitting
+      // the inventory parks the launch until the device supplies evidence.
+      after = await FakeDevice.connect(stack.baseUrl, paired.token, [], {
         accountPool: 1,
         modelProxy: 1,
         claudeLoggedIn: false,
         codexLoggedIn: false,
       });
       const again = await after.command("session.start", id);
+      expect(again.id).toBe(first.id);
       const account = again.payload.account as Json;
       expect(account).toMatchObject({ kind: "proxy", accountId: a, label: "A", provider: "claude" });
       expect(typeof account.token).toBe("string");

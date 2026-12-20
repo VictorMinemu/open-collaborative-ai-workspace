@@ -1,5 +1,8 @@
 import { z } from "zod";
 import { Id } from "./common";
+import { Permission } from "./permissions";
+import { scrubHostPaths } from "./runtime-maintenance";
+import { CommandOutput } from "./session-events";
 
 /**
  * Realtime envelope for `GET /ws` (browser, cookie auth) — research Pattern 5.
@@ -11,11 +14,13 @@ import { Id } from "./common";
  * `revoked` (a live subscription lost its access and was dropped by the server).
  */
 
-export const TopicPrefix = z.enum(["conv", "user", "org", "ws", "cell"]);
+export const TopicPrefix = z.enum(["conv", "user", "org", "ws", "cell", "map"]);
 export type TopicPrefix = z.infer<typeof TopicPrefix>;
 
 const UUID_RE = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
-export const Topic = z.string().regex(new RegExp(`^(conv|user|org|ws|cell):${UUID_RE}$`), "invalid topic");
+export const Topic = z
+  .string()
+  .regex(new RegExp(`^(conv|user|org|ws|cell|map):${UUID_RE}$`), "invalid topic");
 export type Topic = z.infer<typeof Topic>;
 
 export function topic(prefix: TopicPrefix, id: string): Topic {
@@ -35,7 +40,21 @@ export function parseTopic(t: string): { prefix: TopicPrefix; id: string } | nul
  */
 export const PresenceEntryState = z.enum(["online", "away", "offline"]);
 export type PresenceEntryState = z.infer<typeof PresenceEntryState>;
-export const PresenceEntry = z.object({ conn: z.uuid(), userId: z.uuid(), state: PresenceEntryState });
+/** The client reports only what it is doing in the focused view. The server supplies control and follow. */
+export const WorkActivitySignal = z.strictObject({
+  state: z.enum(["passive", "viewing_diff", "typing", "away"]),
+});
+export type WorkActivitySignal = z.infer<typeof WorkActivitySignal>;
+export const WorkActivity = z.enum(["controlling", "viewing_diff", "typing", "following"]);
+export type WorkActivity = z.infer<typeof WorkActivity>;
+export const PresenceEntry = z
+  .object({
+    conn: z.uuid(),
+    userId: z.uuid(),
+    state: PresenceEntryState,
+    activity: WorkActivity.optional(),
+  })
+  .refine((e) => !e.activity || e.state === "online");
 export type PresenceEntry = z.infer<typeof PresenceEntry>;
 /** Topic prefixes that carry presence: conversations (channels, threads) and Work Zone sessions. */
 export const PRESENCE_TOPIC_PREFIXES: readonly TopicPrefix[] = ["conv", "ws"];
@@ -59,28 +78,47 @@ export const AWAY_AFTER_IDLE_MS = 5 * 60_000;
 export const PRESENCE_CLIENT_THROTTLE_MS = 500;
 
 // ---- client → server ----
-export const ClientFrame = z.discriminatedUnion("op", [
+const StandardClientFrame = z.discriminatedUnion("op", [
   /**
    * `presence: true` = the subscriber is looking at this conversation (RT-04): it joins the topic's presence and
    * receives its presence frames. Background subscriptions (unread watchers) leave it out and never count as
    * "here". Re-sending `sub` with a different flag switches it.
    */
-  z.object({
-    op: z.literal("sub"),
-    topic: Topic,
-    afterSeq: z.number().int().nonnegative().optional(),
-    presence: z.boolean().optional(),
-  }),
+  z
+    .object({
+      op: z.literal("sub"),
+      topic: Topic,
+      afterSeq: z.number().int().nonnegative().optional(),
+      presence: z.boolean().optional(),
+    })
+    .refine((f) => !f.presence || !f.topic.startsWith("map:")),
   z.object({ op: z.literal("unsub"), topic: Topic }),
   z.object({ op: z.literal("ping") }),
   /** Client-originated ephemeral signal (e.g. user.typing); the server re-authorizes and relays. */
-  z.object({ op: z.literal("eph"), topic: Topic, type: z.string().max(64), data: z.unknown() }),
+  z
+    .object({ op: z.literal("eph"), topic: Topic, type: z.string().max(64), data: z.unknown() })
+    .refine(
+      (f) =>
+        !f.topic.startsWith("map:") &&
+        f.type !== "work_session.terminal" &&
+        f.type !== "work_session.activity",
+    ),
   /**
    * The sender's own state in every conversation it is present in (RT-04). Carries no user, topic or connection:
    * the server applies it to the sending socket only (unknown fields are stripped).
    */
   z.object({ op: z.literal("presence"), state: PresenceState }),
 ]);
+// Chat retains normal extension stripping. Work activity accepts only a signal
+// on one session, with no client-supplied identity or additional fields.
+export const ClientFrame = StandardClientFrame.or(
+  z.strictObject({
+    op: z.literal("eph"),
+    topic: Topic.refine((t) => t.startsWith("ws:")),
+    type: z.literal("work_session.activity"),
+    data: WorkActivitySignal,
+  }),
+);
 export type ClientFrame = z.infer<typeof ClientFrame>;
 
 /**
@@ -115,12 +153,17 @@ export const ServerFrame = z.discriminatedUnion("op", [
   }),
   z.object({ op: z.literal("pong") }),
   /** Who is here now: `full` = snapshot sent right after `subscribed`; otherwise a per-connection delta. */
-  z.object({
-    op: z.literal("presence"),
-    topic: z.string(),
-    full: z.boolean(),
-    entries: z.array(PresenceEntry).max(PRESENCE_SNAPSHOT_LIMIT),
-  }),
+  z
+    .object({
+      op: z.literal("presence"),
+      topic: z.string(),
+      full: z.boolean(),
+      generation: z.number().int().positive().optional(),
+      entries: z.array(PresenceEntry).max(PRESENCE_SNAPSHOT_LIMIT),
+    })
+    .refine(
+      (f) => f.topic.startsWith("ws:") || (f.generation === undefined && f.entries.every((e) => !e.activity)),
+    ),
   /**
    * The server dropped this subscription because access to the topic was lost (RT-01, 03-04 D-05): the resolver
    * re-decided it after a membership or permission change. The client forgets the topic and does not resubscribe.
@@ -142,8 +185,32 @@ export type RevokedFrame = Extract<ServerFrame, { op: "revoked" }>;
 /** Max events replayed per `sub`; beyond this the server sends `resync`. */
 export const REPLAY_LIMIT = 500;
 
-/** Well-known durable event types (payload shapes live next to their domain schemas). */
+export const MiniAppChanged = z.strictObject({ kind: z.enum(["refresh", "closed"]) });
+export type MiniAppChanged = z.infer<typeof MiniAppChanged>;
+
+/** Ephemeral on the actor's user topic only. No policy internals or request content. */
+export const WorkPermissionDenied = z.strictObject({
+  denialId: Id,
+  sessionId: Id,
+  action: Permission.refine((name) => name.startsWith("work_session.") && name !== "work_session.create"),
+  reason: z.literal("not_allowed"),
+});
+export type WorkPermissionDenied = z.infer<typeof WorkPermissionDenied>;
+
+/** Permission changes are invalidations. The caller always re-reads its own current view. */
+export const WorkSessionAccessChanged = z.strictObject({ sessionId: Id });
+export type WorkSessionAccessChanged = z.infer<typeof WorkSessionAccessChanged>;
+
+/** Well-known event types. Payload shapes live next to their domain schemas. */
 export const EventTypes = {
+  permissionDenied: "permission.denied",
+  workSessionAccessChanged: "work_session.access_changed",
+  /** On the following reader’s user topic only. Payload ServerSessionAction. */
+  sessionFollowed: "session.followed",
+  /** A human comment, registered by the API on ws: only. Payload WorkSessionCommentEvent. */
+  sessionComment: "session.comment",
+  miniAppChanged: "mini_app.changed",
+  fileShareChanged: "file_share.changed",
   messageCreated: "message.created",
   messageUpdated: "message.updated",
   threadUpdated: "thread.updated",
@@ -163,6 +230,7 @@ export const EventTypes = {
   agentDeleted: "agent.deleted",
   modelProvidersUpdated: "model_providers.updated",
   deviceUpdated: "device.updated",
+  localFolderUpdated: "local_folder.updated",
   projectUpdated: "project.updated",
   workSessionUpdated: "work_session.updated",
   workSessionEvent: "work_session.event",
@@ -198,6 +266,8 @@ export const EventTypes = {
   /** A personal memory file changed; on its owner's stream (MemoryChangedEvent). */
   memoryChanged: "memory.changed",
   /** An approval request changed status; on its deciders' and requester's streams (ApprovalRequestUpdatedEvent). */
+  keyUseUpdated: "key_use.updated",
+  signinProfileUpdated: "signin_profile.updated",
   approvalRequestUpdated: "approval_request.updated",
   // Phase 07.9 (D-04, D-08). Ids only; the per-user session list frame reuses `work_session.updated` on `user:<id>`.
   /** Ephemeral on `user:<id>`: an audience change removed the caller from a session (WorkSessionRemovedEvent). */
@@ -238,6 +308,7 @@ export const EventTypes = {
    * running); the client refetches the list and `me.personalAgents` (AgentChatUpdatedEvent).
    */
   agentChatUpdated: "agent_chat.updated",
+  botChatQueueChanged: "bot_chat_queue.changed",
   /**
    * On `conv:<id>`: a bot turn was stopped, so clients clear its typing and activity at once (AgentTurnStoppedEvent).
    * Sent ephemeral (the same name is `EphemeralTypes.agentTurnStopped`).
@@ -284,6 +355,8 @@ export const EventTypes = {
    * request failing after 10 minutes (CompactionUpdatedEvent). The web clears its pending note.
    */
   compactionUpdated: "compaction.updated",
+  /** On ws:<sessionId>. Refresh each viewer's own usage projection. Payload is { sessionId } only. */
+  workSessionUsageChanged: "work_session.usage_changed",
 } as const;
 
 export const MemberUpdatedPayload = z.object({ userId: z.uuid(), changed: z.array(z.string()) });
@@ -335,6 +408,25 @@ export const CompactionUpdatedEvent = z.strictObject({
 });
 export type CompactionUpdatedEvent = z.infer<typeof CompactionUpdatedEvent>;
 
+/** Server-only. Neither this type nor any of its bytes belong in cursor replay. */
+export const WorkSessionTerminal = z
+  .strictObject({
+    sessionId: Id,
+    attemptId: Id,
+    commandId: CommandOutput.shape.commandId,
+    origin: CommandOutput.shape.origin,
+    stream: CommandOutput.shape.stream,
+    offset: CommandOutput.shape.offset,
+    text: CommandOutput.shape.text,
+    truncated: CommandOutput.shape.truncated,
+  })
+  .refine(
+    ({ sessionId: _id, ...chunk }) =>
+      scrubHostPaths(chunk.text) === chunk.text &&
+      CommandOutput.safeParse({ type: "command.output", ...chunk }).success,
+  );
+export type WorkSessionTerminal = z.infer<typeof WorkSessionTerminal>;
+
 /** Well-known ephemeral event types. */
 export const EphemeralTypes = {
   userTyping: "user.typing",
@@ -347,6 +439,8 @@ export const EphemeralTypes = {
    */
   providerAuth: "provider.auth.updated",
   assistantDelta: "assistant.delta",
+  workSessionTerminal: "work_session.terminal",
+  workSessionActivity: "work_session.activity",
   /**
    * On `user:<id>` (CHAT-10, P-04): a plain channel message for a member who chose "all new messages" there
    * (`MessageNotifyEvent`). Ephemeral, so ordinary messages are never stored on personal streams.
@@ -366,3 +460,7 @@ export const EphemeralTypes = {
   /** On `conv:<id>` (07.23 D-09): a bot turn was stopped (`AgentTurnStoppedEvent`, ids only). */
   agentTurnStopped: EventTypes.agentTurnStopped,
 } as const;
+
+/** Invalidate the author's private query. No labels or message contents on realtime. */
+export const BotChatQueueChangedEvent = z.strictObject({ conversationId: Id });
+export type BotChatQueueChangedEvent = z.infer<typeof BotChatQueueChangedEvent>;

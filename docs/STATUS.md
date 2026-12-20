@@ -982,3 +982,158 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   `/compact` in AI chats are deferred; a real Claude Code and Codex session with the bundle, real GitHub and GitLab
   imports and the model-driven draft, store read and `sessions.compact` in the real cell are checked by the owner by
   hand. **Follows:** wave 2, groups 2-4.
+
+- **07.28 Unified search and web research** ([ADR-0064](adr/0064-unified-search-and-web-research.md)).
+  - **Workspace.** Search messages, channels, people, cards, files and memory from the palette and results page.
+    Keyword retrieval works with no model. Optional local embeddings and reranking use the `ml` profile. Only
+    readable, current versions reach users. A bot's results also respect the audience of its reply.
+  - **Web.** Bot and AI chat tools share public adapters and a reader for HTML, Markdown and PDF. Administrators
+    can inspect blocks, run a Spanish check, adjust provider order and lower research budgets. Bot-native search
+    stays disabled. A ChatGPT plan keeps hosted search in AI chats.
+  - **Deep research.** A bot task displays a live plan, budget and Stop button. The API checks quotes, numbers
+    sources, posts the report and attaches a Markdown copy when storage permits. Exhaustion and Stop produce
+    partial reports. The catalog limit follows the shared platform tool reservation.
+  - **Deployment.** PostgreSQL 18 with pgvector ≥ 0.8 in `public` is required. Inference and SearXNG are optional.
+    See the [installation and upgrade steps](INSTALL.md#search-and-web-research).
+
+- **07.29 Memory that grows and learns** ([ADR-0065](adr/0065-memory-growth.md)).
+  - The 8 KiB main note shows remaining space and can move overflow into a linked topic in one transaction.
+    Generated folder indexes and person references follow live access rules. Older oversized notes remain
+    intact until organized.
+  - Personal agents can review the latest eligible writing, save bounded edits and keep a weekly log.
+    The owner controls each purpose and the exact billed model. Review starts off. All personal agents
+    share an owner limit of five calls per UTC day or the lower configured limit.
+  - The person decides on a writing style, skill draft or automation. Shared changes require review.
+    Skill comparisons use saved examples and version-bound feedback from chat or Work Zone. A maintainer
+    submits a team change for an independent publication decision. See [Memory review](INSTALL.md#memory-review)
+    for deployment, consent, limits and recovery.
+
+- **07.30 Files, activity, connections and Work Zone by the agent** (wave 2, group 4, ADR-0066, local implementation).
+  - Files opens delimited text and workbooks as tables with sheet selection, sort, filter and paging. It plays media,
+    previews Word documents through the isolated converter and presents JSON as a tree or text. Scheduled, Connectors
+    and Skills have typed cards with a text view and a link back to the owning feature.
+  - History uses the existing Memory and Skill versions, private Saved revisions and bounded sandbox snapshots.
+    A person with current access can compare and conditionally restore a copy. Missing or skipped copies are identified.
+  - The active tool and Stop appear while the bot works. Reply details show calls and outcomes. A masked reasoning
+    summary and private connector notes stay restricted to turns only the requester can read.
+  - Connector pages show tool rules and their origin, private notes and up to five named accounts. Members can add
+    confirmation requirements. Administrators can restrict an audience without deleting its connections. A decision
+    for a named account stays bound to its id. Board watches keep their original account when the default changes.
+    A revoked grant pauses the watch and an in-flight preview rechecks access before showing results.
+  - **No project** opens a private temporary folder on an enabled company server. The owner can convert it before
+    expiry. By default the folder is deleted after 14 days. Session history remains. An owner can also review a
+    personal agent's proposal to create a project, start a first session, add a folder or grant a team access.
+  - Local evidence and remaining integration checks are in
+    [.planning/phases/07.30-files-activity/07.30-VERIFICATION.md](../.planning/phases/07.30-files-activity/07.30-VERIFICATION.md).
+
+- **07.31 Approvals and reactions** ([ADR-0067](adr/0067-approval-consent-and-reliability.md)).
+  The person can authorize an eligible repeat once, for a task, for an hour or until revocation. The action
+  and account must still match. A scheduled task can preselect eligible tools. Reaction feedback does not
+  start a turn. The reliability report records outcomes separately from simulated approval decisions.
+
+- **07.32 Background work** (integration in progress).
+  Follow-ups and missions record their owner, limits, next review and evidence. Helpers work under the
+  same task. Their private turns stay out of the chat queue. Recovery notices point to the failed step.
+  A runtime must support private delivery before it can run private work. In the local
+  [background work rehearsal](DEMO.md#background-work), the pinned OpenClaw 2026.9.7 cell used a
+  synthetic provider. Two helpers returned in reverse order, stopping one preserved its sibling and
+  stopping the parent cancelled both outstanding calls. Metered Pulse remains unavailable on providers
+  without a verified cost bound.
+
+- **07.33 Chat ergonomics (Phase 07.33):** A person can keep writing in a private bot chat while the bot
+  answers. Up to ten messages wait in order. Remove or Run next changes what happens next. With a capable
+  cell, a confirmed Steer joins the live turn. The pinned OpenClaw cell passed the join, late-delivery and
+  Stop probes against the local fake model. A chat can use Automatic or an allowed model, select an effort
+  level where supported and compare measured or estimated cost factors. The API records reported usage
+  once per turn. **Ask my agent about this** attaches up to three readable sources and rechecks access at
+  every read. Files keep their existing Ask flow. The desktop shortcut opens Quick chat with a personal
+  agent and can continue in the main window. [ADR-0069](adr/0069-chat-ergonomics.md) covers these decisions.
+  The phase browser run passed all 17 checks including setup. The 14-spec regression slice had 53
+  passes across desktop and phone with two inapplicable desktop skips. The Electron smoke passed.
+  [Verification](../.planning/phases/07.33-chat-ergonomics/07.33-VERIFICATION.md) links the 110 desktop,
+  phone and quick-window captures. [Remaining checks](../.planning/phases/07.33-chat-ergonomics/deferred-items.md)
+  include OS shortcuts, microphone permission, real model behavior and combined verification after migration
+  `20261215073300_chat_ergonomics` is ordered after Phase 07.30.
+
+- **07.34 External messages** ([ADR-0070](adr/0070-messaging-channels.md), integration in progress).
+  The private inbox routes direct messages to the assigned person or bot. Both providers start disabled.
+  Local tests use synthetic contacts. WhatsApp Web has a separate worker and a release check before pairing.
+  The [isolated checks](../.planning/phases/07.34-messaging-channels/07.34-INTEGRATION.md) covered
+  the installed worker, broker, cell and two desktop/mobile passes with synthetic contacts. Real account
+  pairing and delivery remain unverified. See the [operator guide](MESSAGING.md).
+
+- **07.35 Keys and approvals** ([ADR-0071](adr/0071-keys-mcp-and-quorum.md), integration in progress).
+  Private confirmation covers sensitive changes. Multiple reviewers can be required independently of key
+  consent. The eight workspace tools check the acting member and resource on each call. Work Zone
+  uses the existing device connection. Recorded adapter tests cover Claude Code 2.1.332 with Claude
+  Agent SDK 0.3.282 and Codex app-server 0.172.0. OpenCode has no workspace-tool adapter.
+  External access starts off. The local consent and revocation tests use MCP SDK 1.30.1 with
+  Keycloak 26.8.2, HAProxy 3.4.9 and Caddy 2.11.7. The proxy requires an explicit resource on
+  token exchange. Automatic browser sign-in is limited to a synthetic fixture. Other sites require
+  manual takeover. See the [operator guide](keys-mcp-and-quorum.md).
+
+- **07.36 Local folders** ([ADR-0072](adr/0072-local-folders.md), integration in progress).
+  A desktop grant covers a selected directory and specific operations. Service projects see a snapshot.
+  The source device checks and applies reviewed changes and retains an interrupted write for recovery.
+  The [packaged rehearsal](../.planning/phases/07.36-local-folders/07.36-SERVICE-FIXTURE.md) paired
+  macOS 27.0 arm64 on APFS with LinuxKit 6.12.76 arm64 on a private 256 MiB tmpfs. The guest used
+  recorded Codex 0.172.0 frames. The archive round trip and ten interruption cases passed. The private
+  evidence covers 44 of 48 images. The four Git views require a compatible Git at an approved installed
+  location. The separate Git 2.56.1 tests passed. Windows publication, live vendor CLIs and physical
+  dialog review remain open. See the [operator guide](workzone/local-folders.md).
+
+- **07.37 Mini apps** ([ADR-0073](adr/0073-mini-apps.md), integration in progress).
+  The isolated viewer renders a fixed set of components. Reads and writes use the viewer's current access.
+  Publishing, migrating, recovering and creating public access have separate reviews.
+
+- **07.38 Delegation and sharing** ([ADR-0074](adr/0074-delegation-sharing-and-personal-export.md), integration in progress).
+  Transfers preview the destination and audience. Shared file checks include the original source and
+  current grant. The adaptive approval path requires its own enrollment and review. Re-enabling Bots
+  preserves independent delegation and per-person configuration restrictions. An editor can find a
+  received file in their workspace. Neither MCP transport can use that share to read the owner's file.
+  [Installation and recovery](INSTALL.md#delegation-sharing-and-personal-copies) cover public delivery,
+  revocation, download budgets and personal exports.
+
+- **07.39 Chat, meetings and usage** ([ADR-0075](adr/0075-chat-meetings-usage-and-mobile.md), integration in progress).
+  Quotes resolve for each reader. Markdown and PDF exports retain a generated origin. Meeting drafts need
+  confirmation before publication. Usage reports distinguish observed calls from aggregates and estimates.
+  The isolated responsive web check covered 1,328 observations, including the desktop overlay and
+  detached chat. The [original package review](../.planning/phases/07.39-chat-meetings-usage-and-mobile/07.39-NATIVE-REVIEW.md)
+  flagged 114 of 382 versions. The [combined lockfile review](../.planning/research/AGENTES-INTEGRATION.md#mobile-dependency-recheck-on-16-december)
+  flags 124 of 386 versions for a human decision. The native client remains outside the active workspace.
+  Neither native application has been built or run. The local HTTPS,
+  session and notification tests used synthetic clients and loopback providers.
+  See [configuration and operation](operations/chat-meetings-usage-and-mobile.md).
+
+- **08 Device trust and Work Zone permissions** ([local checks](../.planning/phases/08-device-trust-protocol-and-work-zone-permissions/08-VALIDATION.md), integration in progress).
+  The service ties device work to the current connection. Two API replicas exercised replacement,
+  reconnect and withdrawal while waiting for browser, usage and workspace tool results.
+  The [device handoff](../.planning/phases/08-device-trust-protocol-and-work-zone-permissions/08-27-SUMMARY.md)
+  lists the outstanding combined checks. Device and provider tests with recorded adapters cover
+  only the behavior exercised by those fixtures.
+
+- **09 Desktop continuity** ([handoff and qualification](workzone/desktop-hardening.md), integration in progress).
+  The signed device and checkout trace passed 44 integration cases twice. An isolated macOS arm64
+  development desktop reopened the same session with two recording adapters in separate runs. Each
+  retained one writer and a pending approval, rejected a withdrawn author and stopped delivery on
+  revocation. Physical sleep, foreground focus, protected storage, approved provider behavior and
+  signed installed upgrade and rollback still need independent qualification on the required targets.
+
+- **10 Work Zone sessions** ([local checks](../.planning/phases/10-worksession-core/10-VALIDATION.md)).
+  The platform orders prompts, records authors and checks the current participant and device before
+  acting on a request. A notification contains a neutral description. Participants retrieve details
+  from the service. Sixteen browser cases passed on one build, including recovery after a reconnect.
+  Physical sleep and wake still need separate checks.
+
+- **11 Work Zone interface** ([browser evidence](../.planning/phases/11-work-zone-ui/11-EVIDENCE.md)).
+  People can review queued work, inspect changes and open the selected checkout in a host editor.
+  The combined browser run passed 43 desktop and 44 phone cases. A separate macOS development
+  desktop check exercised editor dispatch with synthetic destinations. Installed editors, screen
+  readers and operating system notifications still need independent observation.
+
+- **12 Session files and chat handoffs** ([local acceptance procedure](workzone/artifact-acceptance.md)).
+  An authorized person can publish a reviewed file version, check a preview and choose a destination
+  for its card. Reading a card and downloading the file require separate access checks. People can
+  review a Work Zone launch from a channel, thread or AI chat and follow progress from its source.
+  The original AI chat can receive the reviewed result without generating another answer. Storage
+  requires explicit activation and trusted HTTPS. Signed desktop and physical qualification remain open.

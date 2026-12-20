@@ -8,6 +8,7 @@ import {
   BOT_WORK_SESSION_SENTENCES,
   type BotWorkSessionRefusal,
   type BotWorkZoneProfileInput,
+  WORK_SESSION_GRAINS as G,
   isExposed,
   type TurnToolFlags,
 } from "@ocw/contracts";
@@ -17,12 +18,14 @@ import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { eventually, FakeDevice } from "../../testing-device";
+import { grantSessionActions } from "../../testing-work-session-core";
 import {
   CLAUDE_CATALOG,
   CODEX_CATALOG,
   createBotProfile,
   freshBotTurn,
   grantBotConsent,
+  grantWorkHost,
   invite,
   pairDevice,
   shareDevice,
@@ -396,6 +399,9 @@ beforeAll(async () => {
   await shareDevice(victor, serverId, anaId);
 
   // Víctor (admin) gives the bots their profiles (he is their sponsor); each device allows its bots with Full access.
+  for (const agentId of [atlasId, irisId, echoId])
+    await grantSessionActions(victor, { agentId }, [G.VIEW, G.PROMPT, G.QUEUE]);
+  await grantSessionActions(victor, setup.user.id, [G.QUEUE]);
   await createBotProfile(victor, atlasId, profile(serverId, billingId));
   await createBotProfile(victor, irisId, profile(serverId, billingId, { actOnOutsideContent: true }));
   await createBotProfile(
@@ -521,6 +527,13 @@ describe("tracer: without the admin's flag a tainted start becomes a proposal a 
   });
 
   it("Ana presses Start: a session in her name, mode default, its first prompt tainted and proposed by Atlas", async () => {
+    // Victor authorizes this host separately. Ana still has to approve the proposal herself.
+    await grantWorkHost(stack, victor, {
+      deviceId: serverId,
+      projectId: billingId,
+      runtime: "claude-code",
+      maxMode: "default",
+    });
     const eventId = await taintedAsk("atlas");
     const r = await start("atlas", eventId);
     expect(r.body.kind, JSON.stringify(r.body)).toBe("proposed");
@@ -612,6 +625,72 @@ async function queued(bot: BotName, eventId: string, workSessionId: string, prom
 }
 
 describe("with the admin's flag the bot acts on outside content, never in bypass off an isolated server", () => {
+  for (const action of ["start", "prompt"] as const) {
+    it(`rechecks the admin flag after waiting for the bot lock on a tainted ${action}`, async () => {
+      const session = action === "prompt" ? await untaintedSession("iris") : null;
+      const eventId = await taintedAsk("iris");
+      const before = await counts();
+      await su.query("begin");
+      try {
+        await su.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`bot_ws:${irisId}`]);
+        const pending = session
+          ? promptCall("iris", eventId, session.workSessionId)
+          : start("iris", eventId, { permissionMode: "fullAccess" });
+        await eventually(
+          async () =>
+            (
+              await su.query(
+                `select exists(select 1 from pg_locks where locktype='advisory' and not granted
+            and pg_backend_pid()=any(pg_blocking_pids(pid))) as waiting`,
+              )
+            ).rows[0].waiting,
+        );
+        await su.query(
+          "update app.bot_work_zone_profiles set act_on_outside_content=false where agent_id=$1",
+          [irisId],
+        );
+        await su.query("commit");
+        await refusedWith(pending, "outside_content");
+        expect(await counts()).toEqual(before);
+        expect(await auditsOf("bot.work_session_refused", eventId)).toHaveLength(1);
+      } finally {
+        await su.query("rollback");
+        await su.query(
+          "update app.bot_work_zone_profiles set act_on_outside_content=true where agent_id=$1",
+          [irisId],
+        );
+        if (session) await finishTurn(server, session.workSessionId, session.first);
+      }
+    });
+  }
+
+  it("refuses a queued outside-content prompt when the administrator withdraws the grant before dispatch", async () => {
+    const { workSessionId, first } = await untaintedSession(
+      "iris",
+      { permissionMode: "fullAccess" },
+      "fullAccess",
+    );
+    const tainted = await queued("iris", await taintedAsk("iris"), workSessionId);
+    const next = await queued("iris", await ask("iris"), workSessionId, "continue normally");
+    await su.query("update app.bot_work_zone_profiles set act_on_outside_content=false where agent_id=$1", [
+      irisId,
+    ]);
+    try {
+      await finishTurn(server, workSessionId, first);
+      const command = (await server.command("prompt", workSessionId)) as Cmd;
+      expect(command.payload).toMatchObject({ promptId: next.promptId, permissionMode: BELOW_FULL });
+      expect(
+        (await rowsOf("select status from app.work_prompts where id=$1", [tainted.promptId]))[0],
+      ).toMatchObject({ status: "failed" });
+      server.ack(command.id);
+      await finishTurn(server, workSessionId, command);
+    } finally {
+      await su.query("update app.bot_work_zone_profiles set act_on_outside_content=true where agent_id=$1", [
+        irisId,
+      ]);
+    }
+  });
+
   it("desktop: an explicit fullAccess answers outside_content_bypass and creates nothing (E11)", async () => {
     const eventId = await taintedAsk("echo");
     const before = await counts();

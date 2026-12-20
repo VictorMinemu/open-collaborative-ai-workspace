@@ -116,6 +116,7 @@ export async function copySkillToSandbox(
         for (const w of writes) {
           await client.call("filesWrite", {
             target,
+            turnId: p.eventId,
             path: w.path,
             content: w.content,
             encoding: w.encoding,

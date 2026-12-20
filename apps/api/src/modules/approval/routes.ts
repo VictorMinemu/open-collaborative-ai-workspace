@@ -8,6 +8,7 @@ import {
 } from "@ocw/contracts";
 import { markDecided } from "../../authz";
 import { type App, authOf, type Core, tenant } from "../../core";
+import { prepareDecision } from "./preflight";
 import type { ApprovalService } from "./service";
 
 /**
@@ -23,23 +24,27 @@ export function registerApprovalRoutes(app: App, ctx: { core: Core; service: App
   app.get(
     "/approvals",
     { ...user, schema: { tags, querystring: ApprovalListQuery, response: { 200: ApprovalList } } },
-    async (req) =>
-      core.db.withTenant(tenant(req), async (tx) => {
+    async (req, reply) => {
+      reply.header("cache-control", "private, no-store");
+      return core.db.withTenant(tenant(req), async (tx) => {
         const list = await service.list(tx, authOf(req).userId, req.query);
         markDecided(req);
         return list;
-      }),
+      });
+    },
   );
 
   app.get(
     "/approvals/:id",
     { ...user, schema: { tags, params: IdParams, response: { 200: ApprovalDetail } } },
-    async (req) =>
-      core.db.withTenant(tenant(req), async (tx) => {
+    async (req, reply) => {
+      reply.header("cache-control", "private, no-store");
+      return core.db.withTenant(tenant(req), async (tx) => {
         const detail = await service.get(tx, req.params.id, authOf(req).userId);
         markDecided(req);
         return detail;
-      }),
+      });
+    },
   );
 
   app.post(
@@ -48,17 +53,22 @@ export function registerApprovalRoutes(app: App, ctx: { core: Core; service: App
       ...user,
       schema: { tags, params: IdParams, body: ApprovalDecisionRequest, response: { 200: ApprovalSummary } },
     },
-    async (req) =>
-      core.db.withTenant(tenant(req), async (tx) => {
+    async (req, reply) => {
+      reply.header("cache-control", "private, no-store");
+      const bind = await prepareDecision(service, authOf(req), req.params.id, req.body);
+      return core.db.withTenant(tenant(req), async (tx) => {
+        bind(tx);
         const summary = await service.decide(tx, {
           id: req.params.id,
           deciderUserId: authOf(req).userId,
           outcome: req.body.outcome,
           actionHash: req.body.actionHash,
           note: req.body.note,
+          scope: req.body.scope,
         });
         markDecided(req);
         return summary;
-      }),
+      });
+    },
   );
 }

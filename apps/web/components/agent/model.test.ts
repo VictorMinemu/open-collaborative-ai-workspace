@@ -8,8 +8,10 @@ import {
   canStopTurn,
   chatTitle,
   createRefusal,
+  followUpsPath,
   importPath,
   LAST_AGENT_KEY,
+  missionsPath,
   newAgentChatPath,
   newestChat,
   newestFirst,
@@ -24,6 +26,21 @@ import {
   writeLastAgent,
 } from "./model";
 
+it("round trips background lists and stable detail ids, rejecting malformed or extra path segments", () => {
+  const id = "5719d03a-2247-4e5b-90f1-a10369c05652";
+  for (const [kind, path] of [
+    ["follow-ups", followUpsPath],
+    ["missions", missionsPath],
+  ] as const) {
+    for (const item of [null, id]) {
+      const p = path(BOT, item);
+      expect(p).toBe(`/agent/${BOT}/${kind}${item ? `/${item}` : ""}`);
+      expect(resolveAgentRoute(p.split("/").slice(2))).toEqual({ kind, botId: BOT, id: item });
+    }
+    for (const rest of [["%xx"], ["/"], [".."], ["name"], [id, "extra"]])
+      expect(resolveAgentRoute([BOT, kind, ...rest])).toEqual({ kind: "unknown" });
+  }
+});
 const BOT = "0b5f0d8e-6c1e-4d6b-9a52-0d6f1c1d2e3f";
 const CHAT = "7a1e2b3c-4d5e-4f60-8a71-92b3c4d5e6f7";
 

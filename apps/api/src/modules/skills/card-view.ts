@@ -20,6 +20,7 @@ import {
   SKILL_SAVE_KIND,
   skillMdOf,
 } from "./drafts";
+import { growthDraftBinding } from "./growth-drafts";
 import type { SkillsCtx } from "./index";
 
 /**
@@ -82,7 +83,7 @@ export function skillDraftViewById(
 
 async function draftView(
   tx: Tx,
-  _ctx: SkillsCtx,
+  ctx: SkillsCtx,
   where: SQL,
   viewerId: string,
 ): Promise<SkillDraftCardView | null> {
@@ -94,6 +95,7 @@ async function draftView(
   // RLS shows a draft to its owner only; the viewer check is the second wall.
   if (!draft || draft.row.ownerUserId !== viewerId) return null;
   const d = draft.row;
+  if (d.growthSuggestionId && !(await growthDraftBinding(tx, ctx, d))) return null;
   const requestId = d.approvalRequestId;
   if (!requestId) return null;
   const payload = payloadOf(d);

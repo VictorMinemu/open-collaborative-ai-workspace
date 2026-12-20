@@ -1,9 +1,11 @@
 import type { AiChatPolicy, AiUsageToday } from "@ocw/contracts";
-import { aiUsageDaily, type Tx, tenantOf } from "@ocw/db";
-import { and, eq, type SQL, sql } from "drizzle-orm";
+import { aiUsageDaily, privateSessions, type Tx, tenantOf, usageAttempts } from "@ocw/db";
+import { and, eq, gt, isNotNull, isNull, type SQL, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
 import { nextResetAt, utcDay } from "../bot-capabilities";
+import { asRequester } from "./requester";
+import { recordBudgetCrossings } from "./usage-thresholds";
 
 /**
  * Daily per-member caps on AI chat answers (D-06, Phase 3.1 pattern). One answer (a send or a regenerate) is counted
@@ -40,7 +42,14 @@ export function capsOf(policy: AiChatPolicy, backendClass: BackendClass) {
  */
 export async function consumeGeneration(
   tx: Tx,
-  i: { userId: string; backendClass: BackendClass; policy: AiChatPolicy; now?: Date },
+  i: {
+    userId: string;
+    backendClass: BackendClass;
+    policy: AiChatPolicy;
+    now?: Date;
+    notices?: Core["notices"];
+    private?: boolean;
+  },
 ): Promise<ConsumeResult> {
   const now = i.now ?? new Date();
   const caps = capsOf(i.policy, i.backendClass);
@@ -69,7 +78,19 @@ export async function consumeGeneration(
       ...(under.length > 0 ? { setWhere: and(...under) } : {}),
     })
     .returning({ generations: aiUsageDaily.generations });
-  if (rows.length > 0) return { ok: true };
+  if (rows[0]) {
+    await recordBudgetCrossings(tx, {
+      userId: i.userId,
+      policyDay: utcDay(now),
+      budget: i.backendClass === "chatgpt_plan" ? "chatgpt_plan.requests" : "org_key.requests",
+      enabled: i.backendClass === "chatgpt_plan" ? i.policy.chatgptPlanEnabled : i.policy.orgKeysEnabled,
+      limit: caps.generations,
+      used: rows[0].generations,
+      notices: i.notices,
+      private: i.private,
+    });
+    return { ok: true };
+  }
   // Refused: which cap (the row is locked by nobody now; this read only names the reason).
   const [row] = await tx
     .select({ generations: aiUsageDaily.generations })
@@ -161,5 +182,35 @@ export async function refuseOverLimit(
     backendClass: i.backendClass,
     max: r.max,
     resetsAt: r.resetsAt,
+  });
+}
+
+/** Called under the same per-requester advisory lock used by direct and queued chats. */
+export function privateRunning(tx: Tx, userId: string) {
+  return asRequester(tx, userId, async () => {
+    const [row] = await tx
+      .select({ n: sql<number>`count(*)::int` })
+      .from(privateSessions)
+      .where(
+        and(
+          eq(privateSessions.ownerUserId, userId),
+          isNull(privateSessions.endedAt),
+          isNotNull(privateSessions.activeAttemptId),
+          gt(privateSessions.expiresAt, sql`clock_timestamp()`),
+        ),
+      );
+    // One-shot meeting claims share the same concurrency lock. A lost callback cannot occupy a slot forever.
+    const [meeting] = await tx
+      .select({ n: sql<number>`count(*)::int` })
+      .from(usageAttempts)
+      .where(
+        and(
+          eq(usageAttempts.ownerUserId, userId),
+          sql`${usageAttempts.producer} in ('meeting_minutes','meeting_brief')`,
+          sql`${usageAttempts.state} in ('reserved','dispatched')`,
+          gt(usageAttempts.createdAt, sql`now()-interval '2 minutes'`),
+        ),
+      );
+    return (row?.n ?? 0) + (meeting?.n ?? 0);
   });
 }

@@ -157,7 +157,7 @@ test("an admin turns Sandbox & Browser on for the organization after reading the
   test.skip(info.project.name !== "desktop", "the tracer runs at 1440; 390 is proven below");
   const page = await signIn(browser, info.project.name);
 
-  // Settings › Sandbox & Browser, right after Bot policy.
+  // Web search and Search now sit between Bot policy and Sandbox & Browser (07.28, CD-2).
   await page.goto(`${BASE_URL}/settings`);
   const entry = page.getByTestId("settings-nav-sandbox").filter({ visible: true });
   await expect(entry).toHaveText("Sandbox & Browser");
@@ -165,7 +165,14 @@ test("an admin turns Sandbox & Browser on for the organization after reading the
     .locator('[data-testid^="settings-nav-"]')
     .filter({ visible: true })
     .evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")));
-  expect(entries.indexOf("settings-nav-sandbox")).toBe(entries.indexOf("settings-nav-bot-policy") + 1);
+  const policy = entries.indexOf("settings-nav-bot-policy");
+  expect(policy).toBeGreaterThanOrEqual(0);
+  expect(entries.slice(policy, policy + 4)).toEqual([
+    "settings-nav-bot-policy",
+    "settings-nav-web-search",
+    "settings-nav-search",
+    "settings-nav-sandbox",
+  ]);
   await entry.click();
   await expect(page).toHaveURL(/\/settings\/sandbox$/u);
   await expect(page.getByRole("heading", { level: 1, name: "Sandbox & Browser" })).toBeVisible();
@@ -448,6 +455,7 @@ test("Settings › Modules: Sandbox and Browser after Memory with the D-12 hint;
       "dictation",
       "hr",
       "skills",
+      "mini_apps",
     ]);
     const sandbox = page.locator('[data-testid="module-row"][data-module="sandbox"]');
     const browserRow = page.locator('[data-testid="module-row"][data-module="browser"]');

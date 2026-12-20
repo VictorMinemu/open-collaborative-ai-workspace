@@ -10,7 +10,14 @@ import {
 import { type Tx, workBrowsers, workPrompts, workSessions } from "@ocw/db";
 import { and, eq, sql } from "drizzle-orm";
 import type { Core } from "../../core";
-import type { DeviceHub, DeviceRef } from "../device";
+import {
+  assertCurrentDeviceAuthority,
+  type DeviceBrowserHandler,
+  type DeviceRef,
+  sendDeviceReply,
+  type VerifiedDeviceSocket,
+  withDeviceSocket,
+} from "../device";
 import { announceLease } from "./lease";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -24,20 +31,22 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * frame's origin and enum codes only (T-07.13-08-02): never a path, a query, a title or text.
  */
 export function onBrowserEvent(core: Core) {
-  return async (device: DeviceRef, frame: BrowserEventFrame): Promise<void> => {
-    await core.db.withTenant({ organizationId: device.organizationId, userId: null }, (tx) =>
-      applyBrowserEvent(core, tx, device, frame),
-    );
+  return async (device: VerifiedDeviceSocket, frame: BrowserEventFrame): Promise<void> => {
+    await withDeviceSocket(core, device, null, (tx) => applyBrowserEvent(core, tx, device, frame));
   };
 }
 
 async function applyBrowserEvent(core: Core, tx: Tx, device: DeviceRef, frame: BrowserEventFrame) {
   const [session] = await tx
-    .select({ id: workSessions.id, deviceId: workSessions.deviceId })
+    .select({
+      id: workSessions.id,
+      folder: workSessions.folderPreparationId,
+      deviceId: workSessions.deviceId,
+    })
     .from(workSessions)
     .where(eq(workSessions.id, frame.sessionId))
     .for("update");
-  if (!session || session.deviceId !== device.deviceId) return;
+  if (!session || session.folder || session.deviceId !== device.deviceId) return;
 
   const audit = await applyKind(core, tx, device, frame);
   if (!audit) return;
@@ -247,7 +256,7 @@ async function closeRow(tx: Tx, sessionId: string): Promise<string | null> {
  */
 export async function reconcileHello(
   core: Core,
-  device: DeviceRef,
+  device: VerifiedDeviceSocket,
   hello: HelloFrame,
 ): Promise<{ changed: string[]; drop: string[] }> {
   const none = { changed: [], drop: [] };
@@ -257,7 +266,7 @@ export async function reconcileHello(
     : null;
   const alive = hello.sessions ? new Set(hello.sessions.map((s) => s.toLowerCase())) : null;
   if (!reported && !alive) return none;
-  return core.db.withTenant({ organizationId: device.organizationId, userId: null }, async (tx) => {
+  return withDeviceSocket(core, device, null, async (tx) => {
     const rows = await tx
       .select({
         sessionId: workBrowsers.workSessionId,
@@ -323,14 +332,25 @@ export async function reconcileHello(
 }
 
 /** The `onHello` device handler (MD-01): reconcile, then tell every instance (ids only) and the device what changed. */
-export function onDeviceHello(core: Core, hub: Pick<DeviceHub, "sendBrowserFrame">) {
-  return async (device: DeviceRef, hello: HelloFrame): Promise<void> => {
+export function onDeviceHello(core: Core): NonNullable<DeviceBrowserHandler["onHello"]> {
+  return async (device, hello, reply) => {
     const { changed, drop } = await reconcileHello(core, device, hello);
-    for (const sessionId of changed) await announceLease(core.bus, device.organizationId, sessionId);
+    for (const sessionId of changed) {
+      // Initiate publication under the same lock as withdrawal, then release
+      // the database before waiting for Redis to acknowledge the write.
+      const { published } = await core.db.withTenant(
+        { organizationId: device.organizationId, userId: null },
+        async (tx) => {
+          await assertCurrentDeviceAuthority(tx, device);
+          return { published: announceLease(core.bus, device.organizationId, sessionId) };
+        },
+      );
+      await published;
+    }
     for (const sessionId of drop) {
-      await hub
-        .sendBrowserFrame(device.deviceId, { type: "browser.close", sessionId, reason: "revoked" })
-        .catch(() => {});
+      await sendDeviceReply(core, device, () =>
+        reply({ type: "browser.close", sessionId, reason: "revoked" }),
+      );
     }
   };
 }

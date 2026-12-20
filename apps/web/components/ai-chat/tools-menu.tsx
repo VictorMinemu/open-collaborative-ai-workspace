@@ -42,11 +42,11 @@ const DESCRIPTIONS: Record<AiToolKey, string> = {
   skills: "Use your workspace's skills",
 };
 
-/** Where a working Web search runs: on the member's plan, or the organization's self-hosted SearXNG. */
+/** Where a working Web search runs: on the member's plan, or the workspace's configured public sources. */
 function webWhere(model: AiModelOption | null): string | null {
   if (!model) return null;
   if (model.caps.webSearch === "hosted") return "Runs on your ChatGPT plan";
-  if (model.caps.webSearch === "function") return "Self-hosted search (SearXNG) · not metered";
+  if (model.caps.webSearch === "function") return "Workspace web search";
   return null;
 }
 

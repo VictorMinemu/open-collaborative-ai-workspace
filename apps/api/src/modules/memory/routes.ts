@@ -1,9 +1,13 @@
 import {
   DeleteMemoryFileQuery,
   EnsureMemoryScopeRequest,
+  GrowthOrganize,
+  GrowthOrganizeResult,
   Id,
   MemoryFile,
   MemoryFileList,
+  MemoryIndexPage,
+  MemoryIndexQuery,
   MemoryRevision,
   MemoryRevisionList,
   MemoryScope,
@@ -13,6 +17,7 @@ import {
   Ok,
   RestoreMemoryRevisionRequest,
 } from "@ocw/contracts";
+import type { TenantCtx } from "@ocw/db";
 import type { FastifyError, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { markDecided } from "../../authz";
@@ -55,6 +60,33 @@ const CONTENT_ROUTES = new Set([
   "POST /api/v1/memory/scopes/:scopeId/files",
   "PUT /api/v1/memory/files/:fileId",
 ]);
+
+/** A preview never accepts a target path, model instructions or a user id from the browser. */
+export function registerOrganizeRoute(
+  app: App,
+  core: Core,
+  organize: (auth: TenantCtx, fileId: string, body: GrowthOrganize) => Promise<GrowthOrganizeResult>,
+) {
+  app.post(
+    "/memory/files/:fileId/organize",
+    {
+      config: { authz: "user" },
+      onRequest: core.identity.requireUser,
+      schema: {
+        tags: ["memory"],
+        params: FileParams,
+        body: GrowthOrganize,
+        response: { 200: GrowthOrganizeResult },
+      },
+    },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      const result = await organize(tenant(req), req.params.fileId, req.body);
+      markDecided(req);
+      return result;
+    },
+  );
+}
 
 export function registerMemoryRoutes(app: App, ctx: { core: Core; memory: MemoryService }): void {
   const { core, memory } = ctx;
@@ -144,6 +176,27 @@ export function registerMemoryRoutes(app: App, ctx: { core: Core; memory: Memory
         markDecided(req);
         return out;
       }),
+  );
+
+  app.get(
+    "/memory/scopes/:scopeId/index",
+    {
+      ...user,
+      schema: {
+        tags,
+        params: ScopeParams,
+        querystring: MemoryIndexQuery,
+        response: { 200: MemoryIndexPage },
+      },
+    },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return core.db.withTenant(tenant(req), async (tx) => {
+        const { index } = await memory.projectMemoryIndex(tx, me(req), req.params.scopeId, req.query);
+        markDecided(req);
+        return index;
+      });
+    },
   );
 
   app.get(

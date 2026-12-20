@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { ClientKind } from "@ocw/contracts";
+import type { ClientKind, EvidenceView, HelperClaim, HelperView, TurnMission } from "@ocw/contracts";
 import type { TenantCtx, TenantDb, Tx } from "@ocw/db";
 import type { FastifyBaseLogger, FastifyInstance, FastifyRequest, RawServerDefault } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
@@ -13,8 +13,14 @@ import type { OriginNames } from "./lib/origin-names";
 import type { PoolHealthEvents } from "./lib/pool-health-events";
 import type { RedisBus } from "./lib/redis";
 import type { SecretStore } from "./lib/secret-store";
+import type { PrivateTurnGuard } from "./modules/agent-channel";
+import type { ObjectStorage } from "./modules/artifact";
 import type { AuditService } from "./modules/audit";
+import type { AutomationFailurePort } from "./modules/automation";
+import type { BackgroundLifecycle, EvidenceScope, MissionCommands, ReviewPort } from "./modules/background";
 import type { IdentityService } from "./modules/identity";
+import type { FolderServices } from "./modules/local-folders";
+import type { GrowthGuard } from "./modules/memory-growth";
 import type { RealtimeService } from "./modules/realtime";
 import type { SecretsService } from "./modules/secrets";
 
@@ -49,6 +55,14 @@ export type App = FastifyInstance<
  * Module factories receive this and return an ApiModule.
  */
 export interface Core {
+  /** Owner decisions for private device tools. Missing in an older or reduced assembly. */
+  localFolders?: FolderServices;
+  /** Stop's transaction retires an active private page before an agent can continue. */
+  stopPrivateSignIns?: (tx: Tx, eventId: string) => Promise<void>;
+  /** The same artifact client for reports finished by the cell, the requester or the deadline tick. */
+  researchStorage?: ObjectStorage | null;
+  /** Required for every review-origin projection and decision. Legacy requests have no origin. */
+  growthGuard?: GrowthGuard | undefined;
   env: Env;
   log: FastifyBaseLogger;
   db: TenantDb;
@@ -84,11 +98,41 @@ export interface Core {
    * producer's own transaction. Set in app.ts; optional so a hand-built core (tests) needs none.
    */
   notices?: NoticeWriter | undefined;
+  automationFailures?: AutomationFailurePort;
+  helperApprovalVisible?: (tx: Tx, id: string, viewerId: string) => Promise<boolean>;
+  closeHelperApprovals?: (tx: Tx, ids: string[]) => Promise<string[]>;
+  guardPrivateTurn?: PrivateTurnGuard;
+  backgroundLifecycle?: BackgroundLifecycle;
+  privateReview?: ReviewPort;
+  followUpLinks?: (tx: Tx, ids: string[]) => Promise<Map<string, string>>;
+  checkBackgroundEvidence?: (
+    tx: Tx,
+    scope: EvidenceScope,
+    refs: readonly unknown[],
+  ) => Promise<EvidenceView[] | null>;
+  projectHelperClaims?: (
+    tx: Tx,
+    scope: EvidenceScope,
+    claims: readonly HelperClaim[],
+  ) => Promise<HelperView["claims"]>;
+  missionCommands?: MissionCommands;
+  missionForTurn?: (tx: Tx, taskId: string) => Promise<TurnMission | null>;
   /**
    * 07.25-14 (D-02, D-20): resolves a FileRef as a viewer in the four roots (memory, sandbox, attachment, saved), each
    * decided by its owner module; see lib/file-refs.ts. Set in app.ts; optional so a hand-built core (tests) needs none.
    */
   fileRefs?: FileRefResolver | undefined;
+  /** Resolve an owner's actual private turn without coupling approval policy to bot capabilities. */
+  inventoryTools?: (
+    tx: Tx,
+    agentId: string,
+    requesterId: string,
+  ) => Promise<{
+    tools: readonly string[];
+    toolFlags: Readonly<Record<string, { sideEffecting: boolean }>>;
+  }>;
+  /** Deactivation has fenced all private rows. Queue the remaining physical closures before publishing. */
+  revokeMemberAuthority?: ((tx: Tx, targetUserId: string) => Promise<void>) | undefined;
   /**
    * 07.25-26 (D-07, D-38): deactivation removes the member's Saved files; set in app.ts because the organization module
    * holds no object store client. Called in the deactivation transaction once the member is marked deactivated; the

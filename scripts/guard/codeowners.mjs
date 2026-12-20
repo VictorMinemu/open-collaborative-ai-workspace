@@ -110,6 +110,45 @@ export const REQUIRED_AREAS = [
   { area: "bot tasks: process wakes", file: "apps/api/src/modules/agent-channel/task-process-wakes.ts" },
   // Phase 07.18 (ADR-0044): the only seal and open of the subscription pool's Claude setup-tokens.
   { area: "sealed pool tokens", file: "apps/api/src/modules/account-pool/tokens.ts" },
+  // Phase 07.29 (ADR-0065). Keep enrollment, source selection and consumption independently owned.
+  {
+    area: "memory growth: enrollment and worker dispatch",
+    file: "apps/api/src/modules/memory-growth/worker.ts",
+  },
+  { area: "memory growth: restrictive owner lens", file: "apps/api/src/modules/memory-growth/guard.ts" },
+  { area: "memory growth: metered admission", file: "apps/api/src/modules/memory-growth/claims.ts" },
+  { area: "memory growth: review consent", file: "apps/api/src/modules/memory-growth/settings.ts" },
+  { area: "memory growth: prompt origin", file: "apps/api/src/modules/chat/learning-origin.ts" },
+  { area: "memory growth: Work Zone feedback", file: "apps/api/src/modules/work-session/growth-feedback.ts" },
+  { area: "memory growth: approval consumption", file: "apps/api/src/modules/memory/approval-kind.ts" },
+  { area: "memory growth: profile editing", file: "apps/api/src/modules/memory/profile-kind.ts" },
+  { area: "memory growth: skill save", file: "apps/api/src/modules/skills/save-kind.ts" },
+  { area: "memory growth: skill publication", file: "apps/api/src/modules/skills/publish-kind.ts" },
+  { area: "memory growth: automation approval", file: "apps/api/src/modules/automation/approval-kind.ts" },
+  { area: "memory growth: test clock", file: "apps/api/src/modules/memory-growth/test-routes.ts" },
+  { area: "memory growth: job payloads", file: "apps/api/src/lib/jobs.ts" },
+  { area: "memory growth: approval port", file: "apps/api/src/core.ts" },
+  { area: "memory growth: usage account", file: "apps/api/src/modules/ai-chat/usage.ts" },
+  { area: "memory growth: model policy", file: "apps/api/src/modules/model-gateway/index.ts" },
+  {
+    area: "memory growth: owner policies",
+    file: "packages/db/drizzle/20261212185519_memory_growth/migration.sql",
+  },
+  { area: "memory growth: eligible inputs", file: "packages/contracts/src/learning-origin.ts" },
+  { area: "memory growth: outputs and scores", file: "packages/contracts/src/learning.ts" },
+  { area: "memory growth: settings contracts", file: "packages/contracts/src/memory-growth.ts" },
+  // ADR-0075. Changes to notice delivery and to the checks approving native dependencies need review.
+  { area: "mobile: application manifest", file: "apps/mobile/package.manifest.json" },
+  { area: "mobile: installation binding", file: "packages/contracts/src/native-notices.ts" },
+  { area: "mobile: notice registration", file: "apps/api/src/modules/notice/installation-routes.ts" },
+  { area: "mobile: delivery authorization", file: "apps/api/src/modules/notice/native-delivery.ts" },
+  { area: "mobile: push transport", file: "apps/api/src/modules/notice/native-push.ts" },
+  { area: "mobile: dependency review", file: "scripts/chmu-package-audit.mjs" },
+  { area: "mobile: protected evidence", file: "scripts/chmu-evidence.mjs" },
+  { area: "mobile: private capture checks", file: "scripts/chmu-privacy.mjs" },
+  { area: "mobile: browser and Electron gate", file: "scripts/chmu-agent-gate.mjs" },
+  { area: "mobile: protected reporting", file: "e2e/support/chmu-reporter.ts" },
+  { area: "mobile: detached agent window", file: "apps/desktop/e2e/chmu-agent.ts" },
 ];
 
 /** GitHub CODEOWNERS pattern (gitignore subset) → RegExp over repo-relative paths. */

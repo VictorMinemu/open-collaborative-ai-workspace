@@ -1,14 +1,19 @@
 "use client";
 
-import type { Device, Project } from "@ocw/contracts";
+import type { Project } from "@ocw/contracts";
 import { Check, Laptop, Server } from "lucide-react";
 import { useState } from "react";
 import { ControlChip, ControlSurface, SurfaceList, SurfaceOption } from "../control-surface";
 import { OnlineDot } from "../meta";
 import { CHIP_CLASS, CHIP_LABEL_CLASS, ChipTail, openOnArrowDown } from "./folder-chip";
-import { deviceLabel, type WhereOption, whereCaption, whereOptions, whereSingleNote } from "./model";
-
-type DeviceRef = Pick<Device, "id" | "ownerUserId" | "hostKind" | "lastSeenAt">;
+import {
+  type DeviceRef,
+  deviceLabel,
+  type WhereOption,
+  whereCaption,
+  whereOptions,
+  whereSingleNote,
+} from "./model";
 
 /**
  * The Where it runs surface (UI-SPEC § 1.4): the devices holding a folder of the chosen folder's team project; picking
@@ -17,11 +22,13 @@ type DeviceRef = Pick<Device, "id" | "ownerUserId" | "hostKind" | "lastSeenAt">;
 export function WhereSurfaceBody({
   options,
   onSelect,
+  onSnapshot,
   now,
 }: {
   options: readonly WhereOption[];
   /** The folder of the picked device. */
   onSelect: (folderId: string) => void;
+  onSnapshot?: (() => void) | undefined;
   /** For the "last seen" captions; defaults to the current time. */
   now?: number | undefined;
 }) {
@@ -37,6 +44,8 @@ export function WhereSurfaceBody({
               data-testid="where-option"
               data-device-id={o.deviceId}
               selected={o.selected}
+              disabled={!!o.reason}
+              reason={o.reason ?? null}
               onSelect={() => onSelect(o.folderId)}
               className="max-md:min-h-11"
               secondary={
@@ -53,6 +62,18 @@ export function WhereSurfaceBody({
           );
         })}
       </SurfaceList>
+      {onSnapshot ? (
+        <SurfaceOption
+          action
+          data-testid="where-snapshot"
+          className="min-h-11"
+          selected={false}
+          onSelect={onSnapshot}
+        >
+          <Server aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+          Local folder on a server
+        </SurfaceOption>
+      ) : null}
       {only ? (
         <p className="px-2.5 pt-1 pb-1.5 text-[12px] text-muted-foreground leading-snug">
           {whereSingleNote(only.label)}
@@ -72,6 +93,7 @@ export function WhereChip({
   devices,
   meId,
   onSelect,
+  onSnapshot,
   error,
 }: {
   folder: Project;
@@ -80,6 +102,7 @@ export function WhereChip({
   meId: string | undefined;
   /** The folder of the picked device (same team project). */
   onSelect: (folderId: string) => void;
+  onSnapshot?: (() => void) | undefined;
   /** Why it can't start here (the footer blocker), shown as the error mark. */
   error?: string | null | undefined;
 }) {
@@ -114,6 +137,14 @@ export function WhereChip({
     >
       <WhereSurfaceBody
         options={whereOptions(folder, folders, devices, meId)}
+        onSnapshot={
+          onSnapshot
+            ? () => {
+                setOpen(false);
+                onSnapshot();
+              }
+            : undefined
+        }
         onSelect={(id) => {
           onSelect(id);
           setOpen(false);

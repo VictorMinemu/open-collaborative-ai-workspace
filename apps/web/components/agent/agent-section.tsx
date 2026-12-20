@@ -3,11 +3,13 @@
 import type { AgentChatSummary, PersonalAgent } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { Lock } from "lucide-react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { type ReactNode, useCallback, useEffect } from "react";
 import { PrivateBotChatView } from "@/components/chat/private-bot-chat-view";
 import { EmptyState } from "@/components/common/empty-state";
 import { FilesPage } from "@/components/files/files-page";
+import { SharedWithMe } from "@/components/files/shared-with-me";
+import { OwnerConsents } from "@/components/messaging/owner-consent";
 import { ModuleOff, useModule } from "@/components/shell/module-gate";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -22,12 +24,17 @@ import {
   usePersonalAgents,
 } from "@/lib/agent-queries";
 import { isApiError } from "@/lib/api";
+import { openAskMyAgent, parseContextParam } from "@/lib/open-context";
 import { AgentChatHeader } from "./agent-chat-header";
 import { AgentChatList } from "./agent-chat-list";
-import { AgentEmptyState, AgentLoadError, AgentUnavailable, SectionSkeleton } from "./agent-empty-state";
+import { AgentHome, AgentLoadError, AgentUnavailable, SectionSkeleton } from "./agent-empty-state";
 import { AgentListHeader } from "./agent-list-header";
 import { ApprovalsPage } from "./approvals/approvals-page";
+import { FollowUpsPage } from "./background/follow-ups-page";
+import { MissionsPage } from "./background/missions-page";
 import { ImportPage } from "./import/import-page";
+import { agentLayout } from "./list-return";
+import { MeetingsPage } from "./meetings/meetings-page";
 import {
   type AgentRoute,
   agentChatPath,
@@ -40,6 +47,8 @@ import {
 } from "./model";
 import { NewAgentChat } from "./new-agent-chat";
 import { NoticesPage } from "./notices/notices-page";
+import { PersonalUsagePage } from "./personal-usage";
+import { QuickChat } from "./quick-chat";
 import { ScheduledPage } from "./scheduled/scheduled-page";
 
 /**
@@ -60,9 +69,9 @@ import { ScheduledPage } from "./scheduled/scheduled-page";
  * not one of the person's agents), shown as the same "isn't available" state (T-07.23-18-01).
  */
 export function AgentSection({ slug }: { slug: string[] | undefined }) {
-  const route = resolveAgentRoute(slug);
+  const search = useSearchParams();
+  const route = resolveAgentRoute(slug, search.get("agent"));
   const isDesktop = useIsDesktop();
-  const router = useRouter();
   const agents = usePersonalAgents();
   useAgentChatsLive();
 
@@ -74,6 +83,8 @@ export function AgentSection({ slug }: { slug: string[] | undefined }) {
     route.kind === "chat" ||
     route.kind === "new" ||
     route.kind === "scheduled" ||
+    route.kind === "follow-ups" ||
+    route.kind === "missions" ||
     route.kind === "import" ||
     route.kind === "files"
       ? route.botId
@@ -89,15 +100,18 @@ export function AgentSection({ slug }: { slug: string[] | undefined }) {
     if (agent) writeLastAgent(agent.id);
   }, [agent]);
 
-  // `/agent` → the remembered agent, else the first by name.
-  const home = route.kind === "home" && agents.data ? pickAgent(agents.data.bots, readLastAgent()) : null;
-  useEffect(() => {
-    if (home) router.replace(agentPath(home.id));
-  }, [home, router]);
-
   const body = (() => {
+    if (slug?.[0] === "files" && slug[1] === "shared")
+      return <SharedWithMe slug={slug} agentId={mine[0]?.id ?? null} />;
+    if (route.kind === "quick") return <QuickChat />;
     if (route.kind === "unknown") return <AgentUnavailable kind="agent" />;
-    if (route.kind === "approvals" || route.kind === "notices") {
+    if (
+      route.kind === "approvals" ||
+      route.kind === "notices" ||
+      route.kind === "public-replies" ||
+      route.kind === "meetings" ||
+      route.kind === "usage"
+    ) {
       if (bots === "off") return agentPageFor(route, null);
       if (agents.isPending || bots === "loading") return <SectionSkeleton wide={isDesktop} />;
       const listAgent = agents.isError ? null : pickAgent(mine, readLastAgent());
@@ -117,19 +131,20 @@ export function AgentSection({ slug }: { slug: string[] | undefined }) {
     if (agents.isPending || bots === "loading" || (route.kind === "chatById" && chat.isPending)) {
       return <SectionSkeleton wide={isDesktop} />;
     }
+    // Team missions are addressed by the reviewed item. The detail handler
+    // still verifies the requesting member, conversation and agent.
+    if (route.kind === "missions" && route.id && !agent)
+      return <MissionsPage agentId={route.botId} id={route.id} backHref={isDesktop ? null : "/chat"} />;
     if (agents.isError) return <AgentLoadError onRetry={() => void agents.refetch()} />;
     if (route.kind === "home") {
-      return mine.length === 0 ? (
-        <AgentEmptyState max={agents.data.max} />
-      ) : (
-        <SectionSkeleton wide={isDesktop} />
-      );
+      const selected = pickAgent(mine, readLastAgent());
+      return <AgentHome max={agents.data.max} selected={selected?.id ?? null} wide={isDesktop} />;
     }
     if (route.kind === "chatById" && (chat.isError || !agent)) return <AgentUnavailable kind="chat" />;
     if (!agent) {
       // A typed `/agent/<id>` with no agent at all reads as the empty state, never as someone else's agent.
       return mine.length === 0 ? (
-        <AgentEmptyState max={agents.data.max} />
+        <AgentHome max={agents.data.max} selected={null} wide={isDesktop} />
       ) : (
         <AgentUnavailable kind="agent" />
       );
@@ -141,7 +156,7 @@ export function AgentSection({ slug }: { slug: string[] | undefined }) {
   })();
 
   return (
-    <div className="flex min-w-0 flex-1" data-testid="agent-section">
+    <div className="flex min-h-0 min-w-0 flex-1" data-testid="agent-section">
       {body}
     </div>
   );
@@ -155,6 +170,9 @@ export function AgentSection({ slug }: { slug: string[] | undefined }) {
  */
 export function agentOwnPage(route: AgentRoute, agent: PersonalAgent, isDesktop: boolean): ReactNode {
   const backHref = isDesktop ? null : agentPath(agent.id);
+  if (route.kind === "missions")
+    return <MissionsPage agent={agent} agentId={agent.id} id={route.id} backHref={backHref} />;
+  if (route.kind === "follow-ups") return <FollowUpsPage agent={agent} id={route.id} backHref={backHref} />;
   if (route.kind === "scheduled") return <ScheduledPage agent={agent} backHref={backHref} />;
   if (route.kind === "import") return <ImportPage agent={agent} backHref={backHref} />;
   if (route.kind === "files") return <FilesPage agent={agent} route={route} />;
@@ -167,6 +185,10 @@ export function agentOwnPage(route: AgentRoute, agent: PersonalAgent, isDesktop:
  */
 export function agentPageFor(route: AgentRoute, backHref: string | null): ReactNode {
   if (route.kind === "approvals") return <ApprovalsPage backHref={backHref} />;
+  if (route.kind === "public-replies") return <OwnerConsents backHref={backHref} />;
+  if (route.kind === "meetings")
+    return <MeetingsPage backHref={backHref} occurrenceId={route.occurrenceId} />;
+  if (route.kind === "usage") return <PersonalUsagePage backHref={backHref} />;
   if (route.kind === "notices") return <NoticesPage backHref={backHref} />;
   return null;
 }
@@ -190,20 +212,28 @@ function AgentWorkspace({
 }) {
   const router = useRouter();
   const list = useAgentChatRows(agent.id);
+  const params = useSearchParams();
+  const context = route.kind === "new" ? parseContextParam(params.get("ctx")) : null;
+  const handoff = context
+    ? openAskMyAgent({ agentId: agent.id, chatId: null, ref: context, viewport: 0 })
+    : null;
+  const askHref = handoff?.kind === "navigate" ? handoff.href : null;
   const openChatId = route.kind === "chat" || route.kind === "chatById" ? route.chatId : null;
 
   // `/agent/<botId>` on a wide screen opens the newest chat; with none, the New chat screen shows in place.
   const newest =
     route.kind === "agent" && isDesktop && list.query.isSuccess ? newestChat(list.pinned, list.chats) : null;
   useEffect(() => {
-    if (newest) router.replace(agentChatPath(agent.id, newest.id));
+    if (newest) router.replace(agentChatPath(agent.id, newest.id), { scroll: false });
   }, [newest, router, agent.id]);
 
   const listColumn = (
     <div
+      key={agent.id}
+      data-agent-list-column=""
       className={
         isDesktop
-          ? "flex w-64 shrink-0 flex-col border-r bg-sidebar/50 xl:w-72 dark:bg-sidebar/40"
+          ? "flex w-64 max-w-[328px] shrink-0 flex-col border-r bg-sidebar/50 xl:w-72 dark:bg-sidebar/40"
           : "flex min-w-0 flex-1 flex-col"
       }
     >
@@ -223,22 +253,30 @@ function AgentWorkspace({
   } else if (route.kind === "new" || (route.kind === "agent" && list.query.isSuccess && !newest)) {
     chatColumn = (
       <NewAgentChat
-        key={agent.id}
+        key={askHref ?? agent.id}
         agent={agent}
-        autoFocus={isDesktop}
-        header={<AgentChatHeader agent={agent} chat={null} backHref={back} />}
+        askHref={askHref}
+        autoFocus={isDesktop || !!askHref}
+        header={
+          <AgentChatHeader
+            agent={agent}
+            chat={null}
+            backHref={back}
+            {...(askHref ? { onBack: () => router.back() } : {})}
+          />
+        }
       />
     );
   } else {
     chatColumn = <ChatLoading />;
   }
 
-  // Below 768: `/agent/<botId>` is the list screen; a chat or New chat is the other screen.
-  if (!isDesktop) return route.kind === "agent" && !page ? listColumn : chatColumn;
+  // Keep the same content subtree across the breakpoint. An open card editor owns its unsaved draft.
+  const panes = agentLayout(isDesktop, route.kind !== "agent" || Boolean(page));
   return (
     <>
-      {listColumn}
-      <div className="flex min-w-0 flex-1 flex-col">{chatColumn}</div>
+      {panes.list ? listColumn : null}
+      {!panes.detail ? null : <div className="flex min-w-0 flex-1 flex-col">{chatColumn}</div>}
     </>
   );
 }

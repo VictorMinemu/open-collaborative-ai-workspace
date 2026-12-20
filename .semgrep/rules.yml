@@ -138,6 +138,32 @@ rules:
         # pinned after deciding every answer with the shared 07.4 rules.
         - /apps/sandboxd/src/egress/proxy.ts
 
+  - id: ocw.web-research-egress
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      Web research requests, including providers and redirect hops, must go through lib/egress.ts
+      and its public-address checks. Use the shared HTTP or reader helper.
+    paths:
+      include:
+        - /apps/api/src/modules/web-research/
+      exclude:
+        - "*.test.ts"
+    pattern-either:
+      - pattern: fetch(...)
+      - pattern: globalThis.fetch(...)
+      - pattern: global.fetch(...)
+      - pattern: window.fetch(...)
+      - pattern: new WebSocket(...)
+      - pattern: new EventSource(...)
+      - pattern: new XMLHttpRequest(...)
+      - pattern-regex: (?:from|import|require\()\s*\(?\s*["'](?:undici|axios|node-fetch|got|(?:node:)?(?:http|https|http2|dgram|tls|dns|dns/promises))["']
+      - pattern-regex: (?:import|require)\s*\(\s*["'](?:node:)?net["']
+      - pattern-regex: \bimport\s+(?:\*\s+as\s+)?\w+\s+from\s*["'](?:node:)?net["']
+      - pattern-regex: \bimport\s*\{[^}]*\b(?:connect|createConnection|Socket\s+as)\b[^}]*\}\s*from\s*["'](?:node:)?net["']
+      # The DOM worker replaces Socket.prototype.connect with a throwing stub before loading the parsers.
+      - pattern: new Socket(...)
+
   - id: ocw.raw-auth-mode
     languages: [typescript]
     severity: ERROR
@@ -371,7 +397,7 @@ rules:
     languages: [typescript, javascript]
     severity: ERROR
     message: >-
-      exceljs reads untrusted workbooks only in the bounded child (apps/api/src/modules/hr/import-worker.mjs) and writes
+      exceljs reads untrusted workbooks only in the bounded HR import and Files table children and writes
       our own data only in the export builder (apps/api/src/modules/hr/export.ts); tests build workbooks through
       apps/api/src/testing-xlsx.ts (07.21 PD-01, ADR-0056). Call parseWorkbook, buildMonthWorkbook or workbookBytes
       instead of importing the library.
@@ -385,6 +411,7 @@ rules:
     paths:
       exclude:
         - /apps/api/src/modules/hr/import-worker.mjs
+        - /apps/api/src/modules/files/table-worker.mjs
         - /apps/api/src/modules/hr/export.ts
         - /apps/api/src/testing-xlsx.ts
 
@@ -395,7 +422,7 @@ rules:
       exceljs is used in memory only (07.21 PD-01, ADR-0056): `workbook.xlsx.load(buffer)` and
       `workbook.xlsx.writeBuffer()`. Never its streaming reader or writer and never a file path or a stream, so salary
       data never lands on disk and untrusted archives are never unpacked through its streaming code. Applies
-      everywhere, the three files that may import exceljs included.
+      everywhere, the four files that may import exceljs included.
     pattern-either:
       - pattern: $LIB.stream.xlsx.$CLASS
       - pattern: $WB.xlsx.readFile(...)
@@ -504,3 +531,43 @@ rules:
         # The e2e seed calls the same DEFINER function as the writer, as the superuser of the isolated test stack
         # (07.24-42 `seedNotice`); it is not product code and runs only against ephemeral e2e databases.
         - /e2e/support/notices.ts
+
+  - id: ocw.mini-app-render
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      Mini apps render the typed view as text and allowlisted DOM elements.
+      Never insert HTML, create a srcdoc document or reparse a string in a live DOM.
+    pattern-either:
+      - pattern: $NODE.innerHTML = $INPUT
+      - pattern: $NODE.outerHTML = $INPUT
+      - pattern: $NODE.srcdoc = $INPUT
+      - pattern: $NODE.insertAdjacentHTML(...)
+      - pattern: document.write(...)
+      - pattern: document.writeln(...)
+      - pattern: $NODE.setAttribute("srcdoc", ...)
+      - pattern-regex: '\b(?:dangerouslySetInnerHTML|srcDoc)\s*='
+    paths:
+      include:
+        - /apps/api/src/modules/mini-apps/
+        - /apps/web/components/mini-apps/
+        - /apps/web/components/chat/mini-app-card.tsx
+        - /apps/web/lib/mini-app*.ts
+        - /.semgrep/tests/rules.ts
+
+  - id: ocw.mini-app-target
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      Never deliver mini app data through a wildcard window target.
+      Send the empty greeting to the configured origin and use the bound MessagePort for data.
+    pattern-either:
+      - pattern: $WINDOW.postMessage($DATA, "*", ...)
+      - pattern: '$WINDOW.postMessage($DATA, { ..., targetOrigin: "*", ... })'
+    paths:
+      include:
+        - /apps/api/src/modules/mini-apps/
+        - /apps/web/components/mini-apps/
+        - /apps/web/components/chat/mini-app-card.tsx
+        - /apps/web/lib/mini-app*.ts
+        - /.semgrep/tests/rules.ts

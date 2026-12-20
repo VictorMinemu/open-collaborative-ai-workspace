@@ -231,3 +231,28 @@ export function createAccountPoolPort(core: Pick<Core, "secrets">): AccountPoolP
     policy: loadPoolPolicy,
   };
 }
+/** Read-only half of a reserved Work Zone start. Bind review to the proxy
+ * payer the strategy would choose. Never rotate the pool during preview. */
+export async function previewProxyAccount(
+  tx: Tx,
+  deviceId: string,
+  provider: PoolProvider,
+  now: Date,
+  pinned?: string,
+) {
+  const policy = await loadPoolPolicy(tx, provider);
+  const live = await listPoolAccounts(tx, provider);
+  const eligible = live.filter((row) =>
+    usableFor(row, {
+      deviceId,
+      consumer: "work_zone",
+      scope: policy.scope,
+      modelProxy: true,
+      proxyOnly: true,
+      now,
+    }),
+  );
+  if (pinned) return eligible.find((row) => row.id === pinned) ?? null;
+  const choice = pickAccount(policy.strategy, eligible.map(candidateOf));
+  return choice ? (eligible.find((row) => row.id === choice.id) ?? null) : null;
+}

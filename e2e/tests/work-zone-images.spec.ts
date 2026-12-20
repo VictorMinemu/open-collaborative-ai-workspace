@@ -6,9 +6,11 @@ import {
   type Page,
   test,
 } from "@playwright/test";
+import { WORK_SESSION_GRAINS as G } from "../../packages/contracts/src/permissions";
 import { expectNoSeriousA11y } from "../support/a11y";
-import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
+import { apiAs, BASE_URL, ensureMember, openAs, SAM, userIdOf } from "../support/actors";
 import { bothThemes, dropFiles, type FileSpec, mockup, pasteFiles } from "../support/files";
+import { grantSessionAction } from "../support/work-zone-actions";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { ADMIN } from "./env";
 
@@ -18,7 +20,7 @@ import { ADMIN } from "./env";
  * second controller on the shared device, sees it on the prompt bubble live and opens it; the fake runtime's reply
  * lists the images it received (`Images: N (types)`, 06.1-03), which proves they reached the device. ADR-0045: any
  * other file (a PDF here) is copied into the session's working tree before the turn; the fake runtime lists what the
- * note names and the size it finds in its tree (`Files: .ocw/uploads/notes.pdf (N bytes)`).
+ * note names and the size it finds in its tree (`Files: OCW-Uploads/notes.pdf (N bytes)`).
  */
 
 test.describe.configure({ mode: "serial" });
@@ -59,6 +61,7 @@ async function pasteScreenshot(page: Page, target: Locator, bytes: Buffer) {
 
 interface Setup {
   adminApi: APIRequestContext;
+  rules: string[];
   device: FakeDeviceHandle | null;
   sessionId: string | null;
   sam: Awaited<ReturnType<typeof openAs>> | null;
@@ -70,9 +73,14 @@ async function openSession(
   browser: Browser,
   project: string,
   s: Setup,
-  opts: { name: string; runtime: "claude-code" | "codex"; mode: "plan" | "default" },
+  opts: { name: string; runtime: "claude-code" | "codex"; mode: "plan" | "default"; queue?: boolean },
 ) {
   const samId = await ensureMember(s.adminApi, SAM, "developer");
+  const sender = await userIdOf(s.adminApi);
+  for (const action of [G.FILES_VIEW, G.FILES_SHARE, ...(opts.queue ? [G.QUEUE] : [])]) {
+    s.rules.push(await grantSessionAction(s.adminApi, sender, action));
+  }
+  s.rules.push(await grantSessionAction(s.adminApi, samId, G.FILES_VIEW));
   s.device = await startFakeDevice(s.adminApi, { name: `E2E ${opts.name}`, projectName: opts.name });
   const grant = await s.adminApi.put(`/api/v1/devices/${s.device.deviceId}/grants/user/${samId}`, {
     data: { maxMode: "acceptEdits" },
@@ -101,6 +109,9 @@ async function teardown(s: Setup) {
   await s.sam?.context.close();
   if (s.sessionId) await s.adminApi.post(`/api/v1/work-sessions/${s.sessionId}/archive`, { data: {} });
   await s.device?.stop();
+  for (const id of s.rules.splice(0)) {
+    expect((await s.adminApi.delete(`/api/v1/permission-rules/${id}`)).status()).toBe(200);
+  }
   await s.adminApi.dispose();
 }
 
@@ -110,7 +121,7 @@ test("Work Zone images: a pasted screenshot reaches the device and every control
 }, info) => {
   test.setTimeout(240_000);
   const tag = info.project.name === "mobile" ? "390" : "1440";
-  const s: Setup = { adminApi: await apiAs(ADMIN), device: null, sessionId: null, sam: null };
+  const s: Setup = { adminApi: await apiAs(ADMIN), rules: [], device: null, sessionId: null, sam: null };
   try {
     await openSession(page, browser, info.project.name, s, {
       name: `img-paste-${tag}`,
@@ -226,7 +237,7 @@ test("Work Zone files: drop or pick any file, a key refused in place, queued thu
   test.setTimeout(300_000);
   const mobile = info.project.name === "mobile";
   const tag = mobile ? "390" : "1440";
-  const s: Setup = { adminApi: await apiAs(ADMIN), device: null, sessionId: null, sam: null };
+  const s: Setup = { adminApi: await apiAs(ADMIN), rules: [], device: null, sessionId: null, sam: null };
   // Every presign the composer makes: a refused file must never reach the upload routes.
   const presigned: string[] = [];
   page.on("request", (req) => {
@@ -238,6 +249,7 @@ test("Work Zone files: drop or pick any file, a key refused in place, queued thu
     // Ask first: the fake asks before writing, so a turn waits on the approval while the next prompt is queued.
     await openSession(page, browser, info.project.name, s, {
       name: `img-queue-${tag}`,
+      queue: true,
       runtime: "claude-code",
       mode: "default",
     });
@@ -344,7 +356,7 @@ test("Work Zone files: drop or pick any file, a key refused in place, queued thu
     );
     // ADR-0045: the PDF was in the working tree before the turn, and the runtime read the note naming it.
     await expect(page.getByTestId("assistant-message").last()).toContainText(
-      `Files: .ocw/uploads/notes.pdf (${PDF.length} bytes)`,
+      `Files: OCW-Uploads/notes.pdf (${PDF.length} bytes)`,
     );
     await expect(
       page
@@ -378,7 +390,7 @@ test("Work Zone images: a Codex session takes a pasted image and its reply lists
 }, info) => {
   test.setTimeout(240_000);
   const tag = info.project.name === "mobile" ? "390" : "1440";
-  const s: Setup = { adminApi: await apiAs(ADMIN), device: null, sessionId: null, sam: null };
+  const s: Setup = { adminApi: await apiAs(ADMIN), rules: [], device: null, sessionId: null, sam: null };
   try {
     await openSession(page, browser, info.project.name, s, {
       name: `img-codex-${tag}`,

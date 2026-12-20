@@ -92,13 +92,15 @@ export function registerWatchedRoutes(app: App, core: Core, ctx: WatchedCtx): vo
       reply.header("cache-control", "no-store");
       const body = req.body;
       const { organizationId, userId } = authOf(req);
-      const { server, conversationId } = await core.db.withTenant(tenant(req), (tx) =>
+      const { server, conversationId, connectionId } = await core.db.withTenant(tenant(req), (tx) =>
         previewGuard(req, tx, ctx, body),
       );
       const outcome = await readWith(core, {
         organizationId,
         userId,
         server,
+        conversationId,
+        connectionId,
         readTool: body.readTool,
         idArg: body.idArg,
         externalRef: body.externalRef,

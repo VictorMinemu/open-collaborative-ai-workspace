@@ -2,6 +2,7 @@
 
 import { MODULE_CATALOG, type ModuleId, type Permission } from "@ocw/contracts";
 import {
+  Blocks,
   Bot,
   Container,
   type LucideIcon,
@@ -68,6 +69,7 @@ const OFF_COPY: Record<ModuleId, { icon: LucideIcon; verb: "is" | "are"; extra: 
     extra: " Your pay record is kept and comes back when it is turned on again.",
   },
   // Phase 07.27 (D-10): the switch takes the person's own skills; what a lead or admin requires keeps applying.
+  mini_apps: { icon: Blocks, verb: "are", extra: "" },
   skills: { icon: Puzzle, verb: "is", extra: " Required skills still apply." },
 };
 

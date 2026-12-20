@@ -8,9 +8,13 @@ import {
 } from "@ocw/contracts";
 import { aiUsageDaily, aiUsageRecords, type Tx, tenantOf } from "@ocw/db";
 import { and, eq, sql } from "drizzle-orm";
+import type { NoticeWriter } from "../../lib/notices";
 import { utcDay } from "../bot-capabilities";
+import { loadAiChatPolicy } from "../model-gateway";
 import type { GenerationRow } from "./dto";
 import { usageDto } from "./dto";
+import { capsOf } from "./limits";
+import { recordBudgetCrossings } from "./usage-thresholds";
 
 /**
  * D-06, AICHAT-07: exactly one immutable usage record per generation and kind (append-only table, unique
@@ -93,8 +97,11 @@ export async function recordUsage(
 export async function recordStandaloneUsage(
   tx: Tx,
   i: {
-    kind: "digest" | "session_summary" | "agent_chat_title";
+    kind: "digest" | "session_summary" | "agent_chat_title" | "memory_review" | "skill_evaluation";
     subjectId: string;
+    /** A durable token measurement recovered without persisting a prompt. */
+    measurementEstimated?: boolean;
+    chargedAt?: Date;
     requesterUserId: string;
     model: ModelRef;
     reported: ReportedUsage | null;
@@ -120,7 +127,11 @@ export async function recordStandaloneUsage(
     })
     .returning();
   if (row) {
-    await addToToday(tx, { userId: i.requesterUserId, at: new Date(), backend: i.model.backend }, row);
+    await addToToday(
+      tx,
+      { userId: i.requesterUserId, at: i.chargedAt ?? new Date(), backend: i.model.backend },
+      row,
+    );
     return usageDto(row);
   }
   const [existing] = await tx
@@ -135,7 +146,12 @@ export async function recordStandaloneUsage(
 /** Tokens (reported, else estimated from the text) and cost of one model call on `m`. */
 function measure(
   m: { backend: AiBackend; provider: string; modelId: string },
-  input: { reported: ReportedUsage | null; promptText: string; outputText: string },
+  input: {
+    reported: ReportedUsage | null;
+    promptText: string;
+    outputText: string;
+    measurementEstimated?: boolean;
+  },
 ) {
   const r = input.reported;
   const reported = r !== null && typeof r.inputTokens === "number" && typeof r.outputTokens === "number";
@@ -156,20 +172,26 @@ function measure(
     outputTokens,
     cachedInputTokens,
     reasoningTokens,
-    estimated: !reported,
+    estimated: !reported || input.measurementEstimated === true,
     costMicrosUsd: cost.costMicrosUsd,
     priceRef: cost.priceRef,
   };
 }
 
 /** Adds one record's tokens and cost to the requester's counters of that UTC day and backend class (one upsert). */
-async function addToToday(
+export async function addToToday(
   tx: Tx,
-  who: { userId: string; at: Date; backend: AiBackend },
+  who: {
+    userId: string;
+    at: Date;
+    backend: AiBackend;
+    notices?: NoticeWriter | undefined;
+    private?: boolean;
+  },
   r: { inputTokens: number; outputTokens: number; costMicrosUsd: number | null },
 ): Promise<void> {
   const cost = r.costMicrosUsd ?? 0;
-  await tx
+  const [updated] = await tx
     .insert(aiUsageDaily)
     .values({
       organizationId: tenantOf(tx).organizationId,
@@ -188,5 +210,20 @@ async function addToToday(
         outputTokens: sql`${aiUsageDaily.outputTokens} + ${r.outputTokens}`,
         costMicrosUsd: sql`${aiUsageDaily.costMicrosUsd} + ${cost}`,
       },
+    })
+    .returning({ spend: aiUsageDaily.costMicrosUsd });
+  if (updated && who.backend === "org_key" && cost > 0) {
+    const policy = await loadAiChatPolicy(tx);
+    const { costMicros } = capsOf(policy, "org_key");
+    await recordBudgetCrossings(tx, {
+      userId: who.userId,
+      policyDay: utcDay(who.at),
+      budget: "org_key.cost",
+      used: updated.spend,
+      limit: costMicros,
+      enabled: policy.orgKeysEnabled,
+      notices: who.notices,
+      private: who.private,
     });
+  }
 }

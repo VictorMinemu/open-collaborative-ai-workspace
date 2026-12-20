@@ -1,10 +1,14 @@
 "use client";
 
 import { CircleStop, Square } from "lucide-react";
+import { createContext, type RefObject, useContext } from "react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { type TurnStopTarget, turnStopShown, useStopTurn, useTurnStops } from "@/lib/agent-queries";
 import { cn } from "@/lib/utils";
+
+/** Local to the initiating chat, even when the dock and the main pane both have a composer. */
+export const TurnStopFocus = createContext<RefObject<{ focus(): void } | null> | null>(null);
 
 /**
  * Stop for a running bot turn (07.23 D-09, A3; UI-SPEC § 5.3, § 8). One press sends one POST and nothing else: no
@@ -14,7 +18,7 @@ import { cn } from "@/lib/utils";
  * "Couldn't stop {Agent}. Try again." and the button returns. The state lives in the query cache (`turnStopMutation`),
  * so it survives the server's `agent.turn_stopped` removing the typer first. The API decides every press (P3).
  *
- * `hit="after"` keeps the button 24 px tall where its line must not grow (the typing line, the window caption) and gives
+ * `hit="after"` keeps the button 24 px tall where its line must not grow (an inline activity indicator) and gives
  * it a 44 px touch area below 1024 through an `after:` box instead.
  */
 export function TurnStopButton({
@@ -26,6 +30,7 @@ export function TurnStopButton({
   hit?: "grow" | "after";
   className?: string;
 }) {
+  const composer = useContext(TurnStopFocus);
   const stops = useTurnStops();
   const stop = useStopTurn(target);
   const entry = stops[target.eventId];
@@ -58,9 +63,11 @@ export function TurnStopButton({
       title={`Stop ${target.agentName}`}
       aria-busy={pending || undefined}
       disabled={pending}
-      onClick={() => {
-        // One POST per press: a second press while the first runs does nothing (T-07.23-32-03).
-        if (!pending) stop.mutate();
+      onClick={(event) => {
+        // One POST per press. A keyboard activation loses its target when the button disappears.
+        if (pending) return;
+        if (event.detail === 0) composer?.current?.focus();
+        stop.mutate();
       }}
       className={cn(
         "h-6 shrink-0 gap-1 px-1.5 font-medium text-[12px] text-foreground",

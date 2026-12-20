@@ -2,6 +2,12 @@ import { z } from "zod";
 import { LiveInputFrame } from "./browser";
 import { Id, IsoDateTime } from "./common";
 import {
+  SandboxRestoreRequest,
+  SandboxTurnChangesAnswer,
+  SandboxTurnsAnswer,
+  SNAPSHOT_LIMITS,
+} from "./file-history";
+import {
   AgentChannelSandboxDeleteResponse,
   AgentChannelSandboxExecResponse,
   AgentChannelSandboxReadResponse,
@@ -36,7 +42,7 @@ import {
  * is policy-free plumbing: the API decides and audits every call before it reaches this protocol. sandboxd never calls
  * the API; the API long-polls `events`.
  *
- * This file imports only `sandbox.ts` and `common.ts`.
+ * The snapshot protocol reuses the personal restore contract and limits.
  */
 
 // ---------------------------------------------------------------- objects
@@ -55,7 +61,16 @@ export const SANDBOXD_LABELS = {
  * installer and reviewer, and `files`, a network-none helper for people's file operations on a stopped or killed
  * sandbox.
  */
-export const SandboxdKind = z.enum(["sbx", "brw", "egress", "installer", "review", "files"]);
+export const SandboxdKind = z.enum([
+  "sbx",
+  "brw",
+  "egress",
+  "installer",
+  "review",
+  "files",
+  "snap",
+  "convert",
+]);
 export type SandboxdKind = z.infer<typeof SandboxdKind>;
 
 /** Which bot of which organization; sandboxd refuses an object whose labels name another. */
@@ -129,6 +144,7 @@ const Applied = z.object({ ok: z.literal(true) });
  */
 export const SandboxdExec = z.strictObject({
   target: SandboxdTarget,
+  turnId: Id.optional(),
   argv: SandboxArgv,
   cwd: SandboxRelativePath,
   timeoutMs: z
@@ -147,6 +163,7 @@ export type SandboxdExecResult = z.infer<typeof SandboxdExecResult>;
 
 export const SandboxdProcess = z.strictObject({
   target: SandboxdTarget,
+  turnId: Id.optional(),
   processId: SandboxProcessId,
   action: z.enum(["poll", "kill"]),
 });
@@ -193,6 +210,55 @@ function base64Of(maxBytes: number) {
     .regex(/^[A-Za-z0-9+/]*={0,2}$/, "base64");
 }
 
+export const CONVERT_LIMITS = {
+  input: 20 * 1024 * 1024,
+  output: 50 * 1024 * 1024,
+  timeoutMs: 60_000,
+  concurrent: 2,
+} as const;
+export const FILES_CHUNK_BYTES = 2 * 1024 * 1024;
+export const SANDBOXD_CONVERT_CODES = [
+  "unsupported",
+  "too_large",
+  "failed",
+  "timeout",
+  "busy",
+  "update_pending",
+] as const;
+export const SandboxdConvertInput = z.discriminatedUnion("format", [
+  z.strictObject({
+    format: z.literal("pdf"),
+    ext: z.enum(["docx", "doc", "odt", "rtf"]),
+    bytes: base64Of(CONVERT_LIMITS.input),
+  }),
+  z.strictObject({
+    format: z.literal("xlsx"),
+    ext: z.enum(["xls", "ods"]),
+    bytes: base64Of(CONVERT_LIMITS.input),
+  }),
+]);
+export type SandboxdConvertInput = z.infer<typeof SandboxdConvertInput>;
+export const SandboxdConvertAnswer = z.discriminatedUnion("ok", [
+  z.strictObject({ ok: z.literal(true), bytes: base64Of(CONVERT_LIMITS.output) }),
+  z.strictObject({ ok: z.literal(false), code: z.enum(SANDBOXD_CONVERT_CODES) }),
+]);
+export type SandboxdConvertAnswer = z.infer<typeof SandboxdConvertAnswer>;
+export const SandboxdFilesChunk = z.strictObject({
+  target: SandboxdTarget,
+  path: SandboxFilePath,
+  offset: z.int().nonnegative(),
+  length: z.int().positive().max(FILES_CHUNK_BYTES),
+});
+export type SandboxdFilesChunk = z.infer<typeof SandboxdFilesChunk>;
+export const SandboxdFilesChunkAnswer = z.strictObject({
+  size: z.int().nonnegative(),
+  data: base64Of(FILES_CHUNK_BYTES),
+});
+export type SandboxdFilesChunkAnswer = z.infer<typeof SandboxdFilesChunkAnswer>;
+const SnapshotTurn = z.strictObject({ target: SandboxdTarget, turnId: Id });
+export const SandboxdSnapReadAnswer = z.strictObject({ data: base64Of(SNAPSHOT_LIMITS.copyBytes) });
+export const SandboxdSnapRestoreAnswer = z.strictObject({ restored: z.int().nonnegative().max(50) });
+
 export const SandboxdFilesList = z.strictObject({
   target: SandboxdTarget,
   path: SandboxRelativePath,
@@ -215,6 +281,7 @@ export type SandboxdFilesRead = z.infer<typeof SandboxdFilesRead>;
 export const SandboxdFilesWrite = z
   .strictObject({
     target: SandboxdTarget,
+    turnId: Id.optional(),
     path: SandboxFilePath,
     content: z.string().max(Math.ceil(SANDBOX_LIMITS.writeMaxBytes / 3) * 4),
     encoding: SandboxFileEncoding,
@@ -245,6 +312,7 @@ export type SandboxdFilesShaResponse = z.infer<typeof SandboxdFilesShaResponse>;
  */
 export const SandboxdFilesMove = z.strictObject({
   target: SandboxdTarget,
+  turnId: Id.optional(),
   from: SandboxFilePath,
   to: SandboxFilePath,
 });
@@ -256,6 +324,7 @@ export type SandboxdFilesMoveResponse = z.infer<typeof SandboxdFilesMoveResponse
 
 export const SandboxdFilesDelete = z.strictObject({
   target: SandboxdTarget,
+  turnId: Id.optional(),
   path: SandboxFilePath,
   recursive: z.boolean().default(false),
 });
@@ -264,6 +333,7 @@ export type SandboxdFilesDelete = z.infer<typeof SandboxdFilesDelete>;
 /** People's upload and the F-8 import of a conversation attachment: bytes the API already holds, base64. */
 export const SandboxdFilesUpload = z.strictObject({
   target: SandboxdTarget,
+  turnId: Id.optional(),
   path: SandboxFilePath,
   data: base64Of(SANDBOX_LIMITS.uploadMaxBytes),
   /** false → `exists` when the file is there (`upload_exists` 409 for people). */
@@ -398,6 +468,9 @@ export const SandboxdErrorCode = z.enum([
   "target_exists",
   /** The bot's shell runs an image whose `ocw-files` predates the command; it is re-created on drift (ADR-0043). */
   "update_pending",
+  "no_copy",
+  "turn_not_found",
+  "changed_since",
 ]);
 export type SandboxdErrorCode = z.infer<typeof SandboxdErrorCode>;
 
@@ -416,6 +489,23 @@ export type SandboxdError = z.infer<typeof SandboxdError>;
  */
 
 const ContextRef = z.strictObject({ target: SandboxdTarget, contextId: Id });
+
+/** Authenticated API-to-broker control only. No fields, selectors, credential
+ * material, site-selected operation or free-form acknowledgement. */
+export const PrivateSignInOperation = ContextRef.extend({
+  generation: Id,
+  intent: z.enum(["suspend", "sign_in", "factor", "mail", "hand_back", "keep"]),
+  origin: z.literal("https://signin.ocw.test"),
+  serviceId: z.literal("ocw-signin-fixture"),
+  serviceRevision: z.literal(1),
+  expiresAt: IsoDateTime,
+});
+export type PrivateSignInOperation = z.infer<typeof PrivateSignInOperation>;
+export const PrivateSignInResult = z.strictObject({
+  generation: Id,
+  status: z.enum(["suppressed", "confirmed", "ready"]),
+});
+export type PrivateSignInResult = z.infer<typeof PrivateSignInResult>;
 
 /** An element ref from the redacted snapshot (never a CSS or XPath selector). */
 export const SnapshotRef = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, "a snapshot ref");
@@ -821,6 +911,12 @@ export const SandboxdOp = z.enum([
   "filesImport",
   "filesSha",
   "filesMove",
+  "convert",
+  "filesChunk",
+  "snapTurns",
+  "snapChanges",
+  "snapRead",
+  "snapRestore",
   "events",
   "browserEnsure",
   "contextOpen",
@@ -834,6 +930,7 @@ export const SandboxdOp = z.enum([
   "contextHold",
   "contextLock",
   "contextTakeover",
+  "contextPrivate",
   "contextResize",
   "contextFrames",
   "contextInput",
@@ -884,6 +981,42 @@ export const SANDBOXD_ROUTES = {
     path: "/v1/files/stat",
     input: SandboxdFilePathRequest,
     output: SandboxFileEntry,
+  },
+  convert: {
+    method: "POST",
+    path: "/v1/convert",
+    input: SandboxdConvertInput,
+    output: SandboxdConvertAnswer,
+  },
+  filesChunk: {
+    method: "POST",
+    path: "/v1/files/chunk",
+    input: SandboxdFilesChunk,
+    output: SandboxdFilesChunkAnswer,
+  },
+  snapTurns: {
+    method: "POST",
+    path: "/v1/snap/turns",
+    input: TargetOnly.extend({ path: SandboxFilePath.optional() }),
+    output: SandboxTurnsAnswer,
+  },
+  snapChanges: {
+    method: "POST",
+    path: "/v1/snap/changes",
+    input: SnapshotTurn,
+    output: SandboxTurnChangesAnswer,
+  },
+  snapRead: {
+    method: "POST",
+    path: "/v1/snap/read",
+    input: SnapshotTurn.extend({ path: SandboxFilePath }),
+    output: SandboxdSnapReadAnswer,
+  },
+  snapRestore: {
+    method: "POST",
+    path: "/v1/snap/restore",
+    input: SandboxRestoreRequest.safeExtend({ target: SandboxdTarget, turnId: Id }),
+    output: SandboxdSnapRestoreAnswer,
   },
   filesRead: {
     method: "POST",
@@ -989,6 +1122,12 @@ export const SANDBOXD_ROUTES = {
     path: "/v1/browsers/contexts/lock",
     input: SandboxdContextLock,
     output: z.object({ locked: z.literal(true) }),
+  },
+  contextPrivate: {
+    method: "POST",
+    path: "/v1/browsers/contexts/private",
+    input: PrivateSignInOperation,
+    output: PrivateSignInResult,
   },
   contextTakeover: {
     method: "POST",

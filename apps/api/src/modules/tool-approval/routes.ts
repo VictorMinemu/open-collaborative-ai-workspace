@@ -3,6 +3,12 @@ import {
   DeleteToolApprovalPolicyQuery,
   Id,
   IdParams,
+  PersonalRuleBulk,
+  PersonalRuleBulkAnswer,
+  PersonalRuleCreate,
+  PersonalRuleMode,
+  QuorumPolicy,
+  ReusableScopes,
   TOOL_APPROVAL_LIMITS,
   ToolApprovalAccess,
   ToolApprovalHistory,
@@ -17,9 +23,12 @@ import {
 import type { Tx } from "@ocw/db";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
+import { markDecided } from "../../authz";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { badRequest, conflict, HttpError, notFound } from "../../lib/errors";
+import { isApprovalStatisticsAdmin } from "../approval";
 import { orgResource, type PermissionService, unitResource } from "../organization";
+import { addPersonalRule, bulkPersonalRules, personalCounts, personalTools } from "./personal";
 import {
   allUnits,
   approvableCatalog,
@@ -40,6 +49,7 @@ import {
   updatePolicy,
   weakerThanInherited,
 } from "./policies";
+import { amountDescriptors, saveQuorumRule } from "./policy-roster";
 
 const tags = ["tool-approval"];
 const MANAGE = "tool_approval.manage" as const;
@@ -55,6 +65,8 @@ type Unit = { id: string; name: string; path: string[] };
 const CreateBody = z.strictObject({
   scopeUnitId: Id.nullable(),
   toolPattern: z.string().min(1).max(200),
+  reusableScopes: ReusableScopes.optional(),
+  quorum: QuorumPolicy.optional(),
   mode: ToolApprovalMode,
   approverKind: ToolApproverKind,
   approverUserIds: z.array(Id).max(TOOL_APPROVAL_LIMITS.approverUsersMax).optional(),
@@ -76,7 +88,7 @@ export function registerToolApprovalRoutes(
   app: App,
   core: Core,
   perms: PermissionService,
-  deps: { loadCatalog: LoadCatalog },
+  deps: { loadCatalog: LoadCatalog; miniAppsAvailable?: boolean },
 ) {
   const user = { config: { authz: "user" as const }, preHandler: [core.identity.requireUser] };
 
@@ -106,6 +118,10 @@ export function registerToolApprovalRoutes(
     if (!rule) {
       await perms.can(req, tx, MANAGE, orgResource());
       throw notFound("Rule not found", "policy_not_found");
+    }
+    if (rule.scopeUserId === authOf(req).userId) {
+      markDecided(req);
+      return { rule, unit: null };
     }
     return { rule, unit: await manageScope(req, tx, rule.scopeUnitId) };
   }
@@ -160,11 +176,24 @@ export function registerToolApprovalRoutes(
         const units = await perms.filter(req, tx, await allUnits(tx), MANAGE, (u) => unitResource(u));
         return {
           manageable: { organization, unitIds: units.slice(0, ACCESS_UNITS_MAX).map((u) => u.id) },
+          ...(organization && (await isApprovalStatisticsAdmin(tx, authOf(req).userId))
+            ? { canViewStatistics: true as const }
+            : {}),
         };
       });
     },
   );
 
+  app.post(
+    "/tool-approval-policies/me/bulk",
+    { ...user, schema: { tags, body: PersonalRuleBulk, response: { 200: PersonalRuleBulkAnswer } } },
+    async (req) => {
+      markDecided(req);
+      return core.db.withTenant(tenant(req), (tx) =>
+        bulkPersonalRules(tx, core, authOf(req).userId, req.body.serverId),
+      );
+    },
+  );
   app.get(
     "/tool-approval-policies",
     {
@@ -173,6 +202,22 @@ export function registerToolApprovalRoutes(
     },
     async (req, reply) => {
       reply.header("cache-control", "no-store");
+      if (req.query.scope === "me") {
+        markDecided(req);
+        const { userId } = authOf(req);
+        return core.db.withTenant(tenant(req), async (tx) => {
+          const own = (await loadToolApprovalPolicies(tx, userId)).filter(
+            (row) => row.scopeUserId === userId,
+          );
+          return {
+            scope: { unitId: null, label: "You" },
+            policies: await toPolicyDtos(tx, own),
+            inherited: [],
+            catalog: [],
+            approverLabels: {},
+          };
+        });
+      }
       const scopeId = req.query.scope === "org" ? null : req.query.scope;
       return core.db.withTenant(tenant(req), async (tx) => {
         const unit = await manageScope(req, tx, scopeId);
@@ -188,13 +233,15 @@ export function registerToolApprovalRoutes(
         }
         const inheritedDtos = await toPolicyDtos(tx, inherited);
         return {
+          ...(!unit ? { personalRuleCounts: await personalCounts(tx) } : {}),
           scope: { unitId: scopeId, label: unit ? unit.name : ORGANIZATION_LABEL },
           policies: await toPolicyDtos(tx, own),
           inherited: inheritedDtos.map((p) => ({
             ...p,
             scopeLabel: scopeNames.get(p.scopeUnitId) ?? ORGANIZATION_LABEL,
           })),
-          catalog: await approvableCatalog(tx, await deps.loadCatalog(tx)),
+          amountDescriptors: [...(await amountDescriptors(tx)).values()],
+          catalog: await approvableCatalog(tx, await deps.loadCatalog(tx), deps.miniAppsAvailable),
           approverLabels: Object.fromEntries(labels),
         };
       });
@@ -203,9 +250,29 @@ export function registerToolApprovalRoutes(
 
   app.post(
     "/tool-approval-policies",
-    { ...user, schema: { tags, body: CreateBody, response: { 201: ToolApprovalPolicy } } },
+    {
+      ...user,
+      schema: {
+        tags,
+        body: z.union([CreateBody, PersonalRuleCreate]),
+        response: { 201: ToolApprovalPolicy },
+      },
+    },
     async (req, reply) => {
       const body = req.body;
+      if ("scope" in body) {
+        markDecided(req);
+        const { userId } = authOf(req);
+        const created = await core.db.withTenant(tenant(req), async (tx) => {
+          const tools = await personalTools(tx, userId);
+          if (!tools.some((t) => t.tool === body.toolPattern || t.safeName + "__*" === body.toolPattern))
+            throw notFound("Connector tool not found", "tool_not_found");
+          const row = await addPersonalRule(tx, core, userId, body.toolPattern, body.mode);
+          return (await toPolicyDtos(tx, [row]))[0];
+        });
+        reply.code(201);
+        return created;
+      }
       // The contract's approver rules now; the pattern's own codes after the scope is authorized.
       const checked = CreateToolApprovalPolicyRequest.safeParse(body);
       const issues = checked.success ? [] : checked.error.issues.filter((i) => i.path[0] !== "toolPattern");
@@ -221,8 +288,10 @@ export function registerToolApprovalRoutes(
           scopeUnitId: body.scopeUnitId,
           toolPattern: body.toolPattern,
           mode: body.mode,
+          ...(body.quorum ? { quorum: body.quorum } : {}),
           approverKind: body.approverKind,
           approverUserIds: body.approverUserIds ?? [],
+          reusableScopes: body.reusableScopes ?? [],
         };
         await assertApprovers(tx, input);
         await assertNotWeaker(tx, unit, input);
@@ -234,6 +303,7 @@ export function registerToolApprovalRoutes(
           throw conflict("A rule for this tool already exists in this scope", "policy_exists");
         }
         const row = await guarded(() => insertPolicy(tx, core.audit, authOf(req).userId, input));
+        await saveQuorumRule(tx, row);
         const [dto] = await toPolicyDtos(tx, [row]);
         return dto;
       });
@@ -263,7 +333,19 @@ export function registerToolApprovalRoutes(
         const approverUserIds =
           patch.approverUserIds ??
           (approverKind === "users" && rule.approverKind === "users" ? rule.approverUserIds : []);
-        const next = { mode, approverKind, approverUserIds };
+        if (
+          rule.scopeUserId &&
+          (!PersonalRuleMode.safeParse(mode).success ||
+            approverKind !== "requester" ||
+            approverUserIds.length > 0 ||
+            (patch.reusableScopes?.length ?? 0) > 0)
+        )
+          throw badRequest("Personal rules can only ask you for approval", "invalid_personal_rule");
+        const reusableScopes =
+          patch.reusableScopes ??
+          (mode === "always" && approverKind === "requester" ? rule.reusableScopes : []);
+        const quorum = patch.quorum === undefined ? rule.quorum : patch.quorum;
+        const next = { mode, approverKind, approverUserIds, reusableScopes, ...(quorum ? { quorum } : {}) };
         const merged = CreateToolApprovalPolicyRequest.safeParse({
           scopeUnitId: rule.scopeUnitId,
           toolPattern: rule.toolPattern,
@@ -272,12 +354,14 @@ export function registerToolApprovalRoutes(
         });
         if (!merged.success) throw validationError(merged.error.issues);
         await assertApprovers(tx, next);
-        await assertNotWeaker(tx, unit, { id: rule.id, toolPattern: rule.toolPattern, mode });
+        if (!rule.scopeUserId)
+          await assertNotWeaker(tx, unit, { id: rule.id, toolPattern: rule.toolPattern, mode });
         if (rule.version !== patch.expectedVersion) throw await versionConflict(tx, rule.id);
         const updated = await guarded(() =>
           updatePolicy(tx, core.audit, authOf(req).userId, rule, patch.expectedVersion, next),
         );
         if (!updated) throw await versionConflict(tx, rule.id);
+        await saveQuorumRule(tx, updated, rule);
         const [dto] = await toPolicyDtos(tx, [updated]);
         return dto;
       }),
@@ -292,6 +376,7 @@ export function registerToolApprovalRoutes(
         if (rule.version !== req.query.expectedVersion) throw await versionConflict(tx, rule.id);
         const done = await guarded(() => deletePolicy(tx, core.audit, rule, req.query.expectedVersion));
         if (!done) throw await versionConflict(tx, rule.id);
+        await saveQuorumRule(tx, rule, rule, true);
       });
       return reply.code(204).send();
     },

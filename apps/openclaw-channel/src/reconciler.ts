@@ -6,6 +6,7 @@ import type {
   CellSnapshot,
   CellSubscription,
 } from "./agent-channel-protocol.js";
+import { BACKGROUND_TOOLS, CONFINED_TOOL_NAMES, FILE_SEND_TOOL } from "./agent-channel-protocol.js";
 import { planCellAccountPool } from "./cell-account-pool.js";
 import { openClawAgentIdFor, sanitizeName } from "./mention-mapper.js";
 import { withTurnScopedTools } from "./turn-scoped-tools.js";
@@ -66,6 +67,29 @@ const FAMILY_GRANTS: ReadonlySet<string> = new Set(["bundle-mcp", "bundle-lsp"])
  */
 const IN_CELL_SESSION_TOOL = /^(?:sessions?_|conversations_|agents_)|^subagents$/u;
 
+// Mirror the cell host's word rules from isDangerousToolName. The exceptions
+// are exact platform tools whose names include a protected word, never prefixes.
+// No shared package can be loaded from an installed OpenClaw plugin.
+const DECIDED_TOOLS = new Set<string>([...CONFINED_TOOL_NAMES, ...BACKGROUND_TOOLS, FILE_SEND_TOOL]);
+function refusedCellWords(name: string) {
+  if (DECIDED_TOOLS.has(name.trim().toLowerCase())) return false;
+  const words = new Set(
+    name
+      .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+      .toLowerCase()
+      .split(/[^a-z0-9]+/),
+  );
+  const anyOf = (values: string) => values.split(" ").some((word) => words.has(word));
+  return (
+    anyOf("exec execute execution shell bash zsh sh powershell cmd spawn process subprocess terminal pty") ||
+    anyOf("browser puppeteer playwright computer canvas screen mouse keyboard gateway node nodes openclaw") ||
+    anyOf("send message messages messaging sms sessions") ||
+    (anyOf("fs file files filesystem dir directory folder path") &&
+      anyOf("write edit delete remove rm move mv rename create mkdir patch chmod")) ||
+    (anyOf("config configuration settings") && anyOf("set write update patch apply edit"))
+  );
+}
+
 /** The tools a bot entry may list in `alsoAllow`: never a dangerous name, a group, a family or a wildcard. */
 export function allowedAgentTools(tools: readonly string[] | undefined): string[] {
   return [...new Set(tools ?? [])].filter((t) => {
@@ -76,7 +100,8 @@ export function allowedAgentTools(tools: readonly string[] | undefined): string[
       !lower.startsWith("group:") &&
       !DANGEROUS_SET.has(lower) &&
       !FAMILY_GRANTS.has(lower) &&
-      !IN_CELL_SESSION_TOOL.test(lower)
+      !IN_CELL_SESSION_TOOL.test(lower) &&
+      !refusedCellWords(t)
     );
   });
 }
@@ -452,7 +477,7 @@ export type ReconcilePlan = {
   env: Record<string, string>;
   /** What to report via POST /agents/:id/status once the write succeeded. */
   results: AgentProvisioningResult[];
-  /** New `tools.web.search.provider` (D-09), or null to leave it alone. */
+  /** Legacy field for the cell adapter. The API now owns web search (07.28). */
   webSearchProvider: string | null;
   /** `mcp.servers.<safeName>` to write (D-13). */
   upsertMcpServers: McpServerEntries;
@@ -502,7 +527,7 @@ export function planReconcile(
   >,
   opts: {
     readySubscriptions?: ReadonlySet<string>;
-    /** Search provider plugins loaded in this cell (`plugins.allow`); a provider not loaded is never set. */
+    /** Kept for callers that still report native search plugins. Ignored since 07.28. */
     searchProviders?: ReadonlySet<string>;
     /**
      * The gateway env as OpenClaw last resolved it (the port passes `process.env`): an MCP header whose value
@@ -599,12 +624,6 @@ export function planReconcile(
   const staleOpenAIId = renameOpenAI ? "openai" : RENAMED_OPENAI_PROVIDER;
   const removeProviders = staleOpenAIId in existingProviders ? [staleOpenAIId] : [];
 
-  const wantedSearch = cell.webSearch?.provider;
-  const webSearchProvider =
-    wantedSearch && wantedSearch !== current.webSearchProvider && opts.searchProviders?.has(wantedSearch)
-      ? wantedSearch
-      : null;
-
   // MCP servers (D-13): only servers with an enabled tool are rendered, so the cell never connects to the rest.
   const existingMcp = current.mcpServers ?? {};
   const upsertMcpServers: McpServerEntries = {};
@@ -642,12 +661,11 @@ export function planReconcile(
     removeProviders,
     env,
     results,
-    webSearchProvider,
+    webSearchProvider: null,
     upsertMcpServers,
     removeMcpServers,
     compaction,
     changed:
-      webSearchProvider !== null ||
       compaction !== null ||
       Object.keys(upsertMcpServers).length > 0 ||
       removeMcpServers.length > 0 ||
@@ -669,6 +687,8 @@ export type MutableConfig = {
 
 /** Applies a plan to a mutable config draft (inside OpenClaw's `mutateConfigFile`). */
 export function applyPlanToDraft(draft: MutableConfig, plan: ReconcilePlan): void {
+  draft.agents ??= {};
+  draft.agents.defaults = { ...sub(draft.agents.defaults), reasoningDefault: "on" };
   if (plan.compaction) {
     draft.agents ??= {};
     const defaults = sub(draft.agents.defaults);
@@ -685,11 +705,6 @@ export function applyPlanToDraft(draft: MutableConfig, plan: ReconcilePlan): voi
         memoryFlush: { ...sub(current.memoryFlush), ...plan.compaction.memoryFlush },
       },
     };
-  }
-  if (plan.webSearchProvider) {
-    draft.tools ??= {};
-    draft.tools.web ??= {};
-    draft.tools.web.search = { ...(draft.tools.web.search ?? {}), provider: plan.webSearchProvider };
   }
   if (Object.keys(plan.upsertProviders).length > 0) {
     draft.models ??= {};

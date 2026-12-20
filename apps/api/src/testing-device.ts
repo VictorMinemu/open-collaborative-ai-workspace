@@ -1,14 +1,217 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import {
+  DeviceAccessToken,
+  DeviceExchangeChallenge,
+  DeviceGrantBinding,
+  DeviceRotationChallenge,
+  deviceProofBytes,
+  type FolderCapabilities,
   RUNTIME_FILE_ROUTE,
   RuntimeFilePutAnswer,
   type RuntimeId,
   type RuntimeSelfStatus,
+  SessionArtifactCommandFrame,
   SessionFileReadPayload,
   SessionFileWritePayload,
+  SocketChallengeFrame,
+  SocketProofFrame,
   sessionFileAckError,
+  type WorkspaceMcpCapability,
 } from "@ocw/contracts";
 import WebSocket from "ws";
+import type { TestClient, TestStack } from "./testing";
+import { pairSignedDevice, type SignedTestDevice, testDeviceIngress } from "./testing-device-grant";
+
+/** Explicit evidence for recovery tests. The default peer remains a legacy host. */
+export const resumeCapabilities = {
+  supportsImages: false,
+  supportsSteer: false,
+  supportsResume: true,
+  supportsPermissionModes: ["default"],
+};
+
+type TestSigner = Omit<SignedTestDevice, "bootstrap">;
+interface Pairing {
+  signer: TestSigner;
+  ingress?: ReturnType<typeof testDeviceIngress>;
+  listeners: Set<string>;
+  origin: string;
+}
+
+// Test callers hold an opaque reference. Only the approved fixture can sign,
+// and only on the listener(s) belonging to its disposable test stack.
+const prefix = "test-device:";
+const handles = new Map<string, Pairing>();
+const byServer = new WeakMap<object, Set<string>>();
+
+export async function pairTestDevice(
+  stack: TestStack & { peer?: { baseUrl: string } },
+  owner: TestClient,
+  name: string,
+  platform: "darwin" | "linux" | "win32" = "darwin",
+  upgrade?: string,
+) {
+  const { claims, ownerUserId, clientId, publicKey, prove } = await pairSignedDevice(
+    stack,
+    owner,
+    upgrade ? { intent: "upgrade", deviceId: upgrade } : undefined,
+    { name, platform },
+  );
+  return registerTestDevice(stack, { claims, ownerUserId, clientId, publicKey, prove });
+}
+
+/** @internal Register a synthetic signed identity only for the disposable test listeners. */
+export function registerTestDevice(stack: TestStack & { peer?: { baseUrl: string } }, signer: TestSigner) {
+  const server = stack.built.app.server;
+  if (!server.listening) throw new Error("Test device is unavailable");
+  let keys = byServer.get(server);
+  if (!keys) {
+    const current = new Set<string>();
+    keys = current;
+    byServer.set(server, current);
+    server.once("close", () => {
+      for (const key of current) handles.delete(key);
+      byServer.delete(server);
+    });
+  }
+  const token = prefix + randomUUID();
+  const listeners = new Set([stack.baseUrl]);
+  if (stack.peer) listeners.add(stack.peer.baseUrl);
+  keys.add(token);
+  handles.set(token, {
+    signer,
+    listeners,
+    ingress: testDeviceIngress(stack),
+    origin: new URL(stack.env.OCW_PUBLIC_API_URL).origin,
+  });
+  return { deviceId: signer.claims.deviceId, token };
+}
+
+/** Use both synthetic signers and the real challenge and completion endpoints.
+ * Preserve the old handle so in-flight callers retain only the old authority. */
+export async function rotateTestDevice(
+  stack: TestStack & { peer?: { baseUrl: string } },
+  device: string | SignedTestDevice,
+) {
+  const { baseUrl } = stack;
+  const origin = new URL(stack.env.OCW_PUBLIC_API_URL).origin;
+  const previous = typeof device === "string" ? pairing(baseUrl, device) : undefined;
+  const signer = typeof device === "string" ? previous?.signer : device;
+  if (!signer || (previous && previous.origin !== origin)) throw new Error("Test device unavailable");
+  const { token } = await signedAccess(baseUrl, { origin, signer });
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const key = publicKey.export({ format: "jwk" }).x;
+  if (!key) throw new Error("Missing test public key");
+  const keyId = createHash("sha256").update(Buffer.from(key, "base64url")).digest("hex");
+  const current = signer.claims;
+  const signed: SignedTestDevice = {
+    ...signer,
+    bootstrap: "",
+    publicKey: key,
+    claims: { ...current, generation: current.generation + 1, keyId },
+    prove: (c) => ({
+      version: 1,
+      algorithm: "Ed25519",
+      signature: sign(null, deviceProofBytes(c), privateKey).toString("base64url"),
+    }),
+  };
+  async function post(suffix: string, data: unknown) {
+    const response = await fetch(`${baseUrl}/api/v1/devices/rotate${suffix}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify(data),
+      redirect: "error",
+    });
+    if (response.status !== 200) {
+      await response.body?.cancel();
+      throw new Error(`Test key change HTTP ${response.status}`);
+    }
+    return response.json();
+  }
+  const challenge = DeviceRotationChallenge.safeParse(await post("/challenge", { publicKey: key }));
+  if (!challenge.success) throw new Error("Test rotation unavailable");
+  const c = challenge.data;
+  if (
+    c.origin !== origin ||
+    c.deviceId !== current.deviceId ||
+    c.organizationId !== current.organizationId ||
+    c.clientId !== signer.clientId ||
+    c.ownerUserId !== signer.ownerUserId ||
+    c.expiresAt <= Date.now() ||
+    c.generation !== current.generation ||
+    c.nextGeneration !== signed.claims.generation ||
+    c.oldFingerprint !== current.keyId ||
+    c.fingerprint !== keyId
+  )
+    throw new Error("Unexpected test rotation");
+  const reply = DeviceGrantBinding.safeParse(
+    await post("", {
+      challengeId: c.challengeId,
+      proof: { current: signer.prove(c), candidate: signed.prove(c) },
+    }),
+  );
+  if (
+    !reply.success ||
+    reply.data.deviceId !== current.deviceId ||
+    reply.data.organizationId !== current.organizationId ||
+    reply.data.generation !== signed.claims.generation
+  )
+    throw new Error("Test key not confirmed");
+  const paired = registerTestDevice(stack, signed);
+  const next = pairing(baseUrl, paired.token);
+  if (previous && next) for (const listener of previous.listeners) next.listeners.add(listener);
+  return { ...paired, signed };
+}
+
+function pairing(baseUrl: string, handle: string) {
+  if (!handle.startsWith(prefix)) return undefined;
+  const entry = handles.get(handle);
+  if (!entry?.listeners.has(baseUrl)) throw new Error("Test device is unavailable");
+  return entry;
+}
+
+async function signedAccess(
+  baseUrl: string,
+  { signer, origin, ingress }: Pick<Pairing, "signer" | "origin" | "ingress">,
+) {
+  const { claims, ownerUserId, clientId, publicKey, prove } = signer;
+  const { deviceId, organizationId, keyId: fingerprint, generation } = claims;
+  async function post(action: "challenge" | "token", body: unknown) {
+    const res = await fetch(`${baseUrl}/api/v1/devices/${action}`, {
+      method: "POST",
+      headers: { ...ingress, "content-type": "application/json" },
+      body: JSON.stringify(body),
+      redirect: "error",
+    });
+    if (res.status !== 200) {
+      await res.body?.cancel();
+      throw new Error(`device token exchange: HTTP ${res.status}`);
+    }
+    if (res.headers.get("cache-control") !== "no-store") throw new Error("Invalid test device cache policy");
+    return res.json();
+  }
+  const parsed = DeviceExchangeChallenge.safeParse(
+    await post("challenge", { deviceId, organizationId, fingerprint, generation, ownerUserId, clientId }),
+  );
+  if (!parsed.success) throw new Error("Invalid test challenge");
+  const c = parsed.data;
+  if (
+    c.deviceId !== deviceId ||
+    c.organizationId !== organizationId ||
+    c.fingerprint !== fingerprint ||
+    c.generation !== generation ||
+    c.ownerUserId !== ownerUserId ||
+    c.clientId !== clientId ||
+    c.origin !== origin ||
+    c.expiresAt <= Date.now()
+  )
+    throw new Error("Unexpected test challenge");
+  const result = DeviceAccessToken.safeParse(
+    await post("token", { challengeId: c.challengeId, publicKey, proof: prove(c) }),
+  );
+  if (!result.success) throw new Error("Invalid test access response");
+  return result.data;
+}
 
 /**
  * Contracts-level fake daemon for API integration tests: speaks raw Device Link frames (hello, ack, events,
@@ -37,9 +240,10 @@ export class FakeDevice {
     });
   }
 
-  static open(baseUrl: string, token: string): Promise<FakeDevice> {
+  static open(baseUrl: string, token: string, ingress?: Pairing["ingress"]): Promise<FakeDevice> {
+    if (token.startsWith(prefix)) return Promise.reject(new Error("Use the paired test device"));
     const ws = new WebSocket(`${baseUrl.replace(/^http/, "ws")}/runtime/ws`, {
-      headers: { authorization: `Bearer ${token}` },
+      headers: { ...ingress, authorization: `Bearer ${token}` },
     });
     return new Promise((resolve, reject) => {
       ws.once("open", () => {
@@ -53,8 +257,51 @@ export class FakeDevice {
     });
   }
 
-  /** Exchange the long-lived device token for a 10-minute device JWT (what the daemon does before connecting). */
+  /** Consume the actual server challenge once. open() remains available to unproven negative clients. */
+  static async openSigned(
+    baseUrl: string,
+    token: string,
+    who: TestSigner,
+    ingress?: Pairing["ingress"],
+  ): Promise<FakeDevice> {
+    const client = await FakeDevice.open(baseUrl, token, ingress);
+    try {
+      const frame = SocketChallengeFrame.safeParse(await client.next(() => true));
+      if (!frame.success) throw new Error();
+      const c = frame.data.challenge;
+      const { deviceId, organizationId, keyId, generation } = who.claims;
+      if (
+        c.deviceId !== deviceId ||
+        c.organizationId !== organizationId ||
+        c.fingerprint !== keyId ||
+        c.generation !== generation ||
+        c.clientId !== who.clientId ||
+        c.ownerUserId !== who.ownerUserId ||
+        c.jwtDigest !== createHash("sha256").update(token).digest("hex") ||
+        Date.now() >= c.expiresAt
+      )
+        throw new Error();
+      client.send(
+        SocketProofFrame.parse({ type: "socket.proof", challengeId: c.challengeId, proof: who.prove(c) }),
+      );
+      return client;
+    } catch {
+      await client.close();
+      throw new Error("Test socket proof failed");
+    }
+  }
+
+  /** Expose the validated expiry only to signed fixture checks. */
+  static async signedGrant(baseUrl: string, handle: string) {
+    const entry = pairing(baseUrl, handle);
+    if (!entry) throw new Error("Test device is unavailable");
+    return signedAccess(baseUrl, entry);
+  }
+
+  /** Signed by default. Legacy fixtures supply their own old-wire credential explicitly. */
   static async exchange(baseUrl: string, deviceToken: string): Promise<string> {
+    const entry = pairing(baseUrl, deviceToken);
+    if (entry) return (await signedAccess(baseUrl, entry)).token;
     const res = await fetch(`${baseUrl}/api/v1/devices/token`, {
       method: "POST",
       headers: { authorization: `Bearer ${deviceToken}` },
@@ -63,12 +310,22 @@ export class FakeDevice {
     return ((await res.json()) as { token: string }).token;
   }
 
-  /** Connect like the daemon: exchange the device token for a device JWT, open the link with it, say hello. */
+  /** Authenticate the transport but leave the choice of hello to the caller. */
+  static async openPaired(baseUrl: string, handle: string) {
+    const entry = pairing(baseUrl, handle);
+    const token = await FakeDevice.exchange(baseUrl, handle);
+    return entry
+      ? FakeDevice.openSigned(baseUrl, token, entry.signer, entry.ingress)
+      : FakeDevice.open(baseUrl, token);
+  }
+
+  /** Connect like the daemon and send its hello. */
   static async connect(
     baseUrl: string,
     deviceToken: string,
     sessions?: string[],
     opts: {
+      workspaceMcp?: WorkspaceMcpCapability;
       codexLoggedIn?: boolean;
       /** The reported Claude Code version (default 2.1.287; null = installed, version unknown). */
       claudeVersion?: string | null;
@@ -78,6 +335,7 @@ export class FakeDevice {
       codexInstalled?: boolean;
       /** 07.16 (PD-18): how the daemon says it runs (`device.host`); sent only when given. */
       host?: "desktop" | "service";
+      folders?: FolderCapabilities;
       /** 07.16 (D-19): the owner's local isolated-server mark (`isolatedServer`); sent only when given. */
       isolatedServer?: boolean;
       /** 07.18 (PD-04): the daemon runs sessions on pool accounts (`hello.accountPool`); sent only when given. */
@@ -86,6 +344,7 @@ export class FakeDevice {
       claudeLoggedIn?: boolean;
       /** 07.18.1 (D-02): the daemon runs CLIs through the API model proxy (`hello.modelProxy`); sent only when given. */
       modelProxy?: 1;
+      usageReceipts?: import("@ocw/contracts").RuntimeUsageCapability;
       /** 07.13 (D-19, PD-20): the Work Zone browser report (`hello.browser`); sent only when given. */
       browser?: { version: 1; optIn: boolean };
       /** 07.13 review MD-01: the pages open on the device as it says hello (`hello.browserPages`); sent only when given. */
@@ -93,17 +352,27 @@ export class FakeDevice {
       /** ADR-0045: the daemon copies prompt files into the tree (`hello.promptFiles`); sent only when given. */
       promptFiles?: 1;
       /** 07.22 (R1): the daemon creates project folders (`hello.projectCreate`); sent only when given. */
+      scratch?: boolean;
       projectCreate?: { version: 1; root: boolean; clone: boolean };
       /**
        * 07.13.1.1.4 (D-02): the daemon steers a running turn (`steer: 1` on a hello runtime entry); sent only when given.
        * `1` announces it for both runtimes, `{ runtimes }` for the listed ones only.
        */
       steer?: 1 | { runtimes: RuntimeId[] };
+      /** A signed current test peer can match a turn. Use false for a legacy peer. */
+      controlTargets?: 1 | false;
+      /** Offers a bound checkout observation and native thread resume, only on request. */
+      recovery?: boolean;
     } = {},
   ): Promise<FakeDevice> {
-    const d = await FakeDevice.open(baseUrl, await FakeDevice.exchange(baseUrl, deviceToken));
-    const steerFor = (id: RuntimeId) =>
-      opts.steer === 1 || opts.steer?.runtimes.includes(id) ? { steer: 1 } : {};
+    const d = await FakeDevice.openPaired(baseUrl, deviceToken);
+    const runtimeFeatures = (id: RuntimeId) => {
+      const supportsSteer = opts.steer === 1 || opts.steer?.runtimes.includes(id) === true;
+      return {
+        ...(supportsSteer ? { steer: 1 } : {}),
+        ...(opts.recovery ? { capabilities: { ...resumeCapabilities, supportsSteer } } : {}),
+      };
+    };
     d.send({
       type: "hello",
       protocolVersion: 1,
@@ -119,7 +388,7 @@ export class FakeDevice {
           installed: true,
           version: opts.claudeVersion === undefined ? "2.1.287" : opts.claudeVersion,
           loggedIn: opts.claudeLoggedIn ?? true,
-          ...steerFor("claude-code"),
+          ...runtimeFeatures("claude-code"),
         },
         opts.codexInstalled === false
           ? { id: "codex", installed: false, version: null, loggedIn: false }
@@ -128,16 +397,22 @@ export class FakeDevice {
               installed: true,
               version: opts.codexVersion === undefined ? "0.160.0" : opts.codexVersion,
               loggedIn: opts.codexLoggedIn ?? false,
-              ...steerFor("codex"),
+              ...runtimeFeatures("codex"),
             },
       ],
       ...(sessions ? { sessions } : {}),
+      ...(opts.recovery ? { checkout: 1 } : {}),
+      ...(opts.folders ? { folders: opts.folders } : {}),
       ...(opts.isolatedServer !== undefined ? { isolatedServer: opts.isolatedServer } : {}),
       ...(opts.accountPool !== undefined ? { accountPool: opts.accountPool } : {}),
+      ...(opts.workspaceMcp ? { workspaceMcp: opts.workspaceMcp } : {}),
+      ...(opts.usageReceipts ? { usageReceipts: opts.usageReceipts } : {}),
+      ...(opts.controlTargets !== false ? { controlTargets: 1 } : {}),
       ...(opts.modelProxy !== undefined ? { modelProxy: opts.modelProxy } : {}),
       ...(opts.browser ? { browser: opts.browser } : {}),
       ...(opts.browserPages ? { browserPages: opts.browserPages } : {}),
       ...(opts.promptFiles !== undefined ? { promptFiles: opts.promptFiles } : {}),
+      ...(opts.scratch ? { scratch: true } : {}),
       ...(opts.projectCreate ? { projectCreate: opts.projectCreate } : {}),
     });
     await d.next((f) => f.type === "welcome");
@@ -173,7 +448,7 @@ export class FakeDevice {
       }
       await sleep(20);
     }
-    throw new Error(`timed out waiting for frame; got ${JSON.stringify(this.frames.slice(-5))}`);
+    throw new Error(`timed out waiting for frame; got ${this.frames.length} frames`);
   }
 
   command(kind: string, sessionId?: string, timeoutMs?: number) {
@@ -181,6 +456,25 @@ export class FakeDevice {
       (f) => f.type === "command" && f.kind === kind && (!sessionId || f.sessionId === sessionId),
       timeoutMs,
     ) as Promise<Frame & { id: string; kind: string; payload: Record<string, unknown>; sessionId: string }>;
+  }
+
+  async offerArtifactSession(supported: boolean) {
+    this.send({
+      type: "hello",
+      protocolVersion: 1,
+      checkout: 1,
+      resume: 1,
+      eventReceipts: 1,
+      sessionFiles: 1,
+      ...(supported ? { sessionArtifacts: 1 } : {}),
+      device: { name: "File host", platform: "linux" },
+      runtimes: [{ id: "claude-code", installed: true, version: "2.1.287", loggedIn: true }],
+    });
+    return this.next((frame) => frame.type === "welcome");
+  }
+
+  async artifactCommand(sessionId: string) {
+    return SessionArtifactCommandFrame.parse(await this.command("session.artifact.publish", sessionId));
   }
 
   pending(kind: string) {

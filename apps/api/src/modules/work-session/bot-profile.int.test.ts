@@ -1012,8 +1012,8 @@ describe("the bot's caps (PD-05)", () => {
   it("botLayerForSession: null for a person's session or another device, tainted from the session", async () => {
     const perms = createPermissionService(stack.built.core);
     // The scope of Scout's session (its profile's runtime and project); WR-04 cases below change one of them.
-    const scope = { runtime: "claude-code", projectId: billingId };
-    const layerFor = (s: Omit<Parameters<typeof botLayerForSession>[2], "runtime" | "projectId">) =>
+    const scope = { runtime: "claude-code", projectId: billingId, createdBy: samId };
+    const layerFor = (s: Omit<Parameters<typeof botLayerForSession>[2], keyof typeof scope>) =>
       stack.built.core.db.withTenant({ organizationId: orgId, userId: null }, (tx) =>
         botLayerForSession(tx, perms, { ...scope, ...s }),
       );
@@ -1038,6 +1038,7 @@ describe("the bot's caps (PD-05)", () => {
           ...over,
         }),
       );
+    expect(await scoped({ createdBy: victorId })).toBeNull();
     expect(await scoped({ runtime: "codex" })).toBeNull();
     expect(await scoped({ projectId: randomUUID() })).toBeNull();
     await putPolicy({ botSessionsMax: 0 });

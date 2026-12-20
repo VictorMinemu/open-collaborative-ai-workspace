@@ -53,6 +53,9 @@ Re-running it resumes a failed install. It never overwrites `.env` or rotates a 
 | `--dir` | Install directory (default `/opt/ocw`) |
 | `--ref` | Branch or tag to install (default `main`) |
 | `--prepare-only` | Install the prerequisites only |
+| `--prepare-runtime-only` | Prepare the Linux Work Zone sandbox and Word tools without changing Docker, the checkout or the workspace |
+| `--runtime-user ocw` | Run the sandbox check as this non-root account. By default the installer uses `ocw` if present, otherwise `nobody` |
+| `--no-runtime-tools` | Skip Work Zone host packages on a server that only hosts the workspace |
 | `--dry-run` | Print the steps without changing anything |
 
 The README walks a team through the first hour after the install: [the tutorial](../README.md#install-it-on-a-server).
@@ -98,7 +101,7 @@ The minimal stack in `compose.yaml`:
 
 | Service | Role | Published port |
 | --- | --- | --- |
-| `postgres` | PostgreSQL 18, the only database | `127.0.0.1:54329` |
+| `postgres` | PostgreSQL 18 with pgvector, the only database | `127.0.0.1:54329` |
 | `redis` | Realtime fan-out, presence, rate limits | `127.0.0.1:63799` |
 | `garage` | S3-compatible object storage for attachments ([ADR-0015](adr/0015-object-storage-garage.md)) | `127.0.0.1:3900` |
 | `migrate` | One-shot: applies migrations and grants and installs the job queue (`pgboss`), then exits 0 | none |
@@ -106,10 +109,9 @@ The minimal stack in `compose.yaml`:
 | `web` | Next.js app | `3000` |
 | `openclaw` | The OpenClaw cell for server-side agents | none |
 
-Six optional profiles stay off until they are named in `COMPOSE_PROFILES` in `.env`: `proxy`, `observability`,
-`vault`, `pii`, `whisper` and `sandbox`. The `pnpm ocw enable …` commands below turn on the first three without a
-reinstall; `pii`, `whisper` and `sandbox` are two lines in `.env` each (see below). Telemetry is off unless an OTLP
-endpoint is configured.
+Enable optional services using `COMPOSE_PROFILES` in `.env`. The `pnpm ocw enable …` commands below handle
+`proxy`, `observability` and `vault`. The profiles `pii`, `whisper`, `sandbox`, `search`, `ml` and `mcp-sandbox` use the
+corresponding service settings. Telemetry is off unless an OTLP endpoint is configured.
 
 ## Expose it (HTTPS through Caddy)
 
@@ -275,6 +277,13 @@ Check it with `docker compose ps whisper` (healthy) and `docker compose logs whi
 transcribes a test tone in Spanish, proves there is no egress and prints the sizes and memory, then removes everything
 it created.
 
+## External direct messaging (optional)
+
+Both providers start disabled. Read the [Messaging operator guide](MESSAGING.md) before enabling Telegram or
+preparing the `messaging` profile. Select retention and grant inbox access separately. The WhatsApp Web
+worker requires the reviewed image with lifecycle scripts disabled, the private broker and its own secret.
+Setup never pairs a device.
+
 ## Bot sandboxes and browser (optional `sandbox` profile)
 
 Each bot can get its own isolated sandbox (files, shell, approved packages) and its own Chromium, which people watch
@@ -331,17 +340,77 @@ Settings, limits, network modes, sandbox packages and sign-ins are explained in
 and XFS project quotas in [infra/sandbox/README.md](../infra/sandbox/README.md).
 
 ## Work Zone servers (no desktop app)
+Your workspace serves the [Local Runtime installer](SERVER.md#pairing) for Linux and macOS.
+Before you start, confirm that the service account has a supported protected signer. **The stock
+installer alone cannot provide this.** A host without one stops before enrollment. Leave that
+service offline until its administrator can supply a qualified signer for the selected supervisor.
 
-A Linux or macOS machine can run Work Zone sessions for the team without the desktop app. Your workspace serves the
-Local Runtime and its installer (`/api/v1/runtime/install.sh`, shown in Settings › Devices › Add a device › Server).
-On the server, `ocw-runtime setup` pairs it with a code you approve in the web, registers repositories and installs a
-systemd or launchd service; `ocw-runtime doctor` checks it. You then share the server with members and teams in
-Settings › Devices. Requirements, sign-ins, the service, proxies and troubleshooting: [SERVER.md](SERVER.md).
+Once the service account is ready, run `ocw-runtime setup` on the target. The device owner reviews
+the request in **Settings › Devices** and compares the machine, organization and key checksum.
+Finish registering the repositories, then check the service with `ocw-runtime doctor` before sharing it.
+See [the server guide](SERVER.md) for installation requirements and service diagnostics.
 
-A server's runtime updates itself from your workspace: one click on **Update** in Settings › Devices › the server's
+For upgrades, first update all API readers to a compatible release and confirm that each can read a
+signed registration. Rehearse owner approval and a signed reconnect on a disposable device. Update the
+clients and complete the [device upgrade and activation checks](SERVER.md#device-upgrades-and-recovery)
+before retiring older readers. The signed-only release cannot admit a device using its old token.
+
+**Transition mode (0.7).** `OCW_ACCEPT_LEGACY_DEVICE_TOKEN` defaults to `true`. During the 0.7
+transition, devices paired with 0.6.8 keep connecting with their token, and a server without a
+protected signer can still pair with an approved user code. Every legacy use is audited. Once
+Settings › Devices shows every device as upgraded, set `OCW_ACCEPT_LEGACY_DEVICE_TOKEN=false` in
+`.env` and run `docker compose up -d`. Details:
+[SERVER.md › Transition mode](SERVER.md#transition-mode) and
+[ADR-0104](adr/0104-temporary-legacy-device-admission.md).
+
+On Ubuntu and Debian the server installer also prepares the Work Zone tools by default. If the runtime
+runs on another machine, prepare that machine separately. On an existing host, use the
+[one-time preparation command](SERVER.md#prepare-a-linux-host). A runtime self-update cannot install OS packages.
+
+A registered server's runtime updates itself from your workspace: one click on **Update** in Settings › Devices › the server's
 card › Runtime updates, or by itself at the organization's *Automatic* level. It waits until no turn runs and restarts
 through systemd or launchd. A server still on v0.3.0 needs the install command once more; after that, updates are one
 click. Details: [SERVER.md › Updates](SERVER.md#updates).
+
+## Memory review
+
+Memory files, the space meter, folder indexes and topic navigation work without a model. The optional
+review runs on the existing [job workers](#automations-and-job-workers). It starts **off for everyone**,
+including existing users. It needs neither an additional service nor a hosted subscription.
+
+For an upgrade, follow the [backup and upgrade runbook](#back-up-restore-and-upgrade). Keep the existing
+PostgreSQL 18 and pgvector requirements from [Search](#search-and-web-research). Apply
+`20261212185519_memory_growth` after `20261212185518_search` through the migration service before
+starting the matching API and workers. Keep at least one job worker enabled. Update the web, desktop and
+Agent Channel clients together. Older clients can send ordinary messages, but their missing origin hints
+cannot supply evidence. Upgrade the client to see a proposed split or a skill comparison.
+
+1. In **Memory**, open the personal notebook for the agent. Expand **Memory review**. Check the agent and
+   payer. Select a time zone, the exact allowed model and the changes to consider. Choose one eligible team
+   explicitly for team proposals. Work Zone completion feedback and project summaries have separate controls.
+2. Check the displayed maximum daily calls and cost limit. An organization key needs **Allow metered calls**
+   before **Save settings**. Each owner has at most five calls per UTC day across agents, subject to lower
+   workspace limits. A skill comparison uses two of those calls. A local mock is available only on a mock
+   installation. A missing model, revoked access or changed billing policy stops calls. Check the authorized
+   model and current limits, then reconfirm consent. The worker never falls back to a subscription.
+3. The first review is due at the next 02:00 in the selected zone. The scheduler checks every 15 minutes.
+   Later windows advance exactly 24 hours, so the local time can shift. After downtime only the latest
+   elapsed window is considered. **Review history** shows skipped intervals, results and links to the
+   authorized revisions. No eligible sources means no call.
+4. Use **Pause reviews** to stop new work. A previously dispatched call may still be billed. An interrupted
+   send stays incomplete. Wait for the next eligible window instead of resubmitting the job. To repair a
+   saved change, compare file revisions and restore the desired version, or use the existing skill version
+   controls. For an incompatible image, deploy matching code and move forward with the migration chain.
+   Preserve review receipts and usage records.
+5. **Clear review data** disables reviews and removes derived source links and suggestions. It leaves the
+   saved files, revisions, skill examples, approvals and usage records. Transient evidence expires within
+   30 days, or earlier when the linked approval expires. **Forget** also removes the personal memory covered
+   by that action. Deactivation revokes pending reviews.
+
+An older oversized `MEMORY.md` remains readable in full. The turn shows only the bounded prefix. Preview
+a move to Topics and check both parts. In shared memory a person with promotion rights approves both files
+together. A conflicting version, denied destination or full scope leaves the files unchanged. Compare the
+current file before retrying. See [ADR-0065](adr/0065-memory-growth.md) for limits and source eligibility.
 
 ## Automations and job workers
 
@@ -416,6 +485,178 @@ The runtime itself follows the same level on servers: the **OCW runtime** row in
 build your workspace serves ([SERVER.md › Updates](SERVER.md#updates)). On a desktop, the runtime ships inside the
 app and changes when you install a new app release.
 
+## Search and web research
+
+The supplied PostgreSQL 18 image includes pgvector. It retains the PostgreSQL 18 volume layout. Back up the
+database before upgrading. Operators using external PostgreSQL must install the pgvector package for their server
+version first. In the OCW database, a database superuser runs the following before applying the migrations.
+
+```sql
+CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
+SELECT extversion, extnamespace::regnamespace FROM pg_extension WHERE extname = 'vector';
+```
+
+The migration requires pgvector **0.8.0 or newer** in `public`, including for word-only installations. If an
+older extension is installed, update the server package and run `ALTER EXTENSION vector UPDATE;` as its owner.
+The application role never needs superuser rights. The Compose migration service handles initial bootstrap.
+After upgrading, deploy the API, cell and clients together. Search picks up existing content in background
+batches. New messages enter the queue on write. Other content is discovered on the next one-minute sweep.
+
+Public web research is available by default. For a disconnected installation set `OCW_WEB_RESEARCH=off`.
+`OCW_WEB_DIRECT_SOURCES=off` disables only the direct adapters and leaves engines available. Neither variable
+disables workspace word search. Bot Internet access and the Web switch in AI chats are still enforced.
+Administrators can inspect providers, choose the first engine, lower research budgets and explicitly start the
+50-question Spanish check in **Settings → Web search**. This check sends the built-in questions to the configured
+services and should only run where that traffic is appropriate. A provider that returns a challenge can be
+unavailable even when the service is healthy.
+
+DuckDuckGo needs no secret. To add SearXNG, append `search` to `COMPOSE_PROFILES`, set
+`OCW_SEARXNG_URL=http://searxng:8080` and supply a fresh `OCW_SEARXNG_SECRET` via deployment secret management.
+`OCW_AI_SEARXNG_URL` can override the shared endpoint as seen from the API. Keep the engine on the internal network.
+
+### Optional meaning search and reranking
+
+Append `ml` to any existing profiles and add the two endpoints. Leave the URLs empty for word search only.
+
+```dotenv
+COMPOSE_PROFILES=ml
+OCW_EMBEDDINGS_URL=http://embeddings:80
+OCW_RERANKER_URL=http://reranker:80
+```
+
+The default CPU image is for amd64. On arm64, including Apple Silicon, set the digest-pinned `OCW_TEI_IMAGE`
+from `.env.example`. Run `docker compose up -d --build --wait`. The first start downloads the pinned models to
+`ml-models` and needs network access. Allow about 5 GiB of additional RAM for the default pair, with a 3 GiB
+limit per service. The inference containers publish no ports. Keep any operator-supplied alternative endpoints
+private and trusted. Embeddings receive workspace text. Reranking receives the query and candidate text.
+
+In **Settings → Search**, verify that the services and model names appear and watch indexing progress. If a
+service is down, check `docker compose ps embeddings reranker` and inspect the service logs. Word search stays
+available. A new **Reindex** job keeps current vectors until their replacements are ready. A model change
+requires vectors for that model. Vectors from a different model are excluded from comparisons.
+
+The defaults are [multilingual E5 small](https://huggingface.co/intfloat/multilingual-e5-small) with the
+[mMARCO MiniLM reranker](https://huggingface.co/cross-encoder/mmarco-mMiniLMv2-L12-H384-v1). To try the larger
+[BGE-M3](https://huggingface.co/BAAI/bge-m3) and [BGE reranker](https://huggingface.co/BAAI/bge-reranker-v2-m3)
+pair, retain the service URLs and set all four model fields. Budget for larger downloads and more RAM. The
+memory limit below is an example for each container. Check actual usage on the host before rolling it out.
+
+```dotenv
+OCW_EMBEDDINGS_MODEL=BAAI/bge-m3
+OCW_EMBEDDINGS_MODEL_REVISION=5617a9f61b028005a4858fdac845db406aefb181
+OCW_RERANKER_MODEL=BAAI/bge-reranker-v2-m3
+OCW_RERANKER_MODEL_REVISION=953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e
+OCW_TEI_MEMORY_LIMIT=6g
+```
+
+Apply the Compose changes and verify the new identities before reindexing. The default and BGE-M3 input
+formats differ. The API reads the model identity from the service. See [ADR-0064](adr/0064-unified-search-and-web-research.md)
+for access controls, fallback and source handling.
+
+## Local folders on a desktop or server
+
+Start with the [platform and volume checks](workzone/local-folders.md#platforms-and-volumes).
+Run the packaged desktop and its matching native helper on the source device. Select a disposable
+folder, then verify that the owner can withdraw the grant there. A grant to a personal agent and
+permission to send a saved snapshot to a service are independent decisions. The service also has
+[isolation and storage requirements](SERVER.md#private-folder-snapshots).
+
+Check the saved files, available space, destination and readers before transfer. An open editor can
+contain changes the desktop cannot detect. Keep the source device, service and recovery data available
+through Stop and return. Review the diff on the original desktop before applying it. If revision
+capture is unavailable, check the installed Git against the release requirements. A separate
+**Folder archive** review covers saved files with its own exclusions.
+
+## Background work
+
+Deploy the full migration chain and the post-migration functions before starting the matching API
+and workers. Then update the cell and clients. The Control Plane owns the minute tick and five
+`background.*` queues. Keep OpenClaw cron and heartbeat off. Older cells can continue ordinary work.
+Private review and concurrent helpers require a negotiated capability on the current connection.
+This release checks the installed OpenClaw version `2026.9.7`. See
+[ADR-0068](adr/0068-background-work.md) for the limits and cancellation rules.
+
+Pulse starts off with a zero daily allowance shared by the owner's personal agents. Inspect the
+agreement and the held and spent amounts in **Scheduled**. The budget day starts at midnight UTC.
+Deterministic checks need no model. A paid check requires a verified upper bound and prices for the
+selected model before dispatch. Only the synthetic test adapter has that bound in this release.
+Budget alone cannot enable a production provider. Other routines and follow-ups keep their own schedules.
+
+To suspend work, turn off Pulse, pause the relevant schedules and follow-ups and stop running tasks.
+Withdraw the private capability before reverting a cell. Keep the compatible API and workers available
+to reconcile holds, retaining the ledger, evidence and approval history. Check pending holds and review
+the active settings before restarting. [Rehearse with synthetic data](DEMO.md#background-work).
+
+## Mini app hosts
+
+For a private installation, assign a dedicated DNS name and a valid TLS certificate to a site outside
+the workspace cookie scope. Set `OCW_APP_VIEWER_ORIGIN` to its exact HTTPS origin on the API and web
+services, with no path. Keep workspace cookies host-only. Set `OCW_APP_VIEWER_HOST` in the Caddy
+environment to the matching hostname when using the
+[example proxy blocks](../infra/caddy/mini-app-hosts.example.caddy). Add the common snippet and viewer
+block to the active configuration. Expose only `GET /api/v1/mini-apps/viewer/abi-1` on that site.
+Preserve the external host and trusted HTTPS scheme. Strip untrusted forwarding headers, upstream
+redirects and response cookies. Reject every other route. Keep credentials and request data out of logs.
+
+Leave `OCW_APP_PUBLIC_ENABLED=off` for private use. For a public deployment, first provision another
+cookie-free HTTPS site, set `OCW_APP_PUBLIC_ORIGIN` and the corresponding `OCW_APP_PUBLIC_HOST`,
+and add the public block. Allow only `GET /p` and `POST /p/action`. Check both sites from a clean
+browser before enabling the switch. Confirm the certificates, the absence of cookies and redirects,
+and a refusal for a workspace route on either site. If the viewer is unavailable, compare the API and
+web origins, proxy route and certificate. Reopen the viewer after correcting the deployment.
+
+Run the [private inspection exercise](DEMO.md#inspection-planner) before enabling public links.
+Publication, migration, recovery and public access each need an independent review. A read-only link
+exposes the reviewed snapshot. A submit-only link accepts input into its intake collection. Revoke
+the link if the audience changes and check that a fresh open fails. Turn off public access at the
+deployment as needed. Recover a compatible older version through a new review and check the effect on
+later edits. See [ADR-0073](adr/0073-mini-apps.md) for capacity limits and unsupported content.
+
+## Delegation, sharing and personal copies
+
+Back up the database and private object storage together. Check Garage capacity, object reads, deletion
+and worker health with synthetic data. Drain the old writers. Apply the complete chain, including
+`20261216073800_delegation_sharing`, then install the post-migration functions and role policies before
+accepting traffic. Deploy matching API instances and workers together, followed by cells and clients.
+Leave optional origins and adapters empty until the private [sharing rehearsal](DEMO.md#sharing-and-personal-copies)
+passes. Keep the schema, revocations, approval history and pending cleanup records on rollback.
+Suspend new work, revoke outstanding links, disable automatic selections and allow compatible workers
+to finish cleanup. Restore a matching application and database pair before resuming writes.
+
+- `OCW_INVENTORY_ENDPOINTS` is an optional list of up to 20 reviewed HTTPS MCP endpoints, separated by
+  commas. Omit credentials, queries and fragments. Each installation needs organization approval.
+  Only the exact credential-free inventory lookup is eligible for adaptive review. Enrollment starts with
+  human decisions. The [activation requirements](adr/0074-delegation-sharing-and-personal-export.md)
+  include an independent administrator. Keep manual review available during suspension or recovery.
+- For public files, set `OCW_PUBLIC_FILE_ORIGIN` to a separate cookie-free HTTPS site outside all workspace,
+  preview and mini app sites. Forward only `GET /shared-file` and `POST /shared-file/exchange` to the API.
+  Preserve the external host and trusted HTTPS scheme. Exclude cookies, addresses, queries and request
+  bodies from logs. Verify that workspace routes are unavailable. An administrator must separately enable
+  the policy and confirm the maximum lifetime, initially 24 hours and capped at seven days. Limit each
+  reviewed selection to 25 items and 100 MiB. Only inspected Saved text authored by the owner is
+  eligible. The current 1 MiB limit per file makes 25 MiB the largest possible selection. Each owner
+  can issue five links per hour and have 25 active. Each link allows two simultaneous downloads
+  and 1 GiB per UTC day. Opening a stream reserves the entire file size, even if the visitor cancels.
+  Revoke links and disable the policy before changing the site. Enabling it again leaves old links
+  invalid. Anyone who already downloaded a file can keep that copy.
+- A personal copy needs room for the private parts and previous attempts awaiting cleanup. Allow up to
+  512 MiB per archive and 16 MiB per item. One build per person may be live. A ready copy expires after
+  24 hours. Its one-use download receipt lasts 60 seconds and requires the originating session.
+  Check the cleanup worker after expiry or cancellation. A failed transfer requires a fresh receipt.
+  In the installed desktop app, choose a new filename on a volume that supports hard links.
+  The app verifies the size and SHA-256 before it publishes the ZIP. It never replaces an existing file.
+
+## Member keys, saved sign-ins and external MCP
+
+External clients are disabled by default with `OCW_MCP_EXTERNAL=off`. Work Zone tools use the existing
+Device Link. An external installation needs a verified issuer profile, explicit organization policy
+and individual member consent. See the [operator guide](keys-mcp-and-quorum.md) for the exact profile,
+private confirmations, supported operations, quorum, withdrawal and recovery. The tested Keycloak
+profile requires the [exchange policy](../infra/keys-issuer/resource.cfg) at the issuer. Ensure that
+every authorization-code exchange passes through it. Test an omitted resource as well as a different
+one before enabling access. Keep access off if either exchange succeeds. Automatic sign-in is
+limited to the reviewed local test fixture. Other destinations use manual takeover.
+
 ## Connector search and assistant imports
 
 When a person or a bot looks for a connector, the API searches the organization's catalog, the public MCP registry
@@ -446,6 +687,13 @@ People can import skills from the Skills section in two ways:
 
 Each person can import 5 times a day. Imported skills become that person's own skills and are marked as outside content
 until someone reviews them.
+
+## Private chat, meeting sources and usage
+
+Follow the [operations guide](operations/chat-meetings-usage-and-mobile.md) to review private processing,
+configure a meeting source, check usage and retire a phone installation. Start with optional providers disabled.
+A missing alert provider leaves foreground refresh available. Publishing minutes requires the member to confirm
+the destination and the current text.
 
 ## Back up, restore and upgrade
 

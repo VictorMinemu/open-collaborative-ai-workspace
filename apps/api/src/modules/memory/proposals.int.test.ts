@@ -5,7 +5,13 @@ import { AgentCard, AgentCardActionEvent, ApprovalDetail, type MemoryToolScope }
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sha256Hex } from "../../lib/crypto";
-import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import {
+  finishFixtureTurns,
+  startTestStack,
+  TEST_SETUP_TOKEN,
+  TestClient,
+  type TestStack,
+} from "../../testing";
 import { type CreateMemoryProposalInput, createMemoryWriteKind } from "./index";
 
 /**
@@ -112,6 +118,7 @@ const unit = async (kind: string, name: string, parentId: string | null) =>
 
 /** `as` writes in their DM with `agentId`; returns the delivered turn (`agent.mention.v1`) and the message. */
 async function turnIn(as: TestClient, dm: string, agentId: string, text: string) {
+  await finishFixtureTurns(stack, su, dm);
   const messageId = (await ok(as.request("POST", `/api/v1/conversations/${dm}/messages`, { body: text })))
     .id as string;
   const rows = (

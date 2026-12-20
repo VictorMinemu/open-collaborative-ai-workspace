@@ -16,6 +16,7 @@ import { isApiError } from "@/lib/api";
 import { askTarget } from "@/lib/file-actions";
 import type { FileLocator } from "@/lib/file-refs";
 import { useFileSource } from "@/lib/file-sources";
+import { useSavedFilesLive } from "@/lib/files-queries";
 import { openInOpener, useLinksOpenInOpener } from "@/lib/links-open-in-opener";
 
 /**
@@ -31,14 +32,16 @@ import { openInOpener, useLinksOpenInOpener } from "@/lib/links-open-in-opener";
  */
 
 /** The window's document title (§ 3.3.3): "{name} — {Agent} files". */
-export function fileWindowTitle(name: string, agentName: string): string {
-  return `${name} — ${agentName} files`;
+export function fileWindowTitle(name: string | null, agentName: string | null): string {
+  return name && agentName ? `${name} — ${agentName} files` : "File";
 }
 
 const clientError = (err: unknown) => isApiError(err) && err.status < 500;
 const sameId = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 export function FileWindow({ locator }: { locator: FileLocator }) {
+  // A detached window has its own query client and never mounts FilesPage.
+  useSavedFilesLive({ enabled: locator.root === "saved" });
   const file = useFileSource(locator);
   const agents = usePersonalAgents();
   const qc = useQueryClient();
@@ -59,7 +62,7 @@ export function FileWindow({ locator }: { locator: FileLocator }) {
   const name = source?.item.name ?? null;
   const agentName = agent?.name ?? null;
   useEffect(() => {
-    if (name && agentName) document.title = fileWindowTitle(name, agentName);
+    document.title = fileWindowTitle(name, agentName);
   }, [name, agentName]);
 
   let body: ReactNode;

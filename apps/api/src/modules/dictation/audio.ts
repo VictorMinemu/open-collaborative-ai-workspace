@@ -70,3 +70,26 @@ export function measuredAudioMs(essence: DictationAudioType, bytes: Uint8Array):
   if (essence === "audio/wav") return wavDurationMs(bytes);
   return dictationBytesToMs(essence, bytes.byteLength);
 }
+
+/** The meeting protocol accepts exactly one complete, canonical PCM WAV window. */
+export function meetingFrames(audio: Uint8Array): number | null {
+  const dataBytes = audio.byteLength - 44;
+  if (dataBytes < 2 || dataBytes % 2 !== 0 || dataBytes > 300 * 16000 * 2) return null;
+  const b = Buffer.from(audio.buffer, audio.byteOffset, audio.byteLength);
+  if (
+    b.toString("latin1", 0, 4) !== "RIFF" ||
+    b.toString("latin1", 8, 16) !== "WAVEfmt " ||
+    b.toString("latin1", 36, 40) !== "data" ||
+    b.readUInt32LE(4) !== 36 + dataBytes ||
+    b.readUInt32LE(16) !== 16 ||
+    b.readUInt16LE(20) !== 1 ||
+    b.readUInt16LE(22) !== 1 ||
+    b.readUInt32LE(24) !== 16000 ||
+    b.readUInt32LE(28) !== 32000 ||
+    b.readUInt16LE(32) !== 2 ||
+    b.readUInt16LE(34) !== 16 ||
+    b.readUInt32LE(40) !== dataBytes
+  )
+    return null;
+  return dataBytes / 2;
+}

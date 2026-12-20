@@ -354,13 +354,17 @@ describe("tracer: Alex asks while Víctor's answer streams; his message queues a
   });
 
   it(`the ${AI_QUEUE_MAX + 1}th pending addressed message is 429 ai_queue_full and nothing is posted`, async () => {
-    const v = await slowQuestion();
+    // This test ends the stream with Stop. Keep it open for the entire test budget so
+    // the ten sequential commits cannot race the fake's normal four-second completion.
+    const v = await ok(send(victor, chatId, "Keep answering until stopped [[slow:60]]"), 201);
+    await streaming(v.generation.id);
     const queued: string[] = [];
     for (let i = 0; i < AI_QUEUE_MAX; i++) {
       queued.push(
         (await ok(send(i % 2 === 0 ? alex : sam, chatId, `queued question ${i}`), 202)).userMessage.id,
       );
     }
+    expect((await generationRow(v.generation.id)).status).toBe("running");
     const clientMessageId = cid();
     const full = await alex.request("POST", `/api/v1/ai-chats/${chatId}/messages`, {
       clientMessageId,

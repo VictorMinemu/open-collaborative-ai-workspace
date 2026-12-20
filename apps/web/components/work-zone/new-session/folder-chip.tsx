@@ -1,11 +1,12 @@
 "use client";
 
-import type { Device, Project } from "@ocw/contracts";
+import type { Project, ScratchBlock } from "@ocw/contracts";
 import {
   Check,
   ChevronDown,
   CircleAlert,
   Folder,
+  FolderClock,
   FolderGit2,
   FolderKanban,
   GitBranch,
@@ -23,15 +24,16 @@ import { HIDDEN_PROJECT } from "../new-session-sections";
 import { folderCallback } from "../projects/new-project/model";
 import { NewProjectDialog } from "../projects/new-project-dialog";
 import {
+  type DeviceRef,
   deviceLabel,
   FOLDER_SEARCH_MIN,
   filterFolders,
   folderChipLabel,
   noFolderMatchText,
+  scratchBlocker,
   separateCopy,
+  writerBlocker,
 } from "./model";
-
-type DeviceRef = Pick<Device, "id" | "ownerUserId" | "hostKind" | "lastSeenAt">;
 
 /** The chip look every New session chip shares (UI-SPEC § 1.4): 32 px, 44 px below 768, a truncating label. */
 export const CHIP_CLASS = "max-md:h-11 max-w-full";
@@ -105,10 +107,12 @@ function GroupHeader({ children }: { children: ReactNode }) {
  */
 export function FolderSurfaceBody({
   folders,
+  scratch,
   devices,
   meId,
   selectedId,
   onSelect,
+  onSnapshot,
   worktree,
   onWorktreeChange,
   canCreate,
@@ -118,10 +122,12 @@ export function FolderSurfaceBody({
   teamNames,
 }: {
   folders: readonly Project[];
+  scratch?: ScratchBlock | undefined;
   devices: readonly DeviceRef[];
   meId: string | undefined;
   selectedId: string | null;
   onSelect: (id: string) => void;
+  onSnapshot?: (() => void) | undefined;
   worktree: boolean;
   onWorktreeChange: (on: boolean) => void;
   canCreate: boolean;
@@ -133,8 +139,16 @@ export function FolderSurfaceBody({
 }) {
   const hintId = useId();
   const label = (p: Project) => deviceLabel(p, devices, meId);
-  const searchable = folders.length > FOLDER_SEARCH_MIN;
-  const shown = searchable ? filterFolders(folders, query, label) : [...folders];
+  const regular = folders.filter((p) => p.kind !== "scratch");
+  const searchable = regular.length > FOLDER_SEARCH_MIN;
+  const shown = searchable ? filterFolders(regular, query, label) : regular;
+  const hostProblem = (p: Project) => writerBlocker(devices.find((d) => d.id === p.deviceId));
+  // The single No project row must still lead to a usable server when Windows is listed first.
+  const first =
+    folders.find((p) => p.id === selectedId && p.kind === "scratch") ??
+    folders.find((p) => p.kind === "scratch" && !hostProblem(p) && !scratchBlocker(p, scratch)) ??
+    folders.find((p) => p.kind === "scratch");
+  const scratchReason = first ? (hostProblem(first) ?? scratchBlocker(first, scratch)) : null;
   const groups = groupRepos(shown);
   const personal = groups.personal.flatMap((g) => g.repos);
   const selected = folders.find((p) => p.id === selectedId) ?? null;
@@ -142,6 +156,7 @@ export function FolderSurfaceBody({
 
   const row = (p: Project) => {
     const hiddenRow = p.teamProjectHidden === true;
+    const reason = hiddenRow ? HIDDEN_REASON : hostProblem(p);
     const Icon = hiddenRow ? Lock : p.git === false ? Folder : FolderGit2;
     const isSelected = p.id === selectedId;
     return (
@@ -149,7 +164,7 @@ export function FolderSurfaceBody({
         <SurfaceOption
           data-testid={hiddenRow ? "project-option-hidden" : "project-option"}
           selected={isSelected}
-          disabled={!isStartable(p)}
+          disabled={!isStartable(p) || !!reason}
           onSelect={() => onSelect(p.id)}
           className="max-md:min-h-11"
           secondary={
@@ -160,7 +175,7 @@ export function FolderSurfaceBody({
               </span>
             </span>
           }
-          reason={hiddenRow ? HIDDEN_REASON : null}
+          reason={reason}
         >
           <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
           <span className="min-w-0 truncate">{p.name}</span>
@@ -193,6 +208,25 @@ export function FolderSurfaceBody({
         </p>
       ) : null}
 
+      {first && scratch && !query.trim() ? (
+        <div className="mb-1 border-b pb-1">
+          <SurfaceList label="Temporary folder">
+            <SurfaceOption
+              data-testid="folder-no-project"
+              selected={first.id === selectedId}
+              disabled={!!scratchReason}
+              onSelect={() => onSelect(first.id)}
+              className="max-md:min-h-11"
+              reason={scratchReason}
+              secondary={`Temporary folder on ${first.deviceName} · kept ${scratch.days} ${scratch.days === 1 ? "day" : "days"}`}
+            >
+              <FolderClock aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+              No project
+              {first.id === selectedId ? <Check aria-hidden className="ml-auto size-4 text-primary" /> : null}
+            </SurfaceOption>
+          </SurfaceList>
+        </div>
+      ) : null}
       {groups.teams.map((g) => (
         <div key={g.project.id} role="group" aria-label={g.project.name}>
           <GroupHeader>
@@ -236,6 +270,20 @@ export function FolderSurfaceBody({
         </div>
       ) : null}
 
+      {onSnapshot ? (
+        <div className="mt-1 border-t pt-1">
+          <SurfaceOption
+            action
+            data-testid="folder-snapshot"
+            selected={false}
+            onSelect={onSnapshot}
+            className="min-h-11"
+          >
+            <Folder aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+            Local folder on a server
+          </SurfaceOption>
+        </div>
+      ) : null}
       {canCreate ? (
         <div className="mt-1 border-t pt-1">
           <SurfaceOption
@@ -261,10 +309,12 @@ export function FolderSurfaceBody({
  */
 export function FolderChip({
   folders,
+  scratch,
   devices,
   meId,
   selectedId,
   onSelect,
+  onSnapshot,
   worktree,
   onWorktreeChange,
   canCreate,
@@ -273,10 +323,12 @@ export function FolderChip({
   onProjectCreated,
 }: {
   folders: readonly Project[];
+  scratch?: ScratchBlock | undefined;
   devices: readonly DeviceRef[];
   meId: string | undefined;
   selectedId: string | null;
   onSelect: (id: string) => void;
+  onSnapshot?: (() => void) | undefined;
   worktree: boolean;
   onWorktreeChange: (on: boolean) => void;
   canCreate: boolean;
@@ -292,7 +344,14 @@ export function FolderChip({
   const [creating, setCreating] = useState<boolean | null>(null);
   const selected = folders.find((p) => p.id === selectedId) ?? null;
   const label = selected ? folderChipLabel(selected, folders) : "Choose a folder";
-  const Icon = selected?.teamProject ? FolderKanban : selected?.git === false ? Folder : FolderGit2;
+  const Icon =
+    selected?.kind === "scratch"
+      ? FolderClock
+      : selected?.teamProject
+        ? FolderKanban
+        : selected?.git === false
+          ? Folder
+          : FolderGit2;
   const copy = separateCopy(selected, worktree);
 
   function onOpenChange(next: boolean) {
@@ -333,6 +392,7 @@ export function FolderChip({
       >
         <FolderSurfaceBody
           folders={folders}
+          scratch={scratch}
           devices={devices}
           meId={meId}
           selectedId={selectedId}
@@ -343,6 +403,14 @@ export function FolderChip({
           worktree={worktree}
           onWorktreeChange={onWorktreeChange}
           canCreate={canCreate}
+          onSnapshot={
+            onSnapshot
+              ? () => {
+                  setOpen(false);
+                  onSnapshot();
+                }
+              : undefined
+          }
           onNewProject={() => {
             setOpen(false);
             setCreating(true);

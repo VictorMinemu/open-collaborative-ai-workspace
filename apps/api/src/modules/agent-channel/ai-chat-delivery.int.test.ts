@@ -476,7 +476,7 @@ describe("tools in a shared chat = persona ∩ asker ∩ every participant; with
     expect(cellAgent?.capabilities.tools).toContain("ocw_memory_save");
 
     const ev = await ask(alex, chatId);
-    expect(ev.turn.tools).toEqual(expect.arrayContaining(["web_search", "web_fetch", echoName]));
+    expect(ev.turn.tools).toEqual(expect.arrayContaining(["ocw_web_search", "ocw_web_read", echoName]));
     expect(ev.turn.tools).not.toContain("ocw_memory_save");
     expect(ev.turn.tools).not.toContain("ocw_memory_write");
     expect(ev.turn.memory).toEqual([]);
@@ -488,7 +488,7 @@ describe("tools in a shared chat = persona ∩ asker ∩ every participant; with
     const undo = await deny(victorId, "bot.tool.use");
     try {
       const ev = await ask(alex, chatId);
-      expect(ev.turn.tools).toEqual(expect.arrayContaining(["web_search", "web_fetch"]));
+      expect(ev.turn.tools).toEqual(expect.arrayContaining(["ocw_web_search", "ocw_web_read"]));
       expect(ev.turn.tools).not.toContain(echoName);
       expect(ev.turn.withheld).toEqual([{ tool: echoName, reason: "not_every_participant" }]);
       const call = await cellCall("POST", "/tool-calls", {
@@ -510,7 +510,7 @@ describe("tools in a shared chat = persona ∩ asker ∩ every participant; with
     try {
       const ev = await ask(alex, chatId);
       expect(ev.turn.tools).not.toContain(echoName);
-      expect(ev.turn.tools).toEqual(expect.arrayContaining(["web_search", "web_fetch"]));
+      expect(ev.turn.tools).toEqual(expect.arrayContaining(["ocw_web_search", "ocw_web_read"]));
       expect(ev.turn.withheld).toEqual([{ tool: echoName, reason: "denied_for_you" }]);
     } finally {
       await undo();
@@ -534,7 +534,7 @@ describe("tools in a shared chat = persona ∩ asker ∩ every participant; with
 
       const ev = await ask(alex, chatId);
       expect(ev.turn.tools).not.toContain(echoName);
-      expect(ev.turn.tools).toEqual(expect.arrayContaining(["web_search", "web_fetch"]));
+      expect(ev.turn.tools).toEqual(expect.arrayContaining(["ocw_web_search", "ocw_web_read"]));
       expect(ev.turn.withheld).toEqual([{ tool: echoName, reason: "shared_with_group" }]);
       // Riley reaches the chat through the team grant; his turn is decided the same way.
       const rileyEv = await ask(riley, chatId);
@@ -556,7 +556,7 @@ describe("tools in a shared chat = persona ∩ asker ∩ every participant; with
     expect(ev.conversation.kind).toBe("ai_chat");
     expect(ev.turn.memory).toEqual([]);
     expect(ev.turn.tools).not.toContain("ocw_memory_save");
-    expect(ev.turn.tools).toEqual(expect.arrayContaining(["web_search", "web_fetch", echoName]));
+    expect(ev.turn.tools).toEqual(expect.arrayContaining(["ocw_web_search", "ocw_web_read", echoName]));
     expect(ev.turn.withheld).toEqual([]);
     // 07.2-11: list/read/propose (decided per call with the chat's readers), never write; no private memory file.
     expect(ev.turn.tools).toEqual(

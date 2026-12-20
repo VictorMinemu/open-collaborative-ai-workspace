@@ -8,9 +8,9 @@ import {
   SessionFileReadPayload,
   transferLandMarginMs,
 } from "@ocw/contracts";
-import { attachments, deviceCommands, messages } from "@ocw/db";
+import { attachments, botWorkSessionFiles, deviceCommands, messages, type Tx } from "@ocw/db";
 import { and, eq, isNull, or } from "drizzle-orm";
-import type { FastifyBaseLogger, FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyBaseLogger } from "fastify";
 import { z } from "zod";
 import type { App, Core } from "../../core";
 import { gone, HttpError, notFound } from "../../lib/errors";
@@ -20,7 +20,7 @@ import {
   recordServerAttachment,
   streamServerAttachment,
 } from "../artifact";
-import { authenticateDeviceJwt, bearerValue, type DeviceRef, looksLikeJwt } from "../device";
+import { type DeviceRef, deviceJwtOnly, deviceStreamGuard, withDeviceHttp } from "../device";
 import { createPermissionService } from "../organization";
 import {
   claimTransferForDevice,
@@ -29,7 +29,11 @@ import {
   type TransferRow,
   transferTimes,
 } from "./bot-files";
-import { createTransferSlots, guardTransferStream } from "./transfer-slots";
+import type { CheckTransfer } from "./file-authority";
+import { serverFileMaxBytes } from "./policy";
+import { storeResult } from "./results";
+import type { WorkSessionService } from "./service";
+import { guardTransferStream, sharedTransferSlots } from "./transfer-slots";
 
 const TransferParams = z.object({ transferId: Id });
 
@@ -48,20 +52,7 @@ function declaredLength(header: string | undefined): number | null {
   return Number.isSafeInteger(n) ? n : null;
 }
 
-/**
- * The device JWT check both routes share (07.17.1.1 PD-05): a JWT only, never the long-lived device token. Also the
- * guard of the skills bundle route (07.27-13), so the two never drift apart.
- */
-export function deviceJwtOnly(core: Core, perms: ReturnType<typeof createPermissionService>) {
-  return async (req: FastifyRequest, reply: FastifyReply) => {
-    const token = bearerValue(req.headers);
-    const found = token && looksLikeJwt(token) ? await authenticateDeviceJwt(core, perms, req, token) : null;
-    if (!found) {
-      req.device = undefined;
-      return reply.code(401).send({ error: { code: "unauthorized", message: "Invalid device token" } });
-    }
-  };
-}
+export { deviceJwtOnly } from "../device";
 
 /**
  * The device side of a bot's file move (07.17.1.1 D-02, D-08, PD-05; ADR-0015: the API is the only ACL, no presigned
@@ -98,7 +89,12 @@ export function deviceJwtOnly(core: Core, perms: ReturnType<typeof createPermiss
 export function registerFileTransferRoutes(
   app: App,
   core: Core,
-  deps: { storage: ObjectStorage | null; idleMs?: number },
+  deps: {
+    storage: ObjectStorage | null;
+    checkTransfer: CheckTransfer;
+    idleMs?: number;
+    service: WorkSessionService;
+  },
 ): void {
   const perms = createPermissionService(core);
   const deviceOnly = deviceJwtOnly(core, perms);
@@ -109,8 +105,19 @@ export function registerFileTransferRoutes(
    * daemon's retry (1 s, then 3 s) streams it. A slot is reserved before the claim and released when the stream ends
    * (or the request is refused), so two requests never both pass a check at three.
    */
-  const slots = createTransferSlots();
+  const slots = sharedTransferSlots(core);
   const idleMs = deps.idleMs ?? BOT_FILE_LIMITS.transferIdleMs;
+
+  async function admitted(tx: Tx, row: TransferRow, size: number | null) {
+    if (await deps.checkTransfer(tx, row, size)) return true;
+    await markTransfer(
+      tx,
+      row.id,
+      { status: "failed", failure: "not_allowed", completedAt: new Date().toISOString() },
+      { from: ["streaming"] },
+    );
+    return false;
+  }
 
   /** Record how a claimed transfer's stream ended; a row the deadline sweep already closed is left alone. */
   async function settle(
@@ -121,7 +128,7 @@ export function registerFileTransferRoutes(
   ): Promise<void> {
     const code = ok ? "streamed" : "transfer_failed";
     try {
-      await core.db.withTenant({ organizationId: device.organizationId, userId: null }, (tx) =>
+      await withDeviceHttp(core, device, null, (tx) =>
         markTransfer(
           tx,
           row.id,
@@ -168,53 +175,51 @@ export function registerFileTransferRoutes(
         }
         let handedOff = false;
         try {
-          const claimed = await core.db.withTenant(
-            { organizationId: device.organizationId, userId: null },
-            async (tx) => {
-              const row = await claimTransferForDevice(tx, {
-                id: transferId,
-                deviceId: device.deviceId,
-                direction: "to_device",
+          const claimed = await withDeviceHttp(core, device, null, async (tx) => {
+            const row = await claimTransferForDevice(tx, {
+              id: transferId,
+              deviceId: device.deviceId,
+              direction: "to_device",
+            });
+            if (row === null || row === "gone") return row;
+            // Review WR-01: the bytes must reach the device a margin before the deadline, so it lands the file and
+            // acks before the API gives up. Less than that left: the transfer is over.
+            const times = await transferTimes(tx, row.id);
+            const landWithinMs = times.remainingMs - transferLandMarginMs(times.totalMs);
+            if (landWithinMs <= 0) {
+              await markTransfer(tx, row.id, {
+                status: "failed",
+                failure: "timeout",
+                completedAt: new Date().toISOString(),
               });
-              if (row === null || row === "gone") return row;
-              // Review WR-01: the bytes must reach the device a margin before the deadline, so it lands the file and
-              // acks before the API gives up. Less than that left: the transfer is over.
-              const times = await transferTimes(tx, row.id);
-              const landWithinMs = times.remainingMs - transferLandMarginMs(times.totalMs);
-              if (landWithinMs <= 0) {
-                await markTransfer(tx, row.id, {
-                  status: "failed",
-                  failure: "timeout",
-                  completedAt: new Date().toISOString(),
-                });
-                return "late" as const;
-              }
-              // The person may have deleted the file, or its message, since the bot asked: its bytes no longer leave
-              // storage. A tombstone decides, whatever the file's own status says (07.15 rule, review IN-02).
-              const [source] = await tx
-                .select({ id: attachments.id })
-                .from(attachments)
-                .leftJoin(messages, eq(messages.id, attachments.messageId))
-                .where(
-                  and(
-                    eq(attachments.id, row.attachmentId),
-                    eq(attachments.conversationId, row.conversationId),
-                    eq(attachments.status, "ready"),
-                    or(isNull(attachments.messageId), isNull(messages.deletedAt)),
-                  ),
-                )
-                .limit(1);
-              if (!source) {
-                await markTransfer(tx, row.id, {
-                  status: "failed",
-                  failure: "not_found",
-                  completedAt: new Date().toISOString(),
-                });
-                return "source_gone" as const;
-              }
-              return { row, landWithinMs };
-            },
-          );
+              return "late" as const;
+            }
+            // The person may have deleted the file, or its message, since the bot asked: its bytes no longer leave
+            // storage. A tombstone decides, whatever the file's own status says (07.15 rule, review IN-02).
+            const [source] = await tx
+              .select({ id: attachments.id })
+              .from(attachments)
+              .leftJoin(messages, eq(messages.id, attachments.messageId))
+              .where(
+                and(
+                  eq(attachments.id, row.attachmentId),
+                  eq(attachments.conversationId, row.conversationId),
+                  eq(attachments.status, "ready"),
+                  or(isNull(attachments.messageId), isNull(messages.deletedAt)),
+                ),
+              )
+              .limit(1);
+            if (!source) {
+              await markTransfer(tx, row.id, {
+                status: "failed",
+                failure: "not_found",
+                completedAt: new Date().toISOString(),
+              });
+              return "source_gone" as const;
+            }
+            if (!(await admitted(tx, row, row.sizeBytes))) return "gone" as const;
+            return { row };
+          });
           if (claimed === null) {
             log.info({ transferId, deviceId: device.deviceId, code: "not_found" }, "file transfer refused");
             throw notFound("Transfer not found");
@@ -223,7 +228,7 @@ export function registerFileTransferRoutes(
             log.info({ transferId, deviceId: device.deviceId, code: claimed }, "file transfer refused");
             throw gone("This transfer is over");
           }
-          const { row: claimedRow, landWithinMs } = claimed;
+          const { row: claimedRow } = claimed;
 
           let source: Awaited<ReturnType<ObjectStorage["stream"]>>;
           try {
@@ -240,6 +245,40 @@ export function registerFileTransferRoutes(
             throw new HttpError(502, "transfer_failed", "The file could not be read from storage");
           }
 
+          let landWithinMs: number;
+          try {
+            landWithinMs = await withDeviceHttp(core, device, null, async (tx) => {
+              const [current] = await tx
+                .select()
+                .from(botWorkSessionFiles)
+                .where(
+                  and(eq(botWorkSessionFiles.id, transferId), eq(botWorkSessionFiles.status, "streaming")),
+                )
+                .for("update");
+              if (
+                !current ||
+                current.deviceId !== device.deviceId ||
+                current.attachmentId !== claimedRow.attachmentId ||
+                current.direction !== "to_device" ||
+                !(await admitted(tx, current, current.sizeBytes))
+              )
+                return 0;
+              const times = await transferTimes(tx, current.id);
+              const left = times.remainingMs - transferLandMarginMs(times.totalMs);
+              if (left <= 0)
+                await markTransfer(
+                  tx,
+                  current.id,
+                  { status: "failed", failure: "timeout", completedAt: new Date().toISOString() },
+                  { from: ["streaming"] },
+                );
+              return left;
+            });
+            if (landWithinMs <= 0) throw gone("This transfer is over");
+          } catch (error) {
+            source.destroy();
+            throw error;
+          }
           let ended = false;
           // Review WR-01: the stream's own deadline (the landing deadline) and idle cut; either frees the slot.
           const guard = guardTransferStream({
@@ -260,10 +299,8 @@ export function registerFileTransferRoutes(
           };
           reply.raw.once("finish", () => end(true));
           reply.raw.once("close", () => end(reply.raw.writableFinished));
-          source.once("error", (err) => {
-            guard.meter.destroy(err);
-            end(false);
-          });
+          // A cancelled response must also stop the object read.
+          reply.raw.once("close", () => source.destroy());
           handedOff = true;
           log.info({ transferId, deviceId: device.deviceId, code: "streaming" }, "file transfer started");
           reply
@@ -272,7 +309,10 @@ export function registerFileTransferRoutes(
             .header(RUNTIME_FILE_LAND_WITHIN_HEADER, String(landWithinMs));
           // The enqueue records the source's size on every `to_device` row; the device checks it against the payload.
           if (claimedRow.sizeBytes !== null) reply.header("content-length", String(claimedRow.sizeBytes));
-          return reply.send(source.pipe(guard.meter));
+          pipeline(source, deviceStreamGuard(core, device), guard.meter, (err) => {
+            if (err) end(false);
+          });
+          return reply.send(guard.meter);
         } finally {
           if (!handedOff) release();
         }
@@ -297,7 +337,6 @@ export function registerFileTransferRoutes(
         const device = req.device as DeviceRef;
         const { transferId } = TransferParams.parse(req.params);
         const log = req.log;
-        const tenant = { organizationId: device.organizationId, userId: null };
         const refuse = (code: string, err: HttpError) => {
           log.info({ transferId, deviceId: device.deviceId, code }, "file transfer refused");
           // A refused upload's body is never read: the connection closes instead of draining it.
@@ -313,7 +352,7 @@ export function registerFileTransferRoutes(
           if (declared === null) throw refuse("length_required", lengthRequired());
           const storage = deps.storage;
           if (!storage) throw refuse("storage_unavailable", storageUnavailable());
-          const found = await core.db.withTenant(tenant, (tx) =>
+          const found = await withDeviceHttp(core, device, null, (tx) =>
             readTransferForDevice(tx, {
               id: transferId,
               deviceId: device.deviceId,
@@ -324,7 +363,7 @@ export function registerFileTransferRoutes(
           if (found === "gone") throw refuse("gone", gone("This transfer is over"));
           if (declared > found.maxBytes) {
             // The file itself is too big: the transfer is over, before a byte is read.
-            await core.db.withTenant(tenant, (tx) =>
+            await withDeviceHttp(core, device, null, (tx) =>
               markTransfer(
                 tx,
                 found.id,
@@ -340,7 +379,7 @@ export function registerFileTransferRoutes(
             throw refuse("too_large", tooLarge());
           }
 
-          const claimed = await core.db.withTenant(tenant, async (tx) => {
+          const claimed = await withDeviceHttp(core, device, null, async (tx) => {
             const row = await claimTransferForDevice(tx, {
               id: transferId,
               deviceId: device.deviceId,
@@ -369,6 +408,7 @@ export function registerFileTransferRoutes(
               return "no_command" as const;
             }
             const { remainingMs } = await transferTimes(tx, row.id);
+            if (!(await admitted(tx, row, declared))) return "gone" as const;
             return { row, path: payload.data.path, remainingMs };
           });
           if (claimed === null) throw refuse("not_found", notFound("Transfer not found"));
@@ -389,22 +429,20 @@ export function registerFileTransferRoutes(
               // The transfer is over now: the row fails and the slot is free at once, however long storage takes to
               // drop what it held (the handler's own clean-up below still runs; neither step can revive the row).
               release();
-              void core.db
-                .withTenant(tenant, (tx) =>
-                  markTransfer(
-                    tx,
-                    row.id,
-                    { status: "failed", failure: "transfer_failed", completedAt: new Date().toISOString() },
-                    { from: ["streaming"] },
-                  ),
-                )
-                .catch(() => undefined);
+              void withDeviceHttp(core, device, null, (tx) =>
+                markTransfer(
+                  tx,
+                  row.id,
+                  { status: "failed", failure: "transfer_failed", completedAt: new Date().toISOString() },
+                  { from: ["streaming"] },
+                ),
+              ).catch(() => undefined);
               cut.meter.destroy(new Error("the transfer's deadline passed"));
               req.raw.destroy();
             },
           });
           guard = cut;
-          pipeline(raw, cut.meter, () => undefined);
+          pipeline(raw, deviceStreamGuard(core, device), cut.meter, () => undefined);
           let sizeBytes: number;
           try {
             const stored = await streamServerAttachment(storage, {
@@ -417,7 +455,7 @@ export function registerFileTransferRoutes(
             });
             if (stored.sizeBytes !== declared) throw new Error("the body is shorter than its content-length");
             sizeBytes = stored.sizeBytes;
-            const recorded = await core.db.withTenant(tenant, async (tx) => {
+            const recorded = await withDeviceHttp(core, device, null, async (tx) => {
               // Review WR-01: a body that ended after the deadline never lands, even before the sweep ran.
               if ((await transferTimes(tx, row.id)).remainingMs <= 0) {
                 await markTransfer(
@@ -428,9 +466,20 @@ export function registerFileTransferRoutes(
                 );
                 return false;
               }
-              // ADR-0045: a download is always a bot's (`bot_work_session_files_owner_ck`); a prompt's row never lands.
+              if (row.workPromptId) {
+                return storeResult(
+                  tx,
+                  deps.service,
+                  { perms, audit: core.audit },
+                  row,
+                  path,
+                  stored,
+                  serverFileMaxBytes(core.env),
+                );
+              }
               const { agentId, eventId } = row;
-              if (agentId === null || eventId === null) return false;
+              if (agentId === null || eventId === null || !(await admitted(tx, row, stored.sizeBytes)))
+                return false;
               // Only from `streaming`: a row the deadline sweep already failed is never revived.
               const moved = await markTransfer(
                 tx,
@@ -451,29 +500,24 @@ export function registerFileTransferRoutes(
               });
               return true;
             });
-            if (!recorded) {
-              await storage.remove([key]).catch(() => undefined);
-              throw refuse("gone", gone("This transfer is over"));
-            }
+            if (!recorded) throw refuse("gone", gone("This transfer is over"));
           } catch (err) {
-            if (err instanceof HttpError) throw err;
-            // Nothing half-stored survives: the object goes (a multipart upload was already aborted) and the row fails.
+            // This key belongs to the uncommitted upload. Published attachments stay intact.
             await storage.remove([key]).catch(() => undefined);
-            await core.db
-              .withTenant(tenant, (tx) =>
-                markTransfer(
-                  tx,
-                  row.id,
-                  { status: "failed", failure: "transfer_failed", completedAt: new Date().toISOString() },
-                  { from: ["streaming"] },
-                ),
-              )
-              .catch((e: unknown) =>
-                log.warn(
-                  { err: e, transferId, deviceId: device.deviceId, code: "transfer_failed" },
-                  "could not record a file transfer",
-                ),
-              );
+            if (err instanceof HttpError) throw err;
+            await withDeviceHttp(core, device, null, (tx) =>
+              markTransfer(
+                tx,
+                row.id,
+                { status: "failed", failure: "transfer_failed", completedAt: new Date().toISOString() },
+                { from: ["streaming"] },
+              ),
+            ).catch((e: unknown) =>
+              log.warn(
+                { err: e, transferId, deviceId: device.deviceId, code: "transfer_failed" },
+                "could not record a file transfer",
+              ),
+            );
             log.info(
               {
                 transferId,

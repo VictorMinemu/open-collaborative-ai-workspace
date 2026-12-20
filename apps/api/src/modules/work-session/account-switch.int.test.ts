@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { WORK_SESSION_GRAINS as G } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { eventually, FakeDevice } from "../../testing-device";
+import { afterPromptDenial, prepareSessionActions } from "../../testing-work-session-core";
 import { invite, pairDevice } from "../../testing-workzone";
 
 /**
@@ -27,6 +29,7 @@ let stack: TestStack;
 let su: pg.Client;
 let victor: TestClient; // admin
 let sam: TestClient; // developer, owner of the devices
+let controlsReady = false;
 
 interface Dev {
   device: FakeDevice;
@@ -82,6 +85,11 @@ async function startIdle(dev: Dev) {
   });
   dev.device.event(id, { type: "session.state", status: "idle" });
   await eventually(async () => (await sessionOf(id)).status === "idle");
+  // Seed only Sam on the first live session, after the account was selected.
+  if (!controlsReady) {
+    await prepareSessionActions(stack, victor, sam, id, [G.PROMPT, G.QUEUE, G.STEER]);
+    controlsReady = true;
+  }
   return { id, session, frame };
 }
 
@@ -209,7 +217,12 @@ describe("a limit mid-turn cools the account and the same turn re-runs on the ne
     const b = await addToken("B", TB);
     const { id } = await startIdle(pool);
     expect((await sessionRow(id)).pool_account_id).toBe(a);
-    const p = await prompt(id);
+    const sent = await ok(
+      afterPromptDenial(victor, sam, id, () =>
+        sam.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "Fix the rounding error" }),
+      ),
+    );
+    const p = sent.id as string;
     const first = await pool.device.command("prompt", id);
     expect(first.payload).toMatchObject({ promptId: p, account: { accountId: a, oauthToken: TA } });
 
@@ -261,9 +274,20 @@ describe("a limit mid-turn cools the account and the same turn re-runs on the ne
     const first = await pool.device.command("prompt", id);
     const p = first.payload.promptId as string;
     const resetsAt = new Date(Date.now() + 3_600_000);
+    const attempt = async () => {
+      const row = await su.query(
+        "select execution_grant->>'id' grant_id from app.work_prompts where work_session_id=$1 and id=$2",
+        [id, p],
+      );
+      expect(row.rows[0].grant_id).toEqual(expect.any(String));
+      return row.rows[0].grant_id as string;
+    };
+    const original = await attempt();
     await limitTurn(pool, id, first, { accountId: a, resetsAt });
     const again = await pool.device.command("prompt", id);
 
+    const replacement = await attempt();
+    expect(replacement).not.toBe(original);
     limited(pool, id, { promptId: p, accountId: a, resetsAt });
     await finishTurn(pool, id, again);
     expect(await promptRow(p)).toMatchObject({ status: "completed", account_switches: 1 });
@@ -271,6 +295,20 @@ describe("a limit mid-turn cools the account and the same turn re-runs on the ne
     expect(await auditOf("account_pool.limited", id)).toHaveLength(1);
     expect(await auditOf("account_pool.switched", id)).toHaveLength(1);
     expect(pool.device.pending("prompt").filter((f) => f.sessionId === id)).toHaveLength(0);
+    const actions = async (action: string) =>
+      (await auditOf(`work_prompt.${action}`, id)).map((e) => e.metadata);
+    expect((await actions("dispatched")).map((e) => e.attemptId)).toEqual([original, replacement]);
+    expect(await actions("requeued")).toMatchObject([
+      { promptId: p, attemptId: original, reason: "account_replaced", status: "queued" },
+    ]);
+    expect(await actions("completed")).toMatchObject([
+      { promptId: p, attemptId: replacement, status: "completed" },
+    ]);
+    const charges = await su.query(
+      "select subject_id from app.ai_usage_records where work_session_id=$1 and kind='work_zone'",
+      [id],
+    );
+    expect(charges.rows).toEqual([{ subject_id: replacement }]);
   });
 });
 
@@ -606,14 +644,14 @@ describe("E8: the tokens never reach the database outside the secret store", () 
   it("no device command, audit row or stream event contains a token", async () => {
     for (const token of TOKENS) {
       const like = `%${token}%`;
-      const counts = await Promise.all(
-        [
-          "select count(*)::int as n from app.device_commands where payload::text like $1",
-          "select count(*)::int as n from app.audit_events where metadata::text like $1",
-          "select count(*)::int as n from app.stream_events where payload::text like $1",
-        ].map(async (q) => (await su.query(q, [like])).rows[0].n as number),
+      const { rows } = await su.query<{ commands: number; audit: number; events: number }>(
+        `select
+          (select count(*)::int from app.device_commands where payload::text like $1) as commands,
+          (select count(*)::int from app.audit_events where metadata::text like $1) as audit,
+          (select count(*)::int from app.stream_events where payload::text like $1) as events`,
+        [like],
       );
-      expect(counts).toEqual([0, 0, 0]);
+      expect(rows).toEqual([{ commands: 0, audit: 0, events: 0 }]);
     }
   });
 });

@@ -261,10 +261,17 @@ describe("Files storage (07.25 D-03, D-07, D-20, D-33, D-38)", () => {
     });
   });
 
-  it("folder `../` refused saved_files_folder_check; the top folder and `seg/…/` (at most seven) accepted", async () => {
+  it("the folder trigger and saved_files_folder_check accept the same paths up to seven levels", async () => {
     await inTx(async (q) => {
+      // The BEFORE trigger now checks the path first. Exercise the table check independently, too.
+      await q(
+        "create temporary table folder_probe (like app.saved_files including constraints) on commit drop",
+      );
+      await q("insert into folder_probe select * from app.saved_files where id = $1", [ANA_PLAN]);
+      const checkFolder = (folder: string) => q("update folder_probe set folder = $1", [folder]);
       for (const folder of ["", "contracts/2026/", "a/b/c/d/e/f/g/", `${"x".repeat(64)}/`, "offer (2)/"]) {
         expect(await failure(q, () => saved(q, { folder })), `folder ${JSON.stringify(folder)}`).toBeNull();
+        expect((await checkFolder(folder)).rowCount).toBe(1);
       }
       for (const folder of [
         "../",
@@ -279,8 +286,9 @@ describe("Files storage (07.25 D-03, D-07, D-20, D-33, D-38)", () => {
         `${"x".repeat(65)}/`,
       ]) {
         expect(await failure(q, () => saved(q, { folder })), `folder ${JSON.stringify(folder)}`).toMatch(
-          /saved_files_folder_check/,
+          /invalid_saved_folder/,
         );
+        expect(await failure(q, () => checkFolder(folder))).toMatch(/saved_files_folder_check/);
       }
     });
   });
@@ -422,12 +430,13 @@ describe("Files storage (07.25 D-03, D-07, D-20, D-33, D-38)", () => {
         (await q("update app.saved_files set name = 'mine.pdf' where id = $1", [SAM_PLAN])).rowCount,
       ).toBe(0);
       expect((await q("delete from app.saved_files where id = $1", [SAM_PLAN])).rowCount).toBe(0);
-      // Her own row: she may not give it to Sam either (WITH CHECK).
+      // The ownership trigger refuses the change before the same WITH CHECK as the forbidden insert above.
       expect(
         await failure(q, () =>
           q("update app.saved_files set owner_user_id = $1 where id = $2", [SAM, ANA_PLAN]),
         ),
-      ).toMatch(/row-level security/);
+      ).toMatch(/saved_identity_changed/);
+      expect(await savedIds(q)).toEqual([ANA_PLAN]);
       expect(await failure(q, () => saved(q, { owner_user_id: ANA, name: "budget.xlsx" }))).toBeNull();
     });
     // Sam writes his own rows.

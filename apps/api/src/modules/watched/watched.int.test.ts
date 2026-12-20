@@ -40,6 +40,7 @@ const ERP_TOKEN = `erp-token-${randomUUID()}`;
 let s: ConnectorsStack;
 let erp: FakeErpMcp;
 let erpServer: Server;
+let holdNextErp: (() => Promise<void>) | undefined;
 let erpUrl = "";
 let opsId = "";
 let ordersId = "";
@@ -122,7 +123,10 @@ const linkBody = (cardMessageId: string, extra: Json = {}) => ({
 beforeAll(async () => {
   s = await startConnectorsStack();
   erp = createFakeErpMcp({ token: ERP_TOKEN });
-  erpServer = createServer((req, res) => {
+  erpServer = createServer(async (req, res) => {
+    const wait = holdNextErp;
+    holdNextErp = undefined;
+    if (wait) await wait();
     const url = new URL(req.url ?? "/", "http://fake-mcp");
     if (!erp.handle(req, res, url)) {
       res.writeHead(404);
@@ -744,6 +748,109 @@ describe("audience: a per-member connector needs the linker's share in the board
     expect(r.snapshot_hash).toMatch(/^[0-9a-f]{64}$/u);
   });
 
+  it("keeps the selected account through a default change and refuses an unshared alternative", async () => {
+    const options = async () => {
+      const response = await ok(
+        s.victor.request("GET", `/api/v1/watched-records/options?conversationId=${ordersId}`),
+      );
+      return (response.connectors as Json[]).find((item) => item.id === personal.id)!;
+    };
+    const original = (await options()).accounts[0];
+    expect(original).toMatchObject({ isDefault: true, shared: true, status: "connected" });
+    expect((await row(w.id)).check_connection_id).toBe(original.id);
+    expect(JSON.stringify(w)).not.toContain(original.id);
+    const accounts = `/api/v1/connectors/${personal.id}/accounts`;
+    const second = (
+      await ok(s.victor.request("POST", accounts, { label: "Other ERP", secret: "synthetic-erp-other" }))
+    ).account;
+    try {
+      await ok(s.victor.request("PATCH", `${accounts}/${second.id}`, { isDefault: true }));
+      expect(await options()).toMatchObject({ shared: false, connection: "connected" });
+      const preview = (connectionId?: string, watchedRecordId?: string) =>
+        s.victor.request("POST", "/api/v1/watched-records/preview", {
+          conversationId: ordersId,
+          mcpServerId: personal.id,
+          externalRef: "SO-10442",
+          readTool: "get_record",
+          idArg: "id",
+          ...(connectionId ? { connectionId } : {}),
+          ...(watchedRecordId ? { watchedRecordId } : {}),
+        });
+      const calls = erp.state.calls.length;
+      await fails(preview(), 409, "member_account");
+      await fails(preview(second.id), 409, "member_account");
+      await fails(preview(randomUUID()), 409, "member_account");
+      expect(erp.state.calls).toHaveLength(calls);
+      await fails(preview(second.id, w.id), 404, "watched_record_not_found");
+      await fails(preview(undefined, randomUUID()), 404, "watched_record_not_found");
+      await ok(preview(undefined, w.id));
+      await ok(preview(original.id));
+      await forceCheck(w.id);
+      expect((await row(w.id)).last_status).toBe("ok");
+      expect(erp.state.calls).toHaveLength(calls + 3);
+      await ok(s.victor.request("PATCH", `${accounts}/${original.id}`, { isDefault: true }));
+      await ok(s.victor.request("PATCH", `/api/v1/mcp-servers/${personal.id}`, { accountChoice: "ask" }));
+      await fails(preview(), 409, "member_account");
+      expect(erp.state.calls).toHaveLength(calls + 3);
+      await ok(preview(original.id));
+      await forceCheck(w.id);
+      expect((await row(w.id)).last_status).toBe("ok");
+      expect(erp.state.calls).toHaveLength(calls + 5);
+    } finally {
+      await ok(s.victor.request("PATCH", `/api/v1/mcp-servers/${personal.id}`, { accountChoice: "default" }));
+      await ok(s.victor.request("PATCH", `${accounts}/${original.id}`, { isDefault: true }));
+      expect(await ok(s.victor.request("DELETE", `${accounts}/${second.id}`))).toMatchObject({
+        defaultAccountId: original.id,
+      });
+    }
+  });
+
+  it("discards a preview if the server audience changed during the read and keeps later checks off the network", async () => {
+    const admin = `/api/v1/mcp-servers/${personal.id}/audience`;
+    const preview = () =>
+      s.victor.request("POST", "/api/v1/watched-records/preview", {
+        conversationId: ordersId,
+        mcpServerId: personal.id,
+        externalRef: "SO-10442",
+        readTool: "get_record",
+        idArg: "id",
+      });
+    const held = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    holdNextErp = async () => {
+      held.resolve();
+      await release.promise;
+    };
+    const attempt = preview();
+    try {
+      await Promise.race([
+        held.promise,
+        attempt.then(() => {
+          throw new Error("The preview did not reach the connector");
+        }),
+      ]);
+      await ok(s.victor.request("PUT", admin, { kind: "user", userId: s.samId }));
+      release.resolve();
+      await fails(attempt, 502, "connector_error");
+      const calls = erp.state.calls.length;
+      const options = await ok(
+        s.victor.request("GET", `/api/v1/watched-records/options?conversationId=${ordersId}`),
+      );
+      expect((options.connectors as Json[]).map((c) => c.id)).not.toContain(personal.id);
+      await fails(preview(), 404, "connector_not_found");
+      await forceCheck(w.id);
+      expect((await row(w.id)).last_status).toBe("error");
+      expect(erp.state.calls).toHaveLength(calls);
+    } finally {
+      release.resolve();
+      holdNextErp = undefined;
+      await attempt;
+      await ok(s.victor.request("PUT", admin, { kind: "everyone" }));
+    }
+    await forceCheck(w.id);
+    expect((await row(w.id)).last_status).toBe("ok");
+  });
+
   it("revoking the share pauses the next check (not_connected, share_revoked): no read, nothing in the thread", async () => {
     expect((await s.victor.request("DELETE", `/api/v1/member-account-shares/${shareId}`)).status).toBe(204);
     await mutate("SO-10442", { status: "Returned" });
@@ -1147,6 +1254,7 @@ describe("organization-account connectors (07.14)", () => {
         {
           organizationId: s.orgA,
           watchedRecordId: ww.id,
+          connectionId: null,
           base: (await row(ww.id)).snapshot_hash as string,
           requesterUserId: s.samId,
           requesterName: "Sam",

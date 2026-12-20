@@ -4,20 +4,22 @@ import {
   expect,
   type Locator,
   type Page,
-  test,
 } from "@playwright/test";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
 import { freshTeamBot } from "../support/bot-tools";
 import { cellToken } from "../support/cell-token";
 import { postAs } from "../support/chat";
 import { FakeCellPlugin, type MentionPayload } from "../support/fake-cell-plugin";
+import { test } from "../support/keys-test";
 import { captureReview } from "../support/layout";
 import { contextOf } from "../support/live-view";
+import { phoneTapPoint } from "../support/phone-tap";
 import {
   connectFakeSites,
   enableBotSandbox,
   enableSandboxOrg,
   fakeSiteStats,
+  reservePrivateBotNetworks,
   resume,
   useFakeSites,
 } from "../support/sandbox";
@@ -70,7 +72,7 @@ let cell: FakeCellPlugin;
 const open: BrowserContext[] = [];
 const widthOf = (project: string) => (project === "mobile" ? "390" : "1440");
 
-test.beforeAll(async () => {
+test.beforeAll(async ({ privateOutput: _privateOutput }) => {
   admin = await apiAs(ADMIN);
   await ensureMember(admin, SAM, "developer");
   samApi = await apiAs(SAM);
@@ -84,7 +86,7 @@ test.afterEach(async () => {
   for (const c of open.splice(0)) await c.close();
 });
 
-test.afterAll(async () => {
+test.afterAll(async ({ privateOutput: _privateOutput }) => {
   for (const c of open.splice(0)) await c.close();
   await cell?.stop();
   await samApi?.dispose();
@@ -119,10 +121,26 @@ async function onFrame(frame: Locator, p: { x: number; y: number }): Promise<{ x
 }
 
 /** A tap (phone) or a click (desktop) on the page at page CSS pixel `p`. */
-async function press(page: Page, frame: Locator, mobile: boolean, p: { x: number; y: number }) {
-  const at = await onFrame(frame, p);
-  if (mobile) await page.touchscreen.tap(at.x, at.y);
-  else await page.mouse.click(at.x, at.y);
+async function press(
+  page: Page,
+  frame: Locator,
+  phoneContext: string | undefined,
+  p: { x: number; y: number },
+) {
+  if (phoneContext !== undefined) {
+    const ready: { point: ReturnType<typeof phoneTapPoint> } = { point: null };
+    await expect
+      .poll(async () => {
+        ready.point = await frame.evaluate(phoneTapPoint, { ...p, context: phoneContext });
+        return ready.point !== null;
+      })
+      .toBe(true);
+    if (!ready.point) throw new Error("The controlled phone frame is no longer active");
+    await page.touchscreen.tap(ready.point.x, ready.point.y);
+  } else {
+    const at = await onFrame(frame, p);
+    await page.mouse.click(at.x, at.y);
+  }
   await page.waitForTimeout(250);
 }
 
@@ -149,6 +167,7 @@ test("the bot can't read the page → it asks → Open and sign in → Sam types
 
   // A fresh Scout and Sam's DM with it (a DM where a session was loaded keeps member data, #292).
   botId = await freshTeamBot(admin, BOT);
+  await reservePrivateBotNetworks(admin, botId, project);
   await enableBotSandbox(admin, botId, { sandbox: true, browser: true });
   const dm = await samApi.post(`/api/v1/agents/${botId}/dm`);
   expect(dm.ok(), `Sam's DM with ${BOT}`).toBe(true);
@@ -209,18 +228,19 @@ test("the bot can't read the page → it asks → Open and sign in → Sam types
   await captureReview(page, `journey-signin-2-takeover-${w}`);
 
   // 3. Sam types in the real page: username, password, the show-password toggle and more, the one-time code; submit.
+  const phoneContext = mobile ? contextId : undefined;
   const loginsBefore = fakeSiteStats().logins ?? 0;
-  await press(page, frame, mobile, AT.email);
+  await press(page, frame, phoneContext, AT.email);
   await typeText(page, surface, mobile, E1.username);
-  await press(page, frame, mobile, AT.password);
+  await press(page, frame, phoneContext, AT.password);
   await typeText(page, surface, mobile, E1.password);
-  await press(page, frame, mobile, AT.toggle);
-  await press(page, frame, mobile, AT.password);
+  await press(page, frame, phoneContext, AT.toggle);
+  await press(page, frame, phoneContext, AT.password);
   await typeText(page, surface, mobile, E1.revealed);
-  await press(page, frame, mobile, AT.otp);
+  await press(page, frame, phoneContext, AT.otp);
   await typeText(page, surface, mobile, E1.otp);
   await captureReview(page, `journey-signin-3-typing-${w}`);
-  await press(page, frame, mobile, AT.submit);
+  await press(page, frame, phoneContext, AT.submit);
   await expect.poll(() => fakeSiteStats().logins ?? 0, { timeout: 20_000 }).toBeGreaterThan(loginsBefore);
 
   // 4. Hand back: the API seals Sam's session; the card reads Signed in.

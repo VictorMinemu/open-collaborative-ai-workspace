@@ -4,7 +4,9 @@ import { sql } from "drizzle-orm";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestStack, type TestStack } from "../../testing";
-import { deviceModeCap, type GrantRow, loadDeviceAccess } from "../device";
+import { deviceModeCap, type GrantRow, loadDeviceAccess, lostDeviceAccess } from "../device";
+import { createPermissionService } from "../organization";
+import { sessionFacts, sessionFactsForUsers } from "./facts";
 
 /**
  * Phase 07.9-05 (C-01, P-03, ADR-0030): the one SQL rule and its TypeScript twin agree.
@@ -241,6 +243,26 @@ describe("personal projects: the SQL audience is deviceModeCap(...) !== null (P-
     ).toBe(fixtures.length);
   });
 
+  it("batches only confirmed device access losses and keeps explicit revocations distinct", async () => {
+    const users = [OWNER, ADMIN, ...fixtures.map((f) => f.user)];
+    await inTenant(async (tx) => {
+      const access = new Map<string, Awaited<ReturnType<typeof loadDeviceAccess>>>();
+      for (const id of users) access.set(id, await loadDeviceAccess(tx, id));
+      for (const row of await tx.select().from(devices)) {
+        const losses = await lostDeviceAccess(tx, row.id, [...users, ADMIN, OUTSIDER_ORG_USER]);
+        expect(losses?.name).toBe(row.name);
+        const expected = new Map<string, boolean>();
+        for (const [userId, grant] of access) {
+          if (grant.capOf(row) === null) expected.set(userId, grant.revokedOn(row));
+        }
+        expect(losses?.byUser).toEqual(expected);
+      }
+    });
+    await stack.built.core.db.withTenant({ organizationId: OTHER_ORG, userId: null }, async (tx) => {
+      expect(await lostDeviceAccess(tx, fixtures[0]!.device, users)).toBeNull();
+    });
+  });
+
   it("for every member and every personal session: viewer ⇔ the member's cap on the device is not null", async () => {
     const mismatches: string[] = [];
     let yes = 0;
@@ -359,5 +381,104 @@ describe("work_session_viewers lists exactly the people the access facts let see
       const m = await accessMatrix(tx, [fixtures[0]!.session, teamSessions[0]!], [OUTSIDER_ORG_USER]);
       for (const v of m.values()) expect(v).toEqual([]);
     });
+  });
+});
+
+describe("current tenant and creator on session resources", () => {
+  const rights = [
+    "work_session.read",
+    "work_session.prompt",
+    "work_session.approve",
+    "work_session.archive",
+  ] as const;
+  const ownerTemplate = { sessionTemplate: "owner" } as const;
+  // Reuse the very same reference after a change, as a subscriber or delayed job can do.
+  const ref = (i: number, createdBy: string) => ({
+    id: teamSessions[i]!,
+    deviceId: fixtures[i]!.device,
+    createdBy,
+  });
+  async function expectRights(tx: Tx, session: ReturnType<typeof ref>, userId: string, expected: boolean[]) {
+    const service = createPermissionService(stack.built.core);
+    const single = await sessionFacts(tx, userId, session, undefined, ownerTemplate);
+    const batch = (await sessionFactsForUsers(tx, session, [userId])).get(userId)!;
+    for (const resource of [single, batch]) {
+      for (const [i, action] of rights.entries()) {
+        const result = await service.decide(tx, { kind: "user", userId }, action, resource);
+        expect(result.allowed, action).toBe(expected[i]);
+      }
+    }
+  }
+
+  it("tracks the creator after transfer while retaining the device owner's approval and archive rights", async () => {
+    const before = fixtures[1]!.user;
+    const after = fixtures[2]!.user;
+    const s = ref(0, before);
+    await inTenant(async (tx) => {
+      await expectRights(tx, s, before, [true, true, true, true]);
+      await expectRights(tx, s, after, [true, true, false, false]);
+      try {
+        await su.query("update app.work_sessions set created_by=$2 where id=$1", [s.id, after]);
+        await expectRights(tx, s, before, [true, true, false, false]);
+        await expectRights(tx, s, after, [true, true, true, true]);
+        await expectRights(tx, s, OWNER, [true, true, true, true]);
+        await su.query("update app.work_sessions set visibility='owner' where id=$1", [s.id]);
+        await expectRights(tx, s, before, [false, false, false, false]);
+        await expectRights(tx, s, after, [true, true, true, true]);
+        await expectRights(tx, s, OWNER, [true, true, true, true]);
+      } finally {
+        await su.query("update app.work_sessions set created_by=$2,visibility='project' where id=$1", [
+          s.id,
+          before,
+        ]);
+      }
+    });
+  });
+
+  it("keeps only read and archive for a creator who left the project", async () => {
+    const creator = fixtures[40]!.user;
+    await inTenant((tx) => expectRights(tx, ref(4, creator), creator, [true, false, false, true]));
+  });
+
+  it("does not reuse historical project or device grants after they are revoked", async () => {
+    const grantee = fixtures[1]!.user;
+    const team = ref(3, fixtures[2]!.user);
+    const personal = fixtures.find(
+      (f) => !f.shared && f.userGrant === "active" && f.unitGrant === "none" && f.membership === "none",
+    )!;
+    const personalRef = { id: personal.session, deviceId: personal.device, createdBy: OWNER };
+    await inTenant(async (tx) => {
+      await expectRights(tx, team, grantee, [true, true, false, false]);
+      await expectRights(tx, personalRef, personal.user, [true, true, false, false]);
+      try {
+        await su.query(
+          "update app.work_session_grants set revoked_at=now() where work_session_id=$1 and subject_id=$2",
+          [team.id, grantee],
+        );
+        await su.query(
+          "update app.device_grants set revoked_at=now() where device_id=$1 and principal_id=$2",
+          [personal.device, personal.user],
+        );
+        await expectRights(tx, team, grantee, [false, false, false, false]);
+        await expectRights(tx, personalRef, personal.user, [false, false, false, false]);
+      } finally {
+        await su.query(
+          "update app.work_session_grants set revoked_at=null where work_session_id=$1 and subject_id=$2",
+          [team.id, grantee],
+        );
+        await su.query(
+          "update app.device_grants set revoked_at=null where device_id=$1 and principal_id=$2",
+          [personal.device, personal.user],
+        );
+      }
+    });
+  });
+
+  it("denies another tenant's active administrator even when the caller retained the session reference", async () => {
+    const s = ref(0, fixtures[1]!.user);
+    await inTenant((tx) => expectRights(tx, s, ADMIN, [true, true, true, true]));
+    await stack.built.core.db.withTenant({ organizationId: OTHER_ORG, userId: OUTSIDER_ORG_USER }, (tx) =>
+      expectRights(tx, s, OUTSIDER_ORG_USER, [false, false, false, false]),
+    );
   });
 });

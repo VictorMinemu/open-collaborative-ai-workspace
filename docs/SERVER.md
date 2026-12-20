@@ -16,11 +16,30 @@ The workspace itself is installed with [INSTALL.md](INSTALL.md). This guide is a
 | git | The sessions work on git repositories |
 | curl or wget | To download the installer and the runtime |
 | A user account | A normal, non-root account that owns the runtime, the repositories and the Claude Code / Codex sign-ins |
+| Protected signer | A qualified signing service for this account and supervisor. [Check availability](#pairing) before installing. |
 | Network | Outbound HTTPS to your workspace, and to the npm registry the machine already uses (or a mirror) |
 | Browser (optional) | Linux x64 or arm64, or macOS; about 126 MB downloaded on first use ([Browser](#browser-for-work-zone-sessions)) |
 
 Use a dedicated account (for example `ocw`) on a shared machine. The runtime never needs root: `install.sh` warns when
 run as root, and no `ocw-runtime service` command runs as root.
+
+## Prepare a Linux host
+
+The server installer prepares the host by default on Ubuntu and Debian. For an existing or separate
+runtime host, download the release's server installer from [OCW releases](https://github.com/VictorMinemu/open-collaborative-ai-workspace/releases/latest).
+From a trusted administrator-owned directory, run the following with your existing runtime account name.
+
+```bash
+sudo bash install.sh --prepare-runtime-only --runtime-user ocw
+```
+
+This step installs missing `bubblewrap`, `socat`, `ripgrep`, `libreoffice-writer` and `unzip` packages.
+It does not install Docker, change your workspace, create a user, or restart sessions. It tests a sandbox
+as that account. On Ubuntu, if that fails and AppArmor restricts unprivileged user namespaces, the installer
+can load Ubuntu's packaged `bwrap-userns-restrict` profile and install it for subsequent boots. It leaves
+existing or disabled profiles and the global kernel setting alone. A second failed probe stops preparation.
+If the host is a container, its parent may restrict namespaces. Use a supported host or have its administrator
+review the policy. Once the check succeeds, restart any affected Claude Code session.
 
 ## Install
 
@@ -41,6 +60,8 @@ The script:
 - writes only to `~/.ocw/runtime/versions/<sha>/`, the `~/.ocw/runtime/current` link, `~/.ocw/runtime/install.json`
   and the launcher `~/.local/bin/ocw-runtime`;
 - never uses sudo and never changes system files. It warns when run as root.
+- checks Linux tools and the sandbox as the runtime account. A warning leaves Codex available and points
+  to the administrator step above.
 
 If `~/.local/bin` is not on your PATH, the script prints the line to add to `~/.profile`.
 
@@ -93,9 +114,9 @@ ocw-runtime setup --yes --name build-01 --project ~/src/app --project ~/src/api 
 Exit codes: `0` done, `1` a step failed, `2` a missing or wrong flag (or a value it cannot ask for without a terminal),
 `130` cancelled.
 
-If the device was revoked in the web, `setup` asks before pairing again (`--yes` confirms), then restarts the running
-service so it connects with the new pairing (when a session runs, or for a system unit, it prints the restart line
-instead). Setup warns when the server URL is plain `http://` to another host.
+A revoked identity requires a fresh profile and owner approval. `--yes` only supplies local setup
+defaults. If setup reports an identity or storage problem, follow [device recovery](#device-upgrades-and-recovery)
+before retrying. Use HTTPS for remote workspaces.
 
 Repositories later: `ocw-runtime add-project <dir>`, `ocw-runtime remove-project <dir|name>`, `ocw-runtime projects`.
 A folder without git works too: sessions run in it; the Changes view says "No git" and isolated worktrees are off.
@@ -159,27 +180,78 @@ new release. Then restart the runtime (`ocw-runtime service restart`) and run `o
 
 ## Pairing
 
-`setup` (or `ocw-runtime enroll --server <url>`) prints:
+Start `ocw-runtime setup` as the service account, or run `ocw-runtime enroll --server <url>`
+for enrollment alone. Check that the URL belongs to your workspace. The runtime needs a
+protected signing service that can confirm the account, service manager and workspace.
+Installing systemd, launchd or the runtime by itself does not establish that protection.
+If the signer is unavailable, stop here unless your workspace runs in
+[transition mode](#transition-mode). This release has no qualified default service
+provider. The installer can succeed even when service enrollment is unavailable.
 
-```text
-To pair this computer, open:
-  https://ocw.example.com/settings/devices?pair=ABCD-EFGH
-or open https://ocw.example.com/settings/devices?add=server and enter the code:
-  ABCD-EFGH
-Waiting for approval (expires in 10 minutes). Press Ctrl-C to cancel.
-```
+1. Start pairing on the computer you control. Keep the terminal private. It shows a
+   time-limited user code, machine details and a key checksum.
+2. As the device owner, open **Settings › Devices › Add a device** in the intended workspace.
+   Enter the displayed code. Check the organization, machine and **entire** new key checksum
+   against that computer. Deny unexpected requests or mismatches. A code alone cannot approve
+   a device. You need the **Pair your own devices** permission and access to Work Zone.
+3. Approve once. Wait for the runtime to confirm activation, then check `ocw-runtime doctor`.
+   The device should come online under the expected owner. Verify the last seen time,
+   daemon version and runtime versions. Session links show only work you can read.
+   Keep codes, approval links, key material and local paths out of recordings and support tickets.
 
-Open the link signed in, on any device (a phone works). The dialog shows the code, the proposed name, the platform,
-the IP the request came from, when it was made and the runtime version. Check that the code is the one the server
-shows, change the name if you like, and press **Approve**. The server becomes one of your devices, in your
-organization, within a few seconds.
+### Transition mode
 
-- **Only approve a code you started yourself, on a machine you control.** Approving adds that machine to your devices.
-- A code works once and expires after 10 minutes. **Deny** stops the waiting server.
-- Approving needs the **Pair your own devices** permission (developers, leads and admins, while the Work Zone module
-  is on for you).
-- The older flow still works: a one-time code from the Desktop app or Command line tab, then
-  `ocw-runtime enroll --server <url> --code <code>`.
+During the 0.7 transition, the server keeps admitting devices paired before signed identity
+([ADR-0104](adr/0104-temporary-legacy-device-admission.md)). `OCW_ACCEPT_LEGACY_DEVICE_TOKEN`
+defaults to `true`. With this setting:
+
+- A 0.6.8 desktop or server keeps connecting with its stored device token after the server
+  upgrade. A runtime updated in place keeps working without any action.
+- A server without a protected signer pairs the 0.6.8 way. `ocw-runtime setup` shows a user
+  code, and the owner approves it in **Settings › Devices** without a key checksum.
+- These devices run owner sessions. Approvals, steering, artifacts and shared launches need a
+  signed device, so run legacy sessions in a mode that does not ask, or upgrade the device.
+- Every legacy connection and pairing is logged and audited (`device.legacy_token_used`,
+  `device.enrolled` with `legacy`). A signed device is never admitted by a token.
+
+Turn it off once **Settings › Devices** shows every device as upgraded. Set
+`OCW_ACCEPT_LEGACY_DEVICE_TOKEN=false` in `.env` and run `docker compose up -d`. Any device that
+was not upgraded then gets HTTP 401 and must be upgraded or paired again.
+
+### Device upgrades and recovery
+
+Before changing any registration, inventory the affected clients and retain a compatible
+rollback build. Rehearse this sequence in a separate workspace.
+
+1. **Upgrade readers first.** Apply the compatible schema and update every API reader and
+   connection handler to understand signed registrations. Confirm each can serve the same
+   device after a restart. Do not mix older readers with activated registrations.
+2. **Migrate each known device.** Preserve the original profile, workspace and service
+   account. Run `ocw-runtime enroll --upgrade`, or choose **Upgrade this device** on desktop.
+   The owner compares the existing device and the proposed key, then approves that change.
+   Confirm the same device ID, registered projects and grants after reconnecting. If the old
+   record lacks a stable ID, ask its owner to retire it before a new enrollment.
+3. **Activate and verify.** Confirm a signed connection, restart the client and verify that
+   the same device reconnects once. Exercise an authorized session and check its visibility
+   from another account before moving the deployment to signed-only admission. Once
+   [transition mode](#transition-mode) is off, an older device token or a legacy
+   configuration value cannot enable access.
+4. **Rollback.** Use only a signed-capable build that understands the current schema,
+   protected identities and generations. If that build is unavailable, keep the affected
+   service offline. Preserve the current registration and revocation history.
+
+| What happened | Owner or operator action |
+| --- | --- |
+| Activation succeeded but its reply was lost | Resume the original operation on the same computer with the same key. Keep the pending state. Verify the existing ID after reconnecting. |
+| The current key is available and needs rotation | Run `ocw-runtime enroll --rotate-key`. The old and new keys both participate. Let the runtime confirm the new generation before retiring the previous key. Repeat the same operation if the reply is interrupted. |
+| The supervisor confirms the bound key was lost | Run `ocw-runtime enroll --replace-lost-key` or choose **Replace a lost key**. The owner must approve a fresh request for that device. Check the previous and new checksums and the generation change. Approval disconnects the old key. |
+| The store is locked or unavailable | Restore the original account's access to its protected store and retry. An unavailable store does not establish key loss. Do not create a replacement or remove the profile. |
+| The machine is retired or its access must end | In **Settings › Devices**, select **Revoke** on that device and confirm. An authorized owner or administrator needs `device.revoke`. Active work fails, the connection closes and old session links disappear. A revoked registration cannot reconnect. A new enrollment needs a fresh profile and owner approval. |
+
+Revocation ends workspace access. The owners of external credentials remain responsible
+for signing out or retiring those credentials with their respective providers. Keep the
+registered repositories and any pending local recovery data until their owner confirms
+what to preserve.
 
 ## Share it with members and teams
 
@@ -301,7 +373,9 @@ the install command. Keep https wherever you can.
 **A new build that does not come back** (it crash-loops under the service manager): the doctor's `daemon` and
 `service` lines name it ("The runtime did not come back after updating to …"), and after three minutes offline the
 Runtime row in Settings › Devices says **Did not come back** instead of "Restarting…". Turn automatic updates off (this
-pauses the Claude Code and Codex updates too), point `current` back to the previous build and restart:
+pauses the Claude Code and Codex updates too). Check [rollback compatibility](#device-upgrades-and-recovery)
+before touching `current`. Continue only if the previous build supports the activated device identity,
+generation and signing service. Otherwise keep the service offline.
 
 ```bash
 ocw-runtime updates off                                      # nothing installs it again while you look
@@ -415,6 +489,21 @@ ocw-runtime isolated-server off
   sponsor's Full access on this device, "Allow Full access for this bot" and a profile whose highest mode is Full
   access. Without the mark, a session that once followed outside content never runs in Full access here again.
 
+## Private folder snapshots
+
+A server used for ordinary projects needs a separate qualification to receive a folder snapshot.
+Run `ocw-runtime doctor` as the service account and follow the
+[service prerequisites](workzone/local-folders.md#service-prerequisites). Check the installed helper
+and adapter, model eligibility, private volume, delegated process group and isolation result. The source
+desktop and server must each pass their checks. Leave new transfers disabled on a host that cannot
+demonstrate them. A grant for the bot to read local files does not permit a server transfer.
+
+Keep the same service identity available for outstanding transfers. After a disconnect, reconnect
+and check the original generation, the confirmed Stop and the return or discard receipt before
+retiring that service. A prompt interruption alone leaves the session available. If the server
+cannot verify cleanup, follow [recovery](workzone/local-folders.md#recover-without-losing-work)
+and keep the local review and recovery copies intact.
+
 ## Browser for Work Zone sessions
 
 Claude Code and Codex sessions on this server can drive a browser that runs **on this server** (Phase 07.13,
@@ -507,15 +596,15 @@ ocw-runtime doctor            # or --json
 sudo -u <account> -i ocw-runtime doctor    # for a system unit: run it as the service's account
 ```
 
-Each check is `ok`, `warn` or `fail` with one fix line; the exit code is 1 when any check fails. The output contains no
-token, no service.env value and no path outside the home, so you can paste it into an issue. It asks the server only
-`/health`, `/api/v1/runtime/version` and the device's token exchange.
+Each check reports `ok`, `warn` or `fail` with guidance. A failing check returns exit code 1.
+Review diagnostics locally before sharing a summary. The pairing check asks the configured
+supervisor to verify the saved identity for this workspace.
 
 | Check | What it means |
 | --- | --- |
 | `node` | Node 24 or later |
 | `runtime` | The installed runtime matches the one your workspace serves |
-| `pairing` | This machine has a device token the workspace accepts; names the device, organization and owner |
+| `pairing` | The workspace accepts the protected key for this registration and service profile |
 | `server` | The workspace answers `/health` |
 | `daemon` | The runtime is running and connected |
 | `service` | The service is installed and active (and lingering is on, on Linux) |
@@ -536,7 +625,8 @@ Other common cases:
 
 - **The device stays offline.** `ocw-runtime service status`, then `ocw-runtime service logs`. After a reboot on
   Linux, check lingering; on a Mac, automatic login.
-- **"This device is paired with <A>".** Revoke it in Settings › Devices on A, then run `setup --server <B>`.
+- **Workspace mismatch.** Use the original workspace and service profile. To move to a different
+  workspace, revoke the old device and enroll a new identity in a fresh profile.
 - **A session cannot start a runtime.** The doctor's `claude-code` and `codex` lines say what is missing.
 - **The browser does not start.** The doctor's `browser` line says why, with one fix: the `apt-get install` line for
   missing libraries, the AppArmor profile line on Ubuntu, or `browser.sandbox: container` set outside a container
@@ -561,3 +651,14 @@ it too to start from scratch.
 - Cloning repositories from the CLI (clone them yourself, then `add-project`).
 - Sharing or granting access from the CLI (use Settings › Devices).
 - A container image of the runtime.
+
+## Download session results
+
+From v0.6.5, ask for the deliverables in the conversation. Claude Code and Codex receive instructions to
+copy requested files into `OCW-Results/<prompt-id>/` in the project and quote the exact relative paths in
+backticks. Each successfully stored file appears below the answer with a download button. The files are
+available to everyone who can read the session. Only send material intended for that audience.
+
+If you see a path without a card, check that both the workspace and the runtime have been updated,
+storage is enabled, and the requesting member can upload files. Ask for a new copy in the current turn.
+The limit is five files per turn and the organization's per-file limit or the server ceiling, whichever is lower.

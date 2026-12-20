@@ -644,6 +644,7 @@ describe("bootstrap schema (07.26 D-02, D-20, D-27, D-29, D-38)", () => {
       "reply_mode",
       "task",
       "work_session",
+      "workspace_mcp",
     ];
     expect(await checkLiterals("app.messages", "messages_origin_kind_check")).toEqual(origins);
     expect(await checkLiterals("app.agent_turns", "agent_turns_origin_kind_check")).toEqual(origins);
@@ -666,6 +667,10 @@ describe("bootstrap schema (07.26 D-02, D-20, D-27, D-29, D-38)", () => {
         "connector_setup",
         // Phase 07.27 (D-12) widened the list once more.
         "skill_draft",
+        "work_project",
+        "work_project_update",
+        "mini_app_draft",
+        "mini_app",
       ].sort(),
     );
     /** Phase 07.27 (D-46): the four skill kinds, all mutable, appended after 07.26's. */
@@ -681,6 +686,11 @@ describe("bootstrap schema (07.26 D-02, D-20, D-27, D-29, D-38)", () => {
       "connector.approved",
       "connector.rejected",
       "connector.expired",
+      "work_session.scratch_expiring",
+      "messaging.assigned",
+      "meeting.due",
+      "usage.budget",
+      "work_session.follow",
     ];
     expect(await checkLiterals("app.notices", "notices_kind_check")).toEqual(
       [
@@ -698,11 +708,12 @@ describe("bootstrap schema (07.26 D-02, D-20, D-27, D-29, D-38)", () => {
         "system.agent_chat_opened",
         "digest.daily",
         "follow_up.due",
+        "approval.waiting",
         ...newNoticeKinds,
         ...skillNoticeKinds,
       ].sort(),
     );
-    expect(await checkLiterals("app.notices", "notices_kind_check")).toHaveLength(23);
+    expect(await checkLiterals("app.notices", "notices_kind_check")).toHaveLength(29);
     expect(await checkLiterals("app.notice_mutes", "notice_mutes_kind_check")).toEqual(
       [
         "agent.notice",

@@ -27,7 +27,7 @@ import {
  * The networks the proxy serves: a bot's shell and browser networks, and the own network of each package review or
  * installer run (07.8-17), which gets the registries-only policy whatever the bot's shell egress mode is (P-12).
  */
-export type EgressKind = "sbx" | "brw" | "installer" | "review";
+export type EgressKind = "sbx" | "brw" | "installer" | "review" | "messaging";
 const EGRESS_KINDS: readonly EgressKind[] = ["sbx", "brw", "installer", "review"];
 const isRunKind = (kind: EgressKind) => kind === "installer" || kind === "review";
 
@@ -37,6 +37,8 @@ export interface EgressEntry {
   address: string;
   target: SandboxdTarget;
   kind: EgressKind;
+  epoch?: number;
+  until?: number;
 }
 
 /** The file 07.8-12's `parseEgressPolicy` reads: one entry per bot network, every bot subnet, the proxy's addresses. */
@@ -46,6 +48,8 @@ export interface EgressPolicyFile {
     orgId: string;
     agentId: string;
     kind: EgressKind;
+    epoch?: number;
+    until?: number;
     mode: "off" | "allowlist" | "public";
     allowHosts: string[];
     privateHosts: string[];
@@ -76,6 +80,22 @@ export function compileEgressPolicy(input: {
   for (const e of input.entries) {
     if (seen.has(e.address)) continue;
     seen.add(e.address);
+    if (e.kind === "messaging") {
+      // No grant survives a broker restart. A bot policy cannot authorize this network.
+      if (e.epoch && e.until && e.until > Date.now() && e.until <= Date.now() + 92000)
+        networks.push({
+          address: e.address,
+          orgId: e.target.orgId,
+          agentId: e.target.agentId,
+          kind: e.kind,
+          mode: "allowlist",
+          epoch: e.epoch,
+          until: e.until,
+          allowHosts: [],
+          privateHosts: [],
+        });
+      continue;
+    }
     const p = input.policies.get(e.target.orgId);
     if (isRunKind(e.kind)) {
       // Registries only (P-12); the organization's private-host fixtures (an internal mirror) still need listing.
@@ -134,7 +154,12 @@ export interface Egress {
    * (`egressHosts`), because gVisor answers no Docker DNS on the bot networks; a restarted proxy has a new address, so
    * callers ask again for every container they create or start.
    */
-  attach(target: SandboxdTarget, kind: EgressKind, network: string): Promise<string>;
+  attach(
+    target: SandboxdTarget,
+    kind: EgressKind,
+    network: string,
+    grant?: { epoch: number; until: number },
+  ): Promise<string>;
   /** Detaches the proxy from every network of the bot (before a purge removes them) and rewrites the policy. */
   detachTarget(target: SandboxdTarget): Promise<void>;
   /** Detaches the proxy from one network (a finished package run's) and rewrites the policy. */
@@ -149,6 +174,7 @@ export interface Egress {
 export interface EgressOptions {
   docker: Docker;
   ns: string;
+  messaging?: boolean;
   image: string;
   onEvent?: (event: SandboxdEventInput) => void;
   /** How long a policy write waits for the proxy's reload line. */
@@ -216,7 +242,7 @@ export function createEgress(options: EgressOptions): Egress {
     const d = parseDecisionLine(line);
     if (!d) return;
     const entry = [...entries.values()].find((e) => e.address === d.network);
-    if (!entry) return;
+    if (!entry || entry.kind === "messaging") return;
     emit({ type: "egress", target: entry.target, kind: entry.kind, host: d.host, allowed: d.allowed });
   }
 
@@ -334,22 +360,36 @@ export function createEgress(options: EgressOptions): Egress {
   /** A bot network's labels as a target and kind, or null when it is not one of this namespace's bot networks. */
   async function botNetwork(
     name: string,
-  ): Promise<{ target: SandboxdTarget; kind: EgressKind; subnets: string[] } | null> {
+  ): Promise<{ target: SandboxdTarget; kind: EgressKind; subnets: string[]; epoch?: number } | null> {
     const res = await call("GET", `/networks/${encodeURIComponent(name)}`);
     if (res.status !== 200) return null;
     const n = asRecord(res.body);
     const l = asRecord(n.Labels) as Record<string, string>;
-    if (l[SANDBOXD_LABELS.sandbox] !== "1" || l[SANDBOXD_LABELS.namespace] !== ns || n.Internal !== true)
+    const messaging =
+      options.messaging &&
+      l["ocw.messaging"] === "1" &&
+      l["ocw.kind"] === "messaging" &&
+      !l[SANDBOXD_LABELS.sandbox];
+    if (
+      (!messaging && l[SANDBOXD_LABELS.sandbox] !== "1") ||
+      l[SANDBOXD_LABELS.namespace] !== ns ||
+      n.Internal !== true
+    )
       return null;
     const kind = l[SANDBOXD_LABELS.kind];
     const orgId = l[SANDBOXD_LABELS.org];
-    const agentId = l[SANDBOXD_LABELS.agent];
-    if (!EGRESS_KINDS.includes(kind as EgressKind) || !orgId || !agentId) return null;
+    const agentId = messaging ? l["ocw.link"] : l[SANDBOXD_LABELS.agent];
+    if ((!messaging && !EGRESS_KINDS.includes(kind as EgressKind)) || !orgId || !agentId) return null;
     const config = asRecord(n.IPAM).Config;
     const subnets = (Array.isArray(config) ? config : [])
       .map((c) => asRecord(c).Subnet)
       .filter((s): s is string => typeof s === "string" && s.length > 0);
-    return { target: { orgId, agentId }, kind: kind as EgressKind, subnets };
+    return {
+      target: { orgId, agentId },
+      kind: kind as EgressKind,
+      subnets,
+      ...(messaging ? { epoch: Number(l["ocw.epoch"]) } : {}),
+    };
   }
 
   /** Every bot network of the namespace (attached or not): their subnets are refused for every bot. */
@@ -367,6 +407,11 @@ export function createEgress(options: EgressOptions): Egress {
       const bot = await botNetwork(name);
       if (bot) out.push(...bot.subnets);
     }
+    for (const e of entries.values())
+      if (e.kind === "messaging") {
+        const n = await botNetwork(e.network);
+        if (n) out.push(...n.subnets);
+      }
     return out;
   }
 
@@ -489,13 +534,20 @@ export function createEgress(options: EgressOptions): Egress {
   return {
     ensure: () => serial(ensureLocked),
 
-    attach(target, kind, network) {
+    attach(target, kind, network, grant) {
       return serial(async () => {
         await ensureLocked();
         const bot = await botNetwork(network);
         if (
           !bot ||
           bot.kind !== kind ||
+          (kind === "messaging" &&
+            (!grant ||
+              grant.epoch !== bot.epoch ||
+              !grant.epoch ||
+              grant.until <= Date.now() ||
+              grant.until > Date.now() + 92000)) ||
+          (kind !== "messaging" && !!grant) ||
           bot.target.orgId !== target.orgId ||
           bot.target.agentId !== target.agentId
         ) {
@@ -515,8 +567,8 @@ export function createEgress(options: EgressOptions): Egress {
         const address = attachedNetworks(c)[network]?.IPAddress;
         if (!address) throw dockerDown("the egress proxy has no address on the bot network");
         const known = entries.get(network);
-        if (known?.address === address) return address;
-        entries.set(network, { network, address, target, kind });
+        if (known?.address === address && !grant) return address;
+        entries.set(network, { network, address, target, kind, ...grant });
         await writePolicyLocked();
         return address;
       });
@@ -532,7 +584,12 @@ export function createEgress(options: EgressOptions): Egress {
         containerId = String(c.Id);
         let changed = false;
         for (const [name, entry] of [...entries.entries()]) {
-          if (entry.target.orgId !== target.orgId || entry.target.agentId !== target.agentId) continue;
+          if (
+            entry.kind === "messaging" ||
+            entry.target.orgId !== target.orgId ||
+            entry.target.agentId !== target.agentId
+          )
+            continue;
           if (attachedNetworks(c)[name]) {
             const res = await call("POST", `/networks/${encodeURIComponent(name)}/disconnect`, {
               Container: containerId,

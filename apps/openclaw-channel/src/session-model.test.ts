@@ -18,6 +18,8 @@ import {
   turnModelRef,
 } from "./session-model.js";
 import { type FakeAgentChannelApi, startFakeAgentChannelApi } from "./testing/fake-agent-channel-api.js";
+import { createFakeRuntime } from "./testing/fake-runtime.js";
+import { createToolGuard, type ToolGuard } from "./tool-guard.js";
 
 type Call = { method: string; opts: { json?: boolean; timeout?: string }; params: unknown; extra: unknown };
 
@@ -357,7 +359,7 @@ const runMention = (over: Partial<MappedMention> = {}): MappedMention => ({
   ...over,
 });
 
-function fakeRuntime(order: string[]) {
+function fakeRuntime(order: string[], summaries: string[] = [], lanes?: boolean[]) {
   const config: Record<string, unknown> = {};
   const runtime = {
     config: {
@@ -376,9 +378,20 @@ function fakeRuntime(order: string[]) {
             return { ingress: { admission: "dispatch" } };
           },
         },
-        buildContext: () => ({}),
-        dispatch: async (params: { delivery: { deliver: (p: { text: string }) => Promise<void> } }) => {
+        buildContext: (input: { access: unknown; extra: unknown }) => {
+          expect(input.access).toMatchObject({ commands: { authorized: false } });
+          expect(input.extra).not.toHaveProperty("GatewayClientScopes");
+          expect(input.extra).not.toHaveProperty("CommandAuthorized");
+          return {};
+        },
+        dispatch: async (params: {
+          replyOptions: { reasoningPayloadsEnabled?: boolean };
+          delivery: { deliver: (p: { text: string; isReasoning?: boolean }) => Promise<void> };
+        }) => {
           order.push("dispatch");
+          lanes?.push(params.replyOptions.reasoningPayloadsEnabled === true);
+          // Deliver even when not requested to check the independent adapter guard.
+          for (const text of summaries) await params.delivery.deliver({ text, isReasoning: true });
           await params.delivery.deliver({ text: "model=mock-2" });
         },
       },
@@ -395,13 +408,17 @@ describe("the port switches a run's session to its model before the turn (D-15, 
   });
 
   function portWith(opts: {
+    summaries?: string[];
+    lanes?: boolean[];
+    guard?: ToolGuard;
     order: string[];
     patcher: SessionModelPatcher;
     refresh?: () => Promise<unknown>;
   }) {
     const logs: string[] = [];
     const port = createOpenClawPort({
-      runtime: fakeRuntime(opts.order),
+      runtime: fakeRuntime(opts.order, opts.summaries, opts.lanes),
+      ...(opts.guard ? { guard: opts.guard } : {}),
       accountId: "default",
       cfg: {},
       log: { info: (m) => logs.push(m), warn: (m) => logs.push(m) },
@@ -411,6 +428,42 @@ describe("the port switches a run's session to its model before the turn (D-15, 
     return { port, logs };
   }
   const deliver = async () => undefined;
+
+  it.each([true, false])(
+    "keeps reasoning deliveries out of the reply and restricts the summary to an isolated chat (%s)",
+    async (privateBotChat) => {
+      const order: string[] = [];
+      const { patcher } = fakePatcher(order);
+      const client = createAgentChannelClient({ apiUrl: "http://127.0.0.1:1", token: () => "test" });
+      const reports: string[] = [];
+      client.reportActivity = async (_id, report) => {
+        if (report.phase === "reasoning") reports.push(report.text);
+      };
+      const guard = createToolGuard({ client: () => client });
+      const lanes: boolean[] = [];
+      const { port, logs } = portWith({
+        order,
+        patcher,
+        guard,
+        lanes,
+        summaries: ["Thinking: Check the due date.", "Compare totals."],
+      });
+      await port.reconcile(withExtra);
+      const m = runMention();
+      const delivered: string[] = [];
+      await port.dispatchMention(
+        { ...m, turn: { ...m.turn, privateBotChat } },
+        async (text) => {
+          delivered.push(text);
+        },
+        new AbortController().signal,
+      );
+      expect(delivered).toEqual(["model=mock-2"]);
+      expect(lanes).toEqual([privateBotChat]);
+      expect(reports.join("")).toBe(privateBotChat ? "Check the due date.Compare totals." : "");
+      expect(JSON.stringify(logs)).not.toMatch(/due date|totals/);
+    },
+  );
 
   it("a mention with model patches its session before dispatch", async () => {
     const order: string[] = [];
@@ -568,4 +621,14 @@ describe("the bridge ends a turn whose model could not be applied once, with its
     expect(fakeApi.turnsDone.map((d) => [d.eventId, d.outcome])).toEqual([["evt-1", "failed"]]);
     expect(logs.join("\n")).toContain("model_patch_failed");
   });
+});
+
+it("sets a thinking override only for an explicit effort", async () => {
+  const { runtime, dispatches } = createFakeRuntime();
+  const port = createOpenClawPort({ runtime, accountId: "default", cfg: {} });
+  const signal = new AbortController().signal;
+  await port.dispatchMention({ ...runMention(), effort: "high" }, async () => {}, signal);
+  await port.dispatchMention(runMention(), async () => {}, signal);
+  expect(dispatches[0]?.replyOptions).toMatchObject({ thinkingLevelOverride: "high" });
+  expect(dispatches[1]?.replyOptions).not.toHaveProperty("thinkingLevelOverride");
 });

@@ -11,13 +11,18 @@ import { type FileRouteRoot, isFileRouteRoot } from "@/lib/file-refs";
 /** What `/agent/[[...slug]]` names. */
 export type AgentRoute =
   | { kind: "home" }
+  | { kind: "quick" }
   | { kind: "agent"; botId: string }
   | { kind: "chat"; botId: string; chatId: string }
   | { kind: "new"; botId: string }
   | { kind: "chatById"; chatId: string }
   | { kind: "approvals" }
   | { kind: "notices" }
+  | { kind: "public-replies" }
+  | { kind: "meetings"; occurrenceId: string | null }
+  | { kind: "usage" }
   | { kind: "scheduled"; botId: string }
+  | { kind: "follow-ups" | "missions"; botId: string; id: string | null }
   | { kind: "import"; botId: string }
   | { kind: "files"; botId: string; root: FileRouteRoot | null; ref: string[] }
   | { kind: "unknown" };
@@ -43,10 +48,25 @@ function idOf(segment: string | undefined): string | null {
  * import id carried as `?source=` / `?id=` URL state. The literal segments are matched before a segment is read as an id.
  * Everything else, a malformed escape, and every non-uuid id, is `unknown`.
  */
-export function resolveAgentRoute(slug: readonly string[] | undefined): AgentRoute {
+export function resolveAgentRoute(
+  slug: readonly string[] | undefined,
+  agentParam?: string | null,
+): AgentRoute {
   const parts = slug ?? [];
   if (parts.length === 0) return { kind: "home" };
+  if (parts.length === 1 && parts[0] === "quick") return { kind: "quick" };
+  if (parts.length === 2 && parts[0] === "c" && parts[1] === "new") {
+    const botId = idOf(agentParam ?? undefined);
+    return botId ? { kind: "new", botId } : { kind: "unknown" };
+  }
+  if (parts[0] === "meetings") {
+    if (parts.length === 1) return { kind: "meetings", occurrenceId: null };
+    const occurrenceId = parts.length === 2 ? idOf(parts[1]) : null;
+    return occurrenceId ? { kind: "meetings", occurrenceId } : { kind: "unknown" };
+  }
+  if (parts.length === 1 && parts[0] === "usage") return { kind: "usage" };
   if (parts.length === 1 && parts[0] === "approvals") return { kind: "approvals" };
+  if (parts.length === 1 && parts[0] === "public-replies") return { kind: "public-replies" };
   if (parts.length === 1 && parts[0] === "notices") return { kind: "notices" };
   if (parts[0] === "c") {
     const chatId = parts.length === 2 ? idOf(parts[1]) : null;
@@ -57,6 +77,11 @@ export function resolveAgentRoute(slug: readonly string[] | undefined): AgentRou
   if (parts.length === 1) return { kind: "agent", botId };
   if (parts.length === 2 && parts[1] === "new") return { kind: "new", botId };
   if (parts.length === 2 && parts[1] === "scheduled") return { kind: "scheduled", botId };
+  if (parts[1] === "follow-ups" || parts[1] === "missions") {
+    const id = idOf(parts[2]);
+    if (parts.length === 2 || (parts.length === 3 && id)) return { kind: parts[1], botId, id };
+    return { kind: "unknown" };
+  }
   if (parts.length === 2 && parts[1] === "import") return { kind: "import", botId };
   if (parts[1] === "files") return filesRoute(botId, parts.slice(2));
   if (parts.length === 3 && parts[1] === "c") {
@@ -87,7 +112,16 @@ export const agentChatPath = (botId: string, chatId: string) =>
   `${agentPath(botId)}/c/${encodeURIComponent(chatId)}`;
 export const newAgentChatPath = (botId: string) => `${agentPath(botId)}/new`;
 export const approvalsPath = "/agent/approvals";
+export const publicRepliesPath = "/agent/public-replies";
+export const meetingsPath = (occurrenceId?: string) =>
+  occurrenceId ? `/agent/meetings/${Id.parse(occurrenceId)}` : "/agent/meetings";
+export const usagePath = "/agent/usage";
 export const noticesPath = "/agent/notices";
+const detailSuffix = (id?: string | null) => (id ? `/${encodeURIComponent(id)}` : "");
+export const followUpsPath = (botId: string, id?: string | null) =>
+  `${agentPath(botId)}/follow-ups${detailSuffix(id)}`;
+export const missionsPath = (botId: string, id?: string | null) =>
+  `${agentPath(botId)}/missions${detailSuffix(id)}`;
 export const scheduledPath = (botId: string) => `${agentPath(botId)}/scheduled`;
 
 /**
@@ -326,6 +360,15 @@ export function originChipModel(
     }
     case "task":
       return chip("Target", "From task", "From a task", opts.taskHref ?? null);
+    case "workspace_mcp":
+      return {
+        text: "Via OCW MCP",
+        prefix: "Via OCW MCP",
+        name: null,
+        href: null,
+        icon: "Workflow",
+        readable: false,
+      };
     case "work_session":
       return chip(
         "SquareTerminal",

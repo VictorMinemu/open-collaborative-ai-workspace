@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { CONNECTOR_TOOL_LIMITS, TURN_TOOLS_MAX } from "@ocw/contracts";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { finishFixtureTurns } from "../../testing";
 import {
   assertNoGlobalFetch,
   auditRows,
@@ -61,6 +62,7 @@ async function turnOf(
   mention = false,
   text = "who are we on the drive?",
 ): Promise<Json> {
+  await finishFixtureTurns(s.stack, s.su, conversationId);
   const msg = await ok(
     who.request("POST", `/api/v1/conversations/${conversationId}/messages`, {
       body: mention ? `@scout ${text}` : text,

@@ -1,4 +1,4 @@
-import type { PresenceFrame } from "@ocw/contracts";
+import { ClientFrame, type PresenceFrame } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
 import { aggregatePresence, applyPresenceFrame, type PresenceSnapshot } from "./presence";
 
@@ -70,4 +70,77 @@ describe("aggregatePresence", () => {
       { userId: U1, state: "away" },
     ]);
   });
+});
+
+describe("Work Zone activity", () => {
+  const topic = T.replace("conv:", "ws:");
+  const here = { conn: C1, userId: U1, state: "online" as const };
+  it("one member has two tabs, sleeps, reconnects and loses read", () => {
+    let s = applyPresenceFrame(empty(), {
+      ...frame(
+        true,
+        [
+          { ...here, activity: "controlling" },
+          { ...here, conn: C2, activity: "typing" },
+        ],
+        topic,
+      ),
+      generation: 2,
+    });
+    const active = () => aggregatePresence(s.topics[topic]);
+    expect(active()).toEqual([{ userId: U1, state: "online", activity: "controlling" }]);
+    s = applyPresenceFrame(s, { ...frame(false, [{ ...here, state: "away" }], topic), generation: 3 });
+    expect(active()).toEqual([{ userId: U1, state: "online", activity: "typing" }]);
+    s = applyPresenceFrame(s, {
+      ...frame(true, [{ ...here, conn: C3, activity: "following" }], topic),
+      generation: 8,
+    });
+    for (const full of [false, true]) {
+      for (const generation of [3, 8, undefined])
+        expect(
+          applyPresenceFrame(s, {
+            ...frame(full, [{ ...here, activity: "controlling" }], topic),
+            generation,
+          }),
+        ).toBe(s);
+    }
+    s = applyPresenceFrame(s, {
+      ...frame(false, [{ ...here, conn: C3, state: "offline" }], topic),
+      generation: 9,
+    });
+    expect(active()).toEqual([]);
+    expect(applyPresenceFrame(s, { ...frame(false, [here], topic), generation: 7 })).toBe(s);
+    expect(applyPresenceFrame(empty(), { ...frame(false, [here], topic), generation: 7 }).topics).toEqual({});
+  });
+
+  it("orders simultaneous states independently of tab order and ignores work labels in chat", () => {
+    const priority = ["controlling", "viewing_diff", "typing", "following", undefined] as const;
+    for (const [i, activity] of priority.entries()) {
+      const first = { userId: U1, state: "online" as const, ...(activity ? { activity } : {}) };
+      const second = { userId: U1, state: "online" as const, activity: priority[i + 1] };
+      for (const entries of [
+        [first, second],
+        [second, first],
+      ]) {
+        const tabs = Object.fromEntries(entries.map((m, i) => [i, m]));
+        expect(aggregatePresence({ ...tabs, [C3]: { userId: U1, state: "away" } })).toEqual([first]);
+      }
+    }
+    const s = applyPresenceFrame(empty(), frame(true, [{ ...here, activity: "typing" }]));
+    expect(aggregatePresence(s.topics[T])).toEqual([{ userId: U1, state: "online" }]);
+  });
+});
+
+it("keeps chat extension stripping while refusing extra Work Zone identity or content", () => {
+  const chat = { op: "eph", topic: T, type: "user.typing", data: {} };
+  expect(ClientFrame.parse({ ...chat, extra: true })).toEqual(chat);
+  const work = {
+    ...chat,
+    topic: T.replace("conv:", "ws:"),
+    type: "work_session.activity",
+    data: { state: "typing" },
+  };
+  expect(ClientFrame.parse(work)).toEqual(work);
+  expect(ClientFrame.safeParse({ ...work, userId: U2 }).success).toBe(false);
+  expect(ClientFrame.safeParse({ ...work, data: { ...work.data, text: "ignored" } }).success).toBe(false);
 });

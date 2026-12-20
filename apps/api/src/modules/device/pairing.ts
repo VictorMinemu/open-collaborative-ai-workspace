@@ -3,8 +3,14 @@ import { isIP } from "node:net";
 import {
   ApprovePairingRequest,
   DenyPairingRequest,
+  DeviceGrantStartRequest,
+  DeviceGrantStartResponse,
   DevicePlatform,
+  EnrollDeviceRequest,
+  EnrollDeviceResponse,
   formatUserCode,
+  LegacyDeviceEnrollment,
+  LegacyPairingPoll,
   normalizeUserCode,
   Ok,
   PAIRING_INTERVAL_SECONDS,
@@ -20,23 +26,29 @@ import {
   USER_CODE_LENGTH,
 } from "@ocw/contracts";
 import { deviceEnrollments, type Tx } from "@ocw/db";
-import type { FastifyRequest } from "fastify";
+import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { randomToken, sha256Hex } from "../../lib/crypto";
 import { badRequest, conflict, HttpError, notFound } from "../../lib/errors";
 import type { RedisClient } from "../../lib/redis";
-import type { PermissionService } from "../organization";
-import { enrollWithCodeHash } from "./enroll";
+import { AuthzDeniedError, type PermissionService } from "../organization";
+import {
+  DeviceGrants,
+  isGrantForm,
+  noStore,
+  type PairingTransition,
+  registerDeviceGrantRoutes,
+  registerGrantForms,
+  secure,
+} from "./device-grant";
+import { enrollLegacyDevice } from "./enroll";
+import type { OfflineCheck } from "./session-reconciliation";
 
 /**
- * Terminal pairing by device code (07.12-02, HSR-03, D-03, PD-06..PD-08): the Control Plane side of RFC 8628 on top of
- * the existing enrollment path. A server with no session starts a pairing (public, per-IP limit) and gets a short user
- * code and a long device code; the pending request lives only in Redis (pre-tenant, 10 minutes, hashes only). An owner
- * signed in with `device.pair` looks it up and approves it, which writes an ordinary `device_enrollments` row in the
- * approver's organization with its audit; the server's poll then runs the one enroll transaction
- * (`enrollWithCodeHash`) and gets today's `ocwd_` device token, once. Neither code ever reaches a URL, a log line, an
- * audit row or Redis in clear.
+ * Signed device authorization and temporary compatibility with older JSON clients.
+ * The start and poll limits and the authenticated user decision routes are shared.
+ * The two protocols have separate pending state, grant types and enrollment hashes.
  */
 
 const KEY_PREFIX = "ocw:pair:";
@@ -210,13 +222,15 @@ export class PairingStore {
   /** The request behind a canonical user code, with the device-code hash that keys it. */
   async byUserCode(canonical: string): Promise<{ deviceCodeHash: string; record: PairingRecord } | null> {
     const deviceCodeHash = await this.redis.get(userCodeKey(sha256Hex(canonical)));
-    if (typeof deviceCodeHash !== "string") return null;
+    if (typeof deviceCodeHash !== "string" || !/^[0-9a-f]{64}$/u.test(deviceCodeHash)) return null;
     const record = await this.byDeviceCodeHash(deviceCodeHash);
     return record ? { deviceCodeHash, record } : null;
   }
 
   /** Counts one start in the current window; 503 `pairing_unavailable` above `PAIRING_STARTS_CAP` (LO-04). */
   async admitStart(): Promise<void> {
+    if (!this.redis.isReady)
+      throw new HttpError(503, "pairing_unavailable", "Pairing is temporarily unavailable");
     const n = await this.redis.eval(ADMIT_START, {
       keys: [PAIRING_STARTS_KEY],
       arguments: [String(PAIRING_TTL_SECONDS)],
@@ -298,11 +312,49 @@ const webUrlOf = (core: Core) => core.env.OCW_PUBLIC_WEB_URL.replace(/\/+$/u, ""
 /**
  * `POST /api/v1/devices/pairings` (start) and `/pairings/token` (poll), both public; `/pairings/lookup`, `/approve`
  * and `/deny` for a signed-in member holding `device.pair`, sharing one bucket of 10 per minute per member (PD-07),
- * so a member guessing codes cannot multiply it across the three routes. The limits are in memory, per API instance
+ * so a member guessing codes cannot multiply it across the three routes. The limits are shared through Redis
  * and per apparent client IP (`OCW_TRUST_PROXY` behind a proxy).
  */
-export function registerDevicePairingRoutes(app: App, core: Core, perms: PermissionService): void {
+export function registerDevicePairingRoutes(
+  app: App,
+  core: Core,
+  perms: PermissionService,
+  checkOffline: OfflineCheck,
+): void {
   const store = new PairingStore(core.bus.pub);
+  const grants = new DeviceGrants(core, perms, userCodeKey, generateUserCode, checkOffline);
+  registerDeviceGrantRoutes(app, core, grants, startLimitKey, () => store.admitStart());
+  // A legacy JSON client receives explicit update instructions and cannot spend a code.
+  const legacyEnrollment = EnrollDeviceRequest.pick({ name: true, platform: true }).extend({
+    code: z.string().trim().min(4).max(32),
+  });
+  app.post(
+    "/devices/enroll",
+    {
+      config: { authz: "public", rateLimit: { max: 20, timeWindow: "1 minute" } },
+      bodyLimit: 4096,
+      onRequest: async (req, reply) => {
+        noStore(reply);
+        if (!secure(req, core) || req.url.includes("?") || req.headers.authorization !== undefined)
+          throw badRequest("Unsupported device authorization request");
+      },
+      schema: {
+        tags: ["device"],
+        body: z.union([EnrollDeviceRequest, legacyEnrollment]),
+        response: { 200: EnrollDeviceResponse },
+      },
+    },
+    async (req) => {
+      if (!("public_key" in req.body))
+        throw badRequest(
+          "Update the runtime and start a new pairing in Settings › Devices.",
+          "upgrade_required",
+        );
+      await store.admitStart();
+      const { code, ...candidate } = req.body;
+      return grants.start(req, candidate, code);
+    },
+  );
   const requireUser = core.identity.requireUser;
   const decisionLimit = app.rateLimit({
     max: 10,
@@ -322,125 +374,173 @@ export function registerDevicePairingRoutes(app: App, core: Core, perms: Permiss
    * (07.12 review LO-02): the request is pending again and the approver can retry, instead of an "approved" record
    * with no enrollment row that answers 409 to every retry until it expires.
    */
-  async function decideInTransaction(
+  async function decideInTransaction(req: FastifyRequest, transition: PairingTransition): Promise<void> {
+    let won = false;
+    try {
+      await core.db.withTenant(tenant(req), async (tx) => {
+        await transition.apply(tx);
+        won = true;
+      });
+    } catch (err) {
+      if (won) await transition.undo().catch(() => {});
+      if (err instanceof HttpError || err instanceof AuthzDeniedError) throw err;
+      // Database errors can carry approval details in query parameters.
+      throw new Error("Device approval transaction failed");
+    }
+  }
+
+  async function decideLegacy(
     req: FastifyRequest,
     deviceCodeHash: string,
     status: "approved" | "denied",
     write: (tx: Tx) => Promise<{ approvedName?: string }>,
   ): Promise<void> {
     const decidedBy = authOf(req).userId;
-    let won = false;
-    try {
-      await core.db.withTenant(tenant(req), async (tx) => {
+    await decideInTransaction(req, {
+      apply: async (tx) => {
         const fields = await write(tx);
-        won = await store.decide(deviceCodeHash, "pending", status, { ...fields, decidedBy });
-        if (!won) throw alreadyDecided();
-      });
-    } catch (err) {
-      if (won) await store.undecide(deviceCodeHash, status, decidedBy).catch(() => {});
-      throw err;
-    }
+        if (!(await store.decide(deviceCodeHash, "pending", status, { ...fields, decidedBy })))
+          throw alreadyDecided();
+      },
+      undo: async () => {
+        await store.undecide(deviceCodeHash, status, decidedBy);
+      },
+    });
   }
 
-  app.post(
-    "/devices/pairings",
-    {
-      // No session yet: the server is anonymous until an owner approves it.
-      // Per IPv4 address or IPv6 /64 (LO-04), plus the workspace-wide cap in the handler.
-      config: {
-        authz: "public",
-        rateLimit: {
-          max: 10,
-          timeWindow: "10 minutes",
-          keyGenerator: (req: FastifyRequest) => `pair-start:${startLimitKey(req.ip)}`,
+  app.register(async (raw) => {
+    const scope = raw as App;
+    registerGrantForms(scope, core);
+
+    scope.post(
+      "/devices/pairings",
+      {
+        // No session yet: the server is anonymous until an owner approves it.
+        // Per IPv4 address or IPv6 /64 (LO-04), plus the workspace-wide cap in the handler.
+        config: {
+          authz: "public",
+          rateLimit: {
+            max: 10,
+            timeWindow: "10 minutes",
+            keyGenerator: (req: FastifyRequest) => `pair-start:${startLimitKey(req.ip)}`,
+          },
+        },
+        schema: {
+          tags: ["device"],
+          body: z.union([StartPairingRequest, DeviceGrantStartRequest]),
+          response: { 200: z.union([StartPairingResponse, DeviceGrantStartResponse]) },
         },
       },
-      schema: { tags: ["device"], body: StartPairingRequest, response: { 200: StartPairingResponse } },
-    },
-    async (req) => {
-      const { name, platform, runtimeVersion } = req.body;
-      await store.admitStart();
-      const deviceCode = randomToken(32);
-      const now = new Date();
-      const userCode = await store.create(sha256Hex(deviceCode), {
-        enrollmentHash: pairingEnrollmentHash(deviceCode),
-        name,
-        platform,
-        runtimeVersion: runtimeVersion ?? null,
-        requestIp: req.ip ?? null,
-        createdAt: now.toISOString(),
-        expiresAt: new Date(now.getTime() + PAIRING_TTL_SECONDS * 1000).toISOString(),
-      });
-      const web = webUrlOf(core);
-      return {
-        deviceCode,
-        userCode,
-        verificationUri: `${web}/settings/devices?add=server`,
-        verificationUriComplete: `${web}/settings/devices?pair=${userCode}`,
-        expiresIn: PAIRING_TTL_SECONDS,
-        interval: PAIRING_INTERVAL_SECONDS,
-      };
-    },
-  );
-
-  app.post(
-    "/devices/pairings/token",
-    {
-      // Authenticated by the device code itself (the poll secret, in the body only).
-      config: { authz: "public", rateLimit: { max: 60, timeWindow: "1 minute" } },
-      schema: { tags: ["device"], body: PairingTokenRequest, response: { 200: PairingTokenResponse } },
-    },
-    async (req) => {
-      const { deviceCode } = req.body;
-      const deviceCodeHash = sha256Hex(deviceCode);
-      const now = new Date();
-      const record = await store.touchPoll(deviceCodeHash, now);
-      if (!record) throw pairingError("expired_token");
-      if (record.status === "denied") {
-        await store.remove(deviceCodeHash, record.userCodeHash);
-        throw pairingError("access_denied");
-      }
-      if (record.status === "pending") {
-        const last = record.lastPollAt ? new Date(record.lastPollAt).getTime() : null;
-        if (last !== null && now.getTime() - last < PAIRING_INTERVAL_SECONDS * 1000) {
-          throw pairingError("slow_down");
-        }
-        throw pairingError("authorization_pending");
-      }
-      try {
-        const enrolled = await enrollWithCodeHash(core, pairingEnrollmentHash(deviceCode), {
-          name: record.approvedName ?? record.name,
-          platform: record.platform,
-          via: "device_code",
+      async (req) => {
+        if (isGrantForm(req) !== "client_id" in req.body)
+          throw badRequest("Unsupported device authorization request");
+        await store.admitStart();
+        if ("client_id" in req.body) return grants.start(req, req.body);
+        const { name, platform, runtimeVersion } = req.body;
+        const deviceCode = randomToken(32);
+        const now = new Date();
+        const userCode = await store.create(sha256Hex(deviceCode), {
+          enrollmentHash: pairingEnrollmentHash(deviceCode),
+          name,
+          platform,
+          runtimeVersion: runtimeVersion ?? null,
+          requestIp: req.ip ?? null,
+          createdAt: now.toISOString(),
+          expiresAt: new Date(now.getTime() + PAIRING_TTL_SECONDS * 1000).toISOString(),
         });
-        await store.remove(deviceCodeHash, record.userCodeHash).catch(() => {});
-        return enrolled;
-      } catch (err) {
-        if (err instanceof HttpError && err.code === "invalid_code") {
-          // Approved in Redis, its enrollment row not committed yet: keep polling.
+        const web = webUrlOf(core);
+        return {
+          deviceCode,
+          userCode,
+          verificationUri: `${web}/settings/devices?add=server`,
+          verificationUriComplete: `${web}/settings/devices?pair=${userCode}`,
+          expiresIn: PAIRING_TTL_SECONDS,
+          interval: PAIRING_INTERVAL_SECONDS,
+        };
+      },
+    );
+
+    scope.post(
+      "/devices/pairings/token",
+      {
+        // Authenticated by the device code itself (the poll secret, in the body only).
+        config: { authz: "public", rateLimit: { max: 60, timeWindow: "1 minute" } },
+        schema: {
+          tags: ["device"],
+          body: z.union([LegacyPairingPoll, PairingTokenRequest]),
+          response: { 200: z.union([PairingTokenResponse, LegacyDeviceEnrollment]) },
+        },
+      },
+      async (req, reply) => {
+        if (isGrantForm(req) !== "client_id" in req.body)
+          throw badRequest("Unsupported device authorization request");
+        if ("client_id" in req.body) {
+          const result = await grants.poll(req.body);
+          if ("error" in result) return (reply as FastifyReply).status(400).send(result);
+          return result;
+        }
+        noStore(reply);
+        const { deviceCode } = req.body;
+        const deviceCodeHash = sha256Hex(deviceCode);
+        const now = new Date();
+        const record = await store.touchPoll(deviceCodeHash, now);
+        if (!record) throw pairingError("expired_token");
+        if (record.status === "denied") {
+          await store.remove(deviceCodeHash, record.userCodeHash);
+          throw pairingError("access_denied");
+        }
+        if (record.status === "pending") {
+          const last = record.lastPollAt ? new Date(record.lastPollAt).getTime() : null;
+          if (last !== null && now.getTime() - last < PAIRING_INTERVAL_SECONDS * 1000) {
+            throw pairingError("slow_down");
+          }
           throw pairingError("authorization_pending");
         }
-        if (err instanceof HttpError && (err.code === "code_used" || err.code === "code_expired")) {
-          await store.remove(deviceCodeHash, record.userCodeHash).catch(() => {});
-          throw pairingError("expired_token");
+        // A legacy approval has no reviewed public key. Leave a speculative decision in Redis
+        // until its transaction commits or rolls back, then retire it without creating a device.
+        if (!(await core.db.lookups.deviceEnrollmentByCodeHash(pairingEnrollmentHash(deviceCode))))
+          throw pairingError("authorization_pending");
+        if (core.env.OCW_ACCEPT_LEGACY_DEVICE_TOKEN) {
+          // ADR-0104 transition mode: an unbound device with a token, as v0.6.8 did. Never a key binding.
+          try {
+            const enrolled = await enrollLegacyDevice(core, pairingEnrollmentHash(deviceCode), {
+              name: record.approvedName ?? record.name,
+              platform: record.platform,
+            });
+            await store.remove(deviceCodeHash, record.userCodeHash).catch(() => {});
+            req.log.warn(
+              { deviceId: enrolled.deviceId },
+              "device paired without a key (OCW_ACCEPT_LEGACY_DEVICE_TOKEN); upgrade it in Settings › Devices",
+            );
+            return enrolled;
+          } catch (err) {
+            if (!(err instanceof HttpError) || !["code_used", "code_expired"].includes(err.code)) throw err;
+          }
         }
-        throw err;
-      }
-    },
-  );
+        await store.remove(deviceCodeHash, record.userCodeHash);
+        throw pairingError("expired_token");
+      },
+    );
+  });
 
   app.post(
     "/devices/pairings/approve",
     { ...decider, schema: { tags: ["device"], body: ApprovePairingRequest, response: { 200: Ok } } },
     async (req) => {
       const canonical = canonicalOf(req.body.userCode);
-      const { name } = req.body;
+      const { name, review } = req.body;
+      const signed = await grants.byUser(req, canonical);
+      if (signed) {
+        await decideInTransaction(req, grants.decision(req, signed, review, name));
+        return { ok: true as const };
+      }
+      if (review) throw notFoundCode();
       const found = await store.byUserCode(canonical);
       if (!found) throw notFoundCode();
       const { deviceCodeHash, record } = found;
       if (record.status !== "pending") throw alreadyDecided();
       const auth = authOf(req);
-      await decideInTransaction(req, deviceCodeHash, "approved", async (tx) => {
+      await decideLegacy(req, deviceCodeHash, "approved", async (tx) => {
         try {
           await tx.insert(deviceEnrollments).values({
             codeHash: record.enrollmentHash,
@@ -475,11 +575,18 @@ export function registerDevicePairingRoutes(app: App, core: Core, perms: Permiss
     "/devices/pairings/deny",
     { ...decider, schema: { tags: ["device"], body: DenyPairingRequest, response: { 200: Ok } } },
     async (req) => {
-      const found = await store.byUserCode(canonicalOf(req.body.userCode));
+      const canonical = canonicalOf(req.body.userCode);
+      const signed = await grants.byUser(req, canonical);
+      if (signed) {
+        await decideInTransaction(req, grants.decision(req, signed, req.body.review));
+        return { ok: true as const };
+      }
+      if (req.body.review) throw notFoundCode();
+      const found = await store.byUserCode(canonical);
       if (!found) throw notFoundCode();
       const { deviceCodeHash, record } = found;
       if (record.status !== "pending") throw alreadyDecided();
-      await decideInTransaction(req, deviceCodeHash, "denied", async (tx) => {
+      await decideLegacy(req, deviceCodeHash, "denied", async (tx) => {
         await core.audit.record(tx, {
           action: "device.pairing_denied",
           resourceType: "device_pairing",
@@ -498,8 +605,11 @@ export function registerDevicePairingRoutes(app: App, core: Core, perms: Permiss
       ...decider,
       schema: { tags: ["device"], body: PairingLookupRequest, response: { 200: PairingRequestView } },
     },
-    async (req) => {
+    async (req, reply) => {
+      noStore(reply);
       const canonical = canonicalOf(req.body.userCode);
+      const signed = await grants.byUser(req, canonical, true);
+      if (signed) return grants.view(req, canonical, signed);
       const found = await store.byUserCode(canonical);
       // Only a pending request can be shown; a decided or vanished one reads like an unknown code.
       if (found?.record.status !== "pending") throw notFoundCode();

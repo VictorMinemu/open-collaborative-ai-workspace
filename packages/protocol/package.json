@@ -1,0 +1,24 @@
+{
+  "name": "@ocw/protocol",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "Device Link frames and Unified Session Event Protocol shared by the API and Local Runtime.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src/index.ts",
+    "LICENSE"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@ocw/contracts": "workspace:*"
+  },
+  "devDependencies": {
+    "@ocw/config": "workspace:*"
+  }
+}

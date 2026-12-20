@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { rewriteDeliveredSkillMd, TURN_PLATFORM_RESERVE } from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { TestClient } from "../../testing";
+import { finishFixtureTurns, type TestClient } from "../../testing";
 import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
 import {
   type CanarySkills,
@@ -65,6 +65,7 @@ async function send(
   agentId = novaId,
 ): Promise<{ message: Json; ev: Json | null }> {
   await s.su.query("delete from app.agent_usage_daily");
+  await finishFixtureTurns(s.stack, s.su, conversationId);
   const message = await ok(
     who.request("POST", `/api/v1/conversations/${conversationId}/messages`, { body }) as Promise<Res>,
   );
@@ -294,8 +295,10 @@ describe("tracer: / and /name in bot conversations (D-21, D-25, D-31, D-55)", ()
   it("allowed-tools with ocw_ tokens narrows the turn's tools and keeps the platform reserve; no ocw_ token means no narrowing; nothing is ever widened", async () => {
     expect(PLATFORM_RESERVE_TOOLS.size).toBe(TURN_PLATFORM_RESERVE);
     const plain = (await send(s.sam, chatId, `plain question ${randomUUID().slice(0, 6)}`)).ev!;
-    const offered = plain.turn.tools as string[];
     expect(plain.turn.invokedSkill).toBeUndefined();
+    // A slash invocation cannot propose a mission, even if its skill leaves all ordinary tools available.
+    expect(plain.turn.tools).toContain("ocw_mission_propose");
+    const offered = (plain.turn.tools as string[]).filter((tool) => tool !== "ocw_mission_propose");
 
     // ocw_memory_read (only if offered) plus every reserved platform tool; every other tool is gone.
     const narrow = (await send(s.sam, chatId, "/narrow-memory summarise")).ev!;
@@ -310,10 +313,11 @@ describe("tracer: / and /name in bot conversations (D-21, D-25, D-31, D-55)", ()
     expect(narrow.turn.invokedSkill.text).not.toMatch(/^allowed-tools:/mu);
     expect(narrow.turn.invokedSkill.text).toContain(canaryTokenOf("narrow-memory"));
 
-    // No ocw_ token (runtime-only tools): the same tools as without the invocation.
+    // A runtime-only list leaves the whole set eligible for a skill invocation.
     const runtime = (await send(s.sam, chatId, "/runtime-only go")).ev!;
     expect(runtime.turn.invokedSkill?.name).toBe("runtime-only");
     expect(runtime.turn.tools).toEqual(offered);
+    expect((await ledgerOf(runtime.eventId as string)).tools).toEqual(offered);
 
     // A token for a tool the turn did not offer adds nothing: only the reserve stays.
     expect(offered).not.toContain("ocw_board_card");

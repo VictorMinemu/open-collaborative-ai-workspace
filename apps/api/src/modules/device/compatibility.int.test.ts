@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { FakeDevice } from "../../testing-device";
 import { invite, pairDevice, shareDevice } from "../../testing-workzone";
@@ -152,6 +152,65 @@ describe("07.11: everyone who sees a device sees whether its runtimes are suppor
     for (const viewer of [sam, admin]) {
       expect((await seen(viewer, labId)).runtimeCompatibility).toEqual({ "claude-code": "unknown" });
     }
+  });
+
+  it("withdraws a healthy version on a live sandbox refusal and keeps the reason tenant scoped", async () => {
+    const pair = await pairDevice(stack, sam, "Sandbox peer");
+    const peer = await FakeDevice.connect(stack.baseUrl, pair.token, undefined, {
+      codexVersion: "0.172.0",
+      codexLoggedIn: true,
+    });
+    devices.push(peer);
+    const refresh = (refused: boolean) =>
+      peer.send({
+        type: "capabilities",
+        fullAccessOptIn: true,
+        catalogs: [],
+        runtimeInfo: [
+          {
+            id: "codex",
+            version: "0.172.0",
+            installed: true,
+            loggedIn: true,
+            ...(refused ? { unavailable: "sandbox_unavailable" } : {}),
+          },
+        ],
+      });
+    expect((await seen(sam, pair.deviceId)).runtimeCompatibility?.codex).toBe("supported");
+    refresh(true);
+    await vi.waitFor(async () => {
+      const d = await seen(sam, pair.deviceId);
+      expect(d.runtimeCompatibility?.codex).toBe("broken");
+      expect(d).toMatchObject({
+        runtimes: [{ id: "codex", unavailable: "sandbox_unavailable", version: "0.172.0", loggedIn: true }],
+      });
+    });
+    const url = `/api/v1/work-zone/controls?deviceId=${pair.deviceId}&runtime=codex`;
+    const modes = async () => {
+      const res = await sam.request("GET", url);
+      expect(res.status).toBe(200);
+      return res.body!.permissionModes as {
+        value: string;
+        available: boolean;
+        reason: string | null;
+        detail: string | null;
+      }[];
+    };
+    const blocked = await modes();
+    expect(blocked.some((m) => m.available)).toBe(false);
+    expect(blocked.find((m) => m.value === "default")).toMatchObject({
+      reason: "runtime",
+      detail: "The Codex sandbox is unavailable on this device.",
+    });
+    expect((await eve.request("GET", url)).status).toBe(404);
+    const other = await devicesOf(eve);
+    expect(other.raw).not.toContain(pair.deviceId);
+    expect(other.raw).not.toContain("sandbox_unavailable");
+    refresh(false);
+    await vi.waitFor(async () =>
+      expect((await seen(sam, pair.deviceId)).runtimeCompatibility?.codex).toBe("supported"),
+    );
+    expect((await modes()).some((m) => m.value === "default" && m.available)).toBe(true);
   });
 
   it("organization B lists its own devices only, with none of organization A's ids or verdicts", async () => {

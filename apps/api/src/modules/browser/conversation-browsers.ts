@@ -18,8 +18,6 @@ import { browserContextResource, type PermissionService } from "../organization"
 
 const tags = ["browser"];
 const MAX = 50;
-/** Every kind a bot's turn opens a page in, agent chats included (07.23 D-02). */
-const READABLE = BOT_TURN_KINDS;
 
 export function registerConversationBrowsers(
   app: App,
@@ -35,7 +33,8 @@ export function registerConversationBrowsers(
       reply.header("cache-control", "no-store");
       const viewerId = authOf(req).userId;
       return core.db.withTenant(tenant(req), async (tx) => {
-        const { conv } = await access.readable(req, tx, req.params.id, { kinds: READABLE });
+        // Read the shared kind list at request time, after the chat and browser modules have initialized.
+        const { conv } = await access.readable(req, tx, req.params.id, { kinds: BOT_TURN_KINDS });
         const threads = await tx
           .select({ id: conversations.id, rootMessageId: conversations.rootMessageId })
           .from(conversations)

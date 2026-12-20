@@ -1,0 +1,308 @@
+import { randomUUID } from "node:crypto";
+import { setImmediate as turn } from "node:timers/promises";
+import type { MessagingFrame } from "@ocw/contracts";
+import { expect, it, vi } from "vitest";
+import { startSession } from "./lifecycle";
+import { fakePackage, testStore, upsert } from "./testing";
+import { createTransport } from "./transport";
+
+async function session(delay?: Promise<void>, lib = fakePackage()) {
+  const store = testStore();
+  const events: MessagingFrame["kind"][] = [];
+  const fragments: number[] = [];
+  const network = createTransport("http://172.19.0.2:3128");
+  const scope = { organizationId: randomUUID(), linkId: randomUUID(), writer: randomUUID(), epoch: 3 };
+  const submit = vi.spyOn(lib.peer, "sendMessage");
+  const close = vi.fn();
+  const live = vi.fn(() => true);
+  const worker = await startSession({
+    provider: lib,
+    network,
+    scope,
+    store,
+    revision: 0,
+    pairing: true,
+    live,
+    emit: async (e) => {
+      events.push(e.kind);
+      if (e.kind === "direct") fragments.push("more" in e && e.more ? -e.items.length : e.items.length);
+      if (e.kind === "direct") await delay;
+    },
+    close,
+    pause: async () => {},
+  });
+  const open = () => {
+    lib.ev.emit("connection.update", { connection: "open", receivedPendingNotifications: true });
+  };
+  return { lib, events, fragments, worker, scope, store, close, submit, open, live };
+}
+it("marks every non-final batch fragment and terminates it before a new notification", async () => {
+  const { lib, worker, fragments, open } = await session();
+  open();
+  await worker.flush();
+  for (const length of [1, 32, 33, 64, 65]) {
+    lib.ev.emit("messages.upsert", upsert(...Array<string>(length).fill("Ticket")));
+  }
+  await worker.flush();
+  expect(fragments).toEqual([1, 32, -32, 1, -32, 32, -32, -32, 1]);
+  await worker.stop(false);
+});
+it("registers before connect, flushes app deltas, handles a controlled 515 and closes on replacement", async () => {
+  const { lib, events, worker, close, store } = await session();
+  expect(lib.ev.listenerCount("messages.upsert")).toBe(1);
+  lib.ev.emit("connection.update", { qr: "synthetic" });
+  lib.ev.emit("creds.update", { first: Buffer.of(1) });
+  lib.ev.emit("connection.update", {
+    connection: "close",
+    lastDisconnect: { error: { output: { statusCode: 515 } } },
+  });
+  await worker.flush();
+  expect(store.revision()).toBe(2);
+  expect(events).toContain("qr");
+  expect(events).toContain("syncing");
+  expect(lib.calls.filter((n) => n === "connect")).toHaveLength(2);
+  lib.ev.emit("connection.update", {
+    connection: "close",
+    lastDisconnect: { error: { output: { statusCode: 440 } } },
+  });
+  await worker.flush();
+  expect(close).toHaveBeenCalledWith("replaced");
+  expect(lib.ev.listenerCount("messages.upsert")).toBe(0);
+  expect(lib.calls.at(-1)).toBe("destroy");
+});
+it("blocks sends until open, offline drain and authenticated ACK; a late batch revokes the ticket", async () => {
+  const waiter = Promise.withResolvers<void>();
+  const { lib, worker, events, submit, open, scope } = await session(waiter.promise);
+  expect(await worker.prepare(randomUUID())).toBeNull();
+  open();
+  await turn();
+  lib.ev.emit("messages.upsert", { ...upsert("test", "BAJA"), type: "append" });
+  await turn();
+  expect(events).toContain("identity");
+  expect(events).toContain("direct");
+  waiter.resolve();
+  await worker.flush();
+  const outboxId = randomUUID();
+  const key = await worker.prepare(outboxId);
+  if (!key) throw new Error("No ticket");
+  const permit = {
+    linkId: scope.linkId,
+    epoch: scope.epoch,
+    providerId: "F".repeat(32),
+    outboxId,
+    attemptId: randomUUID(),
+    peer: "10001@s.whatsapp.net",
+    text: "test",
+    expiresAt: Date.now() + 2000,
+    digest: "f".repeat(64),
+  };
+  lib.ev.emit("messages.upsert", upsert("PERSONA"));
+  expect(await worker.send(key, permit)).toBe("refused");
+  expect(submit).not.toHaveBeenCalled();
+  await worker.stop(false);
+});
+it("a lost credential acknowledgement, logout or controller loss never restarts", async () => {
+  for (const event of ["ack", "logout", "link"]) {
+    const { lib, worker, close, store, live } = await session();
+    if (event === "ack") {
+      store.dropAck();
+      lib.ev.emit("creds.update", { a: 1 });
+    }
+    if (event === "logout")
+      lib.ev.emit("connection.update", {
+        connection: "close",
+        lastDisconnect: { error: { output: { statusCode: 401 } } },
+      });
+    if (event === "link") {
+      live.mockReturnValue(false);
+      await worker.stop(false);
+    }
+    await worker.flush().catch(() => {});
+    await turn();
+    expect(lib.calls.filter((n) => n === "connect")).toHaveLength(1);
+    expect(await worker.prepare(randomUUID())).toBeNull();
+    if (event !== "link") expect(close).toHaveBeenCalledOnce();
+    expect(lib.calls).toContain("destroy");
+  }
+});
+it("buffers controls received before open and commits them before declaring the initial drain", async () => {
+  const { lib, worker, events, open } = await session();
+  lib.ev.emit("messages.upsert", { ...upsert("BAJA"), type: "append" });
+  open();
+  await worker.flush();
+  expect(events.slice(-3)).toEqual(["identity", "direct", "drained"]);
+  await worker.stop(false);
+});
+it("persists protocol alias evidence before announcing the drain even if no new text follows", async () => {
+  const { lib, worker, events, open } = await session();
+  const lid = "90001@lid",
+    pn = "111111@s.whatsapp.net";
+  lib.ev.emit("lid-mapping.update", { lid, pn });
+  lib.ev.emit("lid-mapping.update", { lid: "9999@g.us", pn });
+  open();
+  await worker.flush();
+  expect(events).toContain("mapping");
+  expect(events.indexOf("mapping")).toBeGreaterThan(events.indexOf("identity"));
+  expect(events.indexOf("mapping")).toBeLessThan(events.indexOf("drained"));
+  expect(events.filter((e) => e === "mapping")).toHaveLength(1);
+  expect(events).not.toContain("direct");
+  lib.ev.emit("messaging-history.set", {
+    messages: upsert("Hi").messages,
+    contacts: [{}],
+    lidPnMappings: [{ lid: "90002@lid", pn: "222222@s.whatsapp.net" }],
+  });
+  await worker.flush();
+  expect(events.filter((e) => e === "mapping")).toHaveLength(2);
+  expect(events).not.toContain("direct");
+  await worker.stop(false);
+});
+
+it("returns control while login is pending and lets the close event own the 515 restart", async () => {
+  const lib = fakePackage();
+  const initial = Promise.withResolvers<void>(),
+    replacement = Promise.withResolvers<void>();
+  const starts = vi
+    .spyOn(lib.peer, "connect")
+    .mockImplementationOnce(() => initial.promise)
+    .mockImplementationOnce(() => replacement.promise);
+  const starting = session(undefined, lib);
+  await turn();
+  const available = await Promise.race([starting.then(() => true), turn().then(() => false)]);
+  lib.ev.emit("creds.update", { version: 1 });
+  lib.ev.emit("connection.update", {
+    connection: "close",
+    lastDisconnect: { error: { output: { statusCode: 515 } } },
+  });
+  initial.reject(new Error("Synthetic restart"));
+  const { worker, close, events, open } = await starting;
+  await turn();
+  lib.ev.emit("connection.update", { qr: "synthetic" });
+  await turn();
+  const responsive = events.includes("qr");
+  open();
+  replacement.resolve();
+  await worker.flush();
+  await worker.stop(false);
+  expect(available).toBe(true);
+  expect(starts).toHaveBeenCalledTimes(2);
+  expect(responsive).toBe(true);
+  expect(close).not.toHaveBeenCalled();
+  expect(events).toEqual(["syncing", "qr", "identity", "drained"]);
+});
+
+it("keeps offline controls ahead of delivery while the provider is still buffering", async () => {
+  const { lib, worker, events, open } = await session();
+  let buffering = true;
+  Object.assign(lib.ev, { isBuffering: () => buffering });
+  open();
+  for (let i = 0; i < 4; i++) await turn();
+  const premature = events.includes("drained");
+  lib.ev.emit("messages.upsert", { ...upsert("BAJA"), type: "append" });
+  buffering = false;
+  await worker.flush();
+  const ready = await worker.prepare(randomUUID());
+  buffering = true;
+  const withheld = await worker.prepare(randomUUID());
+  buffering = false;
+  await worker.stop(false);
+  expect(premature).toBe(false);
+  expect(events).toEqual(["identity", "direct", "drained"]);
+  expect(ready).toBeTruthy();
+  expect(withheld).toBeNull();
+});
+
+it("fails closed if a connection rejects without a close event", async () => {
+  const lib = fakePackage();
+  vi.spyOn(lib.peer, "connect").mockRejectedValue(new Error("Synthetic transport failure"));
+  const { worker, close } = await session(undefined, lib);
+  await turn();
+  await worker.flush();
+  expect(await worker.prepare(randomUUID())).toBeNull();
+  expect(close).toHaveBeenCalledWith("offline");
+  await worker.stop(false);
+});
+
+it("waits for direct offline nodes still queued for decryption after the provider buffer flushes", async () => {
+  const { lib, worker, events, open } = await session();
+  const batch = { ...upsert("BAJA"), type: "append" };
+  const row = batch.messages.at(0);
+  if (!row) throw Error("Missing event");
+  const attrs = { id: row.key.id, from: row.key.remoteJid, offline: "1" };
+  Object.assign(lib.ev, { isBuffering: () => false });
+  lib.ws.emit("CB:message", { attrs });
+  open();
+  await worker.flush();
+  const premature = events.includes("drained");
+  const blocked = await worker.prepare(randomUUID());
+  // Neither a different peer nor an echo may release this sender's barrier.
+  for (const key of [
+    { ...row.key, remoteJid: "10009@s.whatsapp.net", remoteJidAlt: "10009@lid" },
+    { ...row.key, fromMe: true },
+  ])
+    lib.ev.emit("messages.upsert", {
+      type: "append",
+      messages: [{ ...row, key, message: { imageMessage: {} } }],
+    });
+  await worker.flush();
+  const bypassed = events.includes("drained");
+  lib.ev.emit("messages.upsert", batch);
+  await worker.flush();
+  const released = await worker.prepare(randomUUID());
+  await worker.stop(false);
+  expect(premature || bypassed).toBe(false);
+  expect(blocked).toBeNull();
+  expect(events).toEqual(["identity", "direct", "drained"]);
+  expect(!!released).toBe(true);
+  expect(lib.ws.listenerCount("CB:message")).toBe(0);
+});
+
+it("revokes an existing grant before an undecoded direct control can race submission", async () => {
+  const { lib, worker, submit, open, scope } = await session();
+  open();
+  await worker.flush();
+  const outboxId = randomUUID();
+  const ticket = await worker.prepare(outboxId);
+  if (!ticket) throw Error("No ticket");
+  const batch = upsert("PERSONA");
+  const key = batch.messages.at(0)?.key;
+  if (!key) throw Error("Missing event");
+  lib.ws.emit("CB:message", { attrs: { from: key.remoteJid, id: key.id } });
+  const outcome = await worker.send(ticket, {
+    linkId: scope.linkId,
+    epoch: scope.epoch,
+    providerId: "A".repeat(32),
+    outboxId,
+    attemptId: randomUUID(),
+    peer: key.remoteJid,
+    text: "Test",
+    expiresAt: Date.now() + 2000,
+    digest: "e".repeat(64),
+  });
+  const blocked = await worker.prepare(randomUUID());
+  lib.ev.emit("messages.upsert", batch);
+  await worker.flush();
+  await worker.stop(false);
+  expect(outcome).toBe("refused");
+  expect(submit).not.toHaveBeenCalled();
+  expect(blocked).toBeNull();
+});
+
+it("ignores unrelated envelopes and refuses a silent restart past an incomplete direct event", async () => {
+  const { lib, worker, open, close } = await session();
+  for (const from of ["status@broadcast", "11000@g.us", "10000:2@s.whatsapp.net", "10000@lid"]) {
+    lib.ws.emit("CB:message", { attrs: { id: randomUUID(), from, offline: "1" } });
+  }
+  open();
+  await worker.flush();
+  const ready = await worker.prepare(randomUUID());
+  lib.ws.emit("CB:message", { attrs: { from: "10001@lid", id: randomUUID(), offline: "1" } });
+  lib.ev.emit("connection.update", {
+    connection: "close",
+    lastDisconnect: { error: { output: { statusCode: 515 } } },
+  });
+  await worker.flush();
+  await worker.stop(false);
+  expect(!!ready).toBe(true);
+  expect(close).toHaveBeenCalledWith("sync");
+  expect(lib.calls.filter((k) => k === "connect")).toHaveLength(1);
+});

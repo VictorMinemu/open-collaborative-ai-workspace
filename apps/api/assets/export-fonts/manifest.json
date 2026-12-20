@@ -1,0 +1,18 @@
+[
+  {
+    "family": "Liberation Sans",
+    "origin": "pdfjs-dist 6.5.438, standard_fonts, GPL-2.0 with font exception",
+    "file": "LiberationSans-Regular.ttf",
+    "sha256": "f8ace1f892b2bd9dc1792ba7f097fa7588f84fed48321480e04de5390828221f",
+    "license": "LICENSE_LIBERATION",
+    "licenseSha256": "d2c4d5b3e115a519cb58eb691aa64538397e2611f9ebe801392cf9667997e7dc"
+  },
+  {
+    "family": "Noto Naskh Arabic",
+    "origin": "Google, Noto Naskh Arabic 1.07, OFL-1.1, Flutter engine test fonts",
+    "file": "NotoNaskhArabic-Regular.ttf",
+    "sha256": "6b999662f669b2c9b00c10ce4a110b6f5179c20f3f77e5ccb897e3ab965cf9f5",
+    "license": "OFL.txt",
+    "licenseSha256": "1026e6c5cf751127c9a87ce3691b90a402e41c6fdda8a6443588183a538146b1"
+  }
+]

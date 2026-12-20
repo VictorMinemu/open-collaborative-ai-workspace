@@ -3,13 +3,15 @@ import { inspect } from "node:util";
 import { encodeWorkBrowserFrame } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import type { BuiltApp } from "../../app";
+
 import type { Core } from "../../core";
 import { RedisBus } from "../../lib/redis";
-import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
-import { startSecondInstance } from "../../testing-ai";
+import { TEST_SETUP_TOKEN, TestClient } from "../../testing";
 import { eventually, FakeDevice, sleep } from "../../testing-device";
+import { changeDevice, deviceChanges } from "../../testing-device-change";
+import { type DeviceReplicas, startDeviceReplicas } from "../../testing-device-replicas";
 import { invite, pairDevice, startSession } from "../../testing-workzone";
+import { holdFrame } from "../device/testing-frame-order";
 import { createLiveRelay, framesChannel, watchChannel } from "./live-relay";
 import { fakeJpeg, type WorkLiveSocket, waitFor, waitState, workLiveSocket } from "./live-testing";
 
@@ -23,8 +25,9 @@ import { fakeJpeg, type WorkLiveSocket, waitFor, waitState, workLiveSocket } fro
 const ADMIN = { name: "Ada Admin", email: "ada@example.test", password: "correct-horse-battery" };
 const ORIGIN = "http://localhost:3000";
 
-let stack: TestStack;
-let second: { built: BuiltApp; baseUrl: string; stop(): Promise<void> };
+let stack: DeviceReplicas;
+let ada: TestClient;
+let second: DeviceReplicas["peer"];
 let su: pg.Client;
 let owen: TestClient;
 let d: FakeDevice;
@@ -33,11 +36,11 @@ const sockets: WorkLiveSocket[] = [];
 const buses: RedisBus[] = [];
 
 beforeAll(async () => {
-  stack = await startTestStack();
-  second = await startSecondInstance(stack);
+  stack = await startDeviceReplicas();
+  second = stack.peer;
   su = new pg.Client({ connectionString: stack.db.superuserUrl });
   await su.connect();
-  const ada = new TestClient(stack.baseUrl);
+  ada = new TestClient(stack.baseUrl);
   const setup = await ada.request("POST", "/api/v1/setup", {
     token: TEST_SETUP_TOKEN,
     ...ADMIN,
@@ -66,7 +69,6 @@ afterAll(async () => {
   for (const s of sockets) s.socket.terminate();
   for (const b of buses) await b.close();
   await d?.close().catch(() => {});
-  await second?.stop();
   await su?.end();
   await stack?.stop();
 });
@@ -77,15 +79,19 @@ async function bus(): Promise<RedisBus> {
   return b;
 }
 
+function sampleRelay() {
+  return { d: randomUUID(), c: randomUUID(), g: 1, e: Date.now() + 60000, h: "a".repeat(64) };
+}
+
 describe("07.13-10 Task 3: the relay publishes frames only while another instance watches", () => {
-  it("no remote ping: nothing on the frames channel; a remote ping: the frame crosses as { w, h, b64 }; after the lapse: nothing again", async () => {
+  it("no remote ping: nothing on the frames channel; a remote ping: the frame crosses with the original link; after the lapse: nothing again", async () => {
     const busA = await bus();
     const busB = await bus();
     const relayA = createLiveRelay({ bus: busA, instanceId: "A", lapseMs: 600 });
     const relayB = createLiveRelay({ bus: busB, instanceId: "B", lapseMs: 600 });
     const publish = vi.spyOn(busA, "publish");
     const sessionId = randomUUID();
-    const frame = { sessionId, width: 960, height: 600, jpeg: fakeJpeg(5) };
+    const frame = { sessionId, width: 960, height: 600, jpeg: fakeJpeg(5), source: sampleRelay() };
     try {
       relayA.touch(sessionId);
       // A's own announcement is no remote watch.
@@ -106,7 +112,8 @@ describe("07.13-10 Task 3: the relay publishes frames only while another instanc
       await waitFor(() => got.length >= 1);
       expect(new Uint8Array(got[0]!)).toEqual(frame.jpeg);
       const message = JSON.parse(raw[0]!) as Record<string, unknown>;
-      expect(Object.keys(message).sort()).toEqual(["b64", "h", "i", "w"]);
+      expect(Object.keys(message).sort()).toEqual(["b64", "h", "i", "r", "w"]);
+      expect(message.r).toEqual(frame.source);
       expect(message).toMatchObject({ w: 960, h: 600, i: "A" });
       expect(publish.mock.calls.some(([channel]) => channel === watchChannel(sessionId))).toBe(true);
 
@@ -142,18 +149,26 @@ describe("07.13-10 Task 3: the relay publishes frames only while another instanc
     const stop = await relayB.subscribeFrames(sessionId, (f) => got.push(f.jpeg));
     try {
       const pub = await bus();
+      const r = sampleRelay();
+      const valid = { i: "X", w: 960, h: 600, b64: "/9j/AA==" };
       for (const m of [
+        JSON.stringify(valid),
+        ...[
+          null,
+          {},
+          { ...r, g: -1 },
+          { ...r, c: "missing" },
+          { ...r, e: Date.now() - 1 },
+          { ...r, extra: true },
+        ].map((x) => JSON.stringify({ ...valid, r: x })),
         "not json",
-        JSON.stringify({ i: "X", w: 0, h: 600, b64: "AAAA" }),
-        JSON.stringify({ i: "X", w: 960, h: 600, b64: "" }),
-        JSON.stringify({ i: "X", w: 960, h: 600, b64: Buffer.alloc(300 * 1024).toString("base64") }),
+        JSON.stringify({ r, i: "X", w: 0, h: 600, b64: "AAAA" }),
+        JSON.stringify({ r, i: "X", w: 960, h: 600, b64: "" }),
+        JSON.stringify({ r, i: "X", w: 960, h: 600, b64: Buffer.alloc(300 * 1024).toString("base64") }),
       ]) {
         await pub.publish(framesChannel(sessionId), m);
       }
-      await pub.publish(
-        framesChannel(sessionId),
-        JSON.stringify({ i: "X", w: 960, h: 600, b64: "/9j/AA==" }),
-      );
+      await pub.publish(framesChannel(sessionId), JSON.stringify({ ...valid, r }));
       await waitFor(() => got.length >= 1);
       await sleep(100);
       expect(got).toHaveLength(1);
@@ -218,4 +233,125 @@ describe("07.13-10 Task 3: a viewer on another API instance", () => {
       expect(inspect(arg, { depth: 6, maxStringLength: null })).not.toContain(b64.slice(0, 40));
     }
   });
+});
+
+// The sender and viewer use different APIs. A delayed callback must keep
+// the exact link that delivered it, even if a replacement missed its close.
+describe("browser ownership during a reconnect", () => {
+  it.each(deviceChanges)(
+    "keeps the current page when an old close resumes after %s",
+    async (change) => {
+      const { client } = await invite(stack, ada, `viewer-${change}@example.test`, "Viewer", "developer");
+      const paired = await pairDevice(stack, client, "Viewing device");
+      const options = { browser: { version: 1 as const, optIn: true } };
+      const sender = await FakeDevice.connect(stack.baseUrl, paired.token, undefined, options);
+      const gate = holdFrame();
+      const delivering = holdFrame();
+      const received = holdFrame();
+      const live = stack.built.workBrowser.live()!;
+      const relay = second.built.workBrowser.live()!;
+      const bus = stack.built.core.bus;
+      const publish = bus.publish.bind(bus);
+      const onFrame = live.onFrame.bind(live);
+      let heldChannel = "";
+      let blocked = false;
+      let publications = 0;
+      const publishing = vi.spyOn(bus, "publish").mockImplementation((channel, message) => {
+        if (channel !== heldChannel) return publish(channel, message);
+        publications++;
+        return delivering.run(() => publish(channel, message));
+      });
+      const incoming = vi
+        .spyOn(live, "onFrame")
+        .mockImplementation((device, frame) =>
+          blocked && device.deviceId === paired.deviceId
+            ? received.run(() => onFrame(device, frame))
+            : onFrame(device, frame),
+        );
+      let current: FakeDevice | undefined;
+      const intercept = stack.built.deviceHub.browserHandler!;
+      const onEvent = intercept.onBrowserEvent!;
+      const hook = vi
+        .spyOn(intercept, "onBrowserEvent")
+        .mockImplementation((ref, frame) =>
+          frame.kind === "closed" && ref.deviceId === paired.deviceId
+            ? gate.run(() => onEvent(ref, frame))
+            : onEvent(ref, frame),
+        );
+      try {
+        sender.send({
+          type: "projects.sync",
+          projects: [{ localId: "current", name: "Current", gitRemote: null, defaultBranch: "main" }],
+        });
+        await sender.next((f) => f.type === "projects.ack");
+        const { rows } = await su.query("select id from app.projects where device_id=$1", [paired.deviceId]);
+        const sessionId = await startSession(client, sender, rows[0].id);
+        const state = async () =>
+          (
+            await su.query("select state, origin from app.work_browsers where work_session_id=$1", [
+              sessionId,
+            ])
+          ).rows[0];
+        sender.browserEvent(sessionId, { kind: "opened", origin: ORIGIN });
+        await eventually(async () => (await state())?.state === "open");
+        const viewer = await workLiveSocket(second.baseUrl, await client.token(), sessionId);
+        sockets.push(viewer);
+        await waitState(viewer, "live");
+        await sender.next((f) => f.type === "browser.frames" && f.sessionId === sessionId && f.on === true);
+        const bytes = encodeWorkBrowserFrame({ sessionId, width: 320, height: 200, jpeg: fakeJpeg(76) })!;
+        await eventually(async () => {
+          if (viewer.binary.length > 0) return true;
+          await sender.sendBinary(bytes);
+          await sleep(50);
+          return false;
+        });
+        // Hold one real publication in transit, and one later frame after
+        // the initial session lookup. Neither wait owns a transaction.
+        const stats = () => relay.stats().sessions.find((s) => s.sessionId === sessionId)?.viewers[0];
+        const tagged = (tag: number) =>
+          encodeWorkBrowserFrame({ sessionId, width: 320, height: 200, jpeg: fakeJpeg(tag) })!;
+        heldChannel = framesChannel(sessionId);
+        await sender.sendBinary(tagged(77));
+        await delivering.entered();
+        blocked = true;
+        await sender.sendBinary(tagged(78));
+        await received.entered();
+        sender.browserEvent(sessionId, { kind: "closed", origin: ORIGIN });
+        await gate.entered();
+        current = await changeDevice(stack, client, paired, change, options);
+        if (current) {
+          current.browserEvent(sessionId, { kind: "opened", origin: "http://localhost:3001" });
+          await eventually(async () => (await state())?.origin === "http://localhost:3001");
+        }
+        const before = await state();
+        const dropped = stats()?.dropped ?? 0;
+        delivering.release();
+        await delivering.finished();
+        // Wait for the receiver to account for the frame, or retire its viewer.
+        await eventually(async () => {
+          const viewerStats = stats();
+          return !viewerStats?.frames || viewerStats.dropped > dropped;
+        });
+        received.release();
+        await received.finished();
+        expect(publications).toBe(1);
+        expect(viewer.binary.some((p) => p[3] === 77 || p[3] === 78)).toBe(false);
+        gate.release();
+        await gate.finished();
+        const after = await state();
+        expect(after?.state === before?.state && after?.origin === before?.origin).toBe(true);
+        viewer.close();
+      } finally {
+        gate.release();
+        delivering.release();
+        received.release();
+        publishing.mockRestore();
+        incoming.mockRestore();
+        hook.mockRestore();
+        await sender.close().catch(() => {});
+        await current?.close().catch(() => {});
+      }
+    },
+    30_000,
+  );
 });

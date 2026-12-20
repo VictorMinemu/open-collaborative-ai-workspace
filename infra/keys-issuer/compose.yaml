@@ -1,0 +1,67 @@
+# Test process only. The harness supplies an empty project and private mounts
+# after the machine lock. Both containers have ephemeral data and no log driver.
+services:
+  issuer:
+    networks: [protected]
+    image: quay.io/keycloak/keycloak:26.8.2@sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43
+    pull_policy: never
+    labels:
+      ocw.keys-lease: ${OCW_KEYS_RUN_ID:?}
+    command: ["start-dev", "--features=resource-indicators", "--import-realm", "--http-enabled=true", "--proxy-headers=xforwarded", "--hostname=${KEYS_ISSUER_ORIGIN:?}"]
+    environment:
+      JAVA_OPTS_KC_HEAP: "-Xms96m -Xmx320m -XX:MaxMetaspaceSize=192m"
+      JAVA_OPTS_APPEND: "-XX:ActiveProcessorCount=2"
+    volumes:
+      - "${OCW_KEYS_RUN_DIR:?}/issuer-import:/opt/keycloak/data/import:ro"
+    logging: { driver: none }
+    mem_limit: 850m
+    cpus: 1.25
+  policy:
+    image: haproxy:3.4.9-alpine3.25@sha256:6e95fb84d945cac83ce618e2223dee6ce2fca126f87c20e5186cd131c773d642
+    pull_policy: never
+    labels:
+      ocw.keys-lease: ${OCW_KEYS_RUN_ID:?}
+    depends_on: [issuer]
+    networks: [default, protected]
+    environment:
+      KEYS_REALM: "ocw-${OCW_KEYS_RUN_ID:?}"
+      KEYS_RESOURCE: "${KEYS_SITE:?}/api/v1/ocw-mcp"
+    volumes:
+      - "./resource.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro"
+    logging: { driver: none }
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 40m
+    cpus: 0.25
+  proxy:
+    image: caddy:2.11.7-alpine@sha256:d8542f48d34a9cf4e4c11a478865229840e87e4c96ea3f439101f31a5d35f75f
+    pull_policy: never
+    labels:
+      ocw.keys-lease: ${OCW_KEYS_RUN_ID:?}
+    ports:
+      - "127.0.0.1:${KEYS_SITE_PORT:?}:${KEYS_SITE_PORT:?}"
+      - "127.0.0.1:${KEYS_ISSUER_PORT:?}:${KEYS_ISSUER_PORT:?}"
+    environment:
+      OCW_SITE_ADDRESS: "${KEYS_SITE:?}"
+      OCW_PROXY_TLS: internal
+    volumes:
+      - "${OCW_KEYS_RUN_DIR:?}/Caddyfile:/etc/caddy/Caddyfile:ro"
+    tmpfs: ["/data", "/config"]
+    logging: { driver: none }
+    mem_limit: 96m
+    cpus: 0.5
+networks:
+  protected:
+    internal: true
+    labels:
+      ocw.keys-lease: ${OCW_KEYS_RUN_ID:?}
+    ipam:
+      config:
+        - subnet: ${KEYS_BACKEND_NETWORK:?}
+  default:
+    labels:
+      ocw.keys-lease: ${OCW_KEYS_RUN_ID:?}
+    ipam:
+      config:
+        - subnet: ${KEYS_NETWORK:?}

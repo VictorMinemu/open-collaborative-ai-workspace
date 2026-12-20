@@ -1,8 +1,9 @@
-// Daemon configuration (~/.ocw/runtime.json), device token and the local project registry
+// Daemon configuration (~/.ocw/runtime.json), public device references and local projects.
 // (~/.ocw/projects.json). Absolute project paths live ONLY in the registry on this device.
 
-import { randomUUID } from "node:crypto";
-import { chmod, mkdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { constants, lstatSync, unlinkSync } from "node:fs";
+import { chmod, lstat, mkdir, open, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { basename, join, resolve } from "node:path";
 import {
@@ -14,6 +15,9 @@ import {
 import { z } from "zod";
 import { isGitRepo, repoInfo } from "./git.js";
 import { installedBundlePath, installInfoPath } from "./install-info.js";
+import { bundledFolderHelper } from "./local-folders/artifact.js";
+import type { FolderHelper } from "./local-folders/native.js";
+import { assertProjectClear, withFolderCatalog } from "./local-folders/roots.js";
 
 export function ocwHome(env: NodeJS.ProcessEnv = process.env): string {
   return env.OCW_HOME ? resolve(env.OCW_HOME) : join(homedir(), ".ocw");
@@ -29,8 +33,12 @@ const PROJECTS_CLONE_MAX_BYTES_CEILING = 8 * 1024 ** 3;
 
 export const RuntimeConfigSchema = z.object({
   serverUrl: z.string().url().default("http://localhost:4000"),
-  /** File holding the device token. Defaults to `<OCW_HOME>/device-token`. */
+  /** Historical location. Its presence triggers migration guidance and never authorizes a read. */
   deviceTokenPath: z.string().optional(),
+  /** Opaque local handle only. The protected service provider owns the key, binding and generation. */
+  deviceKeyRef: z.uuid().optional(),
+  /** The tenant confirmed by the signed approval. Never infer it from a label. */
+  organizationId: z.uuid().optional(),
   deviceName: z.string().optional(),
   /**
    * Phase 07.12 (D-06, PD-09): the paired device's id, written at pairing (typed code or device code) from the API's
@@ -303,29 +311,175 @@ export async function loadConfig(home: string, env: NodeJS.ProcessEnv = process.
   return RuntimeConfigSchema.parse(merged);
 }
 
-/**
- * Device token from `OCW_DEVICE_TOKEN` (removed from process.env after reading so no child
- * process inherits it) or from the token file. Never logged.
- */
-export async function loadDeviceToken(
-  home: string,
-  config: RuntimeConfig,
-  env: NodeJS.ProcessEnv = process.env,
-): Promise<string | null> {
-  const fromEnv = env.OCW_DEVICE_TOKEN?.trim();
-  if (fromEnv) {
-    delete env.OCW_DEVICE_TOKEN;
-    return fromEnv;
-  }
-  const file = env.OCW_DEVICE_TOKEN_FILE ?? config.deviceTokenPath ?? join(home, "device-token");
+/** Read the saved public coordinates without applying environment overrides, creating a home,
+ * or opening a bearer file. A corrupt or redirected registration must never become a fresh one. */
+export async function savedDeviceReference(home: string) {
+  const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
+  const absent = () => ({ config: RuntimeConfigSchema.parse({}), recordedServer: undefined });
+  const dir = await lstat(home).catch((error) => {
+    if (missing(error)) return null;
+    throw error;
+  });
+  if (!dir) return absent();
+  const uid = process.getuid?.();
+  if (!dir.isDirectory() || (uid !== undefined && (dir.uid !== uid || (dir.mode & 0o022) !== 0)))
+    throw new Error("Unsafe runtime home");
+  const fd = await open(
+    join(home, "runtime.json"),
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  ).catch((error) => {
+    if (missing(error)) return null;
+    throw error;
+  });
+  if (!fd) return absent();
   try {
-    const token = (
-      await readFile(file.startsWith("~/") ? join(homedir(), file.slice(2)) : file, "utf8")
-    ).trim();
-    return token || null;
-  } catch {
-    return null;
+    const s = await fd.stat();
+    if (
+      !s.isFile() ||
+      s.nlink !== 1 ||
+      s.size > 1024 * 1024 ||
+      (uid !== undefined && (s.uid !== uid || (s.mode & 0o022) !== 0))
+    )
+      throw new Error("Unsafe runtime settings");
+    const raw: unknown = JSON.parse(await fd.readFile("utf8"));
+    const config = RuntimeConfigSchema.parse(raw);
+    const recordedServer = z.object({ serverUrl: z.url().optional() }).parse(raw).serverUrl;
+    return { config, recordedServer };
+  } finally {
+    await fd.close();
   }
+}
+
+/** Merely detecting a legacy source must never read its value or follow its path. */
+export async function legacyDeviceSource(home: string, config: RuntimeConfig, env: NodeJS.ProcessEnv) {
+  if (
+    env.OCW_DEVICE_TOKEN !== undefined ||
+    env.OCW_DEVICE_TOKEN_FILE !== undefined ||
+    config.deviceTokenPath !== undefined
+  )
+    return "external";
+  try {
+    const file = await lstat(join(home, "device-token"));
+    return file.isFile() && file.nlink === 1 ? "managed" : "external";
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "absent";
+    throw error;
+  }
+}
+
+/** The marker contains only a digest. Neither a path nor the legacy secret can be supplied
+ * by the marker. A changed, shared or externally configured file is the owner's responsibility. */
+const pendingRetirement = "device-token.retirement";
+type PublicBinding = Pick<RuntimeConfig, "deviceId" | "deviceKeyRef" | "organizationId" | "serverUrl">;
+
+function managedFileIdentity(home: string) {
+  const file = lstatSync(join(home, "device-token"), { bigint: true });
+  const uid = process.getuid?.();
+  if (
+    !file.isFile() ||
+    file.nlink !== 1n ||
+    uid === undefined ||
+    file.uid !== BigInt(uid) ||
+    (file.mode & 0o077n) !== 0n
+  )
+    return null;
+  return [file.dev, file.ino, file.ctimeNs, file.mtimeNs, file.size, file.uid].join("/");
+}
+function retirementDigest(profile: PublicBinding, identity: string) {
+  const { serverUrl, deviceId, organizationId, deviceKeyRef } = profile;
+  if (!deviceId || !organizationId || !deviceKeyRef) return null;
+  return createHash("sha256")
+    .update(JSON.stringify([serverUrl, deviceId, organizationId, deviceKeyRef, identity]))
+    .digest();
+}
+
+/** Capture metadata before owner approval. Stage cleanup only for the same registration after
+ * signed enrollment has completed. A failed or interrupted upgrade leaves the file untouched. */
+export async function captureLegacyToken(
+  home: string,
+  saved: Awaited<ReturnType<typeof savedDeviceReference>>,
+  env: NodeJS.ProcessEnv,
+) {
+  const old = saved.config;
+  const source = await legacyDeviceSource(home, old, env);
+  const identity = source === "managed" ? managedFileIdentity(home) : null;
+  return async (next: PublicBinding): Promise<"external" | "absent" | "pending"> => {
+    if (source === "absent") return "absent";
+    if (
+      !identity ||
+      !old.deviceId ||
+      old.deviceKeyRef ||
+      !saved.recordedServer ||
+      old.deviceId !== next.deviceId ||
+      (old.organizationId && old.organizationId !== next.organizationId) ||
+      new URL(saved.recordedServer).href.replace(/\/$/, "") !== next.serverUrl
+    )
+      return "external";
+    try {
+      const { config } = await savedDeviceReference(home);
+      const digest = retirementDigest(next, identity);
+      if (
+        !digest ||
+        !retirementDigest(config, identity)?.equals(digest) ||
+        identity !== managedFileIdentity(home)
+      )
+        return "external";
+      const marker = await open(join(home, pendingRetirement), "wx", 0o600);
+      try {
+        await marker.writeFile(digest);
+        await marker.sync();
+      } finally {
+        await marker.close();
+      }
+      return "pending";
+    } catch {
+      return "external";
+    }
+  };
+}
+
+/** Called only by onReady after signed welcome and any negotiated resume. Check the saved
+ * binding, current socket and exact file again, with no await between final checks and unlink. */
+export async function retireLegacyToken(home: string, profile: PublicBinding, connected: () => boolean) {
+  const path = join(home, pendingRetirement);
+  const marker = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(
+    () => null,
+  );
+  if (!marker) return;
+  try {
+    const info = await marker.stat();
+    if (
+      !info.isFile() ||
+      info.nlink !== 1 ||
+      info.size !== 32 ||
+      info.uid !== process.getuid?.() ||
+      (info.mode & 0o077) !== 0
+    )
+      return;
+    const expected = await marker.readFile();
+    const { config, recordedServer } = await savedDeviceReference(home);
+    if (!recordedServer || config.deviceTokenPath !== undefined) return;
+    const identity = managedFileIdentity(home);
+    if (
+      !identity ||
+      !retirementDigest(config, identity)?.equals(expected) ||
+      !retirementDigest(profile, identity)?.equals(expected) ||
+      !connected()
+    )
+      return;
+    const current = lstatSync(path);
+    if (current.dev !== info.dev || current.ino !== info.ino) return;
+    unlinkSync(join(home, "device-token"));
+    unlinkSync(path);
+  } finally {
+    await marker.close();
+  }
+}
+
+/** Clear obsolete inputs before starting any child. Only setup examines migration markers. */
+export function discardLegacyDeviceEnvironment(env: NodeJS.ProcessEnv): void {
+  delete env.OCW_DEVICE_TOKEN;
+  delete env.OCW_DEVICE_TOKEN_FILE;
 }
 
 export function deviceName(config: RuntimeConfig): string {
@@ -346,6 +500,8 @@ export function toWebSocketUrl(serverUrl: string): string {
 // -----------------------------------------------------------------------------------------------
 
 export const LocalProjectSchema = z.object({
+  /** Identity of a private directory the daemon allocated. A replaced inode is never adopted. */
+  scratch: z.object({ id: z.uuid(), device: z.string(), inode: z.string() }).optional(),
   localId: z.string(),
   path: z.string(), // absolute, device-local only
   name: z.string(),
@@ -378,7 +534,10 @@ export class ProjectRegistry {
   private teamFolderMap: Record<string, string> = {};
   private readonly file: string;
 
-  constructor(home: string) {
+  constructor(
+    private readonly home: string,
+    private readonly folderHelper?: FolderHelper,
+  ) {
     this.file = join(home, "projects.json");
   }
 
@@ -421,13 +580,15 @@ export class ProjectRegistry {
 
   /** What the server is allowed to see: no paths. */
   toSynced(): DeviceProjectAnnouncement[] {
-    return this.projects.map(({ localId, name, gitRemote, defaultBranch, git }) => ({
-      localId,
-      name,
-      gitRemote,
-      defaultBranch,
-      ...(git === undefined ? {} : { git }),
-    }));
+    return this.projects
+      .filter((p) => !p.scratch)
+      .map(({ localId, name, gitRemote, defaultBranch, git }) => ({
+        localId,
+        name,
+        gitRemote,
+        defaultBranch,
+        ...(git === undefined ? {} : { git }),
+      }));
   }
 
   /**
@@ -439,6 +600,7 @@ export class ProjectRegistry {
   async refreshGit(): Promise<boolean> {
     let changed = false;
     for (const p of this.projects) {
+      if (p.scratch) continue;
       if (
         !(await stat(p.path).then(
           (s) => s.isDirectory(),
@@ -469,23 +631,28 @@ export class ProjectRegistry {
       throw new Error("path does not exist");
     });
     if (!(await stat(abs)).isDirectory()) throw new Error("path is not a directory");
-    const existing = this.projects.find((p) => p.path === abs);
-    if (existing) return existing;
-    const info = (await isGitRepo(abs)) ? await repoInfo(abs) : null;
-    const project: LocalProject = {
-      localId: `lp_${randomUUID()}`,
-      path: abs,
-      name: name?.trim() || basename(abs),
-      gitRemote: info?.remote ?? null,
-      defaultBranch: info?.defaultBranch ?? null,
-      // A folder without git is a valid project (the Work Zone works without it); nothing is created in it.
-      git: info !== null,
-      addedAt: new Date().toISOString(),
-      ...(origin ? { creationId: origin.creationId, unitId: origin.unitId } : {}),
-    };
-    this.projects.push(project);
-    await this.save();
-    return project;
+    const helper = this.folderHelper ?? (await bundledFolderHelper());
+    return withFolderCatalog(this.home, helper, async () => {
+      await assertProjectClear(this.home, abs);
+      const existing = this.projects.find((p) => p.path === abs);
+      if (existing) return existing;
+      const info = (await isGitRepo(abs)) ? await repoInfo(abs) : null;
+      const project: LocalProject = {
+        localId: `lp_${randomUUID()}`,
+        path: abs,
+        name: name?.trim() || basename(abs),
+        gitRemote: info?.remote ?? null,
+        defaultBranch: info?.defaultBranch ?? null,
+        // A folder without git is a valid project (the Work Zone works without it); nothing is created in it.
+        git: info !== null,
+        addedAt: new Date().toISOString(),
+        ...(origin ? { creationId: origin.creationId, unitId: origin.unitId } : {}),
+      };
+      await assertProjectClear(this.home, abs);
+      this.projects.push(project);
+      await this.save();
+      return project;
+    });
   }
 
   /**
@@ -520,7 +687,18 @@ export class ProjectRegistry {
     throw noMatch();
   }
 
+  /** The registry write is the commit point of a temporary-folder operation, serialised on the project chain. */
+  async saveScratch(localId: string, project: LocalProject | null): Promise<void> {
+    const current = this.get(localId);
+    if (current && !current.scratch) throw new Error("not a temporary folder");
+    const next = this.projects.filter((p) => p.localId !== localId);
+    if (project) next.push(project);
+    await writeJsonAtomic(this.file, { projects: next, teamFolders: this.teamFolderMap });
+    this.projects = next;
+  }
+
   async remove(localId: string): Promise<boolean> {
+    if (this.get(localId)?.scratch) return false;
     const before = this.projects.length;
     this.projects = this.projects.filter((p) => p.localId !== localId);
     if (this.projects.length === before) return false;

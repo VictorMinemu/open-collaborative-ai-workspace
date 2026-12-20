@@ -235,6 +235,8 @@ export function registerSaveRoutes(app: App, ctx: ChatRouteCtx): void {
           tx,
           page.map((r) => toMessage(r.m, dir, r.m.threadId ? undefined : (participants.get(r.m.id) ?? []))),
           me,
+          dir,
+          ctx.perms,
         );
         const items = page.flatMap((r, i) => {
           const conversation = refs.get(r.m.conversationId);

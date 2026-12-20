@@ -3,6 +3,7 @@ import { MAX_ATTACHMENTS_PER_MESSAGE, sanitizeFilename } from "./attachments";
 import {
   AgentChannelFileSend,
   AgentChannelFileSendResponse,
+  CARD_ROOTS,
   CODE_EXTENSIONS,
   CreateSavedFileRequest,
   extensionOf,
@@ -37,7 +38,6 @@ import {
   UpdateSavedFileRequest,
   UploadsQuery,
   VersionConflict,
-  type ViewerKind,
   viewerKindOf,
 } from "./files";
 
@@ -50,10 +50,22 @@ describe("viewerKindOf picks by extension, case-insensitive, never by content ty
     ["notes.markdown", "markdown"],
     ["page.htm", "html"],
     ["index.HTML", "html"],
-    ["data.json", "code"],
+    ["data.json", "json"],
+    ["clip.M4A", "audio"],
+    ["movie.webm", "video"],
+    ["workbook.xlsx", "table"],
+    ["file.xlsm", "table"],
+    ["old.xls", "table"],
+    ["report.ods", "table"],
+    ["rows.tsv", "table"],
+    ["docs.RTF", "document"],
+    ["doc.docx", "document"],
+    ["map.geojson", "json"],
+    ["events.jsonl", "json"],
+    ["test.card", "other"],
     ["logo.svg", "code"],
     ["main.tsx", "code"],
-    ["notes.csv", "text"],
+    ["notes.csv", "table"],
     ["server.LOG", "text"],
     ["scan.pdf", "pdf"],
     ["photo.avif", "image"],
@@ -80,16 +92,20 @@ describe("viewerKindOf picks by extension, case-insensitive, never by content ty
     expect(extensionOf("x.")).toBe("");
   });
 
-  it("isTextFile is true exactly for markdown, html, code and text", () => {
-    const text = new Set<ViewerKind>(["markdown", "html", "code", "text"]);
-    for (const name of ["a.md", "a.html", "a.json", "a.svg", "a.csv", "a.pdf", "a.png", "a.zip", "a"]) {
-      expect(isTextFile(name), name).toBe(text.has(viewerKindOf(name)));
-    }
+  it("keeps text formats editable independently of their viewer", () => {
+    expect(CARD_ROOTS).toEqual(["automation", "connector", "skill-card"]);
+    for (const ext of [...TEXT_FILE_EXTENSIONS, "csv", "tsv", "json", "ndjson", "jsonl", "geojson"])
+      expect(isTextFile("x." + ext), ext).toBe(true);
+    for (const ext of ["xlsx", "mp4", "docx", "png", "pdf", "card", "zip"])
+      expect(isTextFile("x." + ext)).toBe(false);
     expect(TEXT_FILE_EXTENSIONS).toEqual([
       ...MARKDOWN_EXTENSIONS,
       ...HTML_EXTENSIONS,
       ...CODE_EXTENSIONS,
       ...PLAIN_TEXT_EXTENSIONS,
+      "jsonl",
+      "ndjson",
+      "geojson",
     ]);
   });
 

@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { parseEnvText } from "../scripts/ocw/env-file.mjs";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PROJECT = `ocw-gate-config-${process.pid}`;
@@ -85,6 +86,49 @@ function config(vars, opts) {
   assert.equal(res.status, 0, res.stderr);
   return JSON.parse(res.stdout);
 }
+
+it("keeps both optional disclosure settings unset in a fresh setup so isolated overrides survive", () => {
+  const template = readFileSync(path.join(ROOT, ".env.example"), "utf8");
+  const defaults = parseEnvText(template);
+  for (const key of ["OCW_INVENTORY_ENDPOINTS", "OCW_PUBLIC_FILE_ORIGIN"]) {
+    assert.ok(template.includes(`# ${key}=`), key);
+    assert.equal(defaults.has(key), false, key);
+  }
+});
+
+describe("compose.yaml: reviewed inventory adapters", () => {
+  it("keeps the lookup allowlist empty by default and passes it to the API alone", needsDocker, () => {
+    const key = "OCW_INVENTORY_ENDPOINTS";
+    const endpoints = "https://stock.example/mcp,https://inventory.example/warehouse/mcp";
+    assert.equal(config(REQUIRED).services.api.environment[key], "");
+    const rendered = config({ ...REQUIRED, [key]: endpoints });
+    for (const [name, service] of Object.entries(rendered.services)) {
+      assert.equal(service.environment?.[key], name === "api" ? endpoints : undefined, name);
+    }
+  });
+});
+
+describe("compose.yaml: isolated file delivery", () => {
+  it(
+    "leaves public links off by default and passes the exact isolated origins only as configured",
+    needsDocker,
+    () => {
+      const key = "OCW_PUBLIC_FILE_ORIGIN";
+      assert.equal(config(REQUIRED).services.api.environment[key], "");
+      const origins = {
+        OCW_FILE_PREVIEW_ORIGIN: "https://preview.files.example",
+        OCW_APP_VIEWER_ORIGIN: "https://viewer.apps.example",
+        OCW_APP_PUBLIC_ORIGIN: "https://public.apps.example",
+        OCW_PUBLIC_FILE_ORIGIN: "https://files.download.example",
+      };
+      const rendered = config({ ...REQUIRED, ...origins });
+      for (const [name, value] of Object.entries(origins))
+        assert.equal(rendered.services.api.environment[name], value, name);
+      assert.equal(rendered.services.web.environment[key], undefined);
+      assert.equal(rendered.services.openclaw.environment[key], undefined);
+    },
+  );
+});
 
 describe("compose.yaml: required secrets fail fast (FOUND-06)", () => {
   for (const name of Object.keys(REQUIRED)) {
@@ -168,6 +212,22 @@ describe("compose.yaml: isolation knobs (D-18)", () => {
     }
     assert.equal(dflt.services.api.ports[0].published, "4000");
     assert.equal(dflt.services.web.ports[0].published, "3000");
+  });
+
+  it("sends optional native notification signer references only to the API", needsDocker, () => {
+    const refs = {
+      OCW_NATIVE_APNS: JSON.stringify({ provider: "file", path: "/run/secrets/native-apns" }),
+      OCW_NATIVE_FCM: JSON.stringify({ provider: "openbao", mount: "kv", path: "mobile", field: "fcm" }),
+    };
+    const off = config(REQUIRED).services;
+    const configured = config({ ...REQUIRED, ...refs }).services;
+    for (const [key, ref] of Object.entries(refs)) {
+      assert.equal(off.api.environment[key], "", key);
+      assert.equal(configured.api.environment[key], ref, key);
+      for (const [name, service] of Object.entries(configured)) {
+        if (name !== "api") assert.equal(service.environment?.[key], undefined, name);
+      }
+    }
   });
 
   it(
@@ -385,3 +445,147 @@ describe("compose.yaml: the `sandbox` profile (07.8-24; D-01, D-11, D-12, princi
     },
   );
 });
+
+describe("07.28 search infrastructure", () => {
+  const image =
+    "ghcr.io/huggingface/text-embeddings-inference:cpu-1.10.1@sha256:65757d88b73e0a897d63716e4069116e90789b3dd7524dab420133f175e3718f";
+  const arm =
+    "ghcr.io/huggingface/text-embeddings-inference:cpu-arm64-1.10.1@sha256:87deff984691099dd5339bfb9dea0da0cd70536915fd4b7369cc6fdf01163f81";
+  const models = {
+    embeddings: ["intfloat/multilingual-e5-small", "614241f622f53c4eeff9890bdc4f31cfecc418b3"],
+    reranker: ["cross-encoder/mmarco-mMiniLMv2-L12-H384-v1", "1427fd652930e4ba29e8149678df786c240d8825"],
+  };
+  const read = (file) => readFileSync(path.join(ROOT, file), "utf8");
+  const ml = { args: ["--profile", "ml"] };
+
+  it(
+    "postgres uses the pgvector trixie digest and keeps the PostgreSQL 18 data directory",
+    needsDocker,
+    () => {
+      const pg = config(REQUIRED).services.postgres;
+      assert.equal(
+        pg.image,
+        "pgvector/pgvector:0.8.7-pg18-trixie@sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa",
+      );
+      for (const file of [
+        "packages/db/src/testing.ts",
+        "packages/db/scripts/upgrade-baseline.mjs",
+        "scripts/gate/lib.mjs",
+      ]) {
+        assert.ok(read(file).includes(pg.image), file);
+      }
+      assert.ok(pg.volumes.some((v) => v.source === "pgdata" && v.target === "/var/lib/postgresql"));
+      // A full restore replaces all workspace schemas, including the jobs schema, on one server.
+      assert.deepEqual(pg.command, ["postgres", "-c", "max_locks_per_transaction=256"]);
+    },
+  );
+
+  it(
+    "embeddings and reranker exist only under profile ml with a private port and pinned image and models",
+    needsDocker,
+    () => {
+      const off = config(REQUIRED);
+      const on = config(REQUIRED, ml);
+      const override = config({ ...REQUIRED, OCW_TEI_IMAGE: arm, OCW_TEI_MEMORY_LIMIT: "6g" }, ml);
+      assert.ok(compose.includes(`\${OCW_TEI_IMAGE:-${image}}`));
+      assert.ok(read(".env.example").includes(arm));
+      for (const [name, [id, sha]] of Object.entries(models)) {
+        assert.ok(!(name in off.services));
+        const service = on.services[name];
+        assert.deepEqual(service.profiles, ["ml"]);
+        assert.equal(service.image, image);
+        assert.equal(override.services[name].image, arm);
+        assert.equal(Number(override.services[name].mem_limit), 6 * 1024 ** 3);
+        assert.equal(Number(service.mem_limit), 3 * 1024 ** 3);
+        assert.deepEqual(service.ports ?? [], []);
+        assert.deepEqual(service.command, [
+          "--model-id",
+          id,
+          "--revision",
+          sha,
+          "--max-client-batch-size",
+          "32",
+          "--tokenization-workers",
+          "2",
+        ]);
+        assert.ok(service.volumes.some((v) => v.source === "ml-models" && v.target === "/data"));
+        assert.ok(service.healthcheck.test.some((arg) => arg.endsWith("/health")));
+        assert.deepEqual(Object.keys(service.networks), ["ml"]);
+      }
+      assert.deepEqual(
+        Object.entries(on.services)
+          .filter(([, s]) => s.networks?.ml !== undefined)
+          .map(([k]) => k)
+          .sort(),
+        ["api", "embeddings", "reranker"],
+      );
+    },
+  );
+  it(
+    "leaves inference off without URLs and passes the operator's search settings to the API only",
+    needsDocker,
+    () => {
+      const api = config(REQUIRED).services.api.environment;
+      assert.equal(api.OCW_WEB_RESEARCH, "on");
+      assert.equal(api.OCW_WEB_DIRECT_SOURCES, "on");
+      assert.equal(api.OCW_EMBEDDINGS_URL, "");
+      assert.equal(api.OCW_RERANKER_URL, "");
+      assert.equal(api.OCW_EMBEDDINGS_MODEL, models.embeddings[0]);
+      assert.equal(api.OCW_RERANKER_MODEL, models.reranker[0]);
+      const settings = {
+        OCW_WEB_RESEARCH: "off",
+        OCW_WEB_DIRECT_SOURCES: "off",
+        OCW_EMBEDDINGS_URL: "http://embeddings:80",
+        OCW_RERANKER_URL: "http://reranker:80",
+        OCW_EMBEDDINGS_MODEL: "org/e",
+        OCW_RERANKER_MODEL: "org/r",
+        OCW_AI_SEARXNG_URL: "http://searxng:8080",
+      };
+      const { services } = config(
+        { ...REQUIRED, ...settings, OCW_WEB_TEST_ORIGINS: "fake", OCW_WEB_TEST_HTTP_HOSTS: "fake" },
+        ml,
+      );
+      for (const [key, value] of Object.entries(settings)) {
+        assert.equal(services.api.environment[key], value);
+        assert.equal(services.openclaw.environment[key], undefined);
+      }
+      for (const key of ["OCW_WEB_TEST_ORIGINS", "OCW_WEB_TEST_HTTP_HOSTS"])
+        assert.equal(services.api.environment[key], undefined);
+      assert.equal(services.embeddings.command[1], "org/e");
+      assert.equal(services.reranker.command[1], "org/r");
+    },
+  );
+  it("SearXNG enables bing, yandex, duckduckgo, mwmbl, yep, marginalia and wikipedia with JSON output", () => {
+    const settings = read("infra/searxng/settings.yml");
+    assert.match(settings, /^ {4}- json$/m);
+    for (const name of ["bing", "yandex", "duckduckgo", "mwmbl", "yep", "marginalia", "wikipedia"]) {
+      assert.ok(settings.includes(`  - name: ${name}\n    disabled: false`), name);
+    }
+  });
+});
+
+it(
+  "passes optional mini app origins through at runtime with public access off by default",
+  needsDocker,
+  () => {
+    for (const vars of [
+      {},
+      {
+        OCW_APP_VIEWER_ORIGIN: "https://viewer.test",
+        OCW_APP_PUBLIC_ORIGIN: "https://public.test",
+        OCW_APP_PUBLIC_ENABLED: "on",
+        OCW_S3_PUBLIC_URL: "https://store.test",
+      },
+    ]) {
+      const services = config({ ...REQUIRED, ...vars }).services;
+      for (const service of ["api", "web"]) {
+        const env = services[service].environment;
+        assert.equal(env.OCW_APP_VIEWER_ORIGIN, vars.OCW_APP_VIEWER_ORIGIN ?? "");
+        assert.equal(env.OCW_APP_PUBLIC_ORIGIN, vars.OCW_APP_PUBLIC_ORIGIN ?? "");
+        assert.equal(env.OCW_S3_PUBLIC_URL, vars.OCW_S3_PUBLIC_URL ?? "http://localhost:3900");
+      }
+      assert.equal(services.api.environment.OCW_APP_PUBLIC_ENABLED, vars.OCW_APP_PUBLIC_ENABLED ?? "off");
+      assert.equal(services.web.environment.OCW_APP_PUBLIC_ENABLED, undefined);
+    }
+  },
+);

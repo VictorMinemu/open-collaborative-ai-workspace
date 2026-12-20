@@ -102,8 +102,8 @@ describe("ToolsSection", () => {
     // Organization tools have a share of the turn, so the platform's own tools always keep their slots (quick 261113-e6s).
     // 07.24 (D-19, D-31): five more platform tools (question, notice, reminders) keep their own slots: 128 - 32.
     // 07.26 (D-36): `ocw_profile_propose`, `ocw_skill_read` and `ocw_connector_find` take three more slots, so 92.
-    // 07.27 (D-11): ocw_skill_draft takes one more slot, so 91.
-    expect(html).toContain("at most 91 tools from MCP servers and plugins");
+    // 07.28 reserves three search and four research tools. Projects, reactions and context reserve five more.
+    expect(html).toContain("at most 67 tools from MCP servers and plugins");
     expect(html).toContain("own tools always fit");
     // Connectors with a member's or the organization's account are proxied: their tools are never limited (261116-k3p).
     expect(html).toContain(
@@ -112,4 +112,18 @@ describe("ToolsSection", () => {
     expect(render(view({ toolsOverLimit: 0 }))).not.toContain("tools-over-limit");
     expect(render(view())).not.toContain("tools-over-limit");
   });
+});
+
+it("explains eligible and withheld mini app tools separately from external tool grants", () => {
+  const html = render(
+    view({ miniApps: { available: true, tools: ["ocw_app_draft", "ocw_app_query"], approval: null } }),
+  );
+  for (const name of ["ocw_app_draft", "ocw_app_query", "ocw_app_change"]) expect(html).toContain(name);
+  expect(html).toContain("Private draft");
+  expect(html).toContain("Read approved fields");
+  expect(html).toContain("Unavailable");
+  expect(html).not.toContain("Enable ocw_app");
+  const off = render(view({ tools: [], miniApps: { available: false, tools: [], approval: null } }));
+  expect(off).toContain("Separate viewer and object storage required");
+  expect(render(view())).not.toContain("ocw_app_change");
 });

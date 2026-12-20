@@ -82,11 +82,11 @@ async function seedOrg(): Promise<Org> {
 }
 
 /** One sealed `browser_session` secret of `o` (fake ciphertext), as `q` (the migrator by default). */
-async function browserSecret(o: Org, q: Q = db.query.bind(db) as Q): Promise<string> {
+async function browserSecret(o: Org, q: Q = db.query.bind(db) as Q, owner = o.user): Promise<string> {
   const id = randomUUID();
   await q(
-    "insert into app.secrets (id, organization_id, name, kind, ciphertext, iv, tag) values ($1, $2, 'browser session', 'browser_session', 'c', 'i', 't')",
-    [id, o.id],
+    "insert into app.secrets (id, organization_id, name, kind, ciphertext, iv, tag,created_by) values ($1, $2, 'work_browser_signin', 'browser_session', 'c', 'i', 't',$3)",
+    [id, o.id, owner],
   );
   return id;
 }
@@ -99,7 +99,7 @@ async function signin(
   opts: { expires?: string; q?: Q } = {},
 ): Promise<{ id: string; secret: string }> {
   const q = opts.q ?? (db.query.bind(db) as Q);
-  const secret = await browserSecret(o, q);
+  const secret = await browserSecret(o, q, user);
   const res = await q(
     `insert into app.work_browser_signins (organization_id, user_id, site_key, secret_id, expires_at)
      values ($1, $2, $3, $4, ${opts.expires ?? "now() + interval '30 days'"}) returning id`,
@@ -326,7 +326,7 @@ describe("a member's Work Zone sign-ins (07.13 D-23, D-30, PD-03)", () => {
 });
 
 describe("policies and privileges (07.13 PD-03, PD-04)", () => {
-  it("both tables are ENABLE + FORCE RLS with the tenant policy and their restrictive one; the app role may not TRUNCATE them", async () => {
+  it("both tables force tenant and restrictive policies and refuse TRUNCATE by the app role", async () => {
     const policies = await db.query(
       `select tablename, policyname, permissive, cmd from pg_policies
         where schemaname = 'app' and tablename in ('work_browsers', 'work_browser_signins') order by tablename, policyname`,
@@ -342,6 +342,12 @@ describe("policies and privileges (07.13 PD-03, PD-04)", () => {
         tablename: "work_browser_signins",
         policyname: "tenant_isolation",
         permissive: "PERMISSIVE",
+        cmd: "ALL",
+      },
+      {
+        tablename: "work_browser_signins",
+        policyname: "work_browser_material",
+        permissive: "RESTRICTIVE",
         cmd: "ALL",
       },
       { tablename: "work_browsers", policyname: "audience_backstop", permissive: "RESTRICTIVE", cmd: "ALL" },

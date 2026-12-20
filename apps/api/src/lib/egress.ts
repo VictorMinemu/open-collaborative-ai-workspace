@@ -1,6 +1,8 @@
 import type { LookupAddress } from "node:dns";
 import { lookup as dnsLookup } from "node:dns/promises";
+import { connect as connectH2 } from "node:http2";
 import { isIP, type LookupFunction } from "node:net";
+import { connect as connectTls } from "node:tls";
 import {
   classifyAddress,
   DEFAULT_PORTS,
@@ -116,6 +118,8 @@ export interface EgressResolver {
 export interface CreateEgressOptions {
   platformHosts: readonly string[];
   testHosts?: ReadonlyMap<string, string>;
+  /** A test can trust its own loopback provider fixture, never another origin. */
+  nativeFixtureCa?: Buffer;
   /** Resolver for every host name (default: test hosts from the map, the rest from `dns.lookup`). */
   lookup?: EgressLookup;
 }
@@ -148,7 +152,13 @@ export function hostPortOf(url: string | URL): string {
  * listener. Refused even when a call's `privateAllow` or the test hosts list them.
  */
 export function platformHostsFromEnv(env: Env): string[] {
-  const hosts = new Set<string>(PLATFORM_SERVICE_NAMES);
+  const hosts = ownPlatformHosts(env);
+  if (env.mcpOAuth?.enabled) hosts.push(new URL(env.mcpOAuth.issuer).hostname);
+  return hosts;
+}
+
+function ownPlatformHosts(env: Env): string[] {
+  const hosts = new Set<string>([...PLATFORM_SERVICE_NAMES, "embeddings", "reranker"]);
   for (const url of [
     env.DATABASE_URL,
     env.AUTH_DATABASE_URL,
@@ -158,6 +168,9 @@ export function platformHostsFromEnv(env: Env): string[] {
     env.OCW_PUBLIC_API_URL,
     // 07.13.1.1.5: the self-hosted dictation engine is the API's own; no admin- or model-chosen URL may reach it.
     env.OCW_WHISPER_URL,
+    // 07.28. Only the fixed internal inference clients can send data to the operator's TEI endpoints.
+    env.OCW_EMBEDDINGS_URL,
+    env.OCW_RERANKER_URL,
   ]) {
     if (!url) continue;
     try {
@@ -177,6 +190,38 @@ interface Platform {
   hostPorts: Set<string>;
   /** Platform names and the hosts of platform host:port entries that need resolving. */
   toResolve: Array<{ host: string; port: string | null }>;
+}
+
+/**
+ * The operator-pinned issuer is itself protected from ordinary tools. This
+ * narrow path can reach only four pinned endpoints with fixed HTTP methods.
+ * No caller URL, provider-supplied redirect or arbitrary header is accepted.
+ */
+export async function fetchMcpIssuer(
+  env: Env,
+  request:
+    | { purpose: "discovery" | "keys" }
+    | { purpose: "token"; authorization: string; body: URLSearchParams }
+    | { purpose: "introspection"; authorization: string; body: URLSearchParams },
+  signal?: AbortSignal,
+) {
+  const policy = env.mcpOAuth;
+  if (!policy.enabled || !["discovery", "keys", "token", "introspection"].includes(request.purpose))
+    throw new EgressRefusedError("bad_url", null);
+  const endpoint = policy.profile[request.purpose];
+  const client = createEgress({ platformHosts: ownPlatformHosts(env), testHosts: env.OCW_EGRESS_TEST_HOSTS });
+  const headers = new Headers({ accept: "application/json" });
+  const init: RequestInit = { method: "GET", headers, ...(signal ? { signal } : {}) };
+  if (request.purpose === "token" || request.purpose === "introspection") {
+    init.method = "POST";
+    headers.set("authorization", request.authorization);
+    headers.set("content-type", "application/x-www-form-urlencoded");
+    init.body = request.body.toString();
+  }
+  return client.fetch(endpoint, init, {
+    timeoutMs: 4000,
+    maxBytes: request.purpose === "keys" ? 65536 : 32768,
+  });
 }
 
 function compilePlatform(entries: readonly string[]): Platform {
@@ -485,7 +530,16 @@ export function createEgress(opts: CreateEgressOptions): Egress & EgressResolver
         ? AbortSignal.any([merged.signal, timeout])
         : (timeout ?? merged.signal ?? null);
     const agent = new Agent({
-      connect: { lookup: pinnedLookup(target, allowed, timeoutMs), timeout: timeoutMs },
+      connect: {
+        lookup: pinnedLookup(target, allowed, timeoutMs),
+        timeout: timeoutMs,
+        ...(opts.nativeFixtureCa &&
+        (target.host === "oauth.fixture.test" || target.host === "fcm.fixture.test") &&
+        testHosts.get(target.host) === "127.0.0.1" &&
+        target.port === "6974"
+          ? { ca: opts.nativeFixtureCa }
+          : {}),
+      },
       headersTimeout: timeoutMs,
       bodyTimeout: bodyTimeoutMs,
     });
@@ -585,7 +639,16 @@ export async function readCapped(
   res: Response,
   maxBytes: number,
 ): Promise<{ text: string; truncated: boolean }> {
-  if (!res.body) return { text: "", truncated: false };
+  const { bytes, truncated } = await readCappedBytes(res, maxBytes);
+  return { text: new TextDecoder().decode(bytes), truncated };
+}
+
+/** The same cap on the decoded response stream, before optional text decoding. */
+export async function readCappedBytes(
+  res: Response,
+  maxBytes: number,
+): Promise<{ bytes: Uint8Array; truncated: boolean }> {
+  if (!res.body) return { bytes: new Uint8Array(0), truncated: false };
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -618,7 +681,7 @@ export async function readCapped(
     bytes.set(c, offset);
     offset += c.byteLength;
   }
-  return { text: new TextDecoder().decode(bytes), truncated };
+  return { bytes, truncated };
 }
 
 function hostOf(url: string): string | null {
@@ -627,4 +690,100 @@ function hostOf(url: string): string | null {
   } catch {
     return null;
   }
+}
+
+export type NativeProviderFixture = { certificate: Buffer; port: 6974; timeoutMs: number };
+/**
+ * APNs requires HTTP/2. Resolve through the same egress resolver, connect
+ * to the pinned IP and keep full TLS verification against the provider name.
+ * There is no URL parameter, redirect handling or provider diagnostic logging.
+ */
+export async function postApns(
+  resolver: EgressResolver,
+  input: { token: string; topic: string; authorization: string; body: string },
+  fixture?: NativeProviderFixture,
+): Promise<{ status: number; text: string }> {
+  const host = fixture ? "apns.fixture.test" : "api.push.apple.com";
+  const port = fixture ? 6974 : 443;
+  if (
+    !/^[0-9a-f]{64}$/u.test(input.token) ||
+    input.topic !== (fixture ? "dev.ocw.mobile.synthetic" : "dev.ocw.mobile") ||
+    Buffer.byteLength(input.body) > 4096 ||
+    !/^[-A-Za-z0-9_.]+$/u.test(input.authorization)
+  )
+    throw new Error("Invalid notification");
+  const timeoutMs = fixture ? Math.max(100, Math.min(3000, fixture.timeoutMs)) : 5000;
+  const pin = await resolveEgressAddress(resolver, host, { port, timeoutMs });
+  if (fixture ? !pin.testHost || pin.address !== "127.0.0.1" : pin.testHost)
+    throw new Error("Unconfigured notification origin");
+  return new Promise((resolve, reject) => {
+    const session = connectH2("https://" + host + ":" + port, {
+      createConnection: () =>
+        connectTls({
+          host: pin.address,
+          port,
+          servername: host,
+          rejectUnauthorized: true,
+          ALPNProtocols: ["h2"],
+          ...(fixture ? { ca: fixture.certificate } : {}),
+        }),
+    });
+    let done = false;
+    const fail = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      session.destroy();
+      reject(new Error("Notification transport unavailable"));
+    };
+    const timer = setTimeout(fail, timeoutMs);
+    session.once("error", fail);
+    session.once("close", fail);
+    session.once("connect", () => {
+      if (done) return;
+      if (session.alpnProtocol !== "h2") {
+        fail();
+        return;
+      }
+      try {
+        const request = session.request({
+          ":method": "POST",
+          ":path": "/3/device/" + input.token,
+          authorization: "bearer " + input.authorization,
+          "apns-topic": input.topic,
+          "apns-push-type": "alert",
+          "apns-expiration": "0",
+          "apns-priority": "10",
+          "content-type": "application/json",
+        });
+        let status = 0,
+          size = 0;
+        const chunks: Buffer[] = [];
+        request.once("response", (headers) => {
+          status = Number(headers[":status"]);
+        });
+        request.on("data", (chunk: Buffer) => {
+          size += chunk.length;
+          if (size > 8192) fail();
+          else chunks.push(chunk);
+        });
+        request.once("error", fail);
+        request.once("aborted", fail);
+        request.once("end", () => {
+          if (done) return;
+          if (!status) {
+            fail();
+            return;
+          }
+          done = true;
+          clearTimeout(timer);
+          session.destroy();
+          resolve({ status, text: Buffer.concat(chunks).toString("utf8") });
+        });
+        request.end(input.body);
+      } catch {
+        fail();
+      }
+    });
+  });
 }

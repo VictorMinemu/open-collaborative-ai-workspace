@@ -1,4 +1,9 @@
-import { type ServerFrame, WS_AUTH_PROTOCOL_PREFIX, WS_PROTOCOL } from "@ocw/contracts";
+import {
+  WORK_SESSION_GRAINS as G,
+  type ServerFrame,
+  WS_AUTH_PROTOCOL_PREFIX,
+  WS_PROTOCOL,
+} from "@ocw/contracts";
 import { sql } from "drizzle-orm";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -6,10 +11,12 @@ import WebSocket from "ws";
 import { WorkSessionService } from "./modules/work-session";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack, WEB_ORIGIN } from "./testing";
 import { eventually, FakeDevice, sleep } from "./testing-device";
+import { grantSessionActions } from "./testing-work-session-core";
 import {
   CLAUDE_CATALOG,
   CODEX_CATALOG,
   createTeamProject,
+  grantWorkHost,
   invite,
   linkRepo,
   pairDevice,
@@ -136,6 +143,7 @@ beforeAll(async () => {
   notesRepo = repos.find((p) => p.name === "sentinel-notes")!.id;
 
   await shareDevice(dora, deviceId, anaId, "acceptEdits");
+  await grantSessionActions(admin, anaId, [G.DIFF_VIEW]);
   await shareDevice(dora, deviceId, wesId);
   atlas = (
     await createTeamProject(stack, admin, {
@@ -145,6 +153,12 @@ beforeAll(async () => {
   ).unitId;
   // Dora leads Atlas and may use the device: she links the repository through the route (P-11).
   await ok(dora.request("POST", `/api/v1/work-projects/${atlas}/repos`, { projectId: apiRepo }));
+  await grantWorkHost(stack, dora, {
+    deviceId,
+    projectId: apiRepo,
+    runtime: "claude-code",
+    maxMode: "default",
+  });
 
   // Wes's department has Work Zone off (ADR-0024: one deny row per catalog pattern, scoped to the unit).
   const ops = await ok(
@@ -333,6 +347,12 @@ describe("the sentinel: nothing about a session reaches an outsider or a member 
 
     try {
       // Created on the personal repo; its first prompt's first line becomes the (heuristic) title.
+      await grantWorkHost(stack, dora, {
+        deviceId,
+        projectId: notesRepo,
+        runtime: "claude-code",
+        maxMode: "default",
+      });
       const id = await startSession(ana, device, notesRepo);
       await ok(ana.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: PROMPT }));
       const titleCmd = await device.command("session.title", id);
@@ -457,6 +477,13 @@ describe("the sentinel: nothing about a session reaches an outsider or a member 
 describe("narrowing a session: the people it removes get `revoked` and `work_session.removed`, nothing else (07.9 fan-out)", () => {
   it("the narrowing's own snapshot and every later frame of the session stay away from Pia; Ana still gets them", async () => {
     const id = await startSession(ana, device, apiRepo, { title: "Narrowing check" });
+    await ok(ana.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "Review this session" }));
+    const prompt = await device.command("prompt", id);
+    device.ack(prompt.id);
+    device.event(id, { type: "prompt.started", promptId: prompt.payload.promptId });
+    await eventually(
+      async () => (await ok(ana.request("GET", `/api/v1/work-sessions/${id}`))).session.status === "running",
+    );
     const piaSock = await openSocket(pia);
     const anaSock = await openSocket(ana);
     try {
@@ -475,8 +502,13 @@ describe("narrowing a session: the people it removes get `revoked` and `work_ses
       const res = await ok(ana.request("PUT", `/api/v1/work-sessions/${id}/visibility`, { kind: "owner" }));
       expect(res.removedCount).toBeGreaterThan(0);
       // Right after the commit, the device reports a durable event and a delta for the session.
-      device.event(id, { type: "assistant.message", messageId: "after-narrowing", text: "Narrowed answer" });
       device.event(id, { type: "assistant.delta", messageId: "after-narrowing", text: "Narrowed delta" });
+      device.event(id, { type: "assistant.message", messageId: "after-narrowing", text: "Narrowed answer" });
+      device.event(id, {
+        type: "prompt.completed",
+        promptId: prompt.payload.promptId,
+        usage: { inputTokens: 1, outputTokens: 1 },
+      });
 
       // Ana keeps the session: the snapshot, the event and the delta reach her.
       await eventually(async () => {
@@ -611,6 +643,12 @@ describe("the device owner outside a project: no frame names it, live or replaye
       projectId: payrollRepo,
       deviceId: paired.deviceId,
       linkedBy: adminId,
+    });
+    await grantWorkHost(stack, dana, {
+      deviceId: paired.deviceId,
+      projectId: payrollRepo,
+      runtime: "claude-code",
+      maxMode: "default",
     });
   });
 

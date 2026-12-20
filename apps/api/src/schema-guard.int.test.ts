@@ -165,6 +165,35 @@ describe("API boot schema guard", () => {
     }
   });
 
+  it("refuses an altered checkout ancestor even when the Work Session tip is intact", async () => {
+    const ancestor = "20261216090000_work_checkout";
+    const tip = "20261216104000_work_archive";
+    const { rows } = await su.query<{ name: string; hash: string }>(
+      "select name, hash from drizzle.__drizzle_migrations where name in ($1,$2) order by id",
+      [ancestor, tip],
+    );
+    expect(rows.map((row) => row.name)).toEqual([ancestor, tip]);
+    await su.query("update drizzle.__drizzle_migrations set hash='edited' where name=$1", [ancestor]);
+    try {
+      expect(await checkSchema(tdb.appUrl)).toEqual({
+        status: "diverged",
+        modified: [ancestor],
+        pending: [],
+        unknown: [],
+      });
+      const run = await runApi();
+      expect(run.code).toBe(1);
+      expect(run.listeningAt).toBeNull();
+      expect(run.stderr).toContain(`Migration ${ancestor} was modified after it was applied.`);
+      expect(run.stderr).toContain("never edit an applied migration");
+    } finally {
+      await su.query("update drizzle.__drizzle_migrations set hash=$1 where name=$2", [
+        rows[0]!.hash,
+        ancestor,
+      ]);
+    }
+  });
+
   it("refuses to start, exit 1, when an applied migration was modified afterwards", async () => {
     const newest = await newestMigration();
     await su.query("update drizzle.__drizzle_migrations set hash = 'edited' where id = $1", [newest.id]);

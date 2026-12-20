@@ -27,6 +27,13 @@ export const JOB_QUEUE_NAMES = [
   "maintenance.daily",
   // 07.7: hop timeouts, ADR-0027 (one global tick; the worker and its schedule are registered by 07.7-09).
   "consult.tick",
+  // 07.28. Search index, evaluation and cache maintenance. Only ids, versions and empty ticks.
+  "search.embed",
+  "search.document",
+  "search.backfill",
+  "search.sweep",
+  "web.eval",
+  "web.cache_purge",
   // 07.16 (D-09, PD-16): a bot session's state changed; the handler refreshes its card and decides a wake (ids only).
   "work_session.bot_sync",
   // 07.17 (D-04, PD-09): one opened item's own bot turn (ids only).
@@ -82,6 +89,48 @@ export const JOB_QUEUE_NAMES = [
   "skill_required.fanout",
   "skill_object.sweep",
   "skill_review.expire",
+  // 07.31 (ADR-0067). Recheck a notice on delivery and settle an expired approval by id.
+  "file_rendition.sweep",
+  "work_session.scratch_scan",
+  "work_session.scratch_expire",
+  "approval.push",
+  "approval.expire",
+  "bot_chat_queue.sweep",
+  "memory_growth.tick",
+  "memory_growth.run",
+  "memory_growth.completed",
+  // ADR-0068. Private actors are resolved under a tenant, never trusted from a job.
+  "background.tick",
+  "background.source",
+  "background.review",
+  "background.reconcile",
+  "background.helper",
+  // 07.34. Bounded discovery and tenant-bound private work.
+  "messaging.tick",
+  "messaging.maintain",
+  "messaging.deliver",
+  // ADR-0074. Discovery ticks carry no identity. Per-resource jobs carry only a stable generation.
+  "personal_export.build",
+  "personal_export.sweep",
+  "file_share.index",
+  "adaptive_review.sweep",
+  // Device folder preparation and expiry. No filesystem paths cross the queue.
+  "local_folder.supervise",
+  "local_folder.sweep",
+  // A closed, immutable private context. Only its broker needs to be contacted.
+  "signin.close",
+  "mini_app.sweep",
+  // Calendar and native delivery jobs re-read current state from identifiers.
+  "meeting.due",
+  "meeting.refresh",
+  "meeting.prepare",
+  "meeting.notify",
+  "notice.native_sweep",
+  "notice.native_alert",
+  "work_session.approval_scan",
+  "work_session.archive_scan",
+  // Recover a committed identity change even if the API stops before notifying the session owner.
+  "device.reconcile_sessions",
 ] as const;
 export type JobQueueName = (typeof JOB_QUEUE_NAMES)[number];
 

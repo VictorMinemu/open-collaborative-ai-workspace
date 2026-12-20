@@ -1,5 +1,16 @@
+import { createHash, randomUUID } from "node:crypto";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { DESKTOP_OWNS_RUNTIME, type OwnerDeps, RUNTIME_ALREADY_RUNS, runtimeOwnerConflict } from "./owner.js";
+import { type ProtectedRelease, protectedRunningBuild } from "../maintenance/supervision.js";
+import {
+  DESKTOP_OWNS_RUNTIME,
+  type OwnerDeps,
+  RUNTIME_ALREADY_RUNS,
+  runtimeIdle,
+  runtimeOwnerConflict,
+} from "./owner.js";
 
 const HOME = "/home/alice/.ocw";
 
@@ -11,7 +22,7 @@ function deps(over: Partial<OwnerDeps> & { pidfile?: string | null; socket?: boo
     readText: async (p) => (p === `${HOME}/desktop-daemon.pid` ? (over.pidfile ?? null) : null),
     controlRequest: async (path, _req, timeoutMs) => {
       requests.push({ path, timeoutMs });
-      if (over.socket) return { ok: true, result: { paired: true, sessions: [] } };
+      if (over.socket) return { ok: true, result: { host: "service", paired: true, sessions: [] } };
       throw Object.assign(new Error("connect ENOENT"), { code: "ENOENT" });
     },
     kill: (pid) => {
@@ -25,7 +36,155 @@ function deps(over: Partial<OwnerDeps> & { pidfile?: string | null; socket?: boo
 
 const pidfile = (pid: number) => JSON.stringify({ pid, startedAt: "2026-10-29T10:00:00.000Z" });
 
+describe("protected service owner", () => {
+  it("requires the authenticated writer, live lease and independently approved builds at both checks", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "ocw-owner-")));
+    try {
+      const home = join(root, "account");
+      mkdirSync(join(home, "runtime"), { recursive: true });
+      const installationId = randomUUID();
+      function release(generation: number): ProtectedRelease {
+        const dir = join(root, String(generation));
+        mkdirSync(dir);
+        const entry = join(dir, "ocw-runtime.mjs");
+        const bytes = `immutable release ${generation}`;
+        writeFileSync(entry, bytes, { mode: 0o400 });
+        return {
+          home,
+          entry,
+          installationId,
+          generation,
+          sha256: createHash("sha256").update(bytes).digest("hex"),
+          closureSha256: createHash("sha256").update(`closure ${generation}`).digest("hex"),
+          verify: () => true,
+        };
+      }
+      const running = release(1);
+      const candidate = release(2);
+      const checks = {
+        running,
+        candidate,
+        matchesOwner: (proof: ProtectedRelease) => proof.sha256 === running.sha256,
+        checkLease: () => true,
+      };
+      const { d, killed, requests } = deps({ socket: true, serviceActive: true, protectedOwner: checks });
+      const valid = async (expected: boolean) => {
+        expect((await runtimeOwnerConflict(home, d, true)).kind === "none").toBe(expected);
+        expect(await runtimeIdle(home, d)).toBe(expected);
+      };
+      await valid(true);
+      const pointer = join(home, "runtime", "current");
+      symlinkSync(root, pointer);
+      writeFileSync(join(home, "runtime", "install.json"), JSON.stringify({ sha256: candidate.sha256 }));
+      await valid(true);
+      rmSync(pointer);
+      symlinkSync(join(root, "2"), pointer);
+      expect(await protectedRunningBuild(running, running.entry, home)).toEqual({ sha256: running.sha256 });
+      expect(await protectedRunningBuild(running, candidate.entry, home)).toBeNull();
+      expect(await protectedRunningBuild(candidate, join(pointer, "ocw-runtime.mjs"), home)).toBeNull();
+      chmodSync(candidate.entry, 0o600);
+      await valid(false);
+      chmodSync(candidate.entry, 0o400);
+      await valid(true);
+      for (const change of [
+        { checkLease: () => false },
+        { matchesOwner: () => false },
+        { running: { ...running, sha256: candidate.sha256 } },
+        { running: { ...running, closureSha256: "unverified" } },
+        { running: { ...running, verify: () => false } },
+        { candidate: { ...candidate, installationId: randomUUID() } },
+        { candidate: { ...candidate, generation: 1 } },
+        { candidate: { ...candidate, verify: () => false } },
+        { candidate: { ...candidate, entry: running.entry } },
+        {
+          candidate: {
+            ...candidate,
+            verify: () => {
+              throw new Error("private detail");
+            },
+          },
+        },
+      ]) {
+        d.protectedOwner = { ...checks, ...change };
+        await valid(false);
+      }
+      d.protectedOwner = { ...checks, running: { ...running }, candidate: { ...candidate } };
+      await valid(true);
+      let live = true;
+      d.protectedOwner = {
+        ...checks,
+        checkLease: () => {
+          const before = live;
+          live = false;
+          return before;
+        },
+      };
+      await valid(false);
+      d.protectedOwner = checks;
+      d.readText = async () => {
+        throw new Error("private lookup detail");
+      };
+      expect((await runtimeOwnerConflict(home, d, true)).kind).toBe("unknown");
+      d.readText = async () => null;
+      d.controlRequest = async () => ({ ok: true, result: { host: "service", paired: false, sessions: [] } });
+      await valid(false);
+      d.serviceActive = false;
+      d.controlRequest = async () => {
+        throw Object.assign(new Error(), { code: "ENOENT" });
+      };
+      await valid(false);
+      expect(requests.length).toBeGreaterThan(0);
+      expect(killed.length).toBe(0);
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+});
+
 describe("runtimeOwnerConflict: one runtime per ~/.ocw (07.12, D-14, PD-15, RESEARCH Pitfall 6)", () => {
+  it("will not replace a manager's active or indeterminate unit merely because the endpoint is missing", async () => {
+    for (const serviceActive of [true, null]) {
+      const { d } = deps({ serviceActive });
+      expect((await runtimeOwnerConflict(HOME, d)).kind).toBe("unknown");
+      expect(await runtimeIdle(HOME, d)).toBe(false);
+    }
+  });
+  it.each(["EACCES", "ECONNREFUSED", "ELOCKED", "ETIMEDOUT", "ESTALE"])(
+    "preserves an inconclusive %s for stopped and running units",
+    async (code) => {
+      for (const serviceActive of [false, true]) {
+        const { d } = deps({
+          serviceActive,
+          controlRequest: async () => {
+            throw Object.assign(new Error("private diagnostic"), { code });
+          },
+        });
+        const conflict = await runtimeOwnerConflict(HOME, d);
+        expect(conflict.kind).toBe("unknown");
+        expect(JSON.stringify(conflict)).not.toContain("private diagnostic");
+        expect(await runtimeIdle(HOME, d)).toBe(false);
+      }
+    },
+  );
+
+  it("requires a confirmed service status even while the manager reports an active unit", async () => {
+    for (const result of [
+      { host: "desktop", paired: true, sessions: [] },
+      { host: null, paired: true, sessions: [] },
+      { host: "service", paired: true },
+      { host: "service", sessions: [] },
+    ]) {
+      const { d } = deps({ serviceActive: true, controlRequest: async () => ({ ok: true, result }) });
+      expect((await runtimeOwnerConflict(HOME, d)).kind).not.toBe("none");
+      expect(await runtimeIdle(HOME, d)).toBe(false);
+    }
+    const { d } = deps({
+      serviceActive: true,
+      controlRequest: async () => ({ ok: false, error: "unavailable" }),
+    });
+    expect((await runtimeOwnerConflict(HOME, d)).kind).toBe("unknown");
+    expect(await runtimeIdle(HOME, d)).toBe(false);
+  });
   it("is none with no socket and no pidfile, probing the socket with a 2 s limit", async () => {
     const { d, requests } = deps();
     expect(await runtimeOwnerConflict(HOME, d)).toEqual({ kind: "none" });

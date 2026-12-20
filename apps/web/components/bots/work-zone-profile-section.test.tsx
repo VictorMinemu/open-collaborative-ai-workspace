@@ -16,9 +16,11 @@ import {
 import { MutationObserver, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type * as ApiModule from "@/lib/api";
 import { ApiRequestError, api } from "@/lib/api";
 import { botWorkZoneKeys, removeProfileMutation, saveProfileMutation } from "@/lib/bot-work-zone-queries";
-import { wzKeys } from "@/lib/workzone-queries";
+import { queryKeys } from "@/lib/queries";
+import { deviceListKey, wzKeys } from "@/lib/workzone-queries";
 import { onRadioGroupKeyDown } from "../work-zone/new-session-sections";
 import {
   addable,
@@ -45,7 +47,7 @@ import {
 } from "./work-zone-profile-section";
 
 vi.mock("@/lib/api", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/api")>();
+  const actual = await importOriginal<typeof ApiModule>();
   return { ...actual, api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), put: vi.fn(), del: vi.fn() } };
 });
 
@@ -177,7 +179,8 @@ const SCOUT_AGENT = {
 function client(view: BotWorkZoneProfileView): QueryClient {
   const qc = new QueryClient();
   qc.setQueryData(botWorkZoneKeys.profile(SCOUT), view);
-  qc.setQueryData(wzKeys.devices, { devices: DEVICES });
+  qc.setQueryData(queryKeys.me, { organization: { id: "org" }, user: { id: "viewer" }, sessionId: "login" });
+  qc.setQueryData(deviceListKey("org", "viewer", "login"), { devices: DEVICES });
   qc.setQueryData(wzKeys.projects, { projects: PROJECTS });
   qc.setQueryData(wzKeys.runtimeControls(MAC, "codex"), CONTROLS);
   return qc;
@@ -318,6 +321,7 @@ describe("the bot sheet (Task 1)", () => {
       "Connections",
       "Who can use it",
       "Capabilities",
+      "Act on my behalf",
       "Skills",
       "Consulting other bots",
       "Work Zone",

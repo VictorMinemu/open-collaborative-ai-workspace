@@ -10,6 +10,7 @@ import {
   type RefObject,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -30,6 +31,7 @@ import {
 } from "@/lib/right-dock";
 import { cn } from "@/lib/utils";
 import { type DockChrome, DockContent, type DockView } from "./dock-content";
+import { dockOverlayActive, useDockOverlay } from "./dock-overlay";
 import { useShellPrefs } from "./shell-context";
 
 /**
@@ -43,7 +45,7 @@ import { useShellPrefs } from "./shell-context";
  *   saved at once; Enter collapses to the strip (§ 7.4). No width animation: it would fight the drag (§ Motion).
  * - A channel thread panel (`[data-thread-panel]`) collapses it at ≥ 1280 and re-expands it on closing, unless the
  *   person collapsed it themselves (U-3). The thread panel itself is untouched.
- * - It is a region, never a dialog: it takes no focus when it appears; F6 moves focus between the page and the dock.
+ * - The split is a region and F6 moves between columns. An expanded overlay confines focus and leaves the shell inert.
  *
  * Same-chat rule (U-2): while the main view shows the dock's chat, the dock is not rendered and the chat header's Pin to
  * the right shows pressed; a file likewise hides while the Files page shows it (07.25 R4). Every label names the item by
@@ -233,7 +235,10 @@ export function RightDock() {
   // After a collapse or expand by the person, focus follows to the control that undoes it.
   const focusNext = useRef<string | null>(null);
   const outside = useRef<HTMLElement | null>(null);
-  const shown = !!dock?.item && !dock.hiddenByMain && dock.mode !== "sheet";
+  const shown =
+    !!dock?.item &&
+    !dock.hiddenByMain &&
+    (dock.mode === "push" || (dock.mode === "overlay" && dock.collapsed));
 
   useEffect(() => {
     const id = focusNext.current;
@@ -320,7 +325,7 @@ const pinnedName = (view: DockView) => `Pinned ${view.noun}${view.title ? `: ${v
 const frameClass = (mode: DockMode) =>
   mode === "overlay" ? "absolute inset-y-0 right-0 z-30 flex shadow-xl" : "flex shrink-0";
 
-/** The expanded dock: the separator, then the region with its header and body (§ 7.3). */
+/** The expanded dock groups its separator with the panel it controls (§ 7.3). */
 function DockFrame({
   dock,
   item,
@@ -337,22 +342,35 @@ function DockFrame({
   separator: ReactNode;
 }) {
   const chrome: DockChrome = { mode: dock.mode, onCollapse, onClose: dock.unpin, onUnpin: dock.unpin };
+  const overlay = dockOverlayActive({ ...dock, hasItem: true });
+  const frame = useDockOverlay(overlay, onCollapse);
   return (
-    <div data-right-dock-root="" className={frameClass(dock.mode)}>
-      {separator}
+    <div
+      ref={frame}
+      data-right-dock-root=""
+      className={frameClass(dock.mode)}
+      {...(overlay
+        ? { role: "dialog", "aria-modal": true, "aria-label": pinnedName(view), tabIndex: -1 }
+        : {})}
+    >
       <aside
-        id="right-dock"
-        tabIndex={-1}
+        className="flex min-h-0"
         aria-label={pinnedName(view)}
         data-testid="right-dock"
         data-kind={item.kind}
         data-mode={dock.mode}
-        style={{ width, ...(view.accent ? { borderTopColor: view.accent } : {}) }}
-        className="flex h-full min-h-0 flex-col border-t-2 border-l bg-background outline-none"
       >
-        {view.header(chrome)}
-        {/* The activity strip (Working… · Stop) opens the body: the chat body owns the typing state (dock-content). */}
-        <div className="flex min-h-0 flex-1">{view.body(chrome)}</div>
+        {separator}
+        <div
+          id="right-dock"
+          tabIndex={-1}
+          style={{ width, ...(view.accent ? { borderTopColor: view.accent } : {}) }}
+          className="flex h-full min-h-0 flex-col border-t-2 border-l bg-background pt-[env(safe-area-inset-top)] outline-none"
+        >
+          {view.header(chrome)}
+          {/* The activity strip (Working… · Stop) opens the body: the chat body owns the typing state (dock-content). */}
+          <div className="flex min-h-0 flex-1">{view.body(chrome)}</div>
+        </div>
       </aside>
     </div>
   );
@@ -501,6 +519,17 @@ function DockCollapsedStrip({
  */
 function DockSheet({ dock, item }: { dock: RightDockValue; item: DockItem }) {
   const closeRef = useRef<HTMLButtonElement | null>(null);
+  const { pinnedButton, sheetOpen } = dock;
+  // The sheet is portalled outside the shell. Keep the whole background inert,
+  // including the top bar and the live composer, until the sheet closes.
+  useLayoutEffect(() => {
+    const shell = pinnedButton.current?.closest<HTMLElement>('[data-testid="app-shell"]');
+    if (!sheetOpen || !shell || shell.inert) return;
+    shell.inert = true;
+    return () => {
+      shell.inert = false;
+    };
+  }, [pinnedButton, sheetOpen]);
   return (
     <Sheet open={dock.sheetOpen} onOpenChange={dock.setSheetOpen}>
       <SheetContent
@@ -566,7 +595,7 @@ export function PinnedChatButton() {
             title={name}
             data-testid="pinned-chat-button"
             onClick={() => dock.setSheetOpen(true)}
-            className="relative inline-flex size-10 items-center justify-center rounded-lg text-foreground outline-none transition-colors hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/40"
+            className="relative inline-flex size-11 items-center justify-center rounded-lg text-foreground outline-none transition-colors hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/40"
           >
             <PanelRightOpen className="size-5" />
             {view.accent ? (

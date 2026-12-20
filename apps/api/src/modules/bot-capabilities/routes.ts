@@ -43,6 +43,7 @@ import {
 import { loadCatalog, loadGrants, replaceGrants } from "./catalog";
 import { HR_LOCKED_SWITCHES, isOrganizationHrAgent } from "./hr-lock";
 import { clearMemories, listMemories } from "./memory";
+import { miniAppsAvailable, miniAppToolsForTurn } from "./mini-app-tools";
 import { availableSearchProviders, internetConfigured, loadPolicy, savePolicy } from "./policy";
 import { toolsOverLimit } from "./turn-policy";
 import { effectiveDailyLimit, nextResetAt, turnsToday } from "./usage";
@@ -150,7 +151,10 @@ export async function notifyCellConfig(
 
 // ---------------------------------------------------------------- the effective view
 
-export const botFacts = (row: AgentRow, unitPath: readonly string[] = []) => ({
+export const botFacts = (
+  row: Pick<AgentRow, "scope" | "ownerUserId" | "status">,
+  unitPath: readonly string[] = [],
+) => ({
   scope: row.scope,
   ownerUserId: row.ownerUserId,
   disabled: row.status === "disabled",
@@ -230,9 +234,19 @@ async function capabilityView(
   const usable = new Set(
     tools.filter((t) => t.effective).map((t) => `${t.sourceKind}:${t.sourceId}:${t.tool}`),
   );
+  const appTools = await miniAppToolsForTurn(tx, core, perms, {
+    agentId: row.id,
+    humanUserId: caller,
+    conversationKind: "dm",
+  });
   return {
     agentId: row.id,
     scope: row.scope,
+    miniApps: {
+      available: miniAppsAvailable(core),
+      tools: appTools.map(([name]) => name),
+      approval: appTools.find(([name]) => name === "ocw_app_change")?.[1].approval ?? null,
+    },
     capabilities: caps,
     effective,
     tools,
@@ -459,6 +473,7 @@ export function registerBotCapabilityRoutes(
   const policyView = async (tx: Tx, policy: BotPolicy): Promise<BotPolicyView> => ({
     ...policy,
     availableSearchProviders: [...(await availableSearchProviders(tx, core.env))].sort(),
+    miniAppsAvailable: miniAppsAvailable(core),
   });
 
   app.get("/bot-policy", { ...manage, schema: { tags, response: { 200: BotPolicyView } } }, async (req) =>

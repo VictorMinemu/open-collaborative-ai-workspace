@@ -5,7 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { CalendarClock, Plus, RotateCcw } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { AiChatMenu, AiChatMenuItem } from "@/components/ai-chat/ai-chat-header";
 import { AutomationEditorSheet } from "@/components/automations/automation-editor-sheet";
 import { EmptyState } from "@/components/common/empty-state";
@@ -22,6 +22,8 @@ import {
   useScheduledLive,
 } from "@/lib/scheduled-queries";
 import { AgentPagePane } from "../agent-page-pane";
+import { PulseSettings } from "../background/pulse-settings";
+import { Routines } from "../background/routines";
 import { scheduledPath } from "../model";
 import { ScheduledRow, type ScheduledRowContext } from "./scheduled-row";
 
@@ -36,6 +38,11 @@ const ELSEWHERE = "Webhook and mail automations are in Bots › Automations.";
 /** `?tab=` as a tab; Upcoming for anything else. */
 export function scheduledTabOf(value: string | null): ScheduledTab {
   return value === "done" ? "done" : "upcoming";
+}
+
+/** A link from Files may open only a task on this agent's own list. */
+export function scheduledTaskOf(id: string | null, items: readonly Pick<ScheduledItem, "id">[]) {
+  return id && items.some((item) => item.id === id) ? id : null;
 }
 
 /** What the editor sheet shows: a new reminder or task for this agent, or an existing item (settings or its runs). */
@@ -60,7 +67,11 @@ export function ScheduledPage({
 }) {
   const router = useRouter();
   const qc = useQueryClient();
-  const tab = scheduledTabOf(useSearchParams().get("tab"));
+  const params = useSearchParams();
+  const tab = scheduledTabOf(params.get("tab"));
+  const task = params.get("task");
+  const requested = params.get("edit"),
+    showRuns = params.get("view") === "runs";
   useScheduledLive();
   useAutomationLive();
   const list = useScheduled(agent.id, tab);
@@ -94,6 +105,30 @@ export function ScheduledPage({
   // The sheet keeps its last content while it animates closed (the title never flips back to "New automation").
   const [editor, setEditor] = useState<EditorState>({ kind: "new", action: "reminder" });
   const [editorOpen, setEditorOpen] = useState(false);
+  const opened = useRef<string | null>(null);
+  const destination = task || requested;
+  const selected = scheduledTaskOf(destination, items);
+  const ready = !list.isFetching && list.isSuccess;
+  const tryDone = !!task && tab === "upcoming";
+  useEffect(() => {
+    if (!destination) {
+      opened.current = null;
+      return;
+    }
+    if (!ready || opened.current === destination) return;
+    if (!selected) {
+      if (tryDone)
+        router.replace(scheduledPath(agent.id) + "?tab=done&task=" + encodeURIComponent(destination), {
+          scroll: false,
+        });
+      return;
+    }
+    opened.current = selected;
+    setEditor({ kind: "edit", id: selected, tab: !task && showRuns ? "runs" : "settings" });
+    setEditorOpen(true);
+    if (!task)
+      router.replace(scheduledPath(agent.id) + (tab === "done" ? "?tab=done" : ""), { scroll: false });
+  }, [destination, selected, ready, tryDone, task, showRuns, tab, router, agent.id]);
   const openEditor = (next: EditorState) => {
     setEditor(next);
     setEditorOpen(true);
@@ -138,9 +173,18 @@ export function ScheduledPage({
         router.replace(next === "upcoming" ? path : `${path}?tab=${next}`, { scroll: false });
       }}
     >
-      <TabsList aria-label="Scheduled" data-testid="scheduled-tabs">
+      <TabsList
+        aria-label="Scheduled"
+        data-testid="scheduled-tabs"
+        className="h-auto max-w-full flex-wrap max-md:h-auto"
+      >
         {TABS.map((t) => (
-          <TabsTrigger key={t.value} value={t.value} data-value={t.value} className="max-lg:px-4">
+          <TabsTrigger
+            key={t.value}
+            value={t.value}
+            data-value={t.value}
+            className="h-auto max-w-full flex-auto whitespace-normal py-1 [overflow-wrap:anywhere] max-lg:min-h-11 max-lg:px-4 max-md:h-auto max-md:after:inset-y-0"
+          >
             {t.label}
           </TabsTrigger>
         ))}
@@ -234,7 +278,14 @@ export function ScheduledPage({
       tabs={tabs}
       status=""
     >
+      {destination && ready && !tryDone && !selected ? (
+        <p role="status" className="py-2 text-sm">
+          This item is unavailable.
+        </p>
+      ) : null}
       {body}
+      <PulseSettings agentId={agent.id} agentName={agent.name} />
+      <Routines key={agent.id} agentId={agent.id} agentName={agent.name} />
       {list.isPending ? null : (
         <p className="mt-4 text-center text-[12px] text-muted-foreground">
           <Link
@@ -255,6 +306,8 @@ export function ScheduledPage({
         onTab={(t) => setEditor((e) => (e.kind === "edit" ? { ...e, tab: t } : e))}
         onClose={() => {
           setEditorOpen(false);
+          if (task)
+            router.replace(scheduledPath(agent.id) + (tab === "done" ? "?tab=done" : ""), { scroll: false });
           invalidateScheduled(qc, editor.kind === "edit" ? editor.id : undefined);
         }}
         onCreated={(a, opts) => {

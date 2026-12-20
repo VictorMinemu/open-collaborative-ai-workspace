@@ -15,6 +15,7 @@ import {
   connectorOAuthUrls,
   isAllowedInjectionHeader,
   isDangerousToolName,
+  isInventoryMode,
   isOrgCredentialMode,
   isPerMemberMode,
   jsonBytes,
@@ -45,6 +46,8 @@ import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { badRequest, conflict, HttpError, notFound } from "../../lib/errors";
 import { notifyCellConfig } from "../bot-capabilities";
+import { serverAudiences, setServerAudience } from "./audience";
+import { inventoryError, type probeInventory, validateInventoryInstall } from "./inventory-catalog";
 import { cellEnvName, openclawToolNames, safeServerName } from "./names";
 import { checkMcpUrl } from "./url-policy";
 
@@ -89,6 +92,7 @@ type ClientRow = typeof connectorOAuthClients.$inferSelect;
  * connection (07.14, D-06).
  */
 interface DtoExtras {
+  audiences: Awaited<ReturnType<typeof serverAudiences>>;
   tools: readonly ToolRow[];
   clients: readonly ClientRow[];
   connections: ReadonlyMap<string, number>;
@@ -180,6 +184,8 @@ function oauthStatusOf(row: ServerRow, opts: McpReadOptions): ConnectorOAuthStat
 
 function toDto(row: ServerRow, extras: DtoExtras, opts: McpReadOptions): McpServer {
   return {
+    audience: extras.audiences.get(row.id) ?? { kind: "everyone" },
+    accountChoice: row.accountChoice,
     id: row.id,
     name: row.name,
     safeName: row.safeName,
@@ -265,7 +271,8 @@ export async function listMcpServers(tx: Tx, opts: McpReadOptions = {}): Promise
   const clients = await tx.select().from(connectorOAuthClients);
   const connections = await connectionCounts(tx);
   const orgConnections = await orgConnectionsOf(tx);
-  return rows.map((r) => toDto(r, { tools, clients, connections, orgConnections }, opts));
+  const audiences = await serverAudiences(tx);
+  return rows.map((r) => toDto(r, { tools, clients, connections, orgConnections, audiences }, opts));
 }
 
 /** 404 `mcp_server_not_found` when absent, including another tenant's server (RLS). */
@@ -275,6 +282,7 @@ export async function getMcpServer(tx: Tx, id: string, opts: McpReadOptions = {}
   return toDto(
     row,
     {
+      audiences: await serverAudiences(tx, id),
       tools: await toolsOf(tx, id),
       clients,
       connections: await connectionCounts(tx, id),
@@ -820,9 +828,17 @@ export async function recordProbeResult(
 
 // ---------------------------------------------------------------- create / update / delete
 
-export async function createMcpServer(core: Core, tx: Tx, input: CreateMcpServerRequest): Promise<McpServer> {
+export async function createMcpServer(
+  core: Core,
+  tx: Tx,
+  input: CreateMcpServerRequest,
+  checked?: Awaited<ReturnType<typeof probeInventory>>,
+): Promise<McpServer> {
   const ctx = tenantOf(tx);
   const mode = input.authMode;
+  if (isInventoryMode(mode)) {
+    if (!checked || checked.url !== validateInventoryInstall(core, input)) throw inventoryError();
+  } else if (checked) throw inventoryError();
   // Member and organization accounts are called by the API (the connectors proxy), never rendered in the cell.
   const proxied = usesConnectorProxy(mode);
   const signIn = usesOAuthSignIn(mode);
@@ -868,6 +884,7 @@ export async function createMcpServer(core: Core, tx: Tx, input: CreateMcpServer
       headers,
       orgEnabled: input.orgEnabled,
       personalAllowed: input.personalAllowed,
+      accountChoice: input.accountChoice ?? "default",
       trustedChaining: input.trustedChaining,
       // The cell never probes a proxied connector: it waits for the first member (07.4-10's API-side probe) or for
       // the organization's connection (07.14: probed with that token).
@@ -912,6 +929,8 @@ export async function createMcpServer(core: Core, tx: Tx, input: CreateMcpServer
     await notifyCellConfig(core, tx, "tools.updated", null);
     await requestProbe(core, tx, row.id);
   }
+  if (input.audience) await setServerAudience(core, tx, row.id, input.audience);
+  if (checked) await replaceServerTools(core, tx, row.id, [checked.tool]);
   return getMcpServer(tx, row.id, mcpReadOptions(core));
 }
 
@@ -933,6 +952,16 @@ export async function updateMcpServer(
   const from = row.authMode;
   const to = input.authMode ?? from;
   const modeChanged = to !== from;
+  if (
+    (isInventoryMode(from) || isInventoryMode(to)) &&
+    (modeChanged ||
+      (input.url !== undefined && input.url !== row.url) ||
+      input.trustedChaining ||
+      input.accountChoice === "ask" ||
+      input.memberHeaderPrefix ||
+      input.oauthScopes?.length)
+  )
+    throw inventoryError();
   // Member and organization accounts are proxied by the API: no stdio sandbox, no organization headers.
   const proxied = usesConnectorProxy(to);
   const signIn = usesOAuthSignIn(to);
@@ -974,6 +1003,11 @@ export async function updateMcpServer(
 
   const patch: Partial<typeof mcpServers.$inferInsert> = {};
   const changed: string[] = [];
+  if (input.audience && (await setServerAudience(core, tx, id, input.audience))) changed.push("audience");
+  if (input.accountChoice !== undefined && row.accountChoice !== input.accountChoice) {
+    patch.accountChoice = input.accountChoice;
+    changed.push("accountChoice");
+  }
 
   if (input.name !== undefined && input.name !== row.name) {
     patch.name = input.name;
@@ -1126,6 +1160,7 @@ export async function updateMcpServer(
           .map((k) => [k, patch[k]]),
       ),
       ...(modeChanged ? { authMode: to, previousAuthMode: from } : {}),
+      ...(changed.includes("accountChoice") ? { accountChoice: patch.accountChoice } : {}),
       ...(changed.includes("memberHeader") ? { memberHeaderName: patch.memberHeaderName } : {}),
       ...(changed.includes("oauthUseCimd") ? { oauthUseCimd: patch.oauthUseCimd } : {}),
     },

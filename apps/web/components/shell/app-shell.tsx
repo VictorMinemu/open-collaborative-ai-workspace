@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { NoticeToasts } from "@/components/agent/notices/notice-toasts";
 import { LiveViewProvider } from "@/components/browser/live-view-provider";
+import { AskMyAgentProvider } from "@/components/chat/ask-my-agent";
 import { FileViewerHost } from "@/components/files/file-viewer-host";
 import { OsNotifier } from "@/components/notifications/os-notifier";
 import { SearchPalette, SearchPaletteProvider, useSearchPalette } from "@/components/search/search-palette";
@@ -79,29 +80,34 @@ export function AppShell({ me, children }: { me: MeResponse; children: ReactNode
         <LiveViewProvider>
           {/* 07.23-30: the right dock, beside the live view, so a pinned chat survives in-app navigation too. */}
           <RightDockProvider>
-            <SearchHotkey />
-            <OsNotifier />
-            <NoticeToasts />
-            <WorkProjectNotices />
-            {/* `relative`: absolutely positioned descendants (every `sr-only` text) resolve against the shell, which
+            <AskMyAgentProvider key={`${me.organization.id}:${me.user.id}`} viewerId={me.user.id}>
+              <SearchHotkey />
+              <OsNotifier />
+              <NoticeToasts />
+              <WorkProjectNotices />
+              {/* `relative`: absolutely positioned descendants (every `sr-only` text) resolve against the shell, which
               clips them, instead of the page, which they would make scrollable (07.1 gate). The overlay dock (768-1279)
               is positioned against it too. */}
-            <div data-testid="app-shell" className="relative flex h-dvh w-full overflow-hidden bg-background">
-              {isDesktop ? <AppRail me={me} /> : null}
-              <div className="flex min-w-0 flex-1 flex-col">
-                {isDesktop ? null : (
-                  <MobileTopBar me={me} open={mobileOpen} onOpenChange={setMobileOpen} onSlot={setSlot} />
-                )}
-                {/* 07.13.1.1.1 (D-08): admins only, while a pool account needs them; it takes its own row. */}
-                <PoolAlertBanner />
-                {/* 07.8-26: the phone live dock sets --live-dock-h, so the composer stays above it (UI-SPEC §1.5). */}
-                <main className="flex min-h-0 min-w-0 flex-1 pb-[var(--live-dock-h,0px)]">{children}</main>
+              <div
+                data-testid="app-shell"
+                className="relative flex h-dvh w-full overflow-hidden bg-background"
+              >
+                {isDesktop ? <AppRail me={me} /> : null}
+                <div className="flex min-w-0 flex-1 flex-col">
+                  {isDesktop ? null : (
+                    <MobileTopBar me={me} open={mobileOpen} onOpenChange={setMobileOpen} onSlot={setSlot} />
+                  )}
+                  {/* 07.13.1.1.1 (D-08): admins only, while a pool account needs them; it takes its own row. */}
+                  <PoolAlertBanner />
+                  {/* 07.8-26: the phone live dock sets --live-dock-h, so the composer stays above it (UI-SPEC §1.5). */}
+                  <main className="flex min-h-0 min-w-0 flex-1 pb-[var(--live-dock-h,0px)]">{children}</main>
+                </div>
+                <RightDock />
               </div>
-              <RightDock />
-            </div>
-            <SearchPalette />
-            {/* 07.25 D-42: the shared file viewer for chat files (the dialog, or the lightbox for an image). */}
-            <FileViewerHost />
+              <SearchPalette />
+              {/* 07.25 D-42: the shared file viewer for chat files (the dialog, or the lightbox for an image). */}
+              <FileViewerHost />
+            </AskMyAgentProvider>
           </RightDockProvider>
         </LiveViewProvider>
       </SearchPaletteProvider>

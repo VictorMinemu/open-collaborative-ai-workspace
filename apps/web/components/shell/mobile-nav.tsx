@@ -3,9 +3,11 @@
 import type { MeResponse } from "@ocw/contracts";
 import { Menu, Search } from "lucide-react";
 import { usePathname } from "next/navigation";
+import { useRef } from "react";
 import { useSearchPalette } from "@/components/search/search-palette";
 import { Badge } from "@/components/ui/badge";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
+import { useToastClearance } from "@/hooks/use-toast-clearance";
 import { countLabel } from "@/lib/approval-queries";
 import { RailContent } from "./app-rail";
 import { activeItem, isVisible, type NavItem } from "./nav";
@@ -29,6 +31,9 @@ export function MobileTopBar({
   /** Receives the drawer element where pages portal their SectionSidebar. */
   onSlot: (el: HTMLElement | null) => void;
 }) {
+  // A notification under the pointer can stay open while a session waits for approval.
+  const header = useRef<HTMLElement>(null);
+  useToastClearance(header, "top");
   const pathname = usePathname();
   // The title names the section only when its entry shows for this member (07.23: Agent hides with no agents allowed).
   const active = activeItem(pathname);
@@ -37,7 +42,10 @@ export function MobileTopBar({
   const palette = useSearchPalette();
 
   return (
-    <header className="sticky top-0 z-40 flex h-14 shrink-0 items-center gap-2 border-b bg-background/85 px-2 backdrop-blur-md">
+    <header
+      ref={header}
+      className="sticky top-0 z-40 flex h-14 shrink-0 items-center gap-2 border-b bg-background/85 px-2 backdrop-blur-md"
+    >
       <Sheet open={open} onOpenChange={onOpenChange}>
         <SheetTrigger
           data-testid="mobile-nav-trigger"

@@ -4,6 +4,7 @@ import {
   type AgentCardNotice,
   type AutomationRunReason,
   type AutomationRunTrigger,
+  FAILURE_SENTENCES,
   ORIGIN_DEFAULT_EMOJI,
   scheduleSummary,
 } from "@ocw/contracts";
@@ -99,6 +100,13 @@ export function reasonSentence(
 ): string {
   const where = ctx.conversation ?? "this conversation";
   switch (reason) {
+    case "connection_lost":
+    case "managed_connection_lost":
+    case "source_unavailable":
+    case "budget_exhausted":
+    case "timed_out":
+    case "outcome_unknown":
+      return FAILURE_SENTENCES[reason];
     case "no_reply":
       return `${ctx.bot} didn't answer within 15 minutes.`;
     case "agent_not_member":
@@ -377,23 +385,19 @@ export async function postAnchor(
         .limit(1);
       if (!conv) throw new Error("board target conversation is gone");
       const author = { kind: "agent" as const, id: a.agentId, onBehalfOfUserId: a.runAsUserId };
-      const made = await createBoardCard(
-        tx,
-        { audit: core.audit, realtime: core.realtime },
-        {
-          conv,
-          author,
-          input: {
-            title: boardCardTitle(a, run.scheduledFor ? new Date(run.scheduledFor) : new Date()),
-            description: "",
-            columnId: a.boardColumnId as string,
-            // Never `run:` (that namespace is the run card's, which 06's reply rule reads).
-            clientMessageId: `board:run:${run.id}`,
-          },
-          clientKind: "agent",
-          perms: deps.perms,
+      const made = await createBoardCard(tx, core, {
+        conv,
+        author,
+        input: {
+          title: boardCardTitle(a, run.scheduledFor ? new Date(run.scheduledFor) : new Date()),
+          description: "",
+          columnId: a.boardColumnId as string,
+          // Never `run:` (that namespace is the run card's, which 06's reply rule reads).
+          clientMessageId: `board:run:${run.id}`,
         },
-      );
+        clientKind: "agent",
+        perms: deps.perms,
+      });
       if (made.created) {
         // Observers (notifications) as for any agent post; an agent never wakes other agents.
         await core.chatEvents.messagePosted(tx, {

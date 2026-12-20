@@ -4,7 +4,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { eventually, FakeDevice } from "../../testing-device";
-import { invite, pairDevice, startSession } from "../../testing-workzone";
+import { grantWorkHost, invite, pairDevice, startSession } from "../../testing-workzone";
 import { createPermissionService } from "../organization";
 import type { WorkSessionService } from "./service";
 import { createWorkSession, type WorkSessionStartDeps } from "./start";
@@ -180,6 +180,14 @@ beforeAll(async () => {
   await ok(victor.request("PATCH", `/api/v1/devices/${boxId}`, { shared: true }));
   await ok(victor.request("POST", `/api/v1/work-projects/${atlas}/repos`, { projectId: appFolder }));
 
+  for (const projectId of [appFolder, extraFolder]) {
+    await grantWorkHost(stack, victor, {
+      deviceId: boxId,
+      projectId,
+      runtime: "claude-code",
+      maxMode: "default",
+    });
+  }
   const { core, deviceHub } = stack.built;
   deps = {
     core,

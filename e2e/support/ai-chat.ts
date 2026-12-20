@@ -6,6 +6,29 @@ import { type Actor, BASE_URL } from "./actors";
  * local to their spec. Everything runs on the isolated harness: the API talks to the fake ChatGPT plan only.
  */
 
+// Export is available to a current reader. Inspect the open menu on both
+// layouts so a closed popup cannot hide an owner action from this regression.
+export async function expectReaderMenu(page: Page) {
+  const trigger = page.getByTestId("ai-chat-menu-button");
+  await trigger.click();
+  const menu = page.getByTestId("ai-chat-menu").filter({ visible: true });
+  await expect(menu.getByTestId("ai-chat-menu-export")).toBeVisible();
+  for (const action of [
+    "rename",
+    "archive",
+    "unarchive",
+    "add-agent",
+    "settings",
+    "share",
+    "invite-transfer",
+    "create-work-zone",
+  ]) {
+    await expect(menu.getByTestId(`ai-chat-menu-${action}`)).toHaveCount(0);
+  }
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+}
+
 /** Connects the signed-in member's own ChatGPT plan with fake tokens (test-only route, P-12). */
 export async function seedPlan(api: APIRequestContext): Promise<void> {
   const res = await api.post("/api/v1/test/ai/chatgpt-plan", { data: {} });
@@ -26,6 +49,8 @@ export async function openNewAiChat(page: Page): Promise<void> {
 export async function sendAi(page: Page, text: string): Promise<void> {
   const composer = page.getByTestId("ai-composer");
   await composer.fill(text);
+  // The draft is editable before the model list arrives. Enter is intentionally inert until Send is ready.
+  await expect(page.getByTestId("ai-send")).toBeEnabled();
   await composer.press("Enter");
   await expect(composer).toHaveValue("");
 }

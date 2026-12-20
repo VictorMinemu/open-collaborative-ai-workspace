@@ -1,6 +1,7 @@
 import {
   type DurableFrame,
   type EphemeralFrame,
+  EphemeralTypes,
   parseTopic,
   REPLAY_LIMIT,
   type RevokeCause,
@@ -11,6 +12,7 @@ import { type TenantCtx, type TenantDb, type Tx, tenantOf } from "@ocw/db";
 import { sql } from "drizzle-orm";
 import type { AuthContext } from "../../core";
 import type { RedisBus } from "../../lib/redis";
+import { flushShareChanges } from "../../lib/share-changes";
 
 /**
  * A topic authorizer's answer: allowed (`true`), or refused, optionally with the reason as a fixed code (Phase 07.9,
@@ -50,10 +52,12 @@ export interface SubscriptionInvalidation {
  * Maps a durable event (topic + payload) to the subscriptions it may have invalidated, or null when it changes
  * nobody's access. Runs inside the domain transaction; the invalidation is published after commit.
  */
+type InvalidationScope = { userIds?: string[]; topics?: string[] } | null;
 export type SubscriptionInvalidator = (
   topic: string,
   payload: unknown,
-) => { userIds?: string[]; topics?: string[] } | null;
+  tx: Tx,
+) => InvalidationScope | Promise<InvalidationScope>;
 
 /**
  * Rewrites a stored event's payload when it is replayed (Phase 07.10-07, LO-02): a module that narrowed what its
@@ -61,6 +65,19 @@ export type SubscriptionInvalidator = (
  * remove data, never add any; the live path is unchanged (the module already appends the narrowed payload).
  */
 export type ReplayMapper = (type: string, payload: unknown) => unknown;
+type ReplayGuard = (tx: Tx, tenant: TenantCtx, id: string) => Promise<boolean>;
+/** The owning module decides these from live facts. Null hides the subject completely. */
+type WorkActivityResolver = (
+  organizationId: string,
+  sessionId: string,
+  userId: string,
+) => Promise<{
+  canType: boolean;
+  canViewDiff: boolean;
+  controlling: boolean;
+  following: boolean;
+} | null>;
+type EphemeralGuard = (auth: AuthContext, id: string, data: unknown) => Promise<boolean>;
 
 /**
  * Outcome of re-deciding a live subscription: "error" (lookup failed) never revokes; a denial carries the authorizer's
@@ -98,12 +115,20 @@ export interface RealtimeService {
   lastSeq(tx: Tx, topic: string): Promise<number>;
   /** Fire-and-forget ephemeral event (typing, deltas, presence): never persisted, no seq. */
   publishEphemeral(topic: string, type: string, data: unknown): Promise<void>;
+  /** Foreground work indicators never accept an identity or a controller from a client. */
+  registerWorkActivity(resolver: WorkActivityResolver): void;
+  currentWorkActivity: WorkActivityResolver;
+  /** A restricted transient type needs its own decision on the destination socket. */
+  registerEphemeralGuard(prefix: TopicPrefix, type: string, guard: EphemeralGuard): void;
+  authorizeEphemeral(auth: AuthContext, frame: EphemeralFrame): Promise<boolean>;
   /** Register who may subscribe to topics with this prefix (B1: `conv`, B3: `ws`, …). Last one wins. */
   registerTopicAuthorizer(prefix: TopicPrefix, authorizer: TopicAuthorizer): void;
   authorizeTopic(auth: AuthContext, topic: string): Promise<boolean>;
   replay(ctx: TenantCtx, topic: string, afterSeq: number): Promise<ReplayResult>;
   /** Register the payload rewrite of replayed events on topics with this prefix (07.10-07, LO-02). Last one wins. */
   registerReplayMapper(prefix: TopicPrefix, mapper: ReplayMapper): void;
+  /** A session-bound stream must be authorized inside the replay transaction before and after loading. */
+  registerReplayGuard(prefix: TopicPrefix, guard: ReplayGuard): void;
   /** Low-level fan-out subscription (used by the /ws gateway and server-side consumers). */
   listen(topic: string, listener: (frame: ServerFrame) => void): Promise<() => Promise<void>>;
   /**
@@ -118,9 +143,11 @@ export interface RealtimeService {
   /**
    * Durable events of `eventType` may change who can read which topics: `appendEvent` computes the invalidator's
    * scope in the transaction and publishes it after commit, before any frame of that transaction (07.9 fan-out).
-   * Last one wins.
+   * Keep all owners. One module must never shadow another module's invalidation.
    */
   registerSubscriptionInvalidator(eventType: string, fn: SubscriptionInvalidator): void;
+  /** Hold exactly these topics before delivering any frame of the same committing transaction. */
+  invalidateAfterCommit(tx: Tx, topics: string[]): void;
   /** Publish an invalidation now (non-transactional callers, tests). */
   invalidateSubscriptions(e: SubscriptionInvalidation): Promise<void>;
   /** Subscribe to invalidations from every API instance; malformed messages are ignored. */
@@ -205,8 +232,11 @@ export function createRealtimeService(deps: { db: TenantDb; bus: RedisBus }): Re
   // No built-in authorizers: every prefix is decided by the module that owns it (`org` and `user` by the
   // organization module's resolver); a prefix nobody registered stays denied.
   const authorizers = new Map<TopicPrefix, TopicAuthorizer>();
-  const invalidators = new Map<string, SubscriptionInvalidator>();
+  const invalidators = new Map<string, Set<SubscriptionInvalidator>>();
   const replayMappers = new Map<TopicPrefix, ReplayMapper>();
+  const replayGuards = new Map<TopicPrefix, ReplayGuard>();
+  let workActivity: WorkActivityResolver | undefined;
+  const ephemeralGuards = new Map<string, EphemeralGuard>();
 
   const publish = (topic: string, frame: ServerFrame) =>
     deps.bus.publish(topicChannel(topic), JSON.stringify(frame));
@@ -226,37 +256,42 @@ export function createRealtimeService(deps: { db: TenantDb; bus: RedisBus }): Re
     for (const e of list) await deps.bus.publish(AUTHZ_INVALIDATION_CHANNEL, JSON.stringify(e));
   };
 
-  return {
+  const service: RealtimeService = {
     async appendEvent(tx, topic, type, payload, opts) {
       if (!parseTopic(topic)) throw new Error(`invalid topic ${topic}`);
+      if (type === EphemeralTypes.workSessionTerminal || type === EphemeralTypes.workSessionActivity)
+        throw new Error("Transient event cannot be appended");
       const ctx = tenantOf(tx);
       const res = await tx.execute(sql`
         insert into app.streams (id, organization_id, last_seq) values (${topic}, ${ctx.organizationId}, 1)
         on conflict (id) do update set last_seq = app.streams.last_seq + 1
-        returning last_seq`);
+        returning last_seq,nullif(current_setting('app.share_changes',true),'') is not null as share_changes`);
       const seq = Number((res.rows[0] as { last_seq: number | string }).last_seq);
       await tx.execute(sql`
         insert into app.stream_events (stream_id, seq, organization_id, type, payload, actor_user_id)
         values (${topic}, ${seq}, ${ctx.organizationId}, ${type}, ${JSON.stringify(payload ?? null)}::jsonb, ${opts?.actorUserId ?? ctx.userId ?? null})`);
       const frame: DurableFrame = { op: "ev", topic, seq, type, data: payload ?? null };
-      const invalidator = invalidators.get(type);
-      if (invalidator) {
+      for (const invalidator of invalidators.get(type) ?? []) {
         try {
-          const scope = invalidator(topic, payload);
+          const scope = await invalidator(topic, payload, tx);
           if (scope) {
             const list = unpublished.get(ctx.root) ?? [];
             list.push({ organizationId: ctx.organizationId, ...scope });
             unpublished.set(ctx.root, list);
           }
-        } catch (err) {
-          // Never fail the domain write: the periodic backstop re-decides anything missed.
-          console.error("subscription invalidator failed", { type, topic, err });
+        } catch {
+          // A failed dependency lookup must not release an outdated subscription.
+          // Recheck all of this tenant's viewers before publishing any frame.
+          const list = unpublished.get(ctx.root) ?? [];
+          list.push({ organizationId: ctx.organizationId });
+          unpublished.set(ctx.root, list);
         }
       }
       ctx.afterCommit(async () => {
         await publishInvalidations(ctx.root);
         await publish(topic, frame);
       });
+      if (res.rows[0]?.share_changes === true) await flushShareChanges(tx, service);
       return seq;
     },
 
@@ -277,12 +312,33 @@ export function createRealtimeService(deps: { db: TenantDb; bus: RedisBus }): Re
       return row ? Number(row.last_seq) : 0;
     },
 
+    registerWorkActivity(resolver) {
+      if (workActivity) throw new Error("Duplicate work activity resolver");
+      workActivity = resolver;
+    },
+    async currentWorkActivity(orgId, sessionId, userId) {
+      return workActivity?.(orgId, sessionId, userId) ?? null;
+    },
     async publishEphemeral(topic, type, data) {
+      if (type === EphemeralTypes.workSessionActivity)
+        throw new Error("Activity requires foreground presence");
       const frame: EphemeralFrame = { op: "eph", topic, type, data };
       await publish(topic, frame);
     },
 
+    registerEphemeralGuard(prefix, type, guard) {
+      ephemeralGuards.set(`${prefix}:${type}`, guard);
+    },
+
+    async authorizeEphemeral(auth, frame) {
+      const topic = parseTopic(frame.topic);
+      if (!topic) return false;
+      const guard = ephemeralGuards.get(`${topic.prefix}:${frame.type}`);
+      return guard ? guard(auth, topic.id, frame.data) : false;
+    },
+
     registerTopicAuthorizer(prefix, authorizer) {
+      if (prefix === "map" && authorizers.has(prefix)) throw new Error("Duplicate mount authorizer");
       authorizers.set(prefix, authorizer);
     },
 
@@ -316,11 +372,28 @@ export function createRealtimeService(deps: { db: TenantDb; bus: RedisBus }): Re
     },
 
     registerSubscriptionInvalidator(eventType, fn) {
-      invalidators.set(eventType, fn);
+      const consumers = invalidators.get(eventType) ?? new Set<SubscriptionInvalidator>();
+      consumers.add(fn);
+      invalidators.set(eventType, consumers);
     },
 
     registerReplayMapper(prefix, mapper) {
+      if (prefix === "map" && replayMappers.has(prefix)) throw new Error("Duplicate mount mapper");
       replayMappers.set(prefix, mapper);
+    },
+
+    registerReplayGuard(prefix, guard) {
+      if (replayGuards.has(prefix)) throw new Error("Duplicate replay guard");
+      replayGuards.set(prefix, guard);
+    },
+
+    invalidateAfterCommit(tx, topics) {
+      if (!topics.length) return;
+      const ctx = tenantOf(tx);
+      const list = unpublished.get(ctx.root) ?? [];
+      list.push({ organizationId: ctx.organizationId, topics: [...new Set(topics)] });
+      unpublished.set(ctx.root, list);
+      ctx.afterCommit(() => publishInvalidations(ctx.root));
     },
 
     async invalidateSubscriptions(e) {
@@ -341,6 +414,11 @@ export function createRealtimeService(deps: { db: TenantDb; bus: RedisBus }): Re
 
     async replay(ctx, topic, afterSeq) {
       return deps.db.withTenant(ctx, async (tx) => {
+        const parsed = parseTopic(topic);
+        const guard = parsed && replayGuards.get(parsed.prefix);
+        if (parsed?.prefix === "map" && (!guard || !replayMappers.has("map")))
+          throw new Error("Mount unavailable");
+        if (parsed && guard && !(await guard(tx, ctx, parsed.id))) throw new Error("Replay unavailable");
         const rows = await tx.execute(sql`
           select seq, type, payload from app.stream_events
           where stream_id = ${topic} and seq > ${afterSeq}
@@ -359,6 +437,8 @@ export function createRealtimeService(deps: { db: TenantDb; bus: RedisBus }): Re
             type: r.type,
             data: mapper ? mapper(r.type, r.payload) : r.payload,
           }));
+        if (parsed && guard && (afterSeq > lastSeq || !(await guard(tx, ctx, parsed.id))))
+          throw new Error("Replay unavailable");
         return { events, lastSeq, truncated };
       });
     },
@@ -401,4 +481,5 @@ export function createRealtimeService(deps: { db: TenantDb; bus: RedisBus }): Re
       return (await deps.bus.pub.exists(revokedSidKey(sessionId))) > 0;
     },
   };
+  return service;
 }

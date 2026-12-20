@@ -6,10 +6,10 @@ import {
   type Locator,
   type Page,
   type Response,
-  test,
 } from "@playwright/test";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { type Actor, apiAs, BASE_URL, ensureMember, openAs } from "../support/actors";
+import { test } from "../support/keys-test";
 import {
   captureReview,
   expectNoSidewaysScroll,
@@ -24,6 +24,7 @@ import {
   waitIdle,
 } from "../support/work-zone-owners";
 import {
+  authorizeProjectLaunch,
   createTeamProject,
   linkRepo,
   removeTeamProject,
@@ -49,6 +50,7 @@ import { ADMIN } from "./env";
  * (T-07.13.1.1-08-02). Everything the spec makes is removed in `afterAll`, the naming rules included (T-08-03).
  */
 
+test.use({ trace: "off", screenshot: "off", video: "off" });
 test.describe.configure({ mode: "serial" });
 
 const ANA: Actor = { name: "Ana Ferrer", email: "ana-wzo@ocw.test", password: "ana-e2e-password-123" };
@@ -130,9 +132,10 @@ async function closeMenu(page: Page): Promise<void> {
 
 /** axe on `selector` in light and dark (serious and critical fail). */
 async function axeBothThemes(page: Page, selector: string): Promise<void> {
-  await expectNoSeriousA11y(page, selector);
-  await page.emulateMedia({ colorScheme: "dark" });
-  await expectNoSeriousA11y(page, selector);
+  await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+  await expectNoSeriousA11y(page, selector, { requireAxe: true });
+  await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+  await expectNoSeriousA11y(page, selector, { requireAxe: true });
   await page.emulateMedia({ colorScheme: "light" });
 }
 
@@ -207,6 +210,22 @@ async function sendPrompt(page: Page, text: string): Promise<void> {
 const sessionAnswer = (page: Page, has: string | RegExp) =>
   page.getByTestId("assistant-message").filter({ hasText: "Session:" }).filter({ hasText: has }).last();
 
+/** The shared timeline exposes the category and outcome. Match it to the
+ * actual rename response in this turn, even when the work has folded. */
+async function checkRenameTurn(page: Page, result: string | RegExp, status: "Done" | "Failed") {
+  const reply = sessionAnswer(page, result);
+  await expect(reply).toBeVisible({ timeout: 45_000 });
+  await idle(page);
+  const turn = page.locator("[data-turn]").filter({ has: reply });
+  await expect(turn).toHaveCount(1);
+  const tool = turn.getByTestId("tool-card").filter({ has: page.getByText("Tool", { exact: true }) });
+  await expect(tool).toHaveCount(1);
+  await expect(tool).toBeAttached();
+  await expect(tool.locator(`[aria-label="${status}"]`)).toBeAttached();
+  await expect(tool).not.toContainText("ocw_session_rename");
+  await expect(tool).not.toContainText(AGENT_TITLE);
+}
+
 /** Marks the closest `closest` ancestor of the element `testId` with `data-e2e=<mark>` (a CSS hook axe can include). */
 async function markAncestor(page: Page, testId: string, closest: string, mark: string): Promise<string> {
   await page
@@ -220,7 +239,7 @@ async function markAncestor(page: Page, testId: string, closest: string, mark: s
   return selector;
 }
 
-test.beforeAll(async () => {
+test.beforeAll(async ({ privateOutput: _privateOutput }) => {
   test.setTimeout(300_000);
   mobile = test.info().project.name === "mobile";
   tag = mobile ? "390" : "1440";
@@ -240,10 +259,12 @@ test.beforeAll(async () => {
     ],
   });
   await linkRepo(admin, project.unitId, devices.server.projectId);
+  await authorizeProjectLaunch(admin, devices.server, "claude-code", "plan");
   await linkRepo(admin, project.unitId, devices.desktop.projectId);
+  await authorizeProjectLaunch(admin, devices.desktop, "claude-code", "plan");
 });
 
-test.afterAll(async () => {
+test.afterAll(async ({ privateOutput: _privateOutput }) => {
   for (const c of contexts) await c.close().catch(() => undefined);
   for (const id of sessionIds) {
     for (const api of [admin, ana, pia]) {
@@ -290,6 +311,13 @@ test("Sessions by person: Ana takes over Pia's session on the shared server", as
   await captureReview(anaPage, `0713111-header-owner-${tag}`);
 
   // ---- Assign to me: what changes, no warning (Pia stays in the project's audience)
+  const piaChip = piaPage.getByTestId("visibility-chip");
+  await piaChip.press("Enter");
+  const piaPanel = piaPage.getByTestId("visibility-panel");
+  await expect(piaPanel).toHaveAttribute("data-editable", "true");
+  await piaPage.getByTestId("visibility-option-people").click();
+  await piaPage.getByTestId("people-input").fill("Ana");
+  await expect(piaPage.getByTestId(`people-option-${anaId}`)).toBeVisible();
   const dialog = await openAssign(anaPage);
   await expect(dialog).toContainText(`Take over “${T.taken}”?`);
   await expect(dialog).toContainText(`${PIA.name} stays in its history as the previous owner.`);
@@ -301,6 +329,15 @@ test("Sessions by person: Ana takes over Pia's session on the shared server", as
   // The owner moves in both headers (Pia's without a reload) and both timelines carry the take-over line.
   await expectOwner(anaPage, ANA.name);
   await expectOwner(piaPage, ANA.name);
+  // Transferring ownership leaves Pia in the audience with no stale editor.
+  await expect(piaPanel).toHaveAttribute("data-editable", "false", { timeout: 15_000 });
+  await expect(piaPanel.getByRole("radio")).toHaveCount(0);
+  await expect(piaPage.getByTestId("people-input")).toHaveCount(0);
+  await expect(piaPage.getByTestId("session-share")).toHaveCount(0);
+  await expect(piaPanel.locator("[data-visibility-title]")).toBeFocused();
+  await piaPage.keyboard.press("Escape");
+  await expect(piaChip).toBeFocused();
+  await expect(anaPage.getByTestId("session-share")).toContainText("Share");
   for (const page of [anaPage, piaPage]) {
     await expect(
       page
@@ -316,6 +353,7 @@ test("Sessions by person: Ana takes over Pia's session on the shared server", as
   T.people = `Rotate the API keys ${run}`;
   S.people = await startSessionAs(pia, server.projectId, {
     title: T.people,
+    worktree: true,
     visibility: { kind: "people", userIds: [anaId] },
   });
   sessionIds.push(S.people);
@@ -399,7 +437,10 @@ test("people and the agent rename a session", async ({ browser }) => {
   expect((await sessionAs(pia, S.taken))?.title).toBe(MANUAL_TITLE);
 
   // ---- the agent renames a session nobody titled (D-07): live on both pages, with its tool line
-  S.agent = await startSessionAs(pia, devices!.server.projectId, { visibility: { kind: "project" } });
+  S.agent = await startSessionAs(pia, devices!.server.projectId, {
+    worktree: true,
+    visibility: { kind: "project" },
+  });
   sessionIds.push(S.agent);
   await waitIdle(pia, S.agent);
   await goSession(piaPage, S.agent);
@@ -408,30 +449,15 @@ test("people and the agent rename a session", async ({ browser }) => {
   for (const page of [piaPage, anaPage]) {
     await expect(page.getByTestId("session-title")).toHaveText(AGENT_TITLE, { timeout: 45_000 });
   }
-  // The tool card is in the timeline; once the turn ends it folds into "Worked for …", so it is attached, not shown.
-  await expect(
-    piaPage.getByTestId("tool-card").filter({ hasText: "ocw_session_rename" }).first(),
-  ).toBeAttached({ timeout: 45_000 });
-  // The quotes may be typographic once rendered as Markdown: any character stands for them.
-  await expect(
-    sessionAnswer(piaPage, new RegExp(`Renamed the session to .${esc(AGENT_TITLE)}.\\.`)),
-  ).toBeVisible({
-    timeout: 45_000,
-  });
-  await idle(piaPage);
+  // The quotes may be typographic once rendered as Markdown.
+  await checkRenameTurn(piaPage, new RegExp(`Renamed the session to .${esc(AGENT_TITLE)}.\\.`), "Done");
   expect((await sessionAs(ana, S.agent))?.title).toBe(AGENT_TITLE);
 
   // ---- on the session Ana named, the same line is refused and her title stays
   await goSession(piaPage, S.taken, MANUAL_TITLE);
   await idle(piaPage);
   await sendPrompt(piaPage, RENAME_LINE);
-  await expect(sessionAnswer(piaPage, "A person named this session, so their title stays.")).toBeVisible({
-    timeout: 45_000,
-  });
-  await expect(
-    piaPage.getByTestId("tool-card").filter({ hasText: "ocw_session_rename" }).first(),
-  ).toBeAttached();
-  await idle(piaPage);
+  await checkRenameTurn(piaPage, "A person named this session, so their title stays.", "Failed");
   await expect(piaPage.getByTestId("session-title")).toHaveText(MANUAL_TITLE);
   expect((await sessionAs(ana, S.taken))?.title).toBe(MANUAL_TITLE);
 });

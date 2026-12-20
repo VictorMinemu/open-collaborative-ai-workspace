@@ -30,6 +30,7 @@ import { useIsDesktop } from "@/hooks/use-media-query";
 import { api, isApiError } from "@/lib/api";
 import { useFileActionRunner } from "@/lib/file-action-runner";
 import { askTarget, type FileHostContext, type FileItem, fileActions } from "@/lib/file-actions";
+import { cardFromQuery, cardHref, isCardRoot, useCardRoots } from "@/lib/file-card-queries";
 import { decodeFileRoute, type FileLocator, type FileRootKey, filesPath, locatorKey } from "@/lib/file-refs";
 import { useFileSource } from "@/lib/file-sources";
 import {
@@ -59,16 +60,20 @@ import {
   useSandboxLifecycle,
   useSandboxStatus,
 } from "@/lib/sandbox-queries";
+import { useOfferFile } from "@/lib/use-open-context";
 import { cn } from "@/lib/utils";
 import { AskAboutFile } from "./ask-about-file";
+import { CardBody, CardRowMenu, EmptyCardRoot } from "./card-body";
 import { FileActionDialogs, FileActionMenu } from "./file-action-menu";
 import { FileViewer } from "./file-viewer";
 import { FilesLevelList } from "./files-level-list";
 import { FilesSearch } from "./files-search";
 import { type FilesRowAction, FilesTree, filesNodeIcon } from "./files-tree";
 import type { LoadedGallery } from "./image-body";
+import { NewSavedNote } from "./new-saved-note";
 import { RootPanel, type RootPanelState, rootPanelHasContent } from "./root-panel";
 import { SavedQuotaLine } from "./saved-quota-line";
+import { ShareFolder } from "./share-folder";
 
 /**
  * The Files page of a personal agent (Phase 07.25, D-01, D-02, D-04, D-40; UI-SPEC § Routes, § 2, § 3.3.1): one view
@@ -271,6 +276,14 @@ export function levelHref(botId: string, model: FilesTreeModel, nodeId: string |
   }
   const node = model.nodes.get(nodeId);
   if (!node || node.root === "uploads") return filesPath(botId);
+  if (isCardRoot(node.root))
+    return (
+      filesPath(botId) +
+      "?root=" +
+      node.root +
+      (node.kind === "folder" ? "&folder=" + encodeURIComponent(node.ref) : "")
+    );
+
   return filesPath(botId, node.root, node.ref.replace(/\/$/u, ""));
 }
 
@@ -632,7 +645,16 @@ export function keepFilesExpansion(agentId: string, ids: readonly string[]): voi
 export function FilesPage({ agent, route }: { agent: PersonalAgent; route: FilesRoute }) {
   const isDesktop = useIsDesktop();
   const router = useRouter();
-  const levelParam = useSearchParams().get("level");
+  const searchParams = useSearchParams();
+  const levelParam = searchParams.get("level");
+  const rootParam = route.root === null ? searchParams.get("root") : null;
+  const cardRoot = isCardRoot(rootParam) ? rootParam : null;
+  const cardFolder = cardRoot === "skill-card" ? searchParams.get("folder") : null;
+  const card = cardRoot ? cardFromQuery(agent.id, searchParams) : null;
+  const skillPath = card?.root === "skill-card" ? searchParams.get("file") : null;
+  const cardLevel = cardFolder ? "skill-folder:" + cardFolder : cardRoot ? "root:" + cardRoot : null;
+  const cardId = card ? card.root + ":" + card.id + (skillPath ? "/" + skillPath : "") : null;
+
   const dock = useRightDock();
   const lifecycle = useSandboxLifecycle(agent.id);
 
@@ -643,13 +665,33 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
   ]);
   useEffect(() => keepFilesExpansion(agent.id, expanded), [agent.id, expanded]);
   const data = useFilesData(agent, expanded);
-  const model = useMemo(() => buildFilesTree({ ...data.input, expanded }), [data.input, expanded]);
+  const virtual = useCardRoots(agent.id, expanded, cardFolder);
+  const model = buildFilesTree({
+    ...data.input,
+    expanded,
+    cards: virtual.cards,
+    skillFiles: virtual.skillFiles,
+  });
+  const cardMissing =
+    cardRoot &&
+    !virtual.loading &&
+    (!virtual.cards[cardRoot] ||
+      (searchParams.has("ref") && !card) ||
+      (cardFolder && !model.nodes.has("skill-folder:" + cardFolder)));
+
   const view = filesView(agent.id, route, model.nodes, data.settled);
 
   // Every new target opens the rows it needs (once: the person may close them again).
   const savedFolder =
     view.kind === "file" && view.locator.root === "saved" ? data.savedFolderOf(view.locator.ref) : undefined;
-  const reveal = revealIds(view, savedFolder);
+  const reveal = cardRoot
+    ? [
+        "root:" + cardRoot,
+        ...(cardRoot === "skill-card" && (card || cardFolder)
+          ? ["skill-folder:" + (card?.id ?? cardFolder)]
+          : []),
+      ]
+    : revealIds(view, savedFolder);
   const revealKey = reveal.join("|");
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs per target (`revealKey`), not per render
   useEffect(() => {
@@ -672,8 +714,8 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
   const panesRef = useRef<HTMLDivElement | null>(null);
   const twoPanes = useWide(panesRef, 640);
 
-  const selectedId = nodeIdOf(view);
-  const fileOpen = view.kind === "file";
+  const selectedId = cardId ?? nodeIdOf(view);
+  const fileOpen = view.kind === "file" || !!card || !!cardMissing;
   useEffect(() => {
     if (fileOpen || !pendingFocus.current) return;
     const id = pendingFocus.current;
@@ -738,6 +780,11 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
     go(filesPath(agent.id, locator.root, locator.ref), via);
   };
   const onTreeOpen = (node: FilesNode, via: TreeOpenVia) => {
+    if (node.cardRef) {
+      setOpenVia(via);
+      go(cardHref(node.cardRef, false, node.skillPath), via);
+      return;
+    }
     if (node.kind === "file" && node.locator) openFile(node.locator, via);
     else if (node.kind === "more") data.loadMore();
     else if (node.kind === "status" && node.retry) data.retry(node.root);
@@ -752,6 +799,10 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
   };
 
   const renderRowMenu = (node: FilesNode, menu: { open: boolean; onOpenChange: (open: boolean) => void }) => {
+    if (node.kind === "folder" && node.root === "saved")
+      return <ShareFolder key={node.id} name={node.name} path={node.ref} {...menu} />;
+    if (node.cardRef && !node.skillPath)
+      return <CardRowMenu target={node.cardRef} title={node.label} {...menu} />;
     const item = rowItem(node);
     return item ? <RowMenu item={item} ctx={rowCtx(item)} stacked={!isDesktop} {...menu} /> : null;
   };
@@ -763,6 +814,10 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
   // A root heading (or In chats / Saved) opened shows its panel when there is something to say (UI-SPEC § 2.2).
   const sandboxPanel = data.sandbox.panel;
   const onHeadingOpen = (node: FilesNode, via: TreeOpenVia) => {
+    if (isCardRoot(node.root) && !virtual.cards[node.root]?.length) {
+      go(levelHref(agent.id, model, node.id), via);
+      return;
+    }
     if (node.id === "root:sandbox" && sandboxPanel && rootPanelHasContent("sandbox", sandboxPanel))
       go(filesPath(agent.id, "sandbox"), via);
     else if (node.id === "group:saved") go(filesPath(agent.id, "saved"), via);
@@ -800,6 +855,17 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
       </div>
     ) : null;
 
+  const sharing = (
+    <div className="flex flex-wrap items-center justify-between gap-1 border-b px-3 py-1">
+      <Link
+        className="flex min-h-11 min-w-0 items-center rounded-md text-sm font-medium hover:underline focus-visible:ring-2"
+        href="/agent/files/shared"
+      >
+        Shared with me
+      </Link>
+      <NewSavedNote agentId={agent.id} />
+    </div>
+  );
   const tree = (
     <FilesTree
       model={model}
@@ -846,8 +912,51 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
     <RowAct key={rowAct.seq} item={rowItem(rowAct.node)} ctx={ctx} action={rowAct.action} />
   ) : null;
 
+  const cardPane = cardMissing ? (
+    <FilesUnavailable agentId={agent.id} />
+  ) : card ? (
+    <CardBody
+      key={cardId}
+      target={card}
+      file={skillPath}
+      text={searchParams.get("mode") === "text"}
+      back={!isDesktop || !twoPanes}
+      focus={openVia === "keyboard"}
+      close={
+        isDesktop
+          ? backToTree
+          : () =>
+              router.push(
+                filesPath(agent.id) +
+                  "?root=" +
+                  card.root +
+                  (card.root === "skill-card" ? "&folder=" + card.id : ""),
+              )
+      }
+    />
+  ) : null;
+  const emptyCardRoot =
+    cardRoot && virtual.cards[cardRoot]?.length === 0 ? (
+      <EmptyCardRoot root={cardRoot} agentId={agent.id} name={agent.name} />
+    ) : null;
+
   // ---- below 768: one level per screen (UI-SPEC § 2.4)
   if (!isDesktop) {
+    if (cardPane)
+      return (
+        <AgentPagePane
+          page="files"
+          layout="panes"
+          band={false}
+          icon={Files}
+          title="Files"
+          backHref={null}
+          status={status}
+        >
+          {cardPane}
+        </AgentPagePane>
+      );
+
     if (view.kind === "file") {
       const parent = parentLevelOf(model, view.locator);
       return (
@@ -882,7 +991,7 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
         </AgentPagePane>
       );
     }
-    const levelId = phoneLevelId(view, levelParam);
+    const levelId = cardLevel ?? phoneLevelId(view, levelParam);
     const known = levelId === null || model.nodes.has(levelId);
     const level = filesLevel(model, known ? levelId : null);
     const LevelIcon = level.node ? filesNodeIcon(level.node) : Files;
@@ -910,23 +1019,30 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
             <LevelLoading />
           ) : (
             <>
-              {levelId === null ? searchField : null}
-              {query && levelId === null ? null : (
-                <FilesLevelList
-                  level={level}
-                  band={false}
-                  onBack={() => {}}
-                  onOpen={(node) => {
-                    if (node.kind === "file" && node.locator) openFile(node.locator, "keyboard");
-                    else if (node.kind === "more") data.loadMore();
-                    else if (node.kind === "status") data.retry(node.root);
-                    else router.push(levelHref(agent.id, model, node.id));
-                  }}
-                  renderMenu={renderRowMenu}
-                >
-                  {levelId === "root:sandbox" ? rootPanel("sandbox", "inline") : null}
-                </FilesLevelList>
-              )}
+              {levelId === null ? (
+                <>
+                  {searchField}
+                  {!query ? sharing : null}
+                </>
+              ) : null}
+              {query && levelId === null
+                ? null
+                : (emptyCardRoot ?? (
+                    <FilesLevelList
+                      level={level}
+                      band={false}
+                      onBack={() => {}}
+                      onOpen={(node) => {
+                        if (node.kind === "file") onTreeOpen(node, "keyboard");
+                        else if (node.kind === "more") data.loadMore();
+                        else if (node.kind === "status") data.retry(node.root);
+                        else router.push(levelHref(agent.id, model, node.id));
+                      }}
+                      renderMenu={renderRowMenu}
+                    >
+                      {levelId === "root:sandbox" ? rootPanel("sandbox", "inline") : null}
+                    </FilesLevelList>
+                  ))}
               {levelId === "group:saved" ? quotaRow("border-t px-4 py-3") : null}
             </>
           )}
@@ -938,7 +1054,8 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
 
   // ---- from 768: two panes from a 640 px column, else the tree or the file in place (UI-SPEC § 2.1)
   let pane: ReactNode;
-  if (view.kind === "file") {
+  if (cardPane || emptyCardRoot) pane = cardPane ?? emptyCardRoot;
+  else if (view.kind === "file") {
     pane = (
       <FilePane
         locator={view.locator}
@@ -986,6 +1103,7 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
           )}
         >
           {searchField}
+          {!query ? sharing : null}
           {query ? null : (
             <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-2 py-2">{tree}</div>
           )}
@@ -1032,6 +1150,7 @@ function FilePane({
   const router = useRouter();
   const qc = useQueryClient();
   const { source, adapters, status } = useFileSource(locator);
+  useOfferFile(source?.item ?? null, "file");
   if (status === "unavailable") return <FilesUnavailable agentId={agent.id} />;
   if (status === "loading") return <ViewerLoading />;
   if (status === "error" || !source) {
@@ -1188,7 +1307,7 @@ function RowMenu({
       size="icon-xs"
       tabIndex={-1}
       aria-label={`Actions for ${item.name}`}
-      className={cn(stacked ? "size-11" : "size-6", "text-muted-foreground")}
+      className={cn(stacked ? "size-11" : "size-6 max-lg:size-11", "text-muted-foreground")}
       onClick={(e) => {
         stop(e);
         if (!armed && !open) onOpenChange(true);

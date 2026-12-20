@@ -21,7 +21,6 @@ import {
   agentTurns,
   conversationMembers,
   conversations,
-  messages,
   orgMembers,
   type Tx,
   tenantOf,
@@ -32,7 +31,7 @@ import type { App, Core } from "../../core";
 import type { AgentMention } from "../../lib/chat-agent-bridge";
 import { notFound } from "../../lib/errors";
 import { inChannel } from "../bot-capabilities";
-import { announceConsults, convTopic, lockNextSeq } from "../chat";
+import { announceConsults, lockAgentReplyStream } from "../chat";
 import type { MemoryService } from "../memory";
 import { AuthzDeniedError, memberDirectory, type PermissionService } from "../organization";
 import { decideAgentMessage } from "./agent-message";
@@ -221,17 +220,6 @@ async function findTarget(tx: Tx, id: string): Promise<AgentRow | null> {
     .where(and(eq(agents.id, id), isNull(agents.deletedAt)))
     .limit(1);
   return row ?? null;
-}
-
-/** The thread a turn's replies go to: its message's thread root (single-level threads), or the message itself. */
-async function threadRootOf(tx: Tx, messageId: string): Promise<string> {
-  const [m] = await tx
-    .select({ id: messages.id, threadId: messages.threadId })
-    .from(messages)
-    .where(eq(messages.id, messageId))
-    .limit(1);
-  if (!m) throw new Error("turn message missing");
-  return m.threadId ?? m.id;
 }
 
 /** The chain this turn consults in: its own (a hop turn), or the one it opened as root. */
@@ -596,10 +584,9 @@ async function consult(
         await auditUnknownTurn(tx, core, { cell, tool: TOOL, reason: "unknown_turn", metadata });
         return { status: 404, code: "unknown_turn" };
       }
-      // CR-A-02: the thread's stream before anything locks the turn row (the claim below, the question's post): every
-      // writer's order is stream → turn → hop → chain, so a first post of this turn (stream, then `recordChainReply` on
-      // the turn) and this consult never deadlock.
-      await lockNextSeq(tx, convTopic(turn.conversationId));
+      // CR-A-02: an ordinary reply and its consult both reserve the root
+      // and stream before the claim can lock the turn, hop or chain.
+      const threadRootId = await lockAgentReplyStream(tx, turn.conversationId, turn.messageId);
       const person = await personName(tx, human);
       // A retry of the key (an OpenClaw or bridge retry) answers the stored hop: one hop, one message, one delivery.
       const prior = await hopByKey(tx, turn.agentId, body.idempotencyKey);
@@ -623,7 +610,7 @@ async function consult(
       });
       if (!claim.allowed || !target) return refusal(claim.reason ?? code ?? "cap_reached", vars);
 
-      const threadRootId = await threadRootOf(tx, turn.messageId);
+      if (!threadRootId) throw new Error("turn message missing");
       const questionBody = `@${target.username} ${body.question}`;
       let opened: { chain: ChainRow; hop: HopRow } | null = null;
       const posted = await core.chatAgent.postAgentMessageIn(tx, {

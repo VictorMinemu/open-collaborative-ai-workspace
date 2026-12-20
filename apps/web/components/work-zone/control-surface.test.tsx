@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { ControlSurface, surfacePositioning } from "./control-surface";
+import { ControlChip, ControlSurface, surfacePositioning } from "./control-surface";
 
 /**
  * The composer's chip surface (D-16) and the New session chips (07.22 UI-SPEC R3): a desktop popover opens above its
@@ -36,6 +36,12 @@ describe("surfacePositioning", () => {
 });
 
 describe("ControlSurface", () => {
+  it("keeps composer controls at least 44 px on small screens", () => {
+    const chip = renderToStaticMarkup(<ControlChip>Model</ControlChip>);
+    expect(chip).toContain("max-lg:min-h-11");
+    expect(chip).toContain("max-lg:min-w-11");
+  });
+
   it("renders its chip with or without a side", () => {
     for (const side of [undefined, "top", "bottom"] as const) {
       const html = renderToStaticMarkup(

@@ -4,6 +4,7 @@ import {
   type ActivityVerb,
   type BotTurnActivity,
   EphemeralTypes,
+  isFlatKind,
   SANDBOX_LIMITS,
   type TurnActivityEvent,
 } from "@ocw/contracts";
@@ -304,6 +305,19 @@ export function downloadStep(
 }
 
 const PHRASES: Partial<Record<ActivityVerb, (target: string) => string>> = {
+  searched: (t) => `searching ${t}`,
+  fetched: (t) => `reading ${t}`,
+  read_memory: (t) => `reading ${t}`,
+  wrote_memory: (t) => `writing ${t}`,
+  called: (t) => `calling ${t}`,
+  posted_card: (t) => `preparing ${t}`,
+  asked: (t) => `asking ${t}`,
+  scheduled: (t) => `scheduling ${t}`,
+  started_session: (t) => `starting ${t}`,
+  consulted: (t) => `consulting ${t}`,
+  sent_file: (t) => `sending ${t}`,
+  used_tool: (t) => `using ${t}`,
+  thought: () => "thinking",
   ran: (t) => `running ${t}`,
   checked_process: () => "checking a running command",
   stopped_process: () => "stopping a running command",
@@ -327,8 +341,10 @@ const PHRASES: Partial<Record<ActivityVerb, (target: string) => string>> = {
 
 /** What the bot does now, for the live label ("Scout is writing reports/late.csv"), at most 80 characters. */
 export function currentPhrase(step: ActivityStep): string {
+  if (step.outcome.kind === "waiting_approval") return "waiting for approval";
+  if (step.verb === "asked" && step.outcome.kind === "ok") return "waiting for an answer";
   const phrase = PHRASES[step.verb];
-  const target = step.target.split(" · ")[0] ?? step.target;
+  const target = step.verb === "called" ? step.target : (step.target.split(" · ")[0] ?? step.target);
   return phrase ? cut(phrase(target), PHRASE_MAX) : "";
 }
 
@@ -349,6 +365,26 @@ export function mergeStep(
   return { steps: state.steps, more: state.more + 1 };
 }
 
+/** A top-level channel mention starts a thread. A flat conversation has no thread even on its first turn. */
+export async function ensureActivity(tx: Tx, turn: AgentTurnRow) {
+  const [trigger] = await tx
+    .select({ threadId: messages.threadId })
+    .from(messages)
+    .where(eq(messages.id, turn.messageId))
+    .limit(1);
+  await tx
+    .insert(botTurnActivity)
+    .values({
+      eventId: turn.eventId,
+      organizationId: turn.organizationId,
+      agentId: turn.agentId,
+      conversationId: turn.conversationId,
+      threadRootMessageId: isFlatKind(turn.conversationKind) ? null : (trigger?.threadId ?? turn.messageId),
+      startedAt: turn.createdAt,
+    })
+    .onConflictDoNothing();
+}
+
 /**
  * Records (or updates, by id) one step of the turn in the caller's transaction, opened as the turn's human, and
  * publishes the turn's activity as `turn.activity` on the conversation's topic after the commit. `current` is the live
@@ -364,22 +400,7 @@ export async function recordStep(
 ): Promise<BotTurnActivity> {
   const { turn } = p;
   if (await turnStopped(tx, turn.eventId)) return stoppedActivity(tx, turn);
-  const [trigger] = await tx
-    .select({ threadId: messages.threadId })
-    .from(messages)
-    .where(eq(messages.id, turn.messageId))
-    .limit(1);
-  const threadRootMessageId = trigger?.threadId ?? null;
-  await tx
-    .insert(botTurnActivity)
-    .values({
-      eventId: turn.eventId,
-      organizationId: turn.organizationId,
-      agentId: turn.agentId,
-      conversationId: turn.conversationId,
-      threadRootMessageId,
-    })
-    .onConflictDoNothing();
+  await ensureActivity(tx, turn);
   const [row] = await tx
     .select()
     .from(botTurnActivity)
@@ -405,6 +426,12 @@ export async function recordStep(
   }
   const merged = mergeStep({ steps: row.steps as ActivityStep[], more: row.more }, p.step);
   const running = row.replyMessageId === null;
+  const active =
+    merged.steps.findLast((s) => s.outcome.kind === "running") ??
+    (p.inFlight ? p.step : null) ??
+    merged.steps.findLast(
+      (s) => s.outcome.kind === "waiting_approval" || (s.verb === "asked" && s.outcome.kind === "ok"),
+    );
   await tx
     .update(botTurnActivity)
     .set({ steps: merged.steps, more: merged.more, running, updatedAt: new Date().toISOString() })
@@ -414,7 +441,8 @@ export async function recordStep(
     steps: merged.steps,
     more: merged.more,
     running,
-    current: running && p.inFlight ? currentPhrase(p.step) || null : null,
+    startedAt: new Date(row.startedAt).toISOString(),
+    current: running && active ? currentPhrase(active) || null : null,
     requester: await requesterOf(tx, turn.userId),
   };
   publishActivity(tx, core, {
@@ -519,11 +547,16 @@ export async function finishActivityForTurn(
  */
 export async function finishActivity(
   tx: Tx,
-  p: { eventId: string; replyMessageId: string },
+  p: { eventId: string; replyMessageId: string; filesChanged?: number | null },
 ): Promise<boolean> {
   const done = await tx
     .update(botTurnActivity)
-    .set({ replyMessageId: p.replyMessageId, running: false, updatedAt: new Date().toISOString() })
+    .set({
+      replyMessageId: p.replyMessageId,
+      filesChanged: p.filesChanged ?? null,
+      running: false,
+      updatedAt: new Date().toISOString(),
+    })
     .where(and(eq(botTurnActivity.eventId, p.eventId), isNull(botTurnActivity.replyMessageId)))
     .returning({ eventId: botTurnActivity.eventId });
   return done.length > 0;

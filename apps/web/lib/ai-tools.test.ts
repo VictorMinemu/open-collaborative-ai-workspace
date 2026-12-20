@@ -33,8 +33,14 @@ describe("webToolReason", () => {
     expect(webToolReason(undefined, undefined, orgNoSearch)).toBe("search_not_configured");
   });
 
+  it("keeps a server-wide off decision when switching models", () => {
+    expect(webToolReason(aiToolStates({ reason: "web_research_off", on: false }), undefined, plan)).toBe(
+      "web_research_off",
+    );
+  });
+
   it("every reason has words", () => {
-    expect(TOOL_REASON_TEXT.search_not_configured).toContain("SearXNG");
+    expect(TOOL_REASON_TEXT.search_not_configured).toContain("ask your admin");
     expect(TOOL_REASON_TEXT.not_available_yet).toBe("Not available yet");
   });
 });

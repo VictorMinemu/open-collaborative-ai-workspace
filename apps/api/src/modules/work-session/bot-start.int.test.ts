@@ -1,14 +1,31 @@
 import { createHash, randomUUID } from "node:crypto";
+import {
+  AgentChannelWorkSessionStartResponse,
+  BOT_WORK_SESSION_SENTENCES,
+  WORK_SESSION_GRAINS as G,
+} from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import {
+  finishFixtureTurns,
+  startTestStack,
+  TEST_SETUP_TOKEN,
+  TestClient,
+  type TestStack,
+} from "../../testing";
 import { eventually, type FakeDevice } from "../../testing-device";
+import { grantSessionActions } from "../../testing-work-session-core";
 import {
   CLAUDE_CATALOG,
   CODEX_CATALOG,
   connectWithProject,
+  createBotProfile,
+  freshBotTurn,
+  grantBotConsent,
+  grantWorkHost,
   invite,
   pairDevice,
+  shareDevice,
 } from "../../testing-workzone";
 import type { AgentControlsLayer } from "./context";
 import type { WorkSessionStartInput, WorkSessionStartOptions, WorkSessionStartResult } from "./start";
@@ -22,6 +39,7 @@ import type { WorkSessionStartInput, WorkSessionStartOptions, WorkSessionStartRe
 
 const ADMIN = { name: "Víctor Ruiz", email: "victor@example.test", password: "correct-horse-battery" };
 
+const channelToken = randomUUID() + randomUUID();
 let stack: TestStack;
 let su: pg.Client;
 let admin: TestClient;
@@ -158,7 +176,7 @@ async function refused(body: WorkSessionStartInput, l: AgentControlsLayer, field
 }
 
 beforeAll(async () => {
-  stack = await startTestStack();
+  stack = await startTestStack({ env: { OCW_CELL_TOKEN: channelToken, OCW_MODEL_PROVIDER: "mock" } });
   su = new pg.Client({ connectionString: stack.db.superuserUrl });
   await su.connect();
   admin = new TestClient(stack.baseUrl);
@@ -170,12 +188,18 @@ beforeAll(async () => {
   expect(setup.status).toBe(200);
   orgId = (setup.body!.organization as { id: string }).id;
   ({ client: sam, userId: samId } = await invite(stack, admin, "sam@example.test", "Sam", "developer"));
-  const paired = await pairDevice(stack, sam, "Sam's MacBook");
+  const paired = await pairDevice(stack, sam, "Sam's build server");
   deviceId = paired.deviceId;
-  ({ device, projectId } = await connectWithProject(stack, sam, paired.token, {
-    localId: "lp_billing",
-    name: "billing-api",
-  }));
+  ({ device, projectId } = await connectWithProject(
+    stack,
+    sam,
+    paired.token,
+    {
+      localId: "lp_billing",
+      name: "billing-api",
+    },
+    { host: "service", isolatedServer: true },
+  ));
   // Full access and fast mode allowed for Sam everywhere (policy, the device's opt-in, he owns the device): every
   // `bot_profile` below is the bot's own cap, never a member layer.
   const put = await admin.request("PUT", "/api/v1/work-zone-policy", {
@@ -183,7 +207,7 @@ beforeAll(async () => {
     allowFastMode: true,
   });
   expect(put.status, JSON.stringify(put.body)).toBe(200);
-  device.capabilities([CLAUDE_CATALOG, CODEX_CATALOG], true);
+  device.capabilities([CLAUDE_CATALOG, CODEX_CATALOG], true, true);
   await eventually(async () => {
     const r = await su.query("select runtime_catalog, full_access_opt_in from app.devices where id = $1", [
       deviceId,
@@ -197,6 +221,35 @@ beforeAll(async () => {
      values ($1, $2, 'Scout', 'scout', '', 'mock', 'mock', 'ready', 'personal', $3)`,
     [botId, orgId, samId],
   );
+  // The initial selection exercises a supplied layer. Delivery also requires a live profile and owner consent.
+  await createBotProfile(sam, botId, {
+    deviceId,
+    runtime: "claude-code",
+    projectIds: [projectId],
+    defaultModel: null,
+    allowedModels: [],
+    defaultEffort: null,
+    allowedEfforts: [],
+    defaultContextWindow: null,
+    allowedContextWindows: [],
+    fastMode: "allowed",
+    defaultMode: "default",
+    maxMode: "fullAccess",
+    worktree: true,
+    maxConcurrent: 10,
+    promptsPerHour: 120,
+    wakesPerSessionDay: 20,
+    actOnOutsideContent: false,
+  });
+  await grantBotConsent(sam, deviceId, botId, { allowFullAccess: true });
+  await grantSessionActions(admin, { agentId: botId }, [G.VIEW, G.PROMPT]);
+  // An administrator approved outside content for this profile without taking over sponsorship.
+  await su.query(
+    `update app.bot_work_zone_profiles set act_on_outside_content=true,
+        act_on_outside_content_by=(select user_id from app.org_members where organization_id=$1 and role='admin' limit 1),
+        act_on_outside_content_at=now() where organization_id=$1 and agent_id=$2`,
+    [orgId, botId],
+  );
 }, 180_000);
 
 afterAll(async () => {
@@ -205,9 +258,100 @@ afterAll(async () => {
   await stack?.stop();
 });
 
+it("an unapproved bot receives exactly not_allowed with no fallback, provisioning or queued start", async () => {
+  const sponsorId = ((await admin.request("GET", "/api/v1/me")).body!.user as { id: string }).id;
+  await shareDevice(sam, deviceId, sponsorId, "default");
+  const created = await admin.request("POST", "/api/v1/agents", {
+    name: "Grant reviewer",
+    username: "reviewer",
+    instructions: "Review the selected task.",
+    modelProvider: "mock",
+    modelId: "mock-1",
+  });
+  expect(created.status).toBe(200);
+  const agentId = created.body!.id as string;
+  await su.query("update app.agents set status='ready' where id=$1", [agentId]);
+  await createBotProfile(admin, agentId, {
+    deviceId,
+    runtime: "claude-code",
+    projectIds: [projectId],
+    defaultModel: null,
+    allowedModels: [],
+    defaultEffort: null,
+    allowedEfforts: [],
+    defaultContextWindow: null,
+    allowedContextWindows: [],
+    fastMode: "off",
+    defaultMode: "default",
+    maxMode: "default",
+    worktree: false,
+    maxConcurrent: 2,
+    promptsPerHour: 10,
+    wakesPerSessionDay: 10,
+    actOnOutsideContent: false,
+  });
+  await grantBotConsent(sam, deviceId, agentId, { allowFullAccess: false });
+  // The unapproved launch below must still be refused solely for absent host consent.
+  await grantSessionActions(admin, { agentId }, [G.VIEW, G.PROMPT]);
+  const dm = await sam.request("POST", "/api/v1/dms", { participants: [{ kind: "agent", id: agentId }] });
+  expect(dm.status).toBe(200);
+  const ask = async () => {
+    const id = dm.body!.id as string;
+    await finishFixtureTurns(stack, su, id);
+    return freshBotTurn(su, sam, id, "Review this task");
+  };
+  const launch = async (eventId: string) => {
+    const res = await fetch(`${stack.baseUrl}/agent-channel/v1/work-sessions/start`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${channelToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ eventId, agentId, projectId, prompt: "Review this task" }),
+    });
+    expect(res.status).toBe(200);
+    return AgentChannelWorkSessionStartResponse.parse(await res.json());
+  };
+  const effects = async () =>
+    (
+      await su.query(`select
+    (select count(*) from app.work_sessions) sessions,
+    (select count(*) from app.work_session_admissions) admissions,
+    (select count(*) from app.bot_work_sessions) links,
+    (select count(*) from app.work_zone_proposals) proposals,
+    (select count(*) from app.approval_requests) approvals,
+    (select count(*) from app.message_cards) cards,
+    (select count(*) from app.work_prompts) prompts,
+    (select count(*) from app.device_commands) commands`)
+    ).rows[0];
+  const eventId = await ask();
+  const before = await effects();
+  expect(await launch(eventId)).toEqual({
+    kind: "refused",
+    code: "not_allowed",
+    sentence: BOT_WORK_SESSION_SENTENCES.not_allowed,
+  });
+  expect(await effects()).toEqual(before);
+  await grantWorkHost(stack, sam, { deviceId, projectId, runtime: "claude-code", maxMode: "default" });
+  const result = await launch(await ask());
+  expect(result.kind).toBe("started");
+  if (result.kind !== "started") throw new Error("Granted start refused");
+  const id = result.workSessionId;
+  await ackStart(id);
+  expect(await sessionRow(id)).toMatchObject({
+    created_by: sponsorId,
+    started_by_agent_id: agentId,
+    permission_mode: "default",
+  });
+  expect(await promptRows(id)).toEqual([
+    { author_user_id: sponsorId, author_agent_id: agentId, proposed_by_agent_id: null, tainted: false },
+  ]);
+  expect(
+    (await su.query("select id from app.work_sessions where started_by_agent_id=$1", [agentId])).rows,
+  ).toEqual([{ id }]);
+});
+
 describe("tracer: a bot-capped session through the one createWorkSession (D-02, D-06, PD-07)", () => {
   it("the sponsor's start with the agent option records the bot as the starter and the first prompt's author", async () => {
-    const res = await botStart(input());
+    const operationId = randomUUID();
+    const res = await botStart(input({ operationId }));
     expect(res.ok, JSON.stringify(res)).toBe(true);
     if (!res.ok) return;
     const id = res.session.id;
@@ -229,6 +373,26 @@ describe("tracer: a bot-capped session through the one createWorkSession (D-02, 
     expect(queued!.metadata).toMatchObject({ authorUserId: samId, authorAgentId: botId, length: 17 });
     // Audit never carries the prompt.
     expect(JSON.stringify(queued!.metadata)).not.toContain("login");
+    const saved = await su.query(
+      `select o.user_id,o.actor_kind,o.actor_id,o.operation_id,p.client_kind,p.origin_source,p.origin_device_id
+      from app.work_prompt_operations o join app.work_prompts p
+      on p.id=o.prompt_id and p.organization_id=o.organization_id and p.work_session_id=o.work_session_id
+      where o.organization_id=$1 and o.work_session_id=$2`,
+      [orgId, id],
+    );
+    expect(saved.rows).toEqual([
+      {
+        user_id: samId,
+        actor_kind: "agent",
+        actor_id: botId,
+        operation_id: operationId,
+        client_kind: "agent",
+        origin_source: "agent",
+        origin_device_id: null,
+      },
+    ]);
+    expect(await botStart(input({ operationId }))).toMatchObject({ ok: true, session: { id } });
+    expect(await auditOf("work_prompt.queued", id)).toHaveLength(1);
   });
 
   it("an explicit Full access above the profile is refused bot_profile and writes nothing", async () => {
@@ -262,10 +426,17 @@ describe("tracer: a bot-capped session through the one createWorkSession (D-02, 
     const [queued] = await auditOf("work_prompt.queued", id);
     expect(Object.keys(queued!.metadata).sort()).toEqual([
       "authorUserId",
+      "clientKind",
+      "createdAt",
       "executionDeviceId",
+      "executionMode",
       "length",
+      "operationId",
       "originDeviceId",
+      "originSource",
       "promptId",
+      "requestedMode",
+      "status",
       "workSessionId",
     ]);
     // Full access is still the person's to pick (the bot's cap never reaches a human path).

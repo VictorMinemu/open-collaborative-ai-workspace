@@ -115,6 +115,7 @@ describe("service install on a systemd user manager (07.12, D-04, PD-11)", () =>
     expect((await manager.status()).outdated).toBe(null);
 
     h.write(USER_UNIT_PATH, legacy);
+    h.deps.controlRequest = answering([{ sessionId: "busy" }]);
     const r = await manager.install({ manager: "systemd-user" });
     // Written now; applied by the restart it makes when idle, else at the next one (the harness's daemon is busy).
     expect(r.ok && r.outcome).toBe("updated-restart-pending");
@@ -243,10 +244,12 @@ describe("service uninstall, restart and logs on a systemd user manager (07.12, 
   it("uninstall disables, removes the file and reloads", async () => {
     const h = harness({ exec: systemdUser("yes") });
     await serviceCommand(["install"], h.deps);
+    h.deps.controlRequest = answering([]);
     h.calls.length = 0;
     expect(await serviceCommand(["uninstall"], h.deps)).toBe(0);
     expect(existsSync(h.at(USER_UNIT_PATH))).toBe(false);
     expect(h.calls).toEqual([
+      ["systemctl", "--user", "is-active", "ocw-runtime.service"],
       ["systemctl", "--user", "disable", "--now", "ocw-runtime.service"],
       ["systemctl", "--user", "daemon-reload"],
     ]);
@@ -261,9 +264,13 @@ describe("service uninstall, restart and logs on a systemd user manager (07.12, 
   it("restart restarts the unit", async () => {
     const h = harness({ exec: systemdUser("yes") });
     await serviceCommand(["install"], h.deps);
+    h.deps.controlRequest = answering([]);
     h.calls.length = 0;
     expect(await serviceCommand(["restart"], h.deps)).toBe(0);
-    expect(h.calls).toEqual([["systemctl", "--user", "restart", "ocw-runtime.service"]]);
+    expect(h.calls).toEqual([
+      ["systemctl", "--user", "is-active", "ocw-runtime.service"],
+      ["systemctl", "--user", "restart", "ocw-runtime.service"],
+    ]);
   });
 
   it("logs reads the user journal, -n and --follow", async () => {
@@ -348,6 +355,11 @@ function systemServer(opts: { buildInstalled?: boolean; active?: boolean; uid?: 
       return undefined;
     },
   });
+  if (opts.active !== false) {
+    const absent = h.deps.controlRequest;
+    h.deps.controlRequest = (...args) =>
+      existsSync(h.at(SYSTEM_UNIT_PATH)) ? answering([])() : absent(...args);
+  }
   if (opts.buildInstalled !== false) {
     h.write(`${BUILD_HOME}/.ocw/runtime/install.json`, installRecord("/usr/bin/node"));
     h.write(`${BUILD_HOME}/.ocw/runtime/current/ocw-runtime.mjs`, "// bundle\n");
@@ -600,6 +612,7 @@ describe("service install on macOS (07.12, D-04, PD-11, RESEARCH Pitfall 9)", ()
     const h = mac("not loaded");
     await serviceCommand(["install"], h.deps);
     const plist = readFileSync(h.at(PLIST_PATH), "utf8");
+    h.deps.controlRequest = answering([]);
     await serviceCommand(["uninstall"], h.deps);
     h.write(PLIST_PATH, plist);
     const s = await createServiceManager(h.deps).status();
@@ -612,15 +625,20 @@ describe("service install on macOS (07.12, D-04, PD-11, RESEARCH Pitfall 9)", ()
   it("restart = bootout, rotate, bootstrap; uninstall = bootout and remove", async () => {
     const h = mac("not loaded");
     await serviceCommand(["install"], h.deps);
+    h.deps.controlRequest = answering([]);
     h.calls.length = 0;
     expect(await serviceCommand(["restart"], h.deps)).toBe(0);
     expect(h.calls).toEqual([
+      ["launchctl", "print", "gui/501/org.ocw.runtime"],
       ["launchctl", "bootout", "gui/501/org.ocw.runtime"],
       ["launchctl", "bootstrap", "gui/501", PLIST_PATH],
     ]);
     h.calls.length = 0;
     expect(await serviceCommand(["uninstall"], h.deps)).toBe(0);
-    expect(h.calls).toEqual([["launchctl", "bootout", "gui/501/org.ocw.runtime"]]);
+    expect(h.calls).toEqual([
+      ["launchctl", "print", "gui/501/org.ocw.runtime"],
+      ["launchctl", "bootout", "gui/501/org.ocw.runtime"],
+    ]);
     expect(existsSync(h.at(PLIST_PATH))).toBe(false);
   });
 
@@ -660,6 +678,7 @@ describe("service install on macOS (07.12, D-04, PD-11, RESEARCH Pitfall 9)", ()
     expect(statSync(h.at(`${LOG}.1`)).size).toBe(6 * 1024 * 1024);
     expect(existsSync(h.at(LOG))).toBe(false);
 
+    h.deps.controlRequest = answering([]);
     h.write(LOG, "y".repeat(1024 * 1024));
     await serviceCommand(["restart"], h.deps);
     expect(statSync(h.at(LOG)).size).toBe(1024 * 1024);
@@ -679,7 +698,7 @@ describe("service install on macOS (07.12, D-04, PD-11, RESEARCH Pitfall 9)", ()
 
 /** A daemon answering on the control socket with these sessions. */
 function answering(sessions: unknown[]) {
-  return async () => ({ ok: true, result: { paired: true, connected: true, sessions } });
+  return async () => ({ ok: true, result: { host: "service", paired: true, connected: true, sessions } });
 }
 
 const OLD = new Date("2026-01-01T00:00:00Z");
@@ -793,14 +812,35 @@ describe("re-install is idempotent (07.12, D-14, PD-11)", () => {
     expect(h.lines.join("\n")).toContain("restart with `ocw-runtime service restart` when no session runs");
   });
 
+  it.each(["restart", "uninstall"])(
+    "refuses a direct %s on a locked or busy installation",
+    async (action) => {
+      for (const reason of ["busy", "locked"]) {
+        const h = await installedUser([{ sessionId: "active" }]);
+        if (reason === "locked")
+          h.deps.controlRequest = async () => {
+            throw new Error("private diagnostic");
+          };
+        const before = readFileSync(h.at(USER_UNIT_PATH), "utf8");
+        expect(await serviceCommand([action], h.deps)).toBe(1);
+        expect(h.lines.join(" ")).not.toContain("private diagnostic");
+        expect(h.calls.flat()).not.toContain("restart");
+        expect(h.calls.flat()).not.toContain("disable");
+        expect(readFileSync(h.at(USER_UNIT_PATH), "utf8")).toBe(before);
+      }
+    },
+  );
+
   it("changed unit and a daemon that does not answer: no restart (a session may be running)", async () => {
     const h = await installedUser([]);
     h.deps.controlRequest = async () => {
       throw new Error("control socket timeout");
     };
-    h.write(USER_UNIT_PATH, EXPECTED_USER_UNIT.replace("RestartSec=5", "RestartSec=1"));
-    expect(await serviceCommand(["install"], h.deps)).toBe(0);
-    expect(h.calls.some((c) => c.includes("restart"))).toBe(false);
+    const previous = EXPECTED_USER_UNIT.replace("RestartSec=5", "RestartSec=1");
+    h.write(USER_UNIT_PATH, previous);
+    expect(await serviceCommand(["install"], h.deps)).toBe(1);
+    expect(readFileSync(h.at(USER_UNIT_PATH), "utf8")).toBe(previous);
+    expect(h.calls.some((c) => c.includes("restart") || c.includes("daemon-reload"))).toBe(false);
   });
 
   it("an installed unit that is stopped is started again", async () => {

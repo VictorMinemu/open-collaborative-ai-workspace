@@ -2,6 +2,7 @@ import {
   AI_MAX_STEPS,
   type AiChatPolicy,
   type AiGenerationStatus,
+  type AiReadSource,
   MessageInvokedSkill,
   type ModelCaps,
 } from "@ocw/contracts";
@@ -19,11 +20,12 @@ import {
   type Tx,
 } from "@ocw/db";
 import { type ModelMessage, type StopCondition, stepCountIs, type ToolSet } from "ai";
-import { and, asc, desc, eq, inArray, isNull, lt } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 import type { ObjectStorage } from "../artifact";
-import { aiAccessSql } from "../chat";
-import type { ResolvedModel } from "../model-gateway";
+import { aiAccessSql, isWorkCardNotice } from "../chat";
+import { loadAiChatPolicy, type ResolvedModel } from "../model-gateway";
 import { orgResource, type PermissionService } from "../organization";
+import { scopedSources, type WebAccess, type WebSearchScope } from "../web-research";
 import { attachmentPartsFor } from "./attachments";
 import {
   type BuildInput,
@@ -41,7 +43,7 @@ import {
   skillsBlockLines,
 } from "./skills";
 import { webUnavailableReason } from "./tools-state";
-import { searxngWebSearchTool } from "./web-tools";
+import { buildWebReadTool, buildWebSearchTool } from "./web-tools";
 
 /**
  * The seam between persisted state and the model call: persisted rows (seq order, before the answer being
@@ -95,9 +97,9 @@ const ESTIMATE_FILES: TurnFiles = {
 export interface TurnTools {
   resolved: ResolvedModel;
   perms: PermissionService;
-  /** `OCW_AI_SEARXNG_URL` (operator configuration); null = organization and mock models cannot search. */
-  searxngUrl: string | null;
-  /** The result domains of each SearXNG search this answer ran. */
+  webResearch: WebAccess;
+  webOff: boolean;
+  onRead(sources: AiReadSource[]): void;
   onSearch(domains: string[]): void;
   /** Where `read_skill` reads skill files (07.27-15): its own tenant transaction as the requester, and the storage. */
   db: Pick<TenantDb, "withTenant">;
@@ -200,18 +202,88 @@ async function webTools(
     perms,
     caps: resolved.caps,
     backend: resolved.ref.backend,
+    webOff: t.webOff,
   });
   if (reason !== null) return { tools: null, withheldReason: reason };
-  if (resolved.ref.backend === "chatgpt_plan") {
-    const hosted = resolved.hostedTools.web_search;
-    return { tools: hosted ? { web_search: hosted } : null, withheldReason: null };
-  }
-  // Organization keys and the mock: the self-hosted SearXNG only, never a provider-hosted (metered) search (D-04).
-  if (!t.searxngUrl) return { tools: null, withheldReason: null };
-  return {
-    tools: { web_search: searxngWebSearchTool({ baseUrl: t.searxngUrl, onSearch: t.onSearch }) },
-    withheldReason: null,
+  const orgId = generation.organizationId;
+  const tenant = { organizationId: orgId, userId: generation.requesterUserId };
+  const scope: WebSearchScope = { kind: "generation", key: generation.id };
+  // A later model step can run after a stop, a chat permission change or a Web toggle.
+  // Recheck in a short transaction. Never hold a database connection during the network request.
+  const checkAccess = async () => {
+    const allowed = await t.db.withTenant(tenant, async (current) => {
+      const [live] = await current
+        .select({
+          tools: aiChats.tools,
+          access: aiAccessSql(tenant.userId, aiGenerations.conversationId),
+        })
+        .from(aiGenerations)
+        .innerJoin(aiChats, eq(aiChats.conversationId, aiGenerations.conversationId))
+        .where(
+          and(
+            eq(aiGenerations.id, generation.id),
+            eq(aiGenerations.status, "running"),
+            eq(aiGenerations.instanceId, generation.instanceId),
+          ),
+        )
+        .limit(1);
+      if (!live?.tools?.web || (live.access !== "owner" && live.access !== "chat")) return false;
+      return (
+        (await webUnavailableReason(current, {
+          userId: tenant.userId,
+          policy: await loadAiChatPolicy(current),
+          perms,
+          caps: resolved.caps,
+          backend: resolved.ref.backend,
+          webOff: t.webOff,
+        })) === null
+      );
+    });
+    if (!allowed) throw new Error("Web access unavailable");
   };
+  const web_read = buildWebReadTool({
+    async read(input) {
+      await checkAccess();
+      const { block, pages } = await t.webResearch.read({ ...input, orgId }, { scope, respectRobots: false });
+      const sources = await t.db.withTenant(tenant, (current) =>
+        scopedSources(
+          current,
+          scope,
+          pages.map((page) => page.sourceId),
+        ),
+      );
+      return {
+        block,
+        sources: pages.map((page, index): AiReadSource => {
+          const { outcome, archivedAt } = page;
+          return {
+            href: sources[index]!.url,
+            domain: page.host,
+            outcome:
+              outcome === "read" ||
+              outcome === "archived" ||
+              outcome === "blocked" ||
+              outcome === "needs_browser"
+                ? outcome
+                : "failed",
+            ...(archivedAt ? { archivedAt } : {}),
+          };
+        }),
+      };
+    },
+    onRead: t.onRead,
+  });
+  const web_search =
+    resolved.ref.backend === "chatgpt_plan"
+      ? resolved.hostedTools.web_search
+      : buildWebSearchTool({
+          async search(input) {
+            await checkAccess();
+            return t.webResearch.search({ ...input, scope, orgId, interactive: true });
+          },
+          onSearch: t.onSearch,
+        });
+  return { tools: web_search ? { web_search, web_read } : null, withheldReason: null };
 }
 
 type Row = { id: string; authorKind: string; authorId: string | null };
@@ -248,8 +320,15 @@ async function participantsOf(
     .from(conversationMembers)
     .where(eq(conversationMembers.conversationId, conversationId));
   const othersWrote = rows.some((r) => r.authorId !== null && r.authorId !== ownerUserId);
+  // A transfer destination never becomes a personal chat, even if all grants have since been withdrawn.
+  const transferred =
+    (await tx.execute(sql`select app.transfer_untrusted(${conversationId}) as transferred`)).rows[0]
+      ?.transferred === true;
   const multiplayer =
-    grant !== undefined || members.some((m) => !(m.kind === "user" && m.id === ownerUserId)) || othersWrote;
+    transferred ||
+    grant !== undefined ||
+    members.some((m) => !(m.kind === "user" && m.id === ownerUserId)) ||
+    othersWrote;
   const names = new Map<string, string>();
   const agentsById = new Map<string, AgentInfo>();
   if (!multiplayer) return { participants: undefined, names, agentsById };
@@ -331,7 +410,7 @@ async function participantsOf(
 
   const humanMembers = members.filter((m) => m.kind === "user").length;
   // D-06 (06-12): a persona reads the whole chat, so an agent member counts as sharing (no personal instructions).
-  const shared = grant !== undefined || humanMembers > 1 || memberAgentIds.length > 0;
+  const shared = transferred || grant !== undefined || humanMembers > 1 || memberAgentIds.length > 0;
   return {
     participants: { roster, respondingTo, shared },
     names,
@@ -350,12 +429,13 @@ export async function loadTurn(
     .where(eq(messages.id, generation.assistantMessageId))
     .limit(1);
   if (!assistant) throw new Error("assistant message missing");
-  const rows = await tx
+  const history = await tx
     .select({
       id: messages.id,
       authorKind: messages.authorKind,
       authorId: messages.authorId,
       createdAt: messages.createdAt,
+      transferred: sql<boolean>`app.transfer_untrusted(${messages.conversationId},${messages.id})`,
       body: messages.body,
       status: messages.status,
       deletedAt: messages.deletedAt,
@@ -371,6 +451,9 @@ export async function loadTurn(
     )
     .orderBy(asc(messages.seq));
 
+  // Multiplayer carries recent access notices in the model context. Work
+  // notices belong only to history. Keep human messages with the same text.
+  const rows = history.filter((row) => !isWorkCardNotice(row));
   const assistantIds = rows.filter((r) => r.authorKind === "agent").map((r) => r.id);
   const statuses = new Map<string, AiGenerationStatus>();
   if (assistantIds.length) {
@@ -400,6 +483,7 @@ export async function loadTurn(
       status: r.status,
       generationStatus: model ? (statuses.get(r.id) ?? null) : null,
       deleted: r.deletedAt !== null,
+      ...(r.transferred ? { outsideContent: true } : {}),
     };
     if (r.authorKind === "system") return { ...base, kind: "notice" };
     // Read by the multiplayer format only (P-06): the solo prompt ignores author and time.

@@ -21,7 +21,7 @@ import {
 } from "../model-gateway";
 import { buildModelMessages, type PersistedTurn } from "./build-model-messages";
 import { DEFAULT_CHAT_TITLE, emitChatUpdated, type GenerationRow } from "./dto";
-import { type ReportedUsage, recordUsage } from "./usage";
+import { observedModel } from "./observed-model";
 
 /**
  * Automatic AI chat titles (05-10, AICHAT-04, D-06) with ADR-0014 semantics. A chat starts with `heuristicTitle` of
@@ -146,7 +146,6 @@ interface Prepared {
   resolved: ResolvedModel;
   instructions: string;
   prompt: ModelMessage[];
-  promptText: string;
 }
 
 /** `{code}` of an error for the log line: never its message or body (they may carry the prompt). */
@@ -220,25 +219,30 @@ export function createTitler(core: Core, deps: { gateway: ModelGateway; timeoutM
         // The small model is not usable right now: the chat's own model, same backend and owner.
         resolved = await deps.gateway.resolve(tx, chatRef, chat.ownerUserId);
       }
-      const promptText = [built.instructions, ...built.messages.map((m) => String(m.content))].join("\n");
       return {
         gen,
         ownerId: chat.ownerUserId,
         resolved,
         instructions: built.instructions,
         prompt: built.messages,
-        promptText,
       };
     });
   }
 
   /** Phase 2 (no transaction): the model call under the deadline. */
-  async function call(p: Prepared): Promise<{ text: string; usage: ReportedUsage | null }> {
+  async function call(p: Prepared): Promise<{ text: string }> {
     // A string id would route through the metered Vercel AI Gateway (P-04): never.
     if (typeof p.resolved.model === "string") throw new Error("model gateway returned a string model id");
     const signal = AbortSignal.any([AbortSignal.timeout(timeoutMs), closing.signal]);
     const result = streamText({
-      model: p.resolved.model,
+      model: observedModel(p.resolved, {
+        core,
+        organizationId: p.gen.organizationId,
+        userId: p.ownerId,
+        producer: "title",
+        executionKey: p.gen.id,
+        links: { conversationId: p.gen.conversationId, messageId: p.gen.assistantMessageId },
+      }),
       instructions: p.instructions,
       messages: p.prompt,
       abortSignal: signal,
@@ -248,23 +252,15 @@ export function createTitler(core: Core, deps: { gateway: ModelGateway; timeoutM
       onError: () => {},
     });
     let text = "";
-    let usage: ReportedUsage | null = null;
     let error: unknown = null;
     for await (const part of result.stream) {
       if (part.type === "text-delta") text += part.text;
-      else if (part.type === "finish") {
-        usage = {
-          inputTokens: part.totalUsage.inputTokens,
-          outputTokens: part.totalUsage.outputTokens,
-          cachedInputTokens: part.totalUsage.inputTokenDetails?.cacheReadTokens,
-          reasoningTokens: part.totalUsage.outputTokenDetails?.reasoningTokens,
-        };
-      } else if (part.type === "error") error ??= part.error;
+      else if (part.type === "error") error ??= part.error;
       else if (part.type === "abort") error ??= new DOMException("aborted", "AbortError");
     }
     if (signal.aborted) throw new DOMException("title deadline", "TimeoutError");
     if (error !== null) throw error;
-    return { text, usage };
+    return { text };
   }
 
   /** Phase 3 (owner's tenant transaction): meter, validate, conditional update, announce. */
@@ -272,17 +268,9 @@ export function createTitler(core: Core, deps: { gateway: ModelGateway; timeoutM
     organizationId: string,
     chatId: string,
     p: Prepared,
-    out: { text: string; usage: ReportedUsage | null },
+    out: { text: string },
   ): Promise<void> {
     await core.db.withTenant({ organizationId, userId: p.ownerId }, async (tx) => {
-      await recordUsage(tx, {
-        generation: p.gen,
-        kind: "title",
-        model: p.resolved.ref,
-        reported: out.usage,
-        promptText: p.promptText,
-        outputText: out.text,
-      });
       const title = normalizeSessionTitle(out.text);
       const valid = title !== null && SessionTitle.safeParse(title).success;
       if (!valid || title === null) {

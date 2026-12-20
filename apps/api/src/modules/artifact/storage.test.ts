@@ -1,11 +1,19 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { Readable } from "node:stream";
 import { BOT_FILE_LIMITS } from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createEnvFileSecretStore } from "../../lib/secret-store";
 import { streamServerAttachment } from "./index";
-import { attachmentKey, createObjectStorage, type ObjectStorage, ObjectTooLargeError } from "./storage";
+import { createSessionArtifactStorage } from "./session-storage";
+import {
+  attachmentKey,
+  createObjectStorage,
+  type ObjectStorage,
+  ObjectTooLargeError,
+  readExactObject,
+} from "./storage";
 
 /**
  * WR-05 (07.15 review): `rangeGet` asks for `bytes=0-<n-1>` but never trusts the store to honour it. ADR-0015 allows
@@ -384,4 +392,96 @@ describe("streamServerAttachment (07.17.1.1-08, PD-17)", () => {
     expect(out.contentType).toBe("application/octet-stream");
     expect(out.sizeBytes).toBe(html.length);
   });
+});
+
+describe("exact protected object lengths", () => {
+  it("stops a stalled response body when the verification lease expires", async () => {
+    const controller = new AbortController();
+    const stream = new Readable({ read() {} });
+    stream.push(Buffer.from([1]));
+    const pending = expect(readExactObject(stream, 2, controller.signal)).rejects.toThrow();
+    controller.abort();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const cancelled = stream.destroyed;
+    // Also release a broken implementation so the regression can finish.
+    if (!cancelled) stream.push(null);
+    await pending;
+    expect(cancelled).toBe(true);
+  });
+
+  it("rejects short and overlong objects without delivering a prefix", async () => {
+    const exact = Readable.from([Buffer.from([1]), Buffer.from([2, 3])]);
+    expect(await readExactObject(exact, 3)).toEqual(Uint8Array.of(1, 2, 3));
+    for (const size of [2, 4, -1, 1.5, Number.MAX_SAFE_INTEGER]) {
+      const stream = Readable.from([Buffer.from([1, 2, 3])]);
+      await expect(readExactObject(stream, size)).rejects.toThrow();
+      expect(stream.destroyed).toBe(true);
+    }
+  });
+
+  it("cuts a nonconforming store at the bound before it can send the rest", async () => {
+    mode = "ignore-range";
+    const stream = await storage.stream("opaque");
+    await expect(readExactObject(stream, 512)).rejects.toThrow();
+    await last?.closed;
+    expect(stream.destroyed).toBe(true);
+    expect(last?.finished).toBe(false);
+  });
+});
+
+it("keeps ordinary attachment storage independent of the session protection gate", () => {
+  const env = {
+    OCW_S3_ENDPOINT: "http://garage:3900",
+    OCW_S3_PUBLIC_URL: "https://uploads.example.test",
+    OCW_S3_BUCKET: "ocw-attachments",
+    OCW_S3_REGION: "garage",
+    OCW_S3_ACCESS_KEY_ID: "GKtest",
+  };
+  const secrets = createEnvFileSecretStore({ OCW_S3_SECRET_ACCESS_KEY: randomBytes(32).toString("hex") });
+  const keys = {
+    async put(): Promise<string> {
+      throw Error("unexpected seal");
+    },
+    async get(): Promise<Buffer> {
+      throw Error("unexpected unseal");
+    },
+  };
+  const options = { mode: "encrypted_only" as const, maxBytes: 2048, keys };
+  expect(createSessionArtifactStorage(env, secrets)).toBeNull();
+  expect(createSessionArtifactStorage(env, secrets, { mode: "enabled", maxBytes: 2048 })).toBeNull();
+  expect(createSessionArtifactStorage(env, secrets, { ...options, mode: "disabled" })).toBeNull();
+  expect(createSessionArtifactStorage(env, createEnvFileSecretStore({}), options)).toBeNull();
+  for (const maxBytes of [0, -1, 0.5, Number.MAX_SAFE_INTEGER])
+    expect(createSessionArtifactStorage(env, secrets, { ...options, maxBytes })).toBeNull();
+  for (const publicUrl of [
+    "http://localhost:3900",
+    "https://uploads.example.test/path",
+    "https://uploads.example.test/?q=1",
+    "https://user@uploads.example.test",
+    "https://uploads.example.test/#fragment",
+    "bad",
+  ]) {
+    expect(
+      createSessionArtifactStorage({ ...env, OCW_S3_PUBLIC_URL: publicUrl }, secrets, options),
+    ).toBeNull();
+  }
+  expect(createSessionArtifactStorage({ ...env, OCW_S3_PUBLIC_URL: null }, secrets, options)).toBeNull();
+  expect(createSessionArtifactStorage({ ...env, OCW_S3_ENDPOINT: null }, secrets, options)).toBeNull();
+  const ordinary = { ...env, OCW_S3_PUBLIC_URL: "http://localhost:3900" };
+  expect(createObjectStorage(ordinary, secrets)).not.toBeNull();
+  expect(
+    createSessionArtifactStorage(
+      { ...env, OCW_S3_ENDPOINT: "http://objects.example.test" },
+      secrets,
+      options,
+    ),
+  ).toBeNull();
+  expect(createSessionArtifactStorage(env, secrets, options)).not.toBeNull();
+  expect(
+    createSessionArtifactStorage(
+      { ...env, OCW_S3_ENDPOINT: "https://objects.example.test" },
+      secrets,
+      options,
+    ),
+  ).not.toBeNull();
 });

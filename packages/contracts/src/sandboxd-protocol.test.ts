@@ -414,3 +414,36 @@ describe("files: hash, move and the conditional write (07.25-04, D-09, D-27, D-3
     expect(SandboxdFilesMoveResponse.safeParse({ path: "/abs" }).success).toBe(false);
   });
 });
+
+describe("Files activity on the internal broker", () => {
+  it("bounds media chunks and conversion types and cannot name a workspace or policy on a conversion", () => {
+    const chunk = { target, path: "clip.webm", offset: 0, length: 2 * 1024 * 1024 };
+    expect(SANDBOXD_ROUTES.filesChunk.input.parse(chunk)).toEqual(chunk);
+    expect(SANDBOXD_ROUTES.filesChunk.input.safeParse({ ...chunk, length: chunk.length + 1 }).success).toBe(
+      false,
+    );
+    const doc = { format: "pdf", ext: "docx", bytes: "aGk=" };
+    expect(SANDBOXD_ROUTES.convert.input.parse(doc)).toEqual(doc);
+    for (const changed of [{ target }, { format: "xlsx" }, { bytes: "!!!!" }, { ext: "zip" }])
+      expect(SANDBOXD_ROUTES.convert.input.safeParse({ ...doc, ...changed }).success).toBe(false);
+  });
+  it("requires a turn for a snapshot read, typed restore digests and safe paths", () => {
+    expect(SANDBOXD_ROUTES.snapRead.input.safeParse({ target, path: "file" }).success).toBe(false);
+    const read = { target, turnId: ID, path: "a/b.md" };
+    expect(SANDBOXD_ROUTES.snapRead.input.parse(read)).toEqual(read);
+    expect(SANDBOXD_ROUTES.snapRead.input.safeParse({ ...read, path: "../x" }).success).toBe(false);
+    const restore = { target, turnId: ID, paths: [read.path], ifSha: { [read.path]: SHA256 } };
+    expect(SANDBOXD_ROUTES.snapRestore.input.parse(restore)).toEqual(restore);
+    expect(SANDBOXD_ROUTES.snapRestore.input.safeParse({ ...restore, ifSha: {} }).success).toBe(false);
+    expect(
+      SandboxdFilesWrite.safeParse({
+        target,
+        path: "x",
+        turnId: ID,
+        content: "hi",
+        encoding: "utf8",
+        mode: "overwrite",
+      }).success,
+    ).toBe(true);
+  });
+});

@@ -285,9 +285,12 @@ export const CHECK_INTERVALS = [
 ] as const;
 
 /** The Connector option: `{name} · workspace access` / `· your account` / `· your account · connect it first`. */
-export function connectorLabel(c: Pick<WatchOptionConnector, "name" | "authMode" | "connection">): string {
+export function connectorLabel(
+  c: Pick<WatchOptionConnector, "name" | "authMode" | "connection" | "accounts">,
+): string {
   // Organization headers and the organization's own account alike (07.14 D-04): one shared credential.
   if (isWorkspaceAccess(c.authMode)) return `${c.name} · workspace access`;
+  if (c.accounts && c.accounts.length > 1) return `${c.name} · ${c.accounts.length} accounts`;
   return c.connection === "connected"
     ? `${c.name} · your account`
     : `${c.name} · your account · connect it first`;
@@ -299,8 +302,9 @@ export function shareNotice(connector: string, channel: string, readers: number)
 }
 
 /** The 07.4 shared-use dialog for this board and connector (UI-SPEC R7 / Surface 7a). */
-export function shareHref(conversationId: string, connectorId: string): string {
-  return `/settings/connections?share=${encodeURIComponent(conversationId)}&connector=${encodeURIComponent(connectorId)}`;
+export function shareHref(conversationId: string, connectorId: string, connectionId?: string): string {
+  const account = connectionId === undefined ? "" : "&account=" + encodeURIComponent(connectionId);
+  return `/settings/connections?share=${encodeURIComponent(conversationId)}&connector=${encodeURIComponent(connectorId)}${account}`;
 }
 
 export function connectHref(connectorId: string): string {

@@ -1,229 +1,377 @@
-// Supervises the Local Runtime daemon child process (ADR-0005): start, restart with exponential
-// backoff on crash, stop the whole process group on quit. No Electron imports, so it is unit
-// tested with a fake child.
-
+// Desktop lifecycle only. Local execution belongs to the independently
+// leased daemon and survives the Electron process that launched it.
 import { EventEmitter } from "node:events";
+import { isDeepStrictEqual } from "node:util";
+import type { DaemonStatusPayload } from "../shared/ipc";
+import type { DesktopOwnership, VerifiedDaemon } from "./pidfile";
 
 export interface ChildLike {
   readonly pid?: number | undefined;
   on(event: "exit", listener: (code: number | null, signal: NodeJS.Signals | null) => void): this;
   on(event: "error", listener: (err: Error) => void): this;
+  off(event: "exit", listener: (code: number | null, signal: NodeJS.Signals | null) => void): this;
+  off(event: "error", listener: (err: Error) => void): this;
+  unref(): void;
 }
-
 export interface SupervisorDeps {
-  spawn: () => ChildLike;
-  /** Signal the child's whole process group (negative pid on POSIX). */
-  killGroup: (pid: number, signal: NodeJS.Signals) => void;
-  /**
-   * Review WR-03: asks the daemon to stop itself (its control socket's `shutdown`) before any signal; the signals
-   * follow only when it has not exited within `gracefulStopMs`. Windows: a signal would end the daemon alone.
-   */
-  requestStop?: (pid: number) => Promise<void>;
+  ownership: Pick<DesktopOwnership, "probe" | "claim" | "retire">;
+  spawn: (instanceId: string) => ChildLike;
+  requestStop: (owner: VerifiedDaemon, holdId?: string) => Promise<void>;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
-  onSpawned?: (pid: number) => void;
-  onExited?: (pid: number | undefined) => void;
 }
 
 export interface BackoffOptions {
   initialMs: number;
   maxMs: number;
   factor: number;
-  /** A child that stayed up this long resets the backoff. */
   stableMs: number;
-  /** Grace period between SIGTERM and SIGKILL on stop. */
-  killTimeoutMs: number;
-  /** With `requestStop`: how long the daemon may take to stop itself before the signals. */
   gracefulStopMs: number;
 }
-
 export const DEFAULT_BACKOFF: BackoffOptions = {
   initialMs: 1000,
   maxMs: 30_000,
   factor: 2,
   stableMs: 30_000,
-  killTimeoutMs: 5000,
   gracefulStopMs: 8000,
 };
+export type SupervisorState =
+  | "stopped"
+  | "starting"
+  | "running"
+  | "restarting"
+  | "locked"
+  | "external"
+  | "unavailable";
 
-export type SupervisorState = "stopped" | "starting" | "running" | "restarting";
-
-export function backoffDelay(
-  attempt: number,
-  o: Pick<BackoffOptions, "initialMs" | "maxMs" | "factor">,
-): number {
+export function backoffDelay(attempt: number, o: Pick<BackoffOptions, "initialMs" | "maxMs" | "factor">) {
   return Math.min(o.maxMs, Math.round(o.initialMs * o.factor ** Math.max(0, attempt)));
 }
 
 export class DaemonSupervisor extends EventEmitter {
-  private child: ChildLike | null = null;
+  private child: { pid: number | undefined; instanceId: string; release: () => void } | undefined;
+  private bound: VerifiedDaemon | undefined;
   private wanted = false;
   private attempt = 0;
   private startedAt = 0;
+  private revision = 0;
   private restartTimer: unknown = null;
-  private stopping: Promise<void> | null = null;
+  private stopping: Promise<boolean> | undefined;
+  private checking: Promise<void> | undefined;
   private _state: SupervisorState = "stopped";
+  private latest: DaemonStatusPayload | null = null;
   restarts = 0;
   readonly opts: BackoffOptions;
   private readonly now: () => number;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
-  private readonly clearTimer: (handle: unknown) => void;
-
+  private readonly clearTimer: (h: unknown) => void;
   constructor(
     private readonly deps: SupervisorDeps,
     opts: Partial<BackoffOptions> = {},
   ) {
     super();
     this.opts = { ...DEFAULT_BACKOFF, ...opts };
-    this.now = deps.now ?? Date.now;
+    this.now = deps.now ?? (() => performance.now());
     this.setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
     this.clearTimer = deps.clearTimer ?? ((h) => clearTimeout(h as NodeJS.Timeout));
   }
 
-  get state(): SupervisorState {
+  get state() {
     return this._state;
   }
-
-  get pid(): number | undefined {
-    return this.child?.pid;
+  get pid() {
+    return this.bound?.pid ?? this.child?.pid;
   }
-
-  /** Delay before the next restart, for display/tests. */
-  get nextDelayMs(): number {
+  get instanceId() {
+    return this._state === "running" ? this.bound?.instanceId : undefined;
+  }
+  get report() {
+    return this.latest;
+  }
+  get nextDelayMs() {
     return backoffDelay(this.attempt, this.opts);
   }
 
-  private setState(s: SupervisorState): void {
-    if (s === this._state) return;
-    this._state = s;
-    this.emit("state", s);
+  private setState(state: SupervisorState, report: DaemonStatusPayload | null = null) {
+    this.latest = report;
+    if (this._state === state) return;
+    this._state = state;
+    this.emit("state", state);
   }
 
-  start(): void {
+  async start() {
+    if (this.stopping) return;
     this.wanted = true;
-    if (this.child || this.restartTimer !== null) return;
-    this.launch();
+    if (this._state === "stopped") this.setState("starting");
+    await this.poll();
   }
 
-  private launch(): void {
-    this.restartTimer = null;
-    if (!this.wanted) return;
+  /** Called by the shell's existing bounded status timer, including after
+   * wake. A late reply can never reverse Stop, detach or a child exit. */
+  poll(): Promise<void> {
+    if (!this.wanted || this.restartTimer !== null) return Promise.resolve();
+    if (!this.checking) {
+      const revision = this.revision;
+      this.checking = this.check(revision)
+        .catch(() => {
+          if (revision === this.revision) this.setState("unavailable");
+        })
+        .finally(() => {
+          this.checking = undefined;
+        });
+    }
+    return this.checking;
+  }
+
+  private async check(revision: number) {
+    const allowed = () => this.wanted && revision === this.revision && this.restartTimer === null;
+    const result = await this.deps.ownership.probe(this.bound);
+    if (!allowed()) return;
+    if (result.state === "running") {
+      const { owner, report } = result;
+      const current = this.bound ?? this.child;
+      if (current && (current.pid !== owner.pid || current.instanceId !== owner.instanceId))
+        return this.setState("unavailable");
+      if (!current) this.startedAt = this.now();
+      this.bound = owner;
+      return this.setState("running", report);
+    }
+    if (result.state !== "absent") return this.setState(result.state);
+    // A directly supervised process remains authoritative until its exit
+    // event. A dropped endpoint, even during startup, never proves death.
+    if (this.child) return this.setState(this.bound ? "unavailable" : "starting");
+    if (this.bound) {
+      this.bound = undefined;
+      return this.scheduleRestart();
+    }
     this.setState("starting");
-    let child: ChildLike;
     try {
-      child = this.deps.spawn();
-    } catch (err) {
-      this.emit("spawn-error", err);
-      this.scheduleRestart();
-      return;
-    }
-    this.child = child;
-    this.startedAt = this.now();
-    let exited = false;
-    const onGone = (code: number | null, signal: NodeJS.Signals | null) => {
-      if (exited) return;
-      exited = true;
-      if (this.child === child) this.child = null;
-      this.deps.onExited?.(child.pid);
-      this.emit("exit", { code, signal });
-      if (!this.wanted) {
-        this.setState("stopped");
-        return;
+      const won = await this.deps.ownership.claim((instanceId) => this.launch(instanceId), allowed);
+      if (!won && allowed()) this.setState("unavailable");
+    } catch {
+      this.emit("spawn-error");
+      if (allowed()) {
+        if (this.child) this.setState("unavailable");
+        else this.scheduleRestart();
       }
-      if (this.now() - this.startedAt >= this.opts.stableMs) this.attempt = 0;
-      this.scheduleRestart();
-    };
-    child.on("exit", onGone);
-    child.on("error", (err) => {
-      this.emit("spawn-error", err);
-      // A child that failed to spawn never emits "exit".
-      if (child.pid === undefined) onGone(null, null);
-    });
-    if (child.pid !== undefined) {
-      this.deps.onSpawned?.(child.pid);
-      this.setState("running");
     }
   }
 
-  private scheduleRestart(): void {
-    if (!this.wanted) return;
-    const delay = backoffDelay(this.attempt, this.opts);
-    this.attempt += 1;
-    this.restarts += 1;
+  private launch(instanceId: string) {
+    const child = this.deps.spawn(instanceId);
+    this.startedAt = this.now();
+    const release = () => {
+      child.off("exit", gone);
+      child.off("error", error);
+      child.unref();
+    };
+    const gone = (code: number | null, signal: NodeJS.Signals | null) => {
+      if (this.child?.release !== release) return;
+      release();
+      this.child = undefined;
+      this.bound = undefined;
+      this.revision++;
+      this.emit("exit", { code, signal });
+      if (this.wanted) this.scheduleRestart();
+    };
+    const error = () => {
+      this.emit("spawn-error");
+      if (child.pid === undefined) gone(null, null);
+    };
+    this.child = { pid: child.pid, instanceId, release };
+    child.on("exit", gone);
+    child.on("error", error);
+    return child;
+  }
+
+  private scheduleRestart() {
+    if (!this.wanted || this.restartTimer !== null) return;
+    if (this.now() - this.startedAt >= this.opts.stableMs) this.attempt = 0;
+    this.startedAt = this.now();
+    const delay = this.nextDelayMs;
+    this.attempt++;
+    this.restarts++;
     this.setState("restarting");
     this.emit("restart-scheduled", delay);
-    this.restartTimer = this.setTimer(() => this.launch(), delay);
+    this.restartTimer = this.setTimer(() => {
+      this.restartTimer = null;
+      void this.poll();
+    }, delay);
   }
 
-  /**
-   * Stop and do not restart. SIGTERM the process group, SIGKILL after the grace period; with `requestStop`, the daemon
-   * is first asked to stop itself and the signals follow only after `gracefulStopMs` (review WR-03).
-   */
-  stop(): Promise<void> {
+  private cancel() {
     this.wanted = false;
-    if (this.restartTimer !== null) {
-      this.clearTimer(this.restartTimer);
-      this.restartTimer = null;
-    }
-    const child = this.child;
-    if (!child || child.pid === undefined) {
-      this.child = null;
-      this.setState("stopped");
-      return Promise.resolve();
-    }
+    this.revision++;
+    if (this.restartTimer !== null) this.clearTimer(this.restartTimer);
+    this.restartTimer = null;
+    this.latest = null;
+  }
+
+  /** Ordinary quit drops shell resources only. No shutdown, lease release,
+   * pidfile removal or process signal belongs in this path. */
+  detach() {
+    this.cancel();
+    this.child?.release();
+    this.child = undefined;
+    this.bound = undefined;
+    this.setState("stopped");
+  }
+
+  /** A retained menu callback cannot stop the next owner. */
+  async stopInstance(instanceId: string | undefined) {
+    if (!instanceId || this.instanceId !== instanceId || this.stopping) return false;
+    return this.stop((_report, owner, previous) => !previous && owner.instanceId === instanceId);
+  }
+
+  /** The shutdown command is bound to a fresh proof of the same instance.
+   * Lost replies are settled by confirmed exit, never by sending signals. */
+  stop(
+    allow?: (report: DaemonStatusPayload, owner: VerifiedDaemon, previousEnrollment: boolean) => boolean,
+    holdId?: string,
+  ): Promise<boolean> {
     if (this.stopping) return this.stopping;
-    const pid = child.pid;
-    this.stopping = new Promise<void>((resolve) => {
-      let done = false;
-      let killTimer: unknown = null;
-      let graceTimer: unknown = null;
-      const finish = () => {
-        if (done) return;
-        done = true;
-        if (killTimer !== null) this.clearTimer(killTimer);
-        if (graceTimer !== null) this.clearTimer(graceTimer);
-        this.stopping = null;
-        resolve();
-      };
-      const signal = () => {
-        if (done || killTimer !== null) return;
-        if (graceTimer !== null) this.clearTimer(graceTimer);
-        graceTimer = null;
-        try {
-          this.deps.killGroup(pid, "SIGTERM");
-        } catch {
-          // already gone
-        }
-        killTimer = this.setTimer(() => {
-          try {
-            this.deps.killGroup(pid, "SIGKILL");
-          } catch {
-            // already gone
-          }
-          // Do not hang quit forever if the exit event never comes.
-          this.setTimer(finish, 500);
-        }, this.opts.killTimeoutMs);
-      };
-      child.on("exit", finish);
-      const requestStop = this.deps.requestStop;
-      if (!requestStop) {
-        signal();
-        return;
-      }
-      graceTimer = this.setTimer(signal, this.opts.gracefulStopMs);
-      // A request that fails (the daemon does not answer, or is too old to know it) goes straight to the signals.
-      void Promise.resolve()
-        .then(() => requestStop(pid))
-        .catch(() => signal());
-    });
+    this.cancel();
+    this.setState("unavailable");
+    this.stopping = this.drain(this.bound, this.child, allow, holdId)
+      .catch(() => false)
+      .then((stopped) => {
+        if (stopped) this.detach();
+        return stopped;
+      })
+      .finally(() => {
+        this.stopping = undefined;
+      });
     return this.stopping;
   }
+  private async drain(
+    previous: VerifiedDaemon | undefined,
+    child: typeof this.child,
+    allow?: (report: DaemonStatusPayload, owner: VerifiedDaemon, previousEnrollment: boolean) => boolean,
+    holdId?: string,
+  ) {
+    await this.checking;
+    const result = await this.deps.ownership.probe(previous, true);
+    if (result.state === "absent") return !allow && !this.child && this.deps.ownership.retire(previous);
+    if (result.state !== "running") return false;
+    const { owner, report } = result;
+    const current = previous ?? child;
+    if (
+      (current && (current.instanceId !== owner.instanceId || current.pid !== owner.pid)) ||
+      (allow && !allow(report, owner, result.previousEnrollment === true))
+    )
+      return false;
+    const end = this.now() + this.opts.gracefulStopMs;
+    const request = holdId ? this.deps.requestStop(owner, holdId) : this.deps.requestStop(owner);
+    await request.catch(() => undefined);
+    do {
+      if (await this.deps.ownership.retire(owner)) return true;
+      if (this.now() >= end) return false;
+      await new Promise<void>((resolve) => this.setTimer(resolve, 100));
+    } while (this.now() <= end);
+    return false;
+  }
 
-  /** Stop then start again (e.g. after pairing, to hand the daemon its new token). */
-  async restart(): Promise<void> {
-    await this.stop();
+  /** Explicit unpair after terminal rejection. The signer has already
+   * retired, so no new launch or command may be authorized by this path. */
+  async retireExited() {
+    if (this.stopping) return false;
+    this.cancel();
+    const previous = this.bound;
+    await this.checking;
+    if (this.child || !(await this.deps.ownership.retire(previous))) return false;
+    this.detach();
+    return true;
+  }
+
+  /** The updater owns one hold on one instance. Recheck its live state
+   * immediately before ordering shutdown. A paused runtime must still be absent. */
+  async stopForInstall(
+    hold: { instanceId: string; holdId: string } | null,
+    current: () => boolean = () => true,
+    automatic = false,
+  ) {
+    if (!current() || this.stopping || (this.checking && this._state !== "running")) return false;
+    if (!hold) {
+      if (this._state !== "stopped" || this.child || this.bound) return false;
+      const revision = this.revision;
+      const absent = () =>
+        current() && revision === this.revision && this._state === "stopped" && !this.child && !this.bound;
+      const result = await this.deps.ownership.probe();
+      return result.state === "absent" && absent() && (await this.deps.ownership.retire()) && absent();
+    }
+    const owner = this.bound;
+    if (!owner || hold.instanceId !== owner.instanceId || !hold.holdId || this._state !== "running")
+      return false;
+    const revision = this.revision;
+    const stopped = await this.stop((report, fresh, previousEnrollment) => {
+      const held = report.appUpdate;
+      return (
+        !previousEnrollment &&
+        revision + 1 === this.revision &&
+        isDeepStrictEqual(owner, fresh) &&
+        (!automatic || report.runtimeUpdates?.effectiveLevel === "automatic") &&
+        held?.state === "held" &&
+        held.running === 0 &&
+        held.holdId === hold.holdId &&
+        current()
+      );
+    }, hold.holdId);
+    // Failed validation must leave the original adopted daemon supervised.
+    // Never apply this recovery after another lifecycle operation took over.
+    if (!stopped && revision + 1 === this.revision && this.bound === owner) {
+      this.wanted = true;
+      await this.poll();
+    }
+    return stopped && current();
+  }
+
+  /** Check the exact receipt again after the asynchronous owner probe.
+   * Cancellation before commit leaves an adopted owner under supervision. */
+  async stopForHold(hold: { instanceId: string; holdId: string }, restore?: () => boolean) {
+    if (this.stopping || !hold.holdId || this.instanceId !== hold.instanceId) return false;
+    const revision = this.revision;
+    const stopped = await this.stop((report, owner, previousEnrollment) => {
+      if (previousEnrollment || this.revision !== revision + 1) return false;
+      if (restore && (!restore() || !report.connected || !report.paired)) return false;
+      const current = report.appUpdate;
+      return (
+        owner.instanceId === hold.instanceId &&
+        current?.state === "held" &&
+        current.holdId === hold.holdId &&
+        current.running === 0
+      );
+    }, hold.holdId);
+    if (!stopped && restore && this.revision === revision + 1 && this.bound?.instanceId === hold.instanceId) {
+      this.wanted = true;
+      await this.poll();
+    }
+    return stopped;
+  }
+
+  /** Reconnection to the same enrollment must not cut an active turn.
+   * A completed promotion retires only the positively identified prior
+   * enrollment, even if the first status arrived after that promotion. */
+  async reconnect() {
+    if (this.stopping) return false;
+    await this.checking;
+    await this.start();
+    const deadline = this.now() + this.opts.gracefulStopMs;
+    while (this.state === "starting" && this.wanted && this.child && this.now() < deadline) {
+      await new Promise<void>((resolve) => this.setTimer(resolve, 100));
+      await this.poll();
+    }
+    if (this.state === "running") return this.report?.paired === true;
+    if (!this.wanted || this.state !== "unavailable") return false;
+    return this.restart((_report, _owner, previousEnrollment) => previousEnrollment);
+  }
+
+  async restart(
+    allow?: (report: DaemonStatusPayload, owner: VerifiedDaemon, previousEnrollment: boolean) => boolean,
+  ) {
+    if (!(await this.stop(allow))) return false;
     this.attempt = 0;
-    this.start();
+    await this.start();
+    return this.state === "running" || this.state === "starting";
   }
 }

@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { EnrollDeviceResponse } from "./device";
+import { EnrollDeviceRequest, EnrollDeviceResponse } from "./device";
 import {
   ApprovePairingRequest,
+  DEVICE_CODE_GRANT_TYPE,
   DenyPairingRequest,
   formatUserCode,
   normalizeUserCode,
@@ -18,6 +19,7 @@ import {
   USER_CODE_ALPHABET,
   USER_CODE_LENGTH,
 } from "./device-pairing";
+import { enrollment } from "./device-proof-vectors.test-fixture";
 
 const DEVICE_ID = "0199f0a0-0000-7000-8000-000000000001";
 const ORG_ID = "0199f0a0-0000-7000-8000-000000000002";
@@ -86,12 +88,21 @@ describe("pairing requests and answers (07.12, D-03, RFC 8628)", () => {
     expect(StartPairingResponse.safeParse({ ...answer, userCode: "ABCU-EFGH" }).success).toBe(false);
   });
 
-  it("PairingTokenRequest refuses a device code under 32 characters or an extra key", () => {
-    expect(PairingTokenRequest.safeParse({ deviceCode: DEVICE_CODE }).success).toBe(true);
-    expect(PairingTokenRequest.safeParse({ deviceCode: "x".repeat(31) }).success).toBe(false);
-    expect(PairingTokenRequest.safeParse({ deviceCode: DEVICE_CODE, userCode: "ABCD-EFGH" }).success).toBe(
-      false,
-    );
+  it("accepts only the three RFC 8628 token fields and a canonical device code", () => {
+    const form = {
+      client_id: enrollment.clientId,
+      device_code: enrollment.nonce,
+      grant_type: DEVICE_CODE_GRANT_TYPE,
+    };
+    expect(PairingTokenRequest.parse(form)).toEqual(form);
+    for (const invalid of [
+      { deviceCode: DEVICE_CODE },
+      { ...form, device_code: "x".repeat(31) },
+      { ...form, userCode: "ABCD-EFGH" },
+      { ...form, grant_type: "device_code" },
+      { ...form, client_id: "" },
+    ])
+      expect(PairingTokenRequest.safeParse(invalid).success).toBe(false);
   });
 
   it("lookup, approve and deny take a typed code; a U is refused", () => {
@@ -129,26 +140,72 @@ describe("pairing requests and answers (07.12, D-03, RFC 8628)", () => {
   });
 });
 
-describe("EnrollDeviceResponse (07.12, D-06)", () => {
+describe("signed enrollment responses", () => {
   const today = { deviceId: DEVICE_ID, organizationId: ORG_ID, deviceToken: "ocwd_token" };
 
-  it("parses the three-field answer older APIs return", () => {
-    expect(EnrollDeviceResponse.parse(today)).toEqual(today);
-  });
-
-  it("parses the answer with the device name, the web URL, the organization and the owner", () => {
-    const rich = {
-      ...today,
+  it("accepts an owner code only for a new public key and one client", () => {
+    const input = {
+      code: "abcd efgh",
+      client_id: enrollment.clientId,
+      public_key: enrollment.nonce,
+      intent: "new",
       name: "build-01",
-      webUrl: "https://ocw.example.com",
-      organizationName: "Acme",
-      ownerName: "Ada Lovelace",
+      platform: "linux",
     };
-    expect(EnrollDeviceResponse.parse(rich)).toEqual(rich);
-    expect(EnrollDeviceResponse.safeParse({ ...rich, webUrl: "not a url" }).success).toBe(false);
+    expect(EnrollDeviceRequest.parse(input)).toEqual(input);
+    for (const changed of [
+      { public_key: undefined },
+      { intent: "upgrade" },
+      { code: "INVALID" },
+      { device_id: DEVICE_ID },
+      { client_id: "" },
+      { public_key: "short" },
+    ])
+      expect(EnrollDeviceRequest.safeParse({ ...input, ...changed }).success).toBe(false);
   });
 
-  it("is the pairing token answer", () => {
-    expect(PairingTokenResponse).toBe(EnrollDeviceResponse);
+  it("starts review without a device credential or an unverified owner name", () => {
+    const pending = {
+      device_code: enrollment.nonce,
+      user_code: "ABCD-EFGH",
+      verification_uri: "https://ocw.example.com/settings/devices?add=server",
+      expires_in: 600,
+      interval: 5,
+    };
+    expect(EnrollDeviceResponse.parse(pending)).toEqual(pending);
+    for (const invalid of [
+      today,
+      {
+        ...today,
+        name: "build-01",
+        webUrl: "https://ocw.example.com",
+        organizationName: "Acme",
+        ownerName: "Ada",
+      },
+      { ...pending, deviceToken: today.deviceToken },
+      { ...pending, verification_uri: "not a url" },
+      { ...pending, ownerName: "Ada" },
+    ])
+      expect(EnrollDeviceResponse.safeParse(invalid).success).toBe(false);
+  });
+
+  it("limits a successful poll to a short-lived grant and a signing challenge", () => {
+    const answer = {
+      access_token: `ocwb_${enrollment.nonce}`,
+      token_type: "Bearer",
+      expires_in: 30,
+      device_id: DEVICE_ID,
+      challenge: enrollment,
+    };
+    expect(PairingTokenResponse.parse(answer)).toEqual(answer);
+    for (const invalid of [
+      today,
+      { ...answer, deviceToken: today.deviceToken },
+      { ...answer, access_token: today.deviceToken },
+      { ...answer, expires_in: 61 },
+      { ...answer, expires_in: 0 },
+      { ...answer, challenge: undefined },
+    ])
+      expect(PairingTokenResponse.safeParse(invalid).success).toBe(false);
   });
 });

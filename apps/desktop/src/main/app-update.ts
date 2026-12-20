@@ -66,6 +66,8 @@ export interface UpdaterLike {
    * `quitAndInstall`, which returns nothing and would call `app.quit()` a second time from inside the quit event.
    */
   install(isSilent?: boolean, isForceRunAfter?: boolean): boolean;
+  /** Cheap identity check before committing to shutdown. Installation repeats the full measurement. */
+  readyForInstall?(): boolean;
   prepareDownloaded?(info: { version: string; downloadedFile: string }): Promise<void>;
 }
 
@@ -109,6 +111,10 @@ export interface AppUpdateDeps {
    */
   holdState?: () => Promise<unknown>;
   daemon: () => DaemonKind;
+  /** Opaque main-process installation, generation and instance snapshot. */
+  owner: () => string | null;
+  /** Re-prove this hold on its own instance or prove absence. */
+  shutdown: (holdId: string | null, current: () => boolean, automatic: boolean) => Promise<boolean>;
   quit: () => void;
   /** `app.relaunch()`: the quit goes on and this version opens again (an install that did not start, WR-01). */
   relaunch: () => void;
@@ -166,6 +172,7 @@ export interface AppUpdateView {
 
 type Action = () => void | Promise<void>;
 interface PendingHold {
+  owner: string;
   action: Action;
   previous: Phase;
   /** The hold this wait started (review CR-01); null until an answer names it. */
@@ -174,6 +181,8 @@ interface PendingHold {
   asking: boolean;
 }
 interface Acting {
+  owner: string;
+  automatic: boolean;
   previous: Phase;
   /** The hold the action runs under (null: none was needed). */
   holdId: string | null;
@@ -259,9 +268,15 @@ export class AppUpdateController {
   /** No status yet, or one without a level: `notify` (never install unattended without a known level). */
   private level: UpdateLevel = "notify";
   private readyVersion: string | null = null;
+  private attempt = 0;
+  private delivery?: { version: string; downloadedFile: string };
   /** The quit is the update's restart (a click or the unattended restart): install silently and relaunch. */
   private restartRequested = false;
   private installStarted = false;
+  private finishing = false;
+  private reported = false;
+  private epoch = 0;
+  private permission: { version: string; restart: boolean; epoch: number } | null = null;
   private started = false;
   private stopped = false;
   /** Who started the running check or download: a click shows its failure, an automatic run fails silently. */
@@ -289,7 +304,10 @@ export class AppUpdateController {
     this.set({ ...this.phase, percent });
   };
   private readonly onDownloaded = (event: { version: string; downloadedFile: string }) => {
-    void this.downloaded(event).catch(() => this.fail(null));
+    if (this.stopped || this.phase.kind !== "downloading") return;
+    if (this.delivery || event?.version !== this.phase.version || !event.downloadedFile)
+      return this.fail(null);
+    this.delivery = { version: event.version, downloadedFile: event.downloadedFile };
   };
   private readonly onError = (error: Error) => {
     if (this.phase.kind === "checking" || this.phase.kind === "downloading") this.fail(error);
@@ -314,6 +332,7 @@ export class AppUpdateController {
   }
 
   stop(): void {
+    if (!this.permission) this.cancelWait();
     this.stopped = true;
     for (const t of [this.firstTimer, this.autoTimer, this.idleTimer, this.boundTimer]) this.clear(t);
     this.firstTimer = this.autoTimer = this.idleTimer = this.boundTimer = null;
@@ -326,14 +345,18 @@ export class AppUpdateController {
   /** Every daemon status poll: the level (first automatic check, schedule) and the restart hold's progress. */
   onDaemonStatus(status: DaemonUpdateStatus): void {
     if (this.stopped) return;
-    if (status.reported) {
-      const next = status.level ?? "notify";
-      const changed = next !== this.level;
-      this.level = next;
-      if (!this.firstDone) this.firstCheck();
-      else if (changed) this.scheduleAuto();
-      if (changed) this.syncIdleTimer();
+    this.reported = status.reported;
+    if (!status.reported) {
+      if (this.pending) this.endWait(this.pending, UPDATE_SENTENCES.runtimeUnreachable, true);
+      this.syncIdleTimer();
+      return;
     }
+    const next = status.level ?? "notify";
+    const changed = next !== this.level;
+    this.level = next;
+    if (!this.firstDone) this.firstCheck();
+    else if (changed) this.scheduleAuto();
+    this.syncIdleTimer();
     const parsed = DaemonAppUpdate.safeParse(status.appUpdate);
     if (parsed.success) this.onHoldStatus(parsed.data);
   }
@@ -344,6 +367,8 @@ export class AppUpdateController {
     if (!updater || this.stopped || this.pending || this.acting) return;
     if (this.phase.kind !== "idle" && this.phase.kind !== "fallback") return;
     if (source === "auto" && this.level === "off") return;
+    const attempt = ++this.attempt;
+    this.delivery = undefined;
     this.source = source;
     this.notice = null;
     this.set({ kind: "checking" });
@@ -351,9 +376,10 @@ export class AppUpdateController {
     try {
       result = await updater.checkForUpdates();
     } catch (error) {
-      return this.fail(error);
+      if (this.attempt === attempt) this.fail(error);
+      return;
     }
-    if (this.stopped || this.current().kind !== "checking") return;
+    if (this.stopped || this.attempt !== attempt || this.current().kind !== "checking") return;
     const version = stableVersion(result?.updateInfo?.version);
     if (!result?.isUpdateAvailable || !version || compareVersions(version, this.deps.currentVersion) <= 0) {
       this.set({ kind: "idle" });
@@ -363,9 +389,18 @@ export class AppUpdateController {
     }
     this.set({ kind: "downloading", version, percent: 0 });
     try {
-      await updater.downloadUpdate();
+      const paths = await updater.downloadUpdate();
+      if (this.stopped || this.attempt !== attempt || this.current().kind !== "downloading") return;
+      // Native completion events precede the downloader promise, including
+      // cache hits. Require the same complete file from both before staging.
+      const event = this.completedDelivery();
+      if (!event || !Array.isArray(paths) || paths.length !== 1 || paths[0] !== event.downloadedFile)
+        return this.fail(null);
+      void this.downloaded(event, attempt).catch(() => {
+        if (this.attempt === attempt) this.fail(null);
+      });
     } catch (error) {
-      if (this.current().kind === "downloading") this.fail(error);
+      if (this.attempt === attempt && this.current().kind === "downloading") this.fail(error);
     }
   }
 
@@ -381,7 +416,7 @@ export class AppUpdateController {
    * phase and reopens the gates; it never escapes.
    */
   async holdThen(action: Action): Promise<void> {
-    if (this.stopped || this.pending || this.acting) return;
+    if (this.stopped || this.pending || this.acting || this.finishing || this.permission) return;
     const previous = this.phase;
     this.notice = null;
     const daemon = this.deps.daemon();
@@ -389,8 +424,13 @@ export class AppUpdateController {
       this.notice = UPDATE_SENTENCES.externalRuntime;
       return this.set(previous);
     }
-    if (daemon !== "ours") return this.run(action, previous, null);
-    const pending: PendingHold = { action, previous, holdId: null, asking: false };
+    const owner = this.deps.owner();
+    if (!owner) {
+      this.notice = UPDATE_SENTENCES.runtimeUnreachable;
+      return this.set(previous);
+    }
+    if (daemon !== "ours") return this.run(action, previous, null, owner);
+    const pending: PendingHold = { action, previous, holdId: null, asking: false, owner };
     this.pending = pending;
     this.boundTimer = this.timer(WAIT_BOUND_MS, () => {
       this.boundTimer = null;
@@ -413,6 +453,95 @@ export class AppUpdateController {
     this.set(acting.previous);
   }
 
+  /** A suspend or resume invalidates every asynchronous step that began
+   * before the power event. A completed candidate can be checked again. */
+  interrupt(): void {
+    if (this.stopped) return;
+    this.epoch++;
+    this.reported = false;
+    this.cancelWait();
+    if (this.phase.kind === "checking" || this.phase.kind === "downloading") {
+      this.attempt++;
+      this.delivery = undefined;
+      this.set({ kind: "idle" });
+    }
+    this.syncIdleTimer();
+  }
+
+  /** before-quit obtains one receipt for a later quit event. A normal
+   * automatic quit may acquire an idle hold but must never request a drain. */
+  async prepareQuit(requested = this.restartRequested): Promise<boolean> {
+    if (this.finishing || this.permission || this.stopped || this.installStarted) return false;
+    this.finishing = true;
+    const epoch = this.epoch;
+    const version = this.readyVersion;
+    const restart = this.restartRequested;
+    const acting = this.acting;
+    let acquired: string | null = null;
+    try {
+      if (
+        requested !== restart ||
+        !this.updater ||
+        !this.deps.installAllowed ||
+        !version ||
+        this.pending ||
+        (restart ? !acting : this.phase.kind !== "ready")
+      )
+        return false;
+      const owner = this.deps.owner();
+      const daemon = this.deps.daemon();
+      const valid = () =>
+        !this.stopped &&
+        this.epoch === epoch &&
+        this.readyVersion === version &&
+        this.acting === acting &&
+        (!acting?.automatic || this.away()) &&
+        ((restart && !acting?.automatic) || (this.level === "automatic" && this.reported));
+      if (!owner || daemon === "external_install" || (acting && acting.owner !== owner) || !valid())
+        return false;
+      if (!restart && daemon === "ours") {
+        acquired = await this.serial(async () => {
+          if (!valid() || this.deps.owner() !== owner) return null;
+          const reply = await this.askHold(false);
+          if (!reply) await this.releaseLostHold();
+          if (!this.idleHold(reply)) {
+            if (reply?.holdId) await this.sendRelease(reply.holdId);
+            return null;
+          }
+          return reply.holdId;
+        });
+      }
+      const id = acting?.holdId ?? acquired;
+      if (
+        (daemon === "ours") !== !!id ||
+        !valid() ||
+        this.deps.daemon() !== daemon ||
+        this.deps.owner() !== owner
+      )
+        return false;
+      if (this.updater.readyForInstall && !this.updater.readyForInstall()) {
+        this.readyVersion = null;
+        return false;
+      }
+      if (!(await this.deps.shutdown(id, valid, !restart || !!acting?.automatic)) || !valid()) return false;
+      this.permission = { version, restart, epoch };
+      return true;
+    } catch {
+      return false;
+    } finally {
+      if (!this.permission) {
+        if (acquired) this.releaseHold(acquired);
+        this.cancelWait();
+        if (version && !this.readyVersion) {
+          this.notice = UPDATE_SENTENCES.checkFailed;
+          this.set({ kind: "idle" });
+        }
+        await this.controlChain;
+      }
+      this.finishing = false;
+    }
+  }
+
   /** The 07.13 notice for a platform without an updater (`.deb`, dmg, unwritable folder…): a checked release page. */
   setFallbackNotice(notice: { version: string; url: string } | null): void {
     if (this.updater || this.stopped) return;
@@ -433,17 +562,23 @@ export class AppUpdateController {
    */
   onQuit(): void {
     const updater = this.updater;
-    const version = this.readyVersion;
-    if (!updater || !this.deps.installAllowed || !version || this.installStarted) return;
-    const restart = this.restartRequested;
-    if (!restart && this.level !== "automatic") return;
+    const permission = this.permission;
+    this.permission = null;
+    if (
+      !updater ||
+      !this.deps.installAllowed ||
+      !permission ||
+      permission.epoch !== this.epoch ||
+      this.installStarted
+    )
+      return;
+    const { version, restart } = permission;
     // Review WR-03: the installer or the swap would kill a daemon started by hand from the install folder.
-    if (this.deps.daemon() === "external_install") return;
     this.installStarted = true;
     let started = false;
     try {
       // Silent; relaunch only when the quit is the update's restart (a normal quit at `automatic` stays quit).
-      started = updater.install(true, restart) === true;
+      started = this.deps.daemon() !== "external_install" && updater.install(true, restart) === true;
     } catch {
       started = false;
     }
@@ -486,11 +621,14 @@ export class AppUpdateController {
     pending.asking = true;
     this.lastAskAt = this.now();
     const answer = await this.serial(async () => {
-      if (this.pending !== pending) return null; // cancelled before it was sent: nothing to ask
+      // A queued request must never be retargeted after the previous release.
+      if (this.pending !== pending || pending.owner !== this.deps.owner() || this.deps.daemon() !== "ours")
+        return null;
       const got = await this.askHold(true);
       if (this.pending !== pending) {
         // The wait ended while the request was in flight: a hold it started is released before any next request.
         if (got?.holdId) await this.sendRelease(got.holdId);
+        else if (!got) await this.releaseLostHold();
         return null;
       }
       // No readable answer: the request may still have closed the gates, so the hold that is on is released by id.
@@ -502,13 +640,25 @@ export class AppUpdateController {
     if (!answer) return this.endWait(pending, UPDATE_SENTENCES.runtimeUnreachable, true);
     if (answer.holdId) pending.holdId = answer.holdId;
     // Only this wait's own hold lets the app quit; a `held` without an id is somebody else's.
-    if (answer.held && answer.holdId) return this.proceed(pending);
+    if (
+      this.deps.owner() !== pending.owner ||
+      this.deps.daemon() !== "ours" ||
+      (answer.holdId && answer.held && !this.idleHold(answer))
+    )
+      return this.endWait(pending, UPDATE_SENTENCES.runtimeUnreachable, true);
+    if (this.idleHold(answer)) return this.proceed(pending);
     this.set({
       kind: "waiting",
       version: versionOf(pending.previous),
       running: answer.running,
       waitingFor: answer.blocked ? "runtime_update" : "sessions",
     });
+  }
+
+  private idleHold(answer: AppUpdateHoldAnswer | null): answer is AppUpdateHoldAnswer & { holdId: string } {
+    return (
+      !!answer?.held && !!answer.holdId && answer.state === "held" && !answer.blocked && answer.running === 0
+    );
   }
 
   private async askHold(drain: boolean): Promise<AppUpdateHoldAnswer | null> {
@@ -527,8 +677,13 @@ export class AppUpdateController {
   private onHoldStatus(hold: DaemonAppUpdate): void {
     const pending = this.pending;
     if (!pending) return;
+    if (this.deps.owner() !== pending.owner || this.deps.daemon() !== "ours") {
+      this.endWait(pending, UPDATE_SENTENCES.runtimeUnreachable, true);
+      return;
+    }
     if (hold.state === "held") {
-      if (pending.holdId !== null && hold.holdId === pending.holdId) void this.proceed(pending);
+      if (!hold.running && pending.holdId !== null && hold.holdId === pending.holdId)
+        void this.proceed(pending);
       return;
     }
     const phase = this.phase;
@@ -540,7 +695,7 @@ export class AppUpdateController {
     // Idle: the hold ended or was refused. A status read just before the last ask is ignored.
     if (this.now() - this.lastAskAt < REASK_MS) return;
     if (phase.waitingFor === "sessions" && hold.lastEnd === "timed_out") {
-      this.endWait(pending, UPDATE_SENTENCES.holdTimedOut, false);
+      this.endWait(pending, UPDATE_SENTENCES.holdTimedOut, true);
       return;
     }
     void this.ask(pending);
@@ -551,7 +706,7 @@ export class AppUpdateController {
     this.pending = null;
     this.clear(this.boundTimer);
     this.boundTimer = null;
-    await this.run(pending.action, pending.previous, pending.holdId);
+    await this.run(pending.action, pending.previous, pending.holdId, pending.owner);
   }
 
   /** Ends a wait. Its known hold is released by id; a request still in flight releases the hold it started itself. */
@@ -565,8 +720,14 @@ export class AppUpdateController {
     this.set(pending.previous);
   }
 
-  private async run(action: Action, previous: Phase, holdId: string | null): Promise<void> {
-    const acting: Acting = { previous, holdId };
+  private async run(
+    action: Action,
+    previous: Phase,
+    holdId: string | null,
+    owner: string,
+    automatic = false,
+  ): Promise<void> {
+    const acting: Acting = { previous, holdId, owner, automatic };
     this.acting = acting;
     const version = versionOf(previous);
     this.set(version ? { kind: "restarting", version } : { kind: "restarting" });
@@ -652,6 +813,9 @@ export class AppUpdateController {
       !this.stopped &&
       this.updater !== null &&
       this.level === "automatic" &&
+      this.reported &&
+      !this.finishing &&
+      !this.permission &&
       this.phase.kind === "ready" &&
       !this.pending &&
       !this.acting
@@ -673,38 +837,63 @@ export class AppUpdateController {
     });
   }
 
+  private away() {
+    try {
+      const seconds = this.deps.idleSeconds();
+      return Number.isFinite(seconds) && seconds >= AWAY_SECONDS;
+    } catch {
+      return false;
+    }
+  }
+
   /** Away ≥ 30 min and the daemon holds without draining (nothing runs): restart into the update. */
   private async idleTick(): Promise<void> {
-    if (this.unattendedAsking || !this.unattendedAllowed()) return;
-    let idle: number;
-    try {
-      idle = this.deps.idleSeconds();
-    } catch {
-      return;
-    }
-    if (!(idle >= AWAY_SECONDS)) return;
+    if (this.unattendedAsking || !this.unattendedAllowed() || !this.away()) return;
     const daemon = this.deps.daemon();
-    if (daemon === "external_install") return;
-    if (daemon !== "ours") return this.run(this.restartAction, this.phase, null);
+    const owner = this.deps.owner();
+    const epoch = this.epoch;
+    if (daemon === "external_install" || !owner) return;
+    if (daemon !== "ours") return this.run(this.restartAction, this.phase, null, owner, true);
     this.unattendedAsking = true;
     // Review CR-01: the answer is handled inside its own turn of the chain, so a click that came meanwhile sends its
     // hold only after this one was released.
     const holdId = await this.serial(async () => {
+      if (!this.unattendedAllowed() || epoch !== this.epoch || owner !== this.deps.owner() || !this.away())
+        return null;
       const answer = await this.askHold(false);
-      if (!answer?.held || !answer.holdId) return null;
-      if (!this.unattendedAllowed()) {
-        await this.sendRelease(answer.holdId);
+      if (!answer) await this.releaseLostHold();
+      if (
+        !this.idleHold(answer) ||
+        !this.unattendedAllowed() ||
+        epoch !== this.epoch ||
+        owner !== this.deps.owner()
+      ) {
+        if (answer?.holdId) await this.sendRelease(answer.holdId);
         return null;
       }
       return answer.holdId;
     });
     this.unattendedAsking = false;
     if (!holdId) return;
-    if (!this.unattendedAllowed()) return this.releaseHold(holdId);
-    await this.run(this.restartAction, this.phase, holdId);
+    if (
+      !this.unattendedAllowed() ||
+      !this.away() ||
+      epoch !== this.epoch ||
+      owner !== this.deps.owner() ||
+      this.deps.daemon() !== "ours"
+    )
+      return this.releaseHold(holdId);
+    await this.run(this.restartAction, this.phase, holdId, owner, true);
   }
 
-  private async downloaded(event: { version: string; downloadedFile: string }): Promise<void> {
+  private completedDelivery() {
+    return this.delivery;
+  }
+
+  private async downloaded(
+    event: { version: string; downloadedFile: string },
+    attempt: number,
+  ): Promise<void> {
     if (this.stopped || this.phase.kind !== "downloading") return;
     const version = stableVersion(event?.version);
     if (!version || version !== this.phase.version) return this.fail(null);
@@ -714,11 +903,11 @@ export class AppUpdateController {
       try {
         await prepare.call(this.updater, { version, downloadedFile: event.downloadedFile });
       } catch {
-        if (this.stopped) return;
+        if (this.stopped || this.attempt !== attempt) return;
         this.notice = UPDATE_SENTENCES.macPrepareFailed;
         return this.set({ kind: "fallback", version, url: `${RELEASE_TAG_URL}${version}` });
       }
-      if (this.stopped || this.current().kind !== "downloading") return;
+      if (this.stopped || this.attempt !== attempt || this.current().kind !== "downloading") return;
     }
     this.readyVersion = version;
     this.set({ kind: "ready", version });
@@ -726,6 +915,8 @@ export class AppUpdateController {
 
   private fail(error: unknown): void {
     if (this.stopped) return;
+    this.attempt++;
+    this.delivery = undefined;
     if (this.source === "click") this.notice = updateErrorSentence(error);
     this.set({ kind: "idle" });
   }

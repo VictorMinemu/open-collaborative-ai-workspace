@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import {
   AccessTokenClaims,
+  BoundDeviceTokenClaims,
+  DEVICE_ISSUANCE_MARGIN_MS,
   DEVICE_TOKEN_AUDIENCE,
   type DeviceAccessToken,
   DeviceTokenClaims,
@@ -10,6 +12,7 @@ import {
   ModelProxyTokenClaims,
   type ModelProxyUse,
   type RuntimeId,
+  UnboundDeviceTokenClaims,
 } from "@ocw/contracts";
 import {
   createLocalJWKSet,
@@ -34,12 +37,20 @@ export interface TokenAuth {
   };
 }
 
+export interface DeviceSubject {
+  deviceId: string;
+  organizationId: string;
+}
+export type BoundDeviceSubject = DeviceSubject & Pick<BoundDeviceTokenClaims, "keyId" | "generation">;
+export type VerifiedDeviceSubject = DeviceSubject | BoundDeviceSubject;
+
 export interface TokenService {
   /** User access JWT → its claims; null when the signature, issuer, audience, expiry or claims are wrong. */
   verifyUserToken(token: string): Promise<AccessTokenClaims | null>;
   /** 10-minute device JWT (aud `ocw:device-link`, `typ: "device"`); never accepted as a user token. */
-  signDeviceToken(input: { deviceId: string; organizationId: string }): Promise<DeviceAccessToken>;
-  verifyDeviceToken(token: string): Promise<{ deviceId: string; organizationId: string } | null>;
+  signDeviceToken(input: BoundDeviceSubject): Promise<DeviceAccessToken>;
+  signUnboundDeviceToken(input: DeviceSubject): Promise<DeviceAccessToken>;
+  verifyDeviceToken(token: string): Promise<VerifiedDeviceSubject | null>;
   /**
    * 07.18.1 (D-04, D-05, ADR-0057): a 12-hour model-proxy JWT (aud `ocw:model-proxy`, `typ: "model_proxy"`) for one
    * session (`use: "session"`, `subject` = the session id) or one device's catalog (`use: "catalog"`, `subject` = the
@@ -53,6 +64,8 @@ export interface TokenService {
 
 /** What a model-proxy credential is bound to (D-04). */
 export interface ModelProxyTokenInput {
+  epoch?: string | null;
+  owner?: string;
   use: ModelProxyUse;
   /** The session id (`use: "session"`) or the device id (`use: "catalog"`). */
   subject: string;
@@ -112,6 +125,30 @@ export function createTokenService(deps: {
     }
   }
 
+  async function issueDevice(
+    subject: DeviceSubject,
+    key?: Pick<BoundDeviceSubject, "keyId" | "generation">,
+  ): Promise<DeviceAccessToken> {
+    // Keep the exact signed lifetime and advertise its actual expiry. A second
+    // replica can then check iat strictly even across a whole-second boundary.
+    const iat = Math.floor((now() - (key ? DEVICE_ISSUANCE_MARGIN_MS : 0)) / 1000);
+    const exp = iat + DEVICE_TOKEN_TTL_SECONDS;
+    const schema = key ? BoundDeviceTokenClaims : UnboundDeviceTokenClaims;
+    const claims = schema.safeParse({
+      sub: subject.deviceId,
+      org: subject.organizationId,
+      typ: "device",
+      aud: DEVICE_TOKEN_AUDIENCE,
+      iss: issuer,
+      iat,
+      exp,
+      ...key,
+    });
+    if (!claims.success) throw new Error("Invalid device identity");
+    const { token } = await auth.api.signJWT({ body: { payload: claims.data } });
+    return { token, expiresAt: new Date(exp * 1000).toISOString() };
+  }
+
   return {
     async verifyUserToken(token) {
       const payload = await verify(token, issuer);
@@ -121,32 +158,28 @@ export function createTokenService(deps: {
       return claims.success ? claims.data : null;
     },
 
-    async signDeviceToken({ deviceId, organizationId }) {
-      const iat = Math.floor(now() / 1000);
-      const exp = iat + DEVICE_TOKEN_TTL_SECONDS;
-      const { token } = await auth.api.signJWT({
-        body: {
-          payload: {
-            sub: deviceId,
-            org: organizationId,
-            typ: "device",
-            aud: DEVICE_TOKEN_AUDIENCE,
-            iat,
-            exp,
-          },
-        },
-      });
-      return { token, expiresAt: new Date(exp * 1000).toISOString() };
+    signDeviceToken(input) {
+      return issueDevice(input, { keyId: input.keyId, generation: input.generation });
+    },
+
+    signUnboundDeviceToken(input) {
+      if ("keyId" in input || "generation" in input) throw new Error("Expected an unbound device");
+      return issueDevice(input);
     },
 
     async verifyDeviceToken(token) {
       const payload = await verify(token, DEVICE_TOKEN_AUDIENCE);
       if (!payload) return null;
       const claims = DeviceTokenClaims.safeParse(payload);
-      return claims.success ? { deviceId: claims.data.sub, organizationId: claims.data.org } : null;
+      if (!claims.success) return null;
+      const c = claims.data;
+      const current = Math.floor(now() / 1000);
+      if (c.exp - c.iat !== DEVICE_TOKEN_TTL_SECONDS || c.iat > current || c.exp <= current) return null;
+      const subject = { deviceId: c.sub, organizationId: c.org };
+      return "keyId" in c ? { ...subject, keyId: c.keyId, generation: c.generation } : subject;
     },
 
-    async signModelProxyToken({ use, subject, deviceId, organizationId, runtime }) {
+    async signModelProxyToken({ use, subject, deviceId, organizationId, runtime, epoch, owner }) {
       const iat = Math.floor(now() / 1000);
       const exp = iat + MODEL_PROXY_TOKEN_TTL_SECONDS;
       const { token } = await auth.api.signJWT({
@@ -158,6 +191,8 @@ export function createTokenService(deps: {
             rt: runtime,
             use,
             typ: "model_proxy",
+            ...(use === "session" && epoch ? { epoch } : {}),
+            ...(use === "session" && owner ? { owner } : {}),
             aud: MODEL_PROXY_TOKEN_AUDIENCE,
             // Each credential is distinct, so a renewed one is never the same string as the one it replaces.
             jti: randomUUID(),

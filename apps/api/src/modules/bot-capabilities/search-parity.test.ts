@@ -32,9 +32,12 @@ describe("bundled search plugins: API ↔ cell parity (render-config.mjs)", () =
   ];
   const searxngUrls = [undefined, "", "http://searxng:8080"];
 
-  it("for every compose value (unset, empty, none, lists) the API offers exactly the providers the cell loads", async () => {
+  it("for every compose value (unset, empty, none, lists) the legacy inventory matches the cell and both native web tools stay disabled", async () => {
     type Rendered = {
-      config: { plugins: { allow: string[]; entries: Record<string, unknown> } };
+      config: {
+        tools: { web: { search: { enabled: boolean }; fetch: { enabled: boolean } } };
+        plugins: { allow: string[]; entries: Record<string, unknown> };
+      };
       errors: string[];
     };
     const { renderConfig } = (await import(renderConfigPath)) as {
@@ -49,6 +52,8 @@ describe("bundled search plugins: API ↔ cell parity (render-config.mjs)", () =
 
         const { config, errors } = renderConfig({ ...cellBase, ...defined });
         expect(errors).toEqual([]);
+        expect(config.tools.web.search.enabled).toBe(false);
+        expect(config.tools.web.fetch.enabled).toBe(false);
         const cell = [
           ...(config.plugins.allow.includes("duckduckgo") ? ["duckduckgo"] : []),
           // The cell only configures SearXNG with a base URL; without one the plugin loads but cannot search.

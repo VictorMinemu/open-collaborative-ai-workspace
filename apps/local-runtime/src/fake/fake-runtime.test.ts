@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { type KeyObject, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -15,6 +15,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import { BrowserManager } from "../browser/manager.js";
 import { TEST_BROWSER_HINT, testBrowser, testSandbox } from "../browser/test-browser.js";
 import { startTestSite } from "../browser/test-site.js";
+import {
+  type ProtectedDeviceProvider,
+  protectedSignerSlots,
+  type ServiceKeyState,
+} from "../device-key-store.js";
 import { enroll } from "../enroll.js";
 import { silentLogger } from "../logger.js";
 import { RuntimeError } from "../runtime.js";
@@ -129,6 +134,54 @@ describe("FakeRuntime", () => {
     } finally {
       if (prev === undefined) delete process.env.OCW_RUNTIME_FAKE_HOLD_FILE;
       else process.env.OCW_RUNTIME_FAKE_HOLD_FILE = prev;
+    }
+  });
+
+  it("replay barriers preserve one answer past the detail window and interrupt the next prefix", async () => {
+    const dir = tmp();
+    const previous = process.env.OCW_RUNTIME_FAKE_REPLAY_DIR;
+    const events: SessionEvent[] = [];
+    process.env.OCW_RUNTIME_FAKE_REPLAY_DIR = dir;
+    let runtime: FakeRuntime;
+    try {
+      runtime = new FakeRuntime("claude-code", 1);
+    } finally {
+      if (previous === undefined) delete process.env.OCW_RUNTIME_FAKE_REPLAY_DIR;
+      else process.env.OCW_RUNTIME_FAKE_REPLAY_DIR = previous;
+    }
+    const release = (file: string) => writeFileSync(join(dir, file), "");
+    const answer = () => events.filter((e) => e.type === "assistant.delta" || e.type === "assistant.message");
+    await runtime.start({ sessionId: "replay", cwd: tmp(), permissionMode: "plan" }, (e) => events.push(e));
+    try {
+      await runtime.prompt("replay", { promptId: "one", text: "complete-1" });
+      const prefix = { type: "assistant.delta", messageId: "one-replay", text: "Café 🪷" };
+      await until(events, (e) => e.type === "assistant.delta");
+      expect(answer()).toEqual([prefix]);
+      const initialSettings = events.filter((e) => e.type === "session.settings");
+      release("window-1");
+      release("advance-1");
+      await until(events, (e) => e.type === "assistant.delta" && e.text === " is ready.");
+      expect(events.filter((e) => e.type === "session.settings")).toEqual(initialSettings);
+      expect(events.filter((e) => e.type === "runtime.raw" && e.rawType === "fixture.tick")).toHaveLength(
+        1501,
+      );
+      expect(answer()).toEqual([prefix, { ...prefix, text: " is ready." }]);
+      release("complete-1");
+      await until(events, (e) => e.type === "prompt.completed" && e.promptId === "one");
+      expect(answer()).toHaveLength(3);
+      expect(answer().at(-1)).toEqual({ ...prefix, type: "assistant.message", text: "Café 🪷 is ready." });
+      await runtime.prompt("replay", { promptId: "two", text: "second" });
+      await until(events, (e) => e.type === "assistant.delta" && e.messageId === "two-replay");
+      await runtime.interrupt("replay");
+      expect(await until(events, (e) => e.type === "prompt.completed" && e.promptId === "two")).toMatchObject(
+        { interrupted: true },
+      );
+      expect(answer()).toHaveLength(4);
+      expect(answer().at(-1)).toEqual({ ...prefix, messageId: "two-replay" });
+      expect(events.filter((e) => e.type === "prompt.started")).toHaveLength(2);
+      expect(JSON.stringify(events)).not.toContain(dir);
+    } finally {
+      await runtime.interrupt("replay");
     }
   });
 
@@ -464,47 +517,177 @@ describe("FakeRuntime pool accounts (07.18 D-08 test seam)", () => {
 });
 
 describe("enroll", () => {
-  it("writes the token (0600) and runtime.json, never echoing the token", async () => {
+  function terminal() {
     const home = tmp();
-    const fetchFn = (async (_url: string, init: RequestInit) => {
-      const body = JSON.parse(String(init.body)) as { code: string; name: string };
-      expect(body).toMatchObject({ code: "ABCD-EFGH", name: "laptop" });
-      return new Response(
-        JSON.stringify({
-          deviceId: "0190d5e2-7c3a-7cc2-9d2e-6a1b2c3d4e5f",
-          organizationId: "0190d5e2-7c3a-7cc2-9d2e-6a1b2c3d4e60",
-          deviceToken: "ocwd_secret",
-        }),
-        { status: 200 },
-      );
-    }) as unknown as typeof fetch;
-    const out = await enroll({
-      home,
-      serverUrl: "http://localhost:4301/",
-      code: "ABCD-EFGH",
-      name: "laptop",
-      fetchFn,
-    });
-    expect(JSON.stringify(out)).not.toContain("ocwd_secret");
-    expect(readFileSync(join(home, "device-token"), "utf8").trim()).toBe("ocwd_secret");
-    expect(statSync(join(home, "device-token")).mode & 0o777).toBe(0o600);
-    expect(JSON.parse(readFileSync(join(home, "runtime.json"), "utf8"))).toMatchObject({
-      serverUrl: "http://localhost:4301",
-      deviceName: "laptop",
-    });
-  });
-
-  it("surfaces the server's error message", async () => {
-    const fetchFn = (async () =>
-      new Response(
-        JSON.stringify({ error: { code: "code_expired", message: "This pairing code expired" } }),
-        {
-          status: 410,
+    const origin = "http://localhost:4301";
+    const context = {
+      manager: "none" as const,
+      uid: 1234,
+      account: "fixture",
+      clientId: "ocw-runtime",
+      origin,
+      reference: randomUUID(),
+    };
+    let state: ServiceKeyState | null = null;
+    const slots = new Map<string, KeyObject>();
+    const provider: ProtectedDeviceProvider = {
+      ...protectedSignerSlots((_scope, id) => ({
+        async load() {
+          const key = slots.get(id);
+          if (!key) throw new Error("No protected candidate");
+          return key;
         },
-      )) as unknown as typeof fetch;
-    await expect(enroll({ home: tmp(), serverUrl: "http://x", code: "AAAA-BBBB", fetchFn })).rejects.toThrow(
-      "This pairing code expired",
+        async save(key) {
+          slots.set(id, key);
+        },
+      })),
+      async attest() {
+        return {
+          manager: "none",
+          uid: 1234,
+          account: "fixture",
+          kind: "restricted-signer",
+          isolation: "restricted-helper",
+        };
+      },
+      authorize: (_scope, id) => slots.has(id),
+      async read() {
+        return structuredClone(state);
+      },
+      async replace(_scope, revision, next) {
+        if (revision !== (state?.revision ?? null)) return false;
+        state = structuredClone(next);
+        return true;
+      },
+    };
+    const output: string[] = [];
+    const options = {
+      home,
+      serverUrl: origin,
+      code: "ZYXW-1234",
+      name: "laptop",
+      authority: { context, provider },
+      sleep: async () => {},
+      warn: (line: string) => output.push(line),
+      out: (line: string) => output.push(line),
+    };
+    return { options, output, state: () => structuredClone(state) };
+  }
+  it("routes typed entry through protected review, reopens a pending key and publishes only public references", async () => {
+    const { options, output, state } = terminal();
+    const bootstrap = `ocwb_${randomBytes(32).toString("base64url")}`;
+    const deviceCode = randomBytes(32).toString("base64url");
+    const deviceId = randomUUID(),
+      organizationId = randomUUID(),
+      approvalId = randomUUID(),
+      challengeId = randomUUID();
+    const sensitive = [options.code, bootstrap, deviceCode];
+    let safe = true;
+    const seen: string[] = [];
+    const fetchFn: typeof fetch = async (url, init) => {
+      const endpoint = new URL(String(url));
+      const path = endpoint.pathname.slice("/api/v1/devices/".length);
+      seen.push(path);
+      safe =
+        safe &&
+        endpoint.origin === options.serverUrl &&
+        !endpoint.search &&
+        endpoint.pathname === `/api/v1/devices/${path}` &&
+        init?.method === "POST" &&
+        init.redirect === "error" &&
+        !!state()?.pending;
+      if (path === "enroll") {
+        const request = JSON.parse(String(init?.body));
+        if (typeof request.public_key !== "string") throw new Error("Missing candidate");
+        sensitive.push(request.public_key);
+        safe =
+          safe &&
+          request.intent === "new" &&
+          request.name === "laptop" &&
+          request.code === options.code &&
+          new Headers(init?.headers).get("content-type") === "application/json";
+        return Response.json({
+          device_code: deviceCode,
+          user_code: "ABCD-EFGH",
+          verification_uri: `${options.serverUrl}/settings/devices?add=server`,
+          expires_in: 600,
+        });
+      }
+      safe = safe && !String(init?.body).includes(options.code);
+      if (path === "pairings/token")
+        return Response.json({
+          access_token: bootstrap,
+          token_type: "Bearer",
+          device_id: deviceId,
+          expires_in: 60,
+          challenge: {
+            version: 1,
+            algorithm: "Ed25519",
+            audience: "ocw-device",
+            purpose: "new",
+            origin: options.serverUrl,
+            clientId: options.authority.context.clientId,
+            organizationId,
+            ownerUserId: randomUUID(),
+            generation: 1,
+            approvalId,
+            enrollmentId: approvalId,
+            challengeId,
+            nonce: randomBytes(32).toString("base64url"),
+            expiresAt: Date.now() + 60000,
+            fingerprint: state()?.pending?.fingerprint,
+          },
+        });
+      if (path !== "pairings/complete") throw new Error("Unexpected route");
+      const body = JSON.parse(String(init?.body));
+      sensitive.push(body.proof.signature);
+      safe = safe && body.challengeId === challengeId && state()?.pending?.recovery?.deviceId === deviceId;
+      return Response.json({ deviceId, organizationId, generation: 1, recoveryId: approvalId });
+    };
+    const result = await enroll({ ...options, fetchFn });
+    const config = join(options.home, "runtime.json");
+    const raw = readFileSync(config, "utf8");
+    expect(Object.keys(JSON.parse(raw)).sort()).toEqual([
+      "deviceId",
+      "deviceKeyRef",
+      "deviceName",
+      "organizationId",
+      "serverUrl",
+      "webUrl",
+    ]);
+    expect(statSync(config).mode & 0o777).toBe(0o600);
+    expect(
+      JSON.parse(raw).deviceKeyRef === options.authority.context.reference &&
+        state()?.active?.recovery.deviceId === deviceId,
+    ).toBe(true);
+    expect(seen).toEqual(["enroll", "pairings/token", "pairings/complete"]);
+    expect(state()?.pending).toBeUndefined();
+    expect(JSON.parse(raw)).not.toHaveProperty("deviceTokenPath");
+    expect(JSON.parse(raw)).not.toHaveProperty("deviceToken");
+    expect(safe).toBe(true);
+    expect(sensitive.some((value) => JSON.stringify([output, result, raw]).includes(value))).toBe(false);
+    expect(existsSync(join(options.home, "device-token"))).toBe(false);
+  });
+  it("refuses a legacy-only answer and never falls back or prints credentials", async () => {
+    const { options, output, state } = terminal();
+    let calls = 0;
+    const deviceToken = `ocwd_${randomBytes(32).toString("base64url")}`;
+    const fetchFn: typeof fetch = async () => {
+      calls++;
+      return Response.json({ deviceId: randomUUID(), organizationId: randomUUID(), deviceToken });
+    };
+    const error = await enroll({ ...options, fetchFn }).then(
+      () => "unexpected",
+      (err) => String(err.message),
     );
+    expect(error).toMatch(/upgrade/i);
+    expect(calls).toBe(1);
+    const diagnostic = JSON.stringify([output, error]);
+    expect(diagnostic.includes(deviceToken) || diagnostic.includes(options.code)).toBe(false);
+    expect(state()?.active).toBeUndefined();
+    expect(
+      existsSync(join(options.home, "device-token")) || existsSync(join(options.home, "runtime.json")),
+    ).toBe(false);
   });
 });
 
@@ -955,4 +1138,85 @@ describe("FakeRuntime thinking and the step-gated steer (07.13.1.1.6, D-03, D-09
     ]);
     expect(rt.activeTurns()).toBe(0);
   });
+});
+
+it("declares workspace transport unavailable for a legacy fake device only", () => {
+  const key = "OCW_RUNTIME_FAKE_LEGACY_WORKSPACE";
+  const previous = process.env[key];
+  try {
+    process.env[key] = "1";
+    const old = new FakeRuntime("claude-code", 1);
+    delete process.env[key];
+    expect(old.capabilities.workspaceMcp?.(null)).toBe(false);
+    expect(new FakeRuntime("claude-code", 1).capabilities.workspaceMcp?.(null)).toBe(true);
+  } finally {
+    if (previous === undefined) delete process.env[key];
+    else process.env[key] = previous;
+  }
+});
+
+it("can hold a workspace fixture before its first tool without asking to write a file", async () => {
+  const cwd = tmp(),
+    hold = join(cwd, "release"),
+    key = "OCW_RUNTIME_FAKE_HOLD_FILE";
+  const previous = process.env[key];
+  const events: SessionEvent[] = [];
+  process.env[key] = hold;
+  const rt = new FakeRuntime("codex", 1);
+  if (previous === undefined) delete process.env[key];
+  else process.env[key] = previous;
+  await rt.start({ sessionId: "hold", cwd, permissionMode: "plan" }, (e) => events.push(e));
+  try {
+    await rt.prompt("hold", { promptId: "current", text: 'workspace {"name":"whoami","arguments":{}}' });
+    await until(events, (e) => e.type === "tool.completed");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(events.some((e) => e.type === "tool.started" && e.name === "mcp__ocw__whoami")).toBe(false);
+    writeFileSync(hold, "");
+    await until(events, (e) => e.type === "prompt.completed");
+    expect(events.some((e) => e.type === "tool.started" && e.name === "mcp__ocw__whoami")).toBe(true);
+    expect(events.some((e) => e.type === "approval.requested")).toBe(false);
+  } finally {
+    await rt.interrupt("hold");
+  }
+});
+
+it("projects a pending workspace question exactly as the real clients and never publishes its result", async () => {
+  const events: SessionEvent[] = [];
+  const rt = new FakeRuntime("claude-code", 1);
+  const messageId = randomUUID();
+  const sessionId = randomUUID();
+  await rt.start(
+    {
+      sessionId,
+      cwd: tmp(),
+      permissionMode: "plan",
+      workspaceMcp: {
+        onChange: () => () => {},
+        snapshot: () => ({
+          generation: randomUUID(),
+          scopes: ["agent:ask"],
+          invoke: async () => ({ status: "ok", name: "ask_agent", result: { state: "pending", messageId } }),
+        }),
+      },
+    },
+    (e) => events.push(e),
+  );
+  const call = {
+    name: "ask_agent",
+    arguments: {
+      conversationId: randomUUID(),
+      agentId: randomUUID(),
+      clientMessageId: randomUUID(),
+      question: "Which sample?",
+    },
+  };
+  await rt.prompt(sessionId, {
+    promptId: "current",
+    text: `Test workspace\nworkspace ${JSON.stringify(call)}`,
+  });
+  await until(events, (e) => e.type === "prompt.completed");
+  expect(
+    events.find((e) => e.type === "tool.completed" && e.toolUseId.includes("-workspace-")),
+  ).toMatchObject({ ok: true, summary: "pending" });
+  expect(JSON.stringify(events).includes(messageId)).toBe(false);
 });

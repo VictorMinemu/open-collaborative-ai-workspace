@@ -118,7 +118,12 @@ const liveUrl = (baseUrl: string, contextId: string) =>
   `${baseUrl.replace("http", "ws")}/api/v1/live/browser/${contextId}`;
 
 /** An authenticated live-view socket that records every frame. */
-export async function liveSocket(baseUrl: string, token: string, contextId: string): Promise<LiveSocket> {
+export async function liveSocket(
+  baseUrl: string,
+  token: string,
+  contextId: string,
+  options: { countOnly?: boolean } = {},
+): Promise<LiveSocket> {
   const socket = new WebSocket(
     liveUrl(baseUrl, contextId),
     [WS_PROTOCOL, `${WS_AUTH_PROTOCOL_PREFIX}${token}`],
@@ -130,7 +135,12 @@ export async function liveSocket(baseUrl: string, token: string, contextId: stri
   const binary: LiveSocket["binary"] = [];
   socket.on("message", (data, isBinary) => {
     const buf = data as Buffer;
-    if (isBinary) binary.push({ at: Date.now(), size: buf.length, head: [...buf.subarray(0, 3)] });
+    if (isBinary)
+      binary.push({
+        at: Date.now(),
+        size: buf.length,
+        head: options.countOnly ? [] : [...buf.subarray(0, 3)],
+      });
     else json.push(JSON.parse(buf.toString("utf8")) as Json);
   });
   const closed = new Promise<{ code: number }>((resolve) => socket.on("close", (code) => resolve({ code })));

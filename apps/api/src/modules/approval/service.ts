@@ -1,4 +1,5 @@
 import {
+  AGENT_CARD_TITLE_MAX,
   AgentCardApprovalLink,
   AgentCardInput,
   AgentCardKind,
@@ -8,14 +9,19 @@ import {
   type ApprovalListQuery,
   type ApprovalRequestStatus,
   type ApprovalRequestUpdatedEvent,
+  type ApprovalScope,
   type ApprovalSummary,
+  DELEGATE_KIND,
   EventTypes,
+  type ShadowReason,
+  WORK_ZONE_START_KIND,
 } from "@ocw/contracts";
 import { approvalRequests, messages, type Tx, tenantOf, withSavepoint } from "@ocw/db";
 import { and, asc, desc, eq, inArray, isNull, lt, type SQL, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import type { CardAction, LinkedCardInfo, LinkedCards } from "../../lib/chat-agent-bridge";
 import { conflict, forbidden, HttpError, notFound } from "../../lib/errors";
+import { closeApprovalNotices, openApprovalNotice } from "../../lib/notices";
 import {
   announceCardMessage,
   authorOf,
@@ -27,6 +33,7 @@ import {
   mirrorCardUsed,
 } from "../chat";
 import { actionHash } from "./hash";
+import { approvalParent, parentCard } from "./lineage";
 import {
   type ApplyResult,
   type ApprovalKind,
@@ -43,11 +50,13 @@ import {
  */
 
 export interface RequestApprovalInput {
+  beforeHash?: (tx: Tx, row: ApprovalRow) => Promise<void>;
   kind: string;
   resourceId: string;
   requestedByAgentId: string | null;
   requestedForUserId: string | null;
   eventId: string | null;
+  shadowReason?: ShadowReason;
   /**
    * 07.8-14 (D-12 U-5, R8): this request expires sooner than its kind's TTL (a browser action waits only as long as its
    * page is held, 15 minutes). It can only shorten the kind's TTL, never extend it.
@@ -76,6 +85,7 @@ export interface DecideInput {
   outcome: "approved" | "denied";
   actionHash: string;
   note?: string | undefined;
+  scope?: ApprovalScope | undefined;
   /**
    * Set by the chat card route: the caller already reads the request's card, so a non-decider gets 403 `not_approver`
    * instead of the 404 that hides a request from everyone else.
@@ -127,10 +137,13 @@ export interface ApprovalService {
    */
   applyOwn<T>(
     tx: Tx,
-    input: { id: string; kind: string; userId: string },
+    input: { id: string; kind: string; userId: string; edited?: boolean },
     act: (row: ApprovalRow) => Promise<T>,
   ): Promise<T>;
   get(tx: Tx, id: string, viewerUserId: string): Promise<ApprovalDetail>;
+  isWaitingFor(tx: Tx, id: string, userId: string): Promise<boolean>;
+  /** An owner-only link to a live request. Full review and decision recheck their own projections. */
+  hasPendingLink(tx: Tx, id: string, proposer: string | null): Promise<boolean>;
   /**
    * The "gone" path (WINDOWS 144): closes the pending requests among `which` whose kind says their action can never be
    * applied again (`ApprovalKind.gone`) as `failed` with the kind's code, with no decider. Each closure is audited
@@ -172,7 +185,7 @@ type Locked = ApprovalRow & { expired: boolean };
 /** Every column plus whether the request is past its expiry by the database clock. */
 const withExpiry = {
   row: approvalRequests,
-  expired: sql<boolean>`${approvalRequests.expiresAt} <= now()`.as("expired"),
+  expired: sql<boolean>`${approvalRequests.expiresAt} <= clock_timestamp()`.as("expired"),
 };
 
 /** A request's TTL: the kind's, or a shorter positive one the caller asked for (never longer). */
@@ -208,14 +221,25 @@ const MAX_WARNINGS = 3;
  * which no agent can post (`AgentCardInput` excludes them).
  */
 const MirrorCard = AgentCardInput.extend({
-  kind: AgentCardKind.extract(["approval", "work_zone", "automation", "hr", "profile", "skill_draft"]),
+  kind: AgentCardKind.extract([
+    "approval",
+    "work_zone",
+    "automation",
+    "hr",
+    "profile",
+    "skill_draft",
+    "work_project",
+    "work_project_update",
+  ]),
 });
 
 const LinkExtras = AgentCardApprovalLink.pick({
+  privateReview: true,
   display: true,
   useBy: true,
   waitingFor: true,
   actionFields: true,
+  account: true,
   deviceId: true,
   resultRoute: true,
   blocked: true,
@@ -236,19 +260,26 @@ const INLINE_KINDS: ReadonlySet<string> = new Set([
   "memory.write",
   "tool.call",
   "work_zone.start",
+  "work_project.create",
+  "work_project.update",
   "automation.create",
 ]);
 
-export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "chatAgent">): ApprovalService {
+export function createApprovalService(
+  core: Pick<Core, "audit" | "realtime" | "chatAgent" | "notices"> & Partial<Pick<Core, "jobs">>,
+): ApprovalService {
   const registry: ApprovalRegistry = createApprovalRegistry();
 
   async function lockRow(tx: Tx, id: string): Promise<Locked | null> {
-    const [r] = await tx
-      .select(withExpiry)
+    const hint = await readRow(tx, id);
+    if (!hint) return null;
+    await registry.get(hint.kind)?.lockSources?.(tx, hint);
+    await tx
+      .select({ id: approvalRequests.id })
       .from(approvalRequests)
       .where(eq(approvalRequests.id, id))
       .for("update");
-    return r ? { ...r.row, expired: r.expired } : null;
+    return readRow(tx, id);
   }
 
   async function readRow(tx: Tx, id: string): Promise<Locked | null> {
@@ -284,6 +315,14 @@ export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "c
         : null,
       decisionNote: row.decisionNote,
       resultCode: row.resultCode,
+      ...(row.shadowReason
+        ? { shadow: { wouldApprove: row.shadowReason === "eligible", reason: row.shadowReason } }
+        : {}),
+      ...(row.undoneAt
+        ? { feedback: "undone" as const }
+        : row.reportedEditedAt
+          ? { feedback: "edited" as const }
+          : {}),
       viewerCan: canDecide && status === "pending" ? ["decide"] : [],
     };
   }
@@ -309,15 +348,49 @@ export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "c
     viewerUserId: string,
   ): Promise<ApprovalSummary> {
     const headline = await headlineOf(tx, kind, row, viewerUserId);
-    return headline ? { ...summary, headline } : summary;
+    const quorum = await kind.quorum?.(tx, row, viewerUserId, summary.status);
+    if (quorum) {
+      const { shadow: _shadow, feedback: _feedback, ...safe } = summary;
+      return {
+        ...safe,
+        quorum,
+        headline,
+        requestedBy: { agentId: null, userId: null, displayName: "Action request" },
+        decidedBy: null,
+        decisionNote: null,
+        viewerCan: quorum.canDecide ? ["decide"] : [],
+      };
+    }
+    if (row.kind === "tool.call" && (await kind.reviewAccess?.(tx, row, viewerUserId))) {
+      const { shadow: _shadow, feedback: _feedback, ...safe } = summary;
+      return {
+        ...safe,
+        headline,
+        requestedBy: { agentId: null, userId: null, displayName: "Action request" },
+        decidedBy: null,
+        decisionNote: null,
+      };
+    }
+    const parent =
+      row.eventId && row.requestedForUserId === viewerUserId ? await approvalParent(tx, row.eventId) : null;
+    const scopes =
+      summary.status === "pending" && summary.viewerCan.includes("decide") && kind.reusableScopes
+        ? await kind.reusableScopes(tx, row, viewerUserId)
+        : [];
+    return {
+      ...summary,
+      ...(headline ? { headline } : {}),
+      ...(parent ? { subagent: { id: parent.id, name: parent.name } } : {}),
+      ...(scopes.length ? { reusableScopes: scopes } : {}),
+    };
   }
 
   /**
-   * A card's approval link (no viewer field): the 07.2 fields, and for a kind with a `link` hook (07.5, UI-SPEC R6, R7,
+   * A card's approval link (viewer only on a REST read): the 07.2 fields, and for a kind with a `link` hook (07.5, UI-SPEC R6, R7,
    * R9) its kind, expiry and use time plus the kind's fields, parsed. An invalid result adds nothing of the kind's and
    * reads as `review_only` (I-1, fail closed): the card then never approves and never shows a decision note.
    */
-  async function linkOf(tx: Tx, row: Locked): Promise<LinkedCardInfo> {
+  async function linkOf(tx: Tx, row: Locked, viewerId: string | null = null): Promise<LinkedCardInfo> {
     const base: LinkedCardInfo = {
       id: row.id,
       actionHash: row.actionHash,
@@ -328,7 +401,13 @@ export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "c
     };
     const kind = registry.get(row.kind);
     if (!kind?.link) return base;
-    const extras = LinkExtras.safeParse(await kind.link(tx, row));
+    const extras = LinkExtras.safeParse(await kind.link(tx, row, viewerId));
+    // Realtime and cell reads have no viewer. Enforce the same privacy boundary even if a hook misbehaves.
+    if (extras.success && extras.data.account) {
+      if (!viewerId) delete extras.data.account;
+      else if (viewerId !== row.requestedForUserId || extras.data.display !== "exact")
+        extras.data.account = { other: true };
+    }
     return {
       ...base,
       kind: row.kind,
@@ -351,7 +430,23 @@ export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "c
     const ev: ApprovalRequestUpdatedEvent = { id: row.id, status: row.status };
     for (const userId of await announcedTo(tx, kind, row, extra)) {
       await core.realtime.appendEvent(tx, `user:${userId}`, EventTypes.approvalRequestUpdated, ev);
+      // The requester hears the status too. Only a live decider gets a waiting alert.
+      if (row.status === "pending" && core.notices && (await kind.canDecide(tx, userId, row))) {
+        await openApprovalNotice(tx, core, {
+          userId,
+          approvalId: row.id,
+          link: { kind: "approval", approvalId: row.id },
+        });
+      }
     }
+    if (row.status !== "pending") await closeApprovalNotices(tx, core, "approval", row.id);
+    else if (core.notices)
+      await core.jobs?.sendInTx(
+        tx,
+        "approval.expire",
+        { organizationId: row.organizationId, approvalId: row.id },
+        { startAfter: new Date(row.expiresAt) },
+      );
   }
 
   /**
@@ -401,8 +496,11 @@ export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "c
    */
   async function visibility(tx: Tx, kind: ApprovalKind, row: ApprovalRow, viewer: string) {
     const canDecide = await kind.canDecide(tx, viewer, row);
-    const visible = canDecide || row.requestedForUserId === viewer || row.decidedBy === viewer;
-    return { canDecide, visible };
+    const review = await kind.reviewAccess?.(tx, row, viewer);
+    const visible = review
+      ? review.visible
+      : canDecide || row.requestedForUserId === viewer || row.decidedBy === viewer;
+    return { canDecide, visible, review };
   }
 
   /** The requests mirrored by these card messages (RLS: this organization only). */
@@ -416,10 +514,19 @@ export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "c
   }
 
   const linkedCards: LinkedCards = {
-    async linkOf(tx, messageIds) {
+    async canReview(tx, ids, viewer) {
+      const visible = new Set<string>();
+      for (const row of await byCard(tx, ids)) {
+        const kind = registry.get(row.kind);
+        if (row.cardMessageId && (await kind?.reviewAccess?.(tx, row, viewer))?.visible)
+          visible.add(row.cardMessageId);
+      }
+      return visible;
+    },
+    async linkOf(tx, messageIds, viewerId) {
       const out = new Map<string, LinkedCardInfo>();
       for (const row of await byCard(tx, messageIds)) {
-        if (row.cardMessageId) out.set(row.cardMessageId, await linkOf(tx, row));
+        if (row.cardMessageId) out.set(row.cardMessageId, await linkOf(tx, row, viewerId));
       }
       return out;
     },
@@ -440,6 +547,7 @@ export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "c
         outcome: input.outcome,
         actionHash: input.actionHash,
         note: input.note,
+        scope: input.scope,
         shownOnCard: true,
       });
     },
@@ -460,10 +568,17 @@ export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "c
   ): Promise<string> {
     if (!kind.card) throw new Error(`approval kind "${kind.kind}" has no card`);
     const composed = await kind.card(tx, row);
+    const parent = await parentCard(tx, row, target.conversationId);
+    const destination = parent
+      ? { ...target, inReplyToMessageId: parent.turn.messageId, threadRootMessageId: parent.threadId }
+      : target;
     const warnings = (composed.warnings ?? []).slice(0, MAX_WARNINGS).map((w) => w.slice(0, 200));
     const labels = composed.labels ?? {};
     const card = MirrorCard.parse({
       ...composed.card,
+      ...(parent && !(await kind.link?.(tx, row))?.privateReview
+        ? { title: `${parent.name} · ${composed.card.title}`.slice(0, AGENT_CARD_TITLE_MAX) }
+        : {}),
       kind: composed.cardKind ?? "approval",
       status: "pending",
       actions: [
@@ -478,10 +593,10 @@ export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "c
     const posted = await core.chatAgent.postAgentMessageIn(tx, {
       agentId: target.agentId,
       conversationId: target.conversationId,
-      threadRootId: target.threadRootMessageId,
+      threadRootId: destination.threadRootMessageId,
       body: card.summary,
       idempotencyKey: `approval:${row.id}`,
-      ...(target.inReplyToMessageId ? { inReplyToMessageId: target.inReplyToMessageId } : {}),
+      ...(destination.inReplyToMessageId ? { inReplyToMessageId: destination.inReplyToMessageId } : {}),
       ...(row.requestedForUserId ? { onBehalfOfUserId: row.requestedForUserId } : {}),
       card,
       cardPlatformOwned: true,
@@ -502,6 +617,8 @@ export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "c
     async request(tx, input) {
       const kind = registry.get(input.kind);
       if (!kind) throw new Error(`approval kind "${input.kind}" is not registered`);
+      if (input.beforeHash && (!kind.reviewDecision || !kind.reviewAccess))
+        throw new Error("Bound approvals require review hooks");
       const { organizationId } = tenantOf(tx);
       const [inserted] = await tx
         .insert(approvalRequests)
@@ -515,10 +632,12 @@ export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "c
           requestedByAgentId: input.requestedByAgentId,
           requestedForUserId: input.requestedForUserId,
           eventId: input.eventId,
+          shadowReason: input.shadowReason ?? "excluded",
           expiresAt: sql`now() + make_interval(secs => ${ttlOf(kind.ttlMs, input.ttlMs) / 1000})`,
         })
         .returning();
       if (!inserted) throw new Error("approval insert returned no row");
+      await input.beforeHash?.(tx, inserted);
       const hash = await recompute(tx, kind, inserted);
       const [row] = await tx
         .update(approvalRequests)
@@ -552,12 +671,14 @@ export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "c
       const row = await lockRow(tx, input.id);
       const kind = row ? registry.get(row.kind) : undefined;
       if (!row || !kind) throw notFoundError();
-      const { canDecide, visible } = await visibility(tx, kind, row, input.deciderUserId);
+      const { canDecide, visible, review } = await visibility(tx, kind, row, input.deciderUserId);
       if (!visible && !input.shownOnCard) throw notFoundError();
       if (row.status !== "pending") {
         throw conflict("This request was already decided", "approval_already_decided");
       }
       if (row.expired) throw conflict("This request expired", "approval_expired");
+      if (review?.decided)
+        throw conflict("You have already reviewed this request.", "approval_already_decided");
       if (!canDecide) throw forbidden("You cannot decide this request", "not_approver");
       const recomputed = await recompute(tx, kind, row);
       if (recomputed !== row.actionHash || input.actionHash !== row.actionHash) {
@@ -566,7 +687,47 @@ export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "c
           "approval_action_changed",
         );
       }
-      const note = input.note ?? null;
+      if (
+        input.note !== undefined &&
+        (row.kind === DELEGATE_KIND || (review && (await kind.link?.(tx, row))?.display === "review_only"))
+      )
+        throw conflict("Review only the displayed change", "approval_scope_unavailable");
+      const scope = input.scope ?? "once";
+      if (
+        scope !== "once" &&
+        (input.outcome !== "approved" ||
+          kind.mode !== "grant" ||
+          !kind.remember ||
+          !kind.reusableScopes ||
+          !(await kind.reusableScopes(tx, row, input.deciderUserId)).includes(scope))
+      ) {
+        throw conflict("This action needs a new decision each time", "approval_scope_unavailable");
+      }
+      if (input.outcome === "approved" && kind.readyToApprove && !(await kind.readyToApprove(tx, row))) {
+        throw conflict("Review this action again before approving.", "approval_review_required");
+      }
+      const part = await kind.reviewDecision?.(tx, row, input.deciderUserId, input.outcome);
+      if (review && !part) throw conflict("Review changed.", "approval_action_changed");
+      if (part) {
+        await core.audit.record(tx, {
+          action: part.personal ? "approval.requester_confirmation" : "approval.vote",
+          resourceType: "approval_request",
+          resourceId: row.id,
+          metadata: { ...auditIds(row), outcome: input.outcome },
+        });
+        if (part.pending && input.outcome === "approved") {
+          await lockDecisionStreams(tx, kind, row, input.deciderUserId);
+          await announce(tx, kind, row, [input.deciderUserId]);
+          return withHeadline(
+            tx,
+            kind,
+            row,
+            summaryOf(row, await loadDirectory(tx), false),
+            input.deciderUserId,
+          );
+        }
+      }
+      const note = part ? null : (input.note ?? null);
       const [decided] = await tx
         .update(approvalRequests)
         .set({
@@ -578,6 +739,7 @@ export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "c
         .where(and(eq(approvalRequests.id, row.id), eq(approvalRequests.status, "pending")))
         .returning();
       if (!decided) throw conflict("This request was already decided", "approval_already_decided");
+      if (scope !== "once" && kind.remember) await kind.remember(tx, decided, input.deciderUserId, scope);
       const isPrivate = note !== null && kind.isPrivate ? await kind.isPrivate(tx, decided) : false;
       await core.audit.record(tx, {
         action: "approval.decided",
@@ -585,6 +747,7 @@ export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "c
         resourceId: decided.id,
         metadata: {
           ...auditIds(decided),
+          ...(scope !== "once" ? { scope } : {}),
           outcome: input.outcome,
           ...(note === null ? {} : isPrivate ? { noteChars: note.length } : { note }),
           // The decider is the human the request was made for (allowed by the kind's canDecide): a flag, no names.
@@ -619,12 +782,14 @@ export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "c
               : (CARD_STATUS[status] ?? "succeeded"),
           note,
           ...(await cardTurnOf(tx, kind, final, input, dir)),
+          ...(part ? { decidedBy: undefined } : {}),
           // 07.5-11: an approved request that failed to apply tells the bot why (the card already shows it).
           ...(final.status === "failed" && final.resultCode ? { resultCode: final.resultCode } : {}),
           beforeCardAction: announced,
         });
       }
-      return summaryOf({ ...final, expired: false }, dir, false);
+      const summary = summaryOf({ ...final, expired: false }, dir, false);
+      return part ? withHeadline(tx, kind, final, summary, input.deciderUserId) : summary;
     },
 
     async consumeGrant(tx, input) {
@@ -643,6 +808,10 @@ export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "c
       if (recomputed !== row.actionHash || input.actionHash !== row.actionHash) {
         return { ok: false, code: "approval_action_changed" };
       }
+      if (kind.readyToApprove && !(await kind.readyToApprove(tx, row)))
+        return { ok: false, code: "approval_action_changed" };
+      if (kind.canConsume && !(await kind.canConsume(tx, row)))
+        return { ok: false, code: "approval_action_changed" };
       const [used] = await tx
         .update(approvalRequests)
         .set({ consumedAt: sql`now()`, appliedAt: sql`now()`, status: "applied" })
@@ -652,6 +821,7 @@ export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "c
             eq(approvalRequests.status, "approved"),
             isNull(approvalRequests.consumedAt),
             eq(approvalRequests.actionHash, recomputed),
+            sql`${approvalRequests.expiresAt}>clock_timestamp()`,
           ),
         )
         .returning();
@@ -685,6 +855,7 @@ export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "c
         .update(approvalRequests)
         .set({
           status: "applied",
+          reportedEditedAt: input.edited === false ? null : sql`now()`,
           decidedBy: input.userId,
           decidedAt: sql`now()`,
           consumedAt: sql`now()`,
@@ -766,6 +937,26 @@ export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "c
       return closed;
     },
 
+    async hasPendingLink(tx, id, proposer) {
+      const { userId } = tenantOf(tx);
+      if (!userId) return false;
+      const row = await readRow(tx, id);
+      if (
+        !row ||
+        row.requestedForUserId !== userId ||
+        row.requestedByAgentId !== proposer ||
+        shownStatus(row) !== "pending"
+      )
+        return false;
+      const kind = registry.get(row.kind);
+      return !!kind && (await visibility(tx, kind, row, userId)).visible;
+    },
+
+    async isWaitingFor(tx, id, userId) {
+      const row = await readRow(tx, id);
+      const kind = row ? registry.get(row.kind) : undefined;
+      return !!(row && kind && shownStatus(row) === "pending" && (await kind.canDecide(tx, userId, row)));
+    },
     async get(tx, id, viewerUserId) {
       const row = await readRow(tx, id);
       const kind = row ? registry.get(row.kind) : undefined;
@@ -832,10 +1023,8 @@ export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "c
           if (!visible || !inRole(q.role, row, canDecide, viewerUserId)) continue;
           dir ??= await loadDirectory(tx);
           // Every listed row says whether its kind has a line: the kind's headline for this viewer, or null.
-          items.push({
-            ...summaryOf(row, dir, canDecide),
-            headline: await headlineOf(tx, kind, row, viewerUserId),
-          });
+          const summary = await withHeadline(tx, kind, row, summaryOf(row, dir, canDecide), viewerUserId);
+          items.push({ ...summary, headline: summary.headline ?? null });
           if (items.length === PAGE) break scan;
         }
         if (batch.length < BATCH) {
@@ -909,7 +1098,7 @@ export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "c
         if (items.length >= limit) continue;
         dir ??= await loadDirectory(tx);
         items.push({
-          summary: { ...summaryOf(row, dir, true), headline: await headlineOf(tx, kind, row, viewerUserId) },
+          summary: await withHeadline(tx, kind, row, summaryOf(row, dir, true), viewerUserId),
           decision: await decisionOf(tx, kind, row),
           cardMessageId: row.cardMessageId,
         });
@@ -1011,6 +1200,10 @@ export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "c
       (sp) => apply(sp, consumed, { deciderUserId }),
       (r) => r.ok,
     );
+    // Consumption and any review vote predate the apply savepoint. Losing this race
+    // must undo the outer decision too, so the same person can retry the same hash.
+    if (row.kind === WORK_ZONE_START_KIND && !result.ok && result.code === "host_consent_required")
+      throw conflict("Host consent is required.", "host_consent_required");
     const [final] = await tx
       .update(approvalRequests)
       .set(
@@ -1049,6 +1242,8 @@ export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "c
       id: input.deciderUserId,
       displayName: authorOf(dir, "user", input.deciderUserId).displayName,
     };
+    // An independent signer never starts a turn in the requester’s private conversation.
+    if (row.kind === DELEGATE_KIND && row.requestedForUserId) return { turnUserId: row.requestedForUserId };
     if (kind.mode !== "grant" || !row.requestedForUserId) return { decidedBy };
     const turn = kind.cardTurn ? await kind.cardTurn(tx, row) : null;
     return {

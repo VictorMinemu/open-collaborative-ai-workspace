@@ -1,6 +1,12 @@
-import type { WorkSessionVisibilityView } from "@ocw/contracts";
+import { AudiencePeople, type WorkSessionVisibilityView, type WorkspaceBridge } from "@ocw/contracts";
+import { QueryClient } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { api } from "@/lib/api";
+import * as config from "@/lib/config";
+import { queryKeys } from "@/lib/queries";
+import { createAudienceUndo, createVisibilityWriter, visKeys } from "@/lib/visibility-queries";
+import { resetSessionRights, workSessionScope, wzKeys } from "@/lib/workzone-queries";
 import {
   loseAccessOnChange,
   modelFromDraft,
@@ -391,5 +397,333 @@ describe("warning an editor who would lose the session (07.9-06 broken-window 4)
       },
     });
     expect(loseAccessOnChange(onLeosDevice, LEO, { kind: "owner" })).toBe(false);
+  });
+});
+
+describe("current visibility authority", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("withdraws the editor for an explicit detail denial or a departed creator even with a previous editable response", () => {
+    const previous = view({ people: [{ ...person(PIA, "Private suggestion"), active: true }] });
+    const denied = modelFromView(previous, ANA, null, false);
+    const departed = modelFromView({ ...previous, viewerState: "left_project" }, ANA, null, true);
+    for (const model of [denied, departed]) {
+      const html = render(model, { initialSearchOpen: true });
+      expect(html).toContain('data-editable="false"');
+      expect(html).not.toContain('type="radio"');
+      expect(html).not.toContain("Private suggestion");
+      expect(html).not.toContain('role="combobox"');
+      expect(html).toContain("12 people can see this");
+    }
+    expect(render(departed)).toContain("You left Customer portal");
+  });
+
+  it("suppresses private entries and team labels in the hidden form even if previously authorized", () => {
+    const hidden = view({
+      project: { kind: "hidden" },
+      kind: "teams",
+      teams: [{ id: WEB, name: "Hidden group", kind: "team", selected: true, active: true, memberCount: 5 }],
+    });
+    const html = render(modelFromView(hidden, LEO, null, true), { initialSeeAll: true });
+    expect(html).not.toContain("Hidden group");
+    expect(html).not.toContain("Through Web");
+    expect(html).not.toContain('type="radio"');
+    expect(html).toContain("Through a team");
+  });
+
+  const id = "01a11635-d6e7-7c87-9f17-0000000000ab";
+  const detail = { session: { id, createdBy: ANA, projectId: UNIT }, viewerCan: ["work_session.visibility"] };
+  const allowed = view();
+  const response = (visibility = allowed) => ({ visibility, removedCount: 1, removedNames: ["Old name"] });
+  function setup(sessionId = "login") {
+    const qc = new QueryClient();
+    qc.setQueryData(queryKeys.me, { user: { id: ANA }, organization: { id: WEB }, sessionId });
+    qc.setQueryData(wzKeys.session(id), detail);
+    qc.setQueryData(visKeys.view(id), allowed);
+    const scope = workSessionScope(qc, id);
+    return { qc, scope, update: createVisibilityWriter(qc, scope) };
+  }
+
+  it("uses the installed Share transport for search, save and a freshly checked Undo", async () => {
+    const viewer = { sessionId: crypto.randomUUID(), userId: ANA, organizationId: WEB };
+    const { qc, update } = setup(viewer.sessionId);
+    const request = vi.fn<WorkspaceBridge["request"]>();
+    vi.spyOn(config, "getRuntimeConfig").mockReturnValue({
+      apiUrl: "ocw-app://workspace",
+      wsUrl: "ocw-app://workspace/ws",
+      workspace: { viewer, request, socket: vi.fn(), subscribe: vi.fn() },
+    });
+    const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected web request"));
+    const path = `/api/v1/work-sessions/${id}/visibility`;
+    const pia = person(PIA, "Pia Gómez");
+    const people = `${path}/people?q=${encodeURIComponent(pia.name)}`;
+    const selection = { kind: "people" as const, userIds: [PIA] };
+    const shared = view({ kind: "people", people: [{ ...pia, active: true }] });
+    const narrowed = view({ kind: "owner" });
+    const denied = view({ ...shared, viewerCan: { change: false } });
+    for (const data of [
+      { people: [pia] },
+      response(shared),
+      response(narrowed),
+      narrowed,
+      response(shared),
+      denied,
+    ])
+      request.mockResolvedValueOnce({ status: 200, data });
+    await expect(api.get(people, { schema: AudiencePeople })).resolves.toEqual({ people: [pia] });
+    await expect(update(selection)).resolves.toEqual(response(shared));
+    await expect(update({ kind: "owner" })).resolves.toEqual(response(narrowed));
+    await expect(update(selection, narrowed)).resolves.toEqual(response(shared));
+    await expect(update({ kind: "owner" }, shared)).resolves.toBeNull();
+    expect(qc.getQueryData(visKeys.view(id))).toEqual(denied);
+    const read = { method: "GET", viewer, path };
+    const put = { method: "PUT", viewer, path, contentType: "application/json" };
+    expect(request.mock.calls.map(([input]) => input)).toEqual([
+      { ...read, path: people },
+      { ...put, body: selection },
+      { ...put, body: { kind: "owner" } },
+      read,
+      { ...put, body: selection },
+      read,
+    ]);
+    expect(fetch).not.toHaveBeenCalled();
+    qc.clear();
+  });
+
+  it("checks the live server decisions before each send, including the protected device owner", async () => {
+    const { qc, update } = setup();
+    const put = vi.spyOn(api, "put").mockResolvedValue(response());
+    for (const override of [
+      { viewerCan: [] },
+      { viewerState: "left_project" },
+      { rightsPending: true },
+      { session: { ...detail.session, id: WEB } },
+      { session: { ...detail.session, createdBy: PIA } },
+      { session: { ...detail.session, teamProjectHidden: true } },
+      { session: { ...detail.session, scratch: {} } },
+    ]) {
+      qc.setQueryData(wzKeys.session(id), { ...detail, ...override });
+      await expect(update({ kind: "owner" })).resolves.toBeNull();
+    }
+    qc.setQueryData(wzKeys.session(id), detail);
+    qc.setQueryData(
+      visKeys.view(id),
+      view({
+        viewerCan: { change: false },
+        alwaysVisible: {
+          admins: true,
+          deviceOwner: { userId: ANA, firstName: "Ana", deviceName: "Desktop", isViewer: true },
+        },
+      }),
+    );
+    await expect(update({ kind: "owner" })).resolves.toBeNull();
+    expect(put).not.toHaveBeenCalled();
+    qc.clear();
+  });
+
+  it("cancels the pending send and discards an old reply without touching a newer scope", async () => {
+    const { qc, update, scope } = setup();
+    const late = Promise.withResolvers<ReturnType<typeof response>>();
+    const nextView = view({ kind: "owner" });
+    const put = vi
+      .spyOn(api, "put")
+      .mockImplementationOnce(() => late.promise)
+      .mockResolvedValue(response(nextView));
+    const first = update({ kind: "owner" });
+    await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    const queued = update({ kind: "project" });
+    resetSessionRights(qc, id, "refresh");
+    expect(scope.signal.aborted).toBe(true);
+    expect(put.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    qc.setQueryData(wzKeys.session(id), detail);
+    qc.setQueryData(visKeys.view(id), allowed);
+    const current = createVisibilityWriter(qc, workSessionScope(qc, id));
+    await expect(current({ kind: "owner" })).resolves.toMatchObject({ visibility: nextView });
+    late.resolve(response());
+    await expect(first).resolves.toBeNull();
+    await expect(queued).resolves.toBeNull();
+    expect(put).toHaveBeenCalledTimes(2);
+    expect(qc.getQueryData(visKeys.view(id))).toEqual(nextView);
+    qc.clear();
+  });
+
+  it("drops a late success after a denial even if the socket stays open", async () => {
+    const { qc, update } = setup();
+    const late = Promise.withResolvers<ReturnType<typeof response>>();
+    const put = vi.spyOn(api, "put").mockImplementationOnce(() => late.promise);
+    const pending = update({ kind: "owner" });
+    await vi.waitFor(() => expect(put).toHaveBeenCalledOnce());
+    const denied = view({ viewerCan: { change: false } });
+    qc.setQueryData(visKeys.view(id), denied);
+    late.resolve(response());
+    await expect(pending).resolves.toBeNull();
+    expect(qc.getQueryData(visKeys.view(id))).toEqual(denied);
+    qc.clear();
+  });
+
+  it("checks Undo again when a different audience arrived during the confirmation read", async () => {
+    const { qc, update } = setup();
+    const held = Promise.withResolvers<WorkSessionVisibilityView>();
+    const get = vi.spyOn(api, "get").mockImplementationOnce(() => held.promise);
+    const put = vi.spyOn(api, "put").mockResolvedValue(response());
+    const pending = update({ kind: "owner" }, allowed);
+    await vi.waitFor(() => expect(get).toHaveBeenCalledOnce());
+    const newer = view({ kind: "people", people: [{ ...person(PIA, "Pia"), active: true }] });
+    qc.setQueryData(visKeys.view(id), newer);
+    held.resolve(allowed);
+    await expect(pending).resolves.toBeNull();
+    expect(put).not.toHaveBeenCalled();
+    expect(qc.getQueryData(visKeys.view(id))).toEqual(newer);
+    qc.clear();
+  });
+
+  it("binds Undo to fresh decisions after a scope refresh and never uses the previous writer", async () => {
+    const { qc, scope } = setup();
+    const show = vi.fn();
+    const hide = vi.fn();
+    const undo = createAudienceUndo(qc, scope);
+    const oldWrite = vi.fn();
+    const fresh = vi.fn();
+    undo.sync("allowed", 100, oldWrite);
+    undo.offer(allowed, show, hide, 100);
+    resetSessionRights(qc, id, "refresh");
+    expect(scope.signal.reason).toBe("refresh");
+    undo.sync("checking", 150);
+    expect(undo.active()).toBe(true);
+    expect(hide).toHaveBeenCalledOnce();
+    const next = workSessionScope(qc, id);
+    expect(next).not.toBe(scope);
+    undo.sync("checking", 200, fresh);
+    expect(undo.active()).toBe(true);
+    qc.setQueryData(wzKeys.session(id), detail);
+    qc.setQueryData(visKeys.view(id), allowed);
+    undo.sync("allowed", 300, fresh);
+    expect(show).toHaveBeenCalledTimes(2);
+    const claim = undo.take(show.mock.calls[1]?.[1], 400);
+    expect(claim?.scope).toBe(next);
+    expect(claim?.update).toBe(fresh);
+    expect(undo.take(show.mock.calls[1]?.[1], 450)).toBeNull();
+    expect(oldWrite).not.toHaveBeenCalled();
+    qc.clear();
+  });
+
+  it("temporarily replaces the same notice during a refresh and dismisses it only on a final loss", () => {
+    const { qc, scope } = setup();
+    const show = vi.fn(),
+      suspend = vi.fn(),
+      dismiss = vi.fn();
+    const undo = createAudienceUndo(qc, scope);
+    undo.sync("allowed");
+    undo.offer(allowed, show, dismiss, 100, suspend);
+    undo.sync("checking", 200);
+    undo.sync("checking", 225);
+    expect(suspend).toHaveBeenCalledOnce();
+    expect(dismiss).not.toHaveBeenCalled();
+    undo.sync("allowed", 300);
+    expect(show).toHaveBeenLastCalledWith(7800, expect.any(Function));
+    undo.sync("checking", 350);
+    undo.sync("denied", 400);
+    expect(suspend).toHaveBeenCalledTimes(2);
+    expect(dismiss).toHaveBeenCalledOnce();
+    expect(undo.active()).toBe(false);
+    qc.clear();
+  });
+
+  it("waits for the new audience when the editor detail returns first, even after the panel closes", () => {
+    const { qc, scope } = setup();
+    const show = vi.fn(),
+      hide = vi.fn(),
+      fresh = vi.fn();
+    const undo = createAudienceUndo(qc, scope);
+    undo.sync("allowed", 100, vi.fn());
+    undo.offer(allowed, show, hide, 100);
+    resetSessionRights(qc, id, "refresh");
+    undo.sync("checking", 125);
+    qc.setQueryData(wzKeys.session(id), detail);
+    undo.sync("allowed", 200, fresh);
+    expect(undo.active()).toBe(true);
+    expect(show).toHaveBeenCalledOnce();
+    expect(undo.take(show.mock.calls[0]?.[1], 225)).toBeNull();
+    qc.setQueryData(visKeys.view(id), allowed);
+    undo.sync("allowed", 300, fresh);
+    expect(show).toHaveBeenCalledTimes(2);
+    expect(show).toHaveBeenLastCalledWith(7800, expect.any(Function));
+    expect(undo.take(show.mock.calls[1]?.[1], 400)?.update).toBe(fresh);
+    qc.clear();
+  });
+
+  it("hides Undo during the editor's own live refresh and resumes only the remaining time", () => {
+    const { qc, scope } = setup();
+    const show = vi.fn();
+    const hide = vi.fn();
+    const undo = createAudienceUndo(qc, scope);
+    undo.sync("allowed");
+    undo.offer(allowed, show, hide, 100);
+    expect(show).toHaveBeenCalledWith(8000, expect.any(Function));
+    const dismissOld = show.mock.calls[0]?.[1] as () => void;
+    undo.sync("checking", 200);
+    expect(hide).toHaveBeenCalledOnce();
+    expect(undo.active()).toBe(true);
+    undo.sync("allowed", 400);
+    expect(show).toHaveBeenLastCalledWith(7700, expect.any(Function));
+    dismissOld();
+    expect(undo.active()).toBe(true);
+    undo.sync("checking", 500);
+    undo.sync("allowed", 8100);
+    expect(undo.active()).toBe(false);
+    expect(show).toHaveBeenCalledTimes(2);
+    qc.clear();
+  });
+
+  it("never revives a private Undo after denial, a different audience, removal or a login change", () => {
+    for (const reason of ["denied", "audience", "removed", "login", "owner"]) {
+      const { qc, scope } = setup();
+      const undo = createAudienceUndo(qc, scope);
+      const show = vi.fn();
+      const hide = vi.fn();
+      undo.sync("allowed");
+      undo.offer(allowed, show, hide);
+      undo.sync("checking");
+      if (reason === "denied") undo.sync("denied");
+      if (reason === "audience") qc.setQueryData(visKeys.view(id), view({ kind: "owner" }));
+      if (reason === "removed") resetSessionRights(qc, id, "removed");
+      if (reason === "login") qc.setQueryData(queryKeys.me, { user: { id: PIA }, organization: { id: WEB } });
+      if (reason === "owner")
+        qc.setQueryData(wzKeys.session(id), { ...detail, session: { ...detail.session, createdBy: PIA } });
+      undo.sync("allowed");
+      expect(undo.active(), reason).toBe(false);
+      expect(show).toHaveBeenCalledOnce();
+      expect(hide).toHaveBeenCalledOnce();
+      qc.clear();
+    }
+  });
+
+  it("allows a fresh Undo to restore the previous audience in one write", async () => {
+    const { qc, scope, update } = setup();
+    const narrowed = view({ kind: "owner" });
+    qc.setQueryData(visKeys.view(id), narrowed);
+    vi.spyOn(api, "get").mockResolvedValue(narrowed);
+    const put = vi.spyOn(api, "put").mockResolvedValue(response());
+    await expect(update({ kind: "project" }, narrowed)).resolves.toMatchObject({ visibility: allowed });
+    expect(put).toHaveBeenCalledOnce();
+    expect(put.mock.calls[0]?.[1]?.body).toEqual({ kind: "project" });
+    expect(put.mock.calls[0]?.[1]?.signal).toBe(scope.signal);
+    expect(qc.getQueryData(visKeys.view(id))).toEqual(allowed);
+    qc.clear();
+  });
+
+  it("refuses Undo if a fresh audience no longer matches, or the previous viewer returned with a new login", async () => {
+    const { qc, update } = setup();
+    const get = vi.spyOn(api, "get").mockResolvedValue(view({ kind: "owner" }));
+    const put = vi.spyOn(api, "put").mockResolvedValue(response());
+    await expect(update({ kind: "owner" }, allowed)).resolves.toBeNull();
+    expect(get).toHaveBeenCalledOnce();
+    qc.setQueryData(queryKeys.me, { user: { id: ANA }, organization: { id: WEB }, sessionId: "replacement" });
+    qc.setQueryData(wzKeys.session(id), detail);
+    qc.setQueryData(visKeys.view(id), allowed);
+    await expect(update({ kind: "owner" }, allowed)).resolves.toBeNull();
+    expect(get).toHaveBeenCalledOnce();
+    expect(put).not.toHaveBeenCalled();
+    qc.clear();
   });
 });

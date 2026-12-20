@@ -1,7 +1,16 @@
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_process";
+import {
+  createHash,
+  createPublicKey,
+  generateKeyPairSync,
+  randomBytes,
+  randomUUID,
+  verify,
+} from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -14,25 +23,39 @@ import {
 } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { tmpdir, userInfo } from "node:os";
+import { dirname, join } from "node:path";
+import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { decodeFrameHeader, FRAME_HEADER_BYTES, FRAME_TYPES, type RuntimeId } from "@ocw/contracts";
+import { DeviceEnrollmentChallenge, deviceProofBytes } from "@ocw/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { WebSocketServer } from "ws";
+import { fixtureAuthority, spawnFixtureRuntime } from "../../../e2e/support/headless-server.js";
 import { CFT_PINS, CFT_VERSION, cftPlatformOf, headlessShellRelativePath } from "./browser/pins.js";
+import { captureLegacyToken, retireLegacyToken, savedDeviceReference } from "./config.js";
+import { provisionServiceControl } from "./control-secret.js";
 import {
+  authenticatedControlRequest,
   type ControlRequest,
   ControlRequestSchema,
   ControlSocketServer,
   controlSocketPath,
 } from "./control-socket.js";
 import { Daemon } from "./daemon.js";
+import { encodeDesktopKey, sendDesktopLaunch } from "./desktop-identity.js";
 import { DoctorReport } from "./doctor.js";
 import { silentLogger } from "./logger.js";
 import type { AgentRuntime } from "./runtime.js";
+import { reserveInstallation } from "./singleton.js";
+import { testControlHost } from "./testing-control.js";
+import { signedDeviceFixture } from "./testing-signed-device.js";
 
 const BIN = join(import.meta.dirname, "..", "bin", "ocw-runtime");
 const dirs: string[] = [];
+const fixtureStore = testControlHost();
+fixtureStore.install();
+const host = fixtureAuthority("http://127.0.0.1:9");
 afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
@@ -47,6 +70,278 @@ function cli(home: string, args: string[], env: Record<string, string> = {}): st
     stdio: ["ignore", "pipe", "pipe"],
   });
 }
+
+describe("production installation owner", () => {
+  it("reads service status with the CLI host and keeps a locked store distinct from a stopped daemon", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "ocw-cli-host-")));
+    dirs.push(home);
+    const daemon = await Daemon.create({
+      home,
+      env: { OCW_RUNTIME_HOST: "service" },
+      runtimes: [],
+      logger: silentLogger,
+      projects: { gitVersion: async () => null },
+    });
+    try {
+      await daemon.start();
+      const status = await cliAsync(home, ["status"], { HOME: home });
+      expect(status.code).toBe(0);
+      expect(JSON.parse(status.stdout)).toMatchObject({ paired: false, sessions: [], host: "service" });
+      fixtureStore.lock(true);
+      const locked = await cliAsync(home, ["status"], { HOME: home });
+      expect(locked.code).toBe(1);
+      expect(locked.stderr).toContain("Protected runtime control unavailable");
+      expect(locked.stderr.includes(home)).toBe(false);
+      expect(locked.stdout).toEqual("");
+    } finally {
+      fixtureStore.lock(false);
+      await daemon.stop();
+    }
+  }, 30_000);
+  it("excludes a second writer before the handoff, through admission, and through shutdown", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "ocw-o-")));
+    dirs.push(root);
+    const home = join(root, "h"),
+      projects = join(root, "projects");
+    mkdirSync(home, { mode: 0o700 });
+    mkdirSync(projects, { mode: 0o700 });
+    const service = createServer((req, res) => void identity.exchange(req, res, req.url ?? ""));
+    await new Promise<void>((resolve) => service.listen(0, "127.0.0.1", resolve));
+    const origin = `http://127.0.0.1:${(service.address() as AddressInfo).port}`;
+    const { privateKey } = generateKeyPairSync("ed25519");
+    const identity = await signedDeviceFixture(origin, randomUUID(), randomUUID(), privateKey);
+    const sockets = new WebSocketServer({ server: service });
+    let hellos = 0;
+    sockets.on("connection", (socket, req) => {
+      const proved = identity.prove(socket, req);
+      socket.on("message", (data) => {
+        const frame = JSON.parse(data.toString());
+        if (!proved(frame)) return;
+        if (frame.type === "hello") {
+          hellos++;
+          socket.send(
+            JSON.stringify({
+              type: "welcome",
+              deviceId: identity.binding.deviceId,
+              organizationId: identity.binding.organizationId,
+              resume: 1,
+              eventReceipts: 1,
+            }),
+          );
+        }
+        if (frame.type === "resume") socket.send(JSON.stringify({ type: "resume.ack", cursors: [] }));
+      });
+    });
+    const data = [join(home, "runtime.json"), join(home, "projects.json")] as const;
+    const [config, registry] = data;
+    writeFileSync(config, JSON.stringify({ serverUrl: origin }), { mode: 0o600 });
+    writeFileSync(registry, JSON.stringify({ projects: [], teamFolders: { [randomUUID()]: "team" } }), {
+      mode: 0o600,
+    });
+    const env = {
+      HOME: root,
+      OCW_HOME: home,
+      OCW_PROJECTS_ROOT: projects,
+      OCW_RUNTIME_FAKE: "1",
+      OCW_RUNTIME_UPDATES: "off",
+      PATH: "/usr/bin:/bin",
+      ...(process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {}),
+    };
+    const endpoint = controlSocketPath(home);
+    const management = {
+      kind: "desktop-control-v1" as const,
+      generation: 1,
+      installationId: randomUUID(),
+      token: randomBytes(32).toString("hex"),
+    };
+    const controlRequest = authenticatedControlRequest({ control: () => management });
+    const generation = randomUUID();
+    const sentinelPaths = [
+      join(home, "browsers", "run", randomUUID(), "profile"),
+      join(home, "run", "workspace-mcp", randomUUID(), `${generation}.cap`),
+      join(home, "run", "sessions", randomUUID(), "shim-token"),
+      join(projects, "team", `.ocw-creating-${randomUUID()}-AbC123`, "pending"),
+      join(home, "folders", "vault", `${generation}.state`),
+    ];
+    const plant = () => {
+      for (const file of sentinelPaths) {
+        mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+        writeFileSync(file, randomBytes(32), { mode: 0o600 });
+      }
+    };
+    function snapshot() {
+      return [...data, ...sentinelPaths].map((p) => {
+        if (!existsSync(p)) return null;
+        const st = statSync(p, { bigint: true });
+        return [
+          st.dev,
+          st.ino,
+          st.mode,
+          st.mtimeNs,
+          createHash("sha256").update(readFileSync(p)).digest("hex"),
+        ];
+      });
+    }
+    const children = new Set<ChildProcess>();
+    function start(desktop: boolean) {
+      const processEnv = desktop ? { ...env, OCW_RUNTIME_HOST: "desktop", OCW_DESKTOP_SUPERVISED: "2" } : env;
+      const child = spawn(process.execPath, [BIN, "run"], {
+        env: processEnv,
+        stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"],
+      });
+      children.add(child);
+      let initialized = false;
+      child.stderr?.on("data", (data: Buffer) => {
+        if (data.includes("using the fake runtime") || data.includes("control socket listening"))
+          initialized = true;
+      });
+      const exited = new Promise<number | null>((resolve) =>
+        child.once("close", (code) => {
+          children.delete(child);
+          resolve(code);
+        }),
+      );
+      const handoff = child.stdio[4] as Duplex;
+      handoff.on("error", () => {});
+      return { child, handoff, exited, initialized: () => initialized };
+    }
+    const lose = async (desktop: boolean) => {
+      const contender = start(desktop);
+      let handoffBytes = 0;
+      contender.handoff.on("data", (buf: Buffer) => {
+        handoffBytes += buf.length;
+      });
+      const deadline = setTimeout(() => contender.child.kill("SIGKILL"), 4500);
+      try {
+        const code = await contender.exited;
+        return { pid: contender.child.pid, code, handoffBytes, initialized: contender.initialized() };
+      } finally {
+        clearTimeout(deadline);
+      }
+    };
+    try {
+      plant();
+      const pending = snapshot();
+      const winner = start(true);
+      const pid = winner.child.pid!;
+      // A real supervisor gets this challenge only inside Daemon.create.
+      // Leave it unread until the independently launched CLI has finished.
+      winner.handoff.read(0);
+      await vi.waitFor(() => expect(winner.handoff.readableLength).toBe(32), { timeout: 9000 });
+      const first = await lose(false);
+      expect(snapshot()).toEqual(pending);
+      expect(first.pid).not.toBe(pid);
+      expect(first).toMatchObject({ code: 1, handoffBytes: 0, initialized: false });
+      expect(winner.child.exitCode).toBeNull();
+      expect(hellos).toBe(0);
+      expect(identity.counts.challenges).toBe(0);
+      if (process.platform !== "win32") expect(existsSync(endpoint)).toBe(false);
+      await sendDesktopLaunch(
+        winner.handoff,
+        pid,
+        {
+          kind: "signed",
+          apiUrl: origin,
+          webUrl: origin,
+          pairingId: randomBytes(32).toString("hex"),
+          privateKey: encodeDesktopKey(privateKey),
+          recovery: { ...identity.binding, clientId: "ocw-desktop", approvalId: randomUUID() },
+        },
+        randomBytes(32).toString("hex"),
+        management,
+      );
+      await vi.waitFor(() => expect(hellos).toBe(1), { timeout: 12000 });
+      await vi.waitFor(
+        async () => {
+          const status = await controlRequest(endpoint, { cmd: "status" });
+          expect(status).toMatchObject({
+            ok: true,
+            result: { paired: true, connected: true, host: "desktop" },
+          });
+        },
+        { timeout: 5000 },
+      );
+      expect(snapshot().slice(2, 6)).toEqual([null, null, null, null]);
+      plant();
+      const active = snapshot();
+      const address = () =>
+        process.platform === "win32" ? endpoint : statSync(endpoint, { bigint: true }).ino;
+      const before = address();
+      const second = await lose(true);
+      expect(second).toMatchObject({ code: 1, handoffBytes: 0, initialized: false });
+      expect(second.pid).not.toBe(pid);
+      expect(snapshot()).toEqual(active);
+      expect(address()).toEqual(before);
+      expect(await controlRequest(endpoint, { cmd: "status" })).toMatchObject({
+        ok: true,
+        result: { paired: true, connected: true, host: "desktop" },
+      });
+      expect(winner.child.pid).toBe(pid);
+      expect(winner.child.exitCode).toBeNull();
+      expect(hellos).toBe(1);
+      expect(identity.counts).toMatchObject({ proofs: 1, challenges: 1, failures: 0, tokens: 1 });
+      await controlRequest(endpoint, { cmd: "shutdown" });
+      expect(await winner.exited).toBe(0);
+      expect(existsSync(endpoint)).toBe(false);
+    } finally {
+      await Promise.all(
+        [...children].map(async (child) => {
+          const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
+          child.kill("SIGKILL");
+          await closed;
+        }),
+      );
+      for (const client of sockets.clients) client.terminate();
+      sockets.close();
+      await new Promise<void>((resolve) => service.close(() => resolve()));
+    }
+  }, 45000);
+
+  it("releases a failed initialization and refuses linked homes without adjusting their permissions", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "ocw-init-")));
+    dirs.push(root);
+    const home = join(root, "h");
+    mkdirSync(home, { mode: 0o700 });
+    const malformed = join(home, "runtime.json");
+    writeFileSync(malformed, "{", { mode: 0o600 });
+    async function failStart(dir: string) {
+      return new Promise<number | null>((resolve) => {
+        const child = spawn(process.execPath, [BIN, "run"], {
+          env: {
+            OCW_HOME: dir,
+            HOME: root,
+            PATH: "/usr/bin:/bin",
+            OCW_RUNTIME_FAKE: "1",
+            OCW_RUNTIME_UPDATES: "off",
+          },
+          stdio: "ignore",
+        });
+        const timer = setTimeout(() => child.kill("SIGKILL"), 8000);
+        child.once("close", (code) => {
+          clearTimeout(timer);
+          resolve(code);
+        });
+      });
+    }
+    expect(await failStart(home)).toBe(1);
+    expect(readFileSync(malformed, "utf8")).toBe("{");
+    expect(readdirSync(home)).toEqual(["runtime.json"]);
+    const next = new ControlSocketServer(controlSocketPath(home), async () => true);
+    try {
+      await next.listen();
+    } finally {
+      await next.close();
+    }
+    if (process.platform !== "win32") {
+      const link = join(root, "alias");
+      symlinkSync(home, link);
+      chmodSync(home, 0o755);
+      expect(await failStart(link)).toBe(1);
+      expect(statSync(home).mode & 0o777).toBe(0o755);
+      expect(readdirSync(home)).toEqual(["runtime.json"]);
+    }
+  }, 30000);
+});
 
 describe("ocw-runtime full-access (headless opt-in, ADR-0012)", () => {
   it("on / off write runtime.json (0600) with no daemon running; status prints the value and its source", () => {
@@ -134,7 +429,6 @@ describe("ocw-runtime isolated-server (07.16, D-19, PD-18)", () => {
     const daemon = await Daemon.create({
       home,
       env: { OCW_RUNTIME_HOST: "service" },
-      token: null,
       runtimes: [stubRuntime("claude-code")],
       logger: silentLogger,
     });
@@ -174,6 +468,26 @@ function cliAsync(
   const base = Object.fromEntries(
     Object.entries(process.env).filter(([k]) => !k.startsWith("OCW_")),
   ) as Record<string, string>;
+  if (existsSync(controlSocketPath(home))) {
+    return new Promise((resolve, reject) => {
+      const child = spawnFixtureRuntime(host, {
+        home,
+        args,
+        controlProvider: fixtureStore.provider,
+        env: { ...base, OCW_HOME: home, ...env },
+      });
+      let stdout = "",
+        stderr = "";
+      child.stdout?.on("data", (chunk: Buffer) => {
+        stdout += chunk.toString();
+      });
+      child.stderr?.on("data", (chunk: Buffer) => {
+        stderr += chunk.toString();
+      });
+      child.on("error", reject);
+      child.once("close", (code) => resolve({ code: code ?? 1, stdout, stderr }));
+    });
+  }
   return new Promise((resolve) => {
     execFile(
       process.execPath,
@@ -335,7 +649,6 @@ describe("ocw-runtime updates (07.11, D-09, PD-08)", () => {
     const daemon = await Daemon.create({
       home,
       env: { ...env, OCW_RUNTIME_UPDATES: "off" },
-      token: null,
       runtimes: [stubRuntime("claude-code")],
       logger: silentLogger,
       maintenance: { userHome, which: (name) => (name === "claude" ? claudeBin : null) },
@@ -437,7 +750,6 @@ describe("ocw-runtime updates automatic|notify|off (07.11-08, D-02)", () => {
     };
     const opts = {
       home,
-      token: null,
       runtimes: [stubRuntime("claude-code")],
       logger: silentLogger,
       maintenance: { userHome, which: () => null },
@@ -484,88 +796,191 @@ describe("ocw-runtime updates automatic|notify|off (07.11-08, D-02)", () => {
 });
 
 // ---------------------------------------------------------------------------------------------
-// 07.12-03 `ocw-runtime enroll` (D-03, D-06, PD-06, PD-09): terminal pairing by device code against an in-process HTTP
-// stub that speaks the pairing protocol; the typed-code path is unchanged and saves the richer answer too.
+// The supervisor owns these synthetic keys inside the child. No secret is passed through argv or the environment.
+const supervised = `
+  import { randomUUID } from "node:crypto";
+  import { protectedSignerSlots } from "${new URL("./device-key-store.ts", import.meta.url).href}";
+  import { registerPairingAuthority } from "${new URL("./pair.ts", import.meta.url).href}";
+  let state=null;
+  const keys=new Map();
+  const context={manager:"none",account:"fixture",uid:1234,clientId:"ocw-runtime",reference:randomUUID()};
+  const provider={
+    ...protectedSignerSlots((_scope,id)=>({save:async key=>{keys.set(id,key)},load:async()=>keys.get(id)})),
+    attest:async()=>({manager:"none",account:"fixture",uid:1234,kind:"restricted-signer",isolation:"restricted-helper"}),
+    authorize:(_scope,id)=>keys.has(id),
+    read:async()=>state,
+    replace:async(_scope,revision,next)=>{if((state?.revision??null)!==revision)return false;state=next;return true}
+  };
+  registerPairingAuthority(async({origin})=>({context:{...context,origin},provider}));
+  await import("${new URL("./cli.ts", import.meta.url).href}");
+`;
+function supervisedArgs(args: string[]) {
+  return ["--import", "tsx", "--input-type=module", "-e", supervised, "ocw-runtime", ...args];
+}
+function supervisedCli(home: string, args: string[]) {
+  return new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
+    execFile(
+      process.execPath,
+      supervisedArgs(args),
+      { env: { HOME: home, OCW_HOME: home, PATH: "/usr/bin:/bin" }, encoding: "utf8", timeout: 20000 },
+      (err, stdout, stderr) => resolve({ code: err ? 1 : 0, stdout, stderr }),
+    );
+  });
+}
 
-const STUB_DEVICE_CODE = "dc_STUB_secret_device_code_0123456789abcdef";
+const STUB_DEVICE_CODE = randomBytes(32).toString("base64url");
 const STUB_TOKEN = "dt_STUB_secret_device_token_0123456789";
-const STUB_WEB = "http://web.test";
+const STUB_LEGACY_TOKEN = `ocwd_${"S".repeat(43)}`;
+const STUB_WEB = "https://web.example";
+const STUB_DEVICE_ID = "3f0c1a8e-6c55-4b8e-9d0e-0d3c6d8b9a11";
+const STUB_ORGANIZATION_ID = "7b3e2c51-41f4-4a3e-a5d8-9c1b2e4f6a70";
 
 interface PairingStub {
   url: string;
-  requests: Array<{ path: string; body: Record<string, unknown> }>;
+  requests: Array<{ path: string; name?: string }>;
   close: () => Promise<void>;
 }
 
-/** PD-06 in miniature: start, one `authorization_pending`, then approval; `/devices/enroll` for the typed code. */
-async function pairingStub(): Promise<PairingStub> {
+/** A fixture owner approves only after the first pending response. Keep proof material out of diagnostics. */
+async function pairingStub(intent: "new" | "upgrade" = "new"): Promise<PairingStub> {
   const requests: PairingStub["requests"] = [];
   let polls = 0;
   const answer = (res: ServerResponse, status: number, body: unknown) => {
     res.writeHead(status, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
   };
-  const enrolled = (name: string) => ({
-    deviceId: "3f0c1a8e-6c55-4b8e-9d0e-0d3c6d8b9a11",
-    organizationId: "7b3e2c51-41f4-4a3e-a5d8-9c1b2e4f6a70",
-    deviceToken: STUB_TOKEN,
-    name,
-    webUrl: STUB_WEB,
-    organizationName: "Acme",
-    ownerName: "Ada",
-  });
-  let proposedName = "rack-1";
+  const approvalId = randomUUID(),
+    challengeId = randomUUID();
+  const bootstrap = `ocwb_${randomBytes(32).toString("base64url")}`;
+  let fingerprint = "",
+    publicKey = "";
+  let challenge: DeviceEnrollmentChallenge | undefined;
   const server = createServer((req, res) => {
     let raw = "";
     req.on("data", (chunk: Buffer) => {
       raw += chunk.toString();
     });
     req.on("end", () => {
-      const body = (raw ? JSON.parse(raw) : {}) as Record<string, unknown>;
       const path = req.url ?? "";
-      requests.push({ path, body });
-      // What `setup` and `doctor` also ask (07.12-08): health, the served runtime (none here) and the token check.
-      if (req.method === "GET" && path === "/health") return answer(res, 200, { status: "ok" });
-      if (req.method === "GET" && path === "/api/v1/runtime/version") {
-        return answer(res, 404, { error: { code: "runtime_unavailable", message: "no runtime bundle" } });
-      }
-      if (req.method !== "POST") return answer(res, 405, { error: { code: "method", message: "POST only" } });
-      if (path === "/api/v1/devices/token") {
-        return req.headers.authorization === `Bearer ${STUB_TOKEN}`
-          ? answer(res, 200, { token: "eyJ.stub.jwt", expiresIn: 900 })
-          : answer(res, 401, { error: { code: "unauthorized", message: "unknown device" } });
-      }
-      if (path === "/api/v1/devices/pairings") {
-        proposedName = String(body.name);
+      const typed = path === "/api/v1/devices/enroll";
+      // ADR-0078 transition mode: a runtime without a protected signer speaks v0.6.8's JSON pairing.
+      const legacyJson =
+        !typed &&
+        req.method === "POST" &&
+        req.headers["content-type"] === "application/json" &&
+        raw.startsWith("{");
+      if (legacyJson && path === "/api/v1/devices/pairings") {
+        const body = JSON.parse(raw);
+        requests.push({ path, name: body.name });
         return answer(res, 200, {
           deviceCode: STUB_DEVICE_CODE,
           userCode: "ABCD-EFGH",
-          verificationUri: `${STUB_WEB}/settings/devices?add=server`,
+          verificationUri: `${STUB_WEB}/settings/devices`,
           verificationUriComplete: `${STUB_WEB}/settings/devices?pair=ABCD-EFGH`,
           expiresIn: 600,
           interval: 1,
         });
       }
-      if (path === "/api/v1/devices/pairings/token") {
-        if (body.deviceCode !== STUB_DEVICE_CODE) {
-          return answer(res, 400, { error: { code: "expired_token", message: "expired" } });
-        }
-        if (polls++ === 0) {
-          return answer(res, 400, { error: { code: "authorization_pending", message: "pending" } });
-        }
-        return answer(res, 200, enrolled(proposedName));
+      if (legacyJson && path === "/api/v1/devices/pairings/token") {
+        requests.push({ path });
+        if (JSON.parse(raw).deviceCode !== STUB_DEVICE_CODE)
+          return answer(res, 400, { error: { code: "expired_token" } });
+        if (polls++ === 0) return answer(res, 400, { error: { code: "authorization_pending" } });
+        return answer(res, 200, {
+          deviceId: STUB_DEVICE_ID,
+          organizationId: STUB_ORGANIZATION_ID,
+          deviceToken: STUB_LEGACY_TOKEN,
+          name: "rack-1",
+          webUrl: STUB_WEB,
+          organizationName: "Acme",
+          ownerName: "Ada",
+        });
       }
-      if (path === "/api/v1/devices/enroll") return answer(res, 200, enrolled(String(body.name)));
-      return answer(res, 404, { error: { code: "not_found", message: "not found" } });
+      const form = new URLSearchParams(typed ? JSON.parse(raw) : raw);
+      requests.push({ path, name: form.get("name") ?? undefined });
+      if (req.method === "GET" && path === "/health") return answer(res, 200, { status: "ok" });
+      if (req.method === "GET" && path === "/api/v1/runtime/version") return answer(res, 404, {});
+      if (req.method !== "POST") return answer(res, 405, {});
+      if (path === "/api/v1/devices/token")
+        return req.headers.authorization === `Bearer ${STUB_TOKEN}`
+          ? answer(res, 200, { token: "eyJ.stub.jwt", expiresIn: 900 })
+          : answer(res, 401, { error: { code: "unauthorized", message: "unknown device" } });
+      if (path === "/api/v1/devices/pairings" || typed) {
+        const key = form.get("public_key");
+        if (
+          !key ||
+          (typed
+            ? form.get("code") !== "ZYXW-1234" || req.headers["content-type"] !== "application/json"
+            : form.has("code")) ||
+          form.get("client_id") !== "ocw-runtime" ||
+          form.get("intent") !== intent ||
+          (intent === "upgrade" && form.get("device_id") !== STUB_DEVICE_ID)
+        )
+          return answer(res, 400, { error: "invalid_request" });
+        publicKey = key;
+        fingerprint = createHash("sha256").update(Buffer.from(key, "base64url")).digest("hex");
+        return answer(res, 200, {
+          device_code: STUB_DEVICE_CODE,
+          user_code: "ABCD-EFGH",
+          verification_uri: `${STUB_WEB}/settings/devices?add=server`,
+          verification_uri_complete: `${STUB_WEB}/settings/devices?pair=ABCD-EFGH`,
+          expires_in: 600,
+          interval: 1,
+        });
+      }
+      if (path === "/api/v1/devices/pairings/token") {
+        if (form.get("device_code") !== STUB_DEVICE_CODE) return answer(res, 400, { error: "expired_token" });
+        if (polls++ === 0) return answer(res, 400, { error: "authorization_pending" });
+        challenge = DeviceEnrollmentChallenge.parse({
+          version: 1,
+          algorithm: "Ed25519",
+          purpose: intent,
+          generation: 1,
+          audience: "ocw-device",
+          clientId: "ocw-runtime",
+          origin: url,
+          fingerprint,
+          challengeId,
+          approvalId,
+          ...(intent === "new" ? { enrollmentId: approvalId } : { deviceId: STUB_DEVICE_ID }),
+          ownerUserId: randomUUID(),
+          organizationId: STUB_ORGANIZATION_ID,
+          nonce: randomBytes(32).toString("base64url"),
+          expiresAt: Date.now() + 60000,
+        });
+        return answer(res, 200, {
+          access_token: bootstrap,
+          token_type: "Bearer",
+          expires_in: 60,
+          device_id: STUB_DEVICE_ID,
+          challenge,
+        });
+      }
+      if (
+        path === "/api/v1/devices/pairings/complete" &&
+        req.headers.authorization === `Bearer ${bootstrap}` &&
+        challenge &&
+        JSON.parse(raw).challengeId === challenge.challengeId &&
+        verify(
+          null,
+          deviceProofBytes(challenge),
+          createPublicKey({ format: "jwk", key: { kty: "OKP", crv: "Ed25519", x: publicKey } }),
+          Buffer.from(JSON.parse(raw).proof?.signature ?? "", "base64url"),
+        )
+      )
+        return answer(res, 200, {
+          deviceId: STUB_DEVICE_ID,
+          organizationId: STUB_ORGANIZATION_ID,
+          generation: 1,
+          recoveryId: approvalId,
+        });
+      return answer(res, 404, {});
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
-  return {
-    url: `http://127.0.0.1:${port}`,
-    requests,
-    close: () => new Promise((resolve) => server.close(() => resolve())),
-  };
+  const url = `http://127.0.0.1:${port}`;
+  return { url, requests, close: () => new Promise((resolve) => server.close(() => resolve())) };
 }
 
 describe("ocw-runtime enroll (07.12-03, D-03)", () => {
@@ -581,31 +996,135 @@ describe("ocw-runtime enroll (07.12-03, D-03)", () => {
     return { home, stub };
   }
 
-  it("without --code: prints the link and the code, pairs once approved, never prints the device code or token", async () => {
+  it("refuses mixed key rotation intents and a missing protected identity before any request", async () => {
     const { home, stub } = await setup();
-    const r = await cliAsync(home, ["enroll", "--server", stub.url, "--name", "rack-1"]);
-    expect(r.code, r.stderr).toBe(0);
-    expect(r.stdout).toContain(`${STUB_WEB}/settings/devices?pair=ABCD-EFGH`);
-    expect(r.stdout).toContain("ABCD-EFGH");
-    expect(r.stdout).toContain('Paired "rack-1" with Acme as Ada');
-    expect(r.stdout).toContain(`Settings › Devices: ${STUB_WEB}/settings/devices`);
-    for (const secret of [STUB_DEVICE_CODE, STUB_TOKEN]) {
-      expect(r.stdout).not.toContain(secret);
-      expect(r.stderr).not.toContain(secret);
+    for (const extra of [["--upgrade"], ["--replace-lost-key"], ["--code", "ZYXW-1234"]]) {
+      const result = await cliAsync(home, ["enroll", "--server", stub.url, "--rotate-key", ...extra]);
+      expect(result.code).not.toBe(0);
+      expect(result.stderr).toContain("usage: ocw-runtime enroll");
     }
-    expect(stub.requests[0]).toMatchObject({ path: "/api/v1/devices/pairings", body: { name: "rack-1" } });
-    expect(stub.requests.filter((q) => q.path === "/api/v1/devices/pairings/token")).toHaveLength(2);
-    expect(readFileSync(join(home, "device-token"), "utf8").trim()).toBe(STUB_TOKEN);
-    expect(statSync(join(home, "device-token")).mode & 0o777).toBe(0o600);
+    const missing = await cliAsync(home, ["enroll", "--server", stub.url, "--rotate-key"]);
+    expect(missing.code).not.toBe(0);
+    expect(stub.requests.length).toBe(0);
+  }, 30000);
+
+  it.each(["managed", "external"] as const)(
+    "explicitly upgrades the saved device through the supervisor, retiring %s authority only after reconnect",
+    async (kind) => {
+      const home = realpathSync(mkdtempSync(join(tmpdir(), "ocw-cli-")));
+      dirs.push(home);
+      const stub = await pairingStub("upgrade");
+      stubs.push(stub);
+      const old = join(home, kind === "managed" ? "device-token" : "separate-managed-file");
+      writeFileSync(old, STUB_TOKEN, { mode: 0o600 });
+      writeFileSync(
+        join(home, "runtime.json"),
+        JSON.stringify({
+          deviceName: "Fixture",
+          deviceId: STUB_DEVICE_ID,
+          serverUrl: stub.url,
+          ...(kind === "external" ? { deviceTokenPath: old } : {}),
+        }),
+        { mode: 0o600 },
+      );
+      const authority = fixtureAuthority(stub.url);
+      const proc = spawnFixtureRuntime(authority, {
+        home,
+        env: { HOME: home, OCW_HOME: home, PATH: "/usr/bin:/bin", VITEST: "true" },
+        args: ["enroll", "--upgrade"],
+      });
+      let output = "";
+      proc.stdout?.on("data", (b) => {
+        output += b.toString();
+      });
+      proc.stderr?.on("data", (b) => {
+        output += b.toString();
+      });
+      const code = await new Promise((resolve) => proc.once("close", resolve));
+      expect(code).toBe(0);
+      expect(
+        output.includes(kind === "external" ? "at its source" : "after a successful signed reconnect"),
+      ).toBe(true);
+      expect([STUB_TOKEN, STUB_DEVICE_CODE, home, "ocwb_"].some((value) => output.includes(value))).toBe(
+        false,
+      );
+      expect(readFileSync(old, "utf8") === STUB_TOKEN).toBe(true);
+      expect(stub.requests.some((r) => r.path === "/api/v1/devices/token")).toBe(false);
+      const { config } = await savedDeviceReference(home);
+      expect(config.deviceId === STUB_DEVICE_ID && config.deviceKeyRef === authority.context.reference).toBe(
+        true,
+      );
+      await retireLegacyToken(home, config, () => false);
+      expect(existsSync(old)).toBe(true);
+      await retireLegacyToken(home, config, () => true);
+      expect(existsSync(old)).toBe(kind === "external");
+    },
+    30_000,
+  );
+
+  it.each([true, false])(
+    "uses protected authorization for both CLI entry points, typed=%s",
+    async (typed) => {
+      const { home, stub } = await setup();
+      const args = [
+        "enroll",
+        "--server",
+        stub.url,
+        "--name",
+        "rack-1",
+        ...(typed ? ["--code", "ZYXW-1234"] : []),
+      ];
+      const r = await supervisedCli(home, args);
+      expect(r.code).toBe(0);
+      expect(r.stdout.includes(`${STUB_WEB}/settings/devices?pair=ABCD-EFGH`)).toBe(true);
+      expect(r.stdout.includes("Key checksum")).toBe(true);
+      expect(r.stdout.includes('Paired "rack-1"')).toBe(true);
+      for (const secret of [STUB_DEVICE_CODE, STUB_TOKEN, "ocwb_", "ZYXW-1234"])
+        expect((r.stdout + r.stderr).includes(secret)).toBe(false);
+      expect(stub.requests[0]).toMatchObject({
+        path: typed ? "/api/v1/devices/enroll" : "/api/v1/devices/pairings",
+        name: "rack-1",
+      });
+      expect(stub.requests.filter((q) => q.path.endsWith("/token"))).toHaveLength(2);
+      expect(stub.requests.at(-1)?.path).toBe("/api/v1/devices/pairings/complete");
+      expect(existsSync(join(home, "device-token"))).toBe(false);
+      const saved = JSON.parse(readFileSync(join(home, "runtime.json"), "utf8"));
+      expect(
+        saved.deviceId === STUB_DEVICE_ID &&
+          saved.organizationId === STUB_ORGANIZATION_ID &&
+          !!saved.deviceKeyRef,
+      ).toBe(true);
+      expect(saved.webUrl).toBe(STUB_WEB);
+    },
+    30000,
+  );
+
+  it("pairs in legacy transition mode when no trusted supervisor exists (ADR-0078)", async () => {
+    const { home, stub } = await setup();
+    const result = await cliAsync(home, ["enroll", "--server", stub.url]);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("ABCD-EFGH");
+    expect(result.stdout).toContain("legacy transition mode");
+    expect(result.stdout).not.toContain("Protected device key confirmed");
+    expect(result.stdout + result.stderr).not.toContain(STUB_LEGACY_TOKEN);
+    expect(result.stdout + result.stderr).not.toContain(STUB_DEVICE_CODE);
+    expect(stub.requests[0]?.path).toBe("/api/v1/devices/pairings");
+    expect(readFileSync(join(home, "device-token"), "utf8").trim()).toBe(STUB_LEGACY_TOKEN);
     expect(JSON.parse(readFileSync(join(home, "runtime.json"), "utf8"))).toMatchObject({
-      serverUrl: stub.url,
-      deviceName: "rack-1",
-      deviceId: "3f0c1a8e-6c55-4b8e-9d0e-0d3c6d8b9a11",
-      webUrl: STUB_WEB,
-      pairedWith: { organization: "Acme", owner: "Ada" },
+      deviceId: STUB_DEVICE_ID,
+      organizationId: STUB_ORGANIZATION_ID,
     });
   }, 30_000);
-
+  it("never upgrades or uses a typed code without a trusted supervisor", async () => {
+    for (const args of [["--upgrade"], ["--code", "ZYXW-1234"]]) {
+      const { home, stub } = await setup();
+      const result = await cliAsync(home, ["enroll", "--server", stub.url, ...args]);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toMatch(/protected|invalid code|device/i);
+      expect(stub.requests).toHaveLength(0);
+      expect(existsSync(join(home, "device-token"))).toBe(false);
+    }
+  });
   it("without --server: uses the server recorded by install.sh", async () => {
     const { home, stub } = await setup();
     mkdirSync(join(home, "runtime"), { recursive: true });
@@ -619,9 +1138,9 @@ describe("ocw-runtime enroll (07.12-03, D-03)", () => {
         nodePath: process.execPath,
       }),
     );
-    const r = await cliAsync(home, ["enroll", "--name", "rack-2"]);
-    expect(r.code, r.stderr).toBe(0);
-    expect(r.stdout).toContain('Paired "rack-2" with Acme as Ada');
+    const r = await supervisedCli(home, ["enroll", "--name", "rack-2"]);
+    expect(r.code).toBe(0);
+    expect(r.stdout.includes('Paired "rack-2"')).toBe(true);
     expect(stub.requests[0]?.path).toBe("/api/v1/devices/pairings");
   }, 30_000);
 
@@ -633,37 +1152,10 @@ describe("ocw-runtime enroll (07.12-03, D-03)", () => {
     expect(r.stderr).toContain("usage: ocw-runtime enroll");
   });
 
-  it("with --code: the typed-code enroll as before, and the answer's webUrl is saved too", async () => {
-    const { home, stub } = await setup();
-    const r = await cliAsync(home, [
-      "enroll",
-      "--server",
-      stub.url,
-      "--code",
-      "ABCD-EFGH",
-      "--name",
-      "laptop",
-    ]);
-    expect(r.code, r.stderr).toBe(0);
-    expect(stub.requests.map((q) => q.path)).toEqual(["/api/v1/devices/enroll"]);
-    expect(stub.requests[0]?.body).toMatchObject({ code: "ABCD-EFGH", name: "laptop" });
-    expect(r.stdout).toContain(`Paired "laptop" with ${stub.url}.`);
-    expect(r.stdout).toContain(`${STUB_WEB}/settings/devices`);
-    expect(r.stdout).not.toContain(STUB_TOKEN);
-    expect(JSON.parse(readFileSync(join(home, "runtime.json"), "utf8"))).toMatchObject({
-      serverUrl: stub.url,
-      deviceName: "laptop",
-      webUrl: STUB_WEB,
-    });
-  }, 30_000);
-
   it("Ctrl-C while waiting: 'Pairing cancelled.', exit 130, nothing written", async () => {
     const { home, stub } = await setup();
-    const base = Object.fromEntries(
-      Object.entries(process.env).filter(([k]) => !k.startsWith("OCW_")),
-    ) as Record<string, string>;
-    const child = spawn(process.execPath, [BIN, "enroll", "--server", stub.url], {
-      env: { ...base, OCW_HOME: home },
+    const child = spawn(process.execPath, supervisedArgs(["enroll", "--server", stub.url]), {
+      env: { HOME: home, OCW_HOME: home, PATH: "/usr/bin:/bin" },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";
@@ -677,7 +1169,7 @@ describe("ocw-runtime enroll (07.12-03, D-03)", () => {
     const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
     const deadline = Date.now() + 20_000;
     while (!stdout.includes("Waiting for approval")) {
-      if (Date.now() > deadline) throw new Error(`no prompt: ${stdout} ${stderr}`);
+      if (child.exitCode !== null || Date.now() > deadline) throw new Error("Missing approval prompt");
       await new Promise((r) => setTimeout(r, 50));
     }
     child.kill("SIGINT");
@@ -761,7 +1253,6 @@ describe("ocw-runtime remove-project (07.12-03, D-07)", () => {
     const daemon = await Daemon.create({
       home,
       env: { HOME: userHome, PATH: "/usr/bin:/bin", ...env },
-      token: null,
       runtimes: [stubRuntime("claude-code")],
       logger: silentLogger,
       maintenance: { userHome, which: () => null },
@@ -854,7 +1345,6 @@ describe("an unpaired daemon (07.12-03)", () => {
     const daemon = await Daemon.create({
       home,
       env: { HOME: home, PATH: "/usr/bin:/bin", OCW_RUNTIME_UPDATES: "off" },
-      token: null,
       runtimes: [stubRuntime("claude-code")],
       logger: { ...silentLogger, warn: (msg) => warnings.push(msg) },
       controlSocket: false,
@@ -863,7 +1353,7 @@ describe("an unpaired daemon (07.12-03)", () => {
     try {
       await daemon.start();
       expect(warnings).toContain(
-        "no device token found; pair this device with `ocw-runtime setup` (or from the desktop app), then restart the runtime",
+        "Pair this device with `ocw-runtime setup` or the desktop app, then restart the runtime.",
       );
     } finally {
       await daemon.stop();
@@ -881,15 +1371,17 @@ describe("ocw-runtime run reads ~/.ocw/service.env (07.12-03, D-12)", () => {
     const base = Object.fromEntries(
       Object.entries(process.env).filter(([k]) => !k.startsWith("OCW_")),
     ) as Record<string, string>;
-    const child = spawn(process.execPath, [BIN, "run"], {
+    const child = spawnFixtureRuntime(host, {
+      home: env.OCW_HOME!,
+      args: ["run"],
+      controlProvider: fixtureStore.provider,
       env: { ...base, ...env },
-      stdio: ["ignore", "pipe", "pipe"],
     });
     let logs = "";
-    child.stdout.on("data", (d: Buffer) => {
+    child.stdout?.on("data", (d: Buffer) => {
       logs += d.toString();
     });
-    child.stderr.on("data", (d: Buffer) => {
+    child.stderr?.on("data", (d: Buffer) => {
       logs += d.toString();
     });
     const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
@@ -959,7 +1451,7 @@ describe("ocw-runtime setup (07.12-08, D-02)", () => {
     for (const s of stubs.splice(0)) await s.close();
   });
 
-  async function scratch(): Promise<{
+  async function scratch(paired = false): Promise<{
     userHome: string;
     home: string;
     repo: string;
@@ -983,6 +1475,21 @@ describe("ocw-runtime setup (07.12-08, D-02)", () => {
     execFileSync("git", ["init", "-q", repo]);
     const stub = await pairingStub();
     stubs.push(stub);
+    if (paired) {
+      writeFileSync(join(home, "device-token"), STUB_TOKEN, { mode: 0o600 });
+      const path = join(home, "runtime.json");
+      writeFileSync(
+        path,
+        JSON.stringify({
+          ...JSON.parse(readFileSync(path, "utf8")),
+          serverUrl: stub.url,
+          webUrl: STUB_WEB,
+          deviceName: "rack-1",
+          deviceId: STUB_DEVICE_ID,
+          pairedWith: { organization: "Acme", owner: "Ada", at: new Date().toISOString() },
+        }),
+      );
+    }
     return {
       userHome,
       home,
@@ -999,13 +1506,205 @@ describe("ocw-runtime setup (07.12-08, D-02)", () => {
     };
   }
 
-  it("--yes --service none pairs, registers the repo, skips the service, runs the doctor and prints the link; a re-run changes nothing", async () => {
-    const { home, repo, env, stub } = await scratch();
+  it("keeps the managed file until a signed welcome and negotiated resume have both succeeded", async () => {
+    const { home } = await scratch();
+    const token = join(home, "device-token");
+    writeFileSync(token, STUB_TOKEN, { mode: 0o600 });
+    const file = join(home, "runtime.json");
+    const service = createServer((req, res) => void identity.exchange(req, res, req.url ?? ""));
+    await new Promise<void>((resolve) => service.listen(0, "127.0.0.1", resolve));
+    const origin = `http://127.0.0.1:${(service.address() as AddressInfo).port}`;
+    const identity = await signedDeviceFixture(origin);
+    const profile = { ...identity.config, organizationId: identity.binding.organizationId };
+    writeFileSync(file, JSON.stringify({ deviceId: profile.deviceId, serverUrl: origin }));
+    const old = await captureLegacyToken(home, await savedDeviceReference(home), {});
+    writeFileSync(file, JSON.stringify(profile));
+    expect(await old(profile)).toBe("pending");
+    const sockets = new WebSocketServer({ server: service });
+    let acknowledge: (() => void) | undefined;
+    sockets.on("connection", (socket, req) => {
+      const proved = identity.prove(socket, req);
+      socket.on("message", (data) => {
+        const frame = JSON.parse(data.toString());
+        if (!proved(frame)) return;
+        if (frame.type === "hello")
+          socket.send(
+            JSON.stringify({
+              type: "welcome",
+              deviceId: profile.deviceId,
+              organizationId: profile.organizationId,
+              resume: 1,
+              eventReceipts: 1,
+            }),
+          );
+        if (frame.type === "resume")
+          acknowledge = () => socket.send(JSON.stringify({ type: "resume.ack", cursors: [] }));
+      });
+    });
+    const serviceDaemon = await Daemon.create({
+      home,
+      env: { HOME: home, OCW_RUNTIME_FAKE: "1", OCW_RUNTIME_UPDATES: "off" },
+      controlSocket: false,
+      runtimes: [],
+      logger: silentLogger,
+      authority: identity.authority,
+    });
+    try {
+      await serviceDaemon.start();
+      await vi.waitFor(() => expect(acknowledge !== undefined).toBe(true), { timeout: 7000 });
+      expect(identity.counts.proofs).toBe(1);
+      expect(readFileSync(token, "utf8") === STUB_TOKEN).toBe(true);
+      acknowledge?.();
+      await vi.waitFor(() => expect(serviceDaemon.isConnected && !existsSync(token)).toBe(true), {
+        timeout: 5000,
+      });
+    } finally {
+      await serviceDaemon.stop();
+      for (const client of sockets.clients) client.terminate();
+      sockets.close();
+      await new Promise<void>((resolve) => service.close(() => resolve()));
+    }
+  }, 20000);
+
+  it.each(["external", "environment", "symlink", "changed", "hardlink", "device", "origin", "key"] as const)(
+    "keeps a legacy file when retirement cannot prove ownership (%s)",
+    async (kind) => {
+      const { home, stub } = await scratch(true);
+      const token = join(home, "device-token");
+      const config = join(home, "runtime.json");
+      const external = join(home, "owner-file");
+      const initial = { deviceId: STUB_DEVICE_ID, serverUrl: stub.url };
+      writeFileSync(
+        config,
+        JSON.stringify({ ...initial, ...(kind === "external" ? { deviceTokenPath: external } : {}) }),
+      );
+      writeFileSync(external, "external", { mode: 0o600 });
+      if (kind === "symlink") {
+        rmSync(token);
+        symlinkSync(external, token);
+      }
+      const stage = await captureLegacyToken(
+        home,
+        await savedDeviceReference(home),
+        kind === "environment" ? { OCW_DEVICE_TOKEN_FILE: external } : {},
+      );
+      const next = { ...initial, deviceKeyRef: randomUUID(), organizationId: STUB_ORGANIZATION_ID };
+      writeFileSync(config, JSON.stringify(next));
+      expect(await stage(next)).toBe(
+        ["environment", "external", "symlink"].includes(kind) ? "external" : "pending",
+      );
+      if (kind === "changed") {
+        rmSync(token);
+        writeFileSync(token, "new", { mode: 0o600 });
+      }
+      if (kind === "hardlink") linkSync(token, join(home, "shared"));
+      if (kind === "key") writeFileSync(config, JSON.stringify({ ...next, deviceKeyRef: randomUUID() }));
+      if (kind === "device") writeFileSync(config, JSON.stringify({ ...next, deviceId: randomUUID() }));
+      if (kind === "origin")
+        writeFileSync(config, JSON.stringify({ ...next, serverUrl: `${stub.url}/other` }));
+      await retireLegacyToken(home, next, () => true);
+      expect(existsSync(token) && readFileSync(external, "utf8") === "external").toBe(true);
+    },
+  );
+
+  it("keeps a legacy registration in transition mode and never upgrades it without a supervisor", async () => {
+    const { home, env, stub } = await scratch(true);
+    const config = join(home, "runtime.json");
+    const token = join(home, "device-token");
+    const before = readFileSync(config, "utf8");
+    const setup = await cliAsync(home, ["setup", "--yes", "--server", stub.url, "--service", "none"], env);
+    expect(setup.stdout).toContain("legacy transition mode");
+    expect(setup.stdout).toContain("enroll --upgrade");
+    const refused = await cliAsync(home, ["enroll", "--upgrade"], env);
+    expect(refused.code).toBe(1);
+    expect(refused.stderr.toLowerCase()).toContain("protected");
+    expect(
+      [setup, refused].every(
+        (result) =>
+          ![STUB_TOKEN, stub.url, home].some((value) => (result.stdout + result.stderr).includes(value)),
+      ),
+    ).toBe(true);
+    expect(stub.requests.some((r) => r.path.includes("pairings") || r.path.includes("token"))).toBe(false);
+    expect(readFileSync(config, "utf8") === before).toBe(true);
+    expect(readFileSync(token, "utf8") === STUB_TOKEN).toBe(true);
+  }, 30_000);
+
+  it("pairs an unprotected setup in legacy transition mode (ADR-0078)", async () => {
+    const { home, env, stub } = await scratch();
+    const result = await cliAsync(home, ["setup", "--yes", "--server", stub.url, "--service", "none"], env);
+    expect(result.stdout).toContain("ABCD-EFGH");
+    expect(result.stdout).toContain("legacy transition mode");
+    expect(result.stdout + result.stderr).not.toContain(STUB_LEGACY_TOKEN);
+    expect(stub.requests.some((r) => r.path === "/api/v1/devices/pairings")).toBe(true);
+    expect(readFileSync(join(home, "device-token"), "utf8").trim()).toBe(STUB_LEGACY_TOKEN);
+  }, 30_000);
+
+  async function signedSetup() {
+    const { home, repo, userHome, env } = await scratch();
+    const service = createServer((req, res) => {
+      if (req.url === "/health")
+        return res.writeHead(200, { "content-type": "application/json" }).end('{"status":"ok"}');
+      if (req.url === "/api/v1/runtime/version") return res.writeHead(404).end();
+      void fixture.exchange(req, res, req.url ?? "");
+    });
+    await new Promise<void>((resolve) => service.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(service.address() as AddressInfo).port}`;
+    stubs.push({ url, requests: [], close: () => new Promise((resolve) => service.close(() => resolve())) });
+    const fixture = await signedDeviceFixture(url);
+    const { provider, context: original } = fixture.authority;
+    const context = { ...original, account: userInfo().username, uid: process.getuid?.() ?? -1 };
+    const authority = {
+      context,
+      provider: {
+        ...provider,
+        async attest() {
+          return { ...((await provider.attest()) as object), account: context.account, uid: context.uid };
+        },
+        async read() {
+          return { ...((await provider.read(original)) as object), context };
+        },
+      },
+    };
+    const config = join(home, "runtime.json");
+    const old = JSON.parse(readFileSync(config, "utf8"));
+    writeFileSync(
+      config,
+      JSON.stringify({
+        ...old,
+        ...fixture.config,
+        organizationId: fixture.binding.organizationId,
+        deviceName: "rack-1",
+        webUrl: STUB_WEB,
+      }),
+    );
+    const run = (args: string[], host?: string) =>
+      new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+        const child = spawnFixtureRuntime(authority, {
+          home,
+          env: { ...env, VITEST: "true", ...(host ? { OCW_RUNTIME_HOST: host } : {}) },
+          args,
+        });
+        let stdout = "",
+          stderr = "";
+        child.stdout?.on("data", (b: Buffer) => {
+          stdout += b.toString();
+        });
+        child.stderr?.on("data", (b: Buffer) => {
+          stderr += b.toString();
+        });
+        child.on("error", () => reject(new Error("Fixture CLI could not start.")));
+        child.on("close", (code) => resolve({ code, stdout, stderr }));
+      });
+    return { home, repo, userHome, url, run, fixture };
+  }
+
+  it("--yes --service none retains an existing identity, registers the repo, skips the service, runs the doctor and prints the link twice", async () => {
+    const { home, repo, url, run, fixture } = await signedSetup();
     const args = [
       "setup",
       "--yes",
       "--server",
-      stub.url,
+      url,
       "--name",
       "rack-1",
       "--project",
@@ -1013,10 +1712,11 @@ describe("ocw-runtime setup (07.12-08, D-02)", () => {
       "--service",
       "none",
     ];
-    const first = await cliAsync(home, args, env);
+    const first = await run(args);
     expect(first.code, first.stderr).toBe(0);
-    expect(first.stdout).toContain("ABCD-EFGH");
-    expect(first.stdout).toContain('Paired "rack-1" with Acme as Ada.');
+    expect(first.stdout).toContain("Already paired with a protected device key.");
+    expect(fixture.counts.tokens).toBeGreaterThan(0);
+    expect(fixture.counts.failures).toBe(0);
     expect(first.stdout).toContain('Registered "repo" (~/repo).');
     expect(first.stdout).toContain("run `ocw-runtime run` under your own supervisor");
     expect(first.stdout).toContain("ocw-runtime doctor · account");
@@ -1031,19 +1731,22 @@ describe("ocw-runtime setup (07.12-08, D-02)", () => {
     };
     expect(projects.projects).toMatchObject([{ path: repo, name: "repo" }]);
 
-    const pairingsBefore = stub.requests.filter((q) => q.path === "/api/v1/devices/pairings").length;
-    const second = await cliAsync(home, args, env);
+    const firstCount = fixture.counts.tokens;
+    const second = await run(args);
     expect(second.code, second.stderr).toBe(0);
-    expect(second.stdout).toContain(`Already paired as "rack-1" with ${stub.url}`);
+    expect(second.stdout).toContain("Already paired with a protected device key.");
     expect(second.stdout).toContain("~/repo is already registered");
-    expect(stub.requests.filter((q) => q.path === "/api/v1/devices/pairings")).toHaveLength(pairingsBefore);
+    expect(fixture.counts.tokens).toBeGreaterThan(firstCount);
+    expect(fixture.counts.failures).toBe(0);
+    expect((await savedDeviceReference(home)).config.deviceId).toBe(fixture.binding.deviceId);
+    expect(existsSync(join(home, "device-token"))).toBe(false);
     expect(second.stdout).not.toContain(STUB_TOKEN);
   }, 60_000);
 
   it("--yes on a service install stores ~/ocw-projects (created 0700); --projects-root stores the folder given (07.22-05)", async () => {
-    const { userHome, home, env, stub } = await scratch();
-    const args = ["setup", "--yes", "--server", stub.url, "--name", "rack-1", "--service", "none"];
-    const first = await cliAsync(home, args, { ...env, OCW_RUNTIME_HOST: "service" });
+    const { userHome, home, url, run, fixture } = await signedSetup();
+    const args = ["setup", "--yes", "--server", url, "--name", "rack-1", "--service", "none"];
+    const first = await run(args, "service");
     expect(first.code, first.stderr).toBe(0);
     expect(first.stdout).toContain("Project creation is on for this device.");
     expect(first.stdout).toContain("Project creation: set up");
@@ -1053,12 +1756,10 @@ describe("ocw-runtime setup (07.12-08, D-02)", () => {
       JSON.parse(readFileSync(join(home, "runtime.json"), "utf8")) as { projects?: { root?: string } };
     expect(read().projects?.root).toBe(root);
     const custom = join(userHome, "team-projects");
-    const second = await cliAsync(home, [...args, "--projects-root", custom], {
-      ...env,
-      OCW_RUNTIME_HOST: "service",
-    });
+    const second = await run([...args, "--projects-root", custom], "service");
     expect(second.code, second.stderr).toBe(0);
     expect(read().projects?.root).toBe(custom);
+    expect(fixture.counts.failures).toBe(0);
     expect(second.stdout).not.toContain(custom);
   }, 60_000);
 
@@ -1284,7 +1985,6 @@ describe("ocw-runtime account (07.18-08, D-02, PD-11)", () => {
     const daemon = await Daemon.create({
       home,
       env: { CODEX_HOME: codexHome },
-      token: null,
       runtimes: [stubRuntime("codex")],
       logger: silentLogger,
     });
@@ -1332,12 +2032,36 @@ describe("ocw-runtime browser (07.13-06, D-10, PD-27)", () => {
     home: string,
   ): Promise<{ requests: ControlRequest[]; close: () => Promise<void> }> {
     const requests: ControlRequest[] = [];
-    const server = new ControlSocketServer(controlSocketPath(home), async (req) => {
-      requests.push(req);
-      return {};
-    });
-    await server.listen();
-    return { requests, close: () => server.close() };
+    const lease = await reserveInstallation(home);
+    try {
+      const authority = await provisionServiceControl(lease);
+      const server = ControlSocketServer.daemon(
+        lease.path,
+        authority,
+        {
+          management: async (req) => {
+            requests.push(req);
+            return {};
+          },
+          tools: async () => {
+            throw Error("unsupported");
+          },
+        },
+        undefined,
+        lease,
+      );
+      await server.listen();
+      return {
+        requests,
+        close: async () => {
+          await server.close();
+          await lease.close();
+        },
+      };
+    } catch (error) {
+      await lease.close();
+      throw error;
+    }
   }
 
   it("daemon stopped: off by default, on and off write runtime.json (other keys kept), OCW_ALLOW_BROWSER wins", async () => {

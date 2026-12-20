@@ -80,7 +80,7 @@ export function FilesLevelList({
             ) : (
               <>
                 <LevelRow node={node} onOpen={() => onOpen(node)} />
-                {node.kind === "file" && renderMenu ? (
+                {(node.kind === "file" || (node.kind === "folder" && node.root === "saved")) && renderMenu ? (
                   <span className="flex shrink-0 items-center pr-2 [&_button]:size-11">
                     {renderMenu(node, {
                       open: menuFor === node.id,
@@ -131,6 +131,9 @@ function LevelRow({ node, onOpen }: { node: FilesNode; onOpen: () => void }) {
       <span className="flex min-w-0 flex-1 flex-col">
         <span className={cn("truncate font-medium text-sm", node.hidden && "text-muted-foreground")}>
           {node.label}
+          {node.cardRef && node.root !== "skill-card" ? (
+            <span className="text-muted-foreground">.card</span>
+          ) : null}
         </span>
         {node.detail ? <span className="truncate text-muted-foreground text-xs">{node.detail}</span> : null}
       </span>

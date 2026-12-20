@@ -186,3 +186,26 @@ describe("isAllowedPreviewFrame (07.25 D-34): the one subframe exception", () =>
     expect(isAllowedPreviewFrame("http://localhost:3000/api/v1/files/preview", broken)).toBe(false);
   });
 });
+
+import { isAllowedMiniAppFrame } from "./urls";
+
+it("admits only the exact verified ABI URL and a fresh member selector", () => {
+  const viewer = "https://viewer.test",
+    path = "/api/v1/mini-apps/viewer/abi-1",
+    fragment = "#member.3c10e044-92c3-4842-8161-87ef4efebc3c";
+  expect(isAllowedMiniAppFrame(viewer + path + fragment, viewer)).toBe(true);
+  expect(isAllowedMiniAppFrame(viewer + path + fragment, null)).toBe(false);
+  for (const value of [
+    viewer + path,
+    viewer + path + "?" + fragment,
+    viewer + path + "?q=1" + fragment,
+    viewer + "/a/.." + path + fragment,
+    viewer + path + fragment.replace("member", "public"),
+    viewer + path + fragment + "x",
+    "https://forms.test" + path + fragment,
+    "https://x@viewer.test" + path + fragment,
+    viewer + "/api/v1/files/preview" + fragment,
+  ]) {
+    expect(isAllowedMiniAppFrame(value, viewer), value).toBe(false);
+  }
+});

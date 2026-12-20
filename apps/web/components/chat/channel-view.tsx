@@ -7,6 +7,7 @@ import {
   ChannelSummary,
   EphemeralTypes,
   EventTypes,
+  type LearningInput,
   type Message,
   type MessageCreatedEvent,
   type MessageDeletedEvent,
@@ -22,6 +23,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Archive,
   AtSign,
+  Download,
   FolderInput,
   Hash,
   Lock,
@@ -33,7 +35,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { canStopTurn } from "@/components/agent/model";
 import { type LiveActivityRow, useLiveActivity } from "@/components/browser/bot-activity";
@@ -52,11 +54,15 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ChatLaunchItem } from "@/components/work-zone/chat-launch";
+import { useChatLaunch } from "@/components/work-zone/new-session-dialog";
 import { useIsDesktop } from "@/hooks/use-media-query";
 import { api, errorMessage, isApiError } from "@/lib/api";
+import { DockContextDraft, forgetChannelLabels } from "@/lib/ask-context-store";
 import { useAttachmentsConfig } from "@/lib/attachment-queries";
 import { useCardRootEditor } from "@/lib/board-manage-queries";
 import { applyBoardFrame, boardAfterSeq, findCard, resyncBoard, useBoard } from "@/lib/board-queries";
+import { channelAccessDenied, checkChannelAccess } from "@/lib/channel-access-check";
 import {
   applyMessage,
   applyMessageDeleted,
@@ -68,9 +74,11 @@ import {
   bumpLatest,
   chatKeys,
   finishTurnActivity,
+  invalidateQuotes,
   markConversationUnread,
   markRead,
   postMessage,
+  removeRevokedChannel,
   setReadHold,
   useChannelAction,
   useChannelMembers,
@@ -78,10 +86,14 @@ import {
   useMessages,
   usePins,
 } from "@/lib/chat-queries";
+import { feedbackChoices } from "@/lib/growth-input";
 import { parsePermalink, permalinkPath } from "@/lib/permalink";
 import { useMe } from "@/lib/queries";
 import { useRealtime, useTopic } from "@/lib/realtime";
+import { checkChatIntent } from "@/lib/secret-preflight";
+import { useOfferContext } from "@/lib/use-open-context";
 import { formatDate } from "@/lib/utils";
+import { AskMyAgentItem } from "./ask-my-agent";
 import { DropZone } from "./attachments/drop-zone";
 import { BoardConnectionBanner } from "./board/board-connection-banner";
 import { BoardView } from "./board/board-view";
@@ -98,6 +110,7 @@ import {
   type SpecialMention,
 } from "./composer";
 import { ConversationNotifyMenu } from "./conversation-notify-menu";
+import { ExportDialog } from "./export-dialog";
 import { JumpToLatest } from "./jump-to-latest";
 import { MentionContext } from "./markdown";
 import { MembersDialog } from "./members-dialog";
@@ -106,6 +119,7 @@ import { MessageUnavailable } from "./message-unavailable";
 import { MoveChannelDialog } from "./move-channel-dialog";
 import { PinnedButton, PinnedSheet } from "./pinned-sheet";
 import { PrincipalAvatar } from "./principal-avatar";
+import { type QuoteSubmission, quoteFields, useQuoteDraft } from "./quote-preview";
 import { ThreadPanel } from "./thread-panel";
 import { agentTyper, type Typer, TypingIndicator, useTypers } from "./typing";
 import { dirKey, useOrgDirectory } from "./use-chat-directory";
@@ -141,6 +155,16 @@ const SPECIAL_MENTIONS: SpecialMention[] = [
   { handle: "here", label: "@here", description: "Notify everyone online now" },
 ];
 
+// The removed pane may have owned focus. Keep an open dock or sheet active.
+function focusAccessLoss(root: HTMLDivElement | null) {
+  if (!root || root.closest("[inert]") || document.activeElement !== document.body) return;
+  const heading = root.querySelector("h2");
+  if (heading) {
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+  }
+}
+
 export function ChannelView({ channelId }: { channelId: string }) {
   const qc = useQueryClient();
   const router = useRouter();
@@ -156,14 +180,15 @@ export function ChannelView({ channelId }: { channelId: string }) {
   );
   const realtime = useRealtime();
   const isDesktop = useIsDesktop();
+  const dockDraft = useContext(DockContextDraft);
 
   // ---------------------------------------------------------------- data
   const channels = useChannels();
   const fromList = channels.data?.channels.find((c) => c.id === channelId);
   // RT-01: the server dropped this channel's live stream because access was lost (kept per channel id, so it
   // resets on navigation). `leavingRef` marks our own leave, which must never read as "no access".
-  const [lost, setLost] = useState<{ id: string; name: string } | null>(null);
-  const revoked = lost?.id === channelId ? lost : null;
+  const [lost, setLost] = useState<string | null>(null);
+  const revoked = lost === channelId;
   const leavingRef = useRef<string | null>(null);
   const single = useQuery({
     enabled: channels.isSuccess && !fromList && !revoked,
@@ -171,7 +196,9 @@ export function ChannelView({ channelId }: { channelId: string }) {
     queryFn: ({ signal }) => api.get(`/api/v1/channels/${channelId}`, { schema: ChannelSummary, signal }),
     retry: false,
   });
-  const channel = fromList ?? single.data;
+  const denied = !fromList && channelAccessDenied(single.error);
+  const channel = revoked || denied ? undefined : (fromList ?? single.data);
+  useOfferContext("channel", channelId, channel && !revoked ? `#${channel.name}` : null);
   const messages = useMessages(channelId, !!channel);
   // Board channels (Phase 07.1, P-12): the board snapshot loads next to the messages; Board is the default view.
   const isBoard = channel?.layout === "board";
@@ -198,7 +225,14 @@ export function ChannelView({ channelId }: { channelId: string }) {
   const directory = useOrgDirectory();
   const { typers, touch, clear, stopTurn } = useTypers();
   const [pending, setPending] = useState<PendingMessage[]>([]);
+  const launch = useChatLaunch(
+    channel?.isMember && !channel.archivedAt && !isBoard && channel.id === channelId
+      ? { kind: "channel", conversationId: channel.id }
+      : null,
+    `#${channel?.name}`,
+  );
   const [membersOpen, setMembersOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
   const composerApi = useRef<ComposerApi | null>(null);
   const filesConfig = useAttachmentsConfig();
@@ -346,14 +380,30 @@ export function ChannelView({ channelId }: { channelId: string }) {
         return;
     }
   };
-  const onRevoked = () => {
-    if (leavingRef.current === channelId) return;
-    setLost({ id: channelId, name: channel?.name ?? "this channel" });
-    void qc.invalidateQueries({ queryKey: chatKeys.channels });
-    void qc.invalidateQueries({ queryKey: chatKeys.channel(channelId) });
-    void qc.invalidateQueries({ queryKey: chatKeys.members(channelId) });
-    qc.removeQueries({ queryKey: chatKeys.messages(channelId) });
-  };
+  const onRevoked = useCallback(() => {
+    forgetChannelLabels(dockDraft, channelId);
+    if (leavingRef.current === channelId) {
+      invalidateQuotes(qc, channelId, undefined, true);
+      return;
+    }
+    setLost(channelId);
+    removeRevokedChannel(qc, channelId);
+  }, [channelId, dockDraft, qc]);
+  // The user stream can cancel the first history request before a channel
+  // subscription exists. Only a pane that showed this channel can distinguish
+  // the ensuing refusal from a private permalink that was never readable.
+  const displayed = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (channel) displayed.current = channel.id;
+    else if (denied && !revoked && displayed.current === channelId) {
+      displayed.current = null;
+      onRevoked();
+    }
+  }, [channel, channelId, denied, revoked, onRevoked]);
+  const onInterrupted = useCallback(
+    (signal: AbortSignal) => checkChannelAccess(channelId, signal, onRevoked),
+    [channelId, onRevoked],
+  );
   // One subscription per channel (Pitfall 3): a board channel waits for both cursors and starts from the lower one.
   const boardReady = !isBoard || board.data !== undefined || board.isError;
   useTopic(
@@ -364,9 +414,10 @@ export function ChannelView({ channelId }: { channelId: string }) {
       : messages.data?.lastSeq,
     () => {
       void qc.invalidateQueries({ queryKey: chatKeys.messages(channelId) });
+      invalidateQuotes(qc, channelId);
       if (isBoard) resyncBoard(qc, channelId);
     },
-    { presence: true, onRevoked },
+    { presence: true, onRevoked, onInterrupted },
   );
 
   const sendTyping = useCallback(
@@ -433,11 +484,21 @@ export function ChannelView({ channelId }: { channelId: string }) {
     [channelId],
   );
 
+  const quote = useQuoteDraft(
+    me.id,
+    channelId,
+    null,
+    composerApi,
+    linkFor,
+    !!channel?.isMember && !channel.archivedAt && !revoked,
+  );
   const deliver = useCallback(
     async (p: PendingMessage) => {
       try {
         const msg = await postMessage(channelId, {
           body: p.body,
+          ...(p.learningInput ? { learningInput: p.learningInput } : {}),
+          ...quoteFields(p.quotedMessageId),
           clientMessageId: p.clientMessageId,
           ...(p.threadRootId ? { threadRootId: p.threadRootId } : {}),
           ...(p.attachments?.length ? { attachmentIds: p.attachments.map((a) => a.id) } : {}),
@@ -450,6 +511,18 @@ export function ChannelView({ channelId }: { channelId: string }) {
           markRead(qc, channelId, msg.seq);
         }
       } catch (err) {
+        if (
+          p.restoreQuote &&
+          isApiError(err) &&
+          err.status >= 400 &&
+          err.status < 500 &&
+          err.status !== 429
+        ) {
+          p.restoreQuote();
+          setPending((prev) => prev.filter((x) => x.clientMessageId !== p.clientMessageId));
+          toast.error("Your reply was not sent. Check the original message or remove the quote.");
+          return;
+        }
         setPending((prev) =>
           prev.map((x) => (x.clientMessageId === p.clientMessageId ? { ...x, failed: true } : x)),
         );
@@ -460,9 +533,18 @@ export function ChannelView({ channelId }: { channelId: string }) {
   );
 
   const send = useCallback(
-    (body: string, threadRootId: string | null = null, attachments: Attachment[] = []) => {
+    (
+      body: string,
+      threadRootId: string | null = null,
+      attachments: Attachment[] = [],
+      learningInput: LearningInput = { kind: "excluded" },
+      submission: QuoteSubmission = {},
+    ) => {
+      if (!checkChatIntent(body)) return;
       const p: PendingMessage = {
         clientMessageId: newId(),
+        learningInput: submission.quotedMessageId ? { kind: "excluded" } : learningInput,
+        ...submission,
         body,
         threadRootId,
         failed: false,
@@ -482,6 +564,7 @@ export function ChannelView({ channelId }: { channelId: string }) {
 
   const retry = useCallback(
     (p: PendingMessage) => {
+      if (!checkChatIntent(p.body)) return;
       setPending((prev) =>
         prev.map((x) => (x.clientMessageId === p.clientMessageId ? { ...x, failed: false } : x)),
       );
@@ -579,11 +662,11 @@ export function ChannelView({ channelId }: { channelId: string }) {
   // ---------------------------------------------------------------- render
   if (revoked) {
     return (
-      <div className="flex min-w-0 flex-1 flex-col" data-testid="channel-access-lost">
-        <PageHeader title={<span className="text-muted-foreground">{revoked.name}</span>} icon={<Lock />} />
+      <div ref={focusAccessLoss} className="flex min-w-0 flex-1 flex-col" data-testid="channel-access-lost">
+        <PageHeader title="Channel unavailable" icon={<Lock />} />
         <EmptyState
           icon={Lock}
-          title={`You no longer have access to #${revoked.name}`}
+          title="You no longer have access to this channel."
           description="You were removed from this private channel or your permissions changed. Ask a channel member or an admin to add you back."
         >
           <Button render={<Link href="/chat" />}>Back to channels</Button>
@@ -739,6 +822,7 @@ export function ChannelView({ channelId }: { channelId: string }) {
                 </button>
                 <DropdownMenu>
                   <DropdownMenuTrigger
+                    ref={launch.trigger}
                     aria-label="Channel options"
                     data-testid="channel-menu"
                     className="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40"
@@ -746,8 +830,22 @@ export function ChannelView({ channelId }: { channelId: string }) {
                     <MoreHorizontal className="size-4" />
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
+                    <AskMyAgentItem
+                      item={{
+                        ref: { kind: "channel", conversationId: channel.id },
+                        label: `#${channel.name}`,
+                      }}
+                    />
+                    {launch.enabled ? <ChatLaunchItem open={launch.open} /> : null}
                     <DropdownMenuItem onClick={() => setMembersOpen(true)}>
                       <Users /> Members and bots
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      className="max-lg:min-h-11"
+                      onClick={() => requestAnimationFrame(() => setExportOpen(true))}
+                    >
+                      <Download />
+                      Export conversation
                     </DropdownMenuItem>
                     {canMove ? (
                       <DropdownMenuItem data-testid="move-channel" onClick={() => setMoveOpen(true)}>
@@ -937,6 +1035,7 @@ export function ChannelView({ channelId }: { channelId: string }) {
                         highlightId={threadId}
                         anchorId={threadId ? null : permalinkId}
                         linkFor={linkFor}
+                        onQuote={quote.choose}
                         onAnchorHidden={onAnchorHidden}
                         intro={intro}
                         readOnly={!!channel.archivedAt}
@@ -995,10 +1094,15 @@ export function ChannelView({ channelId }: { channelId: string }) {
                   </div>
                 ) : (
                   <Composer
+                    quoteDraft={quote.draft}
                     placeholder={`Message #${channel.name}`}
                     candidates={candidates}
                     conversationId={channel.id}
-                    onSend={(body, _ids, files) => send(body, null, files)}
+                    senderId={me.id}
+                    feedbackChoices={feedbackChoices(messages.data?.messages ?? [], me.id, channelId)}
+                    onSend={(body, _ids, files, marker) =>
+                      send(body, null, files, marker, quote.take(body, files))
+                    }
                     onTyping={() => sendTyping(null)}
                     apiRef={composerApi}
                     autoFocus
@@ -1025,7 +1129,9 @@ export function ChannelView({ channelId }: { channelId: string }) {
             pending={pending}
             canPost={canPost}
             onClose={closeThread}
-            onSend={(body, rootId, files) => send(body, rootId, files)}
+            onSend={(body, rootId, files, submission) =>
+              send(body, rootId, files, { kind: "excluded" }, submission)
+            }
             onRetry={retry}
             onTyping={(rootId) => sendTyping(rootId)}
             highlightId={permalinkId}
@@ -1069,8 +1175,10 @@ export function ChannelView({ channelId }: { channelId: string }) {
           />
         ) : null}
 
+        <ExportDialog conversationId={channel.id} open={exportOpen} onOpenChange={setExportOpen} />
         {canMove ? <MoveChannelDialog channel={channel} open={moveOpen} onOpenChange={setMoveOpen} /> : null}
 
+        {launch.dialog}
         <MembersDialog
           channel={channel}
           members={memberList}

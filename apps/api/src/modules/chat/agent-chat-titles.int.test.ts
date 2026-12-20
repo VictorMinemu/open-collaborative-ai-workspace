@@ -3,7 +3,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { FakeCellPlugin } from "../../../../../e2e/support/fake-cell-plugin";
 import type { FakeModelRequest } from "../../../../../infra/fake-model/server.mjs";
-import { TEST_SETUP_TOKEN, TestClient } from "../../testing";
+import { finishFixtureTurns, TEST_SETUP_TOKEN, TestClient } from "../../testing";
 import { type AiStack, startAiStack } from "../../testing-ai";
 import { parseAgentChatTitle, titleAgentChat } from "../ai-chat";
 import { createModelGateway } from "../model-gateway";
@@ -58,6 +58,7 @@ async function newChat(body: string): Promise<string> {
 
 /** Sam posts `body` in `conversationId`. */
 async function post(conversationId: string, body: string): Promise<string> {
+  await finishFixtureTurns(stack, su, conversationId);
   await su.query("delete from app.agent_usage_daily");
   return (await ok(sam.request("POST", `/api/v1/conversations/${conversationId}/messages`, { body })))
     .id as string;
@@ -379,7 +380,8 @@ describe("Task 2: titling is private to the chat, bounded, metered once (T-07.23
       titleAgentChat(core, gateway, ids),
       titleAgentChat(core, gateway, ids),
     ]);
-    expect(outcomes.filter((o) => o === "titled")).toHaveLength(1);
+    expect(outcomes.sort()).toEqual(["skipped", "titled"]);
+    expect(titleRequests("Organize the team retro notes")).toHaveLength(1);
     expect(await titleUsage(chatId)).toHaveLength(1);
     expect(await chatRow(chatId)).toMatchObject({
       title: "Organize the team",

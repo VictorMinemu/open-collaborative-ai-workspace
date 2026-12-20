@@ -1,5 +1,33 @@
 "use client";
 
+import type {
+  LocalEditorOperation,
+  LocalSessionEditorResult,
+  SharedFileRef,
+  WorkSessionEditorRequest,
+} from "@ocw/contracts";
+import type {
+  FolderApplication,
+  FolderChoose,
+  FolderComparisonFileOutcome,
+  FolderComparisonOutcome,
+  FolderComparisonProof,
+  FolderComparisonRequest,
+  FolderComparisonTarget,
+  FolderCopyOutcome,
+  FolderDevice,
+  FolderExportOutcome,
+  FolderExportProof,
+  FolderExportSelection,
+  FolderInterruptOutcome,
+  FolderManage,
+  FolderOutcome,
+  FolderPreviewOutcome,
+  FolderRecoveryOutcome,
+  FolderRecoveryQuery,
+  FolderRecoveryRequest,
+  FolderSelection,
+} from "@ocw/contracts/folder-native";
 import { useEffect, useState } from "react";
 import type { FileRootKey } from "./file-refs";
 
@@ -39,9 +67,28 @@ export type DesktopChatgptLoopbackResult =
   | { ok: true; redirectUrl: string }
   | { ok: false; reason: "timeout" | "cancelled" | "invalid_url" };
 
+export type SessionEditorInput = Pick<
+  LocalEditorOperation,
+  "kind" | "editor" | "sessionId" | "checkoutGeneration"
+> &
+  Pick<WorkSessionEditorRequest, "handle"> & { actionId: string };
+
 export interface OcwDesktopApi {
   readonly isDesktop: true;
   readonly platform: string;
+  /** Primary installed workspace only. A trusted matching button click is required for editorOpen. */
+  sessionEditor?(input: SessionEditorInput): Promise<LocalSessionEditorResult>;
+  applyFolderSelection?(input: FolderSelection): Promise<FolderApplication>;
+  stopFolderSelection?(input: FolderComparisonProof): Promise<FolderInterruptOutcome>;
+  listFolderRecovery?(input: FolderRecoveryQuery): Promise<FolderRecoveryOutcome>;
+  saveFolderRecovery?(input: FolderRecoveryRequest): Promise<FolderCopyOutcome>;
+  compareFolderResult?(input: FolderComparisonTarget): Promise<FolderComparisonOutcome>;
+  compareFolderFile?(input: FolderComparisonRequest): Promise<FolderComparisonFileOutcome>;
+  previewFolderExport?(input: FolderExportSelection): Promise<FolderPreviewOutcome>;
+  confirmFolderExport?(input: FolderExportProof): Promise<FolderExportOutcome>;
+  localFolderDevice?(): Promise<FolderDevice | null>;
+  chooseLocalFolder?(input: FolderChoose): Promise<FolderOutcome>;
+  manageLocalFolder?(input: FolderManage): Promise<FolderOutcome>;
   status(): Promise<DesktopStatus>;
   addProject(options?: { name?: string }): Promise<DesktopAddProjectResult>;
   listProjects(): Promise<DesktopProject[]>;
@@ -64,11 +111,15 @@ export interface OcwDesktopApi {
    * `/agent/<agentId>/files/<root>/<ref…>?window=1` URL. Optional: desktop builds before 07.25 lack it (the web then
    * opens a popup).
    */
-  openFileWindow?(target: {
-    agentId: string;
-    root: FileRootKey;
-    ref: string;
-  }): Promise<DesktopOpenFileWindowResult>;
+  openFileWindow?(
+    target:
+      | SharedFileRef
+      | {
+          agentId: string;
+          root: FileRootKey;
+          ref: string;
+        },
+  ): Promise<DesktopOpenFileWindowResult>;
 }
 
 /** Mirrors apps/desktop/src/shared/ipc.ts `OpenChatWindowResult`. */

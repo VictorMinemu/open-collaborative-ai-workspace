@@ -1,7 +1,9 @@
 import {
   type CreateWatchedRecordRequest,
   EventTypes,
+  isInventoryMode,
   isPerMemberMode,
+  type PreviewWatchedRecordRequest,
   type UpdateWatchedRecordRequest,
   type WatchedCheckInterval,
   type WatchedField,
@@ -25,8 +27,9 @@ import { authOf, type Core } from "../../core";
 import { badRequest, conflict, HttpError, notFound } from "../../lib/errors";
 import { decideConversation } from "../automation";
 import { type ConversationAccess, convTopic, readableBoard, writableBoard } from "../chat";
-import { activeShare } from "../connectors";
+import { usableMcpServerSql } from "../mcp";
 import { channelResource, type PermissionService } from "../organization";
+import { watchAuthority } from "./accounts";
 import { refuseTools, TOOL_REFUSAL_MESSAGES } from "./tools";
 
 /**
@@ -147,14 +150,19 @@ export async function connectorWithTools(
   tx: Tx,
   p: {
     serverId: string;
+    userId: string;
     agentId: string | readonly string[];
     readTool: string;
     otherTools?: Array<string | null | undefined>;
   },
 ) {
-  const [server] = await tx.select().from(mcpServers).where(eq(mcpServers.id, p.serverId)).limit(1);
+  const [server] = await tx
+    .select()
+    .from(mcpServers)
+    .where(and(eq(mcpServers.id, p.serverId), usableMcpServerSql(p.userId)))
+    .limit(1);
   if (!server) throw notFound("Connector not found", "connector_not_found");
-  if (server.transport === "sandboxed-stdio" || !server.url) {
+  if (isInventoryMode(server.authMode) || server.transport === "sandboxed-stdio" || !server.url) {
     throw badRequest("Records can be watched only through a remote connector", "connector_unsupported");
   }
   // Every workspace connector (organization headers or the organization's own account) is the admin's to switch off.
@@ -181,16 +189,17 @@ export async function connectorWithTools(
  */
 export async function assertShared(
   tx: Tx,
-  p: { userId: string; conversationId: string; channelName: string | null; server: ServerRow },
+  p: {
+    userId: string;
+    conversationId: string;
+    channelName: string | null;
+    server: ServerRow;
+    connectionId?: string;
+  },
 ) {
-  if (!isPerMemberMode(p.server.authMode)) return;
-  const shared = await activeShare(tx, {
-    userId: p.userId,
-    conversationId: p.conversationId,
-    resourceKind: "connector",
-    resourceId: p.server.id,
-  });
-  if (!shared) {
+  const scope = await watchAuthority(tx, p.server, p.userId, p.conversationId, p.connectionId);
+  if (scope.code === "connector_error") throw notFound("Connector not found", "connector_not_found");
+  if (scope.code) {
     throw new HttpError(
       409,
       "member_account",
@@ -201,6 +210,7 @@ export async function assertShared(
       },
     );
   }
+  return scope.connectionId;
 }
 
 export async function rowById(tx: Tx, id: string): Promise<WatchedRow | null> {
@@ -356,12 +366,19 @@ export async function linkWatched(
   await assertWatch(req, tx, ctx, board.facts);
   await assertBot(tx, ctx, { agentId: body.agentId, userId, conv: board.conv });
   const server = await connectorWithTools(tx, {
+    userId: authOf(req).userId,
     serverId: body.mcpServerId,
     agentId: body.agentId,
     readTool: body.readTool,
     otherTools: [body.writeTool, body.noteTool],
   });
-  await assertShared(tx, { userId, conversationId: board.conv.id, channelName: board.conv.name, server });
+  const checkConnectionId = await assertShared(tx, {
+    userId,
+    conversationId: board.conv.id,
+    channelName: board.conv.name,
+    server,
+    connectionId: body.connectionId,
+  });
   if (await alreadyWatched(tx, message.id))
     throw conflict("This card already watches a record", "already_watched");
 
@@ -383,6 +400,7 @@ export async function linkWatched(
         idArg: body.idArg,
         fields: body.fields,
         checkAsUserId: userId,
+        checkConnectionId,
         checkIntervalMinutes: body.checkIntervalMinutes,
         nextCheckAt: new Date(now + minutes(body.checkIntervalMinutes)).toISOString(),
         createdBy: userId,
@@ -457,6 +475,7 @@ export async function updateWatched(
   }
   // The watch's tools as they will be after the edit, for the bot it will have.
   await connectorWithTools(tx, {
+    userId: authOf(req).userId,
     serverId: row.mcpServerId,
     agentId: body.agentId ?? row.agentId,
     readTool: row.readTool,
@@ -544,8 +563,8 @@ export async function previewGuard(
   req: FastifyRequest,
   tx: Tx,
   ctx: WatchedCtx,
-  body: { conversationId: string; mcpServerId: string; readTool: string },
-): Promise<{ server: ServerRow; conversationId: string }> {
+  body: PreviewWatchedRecordRequest,
+): Promise<{ server: ServerRow; conversationId: string; connectionId: string | null }> {
   const userId = authOf(req).userId;
   const board = await boardFor(req, tx, ctx, body.conversationId, "write");
   await assertWatch(req, tx, ctx, board.facts);
@@ -554,15 +573,34 @@ export async function previewGuard(
   // otherwise reach a member with no bot of the board involved). No such bot: 400 `tool_not_allowed`.
   const bots = await boardBots(tx, ctx, { userId, conv: board.conv });
   const server = await connectorWithTools(tx, {
+    userId: authOf(req).userId,
     serverId: body.mcpServerId,
     agentId: bots.map((b) => b.id),
     readTool: body.readTool,
   });
-  await assertShared(tx, {
+  let selected = body.connectionId;
+  if (body.watchedRecordId) {
+    const original = await rowById(tx, body.watchedRecordId);
+    if (
+      !original ||
+      original.conversationId !== board.conv.id ||
+      original.mcpServerId !== server.id ||
+      original.externalRef !== body.externalRef ||
+      original.readTool !== body.readTool ||
+      original.idArg !== body.idArg ||
+      (selected !== undefined && selected !== original.checkConnectionId) ||
+      (isPerMemberMode(server.authMode) && (original.checkAsUserId !== userId || !original.checkConnectionId))
+    ) {
+      throw notFound("Watched record not found", "watched_record_not_found");
+    }
+    selected = original.checkConnectionId ?? undefined;
+  }
+  const connectionId = await assertShared(tx, {
     userId,
+    connectionId: selected,
     conversationId: board.conv.id,
     channelName: board.conv.name,
     server,
   });
-  return { server, conversationId: board.conv.id };
+  return { server, conversationId: board.conv.id, connectionId };
 }

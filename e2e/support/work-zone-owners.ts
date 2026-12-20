@@ -79,13 +79,16 @@ export async function startOwnerDevices(
 export async function startSessionAs(
   api: APIRequestContext,
   projectId: string,
-  opts: { visibility?: SessionAudienceInput; title?: string; prompt?: string } = {},
+  opts: { visibility?: SessionAudienceInput; title?: string; prompt?: string; worktree?: boolean } = {},
 ): Promise<string> {
   const res = await api.post("/api/v1/work-sessions", {
     data: {
       projectId,
       runtime: "claude-code",
       permissionMode: "plan",
+      // An idle session still owns its checkout. Ask for a real separate
+      // worktree when this test needs another live writer on the same project.
+      ...(opts.worktree ? { worktree: true } : {}),
       ...(opts.title ? { title: opts.title } : {}),
       ...(opts.prompt ? { prompt: opts.prompt } : {}),
       ...(opts.visibility ? { visibility: opts.visibility } : {}),

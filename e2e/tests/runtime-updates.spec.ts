@@ -93,7 +93,9 @@ const detail = async (api: APIRequestContext, id: string) =>
 async function prompt(api: APIRequestContext, sessionId: string, body: string): Promise<string> {
   return (
     await ok<{ id: string }>(
-      await api.post(`/api/v1/work-sessions/${sessionId}/prompts`, { data: { body } }),
+      await api.post(`/api/v1/work-sessions/${sessionId}/prompts`, {
+        data: { operationId: crypto.randomUUID(), body },
+      }),
       "prompt",
     )
   ).id;

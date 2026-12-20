@@ -1,4 +1,4 @@
-import { Id } from "@ocw/contracts";
+import { Id, type SharedFileRef } from "@ocw/contracts";
 import {
   FILE_ROOT_KEYS,
   type FileRootKey,
@@ -6,6 +6,7 @@ import {
   isFolderRef,
   isValidFileRef,
   locatorKey,
+  sharedFilePath,
 } from "./file-refs";
 
 /**
@@ -23,6 +24,7 @@ import {
  */
 export type DockItem =
   | { kind: "agent_chat"; conversationId: string; agentId: string }
+  | { kind: "shared"; target: SharedFileRef }
   | { kind: "file"; root: FileRootKey; ref: string; agentId: string };
 
 export type DockItemKind = DockItem["kind"];
@@ -163,6 +165,8 @@ export function dockShownInMain(pathname: string, item: DockItem | null): boolea
   switch (item.kind) {
     case "agent_chat":
       return agentChatInPath(pathname) === item.conversationId.toLowerCase();
+    case "shared":
+      return pathname === sharedFilePath(item.target);
     case "file": {
       const shown = fileInPath(pathname);
       return shown !== null && locatorKey(shown) === locatorKey(item);

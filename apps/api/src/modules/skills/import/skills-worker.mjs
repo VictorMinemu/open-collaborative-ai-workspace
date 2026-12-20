@@ -20,12 +20,7 @@
 // bound. No message or archive content ever leaves this process except the answer: the console is silenced and the
 // parent drops stderr.
 import { Buffer } from "node:buffer";
-import {
-  checkNeededSizes,
-  inflateEntry,
-  readZipEntries,
-  ZipRefused,
-} from "../../assistant-import/zip-core.mjs";
+import { checkNeededSizes, inflateEntry, readZipEntries, ZipRefused } from "./zip-core.mjs";
 
 for (const method of ["log", "info", "warn", "error", "debug", "trace", "dir"])
   console[method] = () => undefined;

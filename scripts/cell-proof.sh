@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Real-cell proof of the Phase 3.1 owner's done-criterion: a real OpenClaw cell next to the isolated e2e stack installs
-# the official DuckDuckGo plugin from the REAL ClawHub through the admin's pinned approval, a personal bot searches the
-# REAL web with it, calls a (fake) MCP server's tool in the same private chat, both calls are audited, and after the
-# uninstall the next turn has no web_search. The model is the deterministic fake. Run it only through the isolated stack:
+# the official DuckDuckGo plugin from the REAL ClawHub through the admin's pinned approval. A personal bot uses the
+# workspace search and MCP tools. Both calls are audited. Search also works after uninstall. The isolated stack
+# supplies deterministic model, web and MCP fixtures.
 #
 # Then Stop (Phase 07.23, D-09; run in the phase gate, plan 36): Sam (the proof person) posts "[[slow]] Count slowly" in
 # his personal bot's DM, waits for the turn row (read-only), lets the real OpenClaw run start streaming from the fake
@@ -11,6 +11,10 @@
 # own `aborted_by_user` line is printed when the image logs it); after the 10 s no bot message of that event id may be
 # stored, the turn row must be stopped, and audit.tsv must hold `agent.turn.stop`.
 #
+# Step s (07.33-32; needs a and b, PROOF_GREP=' (a|b|s)\. ') proves a join, one turn, one usage sum
+# and a late steer. A full proof skips s on a cell without steer. The verdict lives in
+# .planning/phases/07.33-chat-ergonomics/07.33-32-SUMMARY.md.
+#   PROOF_PREFIX=ocw-proof-0733 isolates the containers, volumes, network and build tags from other trees.
 # Step m (07.24-05, the D-24 spike; needs only a and b, so `PROOF_GREP=' (a|b|m)\. '` runs it on its own): one DM
 # session of Sam's bot switches model through OpenClaw's `sessions.patch`, called by the plugin's own
 # `createSessionModelPatcher` inside the cell (docker exec into $CELL only, as its user `node`, with the gateway token
@@ -31,6 +35,7 @@
 #   PROOF_OUT=<dir>        where audit.tsv and cell.log are written (default: a temp dir)
 #   PROOF_SUBNET           proof network subnet (default 10.231.79.0/24)
 #   PROOF_CELL_MEMORY      optional hard memory cap for the cell (e.g. 2g)
+#   PROOF_STEER_SETTLE_MS  Step s delay for the slow stream before steering (default 1000)
 #   PROOF_STOP_SETTLE_MS   Stop step: wait after the turn row appears before stopping, so the run is streaming
 #                          (default 1500; the slow stream lasts about 4 s)
 #   PROOF_GREP             optional Playwright --grep over the proof steps (default: every step). The Stop step needs
@@ -39,7 +44,11 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-P=ocw-proof
+P="${PROOF_PREFIX:-ocw-proof}"
+[[ "$P" =~ ^ocw-proof(-[a-z0-9-]+)?$ ]] || { echo "Invalid proof project prefix" >&2; exit 1; }
+IMAGES="${PROOF_PREFIX:-ocw}"
+CELL_IMAGE="${IMAGES}-openclaw:local"
+MODEL_IMAGE="${IMAGES}-fake-model:local"
 NET="${P}-net"
 VOL="${P}-state"
 CELL="${P}-openclaw"
@@ -76,14 +85,14 @@ for name in "$CELL" "$MODEL"; do
 done
 
 if [[ "${PROOF_BUILD:-0}" == "1" ]]; then
-  echo "== build ocw-openclaw:local and ocw-fake-model:local from this tree"
-  docker build -q -f infra/openclaw/Dockerfile -t ocw-openclaw:local . >/dev/null
-  docker build -q -f infra/fake-model/Dockerfile -t ocw-fake-model:local . >/dev/null
+  echo "== build $CELL_IMAGE and $MODEL_IMAGE from this tree"
+  docker build -q -f infra/openclaw/Dockerfile -t "$CELL_IMAGE" . >/dev/null
+  docker build -q -f infra/fake-model/Dockerfile -t "$MODEL_IMAGE" . >/dev/null
 fi
-for image in ocw-openclaw:local ocw-fake-model:local; do
+for image in "$CELL_IMAGE" "$MODEL_IMAGE"; do
   docker image inspect "$image" >/dev/null 2>&1 || fail "image $image is missing (PROOF_BUILD=1 builds it)"
 done
-FREE_KB="$(docker run --rm --entrypoint df ocw-fake-model:local -Pk / | awk 'NR==2 {print $4}')"
+FREE_KB="$(docker run --rm --entrypoint df "$MODEL_IMAGE" -Pk / | awk 'NR==2 {print $4}')"
 [[ "${FREE_KB:-0}" -ge 1048576 ]] || fail "less than 1 GB free on the Docker VM (${FREE_KB:-?} KB): not starting a cell"
 
 cleanup() {
@@ -113,12 +122,12 @@ printf '%s' "$OCW_CELL_TOKEN" >"$SECRETS/cell_token"
 node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))' >"$SECRETS/gateway_token"
 
 # ---------------------------------------------------------------- network (with egress), fake model + MCP, cell
-echo "== network $NET (egress allowed: real ClawHub and DuckDuckGo are part of the proof)"
+echo "== network $NET (egress allowed: real ClawHub and the approved install are part of the proof)"
 docker network create --subnet "${PROOF_SUBNET:-10.231.79.0/24}" "$NET" >/dev/null
 OOM=(--oom-score-adj 1000)
 
 docker run -d --name "$MODEL" "${OOM[@]}" --network "$NET" --network-alias fake-model \
-  --add-host host.docker.internal:host-gateway -e FAKE_MCP_TOKEN="$MCP_TOKEN" ocw-fake-model:local >/dev/null
+  --add-host host.docker.internal:host-gateway -e FAKE_MCP_TOKEN="$MCP_TOKEN" "$MODEL_IMAGE" >/dev/null
 for _ in $(seq 1 30); do
   docker exec "$MODEL" node -e "fetch('http://127.0.0.1:18999/v1/models').then((r)=>process.exit(r.ok?0:1),()=>process.exit(1))" \
     2>/dev/null && break
@@ -155,7 +164,7 @@ docker run -d --name "$CELL" "${OOM[@]}" ${CELL_LIMIT[@]+"${CELL_LIMIT[@]}"} --n
   -e OCW_BUNDLED_PLUGINS=none \
   -e OCW_CLAWHUB_URL="$OCW_CLAWHUB_URL" \
   -e NODE_OPTIONS=--max-old-space-size=512 \
-  ocw-openclaw:local >/dev/null
+  "$CELL_IMAGE" >/dev/null
 
 echo "== waiting for the cell's agent channel"
 connected=0
@@ -171,6 +180,7 @@ grep -E "base config rendered|agent channel connected" <<<"$logs" | sed 's/^/   
 # ---------------------------------------------------------------- the proof (Playwright, real browser)
 status=0
 started="$(date +%s)"
+PROOF_STEER_SETTLE_MS="${PROOF_STEER_SETTLE_MS:-1000}" \
 OCW_PROOF_DB_URL="$MIGRATE_SUPERUSER_URL" OCW_PROOF_MCP_URL="http://fake-model:18999/mcp" OCW_PROOF_CELL="$CELL" \
   OCW_PROOF_MCP_TOKEN="$MCP_TOKEN" pnpm exec playwright test -c e2e/playwright.proof.config.ts --project proof --no-deps \
   ${PROOF_GREP:+--grep "$PROOF_GREP"} || status=$?
@@ -271,16 +281,17 @@ process.exit(posts === 0 && turn?.stopped === true ? 0 : 1);
 fi
 
 # ---------------------------------------------------------------- audit rows (read-only) and the cell log
-echo "== audit rows (app.audit_events: bot.tool_call*, plugin.*, agent.turn.stop)"
+echo "== audit rows (app.audit_events: bot.tool_call*, web.search, plugin.*, agent.turn.stop, agent.turn.steer)"
 (cd packages/db && OCW_PROOF_DB_URL="$MIGRATE_SUPERUSER_URL" node --input-type=module -e '
 import pg from "pg";
 const c = new pg.Client({ connectionString: process.env.OCW_PROOF_DB_URL });
 await c.connect();
 const { rows } = await c.query(`select occurred_at::text as at, action, coalesce(metadata->>$$tool$$, $$$$) as tool,
-  coalesce(metadata->>$$target$$, $$$$) as target, result, coalesce(metadata->>$$status$$, $$$$) as status,
-  coalesce(metadata->>$$provider$$, $$$$) as provider, coalesce(metadata->>$$resultCount$$, $$$$) as count
+  coalesce(metadata->>$$target$$, $$$$) as target, result, coalesce(metadata->>$$status$$, metadata->>$$outcome$$, $$$$) as status,
+  coalesce(metadata->>$$provider$$, metadata->$$providers$$->0->>$$provider$$, $$$$) as provider,
+  coalesce(metadata->>$$resultCount$$, metadata->>$$count$$, $$$$) as count
   from app.audit_events where action like $$bot.tool_call%$$ or action like $$plugin.%$$
-    or action = $$agent.turn.stop$$ order by occurred_at, id`);
+    or action in ($$web.search$$, $$agent.turn.stop$$, $$agent.turn.steer$$) order by occurred_at, id`);
 await c.end();
 const lines = rows.map((r) => [r.at, r.action, r.tool, r.target, r.result, r.status, r.provider, r.count].join("\t"));
 console.log(["at\taction\ttool\ttarget\tresult\tstatus\tprovider\tresultCount", ...lines].join("\n"));
@@ -290,8 +301,10 @@ row() { awk -F'\t' -v a="$1" -v t="$2" -v g="$3" -v r="$4" '$2 == a && $3 ~ t &&
 if [[ $status -eq 0 && -n "${PROOF_GREP:-}" ]]; then
   echo "   PROOF_GREP='$PROOF_GREP': only the selected steps ran; the web, MCP and plugin audit rows are not asserted"
 elif [[ $status -eq 0 ]]; then
-  row bot.tool_call '^web_search$' '^duckduckgo[.]com$' success ||
-    { echo "cell-proof: no successful bot.tool_call row for web_search"; status=1; }
+  row bot.tool_call '^ocw_web_search$' '^$' success ||
+    { echo "cell-proof: no successful bot.tool_call row for ocw_web_search"; status=1; }
+  row web.search '^$' '^$' success ||
+    { echo "cell-proof: no successful web.search row"; status=1; }
   row bot.tool_call '^m[0-9a-f]+__echo$' '^m[0-9a-f]+$' success ||
     { echo "cell-proof: no successful bot.tool_call row for the MCP echo tool"; status=1; }
   for a in plugin.install_requested plugin.installed plugin.uninstall_requested plugin.uninstalled; do

@@ -4,6 +4,7 @@ import type { Tx } from "@ocw/db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eventually } from "../../testing-device";
 import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
+import { useTestWeb } from "../../testing-web";
 import { createPermissionService, type PermissionService } from "../organization";
 import { deliverAutomationRun } from "./automation-runs";
 
@@ -125,8 +126,10 @@ async function channel(name: string, botIds: string[]): Promise<string> {
   return id;
 }
 
+const webFixture = useTestWeb();
+
 beforeAll(async () => {
-  s = await startSandboxStack();
+  s = await startSandboxStack({ env: webFixture.env() });
   await s.setPolicy({ enabled: true });
   perms = createPermissionService(core());
   archieId = await teamBot("Archie");
@@ -423,17 +426,16 @@ describe("taint (D-09) and 07.5 approvals (D-10)", () => {
       }) as Promise<Res>,
     );
     const ev = await turnOf();
-    expect(ev.turn.tools).toContain("web_fetch");
+    expect(ev.turn.tools).toContain("ocw_web_read");
     expect(ev.turn.tools).toContain("ocw_consult_agent");
     // The turn reads untrusted content: an untrusted-output tool allowed by the gate taints the turn row.
-    const read = await s.cell("/tool-calls", {
+    const read = await s.cell("/web/read", {
       eventId: ev.eventId,
       agentId: archieId,
-      tool: "web_fetch",
-      params: { url: "https://docs.example.com/pumps" },
+      targets: [webFixture.page()],
     });
     expect(read.status, JSON.stringify(read.body)).toBe(200);
-    expect(read.body).toMatchObject({ allowed: true });
+    expect(read.body).toMatchObject({ pages: [{ outcome: "read" }] });
     expect((await rows("select tainted from app.agent_turns where event_id = $1", [ev.eventId]))[0]).toEqual({
       tainted: true,
     });

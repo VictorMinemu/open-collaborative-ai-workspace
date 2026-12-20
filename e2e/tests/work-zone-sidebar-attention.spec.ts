@@ -16,7 +16,7 @@ import {
 } from "../support/layout";
 import { asSuperuser } from "../support/superuser";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
-import { shareDevice } from "../support/work-zone-projects";
+import { authorizeProjectLaunch, shareDevice } from "../support/work-zone-projects";
 import { ADMIN } from "./env";
 
 /**
@@ -104,6 +104,8 @@ async function startSession(
     projectId,
     runtime: "claude-code",
     permissionMode: opts.mode ?? "plan",
+    // Portal sessions are active concurrently. Each writer needs its own checkout.
+    worktree: projectId === portalRepo.projectId,
     title,
     ...(opts.prompt ? { prompt: opts.prompt } : {}),
   });
@@ -223,6 +225,7 @@ test.beforeAll(async () => {
   devices.push(portalRepo);
   await shareDevice(admin, portalRepo.deviceId, leoId);
   await link(U.portal, portalRepo.projectId);
+  await authorizeProjectLaunch(admin, portalRepo, "claude-code", "default");
   billingRepo = await startFakeDevice(admin, {
     name: `E2E Attention B ${tag}`,
     projectName: `wzn-ops-${tag}`,
@@ -230,6 +233,7 @@ test.beforeAll(async () => {
   devices.push(billingRepo);
   await shareDevice(admin, billingRepo.deviceId, leoId);
   await link(U.billing, billingRepo.projectId);
+  await authorizeProjectLaunch(admin, billingRepo, "claude-code", "default");
   // Leo's own repository (Personal) and the admin's own one (a repository in his search).
   leoScratch = await startFakeDevice(leo, {
     name: `E2E Leo scratch ${tag}`,
@@ -243,6 +247,7 @@ test.beforeAll(async () => {
   devices.push(piaLinked);
   await shareDevice(pia, piaLinked.deviceId, adminId);
   await link(U.vault, piaLinked.projectId);
+  await authorizeProjectLaunch(pia, piaLinked, "claude-code", "plan");
 
   // Customer portal: 4 quiet active sessions (with Leo's tracer session: more than 3) and 12 settled ones.
   const quiet: string[] = [];
@@ -417,7 +422,10 @@ test("Your turn: a turn of Leo's that ended elsewhere waits until he opens it; a
     const row = needsRow(list, T.turn);
     await expect(row.getByTestId("row-status")).toHaveText("Your turn", { timeout: 60_000 });
     // A new turn starting removes it (running); when that one ends, it is his turn again.
-    await post(leo, `/api/v1/work-sessions/${turn}/prompts`, { body: "And group them by label" });
+    await post(leo, `/api/v1/work-sessions/${turn}/prompts`, {
+      operationId: crypto.randomUUID(),
+      body: "And group them by label",
+    });
     await expect(row).toHaveCount(0, { timeout: 30_000 });
     await expect(row.getByTestId("row-status")).toHaveText("Your turn", { timeout: 60_000 });
     await row.click();
@@ -702,7 +710,10 @@ test("keys: arrows through the sidebar and the results, toggles, Escape, focus k
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
     const onBody = () => page.evaluate(() => document.activeElement === document.body);
     expect(await onBody()).toBe(true);
-    await post(leo, `/api/v1/work-sessions/${S.approval}/prompts`, { body: "One more pass" });
+    await post(leo, `/api/v1/work-sessions/${S.approval}/prompts`, {
+      operationId: crypto.randomUUID(),
+      body: "One more pass",
+    });
     await expect(needsRow(list, T.approval)).toHaveCount(0, { timeout: 30_000 });
     await page.waitForTimeout(300);
     expect(await onBody(), "focus stays where the person left it").toBe(true);

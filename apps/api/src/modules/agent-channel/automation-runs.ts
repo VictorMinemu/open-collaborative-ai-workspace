@@ -27,6 +27,7 @@ import {
   conversations,
   messageCards,
   messages,
+  routineBindings,
   type Tx,
   tenantOf,
 } from "@ocw/db";
@@ -231,10 +232,17 @@ export async function deliverAutomationRun(
   // (turnPolicy refused to meter, D-11; the limit notice follows like for a mention).
   if (!ev) return { delivered: false, reason: "agent_daily_limit" };
 
-  const [turn] = await tx
-    .select({ tainted: agentTurns.tainted })
-    .from(agentTurns)
-    .where(eq(agentTurns.eventId, ev.eventId));
+  // The API chose this override for this run. Persist it with the turn before sending the cell event.
+  const model = MODEL_PER_AUTOMATION_ENABLED ? (p.automation.model ?? null) : null;
+  const fields = { tainted: agentTurns.tainted };
+  const key = eq(agentTurns.eventId, ev.eventId);
+  const [turn] = model
+    ? await tx
+        .update(agentTurns)
+        .set({ modelRef: `${model.provider}/${model.modelId}` })
+        .where(key)
+        .returning(fields)
+    : await tx.select(fields).from(agentTurns).where(key);
   const tainted = turn?.tainted === true;
   const [updated] = await tx
     .update(automationRuns)
@@ -276,7 +284,6 @@ export async function deliverAutomationRun(
     });
   }
   // 07.24 (D-24): the run's own model travels with its turn (the plugin switches the run's session before dispatch).
-  const model = MODEL_PER_AUTOMATION_ENABLED ? (p.automation.model ?? null) : null;
   const payload: StoredAutomationRun = {
     ...ev,
     ...(model ? { model: { provider: model.provider, modelId: model.modelId } } : {}),
@@ -396,6 +403,7 @@ export async function lockRunAndAutomation(tx: Tx, runId: string): Promise<void>
  * the run-as person hears that it finished (`finishedNotice`).
  */
 export async function markRunAnswered(tx: Tx, deps: { core: Core }, runId: string): Promise<void> {
+  if (await deps.core.automationFailures?.settle(tx, runId)) return;
   const [run] = await tx
     .update(automationRuns)
     .set({ status: "answered", answeredAt: sql`now()`, updatedAt: sql`now()` })
@@ -453,6 +461,31 @@ export async function markRunAnswered(tx: Tx, deps: { core: Core }, runId: strin
   });
   if (automation.actionKind === "agent_turn" && automation.endedAt !== null) {
     await finishedNotice(tx, deps.core, automation, run.id);
+  } else if (
+    automation.actionKind === "agent_turn" &&
+    deps.core.notices &&
+    automation.runAsUserId === tenantOf(tx).userId
+  ) {
+    const [requested] = await tx
+      .select({ notify: routineBindings.notifyDone })
+      .from(routineBindings)
+      .where(
+        and(
+          eq(routineBindings.automationId, automation.id),
+          eq(routineBindings.agentId, automation.agentId),
+          eq(routineBindings.userId, automation.runAsUserId),
+        ),
+      );
+    if (requested?.notify)
+      await deps.core.notices.write(tx, {
+        userId: automation.runAsUserId,
+        agentId: automation.agentId,
+        sourceRef: { type: "automation_run", id: run.id },
+        kind: "automation.done",
+        title: "Your routine finished.",
+        link: { kind: "scheduled", automationId: automation.id, agentId: automation.agentId },
+        dedupeKey: `run:${run.id}:done`,
+      });
   }
 }
 

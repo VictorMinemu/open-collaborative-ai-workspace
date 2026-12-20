@@ -2,9 +2,12 @@ import { createHash } from "node:crypto";
 import {
   detectSensitive,
   FILE_SENTENCES,
+  Id,
   IdParams,
   SANDBOX_LIMITS,
   SANDBOX_REFUSAL_STATUS,
+  SandboxdSnapReadAnswer,
+  SandboxdSnapRestoreAnswer,
   SandboxFileList,
   SandboxFilePath,
   SandboxFilePreview,
@@ -13,11 +16,14 @@ import {
   type SandboxPreviewImageType,
   type SandboxRefusal,
   SandboxRelativePath,
+  SandboxRestoreRequest,
   type SandboxRuntime,
   type SandboxState,
   SandboxStatusView,
   SandboxTextWrite,
   SandboxTextWriteResponse,
+  SandboxTurnChangesAnswer,
+  SandboxTurnsAnswer,
   type SecretWarning,
 } from "@ocw/contracts";
 import { botSandboxes, sandboxPackageInstalls, type Tx } from "@ocw/db";
@@ -95,6 +101,14 @@ export function fileRefusal(code: FileRefusal): HttpError {
 export function fromSandboxd(err: unknown): HttpError {
   if (!(err instanceof SandboxdRefusedError)) return fileRefusal("service_unavailable");
   switch (err.code) {
+    case "changed_since":
+      return new HttpError(409, "version_conflict", "The file changed. Open it again before restoring.");
+    case "no_copy":
+      return new HttpError(409, "no_copy", "No earlier copy was kept.");
+    case "turn_not_found":
+      return new HttpError(404, "snapshot_expired", "This copy has expired.");
+    case "update_pending":
+      return new HttpError(503, "update_pending", "The sandbox is updating. Try again shortly.");
     case "not_found":
     case "invalid_path":
     case "too_large":
@@ -414,6 +428,116 @@ export function registerSandboxFileRoutes(app: App, core: Core, deps: FileRouteD
       }),
     );
   }
+
+  // The broker never accepts a target from a person. Each route resolves the exact same files permission first.
+  const turns = "/agents/:id/sandbox/turns";
+  const turnParams = IdParams.extend({ eventId: Id });
+  app.get(
+    turns,
+    {
+      ...user,
+      schema: {
+        tags,
+        params: IdParams,
+        querystring: z.strictObject({ path: SandboxFilePath.optional() }),
+        response: { 200: SandboxTurnsAnswer },
+      },
+    },
+    async (req, reply) => {
+      const { client, target } = await decided(req, req.params.id);
+      reply.header("Cache-Control", "private, no-store");
+      try {
+        return await client.call("snapTurns", { target, ...req.query }, { timeoutMs: TRANSFER_TIMEOUT_MS });
+      } catch (err) {
+        throw fromSandboxd(err);
+      }
+    },
+  );
+  app.get(
+    turns + "/:eventId",
+    { ...user, schema: { tags, params: turnParams, response: { 200: SandboxTurnChangesAnswer } } },
+    async (req, reply) => {
+      const { client, target } = await decided(req, req.params.id);
+      reply.header("Cache-Control", "private, no-store");
+      try {
+        return await client.call(
+          "snapChanges",
+          { target, turnId: req.params.eventId },
+          { timeoutMs: TRANSFER_TIMEOUT_MS },
+        );
+      } catch (err) {
+        throw fromSandboxd(err);
+      }
+    },
+  );
+  app.get(
+    turns + "/:eventId/file",
+    {
+      ...user,
+      schema: {
+        tags,
+        params: turnParams,
+        querystring: z.strictObject({ path: SandboxFilePath }),
+        response: { 200: SandboxdSnapReadAnswer },
+      },
+    },
+    async (req, reply) => {
+      const { bot, client, target } = await decided(req, req.params.id);
+      reply.header("Cache-Control", "private, no-store");
+      const eventId = req.params.eventId;
+      let result: z.infer<typeof SandboxdSnapReadAnswer>;
+      try {
+        result = await client.call(
+          "snapRead",
+          { target, turnId: eventId, path: req.query.path },
+          { timeoutMs: TRANSFER_TIMEOUT_MS },
+        );
+      } catch (err) {
+        throw fromSandboxd(err);
+      }
+      await audit(req, bot.id, "sandbox.snapshot_read", { eventId });
+      return result;
+    },
+  );
+  app.post(
+    turns + "/:eventId/restore",
+    {
+      ...user,
+      schema: {
+        tags,
+        params: turnParams,
+        body: SandboxRestoreRequest,
+        response: { 200: SandboxdSnapRestoreAnswer },
+      },
+    },
+    async (req) => {
+      const { bot, client, target } = await decided(req, req.params.id);
+      const eventId = req.params.eventId;
+      let result: z.infer<typeof SandboxdSnapRestoreAnswer>;
+      try {
+        result = await client.call(
+          "snapRestore",
+          { target, turnId: eventId, ...req.body },
+          { timeoutMs: TRANSFER_TIMEOUT_MS },
+        );
+      } catch (err) {
+        const refusal = fromSandboxd(err);
+        await core.db.withTenant(tenant(req), (tx) =>
+          core.audit.record(tx, {
+            action: "sandbox.files_restored",
+            result: "error",
+            resourceType: "agent",
+            resourceId: bot.id,
+            agentId: bot.id,
+            metadata: { eventId, count: req.body.paths.length },
+          }),
+        );
+        throw refusal;
+      }
+      await audit(req, bot.id, "sandbox.files_restored", { eventId, count: result.restored });
+      return result;
+    },
+  );
 
   app.get(
     "/agents/:id/sandbox/files",

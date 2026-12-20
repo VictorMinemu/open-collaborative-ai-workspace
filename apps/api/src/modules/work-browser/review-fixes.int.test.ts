@@ -4,7 +4,14 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { eventually, FakeDevice, sleep } from "../../testing-device";
-import { invite, pairDevice, setAudience, shareDevice, startSession } from "../../testing-workzone";
+import {
+  grantWorkHost,
+  invite,
+  pairDevice,
+  setAudience,
+  shareDevice,
+  startSession,
+} from "../../testing-workzone";
 import { createPermissionService } from "../organization";
 import { takeWorkLease } from "./lease";
 import {
@@ -159,6 +166,7 @@ beforeAll(async () => {
   projectId = projects.find((p) => p.name === "web")!.id;
   await shareDevice(owen, dId, miaId);
   await shareDevice(owen, dId, piaId);
+  await grantWorkHost(stack, owen, { deviceId: dId, projectId, runtime: "claude-code", maxMode: "default" });
 }, 240_000);
 
 afterAll(async () => {
@@ -477,26 +485,57 @@ describe("MD-01: the page rows are reconciled with what the device holds", () =>
     await sealFor(miaId, sid);
     expect((await load(sid, promptId)).ok).toBe(true);
     expect(await browserRow(sid)).toMatchObject({ signin_user_id: miaId, signin_id: expect.any(String) });
+    expect(await loadedAudit(sid)).toBe(1);
     d.browserEvent(sid, { kind: "closed", origin: ORIGIN, promptId });
     await eventually(async () => (await browserRow(sid))?.state === "closed" || undefined);
     expect(await browserRow(sid)).toMatchObject({ signin_id: null, signin_user_id: null });
   });
 
-  it("a load answered on a socket that closed meanwhile leaves nothing recorded as loaded", async () => {
+  it("closing the link while a load waits rolls back the page and the loaded audit", async () => {
     const { sid, promptId } = await miasSignInSession();
-    await sealFor(miaId, sid);
-    d.send({
-      type: "browser.signin.load",
-      requestId: randomUUID(),
-      sessionId: sid,
-      promptId,
-      origin: ORIGIN,
-    });
-    d.ws.close();
-    await eventually(async () => (await loadedAudit(sid)) > 0 || undefined);
-    await eventually(async () => (await browserRow(sid))?.signin_user_id === null || undefined);
-    expect(await browserRow(sid)).toMatchObject({ signin_id: null, signin_user_id: null });
-    await reconnect();
+    const signinId = await sealFor(miaId, sid);
+    // Hold the exact row until the live handler has reached the load. The signed
+    // device check runs again after this wait, before the transaction commits.
+    let blocked: { pid: number; started: string };
+    try {
+      await su.query("begin");
+      try {
+        const held = await su.query("select id from app.work_browser_signins where id = $1 for update", [
+          signinId,
+        ]);
+        expect(held.rowCount).toBe(1);
+        d.send({
+          type: "browser.signin.load",
+          requestId: randomUUID(),
+          sessionId: sid,
+          promptId,
+          origin: ORIGIN,
+        });
+        blocked = await eventually(async () => {
+          const waiting = await su.query<{ pid: number; started: string }>(
+            `select pid, xact_start::text as started from pg_stat_activity
+             where datname = current_database() and pg_backend_pid() = any(pg_blocking_pids(pid))`,
+          );
+          return waiting.rowCount === 1 ? waiting.rows[0] : undefined;
+        });
+        await d.close();
+      } finally {
+        await su.query("rollback");
+      }
+      // An empty page before the waiting transaction finishes proves nothing.
+      await eventually(async () => {
+        const live = await su.query(
+          "select 1 from pg_stat_activity where pid = $1 and xact_start = $2::timestamptz",
+          [blocked.pid, blocked.started],
+        );
+        return live.rowCount === 0;
+      });
+      expect(await loadedAudit(sid)).toBe(0);
+      await eventually(async () => (await browserRow(sid))?.signin_user_id === null || undefined);
+      expect(await browserRow(sid)).toMatchObject({ signin_id: null, signin_user_id: null });
+    } finally {
+      await reconnect();
+    }
   });
 
   it("hello: pages the device no longer has are closed, a sign-in it no longer holds is cleared, one it holds stays", async () => {

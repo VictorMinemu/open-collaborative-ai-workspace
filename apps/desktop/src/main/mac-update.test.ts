@@ -1,10 +1,13 @@
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -13,8 +16,10 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DownloadUpdateOptions } from "electron-updater/out/AppUpdater";
-import { afterEach, describe, expect, it, type Mock, vi } from "vitest";
-import { buildDummyMacApp, zipDummyMacApp } from "../../e2e/support/mac-dummy-app";
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import { zipDummyMacApp } from "../../e2e/support/mac-dummy-app";
+import * as runtime from "../../scripts/runtime-inputs.mjs";
+import * as swap from "./mac-swap";
 import {
   AdhocMacUpdater,
   createAdhocMacUpdater,
@@ -23,6 +28,7 @@ import {
   type RunTool,
   readSwapResult,
   recordInstallFailure,
+  runTool,
   type SpawnDetached,
   stageUpdate,
   sweepLeftovers,
@@ -54,16 +60,20 @@ vi.mock("electron-updater", () => {
  * 07.13.1 (D-04, D-05): macOS gets its own installer because Squirrel.Mac refuses ad-hoc signed updates. A downloaded
  * zip becomes a staged app beside the installed one only after ditto extraction, a strict seal check, the bundle id,
  * the version and the daemon; otherwise nothing is left behind. Every test works in a temp folder; the darwin cases use
- * the real tools on a dummy app signed ad hoc, never the installed OCW.
+ * real ZIP extraction with inert content. No test signs an app or executes the staged content.
  */
 
 const temps: string[] = [];
+beforeEach(() => {
+  vi.spyOn(swap, "approvedMacTeam").mockReturnValue("TEST000001");
+});
 function temp(): string {
-  const dir = mkdtempSync(join(tmpdir(), "ocw-mac-update-"));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "ocw-mac-update-")));
   temps.push(dir);
   return dir;
 }
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const dir of temps.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -139,6 +149,12 @@ function fakeTools(
     daemon?: boolean;
     frameworkSymlink?: boolean;
     xattrFails?: boolean;
+    team?: string;
+    gatekeeper?: boolean;
+    ticket?: boolean;
+    quarantine?: string;
+    hardened?: boolean;
+    timestamp?: boolean;
   } = {},
 ) {
   const calls: Call[] = [];
@@ -162,6 +178,16 @@ function fakeTools(
       return { stdout: "" };
     }
     if (cmd === "/usr/bin/codesign") {
+      if (args.includes("--display"))
+        return {
+          stdout: [
+            `Authority=Developer ID Application: Offline Fixture (${opts.team ?? "TEST000001"})`,
+            `TeamIdentifier=${opts.team ?? "TEST000001"}`,
+            `CDHash=${"a".repeat(40)}`,
+            opts.hardened === false ? "" : "CodeDirectory v=20500 flags=0x10000(runtime)",
+            opts.timestamp === false ? "" : "Timestamp=present",
+          ].join("\n"),
+        };
       if (opts.seal === false) throw new Error(`${args.at(-1)}: a sealed resource is missing or invalid`);
       return { stdout: "" };
     }
@@ -172,6 +198,14 @@ function fakeTools(
     }
     if (cmd === "/usr/bin/xattr") {
       if (opts.xattrFails) throw new Error("No such xattr: com.apple.quarantine");
+      return { stdout: opts.quarantine ?? "0081;69200000;OCW;\n" };
+    }
+    if (cmd === "/usr/sbin/spctl") {
+      if (opts.gatekeeper === false) throw new Error("assessment failed");
+      return { stdout: "" };
+    }
+    if (cmd === "/usr/bin/xcrun") {
+      if (opts.ticket === false) throw new Error("ticket unavailable");
       return { stdout: "" };
     }
     throw new Error(`unexpected tool ${cmd}`);
@@ -196,24 +230,50 @@ async function failure(p: Promise<unknown>): Promise<MacUpdateError> {
 }
 
 describe("stageUpdate (D-04, D-05)", () => {
-  it("extracts, verifies, reads the identity and clears quarantine, each with an argv array", async () => {
+  it("refuses an unavailable publisher without attempting to extract", async () => {
+    const tools = fakeTools();
+    vi.mocked(swap.approvedMacTeam).mockReturnValue(undefined);
+    const target = targetIn(temp());
+    expect(
+      (await failure(stageUpdate({ zipPath: "missing.zip", version: "0.5.1", target, run: tools.run }))).code,
+    ).toBe("wrong_publisher");
+    expect(tools.calls).toHaveLength(0);
+  });
+  it("checks publisher, ticket and Gatekeeper and reads quarantine without clearing it", async () => {
     const dir = temp();
     const target = targetIn(dir);
     const zipPath = join(dir, "update.zip");
-    const { run, calls } = fakeTools({ xattrFails: true });
+    const { run, calls } = fakeTools();
     const staged = await stageUpdate({ zipPath, version: "0.5.1", target, run });
     const stagingDir = join(target.parent, ".ocw-update-0.5.1");
     const app = join(stagingDir, "OCW.app");
-    expect(staged).toEqual({ stagingDir, stagedApp: app });
+    expect(staged).toEqual({ stagingDir, stagedApp: app, approval: expect.stringMatching(/^[a-f0-9]{64}$/) });
     const plist = join(app, "Contents", "Info.plist");
     expect(calls.map(({ cmd, args }) => [cmd, ...args])).toEqual([
       ["/usr/bin/ditto", "-x", "-k", zipPath, stagingDir],
-      ["/usr/bin/codesign", "--verify", "--deep", "--strict", app],
+      ["/usr/bin/codesign", "--verify", "--strict", "--all-architectures", "--deep", app],
       ["/usr/bin/plutil", "-extract", "CFBundleIdentifier", "raw", "-o", "-", plist],
       ["/usr/bin/plutil", "-extract", "CFBundleShortVersionString", "raw", "-o", "-", plist],
-      ["/usr/bin/xattr", "-dr", "com.apple.quarantine", app],
+      ...[
+        [app, "dev.ocw.desktop"],
+        [join(app, "Contents", "Resources", "daemon", "ocw-checkout"), "dev.ocw.runtime.checkout"],
+        [join(app, "Contents", "Resources", "daemon", "ocw-folders"), "dev.ocw.runtime.folders"],
+      ].map(([file, id]) => [
+        "/usr/bin/codesign",
+        "--verify",
+        "--strict",
+        "--all-architectures",
+        expect.stringContaining(`certificate leaf[subject.OU] = "TEST000001" and identifier "${id}"`),
+        file,
+      ]),
+      ["/usr/bin/codesign", "--display", "--verbose=4", app],
+      ["/usr/bin/xcrun", "stapler", "validate", app],
+      ["/usr/sbin/spctl", "--assess", "--type", "execute", app],
+      ["/usr/bin/xattr", "-p", "com.apple.quarantine", app],
     ]);
-    expect(calls.map((c) => c.timeoutMs)).toEqual([300_000, 120_000, 30_000, 30_000, 30_000]);
+    expect(calls.map((c) => c.timeoutMs)).toEqual([
+      300_000, 120_000, 30_000, 30_000, 120_000, 120_000, 120_000, 120_000, 120_000, 120_000, 30_000,
+    ]);
     // The installed app is untouched; the staged one is in place.
     expect(existsSync(join(target.parent, "OCW.app"))).toBe(true);
     expect(existsSync(join(app, "Contents", "Resources", "daemon", "bin", "ocw-runtime"))).toBe(true);
@@ -247,6 +307,14 @@ describe("stageUpdate (D-04, D-05)", () => {
     ["wrong_version", { version: "0.5.0" }],
     ["no_daemon", { daemon: false }],
     ["symlinks_lost", { frameworkSymlink: false }],
+    ["wrong_publisher", { team: "OTHER00001" }],
+    ["wrong_publisher", { team: "not set" }],
+    ["wrong_publisher", { hardened: false }],
+    ["wrong_publisher", { timestamp: false }],
+    ["quarantine_invalid", { xattrFails: true }],
+    ["quarantine_invalid", { quarantine: "" }],
+    ["assessment_failed", { gatekeeper: false }],
+    ["ticket_invalid", { ticket: false }],
   ] as const)("fails with %s, removes the staging folder and never names a path", async (code, opts) => {
     const dir = temp();
     const target = targetIn(dir);
@@ -299,39 +367,39 @@ describe("stageUpdate (D-04, D-05)", () => {
   );
 });
 
-describe.runIf(process.platform === "darwin")("stageUpdate with the real macOS tools (darwin)", () => {
-  async function zipped(version: string, opts: { bundleId?: string; tamperAfterSign?: boolean } = {}) {
+describe.runIf(process.platform === "darwin")("real macOS archive round trip with an inert fixture", () => {
+  async function zipped(opts: Parameters<typeof fakeTools>[0] = {}) {
     const dir = temp();
     const build = join(dir, "build");
-    mkdirSync(build);
-    const app = await buildDummyMacApp({ dir: build, version, ...opts });
-    const zipPath = join(dir, `OCW-v${version}-macos-arm64.zip`);
+    const app = join(build, "OCW.app");
+    const resources = join(app, "Contents", "Resources");
+    mkdirSync(join(resources, "daemon", "bin"), { recursive: true });
+    writeFileSync(join(resources, "daemon", "bin", "ocw-runtime"), "inert");
+    writeFileSync(join(app, "Contents", "Info.plist"), "<plist/>");
+    symlinkSync("daemon", join(resources, "current"));
+    const zipPath = join(dir, "OCW-v0.5.1-macos-arm64.zip");
     await zipDummyMacApp(app, zipPath);
-    return { dir, zipPath, target: targetIn(dir) };
+    const tools = fakeTools(opts);
+    const run: RunTool = (cmd, args, options) =>
+      cmd === "/usr/bin/ditto" ? runTool(cmd, args, options) : tools.run(cmd, args, options);
+    return { zipPath, target: targetIn(dir), run, version: "0.5.1" };
   }
-
-  it("stages and verifies a signed dummy app and keeps its symlinks", async () => {
-    const { zipPath, target } = await zipped("0.5.1");
-    const staged = await stageUpdate({ zipPath, version: "0.5.1", target });
-    expect(lstatSync(join(staged.stagedApp, "Contents", "Resources", "current")).isSymbolicLink()).toBe(true);
-    expect(existsSync(join(staged.stagedApp, "Contents", "Resources", "daemon", "bin", "ocw-runtime"))).toBe(
-      true,
-    );
-  }, 60_000);
-
-  it("refuses a dummy changed after signing (seal_invalid)", async () => {
-    const { zipPath, target } = await zipped("0.5.1", { tamperAfterSign: true });
-    const err = await failure(stageUpdate({ zipPath, version: "0.5.1", target }));
-    expect(err.code).toBe("seal_invalid");
-    expect(existsSync(join(target.parent, ".ocw-update-0.5.1"))).toBe(false);
-  }, 60_000);
-
-  it("refuses a dummy with another bundle id (wrong_bundle)", async () => {
-    const { zipPath, target } = await zipped("0.5.1", { bundleId: "dev.example.other" });
-    const err = await failure(stageUpdate({ zipPath, version: "0.5.1", target }));
-    expect(err.code).toBe("wrong_bundle");
-    expect(existsSync(join(target.parent, ".ocw-update-0.5.1"))).toBe(false);
-  }, 60_000);
+  it("preserves the bundled daemon and its symlink in the actual ZIP", async () => {
+    const staged = await stageUpdate(await zipped());
+    const resources = join(staged.stagedApp, "Contents", "Resources");
+    expect(lstatSync(join(resources, "current")).isSymbolicLink()).toBe(true);
+    expect(readFileSync(join(resources, "daemon", "bin", "ocw-runtime"), "utf8")).toBe("inert");
+  });
+  it.each([
+    ["seal_invalid", { seal: false }],
+    ["wrong_bundle", { id: "dev.example.other" }],
+    ["wrong_publisher", { team: "not set" }],
+  ] as const)("removes real extracted files on %s", async (code, opts) => {
+    const input = await zipped(opts);
+    expect((await failure(stageUpdate(input))).code).toBe(code);
+    expect(existsSync(join(input.target.parent, ".ocw-update-0.5.1"))).toBe(false);
+    expect(existsSync(input.target.app)).toBe(true);
+  });
 });
 
 type FakeBase = {
@@ -370,9 +438,27 @@ function downloadOptions(files: ReturnType<typeof releaseFile>[]): DownloadUpdat
   } as unknown as DownloadUpdateOptions;
 }
 
-function setup(opts: { daemonPid?: () => number } = {}) {
+function setup(opts: { daemonPid?: () => number; missingRuntime?: boolean; invalidUpdate?: boolean } = {}) {
   const dir = temp();
   const target = targetIn(dir);
+  const installed = join(target.app, "Contents", "Resources");
+  mkdirSync(join(installed, "runtime"), { recursive: true });
+  if (!opts.missingRuntime) {
+    // Isolate the swap wiring from native qualification. No fixture bytes are executed.
+    const node = join(installed, "runtime", "node");
+    writeFileSync(node, "synthetic installed runner", { mode: 0o500 });
+    vi.spyOn(runtime, "verifyStandalone").mockImplementation((resources, platform, arch) => {
+      expect([platform, arch]).toEqual(["darwin", "arm64"]);
+      if (resources === installed) return node;
+      expect(resources).toBe(join(target.parent, ".ocw-update-0.5.1", "OCW.app", "Contents", "Resources"));
+      if (opts.invalidUpdate) throw new Error("Invalid replacement");
+      return join(resources, "runtime", "node");
+    });
+    vi.spyOn(runtime, "verifyRuntimeExecutable").mockImplementation((file, platform, arch) => {
+      expect([platform, arch]).toEqual(["darwin", "arm64"]);
+      if (readFileSync(file, "utf8") !== "synthetic installed runner") throw new Error("changed");
+    });
+  }
   const userData = join(dir, "userData");
   mkdirSync(userData);
   const helperSource = join(dir, "mac-swap-helper.cjs");
@@ -388,12 +474,35 @@ function setup(opts: { daemonPid?: () => number } = {}) {
     run: tools.run,
     spawn,
   });
-  return { dir, target, userData, helperSource, tools, spawn, unref, updater };
+  const cached = join(dir, "OCW-v0.5.1-macos-arm64.zip");
+  writeFileSync(cached, "verified input");
+  return { dir, target, userData, helperSource, tools, spawn, unref, updater, cached };
 }
 
-const CACHED = "/cache/OCW-v0.5.1-macos-arm64.zip";
-
 describe("AdhocMacUpdater (D-01, D-05)", () => {
+  it("projects only the selected pending archive and rejects a mismatched installer", () => {
+    const { updater, dir } = setup();
+    const cacheDir = join(dir, "cache");
+    const pending = join(cacheDir, "pending");
+    const name = "OCW-v0.5.1-macos-arm64.zip";
+    const file = join(pending, name);
+    const helper = {
+      file,
+      packageFile: null,
+      cacheDir,
+      cacheDirForPendingUpdate: pending,
+      downloadedFileInfo: { fileName: name, sha512: "fixture", isAdminRightsRequired: false },
+    };
+    Object.defineProperties(updater, {
+      app: { value: { baseCachePath: dir } },
+      downloadedUpdateHelper: { value: helper },
+      installerPath: { value: file },
+    });
+    expect(updater.cacheSelection()).toEqual({ base: dir, cacheDir, pending, file, name, sha512: "fixture" });
+    helper.file = join(dir, name);
+    expect(updater.cacheSelection()).toBeNull();
+  });
+
   it("downloads the release's zip through electron-updater, with its sha512", async () => {
     const { updater } = setup();
     const dmg = releaseFile("OCW-v0.5.1-macos-arm64.dmg");
@@ -416,36 +525,94 @@ describe("AdhocMacUpdater (D-01, D-05)", () => {
   });
 
   it("prepares the download: stages it and copies the helper beside the staged app (0600)", async () => {
-    const { updater, target, tools } = setup();
-    await updater.prepareDownloaded({ version: "0.5.1", downloadedFile: CACHED });
+    const { updater, target, tools, cached } = setup();
+    await updater.prepareDownloaded({ version: "0.5.1", downloadedFile: cached });
     const staging = join(target.parent, ".ocw-update-0.5.1");
     const helper = join(staging, "swap-helper.cjs");
     expect(readFileSync(helper, "utf8")).toBe("// the bundled swap helper\n");
     expect(statSync(helper).mode & 0o777).toBe(0o600);
-    expect(tools.calls[0]?.args).toEqual(["-x", "-k", CACHED, staging]);
+    expect(statSync(staging).mode & 0o777).toBe(0o700);
+    expect(statSync(join(staging, "swap-node")).mode & 0o777).toBe(0o500);
+    expect(readFileSync(join(staging, "swap-node"), "utf8")).toBe("synthetic installed runner");
+    expect(tools.calls[0]?.args).toEqual(["-x", "-k", cached, staging]);
     // Already prepared for that version: nothing runs again.
-    await updater.prepareDownloaded({ version: "0.5.1", downloadedFile: CACHED });
+    await updater.prepareDownloaded({ version: "0.5.1", downloadedFile: cached });
     expect(tools.calls.filter((c) => c.cmd === "/usr/bin/ditto")).toHaveLength(1);
   });
 
+  it("requires new staging for a newly verified ZIP of the same version", async () => {
+    const { updater, cached, tools, spawn } = setup();
+    const event = { version: "0.5.1", downloadedFile: cached };
+    await updater.prepareDownloaded(event);
+    writeFileSync(cached, "fresh ZIP bytes");
+    await updater.prepareDownloaded(event);
+    expect(tools.calls.filter((c) => c.cmd === "/usr/bin/ditto")).toHaveLength(2);
+    writeFileSync(cached, "changed after staging");
+    expect(() => updater.installNow({ isSilent: true, isForceRunAfter: true })).toThrow(MacUpdateError);
+    expect(spawn).not.toHaveBeenCalled();
+  });
   it("fails to prepare with helper_failed and leaves no staging folder when the helper is missing", async () => {
-    const { updater, target, helperSource } = setup();
+    const { updater, target, helperSource, cached } = setup();
     rmSync(helperSource);
-    const err = await failure(updater.prepareDownloaded({ version: "0.5.1", downloadedFile: CACHED }));
+    const err = await failure(updater.prepareDownloaded({ version: "0.5.1", downloadedFile: cached }));
     expect(err.code).toBe("helper_failed");
     expect(err.message).not.toContain("/");
     expect(existsSync(join(target.parent, ".ocw-update-0.5.1"))).toBe(false);
     expect(updater.installNow({ isSilent: true, isForceRunAfter: true })).toBe(false);
   });
 
-  it("installs by spawning the detached helper with Electron as Node and argv only", async () => {
-    const { updater, target, userData, spawn, unref } = setup();
-    await updater.prepareDownloaded({ version: "0.5.1", downloadedFile: CACHED });
+  it("refuses an unverified installed runner with no fallback to Electron or PATH", async () => {
+    const { updater, target, spawn, cached } = setup({ missingRuntime: true });
+    const err = await failure(updater.prepareDownloaded({ version: "0.5.1", downloadedFile: cached }));
+    expect(err.code).toBe("helper_failed");
+    expect(existsSync(join(target.parent, ".ocw-update-0.5.1"))).toBe(false);
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it("requires a verified replacement even when the installed runtime is valid", async () => {
+    const { updater, spawn, cached } = setup({ invalidUpdate: true });
+    const err = await failure(updater.prepareDownloaded({ version: "0.5.1", downloadedFile: cached }));
+    expect(err.code).toBe("helper_failed");
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it.each(["helper", "runner", "source", "staging", "installed", "staged", "link", "mode"])(
+    "refuses a replaced %s before detaching",
+    async (kind) => {
+      const { updater, target, spawn, helperSource, cached } = setup();
+      await updater.prepareDownloaded({ version: "0.5.1", downloadedFile: cached });
+      const staging = join(target.parent, ".ocw-update-0.5.1");
+      const helper = join(staging, "swap-helper.cjs");
+      const runner = join(staging, "swap-node");
+      if (kind === "helper") writeFileSync(helper, "changed");
+      else if (kind === "runner") {
+        chmodSync(runner, 0o700);
+        writeFileSync(runner, "changed");
+        chmodSync(runner, 0o500);
+      } else if (kind === "source") writeFileSync(helperSource, "changed");
+      else if (kind === "link") {
+        rmSync(helper);
+        symlinkSync(helperSource, helper);
+      } else if (kind === "mode") chmodSync(staging, 0o755);
+      else {
+        const dir =
+          kind === "installed" ? target.app : kind === "staged" ? join(staging, "OCW.app") : staging;
+        renameSync(dir, `${dir}.old`);
+        mkdirSync(dir);
+      }
+      expect(() => updater.installNow({ isSilent: true, isForceRunAfter: true })).toThrow(MacUpdateError);
+      expect(spawn).not.toHaveBeenCalled();
+    },
+  );
+
+  it("installs by spawning the verified private copy with argv only", async () => {
+    const { updater, target, userData, spawn, unref, cached } = setup();
+    await updater.prepareDownloaded({ version: "0.5.1", downloadedFile: cached });
     expect(updater.installNow({ isSilent: true, isForceRunAfter: true })).toBe(true);
     const staging = join(target.parent, ".ocw-update-0.5.1");
     expect(spawn).toHaveBeenCalledTimes(1);
     expect(spawn).toHaveBeenCalledWith(
-      process.execPath,
+      join(staging, "swap-node"),
       [
         join(staging, "swap-helper.cjs"),
         String(process.pid),
@@ -455,11 +622,12 @@ describe("AdhocMacUpdater (D-01, D-05)", () => {
         join(userData, "update-result.json"),
         "0.5.1",
         "1",
+        expect.stringMatching(/^[a-f0-9]{64}\.[a-f0-9]{64}$/),
       ],
-      { detached: true, stdio: "ignore", env: { ELECTRON_RUN_AS_NODE: "1" } },
+      { detached: true, stdio: "ignore", cwd: staging, env: { NODE_V8_COVERAGE: undefined } },
     );
     const options = spawn.mock.calls[0]?.[2];
-    expect(options?.env).toEqual({ ELECTRON_RUN_AS_NODE: "1" });
+    expect(options?.env).toStrictEqual({ NODE_V8_COVERAGE: undefined });
     expect(options).not.toHaveProperty("shell");
     expect(unref).toHaveBeenCalledTimes(1);
   });
@@ -471,8 +639,8 @@ describe("AdhocMacUpdater (D-01, D-05)", () => {
     [Number.NaN, "0"],
     [77, "77"],
   ])("passes daemonPid %s as %j", async (pid, arg) => {
-    const { updater, spawn } = setup({ daemonPid: () => pid });
-    await updater.prepareDownloaded({ version: "0.5.1", downloadedFile: CACHED });
+    const { updater, spawn, cached } = setup({ daemonPid: () => pid });
+    await updater.prepareDownloaded({ version: "0.5.1", downloadedFile: cached });
     expect(updater.installNow({ isSilent: true, isForceRunAfter: false })).toBe(true);
     expect(spawn.mock.calls[0]?.[1][2]).toBe(arg);
     expect(spawn.mock.calls[0]?.[1][7]).toBe("0");
@@ -481,10 +649,32 @@ describe("AdhocMacUpdater (D-01, D-05)", () => {
   // Review WR-01: the detached spawn reports a missing helper only asynchronously, after the app has exited; checked
   // first, so the install reports false and the controller relaunches the app.
   it("refuses to install (install_failed) when the prepared helper is gone, and spawns nothing", async () => {
-    const { updater, target, spawn } = setup();
-    await updater.prepareDownloaded({ version: "0.5.1", downloadedFile: CACHED });
+    const { updater, target, spawn, cached } = setup();
+    await updater.prepareDownloaded({ version: "0.5.1", downloadedFile: cached });
     rmSync(join(target.parent, ".ocw-update-0.5.1", "swap-helper.cjs"));
     expect(() => updater.installNow({ isSilent: true, isForceRunAfter: true })).toThrow(MacUpdateError);
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it("keeps an unpackaged rehearsal staged without yielding a detached install", async () => {
+    const { target, userData, helperSource, spawn, tools, cached } = setup();
+    vi.mocked(swap.approvedMacTeam).mockReturnValue(undefined);
+    const made = createAdhocMacUpdater({
+      exePath: join(target.app, "Contents", "MacOS", "OCW"),
+      installedAppOverride: target.app,
+      userData,
+      helperSource,
+      daemonPid: () => 0,
+      run: tools.run,
+      spawn,
+    });
+    expect(made.ok).toBe(true);
+    if (!made.ok) throw new Error("fixture unavailable");
+    await made.updater.prepareDownloaded({ version: "0.5.1", downloadedFile: cached });
+    expect(existsSync(join(target.parent, ".ocw-update-0.5.1", "swap-node"))).toBe(true);
+    expect(
+      Reflect.get(made.updater, "doInstall").call(made.updater, { isSilent: true, isForceRunAfter: true }),
+    ).toBe(false);
     expect(spawn).not.toHaveBeenCalled();
   });
 
@@ -606,5 +796,81 @@ describe("readSwapResult and sweepLeftovers (D-05)", () => {
     for (const name of names) mkdirSync(join(dir, name, "Contents"), { recursive: true });
     await sweepLeftovers(dir);
     expect(readdirSync(dir).sort()).toEqual(names);
+  });
+});
+
+// ADR-0105: an unsigned release build stages like v0.6.8 did: ditto, `codesign --verify --deep --strict`, bundle id,
+// version and the daemon, then clears quarantine. No Developer ID team, notarization ticket or Gatekeeper check; the
+// staged app still gets an approval bound to its code directory hash, which the swap helper re-checks.
+describe("stageUpdate in an unsigned release build (ADR-0105)", () => {
+  async function unsignedBuild() {
+    vi.resetModules();
+    vi.doMock("./build-flags", () => ({ RELEASE_BUILD: false, UNSIGNED_RELEASE_BUILD: true }));
+    try {
+      const mod = await import("./mac-update");
+      const swapMod = await import("./mac-swap");
+      return { stage: mod.stageUpdate, swapMod };
+    } finally {
+      vi.doUnmock("./build-flags");
+    }
+  }
+  afterEach(() => vi.resetModules());
+
+  it("accepts an ad-hoc seal with the right bundle id, version and daemon, and approves it", async () => {
+    const { stage, swapMod } = await unsignedBuild();
+    expect(swapMod.approvedMacPublisher()).toBe(swapMod.UNSIGNED_PUBLISHER);
+    const dir = temp();
+    const target = targetIn(dir);
+    const zipPath = join(dir, "update.zip");
+    const { run, calls } = fakeTools({ team: "not set" });
+    const staged = await stage({ zipPath, version: "0.5.1", target, run });
+    const app = join(target.parent, ".ocw-update-0.5.1", "OCW.app");
+    expect(staged).toMatchObject({ stagedApp: app, approval: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    const plist = join(app, "Contents", "Info.plist");
+    expect(calls.map(({ cmd, args }) => [cmd, ...args])).toEqual([
+      ["/usr/bin/ditto", "-x", "-k", zipPath, join(target.parent, ".ocw-update-0.5.1")],
+      ["/usr/bin/codesign", "--verify", "--strict", "--all-architectures", "--deep", app],
+      ["/usr/bin/plutil", "-extract", "CFBundleIdentifier", "raw", "-o", "-", plist],
+      ["/usr/bin/plutil", "-extract", "CFBundleShortVersionString", "raw", "-o", "-", plist],
+      ["/usr/bin/codesign", "--display", "--verbose=4", app],
+      ["/usr/bin/xattr", "-dr", "com.apple.quarantine", app],
+    ]);
+  });
+
+  it.each([
+    ["seal_invalid", { seal: false }],
+    ["wrong_bundle", { id: "dev.example.other" }],
+    ["wrong_version", { version: "0.5.0" }],
+    ["no_daemon", { daemon: false }],
+    ["symlinks_lost", { frameworkSymlink: false }],
+  ] as const)("still fails with %s and removes the staging folder", async (code, opts) => {
+    const { stage } = await unsignedBuild();
+    const dir = temp();
+    const target = targetIn(dir);
+    let err: unknown;
+    try {
+      await stage({ zipPath: join(dir, "u.zip"), version: "0.5.1", target, run: fakeTools(opts).run });
+    } catch (e) {
+      err = e;
+    }
+    expect((err as MacUpdateError).code).toBe(code);
+    expect(existsSync(join(target.parent, ".ocw-update-0.5.1"))).toBe(false);
+    expect(existsSync(target.app)).toBe(true);
+  });
+
+  it("refuses a seal without a code directory hash", async () => {
+    const { swapMod } = await unsignedBuild();
+    const run: RunTool = async (cmd, args) => {
+      if (cmd === "/usr/bin/plutil")
+        return { stdout: args[1] === "CFBundleIdentifier" ? "dev.ocw.desktop" : "0.5.1" };
+      return { stdout: cmd === "/usr/bin/codesign" && args.includes("--display") ? "Signature=adhoc" : "" };
+    };
+    await expect(
+      swapMod.assessMacApp("/Applications/OCW.app", "0.5.1", run, swapMod.UNSIGNED_PUBLISHER),
+    ).rejects.toMatchObject({ code: "seal_invalid" });
+  });
+
+  it("an ordinary or protected build never selects the unsigned publisher", async () => {
+    expect(swap.approvedMacPublisher()).not.toBe(swap.UNSIGNED_PUBLISHER);
   });
 });

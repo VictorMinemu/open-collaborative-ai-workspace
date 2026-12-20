@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { Id, IsoDateTime } from "./common";
 import { SandboxProcessId } from "./sandbox";
+import { RESEARCH_DEPTHS, ResearchBudget, SourceId, WebUrl } from "./web-research";
 
 /**
  * Long-running bot tasks (Phase 07.17.1.1.2, D-01 … D-04, D-11 … D-13; ADR-0042). A task is a platform entity
@@ -13,7 +14,7 @@ import { SandboxProcessId } from "./sandbox";
  * the bot's own untrusted text: bounded, one line (the summary may break lines), without control or bidi characters,
  * and they never reach an audit row, a tool-call record, a job payload or a log line (P1).
  *
- * Imports `zod`, `./common` and `./sandbox` only; `bot-capabilities.ts`, `agent-channel.ts` and `agent-cards.ts`
+ * Imports `zod`, `./common` `./sandbox` and `./web-research` only; `bot-capabilities.ts`, `agent-channel.ts` and `agent-cards.ts`
  * import this file, never the reverse.
  */
 
@@ -124,6 +125,140 @@ function taskText(max: number, newlines: boolean) {
     .max(max);
 }
 
+export const BOT_TASK_KINDS = ["task", "research"] as const;
+export const TASK_RESEARCH_DEPTHS = RESEARCH_DEPTHS;
+export const RESEARCH_PHASES = [
+  "planning",
+  "researching",
+  "reflecting",
+  "writing",
+  "done",
+  "partial",
+  "stopped",
+  "failed",
+] as const;
+export type ResearchPhase = (typeof RESEARCH_PHASES)[number];
+export const RESEARCH_END_REASONS = [
+  "turns",
+  "searches",
+  "reads",
+  "minutes",
+  "deadline",
+  "stopped",
+  "error",
+] as const;
+export type ResearchEndReason = (typeof RESEARCH_END_REASONS)[number];
+export const SUBQUESTION_STATES = ["pending", "active", "done", "unresolved", "skipped"] as const;
+export const EVIDENCE_LEVELS = ["verified", "supported", "inferred", "unresolved"] as const;
+export const RESEARCH_STATUS_LABELS = {
+  planning: "Planning",
+  researching: "Researching",
+  reflecting: "Reflecting",
+  writing: "Writing",
+  done: "Done",
+  partial: "Partial",
+  stopped: "Stopped",
+  failed: "Failed",
+} as const satisfies Record<ResearchPhase, string>;
+const tones = {
+  planning: "running",
+  researching: "running",
+  reflecting: "running",
+  writing: "running",
+  done: "succeeded",
+  partial: "pending",
+  stopped: "cancelled",
+  failed: "failed",
+} as const;
+export function researchPill(phase: ResearchPhase) {
+  return { status: tones[phase], label: RESEARCH_STATUS_LABELS[phase] };
+}
+
+export const RESEARCH_REFUSAL_CODES = [
+  "not_research_turn",
+  "research_closed",
+  "unknown_subquestion",
+  "quote_not_found",
+  "budget_searches",
+  "budget_reads",
+  "plan_exists",
+] as const;
+export const RESEARCH_REFUSAL_SENTENCES = {
+  not_research_turn: "This turn is not part of a research task.",
+  research_closed: "This research task has ended.",
+  unknown_subquestion: "Choose a question in the research plan.",
+  quote_not_found: "The quote was not found in this source.",
+  budget_searches: "The research search budget is exhausted.",
+  budget_reads: "The research page read budget is exhausted.",
+  plan_exists: "The research task already has a plan.",
+} as const satisfies Record<(typeof RESEARCH_REFUSAL_CODES)[number], string>;
+export function quoteNotFoundSentence(sourceId: string): string {
+  return `quote not found in ${sourceId}`;
+}
+
+// The task id, budget and payer always come from the stored turn.
+const researchTurn = { eventId: z.uuid(), agentId: z.uuid() };
+export const AgentChannelResearchStart = z.strictObject({
+  ...researchTurn,
+  question: taskText(500, false),
+  depth: z.enum(TASK_RESEARCH_DEPTHS).default("standard"),
+});
+export type AgentChannelResearchStart = z.infer<typeof AgentChannelResearchStart>;
+export const AgentChannelResearchPlan = z.strictObject({
+  ...researchTurn,
+  subQuestions: z.array(taskText(300, false)).min(2).max(5),
+});
+export type AgentChannelResearchPlan = z.infer<typeof AgentChannelResearchPlan>;
+export const AgentChannelResearchNote = z.strictObject({
+  ...researchTurn,
+  sourceId: SourceId,
+  subQuestion: z.number().int().positive(),
+  quote: taskText(600, true).min(20),
+  finding: taskText(600, true),
+});
+export type AgentChannelResearchNote = z.infer<typeof AgentChannelResearchNote>;
+export const AgentChannelResearchFinish = z.strictObject({ ...researchTurn, report: taskText(60_000, true) });
+export type AgentChannelResearchFinish = z.infer<typeof AgentChannelResearchFinish>;
+export const AgentChannelResearchResponse = z.strictObject({
+  ok: z.boolean(),
+  message: z.string().max(1000).optional(),
+});
+export type AgentChannelResearchResponse = z.infer<typeof AgentChannelResearchResponse>;
+
+const researchCount = z.number().int().nonnegative();
+const sourceInfo = { title: z.string().max(500), host: z.string().max(253) };
+export const TurnResearch = z.object({
+  phase: z.enum(RESEARCH_PHASES),
+  subQuestions: z
+    .array(
+      z.object({ ord: researchCount.min(1), text: taskText(300, false), state: z.enum(SUBQUESTION_STATES) }),
+    )
+    .max(10),
+  used: z.object({ searches: researchCount, reads: researchCount }),
+  limits: ResearchBudget,
+  sources: z.array(z.object({ sourceId: SourceId, ...sourceInfo })).max(240),
+});
+export type TurnResearch = z.infer<typeof TurnResearch>;
+export const ResearchActor = z.object({ id: Id, name: z.string().max(200) });
+export const MessageResearch = z.object({
+  taskId: Id,
+  depth: z.enum(TASK_RESEARCH_DEPTHS),
+  partial: z
+    .object({
+      reason: z.enum(["turns", "searches", "reads", "minutes", "stopped"]),
+      by: ResearchActor.optional(),
+    })
+    .nullable(),
+  sources: z
+    .array(
+      z.object({ n: researchCount.min(1), ...sourceInfo, url: WebUrl, archivedAt: IsoDateTime.optional() }),
+    )
+    .max(240),
+  counts: z.record(z.enum(EVIDENCE_LEVELS), researchCount),
+  removedLinks: researchCount,
+});
+export type MessageResearch = z.infer<typeof MessageResearch>;
+
 /** The task's one-line goal, written by the bot at start (the card's title). */
 export const TaskGoal = taskText(BOT_TASK_LIMITS.goalChars, false);
 export type TaskGoal = z.infer<typeof TaskGoal>;
@@ -196,6 +331,7 @@ export const BotTaskRefusal = z.enum([
   "no_task",
   "not_requester",
   "task_busy",
+  "mission_incomplete",
   "task_stopped",
   "budget_turns",
   "budget_time",
@@ -214,6 +350,8 @@ export const BOT_TASK_SENTENCES: Readonly<Record<BotTaskRefusal, string>> = {
   no_task: "There is no task of yours in this thread. Start one with ocw_task_start first.",
   not_requester: "This task runs for another person. Only their turns can continue or finish it.",
   task_busy: "Another turn of this task is running. Answer the person; the task goes on by itself.",
+  mission_incomplete:
+    "Check each mission criterion against current evidence before finishing. Report a blocker if a check cannot be completed.",
   task_stopped:
     "This task was stopped or has ended. Do not continue it; tell the person briefly where you got to.",
   budget_turns: "This task used all its turns, so it stopped. Tell the person what is done and what is left.",
@@ -291,6 +429,7 @@ export type TaskProcessFact = z.infer<typeof TaskProcessFact>;
  * task turn.
  */
 export const TurnTask = z.object({
+  research: TurnResearch.optional(),
   taskId: Id,
   status: z.enum(BOT_TASK_ACTIVE),
   goal: TaskGoal,
@@ -320,6 +459,9 @@ export type TurnTask = z.infer<typeof TurnTask>;
  * No viewer field (realtime events carry the link to every reader); `viewerCan.stop` is per reader.
  */
 export const AgentCardTaskLink = z.object({
+  // A pointer only. Resolve every background fact for the current reader.
+  background: z.literal(true).optional(),
+  kind: z.enum(BOT_TASK_KINDS).default("task"),
   taskId: Id,
   status: BotTaskStatus,
   outcome: BotTaskOutcome.nullable(),

@@ -1,4 +1,4 @@
-import { Id, parseMemoryFolder, parseMemoryPath, SandboxFilePath } from "@ocw/contracts";
+import { Id, parseMemoryFolder, parseMemoryPath, SandboxFilePath, SharedFileRef } from "@ocw/contracts";
 
 /**
  * File references in URLs, the dock and windows (07.25 D-01, D-24; UI-SPEC § Routes, R1). A file is named by its root
@@ -17,6 +17,38 @@ import { Id, parseMemoryFolder, parseMemoryPath, SandboxFilePath } from "@ocw/co
  * Everything read back from a URL or from storage is untrusted (T-0725-11-T): `isValidFileRef` checks the structure
  * strictly and refuses anything else. The server stays the authority on whether the viewer may read the file.
  */
+
+/** Viewer-only coordinates. Neither an owner root nor a persisted desktop path. */
+export interface SharedFileLocator {
+  root: "shared";
+  agentId: null;
+  ref: string;
+  sharedRef: SharedFileRef;
+  scope: string;
+}
+export function sharedFilePath(ref: SharedFileRef) {
+  const row = SharedFileRef.parse(ref);
+  return `/agent/files/shared/${row.itemId}/${row.generation}/${row.version}`;
+}
+export function parseSharedRoute(slug: readonly string[] | undefined): SharedFileRef | null {
+  if (
+    slug?.length !== 5 ||
+    slug[0] !== "files" ||
+    slug[1] !== "shared" ||
+    !slug[3] ||
+    !slug[4] ||
+    !/^[1-9][0-9]{0,9}$/u.test(slug[3]) ||
+    !/^[1-9][0-9]{0,9}$/u.test(slug[4])
+  )
+    return null;
+  const check = SharedFileRef.safeParse({
+    root: "shared",
+    itemId: slug[2],
+    generation: Number(slug[3]),
+    version: Number(slug[4]),
+  });
+  return check.success ? check.data : null;
+}
 
 /** The four roots (equal to contracts' `FileRoot`). */
 export type FileRootKey = "memory" | "sandbox" | "attachment" | "saved";
@@ -235,7 +267,11 @@ function canonicalRef(root: ViewerRootKey, ref: string): string {
 }
 
 /** One string per file: equal for equal locators, different per root, agent and ref. */
-export function locatorKey(locator: { root: ViewerRootKey; agentId: string | null; ref: string }): string {
+export function locatorKey(
+  locator: { root: ViewerRootKey; agentId: string | null; ref: string } | SharedFileLocator,
+): string {
+  if (locator.root === "shared")
+    return JSON.stringify(["shared", locator.scope, sharedFilePath(locator.sharedRef)]);
   return JSON.stringify([
     locator.root,
     locator.agentId?.toLowerCase() ?? null,

@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
-import { SKILLS_PENDING_CODE, SKILLS_PENDING_TEXT } from "@ocw/contracts";
+import { WORK_SESSION_GRAINS as G, SKILLS_PENDING_CODE, SKILLS_PENDING_TEXT } from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eventually, FakeDevice, type Frame, sleep } from "../../testing-device";
 import {
@@ -17,6 +17,7 @@ import {
   skillMd,
   startSkillsStack,
 } from "../../testing-skills";
+import { grantSessionActions } from "../../testing-work-session-core";
 import {
   CLAUDE_CATALOG,
   createTeamProject,
@@ -74,7 +75,7 @@ async function connectWithSkills(
   deviceToken: string,
   opts: { host?: "service"; sessions?: string[] } = {},
 ): Promise<FakeDevice> {
-  const dev = await FakeDevice.open(s.stack.baseUrl, await FakeDevice.exchange(s.stack.baseUrl, deviceToken));
+  const dev = await FakeDevice.openPaired(s.stack.baseUrl, deviceToken);
   dev.send({
     type: "hello",
     protocolVersion: 1,
@@ -288,6 +289,7 @@ async function newStableVersion(org: string, skillId: string, name: string, body
 
 beforeAll(async () => {
   s = await startSkillsStack({ storage: true });
+  await grantSessionActions(s.sam, s.anaId, [G.QUEUE]);
   await s.su.query(
     "update app.org_members set role = 'developer' where organization_id = $1 and user_id = any($2)",
     [s.orgA, [s.anaId, s.miaId]],
@@ -534,9 +536,34 @@ describe("a session whose audience changes gets a new skills bundle (D-21, D-23,
     await ok(s.mia.request("POST", `/api/v1/work-sessions/${T}/assign`));
     expect((await row(T)).created_by).toBe(s.miaId);
     // Mia's own rules apply now (finance-rule, required for Finance), never a personal skill of either of them.
+    // The original device owner started locally. Assignment makes this a remote session.
+    // A device share cannot authorize a new bundle, nor may the refused text enter the queue.
+    await fails(prompt(s.mia, T, "Before host consent"), 409, "host_admission_required");
+    expect(await promptCount(T)).toBe(0);
+    const review = await ok(s.ana.request("GET", "/api/v1/work-admissions"));
+    const request = review.requests.find((r: Json) => r.projectId === srvNotesId);
+    expect(request).toMatchObject({ requesterId: s.miaId, deviceId: srvId, revision: 1 });
+    await eventually(async () => {
+      const result = await s.su.query(
+        `select status from app.device_commands
+           where work_session_id = $1 and kind = 'session.configure'
+             and payload->'skills'->>'bundleId' = $2`,
+        [T, (await row(T)).skill_bundle_id],
+      );
+      return result.rows.length === 1 && result.rows[0].status === "failed";
+    });
+    expect(srv.pending("session.configure")).toHaveLength(0);
+    await ok(
+      s.ana.request("POST", `/api/v1/work-admissions/${request.requestId}/decision`, {
+        decision: "accept",
+        expectedRevision: request.revision,
+      }),
+    );
+    expect(await promptCount(T)).toBe(0);
     const assigned = await nextSkillsConfigure(srv, T);
     expect(assigned?.names).toEqual(["canary-company", "canary-team", "finance-rule"]);
     expect((await row(T)).skill_bundle_id).toBe(assigned!.bundleId);
+    await refusedPending(s.mia, T);
     applied(srv, T, assigned!.bundleId);
     await eventually(async () => (await row(T)).skill_bundle_applied_id === assigned!.bundleId);
     const p = (await ok(prompt(s.mia, T, "Mine now"))).id as string;

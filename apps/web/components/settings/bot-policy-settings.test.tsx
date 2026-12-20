@@ -257,3 +257,35 @@ describe("the Conversations section (quick 261113-id6)", () => {
     expect(toPolicyBody(saved, saved, false)).toEqual({});
   });
 });
+
+describe("Web search settings", () => {
+  it("links to Web search in place of the old provider radio and keeps the compatibility field in the draft", () => {
+    const before = policy({ searchProvider: "searxng", availableSearchProviders: ["duckduckgo", "searxng"] });
+    const html = render(before);
+    expect(tagsOf(html, "policy-web-search-link")[0]).toContain('href="/settings/web-search"');
+    expect(text(html)).toContain(
+      "Bots with Internet search and read the web with the providers set in Web search.",
+    );
+    expect(html).not.toContain("policy-search-duckduckgo");
+    expect(html).not.toContain("policy-search-searxng");
+    expect(toDraft(before).searchProvider).toBe("searxng");
+  });
+});
+
+it("does not send a stale Web search provider with a change to bot limits", () => {
+  const saved = toDraft(policy({ searchProvider: "searxng" }));
+  const edited = { ...saved, searchProvider: "duckduckgo" as const, maxPersonalBotsPerUser: 17 };
+  expect(toPolicyBody(edited, saved, false)).toEqual({ maxPersonalBotsPerUser: 17 });
+});
+
+it("describes mini app limits and live approval checks without granting a capability", () => {
+  const enabled = text(render(policy({ miniAppsAvailable: true })));
+  expect(enabled).toContain("Mini apps");
+  expect(enabled).toContain("1 draft");
+  expect(enabled).toContain("10 reads");
+  expect(enabled).toContain("3 changes");
+  expect(enabled).toContain("Tool approvals");
+  expect(text(render(policy({ miniAppsAvailable: false })))).toContain(
+    "Separate viewer and object storage required",
+  );
+});

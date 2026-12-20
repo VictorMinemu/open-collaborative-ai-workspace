@@ -36,7 +36,12 @@ const NAMED_KINDS: ReadonlySet<TurnOriginKind> = new Set([
  * Kinds whose chip is fixed text ("Asked by another agent"): resolved, never named. 07.26 (D-37): `onboarding` chips
  * are fixed text too ("Interview"); no resolver is ever asked for them.
  */
-const UNNAMED_KINDS: ReadonlySet<TurnOriginKind> = new Set(["consult", "chat_open", "onboarding"]);
+const UNNAMED_KINDS: ReadonlySet<TurnOriginKind> = new Set([
+  "consult",
+  "chat_open",
+  "onboarding",
+  "workspace_mcp",
+]);
 
 /**
  * Chat's own resolver, for `task` origins: a long task's goal when the viewer reads the task's conversation (the

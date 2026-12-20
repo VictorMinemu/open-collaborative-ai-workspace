@@ -6,6 +6,7 @@ import {
   fileWindowName,
   fileWindowPath,
   openFileWindow,
+  openSharedWindow,
   windowFileRef,
 } from "./file-window";
 
@@ -18,6 +19,21 @@ import {
 const BOT = "01a11635-d6e7-7c87-9f17-0000000000b1";
 const ID = "01a11635-d6e7-7c87-9f17-0000000000f1";
 const FILE = { root: "sandbox", agentId: BOT, ref: "reports/q3 final.md" } satisfies FileLocator;
+
+it("isolates shared window identity by generation, rejects owner locators and never sends URLs over IPC", async () => {
+  const item = { root: "shared", itemId: ID, version: 2, generation: 3 } as const;
+  const desktop = vi.fn().mockResolvedValue({ ok: true, focused: false }),
+    open = vi.fn().mockReturnValue({});
+  expect(await openSharedWindow(item, { openFileWindow: desktop }, open)).toBe("opened");
+  expect(desktop).toHaveBeenCalledWith(item);
+  expect(open).not.toHaveBeenCalled();
+  expect(await openSharedWindow({ ...item, agentId: BOT }, { openFileWindow: desktop }, open)).toBe("failed");
+  expect(desktop).toHaveBeenCalledTimes(1);
+  await openSharedWindow(item, null, open);
+  await openSharedWindow({ ...item, generation: 4 }, null, open);
+  expect(open.mock.calls[0]?.[0]).toBe(`/agent/files/shared/${ID}/3/2?window=1`);
+  expect(open.mock.calls[0]?.[1]).not.toBe(open.mock.calls[1]?.[1]);
+});
 
 describe("fileWindowPath and fileWindowName", () => {
   it("is the Files path of the file in window mode, each segment encoded", () => {

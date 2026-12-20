@@ -81,7 +81,7 @@ const field = (form, name) => {
  * `report(kind, req, path, body)` is the fake model server's reporter. Returns a handler `(req, res, url)` that answers
  * false when the route does not match, else a promise that resolves to true once it has answered.
  */
-export function createFakeTranscription({ report } = {}) {
+export function createFakeTranscription({ report, meetingAudio } = {}) {
   async function handle(req, res, url) {
     const body = await readCapped(req);
     const bearer = /^Bearer\s+(\S.*)$/iu.exec(String(req.headers.authorization ?? ""));
@@ -106,6 +106,8 @@ export function createFakeTranscription({ report } = {}) {
       return sendError(res, 400, "Missing required parameter: 'file'.", "invalid_request_error");
 
     const bytes = new Uint8Array(await file.arrayBuffer());
+    const meeting = meetingAudio?.(bytes);
+    if (meeting?.failed) return sendError(res, 503, "Retry this segment.", "server_error");
     const fields = {
       model,
       language: field(form, "language"),
@@ -116,7 +118,7 @@ export function createFakeTranscription({ report } = {}) {
       fileType: file.type || null,
       fileBytes: bytes.byteLength,
     };
-    report?.("transcription", req, url.pathname, fields);
+    if (!meeting) report?.("transcription", req, url.pathname, fields);
 
     const flags = directives(bytes);
     if (flags.slow) await sleep(Math.min(flags.slow, MAX_SLOW_SECONDS) * 1_000);
@@ -125,7 +127,8 @@ export function createFakeTranscription({ report } = {}) {
       return sendError(res, flags.status, `fake-transcription: forced status ${flags.status}.`, type);
     }
 
-    const text = flags.silence ? "" : flags.echo ? (fields.prompt ?? "") : textFor(fields.language);
+    const text =
+      meeting?.text ?? (flags.silence ? "" : flags.echo ? (fields.prompt ?? "") : textFor(fields.language));
     const format = fields.response_format ?? "json";
     if (format === "text") {
       res.writeHead(200, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
@@ -133,7 +136,7 @@ export function createFakeTranscription({ report } = {}) {
     }
     if (format !== "verbose_json") return sendJson(res, 200, { text });
 
-    const duration = flags.duration ?? DEFAULT_DURATION;
+    const duration = meeting?.duration ?? flags.duration ?? DEFAULT_DURATION;
     const temperature = fields.temperature === null ? 0 : Number(fields.temperature) || 0;
     const language = !fields.language ? "spanish" : (LANGUAGE_NAMES[fields.language] ?? fields.language);
     const segments = text

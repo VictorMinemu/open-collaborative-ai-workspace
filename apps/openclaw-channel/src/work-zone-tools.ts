@@ -6,6 +6,8 @@ import type {
 import {
   type AgentChannelWorkZoneProjectsResponse,
   type AgentChannelWorkZonePropose,
+  WORK_PROJECT_PARAMS,
+  WORK_PROJECT_TOOL_NAMES,
   WORK_ZONE_PROPOSAL_LIMITS,
   WORK_ZONE_PROPOSAL_REFUSALS,
   WORK_ZONE_RUNTIMES,
@@ -150,7 +152,7 @@ const label = (value: string, max = 80) => approvalLabel(value, max);
 
 /** The turn, the client, or a local refusal (no turn / the tool not offered / no client). */
 function turnFor(
-  name: WorkZoneToolName,
+  name: WorkZoneToolName | (typeof WORK_PROJECT_TOOL_NAMES)[number],
   deps: Deps,
   ctx: WorkZoneToolContext,
 ): { turn: ActiveTurn; client: AgentChannelClient } | { refused: WorkZoneToolResult } {
@@ -384,4 +386,105 @@ function startTool(deps: Deps, ctx: WorkZoneToolContext): OpenClawAgentTool {
 export function registerWorkZoneTools(api: OpenClawPluginApi, deps: Deps): void {
   api.registerTool((ctx: WorkZoneToolContext) => projectsTool(deps, ctx), { name: WORK_ZONE_PROJECTS_TOOL });
   api.registerTool((ctx: WorkZoneToolContext) => startTool(deps, ctx), { name: START_WORK_ZONE_TOOL });
+  for (const name of WORK_PROJECT_TOOL_NAMES)
+    api.registerTool((ctx: WorkZoneToolContext) => workProjectTool(name, deps, ctx), { name });
+}
+
+function workProjectTool(
+  name: (typeof WORK_PROJECT_TOOL_NAMES)[number],
+  deps: Deps,
+  ctx: WorkZoneToolContext,
+): OpenClawAgentTool {
+  const op =
+    name === "ocw_work_project_targets"
+      ? "targets"
+      : name === "ocw_work_project_create"
+        ? "create"
+        : "update";
+  const id = { type: "string" };
+  const spec = {
+    targets: {
+      description: "List the teams and devices where the owner can create a project. Use the returned IDs.",
+      properties: {},
+      required: [],
+    },
+    create: {
+      description:
+        "Propose a new team project on a device from ocw_work_project_targets. Only the owner can approve creation and an optional first session.",
+      properties: {
+        name: { type: "string", maxLength: 80 },
+        teamUnitId: id,
+        deviceId: id,
+        gitUrl: { type: "string", maxLength: 2048 },
+        extraTeamUnitIds: { type: "array", items: id, maxItems: 5 },
+        firstPrompt: { type: "string", maxLength: 4000 },
+      },
+      required: ["name", "teamUnitId", "deviceId"],
+    },
+    update: {
+      description:
+        "Ask the owner to link an existing folder (folderProjectId) or give a team access (teamUnitId). Specify exactly one target.",
+      properties: {
+        action: { type: "string", enum: ["assign_team", "link_folder"] },
+        projectUnitId: id,
+        folderProjectId: id,
+        teamUnitId: id,
+      },
+      required: ["action", "projectUnitId"],
+    },
+  }[op];
+  return {
+    name,
+    label: op === "targets" ? "Find project locations" : "Propose project change",
+    description: spec.description,
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: spec.properties,
+      required: spec.required,
+    },
+    async execute(_id, params, signal) {
+      const found = turnFor(name, deps, ctx);
+      if ("refused" in found) return found.refused;
+      const input = WORK_PROJECT_PARAMS[op].safeParse(params);
+      if (!input.success)
+        return answer(
+          "Check the project fields and the IDs from the available locations.",
+          false,
+          "invalid_input",
+        );
+      const { client, turn: t } = found;
+      try {
+        const result = await client.workProject(
+          op,
+          { ...input.data, eventId: t.eventId, agentId: t.agentId },
+          signal,
+        );
+        if ("refused" in result)
+          return answer(
+            result.refused === "outside_content"
+              ? "Ask the owner to begin in a clean chat before proposing a project."
+              : result.refused === "daily_limit"
+                ? "The daily project proposal limit was reached."
+                : "That project change is unavailable for this owner or location.",
+            false,
+            result.refused,
+          );
+        if ("teams" in result)
+          return answer(
+            JSON.stringify({
+              teams: result.teams.map((team) => ({ ...team, name: label(team.name) })),
+              devices: result.devices.map((device) => ({ ...device, name: label(device.name) })),
+            }),
+            true,
+          );
+        return answer(
+          "The owner can review the project card here. Nothing changes until they approve.",
+          true,
+        );
+      } catch {
+        return answer(WORK_ZONE_SENTENCES.unreachable(), false, "unreachable");
+      }
+    },
+  };
 }

@@ -4,6 +4,7 @@ import {
   AgentChannelWorkSessionStartResponse,
   AgentWorkSessionEvent,
   type BotWorkZoneProfileInput,
+  WORK_SESSION_GRAINS as G,
   WORK_SESSION_CARD_LABELS,
   WORK_SESSION_TOOL_NAMES,
 } from "@ocw/contracts";
@@ -11,6 +12,7 @@ import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { eventually, FakeDevice } from "../../testing-device";
+import { grantSessionActions } from "../../testing-work-session-core";
 import {
   CLAUDE_CATALOG,
   CODEX_CATALOG,
@@ -221,6 +223,19 @@ const wakesOf = async (workSessionId: string) =>
     )
   ).map((r) => r.payload as Json);
 
+/** Confirm the sponsor's decision on the same link before the runtime resumes. */
+async function approveOnce(workSessionId: string, approvalId: string) {
+  await ok(
+    victor.request("POST", `/api/v1/work-sessions/${workSessionId}/approvals/${approvalId}`, {
+      decision: "once",
+    }),
+  );
+  const command = await server.command("approval.resolve", workSessionId);
+  expect(command.payload).toMatchObject({ approvalId, decision: "once" });
+  server.ack(command.id);
+  server.event(workSessionId, { type: "approval.resolved", approvalId, decision: "once" });
+}
+
 /** One wake-worthy step, then its job: the debounce collapses transitions that happen before the job runs. */
 async function settle(workSessionId: string, status: string) {
   await eventually(async () => (await statusOf(workSessionId)) === status);
@@ -321,6 +336,8 @@ beforeAll(async () => {
 
   await createBotProfile(victor, atlasId, profile());
   await grantBotConsent(victor, serverId, atlasId, { allowFullAccess: true });
+  await grantSessionActions(victor, { agentId: atlasId }, [G.VIEW, G.PROMPT]);
+  await grantSessionActions(victor, victorId, [G.QUEUE]);
 }, 180_000);
 
 afterAll(async () => {
@@ -757,8 +774,7 @@ describe("bounded and idempotent: one pending wake, one wake per state, a daily 
     const first = randomUUID();
     server.emitApproval(s.workSessionId, { approvalId: first, tool: "Bash", paths: ["scripts/test.sh"] });
     await settle(s.workSessionId, "waiting_approval");
-    // The runtime's first request is decided on the device; the same prompt keeps running and asks again.
-    server.event(s.workSessionId, { type: "approval.resolved", approvalId: first, decision: "once" });
+    await approveOnce(s.workSessionId, first);
     await settle(s.workSessionId, "running");
     const second = randomUUID();
     server.emitApproval(s.workSessionId, { approvalId: second, tool: "Edit", paths: ["src/invoice.ts"] });
@@ -779,7 +795,7 @@ describe("bounded and idempotent: one pending wake, one wake per state, a daily 
     expect(await auditsFor("bot.work_session_woken", s.workSessionId)).toHaveLength(2);
 
     // Once decided, the prompt finishes and the finished turn still wakes as before.
-    server.event(s.workSessionId, { type: "approval.resolved", approvalId: second, decision: "once" });
+    await approveOnce(s.workSessionId, second);
     await settle(s.workSessionId, "running");
     await finishTurn(s.workSessionId, s.first);
     await settle(s.workSessionId, "idle");

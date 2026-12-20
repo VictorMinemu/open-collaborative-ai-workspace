@@ -3,6 +3,9 @@ import {
   AgentChannelEventTypes,
   AgentChannelTurnDone,
   type AgentConsultReplyEvent,
+  AgentUsageClaim,
+  AgentUsageGrant,
+  AgentUsageReceipt,
   type ConsultMode,
   cellTopic,
   Id,
@@ -23,19 +26,27 @@ import { z } from "zod";
 import type { App, Core } from "../../core";
 import type { AgentMention } from "../../lib/chat-agent-bridge";
 import { notFound } from "../../lib/errors";
+import { closeAgentAttempts } from "../ai-chat";
 import {
   announceAgentChat,
   announceConsults,
   convTopic,
   createConversationAccess,
+  dispatchQueueHead,
+  dmAgentOf,
   lockNextSeq,
+  publishQueueChanged,
 } from "../chat";
 import { memberDirectory } from "../organization";
 import { type CellPrincipal, cellOf } from "./auth";
 import { auditUnknownTurn, cellAuditBase } from "./claim";
 import type { ConsultDeps } from "./consult";
 import { buildMentionEvents } from "./mentions";
+import { finishPrivateTurn } from "./private-routes";
 import { taskTurnDone } from "./task-wakes";
+import { lockTask } from "./tasks";
+import { recordTurnUsage } from "./turn-usage";
+import { claimTurnUsage, deliverTurnUsage } from "./usage-claims";
 
 /**
  * The return half of a consult (Phase 07.7-06; A2A-01, A2A-03; D-01, D-04, D-06, D-07, D-09, D-13, D-15; ADR-0027).
@@ -484,11 +495,13 @@ export async function turnDone(
   body: AgentChannelTurnDone,
 ): Promise<void> {
   const { core } = deps;
+  if (body.usage?.capability === "attempt_v1")
+    await deliverTurnUsage(core, cell, eventId, body.agentId, body.usage.receipts);
   const found = await core.db.withTenant(
     { organizationId: cell.organizationId, userId: null },
     async (tx) => {
       const [turn] = await tx.select().from(agentTurns).where(eq(agentTurns.eventId, eventId));
-      if (!turn || turn.agentId !== body.agentId) {
+      if (!turn || turn.privateKind || turn.agentId !== body.agentId) {
         // CR-A-09: an unknown, foreign or mismatched turn is audited like every other cell route's (ids and code only).
         await auditUnknownTurn(tx, core, {
           cell,
@@ -500,12 +513,23 @@ export async function turnDone(
       }
       // 07.23 (D-05, D-09, R3): this turn no longer runs. The chain half below re-marks it under the thread's stream
       // (a no-op by then), so the chain completion rule is unchanged.
+      if (turn.taskId && turn.backgroundScopeHash) await lockTask(tx, turn.taskId);
       const [marked] = await tx
         .update(agentTurns)
         .set({ doneAt: sql`now()` })
         .where(and(eq(agentTurns.eventId, turn.eventId), isNull(agentTurns.doneAt)))
         .returning({ eventId: agentTurns.eventId });
-      if (marked) await announceAgentChat(tx, core, turn.conversationId);
+      if (marked) {
+        const detailed = await closeAgentAttempts(tx, eventId, turn.userId);
+        if (!detailed && body.usage && body.usage.capability !== "attempt_v1")
+          await recordTurnUsage(tx, turn, body.usage);
+        await announceAgentChat(tx, core, turn.conversationId);
+        if ((await dmAgentOf(tx, turn.conversationId)) === turn.agentId)
+          await publishQueueChanged(tx, core, {
+            conversationId: turn.conversationId,
+            authorUserId: turn.userId,
+          });
+      }
       const base = { userId: turn.userId, conversationId: turn.conversationId };
       if (turn.chainId) return { ...base, chainId: turn.chainId };
       const [rooted] = await tx
@@ -517,6 +541,15 @@ export async function turnDone(
     },
   );
   if (!found) throw notFound(UNKNOWN_TURN, "unknown_turn");
+  await dispatchQueueHead(
+    core,
+    {
+      organizationId: cell.organizationId,
+      agentId: body.agentId,
+      conversationId: found.conversationId,
+    },
+    eventId,
+  );
   // Phase 07.17.1.1.2 (PD-06): a long task's turn ended. Its wait is released (or the nudge decided) before the chain
   // half, which runs unchanged; a turn outside any task changes nothing there. Code review IN-05: its own transaction,
   // and a failure there is logged with ids only and never stops the chain half (the tick recovers the task: a waiting
@@ -638,6 +671,37 @@ const DoneParams = z.object({ eventId: Id });
 /** Registers the cell's turn-done signal on the bearer-authenticated Agent Channel scope. */
 export function registerChainCellRoutes(scope: App, deps: ConsultDeps): void {
   scope.post(
+    "/turns/:eventId/usage-claims",
+    {
+      config: { authz: "cell" as const },
+      schema: {
+        tags,
+        security: bearer,
+        params: DoneParams,
+        body: AgentUsageClaim,
+        response: { 200: AgentUsageGrant },
+      },
+    },
+    (req) => claimTurnUsage(deps.core, cellOf(req), req.params.eventId, req.body),
+  );
+  scope.post(
+    "/usage-receipts",
+    {
+      config: { authz: "cell" as const },
+      schema: {
+        tags,
+        security: bearer,
+        body: z.strictObject({ agentId: Id, eventId: Id, receipt: AgentUsageReceipt }),
+        response: { 200: Ok },
+      },
+    },
+    async (req) => {
+      const { eventId, agentId, receipt } = req.body;
+      await deliverTurnUsage(deps.core, cellOf(req), eventId, agentId, [receipt]);
+      return { ok: true as const };
+    },
+  );
+  scope.post(
     "/turns/:eventId/done",
     {
       config: { authz: "cell" as const },
@@ -650,7 +714,8 @@ export function registerChainCellRoutes(scope: App, deps: ConsultDeps): void {
       },
     },
     async (req) => {
-      await turnDone(deps, cellOf(req), req.params.eventId, req.body);
+      if (!(await finishPrivateTurn(req, deps.core)))
+        await turnDone(deps, cellOf(req), req.params.eventId, req.body);
       return { ok: true as const };
     },
   );

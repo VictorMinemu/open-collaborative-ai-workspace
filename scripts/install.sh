@@ -28,6 +28,9 @@
 #                       a second instance on the same host (passed to `ocw setup` on the first run; docs/INSTALL.md).
 #   --no-docker-install never install Docker; fail if it is missing.
 #   --prepare-only      stop after installing the prerequisites (git, curl, Docker, Node 24); nothing is cloned.
+#   --prepare-runtime-only   prepare just the Linux Work Zone sandbox and document tools.
+#   --runtime-user <name>    check the sandbox as this non-root account (default ocw if present, else nobody).
+#   --no-runtime-tools       skip Work Zone packages on a server that only hosts the workspace.
 #   --dry-run           print what would run, change nothing.
 #   -h, --help          this help.
 set -euo pipefail
@@ -41,6 +44,9 @@ TLS=""
 LOCAL=0
 INSTALL_DOCKER=1
 PREPARE_ONLY=0
+RUNTIME_ONLY=0
+RUNTIME_TOOLS=1
+RUNTIME_USER=""
 DRY_RUN=0
 DIR_SET=0
 SETUP_ARGS=()
@@ -65,6 +71,9 @@ Usage: install.sh --domain <host> [--tls internal] [--dir /opt/ocw] [--ref main]
                       a second instance on this host (passed to ocw setup on the first run)
   --no-docker-install never install Docker; fail if it is missing
   --prepare-only      only install the prerequisites (git, curl, Docker, Node 24)
+  --prepare-runtime-only   install and check just the Work Zone tools on Debian or Ubuntu
+  --runtime-user <name>    check as this non-root account (default ocw if present, else nobody)
+  --no-runtime-tools       skip Work Zone tools on a workspace-only host
   --dry-run           print what would run, change nothing
 
 Re-running is safe: .env is never overwritten and no secret is rotated. Guide: docs/INSTALL.md
@@ -91,6 +100,13 @@ while [[ $# -gt 0 ]]; do
     --ports | --project) SETUP_ARGS+=("$1" "${2:-}"); shift 2 ;;
     --no-docker-install) INSTALL_DOCKER=0; shift ;;
     --prepare-only) PREPARE_ONLY=1; shift ;;
+    --prepare-runtime-only) RUNTIME_ONLY=1; shift ;;
+    --no-runtime-tools) RUNTIME_TOOLS=0; shift ;;
+    --runtime-user)
+      RUNTIME_USER=${2:-}
+      [[ "$RUNTIME_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*$ && "$RUNTIME_USER" != root ]] ||
+        die "--runtime-user requires a non-root account name"
+      shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h | --help) usage; exit 0 ;;
     *) die "unknown option: $1 (see --help)" ;;
@@ -99,7 +115,11 @@ done
 
 # --- Arguments -------------------------------------------------------------------------------------------------------
 LABEL='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
-if [[ $PREPARE_ONLY -eq 0 ]]; then
+if [[ $RUNTIME_ONLY -eq 1 && ($RUNTIME_TOOLS -eq 0 || $PREPARE_ONLY -eq 1 || $LOCAL -eq 1 || -n "$DOMAIN") ]]; then
+  die "--prepare-runtime-only is a separate operation; use it with --runtime-user or --dry-run"
+fi
+if [[ $RUNTIME_TOOLS -eq 0 && -n "$RUNTIME_USER" ]]; then die "--runtime-user needs runtime tools"; fi
+if [[ $PREPARE_ONLY -eq 0 && $RUNTIME_ONLY -eq 0 ]]; then
   if [[ $LOCAL -eq 1 && -n "$DOMAIN" ]]; then die "--local and --domain exclude each other"; fi
   if [[ $LOCAL -eq 0 && -z "$DOMAIN" ]]; then
     die "--domain <host> is required (a DNS name pointing at this server, or its IPv4 address); --local for a trial on this machine only"
@@ -160,6 +180,71 @@ quiet() {
 }
 apt_install() { quiet env DEBIAN_FRONTEND=noninteractive apt-get install -y -q "$@"; }
 apt_update() { quiet apt-get update -q; }
+
+# Only the administrator's installer changes the host. Never execute a runtime-owned file as root.
+probe_runtime() {
+  runuser -u "$RUNTIME_USER" -- /usr/bin/bwrap --unshare-user --unshare-net \
+    --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+    -- /usr/bin/true
+}
+
+prepare_runtime() {
+  local profile=/etc/apparmor.d/bwrap-userns-restrict
+  local packaged=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+  local restriction=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+  local account_uid tool
+  local packages=(bubblewrap socat ripgrep libreoffice-writer unzip)
+  if [[ -z "$RUNTIME_USER" ]]; then
+    if id -u ocw >/dev/null 2>&1; then RUNTIME_USER=ocw; else RUNTIME_USER=nobody; fi
+  fi
+  say "Preparing Work Zone tools and testing the sandbox as $RUNTIME_USER"
+  if [[ $DRY_RUN -eq 1 ]]; then
+    note "[dry-run] install missing ${packages[*]}; probe bwrap; on restricted Ubuntu use the packaged profile if needed"
+    return
+  fi
+  [[ $APT -eq 1 ]] || die "Work Zone preparation requires Debian or Ubuntu"
+  account_uid=$(id -u "$RUNTIME_USER") || die "unknown runtime account: $RUNTIME_USER"
+  [[ "$account_uid" != 0 ]] || die "the runtime account must be non-root"
+  local missing=()
+  for tool in "${packages[@]}"; do
+    if [[ $(dpkg-query -W -f='${db:Status-Status}' "$tool" 2>/dev/null || true) != installed ]]; then
+      missing+=("$tool")
+    fi
+  done
+  if [[ ${#missing[@]} -gt 0 ]]; then
+    apt_update
+    apt_install --no-install-recommends "${missing[@]}"
+  fi
+  for tool in bwrap socat rg libreoffice unzip; do
+    [[ -x /usr/bin/$tool ]] || die "missing /usr/bin/$tool after package installation"
+  done
+  if ! probe_runtime 2>>"$LOG"; then
+    # Never change the global namespace setting or replace an administrator's policy.
+    if [[ "$OS_ID" == ubuntu && -r "$restriction" && $(<"$restriction") == 1 &&
+          ! -e "$profile" && ! -L "$profile" && ! -e /etc/apparmor.d/disable/bwrap-userns-restrict &&
+          ! -L /etc/apparmor.d/disable/bwrap-userns-restrict ]]; then
+      if [[ ! -r "$packaged" ]]; then
+        if [[ ${#missing[@]} -eq 0 ]]; then apt_update; fi
+        apt_install --no-install-recommends apparmor-profiles
+      fi
+      if [[ -r "$packaged" && ! -e "$profile" && ! -L "$profile" ]]; then
+        say "Loading Ubuntu's AppArmor profile for /usr/bin/bwrap"
+        quiet apparmor_parser -a "$packaged"
+        install -m 0644 "$packaged" "$profile"
+      fi
+    fi
+    probe_runtime || die "bwrap cannot create a user namespace as $RUNTIME_USER. Check host policy and container support. For a workspace-only server use --no-runtime-tools."
+  fi
+  say "Work Zone sandbox ready as $RUNTIME_USER; Word conversion tools installed."
+}
+
+if [[ $RUNTIME_ONLY -eq 1 ]]; then
+  prepare_runtime
+  exit 0
+fi
+if [[ $RUNTIME_TOOLS -eq 1 && ( $APT -eq 1 || -n "$RUNTIME_USER" ) ]]; then
+  prepare_runtime
+fi
 
 # --- 1b. Prerequisites: git, curl, Docker Engine + Compose ----------------------------------------------------------
 NEED=()

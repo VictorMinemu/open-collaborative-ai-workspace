@@ -7,22 +7,26 @@ import {
   Id,
   MAX_TOOL_CALLS_PER_TURN,
   MAX_WEB_CALLS_PER_TURN,
+  MINI_APP_TOOL_NAMES,
+  OCW_WEB_TOOL_NAMES,
   Ok,
-  type SearchProvider,
+  RESEARCH_TOOL_NAMES,
+  SEARCH_TOOL_NAMES,
   type ToolApprovalRefusal,
   TurnToolFlags,
 } from "@ocw/contracts";
 import { agentToolCalls, agentTurns, type Tx } from "@ocw/db";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import type { App, Core } from "../../core";
 import { notFound } from "../../lib/errors";
 import { audienceOf } from "../ai-chat";
-import { currentTurnTools, loadCatalog, loadPolicy } from "../bot-capabilities";
+import { currentTurnTools, loadCatalog } from "../bot-capabilities";
 import type { PermissionService } from "../organization";
 import type { ApprovalOutcome, ToolApprovalService } from "../tool-approval";
 import { cellOf } from "./auth";
 import { type AgentTurnRow, auditUnknownTurn, cellAuditBase, claimToolCall } from "./claim";
+import { lockToolTask, parentAtCap } from "./private-budget";
 
 /**
  * The tool gate's authority (D-08 guard 3, research Pattern 4 and Pitfall 8). The cell's `before_tool_call`
@@ -48,6 +52,13 @@ const tags = ["agent-channel"];
 const bearer = [{ cellToken: [] as string[] }];
 const cellRoute = { config: { authz: "cell" as const } };
 
+export const RETIRED_WEB_TOOL_SENTENCE = "This tool was replaced: use ocw_web_search or ocw_web_read.";
+const ROUTES_ONLY: ReadonlySet<string> = new Set([
+  ...MINI_APP_TOOL_NAMES,
+  ...OCW_WEB_TOOL_NAMES,
+  ...SEARCH_TOOL_NAMES,
+  ...RESEARCH_TOOL_NAMES,
+]);
 const WEB_TOOLS: ReadonlySet<string> = new Set([BUILTIN_TOOLS.webSearch, BUILTIN_TOOLS.webFetch]);
 /**
  * Tools whose own Agent Channel route counts the call against the turn's cap (memory-files.ts, WINDOWS 148): asked
@@ -74,13 +85,13 @@ export type ToolCallDenial =
   | "turn_stopped"
   | "not_in_turn"
   | "policy_changed"
-  | "bad_url"
+  | typeof RETIRED_WEB_TOOL_SENTENCE
   | "cap_reached"
   | "tainted"
   | ToolApprovalRefusal;
 
 /** The one approval decision every agent-action route asks (07.5-07), as the agent-channel module receives it. */
-export type ToolApprovalGate = Pick<ToolApprovalService, "approvalForCall">;
+export type ToolApprovalGate = Pick<ToolApprovalService, "prepareApprovalForCall">;
 
 /** Host of an http(s) URL, lower-cased; null for anything else. Never the path or the query. */
 export function httpHost(raw: string | undefined | null): string | null {
@@ -92,11 +103,6 @@ export function httpHost(raw: string | undefined | null): string | null {
   } catch {
     return null;
   }
-}
-
-function searchHost(provider: SearchProvider, env: Core["env"]): string {
-  if (provider === "searxng") return httpHost(env.OCW_SEARXNG_URL) ?? "searxng";
-  return "duckduckgo.com";
 }
 
 function readFlags(stored: unknown, tool: string): TurnToolFlags | null {
@@ -121,11 +127,16 @@ export function deliveredApproval(stored: unknown, tool: string): TurnToolFlags[
  */
 export async function turnAtCap(tx: Tx, eventId: string, web: boolean): Promise<boolean> {
   const [row] = await tx
-    .select({ toolCalls: agentTurns.toolCalls, webCalls: agentTurns.webCalls })
+    .select({
+      toolCalls: agentTurns.toolCalls,
+      webCalls: agentTurns.webCalls,
+      privateKind: agentTurns.privateKind,
+    })
     .from(agentTurns)
     .where(eq(agentTurns.eventId, eventId))
     .for("update");
   if (!row) return true;
+  if (row.privateKind === "helper" && (await parentAtCap(tx, eventId, web))) return true;
   return row.toolCalls >= MAX_TOOL_CALLS_PER_TURN || (web && row.webCalls >= MAX_WEB_CALLS_PER_TURN);
 }
 
@@ -163,6 +174,21 @@ export function approvalVerdict(outcome: ApprovalOutcome): {
   switch (outcome.kind) {
     case "none":
       return { grantApprovalId: null, reason: null, approval: null, denial: null, metadata: {} };
+    case "consent":
+    case "preference":
+    case "scheduled":
+      return {
+        grantApprovalId: null,
+        reason: null,
+        approval: null,
+        denial: null,
+        metadata:
+          outcome.kind === "consent"
+            ? { consentApprovalId: outcome.approvalId, scope: outcome.scope }
+            : outcome.kind === "scheduled"
+              ? { consentAutomationId: outcome.automationId }
+              : { consentServerId: outcome.serverId },
+      };
     case "grant":
       return {
         grantApprovalId: outcome.approvalId,
@@ -261,15 +287,17 @@ export function registerToolCallRoutes(
 
       // 2-5, AS that human (07.5-11: the approval decision, its card and the stored action run as the turn's human).
       return core.db.withTenant({ organizationId: org, userId: known.userId }, async (tx) => {
+        await lockToolTask(tx, body.eventId);
         const [turn] = await tx.select().from(agentTurns).where(eq(agentTurns.eventId, body.eventId));
         if (!turn || turn.agentId !== body.agentId || turn.userId !== known.userId) return unknownTurn(tx);
+        if (turn.privateKind && !(await core.guardPrivateTurn?.(tx, turn, body.tool))) return unknownTurn(tx);
         return decideToolCall(tx, turn);
       });
 
       async function decideToolCall(tx: Tx, turn: AgentTurnRow): Promise<AgentChannelToolCallDecision> {
         const source = await toolSource(tx, body.tool);
         const web = WEB_TOOLS.has(body.tool);
-        let target = source.target;
+        const target = source.target;
         let reason: ToolCallDenial | null = null;
         let flags = readFlags(turn.toolFlags, body.tool) ?? UNKNOWN_FLAGS;
         let currentApproval: TurnToolFlags["approval"];
@@ -278,7 +306,14 @@ export function registerToolCallRoutes(
           // 07.23 (D-09): a person stopped this turn. Decided first, so no approval is asked or grant consumed for it;
           // the claim re-checks it in its conditional UPDATE (a Stop landing after this read).
           reason = "turn_stopped";
-        } else if (HR_NAMES.has(body.tool) || !turn.tools.includes(body.tool)) {
+        } else if (web) {
+          reason = RETIRED_WEB_TOOL_SENTENCE;
+        } else if (
+          body.tool === BUILTIN_TOOLS.localFolder ||
+          ROUTES_ONLY.has(body.tool) ||
+          HR_NAMES.has(body.tool) ||
+          !turn.tools.includes(body.tool)
+        ) {
           reason = "not_in_turn";
         } else {
           // Re-decided now, for the human the turn was delivered to: a policy, toggle or rule change bites
@@ -309,14 +344,6 @@ export function registerToolCallRoutes(
           }
         }
 
-        if (!reason && body.tool === BUILTIN_TOOLS.webSearch) {
-          target = searchHost((await loadPolicy(tx)).searchProvider, core.env);
-        }
-        if (!reason && body.tool === BUILTIN_TOOLS.webFetch) {
-          target = httpHost(body.params.url);
-          if (!target) reason = "bad_url";
-        }
-
         // 07.5-11 (D-04, Pattern 1 rule 5): a rule added after delivery, and the cell (rightly) sent no arguments for an
         // unflagged tool: nothing to decide on. The next delivery carries the flag.
         if (
@@ -332,17 +359,16 @@ export function registerToolCallRoutes(
 
         // The approval decision (07.5-07): none for a tool without a rule now (its arguments, if any, are dropped
         // unread); the grant consumed for this call; or a refusal with the approval or the denial the bot reports.
-        const verdict = reason
-          ? approvalVerdict({ kind: "none" })
-          : approvalVerdict(
-              await toolApproval.approvalForCall(tx, {
-                turn: { eventId: turn.eventId, agentId: turn.agentId },
-                tool: body.tool,
-                args: body.arguments ?? null,
-                toolCallId: body.toolCallId ?? null,
-                source: { kind: source.sourceKind, id: source.sourceId, target },
-              }),
-            );
+        const prepared = reason
+          ? undefined
+          : await toolApproval.prepareApprovalForCall(tx, {
+              turn: { eventId: turn.eventId, agentId: turn.agentId },
+              tool: body.tool,
+              args: body.arguments ?? null,
+              toolCallId: body.toolCallId ?? null,
+              source: { kind: source.sourceKind, id: source.sourceId, target },
+            });
+        const verdict = approvalVerdict(prepared?.outcome ?? { kind: "none" });
         reason ??= verdict.reason;
 
         // Steps 4-5: caps and taint in one conditional UPDATE, the agent_tool_calls row and the audit (claim.ts).
@@ -359,6 +385,7 @@ export function registerToolCallRoutes(
           countCall: !ROUTE_COUNTED.has(body.tool),
           metadata: { queryChars, ...verdict.metadata },
           grantApprovalId: verdict.grantApprovalId,
+          prepared,
         });
         return {
           ...claimed,
@@ -384,43 +411,66 @@ export function registerToolCallRoutes(
     async (req) => {
       const cell = cellOf(req);
       const body = req.body;
-      await core.db.withTenant({ organizationId: cell.organizationId, userId: null }, async (tx) => {
-        const [call] = await tx
-          .select()
-          .from(agentToolCalls)
-          .where(and(eq(agentToolCalls.id, req.params.callId), eq(agentToolCalls.decision, "allowed")));
-        if (!call) throw notFound("Tool call not found", "unknown_call");
-        if (call.completedAt) return; // already reported (retry): idempotent, audited once
-        const finalHost = httpHost(body.finalUrl);
-        await tx
-          .update(agentToolCalls)
-          .set({
-            status: body.status,
-            resultCount: body.resultCount ?? null,
-            durationMs: body.durationMs,
-            completedAt: new Date().toISOString(),
-          })
-          .where(eq(agentToolCalls.id, call.id));
-        await core.audit.record(tx, {
-          ...cellAuditBase(cell),
-          action: "bot.tool_call.completed",
-          actorKind: "agent",
-          actorId: call.agentId,
-          agentId: call.agentId,
-          userId: call.userId,
-          resourceType: "tool",
-          resourceId: call.tool,
-          result: body.status === "ok" ? "success" : body.status === "blocked" ? "denied" : "error",
-          metadata: {
-            tool: call.tool,
-            status: body.status,
-            resultCount: body.resultCount ?? null,
-            provider: body.provider ?? null,
-            finalHost,
-            durationMs: body.durationMs,
-          },
-        });
-      });
+      await core.db.withTenant(
+        { organizationId: cell.organizationId, userId: cell.privateTurn?.userId ?? null },
+        async (tx) => {
+          const [call] = await tx
+            .select()
+            .from(agentToolCalls)
+            .where(and(eq(agentToolCalls.id, req.params.callId), eq(agentToolCalls.decision, "allowed")));
+          if (!call) throw notFound("Tool call not found", "unknown_call");
+          // A call ID is not an execution credential. The reporting lane,
+          // actor and exact ordinal must still own this private memory read.
+          const [turn] = call.eventId
+            ? await tx.select().from(agentTurns).where(eq(agentTurns.eventId, call.eventId))
+            : [];
+          if (turn?.privateKind || cell.privateTurn) {
+            if (
+              turn?.privateKind !== "helper" ||
+              cell.privateTurn?.eventId !== turn.eventId ||
+              cell.privateTurn.userId !== call.userId ||
+              turn.agentId !== call.agentId ||
+              (call.tool !== BUILTIN_TOOLS.memoryList && call.tool !== BUILTIN_TOOLS.memoryRead) ||
+              body.finalUrl !== undefined ||
+              body.provider !== undefined ||
+              !(await core.guardPrivateTurn?.(tx, turn, call.tool))
+            )
+              throw notFound("Tool call not found", "unknown_call");
+          }
+          if (call.completedAt) return; // already reported (retry): idempotent, audited once
+          const finalHost = httpHost(body.finalUrl);
+          const [completed] = await tx
+            .update(agentToolCalls)
+            .set({
+              status: body.status,
+              resultCount: body.resultCount ?? null,
+              durationMs: body.durationMs,
+              completedAt: new Date().toISOString(),
+            })
+            .where(and(eq(agentToolCalls.id, call.id), isNull(agentToolCalls.completedAt)))
+            .returning({ id: agentToolCalls.id });
+          if (!completed) return;
+          await core.audit.record(tx, {
+            ...cellAuditBase(cell),
+            action: "bot.tool_call.completed",
+            actorKind: "agent",
+            actorId: call.agentId,
+            agentId: call.agentId,
+            userId: call.userId,
+            resourceType: "tool",
+            resourceId: call.tool,
+            result: body.status === "ok" ? "success" : body.status === "blocked" ? "denied" : "error",
+            metadata: {
+              tool: call.tool,
+              status: body.status,
+              resultCount: body.resultCount ?? null,
+              provider: body.provider ?? null,
+              finalHost,
+              durationMs: body.durationMs,
+            },
+          });
+        },
+      );
       return { ok: true as const };
     },
   );

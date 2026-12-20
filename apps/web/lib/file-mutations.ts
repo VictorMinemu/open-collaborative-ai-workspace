@@ -12,9 +12,11 @@ import {
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ApiRequestError, api } from "./api";
 import { getRuntimeConfig } from "./config";
-import type { FileItem } from "./file-actions";
+import { type FileItem, isFilesItem, type ViewerLocator } from "./file-actions";
 import { fileKeys } from "./file-query-keys";
+import type { FileSource } from "./file-source";
 import { downloadSandboxFile, sandboxKeys } from "./sandbox-queries";
+import { installedTransfer, linkedFileRequest, workspaceFetch } from "./workspace-transfer";
 
 /**
  * The writes and reads behind the file menu (07.25-22; D-22, D-32, D-44, D-47; UI-SPEC § 10.2, § 11.4-11.9). Every
@@ -105,7 +107,7 @@ export function useMoveSandboxFile(agentId: string) {
 async function fetchOk(url: string, init: RequestInit): Promise<Response> {
   let res: Response;
   try {
-    res = await fetch(url, init);
+    res = await workspaceFetch(url, init);
   } catch (err) {
     if (err instanceof DOMException && err.name === "AbortError") throw err;
     throw new ApiRequestError(0, "network_error", "Can't reach the server");
@@ -115,11 +117,22 @@ async function fetchOk(url: string, init: RequestInit): Promise<Response> {
   return res;
 }
 
-/** The bytes of an attachment or a Saved file: its short-lived link from the API, then storage without cookies. */
+/** Follow the API's link while keeping storage separate from authenticated downloads. */
 async function linkedBytes(linkPath: string): Promise<Blob> {
   const link = await api.get(linkPath, { schema: AttachmentLink });
-  const res = await fetchOk(link.url, { credentials: "omit" });
+  const res = await fetchOk(link.url, linkedFileRequest(linkPath, link.url));
   return res.blob();
+}
+
+export async function saveInstalledLink(linkPath: string, name: string) {
+  if (!installedTransfer()) throw new Error("Download unavailable");
+  const link = await api.get(linkPath, { schema: AttachmentLink });
+  try {
+    const response = await workspaceFetch(link.url, {}, undefined, name);
+    if (response.status !== 204) throw new Error("Download unavailable");
+  } catch (error) {
+    if (!(error instanceof DOMException && error.name === "AbortError")) throw error;
+  }
 }
 
 const linkPathOf = (item: FileItem): string | null => {
@@ -159,6 +172,20 @@ export async function readFileText(item: FileItem): Promise<string> {
   return file.content;
 }
 
+/** The installed app must never save arbitrary renderer bytes. Shared and
+ * skill sources retain their original instance, version and availability checks. */
+export async function saveViewerFile(
+  source: FileSource<ViewerLocator>,
+  web: (bytes: Blob, name: string) => void,
+) {
+  const { item } = source;
+  if (!installedTransfer()) return web(await source.readBytes(), item.name);
+  if (item.deleted) throw new Error("Download unavailable");
+  if (source.saveInstalled) return source.saveInstalled();
+  if (isFilesItem(item)) return downloadFile(item);
+  throw new Error("Download unavailable");
+}
+
 /** Saves a blob under `name` through a temporary object URL. */
 function saveBlob(blob: Blob, name: string): void {
   const url = URL.createObjectURL(blob);
@@ -185,6 +212,9 @@ export async function downloadFile(item: FileItem): Promise<void> {
   const { root, ref, agentId } = item.locator;
   switch (root) {
     case "attachment": {
+      if (installedTransfer()) {
+        return saveInstalledLink(`/api/v1/attachments/${enc(ref)}/link`, item.name);
+      }
       const a = document.createElement("a");
       a.href = `${getRuntimeConfig().apiUrl}/api/v1/attachments/${enc(ref)}/download`;
       a.rel = "noopener";
@@ -194,6 +224,7 @@ export async function downloadFile(item: FileItem): Promise<void> {
       return;
     }
     case "saved":
+      if (installedTransfer()) return saveInstalledLink(`${SAVED}/${enc(ref)}/link`, item.name);
       saveBlob(await linkedBytes(`${SAVED}/${enc(ref)}/link`), item.name);
       return;
     case "sandbox":
@@ -201,6 +232,18 @@ export async function downloadFile(item: FileItem): Promise<void> {
       await downloadSandboxFile(agentId, ref, item.name);
       return;
     case "memory":
+      if (installedTransfer()) {
+        if (typeof item.version !== "number") throw new Error("Download unavailable");
+        const { scopeId, path } = memoryRefParts(ref);
+        const target = `/api/v1/memory/scopes/${enc(scopeId)}/file?${new URLSearchParams({ path })}`;
+        const saved = await workspaceFetch(target, {}, undefined, {
+          name: item.name,
+          textVersion: item.version,
+          expectedBytes: item.size,
+        });
+        if (saved.status !== 204) throw new Error("Download unavailable");
+        return;
+      }
       saveBlob(new Blob([await readFileText(item)], { type: "text/markdown;charset=utf-8" }), item.name);
       return;
   }

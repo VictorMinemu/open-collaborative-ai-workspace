@@ -62,6 +62,16 @@ function traitsOf(kind: string): ConversationKindTraits | null {
     : null;
 }
 
+/** AI chats use viewer grants and an attributed model response (ADR-0019). */
+export function isAiChatKind(kind: string | undefined): kind is "ai_chat" {
+  return kind === "ai_chat";
+}
+
+/** Only DMs and group DMs have a membership-derived key. An agent can have multiple chats with the same owner. */
+export function hasDmKey(kind: string): kind is "dm" | "group" {
+  return kind === "dm" || kind === "group";
+}
+
 /** No threads; a bot's history is the whole conversation. */
 export function isFlatKind(kind: string): boolean {
   return traitsOf(kind)?.flat ?? false;

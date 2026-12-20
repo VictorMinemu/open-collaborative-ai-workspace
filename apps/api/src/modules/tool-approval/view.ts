@@ -1,3 +1,4 @@
+import type { ApprovalRequestStatus, QuorumProgress } from "@ocw/contracts";
 import {
   type ApprovalToolSourceKind,
   canonicalJson,
@@ -11,6 +12,7 @@ import {
   type ToolCallBrowserAction,
   type ToolCallPreviewField,
 } from "@ocw/contracts";
+import type { reviewState } from "./review";
 
 /**
  * Display helpers of a `tool.call` approval (07.5-07, UI-SPEC Surface 1 and 2, R7): pure functions, no I/O. Every
@@ -218,9 +220,13 @@ export function toolCallTitle(p: {
 }): string {
   const tool = revealInvisible(shortToolName(p.tool));
   switch (p.sourceKind) {
+    case "local_folder":
+      return "Review a local file change";
     case "mcp":
     case "connector":
       return cut(`Run ${tool} on ${revealInvisible(p.sourceName)}`, 200);
+    case "mini_app":
+      return "Change a mini app entry";
     case "sandbox":
       return cut(`Run ${tool} in the sandbox`, 200);
     case "browser":
@@ -494,5 +500,44 @@ export function sandboxExecPreview(args: Record<string, unknown>): PreviewResult
     fields: v.fields.map((f) => ({ key: f.label.toLowerCase(), label: f.label, value: f.value })),
     truncated: v.truncated,
     notices: { hiddenCharacters: v.hidden, maskedSecret: v.masked },
+  };
+}
+
+/** Deliberately independent of origin, account name, selected value, browser page and destination. */
+export function reviewTitle(tool: string) {
+  if (tool === "ocw_http_request") return "Review a web request";
+  if (tool.startsWith("ocw_browser_")) return "Review a browser action";
+  if (tool.startsWith("ocw_sandbox_")) return "Review a sandbox action";
+  return `Review ${humanizeKey(shortToolName(tool)).toLowerCase()}`;
+}
+
+export function privateProgress(
+  live: Awaited<ReturnType<typeof reviewState>>,
+  viewer: string,
+  status: ApprovalRequestStatus,
+  code: string | null,
+): QuorumProgress {
+  const groups = live?.progress.groups ?? [];
+  const state =
+    status === "applied" || status === "denied"
+      ? status
+      : code === "turn_stopped" || code === "cancelled"
+        ? "cancelled"
+        : !live || code === "review_changed" || status === "failed"
+          ? "review_again"
+          : status;
+  const canDecide = state === "pending" && !!live?.canDecide(viewer);
+  const voted = live?.voted(viewer);
+  return {
+    state,
+    groups,
+    canDecide,
+    required: groups.reduce((n, g) => n + g.required, 0),
+    completed: groups.reduce((n, g) => n + g.completed, 0),
+    ownDecision: voted === "approve" ? "approved" : voted === "deny" ? "denied" : null,
+    amount: live?.review.amount ?? null,
+    ...(live?.personal(viewer)
+      ? { requesterConfirmation: { confirmed: live.confirmed, canConfirm: canDecide } }
+      : {}),
   };
 }

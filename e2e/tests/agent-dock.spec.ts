@@ -266,10 +266,18 @@ test("1024: the dock overlays the page's right edge and starts collapsed on load
     await expect(page.getByTestId("dock-separator")).toHaveAttribute("aria-valuemax", "512");
     // An overlay: the page keeps its width.
     expect((await main.boundingBox())?.width ?? 0).toBe(before);
-    // Non-modal: Escape and a click on the page leave it open.
+    // While the overlay is expanded, the underlying workspace must stay inert.
+    const overlay = page.getByRole("dialog").filter({ has: dock });
+    await expect(overlay).toHaveAttribute("aria-modal", "true");
+    await expect(dock.getByTestId("dock-collapse")).toBeFocused();
+    await expect.poll(() => main.evaluate((el) => !!el.closest("[inert]"))).toBe(true);
     await page.keyboard.press("Escape");
+    await expect(dock).toHaveCount(0);
+    await expect(strip).toBeVisible();
+    await expect(page.getByTestId("dock-expand")).toBeFocused();
+    await expect.poll(() => main.evaluate((el) => !!el.closest("[inert]"))).toBe(false);
     await main.click({ position: { x: 40, y: 200 } });
-    await expect(dock).toBeVisible();
+    await expect(strip).toBeVisible();
   } finally {
     await s.context.close();
     await sam.dispose();

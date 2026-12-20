@@ -1,16 +1,23 @@
+import { randomUUID } from "node:crypto";
 import {
   type BotWorkZoneProfileInput,
   BotWorkZoneProfileView,
   DeviceBotConsentsView,
+  MeResponse,
   type PermissionMode,
   type RuntimeCatalog,
+  type RuntimeId,
   type RuntimeModel,
   type SessionAudienceInput,
   UpdateWorkSessionVisibilityResult,
+  WorkHostGrant,
+  WorkHostGrantList,
+  WorkSessionDetail,
 } from "@ocw/contracts";
-import { workProjectRepos } from "@ocw/db";
+import { devices, workProjectRepos } from "@ocw/db";
 import type pg from "pg";
 import { expect } from "vitest";
+import { randomToken, sha256Hex } from "./lib/crypto";
 import { WorkSessionService } from "./modules/work-session";
 import { TestClient, type TestStack } from "./testing";
 import { eventually, FakeDevice } from "./testing-device";
@@ -74,7 +81,7 @@ export async function invite(
 ): Promise<{ client: TestClient; userId: string }> {
   const inv = await admin.request("POST", "/api/v1/invitations", { email, role });
   expect(inv.status, JSON.stringify(inv.body)).toBe(200);
-  const client = new TestClient(stack.baseUrl);
+  const client = new TestClient(stack.baseUrl, stack.env.OCW_PUBLIC_WEB_URL);
   const res = await client.request("POST", `/api/v1/invitations/${inv.body!.id as string}/accept`, {
     name,
     password: "yet-another-long-password",
@@ -86,12 +93,31 @@ export async function invite(
   return { client, userId };
 }
 
-export async function pairDevice(stack: TestStack, owner: TestClient, name: string) {
-  const code = (await owner.request("POST", "/api/v1/devices/enrollments")).body!.code as string;
-  const anon = new TestClient(stack.baseUrl);
-  const ok = await anon.request("POST", "/api/v1/devices/enroll", { code, name, platform: "darwin" });
-  expect(ok.status, JSON.stringify(ok.body)).toBe(200);
-  return { deviceId: ok.body!.deviceId as string, token: ok.body!.deviceToken as string };
+export { pairTestDevice as pairDevice } from "./testing-device";
+
+/** Seed only the inert historical row in the disposable stack. No live route issues such a token. */
+export async function pairLegacyDevice(stack: TestStack, owner: TestClient, name: string) {
+  const me = await owner.request("GET", "/api/v1/me");
+  const identity = MeResponse.safeParse(me.body);
+  if (me.status !== 200 || !identity.success) throw new Error("Legacy fixture owner unavailable");
+  const { organization, user } = identity.data;
+  const token = `ocwd_${randomToken(32)}`;
+  const [device] = await stack.built.core.db.withTenant(
+    { organizationId: organization.id, userId: user.id },
+    async (tx) =>
+      tx
+        .insert(devices)
+        .values({
+          organizationId: organization.id,
+          ownerUserId: user.id,
+          name,
+          platform: "darwin",
+          tokenHash: sha256Hex(token),
+        })
+        .returning({ deviceId: devices.id }),
+  );
+  if (!device) throw new Error("Legacy test device unavailable");
+  return { deviceId: device.deviceId, token };
 }
 
 /** Connect a paired device, announce one project and return its id (as the owner sees it). */
@@ -116,22 +142,58 @@ export async function connectWithProject(
   return { device, projectId: projects.find((p) => p.name === project.name)!.id };
 }
 
+/** Bind an ordinary action to the signed-in caller and the displayed queue revision. */
+export async function workPromptIntent(
+  as: TestClient,
+  sessionId: string,
+  input: { body: string } | { steer: string },
+) {
+  const { user, organization } = MeResponse.parse((await as.request("GET", "/api/v1/me")).body);
+  const detail = await as.request("GET", `/api/v1/work-sessions/${sessionId}`);
+  expect(detail.status).toBe(200);
+  const { session, prompts } = WorkSessionDetail.parse(detail.body);
+  expect(session.id).toBe(sessionId);
+  const prompt = "steer" in input ? prompts.find((p) => p.id === input.steer) : undefined;
+  const scope = Object.freeze({
+    organizationId: organization.id,
+    userId: user.id,
+    deviceId: session.deviceId,
+    projectId: session.projectId,
+    sessionId,
+    promptId: "steer" in input ? input.steer : undefined,
+  });
+  const mutation = Object.freeze({
+    operationId: randomUUID(),
+    expectedVersion: prompt?.version,
+    expectedQueueRevision: session.queueRevision,
+  });
+  const path = `/api/v1/work-sessions/${sessionId}/prompts${"steer" in input ? `/${input.steer}/steer` : ""}`;
+  const body =
+    "body" in input ? Object.freeze({ body: input.body, operationId: mutation.operationId }) : mutation;
+  return { scope, mutation, body, send: () => as.request("POST", path, body) };
+}
+
 /** Create a session through the API and bring it to `idle` through the fake device. */
 export async function startSession(
   as: TestClient,
   device: FakeDevice,
   projectId: string,
   body: Record<string, unknown> = {},
+  options: { checkout?: boolean } = {},
 ): Promise<string> {
   const res = await as.request("POST", "/api/v1/work-sessions", { projectId, ...body });
   expect(res.status, JSON.stringify(res.body)).toBe(200);
   const id = res.body!.id as string;
   const start = await device.command("session.start", id);
+  if (options.checkout) expect(start.payload.checkout).toBe(1);
   device.ack(start.id);
   device.event(id, {
     type: "session.started",
     runtime: (body.runtime as string | undefined) ?? "claude-code",
     runtimeSessionId: `rt-${id}`,
+    ...(options.checkout
+      ? { startCommandId: start.id, checkout: { kind: "commit", baseSha: "a".repeat(40) } }
+      : {}),
     model: "claude-opus-5-5",
     permissionMode: (body.permissionMode as string | undefined) ?? "default",
   });
@@ -229,6 +291,48 @@ export async function linkRepo(
       linkedBy: opts.linkedBy,
     });
   });
+}
+
+/** Set up the specific successful cross-owner launch requested by a test.
+ * The signed-in owner uses the same API as Settings, independent of device access. */
+export async function grantWorkHost(
+  _stack: TestStack,
+  owner: TestClient,
+  {
+    deviceId,
+    projectId,
+    runtime,
+    maxMode,
+    teamId,
+  }: {
+    deviceId: string;
+    projectId: string;
+    runtime: RuntimeId;
+    maxMode: PermissionMode;
+    teamId?: string;
+  },
+): Promise<{ id: string; revision: number }> {
+  const path = `/api/v1/devices/${deviceId}/work-host-grants`;
+  const listed = await owner.request("GET", path);
+  if (listed.status !== 200) throw new Error("Host grants unavailable");
+  const { keyGeneration, grants } = WorkHostGrantList.parse(listed.body);
+  const prior = grants.find(
+    (g) =>
+      g.runtime === runtime &&
+      g.scope.projectId === projectId &&
+      (g.scope.kind === "team" ? g.scope.teamId : undefined) === teamId,
+  );
+  if (prior?.maxMode === maxMode) return { id: prior.id, revision: prior.revision };
+  const created = await owner.request("POST", path, {
+    keyGeneration,
+    runtime,
+    maxMode,
+    scope: teamId ? { kind: "team", projectId, teamId } : { kind: "project", projectId },
+    ...(prior ? { grantId: prior.id, expectedRevision: prior.revision } : { expectedRevision: 0 }),
+  });
+  if (created.status !== 200) throw new Error("Host grant unavailable");
+  const { id, revision } = WorkHostGrant.parse(created.body);
+  return { id, revision };
 }
 
 /**

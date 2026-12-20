@@ -45,9 +45,8 @@ interface Harness {
   prompts: string[];
   /** Mutable fake state. */
   state: {
-    token: string | null;
-    tokenState: "valid" | "revoked" | "unreachable";
-    paired: { serverUrl?: string; deviceName?: string; webUrl?: string };
+    identity: "unpaired" | "valid" | "revoked" | "unreachable";
+    paired: { serverUrl?: string; deviceName?: string; webUrl?: string; deviceId?: string };
     registered: Set<string>;
     /** 07.22: the stored projects folder (null = none) and this install's host kind. */
     projectsRoot: string | null;
@@ -62,8 +61,7 @@ function harness(over: Partial<SetupDeps> & { answers?: string[]; doctorFails?: 
   const prompts: string[] = [];
   const answers = [...(over.answers ?? [])];
   const state: Harness["state"] = {
-    token: null,
-    tokenState: "valid",
+    identity: "unpaired",
     paired: {},
     registered: new Set(),
     projectsRoot: null,
@@ -87,24 +85,20 @@ function harness(over: Partial<SetupDeps> & { answers?: string[]; doctorFails?: 
     err: (line) => stderr.push(line),
     installInfo: async () => null,
     pairedState: async () => ({ ...state.paired }),
-    token: async () => {
-      calls.push("token");
-      return state.token;
-    },
-    tokenCheck: async (serverUrl) => {
-      calls.push(`tokenCheck ${serverUrl}`);
-      return state.tokenState;
+    identity: async () => {
+      calls.push("identity");
+      return state.identity;
     },
     pair: async ({ serverUrl, name }): Promise<EnrollResult> => {
       calls.push(`pair ${serverUrl} ${name}`);
-      state.token = "dt_fake";
+      state.identity = "valid";
       state.paired = { serverUrl, deviceName: name, webUrl: WEB };
       return {
         deviceId: "3f0c1a8e-6c55-4b8e-9d0e-0d3c6d8b9a11",
         organizationId: "7b3e2c51-41f4-4a3e-a5d8-9c1b2e4f6a70",
         name,
         serverUrl,
-        tokenPath: `${HOME}/device-token`,
+        deviceKeyRef: "96117738-1c04-40d9-a4b9-5f3a9c8333b6",
         webUrl: WEB,
         pairedWith: { organization: "Acme", owner: "Ada", at: "2026-10-29T00:00:00.000Z" },
       };
@@ -210,13 +204,75 @@ describe("parseSetupArgs (07.12-08, D-02)", () => {
 });
 
 describe("runSetup --yes … --service none (07.12-08 tracer, D-02, D-06, PD-13)", () => {
-  it("first run: token check, pairing, project, no service, doctor, then the Settings › Devices link", async () => {
+  describe("protected service setup", () => {
+    it("verifies a newly approved identity before installing or restarting anything", async () => {
+      let calls = 0;
+      const h = harness({ identity: async () => (calls++ === 0 ? "unpaired" : "locked") });
+      expect(await runSetup(flagsArgs({ service: "user" }), h.deps)).toBe(1);
+      expect(h.calls).toEqual([`pair ${SERVER} rack-1`]);
+      expect(h.stderr.join("\n")).toContain("Unlock");
+    });
+    it("keeps a legacy (transition mode) device without asking for another enrollment", async () => {
+      const h = harness({ identity: async () => "legacy" });
+      h.state.paired = { serverUrl: SERVER, deviceName: "private-machine" };
+      expect(await runSetup(flagsArgs(), h.deps)).toBe(0);
+      expect(h.calls.some((v) => v.startsWith("pair "))).toBe(false);
+      expect(h.stdout.join("\n")).toContain("legacy transition mode");
+      expect(h.stdout.join("\n")).toContain("--upgrade");
+    });
+    it("accepts a legacy token pairing on a host without a protected signer", async () => {
+      let calls = 0;
+      const h = harness({ identity: async () => (calls++ === 0 ? "unpaired" : "legacy") });
+      const pair = h.deps.pair;
+      h.deps.pair = async (input) => {
+        const { deviceKeyRef: _ref, ...result } = await pair(input);
+        return { ...result, tokenPath: `${HOME}/device-token` };
+      };
+      expect(await runSetup(flagsArgs(), h.deps)).toBe(0);
+      const text = h.stdout.join("\n");
+      expect(text).toContain("legacy transition mode");
+      expect(text).not.toContain("Paired with a protected device key.");
+      expect(text.includes(HOME)).toBe(false);
+    });
+    it("reuses the signed service without asking for another enrollment", async () => {
+      const h = harness({ identity: async () => "valid" });
+      h.state.paired = { serverUrl: SERVER, deviceName: "private-machine" };
+      expect(await runSetup(flagsArgs(), h.deps)).toBe(0);
+      expect(h.calls.some((v) => v.startsWith("pair "))).toBe(false);
+      expect(h.stdout.join("\n")).toContain("Already paired");
+      expect(h.stdout.join("\n")).not.toContain("private-machine");
+    });
+    it.each([
+      ["revoked", "new identity"],
+      ["locked", "Unlock"],
+      ["lost", "--replace-lost-key"],
+      ["unreachable", "network"],
+      ["wrong_origin", "workspace"],
+      ["mismatch", "identity"],
+      ["unavailable", "protected"],
+    ] as const)("refuses to replace a %s identity with --yes", async (status, hint) => {
+      const h = harness({ identity: async () => status });
+      h.state.paired = { serverUrl: SERVER, deviceName: "private-machine" };
+      expect(await runSetup(flagsArgs(), h.deps)).toBe(1);
+      expect(h.calls.some((c) => /^(pair |add |install|restart|doctor)/.test(c))).toBe(false);
+      const diagnostic = h.stderr.join("\n");
+      expect(diagnostic).toContain(hint);
+      for (const local of [SERVER, HOME, "private-machine"]) expect(diagnostic.includes(local)).toBe(false);
+    });
+  });
+  it("first run: protected identity check, pairing, project, no service, doctor, then the Settings › Devices link", async () => {
     const h = harness({ doctorFails: 1 });
     const code = await runSetup(flagsArgs(), h.deps);
     expect(code).toBe(0);
-    expect(h.calls).toEqual(["token", `pair ${SERVER} rack-1`, `add ${USER_HOME}/repo`, "doctor"]);
+    expect(h.calls).toEqual([
+      "identity",
+      `pair ${SERVER} rack-1`,
+      "identity",
+      `add ${USER_HOME}/repo`,
+      "doctor",
+    ]);
     const text = h.stdout.join("\n");
-    expect(text).toContain('Paired "rack-1" with Acme as Ada.');
+    expect(text).toContain("Paired with a protected device key.");
     expect(text).toContain('Registered "repo" (~/repo).');
     expect(text).toContain("run `ocw-runtime run` under your own supervisor");
     expect(text).toContain("1 failure");
@@ -232,9 +288,9 @@ describe("runSetup --yes … --service none (07.12-08 tracer, D-02, D-06, PD-13)
     h.calls.length = 0;
     h.stdout.length = 0;
     expect(await runSetup(flagsArgs(), h.deps)).toBe(0);
-    expect(h.calls).toEqual(["token", `tokenCheck ${SERVER}`, `add ${USER_HOME}/repo`, "doctor"]);
+    expect(h.calls).toEqual(["identity", `add ${USER_HOME}/repo`, "doctor"]);
     const text = h.stdout.join("\n");
-    expect(text).toContain(`Already paired as "rack-1" with ${SERVER}`);
+    expect(text).toContain("Already paired with a protected device key.");
     expect(text).toContain("~/repo is already registered");
     expect(h.stdout.at(-1)).toBe("Share it with members and teams there.");
   });
@@ -247,7 +303,7 @@ describe("runSetup --yes … --service none (07.12-08 tracer, D-02, D-06, PD-13)
     });
     expect(await runSetup(flagsArgs(), h.deps)).toBe(1);
     expect(h.stderr.join("\n")).toContain("The pairing was denied");
-    expect(h.calls).toEqual(["token"]);
+    expect(h.calls).toEqual(["identity"]);
   });
 
   it("Ctrl-C while pairing: exit 130 and nothing after it runs", async () => {
@@ -258,7 +314,7 @@ describe("runSetup --yes … --service none (07.12-08 tracer, D-02, D-06, PD-13)
     });
     expect(await runSetup(flagsArgs(), h.deps)).toBe(130);
     expect(h.stderr.join("\n")).toContain("Pairing cancelled.");
-    expect(h.calls).toEqual(["token"]);
+    expect(h.calls).toEqual(["identity"]);
   });
 
   it("a --project folder without git is registered, followed by one line saying so", async () => {
@@ -293,7 +349,8 @@ describe("runSetup --yes … --service none (07.12-08 tracer, D-02, D-06, PD-13)
       },
     });
     expect(await runSetup(flagsArgs(), h.deps)).toBe(1);
-    expect(h.stderr.join("\n")).toContain("path does not exist");
+    expect(h.stderr.join("\n")).toContain("Check that the path exists");
+    expect(h.stderr.join("\n")).not.toContain(USER_HOME);
   });
 });
 
@@ -303,8 +360,9 @@ describe("runSetup: the projects folder (07.22-05, D-04, D-12)", () => {
     const code = await runSetup(flagsArgs({ projectsRoot: "/srv/ocw-projects" }), h.deps);
     expect(code).toBe(0);
     expect(h.calls).toEqual([
-      "token",
+      "identity",
       `pair ${SERVER} rack-1`,
+      "identity",
       `add ${USER_HOME}/repo`,
       "projectsRoot.set /srv/ocw-projects",
       "doctor",
@@ -352,8 +410,9 @@ describe("runSetup: the service step (07.12-08, D-04, D-14, PD-13, RESEARCH Pitf
     const h = harness();
     expect(await runSetup(flagsArgs({ service: "user" }), h.deps)).toBe(0);
     expect(h.calls).toEqual([
-      "token",
+      "identity",
       `pair ${SERVER} rack-1`,
+      "identity",
       `add ${USER_HOME}/repo`,
       "service.detect",
       "service.install systemd-user",
@@ -386,8 +445,9 @@ describe("runSetup: the service step (07.12-08, D-04, D-14, PD-13, RESEARCH Pitf
     };
     expect(await runSetup(flagsArgs({ service: "user" }), h.deps)).toBe(0);
     expect(h.calls).toEqual([
-      "token",
+      "identity",
       `pair ${SERVER} rack-1`,
+      "identity",
       `add ${USER_HOME}/repo`,
       "service.install launchd",
       "service.restart",
@@ -405,6 +465,32 @@ describe("runSetup: the service step (07.12-08, D-04, D-14, PD-13, RESEARCH Pitf
       ok: true,
       manager: "systemd-user",
       unitPath: "~/.config/systemd/user/ocw-runtime.service",
+      outcome: "unchanged",
+      active: true,
+      lines: [],
+    });
+    expect(await runSetup(flagsArgs({ service: "user" }), h.deps)).toBe(0);
+    expect(h.calls).not.toContain("service.restart");
+    expect(h.stdout.join("\n")).toContain("ocw-runtime service restart");
+  });
+
+  it("keeps pairing and service installation untouched on an inconclusive initial status", async () => {
+    const h = harness({
+      daemonStatus: async () => {
+        throw new Error("private diagnostic");
+      },
+    });
+    expect(await runSetup(flagsArgs({ service: "user" }), h.deps)).toBe(1);
+    expect(h.calls).toEqual([]);
+    expect([...h.stdout, ...h.stderr].join(" ")).not.toContain("private diagnostic");
+  });
+  it("never restarts if an unpaired daemon disappears after setup", async () => {
+    let n = 0;
+    const h = harness({ daemonStatus: async () => (n++ === 0 ? { paired: false, sessions: 0 } : null) });
+    h.deps.service.install = async () => ({
+      ok: true,
+      manager: "systemd-user",
+      unitPath: "~/user.service",
       outcome: "unchanged",
       active: true,
       lines: [],
@@ -471,9 +557,9 @@ describe("runSetup: the service step (07.12-08, D-04, D-14, PD-13, RESEARCH Pitf
     expect(h.stdout.join("\n")).toContain("restart it so it connects with the new pairing");
   });
 
-  describe("re-pairing a revoked device restarts the runtime that still holds the old token (ME-01)", () => {
-    /** A revoked device whose service runs (the daemon reports paired: it holds the revoked token). */
-    const revokedRunning = (sessions: number[] = [0, 0]) => {
+  describe("a newly approved identity and a process still using the previous profile (ME-01)", () => {
+    /** A runtime that started before this profile acquired a protected identity. */
+    const alreadyRunning = (sessions: number[] = [0, 0]) => {
       let n = 0;
       const h = harness({
         daemonStatus: async () => ({
@@ -481,8 +567,6 @@ describe("runSetup: the service step (07.12-08, D-04, D-14, PD-13, RESEARCH Pitf
           sessions: sessions[Math.min(n++, sessions.length - 1)] ?? 0,
         }),
       });
-      h.state.token = "dt_revoked";
-      h.state.tokenState = "revoked";
       h.state.paired = { serverUrl: SERVER, deviceName: "rack-1" };
       h.deps.service.install = async (opts) => {
         h.calls.push(`service.install ${opts?.manager ?? ""}`);
@@ -498,13 +582,13 @@ describe("runSetup: the service step (07.12-08, D-04, D-14, PD-13, RESEARCH Pitf
       return h;
     };
 
-    it("an unchanged, running service is restarted once the new token is saved", async () => {
-      const h = revokedRunning();
+    it("an unchanged, running service is restarted after signed confirmation", async () => {
+      const h = alreadyRunning();
       expect(await runSetup(flagsArgs({ service: "user" }), h.deps)).toBe(0);
       expect(h.calls).toEqual([
-        "token",
-        `tokenCheck ${SERVER}`,
+        "identity",
         `pair ${SERVER} rack-1`,
+        "identity",
         `add ${USER_HOME}/repo`,
         "service.detect",
         "service.install systemd-user",
@@ -515,21 +599,21 @@ describe("runSetup: the service step (07.12-08, D-04, D-14, PD-13, RESEARCH Pitf
     });
 
     it("a running session: no restart, the restart command is printed", async () => {
-      const h = revokedRunning([0, 1]);
+      const h = alreadyRunning([0, 1]);
       expect(await runSetup(flagsArgs({ service: "user" }), h.deps)).toBe(0);
       expect(h.calls).not.toContain("service.restart");
       expect(h.stdout.join("\n")).toContain("ocw-runtime service restart");
     });
 
     it("no service but a running runtime: says to restart it", async () => {
-      const h = revokedRunning();
+      const h = alreadyRunning();
       expect(await runSetup(flagsArgs({ service: "none" }), h.deps)).toBe(0);
       expect(h.calls).not.toContain("service.restart");
       expect(h.stdout.join("\n")).toContain("restart it so it connects with the new pairing");
     });
 
     it("a system unit: prints root's restart line", async () => {
-      const h = revokedRunning();
+      const h = alreadyRunning();
       h.deps.service.install = async () => ({
         ok: true,
         manager: "systemd-system",
@@ -544,8 +628,8 @@ describe("runSetup: the service step (07.12-08, D-04, D-14, PD-13, RESEARCH Pitf
     });
 
     it("a still-valid pairing restarts nothing", async () => {
-      const h = revokedRunning();
-      h.state.tokenState = "valid";
+      const h = alreadyRunning();
+      h.state.identity = "valid";
       expect(await runSetup(flagsArgs({ service: "user" }), h.deps)).toBe(0);
       expect(h.calls).not.toContain("service.restart");
       expect(h.stdout.join("\n")).not.toContain("restart it");
@@ -614,8 +698,9 @@ describe("runSetup: prompts on a terminal, flags everywhere else (07.12-08, D-02
       "Run as a service? [user/none] (user): ",
     ]);
     expect(h.calls).toEqual([
-      "token",
+      "identity",
       `pair ${SERVER} box-7`,
+      "identity",
       `add ${USER_HOME}/repo`,
       `add ${USER_HOME}/api`,
       "service.detect",
@@ -670,52 +755,36 @@ describe("runSetup: prompts on a terminal, flags everywhere else (07.12-08, D-02
     expect(recorded.calls).toContain(`pair ${OTHER} rack-1`);
   });
 
-  it("a revoked pairing: a terminal asks before pairing again, --yes re-pairs, `n` stops, no terminal names --yes", async () => {
-    const revoked = (over: Parameters<typeof harness>[0] = {}) => {
-      const h = harness(over);
-      h.state.token = "dt_old";
-      h.state.tokenState = "revoked";
+  it.each([
+    { isTTY: true, yes: false },
+    { isTTY: false, yes: true },
+    { isTTY: false, yes: false },
+  ])(
+    "revocation requires a new identity even when defaults are accepted ($yes, $isTTY)",
+    async ({ isTTY, yes }) => {
+      const h = harness({ isTTY });
+      h.state.identity = "revoked";
       h.state.paired = { serverUrl: SERVER, deviceName: "rack-1" };
-      return h;
-    };
-    const ask = revoked({ isTTY: true, answers: [""] });
-    expect(await runSetup(flagsArgs({ yes: false }), ask.deps)).toBe(0);
-    expect(ask.prompts).toEqual(["This device's pairing was revoked. Pair it again? [Y/n] "]);
-    expect(ask.calls).toContain(`pair ${SERVER} rack-1`);
+      expect(await runSetup(flagsArgs({ yes }), h.deps)).toBe(1);
+      expect(h.prompts).toEqual([]);
+      expect(h.calls).toEqual(["identity"]);
+      expect(h.stderr.join("\n")).toContain("new identity");
+    },
+  );
 
-    const yes = revoked();
-    expect(await runSetup(flagsArgs(), yes.deps)).toBe(0);
-    expect(yes.prompts).toEqual([]);
-    expect(yes.calls).toContain(`pair ${SERVER} rack-1`);
-
-    const no = revoked({ isTTY: true, answers: ["n"] });
-    expect(await runSetup(flagsArgs({ yes: false }), no.deps)).toBe(1);
-    expect(no.calls.some((c) => c.startsWith("pair"))).toBe(false);
-
-    const script = revoked();
-    expect(await runSetup(flagsArgs({ yes: false }), script.deps)).toBe(2);
-    expect(script.stderr.join("\n")).toContain("pass --yes");
-    expect(script.calls.some((c) => c.startsWith("pair"))).toBe(false);
-  });
-
-  it("--server different from the paired server while the token is valid there: refused, nothing re-paired", async () => {
-    const h = harness();
-    h.state.token = "dt_old";
-    h.state.tokenState = "valid";
-    h.state.paired = { serverUrl: SERVER, deviceName: "rack-1" };
-    expect(await runSetup(flagsArgs({ server: OTHER }), h.deps)).toBe(1);
-    expect(h.stderr).toContain(
-      `This device is paired with ${SERVER}. Revoke it in Settings › Devices first, then run setup with --server ${OTHER}.`,
-    );
-    expect(h.calls).toEqual(["token", `tokenCheck ${SERVER}`]);
-
-    const gone = harness();
-    gone.state.token = "dt_old";
-    gone.state.tokenState = "revoked";
-    gone.state.paired = { serverUrl: SERVER };
-    expect(await runSetup(flagsArgs({ server: OTHER }), gone.deps)).toBe(0);
-    expect(gone.calls).toContain(`pair ${OTHER} rack-1`);
-  });
+  it.each(["valid", "revoked"] as const)(
+    "refuses a different workspace before probing the %s device",
+    async (state) => {
+      const h = harness();
+      h.state.identity = state;
+      h.state.paired = { serverUrl: SERVER, deviceName: "rack-1", deviceId: "fixture-id" };
+      expect(await runSetup(flagsArgs({ server: OTHER }), h.deps)).toBe(1);
+      expect(h.calls).toEqual([]);
+      const message = h.stderr.join("\n");
+      expect(message).toContain("workspace");
+      for (const secret of [SERVER, OTHER, "fixture-id"]) expect(message.includes(secret)).toBe(false);
+    },
+  );
 
   it("Ctrl-C at a prompt ends with exit 130", async () => {
     const controller = new AbortController();

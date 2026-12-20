@@ -61,6 +61,7 @@ class FakeAppServer extends EventEmitter implements AppServerProcess {
   killed: string[] = [];
   /** Forces the sandbox the fake reports on thread/start (null = what the client asked for). */
   sandboxType: string | null = null;
+  defaultReviewer = "user";
   /** When the fake sends `thread/settings/updated` for turn/start overrides (A5 is what the fixture shows). */
   settingsUpdates: "none" | "before" | "after" = "none";
   /** Thread settings as the fake currently holds them (thread/start + sticky turn/start overrides). */
@@ -181,8 +182,19 @@ class FakeAppServer extends EventEmitter implements AppServerProcess {
           effort: "medium",
           serviceTier: "default",
           approvalPolicy: m.params?.approvalPolicy,
-          approvalsReviewer: m.params?.approvalsReviewer ?? "user",
-          sandboxPolicy: sandbox === "readOnly" ? { type: sandbox, networkAccess: false } : { type: sandbox },
+          approvalsReviewer: m.params?.approvalsReviewer ?? this.defaultReviewer,
+          sandboxPolicy:
+            sandbox === "workspaceWrite"
+              ? {
+                  type: sandbox,
+                  networkAccess: false,
+                  writableRoots: [m.params?.cwd],
+                  excludeTmpdirEnvVar: false,
+                  excludeSlashTmp: false,
+                }
+              : sandbox === "readOnly"
+                ? { type: sandbox, networkAccess: false }
+                : { type: sandbox },
         };
         return this.send({
           id: m.id,
@@ -248,15 +260,23 @@ afterEach(() => {
   process.env = { ...saved };
 });
 
-function setup(opts: { allowFullAccess?: () => boolean } = {}) {
+function setup(
+  opts: {
+    approvalTimeoutMs?: number;
+    allowFullAccess?: () => boolean;
+    prepare?: (server: FakeAppServer) => void;
+  } = {},
+) {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ocw-codex-rt-")));
   const servers: FakeAppServer[] = [];
   const events: SessionEvent[] = [];
   const runtime = new CodexRuntime({
     codexPath: "/usr/local/bin/codex",
     ...(opts.allowFullAccess ? { allowFullAccess: opts.allowFullAccess } : {}),
+    ...(opts.approvalTimeoutMs ? { approvalTimeoutMs: opts.approvalTimeoutMs } : {}),
     spawnAppServer: ({ env }) => {
       const s = new FakeAppServer(env);
+      opts.prepare?.(s);
       servers.push(s);
       return s;
     },
@@ -313,15 +333,18 @@ describe("CodexRuntime — handshake, sandbox and billing", () => {
     });
   });
 
-  it("uses a read-only sandbox for plan mode and resumes by thread id", async () => {
+  it("resumes a plan thread by id in the converted project's new working directory", async () => {
     const { runtime, cwd, servers } = setup();
+    const converted = join(cwd, "converted-project");
+    mkdirSync(converted);
     await runtime.start(
-      { sessionId: "s2", cwd, permissionMode: "plan", resumeRuntimeSessionId: "thread-old" },
+      { sessionId: "s2", cwd: converted, permissionMode: "plan", resumeRuntimeSessionId: "thread-old" },
       () => undefined,
     );
     const req = servers[0]?.received.find((m) => m.method === "thread/resume");
     expect(req?.params).toMatchObject({
       threadId: "thread-old",
+      cwd: converted,
       sandbox: "read-only",
       approvalPolicy: "on-request",
     });
@@ -409,6 +432,7 @@ describe("CodexRuntime — turns and approvals", () => {
       const item = {
         type: "commandExecution",
         id: "c1",
+        source: "agent",
         command: "pnpm test",
         cwd,
         status: "inProgress",
@@ -435,12 +459,18 @@ describe("CodexRuntime — turns and approvals", () => {
     expect(req).toMatchObject({ tool: "Bash", summary: "run tests\n$ pnpm test" });
     expect(runtime.resolveApproval("s1", req.approvalId, "session")).toBe(true);
     const resp = await (approvalResponse as unknown as Promise<Msg>);
-    expect(resp.result).toEqual({ decision: "acceptForSession" });
+    expect(resp.result).toEqual({ decision: "accept" });
+    expect(events).toContainEqual({
+      type: "approval.resolved",
+      approvalId: req.approvalId,
+      decision: "once",
+    });
 
     server.notify("item/completed", {
       item: {
         type: "commandExecution",
         id: "c1",
+        source: "agent",
         command: "pnpm test",
         status: "completed",
         aggregatedOutput: "ok\n",
@@ -474,17 +504,96 @@ describe("CodexRuntime — turns and approvals", () => {
       "session.state",
       "prompt.started",
       "session.state",
-      "tool.started",
+      "command.started",
       "approval.requested",
       "session.state",
       "approval.resolved",
       "session.state",
-      "tool.completed",
+      "command.output",
+      "command.completed",
       "assistant.message",
       "prompt.completed",
       "session.state",
     ]);
     expect(events.at(-1)).toEqual({ type: "session.state", status: "idle" });
+  });
+
+  it("Codex rejects reuse after revoke and stale reconnect", async () => {
+    const { events, runtime, start, servers, cwd } = setup({ approvalTimeoutMs: 300 });
+    const ask = async (server: FakeAppServer, method = "item/commandExecution/requestApproval") => {
+      const before = events.length;
+      const response = server.request(method, {
+        threadId: "thread-1",
+        turnId: "turn-1",
+        itemId: "synthetic",
+        command: "pnpm test",
+        cwd,
+      });
+      await wait();
+      const request = events.slice(before).find((e) => e.type === "approval.requested");
+      expect(request).toBeDefined();
+      return { id: request!.approvalId, response };
+    };
+    const firstServer = await start();
+    await runtime.prompt("s1", { promptId: "p1", text: "Synthetic turn" });
+    const first = await ask(firstServer);
+    expect(runtime.resolveApproval("s1", first.id, "session")).toBe(true);
+    expect((await first.response).result).toEqual({ decision: "accept" });
+    expect(events).toContainEqual({ type: "approval.resolved", approvalId: first.id, decision: "once" });
+    const repeat = await ask(firstServer);
+    expect(runtime.resolveApproval("s1", first.id, "once")).toBe(false);
+    expect(runtime.resolveApproval("s2", repeat.id, "once")).toBe(false);
+    expect(runtime.resolveApproval("s1", repeat.id, "once")).toBe(true);
+    expect((await repeat.response).result).toEqual({ decision: "accept" });
+    const other = await ask(firstServer, "item/fileChange/requestApproval");
+    expect(runtime.resolveApproval("s1", other.id, "session")).toBe(true);
+    expect((await other.response).result).toEqual({ decision: "accept" });
+    const withdrawn = await ask(firstServer);
+    expect(runtime.resolveApproval("s1", withdrawn.id, "deny", "Withdrawn")).toBe(true);
+    expect((await withdrawn.response).result).toEqual({ decision: "decline" });
+    const timedOut = await ask(firstServer);
+    expect((await timedOut.response).result).toEqual({ decision: "decline" });
+    expect(events).toContainEqual({
+      type: "approval.resolved",
+      approvalId: timedOut.id,
+      decision: "expired",
+    });
+    await runtime.stop("s1");
+    expect(firstServer.killed).toContain("SIGTERM");
+    await start();
+    await runtime.prompt("s1", { promptId: "p2", text: "Fresh turn" });
+    const fresh = await ask(servers.at(-1)!);
+    expect(runtime.resolveApproval("s1", timedOut.id, "once")).toBe(false);
+    expect(runtime.resolveApproval("s1", fresh.id, "once")).toBe(true);
+    expect((await fresh.response).result).toEqual({ decision: "accept" });
+    await runtime.stop("s1");
+  });
+
+  it("asks for normal approval to process a Word upload only in the session directory", async ({
+    onTestFinished,
+  }) => {
+    const { start, runtime, cwd, events } = setup();
+    onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+    const server = await start();
+    mkdirSync(join(cwd, ".ocw/uploads"), { recursive: true });
+    writeFileSync(join(cwd, ".ocw/uploads/draft.docx"), "");
+    const params = {
+      threadId: "thread-1",
+      turnId: "turn-1",
+      itemId: "doc",
+      command: "unzip -p .ocw/uploads/draft.docx word/document.xml",
+      cwd,
+    };
+    const method = "item/commandExecution/requestApproval";
+    const response = server.request(method, params);
+    await vi.waitFor(() => expect(events.some((e) => e.type === "approval.requested")).toBe(true));
+    const request = events.find((e) => e.type === "approval.requested");
+    if (request?.type !== "approval.requested") throw new Error("Missing approval");
+    runtime.resolveApproval("s1", request.approvalId, "once");
+    expect((await response).result).toEqual({ decision: "accept" });
+    expect((await server.request(method, { ...params, cwd: tmpdir() })).result).toEqual({
+      decision: "decline",
+    });
   });
 
   it("declines commands that touch secrets without asking", async () => {
@@ -592,6 +701,8 @@ describe("CodexRuntime — turns and approvals", () => {
         "prompt.started",
       ]);
       expect(promptIds(events, "prompt.started")).toEqual(["p1", "p2"]);
+      expect(server.received.filter((m) => m.method === "turn/steer")).toHaveLength(1);
+      expect(turnStarts(server)).toHaveLength(2);
       expect(events.some((e) => e.type === "session.error")).toBe(false);
     });
   }
@@ -993,7 +1104,7 @@ async function replayTurn(
       return server;
     },
   });
-  const completed = new Promise<void>((resolve) => {
+  const completed = new Promise<void>((resolve, reject) => {
     void runtime
       .start({ sessionId: "fixture-session", cwd, permissionMode }, (ev) => {
         events.push(ev);
@@ -1002,7 +1113,8 @@ async function replayTurn(
         if (ev.type === "prompt.completed") resolve();
       })
       .then(() => (configure ? runtime.configure("fixture-session", configure) : undefined))
-      .then(() => runtime.prompt("fixture-session", { promptId: "prompt-1", text: recordedPrompt(lines) }));
+      .then(() => runtime.prompt("fixture-session", { promptId: "prompt-1", text: recordedPrompt(lines) }))
+      .catch(reject);
   });
   await completed;
   return { events, replay: server as unknown as ReplayAppServer };
@@ -1015,6 +1127,24 @@ const recordedMethods = (lines: RpcLine[]) =>
     .map((l) => l.msg.method)
     .filter((m) => m !== "turn/interrupt");
 
+it.each(["codex-0.160.0.plan-read.rpc.jsonl", "codex-0.172.0.session-settle.synthetic.rpc.jsonl"])(
+  "rejects the original non-user or missing reviewer in %s before a plan turn",
+  async (file) => {
+    const lines = loadFixture(file);
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ocw-readback-")));
+    const peer = new ReplayAppServer(lines);
+    const runtime = new CodexRuntime({ spawnAppServer: () => peer });
+    try {
+      await expect(
+        runtime.start({ sessionId: "s1", cwd, permissionMode: "plan" }, () => undefined),
+      ).rejects.toMatchObject({ code: "permission_mode_rejected" });
+      expect(peer.sent.some((m) => m.method === "turn/start")).toBe(false);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+);
+
 // 0.160.0 is the compatibility floor (a ChatGPT-login recording); 0.172.0 is the pin, recorded offline against the
 // fake model (`record-codex-fixture.ts --offline`, 07.13-25): the fake calls `exec_command` through `[[call]]`.
 describe.each([
@@ -1023,28 +1153,54 @@ describe.each([
 ])("CodexRuntime — recorded plan-read replay (codex-cli $version, read-only)", ({ file }) => {
   const lines = loadFixture(file);
 
-  it("replays through the adapter: the same requests, one command, the reply and a completed prompt", async () => {
-    const { events, replay } = await replayTurn(lines, "plan");
+  it("replays a plan with a synthetic user reviewer acknowledgement at the floor, retaining every tool event", async () => {
+    // The historical floor start omitted the explicit user reviewer. Simulate only the acknowledgement
+    // to the current adapter's explicit request here. The unmodified report is refused above.
+    const peerLines = file.includes("0.160.0")
+      ? lines.map((line) => {
+          const result = line.msg.result as { approvalsReviewer?: string } | undefined;
+          return result?.approvalsReviewer === "auto_review"
+            ? { ...line, msg: { ...line.msg, result: { ...result, approvalsReviewer: "user" } } }
+            : line;
+        })
+      : lines;
+    const { events, replay } = await replayTurn(peerLines, "plan");
+    expect(replay.sent.find((m) => m.method === "thread/start")?.params).toMatchObject({
+      approvalsReviewer: "user",
+    });
     expect(replay.sent.filter((m) => m.method).map((m) => m.method)).toEqual(recordedMethods(lines));
     const kinds = events
       .map((e) => e.type)
       .filter((t) =>
-        ["session.started", "prompt.started", "tool.started", "tool.completed", "assistant.message"].includes(
-          t,
-        ),
+        [
+          "session.started",
+          "prompt.started",
+          "command.started",
+          "command.output",
+          "command.completed",
+          "assistant.message",
+        ].includes(t),
       );
     expect(kinds).toEqual([
       "session.started",
       "prompt.started",
-      "tool.started",
-      "tool.completed",
+      "command.started",
+      "command.output",
+      "command.completed",
       "assistant.message",
     ]);
-    expect(events.find((e) => e.type === "tool.started")).toMatchObject({
-      name: "Bash",
-      summary: expect.stringContaining("cat hello.txt"),
+    const start = events.find((e) => e.type === "command.started");
+    expect(start).toMatchObject({ origin: "codex", summary: "Command started" });
+    expect(events.find((e) => e.type === "command.output")).toMatchObject({
+      commandId: start?.commandId,
+      stream: "combined",
+      text: "Hello from the fixture repo.\n",
     });
-    expect(events.find((e) => e.type === "tool.completed")).toMatchObject({ ok: true });
+    expect(events.find((e) => e.type === "command.completed")).toMatchObject({
+      commandId: start?.commandId,
+      ok: true,
+      exitCode: 0,
+    });
     expect(events.some((e) => e.type === "approval.requested")).toBe(false);
     expect(events.find((e) => e.type === "prompt.completed")).toMatchObject({ promptId: "prompt-1" });
   });
@@ -1123,9 +1279,10 @@ describe.each([
       expect(events.find((e) => e.type === "approval.resolved")).toMatchObject({ decision: "deny" });
       const approvedWrites = events.filter(
         (e) =>
-          e.type === "tool.completed" &&
-          e.ok &&
-          (e.summary.startsWith("Edited") || /note\.txt/.test(e.summary)),
+          (e.type === "tool.completed" &&
+            e.ok &&
+            (e.summary.startsWith("Edited") || /note\.txt/.test(e.summary))) ||
+          (e.type === "command.completed" && e.ok),
       );
       expect(approvedWrites).toEqual([]);
       expect(types).toContain("prompt.completed");
@@ -1696,6 +1853,229 @@ describe("CodexRuntime — Full access through ADR-0012 only (D-01, D-03, P-11)"
       promptId: "p1",
       isError: true,
     });
+  });
+});
+
+const permissionRows = {
+  plan: ["read-only", "on-request", "user"],
+  default: ["read-only", "untrusted", "user"],
+  acceptEdits: ["workspace-write", "on-request", "user"],
+  auto: ["workspace-write", "on-request", "auto_review"],
+  fullAccess: ["danger-full-access", "never", "user"],
+} as const;
+const permissionOrder = Object.keys(permissionRows) as PermissionMode[];
+
+function expectedPolicy(mode: PermissionMode, cwd: string) {
+  const [sandbox, approvalPolicy, approvalsReviewer] = permissionRows[mode];
+  const sandboxPolicy =
+    sandbox === "workspace-write"
+      ? {
+          type: "workspaceWrite",
+          writableRoots: [cwd],
+          networkAccess: false,
+          excludeTmpdirEnvVar: false,
+          excludeSlashTmp: false,
+        }
+      : sandbox === "read-only"
+        ? { type: "readOnly", networkAccess: false }
+        : { type: "dangerFullAccess" };
+  return {
+    thread: { sandbox, approvalPolicy, approvalsReviewer },
+    turn: { sandboxPolicy, approvalPolicy, approvalsReviewer },
+  };
+}
+
+// The floor fixture includes a local auto reviewer. The platform must overwrite it even on a resume.
+// The target can also report a settings change before the turn/start response.
+describe.each(["0.160.0", "0.172.0"])("offline Codex %s permission ceilings", (version) => {
+  const fixture = readFileSync(
+    join(import.meta.dirname, "__fixtures__", `codex-${version}.plan-read.rpc.jsonl`),
+    "utf8",
+  )
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as { msg?: { result?: { approvalsReviewer?: string } } });
+  const reviewer = fixture.find((row) => row.msg?.result?.approvalsReviewer)?.msg?.result?.approvalsReviewer;
+  const create = (allowFullAccess = () => true) =>
+    setup({
+      allowFullAccess,
+      prepare: (server) => {
+        server.defaultReviewer = reviewer ?? "";
+        server.settingsUpdates = version === "0.160.0" ? "none" : "before";
+      },
+    });
+
+  it.each(
+    permissionOrder.flatMap((configured, index) =>
+      permissionOrder.slice(0, index + 1).map((cap) => ({ configured, cap })),
+    ),
+  )("restores every policy field for $configured capped to $cap", async ({ configured, cap }) => {
+    expect(reviewer).toBe(version === "0.160.0" ? "auto_review" : "user");
+    const { cwd, start, servers, events, runtime } = create();
+    const first = await start(configured);
+    expect(first.received[2]?.params).toMatchObject(expectedPolicy(configured, cwd).thread);
+    await runtime.prompt("s1", { promptId: "initial", text: "initial" });
+    expect(turnStarts(first)[0]?.params).toMatchObject(expectedPolicy(configured, cwd).turn);
+    await runtime.steer("s1", { promptId: "steered", text: "steer", permissionMode: cap });
+    const joined = configured === cap;
+    expect(first.received.some((m) => m.method === "turn/steer")).toBe(joined);
+    expect(events.some((e) => e.type === "prompt.steered")).toBe(joined);
+    first.completeTurn();
+    if (!joined) {
+      await vi.waitFor(() => expect(turnStarts(first)).toHaveLength(2), { interval: 1 });
+      expect(turnStarts(first)[1]?.params).toMatchObject(expectedPolicy(cap, cwd).turn);
+      first.completeTurn();
+    }
+    await expect(runtime.retireIdle()).resolves.toBe(1);
+    await runtime.prompt("s1", { promptId: "wake", text: "wake", permissionMode: cap });
+    const next = servers[1] as FakeAppServer;
+    expect(next.received[2]).toMatchObject({
+      method: "thread/resume",
+      params: expectedPolicy(cap, cwd).thread,
+    });
+    expect(turnStarts(next)[0]?.params).toMatchObject(expectedPolicy(cap, cwd).turn);
+    expect(settingsEvents(events).at(-1)).toMatchObject({ permissionMode: cap });
+    next.completeTurn();
+    await runtime.configure("s1", { permissionMode: cap });
+    await runtime.prompt("s1", { promptId: "configured", text: "configured", permissionMode: configured });
+    expect(turnStarts(next)[1]?.params).toMatchObject(expectedPolicy(cap, cwd).turn);
+    expect(settingsEvents(events).at(-1)).toMatchObject({ permissionMode: cap });
+    expect(events.some((e) => e.type === "session.error")).toBe(false);
+    next.completeTurn();
+    await runtime.retireIdle();
+    rmSync(cwd, { recursive: true, force: true });
+  });
+
+  it("preserves a lower cap even when unrelated settings are rejected", async () => {
+    const { start, runtime, cwd } = create();
+    const peer = await start("fullAccess");
+    await expect(
+      runtime.configure("s1", { permissionMode: "default", contextWindow: 1_000_000 }),
+    ).rejects.toMatchObject({ code: "settings_rejected" });
+    await runtime.prompt("s1", { promptId: "p", text: "task" });
+    expect(turnStarts(peer)[0]?.params).toMatchObject(expectedPolicy("default", cwd).turn);
+  });
+
+  it("rejects a widened thread response on both start and explicit resume", async () => {
+    for (const resumeRuntimeSessionId of [undefined, "thread-1"]) {
+      const { runtime, cwd } = setup({
+        prepare: (peer) => {
+          peer.sandboxType = "workspaceWrite";
+        },
+      });
+      await expect(
+        runtime.start(
+          {
+            sessionId: "s1",
+            cwd,
+            permissionMode: "plan",
+            ...(resumeRuntimeSessionId ? { resumeRuntimeSessionId } : {}),
+          },
+          () => undefined,
+        ),
+      ).rejects.toMatchObject({ code: "permission_mode_rejected" });
+    }
+  });
+
+  it("never sends elevated settings if opt-in changes during initialize", async () => {
+    let allowed = true;
+    const { runtime, cwd, servers } = create(() => allowed);
+    const start = runtime.start({ sessionId: "s1", cwd, permissionMode: "fullAccess" }, () => undefined);
+    allowed = false;
+    await expect(start).rejects.toMatchObject({ code: "permission_mode_rejected" });
+    expect(
+      servers.flatMap((peer) => peer.received).some((m) => m.params?.sandbox === "danger-full-access"),
+    ).toBe(false);
+  });
+
+  it("does not carry unrestricted settings into a capped native compact", async () => {
+    const { start, servers, runtime, cwd } = create();
+    await start("fullAccess");
+    await runtime.prompt("s1", { promptId: "p", text: "/compact", permissionMode: "default" });
+    const peer = servers.at(-1) as FakeAppServer;
+    expect(peer.received[2]).toMatchObject({
+      method: "thread/resume",
+      params: expectedPolicy("default", cwd).thread,
+    });
+    expect(peer.received.at(-1)?.method).toBe("thread/compact/start");
+  });
+
+  it("rejects a stale elevation while the turn/start response is still pending", async () => {
+    const { start, runtime, events } = create();
+    const peer = await start("fullAccess");
+    peer.settingsUpdates = "before";
+    const send = peer.sendSettings.bind(peer);
+    peer.sendSettings = () => send({ approvalPolicy: "never", sandboxPolicy: { type: "dangerFullAccess" } });
+    await runtime.prompt("s1", { promptId: "p", text: "task", permissionMode: "default" });
+    expect(peer.received.some((m) => m.method === "turn/interrupt")).toBe(true);
+    expect(events.some((e) => e.type === "session.error")).toBe(true);
+    expect(settingsEvents(events).at(-1)?.permissionMode).toBe("fullAccess");
+  });
+
+  it("blocks stale privileged readback even after a capped turn completes", async () => {
+    const { start, events, runtime } = create();
+    const server = await start("fullAccess");
+    await runtime.prompt("s1", { promptId: "p", text: "check", permissionMode: "default" });
+    server.completeTurn();
+    server.sendSettings({ approvalPolicy: "never", sandboxPolicy: { type: "dangerFullAccess" } });
+    expect(events.some((e) => e.type === "session.error")).toBe(true);
+  });
+
+  it("refuses raw native policy names at both prompt and steer boundaries", async () => {
+    const { start, runtime } = create();
+    const peer = await start("fullAccess");
+    const invalid = { promptId: "raw", text: "raw", permissionMode: "danger-full-access" as PermissionMode };
+    await expect(runtime.prompt("s1", invalid)).rejects.toMatchObject({ code: "permission_mode_rejected" });
+    await runtime.prompt("s1", { promptId: "p", text: "check" });
+    await expect(runtime.steer("s1", invalid)).rejects.toMatchObject({ code: "permission_mode_rejected" });
+    expect(turnStarts(peer)).toHaveLength(1);
+    expect(peer.received.some((m) => m.method === "turn/steer")).toBe(false);
+  });
+
+  it("rechecks the device gate immediately before issuing each privileged RPC", async () => {
+    let allowed = true;
+    const { start, runtime, servers } = create(() => allowed);
+    const peer = await start("fullAccess");
+    const pending = runtime.prompt("s1", { promptId: "go", text: "go" });
+    allowed = false;
+    await pending;
+    expect(turnStarts(peer)).toHaveLength(0);
+    allowed = true;
+    await runtime.retireIdle();
+    const wake = runtime.prompt("s1", { promptId: "wake", text: "go" });
+    allowed = false;
+    await wake;
+    expect(
+      servers[1]?.received.some(
+        (m) => m.params?.sandbox === "danger-full-access" || m.method === "turn/start",
+      ),
+    ).toBe(false);
+  });
+
+  it("does not steer a full access turn after local opt-out", async () => {
+    let allowed = true;
+    const { start, runtime } = create(() => allowed);
+    const peer = await start("fullAccess");
+    await runtime.prompt("s1", { promptId: "initial", text: "work" });
+    allowed = false;
+    await expect(runtime.steer("s1", { promptId: "p", text: "extra" })).rejects.toMatchObject({
+      code: "permission_mode_rejected",
+    });
+    expect(peer.received.some((m) => m.method === "turn/steer")).toBe(false);
+  });
+
+  it.each([
+    { mode: "acceptEdits", report: { approvalsReviewer: "auto_review" } },
+    { mode: "plan", report: { sandboxPolicy: { type: "workspaceWrite" } } },
+    { mode: "default", report: { sandboxPolicy: { type: "readOnly", networkAccess: true } } },
+    { mode: "fullAccess", report: { approvalPolicy: "on-request" } },
+    { mode: "fullAccess", report: { sandboxPolicy: { type: "readOnly", networkAccess: false } } },
+  ] as const)("interrupts a contradictory $mode report", async ({ mode, report }) => {
+    const { start, runtime } = create();
+    const peer = await start(mode);
+    await runtime.prompt("s1", { promptId: "go", text: "go" });
+    peer.sendSettings(report);
+    expect(peer.received.some((m) => m.method === "turn/interrupt")).toBe(true);
   });
 });
 
@@ -2907,16 +3287,18 @@ describe("CodexRuntime — the recorded browser-mcp turns replay through the ada
         return server;
       },
     });
-    await new Promise<void>((resolve) => {
+    // Both original browser recordings use the plan policy (read-only, on-request, user).
+    await new Promise<void>((resolve, reject) => {
       void runtime
         .start(
-          { sessionId: BROWSER_SID, cwd, permissionMode: "default", browser: scriptedBrowser(true) },
+          { sessionId: BROWSER_SID, cwd, permissionMode: "plan", browser: scriptedBrowser(true) },
           (ev) => {
             events.push(ev);
             if (ev.type === "prompt.completed") resolve();
           },
         )
-        .then(() => runtime.prompt(BROWSER_SID, { promptId: "prompt-1", text: recordedPrompt(lines) }));
+        .then(() => runtime.prompt(BROWSER_SID, { promptId: "prompt-1", text: recordedPrompt(lines) }))
+        .catch(reject);
     });
     await runtime.stopAll();
     return { lines, events, sent: (server as unknown as ReplayAppServer).sent };

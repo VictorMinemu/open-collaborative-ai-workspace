@@ -161,7 +161,7 @@ function announcementOf(registry: ProjectRegistry, entry: LocalProject): DeviceP
 export function projectCreateResultFor(
   registry: ProjectRegistry,
   creationId: string,
-  payload: ProjectCreatePayload,
+  payload: Pick<ProjectCreatePayload, "slug">,
 ): ProjectCreateOutcome | null {
   const entry = registry.findByCreationId(creationId);
   if (!entry?.unitId) return null;
@@ -200,10 +200,13 @@ async function initIntoTemp(tmp: string, name: string, scratch: string): Promise
   await runGit(["init", "-q", "-b", "main", "--template=", tmp], env, scratch);
   await writeFile(join(tmp, "README.md"), `# ${name}\n`, { mode: 0o644 });
   await runGit(["-C", tmp, "add", "README.md"], env, scratch);
+  await firstCommit(["-C", tmp], name, env, scratch);
+}
+
+async function firstCommit(prefix: string[], name: string, env: NodeJS.ProcessEnv, scratch: string) {
   await runGit(
     [
-      "-C",
-      tmp,
+      ...prefix,
       "-c",
       `user.name=${COMMIT_IDENTITY.name}`,
       "-c",
@@ -215,6 +218,7 @@ async function initIntoTemp(tmp: string, name: string, scratch: string): Promise
       "commit",
       "-q",
       "--no-verify",
+      "--allow-empty",
       "-m",
       `Create ${name}`,
     ],
@@ -245,19 +249,7 @@ export async function createProjectFolder(p: CreateProjectFolderParams): Promise
   let tmp: string | null = null;
   let scratch: string | null = null;
   try {
-    // The root handed in must be its own real path (resolved once by the caller), or nothing is written through it.
-    if ((await realpath(realRoot)) !== realRoot) throw new ProjectCreateError("create_failed");
-    const team = await allocateTeamFolder(registry, realRoot, payload.unitId, payload.teamName);
-    const teamDir = join(realRoot, team);
-    await mkdir(teamDir, { mode: 0o700 }).catch((err: NodeJS.ErrnoException) => {
-      if (err.code !== "EEXIST") throw err;
-    });
-    // A team folder replaced by a link (or a file) is never written through.
-    const teamEntry = await entryAt(teamDir);
-    if (!teamEntry?.isDirectory() || teamEntry.isSymbolicLink())
-      throw new ProjectCreateError("create_failed");
-    if ((await realpath(teamDir)) !== teamDir) throw new ProjectCreateError("create_failed");
-
+    const { team, teamDir } = await teamDirectory(registry, realRoot, payload.unitId, payload.teamName);
     tmp = await mkdtemp(join(teamDir, `.ocw-creating-${creationId}-`));
     if (payload.source.kind === "clone") {
       const remaining = deadlineAt - Date.now();
@@ -277,21 +269,7 @@ export async function createProjectFolder(p: CreateProjectFolderParams): Promise
       await initIntoTemp(tmp, payload.name, scratch);
     }
 
-    // The first free name: the slug, then `-2`, `-3`… (a folder already there, ours or not, is skipped).
-    let finalSlug: string | null = null;
-    for (let n = 1; n <= MAX_SUFFIX && finalSlug === null; n++) {
-      const candidate = n === 1 ? payload.slug : withFolderSuffix(payload.slug, n);
-      const target = join(teamDir, candidate);
-      if ((await entryAt(target)) !== null) continue;
-      try {
-        await rename(tmp, target);
-        finalSlug = candidate;
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException).code;
-        if (code !== "EEXIST" && code !== "ENOTEMPTY") throw err;
-      }
-    }
-    if (finalSlug === null) throw new ProjectCreateError("create_failed");
+    const finalSlug = await moveToTeam(tmp, teamDir, payload.slug);
     tmp = null;
     const final = join(teamDir, finalSlug);
     // Containment (principle 7, Pitfall 5): the created folder is exactly <real root>/<team>/<slug>.
@@ -358,4 +336,57 @@ export async function sweepStaleCreating(
     }
   }
   return removed;
+}
+
+/** Normal creates and conversions share the team's on-device allocation and confinement checks. */
+export async function teamDirectory(
+  registry: ProjectRegistry,
+  realRoot: string,
+  unitId: string,
+  teamName: string,
+) {
+  // The root handed in must be its own real path (resolved once by the caller), or nothing is written through it.
+  if ((await realpath(realRoot)) !== realRoot) throw new ProjectCreateError("create_failed");
+  const team = await allocateTeamFolder(registry, realRoot, unitId, teamName);
+  const teamDir = join(realRoot, team);
+  await mkdir(teamDir, { mode: 0o700 }).catch((err: NodeJS.ErrnoException) => {
+    if (err.code !== "EEXIST") throw err;
+  });
+  // A team folder replaced by a link (or a file) is never written through.
+  const teamEntry = await entryAt(teamDir);
+  if (!teamEntry?.isDirectory() || teamEntry.isSymbolicLink()) throw new ProjectCreateError("create_failed");
+  if ((await realpath(teamDir)) !== teamDir) throw new ProjectCreateError("create_failed");
+
+  return { team, teamDir };
+}
+
+export async function moveToTeam(tmp: string, teamDir: string, slug: FolderSlug) {
+  // The first free name: the slug, then `-2`, `-3`… (a folder already there, ours or not, is skipped).
+  let finalSlug: string | null = null;
+  for (let n = 1; n <= MAX_SUFFIX && finalSlug === null; n++) {
+    const candidate = n === 1 ? slug : withFolderSuffix(slug, n);
+    const target = join(teamDir, candidate);
+    if ((await entryAt(target)) !== null) continue;
+    try {
+      await rename(tmp, target);
+      finalSlug = candidate;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "EEXIST" && code !== "ENOTEMPTY") throw err;
+    }
+  }
+  if (finalSlug === null) throw new ProjectCreateError("create_failed");
+  return finalSlug;
+}
+
+/**
+ * Build the index outside an untrusted scratch tree. Never adopt its .git, run a hook from it or stage
+ * runtime-private uploads. The caller publishes this fresh .git only after the commit succeeds.
+ */
+export async function prepareScratchGit(dir: string, name: string, scratch: string) {
+  const env = hermeticGitEnv(scratch);
+  await runGit(["init", "-q", "-b", "main", "--template=", scratch], env, scratch);
+  const prefix = [`--git-dir=${join(scratch, ".git")}`, `--work-tree=${dir}`];
+  await runGit([...prefix, "add", "--all", "--", ".", ":(exclude).ocw"], env, dir);
+  await firstCommit(prefix, name, env, dir);
 }

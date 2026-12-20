@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Channels } from "./channels";
 import {
   AddProjectArgs,
@@ -8,11 +8,14 @@ import {
   CheckServerArgs,
   DaemonStatusPayload,
   EnrollArgs,
+  EnrollResult,
   FinishArgs,
   NoArgs,
   OpenChatWindowArgs,
   OpenFileWindowArgs,
   parseArgs,
+  QuickChatOpenInAppArgs,
+  QuickChatSizeArgs,
   SetBadgeCountArgs,
   toPublicProject,
   UpdateActionArgs,
@@ -33,18 +36,110 @@ describe("IPC argument validation", () => {
     expect(() => parseArgs(NoArgs, { cmd: "removeProject" })).toThrow();
   });
 
-  it("enroll validates the pairing code shape and rejects extra keys", () => {
-    const ok = {
-      webUrl: "http://localhost:3000",
-      apiUrl: "http://localhost:4000",
-      code: "ab12-cd34",
-      deviceName: "Mac",
+  it("accepts only local pairing actions and refuses caller-selected identity or workspace", () => {
+    const start = { action: "start", intent: "upgrade", deviceName: "Laptop" };
+    expect(parseArgs(EnrollArgs, start)).toEqual(start);
+    expect(parseArgs(EnrollArgs, { action: "cancel" })).toEqual({ action: "cancel" });
+    expect(parseArgs(EnrollArgs, { action: "status" })).toEqual({ action: "status" });
+    for (const key of [
+      "token",
+      "code",
+      "deviceId",
+      "apiUrl",
+      "webUrl",
+      "fingerprint",
+      "organizationId",
+      "generation",
+      "userId",
+    ]) {
+      expect(EnrollArgs.safeParse({ ...start, [key]: "foreign" }).success).toBe(false);
+      expect(EnrollArgs.safeParse({ action: "status", [key]: "foreign" }).success).toBe(false);
+    }
+    expect(EnrollArgs.safeParse({ ...start, deviceName: "" }).success).toBe(false);
+    expect(EnrollArgs.safeParse({ ...start, intent: "rotate" }).success).toBe(false);
+  });
+
+  it("permits bounded comparison details and rejects leaked private results and missing targets", () => {
+    const view = {
+      state: "waiting",
+      intent: "upgrade",
+      deviceName: "Laptop",
+      targetId: "ca47fc0e-11dc-48ed-a213-ec0935e4fec9",
+      fingerprint: "1".repeat(64),
+      userCode: "ABCD-EFGH",
+      expiresAt: 123456789,
     };
-    expect(parseArgs(EnrollArgs, ok).code).toBe("ab12-cd34");
-    expect(() => parseArgs(EnrollArgs, { ...ok, code: "../../etc" })).toThrow(/letters, digits and dashes/);
-    expect(() => parseArgs(EnrollArgs, { ...ok, code: "a" })).toThrow();
-    expect(() => parseArgs(EnrollArgs, { ...ok, token: "x" })).toThrow();
-    expect(() => parseArgs(EnrollArgs, { ...ok, deviceName: "" })).toThrow();
+    expect(EnrollResult.safeParse(view).success).toBe(true);
+    for (const key of [
+      "token",
+      "code",
+      "publicKey",
+      "privateKey",
+      "proof",
+      "key",
+      "device_code",
+      "access_token",
+      "message",
+      "organizationId",
+      "ownerUserId",
+    ])
+      expect(EnrollResult.safeParse({ ...view, [key]: "private" }).success).toBe(false);
+    expect(EnrollResult.safeParse({ ...view, targetId: undefined }).success).toBe(false);
+    expect(EnrollResult.safeParse({ ...view, intent: "new" }).success).toBe(false);
+    expect(EnrollResult.safeParse({ ...view, userCode: "../" }).success).toBe(false);
+    expect(EnrollResult.safeParse({ ...view, fingerprint: "x" }).success).toBe(false);
+  });
+
+  it("keeps pairing behind the bundled preload and rejects unexpected main replies", async () => {
+    let exposed: Record<string, unknown> | undefined;
+    const invoke = vi.fn(async (..._args: unknown[]): Promise<unknown> => ({ state: "locked" }));
+    vi.doMock("electron", () => ({
+      contextBridge: {
+        exposeInMainWorld: (name: string, api: Record<string, unknown>) => {
+          if (name === "ocwOnboarding") exposed = api;
+        },
+      },
+      ipcRenderer: { invoke, on: vi.fn() },
+    }));
+    vi.resetModules();
+    try {
+      await import("../preload/onboarding");
+      const enroll = (exposed as { enroll: (input: unknown) => Promise<unknown> }).enroll;
+      await expect(enroll({ action: "status" })).resolves.toEqual({ state: "locked" });
+      expect(invoke).toHaveBeenLastCalledWith(Channels.onboardingEnroll, { action: "status" });
+      await expect(enroll({ action: "cancel", token: "private" })).rejects.toThrow();
+      expect(invoke).toHaveBeenCalledTimes(1);
+      invoke.mockResolvedValueOnce({ state: "locked", privateKey: "private" });
+      await expect(enroll({ action: "cancel" })).rejects.toThrow();
+    } finally {
+      vi.doUnmock("electron");
+      vi.resetModules();
+    }
+  });
+
+  it("exposes a keyboard cancellation path, readable local checksum and reduced-motion styling", async () => {
+    const { readFileSync } = await import("node:fs");
+    const page = (name: string) =>
+      readFileSync(new URL(`../renderer/onboarding/${name}`, import.meta.url), "utf8");
+    const html = page("index.html"),
+      script = page("onboarding.ts"),
+      css = page("styles.css");
+    for (const id of [
+      "pair-submit",
+      "pair-cancel",
+      "pair-checksum",
+      "pair-code",
+      "pair-target",
+      "device-name",
+      "pair-skip",
+      "pair-back",
+    ])
+      expect(html.includes(`id="${id}"`)).toBe(true);
+    expect(html.includes('id="code"')).toBe(false);
+    expect(script.includes('"Escape"')).toBe(true);
+    expect(script.includes("innerHTML")).toBe(false);
+    expect(css.includes("prefers-reduced-motion: reduce")).toBe(true);
+    expect(css.includes("overflow-wrap: anywhere")).toBe(true);
   });
 
   it("check-server and finish are strict", () => {
@@ -253,11 +348,12 @@ describe("deriveStatus", () => {
       "offline",
     );
   });
-  it("trusts an external daemon that reports itself paired", () => {
+  it("cannot trust a separate service's pairing or stale session report", () => {
     const s = deriveStatus({ paused: false, paired: false, daemon: "external", report });
-    expect(s.state).toBe("online");
-    expect(s.projects).toBe(2);
-    expect(s.activeSessions).toBe(1);
+    expect(s.state).toBe("offline");
+    expect(s.paired).toBe(false);
+    expect(s.projects).toBe(0);
+    expect(s.activeSessions).toBe(0);
   });
 });
 
@@ -301,8 +397,13 @@ describe("Full access opt-in is read-only outside the main process (ADR-0012, P-
       ipcRenderer: { invoke, on: vi.fn(), removeListener: vi.fn() },
     }));
     vi.resetModules();
-    await import("../preload/main");
-    vi.doUnmock("electron");
+    vi.stubGlobal("process", Object.assign(Object.create(process), { isMainFrame: true }));
+    try {
+      await import("../preload/main");
+    } finally {
+      vi.unstubAllGlobals();
+      vi.doUnmock("electron");
+    }
     expect(Object.keys(exposed ?? {}).sort()).toEqual([
       "addProject",
       "chatgptLoopbackAwait",
@@ -405,8 +506,13 @@ describe("ChatGPT loopback sign-in channels (05-07, T-05-07-04)", () => {
       ipcRenderer: { invoke, on: vi.fn(), removeListener: vi.fn() },
     }));
     vi.resetModules();
-    await import("../preload/main");
-    vi.doUnmock("electron");
+    vi.stubGlobal("process", Object.assign(Object.create(process), { isMainFrame: true }));
+    try {
+      await import("../preload/main");
+    } finally {
+      vi.unstubAllGlobals();
+      vi.doUnmock("electron");
+    }
     const api = exposed as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
     await api.chatgptLoopbackPrepare?.();
     expect(invoke).toHaveBeenLastCalledWith("ocw:chatgpt-loopback-prepare");
@@ -554,5 +660,307 @@ describe("the desktop app update's daemon shapes and actions (07.13.1, D-07, D-0
     for (const bad of ["openRelease", "install", "", undefined, { action: "restart" }, 1]) {
       expect(() => parseArgs(UpdateActionArgs, bad)).toThrow();
     }
+  });
+});
+
+it("the quick window can request exactly a chat id and a named size", () => {
+  const id = "10000000-bbbb-4ccc-a000-440000000000";
+  expect(parseArgs(QuickChatOpenInAppArgs, id)).toBe(id);
+  for (const value of [null, {}, "", `${id}/path`, "/agent", "file:///tmp"]) {
+    expect(() => parseArgs(QuickChatOpenInAppArgs, value)).toThrow();
+    expect(() => parseArgs(QuickChatSizeArgs, value)).toThrow();
+  }
+  expect(parseArgs(QuickChatSizeArgs, "compact")).toBe("compact");
+  expect(parseArgs(QuickChatSizeArgs, "expanded")).toBe("expanded");
+});
+it("the quick preload has just three frozen calls and rejects bad arguments locally", async () => {
+  const invoke = vi.fn().mockResolvedValue(undefined);
+  const expose = vi.fn();
+  vi.doMock("electron", () => ({ contextBridge: { exposeInMainWorld: expose }, ipcRenderer: { invoke } }));
+  try {
+    vi.resetModules();
+    vi.stubGlobal("process", Object.assign(Object.create(process), { isMainFrame: true }));
+    await import("../preload/quick");
+    expect(expose.mock.calls.map(([name]) => name)).toEqual(["ocwWorkspace", "ocwQuick"]);
+    const [name, bridge] = expose.mock.calls[1] as [
+      string,
+      {
+        openInApp: (id: string) => Promise<void>;
+        hide: () => Promise<void>;
+        setSize: (s: string) => Promise<void>;
+      },
+    ];
+    expect(name).toBe("ocwQuick");
+    expect(Object.isFrozen(bridge)).toBe(true);
+    expect(Object.keys(bridge).sort()).toEqual(["hide", "openInApp", "setSize"]);
+    await expect(bridge.openInApp("/bad")).rejects.toThrow();
+    await expect(bridge.setSize("2000px")).rejects.toThrow();
+    expect(invoke).not.toHaveBeenCalled();
+    await bridge.setSize("expanded");
+    await bridge.hide();
+    expect(invoke.mock.calls).toEqual([[Channels.quickChatSize, "expanded"], [Channels.quickChatHide]]);
+  } finally {
+    vi.unstubAllGlobals();
+    vi.doUnmock("electron");
+  }
+});
+
+describe("scoped folder APIs (ADR-0072)", () => {
+  it("issues only the two typed consent requests in the main top frame and rejects paths in either direction", async () => {
+    const { folderBridge } = await import("../preload/folders");
+    const result = {
+      kind: "saved",
+      folderId: "0190d5e2-7c3a-7cc2-9d2e-6a1b2c3d4e5f",
+      revision: 1,
+      pendingSync: false,
+    };
+    const invoke = vi.fn(async (..._args: unknown[]): Promise<unknown> => result);
+    expect(folderBridge(false, ["--ocw-main-window"], invoke)).toEqual({});
+    expect(folderBridge(true, [], invoke)).toEqual({});
+    const api = folderBridge(true, ["--ocw-main-window"], invoke);
+    if (!("chooseLocalFolder" in api) || !api.chooseLocalFolder || !api.manageLocalFolder)
+      throw Error("missing methods");
+    await expect(api.chooseLocalFolder({ kind: "choose", alias: "Project files" })).resolves.toEqual(result);
+    expect(invoke).toHaveBeenCalledWith(Channels.chooseLocalFolder, {
+      kind: "choose",
+      alias: "Project files",
+    });
+    await expect(api.chooseLocalFolder({ kind: "choose", alias: "/private" })).resolves.toMatchObject({
+      kind: "refused",
+    });
+    expect(invoke).toHaveBeenCalledTimes(1);
+    invoke.mockResolvedValueOnce({ ...result, path: "/synthetic" });
+    await expect(
+      api.manageLocalFolder({
+        kind: "manage",
+        folderId: result.folderId,
+        agentId: result.folderId,
+        revision: 1,
+        grant: null,
+      }),
+    ).resolves.toMatchObject({ kind: "refused" });
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(api).not.toHaveProperty("invoke");
+  });
+});
+
+it("keeps workspace and native calls out of child frames for every preload", async () => {
+  const expose = vi.fn();
+  vi.doMock("electron", () => ({
+    contextBridge: { exposeInMainWorld: expose },
+    ipcRenderer: { invoke: vi.fn() },
+  }));
+  vi.stubGlobal("process", Object.assign(Object.create(process), { isMainFrame: false }));
+  try {
+    vi.resetModules();
+    await import("../preload/quick");
+    await import("../preload/main");
+    await import("../preload/workspace");
+    expect(expose).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+    vi.doUnmock("electron");
+  }
+});
+
+describe("primary session editor preload", () => {
+  const unavailable = { status: "unavailable" };
+  const primary = "--ocw-main-window";
+  const detached = "--ocw-detached-window";
+  const check = {
+    actionId: crypto.randomUUID(),
+    sessionId: crypto.randomUUID(),
+    checkoutGeneration: crypto.randomUUID(),
+    editor: "cursor",
+    kind: "editorAvailability",
+    handle: "h".repeat(168),
+  };
+  const open = { ...check, kind: "editorOpen" };
+  const login = "ocw-app://workspace/login";
+  const route = { version: 1, viewer: crypto.randomUUID(), href: `/work-zone/${check.sessionId}` };
+
+  async function preload(argv = [primary]) {
+    let api: Record<string, (...args: unknown[]) => Promise<unknown>> = {};
+    let listen: ((event: unknown) => void) | undefined;
+    const invoke = vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({ status: "available" }));
+    const history = { state: { ...route } };
+    const location = { href: login };
+    const userActivation = { isActive: false };
+    class Button {
+      isConnected = true;
+      disabled = false;
+      dataset = {
+        ocwSessionEditor: check.editor,
+        ocwSessionId: check.sessionId,
+        ocwCheckoutGeneration: check.checkoutGeneration,
+        ocwEditorAction: check.actionId,
+      };
+      closest(selector: string) {
+        return selector === "button[data-ocw-editor-action]" ? this : null;
+      }
+    }
+    const click = (changes: Record<string, unknown> = {}) => {
+      const event = { isTrusted: true, button: 0, eventPhase: 1, target: new Button(), ...changes };
+      listen?.(event);
+      return event;
+    };
+    vi.doMock("electron", () => ({
+      contextBridge: {
+        exposeInMainWorld(name: string, value: typeof api) {
+          if (name === "ocwDesktop") api = value;
+        },
+      },
+      ipcRenderer: { invoke, on: vi.fn(), removeListener: vi.fn() },
+    }));
+    vi.stubGlobal("process", Object.assign(Object.create(process), { isMainFrame: true, argv }));
+    vi.stubGlobal("Element", Button);
+    vi.stubGlobal("HTMLButtonElement", Button);
+    vi.stubGlobal("navigator", { userActivation });
+    vi.stubGlobal("window", {
+      history,
+      location,
+      addEventListener(name: string, callback: typeof listen, capture: boolean) {
+        if (name === "click" && capture) listen = callback;
+      },
+    });
+    vi.resetModules();
+    await import("../preload/main");
+    const call = (...args: unknown[]) => api.sessionEditor?.(...args);
+    return { api, invoke, click, call, history, location, userActivation, Button };
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.doUnmock("electron");
+  });
+
+  it("adds one editor method only to the protected primary top frame", async () => {
+    const m = await preload();
+    expect(Object.isFrozen(m.api)).toBe(true);
+    expect(m.api).toHaveProperty("sessionEditor", expect.any(Function));
+    expect(Object.keys(m.api).filter((key) => /editor|invoke|send|launch/i.test(key))).toEqual([
+      "sessionEditor",
+    ]);
+    for (const argv of [[], [detached], [primary, detached]]) {
+      const secondary = await preload(argv);
+      expect(secondary.api).not.toHaveProperty("sessionEditor");
+      secondary.click();
+      expect(secondary.invoke).not.toHaveBeenCalled();
+    }
+  });
+
+  it("separates eligibility from a trusted matching button click and consumes that click once", async () => {
+    const m = await preload();
+    expect(await m.call(check)).toEqual({ status: "available" });
+    expect(m.invoke).toHaveBeenCalledWith(Channels.sessionEditor, {
+      input: check,
+      route: { viewer: route.viewer, sessionId: check.sessionId },
+    });
+    expect(await m.call(open)).toEqual(unavailable);
+    m.userActivation.isActive = true;
+    expect(await m.call(open)).toEqual(unavailable);
+    m.click();
+    m.invoke.mockResolvedValueOnce({ status: "opened" });
+    const reply = m.call(open);
+    expect(await m.call(open)).toEqual(unavailable);
+    expect(await reply).toEqual({ status: "opened" });
+    expect(m.invoke).toHaveBeenLastCalledWith(Channels.sessionEditor, {
+      input: open,
+      route: { viewer: route.viewer, sessionId: check.sessionId },
+    });
+    expect(m.invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it("ignores synthetic, unrelated, expired, disabled, detached and substituted clicks", async () => {
+    const m = await preload();
+    m.click();
+    expect(await m.call(open)).toEqual(unavailable);
+    m.userActivation.isActive = true;
+    const disabled = new m.Button();
+    disabled.disabled = true;
+    const removed = new m.Button();
+    removed.isConnected = false;
+    for (const extra of [
+      { isTrusted: false },
+      { button: 2 },
+      { target: null },
+      { eventPhase: 0 },
+      { target: disabled },
+      { target: removed },
+    ]) {
+      m.click();
+      m.click(extra);
+      expect(await m.call(open)).toEqual(unavailable);
+    }
+    for (const extra of [
+      { editor: "vscode" },
+      { checkoutGeneration: crypto.randomUUID() },
+      { actionId: crypto.randomUUID() },
+      { sessionId: crypto.randomUUID() },
+    ]) {
+      m.click();
+      expect(await m.call({ ...open, ...extra })).toEqual(unavailable);
+      expect(await m.call(open)).toEqual(unavailable);
+    }
+    const other = new m.Button();
+    other.dataset.ocwSessionEditor = "vscode";
+    m.click({ target: other });
+    other.dataset.ocwSessionEditor = "cursor";
+    expect(await m.call(open)).toEqual(unavailable);
+    expect(m.invoke).not.toHaveBeenCalled();
+  });
+
+  it("refuses malformed inputs, alternate origins, non-session routes and changes during an await", async () => {
+    const m = await preload();
+    for (const extra of [
+      { handle: "file:///tmp/invalid" },
+      { editor: "other" },
+      { actionId: "bad" },
+      { kind: "open" },
+      { path: "doc" },
+      { args: [] },
+      { activation: true },
+      { proof: {} },
+      { route },
+      { viewer: route.viewer },
+    ])
+      expect(await m.call({ ...check, ...extra })).toEqual(unavailable);
+    expect(await m.call(check, {})).toEqual(unavailable);
+    m.location.href = "https://workspace.example.test/login";
+    expect(await m.call(check)).toEqual(unavailable);
+    m.location.href = login;
+    for (const href of [
+      "/work-zone",
+      "/projects",
+      `/work-zone/${crypto.randomUUID()}`,
+      `${route.href}/file`,
+      `${route.href}#target`,
+    ]) {
+      m.history.state.href = href;
+      expect(await m.call(check)).toEqual(unavailable);
+    }
+    expect(m.invoke).not.toHaveBeenCalled();
+    m.history.state = { ...route };
+    const pending = Promise.withResolvers<unknown>();
+    m.invoke.mockReturnValueOnce(pending.promise);
+    const reply = m.call(check);
+    expect(m.invoke).toHaveBeenCalledOnce();
+    m.history.state.viewer = crypto.randomUUID();
+    pending.resolve({ status: "available" });
+    expect(await reply).toEqual(unavailable);
+  });
+
+  it("returns fixed statuses for malformed, private, wrong-purpose and rejected responses", async () => {
+    const m = await preload();
+    for (const data of [{ status: "opened" }, { status: "available", path: "private" }, {}, null]) {
+      m.invoke.mockResolvedValueOnce(data);
+      expect(await m.call(check)).toEqual(unavailable);
+    }
+    m.invoke.mockRejectedValueOnce(new Error("synthetic"));
+    expect(await m.call(check)).toEqual(unavailable);
+    m.userActivation.isActive = true;
+    m.click();
+    expect(await m.call(open)).toEqual(unavailable);
+    expect(m.invoke).toHaveBeenCalledTimes(6);
   });
 });

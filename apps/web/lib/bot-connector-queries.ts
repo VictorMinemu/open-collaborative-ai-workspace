@@ -10,6 +10,7 @@ import {
   ConnectorProposal,
   ConnectStartResponse,
   type CreateConnectorProposalRequest,
+  type SetConnectorApproval,
 } from "@ocw/contracts";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, isApiError } from "./api";
@@ -55,6 +56,20 @@ function useInvalidateBotConnector(agentId: string, serverId: string) {
     void qc.invalidateQueries({ queryKey: botConnectorKeys.setup(agentId, serverId) });
     void qc.invalidateQueries({ queryKey: capabilityKeys.bot(agentId) });
   };
+}
+
+export function useConnectorApproval(agentId: string, serverId: string) {
+  const invalidate = useInvalidateBotConnector(agentId, serverId);
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: SetConnectorApproval) =>
+      api.put(`${base(agentId, serverId)}/approval`, { body, schema: BotConnectorSetup }),
+    onSuccess: (setup) => qc.setQueryData(botConnectorKeys.setup(agentId, serverId), setup),
+    onSettled: () => {
+      invalidate();
+      void qc.invalidateQueries({ queryKey: ["approvals"] });
+    },
+  });
 }
 
 /** `PUT …/account { mode }`: each person's own account, or a fixed account for this bot (the server decides who may). */

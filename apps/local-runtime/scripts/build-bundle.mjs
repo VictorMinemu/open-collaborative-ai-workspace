@@ -12,9 +12,14 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
+import { buildFolderArchive } from "./build-archive.mjs";
+import { controlPayload } from "./build-control.mjs";
+import { buildEditorBridge, signedEditorMetadata } from "./build-editor.mjs";
+import { buildFolderHelper } from "./build-folders.mjs";
+import { checkoutPayload } from "./checkout-matrix.mjs";
 import { buildExternalLock, EXTERNAL_LOCK_FILE, findPnpmLock } from "./external-lock.mjs";
 
 /** Equal to `RUNTIME_BUNDLE_FILE` in packages/contracts/src/runtime-dist.ts. */
@@ -61,6 +66,9 @@ function parseArgs(argv) {
       const dir = value();
       out.out = isAbsolute(dir) ? dir : resolve(process.cwd(), dir);
     } else if (name === "--commit") out.commit = value();
+    else if (name === "--checkout-matrix") out.checkoutMatrix = value();
+    else if (name === "--checkout-review") out.checkoutReview = value();
+    else if (arg === "--require-checkout-matrix") out.requireCheckoutMatrix = true;
     else fail(`unknown argument ${arg}`);
   }
   return out;
@@ -77,6 +85,7 @@ function sourceCommit(explicit) {
     if (!COMMIT.test(given)) fail(`the source commit must be 40 lowercase hex characters, got "${given}"`);
     return given;
   }
+  if (!existsSync(resolve(pkgRoot, "../../.git"))) return null;
   try {
     const head = execFileSync("git", ["rev-parse", "HEAD"], {
       cwd: pkgRoot,
@@ -180,14 +189,68 @@ function noticesFooter(packages) {
   return lines.join("\n");
 }
 
-export async function buildBundle({ out, commit } = {}) {
+export function buildBundle(options = {}) {
+  return compileBundle(options);
+}
+
+// Isolated Electron smoke only. This fixed alias has no CLI, environment or
+// public build option and is unavailable to the signing and release paths.
+export async function buildDesktopEditorSmoke(out) {
+  if (
+    !isAbsolute(out) ||
+    basename(out) !== "local-runtime" ||
+    !/^smoke-app-[a-zA-Z0-9]{6}$/.test(basename(dirname(out))) ||
+    existsSync(out)
+  )
+    fail("Expected a new disposable desktop smoke layout");
+  const fixture = join(pkgRoot, "..", "desktop", "e2e", "support", "work-zone-editor-daemon.mjs");
+  return compileBundle(
+    { out, desktop: true },
+    {
+      name: "desktop-editor-smoke",
+      setup(builder) {
+        builder.onResolve({ filter: /^\.\/daemon\.js$/ }, ({ importer }) =>
+          importer === join(pkgRoot, "src", "cli.ts") ? { path: fixture } : undefined,
+        );
+      },
+    },
+  );
+}
+
+async function compileBundle({ out, commit, ...options }, smoke) {
   const outDir = out ?? join(pkgRoot, "dist");
   const pkg = readJson(join(pkgRoot, "package.json"));
   const version = pkg.version;
   const external = externalPins(pkg);
+  const source = { repository: SOURCE_REPOSITORY, commit: sourceCommit(commit) };
+  const checkout = checkoutPayload(outDir, source, options);
+  const control = controlPayload(checkout.purpose);
+  const folderHelper = buildFolderHelper(outDir);
+  let editorMetadata = null;
+  if (options.signDesktopHelpers) {
+    if (!options.desktop || checkout.purpose !== "desktop" || !["win32", "darwin"].includes(process.platform))
+      throw new Error("Desktop signing requires a native target");
+    const editorBridge = !smoke && process.platform === "darwin" ? buildEditorBridge(outDir) : null;
+    await options.signDesktopHelpers({
+      checkout,
+      control,
+      folderHelper,
+      outDir,
+      ...(editorBridge ? { editorBridge } : {}),
+    });
+    if (editorBridge) editorMetadata = signedEditorMetadata(outDir, editorBridge);
+  }
+  const checkoutHelpers = checkout.artifacts.map(({ metadata }) => metadata);
+  const folderHelpers = folderHelper ? [folderHelper] : [];
+  const nativePayload = folderHelpers.map((metadata) => ({
+    metadata,
+    bytes: readFileSync(join(outDir, "ocw-folders")).toString("base64"),
+  }));
+  const archive = await buildFolderArchive();
   const result = await build({
     absWorkingDir: pkgRoot,
     entryPoints: [join(pkgRoot, "src", "cli.ts")],
+    ...(smoke ? { plugins: [smoke] } : {}),
     outfile: join(outDir, RUNTIME_BUNDLE_FILE),
     bundle: true,
     platform: "node",
@@ -200,16 +263,29 @@ export async function buildBundle({ out, commit } = {}) {
     legalComments: "none",
     logLevel: "warning",
     external: [CLAUDE_AGENT_SDK, ...EXTRA_EXTERNALS, ...OPTIONAL_NATIVES],
-    define: { __OCW_RUNTIME_VERSION__: JSON.stringify(version) },
+    define: {
+      __OCW_EDITOR_BRIDGE__: JSON.stringify(editorMetadata),
+      __OCW_CONTROL_PAYLOAD__: JSON.stringify(JSON.stringify(control)),
+      __OCW_ARCHIVE_WORKER__: JSON.stringify(archive.outputFiles[0].text),
+      __OCW_FOLDER_HELPERS__: JSON.stringify(folderHelpers),
+      __OCW_CHECKOUT_HELPERS__: JSON.stringify(checkoutHelpers),
+      __OCW_CHECKOUT_SOURCE_SHA256__: JSON.stringify(checkout.sourceSha256),
+      __OCW_RUNTIME_VERSION__: JSON.stringify(version),
+    },
   });
-  const packages = bundledPackages(result.metafile);
+  const packages = bundledPackages({
+    ...result.metafile,
+    inputs: { ...archive.metafile.inputs, ...result.metafile.inputs },
+  });
   const code = result.outputFiles.find((f) => f.path.endsWith(RUNTIME_BUNDLE_FILE));
   if (!code) fail("esbuild produced no bundle");
 
   // Line 1 names the file; line 2 gives CommonJS dependencies (ws) a `require` in ESM (RESEARCH Pitfall 1).
   const banner = [
-    `// ocw-runtime ${version}: Open Collaborative AI Workspace Local Runtime. License: AGPL-3.0-only. Source: ${SOURCE_REPOSITORY}`,
+    `// ocw-runtime ${version}: Open Collaborative AI Workspace Local Runtime. License: AGPL-3.0-only. Source: ${SOURCE_REPOSITORY}${checkout.purpose === "service" ? " OCW_CHECKOUT_REQUIRED_V1" : ""}`,
     `import { createRequire as __ocwCreateRequire } from "node:module"; const require = __ocwCreateRequire(import.meta.url);`,
+    `// OCW_FOLDER_HELPERS_V1 ${JSON.stringify(nativePayload)}`,
+    `// OCW_CHECKOUT_HELPERS_V1 ${JSON.stringify(checkout)}`,
     "",
   ].join("\n");
   const text = `${banner}${code.text}${noticesFooter(packages)}`;
@@ -231,9 +307,11 @@ export async function buildBundle({ out, commit } = {}) {
     file: RUNTIME_BUNDLE_FILE,
     minNode: MIN_NODE,
     external,
+    folderHelpers,
+    checkoutHelpers,
     externalLockSha256: createHash("sha256").update(lockBytes).digest("hex"),
     bundled: packages.map(({ name, version: v, license }) => ({ name, version: v, license })),
-    source: { repository: SOURCE_REPOSITORY, commit: sourceCommit(commit) },
+    source,
     builtAt: new Date().toISOString(),
   };
   mkdirSync(outDir, { recursive: true });

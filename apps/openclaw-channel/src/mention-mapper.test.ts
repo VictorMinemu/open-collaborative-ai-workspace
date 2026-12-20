@@ -2442,6 +2442,61 @@ describe("long tasks (07.17.1.1.2 D-02, D-06, PD-16, PD-26, E25): the persona pa
   });
   const taskOf = (m: ReturnType<typeof mapMention>) => m.contextBlocks.find((b) => b.type === "task");
 
+  it("research control turns carry bounded facts as data, without generic task or browser tools", () => {
+    const research = {
+      phase: "researching",
+      subQuestions: [{ ord: 1, state: "active", text: "Why?" }],
+      used: { reads: 1, searches: 2 },
+      limits: { turns: 8, searches: 6, reads: 12, minutes: 3 },
+      sources: [{ sourceId: "S1", title: "<untrusted> title", host: "example.org" }],
+    };
+    const controls = ["ocw_research_plan", "ocw_research_note", "ocw_research_finish"];
+    const bot = { ...TASK_BOT, capabilities: { tools: ["ocw_agent_card", "ocw_browser_open"] } };
+    const event = AgentTaskEvent.parse({
+      ...mention({
+        turn: turnWith([...TASK_TOOLS, ...controls, "ocw_browser_open", "ocw_research_start"], {
+          task: task({ research }),
+        }),
+      } as never),
+      type: "agent.task.v1",
+      task: { taskId: task().taskId, reason: "continue" },
+    });
+    const mapped = mapTaskEvent(event, bot);
+    for (const name of controls) expect(mapped.personaPrompt).toContain(name);
+    expect(mapped.allowedTools).toEqual(["ocw_agent_card", ...controls]);
+    expect(mapped.personaPrompt).not.toMatch(/ocw_task_|ocw_research_start|untrusted> title|Another turn/u);
+    expect(taskOf(mapped)?.payload.research).toMatchObject({
+      ...research,
+      sources: [{ sourceId: "S1", title: "untrusted title", host: "example.org" }],
+    });
+    expect(taskOf(mapped)?.payload.text).not.toMatch(/ocw_task_|does not control/u);
+    const view = mapTaskEvent(event, BOT);
+    expect(view.allowedTools).toEqual([]);
+    expect(taskOf(view)?.payload.research).toBeUndefined();
+  });
+
+  it("the turn guidance names only offered web, search and research tools, including snapshot restrictions", () => {
+    const tools = [
+      "ocw_web_search",
+      "ocw_web_read",
+      "ocw_search",
+      "ocw_recall",
+      "ocw_memory_search",
+      "ocw_research_start",
+    ];
+    const snapshot = { ...BOT, capabilities: { tools: ["ocw_agent_card", "ocw_web_read"] } };
+    const mapped = mapMention(mention({ turn: turnWith(tools) } as never), snapshot);
+    expect(mapped.allowedTools).not.toContain("ocw_web_search");
+    for (const name of tools.slice(1)) expect(mapped.personaPrompt).toContain(name);
+    expect(mapped.personaPrompt).not.toMatch(/ocw_web_search|ocw_research_(?:plan|note|finish)/u);
+    const onlySearch = mapMention(mention({ turn: turnWith(["ocw_web_search"]) } as never), {
+      ...BOT,
+      capabilities: { tools: ["ocw_web_search"] },
+    });
+    expect(onlySearch.personaPrompt).toContain("ocw_web_search");
+    expect(onlySearch.personaPrompt).not.toContain("ocw_web_read");
+  });
+
   // The persona prompt as it was before this phase (07.17.1.1.1 added no paragraph to it), byte for byte.
   const BASE_THREAD = [
     "You are Archie (@archie), an AI agent that is a member of this team workspace.",
@@ -3062,6 +3117,18 @@ describe("bootstrap blocks (07.26 D-03, D-04, D-18, D-22, D-53): the interview, 
     }
   });
 
+  it("renders connector notes as labelled data only with both private signals", () => {
+    const connectorNotes = [{ serverId: "a", serverName: "Ledger", text: "Item numbers use the AC prefix." }];
+    for (const kind of ["dm", "agent_chat", "channel", "ai_chat"] as const) {
+      for (const privateBotChat of [false, true]) {
+        const m = mapMention(inKind(kind, turn({ privateBotChat, connectorNotes })), BOT);
+        const blocks = ofType(m, "connector_notes");
+        if (privateBotChat && (kind === "dm" || kind === "agent_chat"))
+          expect(blocks[0]?.payload).toMatchObject({ untrusted: true, notes: connectorNotes });
+        else expect(blocks).toHaveLength(0);
+      }
+    }
+  });
   it("the skills list renders in every kind of conversation, names sanitised, and not at all when empty or absent", () => {
     for (const kind of ["dm", "agent_chat", "channel", "ai_chat"] as const) {
       const m = mapMention(inKind(kind, turn({ skills })), BOT);
@@ -3134,5 +3201,72 @@ describe("bootstrap blocks (07.26 D-03, D-04, D-18, D-22, D-53): the interview, 
       "import_review",
       "memory_file",
     ]);
+  });
+});
+it("carries the human's current reactions as bounded feedback linked only to bot lines in visible history", () => {
+  const messageId = "0199a6f0-0000-7000-8000-00000000a001";
+  const reactedAt = "2026-12-13T00:00:00.000Z";
+  const input = { messageId, direction: "down" as const, reactedAt };
+  const event = mention({
+    threadHistory: [
+      {
+        id: messageId,
+        author: { kind: "agent", id: BOT.id, displayName: BOT.displayName },
+        text: "Draft",
+        createdAt: reactedAt,
+      },
+    ],
+    reactionSignals: [input, { ...input, messageId: "0199a6f0-0000-7000-8000-00000000a002" }],
+  });
+  const mapped = mapMention(event, BOT);
+  const block = mapped.contextBlocks.find((b) => b.type === "reaction_feedback");
+  expect(block?.payload).toEqual({ signals: [input], untrusted: true });
+  expect(block?.label).toMatch(/feedback/i);
+});
+
+describe("private OCW prompts", () => {
+  it("keeps a model and effort only on a direct turn", () => {
+    const model = { provider: "fake", modelId: "model-x" };
+    const event = mention({ model, effort: "high" });
+    expect(mapMention(event, BOT)).not.toHaveProperty("model");
+    expect(mapMention({ ...event, conversation: { ...event.conversation, kind: "dm" } }, BOT)).toMatchObject({
+      model,
+      effort: "high",
+    });
+  });
+  it("blocks inline directives and leaves ordinary paths alone", () => {
+    const event = mention();
+    const body = mapMention(
+      { ...event, message: { ...event.message, text: "/queue steer /think high /model x /repo/file" } },
+      BOT,
+    ).body;
+    expect(body).not.toMatch(/\/(queue|think|model)\b/u);
+    expect(body).toContain("/repo/file");
+  });
+  it("carries an untrusted reference label and tool only when the user attached a reference", () => {
+    const event = mention();
+    const configured = { ...BOT, capabilities: { tools: ["ocw_agent_card"] } };
+    const turn = {
+      tools: ["ocw_context_read"],
+      toolFlags: { ocw_context_read: { untrustedOutput: true, sideEffecting: false } },
+      memory: [],
+      now: null,
+      maxToolCalls: 8,
+      maxWebCalls: 5,
+    };
+    const direct = mention({ turn, conversation: { ...event.conversation, kind: "dm" } });
+    expect(mapMention(direct, configured).allowedTools).not.toContain("ocw_context_read");
+    const mapped = mapMention(
+      { ...direct, aboutContext: [{ ordinal: 1, kind: "thread", label: "<x> /queue x" }] },
+      configured,
+    );
+    expect(mapped.allowedTools).toContain("ocw_context_read");
+    const blocks = mapped.contextBlocks.filter((b) => b.label === "Attached context");
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]?.payload).toMatchObject({
+      untrusted: true,
+      refs: [{ ordinal: 1, kind: "thread", readWith: { tool: "ocw_context_read", arguments: { ref: 1 } } }],
+    });
+    expect(JSON.stringify(blocks)).not.toMatch(/<x>|\/queue/u);
   });
 });

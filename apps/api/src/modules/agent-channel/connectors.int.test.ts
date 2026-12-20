@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { AgentCardRoute, MAX_TOOL_CALLS_PER_TURN } from "@ocw/contracts";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { sha256Hex } from "../../lib/crypto";
+import { finishFixtureTurns } from "../../testing";
 import {
   assertNoGlobalFetch,
   auditRows,
@@ -16,6 +17,7 @@ import {
   registerConnector,
   startConnectorsStack,
 } from "../../testing-connectors";
+import { confirmedVault } from "../../testing-vault";
 import { connectionAad, markNeedsReconnect } from "../connectors";
 
 /**
@@ -53,6 +55,7 @@ async function turnOf(
   text = "who am I on the CRM?",
   mention = false,
 ): Promise<Json> {
+  await finishFixtureTurns(s.stack, s.su, conversationId);
   const msg = await ok(
     who.request("POST", `/api/v1/conversations/${conversationId}/messages`, {
       body: text,
@@ -253,7 +256,7 @@ async function staleAccessToken(userId: string): Promise<string> {
       tx,
       row.secret_id,
       JSON.stringify({ ...bundle, accessToken: stale }),
-      connectionAad(s.orgA, userId, server.id),
+      connectionAad(s.orgA, userId, server.id, row?.id),
     ),
   );
   return stale;
@@ -653,7 +656,7 @@ describe("identity: the turn decides, never the body", () => {
 describe("POST /connectors/list", () => {
   it("lists the asker's connectors, tools with schemas and status, and the bot's keys; never a credential", async () => {
     const key = await ok(
-      s.victor.request("POST", "/api/v1/keychain", {
+      confirmedVault(s.victor, "correct-horse-battery", "POST", "/api/v1/keychain", {
         scope: "personal",
         kind: "api_key",
         name: "Victor KC",
@@ -662,7 +665,11 @@ describe("POST /connectors/list", () => {
       }),
       201,
     );
-    await ok(s.victor.request("PUT", `/api/v1/keychain/${key.id}/agents`, { agentIds: [scoutId] }));
+    await ok(
+      confirmedVault(s.victor, "correct-horse-battery", "PUT", `/api/v1/keychain/${key.id}/agents`, {
+        agentIds: [scoutId],
+      }),
+    );
     const ev = await turnOf(s.victor, victorDm);
     const r = await cell("/connectors/list", { eventId: ev.eventId, agentId: scoutId });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
@@ -725,7 +732,7 @@ describe("unit keys: only where every reader is inside the unit; organization ke
     await ok(s.victor.request("POST", `/api/v1/units/${sales}/members`, { userId: s.samId }));
     const key = (name: string, unitId: string | null) =>
       ok(
-        s.victor.request("POST", "/api/v1/keychain", {
+        confirmedVault(s.victor, "correct-horse-battery", "POST", "/api/v1/keychain", {
           scope: "unit",
           unitId,
           kind: "api_key",
@@ -738,7 +745,11 @@ describe("unit keys: only where every reader is inside the unit; organization ke
     unitKey = await key("Sales ERP", sales);
     orgKey = await key("Company ERP", null);
     for (const k of [unitKey, orgKey]) {
-      await ok(s.victor.request("PUT", `/api/v1/keychain/${k.id}/agents`, { agentIds: [scoutId] }));
+      await ok(
+        confirmedVault(s.victor, "correct-horse-battery", "PUT", `/api/v1/keychain/${k.id}/agents`, {
+          agentIds: [scoutId],
+        }),
+      );
     }
     // #sales-room: Sam (Sales) and Víctor (an admin: in every unit's audience). #general: public, Alex reads it.
     salesRoom = (
@@ -817,3 +828,175 @@ describe("unit keys: only where every reader is inside the unit; organization ke
     expect(codeOf(r)).toBe("unit_audience");
   });
 });
+
+it("the final DM offer carries just the asker's connector notes, never a team channel", async () => {
+  const text = "Sam uses a different billing code";
+  await ok(s.sam.request("PUT", "/api/v1/connectors/" + server.id + "/notes", { text, ifVersion: 0 }));
+  const direct = await turnOf(s.sam, samDm);
+  expect(direct.turn.privateBotChat).toBe(true);
+  expect(direct.turn.connectorNotes).toEqual([{ serverId: server.id, serverName: server.name, text }]);
+  expect(JSON.stringify((await turnOf(s.victor, victorDm)).turn)).not.toContain(text);
+  const room = await ok(
+    s.victor.request("POST", "/api/v1/channels", { name: "notes-private", visibility: "private" }),
+  );
+  await ok(
+    s.victor.request("POST", "/api/v1/channels/" + room.id + "/members", { kind: "agent", id: scoutId }),
+  );
+  await ok(
+    s.victor.request("POST", "/api/v1/channels/" + room.id + "/members", { kind: "user", id: s.samId }),
+  );
+  const shared = await turnOf(s.sam, room.id, "@scout check a record", true);
+  expect(shared.turn.connectorNotes).toBeUndefined();
+  expect(shared.turn.privateBotChat).not.toBe(true);
+});
+it("a private approval stays with its account across default changes and refuses a removed account", async () => {
+  const { authorize, callback } = await import("../../testing-connectors");
+  const base = "/api/v1/connectors/" + server.id + "/accounts";
+  const add = await ok(s.sam.request("POST", base, { label: "Work" }));
+  expect((await callback(s, await authorize(s, add.authorizeUrl), s.sam)).status).toBe(302);
+  const accounts = (await ok(s.sam.request("GET", "/api/v1/connectors/" + server.id))).accounts as Json[];
+  const work = accounts.find((a) => a.label === "Work");
+  const main = accounts.find((a) => a.isDefault);
+  if (!work || !main) throw new Error("both accounts must be available");
+  await ok(s.sam.request("PATCH", base + "/" + work.id, { isDefault: true }));
+  const saved = await ok(
+    s.sam.request("POST", "/api/v1/tool-approval-policies", {
+      scope: "me",
+      mode: "always",
+      toolPattern: safe + "__whoami",
+    }),
+    201,
+  );
+  const ask = async (detail: string) => {
+    const turn = await turnOf(s.sam, samDm);
+    expect(turn.turn.toolFlags[safe + "__whoami"].approval).toBe("always");
+    const exec = (eventId: string, account?: string) =>
+      cell("/connectors/call", {
+        eventId,
+        agentId: scoutId,
+        connector: safe,
+        tool: "whoami",
+        arguments: { detail },
+        account,
+        toolCallId: "client-" + detail,
+      });
+    const r = await exec(turn.eventId, "Work");
+    expect(codeOf(r)).toBe("approval_required");
+    const id = r.body?.error.details.approval.id;
+    const [activity] = (
+      await s.su.query("select steps from app.bot_turn_activity where event_id=$1", [turn.eventId])
+    ).rows;
+    expect(activity.steps).toContainEqual(
+      expect.objectContaining({
+        target: "Acme CRM · whoami",
+        verb: "called",
+        outcome: expect.objectContaining({ kind: "waiting_approval" }),
+        approvalMessageRoute: expect.stringContaining("/chat/"),
+      }),
+    );
+    expect(JSON.stringify(activity)).not.toContain("Work");
+    const [row] = (
+      await s.su.query(
+        "select a.action_hash,a.card_message_id,t.connection_id,t.requester_decides from app.approval_requests a join app.tool_call_approvals t on t.id=a.resource_id where a.id=$1",
+        [id],
+      )
+    ).rows;
+    expect(row).toMatchObject({ connection_id: work.id, requester_decides: true });
+    const path = "/api/v1/conversations/" + samDm + "/messages";
+    const page = await ok(s.sam.request("GET", path));
+    const own = (page.messages as Json[]).find((m) => m.id === row.card_message_id);
+    expect(own?.card.approval.account).toEqual({ name: "Work", isDefault: detail === "bound" });
+    expect((await s.victor.request("GET", path)).status).not.toBe(200);
+    const events = await s.su.query(
+      "select payload from app.stream_events where payload::text like $1 and organization_id=$2",
+      ["%" + row.card_message_id + "%", s.orgA],
+    );
+    expect(events.rows.length).toBeGreaterThan(0);
+    expect(JSON.stringify(events.rows)).not.toContain('"name":"Work"');
+    const decision = { outcome: "approved", actionHash: row.action_hash };
+    expect(
+      (await s.victor.request("POST", "/api/v1/approvals/" + id + "/decision", decision)).status,
+    ).not.toBe(200);
+    await ok(s.sam.request("POST", "/api/v1/approvals/" + id + "/decision", decision));
+    const [delivery] = (
+      await s.su.query(
+        "select payload from app.stream_events where stream_id=$1 and type='agent.card_action.v1' and payload->'cardAction'->>'messageId'=$2",
+        ["cell:" + s.orgA, row.card_message_id],
+      )
+    ).rows;
+    return () => exec(delivery.payload.eventId);
+  };
+  const run = await ask("bound");
+  await ok(s.sam.request("PATCH", base + "/" + main.id, { isDefault: true }));
+  const answer = await ok(run());
+  expect(JSON.parse(answer.content).subject).toBe(String(work.accountLabel).split("@")[0]);
+  expect(codeOf(await run())).toBe("approval_used");
+  const again = await ask("removed");
+  await ok(s.sam.request("DELETE", base + "/" + work.id));
+  expect(codeOf(await again())).toBe("account_not_found");
+  await ok(s.sam.request("DELETE", "/api/v1/tool-approval-policies/" + saved.id + "?expectedVersion=1"), 204);
+}, 120000);
+it("picks an explicitly named OAuth account through the proxy, refuses ambiguous choice and rechecks audience on a delivered turn", async () => {
+  const { authorize, callback } = await import("../../testing-connectors");
+  const add = await ok(
+    s.sam.request("POST", "/api/v1/connectors/" + server.id + "/accounts", { label: "Café" }),
+  );
+  const response = await callback(s, await authorize(s, add.authorizeUrl), s.sam);
+  expect(response.status).toBe(302);
+  const [extra] = (
+    await s.su.query(
+      "select id,account_label from app.connector_connections where user_id=$1 and server_id=$2 and not is_default",
+      [s.samId, server.id],
+    )
+  ).rows;
+  expect(extra).toBeDefined();
+  const ev = await turnOf(s.sam, samDm);
+  const identity = { eventId: ev.eventId, agentId: scoutId };
+  const invoke = (account?: string) =>
+    cell("/connectors/call", { ...identity, connector: safe, tool: "whoami", arguments: {}, account });
+  const { connectors } = await ok(cell("/connectors/list", identity));
+  expect(connectors.find((c: Json) => c.connector === safe).accounts).toContainEqual({
+    name: "Café",
+    default: false,
+  });
+  const named = await ok(invoke("CAFE"));
+  expect(JSON.parse(named.content).subject).toBe(String(extra.account_label).split("@")[0]);
+  expect(JSON.parse((await ok(invoke())).content).subject).toBe(await subjectOf(s.samId));
+  expect((await invoke("missing")).body?.error.code).toBe("account_not_found");
+  await s.su.query("update app.mcp_servers set account_choice='ask' where id=$1", [server.id]);
+  expect((await invoke()).body?.error).toMatchObject({
+    code: "account_choice_required",
+    details: { accounts: expect.arrayContaining(["Café"]) },
+  });
+  expect(JSON.parse((await ok(invoke("default"))).content).subject).toBe(await subjectOf(s.samId));
+  const httpTurn = await turnOf(s.sam, samDm);
+  const http = (url: string, headers?: Record<string, string>) =>
+    cell("/http-requests", {
+      eventId: httpTurn.eventId,
+      agentId: scoutId,
+      handle: safe,
+      method: "POST",
+      account: "Café",
+      url,
+      headers,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "whoami", arguments: {} },
+      }),
+    });
+  const endpoint = s.fakeBase + "/mcp-oauth/mcp";
+  expect(JSON.parse((await ok(http(endpoint))).body).subject).toBe(String(extra.account_label).split("@")[0]);
+  expect((await http(endpoint + "?x=1")).status).toBe(409);
+  expect((await http(endpoint, { "x-override": "x" })).status).toBe(400);
+  await s.su.query(
+    "insert into app.mcp_server_audiences(organization_id,server_id,kind,target_id,created_by) values($1,$2,'user',$3,$3)",
+    [s.orgA, server.id, s.victorId],
+  );
+  expect((await invoke("Café")).body?.error.code).toBe("connector_unavailable");
+  expect(JSON.stringify((await cell("/connectors/list", identity)).body)).not.toContain("Café");
+  expect(JSON.stringify(await auditRows(s, s.orgA, ["bot.tool_call", "connector.connected"]))).not.toContain(
+    "Café",
+  );
+}, 120000);

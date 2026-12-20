@@ -2,20 +2,25 @@
 
 import type { Attachment, ChannelSummary, Message } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
-import { MessagesSquare, X } from "lucide-react";
+import { MessagesSquare, MoreHorizontal, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { canStopTurn } from "@/components/agent/model";
 import { type LiveActivityRow, useLiveActivity } from "@/components/browser/bot-activity";
 import { LiveChip } from "@/components/browser/live-chip";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ChatLaunchItem } from "@/components/work-zone/chat-launch";
+import { useChatLaunch } from "@/components/work-zone/new-session-dialog";
 import { useIsDesktop } from "@/hooks/use-media-query";
 import { useAttachmentsConfig } from "@/lib/attachment-queries";
 import { useCardRootEditor } from "@/lib/board-manage-queries";
 import { findCard, useBoard } from "@/lib/board-queries";
 import { markThreadRead, useThread } from "@/lib/chat-queries";
 import { permalinkPath } from "@/lib/permalink";
+import { useOfferContext } from "@/lib/use-open-context";
+import { AskMyAgentItem } from "./ask-my-agent";
 import { DropZone } from "./attachments/drop-zone";
 import { CardEditDialog } from "./board/card-edit-dialog";
 import { isCardAuthor, menuColumns } from "./board/card-menu";
@@ -23,6 +28,7 @@ import { CardStrip, cardRootView } from "./board/card-strip";
 import { attachmentLimitsHint, Composer, type ComposerApi, type MentionCandidate } from "./composer";
 import { MessageList, type PendingMessage } from "./message-list";
 import { PrincipalAvatar } from "./principal-avatar";
+import { type QuoteSubmission, useQuoteDraft } from "./quote-preview";
 import { type Typer, TypingIndicator } from "./typing";
 import type { UnitMentionCandidate } from "./use-chat-directory";
 import { useCentreOnce } from "./use-permalink-window";
@@ -39,7 +45,12 @@ interface ThreadPanelProps {
   pending: PendingMessage[];
   canPost: boolean;
   onClose: () => void;
-  onSend: (body: string, threadRootId: string, attachments: Attachment[]) => void;
+  onSend: (
+    body: string,
+    threadRootId: string,
+    attachments: Attachment[],
+    submission: QuoteSubmission,
+  ) => void;
   onRetry: (p: PendingMessage) => void;
   onTyping: (threadRootId: string) => void;
   /** A permalink to a reply of this thread (`m` with `thread`): scrolled to and highlighted (CHAT-14). */
@@ -86,6 +97,7 @@ function ThreadBody({
   };
   const scroll = useStickToBottom(`${replies.length}:${myPending.length}:${threadTypers.length}`, rootId);
   const participants = thread.data?.participants ?? [];
+  useOfferContext("thread", channel.id, thread.isSuccess ? `#${channel.name}` : null, rootId);
   // CHAT-02: an open, visible thread is read up to its newest reply (the Threads view and other devices follow
   // through `thread.read`); new replies arriving while it is open are read too.
   const qc = useQueryClient();
@@ -108,6 +120,7 @@ function ThreadBody({
     [channel.id],
   );
 
+  const quote = useQuoteDraft(me.id, channel.id, rootId, composerApi, linkFor, canPost);
   // A board card's thread (07.1-11, BOARD-02): when the root is a card in the loaded board cache, the card strip sits
   // under the header with the card's structured data, the root shows only the description, and the author's "Edit
   // message" on the root opens the card editor (the generic edit refuses card roots). Every other thread, and every
@@ -120,6 +133,21 @@ function ThreadBody({
   const openCardEditor = useCallback(() => setEditingCard(true), []);
   const isAuthor = !!card && isCardAuthor(card, me.id);
   const root = thread.data?.root;
+  const launch = useChatLaunch(
+    canPost &&
+      channel.isMember &&
+      !channel.archivedAt &&
+      channel.layout !== "board" &&
+      thread.isSuccess &&
+      root?.id === rootId &&
+      root.conversationId === channel.id &&
+      !root.deletedAt &&
+      !root.threadId &&
+      (root.status === "sent" || root.status === "completed")
+      ? { kind: "thread", conversationId: channel.id, threadRootId: rootId }
+      : null,
+    `#${channel.name}`,
+  );
   // A card root past its column's loaded page has no strip, but its own "Edit message" still opens the card editor
   // after a lookup by id (07.1 fix); a plain root keeps the inline editor.
   const deepCard = useCardRootEditor(channel.id, snapshot, canPost);
@@ -159,6 +187,29 @@ function ThreadBody({
         ) : null}
         {/* 07.8-26 (UI-SPEC Surface 1b): a bot's browser opened in this thread. */}
         <LiveChip conversationId={channel.id} threadRootId={rootId} />
+        {launch.enabled ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              aria-label="Thread options"
+              ref={launch.trigger}
+              className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring max-lg:size-11"
+            >
+              <MoreHorizontal className="size-4" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <ChatLaunchItem open={launch.open} />
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : null}
+        {thread.isSuccess ? (
+          <AskMyAgentItem
+            onSelect={onClose}
+            item={{
+              ref: { kind: "thread", conversationId: channel.id, rootMessageId: rootId },
+              label: `#${channel.name}`,
+            }}
+          />
+        ) : null}
         <button
           type="button"
           aria-label="Close thread"
@@ -169,6 +220,7 @@ function ThreadBody({
           <X className="size-4" />
         </button>
       </header>
+      {launch.dialog}
       {card && snapshot ? (
         <CardStrip
           convId={channel.id}
@@ -224,6 +276,7 @@ function ThreadBody({
                 showTombstones
                 anchorId={highlightId}
                 linkFor={linkFor}
+                onQuote={quote.choose}
                 {...(card
                   ? { onEdit: canPost && isAuthor ? openCardEditor : null }
                   : deepEdit !== undefined
@@ -253,6 +306,7 @@ function ThreadBody({
                 {...(pinnedBy ? { pinnedBy } : {})}
                 anchorId={highlightId}
                 linkFor={linkFor}
+                onQuote={quote.choose}
                 onAnchorHidden={onReplyHidden}
                 live={live}
                 liveStop={liveStop}
@@ -264,6 +318,7 @@ function ThreadBody({
         <TypingIndicator typers={threadTypers} stop={typingStop} />
         <div className="shrink-0 px-4 pb-[max(env(safe-area-inset-bottom),12px)] sm:px-5">
           <Composer
+            quoteDraft={quote.draft}
             testId="thread-composer"
             placeholder={canPost ? "Reply…" : "Join the channel to reply"}
             disabled={!canPost}
@@ -275,7 +330,7 @@ function ThreadBody({
             apiRef={composerApi}
             onSend={(body, _ids, files) => {
               scroll.scrollToBottom();
-              onSend(body, rootId, files);
+              onSend(body, rootId, files, quote.take(body, files));
             }}
           />
         </div>
@@ -314,6 +369,7 @@ export function ThreadPanel(props: ThreadPanelProps) {
     return (
       <aside
         data-thread-panel=""
+        aria-label="Thread"
         className="flex w-[min(420px,42vw)] shrink-0 flex-col border-l bg-background lg:w-[440px]"
       >
         <ThreadBody {...props} />

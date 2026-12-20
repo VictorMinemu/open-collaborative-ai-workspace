@@ -7,8 +7,13 @@ import {
 } from "@ocw/contracts";
 import { botTaskProcesses, botTasks, type Tx, tenantOf } from "@ocw/db";
 import { and, asc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import type { Core } from "../../core";
 import type { AgentMention } from "../../lib/chat-agent-bridge";
-import type { TurnTaskOffer } from "../bot-capabilities";
+import { backgroundScope, type TurnTaskOffer } from "../bot-capabilities";
+import type { PermissionService } from "../organization";
+import { conversationAudience } from "./memory-files";
+import { selectPrivateConnection } from "./private-capabilities";
+import { turnResearchOf } from "./research-view";
 
 /**
  * Phase 07.17.1.1.2 (D-02, D-09, D-10; PD-05, PD-07, PD-13; ADR-0042): decides which task tools and which task facts one
@@ -32,6 +37,22 @@ export type TaskOffer = TurnTaskOffer & {
   /** `bot_task_processes.id` of the processes listed in `task.finishedProcesses` (control turns only). */
   reportedProcessIds: string[];
 };
+
+/** Only a controller delivered via the task scheduler carries this offer.
+ * Never include a connection nonce or a bearer capability in the turn. */
+export async function scopeTaskOffer(
+  tx: Tx,
+  deps: { core: Core; perms: PermissionService },
+  task: TaskOffer,
+  p: { agent: { modelProvider: string; modelId: string }; conversationId: string },
+) {
+  if (task.offer !== "control" || !task.taskId || task.task?.research) return;
+  const mission = await deps.core.missionForTurn?.(tx, task.taskId);
+  if (mission) task.mission = mission;
+  if (!(await selectPrivateConnection(tx, deps, "helper"))) return;
+  const audience = await conversationAudience(tx, { conversationId: p.conversationId });
+  task.helperScope = backgroundScope(p.agent, audience);
+}
 
 type Trigger = NonNullable<AgentMention["trigger"]>;
 
@@ -103,6 +124,7 @@ export async function turnTaskOf(
   }
   const task: TurnTask = {
     taskId: row.id,
+    ...(row.kind === "research" && opts.listProcesses ? { research: await turnResearchOf(tx, row) } : {}),
     status: row.status === "waiting" ? "waiting" : "running",
     goal: row.goal,
     progress: row.progress,
@@ -184,8 +206,12 @@ export async function taskOfferFor(
     // WR-04: besides its own turns, only the requester's own message takes control while it waits (PD-07); a consult
     // hop (another bot's text), an automation run or an item only sees it.
     const control =
-      current ||
-      (PERSON_TRIGGERS.has(p.trigger) && row.requesterUserId === p.askerUserId && row.status === "waiting");
+      row.kind === "research"
+        ? current && p.askerUserId === row.requesterUserId && p.trigger === "task"
+        : current ||
+          (PERSON_TRIGGERS.has(p.trigger) &&
+            row.requesterUserId === p.askerUserId &&
+            row.status === "waiting");
     const { task, reportedProcessIds } = await turnTaskOf(tx, row, { listProcesses: control });
     return { offer: control ? "control" : "view", task, taskId: row.id, reportedProcessIds };
   }

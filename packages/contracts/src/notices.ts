@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { PoolProvider } from "./account-pool";
-import { AUTOMATION_LIMITS, AutomationTimeZone, ClockTime } from "./automations";
+import { AUTOMATION_LIMITS, AutomationTimeZone, BackgroundFailureCause, ClockTime } from "./automations";
 import { Id, IsoDateTime } from "./common";
 
 // Phase 07.24 (D-05 … D-09, D-25, D-29, D-30): notices are per-person records, never chat messages. The server composes
@@ -12,7 +12,7 @@ import { Id, IsoDateTime } from "./common";
 export const NoticeSource = z.enum(["agent", "automation", "task", "reminder", "system", "follow_up"]);
 export type NoticeSource = z.infer<typeof NoticeSource>;
 
-/** The closed list of notice kinds (outline § 3.4). `follow_up.due` is reserved for E7: it has no producer and no title. */
+/** The closed list of notice kinds (outline § 3.4). */
 export const NoticeKind = z.enum([
   "agent.notice",
   "automation.run_failed",
@@ -39,8 +39,41 @@ export const NoticeKind = z.enum([
   "skill.required",
   "skill.review_requested",
   "skill.review_decided",
+  "approval.waiting",
+  "work_session.scratch_expiring",
+  "messaging.assigned",
+  "meeting.due",
+  "usage.budget",
+  "work_session.follow",
 ]);
 export type NoticeKind = z.infer<typeof NoticeKind>;
+
+/** Private session notices carry the occurrence to the owner. The subscription epoch stays on the server. */
+export const WorkSessionFollowEvent = z.enum([
+  "waiting_approval",
+  "task_completed",
+  "task_failed",
+  "mention",
+  "prompt_completed",
+  "device_disconnected",
+]);
+export type WorkSessionFollowEvent = z.infer<typeof WorkSessionFollowEvent>;
+export const WorkSessionFollowSource = z.strictObject({
+  userId: Id,
+  sessionId: Id,
+  event: WorkSessionFollowEvent,
+  sourceId: Id,
+  epoch: Id,
+});
+export type WorkSessionFollowSource = z.infer<typeof WorkSessionFollowSource>;
+
+/** The recipient and session are stored as user_id and link_ref_id. The source is also indexed independently of the epoch. */
+export function workSessionFollowKey(source: WorkSessionFollowSource): string {
+  const { event, sourceId, epoch } = WorkSessionFollowSource.parse(source);
+  return `work_session.follow:${event}:${sourceId.toLowerCase()}:${epoch.toLowerCase()}`;
+}
+
+const FOLLOW_TITLE = "A session you follow has an update";
 
 export interface NoticeKindTraits {
   readonly source: NoticeSource;
@@ -110,7 +143,23 @@ export const NOTICE_KINDS = {
   "skill.offered": { source: "system", mutable: true, digestible: false, label: "Skill offers" },
   "skill.required": { source: "system", mutable: true, digestible: true, label: "Required skills" },
   "skill.review_requested": { source: "system", mutable: true, digestible: true, label: "Skill reviews" },
+  "approval.waiting": { source: "system", mutable: false, digestible: false, label: "Approval requests" },
+  "meeting.due": { source: "system", mutable: true, digestible: true, label: "Upcoming meetings" },
+  "usage.budget": { source: "system", mutable: true, digestible: true, label: "Daily usage warnings" },
+  "work_session.scratch_expiring": {
+    source: "system",
+    mutable: true,
+    digestible: true,
+    label: "Temporary folders",
+  },
   "skill.review_decided": { source: "system", mutable: true, digestible: false, label: "Skill reviews" },
+  "messaging.assigned": {
+    source: "system",
+    mutable: true,
+    digestible: true,
+    label: "External inbox assignments",
+  },
+  "work_session.follow": { source: "system", mutable: true, digestible: true, label: "Followed sessions" },
 } as const satisfies Readonly<Record<NoticeKind, NoticeKindTraits>>;
 
 /** A kind the person may mute, derived from `NOTICE_KINDS` (never typed by hand). */
@@ -151,21 +200,49 @@ export type NoticeTab = z.infer<typeof NoticeTab>;
  * proposal (the admins' review, or the proposer's list) and a registered MCP server, never its URL or host. 07.27
  * (D-46, D-58): a skill (its page) and a skill review (the review sheet), by id only, never a name, title or path.
  */
-export const NoticeLink = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("conversation"), conversationId: Id }),
-  z.strictObject({ kind: z.literal("message"), conversationId: Id, messageId: Id }),
+export const RecoveryTarget = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("automation"), automationId: Id }),
   z.strictObject({ kind: z.literal("scheduled"), automationId: Id, agentId: Id }),
+  z.strictObject({ kind: z.literal("follow_up"), agentId: Id, id: Id }),
+]);
+export type RecoveryTarget = z.infer<typeof RecoveryTarget>;
+export const NoticeLink = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("meeting"), occurrenceId: Id }),
+  z.strictObject({ kind: z.literal("usage") }),
+  z.strictObject({ kind: z.literal("conversation"), conversationId: Id }),
+  z.strictObject({ kind: z.literal("message"), conversationId: Id, messageId: Id }),
+  ...RecoveryTarget.options,
   z.strictObject({ kind: z.literal("account_pool") }),
   z.strictObject({ kind: z.literal("connector_proposal"), proposalId: Id }),
   z.strictObject({ kind: z.literal("connector"), serverId: Id }),
   z.strictObject({ kind: z.literal("skill"), skillId: Id }),
+  z.strictObject({ kind: z.literal("work_session"), sessionId: Id }),
   z.strictObject({ kind: z.literal("skill_review"), reviewId: Id }),
+  z.strictObject({ kind: z.literal("approval"), approvalId: Id }),
+  z.strictObject({ kind: z.literal("messaging_thread"), threadId: Id }),
+  z.strictObject({ kind: z.literal("messaging_queue") }),
+  z.strictObject({ kind: z.literal("work_approval"), sessionId: Id }),
 ]);
 export type NoticeLink = z.infer<typeof NoticeLink>;
 
 export const NoticeTitle = z.string().min(1).max(NOTICE_LIMITS.titleMax);
 export const NoticeBody = z.string().min(1).max(NOTICE_LIMITS.bodyMax);
+
+export const RecoveryAction = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("reconnect"), serverId: Id }),
+  z.strictObject({ kind: z.literal("manage_connection"), serverId: Id }),
+  z.strictObject({ kind: z.enum(["choose_model", "history", "review_source", "resume"]) }),
+  z.strictObject({ kind: z.literal("check_limit"), resetAt: IsoDateTime.nullable() }),
+]);
+export type RecoveryAction = z.infer<typeof RecoveryAction>;
+export const NoticeRecovery = z.strictObject({
+  cause: BackgroundFailureCause,
+  target: RecoveryTarget,
+  action: RecoveryAction,
+  integration: NoticeTitle.nullable(),
+  work: NoticeTitle.nullable(),
+});
+export type NoticeRecovery = z.infer<typeof NoticeRecovery>;
 
 /** One notice as its owner reads it (`GET /me/notices`). Nobody else ever reads it (owner-only RLS, D-05). */
 export const Notice = z
@@ -178,6 +255,9 @@ export const Notice = z
     /** Plain text (never Markdown) for agent and reminder notices; the daily summary's lines; else null. */
     body: NoticeBody.nullable(),
     link: NoticeLink.nullable(),
+    /** Only an authorized owner read carries these coordinates. The subscription epoch stays on the server. */
+    follow: z.strictObject({ recipientId: Id, sourceId: Id, event: WorkSessionFollowEvent }).optional(),
+    recovery: NoticeRecovery.nullable().optional(),
     state: NoticeState,
     /** Arrived under the daily digest: no toast, no live badge bump (D-08). */
     silent: z.boolean(),
@@ -187,8 +267,24 @@ export const Notice = z
     createdAt: IsoDateTime,
   })
   .superRefine((n, ctx) => {
+    if (n.follow !== undefined && n.kind !== "work_session.follow")
+      ctx.addIssue({
+        code: "custom",
+        path: ["follow"],
+        message: "Only a follow notice can identify a session occurrence",
+      });
     if (n.source !== NOTICE_KINDS[n.kind].source) {
       ctx.addIssue({ code: "custom", path: ["source"], message: "not the kind's source" });
+    }
+    if (
+      n.kind === "work_session.follow" &&
+      (n.agentId !== null ||
+        n.body !== null ||
+        n.title !== FOLLOW_TITLE ||
+        n.link?.kind !== "work_session" ||
+        n.recovery != null)
+    ) {
+      ctx.addIssue({ code: "custom", message: "A follow notice needs the fixed title and a session link" });
     }
     if ((n.state === "snoozed") !== (n.snoozedUntil !== null)) {
       ctx.addIssue({ code: "custom", path: ["snoozedUntil"], message: "set exactly when snoozed" });
@@ -198,6 +294,43 @@ export const Notice = z
     }
   });
 export type Notice = z.infer<typeof Notice>;
+
+/** Opt in only on a single authenticated read. Lists and legacy clients still receive the strict Notice. */
+export const NoticeReadQuery = z.strictObject({ workAlert: z.literal("1").optional() });
+export const WorkAlertNotice = z
+  .strictObject({
+    notice: Notice,
+    workApproval: z.strictObject({ recipientId: Id, approvalId: Id }).optional(),
+  })
+  .refine(({ notice, workApproval }) => {
+    if (notice.state !== "open" || notice.silent || notice.recovery != null || notice.seenAt !== null)
+      return false;
+    if (notice.kind === "work_session.follow")
+      return !workApproval && !!notice.follow && notice.follow.event !== "prompt_completed";
+    return (
+      notice.kind === "approval.waiting" &&
+      notice.link?.kind === "work_approval" &&
+      !!workApproval &&
+      notice.agentId === null &&
+      notice.body === null
+    );
+  });
+export type WorkAlertNotice = z.infer<typeof WorkAlertNotice>;
+
+export const BACKGROUND_ATTENTION = "An automated check needs attention.";
+
+/** Derive both lines from a checked destination, including when an old row had a user-supplied title. */
+export function modelRefusalText(link: NoticeLink | null) {
+  if (link?.kind !== "scheduled" && link?.kind !== "automation")
+    return { title: BACKGROUND_ATTENTION, body: null };
+  return {
+    title: "An automation didn't run because its model is no longer allowed.",
+    body:
+      link.kind === "scheduled"
+        ? "Choose an allowed model in Scheduled before the next run."
+        : "Choose an allowed model in Automations before the next run.",
+  };
+}
 
 export const NoticeList = z.object({
   items: z.array(Notice).max(NOTICE_LIMITS.pageSize),
@@ -324,8 +457,8 @@ export type NoticesClearedEvent = z.infer<typeof NoticesClearedEvent>;
 
 // ---------------------------------------------------------------- titles (D-25, D-30, UI-SPEC § 6.7)
 
-/** Every kind a producer may write; `follow_up.due` is reserved (E7) and has no title. */
-export type ComposableNoticeKind = Exclude<NoticeKind, "follow_up.due">;
+/** A fixed title exists for every producer. */
+export type ComposableNoticeKind = NoticeKind;
 
 /**
  * The names a title is composed from. Names are data, never markup: each is stripped of Markdown control characters,
@@ -385,6 +518,7 @@ const skillOr = (parts: TitleParts, fallback: string) =>
 const wholeNumber = (n: unknown) => (typeof n === "number" && Number.isInteger(n) && n >= 0 ? n : null);
 
 const NOTICE_TITLES: Readonly<Record<ComposableNoticeKind, TitleSentence>> = {
+  "follow_up.due": { uses: [], compose: () => "A follow-up needs your attention." },
   "agent.notice": { uses: ["agent"], compose: (p) => `Note from ${p.agent ?? "your agent"}` },
   "automation.run_failed": {
     uses: ["automation"],
@@ -476,6 +610,11 @@ const NOTICE_TITLES: Readonly<Record<ComposableNoticeKind, TitleSentence>> = {
     uses: ["person", "title", "version"],
     compose: (p) => `${p.person ?? "Someone"} asked you to review ${skillOr(p, "a skill")}`,
   },
+  "messaging.assigned": { uses: [], compose: () => "A conversation needs your attention" },
+  "approval.waiting": { uses: [], compose: () => "Your approval is needed" },
+  "meeting.due": { uses: [], compose: () => "Your meeting starts soon" },
+  "usage.budget": { uses: [], compose: () => "Check today's usage" },
+  "work_session.scratch_expiring": { uses: [], compose: () => "Your temporary folder expires in 2 days" },
   "skill.review_decided": {
     uses: ["person", "title", "version", "target"],
     compose: (p, n) => {
@@ -493,6 +632,7 @@ const NOTICE_TITLES: Readonly<Record<ComposableNoticeKind, TitleSentence>> = {
       }
     },
   },
+  "work_session.follow": { uses: [], compose: () => FOLLOW_TITLE },
 };
 
 /** Markdown and HTML control characters: a name never carries markup into a title. */
@@ -525,8 +665,7 @@ function shorten(text: string, units: number): string {
 /**
  * The title of a notice: the kind's fixed sentence (UI-SPEC § 6.7) with the names placed in it. Plain text on one line,
  * never Markdown, at most `NOTICE_LIMITS.titleMax` characters: when the names do not fit, they share the room left by
- * the sentence (shortest first, each ending in "…" when cut), so the sentence itself is always whole. Throws for a kind
- * that has no title (`follow_up.due`, reserved).
+ * the sentence (shortest first, each ending in "…" when cut), so the sentence itself is always whole.
  */
 export function composeNoticeTitle(kind: ComposableNoticeKind, names: NoticeTitleNames): string {
   const sentence: TitleSentence | undefined = NOTICE_TITLES[kind];

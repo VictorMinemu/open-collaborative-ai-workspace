@@ -1,3 +1,4 @@
+import { INSTALLED_WORKSPACE_ORIGIN } from "@ocw/contracts";
 import * as dbSchema from "@ocw/db";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
@@ -95,7 +96,14 @@ export function createAuth(env: Env, authDb: NodePgDatabase) {
     baseURL: env.OCW_PUBLIC_API_URL,
     basePath: "/api/auth",
     secret: env.BETTER_AUTH_SECRET,
-    trustedOrigins: [env.OCW_PUBLIC_WEB_URL, env.OCW_PUBLIC_API_URL, ...env.OCW_TRUSTED_ORIGINS],
+    // Restrict custom-scheme trust to requests from that exact document.
+    // Web requests cannot use it to add a callback destination.
+    trustedOrigins: (request) => [
+      env.OCW_PUBLIC_WEB_URL,
+      env.OCW_PUBLIC_API_URL,
+      ...env.OCW_TRUSTED_ORIGINS,
+      ...(request?.headers.get("origin") === INSTALLED_WORKSPACE_ORIGIN ? [INSTALLED_WORKSPACE_ORIGIN] : []),
+    ],
     telemetry: { enabled: false },
     database: drizzleAdapter(authDb, {
       provider: "pg",

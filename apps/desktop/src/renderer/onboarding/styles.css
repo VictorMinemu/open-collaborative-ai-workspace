@@ -57,6 +57,8 @@ body {
 
 .shell {
   height: 100%;
+  overflow-y: auto;
+  scroll-padding-block: 44px 20px;
   display: flex;
   flex-direction: column;
   padding: 48px 40px 24px;
@@ -216,12 +218,47 @@ h1 {
   font-size: 13px;
 }
 
-.input.code {
-  height: 52px;
+.pair-code {
+  display: block;
+  padding: 8px 12px;
   font-family: var(--mono);
   font-size: 22px;
   letter-spacing: 0.18em;
   text-align: center;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--background);
+}
+
+:where(#pair-form) code,
+#pair-machine,
+.pair-code {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+#pair-progress {
+  margin: 0;
+}
+
+#pair-progress:empty {
+  display: none;
+}
+
+.shell :focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shell .step,
+  .shell .btn.busy .spinner {
+    animation: none;
+  }
+
+  .shell * {
+    transition: none;
+  }
 }
 
 .advanced summary {

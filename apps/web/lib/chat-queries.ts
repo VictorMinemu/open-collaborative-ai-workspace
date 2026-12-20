@@ -21,9 +21,11 @@ import {
   DmSummary as DmSummarySchema,
   type DmUserCounterpart,
   IanaTimeZone,
+  type LearningInput,
   type MarkUnreadRequest,
   MENTION_KINDS,
   type Message,
+  type MessageContextRefView,
   type MessageDeletedEvent,
   type MessageInvokedSkill,
   type MessagePage,
@@ -32,6 +34,7 @@ import {
   Ok,
   PinnedMessageList,
   type PinUpdatedEvent,
+  type PostMessageRequest,
   type ReactionSummary,
   type ReactionUpdatedEvent,
   SavedList,
@@ -48,6 +51,7 @@ import {
 } from "@ocw/contracts";
 import {
   type InfiniteData,
+  type Query,
   type QueryClient,
   useInfiniteQuery,
   useMutation,
@@ -57,6 +61,9 @@ import {
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { mergeCard } from "./agent-cards";
 import { api, isApiError } from "./api";
+import { boardKeys } from "./board-queries";
+import { reactionFromEvent, startReactionEdit } from "./chat-reaction-edits";
+import { requireSafeChatIntent } from "./secret-preflight";
 
 export const chatKeys = {
   channels: ["chat", "channels"] as const,
@@ -68,6 +75,7 @@ export const chatKeys = {
   thread: (rootId: string) => ["chat", "thread", rootId] as const,
   threads: ["chat", "thread"] as const,
   pins: (convId: string) => ["chat", "pins", convId] as const,
+  quote: (conversationId: string, messageId: string) => ["chat", "quote", conversationId, messageId] as const,
   allMessages: ["chat", "messages"] as const,
   saved: ["chat", "saved"] as const,
   /** The Threads view (CHAT-02); not under the `thread` prefix of single threads. */
@@ -113,6 +121,30 @@ export function useCreateChannel() {
       void qc.invalidateQueries({ queryKey: chatKeys.channels });
     },
   });
+}
+
+/** Drop the old label even if the next list request fails. A response that
+ * started before revocation must not put the entry back in the sidebar. */
+export function removeRevokedChannel(qc: QueryClient, id: string) {
+  void qc.cancelQueries({ queryKey: chatKeys.channels });
+  qc.setQueryData<ChannelList>(chatKeys.channels, (list) =>
+    list ? { ...list, channels: list.channels.filter((item) => item.id !== id) } : list,
+  );
+  for (const key of [
+    chatKeys.channel(id),
+    chatKeys.members(id),
+    chatKeys.messages(id),
+    chatKeys.pins(id),
+    chatKeys.turnActivity(id),
+    boardKeys.board(id),
+  ]) {
+    qc.removeQueries({ queryKey: key });
+  }
+  for (const [queryKey, thread] of qc.getQueriesData<ThreadResponse>({ queryKey: chatKeys.threads })) {
+    if (thread?.root.conversationId === id) qc.removeQueries({ queryKey, exact: true });
+  }
+  invalidateQuotes(qc, id, undefined, true);
+  void qc.invalidateQueries({ queryKey: chatKeys.channels });
 }
 
 function patchChannel(qc: QueryClient, id: string, patch: Partial<ChannelSummary>) {
@@ -283,12 +315,81 @@ export function useAgents() {
 
 // ---------------------------------------------------------------- messages
 
+// A Work Zone marker changes a viewer-specific card, not the surrounding
+// history. Keep the affected IDs across coalesced events and cancelled reads.
+const pendingCards = new WeakMap<Query, Set<string>>();
+export function refreshWindowCards(query: Query, ids: Set<string> | null) {
+  if (!ids) pendingCards.delete(query);
+  else if (ids.size) pendingCards.set(query, new Set([...(pendingCards.get(query) ?? []), ...ids]));
+}
+
+async function readWindow(qc: QueryClient, convId: string, signal: AbortSignal, anchorId?: string | null) {
+  const key = windowKey(convId, anchorId);
+  const query = qc.getQueryCache().find({ queryKey: key, exact: true });
+  const pending = query && pendingCards.get(query);
+  const get = (around?: string | null) =>
+    api.get(
+      `/api/v1/conversations/${convId}/messages?limit=50${around ? `&around=${encodeURIComponent(around)}` : ""}`,
+      { schema: MessagePageSchema, signal },
+    );
+  const before = qc.getQueryData<MessagePage>(key);
+  if (!query || !pending || !before) return get(anchorId);
+  const ids = new Set(before.messages.filter((m) => pending.has(m.id)).map((m) => m.id));
+  const fresh = new Map<string, Message>();
+  for (const id of ids) {
+    // One window can cover several nearby markers. A detached window never
+    // grows to include a new arrival outside its current bounds.
+    const page = await get(id);
+    signal.throwIfAborted();
+    if (page.anchorId !== id || page.threadRootId) continue;
+    for (const row of page.messages) {
+      if (!ids.delete(row.id)) continue;
+      if (
+        row.conversationId === convId &&
+        row.threadId === null &&
+        !row.deletedAt &&
+        row.authorKind === "system" &&
+        row.authorId === null &&
+        row.status === "sent" &&
+        row.body === "Work Zone update" &&
+        row.card?.workCard
+      )
+        fresh.set(row.id, row);
+    }
+  }
+  signal.throwIfAborted();
+  if (pendingCards.get(query) === pending) pendingCards.delete(query);
+  // Paging, reactions and live inserts may have run during the read.
+  const current = qc.getQueryData<MessagePage>(key) ?? before;
+  return {
+    ...current,
+    messages: current.messages.map((message) => {
+      const updated = fresh.get(message.id);
+      if (
+        !updated ||
+        message.card ||
+        message.deletedAt ||
+        message.threadId !== null ||
+        message.organizationId !== updated.organizationId ||
+        message.conversationId !== convId ||
+        message.seq !== updated.seq ||
+        message.authorKind !== "system" ||
+        message.authorId !== null ||
+        message.status !== "sent" ||
+        message.body !== updated.body
+      )
+        return message;
+      return { ...message, card: updated.card };
+    }),
+  };
+}
+
 export function useMessages(channelId: string, enabled: boolean) {
+  const qc = useQueryClient();
   return useQuery({
     enabled,
     queryKey: chatKeys.messages(channelId),
-    queryFn: ({ signal }) =>
-      api.get(`/api/v1/conversations/${channelId}/messages?limit=50`, { schema: MessagePageSchema, signal }),
+    queryFn: ({ signal }) => readWindow(qc, channelId, signal),
     retry: retryUnlessClientError,
     staleTime: Number.POSITIVE_INFINITY,
     gcTime: 5 * 60_000,
@@ -304,14 +405,11 @@ const windowKey = (convId: string, anchorId?: string | null) =>
  * resolves to its root, `threadRootId`). Detached from the live tail: live messages never grow it at the bottom.
  */
 export function useMessagesAround(convId: string, anchorId: string | null) {
+  const qc = useQueryClient();
   return useQuery({
     enabled: !!anchorId,
     queryKey: chatKeys.around(convId, anchorId ?? ""),
-    queryFn: ({ signal }) =>
-      api.get(
-        `/api/v1/conversations/${convId}/messages?limit=50&around=${encodeURIComponent(anchorId ?? "")}`,
-        { schema: MessagePageSchema, signal },
-      ),
+    queryFn: ({ signal }) => readWindow(qc, convId, signal, anchorId),
     retry: retryUnlessClientError,
     staleTime: Number.POSITIVE_INFINITY,
     gcTime: 60_000,
@@ -412,8 +510,20 @@ function browserTimeZone(): string | undefined {
 
 export function postMessage(
   channelId: string,
-  body: { body: string; threadRootId?: string; clientMessageId: string },
+  body: Pick<
+    PostMessageRequest,
+    | "body"
+    | "quotedMessageId"
+    | "threadRootId"
+    | "fileRef"
+    | "contextRefs"
+    | "attachmentIds"
+    | "learningInput"
+  > & {
+    clientMessageId: string;
+  },
 ): Promise<Message> {
+  requireSafeChatIntent(body.body);
   const clientTimeZone = browserTimeZone();
   return api.post(`/api/v1/conversations/${channelId}/messages`, {
     body: clientTimeZone ? { ...body, clientTimeZone } : body,
@@ -430,14 +540,32 @@ export function applyMessage(qc: QueryClient, message: Message) {
   if (message.activity) finishTurnActivity(qc, message.conversationId, message.activity.eventId);
   // 07.25 (D-30): only the poster's response carries a question's `fileRef` (realtime frames never do), so when the
   // frame put the message first, the response still adds the chip to it.
-  const { fileRef } = message;
+  const { fileRef, contextRefs, turnModel, botQueue, quote } = message;
+  if (message.hasQuote && !quote) {
+    const queryKey = message.threadId
+      ? chatKeys.thread(message.threadId)
+      : chatKeys.messages(message.conversationId);
+    void qc.invalidateQueries({ queryKey });
+  }
+  const hasRefs = !!(quote || fileRef || contextRefs || turnModel || botQueue);
+  const hydrateActivity = message.activity && message.activity.filesChanged === undefined;
+
   const withRef = (m: Message): Message =>
-    fileRef && m.id === message.id && !m.fileRef ? { ...m, fileRef } : m;
+    m.id === message.id
+      ? {
+          ...m,
+          ...(fileRef ? { fileRef } : {}),
+          ...(quote ? { quote } : {}),
+          ...(contextRefs ? { contextRefs } : {}),
+          ...(turnModel ? { turnModel } : {}),
+          ...(botQueue ? { botQueue } : {}),
+        }
+      : m;
   if (message.threadId) {
     qc.setQueryData<ThreadResponse>(chatKeys.thread(message.threadId), (prev) => {
       if (!prev) return prev;
       if (prev.replies.some((r) => r.id === message.id))
-        return fileRef ? { ...prev, replies: prev.replies.map(withRef) } : prev;
+        return hasRefs ? { ...prev, replies: prev.replies.map(withRef) } : prev;
       const replies = [...prev.replies, message].sort((a, b) => a.seq - b.seq);
       const participants = prev.participants.some(
         (p) => p.kind === message.author?.kind && p.id === message.author?.id,
@@ -448,14 +576,16 @@ export function applyMessage(qc: QueryClient, message: Message) {
           : prev.participants;
       return { ...prev, replies, participants };
     });
+    if (hydrateActivity) void qc.invalidateQueries({ queryKey: chatKeys.thread(message.threadId) });
     return;
   }
   qc.setQueryData<MessagePage>(chatKeys.messages(message.conversationId), (prev) => {
     if (!prev) return prev;
     if (prev.messages.some((m) => m.id === message.id))
-      return fileRef ? { ...prev, messages: prev.messages.map(withRef) } : prev;
+      return hasRefs ? { ...prev, messages: prev.messages.map(withRef) } : prev;
     return { ...prev, messages: [...prev.messages, message].sort((a, b) => a.seq - b.seq) };
   });
+  if (hydrateActivity) void qc.invalidateQueries({ queryKey: chatKeys.messages(message.conversationId) });
 }
 
 /**
@@ -486,8 +616,12 @@ export function applyThreadUpdate(qc: QueryClient, channelId: string, ev: Thread
 
 // ---------------------------------------------------------------- edit (CHAT-06)
 
-export function editMessage(id: string, body: string): Promise<Message> {
-  return api.patch(`/api/v1/messages/${id}`, { body: { body }, schema: MessageSchema });
+export function editMessage(id: string, body: string, learningInput?: LearningInput): Promise<Message> {
+  requireSafeChatIntent(body);
+  return api.patch(`/api/v1/messages/${id}`, {
+    body: { body, ...(learningInput ? { learningInput } : {}) },
+    schema: MessageSchema,
+  });
 }
 
 /**
@@ -509,8 +643,113 @@ function mergeMessage(prev: Message, next: Message): Message {
   };
 }
 
+/** Strip the preview synchronously before starting new viewer-authorized reads. */
+export function invalidateQuotes(
+  qc: QueryClient,
+  conversationId: string,
+  sourceId?: string,
+  revoked = false,
+) {
+  const draftKey = sourceId ? chatKeys.quote(conversationId, sourceId) : ["chat", "quote", conversationId];
+  if (revoked) qc.removeQueries({ queryKey: draftKey });
+  else if (!sourceId || qc.getQueryState(draftKey)) void qc.invalidateQueries({ queryKey: draftKey });
+  const changedKeys = new Set<readonly unknown[]>();
+  const matchesQuote = (m: Message) =>
+    m.conversationId === conversationId &&
+    m.quote?.state === "available" &&
+    (!sourceId || m.quote.id === sourceId);
+  // An agent reply in another conversation may display the same channel
+  // or one of its threads. Never match by display name or an ID prefix.
+  const channelPath = `/chat/${conversationId}`;
+  const matchesContext = (ref: MessageContextRefView) =>
+    revoked && ref.kind !== "work_session" && ref.readable && ref.href?.split("?", 1)[0] === channelPath;
+  const matches = (m: Message) => matchesQuote(m) || !!m.contextRefs?.some(matchesContext);
+  const patch = (m: Message): Message => {
+    const updated: Message = matchesQuote(m) ? { ...m, quote: { state: "unavailable" } } : m;
+    if (!updated.contextRefs?.some(matchesContext)) return updated;
+    return {
+      ...updated,
+      contextRefs: updated.contextRefs.map((item) =>
+        matchesContext(item) ? { ...item, readable: false, label: null, href: null } : item,
+      ),
+    };
+  };
+  const refresh = <T>(key: readonly unknown[], change: (prev: T) => T) => {
+    for (const [queryKey, prev] of qc.getQueriesData<T>({ queryKey: key })) {
+      // A response started before revocation can introduce a reference for the
+      // first time. Cancel even a first load and let active readers fetch again.
+      const pending = revoked && qc.getQueryState(queryKey)?.fetchStatus !== "idle";
+      const updated = prev && change(prev);
+      if (prev === updated && !pending) continue;
+      void qc.cancelQueries({ queryKey, exact: true });
+      if (prev !== updated) qc.setQueryData(queryKey, updated);
+      changedKeys.add(queryKey);
+    }
+  };
+  refresh<MessagePage>(revoked ? chatKeys.allMessages : chatKeys.messages(conversationId), (pg) =>
+    pg.messages.some(matches) ? { ...pg, messages: pg.messages.map(patch) } : pg,
+  );
+  refresh<ThreadResponse>(chatKeys.threads, (t) =>
+    matches(t.root) || t.replies.some(matches)
+      ? { ...t, root: patch(t.root), replies: t.replies.map(patch) }
+      : t,
+  );
+  refresh<PinnedMessageList>(revoked ? ["chat", "pins"] : chatKeys.pins(conversationId), (p) =>
+    p.pins.some((item) => matches(item.message))
+      ? { ...p, pins: p.pins.map((item) => ({ ...item, message: patch(item.message) })) }
+      : p,
+  );
+  const removed = (m: Message) => revoked && m.conversationId === conversationId;
+  refresh<InfiniteData<SavedList>>(chatKeys.saved, (d) =>
+    d.pages.some((pg) => pg.items.some((item) => removed(item.message) || matches(item.message)))
+      ? {
+          ...d,
+          pages: d.pages.map((pg) => ({
+            ...pg,
+            items: pg.items
+              .filter((item) => !removed(item.message))
+              .map((item) => ({ ...item, message: patch(item.message) })),
+          })),
+        }
+      : d,
+  );
+  refresh<InfiniteData<ThreadList>>(chatKeys.threadList, (d) => {
+    let affected = false;
+    let unreadRemoved = 0;
+    for (const page of d.pages) {
+      for (const t of page.threads) {
+        if (removed(t.root)) {
+          affected = true;
+          if (t.unreadReplies > 0) unreadRemoved++;
+        } else if (matches(t.root) || t.lastReplies?.some(matches)) {
+          affected = true;
+        }
+      }
+    }
+    if (!affected) return d;
+    return {
+      ...d,
+      pages: d.pages.map((pg, index) => ({
+        ...pg,
+        ...(index === 0 && unreadRemoved && pg.unreadThreads !== undefined
+          ? { unreadThreads: Math.max(0, pg.unreadThreads - unreadRemoved) }
+          : {}),
+        threads: pg.threads
+          .filter((t) => !removed(t.root))
+          .map((t) => ({
+            ...t,
+            root: patch(t.root),
+            lastReplies: t.lastReplies?.map(patch),
+          })),
+      })),
+    };
+  });
+  for (const queryKey of changedKeys) void qc.invalidateQueries({ queryKey, exact: true });
+}
+
 /** Applies an edited message (PATCH response or `message.updated`) to the page and thread caches. */
 export function applyMessageUpdate(qc: QueryClient, message: Message) {
+  invalidateQuotes(qc, message.conversationId, message.id);
   if (message.activity) finishTurnActivity(qc, message.conversationId, message.activity.eventId);
   // 07.27-40: a realtime frame carries a `/name` invocation as stored (no `readable`, the manifest hash as version);
   // the viewer's title and version label come only from the REST read. A copy already resolved keeps them; a first
@@ -556,6 +795,7 @@ export function deleteMessage(id: string): Promise<{ ok: true }> {
  * tombstone (empty body, no reactions or attachments). The list hides it unless it still has replies.
  */
 export function applyMessageDeleted(qc: QueryClient, ev: MessageDeletedEvent) {
+  invalidateQuotes(qc, ev.conversationId, ev.messageId);
   const tomb = (m: Message): Message =>
     m.id === ev.messageId
       ? {
@@ -563,6 +803,8 @@ export function applyMessageDeleted(qc: QueryClient, ev: MessageDeletedEvent) {
           body: "",
           mentions: [],
           deletedAt: ev.deletedAt,
+          quote: undefined,
+          hasQuote: undefined,
           replyCount: ev.replyCount,
           reactions: [],
           attachments: [],
@@ -608,6 +850,7 @@ function patchMessage(
 
 /** One emoji's chip set to `next` (removed when null or at count 0); a new emoji goes last (first-reaction order). */
 function withReaction(m: Message, emoji: string, next: ReactionSummary | null): Message {
+  if (m.deletedAt) return m;
   const list = m.reactions ?? [];
   const i = list.findIndex((r) => r.emoji === emoji);
   if (!next || next.count <= 0) return i < 0 ? m : { ...m, reactions: list.filter((r) => r.emoji !== emoji) };
@@ -616,22 +859,40 @@ function withReaction(m: Message, emoji: string, next: ReactionSummary | null): 
 }
 
 /**
- * Applies `reaction.updated` (P-04: absolute count, first reactors, actor). `mine` only changes when the actor is
- * the viewer; any other actor keeps the viewer's own state.
+ * Applies the absolute count and first reactors from `reaction.updated` (P-04).
+ * A partial list alone cannot rule out the viewer's own reaction.
  */
 export function applyReactionUpdate(qc: QueryClient, ev: ReactionUpdatedEvent, meId: string) {
-  const isMe = ev.actor.kind === "user" && ev.actor.id === meId;
+  // A queue change or a reconnect can have started a page read before this
+  // event. An older snapshot must not undo the live count. Restart only
+  // overlapping reads so the viewer still gets fresh queue and thread data.
+  const pending: (readonly unknown[])[] = [];
+  const restart = (queryKey: readonly unknown[]) => {
+    const state = qc.getQueryState(queryKey);
+    if (!state || state.fetchStatus === "idle") return;
+    void qc.cancelQueries({ queryKey, exact: true });
+    pending.push(queryKey);
+  };
+  restart(chatKeys.thread(ev.threadId ?? ev.messageId));
+  if (!ev.threadId) {
+    for (const { queryKey } of qc
+      .getQueryCache()
+      .findAll({ queryKey: chatKeys.messages(ev.conversationId) })) {
+      restart(queryKey);
+    }
+  }
+  const confirmed = reactionFromEvent(qc, ev, meId);
   patchMessage(qc, ev, (m) => {
     const prev = m.reactions?.find((r) => r.emoji === ev.emoji);
-    const mine = isMe ? ev.added : (prev?.mine ?? false);
+    const mine = confirmed ?? prev?.mine ?? false;
     return withReaction(m, ev.emoji, { emoji: ev.emoji, count: ev.count, mine, members: ev.members });
   });
+  for (const queryKey of pending) void qc.invalidateQueries({ queryKey, exact: true });
 }
 
 /**
- * Toggles the viewer's `emoji` on `message`: optimistic in every cache, then PUT/DELETE; on failure the previous
- * chip comes back and the error is thrown for the caller's toast. The `reaction.updated` echo sets the absolute
- * count afterwards (idempotent).
+ * Update all cached copies immediately. A failed request only reverts its own pending change.
+ * The caller still gets the error for its toast.
  */
 export async function toggleReaction(qc: QueryClient, message: Message, emoji: string, meId: string) {
   const before = message.reactions?.find((r) => r.emoji === emoji) ?? null;
@@ -645,13 +906,20 @@ export async function toggleReaction(qc: QueryClient, message: Message, emoji: s
     members: adding ? [...others, me].slice(0, 20) : others,
   };
   const at = { messageId: message.id, conversationId: message.conversationId, threadId: message.threadId };
+  const finish = startReactionEdit(qc, meId, message.id, before, optimistic);
   patchMessage(qc, at, (m) => withReaction(m, emoji, optimistic));
   const path = `/api/v1/messages/${message.id}/reactions/${encodeURIComponent(emoji)}`;
   try {
     if (adding) await api.put(path, { body: {}, schema: Ok });
     else await api.del(path, { schema: Ok });
+    finish(true);
   } catch (err) {
-    patchMessage(qc, at, (m) => withReaction(m, emoji, before));
+    const rollback = finish(false);
+    if (rollback)
+      patchMessage(qc, at, (m) => {
+        const next = rollback(m.reactions?.find((r) => r.emoji === emoji));
+        return next === undefined ? m : withReaction(m, emoji, next);
+      });
     throw err;
   }
 }

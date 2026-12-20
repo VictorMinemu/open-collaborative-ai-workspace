@@ -31,7 +31,10 @@ export function registerModelRoutes(app: App, core: Core, gateway: ModelGateway)
         const userId = authOf(req).userId;
         const list = await gateway.listModels(tx, userId);
         // The toggles before a model is picked (05-11): the composer adds each model's own web support.
-        const webReason = await webPolicyReason(tx, perms, userId, await loadAiChatPolicy(tx));
+        const webReason =
+          core.env.OCW_WEB_RESEARCH === "off"
+            ? "web_research_off"
+            : await webPolicyReason(tx, perms, userId, await loadAiChatPolicy(tx));
         return { ...list, tools: aiToolStates({ reason: webReason, on: false }) };
       }),
   );

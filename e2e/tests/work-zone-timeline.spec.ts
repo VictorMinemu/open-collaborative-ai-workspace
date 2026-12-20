@@ -8,16 +8,18 @@ import {
   expect,
   type Locator,
   type Page,
-  test,
 } from "@playwright/test";
+import { WORK_SESSION_GRAINS as G } from "../../packages/contracts/src/permissions";
 import { expectNoSeriousA11y } from "../support/a11y";
-import { type Actor, apiAs, BASE_URL, ensureMember, openAs } from "../support/actors";
+import { type Actor, apiAs, BASE_URL, ensureMember, openAs, userIdOf } from "../support/actors";
+import { test } from "../support/keys-test";
 import {
   captureReview,
   expectNoSidewaysScroll,
   expectTouchTargets,
   unnamedControls,
 } from "../support/layout";
+import { grantSessionAction } from "../support/work-zone-actions";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { ADMIN } from "./env";
 
@@ -69,6 +71,7 @@ interface Detail {
   prompts: Prompt[];
 }
 
+const actionRules: string[] = [];
 let admin: APIRequestContext;
 let tina: APIRequestContext;
 let tag = "";
@@ -133,18 +136,24 @@ async function axeBothThemes(page: Page): Promise<void> {
 const hold = () => rmSync(release, { force: true });
 const releaseHold = () => writeFileSync(release, "go");
 
-test.beforeAll(async () => {
+test.use({ trace: "off", screenshot: "off", video: "off" });
+test.beforeAll(async ({ privateOutput }) => {
+  void privateOutput;
   test.setTimeout(180_000);
   tag = test.info().project.name === "mobile" ? "390" : "1440";
   run = `${tag}-${Date.now().toString(36)}`;
   admin = await apiAs(ADMIN);
-  await ensureMember(admin, TINA, "developer");
+  const tinaId = await ensureMember(admin, TINA, "developer");
+  for (const permission of [G.QUEUE, G.STEER, G.CANCEL] as const) {
+    actionRules.push(await grantSessionAction(admin, tinaId, permission));
+  }
   tina = await apiAs(TINA);
   holdDir = mkdtempSync(join(tmpdir(), "ocw-e2e-timeline-hold-"));
   release = join(holdDir, "release");
   device = await startFakeDevice(tina, {
     name: `E2E Timeline ${run}`,
     projectName: `wztl-${run}`,
+    extraProjects: [`wztl-decision-${run}`],
     env: {
       OCW_RUNTIME_FAKE_DELAY_MS: "600",
       OCW_RUNTIME_FAKE_HOLD_FILE: release,
@@ -154,7 +163,8 @@ test.beforeAll(async () => {
   });
 });
 
-test.afterAll(async () => {
+test.afterAll(async ({ privateOutput }) => {
+  void privateOutput;
   // A held turn would keep the session busy: release it before archiving.
   if (release) releaseHold();
   for (const c of contexts) await c.close().catch(() => undefined);
@@ -167,7 +177,13 @@ test.afterAll(async () => {
   await device?.stop().catch(() => undefined);
   if (holdDir) rmSync(holdDir, { recursive: true, force: true });
   await tina?.dispose();
-  await admin?.dispose();
+  try {
+    for (const id of actionRules.reverse()) {
+      expect.soft((await admin.delete(`/api/v1/permission-rules/${id}`)).ok()).toBe(true);
+    }
+  } finally {
+    await admin?.dispose();
+  }
 });
 
 test("Queued prompts in the chat, Steer waiting then received, and the compact work log", async ({
@@ -216,8 +232,32 @@ test("Queued prompts in the chat, Steer waiting then received, and the compact w
     running.getByTestId("thought-line").filter({ hasText: FAKE_THINKING_TEXT, visible: true }).first(),
   ).toBeVisible({ timeout: 15_000 });
   await expect(
-    running.getByTestId("tool-card").filter({ hasText: "README.md", visible: true }).first(),
+    running.getByTestId("tool-card").filter({ hasText: "Read", visible: true }).first(),
   ).toBeVisible({ timeout: 15_000 });
+  await expect(running.getByTestId("tool-card").filter({ hasText: "README.md" })).toHaveCount(0);
+  const normal = page.getByRole("radio", { name: "Normal", exact: true });
+  const verbose = page.getByRole("radio", { name: "Verbose", exact: true });
+  const summary = page.getByRole("radio", { name: "Summary", exact: true });
+  const announcer = page.getByTestId("steer-announcer");
+  await announcer.evaluate((region) => {
+    let changes = 0;
+    region.setAttribute("data-observed", "0");
+    new MutationObserver(() => {
+      if (region.textContent?.trim()) region.setAttribute("data-observed", String(++changes));
+    }).observe(region, { childList: true, subtree: true, characterData: true });
+  });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expectTouchTargets(page, page.getByTestId("stream-toolbar"));
+  await expect(normal).toBeChecked();
+  await normal.press("ArrowRight");
+  await expect(verbose).toBeChecked();
+  await expect(running.getByTestId("tool-card")).toHaveCount(1);
+  await expect(running.getByTestId("tool-details")).toHaveCount(0);
+  await expect(running.getByTestId("thought-line")).toHaveCount(1);
+  await expect(running.getByTestId("working")).toHaveCount(1);
+  await expect(page.getByTestId("steer-announcer")).toHaveCount(1);
+  await verbose.press("ArrowLeft");
+  await expect(normal).toBeChecked();
   expect((await detail(sessionId)).prompts.find((p) => p.id === firstId)?.status).toBe("running");
   // Review WR-10 (D-07): the live tool row is a 44 px target on a phone.
   await expectTouchTargets(page, running.getByTestId("live-work"));
@@ -286,6 +326,22 @@ test("Queued prompts in the chat, Steer waiting then received, and the compact w
   }
   await expectNoSidewaysScroll(page, "session with a steer waiting to be read");
   await captureReview(page, `07131116-steer-waiting-${tag}`);
+  for (const view of [summary, verbose, normal]) {
+    await view.check();
+    await expect(view).toBeChecked();
+    await expect(mark).toHaveAttribute("data-state", "waiting");
+    await expect(steered).toContainText(TINA.name);
+    await expect(shownBubbles(page)).toHaveCount(1);
+    await expect(bubble(page, third)).toHaveCount(1);
+    await expect(running.getByTestId("working")).toHaveCount(1);
+    await expect(announcer).toHaveAttribute("data-observed", "0");
+    if (view === summary) {
+      await expect(running.getByTestId("tool-card")).toHaveCount(0);
+      await expect(running.getByTestId("thought-line")).toHaveCount(0);
+    }
+    await expectNoSidewaysScroll(page);
+    await captureReview(page, `wz-stream-${await view.inputValue()}-live-${tag}`);
+  }
 
   // ---- released: the steer is read ("Steer received", axe again for the green), the turn folds into "Worked for…"
   // and "Continued for…", and its answer lists the steer; the API reads it completed in the first turn
@@ -331,4 +387,71 @@ test("Queued prompts in the chat, Steer waiting then received, and the compact w
   const thirdId = (await promptByBody(sessionId, third))?.id ?? "";
   await expect(page.locator(`[data-turn="${thirdId}"]`)).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId("timeline-queued")).toHaveCount(0);
+  await expect(announcer).toHaveText(STEER_RECEIVED);
+  await expect(announcer).toHaveAttribute("data-observed", "1");
+  const scroller = page.getByTestId("session-scroller");
+  await scroller.evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  const top = () => firstTurn.evaluate((node) => node.getBoundingClientRect().top);
+  const initial = await top();
+  for (const view of [verbose, normal, summary]) {
+    await view.check();
+    await expect(view).toBeChecked();
+    await expect.poll(async () => Math.abs((await top()) - initial)).toBeLessThan(2);
+    await expect(firstTurn.getByTestId("steer-mark")).toHaveCount(1);
+    await expect(firstTurn.getByTestId("assistant-message").last()).toContainText(`Steered: ${second}`);
+    await expect(announcer).toHaveAttribute("data-observed", "1");
+    await axeBothThemes(page);
+    await captureReview(page, `wz-stream-${await view.inputValue()}-history-${tag}`);
+  }
+  await expect(firstTurn.getByTestId("turn-outcome")).toBeVisible();
+  await expect(firstTurn.getByTestId("tool-card")).toHaveCount(0);
+  const details = firstTurn.getByTestId("turn-details");
+  await details.press("Enter");
+  await expect(details).toBeFocused();
+  await expect(details).toHaveAttribute("aria-expanded", "true");
+  await expect(firstTurn.getByTestId("tool-card").first()).toBeVisible();
+  await expect(firstTurn.getByTestId("tool-details")).toHaveCount(0);
+  await details.press("Space");
+  await expect(details).toBeFocused();
+  await expect(firstTurn.getByTestId("tool-card")).toHaveCount(0);
+  await page.reload();
+  await expect(mark).toHaveAttribute("data-state", "received", { timeout: 30_000 });
+  await expect(announcer).toHaveText("");
+
+  // A pending decision stays actionable while density changes, including after a denial.
+  actionRules.push(await grantSessionAction(admin, await userIdOf(tina), G.APPROVE));
+  // The first session still owns its checkout even after its turn finishes.
+  const projectId = device?.extraProjectIds[`wztl-decision-${run}`];
+  expect(projectId).toBeTruthy();
+  expect(projectId).not.toBe(device?.projectId);
+  const decision = await tina.post("/api/v1/work-sessions", {
+    data: {
+      projectId,
+      runtime: "claude-code",
+      permissionMode: "default",
+      title: "Decision review",
+      prompt: "Check the draft",
+    },
+  });
+  expect(decision.status()).toBe(200);
+  const decisionId = ((await decision.json()) as { id: string }).id;
+  sessionIds.push(decisionId);
+  await page.goto(`${BASE_URL}/work-zone/${decisionId}`);
+  const banner = page.getByTestId("approval-banner");
+  await expect(banner).toBeVisible({ timeout: 30_000 });
+  for (const view of [summary, normal, verbose, summary]) {
+    await view.check();
+    await expect(banner).toHaveCount(1);
+    await expect(banner.getByTestId("approve-once")).toBeEnabled();
+    await expect(banner.getByTestId("deny")).toBeEnabled();
+  }
+  await banner.getByTestId("deny").click();
+  await banner.getByTestId("deny-comment").fill("Leave the draft as is");
+  await banner.getByTestId("confirm-deny").click();
+  await expect(banner).toHaveCount(0);
+  await expect(page.getByTestId("session-view")).toHaveAttribute("data-status", "idle", { timeout: 30_000 });
+  await expect(page.getByTestId("approval-line")).toHaveAttribute("data-status", "denied");
+  await expect(page.getByTestId("assistant-message").last()).toBeVisible();
 });

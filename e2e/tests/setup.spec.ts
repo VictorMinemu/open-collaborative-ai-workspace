@@ -1,4 +1,5 @@
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "../support/keys-test";
 import { ADMIN, API_URL, SETUP_TOKEN, shot } from "./env";
 
 test("first-run setup creates the organization and its admin", async ({ page, request }) => {

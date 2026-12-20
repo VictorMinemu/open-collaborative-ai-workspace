@@ -291,7 +291,8 @@ async function checkCaller(
  */
 async function catalogAccount(tx: Tx, claims: ModelProxyTokenClaims): Promise<PoolAccountRow | null> {
   const provider = POOL_PROVIDER_OF_RUNTIME[claims.rt];
-  const [rows, policy] = await Promise.all([listPoolAccounts(tx, provider), loadPoolPolicy(tx, provider)]);
+  const rows = await listPoolAccounts(tx, provider);
+  const policy = await loadPoolPolicy(tx, provider);
   const ctx = {
     deviceId: claims.dev,
     consumer: "work_zone" as const,

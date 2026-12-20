@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { BotSkillCandidate, BotSkillsView, STORE_SKILL_LIMITS } from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { TestClient } from "../../testing";
+import { finishFixtureTurns, type TestClient } from "../../testing";
 import {
   type CanarySkills,
   fails,
@@ -83,6 +83,7 @@ async function samTurnWith(agentId: string): Promise<Json> {
       }) as Promise<Res>,
     )
   ).id as string;
+  await finishFixtureTurns(s.stack, s.su, dm);
   const msg = await ok(
     s.sam.request("POST", `/api/v1/conversations/${dm}/messages`, {
       body: `which skills? ${randomUUID().slice(0, 6)}`,

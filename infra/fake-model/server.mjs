@@ -1,4 +1,10 @@
 #!/usr/bin/env node
+import { createHash } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { createFakeBackground } from "./fake-background.mjs";
 // Deterministic fake LLM for e2e/CI (never shipped in the default profile, never metered).
 //
 // Speaks just enough of two wire protocols for OpenClaw 2026.9.7:
@@ -31,6 +37,7 @@
 // carrying a `<participants>` roster, with a `<turn_context>` in the last user message, answers
 // `Hi <names>! (participants: <humans>) Echo: <last message body>` (+ the attachment suffix, no tools suffix).
 //
+// `[[activity-label]]` requests a fixed, synthetic activity label on the final OpenAI-compatible stream.
 // `[[echo-model]]` (07.24-05) in the same message: the reply is exactly `model=<the request body's model>` (at most 200
 // characters, no suffix) on chat completions and Anthropic messages, streamed or not, so a turn proves which model
 // served it (the real-cell proof of a session's model switched through `sessions.patch`).
@@ -126,11 +133,7 @@
 // OCW_FAKE_ERP_TOKEN (optional: the bearer `/erp-mcp` requires; default `e2e-erp-token`).
 // FAKE_MODEL_DEBUG=1 (optional, off by default: log a short preview of each tool-offering request's messages,
 // to diagnose directive parsing inside a real cell; run-container-smoke.sh passes it through).
-import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
-import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { createGrowthProbe, fakeGrowthReply, growthPurpose } from "./fake-memory-growth.mjs";
 
 // Images built before 03.1-09 only ship server.mjs (the container smoke bind-mounts this file alone): the
 // model routes keep working there, only the fake MCP routes are missing.
@@ -182,6 +185,12 @@ try {
   console.warn("fake-model: fake-sandboxd.mjs not found, /__sandboxd disabled");
 }
 // And the fake transcription engine (07.13.1.1.5).
+let createMeetingFixtures = null;
+try {
+  ({ createMeetingFixtures } = await import("./fake-meetings.mjs"));
+} catch (error) {
+  if (error?.code !== "ERR_MODULE_NOT_FOUND") throw error;
+}
 let createFakeTranscription = null;
 try {
   ({ createFakeTranscription } = await import("./fake-transcription.mjs"));
@@ -212,6 +221,14 @@ try {
 } catch (error) {
   if (error?.code !== "ERR_MODULE_NOT_FOUND") throw error;
   console.warn("fake-model: fake-forge.mjs not found, forge archive routes disabled");
+}
+// Some smoke tests still bind-mount just server.mjs.
+let handleFakeWeb = null;
+try {
+  ({ handleFakeWeb } = await import("./fake-web.mjs"));
+} catch (error) {
+  if (error?.code !== "ERR_MODULE_NOT_FOUND") throw error;
+  console.warn("fake-model: fake-web.mjs not found, web research fixtures disabled");
 }
 // And the fake Responses API (Phase 5).
 let fakeResponses = null;
@@ -556,10 +573,22 @@ function promptFromAnthropic(body) {
 
 function capture(kind, body) {
   if (!CAPTURE_DIR) return;
+  // Keep private evidence in the in-process observer only.
+  const purpose =
+    kind === "anthropic"
+      ? growthPurpose([contentText(body.system)])
+      : kind === "openai" && Array.isArray(body.messages)
+        ? growthPurpose(
+            body.messages
+              .filter((m) => m.role === "system" || m.role === "developer")
+              .map((m) => contentText(m.content)),
+          )
+        : null;
+  const record = purpose ? { purpose, requests: 1 } : body;
   mkdirSync(CAPTURE_DIR, { recursive: true });
   writeFileSync(
     path.join(CAPTURE_DIR, `${Date.now()}-${++counter}-${kind}.json`),
-    JSON.stringify(body, null, 2),
+    JSON.stringify(record, null, 2),
   );
 }
 
@@ -714,16 +743,40 @@ export function turnFlags(messages) {
     cacheRead: Number(CACHE_RE.exec(text)?.[1] ?? 0),
     httpStatus: Number(HTTP_RE.exec(text)?.[1] ?? 0),
     echoModel: ECHO_MODEL_RE.test(text),
+    activityLabel: text.includes("[[activity-label]]"),
     suffix: `${images > 0 ? ` [images:${images}]` : ""}${files > 0 ? ` [files:${files}]` : ""}`,
   };
 }
 
-async function openAIChat(res, body) {
-  capture("openai", body);
+/** Local-only sentinel. Distinct input and output let a leak test identify each sink
+ * independently without ever capturing the private provider request to disk. */
+export function privateProbe(text) {
+  const id =
+    /^\[\[private:([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})\]\](?: \[\[http:500\]\])?$/u.exec(
+      text,
+    )?.[1];
+  if (!id) return null;
+  return {
+    reply: `response-${createHash("sha256").update(`reply:${id}`).digest("hex")}`,
+    failure: text.endsWith("[[http:500]]") ? text : null,
+  };
+}
+
+async function openAIChat(res, body, meeting, growthProbe, override) {
+  const probe = privateProbe(promptFromOpenAI(body).lastUser);
+  if (probe?.failure) return sendJson(res, 500, { error: { type: "api_error", message: probe.failure } });
+  if (
+    !probe &&
+    !meeting &&
+    !promptFromOpenAI(body).all.includes(
+      "Answer using only the supplied text. You cannot access other sources or perform outside actions.",
+    )
+  )
+    capture("openai", body);
   const offered = offeredToolNames(body);
   const toolCount = Array.isArray(body.tools) ? body.tools.length : 0;
   const messages = Array.isArray(body.messages) ? body.messages : [];
-  const step = planToolStep(messages, offered);
+  const step = override ?? planToolStep(messages, offered);
   if (step?.call) {
     if (step.pauseMs) await new Promise((resolve) => setTimeout(resolve, step.pauseMs));
     return openAIToolCall(res, body, step.call);
@@ -733,9 +786,16 @@ async function openAIChat(res, body) {
     .filter((m) => m.role === "system" || m.role === "developer")
     .map((m) => contentText(m.content));
   const lastUser = promptFromOpenAI(body).lastUser;
+  const purpose = growthPurpose(instructionTexts);
+  await growthProbe?.observe(purpose, lastUser);
+  const growth = await fakeGrowthReply(purpose, lastUser, res);
+  if (res.destroyed) return;
   const title = titleOf(instructionTexts, lastUser);
   const attributed = title || step?.reply ? null : attributedOf(instructionTexts, lastUser);
   const reply =
+    meeting ??
+    probe?.reply ??
+    growth ??
     title ??
     (flags.echoModel
       ? echoModelReply(body)
@@ -761,6 +821,7 @@ async function openAIChat(res, body) {
       `data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta, finish_reason: finish }], ...extra })}\n\n`,
     );
   chunk({ role: "assistant", content: "" });
+  if (!title && flags.activityLabel) chunk({ reasoning_content: "Checking available project locations." });
   if (title && flags.slow) await sleep(4_000);
   const slowNow = flags.slow && !title;
   for (const piece of slowNow ? slowPieces(reply) : deltas(reply)) {
@@ -845,9 +906,13 @@ async function anthropicMessages(res, body, opts = {}) {
     return;
   }
   const lastUser = promptFromAnthropic(body).lastUser;
+  const purpose = growthPurpose([contentText(body.system)]);
+  const growth = await fakeGrowthReply(purpose, lastUser, res);
+  if (res.destroyed) return;
   const title = titleOf([contentText(body.system)], lastUser);
   const attributed = title ? null : attributedOf([contentText(body.system)], lastUser);
   const reply =
+    growth ??
     title ??
     (flags.echoModel
       ? echoModelReply(body)
@@ -938,6 +1003,10 @@ function handleBeacon(beacons, req, res, url) {
  * `opts.registryFakeMcpUrl` overrides the fake MCP registry's `io.github.ocw-e2e/fake-mcp` remote (default
  * `http://fake-mcp:<PORT>/mcp`, this server's own port reached as the declared e2e test host, 07.26-08).
  */
+const messaging =
+  process.env.OCW_E2E_MESSAGING === "1" && process.env.FAKE_MODEL_HOST === "127.0.0.1"
+    ? (await import("./fake-messaging.mjs")).handleFakeMessaging(process.env.OCW_E2E_MESSAGING_KEY)
+    : null;
 export function createFakeModelServer(opts = {}) {
   /** Reports one model request and returns the reported object (a held request flips its `aborted` later). */
   const report = (kind, req, path, body, extra = {}) => {
@@ -982,6 +1051,20 @@ export function createFakeModelServer(opts = {}) {
       // smoke proves the server received exactly the approved arguments (07.5-15).
       onToolCall: (call) => capture("mcp-call", call),
     }) ?? null;
+  // Independent MCP sessions per fixed demo account. No caller-supplied credentials enter a tool result.
+  const inventory = new Map(
+    ["a", "b"].map((name) => {
+      const stats = { calls: 0 };
+      return [name, { stats, handle: createFakeMcp?.({ inventory: stats }) }];
+    }),
+  );
+  const publication = createFakeMcp?.({ publication: true, token: "faw-demo-2701" });
+  const ledgers = new Map(
+    ["2701", "8844"].map((invoiceAccount) => {
+      const token = "faw-demo-" + invoiceAccount;
+      return ["Bearer " + token, createFakeMcp?.({ token, invoiceAccount })];
+    }),
+  );
   const clawhub = createFakeClawhub?.({ artifactDir: opts.clawhubArtifactDir }) ?? null;
   const siwc = createFakeSiwc?.() ?? null;
   const redirects = (
@@ -1007,7 +1090,10 @@ export function createFakeModelServer(opts = {}) {
       : null;
   // Beacon hit counts by name (07.25-19), one registry per fake.
   const beacons = new Map();
-  const transcription = createFakeTranscription?.({ report }) ?? null;
+  const probe = opts.growthProbe === true ? createGrowthProbe() : null;
+  const background = createFakeBackground({ readBody, sendJson });
+  const meetings = createMeetingFixtures?.();
+  const transcription = createFakeTranscription?.({ report, meetingAudio: meetings?.audio }) ?? null;
   const fx = createFakeFx?.() ?? null;
   const registry =
     createFakeMcpRegistry?.({ fakeMcpUrl: opts.registryFakeMcpUrl ?? `http://fake-mcp:${PORT}/mcp` }) ?? null;
@@ -1015,6 +1101,17 @@ export function createFakeModelServer(opts = {}) {
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     try {
+      if (probe && url.pathname === "/__fake/growth" && req.method === "GET")
+        return sendJson(res, 200, probe.trace, { "cache-control": "no-store" });
+      if (probe && url.pathname === "/__fake/growth/release" && req.method === "POST") {
+        req.resume();
+        probe.release();
+        res.writeHead(204);
+        return void res.end();
+      }
+      if (await background.handleFakeBackground(req, res, url)) return;
+      if (messaging && (await messaging(req, res))) return;
+      if (meetings && (await meetings.handleFakeMeetings(req, res, url))) return;
       if (sandboxd && (url.pathname === SANDBOXD_PREFIX || url.pathname.startsWith(`${SANDBOXD_PREFIX}/`))) {
         // The fake sees its own paths (`/v1/...`, `/__control/...`) with the query string kept.
         req.url = `${url.pathname.slice(SANDBOXD_PREFIX.length) || "/"}${url.search}`;
@@ -1024,6 +1121,36 @@ export function createFakeModelServer(opts = {}) {
         return handleBeacon(beacons, req, res, url);
       if (mcpOAuth?.handle(req, res, url)) return;
       if (erp?.handle(req, res, url)) return;
+      const path = /^\/inventory\/([ab])\/(mcp|stats)$/.exec(url.pathname);
+      if (path) {
+        const instance = inventory.get(path[1]);
+        if (!instance?.handle || req.headers.authorization || url.search) {
+          res.writeHead(400);
+          res.end();
+          return;
+        }
+        if (path[2] === "stats") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify(instance.stats));
+          return;
+        }
+        instance.handle(req, res, new URL("/mcp", url));
+        return;
+      }
+      if (publication && url.pathname === "/publication/mcp") {
+        publication(req, res, new URL("/mcp", url));
+        return;
+      }
+      if (url.pathname === "/ledger/mcp") {
+        const ledger = ledgers.get(req.headers.authorization);
+        if (!ledger) {
+          res.writeHead(401, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "unauthorized" }));
+          return;
+        }
+        ledger(req, res, new URL("/mcp", url));
+        return;
+      }
       if (mcp?.(req, res, url)) return;
       if (clawhub?.(req, res, url)) return;
       if (siwc?.(req, res, url)) return;
@@ -1088,8 +1215,11 @@ export function createFakeModelServer(opts = {}) {
       }
       if (req.method === "GET" && url.pathname === "/search") {
         report("search", req, `${url.pathname}${url.search}`, null);
-        return fakeSearch(res, url);
+        // Keep the old SearXNG echo for existing model tests. The web research adapter uses /src/searxng.
+        if (!handleFakeWeb || !/zq(?:blocked|engines|empty)/iu.test(url.searchParams.get("q") ?? ""))
+          return fakeSearch(res, url);
       }
+      if (handleFakeWeb && (await handleFakeWeb(req, res, url))) return;
       if (req.method === "POST" && url.pathname === "/v1/responses" && fakeResponses) {
         const raw = await readRawBody(req);
         const body = parseJson(raw);
@@ -1109,8 +1239,13 @@ export function createFakeModelServer(opts = {}) {
       }
       if (req.method === "POST" && url.pathname === "/v1/chat/completions") {
         const body = await readBody(req);
-        report("openai", req, url.pathname, body);
-        return await openAIChat(res, body);
+        const meeting = meetings?.inference(body);
+        if (!meeting) report("openai", req, url.pathname, body);
+        const decision = meeting
+          ? true
+          : await background.beforeCompletion(res, body, promptFromOpenAI(body).lastUser);
+        if (!decision) return;
+        return await openAIChat(res, body, meeting, probe, decision === true ? undefined : decision);
       }
       if (req.method === "POST" && url.pathname === "/v1/messages") {
         const started = await anthropicRequest("anthropic", req, res, url);
@@ -1149,13 +1284,19 @@ export function createFakeModelServer(opts = {}) {
   });
   // Model clients pool connections for a long time; Node's 5 s default would close sockets the
   // client still considers alive (UND_ERR_SOCKET on the next turn).
+  if (probe) server.once("close", probe.release);
   server.keepAliveTimeout = 120_000;
   server.headersTimeout = 121_000;
   return server;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const server = createFakeModelServer();
+  const server = createFakeModelServer({
+    growthProbe:
+      process.env.FAKE_MODEL_HOST === "127.0.0.1" &&
+      process.env.OCW_TEST_ROUTES === "on" &&
+      process.env.OCW_MODEL_PROVIDER === "mock",
+  });
   // FAKE_MODEL_HOST=127.0.0.1 keeps a host-run fake (scripts/e2e-isolated.sh, CI e2e) on loopback.
   const host = process.env.FAKE_MODEL_HOST || "0.0.0.0";
   server.listen(PORT, host, () =>

@@ -11,6 +11,7 @@ import {
 import { useTree } from "@headless-tree/react";
 import type { MemoryScope } from "@ocw/contracts";
 import {
+  CalendarClock,
   Container,
   File,
   FileCode,
@@ -24,6 +25,8 @@ import {
   MessagesSquare,
   NotebookText,
   Paperclip,
+  Plug,
+  Puzzle,
   RotateCcw,
 } from "lucide-react";
 import {
@@ -84,6 +87,9 @@ const isHeading = (node: FilesNode) => node.kind === "root" || node.kind === "gr
 
 const ICONS: Record<Exclude<FilesIcon, "scope">, LucideIcon> = {
   notebook: NotebookText,
+  automation: CalendarClock,
+  connector: Plug,
+  "skill-card": Puzzle,
   container: Container,
   paperclip: Paperclip,
   messages: MessagesSquare,
@@ -202,7 +208,7 @@ export function useFilesTreeKeys(opts: FilesTreeKeysOptions) {
     },
     onMenuKey: (item) => {
       const node = item.getItemData();
-      if (node.kind === "file") opts.onMenu(node);
+      if (node.kind === "file" || (node.kind === "folder" && node.root === "saved")) opts.onMenu(node);
     },
   });
 }
@@ -219,7 +225,7 @@ export interface FilesTreeProps {
   rowAction: (node: FilesNode, action: FilesRowAction) => FilesRowActionState;
   onRowAction: (node: FilesNode, action: FilesRowAction) => void;
   onAnnounce: (text: string) => void;
-  /** A file row's ⋯ menu (plan 22's `FileActionMenu`, `aria-label="Actions for {name}"`). Folder rows have none. */
+  /** A file row's ⋯ menu (plan 22's `FileActionMenu`, `aria-label="Actions for {name}"`). A Saved folder supports reviewed access. */
   renderMenu?: (node: FilesNode, menu: { open: boolean; onOpenChange: (open: boolean) => void }) => ReactNode;
   /** Below 1024: 44 px rows (56 px headings), the menu always shown. */
   stacked: boolean;
@@ -336,13 +342,13 @@ export function FilesTree({
             tabStop={id === tabStop}
             stacked={stacked}
             menu={
-              node.kind === "file" && renderMenu
+              (node.kind === "file" || (node.kind === "folder" && node.root === "saved")) && renderMenu
                 ? renderMenu(node, { open: menuOpen, onOpenChange: (open) => setMenuFor(open ? id : null) })
                 : null
             }
             menuOpen={menuOpen}
             onContextMenu={
-              node.kind === "file" && renderMenu
+              (node.kind === "file" || (node.kind === "folder" && node.root === "saved")) && renderMenu
                 ? (e) => {
                     e.preventDefault();
                     item.setFocused();
@@ -430,6 +436,7 @@ function FilesRow({
       label={node.accessibleName}
       current={selected}
       dataAttributes={rowAttrs(node, selected)}
+      className="max-lg:min-h-11"
       level={level}
       folder={isFolderish(node)}
       expanded={expanded}
@@ -447,6 +454,9 @@ function FilesRow({
     >
       <TruncatedName className={cn("flex-[1_1_auto]", node.hidden && "text-muted-foreground")}>
         {node.label}
+        {node.cardRef && node.root !== "skill-card" ? (
+          <span className="text-muted-foreground">.card</span>
+        ) : null}
       </TruncatedName>
     </TreeRowView>
   );
@@ -482,6 +492,7 @@ function NoteRow({
         "relative flex select-none items-center gap-2 rounded-md pr-2 text-xs outline-none",
         "focus-visible:ring-[3px] focus-visible:ring-ring/40 focus-visible:ring-inset",
         bars > 1 ? "py-2" : stacked ? "min-h-11" : "min-h-8",
+        "max-lg:min-h-11",
         node.kind === "more"
           ? "cursor-pointer font-medium text-primary-text lg:hover:bg-sidebar-accent/60"
           : "text-muted-foreground",

@@ -1,6 +1,6 @@
 "use client";
 
-import { Id } from "@ocw/contracts";
+import { Id, SharedFileRef } from "@ocw/contracts";
 import { useCallback } from "react";
 import { toast } from "sonner";
 import { type OcwDesktopApi, useDesktop } from "./desktop";
@@ -13,6 +13,7 @@ import {
   isFolderRef,
   isValidFileRef,
   locatorKey,
+  sharedFilePath,
 } from "./file-refs";
 
 /**
@@ -63,6 +64,29 @@ export type FileWindowOutcome = "opened" | "focused" | "blocked" | "failed";
 type WindowOpener = (url: string, target: string, features: string) => Window | null;
 
 const browserOpen: WindowOpener = (url, target, features) => window.open(url, target, features);
+
+/** Only the versioned viewer projection can cross this boundary. A rejected
+ * desktop request must stay rejected even when a browser popup is available. */
+export async function openSharedWindow(
+  input: unknown,
+  desktopApi: Pick<OcwDesktopApi, "openFileWindow"> | null,
+  open: WindowOpener = browserOpen,
+): Promise<FileWindowOutcome> {
+  const parsed = SharedFileRef.safeParse(input);
+  if (!parsed.success) return "failed";
+  if (desktopApi) {
+    if (!desktopApi.openFileWindow) return "failed";
+    try {
+      const result = await desktopApi.openFileWindow(parsed.data);
+      return !result.ok ? "failed" : result.focused ? "focused" : "opened";
+    } catch {
+      return "failed";
+    }
+  }
+  const path = sharedFilePath(parsed.data);
+  const key = `ocw-shared-${fnv1a(path, 0x811c9dc5)}${fnv1a(path, 0x050c5d1f)}`;
+  return open(`${path}?window=1`, key, FILE_WINDOW_FEATURES) ? "opened" : "blocked";
+}
 
 export async function openFileWindow(
   locator: FileLocator,

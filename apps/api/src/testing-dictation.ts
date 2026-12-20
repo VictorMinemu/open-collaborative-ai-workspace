@@ -103,7 +103,7 @@ export async function seedDictationSettings(
 }
 
 /** The better-auth membership role that goes with each org role a test moves someone in as. */
-const BETTER_AUTH_ROLE = { admin: "owner", standard: "member" } as const;
+const BETTER_AUTH_ROLE = { admin: "owner", developer: "member", standard: "member" } as const;
 
 /**
  * An invited member moved, as the superuser, into a fresh organization B (pattern of module-access.int.test.ts): their
@@ -112,7 +112,7 @@ const BETTER_AUTH_ROLE = { admin: "owner", standard: "member" } as const;
 export async function moveToNewOrganization(
   su: pg.Client,
   userId: string,
-  role: "admin" | "standard",
+  role: keyof typeof BETTER_AUTH_ROLE,
 ): Promise<string> {
   const orgB = randomUUID();
   await su.query("insert into auth.organization (id, name, slug) values ($1, 'Other Org', $2)", [
@@ -262,3 +262,6 @@ export async function postAudio(
   }
   return { status: res.status, body };
 }
+
+// The shared fixture exercises the actual project hint query in folder lifecycle tests.
+export { dictationTerms } from "./modules/dictation/prompt";

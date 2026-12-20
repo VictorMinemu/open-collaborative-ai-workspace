@@ -1,4 +1,9 @@
 import {
+  CARD_ROOTS,
+  type CardFileRef,
+  type CardListEntry,
+  type CardRoot,
+  cardFileName,
   MEMORY_ROOT_FILE,
   type MemoryFileMeta,
   type MemoryScope,
@@ -22,12 +27,13 @@ import { buildMemoryTree, importedBadgeOf, type MemoryNode, scopeAccessibleName 
  */
 
 /** A heading's root (`uploads` holds In chats and Saved) or a file's root. */
-export type FilesRoot = FileRootKey | "uploads";
+export type FilesRoot = FileRootKey | "uploads" | CardRoot;
 
 export type FilesNodeKind = "root" | "group" | "scope" | "folder" | "file" | "more" | "status";
 
 /** An icon key; the components map it to a lucide icon (scope rows use the memory tree's scope icon). */
 export type FilesIcon =
+  | CardRoot
   | "notebook"
   | "container"
   | "paperclip"
@@ -67,6 +73,8 @@ export interface FilesNode {
   ref: string;
   /** Files only: what the viewer, the menu and the URL use. */
   locator?: FileLocator;
+  cardRef?: CardFileRef;
+  skillPath?: string;
   parent: string | null;
   children?: string[];
   /** After the name: a size or a short date. */
@@ -125,6 +133,8 @@ export interface FilesTreeInput {
   saved: { status: FilesLoadStatus; files: readonly SavedFile[] };
   /** The tree's expanded ids (open folder icons). */
   expanded: readonly string[];
+  cards?: Partial<Record<CardRoot, readonly CardListEntry[]>>;
+  skillFiles?: Readonly<Record<string, readonly string[]>>;
   /** "Today" for short dates (tests pin it). */
   now?: Date;
 }
@@ -528,6 +538,109 @@ function addSaved(b: Builder, parent: FilesNode, saved: FilesTreeInput["saved"])
   emit(top, parent, "");
 }
 
+export const ROOT_TITLES = {
+  automation: "Scheduled",
+  connector: "Connectors",
+  "skill-card": "Skills",
+} as const;
+function addCards(
+  b: Builder,
+  input: FilesTreeInput,
+  root: CardRoot,
+  entries: readonly CardListEntry[],
+  now: Date,
+) {
+  const title = ROOT_TITLES[root];
+  const n = entries.length;
+  const noun = root === "automation" ? "task" : root === "connector" ? "service" : "skill";
+  const detail = n + " " + noun + (n === 1 ? "" : "s");
+  const heading = b.add({
+    id: "root:" + root,
+    kind: "root",
+    root,
+    label: title,
+    name: title,
+    accessibleName: title,
+    ref: "",
+    parent: null,
+    children: [],
+    icon: root,
+    detail,
+  });
+  if (!entries.length)
+    b.status(
+      heading,
+      root === "automation"
+        ? "Nothing scheduled."
+        : root === "connector"
+          ? "No connectors."
+          : "No skills in use.",
+      "muted",
+    );
+  for (const entry of entries) {
+    if (entry.kind === "skill") {
+      const folder = b.add({
+        id: "skill-folder:" + entry.id,
+        kind: "folder",
+        root,
+        label: entry.title,
+        name: entry.title,
+        accessibleName: entry.title,
+        ref: entry.id,
+        parent: heading.id,
+        children: [],
+        icon: "folder",
+        trailing: entry.trailing.value,
+        detail: entry.trailing.value,
+      });
+      const files = input.skillFiles?.[entry.id];
+      if (!files) {
+        b.status(folder, LOADING, "loading");
+        continue;
+      }
+      for (const file of [...files].sort((a, b) =>
+        a === "SKILL.md" ? -1 : b === "SKILL.md" ? 1 : collator.compare(a, b),
+      )) {
+        const main = file === "SKILL.md";
+        b.add({
+          id: root + ":" + entry.id + (main ? "" : "/" + file),
+          kind: "file",
+          root,
+          cardRef: entry.ref,
+          ...(main ? {} : { skillPath: file }),
+          ref: entry.id + "/" + file,
+          parent: folder.id,
+          name: file,
+          label: file,
+          accessibleName: main ? "SKILL.md, card" : file,
+          icon: main ? root : fileIcon(file),
+          ...(main ? { trailing: "card" } : {}),
+        });
+      }
+      continue;
+    }
+    const { kind, value } = entry.trailing;
+    const trailing =
+      kind === "schedule" && Number.isFinite(Date.parse(value)) ? fileShortDate(value, now) : value;
+    const name = cardFileName(entry.title);
+    b.add({
+      id: root + ":" + entry.id,
+      kind: "file",
+      root,
+      label: entry.title,
+      name,
+      ref: entry.id,
+      cardRef: entry.ref,
+      accessibleName: entry.title + ", card, " + trailing,
+      parent: heading.id,
+      trailing,
+      detail: trailing,
+      icon: root,
+    });
+  }
+  return heading.id;
+}
+
 /** Every root's rows from each root's own answer (UI-SPEC § 2.2, § 2.3). */
 export function buildFilesTree(input: FilesTreeInput): FilesTreeModel {
   const b = new Builder(input.agentId, new Set(input.expanded));
@@ -581,6 +694,10 @@ export function buildFilesTree(input: FilesTreeInput): FilesTreeModel {
     icon: "folder-down",
   });
   addSaved(b, saved, input.saved);
+  for (const root of CARD_ROOTS) {
+    const entries = input.cards?.[root];
+    if (entries) rootIds.push(addCards(b, input, root, entries, now));
+  }
   return { nodes: b.nodes, rootIds, agentId: input.agentId, agentName: input.agentName };
 }
 

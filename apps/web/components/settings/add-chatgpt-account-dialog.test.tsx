@@ -14,7 +14,8 @@ import {
   startDeviceSignInMutation,
 } from "@/lib/account-pool-queries";
 import { ApiRequestError, api } from "@/lib/api";
-import { wzKeys } from "@/lib/workzone-queries";
+import { queryKeys } from "@/lib/queries";
+import { deviceListKey } from "@/lib/workzone-queries";
 import {
   ChatgptAccountForm,
   codexAddCommand,
@@ -128,7 +129,8 @@ function render(node: ReactElement, qc = new QueryClient()): string {
 
 function withDevices(): QueryClient {
   const qc = new QueryClient();
-  qc.setQueryData<DeviceList>(wzKeys.devices, { devices: DEVICES });
+  qc.setQueryData(queryKeys.me, { organization: { id: "org" }, user: { id: "viewer" }, sessionId: "login" });
+  qc.setQueryData<DeviceList>(deviceListKey("org", "viewer", "login"), { devices: DEVICES });
   return qc;
 }
 
@@ -251,7 +253,12 @@ describe("where the account is used (Task 3)", () => {
 
   it("says so when no device is online", () => {
     const qc = new QueryClient();
-    qc.setQueryData<DeviceList>(wzKeys.devices, { devices: [DEVICES[3] as Device] });
+    qc.setQueryData(queryKeys.me, {
+      organization: { id: "org" },
+      user: { id: "viewer" },
+      sessionId: "login",
+    });
+    qc.setQueryData<DeviceList>(deviceListKey("org", "viewer", "login"), { devices: [DEVICES[3] as Device] });
     const html = render(
       <ChatgptAccountForm onDone={() => undefined} initial={{ where: "device", label: "ops@acme" }} />,
       qc,

@@ -125,10 +125,8 @@ async function sessionSkills(
   if (!solo) {
     rows = rows.filter((r) => REQUIRED.has(r.reason));
     const ids = rows.map((r) => r.skillId);
-    const [shared, readable] = await Promise.all([
-      nonPersonal(tx, ids),
-      skillsForAudience(tx, { skillIds: ids, userIds: readers, unbounded: false }),
-    ]);
+    const shared = await nonPersonal(tx, ids);
+    const readable = await skillsForAudience(tx, { skillIds: ids, userIds: readers, unbounded: false });
     rows = rows.filter((r) => shared.has(r.skillId) && readable.has(r.skillId));
   }
   const seen = new Set<string>();
@@ -268,30 +266,36 @@ export async function bundleForSession(
   return { bundleId, sha256, names: kept.map((k) => k.name).sort() };
 }
 
-/**
- * `GET /api/v1/runtime/skills/:bundleId` (D-23, D-34, D-37): the bundle's bytes and hash for `deviceId`, or null unless
- * a session of that device carries the bundle (one query; RLS keeps other organizations out), the object exists and its
- * bytes still hash to the row's sha256 (bytes that do not match what the frame advertised are never served).
- */
-export async function loadBundle(
+interface DeviceBundleSource {
+  sha256: string;
+  object_key: string;
+}
+
+/** Called only in a short tenant transaction after locking the device.
+ * Keep a matching session and the exact object reference stable until the
+ * caller has decided whether to start a read or hand bytes to the response. */
+export async function deviceBundleSource(
   tx: Tx,
-  storage: ObjectStorage,
   bundleId: string,
   deviceId: string,
-): Promise<{ bytes: Uint8Array; sha256: string } | null> {
+): Promise<DeviceBundleSource | null> {
   if (!UUID.test(bundleId) || !UUID.test(deviceId)) return null;
   const res = await tx.execute(sql`
     select b.sha256, b.object_key from app.skill_bundles b
-     where b.id = ${bundleId}::uuid
-       and exists (
-         select 1 from app.work_sessions ws
-          where ws.organization_id = b.organization_id and ws.device_id = ${deviceId}::uuid
-            and ws.skill_bundle_id = b.id)`);
-  const row = res.rows[0] as { sha256: string; object_key: string } | undefined;
-  if (!row) return null;
+      join app.work_sessions ws on ws.organization_id = b.organization_id and ws.skill_bundle_id = b.id
+     where b.id = ${bundleId}::uuid and ws.device_id = ${deviceId}::uuid
+     order by ws.id limit 1 for share of ws, b`);
+  return (res.rows[0] as DeviceBundleSource | undefined) ?? null;
+}
+
+/** Storage runs outside the transaction. Check the digest against the
+ * previously authorized reference, then reauthorize before serving it. */
+export async function loadBundle(
+  storage: ObjectStorage,
+  row: DeviceBundleSource,
+): Promise<Uint8Array | null> {
   const head = await storage.head(row.object_key);
   if (!head) return null;
   const bytes = await storage.rangeGet(row.object_key, head.size);
-  if (sha256Hex(bytes) !== row.sha256) return null;
-  return { bytes, sha256: row.sha256 };
+  return sha256Hex(bytes) === row.sha256 ? bytes : null;
 }

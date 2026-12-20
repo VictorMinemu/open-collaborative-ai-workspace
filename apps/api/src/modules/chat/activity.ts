@@ -1,18 +1,29 @@
 import { ActivityStep, type BotTurnActivity, type Message } from "@ocw/contracts";
-import { agentTurns, botTurnActivity, browserContexts, orgMembers, type Tx } from "@ocw/db";
+import { agentTurns, botTurnActivity, browserContexts, orgMembers, type Tx, tenantOf } from "@ocw/db";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
+import type { PermissionService } from "../organization";
+import { filesBotFor } from "../sandbox";
+
+interface ActivityViewer {
+  userId: string;
+  perms: PermissionService;
+}
 
 /**
  * A bot reply's turn activity (07.8-10; R2, UI-SPEC Surface 5). The agent-channel module composes and masks the steps
- * and attaches them to the turn's first reply (`bot_turn_activity.reply_message_id`); chat only adds them to message
- * DTOs, viewer-agnostic, so every reader of the reply (REST snapshots and the reply's `message.created`) sees the same
- * activity. Tombstones and human messages carry none. One query for the whole list.
+ * and attaches them to the turn's first reply. Only REST reads pass an ActivityViewer. The persisted and realtime
+ * events have no viewer, even when their transaction has the requester's tenant context. Do not serialize a
+ * requester's reasoning or a file count into a shared or replayable message.
  */
 
 const StoredSteps = z.array(ActivityStep).catch([]);
 
-export async function activityFor(tx: Tx, messageIds: string[]): Promise<Map<string, BotTurnActivity>> {
+export async function activityFor(
+  tx: Tx,
+  messageIds: string[],
+  viewer?: ActivityViewer,
+): Promise<Map<string, BotTurnActivity>> {
   const out = new Map<string, BotTurnActivity>();
   if (messageIds.length === 0) return out;
   const rows = await tx
@@ -31,10 +42,23 @@ export async function activityFor(tx: Tx, messageIds: string[]): Promise<Map<str
     tx,
     parsed.flatMap((p) => p.steps.map((step) => step.contextId)),
   );
+  const managers = new Set<string>();
+  if (viewer && viewer.userId === tenantOf(tx).userId) {
+    const candidates = new Set(
+      rows.filter(({ row }) => row.filesChanged !== null).map(({ row }) => row.agentId),
+    );
+    for (const id of candidates) if (await filesBotFor(viewer.perms, tx, viewer.userId, id)) managers.add(id);
+  }
   for (const { row, userId, name, steps } of parsed) {
     if (!row.replyMessageId) continue;
     out.set(row.replyMessageId, {
       eventId: row.eventId,
+      startedAt: new Date(row.startedAt).toISOString(),
+      durationMs: Math.max(0, Date.parse(row.updatedAt) - Date.parse(row.startedAt)),
+      ...(viewer ? { filesChanged: managers.has(row.agentId) ? row.filesChanged : null } : {}),
+      ...(row.reasoningText && viewer && userId === viewer.userId && userId === tenantOf(tx).userId
+        ? { reasoning: { text: row.reasoningText, seconds: Math.round((row.reasoningMs ?? 0) / 1000) } }
+        : {}),
       // Stored steps were built against the contract; anything else is dropped rather than shown.
       // 07.8-22: a step with a page says whether it is still open (the reader's `Watch`); computed here, never stored.
       steps: steps.map((step) =>
@@ -62,9 +86,9 @@ async function openContexts(tx: Tx, ids: Array<string | null>): Promise<Set<stri
 }
 
 /** Adds `activity` to the agent replies among `list` that have a turn activity attached. */
-export async function withActivity(tx: Tx, list: Message[]): Promise<Message[]> {
+export async function withActivity(tx: Tx, list: Message[], viewer?: ActivityViewer): Promise<Message[]> {
   const ids = list.filter((m) => m.authorKind === "agent" && !m.deletedAt).map((m) => m.id);
-  const found = await activityFor(tx, ids);
+  const found = await activityFor(tx, ids, viewer);
   if (found.size === 0) return list;
   return list.map((m) => {
     const activity = m.deletedAt ? undefined : found.get(m.id);

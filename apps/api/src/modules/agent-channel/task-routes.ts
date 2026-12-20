@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import type { OcwMcpArgs } from "@ocw/contracts";
 import {
   AgentChannelTaskContinue,
   AgentChannelTaskContinueResponse,
@@ -16,14 +18,18 @@ import {
   TASK_TOOL_NAMES,
   type TaskToolName,
 } from "@ocw/contracts";
-import { agentToolCalls, agentTurns, botTasks, type Tx } from "@ocw/db";
-import { and, eq, inArray } from "drizzle-orm";
+import { agentToolCalls, agentTurns, botTasks, messages, type Tx } from "@ocw/db";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { HttpError, notFound } from "../../lib/errors";
-import { createConversationAccess } from "../chat";
+import { createConversationAccess, readableConversation } from "../chat";
+import type { McpSource } from "../ocw-mcp";
 import type { PermissionService } from "../organization";
 import { type CellPrincipal, cellOf } from "./auth";
 import { type AgentTurnRow, auditUnknownTurn, cellAuditBase, claimToolCall, liveTurn } from "./claim";
+import { registerBackgroundView } from "./mission-view";
+import { helperBarrier } from "./subagent-queue";
+import { registerHelperStop } from "./subagent-routes";
 import { createTaskCards } from "./task-card";
 import {
   auditTaskRefused,
@@ -220,10 +226,12 @@ export function registerTaskRoutes(scope: App, core: Core): void {
     const linked = await taskOfTurn(tx, turn.eventId);
     const task = linked ? await lockTask(tx, linked.id) : null;
     if (!task) return no("no_task", null);
+    if (task.kind === "research") return no("not_in_turn", task);
     if (!isActiveTask(task)) return no("task_stopped", task);
     if (task.requesterUserId !== turn.userId || task.agentId !== turn.agentId)
       return no("not_requester", task);
     if (task.status === "running" && task.currentEventId !== turn.eventId) return no("task_busy", task);
+    if (task.missionAttached && turn.doneAt) return no("not_in_turn", task);
     return { task };
   }
 
@@ -331,6 +339,8 @@ export function registerTaskRoutes(scope: App, core: Core): void {
         if (bounded) return bounded;
         const checked = await control(tx, base);
         if ("refusal" in checked) return checked.refusal;
+        if (body.outcome === "done" && (await helperBarrier(tx, checked.task)) === "open")
+          return refuse(tx, { ...base, task: checked.task, code: "task_busy" });
         const ended = await finishTask(tx, core, checked.task, {
           turn,
           summary: body.summary,
@@ -338,6 +348,8 @@ export function registerTaskRoutes(scope: App, core: Core): void {
           auditBase: cellAuditBase(cell),
         });
         // The row was locked active above: it cannot have ended in between.
+        if (!ended && checked.task.missionAttached)
+          return refuse(tx, { ...base, task: checked.task, code: "mission_incomplete" });
         if (!ended) throw new Error("bot task ended under its lock");
         await claim(tx, {
           ...base,
@@ -369,6 +381,8 @@ export function registerTaskUserRoutes(app: App, core: Core, deps: { perms: Perm
     async (raw) => {
       // Child scopes lose the Zod type provider in their inferred type; restore it.
       const scope = raw as unknown as App;
+      registerBackgroundView(scope, core, deps.perms);
+      registerHelperStop(scope, { core, perms: deps.perms });
       scope.post(
         "/bot-tasks/:id/stop",
         {
@@ -399,7 +413,9 @@ export function registerTaskUserRoutes(app: App, core: Core, deps: { perms: Perm
               throw new HttpError(
                 403,
                 "not_task_owner",
-                "Only the person this task runs for, a channel moderator or the bot's manager can stop it",
+                found.kind === "research"
+                  ? "Only the requester or a channel moderator can stop this research."
+                  : "Only the person this task runs for, a channel moderator or the bot's manager can stop it",
               );
             }
             const task = await lockTask(tx, found.id);
@@ -415,4 +431,143 @@ export function registerTaskUserRoutes(app: App, core: Core, deps: { perms: Perm
     },
     { prefix: "/api/v1" },
   );
+}
+
+/** Member operations use the same audience and stop decision as the signed-in route.
+ * The caller holds the invocation receipt across the decision and its one effect. */
+export async function taskForMember(
+  tx: Tx,
+  core: Core,
+  perms: PermissionService,
+  readers: readonly string[],
+  userId: string,
+  input: OcwMcpArgs<"tasks">,
+  offset: number,
+  limit: number,
+  authorize: (conversationId: string, taskId?: string) => boolean,
+  taskIds: string[] | null,
+  beforeStop: (source: McpSource) => Promise<boolean>,
+) {
+  const access = createConversationAccess(core);
+  async function readable(id: string) {
+    if (!authorize(id)) return false;
+    for (const viewer of readers)
+      if (!(await access.isReadable(tx, viewer, id, { kinds: TASK_CONVERSATION_KINDS }))) return false;
+    return true;
+  }
+  async function visible(task: BotTaskRow) {
+    const judged = await judgedConversationId(tx, task.conversationId);
+    if (!authorize(judged, task.id) || !(await readable(judged))) return null;
+    if (task.threadRootId) {
+      const [parent] = await tx
+        .select({ id: messages.id })
+        .from(messages)
+        .where(
+          and(
+            eq(messages.id, task.threadRootId),
+            eq(messages.conversationId, judged),
+            isNull(messages.deletedAt),
+            isNull(messages.threadId),
+          ),
+        );
+      if (!parent) return null;
+    }
+    return judged;
+  }
+  if (input.op === "list") {
+    const id = await judgedConversationId(tx, input.conversationId);
+    if (id !== input.conversationId || !(await readable(id))) return null;
+    const items = await tx
+      .select()
+      .from(botTasks)
+      .where(
+        and(
+          eq(botTasks.conversationId, id),
+          taskIds ? inArray(botTasks.id, taskIds) : undefined,
+          sql`(${botTasks.threadRootId} is null or exists (select 1 from app.messages m where m.organization_id=${botTasks.organizationId} and m.id=${botTasks.threadRootId} and m.conversation_id=${botTasks.conversationId} and m.thread_id is null and m.deleted_at is null))`,
+        ),
+      )
+      .orderBy(desc(botTasks.startedAt), desc(botTasks.id))
+      .limit(limit + 1)
+      .offset(offset);
+    return {
+      items: items.slice(0, limit).map((task) => ({ task, conversationId: id })),
+      more: items.length > limit,
+    };
+  }
+  const [found] = await tx.select().from(botTasks).where(eq(botTasks.id, input.taskId));
+  if (!found) return null;
+  const conversationId = await visible(found);
+  if (!conversationId) return null;
+  if (input.op === "inspect") return { items: [{ task: found, conversationId }], more: false };
+  if (!(await mayStopTask(tx, core, perms, found, userId))) return null;
+  const task = await lockTask(tx, found.id);
+  if (
+    !task ||
+    task.requesterUserId !== found.requesterUserId ||
+    task.agentId !== found.agentId ||
+    task.kind !== found.kind ||
+    task.threadRootId !== found.threadRootId ||
+    (await visible(task)) !== conversationId ||
+    !(await mayStopTask(tx, core, perms, task, userId))
+  )
+    return null;
+  if (!(await beforeStop(taskSource(task, conversationId))) && isActiveTask(task)) return null;
+  // Waiting on another invocation must not preserve a withdrawn role or audience.
+  if ((await visible(task)) !== conversationId || !(await mayStopTask(tx, core, perms, task, userId)))
+    return null;
+  const stopped = isActiveTask(task)
+    ? await stopTask(tx, core, task, "stopped_by_person", { byUserId: userId, notify: false })
+    : task;
+  if (!stopped) return null;
+  return { items: [{ task: stopped, conversationId }], more: false };
+}
+
+/** Bind the identity and parent, independent of normal progress and terminal transitions. */
+export function taskSource(task: BotTaskRow, conversationId: string): McpSource {
+  const sourceVersion = createHash("sha256")
+    .update(
+      JSON.stringify([
+        task.id,
+        task.agentId,
+        task.requesterUserId,
+        task.kind,
+        task.conversationId,
+        task.threadRootId,
+      ]),
+    )
+    .digest("hex");
+  return {
+    sourceKind: "task",
+    sourceId: task.id,
+    parentId: conversationId,
+    sourceType: "state",
+    sourceVersion,
+    tainted: true,
+  };
+}
+export async function retainsTask(tx: Tx, userId: string, source: McpSource, lock = false) {
+  if (!source.parentId || source.sourceType !== "state") return false;
+  const query = tx.select().from(botTasks).where(eq(botTasks.id, source.sourceId));
+  const [task] = await (lock ? query.for("share") : query);
+  if (
+    !task ||
+    taskSource(task, source.parentId).sourceVersion !== source.sourceVersion ||
+    (await judgedConversationId(tx, task.conversationId)) !== source.parentId ||
+    !(await readableConversation(tx, userId, source.parentId, TASK_CONVERSATION_KINDS))
+  )
+    return false;
+  if (!task.threadRootId) return true;
+  const parent = tx
+    .select({ id: messages.id })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.id, task.threadRootId),
+        eq(messages.conversationId, source.parentId),
+        isNull(messages.threadId),
+        isNull(messages.deletedAt),
+      ),
+    );
+  return (await (lock ? parent.for("share") : parent)).length === 1;
 }

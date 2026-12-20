@@ -15,8 +15,10 @@ import { createPermissionService } from "./permissions/service";
 import { registerRuleRoutes } from "./rules";
 import { registerUnitRoutes } from "./units";
 
+export { type OrganizationAccessChange, observeOrganizationAccess } from "./access-changes";
 /** Phase 07.7 (P-05): the canonical `agent.message` decision, for the consult route and the offered targets. */
 export { type MessagingDecisionInput, messagingDecision } from "./agent-messaging";
+export { invalidateDelegationEpochs, lockDelegationEpoch } from "./delegation-epochs";
 /** Phase 07.22 (D-14, R11): invitations that carry a unit; identity calls these, never the tables. */
 export {
   type InvitationUnit,
@@ -27,8 +29,9 @@ export {
   joinInvitedUnit,
   recordInvitationUnit,
 } from "./invited-units";
-export { listMembers, memberDirectory } from "./members";
+export { consentRoster, listMembers, memberDirectory } from "./members";
 export { audienceCoverFacts } from "./permissions/audience";
+export { type DelegatedAuthority, resolveDelegatedAuthority } from "./permissions/delegation";
 export { AuthzDeniedError } from "./permissions/errors";
 export {
   loadPrincipalFacts,
@@ -50,6 +53,7 @@ export {
   channelResource,
   deviceResource,
   invitationResource,
+  localFolderResource,
   type MemoryScopeFacts,
   memberResource,
   memoryResource,
@@ -70,9 +74,11 @@ export type {
   ResourceType,
   RuleFact,
 } from "./permissions/resolve";
+export { decide as decidePermission } from "./permissions/resolve";
 export {
   createPermissionService,
   type DecideOptions,
+  delegationController,
   type PermissionService,
   principalOf,
   principalTenant,
@@ -80,8 +86,9 @@ export {
   type UsersDecider,
 } from "./permissions/service";
 /** Phase 07.19 (D-25, D-37): the rule writers the HR managers card reuses (rows, audit, one realtime event per request). */
-export { deleteRuleRow, insertRuleRow, rulesChanged } from "./rules";
-export { createUnit, orgTopic, requireUnit, type UnitRow, uuidArray } from "./units";
+export { delegationPolicyRevision, deleteRuleRow, insertRuleRow, rulesChanged } from "./rules";
+export { sharePrincipals, sharingDirectory, sharingPeople, sharingTeam } from "./sharing";
+export { createUnit, loadUnit, lockUnits, orgTopic, requireUnit, type UnitRow, uuidArray } from "./units";
 
 /** `member.updated` fields that change what a member may read (the rest are profile fields). */
 const ACCESS_FIELDS = new Set(["role", "status"]);
@@ -91,6 +98,7 @@ const ACCESS_FIELDS = new Set(["role", "status"]);
  * 144). Structural on purpose: this module sits below `approval` and never imports it; app.ts wires the service.
  */
 export interface OrganizationDeps {
+  confirmPrivateAction: typeof import("../identity").confirmPrivateAction;
   approvals: { closeGone(tx: Tx, which: { ids: readonly string[] }): Promise<unknown> };
 }
 
@@ -144,9 +152,9 @@ export function createOrganizationModule(core: Core, deps: OrganizationDeps): Ap
   return {
     name: "organization",
     register(app) {
-      registerMemberRoutes(app, core, perms);
+      registerMemberRoutes(app, core, perms, deps);
       registerUnitRoutes(app, core, perms, deps);
-      registerRuleRoutes(app, core, perms);
+      registerRuleRoutes(app, core, perms, deps);
       registerModuleAccessRoutes(app, core, perms);
       registerAgentMessagingRoutes(app, core, perms);
 

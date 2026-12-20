@@ -39,8 +39,12 @@ export const HR_LOCKED_SWITCHES = [
 
 /** Whether `agentId` is the organization's HR agent (`hr_settings.agent_id`). */
 export async function isOrganizationHrAgent(tx: Tx, agentId: string): Promise<boolean> {
+  return (await organizationHrAgentMatcher(tx))(agentId);
+}
+
+/** Load the same exclusion once when enumerating several candidates in this transaction. */
+export async function organizationHrAgentMatcher(tx: Tx) {
   const [row] = await tx.select({ agentId: hrSettings.agentId }).from(hrSettings).limit(1);
-  return (
-    row?.agentId !== undefined && row.agentId !== null && row.agentId.toLowerCase() === agentId.toLowerCase()
-  );
+  const id = row?.agentId?.toLowerCase();
+  return (agentId: string) => id === agentId.toLowerCase();
 }

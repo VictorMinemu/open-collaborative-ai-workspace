@@ -1,0 +1,834 @@
+{
+  "reviewedAt": "2026-12-14T02:25:00.000Z",
+  "closureSha256": "0f7346c717202fbd079360f63a8e2ee20fd0bd9ea74ab7f5b85a7035a7ab7035",
+  "packages": [
+    {
+      "name": "@whiskeysockets/baileys",
+      "version": "7.1.0",
+      "integrity": "sha512-TB2WAtI/OlrwF0DQVLWVgWgOR+yGHRWu9LJvRmj75AZViUteDXS0UaaNMZu01VjMq6UFO75oAOtaeu8YpBD6gw==",
+      "archive": "https://registry.npmjs.org/@whiskeysockets/baileys/-/baileys-7.1.0.tgz",
+      "source": "git+https://github.com/WhiskeySockets/Baileys.git",
+      "license": "MIT",
+      "publishedAt": "2026-12-05T22:22:03.709Z",
+      "scripts": {
+        "preinstall": "node ./engine-requirements.js"
+      },
+      "verdict": "SUS",
+      "reasons": ["too-new"],
+      "engines": {
+        "node": ">=20.0.0"
+      },
+      "approved": true,
+      "approvedAt": "2026-12-14T02:21:00.000Z"
+    },
+    {
+      "name": "@whiskeysockets/baileys-core",
+      "version": "0.6.0",
+      "integrity": "sha512-vwbKQev3e6WhUSzpCvA8oe+t1+/BQ1apWtFFVQt31NJveorjv/Fi8e03bqhTFXxgivTeUb/rBunICxBmV4Z+OQ==",
+      "archive": "https://registry.npmjs.org/@whiskeysockets/baileys-core/-/baileys-core-0.6.0.tgz",
+      "source": "git+https://github.com/WhiskeySockets/Baileys.git",
+      "license": "MIT",
+      "publishedAt": "2026-12-05T22:05:13.623Z",
+      "scripts": {},
+      "verdict": "SUS",
+      "reasons": ["too-new"],
+      "engines": {
+        "node": ">=20.0.0"
+      },
+      "approved": true,
+      "approvedAt": "2026-12-14T03:35:19.000Z"
+    },
+    {
+      "name": "libsignal",
+      "version": "7.0.0",
+      "integrity": "sha512-AdRhIlLYwMGWog+p6bt1nbQ8eOVheyjSJXn8k0yOixq9sKHfBCg/FmMEqHe+5lvjM+IACYOtb3vJ57Fjnsb/lQ==",
+      "archive": "https://registry.npmjs.org/libsignal/-/libsignal-7.0.0.tgz",
+      "source": "git+https://github.com/WhiskeySockets/Baileys.git",
+      "license": "MIT",
+      "publishedAt": "2026-12-05T22:08:28.076Z",
+      "scripts": {},
+      "verdict": "SUS",
+      "reasons": ["too-new"],
+      "engines": {
+        "node": ">=20.0.0"
+      },
+      "approved": true,
+      "approvedAt": "2026-12-14T03:35:19.000Z"
+    },
+    {
+      "name": "protococktail",
+      "version": "1.1029496320.1",
+      "integrity": "sha512-qUEGvAVJ8YGNhfCiZGgYqHLg5va6vC6Bs77RIg2dWZOAC/V+PN36SA8O3T2JGYJZ8ZwACyJk7MvJPUjfIdR+5Q==",
+      "archive": "https://registry.npmjs.org/protococktail/-/protococktail-1.1029496320.1.tgz",
+      "source": "git+https://github.com/WhiskeySockets/Baileys.git",
+      "license": "MIT",
+      "publishedAt": "2026-12-05T22:11:25.509Z",
+      "scripts": {},
+      "verdict": "SUS",
+      "reasons": ["too-new"],
+      "engines": {
+        "node": ">=20.0.0"
+      },
+      "approved": true,
+      "approvedAt": "2026-12-14T03:35:19.000Z"
+    },
+    {
+      "name": "@cacheable/node-cache",
+      "version": "1.7.6",
+      "integrity": "sha512-6Omk2SgNnjtxB5f/E6bTIWIt5xhdpx39fGNRQgU9lojvRxU68v+qY+SXXLsp3ZGukqoPjsK21wZ6XABFr/Ge3A==",
+      "archive": "https://registry.npmjs.org/@cacheable/node-cache/-/node-cache-1.7.6.tgz",
+      "source": "git+https://github.com/jaredwray/cacheable.git",
+      "license": "MIT",
+      "publishedAt": "2025-12-16T22:16:25.964Z",
+      "scripts": {},
+      "verdict": "OK",
+      "reasons": [],
+      "engines": {
+        "node": ">=18"
+      }
+    },
+    {
+      "name": "cacheable",
+      "version": "2.5.0",
+      "integrity": "sha512-60cyAOytib/OzBw1JNSoSV/boK1AtHryDIjvVBk7XbN4ugfkM3+Sry7fEjNgPMGgOjuaZPAp8ruZ0Cxafwyq9g==",
+      "archive": "https://registry.npmjs.org/cacheable/-/cacheable-2.5.0.tgz",
+      "source": "git+https://github.com/jaredwray/cacheable.git",
+      "license": "MIT",
+      "publishedAt": "2026-06-27T18:20:16.235Z",
+      "scripts": {},
+      "verdict": "OK",
+      "reasons": []
+    },
+    {
+      "name": "@cacheable/memory",
+      "version": "2.2.0",
+      "integrity": "sha512-CTLKqLItRCEixEAewD3/j9DB3/o96gpTPD4eJ1v+DGOlxZRZncRQkGYqqnAGCscYd6RNeXfGeiuCphsPtqyIfQ==",
+      "archive": "https://registry.npmjs.org/@cacheable/memory/-/memory-2.2.0.tgz",
+      "source": "git+https://github.com/jaredwray/cacheable.git",
+      "license": "MIT",
+      "publishedAt": "2026-06-27T18:19:57.669Z",
+      "scripts": {},
+      "verdict": "OK",
+      "reasons": []
+    },
+    {
+      "name": "@cacheable/utils",
+      "version": "2.5.0",
+      "integrity": "sha512-buipgOVDkkPXNR5+xBpDw7Zk2n1EvU7qBJCNUcL7rhQ//kfpOXPAvQ511Os0vpLYJ1pZnvudNytkQt2hst3wqA==",
+      "archive": "https://registry.npmjs.org/@cacheable/utils/-/utils-2.5.0.tgz",
+      "source": "git+https://github.com/jaredwray/cacheable.git",
+      "license": "MIT",
+      "publishedAt": "2026-06-27T18:19:51.509Z",
+      "scripts": {},
+      "verdict": "OK",
+      "reasons": []
+    },
+    {
+      "name": "hashery",
+      "version": "1.5.1",
+      "integrity": "sha512-iZyKG96/JwPz1N55vj2Ie2vXbhu440zfUfJvSwEqEbeLluk7NnapfGqa7LH0mOsnDxTF85Mx8/dyR6HfqcbmbQ==",
+      "archive": "https://registry.npmjs.org/hashery/-/hashery-1.5.1.tgz",
+      "source": "git+https://github.com/jaredwray/hashery.git",
+      "license": "MIT",
+      "publishedAt": "2026-03-21T18:01:50.476Z",
+      "scripts": {
+        "prepare": "pnpm build"
+      },
+      "verdict": "OK",
+      "reasons": [],
+      "engines": {
+        "node": ">=20"
+      }
+    },
+    {
+      "name": "hookified",
+      "version": "1.15.1",
+      "integrity": "sha512-MvG/clsADq1GPM2KGo2nyfaWVyn9naPiXrqIe4jYjXNZQt238kWyOGrsyc/DmRAQ+Re6yeo6yX/yoNCG5KAEVg==",
+      "archive": "https://registry.npmjs.org/hookified/-/hookified-1.15.1.tgz",
+      "source": "git+https://github.com/jaredwray/hookified.git",
+      "license": "MIT",
+      "publishedAt": "2026-01-31T20:19:44.222Z",
+      "scripts": {
+        "prepare": "pnpm build"
+      },
+      "verdict": "OK",
+      "reasons": []
+    },
+    {
+      "name": "keyv",
+      "version": "5.6.0",
+      "integrity": "sha512-CYDD3SOtsHtyXeEORYRx2qBtpDJFjRTGXUtmNEMGyzYOKj1TE3tycdlho7kA1Ufx9OYWZzg52QFBGALTirzDSw==",
+      "archive": "https://registry.npmjs.org/keyv/-/keyv-5.6.0.tgz",
+      "source": "git+https://github.com/jaredwray/keyv.git",
+      "license": "MIT",
+      "publishedAt": "2026-01-21T00:39:26.982Z",
+      "scripts": {},
+      "verdict": "OK",
+      "reasons": []
+    },
+    {
+      "name": "@keyv/serialize",
+      "version": "1.1.1",
+      "integrity": "sha512-dXn3FZhPv0US+7dtJsIi2R+c7qWYiReoEh5zUntWCf4oSpMNib8FDhSoed6m3QyZdx5hK7iLFkYk3rNxwt8vTA==",
+      "archive": "https://registry.npmjs.org/@keyv/serialize/-/serialize-1.1.1.tgz",
+      "source": "git+https://github.com/jaredwray/keyv.git",
+      "license": "MIT",
+      "publishedAt": "2025-09-10T16:09:07.731Z",
+      "scripts": {},
+      "verdict": "OK",
+      "reasons": []
+    },
+    {
+      "name": "@keyv/bigmap",
+      "version": "1.3.1",
+      "integrity": "sha512-WbzE9sdmQtKy8vrNPa9BRnwZh5UF4s1KTmSK0KUVLo3eff5BlQNNWDnFOouNpKfPKDnms9xynJjsMYjMaT/aFQ==",
+      "archive": "https://registry.npmjs.org/@keyv/bigmap/-/bigmap-1.3.1.tgz",
+      "source": "git+https://github.com/jaredwray/keyv.git",
+      "license": "MIT",
+      "publishedAt": "2026-01-21T00:47:42.392Z",
+      "scripts": {},
+      "verdict": "OK",
+      "reasons": [],
+      "engines": {
+        "node": ">= 18"
+      }
+    },
+    {
+      "name": "qified",
+      "version": "0.10.1",
+      "integrity": "sha512-+Owyggi9IxT1ePKGafcI87ubSmxol6smwJ+RAHDQlx9+9cPwFWDiKFFCPuWhr9ignlGpZ9vDQLw67N4dcTVFEA==",
+      "archive": "https://registry.npmjs.org/qified/-/qified-0.10.1.tgz",
+      "source": "git+https://github.com/jaredwray/qified.git",
+      "license": "MIT",
+      "publishedAt": "2026-04-24T22:37:10.101Z",
+      "scripts": {},
+      "verdict": "OK",
+      "reasons": [],
+      "engines": {
+        "node": ">=20"
+      }
+    },
+    {
+      "name": "hookified",
+      "version": "2.2.0",
+      "integrity": "sha512-p/LgFzRN5FeoD3DLS6bkUapeye6E4SI6yJs6KetENd18S+FBthqYq2amJUWpt5z0EQwwHemidjY5OqJGEKm5uA==",
+      "archive": "https://registry.npmjs.org/hookified/-/hookified-2.2.0.tgz",
+      "source": "git+https://github.com/jaredwray/hookified.git",
+      "license": "MIT",
+      "publishedAt": "2026-04-26T22:05:22.580Z",
+      "scripts": {},
+      "verdict": "OK",
+      "reasons": []
+    },
+    {
+      "name": "@hapi/boom",
+      "version": "9.1.4",
+      "integrity": "sha512-Ls1oH8jaN1vNsqcaHVYJrKmgMcKsC1wcp8bujvXrHaAqD2iDYq3HoOwsxwo09Cuda5R5nC0o0IxlrlTuvPuzSw==",
+      "archive": "https://registry.npmjs.org/@hapi/boom/-/boom-9.1.4.tgz",
+      "source": "git://github.com/hapijs/boom.git",
+      "license": "BSD-3-Clause",
+      "publishedAt": "2021-08-20T12:28:53.048Z",
+      "scripts": {},
+      "verdict": "OK",
+      "reasons": []
+    },
+    {
+      "name": "@hapi/hoek",
+      "version": "9.3.0",
+      "integrity": "sha512-/c6rf4UJlmHlC9b5BaNvzAcFv7HZ2QHaV0D4/HNlBdvFnvQq8RI4kYdhyPCl7Xj+oWvTWQ8ujhqS53LIgAe6KQ==",
+      "archive": "https://registry.npmjs.org/@hapi/hoek/-/hoek-9.3.0.tgz",
+      "source": "git://github.com/hapijs/hoek.git",
+      "license": "BSD-3-Clause",
+      "publishedAt": "2022-05-01T18:01:35.233Z",
+      "scripts": {},
+      "verdict": "OK",
+      "reasons": []
+    },
+    {
+      "name": "async-mutex",
+      "version": "0.5.0",
+      "integrity": "sha512-1A94B18jkJ3DYq284ohPxoXbfTA5HsQ7/Mf4DEhcyLx3Bz27Rh59iScbB6EPiP+B+joue6YCxcMXSbFC1tZKwA==",
+      "archive": "https://registry.npmjs.org/async-mutex/-/async-mutex-0.5.0.tgz",
+      "source": "git+https://github.com/DirtyHairy/async-mutex.git",
+      "license": "MIT",
+      "publishedAt": "2024-03-11T19:26:24.229Z",
+      "scripts": {},
+      "verdict": "OK",
+      "reasons": []
+    },
+    {
+      "name": "lru-cache",
+      "version": "11.5.4",
+      "integrity": "sha512-B8nJCTi8JuSaDBg0tBdnImV6j5O2CXaqKfdj24ZTCFbyivN8KZ2Z+RL3aHjwJAfLutD9cNnObG4SIgW4gMufiw==",
+      "archive": "https://registry.npmjs.org/lru-cache/-/lru-cache-11.5.4.tgz",
+      "source": "git+ssh://git@github.com/isaacs/node-lru-cache.git",
+      "license": "BlueOak-1.0.0",
+      "publishedAt": "2026-11-29T03:28:34.994Z",
+      "scripts": {
+        "prepare": "tshy && bash scripts/build.sh"
+      },
+      "verdict": "SUS",
+      "reasons": ["too-new"],
+      "engines": {
+        "node": "20 || >=22"
+      },
+      "approved": true,
+      "approvedAt": "2026-12-14T03:35:19.000Z"
+    },
+    {
+      "name": "music-metadata",
+      "version": "11.16.1",
+      "integrity": "sha512-uR/mHK6eyfl8h3jVCobF5b38Mfg1IDJMiBxIVbmm5F+G1OXEFcUpQHveO84tJBAqvY93GCRY2R4kDyx7s06Rug==",
+      "archive": "https://registry.npmjs.org/music-metadata/-/music-metadata-11.16.1.tgz",
+      "source": "git+https://github.com/Borewit/music-metadata.git",
+      "license": "MIT",
+      "publishedAt": "2026-09-24T16:00:18.578Z",
+      "scripts": {},
+      "verdict": "OK",
+      "reasons": [],
+      "engines": {
+        "node": ">=18"
+      }
+    },
+    {
+      "name": "file-type",
+      "version": "21.3.4",
+      "integrity": "sha512-Ievi/yy8DS3ygGvT47PjSfdFoX+2isQueoYP1cntFW1JLYAuS4GD7NUPGg4zv2iZfV52uDyk5w5Z0TdpRS6Q1g==",
+      "archive": "https://registry.npmjs.org/file-type/-/file-type-21.3.4.tgz",
+      "source": "git+https://github.com/sindresorhus/file-type.git",
+      "license": "MIT",
+      "publishedAt": "2026-03-22T14:29:40.810Z",
+      "scripts": {},
+      "verdict": "OK",
+      "reasons": [],
+      "engines": {
+        "node": ">=20"
+      }
+    },
+    {
+      "name": "media-typer",
+      "version": "2.0.0",
+      "integrity": "sha512-kOy3OxT2HH39N70UnKgu4NWDZjLOz8W/mfyvniHjRH/DrL3f2pOfvWQ4p60offbbtDAnXWp0v9LfMIqMec269Q==",
+      "archive": "https://registry.npmjs.org/media-typer/-/media-typer-2.0.0.tgz",
+      "source": "git+https://github.com/jshttp/media-typer.git",
+      "license": "MIT",
+      "publishedAt": "2026-05-27T21:49:57.356Z",
+      "scripts": {
+        "prepare": "ts-scripts install"
+      },
+      "verdict": "OK",
+      "reasons": [],
+      "engines": {
+        "node": ">=18"
+      }
+    },
+    {
+      "name": "win-guid",
+      "version": "0.2.1",
+      "integrity": "sha512-gEIQU4mkgl2OPeoNrWflcJFJ3Ae2BPd4eCsHHA/XikslkIVms/nHhvnvzIZV7VLmBvtFlDOzLt9rrZT+n6D67A==",
+      "archive": "https://registry.npmjs.org/win-guid/-/win-guid-0.2.1.tgz",
+      "source": "git+https://github.com/Borewit/win-guid.git",
+      "license": "MIT",
+      "publishedAt": "2026-01-29T08:51:23.452Z",
+      "scripts": {},
+      "verdict": "OK",
+      "reasons": []
+    },
+    {
+      "name": "p-queue",
+      "version": "9.3.5",
+      "integrity": "sha512-Lki/zhXFVmDhesBUn/yHRLW9Bte7mE7xoFHzTR8sIomV7a2z+LxYAPkGvdfidNiu4fKSfjtawixxSHcZci5QcQ==",
+      "archive": "https://registry.npmjs.org/p-queue/-/p-queue-9.3.5.tgz",
+      "source": "git+https://github.com/sindresorhus/p-queue.git",
+      "license": "MIT",
+      "publishedAt": "2026-10-11T16:35:51.871Z",
+      "scripts": {},
+      "verdict": "OK",
+      "reasons": [],
+      "engines": {
+        "node": ">=20"
+      }
+    },
+    {
+      "name": "eventemitter3",
+      "version": "5.0.4",
+      "integrity": "sha512-mlsTRyGaPBjPedk6Bvw+aqbsXDtoAyAzm5MO7JgU+yVRyMQ5O8bD4Kcci7BS85f93veegeCPkL8R4GLClnjLFw==",
+      "archive": "https://registry.npmjs.org/eventemitter3/-/eventemitter3-5.0.4.tgz",
+      "source": "git://github.com/primus/eventemitter3.git",
+      "license": "MIT",
+      "publishedAt": "2026-01-19T15:08:56.257Z",
+      "scripts": {},
+      "verdict": "OK",
+      "reasons": []
+    },
+    {
+      "name": "p-timeout",
+      "version": "7.0.2",
+      "integrity": "sha512-prbX4Z3YszrFNgH+MW5Zoeq3baXrMtP/MQnFeET90UB/GtGcGDQ5Usg9OCy6ETjTTntOw1SL2z9fMPUppN3Guw==",
+      "archive": "https://registry.npmjs.org/p-timeout/-/p-timeout-7.0.2.tgz",
+      "source": "git+https://github.com/sindresorhus/p-timeout.git",
+      "license": "MIT",
+      "publishedAt": "2026-09-12T16:15:02.423Z",
+      "scripts": {},
+      "verdict": "OK",
+      "reasons": [],
+      "engines": {
+        "node": ">=20"
+      }
+    },
+    {
+      "name": "pino",
+      "version": "9.14.0",
+      "integrity": "sha512-8OEwKp5juEvb/MjpIc4hjqfgCNysrS94RIOMXYvpYCdm/jglrKEiAYmiumbmGhCvs+IcInsphYDFwqrjr7398w==",
+      "archive": "https://registry.npmjs.org/pino/-/pino-9.14.0.tgz",
+      "source": "git+https://github.com/pinojs/pino.git",
+      "license": "MIT",
+      "publishedAt": "2025-10-18T11:37:26.726Z",
+      "scripts": {},
+      "verdict": "OK",
+      "reasons": []
+    },
+    {
+      "name": "pino-abstract-transport",
+      "version": "2.0.0",
+      "integrity": "sha512-F63x5tizV6WCh4R6RHyi2Ml+M70DNRXt/+HANowMflpgGFMAym/VKm6G7ZOQRjqN7XbGxK1Lg9t6ZrtzOaivMw==",
+      "archive": "https://registry.npmjs.org/pino-abstract-transport/-/pino-abstract-transport-2.0.0.tgz",
+      "source": "git+https://github.com/pinojs/pino-abstract-transport.git",
+      "license": "MIT",
+      "publishedAt": "2024-09-03T07:14:18.315Z",
+      "scripts": {
+        "prepare": "husky install"
+      },
+      "verdict": "OK",
+      "reasons": []
+    },
+    {
+      "name": "thread-stream",
+      "version": "3.2.0",
+      "integrity": "sha512-zLBvqpwr4Esa0kRjcrzGU6zL25lePWaCLMx0RQFrmteozIfeNdaMLpG5U7PeHzvlFkAWaRKA9/KVW4F60iB+qw==",
+      "archive": "https://registry.npmjs.org/thread-stream/-/thread-stream-3.2.0.tgz",
+      "source": "git+https://github.com/mcollina/thread-stream.git",
+      "license": "MIT",
+      "publishedAt": "2026-06-02T16:47:06.364Z",
+      "scripts": {
+        "prepare": "husky install"
+      },
+      "verdict": "OK",
+      "reasons": []
+    }
+  ],
+  "existing": [
+    {
+      "name": "tslib",
+      "version": "2.8.1",
+      "license": "0BSD",
+      "scripts": {}
+    },
+    {
+      "name": "long",
+      "version": "5.3.2",
+      "license": "Apache-2.0",
+      "scripts": {}
+    },
+    {
+      "name": "@borewit/text-codec",
+      "version": "0.2.2",
+      "license": "MIT",
+      "scripts": {}
+    },
+    {
+      "name": "@tokenizer/token",
+      "version": "0.3.0",
+      "license": "MIT",
+      "scripts": {}
+    },
+    {
+      "name": "content-type",
+      "version": "2.1.0",
+      "license": "MIT",
+      "scripts": {
+        "prepare": "ts-scripts install && npm run build"
+      }
+    },
+    {
+      "name": "debug",
+      "version": "4.4.3",
+      "license": "MIT",
+      "scripts": {}
+    },
+    {
+      "name": "ms",
+      "version": "2.1.3",
+      "license": "MIT",
+      "scripts": {}
+    },
+    {
+      "name": "supports-color",
+      "version": "7.2.0",
+      "license": "MIT",
+      "scripts": {}
+    },
+    {
+      "name": "has-flag",
+      "version": "4.0.0",
+      "license": "MIT",
+      "scripts": {}
+    },
+    {
+      "name": "@tokenizer/inflate",
+      "version": "0.4.1",
+      "license": "MIT",
+      "scripts": {}
+    },
+    {
+      "name": "token-types",
+      "version": "6.1.2",
+      "license": "MIT",
+      "scripts": {}
+    },
+    {
+      "name": "ieee754",
+      "version": "1.2.1",
+      "license": "BSD-3-Clause",
+      "scripts": {}
+    },
+    {
+      "name": "strtok3",
+      "version": "10.3.5",
+      "license": "MIT",
+      "scripts": {}
+    },
+    {
+      "name": "uint8array-extras",
+      "version": "1.6.0",
+      "license": "MIT",
+      "scripts": {}
+    },
+    {
+      "name": "@pinojs/redact",
+      "version": "0.4.0",
+      "license": "MIT",
+      "scripts": {}
+    },
+    {
+      "name": "atomic-sleep",
+      "version": "1.0.0",
+      "license": "MIT",
+      "scripts": {}
+    },
+    {
+      "name": "on-exit-leak-free",
+      "version": "2.1.2",
+      "license": "MIT",
+      "scripts": {}
+    },
+    {
+      "name": "split2",
+      "version": "4.2.0",
+      "license": "ISC",
+      "scripts": {}
+    },
+    {
+      "name": "pino-std-serializers",
+      "version": "7.1.0",
+      "license": "MIT",
+      "scripts": {}
+    },
+    {
+      "name": "process-warning",
+      "version": "5.1.0",
+      "license": "MIT",
+      "scripts": {}
+    },
+    {
+      "name": "quick-format-unescaped",
+      "version": "4.0.4",
+      "license": "MIT",
+      "scripts": {}
+    },
+    {
+      "name": "real-require",
+      "version": "0.2.0",
+      "license": "MIT",
+      "scripts": {}
+    },
+    {
+      "name": "safe-stable-stringify",
+      "version": "2.5.0",
+      "license": "MIT",
+      "scripts": {}
+    },
+    {
+      "name": "sonic-boom",
+      "version": "4.2.1",
+      "license": "MIT",
+      "scripts": {}
+    },
+    {
+      "name": "protobufjs",
+      "version": "7.6.6",
+      "license": "BSD-3-Clause",
+      "scripts": {
+        "postinstall": "node scripts/postinstall"
+      }
+    },
+    {
+      "name": "@protobufjs/aspromise",
+      "version": "1.1.2",
+      "license": "BSD-3-Clause",
+      "scripts": {}
+    },
+    {
+      "name": "@protobufjs/base64",
+      "version": "1.1.2",
+      "license": "BSD-3-Clause",
+      "scripts": {}
+    },
+    {
+      "name": "@protobufjs/codegen",
+      "version": "2.0.5",
+      "license": "BSD-3-Clause",
+      "scripts": {}
+    },
+    {
+      "name": "@protobufjs/eventemitter",
+      "version": "1.1.1",
+      "license": "BSD-3-Clause",
+      "scripts": {}
+    },
+    {
+      "name": "@protobufjs/fetch",
+      "version": "1.1.1",
+      "license": "BSD-3-Clause",
+      "scripts": {}
+    },
+    {
+      "name": "@protobufjs/float",
+      "version": "1.0.2",
+      "license": "BSD-3-Clause",
+      "scripts": {}
+    },
+    {
+      "name": "@protobufjs/path",
+      "version": "1.1.2",
+      "license": "BSD-3-Clause",
+      "scripts": {}
+    },
+    {
+      "name": "@protobufjs/pool",
+      "version": "1.1.0",
+      "license": "BSD-3-Clause",
+      "scripts": {}
+    },
+    {
+      "name": "@protobufjs/utf8",
+      "version": "1.1.2",
+      "license": "BSD-3-Clause",
+      "scripts": {}
+    },
+    {
+      "name": "@types/node",
+      "version": "24.13.6",
+      "license": "MIT",
+      "scripts": {}
+    },
+    {
+      "name": "undici-types",
+      "version": "7.18.2",
+      "license": "MIT",
+      "scripts": {}
+    },
+    {
+      "name": "sharp",
+      "version": "0.35.4",
+      "license": "Apache-2.0",
+      "scripts": {}
+    },
+    {
+      "name": "@img/colour",
+      "version": "1.1.0",
+      "license": "MIT",
+      "scripts": {}
+    },
+    {
+      "name": "detect-libc",
+      "version": "2.1.2",
+      "license": "Apache-2.0",
+      "scripts": {}
+    },
+    {
+      "name": "semver",
+      "version": "7.8.5",
+      "license": "ISC",
+      "scripts": {}
+    },
+    {
+      "name": "@img/sharp-darwin-arm64",
+      "version": "0.35.4",
+      "license": "Apache-2.0",
+      "scripts": {}
+    },
+    {
+      "name": "@img/sharp-libvips-darwin-arm64",
+      "version": "1.3.3",
+      "license": "LGPL-3.0-or-later",
+      "scripts": {}
+    },
+    {
+      "name": "@img/sharp-darwin-x64",
+      "version": "0.35.4",
+      "license": "Apache-2.0",
+      "scripts": {}
+    },
+    {
+      "name": "@img/sharp-libvips-darwin-x64",
+      "version": "1.3.3",
+      "license": "LGPL-3.0-or-later",
+      "scripts": {}
+    },
+    {
+      "name": "@img/sharp-freebsd-wasm32",
+      "version": "0.35.4",
+      "license": "Apache-2.0",
+      "scripts": {}
+    },
+    {
+      "name": "@img/sharp-wasm32",
+      "version": "0.35.4",
+      "license": "Apache-2.0 AND LGPL-3.0-or-later AND MIT",
+      "scripts": {}
+    },
+    {
+      "name": "@emnapi/runtime",
+      "version": "1.11.3",
+      "license": "MIT",
+      "scripts": {}
+    },
+    {
+      "name": "@img/sharp-libvips-linux-arm",
+      "version": "1.3.3",
+      "license": "LGPL-3.0-or-later",
+      "scripts": {}
+    },
+    {
+      "name": "@img/sharp-libvips-linux-arm64",
+      "version": "1.3.3",
+      "license": "LGPL-3.0-or-later",
+      "scripts": {}
+    },
+    {
+      "name": "@img/sharp-libvips-linux-ppc64",
+      "version": "1.3.3",
+      "license": "LGPL-3.0-or-later",
+      "scripts": {}
+    },
+    {
+      "name": "@img/sharp-libvips-linux-riscv64",
+      "version": "1.3.3",
+      "license": "LGPL-3.0-or-later",
+      "scripts": {}
+    },
+    {
+      "name": "@img/sharp-libvips-linux-s390x",
+      "version": "1.3.3",
+      "license": "LGPL-3.0-or-later",
+      "scripts": {}
+    },
+    {
+      "name": "@img/sharp-libvips-linux-x64",
+      "version": "1.3.3",
+      "license": "LGPL-3.0-or-later",
+      "scripts": {}
+    },
+    {
+      "name": "@img/sharp-libvips-linuxmusl-arm64",
+      "version": "1.3.3",
+      "license": "LGPL-3.0-or-later",
+      "scripts": {}
+    },
+    {
+      "name": "@img/sharp-libvips-linuxmusl-x64",
+      "version": "1.3.3",
+      "license": "LGPL-3.0-or-later",
+      "scripts": {}
+    },
+    {
+      "name": "@img/sharp-linux-arm",
+      "version": "0.35.4",
+      "license": "Apache-2.0",
+      "scripts": {}
+    },
+    {
+      "name": "@img/sharp-linux-arm64",
+      "version": "0.35.4",
+      "license": "Apache-2.0",
+      "scripts": {}
+    },
+    {
+      "name": "@img/sharp-linux-ppc64",
+      "version": "0.35.4",
+      "license": "Apache-2.0",
+      "scripts": {}
+    },
+    {
+      "name": "@img/sharp-linux-riscv64",
+      "version": "0.35.4",
+      "license": "Apache-2.0",
+      "scripts": {}
+    },
+    {
+      "name": "@img/sharp-linux-s390x",
+      "version": "0.35.4",
+      "license": "Apache-2.0",
+      "scripts": {}
+    },
+    {
+      "name": "@img/sharp-linux-x64",
+      "version": "0.35.4",
+      "license": "Apache-2.0",
+      "scripts": {}
+    },
+    {
+      "name": "@img/sharp-linuxmusl-arm64",
+      "version": "0.35.4",
+      "license": "Apache-2.0",
+      "scripts": {}
+    },
+    {
+      "name": "@img/sharp-linuxmusl-x64",
+      "version": "0.35.4",
+      "license": "Apache-2.0",
+      "scripts": {}
+    },
+    {
+      "name": "@img/sharp-webcontainers-wasm32",
+      "version": "0.35.4",
+      "license": "Apache-2.0",
+      "scripts": {}
+    },
+    {
+      "name": "@img/sharp-win32-arm64",
+      "version": "0.35.4",
+      "license": "Apache-2.0 AND LGPL-3.0-or-later",
+      "scripts": {}
+    },
+    {
+      "name": "@img/sharp-win32-ia32",
+      "version": "0.35.4",
+      "license": "Apache-2.0 AND LGPL-3.0-or-later",
+      "scripts": {}
+    },
+    {
+      "name": "@img/sharp-win32-x64",
+      "version": "0.35.4",
+      "license": "Apache-2.0 AND LGPL-3.0-or-later",
+      "scripts": {}
+    },
+    {
+      "name": "ws",
+      "version": "8.21.3",
+      "license": "MIT",
+      "scripts": {}
+    }
+  ]
+}

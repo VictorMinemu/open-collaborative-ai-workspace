@@ -218,29 +218,12 @@ const auditIds = (r: GrantRow) => ({
   subjectId: r.subjectId,
 });
 
-export function registerGrantRoutes(app: App, ctx: { core: Core; gateway: ModelGateway }): void {
-  const { core, gateway } = ctx;
+export function createChatGrants(core: Core, gateway: ModelGateway) {
   const perms = createPermissionService(core);
   const access = createConversationAccess(core);
   const guards = createChatGuards(access, perms);
   const chatDeps = { audit: core.audit, realtime: core.realtime };
   const notifyDeps = { core, access };
-  const tags = ["ai-chat"];
-  const grantLimit = app.rateLimit({
-    max: GRANTS_PER_MINUTE,
-    timeWindow: "1 minute",
-    keyGenerator: (req: FastifyRequest) => `ai-grant:${req.auth?.userId ?? req.ip}`,
-  });
-
-  // ADR-0009 D-05: an access change of an AI chat re-decides every live subscription to its stream through the `conv`
-  // topic authorizer (the readable set), so a revoked grantee's stream closes without waiting for the backstop. The
-  // `user:` and `org:` copies change no `conv:` decision by themselves.
-  core.realtime.registerSubscriptionInvalidator(EventTypes.aiChatAccessChanged, (topic, payload) =>
-    topic.startsWith("conv:") && AiChatAccessChangedEvent.safeParse(payload).success
-      ? { topics: [topic] }
-      : null,
-  );
-
   /** The chat its owner shares: readable (hidden 404), then `ai_chat.share` (the same 404 for non-owners). */
   async function sharedByOwner(req: FastifyRequest, tx: Tx, chatId: string, opts: { write?: boolean } = {}) {
     const { conv, facts } = await guards.readableChat(req, tx, chatId);
@@ -394,6 +377,111 @@ export function registerGrantRoutes(app: App, ctx: { core: Core; gateway: ModelG
     }
   }
 
+  async function grant(
+    req: FastifyRequest,
+    tx: Tx,
+    chatId: string,
+    subject: AiGrantSubject,
+    level: AiGrantLevel,
+  ) {
+    const auth = authOf(req);
+    const { conv, chat } = await sharedByOwner(req, tx, chatId, { write: true });
+    await assertSubject(tx, chat, subject);
+    const subjectId = subject.kind === "org" ? null : subject.id;
+    const [active] = await tx
+      .select()
+      .from(aiChatGrants)
+      .where(
+        and(
+          eq(aiChatGrants.conversationId, conv.id),
+          eq(aiChatGrants.subjectKind, subject.kind),
+          subjectId === null ? isNull(aiChatGrants.subjectId) : eq(aiChatGrants.subjectId, subjectId),
+          isNull(aiChatGrants.revokedAt),
+        ),
+      )
+      .limit(1);
+    if (active) {
+      const row = active.level === level ? active : await changeLevel(req, tx, conv, chat, active, level);
+      return { status: 200 as const, dto: await grantDto(core, tx, row) };
+    }
+    const [count] = await tx
+      .select({ n: sql<number>`count(*)::int` })
+      .from(aiChatGrants)
+      .where(and(eq(aiChatGrants.conversationId, conv.id), isNull(aiChatGrants.revokedAt)));
+    if ((count?.n ?? 0) >= AI_GRANTS_MAX) {
+      throw new HttpError(
+        409,
+        "too_many_grants",
+        `A chat can be shared with at most ${AI_GRANTS_MAX} people or groups`,
+      );
+    }
+    const [row] = await tx
+      .insert(aiChatGrants)
+      .values({
+        organizationId: conv.organizationId,
+        conversationId: conv.id,
+        subjectKind: subject.kind,
+        subjectId,
+        level,
+        grantedBy: auth.userId,
+      })
+      .returning();
+    if (!row) throw new Error("grant insert returned no row");
+    // P-09: a person takes part from now on (roster, unread); the row never decides their access. Units and the
+    // organization get no rows (no flood, research pitfall 6): their members join when they write.
+    const joined =
+      subject.kind === "user" &&
+      (await addMember(
+        tx,
+        chatDeps,
+        conv,
+        { kind: "user", id: subject.id },
+        { role: "member", reason: "ai_chat_grant" },
+      ));
+    await core.audit.record(tx, {
+      action: "ai_chat.grant_created",
+      resourceType: "ai_chat",
+      resourceId: conv.id,
+      metadata: { ...auditIds(row), level },
+    });
+    const notice = await afterChange(req, tx, conv, chat, row, "granted");
+    if (subject.kind === "user") {
+      // 06-08 (MULTI-01): a new participant's unread starts after the notice (the history is not "new" to them);
+      // the share itself reaches them as one `ai_chat_shared` notification on that notice. Units and the
+      // organization never fan out per member (research pitfall 6), and a level change notifies nobody.
+      if (joined) await readUpTo(tx, conv.id, subject.id, notice.seq);
+      await notifyUsers(tx, notifyDeps, {
+        kind: "ai_chat_shared",
+        conversationId: conv.id,
+        messageId: notice.id,
+        actor: { kind: "user", id: auth.userId },
+        userIds: [subject.id],
+      });
+    }
+    return { status: 201 as const, dto: await grantDto(core, tx, row) };
+  }
+  return { grant, sharedByOwner, activeGrant, changeLevel, afterChange };
+}
+
+export function registerGrantRoutes(app: App, ctx: { core: Core; gateway: ModelGateway }): void {
+  const { core, gateway } = ctx;
+  const { grant, sharedByOwner, activeGrant, changeLevel, afterChange } = createChatGrants(core, gateway);
+  const tags = ["ai-chat"];
+  const grantLimit = app.rateLimit({
+    max: GRANTS_PER_MINUTE,
+    timeWindow: "1 minute",
+    keyGenerator: (req: FastifyRequest) => `ai-grant:${req.auth?.userId ?? req.ip}`,
+  });
+
+  // ADR-0009 D-05: an access change of an AI chat re-decides every live subscription to its stream through the `conv`
+  // topic authorizer (the readable set), so a revoked grantee's stream closes without waiting for the backstop. The
+  // `user:` and `org:` copies change no `conv:` decision by themselves.
+  core.realtime.registerSubscriptionInvalidator(EventTypes.aiChatAccessChanged, (topic, payload) =>
+    topic.startsWith("conv:") && AiChatAccessChangedEvent.safeParse(payload).success
+      ? { topics: [topic] }
+      : null,
+  );
+
   app.post(
     "/ai-chats/:id/grants",
     {
@@ -408,84 +496,10 @@ export function registerGrantRoutes(app: App, ctx: { core: Core; gateway: ModelG
       },
     },
     async (req, reply) => {
-      const auth = authOf(req);
       const { subject, level } = req.body;
-      const out = await core.db.withTenant(tenant(req), async (tx) => {
-        const { conv, chat } = await sharedByOwner(req, tx, req.params.id, { write: true });
-        await assertSubject(tx, chat, subject);
-        const subjectId = subject.kind === "org" ? null : subject.id;
-        const [active] = await tx
-          .select()
-          .from(aiChatGrants)
-          .where(
-            and(
-              eq(aiChatGrants.conversationId, conv.id),
-              eq(aiChatGrants.subjectKind, subject.kind),
-              subjectId === null ? isNull(aiChatGrants.subjectId) : eq(aiChatGrants.subjectId, subjectId),
-              isNull(aiChatGrants.revokedAt),
-            ),
-          )
-          .limit(1);
-        if (active) {
-          const row = active.level === level ? active : await changeLevel(req, tx, conv, chat, active, level);
-          return { status: 200 as const, dto: await grantDto(core, tx, row) };
-        }
-        const [count] = await tx
-          .select({ n: sql<number>`count(*)::int` })
-          .from(aiChatGrants)
-          .where(and(eq(aiChatGrants.conversationId, conv.id), isNull(aiChatGrants.revokedAt)));
-        if ((count?.n ?? 0) >= AI_GRANTS_MAX) {
-          throw new HttpError(
-            409,
-            "too_many_grants",
-            `A chat can be shared with at most ${AI_GRANTS_MAX} people or groups`,
-          );
-        }
-        const [row] = await tx
-          .insert(aiChatGrants)
-          .values({
-            organizationId: conv.organizationId,
-            conversationId: conv.id,
-            subjectKind: subject.kind,
-            subjectId,
-            level,
-            grantedBy: auth.userId,
-          })
-          .returning();
-        if (!row) throw new Error("grant insert returned no row");
-        // P-09: a person takes part from now on (roster, unread); the row never decides their access. Units and the
-        // organization get no rows (no flood, research pitfall 6): their members join when they write.
-        const joined =
-          subject.kind === "user" &&
-          (await addMember(
-            tx,
-            chatDeps,
-            conv,
-            { kind: "user", id: subject.id },
-            { role: "member", reason: "ai_chat_grant" },
-          ));
-        await core.audit.record(tx, {
-          action: "ai_chat.grant_created",
-          resourceType: "ai_chat",
-          resourceId: conv.id,
-          metadata: { ...auditIds(row), level },
-        });
-        const notice = await afterChange(req, tx, conv, chat, row, "granted");
-        if (subject.kind === "user") {
-          // 06-08 (MULTI-01): a new participant's unread starts after the notice (the history is not "new" to them);
-          // the share itself reaches them as one `ai_chat_shared` notification on that notice. Units and the
-          // organization never fan out per member (research pitfall 6), and a level change notifies nobody.
-          if (joined) await readUpTo(tx, conv.id, subject.id, notice.seq);
-          await notifyUsers(tx, notifyDeps, {
-            kind: "ai_chat_shared",
-            conversationId: conv.id,
-            messageId: notice.id,
-            actor: { kind: "user", id: auth.userId },
-            userIds: [subject.id],
-          });
-        }
-        return { status: 201 as const, dto: await grantDto(core, tx, row) };
-      });
+      const out = await core.db.withTenant(tenant(req), (tx) =>
+        grant(req, tx, req.params.id, subject, level),
+      );
       return reply.status(out.status).send(out.dto);
     },
   );

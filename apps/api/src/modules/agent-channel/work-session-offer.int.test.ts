@@ -3,6 +3,7 @@ import {
   type BotWorkZoneProfileInput,
   BUILTIN_TOOLS,
   CONVERSATION_OPEN_FLAGS,
+  WORK_SESSION_GRAINS as G,
   openClawToolCount,
   type SessionAudienceInput,
   TASK_TOOL_NAMES,
@@ -17,6 +18,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AgentMention } from "../../lib/chat-agent-bridge";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { eventually, FakeDevice } from "../../testing-device";
+import { grantSessionActions } from "../../testing-work-session-core";
 import {
   CLAUDE_CATALOG,
   CODEX_CATALOG,
@@ -492,6 +494,7 @@ describe("BWZ-06: a bot without a profile gets the turn it got before the phase"
             conversationKind: "channel",
             messageId: ev.message.id as string,
             eventId: randomUUID(),
+            origin: { kind: "mention", ref: null },
             clientTimeZone: null,
             taintedAtStart: false,
             unattended: false,
@@ -776,28 +779,34 @@ describe("the bot's own sessions in this conversation (D-05, PD-17)", () => {
     // Ana may use the build server (so its repos, and a session shared with her, are hers to see).
     await shareDevice(victor, serverId, anaId);
     const opsId = await channel("ops", [atlasId], [anaId]);
-    const first = await botSession(atlasId, engId, billingId);
-    const second = await botSession(atlasId, engId, ledgerId);
-    const archived = await botSession(atlasId, engId, billingId);
-    await su.query("update app.work_sessions set status = 'archived' where id = $1", [archived]);
-    const elsewhere = await botSession(atlasId, opsId, billingId);
-    const echoSession = await botSession(echoId, engId, ledgerId);
-    // A session Ana's transaction cannot see (only its creator's audience) is never listed in her turn (T-07.16-11-02).
-    const hidden = await botSession(atlasId, engId, ledgerId, { kind: "owner" });
+    // The seed uses Atlas's execution layer even for the other-bot control.
+    const actions = await grantSessionActions(victor, { agentId: atlasId }, [G.VIEW, G.PROMPT]);
+    try {
+      const first = await botSession(atlasId, engId, billingId);
+      const second = await botSession(atlasId, engId, ledgerId);
+      const archived = await botSession(atlasId, engId, billingId);
+      await su.query("update app.work_sessions set status = 'archived' where id = $1", [archived]);
+      const elsewhere = await botSession(atlasId, opsId, billingId);
+      const echoSession = await botSession(echoId, engId, ledgerId);
+      // A session Ana's transaction cannot see (only its creator's audience) is never listed in her turn (T-07.16-11-02).
+      const hidden = await botSession(atlasId, engId, ledgerId, { kind: "owner" });
 
-    const wz = await expectOffer(await mentionTurn(atlasId));
-    expect(wz.sessions).toEqual([
-      { id: second, status: expect.any(String), projectName: "ledger" },
-      { id: first, status: expect.any(String), projectName: "billing-api" },
-    ]);
-    for (const s of wz.sessions)
-      expect(["provisioning", "idle", "running", "waiting_approval", "host_offline"]).toContain(s.status);
-    const listed = wz.sessions.map((s) => s.id);
-    for (const id of [archived, elsewhere, echoSession, hidden]) expect(listed).not.toContain(id);
+      const wz = await expectOffer(await mentionTurn(atlasId));
+      expect(wz.sessions).toEqual([
+        { id: second, status: expect.any(String), projectName: "ledger" },
+        { id: first, status: expect.any(String), projectName: "billing-api" },
+      ]);
+      for (const s of wz.sessions)
+        expect(["provisioning", "idle", "running", "waiting_approval", "host_offline"]).toContain(s.status);
+      const listed = wz.sessions.map((s) => s.id);
+      for (const id of [archived, elsewhere, echoSession, hidden]) expect(listed).not.toContain(id);
 
-    // In #ops, Atlas sees only the session that started there.
-    const inOps = await expectOffer(await mentionTurn(atlasId, { conversationId: opsId }));
-    expect(inOps.sessions.map((s) => s.id)).toEqual([elsewhere]);
+      // In #ops, Atlas sees only the session that started there.
+      const inOps = await expectOffer(await mentionTurn(atlasId, { conversationId: opsId }));
+      expect(inOps.sessions.map((s) => s.id)).toEqual([elsewhere]);
+    } finally {
+      for (const id of actions.values()) await ok(victor.request("DELETE", `/api/v1/permission-rules/${id}`));
+    }
   });
 });
 

@@ -586,6 +586,19 @@ export type SandboxStatusView = z.infer<typeof SandboxStatusView>;
 
 /** What a step did, as the chat shows it ("Ran …", "Opened …", "Blocked …"). */
 export const ActivityVerb = z.enum([
+  "searched",
+  "fetched",
+  "read_memory",
+  "wrote_memory",
+  "called",
+  "posted_card",
+  "asked",
+  "scheduled",
+  "started_session",
+  "consulted",
+  "sent_file",
+  "used_tool",
+  "thought",
   "ran",
   "checked_process",
   "stopped_process",
@@ -623,7 +636,8 @@ export const ActivityStep = z.object({
   /** Masked: a relative path, a host, a short command or an element name. */
   target: z.string().max(200),
   outcome: z.object({
-    kind: z.enum(["ok", "error", "running", "approval", "blocked"]),
+    kind: z.enum(["ok", "error", "running", "approval", "blocked", "waiting_approval", "failed", "refused"]),
+    approvalId: Id.optional(),
     /** A `SandboxRefusal` / `BrowserRefusal` or approval code, when there is one. */
     code: z.string().max(64).nullable(),
     exitCode: z.number().int().nullable(),
@@ -653,6 +667,10 @@ export type ActivityStep = z.infer<typeof ActivityStep>;
 
 /** A turn's activity: at most 50 steps (`more` counts the rest), whether it still runs and what it does now. */
 export const BotTurnActivity = z.object({
+  startedAt: IsoDateTime.optional(),
+  durationMs: z.int().nonnegative().optional(),
+  reasoning: z.strictObject({ text: z.string().max(2000), seconds: z.int().nonnegative() }).optional(),
+  filesChanged: z.int().nonnegative().nullable().optional(),
   eventId: Id,
   steps: z.array(ActivityStep).max(SANDBOX_LIMITS.activityStepsMax),
   more: z.number().int().nonnegative(),
@@ -820,3 +838,50 @@ export const SandboxPackageList = z.object({
   viewerCan: z.object({ manage: z.boolean() }),
 });
 export type SandboxPackageList = z.infer<typeof SandboxPackageList>;
+
+/** Activity is an API vocabulary. A tool name, plugin metadata or call argument is never display copy. */
+export const TOOL_ACTIVITY: Readonly<Record<string, readonly [ActivityVerb, string]>> = {
+  web_search: ["searched", "the web"],
+  web_fetch: ["fetched", "a web page"],
+  ocw_web_search: ["searched", "the web"],
+  ocw_web_read: ["fetched", "a web page"],
+  ocw_search: ["searched", "the workspace"],
+  ocw_recall: ["searched", "past conversations"],
+  ocw_memory_search: ["searched", "memory"],
+  ocw_research_start: ["posted_card", "a research task"],
+  ocw_research_plan: ["used_tool", "the research plan"],
+  ocw_research_note: ["used_tool", "research notes"],
+  ocw_research_finish: ["used_tool", "the research report"],
+  ocw_memory_read: ["read_memory", "a memory file"],
+  ocw_memory_list: ["read_memory", "memory"],
+  ocw_memory_save: ["wrote_memory", "a note"],
+  ocw_memory_write: ["wrote_memory", "a memory file"],
+  ocw_memory_propose: ["posted_card", "a memory change"],
+  ocw_ask: ["asked", "a question"],
+  ocw_agent_card: ["posted_card", "a card"],
+  ocw_board_card: ["posted_card", "a board card"],
+  ocw_notice: ["used_tool", "notifications"],
+  ocw_reminder_create: ["scheduled", "a reminder"],
+  ocw_reminder_list: ["used_tool", "reminders"],
+  ocw_reminder_cancel: ["used_tool", "reminders"],
+  ocw_work_session_start: ["started_session", "a Work Zone session"],
+  ocw_start_work_zone: ["posted_card", "a session proposal"],
+  ocw_work_project_targets: ["used_tool", "project locations"],
+  ocw_work_project_create: ["posted_card", "a new project"],
+  ocw_work_project_update: ["posted_card", "a project update"],
+  ocw_consult_agent: ["consulted", "another agent"],
+  ocw_file_send: ["sent_file", "a file"],
+  ocw_attachment_read: ["read", "an attachment"],
+  ocw_connector_call: ["called", "a connector"],
+  ocw_connector_list: ["used_tool", "the connector list"],
+  ocw_http_request: ["called", "a service"],
+  ocw_connector_find: ["searched", "available connectors"],
+  ocw_skill_read: ["read", "a skill"],
+  ocw_skill_draft: ["posted_card", "a skill draft"],
+  ocw_chat_open: ["opened", "a chat"],
+  ocw_automation_propose: ["posted_card", "a schedule"],
+};
+export function activityForTool(tool: string): { verb: ActivityVerb; target: string } {
+  const item = Object.hasOwn(TOOL_ACTIVITY, tool) ? TOOL_ACTIVITY[tool] : undefined;
+  return item ? { verb: item[0], target: item[1] } : { verb: "used_tool", target: "a tool" };
+}

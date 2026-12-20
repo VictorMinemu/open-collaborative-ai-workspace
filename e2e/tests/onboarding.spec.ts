@@ -654,21 +654,30 @@ test.describe("the interview", () => {
       ]);
       await expect(strip(page)).toBeVisible(WAIT);
 
+      // Finish the restart before Skip so its reply cannot satisfy the next exchange.
+      await expect
+        .poll(() => cell.doneReports.find((r) => r.eventId === restarted.eventId), WAIT)
+        .toMatchObject({ outcome: "replied", status: 200 });
+
       // Skip again: the turns after it carry no interview
       await page.getByTestId("interview-skip").click();
       await expect(toastWith(page, SKIPPED)).toBeVisible(WAIT);
       await expect(strip(page)).toHaveCount(0);
       const LATER = "Thanks, that's all for now.";
       await exchange(ana, nova.dmId, LATER);
-      expect((await turnFor(cell, nova.dmId, LATER)).turn?.onboarding).toBeUndefined();
+      const later = await turnFor(cell, nova.dmId, LATER);
+      expect(later.turn?.onboarding).toBeUndefined();
+      await expect
+        .poll(() => cell.doneReports.find((r) => r.eventId === later.eventId), WAIT)
+        .toMatchObject({ outcome: "replied", status: 200 });
 
-      // The import row navigates to the Import page and sends nothing
-      const before = (await messagesOf(ana, nova.dmId)).length;
+      // The import row navigates to the Import page and sends nothing.
+      const before = (await messagesOf(ana, nova.dmId)).map((message) => message.id);
       const box2 = await draft(page, "/im");
       await expect(rows).toHaveCount(1);
       await rows.first().click();
       await expect(page).toHaveURL(new RegExp(`/agent/${nova.id}/import$`), WAIT);
-      expect((await messagesOf(ana, nova.dmId)).length).toBe(before);
+      expect((await messagesOf(ana, nova.dmId)).map((message) => message.id)).toEqual(before);
       void box2;
     } finally {
       await cell.stop();

@@ -304,6 +304,13 @@ describe("tracer: @deploy posts a deployment card in #backend and updates it in 
     expect(card).toEqual({ status: "succeeded", version: 3 });
   });
 
+  it("rejects a cell posting platform-owned mini app cards with a forged viewer reference", async () => {
+    for (const kind of ["mini_app_draft", "mini_app"]) {
+      const card = deployCard({ kind, miniAppDraft: { appId: randomUUID(), versionId: randomUUID() } });
+      expect((await postCard(backendId, card)).status).toBe(400);
+    }
+  });
+
   it("a non-member agent cannot post a card (403, as /messages)", async () => {
     const res = await postCard(backendId, deployCard(), { agentId: otherId });
     expect(res.status).toBe(403);

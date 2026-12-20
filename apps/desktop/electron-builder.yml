@@ -3,9 +3,9 @@
 # beside the files, and app-update.yml inside the packaged app. The release workflow uploads them exactly as built (no
 # rename, or the manifests would point at missing files) and scripts/check-update-manifest.mjs proves them on every
 # runner. `publish` only describes where the app looks for updates: scripts/package.mjs still passes `--publish never`
-# and the workflow uploads with `gh`. None is signed yet (Phase 9):
+# and the workflow uploads with `gh`. The defaults below describe unsigned development inspection.
 #   macOS arm64 .dmg and .zip (ad-hoc signature; no Developer ID, no notarization; the zip is what the app updates from)
-#   Windows x64 per-user NSIS installer (no Authenticode signature: SmartScreen warns)
+#   Windows x64 per-user NSIS installer (protected builds require scripts/windows-release.mjs)
 #   Linux x64 AppImage and .deb (the .deb installs an AppArmor profile for Electron's sandbox)
 appId: dev.ocw.desktop
 productName: OCW
@@ -22,9 +22,17 @@ files:
   - "!**/*.map"
 # The Local Runtime daemon (dist/daemon, with its node_modules) is copied into Contents/Resources/daemon
 # (resources/daemon on Windows and Linux) by scripts/after-pack.cjs: electron-builder always strips
-# node_modules from extraResources. It runs outside the asar as plain Node (Electron with ELECTRON_RUN_AS_NODE).
+# node_modules from extraResources. The verified standalone Node executable and license live in Resources/runtime.
 afterPack: scripts/after-pack.cjs
 asar: true
+# Applied by electron-builder after afterPack and immediately before signing.
+# Linux has an independent archive check. package.mjs selects that target.
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
 npmRebuild: false
 # The canonical releases (D-02). The app sets the same source in code; this entry makes electron-builder write the
 # manifests and app-update.yml.
@@ -46,6 +54,13 @@ mac:
   category: public.app-category.developer-tools
   icon: resources/icon.icns
   identity: "-"
+  # Both native helpers are signed and verified before hashing. Re-signing
+  # either would invalidate the immutable daemon manifest.
+  signIgnore:
+    - '/Contents/Resources/daemon/ocw-folders$'
+    - '/Contents/Resources/daemon/ocw-checkout$'
+    # Preserve the Node.js Foundation signature and reviewed executable hash.
+    - '/Contents/Resources/runtime/node$'
   hardenedRuntime: false
   gatekeeperAssess: false
   darkModeSupport: true
@@ -61,8 +76,8 @@ win:
     - target: nsis
       arch: [x64]
   icon: resources/icon.png
-  # Until Authenticode (Phase 9): the build never asks electron-updater to check a publisher (no publisherName in
-  # app-update.yml).
+  # Development only. The protected override requires both signing and a pinned publisher.
+  signExecutable: false
   verifyUpdateCodeSignature: false
 nsis:
   oneClick: true
@@ -77,7 +92,7 @@ linux:
   icon: resources/icon.png
   category: Development
   executableName: ocw
-  # WM_CLASS = ocw, so desktop environments match the window to ocw.desktop.
+  # Use the reverse-DNS application ID plus the .desktop suffix for window matching and Wayland shortcuts.
   syncDesktopName: true
   synopsis: Open Collaborative AI Workspace desktop app
   maintainer: Autofy Labs

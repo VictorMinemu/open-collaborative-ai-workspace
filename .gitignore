@@ -9,6 +9,7 @@ out/
 .next/
 .next-e2e/
 .turbo/
+__pycache__/
 *.tsbuildinfo
 coverage/
 # pdf.js worker and data files, copied from node_modules at build/dev (apps/web/scripts/copy-pdfjs.mjs)
@@ -20,6 +21,18 @@ apps/web/public/pdfjs/
 !.env.example
 *.pem
 *.key
+# Local mobile signing, provisioning and service configuration
+*.p8
+*.p12
+*.pfx
+*.keystore
+*.jks
+*.mobileprovision
+apps/mobile/credentials.json
+apps/mobile/**/key.properties
+apps/mobile/**/local.properties
+apps/mobile/**/google-services.json
+apps/mobile/**/GoogleService-Info.plist
 # Default output of `pnpm ocw enable vault` and `pnpm ocw backup` (secrets and data, never committed)
 /secrets/
 /backups/

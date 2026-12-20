@@ -869,6 +869,22 @@ Future:
 
 ---
 
+#### 20.1 Temporary folders and proposed projects
+
+A person can choose **No project** on a company server that an administrator has enabled for temporary work.
+Only that person can see the session. The header shows the remaining time and offers **Convert to project**.
+Conversion keeps the files and session, gives the selected team access and optionally starts Git history.
+Retention for new folders is 1–90 days, with a default of 14. The creator receives a warning two days before
+expiry. On expiry the platform archives the session and deletes the folder, on reconnect if necessary.
+
+In an owner's private chat, a personal agent can propose a project, a folder link or a team assignment. The
+owner reviews the exact change on a card before anything happens. Only the owner can approve. Approval
+expires after 24 hours and is valid once. A project may include a first session with the owner's permissions.
+The card reports what succeeded and any team or session that could not be added. Outside content disables
+these tools for that turn.
+
+---
+
 ### 21. Work Zone Architectural Principle — P0
 
 ```text
@@ -1673,6 +1689,19 @@ migration-report.md
 
 ---
 
+#### 48.4 Files in a personal agent
+
+A reader can inspect delimited text and workbooks as tables, play supported audio and video, preview Word
+documents as PDFs and explore JSON as a tree, formatted text or source. A preview requires current access to
+its source. Scheduled tasks, connectors and skills open as read-only cards with a text view and a link to the
+page where they can be changed.
+
+Where versions are available, History shows the differences and lets an authorized person restore a version
+without silently overwriting a more recent edit. A sandbox turn lists the files it changed for a person who
+manages that sandbox. Missing snapshots and partial coverage are made explicit.
+
+---
+
 ### 49. Artifact Upload Pipeline
 
 ```text
@@ -2024,6 +2053,19 @@ Approval required: true
 
 ### 64. MCP Permissions
 
+[ADR-0071](../adr/0071-keys-mcp-and-quorum.md) defines the eight bounded workspace tools shared by
+paired Work Zone sessions and explicitly enabled OAuth clients. An external client requires an
+operator-reviewed resource, organization policy and current member consent. Source visibility,
+membership and approval rules apply on every use. The requester cannot fill a quorum seat. A signed-in
+requester's confirmation remains separate from all reviewer votes under one canonical action hash.
+
+A personal key stays behind a handle. Its owner separately authorizes use once, for the current task,
+for an hour or until revocation, within applicable policy. The owner can import selected personal
+logins from a bounded, redacted preview. Chat warns before posting a suspected secret. A shared
+sign-in requires a distinct profile and named audience. Only an authorized person in the private
+takeover may continue with a reviewed sign-in service. The [operating guide](../keys-mcp-and-quorum.md)
+records current adapter and service limits.
+
 The following will be distinguished:
 
 - availability;
@@ -2033,6 +2075,19 @@ The following will be distinguished:
 - approvals;
 - user-level access;
 - agent-level access.
+
+---
+
+#### 64.1 Connector access and accounts
+
+Each connector has a page explaining its tools, approval rules and access by the person's agents.
+A person can require additional approvals and give the agent private notes for conversations that only
+that person can read. Administrators and team leads manage rules within their existing authority.
+
+Administrators can limit a connector to a person, teams or everyone in the organization. Approval of a proposed
+connector binds that audience. People who lose access keep their accounts and can remove them. A member may
+connect up to five named accounts per service, choose a default and name an account for a call. An administrator
+can require the agent to ask which account to use. Approving a call authorizes only that account.
 
 ---
 
@@ -2068,6 +2123,12 @@ Higher-level restrictions prevail.
 or off for the organization, a department, team or project, or one person. Turning a module off is an explicit deny
 rule on the module's permissions, decided by the same resolver: it beats every role, including admin, and is inherited
 down the hierarchy. The UI hides a denied module and the API refuses it. It is never a feature flag (ADR-0024).
+
+Re-enabling Bots can undo the switch's own delegation and per-person configuration restrictions within the
+caller's authority. A single matching creation record must attribute each such rule to the switch or to the
+migration of a complete Bots-off decision. Preserve individual rules and rules with missing, conflicting or
+duplicate records. Removing one requires an administrator to review and confirm that exact rule. Show Custom
+when part of the module remains restricted. Re-enabling a module never creates an allow rule.
 
 ---
 
@@ -2216,6 +2277,28 @@ Our Backend
    ├── Artifacts
    └── Federation layer
 ```
+
+#### 69.1. External direct messaging
+
+Organizations can opt into a private direct-message inbox. WhatsApp Web uses only Baileys in an isolated worker
+per account, with explicit acknowledgement of the unofficial transport and its account risk. A reviewed release
+and an authorized linked device are prerequisites. Telegram uses a verified Bot API identity, sealed credentials
+and a single polling consumer. Account administration does not give anyone access to private text.
+
+A shared inbox routes by pinned contact, contact owner, exact keyword or menu choice, then default. The selected
+destination stays on the thread until an authorized handoff. Only a currently assigned person with effective read
+and reply permissions can answer. A single-purpose public account may answer through its approved bot, with
+the owner's revocable consent when personal. A public contact has no workspace permissions. External events
+reach OpenClaw through the Agent Channel API. The server builds bounded public context and performs the only
+model request, without an internal session, workspace data, tools or approvals.
+
+Automatic replies require fresh inbound intent, an eligible purpose, local working hours, a verified maximum
+charge, and per-contact and account daily reply and EUR limits. Disclose AI use and opt-out controls at first
+eligible reply. PERSONA requests a human and stops automation. BAJA blocks all replies including queued work
+and offline synchronization. Only a later explicit live ALTA followed by a new event may reopen contact.
+An uncertain submission must never be retried automatically. Enforce an explicit 1–30 day text retention
+policy, immediate access revocation, content-free audit and private desktop and mobile controls. See
+[ADR-0070](../adr/0070-messaging-channels.md) and the [operator guide](../MESSAGING.md).
 
 ---
 
@@ -2454,6 +2537,14 @@ The ability to approve will depend on policies.
 
 ---
 
+#### 77.1 Activity in chat
+
+People can follow a live tool call, stop the turn when permitted and expand a reply to see calls, elapsed
+times and outcomes. Arguments and results stay out of activity. A masked reasoning summary, when available,
+is visible only in a conversation the requester alone can read.
+
+---
+
 ### 78. OpenClaw Attachments
 
 Agents will be able to generate files.
@@ -2585,6 +2676,30 @@ Allowed user memory
 ### 82. Memory Isolation
 
 A private conversation must never automatically become shared memory.
+
+#### Memory growth and learning
+
+- Each authorized main note has an 8 KiB turn budget. Show remaining UTF-8 bytes and a warning at 7 KiB.
+  Make overflow recoverable in a linked topic, preserving every byte and previous revision. Provide filtered
+  folder indexes, stable person references and a weekly log. A real `INDEX.md` remains available. An
+  unreadable path or person must leave no trace in references, search or counts.
+- A person may enroll a personal agent in a daily review of their own eligible writing. Show the payer,
+  precise model, cost controls, schedule and maximum calls before consent. Require an explicit choice for
+  metered use. Keep memory, style, team, pattern, skill and completed Work Zone review choices separate.
+  Allow pause and clearing from the same screen.
+- Limit automatic changes to authorized personal notes, bounded additions, corrections and retirements,
+  and a weekly journal. Show changes and provide revision recovery. Team proposals need permission for every
+  reader and a human decision on the exact change. A private source cannot become a team proposal.
+- Derive writing style only from the person's own sent writing in a separate request. Let the owner correct,
+  dismiss or save **How to talk to you** through the profile card. Exclude imports, pasted or generated
+  material, tool output, outside content and unverified authorship.
+- Three distinct occurrences may prompt a skill draft or proposed automation. Require explicit approval
+  before saving or scheduling. Show which action, destination and timing the person is being asked to accept.
+- A person can link feedback to an actual skill use in chat or a completed Work Zone prompt. Compare the
+  original and proposed versions on the same saved examples. Show per-example scores and regressions.
+  Recommend only complete improvements with no regression. A personal owner saves the evaluated version.
+  A team maintainer submits it to an independent authorized reviewer. Keep existing pins and reject stale
+  decisions. [ADR-0065](../adr/0065-memory-growth.md) records the limits and recovery rules.
 
 Configurable policies:
 
@@ -3732,6 +3847,114 @@ accepted the same day:
   runtime detection, device pairing/revocation, adapter capability flags, view modes, open-in-editor,
   desktop notifications, usage indicator, session lifecycle, host consent. Full list and rationale in
   `.planning/research/FEATURES.md` §4; requirement IDs in `.planning/REQUIREMENTS.md`.
+
+### 114. Unified search and web research (2026-12-13)
+
+[ADR-0064](../adr/0064-unified-search-and-web-research.md) extends message search to files, cards and memory.
+The command palette and results page must filter candidates by the live reader set, including after ranking.
+People can narrow a query by kind and date. Bots must respect the entire delivery audience. A result readable
+only by the requester cannot reveal its title or content to a channel. Work Zone conversations stay outside this
+index. Self-hosted word search is required. Meaning search and reranking can use optional local inference.
+
+When permitted, bots and AI chats may search and read public material through the API. A ChatGPT plan can also
+use its hosted search. Show sources and distinguish a blocked provider from an empty result. Users can turn Web
+off. Administrators manage providers and budgets. Only trusted task state can join results across turns.
+Outside content cannot grant a tool, override a restriction or authorize a side effect.
+
+A bot with tasks and Internet enabled can carry out deep research. The requester sees the plan, question states,
+remaining limits and a Stop control. The API schedules the work, checks quotations against the retrieved page,
+assigns source numbers and delivers a report in the conversation with a Markdown download when storage is
+available. Findings distinguish verified, supported, inferred and unresolved claims. Stop or a spent budget
+delivers verified progress and identifies open questions without another model invocation.
+
+### 115. Personal agent work, review and delivery
+
+#### Tasks and permissions
+
+People may enroll in proactive checks and follow-ups, choose working hours, review the cost ceiling and stop future
+runs. The initial interview offers each routine separately. A mission starts only when the requester accepts its
+objective, criteria and steps. Show progress, evidence, remaining limits and a way to stop. At most five named
+helpers may assist one task, with no further delegation. The server assigns each helper's identity and binds it
+to its parent. A helper cannot become the current chat reply or intercept a message intended for the parent.
+
+A person may continue typing during a bot reply. The queue holds up to ten pending messages and sends each with
+its author's current permissions. Changing priority must preserve the other entries. Show a live intervention
+as delivered only after the runtime acknowledges it. Each selected context item must be readable at the time of
+use. See [ADR-0069](../adr/0069-chat-ergonomics.md).
+
+[ADR-0067](../adr/0067-approval-consent-and-reliability.md) allows explicit, revocable consent for eligible
+repeated operations. Offer only the scopes permitted for this exact action. Apply the strictest policy and check
+the original source, account and audience again before execution. A helper's permission cannot authorize a sibling.
+A quorum counts distinct eligible people other than the requester. A refusal closes the request. An independent
+personal or key-owner decision remains necessary even when all reviewer seats are filled. Personal confirmations
+must expire, bind the reviewed change and be consumed once. Suggestions from observed decisions confer no authority.
+[ADR-0074](../adr/0074-delegation-sharing-and-personal-export.md) limits adaptive execution to the exact
+operator-approved, credential-free inventory availability read. Require separate enrollment, at least 14 days
+of observation and qualifying decisions on 14 distinct UTC dates, sufficient recent successful evidence and
+a fresh decision by an administrator outside both the request and the disclosed reviewer pool. Failure or
+changed authority returns the action to human review. Delegating a bot change requires its own reviewed
+proposal and a fresh permission check at application.
+
+#### Background work
+
+[ADR-0068](../adr/0068-background-work.md) places all schedules, work limits and cancellation in the Control
+Plane. Pulse starts off with a zero daily model allowance per owner. Require a verified cost bound before
+reserving funds. Confirm each routine separately. A follow-up needs its own sources, allowed actions and
+human closure. A mission becomes a task only when its requester accepts the plan and limits. A helper stays
+within that task's audience and permissions. Stop must cancel the selected work and suppress late results.
+A recovery notice can point to a failing step only while the owner may still open it. Resuming after repair
+must preserve the failed run and avoid repeating its effects.
+
+#### Files, sessions and interactive content
+
+The file view shows the source, current permissions and available history. Restoring a version creates a new version.
+Recheck the selected connector account, file version and project access on use. Temporary projects display their
+expiry and offer conversion before cleanup. See [ADR-0066](../adr/0066-files-activity-connections-work-zone.md).
+
+Secret values remain sealed. Tools use references. The member can review and revoke key use, sign-in profiles and
+external client access under [ADR-0071](../adr/0071-keys-mcp-and-quorum.md).
+External access to the workspace starts disabled. Each request requires a current member,
+a permitted client, an approved scope and a fresh resource decision. The desktop alone knows the absolute path of
+a local folder. The owner may grant a personal agent a limited operation in private. Sending a saved snapshot
+to a qualified service is a separate human decision. Intersect the source, device, project and audience grants,
+keep a single writer and keep provider credentials and host locations off the wire. Distinguish a verified
+Stop from the return or discard receipt. Only the originating desktop may apply the reviewed changes after
+checking for concurrent local edits.
+See [ADR-0072](../adr/0072-local-folders.md).
+
+A shared file keeps its source and version. Sharing cannot make a private or inherited source independently
+publishable. Recheck the source, recipient and current grant on each read or edit. A received file can
+appear in the member's search. Its grant, including edit access, does not confer access to the owner's
+Saved file through either workspace MCP transport. A transfer previews the
+destination and audience before confirmation. Recipients receive only the reviewed material. Personal context
+stays with its owner. A person can export eligible personal material with a manifest that records exclusions.
+
+Mini apps use the fixed, versioned controls in [ADR-0073](../adr/0073-mini-apps.md). A viewer runs with their
+own rights. The agent tool `ocw_app_draft` creates a private proposal. Review publishing, schema changes,
+recovery and public access separately. Public access starts disabled
+and uses a dedicated origin. A read-only snapshot exposes only approved fields. A submission form cannot enumerate
+received entries.
+
+#### Private conversations, meetings and usage
+
+A quote refers to a message in the same conversation. Resolve a single level for the current viewer. Remove the
+preview when access is lost. A chat export can be downloaded or saved privately as Markdown or PDF. An export
+retains its generated origin even when saved as a personal file.
+
+[ADR-0075](../adr/0075-chat-meetings-usage-and-mobile.md) specifies retention, private processing and accounting.
+Ordinary chat history remains on the platform. Incognito text stays outside that history. A session expires
+within 30 minutes and requires a reviewed endpoint. Disclose the processor and provider retention terms before
+the session starts. Operators must verify those terms for every intermediary.
+
+Meeting input stays tied to the approved account and source revision. A draft of meeting minutes is private
+until a person confirms the exact text and audience. Recheck both at delivery.
+
+Distinguish observed usage, provider aggregates and estimates. Repeated receipts cannot add a second charge.
+Preserve historical aggregates. They cannot reconstruct unobserved individual calls.
+
+The authenticated phone inbox refreshes in the foreground without a push provider. Optional alerts require
+consent on that installation. Opening an alert checks current access before showing any details. An unavailable
+or revoked item reveals no private detail.
 
 ---
 

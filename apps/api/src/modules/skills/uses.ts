@@ -18,6 +18,8 @@ export interface SkillUse {
   agentId: string | null;
   conversationId: string | null;
   workSessionId: string | null;
+  messageId?: string;
+  workPromptId?: string;
 }
 
 export interface SkillUsage30d {
@@ -30,10 +32,11 @@ export async function recordSkillUse(tx: Tx, use: SkillUse): Promise<void> {
   const { organizationId } = tenantOf(tx);
   await tx.execute(sql`
     insert into app.skill_uses
-      (organization_id, skill_id, version_id, surface, user_id, agent_id, conversation_id, work_session_id, at)
+      (organization_id, skill_id, version_id, surface, user_id, agent_id, conversation_id, work_session_id,message_id,work_prompt_id,at)
     values (${organizationId}::uuid, ${use.skillId}::uuid, ${use.versionId}::uuid, ${use.surface},
             ${use.userId}::uuid, ${use.agentId}::uuid, ${use.conversationId}::uuid,
-            ${use.workSessionId}::uuid, now())`);
+            ${use.workSessionId}::uuid,${use.messageId ?? null}::uuid,${use.workPromptId ?? null}::uuid, now())
+    on conflict (organization_id,work_prompt_id,version_id) where work_prompt_id is not null do nothing`);
 }
 
 /** The skill's uses over the last 30 days, per surface (zeros for a skill the caller may not read). */

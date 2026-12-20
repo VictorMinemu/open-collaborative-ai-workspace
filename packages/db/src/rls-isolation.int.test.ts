@@ -1,10 +1,15 @@
-import { randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DEFAULT_AI_CHAT_POLICY } from "@ocw/contracts";
+import { sql } from "drizzle-orm";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { isDelgTable, PRIVATE_WRITES, seedDelgTenant } from "./delg-fixture";
+import { seedMiniAppTables } from "./mini-app-fixture";
 import { createTenantDb, type TenantDb } from "./tenant";
 import { startTestDatabase, type TestDatabase } from "./testing";
+import { BACKGROUND_TABLES, seedBackground } from "./testing-background";
+import { privateTables, seedChmu } from "./testing-chmu";
 
 /**
  * FOUND-02/03: every org-scoped table in schema `app` has RLS + FORCE + a policy, cross-tenant reads return
@@ -18,6 +23,126 @@ let app: pg.Client;
 
 const A = randomUUID();
 const B = randomUUID();
+
+// Exercise the reviewed writes as the application user. The migrator supplies
+// the host, conversation and previously verified artifact, never a forged card.
+async function seedReviewedSession(c: pg.Client, org: string, user: string, device: string, project: string) {
+  const q = (text: string, values: unknown[]) => c.query(text, values);
+  const ws = randomUUID(),
+    conv = randomUUID(),
+    channel = randomUUID(),
+    review = randomUUID(),
+    message = randomUUID();
+  await q(
+    `insert into app.conversations(id,organization_id,kind,name)
+     values ($1,$2,'work_session','Fixture'),($3,$2,'channel','Origin')`,
+    [conv, org, channel],
+  );
+  await q(
+    "insert into app.conversation_members(organization_id,conversation_id,member_kind,member_id) values ($1,$2,'user',$3)",
+    [org, channel, user],
+  );
+  await q(
+    "insert into app.work_zone_policies(organization_id,artifact_storage_mode,artifact_policy_revision) values ($1,'encrypted_only',2)",
+    [org],
+  );
+  const actor = { organizationId: org, userId: user };
+  const db = createTenantDb(tdb.appUrl, { max: 1 });
+  try {
+    const readers = [{ userId: user, template: "owner", permissions: ["work_session.read"] }];
+    await db.withTenant(actor, async (tx) => {
+      await tx.execute(sql`insert into app.work_launch_reviews
+        (organization_id,requester_id,operation_id,id,session_id,source_kind,conversation_id,
+        project_id,device_id,host_generation,runtime,settings,source_revision,fingerprint,readers,protected_input,client_kind,expires_at)
+        values (${org},${user},uuidv7(),${review},${ws},'channel',${channel},${project},${device},1,
+        'claude-code','{}',repeat('a',64),repeat('b',64),${JSON.stringify(readers)}::jsonb,
+        '{"ciphertext":"opaque","tag":"test","iv":"test"}','web',now()+interval '9 minutes')`);
+    });
+    await db.withTenant(actor, async (tx) => {
+      const transition = await tx.execute(sql`update app.work_launch_reviews
+        set state='consumed' where id=${review} returning state,protected_input`);
+      expect(transition.rows).toEqual([{ state: "consumed", protected_input: null }]);
+      await tx.execute(sql`insert into app.work_sessions
+        (id,organization_id,conversation_id,project_id,device_id,title,visibility,created_by)
+        values (${ws},${org},${conv},${project},${device},'Fixture','owner',${user})`);
+      await tx.execute(sql`select app.post_work_launch(${review},${message},1)`);
+      await tx.execute(sql`insert into app.work_session_follows(organization_id,work_session_id,user_id)
+        values (${org},${ws},${user})`);
+      const followed = await tx.execute(sql`insert into app.work_launch_follows
+        (organization_id,work_session_id,user_id,epoch,conversation_id,message_id,generation)
+        select f.organization_id,f.work_session_id,f.user_id,f.epoch,o.conversation_id,o.message_id,o.generation
+        from app.work_session_follows f join app.work_launch_origins o using(organization_id,work_session_id)
+        where f.work_session_id=${ws} and f.user_id=${user} and o.message_id=${message}`);
+      expect(followed.rowCount).toBe(1);
+    });
+    const artifact = await seedSessionArtifact(c, org, user, device, project, ws);
+    await db.withTenant(actor, async (tx) => {
+      await tx.execute(
+        sql`select app.post_work_result(uuidv7(),${ws},${artifact},1,${channel},null,null,null,uuidv7(),2)`,
+      );
+    });
+  } finally {
+    await db.close();
+  }
+}
+
+async function seedSessionArtifact(
+  c: pg.Client,
+  org: string,
+  user: string,
+  device: string,
+  project: string,
+  ws: string,
+) {
+  const q = (text: string, values: unknown[]) => c.query(text, values);
+  // The real reservation trigger seeds both cleanup records and the pending share.
+  const transfer = randomUUID(),
+    artifact = randomUUID(),
+    seal = randomUUID(),
+    receipt = randomUUID();
+  await q(
+    `insert into app.device_commands(id,organization_id,work_session_id,device_id,kind,status)
+    values($1,$2,$3,$4,'session.artifact.publish','acked')`,
+    [transfer, org, ws, device],
+  );
+  await q(
+    `insert into app.secrets(id,organization_id,name,kind,ciphertext,iv,tag)
+    values($1,$2,'fixture','session_artifact_key','c','i','t')`,
+    [seal, org],
+  );
+  await q(
+    `insert into app.session_artifact_transfers
+    (id,organization_id,work_session_id,device_id,project_id,actor_id,operation_id,request_hash,recipient_ids,
+    checkout_generation,device_generation,connection_id,selection,source,policy_revision,retention_days,
+    expires_at,retire_at,artifact_id,command_id,key_ref,attempt_id,attempt_state,attempt_generation,
+    manifest,verification,receipt_id,ack,ack_receipt_id,status)
+    values ($1,$2,$3,$4,$5,$6,uuidv7(),repeat('a',64),array[$6::uuid],uuidv7(),1,uuidv7(),
+     jsonb_build_object('path','file.md','identity',repeat('a',43),'expiresAt',now()+interval '5 minutes'),
+     '{}'::jsonb,2,30,now()+interval '5 minutes',now()+interval '30 days',$7,$1,$8,uuidv7(),'complete',1,
+     jsonb_build_object('sizeBytes',1,'contentType','text/markdown','sha256',repeat('a',64),'checks','passed','policyRevision',2),
+     'verified',$9,'accepted',$9,'published')`,
+    [transfer, org, ws, device, project, user, artifact, seal, receipt],
+  );
+  await q(
+    `insert into app.session_artifacts
+    (organization_id,id,version,work_session_id,transfer_id,actor_id,filename,content_type,size_bytes,sha256)
+    values($1,$2,1,$3,$4,$5,'file.md','text/markdown',1,repeat('a',64))`,
+    [org, artifact, ws, transfer, user],
+  );
+  await q(
+    `update app.session_artifact_shares set state='active',published_id=artifact_id,activated_at=now()
+    where transfer_id=$1`,
+    [transfer],
+  );
+  await q(
+    `insert into app.session_artifact_links
+    (organization_id,work_session_id,artifact_id,version,recipient_id,share_id,generation,token_hash,purpose,expires_at)
+    select organization_id,work_session_id,artifact_id,version,recipient_id,id,generation,repeat('a',64),'preview',
+      now()+interval '1 minute' from app.session_artifact_shares where transfer_id=$1`,
+    [transfer],
+  );
+  return artifact;
+}
 
 async function seedOrg(c: pg.Client, org: string) {
   const user = randomUUID();
@@ -39,6 +164,7 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.org_members (organization_id, user_id, display_name, role) values ($1, $2, 'U', 'admin')",
     [org, user],
   );
+  await seedChmu(c, org, user);
   const unit = randomUUID();
   await q(
     "insert into app.org_units (id, organization_id, kind, name, path) values ($1, $2, 'department', 'Engineering', ARRAY[$1]::uuid[])",
@@ -115,6 +241,16 @@ async function seedOrg(c: pg.Client, org: string) {
     [ws, org, wsConv, project, device, user],
   );
   await q(
+    "insert into app.work_session_follows (organization_id,work_session_id,user_id) values ($1,$2,$3)",
+    [org, ws, user],
+  );
+  await q(
+    `insert into app.work_session_participants
+       (organization_id, work_session_id, principal_kind, principal_id, template, assigned_by, revision)
+     values ($1, $2, 'agent', $3, 'reviewer', $4, 1)`,
+    [org, ws, agent, user],
+  );
+  await q(
     "insert into app.work_prompts (organization_id, work_session_id, author_user_id, body, position) values ($1, $2, $3, 'do it', 1)",
     [org, ws, user],
   );
@@ -125,6 +261,51 @@ async function seedOrg(c: pg.Client, org: string) {
   await q(
     "insert into app.device_commands (organization_id, device_id, work_session_id, kind, payload) values ($1, $2, $3, 'prompt', '{}')",
     [org, device, ws],
+  );
+
+  // The original prompt and approval above predate operation receipts. Use a separate
+  // bound turn for revocable approvals and an actual stop command for its retirement.
+  const opPrompt = randomUUID(),
+    opApproval = randomUUID(),
+    operationId = randomUUID(),
+    retirement = randomUUID();
+  await q(
+    `insert into app.work_prompts
+      (id,organization_id,work_session_id,author_user_id,operation_id,body,position,execution_device_id,requested_mode,origin_source,client_kind)
+    values ($1,$2,$3,$4,$5,'Bound',4,$6,'queue','web','web')`,
+    [opPrompt, org, ws, user, operationId, device],
+  );
+  await q(
+    `insert into app.work_prompt_operations
+      (organization_id,user_id,actor_kind,actor_id,operation_id,verb,target_id,fingerprint,work_session_id,prompt_id)
+    values ($1,$2,'user',$2,$3,'submit',$4,repeat('a',64),$4,$5)`,
+    [org, user, operationId, ws, opPrompt],
+  );
+  await q(
+    `insert into app.work_prompt_revisions
+    (organization_id,work_session_id,prompt_id,version,queue_revision,actor_user_id,body,position,priority,run_next)
+    values ($1,$2,$3,1,1,$4,'Before',4,'normal',false)`,
+    [org, ws, opPrompt, user],
+  );
+  await q(
+    `insert into app.work_approvals
+    (id,organization_id,work_session_id,prompt_id,attempt_id,device_id,device_generation,deadline,tool,request,status,decision,decided_by,decided_at)
+    values ($1,$2,$3,$4,uuidv7(),$5,1,now()+interval '1 minute','Read','{"tool":"Read","summary":"Check","paths":[]}','approved','session',$6,now())`,
+    [opApproval, org, ws, opPrompt, device, user],
+  );
+  await q(
+    `insert into app.device_commands(id,organization_id,device_id,work_session_id,kind) values($1,$2,$3,$4,'session.stop')`,
+    [retirement, org, device, ws],
+  );
+  await q(
+    `insert into app.work_session_retirements(organization_id,work_session_id,device_id,device_generation,command_id)
+    values ($1,$2,$3,1,$4)`,
+    [org, ws, device, retirement],
+  );
+  await q(
+    `insert into app.work_session_allowances(organization_id,work_session_id,device_id,device_generation,approval_id,granted_by,tool,revoked_at,retirement_command_id)
+    values ($1,$2,$3,1,$4,$5,'Read',now(),$6)`,
+    [org, ws, device, opApproval, user, retirement],
   );
 
   // Phase 3.1 (personal bots and bot capabilities): one row per new table.
@@ -773,6 +954,184 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.bot_task_processes (organization_id, task_id, agent_id, process_id, event_id, deadline_at) values ($1, $2, $3, 'p-seed', $4, now() + interval '10 minutes')",
     [org, botTask, agent, taskEvent],
   );
+  // 07.34. One of each account-scoped fact, with no routable peer or actual message.
+  const linkId = randomUUID(),
+    threadId = randomUUID(),
+    profileId = randomUUID(),
+    externalInput = randomUUID(),
+    generationId = randomUUID();
+  await q(
+    "insert into app.messaging_links(id,organization_id,provider,mode,label,created_by) values($1,$2,'telegram','shared','Fixture',$3)",
+    [linkId, org, user],
+  );
+  await q(
+    "insert into app.messaging_acl(organization_id,link_id,user_id,operator,inbox) values($1,$2,$3,true,true)",
+    [org, linkId, user],
+  );
+  await q(
+    "insert into app.messaging_credentials(organization_id,link_id,generation,kind,handle,secret_id) values($1,$2,1,'telegram','handle',$3)",
+    [org, linkId, secret],
+  );
+  await q(
+    "insert into app.messaging_key_receipts(organization_id,link_id,generation,operation,revision,digest) values($1,$2,1,$3,1,'digest')",
+    [org, linkId, randomUUID()],
+  );
+  await q(
+    "insert into app.messaging_profiles(organization_id,link_id,id,agent_id,created_by,revision,scope,consent) values($1,$2,$3,$4,$5,1,'{}','approved')",
+    [org, linkId, profileId, agent, user],
+  );
+  await q(
+    "insert into app.messaging_threads(organization_id,link_id,id,peer,assignee) values ($1,$2,$3,'opaque',$4)",
+    [org, linkId, threadId, user],
+  );
+  await q(
+    "insert into app.messaging_routes(organization_id,link_id,kind,match,priority,profile_id) values($1,$2,'default','',1,$3)",
+    [org, linkId, profileId],
+  );
+  await q(
+    "insert into app.messaging_aliases(organization_id,link_id,thread_id,handle) values ($1,$2,$3,'alias')",
+    [org, linkId, threadId],
+  );
+  await q(
+    "insert into app.messaging_receipts(organization_id,link_id,thread_id,provider_key,digest,disposition) values($1,$2,$3,'unique','opaque','ignored')",
+    [org, linkId, threadId],
+  );
+  await q(
+    "insert into app.messaging_messages(organization_id,link_id,thread_id,id,direction,expires_at) values($1,$2,$3,$4,'in',now())",
+    [org, linkId, threadId, externalInput],
+  );
+  await q(
+    "insert into app.messaging_commands(organization_id,link_id,thread_id,command_id,actor_id,digest,revision) values ($1,$2,$3,$4,$5,'opaque',1)",
+    [org, linkId, threadId, randomUUID(), user],
+  );
+  await q(
+    "insert into app.messaging_generations(organization_id,link_id,thread_id,id,event_id,input_id,agent_id,profile_id,cell_id,epoch,policy_revision,assignment,quote,local_day,bot_day,maximum,expires_at) values ($1,$2,$3,$4,$5,$6,$7,$8,$1,1,1,1,'{}',current_date,current_date,10,now())",
+    [org, linkId, threadId, generationId, randomUUID(), externalInput, agent, profileId],
+  );
+  await q("insert into app.messaging_days(organization_id,link_id,day) values($1,$2,current_date)", [
+    org,
+    linkId,
+  ]);
+  await q(
+    "insert into app.messaging_usage(organization_id,link_id,thread_id,generation_id,micro_eur,input,output,reasoning) values($1,$2,$3,$4,1,1,0,0)",
+    [org, linkId, threadId, generationId],
+  );
+  await q(
+    "insert into app.messaging_outbox(organization_id,link_id,thread_id,generation_id,message_id,assignment,policy_revision,epoch,digest) values($1,$2,$3,$4,$5,1,1,1,'opaque')",
+    [org, linkId, threadId, generationId, externalInput],
+  );
+  // Phase 07.31. These five rows are confidential even from a tenant job with no acting user.
+  const approvalChild = randomUUID();
+  const scopedTool = "m1234abcd__write_note";
+  await q(
+    "insert into app.agent_turns(event_id,organization_id,agent_id,user_id,conversation_id,conversation_kind,message_id) values ($1,$2,$3,$4,$5,'dm',$6)",
+    [approvalChild, org, personal, user, dm, randomUUID()],
+  );
+  await q(
+    "insert into app.approval_subagent_turns(organization_id,user_id,event_id,parent_event_id,subagent_id,name) values ($1,$2,$3,$4,$5,'Reviewer')",
+    [org, user, approvalChild, eventId, randomUUID()],
+  );
+  await q(
+    "insert into app.approval_consents(organization_id,user_id,agent_id,approval_id,action_hash,binding,tool,scope) values ($1,$2,$3,$4,$5,$5,$6,'always')",
+    [org, user, personal, approval, "f".repeat(64), scopedTool],
+  );
+  await q(
+    "insert into app.connector_approval_preferences(organization_id,user_id,agent_id,server_id,tool,preference) values ($1,$2,$3,$4,$5,'ask')",
+    [org, user, personal, mcp, scopedTool],
+  );
+  await q(
+    "insert into app.automation_tool_consents(organization_id,user_id,automation_id,tool,binding) values ($1,$2,$3,$4,$5)",
+    [org, user, scheduled, scopedTool, "a".repeat(64)],
+  );
+  await q(
+    "insert into app.approval_push_subscriptions(organization_id,user_id,session_id,endpoint_hash,secret_id) values ($1,$2,$3,$4,$5)",
+    [org, user, randomUUID(), "b".repeat(64), secret],
+  );
+  // 07.35: each private relation must be invisible to the tenant enumerator's user-less session.
+  const voter = randomUUID(),
+    profile = randomUUID(),
+    request = randomUUID(),
+    policy = randomUUID(),
+    link = randomUUID();
+  const hash = "c".repeat(64);
+  await q("insert into auth.user(id,name,email) values ($1,'Reviewer',$2)", [voter, `${voter}@example.test`]);
+  await q(
+    "insert into app.org_members(organization_id,user_id,display_name,role) values ($1,$2,'Reviewer','standard')",
+    [org, voter],
+  );
+  await q(
+    "insert into app.key_use_requests(id,organization_id,user_id,vault_item_id,agent_id,event_id,conversation_id,origin,operation,binding,action_hash,expires_at) values ($1,$2,$3,$4,$5,$6,$7,'https://erp.example.test','GET',$8,$8,now()+interval '5 minutes')",
+    [request, org, user, vaultItem, personal, eventId, dm, hash],
+  );
+  await q(
+    "insert into app.key_use_grants(organization_id,user_id,request_id,binding,scope) values ($1,$2,$3,$4,'once')",
+    [org, user, request, hash],
+  );
+  await q(
+    "insert into app.key_use_events(organization_id,user_id,vault_item_id,request_id,agent_id,result) values ($1,$2,$3,$4,$5,'pending')",
+    [org, user, vaultItem, request, personal],
+  );
+  await q(
+    "insert into app.key_import_receipts(organization_id,user_id,session_id,digest,selection,parser_revision,expires_at) values ($1,$2,$3,$4,'{row}',1,now()+interval '1 minute')",
+    [org, user, randomUUID(), hash],
+  );
+  const profileSecret = randomUUID();
+  await q(
+    "insert into app.secrets(id,organization_id,kind,name,ciphertext,iv,tag,created_by) values ($1,$2,'signin_profile','private','c','i','t',$3)",
+    [profileSecret, org, user],
+  );
+  await q(
+    "insert into app.signin_profiles(id,organization_id,user_id,kind,alias,origin,service_id,service_revision,secret_id,expires_at) values ($1,$2,$3,'shared','Ops','https://panel.example.test','panel',1,$4,now()+interval '1 day')",
+    [profile, org, user, profileSecret],
+  );
+  await q(
+    "insert into app.signin_profile_grants(organization_id,user_id,profile_id,recipient_id,expires_at) values ($1,$2,$3,$4,now()+interval '30 minutes')",
+    [org, user, profile, voter],
+  );
+  await q(
+    "insert into app.signin_private_holds(organization_id,user_id,profile_id,request_id,context_id,agent_id,session_id,expires_at) select $1,$2,$3,id,$4,$5,$6,now()+interval '1 minute' from app.browser_signin_requests where context_id=$4",
+    [org, user, profile, browserContext, personal, randomUUID()],
+  );
+  await q(
+    "insert into app.signin_mail_receipts(organization_id,user_id,mailbox_id,generation,correlation,expires_at) values ($1,$2,$3,$4,$5,now()+interval '1 day')",
+    [org, user, mailbox, randomUUID(), hash],
+  );
+  await q(
+    "insert into app.approval_policy_revisions(organization_id,user_id,policy_id,commitment) values ($1,$2,$3,$4)",
+    [org, user, toolPolicy, hash],
+  );
+  await q(
+    "insert into app.approval_review_bindings(organization_id,user_id,approval_id,commitment,eligible_ids,obligations) values ($1,$2,$3,$4,array[$5]::uuid[],'[{}]')",
+    [org, user, approval, hash, voter],
+  );
+  await q(
+    "insert into app.approval_votes(organization_id,user_id,approval_id,decision) values ($1,$2,$3,'approve')",
+    [org, voter, approval],
+  );
+  await q(
+    "insert into app.workspace_mcp_sources(organization_id,work_session_id,source_kind,source_id,source_version) values ($1,$2,'conversation',$3,'1')",
+    [org, ws, conv],
+  );
+  await q(
+    "insert into app.workspace_mcp_audience(organization_id,user_id,work_session_id) values ($1,$2,$3)",
+    [org, user, ws],
+  );
+  await q(
+    "insert into app.mcp_call_receipts(organization_id,user_id,caller,invocation_id,digest) values ($1,$2,$3,$4,$3)",
+    [org, user, hash, randomUUID()],
+  );
+  await q(
+    "insert into app.mcp_client_policies(id,organization_id,user_id,client_id,generation,scopes,resource_ids) values ($1,$2,$3,'local',1,'{identity:read}','{}')",
+    [policy, org, user],
+  );
+  await q(
+    "insert into app.mcp_subject_links(id,organization_id,user_id,policy_id,policy_revision,generation,issuer,subject_key,resource,client_id) values ($1,$2,$3,$4,1,1,'https://issuer.example.test',$5,'https://resource.example.test','local')",
+    [link, org, user, policy, org.replaceAll("-", "").repeat(2)],
+  );
+  await q(
+    "insert into app.mcp_user_consents(organization_id,user_id,link_id,scopes,resource_ids,expires_at) values ($1,$2,$3,'{identity:read}','{}',now()+interval '1 hour')",
+    [org, user, link],
+  );
   // Phase 07.18 (D-01, D-03, PD-21): the account pool: a Claude token account (its token only a sealed `pool_token`
   // secret), a ChatGPT sign-in slot on the device, and the Claude strategy.
   const poolSecret = randomUUID();
@@ -797,8 +1156,8 @@ async function seedOrg(c: pg.Client, org: string) {
   const wbSecret = randomUUID();
   const wbSignin = randomUUID();
   await q(
-    "insert into app.secrets (id, organization_id, name, kind, ciphertext, iv, tag) values ($1, $2, 'work zone sign-in', 'browser_session', 'c', 'i', 't')",
-    [wbSecret, org],
+    "insert into app.secrets (id, organization_id, name, kind, ciphertext, iv, tag,created_by) values ($1, $2, 'work_browser_signin', 'browser_session', 'c', 'i', 't',$3)",
+    [wbSecret, org, user],
   );
   await q(
     "insert into app.work_browser_signins (id, organization_id, user_id, site_key, secret_id, expires_at) values ($1, $2, $3, 'github.com', $4, now() + interval '30 days')",
@@ -973,6 +1332,25 @@ async function seedOrg(c: pg.Client, org: string) {
     [agentChat, org, user, personal],
   );
 
+  // ADR-0069: a pending question with one structural reference in the owner's chat.
+  const pendingQuestionId = randomUUID();
+  await q(
+    "insert into app.messages(id,organization_id,conversation_id,seq,author_kind,author_id,body) values($1,$2,$3,1,'user',$4,'Read it')",
+    [pendingQuestionId, org, agentChat, user],
+  );
+  await q(
+    "insert into app.bot_chat_queue(organization_id,conversation_id,agent_id,message_id,author_user_id,position,state,has_context) values($1,$2,$3,$4,$5,1,'queued',true)",
+    [org, agentChat, personal, pendingQuestionId, user],
+  );
+  await q(
+    "insert into app.bot_chat_settings(organization_id,conversation_id,agent_id,user_id,model_mode) values($1,$2,$3,$4,'auto')",
+    [org, agentChat, personal, user],
+  );
+  await q(
+    "insert into app.message_context_refs(organization_id,message_id,author_user_id,ordinal,kind,conversation_id) values ($1,$2,$3,1,'channel',$4)",
+    [org, pendingQuestionId, user, conv],
+  );
+
   // Phase 07.24 (D-05, D-07, D-10, D-32): the member's notice from their personal agent (linked to its DM), their
   // preferences (zone set), a mute of `agent.notice`, and one open question of the agent in that DM, asked in the
   // seeded turn, with its card message.
@@ -1008,6 +1386,27 @@ async function seedOrg(c: pg.Client, org: string) {
   await q(
     "insert into app.message_file_refs (organization_id, message_id, conversation_id, root, attachment_id, name, created_by) values ($1, $2, $3, 'attachment', $4, 'plan.pdf', $5)",
     [org, msg, conv, attachment, user],
+  );
+
+  await q(
+    "insert into app.saved_file_revisions(organization_id,owner_user_id,saved_file_id,version,object_key,bytes,sha256) values ($1,$2,$3,1,'earlier',5,repeat('a',64))",
+    [org, user, savedFile],
+  );
+  await q(
+    "insert into app.file_renditions(organization_id,kind,source_sha256,object_key,bytes) values ($1,'table_json',repeat('b',64),'derived',10)",
+    [org],
+  );
+  await q(
+    "insert into app.connector_member_notes(organization_id,user_id,server_id,body) values ($1,$2,$3,'Notes')",
+    [org, user, crm],
+  );
+  await q(
+    "insert into app.mcp_server_audiences(organization_id,server_id,kind,target_id,created_by) values ($1,$2,'user',$3,$3)",
+    [org, crm, user],
+  );
+  await q(
+    "insert into app.work_project_proposals(organization_id,requested_by,agent_id,conversation_id,event_id,payload) values ($1,$2,$3,$4,$5,'{}')",
+    [org, user, agent, conv, randomUUID()],
   );
 
   // Phase 07.26 (D-02, D-20, D-27, D-29): the member's running interview with their personal agent in its DM; an
@@ -1113,6 +1512,172 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.conversation_compactions (organization_id, conversation_id, agent_id, requested_by, status, decided_at) values ($1, $2, $3, $4, 'done', now())",
     [org, dm, personal, user],
   );
+
+  // Phase 07.28: one shared board document and its chunk, a research task, and the tenant's web data.
+  const document = randomUUID();
+  const source = randomUUID();
+  const question = randomUUID();
+  await q(
+    "insert into app.search_documents (id, organization_id, source_kind, card_message_id, conversation_id, source_version, title, body) values ($1, $2, 'card', $3, $4, 1, 'Broken pump', 'Acme')",
+    [document, org, cardRoot, board],
+  );
+  await q(
+    "insert into app.search_chunks (organization_id, source_kind, document_id, conversation_id, source_version, chunk_no, model_id, embedding, text) values ($1, 'document', $2, $3, 1, 0, 'test', array_fill(1::real,array[1024])::halfvec, 'Acme')",
+    [org, document, board],
+  );
+  await q(
+    "insert into app.web_page_cache (organization_id, url_hash, final_url, host, title, text, content_type, outcome, expires_at) values ($1, $2, 'https://a.test/', 'a.test', 'Title', 'Page', 'text/html', 'read', now() + interval '1 day')",
+    [org, hex("a")],
+  );
+  await q(
+    "insert into app.web_sources (id, organization_id, scope_kind, scope_key, n, url, url_hash, host, title, provider) values ($1, $2, 'task', $3, 1, 'https://a.test/', $4, 'a.test', 'Title', 'direct')",
+    [source, org, botTask, hex("a")],
+  );
+  await q(
+    "insert into app.web_provider_stats (organization_id, day, provider) values ($1, current_date, 'wikipedia')",
+    [org],
+  );
+  await q("insert into app.web_research_settings (organization_id) values ($1)", [org]);
+  await q("insert into app.web_eval_runs (organization_id, status, started_by) values ($1, 'running', $2)", [
+    org,
+    user,
+  ]);
+  await q("update app.bot_tasks set kind = 'research' where id = $1", [botTask]);
+  await q(
+    "insert into app.research_runs (organization_id, task_id, question, depth, phase, max_turns, max_searches, max_reads, max_minutes) values ($1,$2,'Which pump?', 'quick','researching',4,5,10,5)",
+    [org, botTask],
+  );
+  await q(
+    "insert into app.research_subquestions (id, organization_id, task_id, ord, text, state, added_in) values ($1,$2,$3,1,'Model?', 'pending', 'plan')",
+    [question, org, botTask],
+  );
+  await q(
+    "insert into app.research_notes (organization_id, task_id, sub_question_id, web_source_id, quote, finding, verified) values ($1,$2,$3,$4,'The model number is seven.', 'Seven', true)",
+    [org, botTask, question, source],
+  );
+  // ADR-0065. An immutable spill and a private review with a skill example and an incomplete comparison.
+  const topic = randomUUID(),
+    run = randomUUID(),
+    proof = randomUUID(),
+    suggestion = randomUUID();
+  const model = JSON.stringify({ backend: "mock", provider: "mock", modelId: "test" });
+  await q(
+    "insert into app.memory_files(id,organization_id,scope_id,path,content,bytes,updated_by_kind,updated_by_id) values($1,$2,$3,'topics/data.md','Tail',4,'user',$4)",
+    [topic, org, memScope, user],
+  );
+  await q(
+    "insert into app.memory_file_revisions(organization_id,file_id,scope_id,version,op,path,content,lines_added,author_kind,author_id,approval_request_id) values ($1,$2,$3,1,'create','topics/data.md','Tail',1,'user',$4,$5)",
+    [org, topic, memScope, user, approval],
+  );
+  await q(
+    "insert into app.memory_spill_links(organization_id,scope_id,root_file_id,root_version,topic_file_id,topic_version) values ($1,$2,$3,1,$4,1)",
+    [org, memScope, memFile, topic],
+  );
+  await q("insert into app.memory_growth_settings(organization_id,owner_user_id,agent_id) values($1,$2,$3)", [
+    org,
+    user,
+    personal,
+  ]);
+  await q(
+    "insert into app.memory_growth_completions(organization_id,work_session_id,last_local_seq) values($1,$2,1)",
+    [org, ws],
+  );
+  await q(
+    "insert into app.memory_growth_runs(id,organization_id,owner_user_id,agent_id,revision,trigger,window_start,window_end) values($1,$2,$3,$4,1,'nightly',now()-interval '1 day',now())",
+    [run, org, user, personal],
+  );
+  await q(
+    "insert into app.memory_growth_steps(organization_id,owner_user_id,agent_id,run_id,purpose,day,model,source_digest) values($1,$2,$3,$4,'private',current_date,$5,$6)",
+    [org, user, personal, run, model, hex("a")],
+  );
+  await q(
+    "insert into app.memory_growth_evidence(id,organization_id,owner_user_id,agent_id,run_id,purpose,message_id,revision,source_digest,observed_at) values($1,$2,$3,$4,$5,'private',$6,1,$7,now())",
+    [proof, org, user, personal, run, msg, hex("b")],
+  );
+  await q(
+    "insert into app.memory_growth_suggestions(id,organization_id,owner_user_id,agent_id,run_id,action,skill_id,base_version_id,dedupe_key,digest,evidence_ids,state) values($1,$2,$3,$4,$5,'improvement',$6,$7,$8,$9,ARRAY[$10::uuid],'incomplete')",
+    [suggestion, org, user, personal, run, skill, skillVersion, hex("c"), hex("d"), proof],
+  );
+  await q(
+    "insert into app.skill_growth_examples(organization_id,skill_id,author_user_id,revision,examples) values($1,$2,$3,1,'[]')",
+    [org, skill, user],
+  );
+  await q(
+    `insert into app.skill_growth_evaluations(organization_id,owner_user_id,agent_id,run_id,suggestion_id,skill_id,base_version_id,base_hash,candidate_hash,example_revision,example_ids,model,scores) values($1,$2,$3,$4,$5,$6,$7,$8,$9,1,'{}',$10,'{"status":"incomplete"}')`,
+    [org, user, personal, run, suggestion, skill, skillVersion, hex("a"), hex("b"), model],
+  );
+  await seedBackground(c, org, user, personal, dm);
+  // ADR-0072. Separate devices keep the ordinary repo cascade fixture independent.
+  const originId = randomUUID(),
+    serviceId = randomUUID(),
+    folderId = randomUUID(),
+    prep = randomUUID(),
+    reserved = randomUUID(),
+    handoff = randomUUID(),
+    stop = randomUUID();
+  for (const [id, kind] of [
+    [originId, "desktop"],
+    [serviceId, "service"],
+  ])
+    await q(
+      "insert into app.devices(id,organization_id,owner_user_id,name,platform,token_hash,host_kind) values ($1,$2,$3,'Private','linux',$4,$5)",
+      [id, org, user, "fixture-" + id, kind],
+    );
+  const root = [org, user, folderId, originId];
+  const generation = [...root, serviceId, prep];
+  await q(
+    "insert into app.local_folders(organization_id,owner_user_id,id,device_id,alias,nonce) values ($1,$2,$3,$4,'Private',uuidv7())",
+    root,
+  );
+  await q(
+    "insert into app.local_folder_grants(organization_id,owner_user_id,folder_id,origin_device_id,agent_id,rights) values($1,$2,$3,$4,$5,array['read'])",
+    [...root, personal],
+  );
+  await q(
+    "insert into app.local_folder_operations(organization_id,owner_user_id,folder_id,origin_device_id,agent_id,event_id,revision,nonce,kind,action_hash,expires_at) values($1,$2,$3,$4,$5,$6,1,uuidv7(),'read',repeat('a',64),now()+interval '1 minute')",
+    [...root, personal, eventId],
+  );
+  await q(
+    "insert into app.local_folder_leases(organization_id,owner_user_id,folder_id,origin_device_id,service_device_id,preparation_id,service_owner_id,generation,revision,start_id,baseline,runtime,model) values($1,$2,$3,$4,$5,$6,$2,1,1,uuidv7(),repeat('a',64),'codex','test')",
+    generation,
+  );
+  await q(
+    "insert into app.local_folder_transfers(organization_id,owner_user_id,folder_id,origin_device_id,service_device_id,preparation_id,generation,revision,operation_id,object_id,purpose,direction,bytes,sha256,manifest_sha256,expires_at) values($1,$2,$3,$4,$5,$6,1,1,uuidv7(),uuidv7(),'snapshot','upload',2,repeat('b',64),repeat('c',64),now()+interval '1 minute')",
+    generation,
+  );
+  await q(
+    "insert into app.local_folder_receipts(organization_id,owner_user_id,folder_id,origin_device_id,service_device_id,preparation_id,generation,operation_id,kind,digest) values($1,$2,$3,$4,$5,$6,1,uuidv7(),'frozen',repeat('a',64))",
+    generation,
+  );
+  await q(
+    "update app.local_folder_leases set frozen_at=now(),dispatched_at=now(),phase='staged',stage_id=uuidv7() where preparation_id=$1",
+    [prep],
+  );
+  await q("begin", []);
+  try {
+    await q("select set_config('app.user_id',$1,true)", [user]);
+    await q(
+      "insert into app.projects(id,organization_id,device_id,local_id,name,created_by,folder_preparation_id,git) values($1,$2,$3,$4,'Private folder',$5,$6,false)",
+      [reserved, org, serviceId, "folder:" + prep, user, prep],
+    );
+    await q(
+      "insert into app.local_folder_projects(organization_id,owner_user_id,folder_id,origin_device_id,service_device_id,preparation_id,generation,project_id) values($1,$2,$3,$4,$5,$6,1,$7)",
+      [...generation, reserved],
+    );
+    await q("commit", []);
+  } catch (error) {
+    await q("rollback", []);
+    throw error;
+  }
+  await q("update app.local_folder_leases set phase='closing',stop_id=$2 where preparation_id=$1", [
+    prep,
+    stop,
+  ]);
+  await q(
+    "insert into app.local_folder_results(organization_id,owner_user_id,folder_id,origin_device_id,service_device_id,preparation_id,generation,handoff_id,expires_at) values($1,$2,$3,$4,$5,$6,1,$7,now()+interval '7 days')",
+    [...generation, handoff],
+  );
+  await seedMiniAppTables(c, org, user, msg);
 }
 
 /**
@@ -1330,6 +1895,19 @@ async function inTenant<T>(org: string, fn: () => Promise<T>, userId: string | n
   }
 }
 
+// Each tenant check uses one client and transaction. Read the tables in
+// sequence so no query can still be queued when that transaction rolls back.
+async function visibleCounts(tables: typeof APPROVALS_NOTICES_TABLES | typeof FILES_TABLES) {
+  const counts: Record<string, number> = {};
+  for (const table of tables) {
+    const result = await app.query<{ n: number }>(`select count(*)::int as n from ${table}`);
+    const row = result.rows[0];
+    if (!row) throw new Error("A count query returned no result");
+    counts[table] = row.n;
+  }
+  return counts;
+}
+
 beforeAll(async () => {
   tdb = await startTestDatabase();
   migrator = new pg.Client({ connectionString: tdb.migratorUrl });
@@ -1430,12 +2008,24 @@ describe("tenant isolation (RLS)", () => {
     expect(r.rows[0]).toEqual({ rolsuper: false, rolbypassrls: false });
   });
 
-  it("every app table is org-scoped with RLS + FORCE + policy", async () => {
+  it("every tenant relation has FORCE RLS and installation singletons deny all direct access", async () => {
     const all = await migrator.query(
       "select c.oid::regclass::text as tbl from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'app' and c.relkind in ('r','p')",
     );
     const scoped = await orgScopedTables();
-    expect(scoped.map((t) => t.tbl).sort()).toEqual(all.rows.map((r) => r.tbl).sort());
+    // Installation generation is deployment-wide, even while the last organization is disabled.
+    const installations = ["app.mcp_installation_state", "app.mini_app_policies"];
+    expect([...scoped.map((t) => t.tbl), ...installations].sort()).toEqual(all.rows.map((r) => r.tbl).sort());
+    const singleton = await migrator.query(
+      `select relrowsecurity,relforcerowsecurity,
+      has_table_privilege('ocw_app',oid,'select,insert,update,delete,truncate') as app,
+      has_table_privilege('ocw_auth',oid,'select,insert,update,delete,truncate') as auth
+      from pg_class where oid=any($1::regclass[])`,
+      [installations],
+    );
+    expect(singleton.rows).toEqual(
+      installations.map(() => ({ relrowsecurity: true, relforcerowsecurity: true, app: false, auth: false })),
+    );
     for (const t of scoped) {
       expect(t, t.tbl).toMatchObject({ rls: true, force: true });
       expect(t.policies, t.tbl).toBeGreaterThan(0);
@@ -1445,10 +2035,127 @@ describe("tenant isolation (RLS)", () => {
   it("cross-tenant reads return 0 rows and writes fail, for every org-scoped table", async () => {
     const tables = await orgScopedTables();
     expect(tables.length).toBeGreaterThanOrEqual(20);
+    // Use two additional populated organizations for the multi-actor rows. The historical fixtures
+    // retain their exact single-member counts, and the same generic SELECT/UPDATE/DELETE/INSERT checks run.
+    // These rows can be created only by a restricted transition. Assert the
+    // stronger table-level refusal, and require an RLS refusal everywhere else.
+    const artifactTables = new Set([
+      "app.session_artifact_transfers",
+      "app.session_artifacts",
+      "app.session_artifact_shares",
+      "app.session_artifact_links",
+      "app.session_artifact_cleanup",
+    ]);
+    const launchTables = new Set([
+      "app.work_launch_reviews",
+      "app.work_launch_origins",
+      "app.work_launch_readers",
+      "app.work_launch_follows",
+      "app.work_result_cards",
+    ]);
+    const noDirectInsert = new Set([
+      ...artifactTables,
+      ...launchTables,
+      "app.work_session_follows", // The app may name only the owner and session.
+      "app.work_session_participants", // Explicit insert columns only. The database owns both timestamps.
+      "app.notices",
+      "app.mini_app_releases",
+      "app.mini_app_heads",
+      "app.mini_app_collections",
+      ...PRIVATE_WRITES.map((name) => `app.${name}`),
+    ]);
+    const left = await seedDelgTenant(migrator);
+    const right = await seedDelgTenant(migrator);
+    // Both sides need a different current host and requester. Give them genuine bound public keys.
+    for (const { org, owner, reader, admin } of [left, right]) {
+      const device = randomUUID(),
+        project = randomUUID(),
+        request = randomUUID(),
+        grant = randomUUID();
+      const key = generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }).x;
+      await migrator.query(
+        `insert into app.devices(id,organization_id,owner_user_id,name,platform,shared,identity_state,key_generation,public_key,key_fingerprint,status,current_connection_id)
+         values ($1,$2,$3,'Fixture','linux',true,'bound',1,$4,encode(sha256(decode(translate($4,'-_','+/')||'=','base64')),'hex'),'online',uuidv7())`,
+        [device, org, owner, key],
+      );
+      await migrator.query(
+        "insert into app.projects(id,organization_id,device_id,local_id,name) values ($1,$2,$3,'local','Fixture')",
+        [project, org, device],
+      );
+      await seedReviewedSession(migrator, org, owner, device, project);
+      await migrator.query(
+        `insert into app.work_host_grants(id,organization_id,device_id,owner_user_id,key_generation,project_id,runtime,max_mode)
+          values($1,$2,$3,$4,1,$5,'codex','plan')`,
+        [grant, org, device, owner, project],
+      );
+      await migrator.query(
+        `insert into app.work_session_admissions(id,organization_id,device_id,owner_user_id,requester_id,key_generation,project_id,runtime,permission_mode,operation_id,fingerprint,intent)
+          values($1,$2,$3,$4,$5,1,$6,'claude-code','default',uuidv7(),repeat('b',64),'{"visibility":{"kind":"project"}}')`,
+        [request, org, device, owner, reader, project],
+      );
+      for (const [user, grants, requests, reviews] of [
+        [owner, [{ id: grant }], [], [{ id: request }]],
+        [reader, [], [{ id: request }], []],
+        [admin, [], [], []],
+      ] as const) {
+        await inTenant(
+          org,
+          async () => {
+            // An owner-only launch and its result must actually be readable by
+            // the requester in each tenant. A blanket deny would also hide leaks.
+            for (const table of launchTables) {
+              const count = await app.query(`select count(*)::int as n from ${table}`);
+              expect(count.rows[0].n, `${table} actor visibility`).toBe(user === owner ? 1 : 0);
+            }
+            expect((await app.query("select id from app.work_host_grants")).rows).toEqual(grants);
+            expect((await app.query("select id from app.work_session_admissions")).rows).toEqual(requests);
+            expect((await app.query("select id from app.work_host_requests()")).rows).toEqual(reviews);
+          },
+          user,
+        );
+      }
+      await inTenant(
+        org,
+        async () => {
+          expect(
+            (await app.query("select id from app.work_host_authority($1,'codex')", [project])).rows,
+          ).toEqual([{ id: grant }]);
+          expect(
+            (await app.query("select id from app.work_host_authority($1,'claude-code')", [project])).rows,
+          ).toEqual([]);
+          expect(
+            (await app.query("select id from app.end_work_admission($1,1,'reject')", [request])).rows,
+          ).toEqual([]);
+        },
+        reader,
+      );
+      const other = org === left.org ? right.org : left.org;
+      await inTenant(
+        other,
+        async () => {
+          expect((await app.query("select id from app.work_host_requests($1)", [request])).rows).toEqual([]);
+          expect(
+            (await app.query("select id from app.work_host_authority($1,'codex')", [project])).rows,
+          ).toEqual([]);
+          expect(
+            (await app.query("select id from app.end_work_admission($1,1,'reject')", [request])).rows,
+          ).toEqual([]);
+        },
+        owner,
+      );
+    }
     for (const { tbl } of tables) {
+      const scoped =
+        artifactTables.has(tbl) ||
+        launchTables.has(tbl) ||
+        isDelgTable(tbl) ||
+        tbl === "app.work_host_grants" ||
+        tbl === "app.work_session_admissions";
+      const sourceOrg = scoped ? left.org : A;
+      const otherOrg = scoped ? right.org : B;
       const seeded = await migrator.query(
         `select count(*)::int as n from ${tbl} where organization_id = $1`,
-        [A],
+        [sourceOrg],
       );
       expect(seeded.rows[0].n, `${tbl} has no fixture row: add one to seedOrg()`).toBeGreaterThan(0);
 
@@ -1458,40 +2165,87 @@ describe("tenant isolation (RLS)", () => {
       // import files and connector proposals (07.26-04) and the personal skill with its rows, offers, drafts, working
       // copies and imports (07.27-04) (all strict: not even a user-less session) only their owner's session sees …
       const ownerOnly =
-        tbl === "app.vault_items"
+        tbl === "app.secrets"
           ? (
               await migrator.query(
-                "select count(*)::int as n from app.vault_items where organization_id = $1 and scope = 'personal'",
-                [A],
+                "select count(*)::int as n from app.secrets where organization_id=$1 and kind='signin_profile'",
+                [sourceOrg],
               )
             ).rows[0].n
-          : tbl === "app.connector_connections" ||
-              tbl === "app.browser_sessions" ||
-              tbl === "app.work_browser_signins" ||
-              tbl === "app.work_zone_user_preferences" ||
-              tbl === "app.dictation_user_preferences" ||
-              tbl === "app.notices" ||
-              tbl === "app.saved_files" ||
-              tbl === "app.agent_onboarding" ||
-              tbl === "app.assistant_imports" ||
-              tbl === "app.assistant_import_files" ||
-              tbl === "app.connector_proposals" ||
-              SKILL_STRICT_TABLES.includes(tbl)
-            ? seeded.rows[0].n
-            : tbl === "app.agent_vault_grants"
-              ? (
-                  await migrator.query(
-                    "select count(*)::int as n from app.agent_vault_grants g join app.vault_items v on v.id = g.vault_item_id where g.organization_id = $1 and v.scope = 'personal'",
-                    [A],
-                  )
-                ).rows[0].n
-              : 0;
-      const own = await inTenant(A, () => app.query(`select count(*)::int as n from ${tbl}`));
+          : tbl === "app.vault_items"
+            ? (
+                await migrator.query(
+                  "select count(*)::int as n from app.vault_items where organization_id = $1 and scope = 'personal'",
+                  [sourceOrg],
+                )
+              ).rows[0].n
+            : tbl === "app.connector_connections" ||
+                tbl === "app.browser_sessions" ||
+                tbl === "app.work_browser_signins" ||
+                tbl === "app.work_session_follows" ||
+                tbl === "app.work_zone_user_preferences" ||
+                tbl === "app.dictation_user_preferences" ||
+                tbl === "app.notices" ||
+                tbl === "app.saved_files" ||
+                tbl === "app.agent_onboarding" ||
+                tbl === "app.assistant_imports" ||
+                tbl === "app.assistant_import_files" ||
+                tbl === "app.connector_proposals" ||
+                [
+                  "app.key_use_requests",
+                  "app.key_use_grants",
+                  "app.key_use_events",
+                  "app.key_import_receipts",
+                  "app.signin_profiles",
+                  "app.signin_profile_grants",
+                  "app.signin_private_holds",
+                  "app.signin_mail_receipts",
+                  "app.approval_policy_revisions",
+                  "app.approval_review_bindings",
+                  "app.approval_votes",
+                  "app.workspace_mcp_sources",
+                  "app.workspace_mcp_audience",
+                  "app.mcp_call_receipts",
+                  "app.mcp_client_policies",
+                  "app.mcp_subject_links",
+                  "app.mcp_user_consents",
+                  "app.approval_consents",
+                  "app.connector_approval_preferences",
+                  "app.automation_tool_consents",
+                  "app.approval_push_subscriptions",
+                  "app.approval_subagent_turns",
+                ].includes(tbl) ||
+                tbl === "app.connector_member_notes" ||
+                tbl === "app.memory_growth_evidence" ||
+                tbl === "app.memory_growth_runs" ||
+                tbl === "app.memory_growth_settings" ||
+                tbl === "app.memory_growth_steps" ||
+                tbl === "app.memory_growth_suggestions" ||
+                tbl === "app.saved_file_revisions" ||
+                tbl === "app.skill_growth_evaluations" ||
+                tbl === "app.skill_growth_examples" ||
+                tbl === "app.work_project_proposals" ||
+                tbl.startsWith("app.local_folder") ||
+                BACKGROUND_TABLES.includes(tbl) ||
+                tbl.startsWith("app.mini_app") ||
+                scoped ||
+                privateTables.includes(tbl) ||
+                SKILL_STRICT_TABLES.includes(tbl)
+              ? seeded.rows[0].n
+              : tbl === "app.agent_vault_grants"
+                ? (
+                    await migrator.query(
+                      "select count(*)::int as n from app.agent_vault_grants g join app.vault_items v on v.id = g.vault_item_id where g.organization_id = $1 and v.scope = 'personal'",
+                      [sourceOrg],
+                    )
+                  ).rows[0].n
+                : 0;
+      const own = await inTenant(sourceOrg, () => app.query(`select count(*)::int as n from ${tbl}`));
       expect(own.rows[0].n, `${tbl} own rows`).toBe(seeded.rows[0].n - ownerOnly);
 
-      // … another tenant sees none of A's rows.
-      const cross = await inTenant(B, () =>
-        app.query(`select count(*)::int as n from ${tbl} where organization_id = $1`, [A]),
+      // … another tenant sees none of sourceOrg's rows.
+      const cross = await inTenant(otherOrg, () =>
+        app.query(`select count(*)::int as n from ${tbl} where organization_id = $1`, [sourceOrg]),
       );
       expect(cross.rows[0].n, `${tbl} cross-tenant select`).toBe(0);
 
@@ -1499,13 +2253,13 @@ describe("tenant isolation (RLS)", () => {
       const none = await app.query(`select count(*)::int as n from ${tbl}`);
       expect(none.rows[0].n, `${tbl} no-context select`).toBe(0);
 
-      // UPDATE / DELETE of A's rows from B affect 0 rows (or are not even granted for append-only logs).
+      // UPDATE / DELETE of sourceOrg's rows from otherOrg affect 0 rows (or are not even granted for append-only logs).
       for (const stmt of [
         `update ${tbl} set organization_id = organization_id where organization_id = $1`,
         `delete from ${tbl} where organization_id = $1`,
       ]) {
-        const r = await inTenant(B, () =>
-          app.query(stmt, [A]).then(
+        const r = await inTenant(otherOrg, () =>
+          app.query(stmt, [sourceOrg]).then(
             (res) => res.rowCount,
             (err: Error) => (/permission denied/.test(err.message) ? 0 : Promise.reject(err)),
           ),
@@ -1513,11 +2267,16 @@ describe("tenant isolation (RLS)", () => {
         expect(r, `${tbl}: ${stmt}`).toBe(0);
       }
 
-      // INSERT of a row belonging to A while in B's context → RLS violation. Generated columns (messages.
-      // search_tsv) can never be written explicitly, so the copy lists the writable columns only.
+      // Check the grant separately so unexpected privilege changes cannot mask a failed RLS test.
+      const grant = await app.query("select has_table_privilege(current_user, $1, 'INSERT') as allowed", [
+        tbl,
+      ]);
+      expect(grant.rows[0].allowed, `${tbl} direct INSERT`).toBe(!noDirectInsert.has(tbl));
+
+      // Copy only writable columns. The grant check runs before RLS on restricted tables.
       const row = await migrator.query(
         `select row_to_json(t) as j from ${tbl} t where organization_id = $1 limit 1`,
-        [A],
+        [sourceOrg],
       );
       const cols = (
         await migrator.query(
@@ -1527,15 +2286,51 @@ describe("tenant isolation (RLS)", () => {
         )
       ).rows.map((r) => `"${r.attname}"`);
       await expect(
-        inTenant(B, () =>
+        inTenant(otherOrg, () =>
           app.query(
             `insert into ${tbl} (${cols.join(", ")}) select ${cols.join(", ")} from json_populate_record(null::${tbl}, $1::json)`,
             [JSON.stringify(row.rows[0].j)],
           ),
         ),
         `${tbl} cross-tenant insert`,
-        // Notices are written only through app.insert_notice (07.24-07, D-29): the app role holds no INSERT at all.
-      ).rejects.toThrow(tbl === "app.notices" ? /permission denied/ : /row-level security/);
+      ).rejects.toThrow(
+        // Launch follows grant INSERT on every named column but never the whole
+        // table. The explicit column list therefore reaches the tenant policy.
+        noDirectInsert.has(tbl) && tbl !== "app.work_launch_follows"
+          ? /permission denied for table/
+          : /row-level security/,
+      );
+      if (tbl === "app.work_session_follows") {
+        const { user_id, work_session_id } = row.rows[0].j;
+        await expect(
+          inTenant(
+            otherOrg,
+            () =>
+              app.query(
+                "insert into app.work_session_follows (organization_id,work_session_id,user_id) values ($1,$2,$3)",
+                [sourceOrg, work_session_id, user_id],
+              ),
+            user_id,
+          ),
+        ).rejects.toThrow(/row-level security/);
+      }
+      if (tbl === "app.work_session_participants") {
+        // Also exercise RLS with the exact granted columns and a real actor for this row.
+        const writable =
+          "organization_id, work_session_id, principal_kind, principal_id, template, assigned_by, revision";
+        await expect(
+          inTenant(
+            otherOrg,
+            () =>
+              app.query(
+                `insert into app.work_session_participants (${writable})
+               select ${writable} from json_populate_record(null::app.work_session_participants, $1::json)`,
+                [JSON.stringify(row.rows[0].j)],
+              ),
+            row.rows[0].j.assigned_by,
+          ),
+        ).rejects.toThrow(/row-level security/);
+      }
     }
   });
 
@@ -2421,7 +3216,12 @@ describe("tenant isolation (RLS)", () => {
     expect(restrictive.rows).toEqual(
       [
         "agent_vault_grants",
+        "approval_consents",
+        "approval_push_subscriptions",
+        "approval_subagent_turns",
+        "automation_tool_consents",
         "browser_sessions",
+        "connector_approval_preferences",
         "connector_connections",
         "dictation_user_preferences",
         "memory_file_revisions",
@@ -2565,9 +3365,10 @@ describe("tenant isolation (RLS)", () => {
     );
     // One approval per card message.
     const seededCard = (
-      await migrator.query("select card_message_id from app.approval_requests where organization_id = $1", [
-        A,
-      ])
+      await migrator.query(
+        "select card_message_id from app.approval_requests where organization_id = $1 and kind = 'memory.write'",
+        [A],
+      )
     ).rows[0].card_message_id;
     expect(seededCard).toBe(card);
     await expect(
@@ -2612,7 +3413,10 @@ describe("tenant isolation (RLS)", () => {
 
     // Deleting an approval keeps the revision it produced and only unlinks it; deleting the card unlinks the approval.
     const linked = await tx(async () => {
-      await migrator.query("delete from app.approval_requests where organization_id = $1", [A]);
+      await migrator.query(
+        "delete from app.approval_requests where organization_id = $1 and kind = 'memory.write'",
+        [A],
+      );
       return (
         await migrator.query(
           "select approval_request_id from app.memory_file_revisions where organization_id = $1",
@@ -2620,13 +3424,14 @@ describe("tenant isolation (RLS)", () => {
         )
       ).rows;
     });
-    expect(linked).toEqual([{ approval_request_id: null }]);
+    expect(linked).toEqual([{ approval_request_id: null }, { approval_request_id: null }]);
     const unlinked = await tx(async () => {
       await migrator.query("delete from app.messages where id = $1", [card]);
       return (
-        await migrator.query("select card_message_id from app.approval_requests where organization_id = $1", [
-          A,
-        ])
+        await migrator.query(
+          "select card_message_id from app.approval_requests where organization_id = $1 and kind = 'memory.write'",
+          [A],
+        )
       ).rows;
     });
     expect(unlinked).toEqual([{ card_message_id: null }]);
@@ -2798,8 +3603,12 @@ describe("tenant isolation (RLS)", () => {
   it("Phase 07.5: the three approval-policy, stored-action and proposal tables are org-scoped, forced, seeded and invisible and unwritable across tenants", async () => {
     const scoped = new Map((await orgScopedTables()).map((t) => [t.tbl, t]));
     for (const tbl of TOOL_APPROVAL_TABLES) {
-      // Tenant isolation only: deciders other than the requester read the stored action (P-09), so no owner-only policy.
-      expect(scoped.get(tbl), tbl).toMatchObject({ rls: true, force: true, policies: 1 });
+      // Deciders read the stored action, but user-scoped policies remain private.
+      expect(scoped.get(tbl), tbl).toMatchObject({
+        rls: true,
+        force: true,
+        policies: tbl === "app.tool_approval_policies" ? 2 : 1,
+      });
       const seeded = await migrator.query(
         `select count(*)::int as n from ${tbl} where organization_id = $1`,
         [B],
@@ -3878,20 +4687,7 @@ describe("tenant isolation (RLS)", () => {
     // 07.24-07 (D-05, D-29): a notice is its owner's alone, strictly: a user-less session (jobs go through the SECURITY
     // DEFINER functions) and another member read 0; preferences and mutes are readable user-less (the digest sweep)
     // but not by another member; the question in the owner's DM follows the DM's visibility.
-    const readAs = (as: string | null) =>
-      inTenant(
-        A,
-        async () =>
-          Object.fromEntries(
-            await Promise.all(
-              APPROVALS_NOTICES_TABLES.map(async (tbl) => [
-                tbl,
-                (await app.query(`select count(*)::int as n from ${tbl}`)).rows[0].n,
-              ]),
-            ),
-          ),
-        as,
-      );
+    const readAs = (as: string | null) => inTenant(A, () => visibleCounts(APPROVALS_NOTICES_TABLES), as);
     expect(await readAs(null)).toEqual({
       "app.notices": 0,
       "app.person_preferences": 1,
@@ -3973,20 +4769,7 @@ describe("tenant isolation (RLS)", () => {
     // 07.25-02 (D-07): a Saved file is its owner's alone, strictly: a user-less session and another member (an admin
     // included: the seeded owner is an admin, the probe below is a plain member) read 0; the message's file reference
     // follows its message (tenant only).
-    const readAs = (as: string | null) =>
-      inTenant(
-        A,
-        async () =>
-          Object.fromEntries(
-            await Promise.all(
-              FILES_TABLES.map(async (tbl) => [
-                tbl,
-                (await app.query(`select count(*)::int as n from ${tbl}`)).rows[0].n,
-              ]),
-            ),
-          ),
-        as,
-      );
+    const readAs = (as: string | null) => inTenant(A, () => visibleCounts(FILES_TABLES), as);
     expect(await readAs(null)).toEqual({ "app.saved_files": 0, "app.message_file_refs": 1 });
     expect(await readAs(randomUUID())).toEqual({ "app.saved_files": 0, "app.message_file_refs": 1 });
     // Another member cannot write a Saved file in the owner's name.
@@ -4640,8 +5423,34 @@ describe("tenant isolation (RLS)", () => {
       ).rejects.toThrow("boom");
       expect(hooks).toEqual([]);
 
-      const lookup = await db.lookups.deviceByTokenHash("nope");
-      expect(lookup).toBeNull();
+      expect(db.lookups).not.toHaveProperty("deviceByTokenHash");
+      const role = await db.pool.query(`
+        select current_user as actor, rolbypassrls as elevated,
+               to_regprocedure('app.lookup_device_token(text)') as obsolete, pg_backend_pid() as pid
+          from pg_roles where rolname=current_user`);
+      expect(role.rows).toEqual([
+        { actor: "ocw_app", elevated: false, obsolete: null, pid: expect.any(Number) },
+      ]);
+      // Keep this client for the reuse assertion. pool.query evicts the client on a SQL error.
+      const client = await db.pool.connect();
+      try {
+        await expect(
+          client.query("select * from app.lookup_device_token($1::text)", ["synthetic"]),
+        ).rejects.toMatchObject({ code: "42883" });
+      } finally {
+        client.release();
+      }
+      for (const organizationId of [A, B]) {
+        const rows = await db.withTenant(
+          { organizationId },
+          async (tx) => (await tx.execute("select distinct organization_id from app.devices")).rows,
+        );
+        expect(rows).toEqual([{ organization_id: organizationId }]);
+      }
+      const reused = await db.pool.query(
+        "select pg_backend_pid() as pid, count(*)::int as n from app.devices",
+      );
+      expect(reused.rows).toEqual([{ pid: role.rows[0].pid, n: 0 }]);
     } finally {
       await db.close();
     }

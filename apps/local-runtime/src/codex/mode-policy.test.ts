@@ -4,6 +4,7 @@ import {
   codexModeFromSettings,
   codexModePolicy,
   isUnrestrictedCodexPolicy,
+  matchesCodexPolicy,
 } from "./mode-policy.js";
 
 const CWD = "/tmp/ocw-mode-policy";
@@ -142,5 +143,47 @@ describe("codexModeFromSettings — the inverse table (effective readback)", () 
       isUnrestrictedCodexPolicy({ approvalPolicy: "untrusted", sandboxPolicy: { type: "dangerFullAccess" } }),
     ).toBe(true);
     expect(isUnrestrictedCodexPolicy({ approvalPolicy: "untrusted", sandboxPolicy: null })).toBe(false);
+  });
+});
+
+describe("Codex policy readback", () => {
+  it("permits only a complete consistent policy at the requested mode", () => {
+    for (const mode of [...CODEX_POLICY_MODES, "fullAccess"] as const) {
+      const policy = codexModePolicy(mode, CWD);
+      expect(matchesCodexPolicy(policy, mode, CWD)).toBe(true);
+      for (const other of [...CODEX_POLICY_MODES, "fullAccess"] as const) {
+        if (other === mode) continue;
+        expect(matchesCodexPolicy(codexModePolicy(other, CWD), mode, CWD)).toBe(false);
+      }
+      expect(matchesCodexPolicy({ ...policy, approvalsReviewer: null }, mode, CWD)).toBe(false);
+      expect(
+        matchesCodexPolicy(
+          { ...policy, sandboxPolicy: { type: "externalSandbox", networkAccess: "enabled" } },
+          mode,
+          CWD,
+        ),
+      ).toBe(false);
+    }
+  });
+
+  it("rejects widened roots, network and temporary access in a private folder", () => {
+    const policy = codexModePolicy("acceptEdits", CWD, true);
+    if (policy.sandboxPolicy.type !== "workspaceWrite") throw new Error("bad fixture");
+    expect(matchesCodexPolicy(policy, "acceptEdits", CWD, true)).toBe(true);
+    for (const extra of [
+      { networkAccess: true },
+      { writableRoots: [CWD, "/outside"] },
+      { excludeSlashTmp: false },
+      { excludeTmpdirEnvVar: false },
+    ]) {
+      expect(
+        matchesCodexPolicy(
+          { ...policy, sandboxPolicy: { ...policy.sandboxPolicy, ...extra } },
+          "acceptEdits",
+          CWD,
+          true,
+        ),
+      ).toBe(false);
+    }
   });
 });

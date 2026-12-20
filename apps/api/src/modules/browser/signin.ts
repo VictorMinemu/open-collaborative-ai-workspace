@@ -83,6 +83,7 @@ async function releaseSignInHold(tx: Tx, contextId: string): Promise<void> {
         eq(browserContexts.id, contextId),
         isNull(browserContexts.closedAt),
         eq(browserContexts.pausedFor, "signin"),
+        isNull(browserContexts.privateGeneration),
       ),
     );
 }
@@ -433,7 +434,7 @@ export async function onHandBack(
       "sign-in lock failed",
     );
   }
-  const sealed = await core.db.withTenant(tenant, async (tx, after) => {
+  const sealed = await core.db.withTenant(tenant, async (tx) => {
     // The lease ends in the seal's own transaction (see above): `browser.takeover_ended`, then the seal's rows.
     await endLease(tx);
     const r = await liveRequestOf(tx, p.contextId, p.userId);
@@ -465,37 +466,7 @@ export async function onHandBack(
       const row = await closeContext(tx, p.contextId, "crashed");
       if (row) await auditClosed(tx, core, row, "crashed", { lockFailed: true });
     }
-    await syncCard(tx, core, r, "signed_in");
-    await core.audit.record(tx, {
-      action: "browser.signin_decided",
-      actorKind: "user",
-      actorId: p.userId,
-      agentId: r.agentId,
-      userId: p.userId,
-      resourceType: "browser_context",
-      resourceId: p.contextId,
-      metadata: {
-        requestId: r.id,
-        contextId: p.contextId,
-        host: r.host,
-        outcome: "signed_in",
-        sessionId: session.sessionId,
-        ...(locked ? {} : { lockFailed: true }),
-      },
-    });
-    if (r.cardMessageId) {
-      await core.chatAgent.emitCardAction(
-        tx,
-        {
-          messageId: r.cardMessageId,
-          outcome: "approved",
-          actorUserId: p.userId,
-          turnUserId: p.userId,
-          signIn: { status: "signed_in", host: r.host },
-        },
-        after,
-      );
-    }
+    await announceSignIn(tx, core, r, session, locked);
     return true;
   });
   if (!locked) {
@@ -509,6 +480,48 @@ export async function onHandBack(
   await holdInSandboxd(core, client, { ...target, contextId: p.contextId, hold: false });
   await announce(core.bus, p.organizationId, p.contextId);
   return "sealed";
+}
+
+/** Both ordinary takeover and an explicit private return emit one terminal card action. */
+export async function announceSignIn(
+  tx: Tx,
+  core: Core,
+  r: typeof browserSigninRequests.$inferSelect,
+  session: { sessionId: string },
+  locked: boolean,
+) {
+  const p = { userId: r.requesterUserId, contextId: r.contextId };
+  await syncCard(tx, core, r, "signed_in");
+  await core.audit.record(tx, {
+    action: "browser.signin_decided",
+    actorKind: "user",
+    actorId: p.userId,
+    agentId: r.agentId,
+    userId: p.userId,
+    resourceType: "browser_context",
+    resourceId: p.contextId,
+    metadata: {
+      requestId: r.id,
+      contextId: p.contextId,
+      host: r.host,
+      outcome: "signed_in",
+      sessionId: session.sessionId,
+      ...(locked ? {} : { lockFailed: true }),
+    },
+  });
+  if (r.cardMessageId) {
+    await core.chatAgent.emitCardAction(
+      tx,
+      {
+        messageId: r.cardMessageId,
+        outcome: "approved",
+        actorUserId: p.userId,
+        turnUserId: p.userId,
+        signIn: { status: "signed_in", host: r.host },
+      },
+      tenantOf(tx).afterCommit,
+    );
+  }
 }
 
 /** "Not now" (UI-SPEC Surface 2): the requester only, while the card waits; the bot hears it in a card-action turn. */

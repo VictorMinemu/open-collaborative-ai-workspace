@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import type { TestClient } from "../../testing";
+import { finishFixtureTurns, type TestClient } from "../../testing";
 import {
   assertNoGlobalFetch,
   type ConnectorsStack,
@@ -12,6 +12,7 @@ import {
   registerConnector,
   startConnectorsStack,
 } from "../../testing-connectors";
+import { approveFixtureUse, confirmedVault } from "../../testing-vault";
 import { invite } from "../../testing-workzone";
 
 /**
@@ -64,6 +65,7 @@ async function turnOf(
   opts: { agentId?: string; mention?: boolean } = {},
 ): Promise<Json> {
   const agentId = opts.agentId ?? keeperId;
+  await finishFixtureTurns(s.stack, s.su, conversationId);
   const msg = await ok(
     who.request("POST", `/api/v1/conversations/${conversationId}/messages`, {
       body: `${opts.mention ? `@${agentId === scribeId ? "scribe" : "keeper"} ` : ""}please do it ${randomUUID().slice(0, 6)}`,
@@ -134,14 +136,30 @@ const callsOf = async (eventId: string) =>
     )
   ).rows as Json[];
 
-/** Decides through the inbox route with the hash the request carries. */
-async function decide(who: TestClient, id: string, outcome: "approved" | "denied", note?: string) {
+type DecisionTarget = { id: string; actionHash: string };
+
+/** Read hashes on the single fixture connection before launching the concurrent HTTP requests. */
+async function decisionTarget(id: string): Promise<DecisionTarget> {
   const row = await approvalRow(id);
-  const r = await who.request("POST", `/api/v1/approvals/${id}/decision`, {
+  return { id, actionHash: row.action_hash };
+}
+
+function postDecision(
+  who: TestClient,
+  { id, actionHash }: DecisionTarget,
+  outcome: "approved" | "denied",
+  note?: string,
+) {
+  return who.request("POST", `/api/v1/approvals/${id}/decision`, {
     outcome,
-    actionHash: row.action_hash,
+    actionHash,
     ...(note ? { note } : {}),
   });
+}
+
+/** Decides through the inbox route with the hash the request carries. */
+async function decide(who: TestClient, id: string, outcome: "approved" | "denied", note?: string) {
+  const r = await postDecision(who, await decisionTarget(id), outcome, note);
   expect(r.status, JSON.stringify(r.body)).toBe(200);
 }
 
@@ -573,7 +591,7 @@ describe("concurrent re-runs through the proxy routes execute once", () => {
     await rule({ pattern: "ocw_http_request", mode: "always" });
     const kcHost = `fake-mcp:${s.fakePort}`;
     const key = await ok(
-      s.sam.request("POST", "/api/v1/keychain", {
+      confirmedVault(s.sam, "another-long-password", "POST", "/api/v1/keychain", {
         scope: "personal",
         kind: "api_key",
         name: "KC race",
@@ -582,7 +600,11 @@ describe("concurrent re-runs through the proxy routes execute once", () => {
       }),
       201,
     );
-    await ok(s.sam.request("PUT", `/api/v1/keychain/${key.id}/agents`, { agentIds: [keeperId] }));
+    await ok(
+      confirmedVault(s.sam, "another-long-password", "PUT", `/api/v1/keychain/${key.id}/agents`, {
+        agentIds: [keeperId],
+      }),
+    );
     const body = (ev: Json) => ({
       eventId: ev.eventId,
       agentId: keeperId,
@@ -591,11 +613,23 @@ describe("concurrent re-runs through the proxy routes execute once", () => {
       url: `http://${kcHost}/kc/whoami`,
       body: "race",
     });
-    const asked = await cell("/http-requests", body(await turnOf(s.sam, samDm)));
-    expect(codeOf(asked)).toBe("approval_required");
-    const id = asked.body?.error.details.approval.id as string;
-    await decide(s.sam, id, "approved");
+    const ev = await turnOf(s.sam, samDm);
+    const asked = await cell("/http-requests", body(ev));
+    expect(codeOf(asked)).toBe("key_use_pending");
+    const eventId = await approveFixtureUse(
+      s.su,
+      s.sam,
+      "another-long-password",
+      ev.eventId,
+      key.id,
+      "requester",
+    );
+    const { approval_id: id } = (
+      await s.su.query("select approval_id from app.key_use_requests where continuation_id=$1", [eventId])
+    ).rows[0];
+    expect(id).toBeTruthy();
     const rerun = await rerunOf(id);
+    expect(rerun.eventId).toBe(eventId);
 
     const before = await fakeStats(s);
     const results = await Promise.all([
@@ -618,10 +652,10 @@ describe("approval cards posted inside the claim transaction under concurrent ch
     await expirePending();
     await rule({ pattern: WRITE, mode: "always" });
     // Two requests waiting to be decided during the burst.
-    const waiting: string[] = [];
+    const waiting: DecisionTarget[] = [];
     for (const n of [1, 2]) {
       const r = await ask(await turnOf(s.sam, ops, { mention: true }), { text: `decide during burst ${n}` });
-      waiting.push(r.body?.approval.id as string);
+      waiting.push(await decisionTarget(r.body?.approval.id as string));
     }
     const turns = [
       await turnOf(s.sam, ops, { mention: true }),
@@ -648,13 +682,7 @@ describe("approval cards posted inside the claim transaction under concurrent ch
         ...(i % 6 === 0 ? { mentions: [{ kind: "agent", id: keeperId }] } : {}),
       }),
     );
-    const decisions = waiting.map(async (id) => {
-      const row = await approvalRow(id);
-      return s.sam.request("POST", `/api/v1/approvals/${id}/decision`, {
-        outcome: "denied",
-        actionHash: row.action_hash,
-      });
-    });
+    const decisions = waiting.map((target) => postDecision(s.sam, target, "denied"));
     const [asked, posted, decided] = await Promise.all([
       Promise.all(asks),
       Promise.all(posts),
@@ -680,7 +708,7 @@ describe("approval cards posted inside the claim transaction under concurrent ch
       ).rows;
       expect(card?.conversation_id).toBe(ops);
     }
-    for (const id of waiting) expect((await approvalRow(id)).status).toBe("denied");
+    for (const { id } of waiting) expect((await approvalRow(id)).status).toBe("denied");
 
     // #ops's stream: every seq after the burst exactly once, no gap, and one created-message event per new message.
     const seqs = (
@@ -756,23 +784,19 @@ describe("fan-out to the same `user:` streams from concurrent transactions never
   it("Marta decides Sam's requests while Sam decides Marta's, at the same moment: every decision answers", async () => {
     for (let round = 0; round < ROUNDS; round++) {
       await nextRound();
-      const pairs: Array<[string, string]> = [];
+      const pairs: Array<[DecisionTarget, DecisionTarget]> = [];
       for (let i = 0; i < 4; i++) {
         const a = await ask(await turnOf(s.sam, samDm), { text: `decide ${round}.${i} sam` });
         const b = await ask(await turnOf(marta, martaDm), { text: `decide ${round}.${i} marta` });
-        pairs.push([a.body?.approval.id as string, b.body?.approval.id as string]);
+        pairs.push([
+          await decisionTarget(a.body?.approval.id as string),
+          await decisionTarget(b.body?.approval.id as string),
+        ]);
       }
-      const decideRaw = async (who: TestClient, id: string) => {
-        const row = await approvalRow(id);
-        return who.request("POST", `/api/v1/approvals/${id}/decision`, {
-          outcome: "approved",
-          actionHash: row.action_hash,
-        });
-      };
       const results = await Promise.all(
         pairs.flatMap(([samsRequest, martasRequest]) => [
-          decideRaw(marta, samsRequest),
-          decideRaw(s.sam, martasRequest),
+          postDecision(marta, samsRequest, "approved"),
+          postDecision(s.sam, martasRequest, "approved"),
         ]),
       );
       for (const r of results) expect(r.status, `round ${round}: ${JSON.stringify(r.body)}`).toBe(200);

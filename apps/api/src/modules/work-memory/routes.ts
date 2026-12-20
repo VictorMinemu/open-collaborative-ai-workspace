@@ -53,7 +53,7 @@ async function readable(
 ): Promise<SessionRow> {
   const { userId } = authOf(req);
   const [s] = await tx.select().from(workSessions).where(eq(workSessions.id, id)).limit(1);
-  if (!s) {
+  if (!s || s.folderPreparationId) {
     throw new AuthzDeniedError(
       { permission: "work_session.read", layer: "resource", reason: "not_in_audience" },
       { hideAs404: true, message: SESSION_NOT_FOUND },
@@ -158,7 +158,7 @@ async function summaryFor(
     nothingNew: covered,
     decidedBy,
     decisionNote,
-    canPropose: isOwner,
+    canPropose: isOwner && !s.mcpBound,
     // Meaningful only while unmapped; decided with 07.9's linking rule, never a role or `memory.promote` (D-10).
     canMap: now === null ? await canMapFor(tx, deps.perms, viewerId, s) : false,
     model: model ? { label: model.label, metered: model.metered, plan: model.plan } : null,
@@ -192,6 +192,8 @@ export function registerWorkMemoryRoutes(app: App, deps: WorkMemoryRouteDeps): v
         if (authOf(req).userId !== s.createdBy) {
           throw forbidden("Only the session's owner can propose it", "not_session_owner");
         }
+        // A project memory proposal would copy a retained transcript beyond the sealed audience.
+        if (s.mcpBound) throw conflict("This session must stay with its current readers", "retained_context");
         if (s.status !== "completed" && s.status !== "archived") {
           throw conflict("The session has not ended", "session_not_finished");
         }

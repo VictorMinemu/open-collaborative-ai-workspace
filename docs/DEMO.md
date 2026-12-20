@@ -59,10 +59,11 @@ run `pnpm demo:reset` when you want the roles and units above.
 4. **Mention** — in `#producto`, reply in a thread: `@archie resume las entrevistas en 3 puntos`. The
    typing indicator appears and the answer lands in the thread, attributed to the bot. Open a second
    browser (or a private window) as `alex@autofylabs.demo` to show it live for two people.
-5. **Desktop + Work Zone** — open `apps/desktop/release/mac-arm64/OCW.app` (first time: right-click ›
-   Open, it is ad-hoc signed). Server `http://localhost:3000`. In the web: Settings › Devices › Add
-   device → copy the code → paste it in the app. In the app: *Add project…* → pick a git repository
-   (for "the product improves itself", a clone of this repository).
+5. **Desktop and Work Zone** — Open a supported desktop build and choose the demonstration workspace.
+   Start pairing **in the app**. In the web workspace open **Settings › Devices › Add a device** and enter
+   the code shown on the computer. Check the machine, organization and full key checksum, then approve.
+   Wait for the computer to appear online. Choose **Add project** and select a disposable Git repository.
+   Keep the pairing dialog and machine details out of the recording.
 6. **Work Zone session** — Work Zone › New session → your Mac, the project, **Claude Code** (or
    **Codex**), permission mode *Plan* (safe) or *Supervised* (asks before editing). Prompt, e.g.
    *"Propose one small UX improvement for the chat composer"*. Show the live stream, tool cards, the
@@ -188,9 +189,9 @@ Locally: `bash scripts/e2e-isolated.sh realtime-latency --project=desktop`. The 
   menu › *Create password reset link*) and hands it over. Set `OCW_SMTP_URL` (e.g.
   `smtp://user:pass@smtp.example.com:587`) and optionally `OCW_MAIL_FROM` in `.env` to e-mail reset links
   from the "Forgot password?" page instead.
-- **Older desktop builds** — `OCW_ACCEPT_LEGACY_DEVICE_TOKEN` (default `true`) lets a desktop app built
-  before Phase 2 keep connecting with its raw device token; new builds exchange it for a 10-minute device
-  JWT. Set it to `false` once every desktop app has been rebuilt. It is removed in Phase 8.
+- **Older desktop builds** — Upgrade the client before the demonstration. If the app offers
+  **Upgrade this device**, the owner must approve that exact machine in Settings. See
+  [device upgrades and recovery](SERVER.md#device-upgrades-and-recovery) for interrupted upgrades.
 - **Rotating `BETTER_AUTH_SECRET`** — it signs the session cookies and encrypts the JWT signing keys in
   `auth.jwks`. After a rotation, delete the `auth.jwks` rows (`DELETE FROM auth.jwks;`) and restart the
   API: new keys are generated, every outstanding JWT becomes invalid, everyone signs in again and the
@@ -253,7 +254,8 @@ Phase 3.1 (ADR-0010, ADR-0011). Use two browsers: an admin (`victor@`) and a mem
 1. **Personal bot.** As the member, sidebar **Bots › New personal bot**. The private chat opens ("Personal bot · only
    you can see this chat"); send a plain message, no `@` needed. The admin cannot open this chat.
 2. **Internet.** In the chat header open **Bot settings** and turn **Internet** on. Ask something current ("what's new
-   in OpenClaw this week?"): the bot searches (DuckDuckGo, keyless) and answers from the results.
+   in OpenClaw this week?"). The workspace tries the configured sources. Try “Who was Clara Campoamor?” for
+   Wikipedia. A blocked provider and a search with no matches produce different messages.
 3. **Admin policy, with a reason.** Admin › **Settings › Bot policy** → turn Internet off for personal bots. The
    member's switch turns off with "Turned off for personal bots by your organization". Turn it back on.
 4. **Limit notice.** In Bot settings set the daily limit to 1 and send two messages: the second gets the limit
@@ -274,13 +276,13 @@ Phase 3.1 (ADR-0010, ADR-0011). Use two browsers: an admin (`victor@`) and a mem
 Optional providers (full `docker compose` stack, not the native demo):
 
 ```bash
-# SearXNG as the search provider (then Settings › Bot policy › Search provider: SearXNG)
+# Optional SearXNG engine (then Settings › Web search → First engine)
 OCW_SEARXNG_URL=http://searxng:8080 OCW_SEARXNG_SECRET=$(openssl rand -hex 32) docker compose --profile search up -d
 # Sandboxed stdio MCP servers baked into the sidecar (then MCP servers › Add › Sandboxed stdio)
 OCW_MCP_SANDBOX_URL=http://mcp-sandbox:8080 OCW_MCP_SANDBOX_SERVERS=everything docker compose --profile mcp-sandbox up -d
 ```
 
-The real-cell proof of this flow (real ClawHub and DuckDuckGo, fake model and MCP) runs in CI on demand: add the
+The real-cell proof installs DuckDuckGo from ClawHub and uses offline search, model and MCP fixtures. To run it on demand, add the
 `cell-proof` label to the pull request (`.github/workflows/cell-proof.yml`, `scripts/cell-proof.sh`).
 
 ## Chat (Phase 4)
@@ -348,12 +350,10 @@ New chat** (or the pencil next to *AI chats* in the sidebar). Nobody else sees a
    chat › Preferences holds personal instructions, the default model and *Web on by default*. The paperclip (or
    paste/drop) attaches images, PDFs and small text files when the selected model can read them. ⌘K finds your
    own AI chats by title and text.
-4. **Web.** The composer's **+** menu: Web, Company knowledge, MCP and Skills (the last three say *Not available
-   yet*). On your ChatGPT plan Web uses the plan's own search and answers show source chips. On organization models
-   Web uses a self-hosted **SearXNG**, which the native demo cannot reach (it lives only on the compose network), so
-   there the menu says *Web search needs the search service (SearXNG)*. On the full `docker compose` stack:
-   `OCW_SEARXNG_URL=http://searxng:8080 OCW_SEARXNG_SECRET=$(openssl rand -hex 32) docker compose --profile search up -d`
-   (`OCW_AI_SEARXNG_URL` overrides it for AI chats only). Admins can turn Web off in Settings › Models › AI chats.
+4. **Web.** Turn on Web in the composer's **+** menu. A ChatGPT plan keeps the plan's search. An organization
+   model uses workspace search providers. Both can read pages. Ask for a summary of a public document and inspect
+   the Read and Searched source groups after reloading. The administrator can disable Web under **Settings →
+   Models → AI chats**. The **Web search** settings page shows provider health and search order.
 5. **Limits and usage.** Admin › Settings › Models › **AI chats**: who pays, daily limits per member (organization
    models: answers and dollars; ChatGPT plans: optional), the allowed plan models and the title models; **Usage**
    below shows 7/30/90 days by member or by model, with costs. A member sees their own today and last 30 days in
@@ -1283,6 +1283,100 @@ A real limit cannot be reached on demand. The browser journey (`e2e/tests/accoun
 runtime with `OCW_RUNTIME_FAKE_LIMIT_PREFIX=limited-`: an account whose label starts with `limited-` hits a limit on
 every turn. The owner's checks with real accounts (A-01 Claude, A-02 Codex, bots, security) are in
 `.planning/phases/07.18-subscription-account-pool-work-zone-local-claude-code-and-co/07.18-UAT.md`.
+
+## Background work
+
+Use a disposable workspace with simulated services. In your agent's **Scheduled** view, open
+**Set up pulse**. Check the proposed local window, time zone and next check. Try an invalid daily
+budget, cancel and verify that nothing was scheduled. Reopen it, choose a zero allowance and confirm
+the preview. A check with nothing to report stays silent. Turn it off and confirm the change. A stale
+review requires a fresh decision. The [installation notes](INSTALL.md#background-work) explain which
+models can reserve a bounded cost.
+
+1. Review the morning briefing routine. Confirm the time, permitted sources and private destination.
+   Check that only this routine appears in the schedule. Pause it. Other suggestions stay optional.
+2. Open **Follow-ups** and choose a synthetic date or a test board card. Define what would count as
+   completion and when to remind you. Pause and resume it. Check the evidence before closing it yourself.
+3. In **Missions**, review a proposed plan with three verifiable outcomes. Check the scope and limits
+   before accepting. Open its task card and inspect progress. If the cell supports helpers, stop one
+   and check that its sibling can finish. Use the task's Stop action to end the remaining work.
+4. For a repair exercise, use a disposable connector with a simulated failure. Check the affected run
+   from the owner's notice. Repair the selected account and use **Resume**. Confirm that the prior
+   failure remains in history and that the earlier write has not been repeated. Stop or pause any
+   remaining rehearsal work before leaving.
+
+## Local folders and return
+
+Use two scratch folders containing only synthetic saved text. On the original desktop, follow
+[the private bot exercise](workzone/local-folders.md#rehearse-a-private-bot-request). Give a
+personal agent read access, then review a proposed edit separately. Withdraw its rights and verify
+that it can no longer read the file.
+
+Independently try **Folder archive** with a qualified service. For **Git revision**, first check
+the installed Git and start from a clean local repository. Follow the [round trip](workzone/local-folders.md#rehearse-server-work)
+for each supported source. Confirm the server and audience. Request a rename and a text edit,
+then make a newer local edit. Interrupt the connection during Stop, reconnect and confirm the
+receipt for the same session. On return, compare the saved and returned versions. Keep the newer
+local text and use a conflict copy for the alternative. Check the [recovery steps](workzone/local-folders.md#recover-without-losing-work)
+if the review remains pending. Revoke both grants after checking the final files.
+
+## Inspection planner
+
+Use the [private viewer site](INSTALL.md#mini-app-hosts) and two synthetic members in separate
+browser profiles. Alex authors the planner and Sam is an independent administrator eligible to
+review it. Add distinct reviewers if the organization's policy requires more seats. Keep public
+access off.
+
+1. Create a test team and a board both people can read. Use the
+   [inspection template and three example rows](../e2e/support/mini-app-scenarios.ts). Set the
+   internal note to a unique synthetic word that must never appear in the planner.
+2. As Alex, ask an eligible agent for an inspection planner that filters the board by month, flags
+   missing pre-reports and lets each member edit their own follow-up notes. The draft tool is
+   `ocw_app_draft`. For a reproducible input, use the manifest and source from
+   [`inspectionBoardExample`](../packages/contracts/src/mini-app-examples.ts) with the test board
+   and template IDs. The [fixture](../e2e/support/mini-apps.ts) shows the complete setup.
+3. Inspect the private preview. It uses sample data. Check the two collections, exact fields and
+   requested operations, then request publication. Sam reviews the same version and its impact.
+   Try declining a draft, then submit a fresh review and obtain the required independent decisions.
+4. Grant both people the reviewed access. Select December 2026. North loading bay has a pre-report,
+   East warehouse needs one and South workshop falls in January. Open East warehouse and save a
+   pre-report as a member with board edit rights. Check the board. Each member can add a follow-up
+   and edit their own entry. Have the other member try to change it and verify the stored text.
+5. Grant CSV export separately and inspect the column names and data as text. The synthetic internal
+   note must be absent. Formula-like text receives a literal `Text: ` prefix in the CSV. The stored
+   text stays unchanged. Withdraw access with the other window open and check that the live pane clears.
+6. For a recovery exercise, review a compatible previous version as a new release. Keep later edits.
+   A changed draft or stale review requires another inspection. Revoke the rehearsal grants when done.
+
+The planner uses fixed controls and declared data operations. Scripts, remote assets and arbitrary
+markup cannot run in this viewer. A Files HTML preview has its own sandbox and no app data connection.
+A closed or interrupted viewer needs a fresh open. See [ADR-0073](adr/0073-mini-apps.md) for the
+renderer and storage limits.
+
+## Sharing and personal copies
+
+Use synthetic people in a disposable organization with private storage. Keep the public file site
+disabled for this exercise.
+
+1. Write a new plain-text note in Saved. Share just that version with a second member as a viewer.
+   Review the exact recipient and role before confirming. The recipient can open **Shared with me**
+   and read the note. A third member outside the selection must not see it.
+2. In **Manage access**, check whether the viewer also has access through a team. Revoke the direct
+   grant, then remove the test team grant if one exists. Reopen the recipient's old entry and verify
+   that the text is inaccessible. A message reference cannot restore access.
+3. Preview a transfer of a different synthetic message to a test conversation. Check the destination
+   and people who can read it. Cancel once and verify that nothing arrived. Start again, confirm the
+   selection and verify the new message contains only the reviewed text.
+4. Request a personal copy from the owner's profile. Include a note the owner wrote and check the
+   resulting manifest. In the installed desktop app, save the ZIP to a new filename from the same
+   session. Wait for **ZIP saved** and compare the file size and SHA-256 with the figures in Profile.
+   The recipient's copy must exclude material received through sharing. Try
+   cancellation with a second build. Check that the download is unavailable and the cleanup worker
+   reconciles the private parts. Remove the test grants and disposable exports through their owner
+   controls. Keep the audit trail.
+
+See [deployment and lifetime limits](INSTALL.md#delegation-sharing-and-personal-copies) before
+enabling public access or an inventory adapter.
 
 ## Troubleshooting
 

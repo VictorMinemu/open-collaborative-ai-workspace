@@ -119,7 +119,7 @@ describe("approval contract (MEM-06, D-05, D-08)", () => {
     for (const k of KNOWN_APPROVAL_KINDS) expect(ApprovalKindId.safeParse(k).success, k).toBe(true);
   });
 
-  it("KNOWN_APPROVAL_KINDS includes memory.profile, connector.add, skill.save and skill.publish", () => {
+  it("KNOWN_APPROVAL_KINDS appends delegated changes after Mini app approvals", () => {
     // Appended after the existing three (append-only, 07.26 D-06, D-28), then skill.save and skill.publish (appended,
     // 07.27 D-11, D-45).
     expect(KNOWN_APPROVAL_KINDS).toEqual([
@@ -130,6 +130,13 @@ describe("approval contract (MEM-06, D-05, D-08)", () => {
       "connector.add",
       "skill.save",
       "skill.publish",
+      "work_project.create",
+      "work_project.update",
+      "mini_app.publish",
+      "mini_app.migration",
+      "mini_app.recovery",
+      "mini_app.public",
+      "agent.delegate_change",
     ]);
     for (const kind of ["memory.profile", "connector.add", "skill.save", "skill.publish"]) {
       expect(ApprovalKindId.safeParse(kind).success, kind).toBe(true);

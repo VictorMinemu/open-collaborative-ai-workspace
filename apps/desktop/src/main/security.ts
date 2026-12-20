@@ -2,12 +2,14 @@
 // the configured web origin, external links only via the OS browser after the http(s) allowlist,
 // and a deny-by-default permission policy. Its one device exception is the microphone for dictation
 // (07.13.1.1.5 D-07): audio only, the web origin only, and only while macOS allows it (media-permission.ts).
-// Its one subframe exception is the HTML preview route (07.25 D-34): an app window may frame exactly
-// `/api/v1/files/preview` on the web, API or preview origin (`isAllowedPreviewFrame`, injected by the main
-// process as `allowSubframe`); that frame gets no permission, because it is not on the web origin.
+// Files and mini apps have separate subframe-only routes. Neither participates in IPC, opening
+// an OS browser, device requests or the trusted frame's navigation decisions.
 
+import { join } from "node:path";
+import { INSTALLED_WORKSPACE_ORIGIN as origin } from "@ocw/contracts";
 import {
   type IpcMainInvokeEvent,
+  type Session,
   session,
   shell,
   systemPreferences,
@@ -16,6 +18,7 @@ import {
 } from "electron";
 import { isAllowedNavigation, isSafeExternalUrl } from "../shared/urls";
 import { mediaCheckAllowed, mediaRequestDecision, microphoneAccess } from "./media-permission";
+import type { InstalledViewers } from "./preview-origin";
 
 export function hardenedPreferences(preload: string): WebPreferences {
   return {
@@ -31,6 +34,34 @@ export function hardenedPreferences(preload: string): WebPreferences {
     navigateOnDragDrop: false,
     spellcheck: true,
     safeDialogs: true,
+    devTools: false,
+    plugins: false,
+    experimentalFeatures: false,
+  };
+}
+
+export function installedPreferences(
+  role: "main" | "quick" | "chat" | "file" | "login" | "offline",
+  preloadDir: string,
+  session: Session,
+): WebPreferences {
+  const file = {
+    main: "main",
+    quick: "quick",
+    chat: "workspace",
+    file: "workspace",
+    login: "workspace",
+    offline: null,
+  }[role];
+  if (file === undefined) throw new Error("Unknown workspace window");
+  const { preload, ...base } = hardenedPreferences(file ? join(preloadDir, `${file}.cjs`) : "");
+  const detached = role === "quick" || role === "file" || role === "chat";
+  return {
+    ...base,
+    ...(file ? { preload } : {}),
+    additionalArguments: role === "main" ? ["--ocw-main-window"] : detached ? ["--ocw-detached-window"] : [],
+    session,
+    spellcheck: false,
   };
 }
 
@@ -40,31 +71,51 @@ function openExternalSafely(url: string): void {
 
 /**
  * Pin a window's navigation. `allowedOrigin()` is read on every event so a server change applies
- * immediately; `null` means "no remote navigation at all" (local onboarding page). `allowSubframe(url)`
- * (07.25 D-34) lets a subframe, never the main frame, load one more URL: the HTML preview route.
+ * immediately. Only a trusted top frame may initiate an external handoff. Neither a
+ * redirect nor a popup without verifiable attribution may do that on a child frame's behalf.
  */
 export function restrictNavigation(
   contents: WebContents,
   allowedOrigin: () => string | null,
   allowSubframe?: (url: string) => boolean,
 ): void {
-  const guard = (event: { preventDefault: () => void }, url: string) => {
+  contents.on("will-navigate", (event, url) => {
     const origin = allowedOrigin();
-    if (origin && isAllowedNavigation(url, origin)) return;
+    const fromChild = event.initiator && event.initiator !== contents.mainFrame;
+    if (!fromChild && origin && isAllowedNavigation(url, origin)) return;
     event.preventDefault();
-    openExternalSafely(url);
-  };
-  contents.on("will-navigate", guard);
-  contents.on("will-redirect", guard);
+    if (event.initiator === contents.mainFrame && origin && isAllowedNavigation(contents.getURL(), origin))
+      openExternalSafely(url);
+  });
+  contents.on("will-redirect", (event, url) => {
+    const origin = allowedOrigin();
+    if (
+      !event.isMainFrame ||
+      (event.initiator && event.initiator !== contents.mainFrame) ||
+      !origin ||
+      !isAllowedNavigation(url, origin)
+    )
+      event.preventDefault();
+  });
   contents.on("will-frame-navigate", (event) => {
-    if (event.isMainFrame) return; // covered by will-navigate
+    if (event.isMainFrame) return;
+    if (event.initiator && event.initiator !== contents.mainFrame) return event.preventDefault();
+    if (event.frame?.parent && event.frame.parent !== contents.mainFrame) return event.preventDefault();
     const origin = allowedOrigin();
     if (origin && isAllowedNavigation(event.url, origin)) return;
     if (allowSubframe?.(event.url)) return;
     event.preventDefault();
   });
-  contents.setWindowOpenHandler(({ url }) => {
-    openExternalSafely(url);
+  contents.setWindowOpenHandler(({ url, referrer }) => {
+    const origin = allowedOrigin();
+    const top = contents.mainFrame;
+    const alone = top.framesInSubtree?.length === 1;
+    const trusted =
+      origin &&
+      isAllowedNavigation(contents.getURL(), origin) &&
+      (referrer.url ? isAllowedNavigation(referrer.url, origin) : alone);
+    // The local onboarding page has no child frames and owns its release link.
+    if (trusted || (!origin && alone && contents.getURL().startsWith("file:"))) openExternalSafely(url);
     return { action: "deny" };
   });
 }
@@ -73,10 +124,7 @@ export function restrictNavigation(
 export function installGlobalGuards(app: Electron.App, webOrigin: () => string | null): void {
   app.on("web-contents-created", (_event, contents) => {
     contents.on("will-attach-webview", (event) => event.preventDefault());
-    contents.setWindowOpenHandler(({ url }) => {
-      openExternalSafely(url);
-      return { action: "deny" };
-    });
+    contents.setWindowOpenHandler(() => ({ action: "deny" }));
   });
 
   const allowedForWeb = new Set(["clipboard-sanitized-write", "fullscreen", "notifications"]);
@@ -85,6 +133,7 @@ export function installGlobalGuards(app: Electron.App, webOrigin: () => string |
     return !!url && !!origin && isAllowedNavigation(url, origin);
   };
   session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
+    if (!details.isMainFrame) return callback(false);
     const requestingUrl = details.requestingUrl ?? contents.getURL();
     const media = mediaRequestDecision({
       permission,
@@ -105,6 +154,7 @@ export function installGlobalGuards(app: Electron.App, webOrigin: () => string |
     callback(allowedForWeb.has(permission) && isWebOrigin(requestingUrl));
   });
   session.defaultSession.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) => {
+    if (!details.isMainFrame) return false;
     const media = mediaCheckAllowed({
       permission,
       mediaType: details.mediaType,
@@ -126,6 +176,192 @@ export function isTrustedSender(
 ): boolean {
   if (!expected || event.sender !== expected) return false;
   const frame = event.senderFrame;
-  if (!frame || frame.parent !== null) return false;
+  if (!frame || frame !== expected.mainFrame || frame.parent !== null) return false;
   return urlOk(frame.url);
+}
+
+const login = `${origin}/login`;
+
+/** Permission callbacks belong to the actual installed partition and the
+ * current member. No child or previous navigation inherits a prompt. */
+export function installedActions(
+  contents: WebContents,
+  role: "main" | "chat" | "file" | "quick",
+  authorize: () => (() => boolean) | null,
+) {
+  const renderer = contents.session;
+  const allowed = new Set([
+    "clipboard-sanitized-write",
+    "fullscreen",
+    ...(role === "main" ? ["notifications"] : []),
+  ]);
+  contents.on("will-navigate", (event, url) => {
+    event.preventDefault();
+    if (event.initiator === contents.mainFrame && authorize()?.()) openExternalSafely(url);
+  });
+  contents.setWindowOpenHandler(({ url, referrer }) => {
+    const top = contents.mainFrame;
+    if (top.framesInSubtree.length === 1 && (!referrer.url || referrer.url === login) && authorize()?.())
+      openExternalSafely(url);
+    return { action: "deny" };
+  });
+  renderer.setPermissionRequestHandler((source, permission, answer, details) => {
+    if (
+      source !== contents ||
+      source.session !== renderer ||
+      !details.isMainFrame ||
+      details.requestingUrl !== login
+    )
+      return answer(false);
+    const valid = authorize();
+    if (!valid?.()) return answer(false);
+    const media = mediaRequestDecision({
+      permission,
+      mediaTypes: "mediaTypes" in details ? details.mediaTypes : undefined,
+      requestingUrl: details.requestingUrl,
+      isWebOrigin: (url) => url === login,
+    });
+    if (media !== "allow-audio") return answer(media === "not-media" && allowed.has(permission));
+    if (role === "file") return answer(false);
+    void microphoneAccess({
+      platform: process.platform,
+      status:
+        process.platform === "darwin" ? systemPreferences.getMediaAccessStatus("microphone") : "granted",
+      ask: () => systemPreferences.askForMediaAccess("microphone"),
+    }).then(
+      (granted) => answer(granted && valid()),
+      () => answer(false),
+    );
+  });
+  renderer.setPermissionCheckHandler((source, permission, requestingOrigin, details) => {
+    if (source !== contents || source.session !== renderer || !details.isMainFrame || !authorize()?.())
+      return false;
+    const isWebOrigin = (url: string | undefined) => url === origin || url === `${origin}/`;
+    if (!isWebOrigin(requestingOrigin)) return false;
+    const media = mediaCheckAllowed({
+      permission,
+      mediaType: details.mediaType,
+      requestingOrigin,
+      isWebOrigin,
+    });
+    return media === null ? allowed.has(permission) : media && role !== "file";
+  });
+}
+
+/** The installed renderer is never the authenticated network partition.
+ * Permission follows a navigation from its exact parent to a direct child
+ * and then exactly one GET in that child. A redirect cannot reuse it. */
+export function guardInstalledFrames(contents: WebContents, live: () => boolean, viewers?: InstalledViewers) {
+  const web = contents.session.webRequest;
+  type Permission = { node: number; url: string; resource: string; active: () => boolean };
+  const opening = new Map<number, Permission>();
+  const requests = new Map<number, Permission>();
+  const current = () => {
+    if (!live() || contents.isDestroyed()) return false;
+    const top = contents.mainFrame;
+    return (
+      !top.detached &&
+      !top.parent &&
+      top.origin === origin &&
+      top.url === login &&
+      contents.getURL() === login
+    );
+  };
+  const reset = () => {
+    opening.clear();
+    requests.clear();
+    viewers?.clear();
+  };
+  contents.once("destroyed", reset);
+  contents.on("will-frame-navigate", (event) => {
+    const top = contents.mainFrame;
+    if (
+      event.isMainFrame ||
+      !current() ||
+      !event.frame ||
+      event.frame.parent !== top ||
+      event.initiator !== top ||
+      event.frame.detached
+    )
+      return event.preventDefault();
+    const node = event.frame.frameTreeNodeId;
+    opening.delete(node);
+    for (const [id, entry] of opening) if (!entry.active()) opening.delete(id);
+    const active = viewers?.claim(event.url);
+    if (!active || opening.size >= 16) return event.preventDefault();
+    // Different Electron callbacks can expose the navigation URL or its
+    // fragment-free resource. Compare both exact spellings of the original
+    // approval. Never discard a fragment supplied by a later request.
+    opening.set(node, { node, url: event.url, resource: event.url.split("#")[0]!, active });
+  });
+  type Detail = Pick<
+    Electron.OnBeforeRequestListenerDetails,
+    "webContentsId" | "frame" | "url" | "method" | "initiatorOrigin"
+  >;
+  const matches = (req: Detail, entry: Permission | undefined): entry is Permission =>
+    !!entry &&
+    current() &&
+    entry.active() &&
+    (entry.url === req.url || entry.resource === req.url) &&
+    req.method === "GET" &&
+    req.webContentsId === contents.id &&
+    req.initiatorOrigin === origin &&
+    !!req.frame &&
+    !req.frame.detached &&
+    req.frame.frameTreeNodeId === entry.node &&
+    req.frame.parent === contents.mainFrame;
+  web.onBeforeRequest((req, done) => {
+    if (req.resourceType === "subFrame") {
+      const node = req.frame?.frameTreeNodeId;
+      const entry = node === undefined ? undefined : opening.get(node);
+      if (!matches(req, entry)) return done({ cancel: true });
+      opening.delete(entry.node);
+      requests.set(req.id, entry);
+      return done({ cancel: false });
+    }
+    const local =
+      req.resourceType === "mainFrame"
+        ? req.url === login
+        : (!req.initiatorOrigin || req.initiatorOrigin === origin) &&
+          (req.url.startsWith(`${origin}/`) ||
+            ((req.resourceType === "image" || req.resourceType === "media") &&
+              req.url.startsWith(`blob:${origin}/`)));
+    done({ cancel: !local });
+  });
+  web.onBeforeSendHeaders((req, done) => {
+    if (req.resourceType !== "subFrame") return done({ requestHeaders: req.requestHeaders });
+    if (!matches(req, requests.get(req.id))) return done({ cancel: true });
+    const headers = { ...req.requestHeaders };
+    for (const key of Object.keys(headers)) {
+      if (/^(?:cookie|cookie2|authorization|proxy-authorization|referer)$/i.test(key)) delete headers[key];
+    }
+    done({ requestHeaders: headers });
+  });
+  web.onHeadersReceived((req, done) => {
+    if (req.resourceType !== "subFrame") return done({ cancel: false });
+    if (!matches(req, requests.get(req.id)) || req.statusCode !== 200) return done({ cancel: true });
+    const headers = new Map(
+      Object.entries(req.responseHeaders ?? {}).map(([key, value]) => [key.toLowerCase(), value]),
+    );
+    const policies = headers.get("content-security-policy");
+    const rules = policies?.[0]?.split(";").map((value) => value.trim()) ?? [];
+    const allowed =
+      !headers.has("location") &&
+      !headers.has("set-cookie") &&
+      !headers.has("set-cookie2") &&
+      /^text\/html(?:;|$)/i.test(headers.get("content-type")?.[0] ?? "") &&
+      policies?.length === 1 &&
+      rules.includes("sandbox allow-scripts") &&
+      rules.includes("default-src 'none'") &&
+      rules.includes("connect-src 'none'") &&
+      rules.some((rule) => rule.startsWith("frame-ancestors ") && rule.split(/\s+/).includes(origin));
+    done({ cancel: !allowed });
+  });
+  web.onCompleted(({ id }) => {
+    requests.delete(id);
+  });
+  web.onErrorOccurred(({ id }) => {
+    requests.delete(id);
+  });
+  return reset;
 }

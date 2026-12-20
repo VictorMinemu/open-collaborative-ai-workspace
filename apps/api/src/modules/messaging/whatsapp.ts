@@ -1,0 +1,295 @@
+import type { MessagingCloseReason, MessagingFrame } from "@ocw/contracts";
+import type { Tx } from "@ocw/db";
+import { type Deps, mayManageLink } from "./access";
+import { changeLink } from "./accounts";
+import { clearCredentials } from "./credentials";
+import { recordDelivery } from "./delivery-status";
+import type { Transport } from "./dispatch";
+import { bindIdentity } from "./fingerprint";
+import { acceptDirectBatch, type PartialBatch, reconcileMapping } from "./ingress";
+import { invalidate } from "./invalidate";
+import { readKeys, writeKeys } from "./key-store";
+import { fence, type Lease, type Link, liveLease, lockLease, lockLink } from "./leases";
+import { requireRetention } from "./link-lifecycle";
+import type { PairingFrames } from "./qr";
+import type { ConnectWorker, WorkerLink } from "./worker-link";
+
+type Session = { port: WorkerLink; lease: Lease };
+type Current = Session & {
+  timer?: NodeJS.Timeout;
+  verified: boolean;
+  pairing: boolean;
+  ready: boolean;
+  pending?: boolean;
+  partial?: PartialBatch;
+  reason?: MessagingCloseReason | "different_account";
+};
+function same(a: Lease, b: Lease) {
+  return (
+    a.organizationId === b.organizationId &&
+    a.writer === b.writer &&
+    a.epoch === b.epoch &&
+    a.linkId === b.linkId
+  );
+}
+function refused() {
+  return new Error("Messaging worker unavailable");
+}
+
+export function whatsappTransport(find: (id: string) => Session | undefined): Transport {
+  return {
+    async prepare(lease, outboxId) {
+      const session = find(lease.linkId);
+      if (!session || !same(lease, session.lease) || !session.port.wire.live()) return null;
+      const { wire } = session.port;
+      const prepared = await wire.request({ kind: "prepare", outboxId }, 6000).catch(() => null);
+      if (prepared?.kind !== "prepared" || !prepared.ticket) return null;
+      const ticket = prepared.ticket;
+      let used = false;
+      return {
+        async submit(permit) {
+          if (
+            used ||
+            !wire.live() ||
+            find(lease.linkId)?.port.wire !== wire ||
+            permit.outboxId !== outboxId ||
+            Date.now() >= permit.expiresAt
+          )
+            return { kind: "refused" };
+          used = true;
+          const result = await wire.request({ kind: "send", permit, ticket }, 12000);
+          if (result.kind !== "result") return { kind: "unknown" };
+          if (result.outcome === "submitted") return { kind: "submitted", providerId: permit.providerId };
+          return { kind: result.outcome };
+        },
+      };
+    },
+  };
+}
+export function createWhatsAppController(d: Deps, frames: PairingFrames, connect: ConnectWorker) {
+  const { core } = d;
+  const sessions = new Map<string, Current>();
+  let closing = false;
+  async function validate(tx: Tx, l: Link, checkPairing: boolean) {
+    requireRetention(l);
+    if (
+      l.provider !== "whatsapp" ||
+      !l.riskBy ||
+      !l.riskAt ||
+      !(await mayManageLink(tx, d.perms, l.id, l.riskBy))
+    )
+      throw refused();
+    if (checkPairing) {
+      const actor = frames.actor(l);
+      if (
+        !actor ||
+        actor.userId !== l.riskBy ||
+        !(await core.identity.isSessionActive(actor.sessionId, {
+          organizationId: l.organizationId,
+          userId: actor.userId,
+        }))
+      )
+        throw refused();
+    }
+  }
+  async function ended(lease: Lease, reason: Current["reason"]) {
+    await core.db
+      .withTenant(lease, async (tx) => {
+        const l = await lockLink(tx, lease.linkId);
+        if (l.epoch !== lease.epoch || l.writer !== lease.writer) return;
+        frames.cancel(l.id);
+        await invalidate(tx, core, l.id);
+        const erase =
+          reason === "logout" || reason === "different_account" || (l.status === "pairing" && !l.claimed);
+        if (erase) await clearCredentials(tx, core, l.id);
+        await changeLink(tx, l, {
+          ...fence(l),
+          automatic: false,
+          revision: l.revision + 1,
+          status: "attention",
+          reason: reason ?? "lost",
+          ...(erase ? { generation: l.generation + 1, keyRevision: 0, claimed: false } : {}),
+        });
+        await core.audit.record(tx, {
+          action: "messaging.whatsapp_closed",
+          resourceType: "messaging_link",
+          resourceId: l.id,
+          result: "denied",
+          metadata: { reason: reason ?? "lost" },
+        });
+      })
+      .catch(() => {});
+  }
+  async function renew(s: Current) {
+    if (s.pending || sessions.get(s.lease.linkId) !== s) return;
+    s.pending = true;
+    try {
+      const until = await core.db.withTenant(s.lease, async (tx) => {
+        const l = await lockLease(tx, s.lease);
+        await validate(tx, l, s.pairing);
+        const next = Date.now() + 90000;
+        await changeLink(tx, l, { leaseUntil: new Date(next).toISOString() });
+        return next;
+      });
+      await s.port.renew(until);
+      const ack = await s.port.wire.request({ kind: "renew", until }, 5000);
+      if (ack.kind !== "ack") throw refused();
+    } catch {
+      s.port.wire.close();
+    } finally {
+      s.pending = false;
+    }
+  }
+  async function receive(s: Current, f: MessagingFrame): Promise<MessagingFrame | null> {
+    const { lease } = s;
+    if (closing || sessions.get(lease.linkId) !== s || (!s.ready && f.kind !== "ready")) throw refused();
+    if (s.partial && (f.kind === "drained" || f.kind === "syncing" || f.kind === "identity")) throw refused();
+    switch (f.kind) {
+      case "ready":
+        if (s.ready) throw refused();
+        s.ready = true;
+        if (!f.available) {
+          s.reason = "unavailable";
+          return { kind: "ack" };
+        }
+        return core.db.withTenant(lease, async (tx) => {
+          const l = await lockLease(tx, lease);
+          await validate(tx, l, s.pairing);
+          return { kind: "start" as const, revision: l.keyRevision, pairing: s.pairing };
+        });
+      case "read":
+        return { kind: "values", values: await readKeys(core, lease, f.keys) };
+      case "write":
+        return { kind: "committed", revision: await writeKeys(core, lease, f.batch) };
+      case "qr":
+        if (s.verified || !s.pairing) throw refused();
+        await core.db.withTenant(lease, async (tx) => validate(tx, await lockLease(tx, lease), true));
+        frames.publish(lease, f.value);
+        break;
+      case "identity": {
+        const accepted = await core.db.withTenant(lease, async (tx) => {
+          const l = await lockLease(tx, lease);
+          await validate(tx, l, s.pairing);
+          if (!l.keyRevision || !(await bindIdentity(tx, core, l, f.identity))) return false;
+          await changeLink(tx, l, { enabled: true, drained: false, status: "syncing", reason: null });
+          await core.audit.record(tx, {
+            action: "messaging.whatsapp_verified",
+            resourceType: "messaging_link",
+            resourceId: l.id,
+          });
+          return true;
+        });
+        if (!accepted) {
+          s.reason = "different_account";
+          throw refused();
+        }
+        s.verified = true;
+        s.pairing = false;
+        frames.cancel(lease.linkId);
+        break;
+      }
+      case "syncing":
+        s.verified = false;
+        await core.db.withTenant(lease, async (tx) => {
+          const l = await lockLease(tx, lease);
+          await invalidate(tx, core, l.id);
+          await changeLink(tx, l, {
+            drained: false,
+            enabled: false,
+            status: s.pairing ? "pairing" : "syncing",
+          });
+        });
+        break;
+      case "drained":
+        if (!s.verified) throw refused();
+        await core.db.withTenant(lease, async (tx) => {
+          const l = await lockLease(tx, lease);
+          await validate(tx, l, false);
+          if (!l.claimed || !l.enabled || !l.keyRevision || !l.verifiedAt) throw refused();
+          await changeLink(tx, l, { status: "connected", drained: true, reason: null });
+          await core.audit.record(tx, {
+            action: "messaging.whatsapp_ready",
+            resourceType: "messaging_link",
+            resourceId: l.id,
+          });
+        });
+        break;
+      case "mapping":
+        if (!s.verified) throw refused();
+        await reconcileMapping(core, lease, f.pn, f.lid);
+        break;
+      case "direct": {
+        if (!s.verified) throw refused();
+        const partial = await acceptDirectBatch(core, lease, f.items, s.partial, f.more);
+        if (partial) s.partial = partial;
+        else delete s.partial;
+        break;
+      }
+      case "receipt":
+        if (!s.verified) throw refused();
+        await recordDelivery(core, lease, f.peer, f.providerId);
+        break;
+      case "close":
+        s.reason = f.reason;
+        break;
+      default:
+        return null;
+    }
+    return { kind: "ack" };
+  }
+  async function stop(id: string, revoke: boolean) {
+    frames.cancel(id);
+    const s = sessions.get(id);
+    if (!s) return false;
+    sessions.delete(id);
+    clearInterval(s.timer);
+    const result = await s.port.wire.request({ kind: "stop", revoke }, 4000).catch(() => null);
+    s.port.wire.close();
+    return result?.kind === "stopped" && result.revoked;
+  }
+  async function start(lease: Lease, revision: number) {
+    try {
+      const link = await core.db.withTenant(lease, async (tx) => {
+        const l = await lockLease(tx, lease);
+        if (closing || l.revision !== revision || !liveLease(l, lease)) throw refused();
+        await validate(tx, l, l.status === "pairing");
+        return l;
+      });
+      const previous = sessions.get(link.id);
+      if (previous) {
+        if (same(previous.lease, lease)) return;
+        if (previous.lease.epoch >= lease.epoch) throw refused();
+        await stop(link.id, false);
+      }
+      const port = await connect(lease, Date.parse(link.leaseUntil ?? ""));
+      if (closing || sessions.has(link.id)) {
+        port.wire.close();
+        throw refused();
+      }
+      const s: Current = { lease, port, pairing: link.status === "pairing", verified: false, ready: false };
+      sessions.set(link.id, s);
+      port.wire.handle((f) => receive(s, f));
+      s.timer = setInterval(() => void renew(s), 20000).unref();
+      void port.wire.closed.then(async () => {
+        clearInterval(s.timer);
+        if (sessions.get(link.id) !== s) return;
+        sessions.delete(link.id);
+        await ended(lease, s.reason);
+      });
+    } catch {
+      await ended(lease, "unavailable");
+    }
+  }
+  return {
+    start,
+    stop,
+    transport: whatsappTransport((id) => {
+      const s = sessions.get(id);
+      return s?.partial ? undefined : s;
+    }),
+    async close() {
+      closing = true;
+      await Promise.all([...sessions.keys()].map((id) => stop(id, false)));
+    },
+  };
+}

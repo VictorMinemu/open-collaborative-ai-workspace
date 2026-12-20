@@ -1,13 +1,10 @@
-import { type ChildProcess, execFile, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, realpathSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { realpathSync } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { promisify } from "node:util";
+import { pathToFileURL } from "node:url";
 import type { FastifyBaseLogger } from "fastify";
 import { z } from "zod";
+import { type ChildResult, runBoundedChild } from "../../../lib/bounded-child";
 import { EXTRACT_LIMITS } from "./limits";
 import { cutChars } from "./text";
 
@@ -57,18 +54,6 @@ const ExtractorAnswer = z.discriminatedUnion("ok", [
 ]);
 
 const DEFAULT_EXTRACTOR = new URL("./pdf-worker.mjs", import.meta.url);
-/** The young generation's semi-space (the old worker's 32 MB young generation, in V8's own unit). */
-const SEMI_SPACE_MB = 16;
-const MIB = 1024 * 1024;
-/**
- * The most the answer channel (the extractor's stdout) may carry: 64 001 code units as JSON are at most about 385 KB
- * (six bytes per escaped unit). More is a broken or hostile extractor: it is killed and the read fails, and the API never
- * buffers past this.
- */
-const ANSWER_MAX_BYTES = 1024 * 1024;
-/** How often the extractor's resident memory is read: `/proc` is cheap; `ps` (macOS, development) is not. */
-const RSS_POLL_MS = process.platform === "linux" ? 20 : 50;
-
 /** Extractor processes running for this process; at `EXTRACT_LIMITS.pdfConcurrency` a new read answers `busy`. */
 let inFlight = 0;
 
@@ -76,10 +61,6 @@ let inFlight = 0;
 export function pdfWorkersInFlight(): number {
   return inFlight;
 }
-
-/** `prlimit` (util-linux; present in the API's Debian image) by absolute path, never a PATH lookup; Linux only. */
-const PRLIMIT =
-  process.platform === "linux" ? ["/usr/bin/prlimit", "/bin/prlimit"].find((p) => existsSync(p)) : undefined;
 
 let unpdfLocation: { url: string; dir: string } | undefined;
 /**
@@ -92,64 +73,6 @@ function unpdf(): { url: string; dir: string } {
     unpdfLocation = { url: pathToFileURL(join(dist, "index.mjs")).href, dir: dirname(dist) };
   }
   return unpdfLocation;
-}
-
-let scratch: string | undefined;
-/** An empty directory of this process's own, the extractor's working directory (it may not even read it). */
-function workDir(): string {
-  // Made again if something cleaned the temporary directory meanwhile (spawn fails on a missing cwd).
-  if (!scratch || !existsSync(scratch)) scratch = mkdtempSync(join(realpathSync(tmpdir()), "ocw-pdf-"));
-  return scratch;
-}
-
-const execFileAsync = promisify(execFile);
-
-/** A process's resident memory in bytes: `/proc/<pid>/status` on Linux, `ps` on macOS; null when unknown or gone. */
-async function residentBytes(pid: number): Promise<number | null> {
-  try {
-    if (process.platform === "linux") {
-      const kb = /^VmRSS:\s+(\d+)\s+kB/mu.exec(await readFile(`/proc/${pid}/status`, "utf8"))?.[1];
-      return kb ? Number(kb) * 1024 : null;
-    }
-    if (process.platform === "darwin") {
-      const { stdout } = await execFileAsync("/bin/ps", ["-o", "rss=", "-p", String(pid)], { env: {} });
-      const kb = Number.parseInt(stdout.trim(), 10);
-      return Number.isFinite(kb) ? kb * 1024 : null;
-    }
-  } catch {
-    // the process is gone, or `ps` failed: the deadline still holds
-  }
-  return null;
-}
-
-type Settled =
-  | { kind: "answer"; value: unknown }
-  | { kind: "failed" }
-  | { kind: "timeout" }
-  | { kind: "memory" };
-
-/** The command line of one extractor: node with every bound, under `prlimit --as` where it exists. */
-function commandLine(script: string, bytes: number, caps: PdfCaps): { command: string; args: string[] } {
-  const lib = unpdf();
-  const node = [
-    `--max-old-space-size=${caps.heapMb}`,
-    `--max-semi-space-size=${SEMI_SPACE_MB}`,
-    // The permission model: read only the script and unpdf; no writes, child processes, workers, addons or WASI.
-    "--permission",
-    `--allow-fs-read=${script}`,
-    `--allow-fs-read=${lib.dir}`,
-    "--disallow-code-generation-from-strings",
-    script,
-    lib.url,
-    String(caps.pages),
-    String(caps.chars),
-    String(bytes),
-  ];
-  if (!PRLIMIT) return { command: process.execPath, args: node };
-  return {
-    command: PRLIMIT,
-    args: [`--as=${EXTRACT_LIMITS.pdfAddressSpaceMb * MIB}`, "--", process.execPath, ...node],
-  };
 }
 
 /**
@@ -169,90 +92,29 @@ function commandLine(script: string, bytes: number, caps: PdfCaps): { command: s
 export async function pdfText(bytes: Uint8Array, caps: PdfCaps, opts: PdfOptions = {}): Promise<PdfOutcome> {
   if (inFlight >= EXTRACT_LIMITS.pdfConcurrency) return { ok: false, code: "busy" };
   inFlight++;
-  let child: ChildProcess | undefined;
-  let gone: Promise<void> = Promise.resolve();
-  let timer: NodeJS.Timeout | undefined;
-  let poll: NodeJS.Timeout | undefined;
   try {
-    const script = fileURLToPath(opts.workerUrl ?? DEFAULT_EXTRACTOR);
-    const { command, args } = commandLine(script, bytes.byteLength, caps);
-    const c = spawn(command, args, {
-      cwd: workDir(),
-      env: {},
-      stdio: ["pipe", "pipe", "ignore"],
-      windowsHide: true,
+    const lib = unpdf();
+    const result = await runBoundedChild(opts.workerUrl ?? DEFAULT_EXTRACTOR, bytes, {
+      ...caps,
+      rssMb: caps.rssMb ?? EXTRACT_LIMITS.pdfRssMb,
+      addressSpaceMb: EXTRACT_LIMITS.pdfAddressSpaceMb,
+      allowRead: [lib.dir],
+      args: [lib.url, String(caps.pages), String(caps.chars), String(bytes.byteLength)],
+      log: opts.log,
+      onSpawn: opts.onSpawn,
     });
-    child = c;
-    // 'close' comes after the exit and after stdout is drained, so the whole answer is in by then; a spawn that failed
-    // has no pid and never closes.
-    gone = new Promise<void>((resolve) => {
-      c.once("close", () => resolve());
-      c.once("error", () => {
-        if (c.pid === undefined) resolve();
-      });
-    });
-    if (c.pid !== undefined) opts.onSpawn?.(c.pid);
-    const settled = await new Promise<Settled>((resolve) => {
-      timer = setTimeout(() => resolve({ kind: "timeout" }), caps.ms);
-      const chunks: Buffer[] = [];
-      let size = 0;
-      c.stdout?.on("data", (chunk: Buffer) => {
-        size += chunk.length;
-        if (size > ANSWER_MAX_BYTES) {
-          c.kill("SIGKILL");
-          c.stdout?.destroy();
-          resolve({ kind: "failed" });
-          return;
-        }
-        chunks.push(chunk);
-      });
-      c.once("error", (err: Error) => {
-        opts.log?.warn({ err: { name: err?.name } }, "pdf text extractor failed");
-        resolve({ kind: "failed" });
-      });
-      c.once("close", () => {
-        try {
-          resolve({ kind: "answer", value: JSON.parse(Buffer.concat(chunks).toString("utf8")) });
-        } catch {
-          resolve({ kind: "failed" });
-        }
-      });
-      const pid = c.pid;
-      if (pid !== undefined) {
-        const cap = (caps.rssMb ?? EXTRACT_LIMITS.pdfRssMb) * MIB;
-        let reading = false;
-        poll = setInterval(() => {
-          if (reading) return;
-          reading = true;
-          void residentBytes(pid).then((rss) => {
-            reading = false;
-            if (rss !== null && rss > cap) {
-              c.kill("SIGKILL");
-              resolve({ kind: "memory" });
-            }
-          });
-        }, RSS_POLL_MS);
-      }
-      // The bytes go to the extractor and nowhere else; an extractor that dies early closes the pipe (EPIPE).
-      c.stdin?.on("error", () => undefined);
-      c.stdin?.end(bytes);
-    });
-    return outcome(settled, caps);
+    return outcome(result, caps);
   } catch (err) {
     opts.log?.warn({ err: { name: (err as Error)?.name } }, "pdf text extractor failed");
     return { ok: false, code: "extraction_failed" };
   } finally {
-    clearTimeout(timer);
-    clearInterval(poll);
-    if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-    await gone;
     inFlight--;
   }
 }
 
-function outcome(settled: Settled, caps: PdfCaps): PdfOutcome {
+function outcome(settled: ChildResult, caps: PdfCaps): PdfOutcome {
   if (settled.kind === "timeout") return { ok: false, code: "timeout" };
-  if (settled.kind === "memory") return { ok: false, code: "too_large" };
+  if (settled.kind === "too_large") return { ok: false, code: "too_large" };
   if (settled.kind === "failed") return { ok: false, code: "extraction_failed" };
   const parsed = ExtractorAnswer.safeParse(settled.value);
   if (!parsed.success) return { ok: false, code: "extraction_failed" };

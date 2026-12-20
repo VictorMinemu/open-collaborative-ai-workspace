@@ -113,12 +113,27 @@ describe("ocw_automation_propose (07.6 AUTO-03, D-03, C-01): a thin caller of PO
     expect(t.name).toBe("ocw_automation_propose");
     expect(t.parameters.additionalProperties).toBe(false);
     expect(Object.keys(t.parameters.properties).sort()).toEqual(
-      ["cron", "deliverTo", "instructions", "maxRunsPerDay", "name", "timeZone"].sort(),
+      ["cron", "deliverTo", "instructions", "maxRunsPerDay", "name", "timeZone", "routineTemplate"].sort(),
     );
     expect(t.parameters.required?.sort()).toEqual(
       ["cron", "deliverTo", "instructions", "name", "timeZone"].sort(),
     );
     expect(t.parameters.properties.deliverTo?.enum).toEqual(["here", "dm"]);
+  });
+
+  it("proposes a reviewed private routine without forwarding permissions", async () => {
+    const { calls, begin, tool } = setup();
+    begin();
+    const params = { ...CALL, routineTemplate: "morning", deliverTo: "dm" };
+    await tool().execute("tc-1", params);
+    expect(calls[0]).toMatchObject({ routineTemplate: "morning", target: { kind: "dm" } });
+    for (const patch of [
+      { deliverTo: "here" },
+      { routineTemplate: "other" },
+      { preapprovedTools: ["sensitive"] },
+    ])
+      expect((await tool().execute("tc-2", { ...params, ...patch })).details.ok).toBe(false);
+    expect(calls).toHaveLength(1);
   });
 
   it("posts exactly {eventId, agentId, name, instructions, schedule, target: here} and returns the server's sentence", async () => {

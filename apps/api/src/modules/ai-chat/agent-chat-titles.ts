@@ -8,6 +8,7 @@ import {
 import { agentChats, messages, type Tx, tenantOf } from "@ocw/db";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import type { Core } from "../../core";
+import { HttpError } from "../../lib/errors";
 import { announceAgentChat } from "../chat";
 import {
   type ModelGateway,
@@ -18,7 +19,6 @@ import {
 import type { BuildInput, PersistedTurn } from "./build-model-messages";
 import { runOneShot } from "./one-shot";
 import { summaryModelFor } from "./titles";
-import { recordStandaloneUsage } from "./usage";
 
 /**
  * Automatic titles and emoji of person-started agent chats (Phase 07.23, D-04, AGS-03; research Q5). A chat a person
@@ -240,25 +240,16 @@ export async function titleAgentChat(
     let out: Awaited<ReturnType<typeof runOneShot>>;
     try {
       out = await runOneShot(prepared.resolved, prepared.build, {
+        billing: { ...ctx, core, producer: "agent_chat_title", executionKey: conversationId },
         timeoutMs: opts.timeoutMs ?? core.env.OCW_AI_TITLE_TIMEOUT_MS ?? TITLE_TIMEOUT_MS,
         ...(opts.signal ? { signal: opts.signal } : {}),
       });
     } catch (err) {
+      // Only the run that claimed this provider attempt may settle the pending title.
+      // A competing run must leave it pending until the first response arrives.
+      if (err instanceof HttpError && err.code === "already_dispatched") return "skipped";
       return await fallback(codeOf(gateway, err));
     }
-
-    // Every call that answered is billed to the owner, whatever happens to the title: its own transaction first.
-    await core.db.withTenant(ctx, (tx) =>
-      recordStandaloneUsage(tx, {
-        kind: "agent_chat_title",
-        subjectId: conversationId,
-        requesterUserId: owner,
-        model: prepared.resolved.ref,
-        reported: out.usage,
-        promptText: out.promptText,
-        outputText: out.text,
-      }),
-    );
 
     const parsed = parseAgentChatTitle(out.text);
     if (!parsed) return await fallback("title_refused");

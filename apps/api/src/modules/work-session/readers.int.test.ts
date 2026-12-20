@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { WORK_SESSION_GRAINS as G } from "@ocw/contracts";
 import { sql } from "drizzle-orm";
 import pg from "pg";
 import sharp from "sharp";
@@ -7,10 +8,12 @@ import type { AuthContext } from "../../core";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack, WEB_ORIGIN } from "../../testing";
 import { eventually, FakeDevice, type Frame } from "../../testing-device";
 import { startTestStorage, type TestStorage } from "../../testing-storage";
+import { grantSessionActions, sessionView, submitPrompt } from "../../testing-work-session-core";
 import {
   CLAUDE_CATALOG,
   createTeamProject,
   errorCode,
+  grantWorkHost,
   invite,
   linkRepo,
   pairDevice,
@@ -178,6 +181,12 @@ beforeAll(async () => {
     linkedBy: adminId,
   });
 
+  await grantWorkHost(stack, ana, {
+    deviceId,
+    projectId: billingId,
+    runtime: "claude-code",
+    maxMode: "default",
+  });
   personal = await startSession(ana, device, notesId, { title: "Notes cleanup" });
   team = await startSession(gus, device, billingId, { title: "Invoice export" });
 }, 240_000);
@@ -301,6 +310,8 @@ describe("every reader asks the same rule; seeing is not controlling (D-05, D-09
 
   beforeAll(async () => {
     // A pending approval (Gus prompts, the device asks for a tool), then a queued prompt behind it.
+    await grantSessionActions(admin, gusId, [G.QUEUE, G.FILES_VIEW, G.FILES_SHARE]);
+    await grantSessionActions(admin, piaId, [G.QUEUE, G.FILES_VIEW, G.FILES_SHARE, G.DIFF_VIEW]);
     approvalId = await pendingApproval(gus, team);
     const queued = await ok(
       gus.request("POST", `/api/v1/work-sessions/${team}/prompts`, { body: "after that" }),
@@ -383,6 +394,8 @@ describe("every reader asks the same rule; seeing is not controlling (D-05, D-09
     expect(await at("GET attachment preview")).toBe(302);
     expect(await at("presign attachment")).toBe(200);
     expect(await canFollow(piaId, team)).toBe(true);
+    // The project grants visibility. Requesting a live diff also needs access to this device.
+    await shareDevice(ana, deviceId, piaId);
     // The diff is relayed to the device for her.
     const pending = pia.request("GET", `/api/v1/work-sessions/${team}/diff`);
     const req = await command("diff.request", team);
@@ -395,9 +408,24 @@ describe("every reader asks the same rule; seeing is not controlling (D-05, D-09
       headSha: "abc",
     });
     expect((await pending).status).toBe(200);
-    // Controlling is decided exactly as before: the role prompts, interrupts and configures; approving and archiving
-    // need the creator, the device owner or an admin (D-05).
-    expect(await at("PATCH prompt")).toBe(200);
+    // An audience member can edit her own queued prompt, never another author's text.
+    const own = await submitPrompt(pia, team);
+    const view = await sessionView(pia, team);
+    const edit = (id: string) =>
+      pia.request("PATCH", `/api/v1/work-sessions/${team}/prompts/${id}`, {
+        operationId: randomUUID(),
+        expectedQueueRevision: view.session.queueRevision,
+        expectedVersion: view.prompts.find((p) => p.id === id)?.version,
+        body: "edited",
+      });
+    const denied = await edit(queuedPromptId);
+    expect(denied.status).toBe(403);
+    expect((denied.body!.error as Json).details).toMatchObject({ reason: "prompt_author_required" });
+    expect((await edit(own)).status).toBe(200);
+    const after = await sessionView(pia, team);
+    expect(after.prompts.find((p) => p.id === queuedPromptId)?.body).toBe("after that");
+    expect(after.prompts.find((p) => p.id === own)?.body).toBe("edited");
+    // Queue access leaves approval and archive rights unchanged.
     expect(await at("POST commands")).toBe(200);
     expect(await at("PATCH settings")).toBe(200);
     const approve = await pia.request("POST", `/api/v1/work-sessions/${team}/approvals/${approvalId}`, {
@@ -412,7 +440,18 @@ describe("every reader asks the same rule; seeing is not controlling (D-05, D-09
     const archive = await pia.request("POST", `/api/v1/work-sessions/${team}/archive`);
     expect(archive.status).toBe(403);
     expect(errorCode(archive)).toBe("forbidden");
-    expect(await at("POST interrupt")).toBe(200);
+    // The settings change is for the next turn. Stop still targets this running attempt.
+    const running = after.prompts.find((p) => p.status === "running");
+    expect(running?.attemptId).toBeDefined();
+    const target = { expectedActivePromptId: running!.id, expectedAttemptId: running!.attemptId };
+    const path = `/api/v1/work-sessions/${team}/interrupt`;
+    const stale = await pia.request("POST", path, { ...target, expectedAttemptId: randomUUID() });
+    expect(stale.status).toBe(409);
+    expect(errorCode(stale)).toBe("turn_changed");
+    const stop = await pia.request("POST", path, target);
+    expect(stop.status, errorCode(stop)).toBe(200);
+    const sent = await command("interrupt", team);
+    expect(sent.payload.controlTarget).toEqual({ promptId: running!.id, attemptId: running!.attemptId });
     expect(await at("POST prompts")).toBe(200);
   });
 });

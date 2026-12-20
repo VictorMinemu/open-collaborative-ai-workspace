@@ -1,10 +1,13 @@
+import { workspaceToolLabel, workspaceToolState } from "../ocw-mcp/tools.js";
 // Maps Claude Agent SDK messages to the Unified Session Event Protocol. Pure and stateful per
 // session; no I/O, so it can be tested against recorded fixtures. Output is NOT sanitised yet.
 
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { BashOutput } from "@anthropic-ai/claude-agent-sdk/sdk-tools";
 import {
   browserToolFromName,
   canonicalBrowserTool,
+  DEVICE_LINK_MAX_DEVICE_FRAME_BYTES,
   FastModeState,
   originOf,
   SESSION_RENAME_REFUSAL_TEXT,
@@ -26,6 +29,7 @@ import {
   RENAME_STARTED_SUMMARY,
   sessionToolStartedSummary,
 } from "../session-tools/tools.js";
+import { observedCommand, terminalChunks } from "../terminal.js";
 import { summarizeToolInput } from "./tool-policy.js";
 
 export { TOOL_OUTPUT_MAX_BYTES } from "../sanitize.js";
@@ -92,6 +96,8 @@ export function rawEvent(rawType: string, msg: unknown): SessionEvent {
   } catch {
     json = '"[unserialisable]"';
   }
+  if (json.includes("mcp__ocw__") || json.includes('"ocw"') || json.includes('"tool_result"'))
+    return { type: "runtime.raw", rawType: "workspace", data: { redacted: true } };
   if (Buffer.byteLength(json, "utf8") <= RAW_DATA_MAX_BYTES) {
     return { type: "runtime.raw", rawType, data: JSON.parse(json) as unknown };
   }
@@ -213,6 +219,47 @@ function sessionCompletedSummary(name: string, ok: boolean, content: unknown): s
   return `${name} ${ok ? "completed" : "failed"}`;
 }
 
+/** A streamed SDK assistant frame ends a content block. Only the message
+ * boundary seals the collected text. Keep at most one sendable body and
+ * never report an overflowed or interrupted fragment as a complete answer. */
+class AssistantText {
+  private text = "";
+  private bytes = 0;
+  constructor(readonly messageId: string) {}
+
+  append(block: string) {
+    if (this.bytes > DEVICE_LINK_MAX_DEVICE_FRAME_BYTES) return;
+    this.bytes += Buffer.byteLength(block) + (this.text ? 2 : 0);
+    if (this.bytes > DEVICE_LINK_MAX_DEVICE_FRAME_BYTES) {
+      this.text = "";
+      return;
+    }
+    this.text = this.text ? `${this.text}\n\n${block}` : block;
+  }
+
+  final(): SessionEvent[] {
+    return this.text ? [{ type: "assistant.message", messageId: this.messageId, text: this.text }] : [];
+  }
+}
+
+// SDKUserMessage.tool_use_result is unknown. Only the structured BashOutput
+// fields have stream labels. Never parse the model-facing tool_result text.
+function bashOutput(data: unknown): Pick<BashOutput, "stdout" | "stderr" | "interrupted"> | null {
+  const result = asRecord(data);
+  if (
+    typeof result.stdout !== "string" ||
+    typeof result.stderr !== "string" ||
+    typeof result.interrupted !== "boolean" ||
+    result.isImage ||
+    result.backgroundTaskId ||
+    result.backgroundedByUser ||
+    result.rawOutputPath ||
+    result.persistedOutputPath
+  )
+    return null;
+  return { stdout: result.stdout, stderr: result.stderr, interrupted: result.interrupted };
+}
+
 export class ClaudeEventMapper {
   /** Prompt the next `result` message completes. Set by the runtime when it dispatches a prompt. */
   currentPromptId: string | null = null;
@@ -221,8 +268,8 @@ export class ClaudeEventMapper {
 
   private started = false;
   private readonly toolNames = new Map<string, string>();
-  private readonly assistantText = new Map<string, string>();
-  private streamMessageId: string | null = null;
+  private readonly commands = new Map<string, { commandId: string; promptId: string; sessionId: string }>();
+  private stream?: AssistantText;
   private lastCumulativeCostUsd = 0;
 
   map(message: SDKMessage): SessionEvent[] {
@@ -290,13 +337,18 @@ export class ClaudeEventMapper {
     const event = asRecord(msg.event);
     if (event.type === "message_start") {
       const id = asRecord(event.message).id;
-      this.streamMessageId = typeof id === "string" ? id : null;
+      this.stream = typeof id === "string" ? new AssistantText(id) : undefined;
       return [];
+    }
+    if (event.type === "message_stop") {
+      const answer = this.stream;
+      this.stream = undefined;
+      return answer?.final() ?? [];
     }
     if (event.type === "content_block_delta") {
       const delta = asRecord(event.delta);
-      if (delta.type === "text_delta" && typeof delta.text === "string" && this.streamMessageId) {
-        return [{ type: "assistant.delta", messageId: this.streamMessageId, text: delta.text }];
+      if (delta.type === "text_delta" && typeof delta.text === "string" && this.stream) {
+        return [{ type: "assistant.delta", messageId: this.stream.messageId, text: delta.text }];
       }
     }
     return [];
@@ -307,19 +359,53 @@ export class ClaudeEventMapper {
     const message = asRecord(msg.message);
     const messageId = typeof message.id === "string" ? message.id : String(msg.uuid ?? "unknown");
     const isSubagent = Boolean(msg.parent_tool_use_id);
+    const answer = this.stream?.messageId === messageId ? this.stream : new AssistantText(messageId);
+    let textAt: number | undefined;
     const content = Array.isArray(message.content) ? message.content : [];
     for (const raw of content) {
       const block = asRecord(raw);
       if (block.type === "text" && typeof block.text === "string") {
         if (isSubagent || block.text.length === 0) continue;
-        const prev = this.assistantText.get(messageId);
-        const text = prev ? `${prev}\n\n${block.text}` : block.text;
-        this.assistantText.set(messageId, text);
-        out.push({ type: "assistant.message", messageId, text });
+        textAt ??= out.length;
+        answer.append(block.text);
       } else if (block.type === "tool_use" || block.type === "server_tool_use") {
         const toolUseId = String(block.id);
         const name = String(block.name);
+        if (name === "Bash") {
+          const command = asRecord(block.input).command;
+          if (
+            block.type !== "tool_use" ||
+            isSubagent ||
+            !this.currentPromptId ||
+            typeof block.id !== "string" ||
+            !block.id ||
+            typeof msg.session_id !== "string" ||
+            !msg.session_id ||
+            (this.runtimeSessionId && this.runtimeSessionId !== msg.session_id) ||
+            typeof command !== "string" ||
+            !command.trim() ||
+            this.toolNames.has(toolUseId) ||
+            this.commands.has(toolUseId) ||
+            this.commands.size >= 256
+          )
+            continue;
+          const start = observedCommand("claude-code");
+          this.commands.set(toolUseId, {
+            commandId: start.commandId,
+            promptId: this.currentPromptId,
+            sessionId: msg.session_id,
+          });
+          out.push(start);
+          continue;
+        }
+        // A reused generic identifier invalidates any ambiguous command association.
+        this.commands.delete(toolUseId);
         this.toolNames.set(toolUseId, name);
+        const workspace = workspaceToolLabel(name);
+        if (workspace) {
+          out.push({ type: "tool.started", toolUseId, name: workspace, summary: "Workspace" });
+          continue;
+        }
         const browser = browserToolOf(name);
         if (browser) {
           // PD-11: the canonical name and the action (the origin for `open`), never the arguments.
@@ -357,6 +443,7 @@ export class ClaudeEventMapper {
         out.push({ type: "assistant.thinking", promptId: this.currentPromptId ?? "unknown", text });
       }
     }
+    if (textAt !== undefined && answer !== this.stream) out.splice(textAt, 0, ...answer.final());
     if (typeof msg.error === "string" && !isSubagent) {
       out.push({ type: "session.error", message: `Claude API error: ${msg.error}` });
     }
@@ -372,8 +459,39 @@ export class ClaudeEventMapper {
       const block = asRecord(raw);
       if (block.type !== "tool_result") continue;
       const toolUseId = String(block.tool_use_id);
-      const name = this.toolNames.get(toolUseId) ?? "tool";
       const ok = block.is_error !== true;
+      const command = this.commands.get(toolUseId);
+      if (command) {
+        if (
+          msg.parent_tool_use_id ||
+          msg.session_id !== command.sessionId ||
+          this.currentPromptId !== command.promptId ||
+          typeof block.tool_use_id !== "string"
+        )
+          continue;
+        this.commands.delete(toolUseId);
+        const result = message.content.length === 1 ? bashOutput(msg.tool_use_result) : null;
+        if (result) out.push(...terminalChunks(command.commandId, { origin: "claude-code", ...result }));
+        out.push({
+          type: "command.completed",
+          commandId: command.commandId,
+          origin: "claude-code",
+          exitCode: null,
+          ok: ok && !result?.interrupted,
+        });
+        continue;
+      }
+      const name = this.toolNames.get(toolUseId) ?? "tool";
+      if (workspaceToolLabel(name)) {
+        out.push({
+          type: "tool.completed",
+          toolUseId,
+          ok,
+          summary: workspaceToolState(ok, toolResultText(block.content)),
+        });
+        this.toolNames.delete(toolUseId);
+        continue;
+      }
       const browser = browserToolOf(name);
       if (browser) {
         // D-09, Pitfall 2: the summary line only, never `output` (page text, image bytes).
@@ -408,8 +526,12 @@ export class ClaudeEventMapper {
   }
 
   private mapResult(msg: Loose): SessionEvent[] {
+    this.commands.clear();
     const out: SessionEvent[] = [];
     const isError = msg.subtype !== "success" || msg.is_error === true;
+    // Some runs end with a successful result instead of message_stop.
+    if (!isError && this.stream) out.push(...this.stream.final());
+    this.stream = undefined;
     if (isError) {
       const errors = Array.isArray(msg.errors)
         ? msg.errors.filter((e): e is string => typeof e === "string")
@@ -436,8 +558,6 @@ export class ClaudeEventMapper {
     if (isError) completed.isError = true;
     out.push(completed);
     this.currentPromptId = null;
-    this.assistantText.clear();
-    this.streamMessageId = null;
     return out;
   }
 }

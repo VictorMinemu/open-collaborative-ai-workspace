@@ -16,8 +16,11 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
+  accessSync,
   chmodSync,
+  constants,
   existsSync,
+  lstatSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -25,6 +28,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -32,6 +36,10 @@ import tls from "node:tls";
 import { fileURLToPath } from "node:url";
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+/** Match compose.yaml and the ephemeral PostgreSQL image in @ocw/db/testing. */
+export const POSTGRES_GATE_IMAGE =
+  "pgvector/pgvector:0.8.7-pg18-trixie@sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa";
 
 /** What the owner's running demo uses on this machine. A gate stack may never touch any of it. */
 export const DEMO = Object.freeze({
@@ -328,6 +336,192 @@ export function createGateEnv({
   return envFile;
 }
 
+// Both executables matter. Playwright normally resolves its headless shell
+// for the projects but exposes the full browser via chromium.executablePath().
+export function artifactBrowserPins() {
+  const project = createRequire(import.meta.url);
+  const testPath = project.resolve("@playwright/test/package.json");
+  const playwright = createRequire(testPath).resolve("playwright/package.json");
+  const core = createRequire(playwright);
+  const expected = project("../../package.json").devDependencies["@playwright/test"];
+  if (
+    ![testPath, playwright, core.resolve("playwright-core/package.json")].every(
+      (file) => project(file).version === expected,
+    )
+  )
+    throw Error("Expected the preinstalled Playwright pin");
+  const registry = core("playwright-core/lib/coreBundle").registry.registry;
+  return ["chromium", "chromium-headless-shell"].map((name) => {
+    const tool = registry.findExecutable(name);
+    return {
+      name,
+      revision: tool?.revision,
+      version: tool?.browserVersion,
+      executable: tool?.executablePath(),
+    };
+  });
+}
+
+export function verifyArtifactBrowser(pins, probe) {
+  const names = ["chromium", "chromium-headless-shell"];
+  const refuse = () => {
+    throw Error("Expected the preinstalled Chromium pins");
+  };
+  if (!Array.isArray(pins) || pins.length !== 2 || pins[0]?.executable === pins[1]?.executable) refuse();
+  for (const [index, pin] of pins.entries()) {
+    if (
+      pin?.name !== names[index] ||
+      typeof pin.executable !== "string" ||
+      !path.isAbsolute(pin.executable) ||
+      typeof pin.version !== "string" ||
+      !/^\d+(?:\.\d+){3}$/u.test(pin.version) ||
+      typeof pin.revision !== "string" ||
+      !/^[1-9]\d*$/u.test(pin.revision) ||
+      pin.version !== pins[0].version ||
+      pin.revision !== pins[0].revision
+    )
+      refuse();
+    const result = probe(pin.executable);
+    const version =
+      /^(?:Chromium|Google Chrome(?: for Testing)?|Chrome Headless Shell) (\d+(?:\.\d+){3})$/u.exec(
+        result?.stdout?.trim() ?? "",
+      );
+    if (result?.status !== 0 || version?.[1] !== pin.version) refuse();
+  }
+  return { chromium: 1, headless: 1 };
+}
+
+// No browser installer or inherited test configuration runs in protected mode.
+export function preflightArtifactBrowser(root) {
+  return verifyArtifactBrowser(artifactBrowserPins(), (executable) => {
+    if (!lstatSync(executable).isFile()) throw Error("Expected a preinstalled executable");
+    accessSync(executable, constants.X_OK);
+    return spawnSync(executable, ["--version"], {
+      cwd: root,
+      encoding: "utf8",
+      timeout: 10000,
+      maxBuffer: 1024,
+      env: { HOME: root, TMPDIR: root, LANG: "C", PATH: process.env.PATH },
+    });
+  });
+}
+
+export function artifactImageTag(digest, runId) {
+  if (
+    typeof digest !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(digest) ||
+    typeof runId !== "string" ||
+    !/^[a-z0-9][a-z0-9-]{0,63}$/u.test(runId)
+  )
+    throw Error("Invalid artifact build");
+  return `gate-${digest.slice(0, 12)}-${runId}`;
+}
+
+// Apply to lifecycle commands including schema recovery, backup bucket
+// inspection and fresh-volume restoration. Keep the ordinary build intact.
+export function artifactDockerArgs(args, compose) {
+  const [command, ...rest] = args;
+  if (command !== "run" && !(compose && command === "up")) return args;
+  if (rest.some((arg) => /^--(?:build|pull)(?:$|=)/u.test(arg)))
+    throw Error("Unexpected artifact image option");
+  if (!compose) return [command, "--pull=never", ...rest];
+  return [command, ...(command === "up" ? ["--no-build"] : []), "--pull", "never", ...rest];
+}
+
+export function preparedArtifactImages(ctx) {
+  const local = new Set(
+    ["ocw-api", "ocw-web", "ocw-openclaw", "ocw-fake-model"].map((name) => `${name}:${ctx.imageTag}`),
+  );
+  const references = new Set(
+    ctx.compose(["config", "--images"], { check: true }).stdout.split(/\r?\n/u).filter(Boolean),
+  );
+  const measured = new Map();
+  if (
+    [...local].some((name) => !references.has(name)) ||
+    !references.has(POSTGRES_GATE_IMAGE) ||
+    !references.has("dxflrs/garage:v2.4.1")
+  )
+    throw Error("Missing gate images");
+  for (const ref of references) {
+    if (ref.startsWith("ocw-") && !ref.endsWith(`:${ctx.imageTag}`)) throw Error("Foreign image tag");
+    const image = ctx.docker(["image", "inspect", "--format", "{{.Id}}", ref], { check: true }).stdout.trim();
+    if (!/^sha256:[a-f0-9]{64}$/u.test(image)) throw Error("Unprepared gate image");
+    measured.set(ref, image);
+  }
+  return measured;
+}
+
+// A short reproduction is useful for diagnostics, but only the complete
+// default inventory with successful setup and cleanup qualifies locally.
+export function artifactOutcome({ stages, steps, expected, completed, failed }) {
+  const mandatory = [
+    "ports-free",
+    "disk-free",
+    "build",
+    "up",
+    "migrate-exit-0",
+    "api-health",
+    "runtime-dist",
+    "web-login",
+    "cell-healthy",
+    "playwright",
+    ...[
+      "proxy-enabled",
+      "ports-loopback",
+      "tls-trust",
+      "web-login",
+      "api-health",
+      "docs",
+      "ws-upgrade",
+      "presign-put-get",
+      "presign-tampered-403",
+      "presign-unsigned-403",
+      "xff-ignored",
+      "secure-cookie",
+      "agent-channel-404",
+      "runtime-files-body",
+      "model-proxy-route",
+    ],
+    ...(expected.length === 5
+      ? [
+          "schema-refusal-api-down",
+          "schema-refusal-api-recovers",
+          "seed",
+          "backup",
+          "change",
+          "restore",
+          "restored",
+          "fresh-volumes",
+          "restored-on-fresh-volumes",
+          "consistent-backup",
+          "force-recreate",
+        ]
+      : []),
+    "teardown",
+    "demo-untouched",
+  ];
+  const ended = steps.filter((item) => item.name === "teardown");
+  if (steps.at(-2)?.name === "build-cache") mandatory.splice(-1, 0, "build-cache");
+  const cleanup = Number(ended.length === 1 && ended[0].ok === true);
+  const full = ["compose", "playwright", "proxy", "schema-refusal", "backup"];
+  const inventory = expected.join(",");
+  const exact = inventory === full.join(",");
+  const ok =
+    completed === true &&
+    failed === false &&
+    cleanup === 1 &&
+    (exact || inventory === full.slice(0, 3).join(",")) &&
+    stages.length === expected.length &&
+    stages.every(
+      (stage, i) =>
+        stage.name === expected[i] && stage.ok === true && Number.isSafeInteger(stage.ms) && stage.ms >= 0,
+    ) &&
+    steps.every((step) => step.ok === true) &&
+    steps.length === mandatory.length &&
+    mandatory.every((name, i) => steps[i].name === name);
+  return { ok, cleanup, complete: Number(ok && exact) };
+}
+
 /** Playwright JSON report stats must prove that tests ran and that none was skipped, failed or flaky (D-09). */
 export function assertPlaywrightStats(stats) {
   const n = (k) => Number(stats?.[k] ?? 0);
@@ -467,7 +661,7 @@ export function composeCmd(ctx, args, opts = {}) {
     "-p",
     ctx.project,
     ...files.flatMap((f) => ["-f", path.resolve(ctx.projectDir, f)]),
-    ...args,
+    ...(ctx.artifactSource ? artifactDockerArgs(args, true) : args),
   ];
   return run("docker", full, { cwd: ctx.projectDir, ...opts });
 }
@@ -475,7 +669,7 @@ export function composeCmd(ctx, args, opts = {}) {
 /** A plain `docker …` call scoped to this ctx (assertSafe first). */
 export function dockerCmd(ctx, args, opts = {}) {
   ctxSafety(ctx);
-  return run("docker", args, opts);
+  return run("docker", ctx.artifactSource ? artifactDockerArgs(args, false) : args, opts);
 }
 
 /**
@@ -582,14 +776,14 @@ export function runImages(ctx, runId) {
 }
 
 /**
- * Free bytes on the Docker host's disk (the Desktop VM on macOS), read with `df` in a throwaway postgres:18 container
+ * Free bytes on the Docker host's disk (the Desktop VM on macOS), read with `df` in a throwaway PostgreSQL container
  * named after the run (the stack pulls that image anyway). Docker filled its disk before; a full disk takes the demo
  * down with it, so gate runs refuse to start below a floor.
  */
 export function dockerFreeBytes(ctx, runId) {
   const res = dockerCmd(
     ctx,
-    ["run", "--rm", "--name", `ocw-gate-${runId}-df`, "--entrypoint", "df", "postgres:18", "-Pk", "/"],
+    ["run", "--rm", "--name", `ocw-gate-${runId}-df`, "--entrypoint", "df", POSTGRES_GATE_IMAGE, "-Pk", "/"],
     { check: true, timeoutMs: 5 * 60_000 },
   );
   const line = res.stdout.trim().split("\n").at(-1) ?? "";
@@ -746,6 +940,7 @@ export async function withGateStack(
     extra = {},
     keep = false,
     attachEnvFile,
+    artifactSource,
     build = true,
     block = 34,
     steps = [],
@@ -757,6 +952,8 @@ export async function withGateStack(
   } = {},
   fn,
 ) {
+  if (artifactSource !== undefined && (attachEnvFile || keep || !build))
+    throw Error("Protected runs need a fresh stack");
   if (attachEnvFile) {
     const ctx = gateContext(attachEnvFile, { steps });
     const release = await acquireLock(lockFile, { onWait: log });
@@ -767,7 +964,8 @@ export async function withGateStack(
     }
   }
 
-  const imageTag = gateImageTag(runId);
+  const protectedRun = artifactSource !== undefined;
+  const imageTag = protectedRun ? artifactImageTag(artifactSource, runId) : gateImageTag(runId);
   // Validate before taking the lock or writing anything.
   assertSafe({
     project: `ocw-gate-${runId}`,
@@ -800,9 +998,10 @@ export async function withGateStack(
       imageTag,
       profiles,
       extra,
-      sourceCommit: gateSourceCommit(),
+      sourceCommit: protectedRun ? "" : gateSourceCommit(),
     });
     ctx = gateContext(envFile, { steps });
+    if (protectedRun) ctx.artifactSource = artifactSource;
     log(`project ${ctx.project}, tag ${ctx.imageTag}, web ${ctx.urls.web}, api ${ctx.urls.api}`);
     await timed(steps, "ports-free", async () => {
       const busy = [];
@@ -841,6 +1040,7 @@ export async function withGateStack(
       });
     }
     await timed(steps, "up", async () => {
+      if (protectedRun) ctx.preparedImages = preparedArtifactImages(ctx);
       log("starting the stack (up -d --wait)");
       const res = ctx.compose(["up", "-d", "--wait", "--wait-timeout", String(waitTimeoutS)], {
         stdio: ["ignore", 2, 2],

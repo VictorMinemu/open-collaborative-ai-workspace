@@ -15,13 +15,7 @@ import { and, count, desc, eq, gte, isNotNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { ApiModule, Core } from "../../core";
 import { HttpError } from "../../lib/errors";
-import {
-  type BuildInput,
-  backendClassOf,
-  consumeGeneration,
-  recordStandaloneUsage,
-  runOneShot,
-} from "../ai-chat";
+import { type BuildInput, backendClassOf, consumeGeneration, runOneShot } from "../ai-chat";
 import type { ApprovalService } from "../approval";
 import {
   type ActionKindHandler,
@@ -236,6 +230,7 @@ export function createDigestService(core: Core, deps: DigestDeps): DigestService
       return { skipped: "summary_failed" };
     }
     const counted = await consumeGeneration(tx, {
+      notices: core.notices,
       userId: p.userId,
       backendClass: backendClassOf(resolved.ref.backend),
       policy: await loadAiChatPolicy(tx),
@@ -307,27 +302,15 @@ export function createDigestService(core: Core, deps: DigestDeps): DigestService
     const ctx = { organizationId: p.a.organizationId, userId };
     let out: Awaited<ReturnType<typeof runOneShot>> | null = null;
     try {
-      out = await runOneShot(p.resolved, summaryInput(p.list.markdown), { timeoutMs: SUMMARY_TIMEOUT_MS });
+      out = await runOneShot(p.resolved, summaryInput(p.list.markdown), {
+        timeoutMs: SUMMARY_TIMEOUT_MS,
+        billing: { ...ctx, core, producer: "digest", executionKey: p.run.id },
+      });
     } catch (err) {
       // The digest still goes out, without its summary.
       const code =
         err instanceof DOMException ? "model_timeout" : (modelGateway.classify(err).code ?? "error");
       core.log.warn({ runId: p.run.id, code }, "digest summary failed");
-    }
-    if (out) {
-      const answered = out;
-      // A failure to record it fails the run (thrown): never a summary posted without its usage record.
-      await core.db.withTenant(ctx, (tx) =>
-        recordStandaloneUsage(tx, {
-          kind: "digest",
-          subjectId: p.run.id,
-          requesterUserId: userId,
-          model: p.resolved.ref,
-          reported: answered.usage,
-          promptText: answered.promptText,
-          outputText: answered.text,
-        }),
-      );
     }
     const text = out?.text.trim() ?? "";
     const message = text

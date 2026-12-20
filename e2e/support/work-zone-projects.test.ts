@@ -1,6 +1,7 @@
 import type { APIRequestContext } from "@playwright/test";
 import { describe, expect, it } from "vitest";
 import {
+  authorizeProjectLaunch,
   createTeamProject,
   linkRepo,
   removeTeamProject,
@@ -300,6 +301,49 @@ describe("removeTeamProject()", () => {
     await expect(
       removeTeamProject(refusedDelete.api, { unitId: ID(2), parentId: ID(1), ownParent: true }),
     ).rejects.toThrow(/DELETE \/api\/v1\/units\/.*409.*unit_has_bots/u);
+  });
+});
+
+describe("authorizeProjectLaunch()", () => {
+  const device = { deviceId: ID(40), projectId: ID(41) };
+  const url = `/api/v1/devices/${device.deviceId}/work-host-grants`;
+  const scope = { kind: "project", projectId: device.projectId };
+  const request = { scope, runtime: "claude-code", maxMode: "default", keyGeneration: 3 };
+  const grant = { ...request, id: ID(42), deviceId: device.deviceId, revision: 1 };
+  const listing = { status: 200, body: { keyGeneration: 3, grants: [] } };
+
+  it("has the owner review the exact generation, repository, runtime and mode independently of sharing", async () => {
+    const { api, calls } = stub((call) => (call.method === "GET" ? listing : { status: 200, body: grant }));
+    await expect(authorizeProjectLaunch(api, device, "claude-code", "default")).resolves.toEqual(grant);
+    expect(calls).toEqual([
+      { method: "GET", url },
+      { method: "POST", url, data: { ...request, expectedRevision: 0 } },
+    ]);
+  });
+
+  it("never replaces an existing authorization on a conflict", async () => {
+    const { api, calls } = stub((call) =>
+      call.method === "GET" ? listing : { status: 409, body: { error: { code: "host_grant_changed" } } },
+    );
+    await expect(authorizeProjectLaunch(api, device, "claude-code", "default")).rejects.toThrow("409");
+    expect(calls).toHaveLength(2);
+  });
+
+  it.each([
+    { deviceId: ID(99) },
+    { keyGeneration: 4 },
+    { scope: { ...scope, projectId: ID(99) } },
+    { scope: { ...scope, kind: "team", teamId: ID(99) } },
+    { runtime: "codex" },
+    { maxMode: "acceptEdits" },
+  ])("checks the owner response against the requested launch (%#)", async (other) => {
+    const { api, calls } = stub((call) =>
+      call.method === "GET" ? listing : { status: 200, body: { ...grant, ...other } },
+    );
+    await expect(authorizeProjectLaunch(api, device, "claude-code", "default")).rejects.toThrow(
+      "Unexpected host authorization",
+    );
+    expect(calls).toHaveLength(2);
   });
 });
 

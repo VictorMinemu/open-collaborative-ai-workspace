@@ -225,3 +225,86 @@ describe("RedactingLogRecordExporter", () => {
     expect(serialized).not.toContain(REPO);
   });
 });
+
+it("drops Bot API paths in attributes, span names, events and nested escaped errors", () => {
+  const canary = "synthetic-private-marker";
+  for (const separator of [":", "%3A", "%253a"]) {
+    const path = `/bot12345678${separator}${canary}/getMe`;
+    const attrs = redactAttributes({
+      "http.route": path,
+      "url.path": path,
+      "exception.message": path,
+      other: [path],
+    });
+    expect(JSON.stringify(attrs).includes(canary)).toBe(false);
+    expect(scrubString(encodeURIComponent(path)).includes(canary)).toBe(false);
+  }
+});
+it("private routes allow only bounded transport attributes and no exception or request diagnostics", () => {
+  const fields = redactAttributes({
+    "http.route": "/api/v1/me/incognito/turn",
+    "http.response.status_code": 200,
+    "http.request.body": "secret",
+    "exception.message": "secret",
+    "url.full": "https://example.test/me/incognito?secret",
+    "gen_ai.prompt.0.content": "secret",
+  });
+  expect(JSON.stringify(fields)).not.toContain("secret");
+  expect(fields["http.response.status_code"]).toBe(200);
+});
+
+it("keeps installation consent and retirement request details out of transport diagnostics", () => {
+  for (const path of ["/api/v1/me/native-notices/register", "/api/v1/native-notices/retire"]) {
+    const fields = redactAttributes({
+      "http.route": path,
+      "http.response.status_code": 404,
+      "http.request.body": "private installation marker",
+      "exception.message": "private installation marker",
+      "device.opaque": "private installation marker",
+    });
+    expect(JSON.stringify(fields).includes("private installation marker")).toBe(false);
+    expect(fields["http.response.status_code"]).toBe(404);
+  }
+});
+
+it("retains operation outcomes while removing private confirmations, callback data and sign-in fields from linked spans", () => {
+  const inner = new Capture();
+  const exporter = new RedactingSpanExporter(inner);
+  const fields = {
+    "ocw.username": CANARY,
+    "ocw.mailbox": CANARY,
+    "ocw.profileConfiguration": CANARY,
+    "http.request.header.x-ocw-confirmation": CANARY,
+    "http.request.header.x-ocw-import-selection": CANARY,
+    "ocw.code_verifier": CANARY,
+    "ocw.challenge": CANARY,
+    "ocw.credential": CANARY,
+    "ocw.enrollment": CANARY,
+    "ocw.otp": CANARY,
+    "ocw.authorization_code": CANARY,
+    "ocw.privateKey": CANARY,
+    "ocw.outcome": "refused",
+    "http.response.status_code": 401,
+  };
+  exporter.export(
+    [
+      span(fields, {
+        name: `GET /api/v1/me/external-mcp/callback?code=${CANARY}`,
+        links: [{ context: ctx, attributes: fields }],
+        events: [
+          {
+            time: [1, 3],
+            name: "exception",
+            attributes: { "exception.message": `request returned Bearer ${CANARY}` },
+          },
+        ],
+        status: { code: 2, message: `callback refused code_verifier=${CANARY}` },
+      }),
+    ],
+    () => {},
+  );
+  const safe = { "ocw.outcome": "refused", "http.response.status_code": 401 };
+  expect(JSON.stringify(inner.spans).includes(CANARY)).toBe(false);
+  expect(inner.spans[0]?.links[0]?.attributes).toEqual(safe);
+  expect(inner.spans[0]?.attributes).toEqual(safe);
+});

@@ -8,7 +8,6 @@ import {
   AgentCardParams,
   type AgentCardPatch,
   AgentCardStatus,
-  type AgentCardTaskLink,
   EventTypes,
   Id,
   type Message,
@@ -18,13 +17,24 @@ import {
   QuestionAnswerResponse,
   QuestionState,
   type QuestionView,
+  researchPill,
 } from "@ocw/contracts";
-import { conversations, messageCardFollows, messageCards, messages, type Tx, tenantOf } from "@ocw/db";
+import {
+  agentChats,
+  botTasks,
+  conversations,
+  messageCardFollows,
+  messageCards,
+  messages,
+  type Tx,
+  tenantOf,
+} from "@ocw/db";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { markDecided } from "../../authz";
 import { type App, authOf, type Core, tenant } from "../../core";
+import type { TaskProjection } from "../../lib/chat-agent-bridge";
 import {
   type CardAction,
   type ChatAgentBridge,
@@ -89,11 +99,15 @@ let bridge: Pick<
 let viewLog: Pick<Core["log"], "warn"> | null = null;
 
 /** The approval links of the platform-owned cards among `rows` (one query through the provider). */
-async function linksOf(tx: Tx, rows: CardRow[]): Promise<Map<string, LinkedCardInfo>> {
+async function linksOf(
+  tx: Tx,
+  rows: CardRow[],
+  viewerId: string | null = null,
+): Promise<Map<string, LinkedCardInfo>> {
   const owned = rows.filter((r) => r.platformOwned).map((r) => r.messageId);
   const linked = bridge?.linkedCards();
   if (owned.length === 0 || !linked) return new Map();
-  return linked.linkOf(tx, owned);
+  return linked.linkOf(tx, owned, viewerId);
 }
 
 /** The sign-in links of the `browser` cards among `rows` (07.8-21; one query through the browser module's provider). */
@@ -112,16 +126,46 @@ const signInLink = (link: AgentCardBrowserSignInLink | undefined): Pick<AgentCar
  * The task links of the platform-owned `task` cards among `rows` (07.17.1.1.2-10, PD-11; one query through
  * agent-channel's provider). No provider = no link (the card renders as a generic one).
  */
-async function tasksOf(tx: Tx, rows: CardRow[]): Promise<Map<string, AgentCardTaskLink>> {
+async function tasksOf(tx: Tx, rows: CardRow[]): Promise<Map<string, TaskProjection>> {
   const ids = rows.filter((r) => r.platformOwned && r.kind === "task").map((r) => r.messageId);
   const provider = bridge?.taskCards();
   if (ids.length === 0 || !provider) return new Map();
   return provider.linkOf(tx, ids);
 }
 
+/** A private task is a source only for its requester, in their own live conversation.
+ * The source resolver repeats these checks and resolves the visible question at review and delivery. */
+async function transferableTasks(tx: Tx, viewerId: string | null, ids: string[]) {
+  if (!viewerId || !ids.length) return new Set<string>();
+  const rows = await tx
+    .select({ id: botTasks.cardMessageId })
+    .from(botTasks)
+    .innerJoin(
+      agentChats,
+      and(eq(agentChats.conversationId, botTasks.conversationId), eq(agentChats.agentId, botTasks.agentId)),
+    )
+    .where(
+      and(
+        inArray(botTasks.cardMessageId, ids),
+        eq(botTasks.requesterUserId, viewerId),
+        eq(botTasks.kind, "task"),
+        inArray(botTasks.status, ["running", "waiting", "done"]),
+        eq(agentChats.ownerUserId, viewerId),
+        isNull(agentChats.archivedAt),
+        inArray(agentChats.originKind, ["human", "dm", "chat_open"]),
+      ),
+    );
+  return new Set(rows.flatMap((r) => (r.id ? [r.id] : [])));
+}
+
 /** A task card's link, when there is one (absent on every other card, so their snapshots keep their shape). */
-const taskLink = (link: AgentCardTaskLink | undefined): Pick<AgentCard, "task"> =>
-  link ? { task: link } : {};
+const taskLink = (link: TaskProjection | undefined) => {
+  if (!link) return {};
+  const { research, ...task } = link;
+  if (!research) return { task };
+  const pill = researchPill(research.phase);
+  return { task, research, status: pill.status, statusLabel: pill.label };
+};
 
 /**
  * The pay-run step links of the platform-owned `hr` cards among `rows` (07.19-14, D-39, PD-23; one read through the HR
@@ -168,7 +212,7 @@ const maySignIn = (link: AgentCardBrowserSignInLink | undefined, viewerId: strin
 
 /**
  * The card's approval link as the provider composed it: the 07.2 fields, plus the 07.5 extras (kind, expiry, use time
- * and the kind's own fields) only for kinds that have them. No viewer field, so realtime events may carry it.
+ * and the kind's own fields) only for kinds that have them. Realtime callers always omit the viewer.
  */
 const approvalLink = (link: LinkedCardInfo | undefined): Pick<AgentCard, "approval"> =>
   link ? { approval: { ...link } } : {};
@@ -187,12 +231,14 @@ function cardFromRow(row: CardRow, dir: Directory | null, link?: LinkedCardInfo)
     row.decision && row.decidedAt
       ? {
           outcome: row.decision,
-          by: {
-            kind: "user",
-            id: row.decidedBy,
-            displayName:
-              row.decidedBy && dir ? authorOf(dir, "user", row.decidedBy).displayName : "Former member",
-          },
+          by: link?.privateReview
+            ? { kind: "user", id: null, displayName: "A reviewer" }
+            : {
+                kind: "user",
+                id: row.decidedBy,
+                displayName:
+                  row.decidedBy && dir ? authorOf(dir, "user", row.decidedBy).displayName : "Former member",
+              },
           at: iso(row.decidedAt),
           // Absent without a note, so older snapshots keep their exact shape.
           ...(row.decisionNote && noteShown(link) ? { note: row.decisionNote } : {}),
@@ -253,7 +299,12 @@ export function decisionBlock(
  * the resolver grants `agent_card.approve` in that conversation, never to a `view` grantee of an AI chat). One query
  * for the cards, one for the follows.
  */
-export async function withCards(tx: Tx, list: Message[], viewerId: string | null): Promise<Message[]> {
+export async function withCards(
+  tx: Tx,
+  list: Message[],
+  viewerId: string | null,
+  purpose: "history" | "card" = "history",
+): Promise<Message[]> {
   const live = list.filter((m) => !m.deletedAt).map((m) => m.id);
   if (live.length === 0) return list;
   const rows = await tx.select().from(messageCards).where(inArray(messageCards.messageId, live));
@@ -291,7 +342,7 @@ export async function withCards(tx: Tx, list: Message[], viewerId: string | null
   };
   // Linked cards (07.2-06): the approval's kind decides who may decide, live; `agent_card.approve` and the card's
   // approver list are not consulted. A platform-owned card without a link offers no decision.
-  const links = await linksOf(tx, rows);
+  const links = await linksOf(tx, rows, viewerId);
   const signIns = await signInsOf(tx, rows);
   const tasks = await tasksOf(tx, rows);
   const hrSteps = await hrStepsOf(tx, rows);
@@ -299,19 +350,27 @@ export async function withCards(tx: Tx, list: Message[], viewerId: string | null
   const questions = await questionsOf(tx, rows, viewerId);
   // 07.26 (D-34): the viewer's view of each platform card of a registered kind (`profile`, `connector_offer`,
   // `connector_setup`); none registered = no field, so every card keeps its shape. Never on realtime frames (`cardOf`).
+  // App identifiers belong only to the single-card read after readableCard.
+  // Quotes, search, pins and message history keep the durable fallback.
   const views = await composeCardViews(
     tx,
-    rows,
+    purpose === "card" ? rows : rows.filter((r) => r.kind !== "mini_app" && r.kind !== "mini_app_draft"),
     viewerId,
     bridge?.cardViews() ?? new Map(),
     viewLog ?? undefined,
   );
   const linked = bridge?.linkedCards();
+  const privateIds = Array.from(links)
+    .filter(([, link]) => link.privateReview)
+    .map(([id]) => id);
+  const reviewable =
+    viewerId && privateIds.length ? await linked?.canReview?.(tx, privateIds, viewerId) : undefined;
   const linkedDeciders =
     viewerId && linked && links.size > 0
       ? await linked.canDecide(tx, [...links.keys()], viewerId)
       : new Set<string>();
   // 07.17.1.1.2-10 (PD-12): Stop on an active task, for exactly the readers `mayStopTask` allows (REST only).
+  const transfers = await transferableTasks(tx, viewerId, [...tasks.keys()]);
   const taskCards = bridge?.taskCards();
   const active = [...tasks].filter(([, t]) => t.status === "running" || t.status === "waiting");
   const stoppers =
@@ -340,6 +399,7 @@ export async function withCards(tx: Tx, list: Message[], viewerId: string | null
       }
       if (maySignIn(signIn, viewerId)) viewerCan.push("sign_in");
       if (task && stoppers.has(row.messageId)) viewerCan.push("stop");
+      if (task && !task.research && transfers.has(row.messageId)) viewerCan.push("transfer");
     } else if (viewerId && decisionBlock(row, viewerId) === null && (await mayApprove(row.conversationId))) {
       viewerCan.push("decide");
     }
@@ -350,6 +410,7 @@ export async function withCards(tx: Tx, list: Message[], viewerId: string | null
       ...taskLink(task),
       ...hrLink(hrSteps.get(row.messageId), row.platformOwned && markers.has(row.messageId)),
       ...questionLink(questions.get(row.messageId)),
+      ...(reviewable?.has(row.messageId) ? { viewerCanReview: true } : {}),
       following: following.has(row.messageId),
       viewerCan,
     };
@@ -738,6 +799,7 @@ export type PostHumanMessageWith = (
   answer?: QuestionAnswerPost,
   /** Phase 07.25-29 (D-30): the question's file, decided by the route before its transaction (`body.fileRef`). */
   file?: ResolvedFileRef,
+  ordinary?: true,
 ) => Promise<Message>;
 
 /** The answer route's refusals, each with its fixed sentence (UI-SPEC § 5 "Question errors"). */
@@ -792,7 +854,7 @@ export function registerCardActionRoutes(
       core.db.withTenant(tenant(req), async (tx) => {
         const { message } = await readableCard(req, tx, req.params.messageId);
         const dto = await cardMessageOf(tx, message, await loadDirectory(tx));
-        const [shown] = await withCards(tx, [dto], authOf(req).userId);
+        const [shown] = await withCards(tx, [dto], authOf(req).userId, "card");
         if (!shown?.card) throw notFound(CARD_NOT_FOUND);
         return shown.card;
       }),
@@ -864,7 +926,14 @@ export function registerCardActionRoutes(
     if (outcome === "approved" && !exact) {
       throw conflict("Review the full action before approving it", "review_required");
     }
-    await linked.decide(tx, { messageId: message.id, deciderUserId: userId, outcome, actionHash, note });
+    await linked.decide(tx, {
+      messageId: message.id,
+      deciderUserId: userId,
+      outcome,
+      actionHash,
+      note,
+      scope: req.body.scope,
+    });
     markDecided(req);
     const dto = await cardMessageOf(tx, message, await loadDirectory(tx));
     const [shown] = await withCards(tx, [dto], userId);
@@ -1014,6 +1083,13 @@ export function registerCardActionRoutes(
           .from(messageCards)
           .where(eq(messageCards.messageId, req.params.messageId))
           .limit(1);
+        if (
+          req.body.scope &&
+          req.body.scope !== "once" &&
+          (!kind?.platformOwned || kind.kind === "browser")
+        ) {
+          throw conflict("This card cannot grant reusable permission", "approval_scope_unavailable");
+        }
         if (kind?.platformOwned && kind.kind === "browser") return decideSignIn(req, tx);
         if (kind?.platformOwned) return decideLinked(req, tx);
         const { card, conv, facts, message } = await readableCard(req, tx, req.params.messageId, true);

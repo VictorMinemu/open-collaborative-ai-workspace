@@ -4,6 +4,7 @@ import {
   isExposed,
   type PermissionMode,
   type RuntimeId,
+  RuntimeInfo,
   type WorkZonePolicy,
 } from "@ocw/contracts";
 import { devices, type Tx } from "@ocw/db";
@@ -53,6 +54,11 @@ export interface AgentControlsLayer {
   fastMode: "off" | "allowed" | "on";
 }
 
+/** A queued turn must retain the administrator's outside-content grant even after its start. */
+export interface SessionAgentLayer extends AgentControlsLayer {
+  actOnOutsideContent: boolean;
+}
+
 export interface LoadControlsOptions {
   deviceId: string;
   runtime: RuntimeId;
@@ -81,6 +87,7 @@ export async function loadControlsContext(
       revokedAt: devices.revokedAt,
       optIn: devices.fullAccessOptIn,
       catalog: devices.runtimeCatalog,
+      runtimeInfo: devices.runtimeInfo,
     })
     .from(devices)
     .where(eq(devices.id, o.deviceId));
@@ -92,13 +99,27 @@ export async function loadControlsContext(
   const facts = access.facts(d);
   const grain = await perms.decide(tx, { kind: "user", userId: o.userId }, "device.full_access", facts);
   const catalogs = catalogsOf(d.catalog);
+  const reports = RuntimeInfo.array().safeParse(d.runtimeInfo);
+  const matching = reports.success ? reports.data.filter((r) => r.id === o.runtime) : [];
+  const runtime = matching[0];
+  // Legacy links predate per-adapter capabilities. Never treat a malformed, missing or
+  // duplicated runtime in a nonempty inventory as a grant.
+  const supportedModes =
+    !reports.success ||
+    matching.length > 1 ||
+    runtime?.unavailable ||
+    (reports.data.length > 0 && !runtime?.installed)
+      ? []
+      : runtime?.capabilities?.supportsPermissionModes;
   return {
     ctx: {
       catalog: catalogs.find((c) => c.runtime === o.runtime) ?? null,
+      supportedModes,
+      ...(runtime?.unavailable ? { runtimeUnavailable: runtime.unavailable } : {}),
       otherCatalogs: catalogs.filter((c) => c.runtime !== o.runtime),
       policy,
       deviceOptIn: d.optIn,
-      modeCap: authorModeCap({ cap, revoked, floor: access.floorOf(d) }, o.inSession),
+      modeCap: d.revokedAt ? null : authorModeCap({ cap, revoked, floor: access.floorOf(d) }, o.inSession),
       fullAccessGrain: grain.allowed,
       exposed: (uiKey) => isExposed(o.runtime, uiKey),
       // The member's own computations above are unchanged (`modeCap` stays the sponsor's); the bot's caps come last.

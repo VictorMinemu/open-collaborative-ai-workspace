@@ -6,8 +6,10 @@ import {
   type AgentTypingEvent,
   type Attachment,
   agentChatEmojiGlyph,
+  BOT_QUEUE_FULL_TEXT,
   EphemeralTypes,
   EventTypes,
+  type LearningInput,
   type Message,
   type MessageCreatedEvent,
   type MessageDeletedEvent,
@@ -21,18 +23,26 @@ import type { TopicFrame } from "@ocw/realtime-client";
 import { useQueryClient } from "@tanstack/react-query";
 import { Bot, Lock, ShieldCheck, UserX } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { type ReactNode, type RefObject, useCallback, useMemo, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useCallback, useId, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { canStopTurn, importPath } from "@/components/agent/model";
 import { InterviewOffer } from "@/components/agent/onboarding/interview-offer";
 import { InterviewStrip } from "@/components/agent/onboarding/interview-strip";
+import { TurnStopFocus } from "@/components/agent/turn-stop-button";
 import { type LiveActivityRow, useLiveActivity } from "@/components/browser/bot-activity";
 import { EmptyState } from "@/components/common/empty-state";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { useToastClearance } from "@/hooks/use-toast-clearance";
 import { errorMessage, isApiError } from "@/lib/api";
+import { appendContext, askContextBody, canSuggestContext, useContextHandoff } from "@/lib/ask-context-store";
+import { askFileRef } from "@/lib/ask-queries";
 import { useAttachmentsConfig } from "@/lib/attachment-queries";
+import { useBotQueue } from "@/lib/bot-queue-queries";
+import { useBotChatSettings, useUpdateBotChatSettings } from "@/lib/bot-settings-queries";
+import { CONTEXT_WAITS } from "@/lib/bot-steer";
 import { capabilityKeys } from "@/lib/capability-queries";
+import { showChatControls } from "@/lib/chat-model";
 import {
   applyMessage,
   applyMessageDeleted,
@@ -43,6 +53,7 @@ import {
   bumpDmLatest,
   chatKeys,
   finishTurnActivity,
+  invalidateQuotes,
   markConversationUnread,
   markDmRead,
   postMessage,
@@ -50,13 +61,18 @@ import {
   useMessages,
   usePins,
 } from "@/lib/chat-queries";
+import { feedbackChoices } from "@/lib/growth-input";
 import { interviewStripFor, useOnboarding } from "@/lib/onboarding-queries";
 import { parsePermalink, permalinkPath } from "@/lib/permalink";
 import { useMe } from "@/lib/queries";
 import { useTopic } from "@/lib/realtime";
+import { checkChatIntent } from "@/lib/secret-preflight";
 import { toSlashSkills, useCompactCommand, useConversationSkills } from "@/lib/skill-chat-queries";
+import { useOpenContext } from "@/lib/use-open-context";
 import { cn } from "@/lib/utils";
 import { DropZone } from "./attachments/drop-zone";
+import { BotQueueLine } from "./bot-queue-line";
+import { ChatModelControl } from "./chat-model-control";
 import {
   attachmentLimitsHint,
   Composer,
@@ -64,12 +80,17 @@ import {
   type ComposerCommands,
   type MentionCandidate,
 } from "./composer";
+import { useComposerViewport } from "./composer-viewport";
+import { type AskFile, ContextTray, ContextUnreadable } from "./context-tray";
+import { EffortChip } from "./effort-chip";
 import { JumpToLatest } from "./jump-to-latest";
 import { MentionContext } from "./markdown";
 import { MessageList, type PendingMessage } from "./message-list";
 import { MessageUnavailable } from "./message-unavailable";
 import { PinnedSheet } from "./pinned-sheet";
 import { PrincipalAvatar } from "./principal-avatar";
+import { quoteFields, useQuoteDraft } from "./quote-preview";
+import { SteerConfirm } from "./steer-confirm";
 import { agentTyper, type Typer, TypingIndicator, useTypers } from "./typing";
 import { useOrgDirectory } from "./use-chat-directory";
 import { useCentreOnce, usePermalinkWindow, useWindowPaging } from "./use-permalink-window";
@@ -103,12 +124,13 @@ export interface ChatBodyContext {
 }
 
 /** Where the body renders: a page column, the right dock or a window (plan 30); it changes gutters and the intro only. */
-export type ChatBodyVariant = "page" | "dock" | "window";
+export type ChatBodyVariant = "page" | "dock" | "window" | "quick";
 
 const GUTTER: Record<ChatBodyVariant, string> = {
   page: "px-4 sm:px-5",
   dock: "px-3",
   window: "px-3 sm:px-4",
+  quick: "px-3",
 };
 
 /**
@@ -144,6 +166,7 @@ export function CompactPendingNote() {
 }
 
 export interface DirectChatBodyProps {
+  quickDesktop?: boolean;
   conversationId: string;
   /** The header row above the messages; a function gets what only the body knows. */
   header: ReactNode | ((ctx: ChatBodyContext) => ReactNode);
@@ -198,6 +221,7 @@ export interface DirectChatBodyProps {
 export const DM_SCROLL_A11Y = { role: "region", "aria-label": "Messages", tabIndex: 0 } as const;
 
 export function DirectChatBody({
+  quickDesktop,
   conversationId,
   header,
   variant = "page",
@@ -234,6 +258,9 @@ export function DirectChatBody({
     [meQ.data?.user.id, meQ.data?.user.name],
   );
 
+  const viewport = useComposerViewport();
+  const trayRef = useRef<HTMLDivElement>(null);
+  useToastClearance(trayRef);
   const ownComposerApi = useRef<ComposerApi | null>(null);
   const composerApi = composerApiRef ?? ownComposerApi;
   const filesConfig = useAttachmentsConfig();
@@ -251,6 +278,81 @@ export function DirectChatBody({
   const pins = usePins(conversationId, !lost);
   const [pinsOpen, setPinsOpen] = useState(false);
   const { typers, touch, clear, stopTurn } = useTypers();
+  const queueAnchor = useRef<HTMLButtonElement>(null);
+  const queueAlertId = useId();
+  const queueEnabled = !!agentId && !readOnly && !lost;
+  const queue = useBotQueue(
+    conversationId,
+    me.id,
+    queueEnabled,
+    !!agentId && botTurnRunning(typers, agentId),
+  );
+  const { afterPost, setFull } = queue;
+  const contextEnabled = queueEnabled && canSuggestContext(!!commands?.personalOwner, variant);
+  const { attached, setAttached } = useContextHandoff(
+    conversationId,
+    contextEnabled && variant === "dock",
+    composerApi,
+    variant === "dock",
+  );
+  const [attachedFile, setFile] = useState<AskFile | null>(null);
+  const [unreadable, setUnreadable] = useState(false);
+  const contextAlertId = useId();
+  const { suggestion, file } = useOpenContext(contextEnabled, conversationId, agentId);
+  const tray = contextEnabled ? (
+    <ContextTray
+      suggestion={suggestion}
+      unavailable={unreadable}
+      attached={attached}
+      attach={(next) => {
+        setAttached((prev) => appendContext(prev, [next]));
+        composerApi.current?.focus();
+      }}
+      remove={(index) => {
+        setAttached((prev) => prev.filter((_, i) => i !== index));
+        if (attached.length <= 1 && !attachedFile) setUnreadable(false);
+        composerApi.current?.focus();
+      }}
+      file={attachedFile}
+      removeFile={() => {
+        setFile(null);
+        if (attached.length === 0) setUnreadable(false);
+        composerApi.current?.focus();
+      }}
+      attachFile={
+        file
+          ? () => {
+              void askFileRef(file, qc).then(
+                (ref) => {
+                  setFile({ ref, name: file.name });
+                  composerApi.current?.focus();
+                },
+                (err) => toast.error(errorMessage(err)),
+              );
+            }
+          : undefined
+      }
+    />
+  ) : null;
+  const settings = useBotChatSettings(conversationId, queueEnabled && variant !== "quick");
+  const updateSettings = useUpdateBotChatSettings(conversationId, queue.view?.runningEventId ?? null);
+  const controls = showChatControls(settings) ? (
+    <>
+      <ChatModelControl
+        dock={variant === "dock"}
+        view={settings}
+        agentName={commands?.agentName ?? pinsName}
+        {...updateSettings}
+      />
+      <EffortChip
+        dock={variant === "dock"}
+        view={settings}
+        agentName={commands?.agentName ?? pinsName}
+        save={updateSettings.save}
+        saving={updateSettings.saving}
+      />
+    </>
+  ) : null;
   const [pending, setPending] = useState<PendingMessage[]>([]);
 
   // 07.27 (D-31, D-32): the `/` menu's skills (asked once, the first time a slash word is typed) and `/compact`.
@@ -321,6 +423,8 @@ export function DirectChatBody({
     if (message.systemEvent === "context_compacted") compacting.onDivider(message.conversationId);
     if (message.authorKind !== "system") clear(message.authorKind, message.authorId);
     if (message.authorKind === "agent" && agentId && message.authorId === agentId) {
+      // The event is shared. Only a fresh, per-reader page can decorate a reply with the turn's chosen model.
+      void qc.invalidateQueries({ queryKey: chatKeys.messages(conversationId) });
       // A bot reply is one more turn today (the usage chip), and may come after the bot saved a note.
       void qc.invalidateQueries({ queryKey: capabilityKeys.bot(agentId) });
       void qc.invalidateQueries({ queryKey: capabilityKeys.memories(agentId) });
@@ -335,9 +439,13 @@ export function DirectChatBody({
     messages.data && !lost ? `conv:${conversationId}` : null,
     onFrame,
     messages.data?.lastSeq,
-    () => void qc.invalidateQueries({ queryKey: chatKeys.messages(conversationId) }),
+    () => {
+      invalidateQuotes(qc, conversationId);
+      void qc.invalidateQueries({ queryKey: chatKeys.messages(conversationId) });
+    },
     {
       onRevoked: () => {
+        invalidateQuotes(qc, conversationId, undefined, true);
         setLost(true);
         void qc.invalidateQueries({ queryKey: chatKeys.dms });
         qc.removeQueries({ queryKey: chatKeys.messages(conversationId) });
@@ -393,50 +501,117 @@ export function DirectChatBody({
   );
   const linkFor = linkForProp ?? defaultLinkFor;
 
+  const quote = useQuoteDraft(me.id, conversationId, null, composerApi, linkFor, !readOnly && !lost);
   const deliver = useCallback(
-    async (p: PendingMessage) => {
+    async (p: PendingMessage, shortcut: typeof queue.shortcut = null) => {
       try {
         const msg = await postMessage(conversationId, {
           body: p.body,
+          ...(p.learningInput ? { learningInput: p.learningInput } : {}),
+          ...quoteFields(p.quotedMessageId),
           clientMessageId: p.clientMessageId,
+          ...askContextBody(p.attachedContext ?? []),
+          ...(p.attachedFile ? { fileRef: p.attachedFile.ref } : {}),
           ...(p.attachments?.length ? { attachmentIds: p.attachments.map((a) => a.id) } : {}),
         });
         applyMessage(qc, msg);
+        afterPost(msg.id, shortcut, !!(p.attachments?.length || p.attachedContext?.length || p.attachedFile));
         setPending((prev) => prev.filter((x) => x.clientMessageId !== p.clientMessageId));
         // Sending ends a "marked unread" hold: the member is reading here (CHAT-09).
         setReadHold(conversationId, null);
         markReadNow(msg.seq);
       } catch (err) {
+        if (
+          p.restoreQuote &&
+          isApiError(err) &&
+          err.status >= 400 &&
+          err.status < 500 &&
+          err.status !== 429
+        ) {
+          if (p.attachedContext) setAttached((prev) => appendContext(p.attachedContext ?? [], prev));
+          if (p.attachedFile) setFile(p.attachedFile);
+          if (err.code === "queue_full") setFull(true);
+          if (err.code === "context_unreadable" || err.code === "file_not_found") setUnreadable(true);
+          p.restoreQuote();
+          setPending((prev) => prev.filter((x) => x.clientMessageId !== p.clientMessageId));
+          toast.error("Your reply was not sent. Check the original message or remove the quote.");
+          return;
+        }
+        if (
+          isApiError(err) &&
+          (err.code === "queue_full" || err.code === "context_unreadable" || err.code === "file_not_found")
+        ) {
+          // The refusal may mean a linked source on an older message is no longer readable.
+          // Refresh the visible tail and any open permalink without dropping the unsent draft.
+          if (err.code === "context_unreadable")
+            void qc.invalidateQueries({ queryKey: chatKeys.messages(conversationId) });
+          setFull(err.code === "queue_full");
+          setUnreadable(err.code !== "queue_full");
+          if (p.attachedContext) setAttached((prev) => appendContext(p.attachedContext ?? [], prev));
+          if (p.attachedFile) setFile(p.attachedFile);
+          setPending((prev) => prev.filter((x) => x.clientMessageId !== p.clientMessageId));
+          if (p.body) composerApi.current?.restoreDraft?.(p.body);
+          for (const file of p.attachments ?? []) composerApi.current?.addServerAttachment(file);
+          return;
+        }
         setPending((prev) =>
           prev.map((x) => (x.clientMessageId === p.clientMessageId ? { ...x, failed: true } : x)),
         );
         toast.error(errorMessage(err));
       }
     },
-    [conversationId, qc, markReadNow],
+    [conversationId, qc, markReadNow, afterPost, setFull, composerApi, setAttached],
   );
 
   const send = useCallback(
-    (body: string, attachments: Attachment[] = []) => {
+    (
+      body: string,
+      attachments: Attachment[] = [],
+      learningInput: LearningInput = { kind: "excluded" },
+      shortcut: typeof queue.shortcut = null,
+    ) => {
+      if (!checkChatIntent(body)) return;
+      const submission = quote.take(body, attachments);
       const p: PendingMessage = {
         clientMessageId: newId(),
+        ...submission,
+        learningInput:
+          submission.quotedMessageId || (contextEnabled && (attached.length || attachedFile))
+            ? { kind: "excluded" }
+            : learningInput,
         body,
         threadRootId: null,
         failed: false,
         createdAt: new Date().toISOString(),
         ...(attachments.length ? { attachments } : {}),
+        ...(contextEnabled && attached.length ? { attachedContext: attached } : {}),
+        ...(contextEnabled && attachedFile ? { attachedFile } : {}),
       };
+      setAttached([]);
+      setFile(null);
+      setUnreadable(false);
       // Posting from old history returns to the live tail, where the message appears.
       if (detached) jumpToLatest();
       scroll.scrollToBottom();
       setPending((prev) => [...prev, p]);
-      void deliver(p);
+      void deliver(p, shortcut);
     },
-    [deliver, scroll, detached, jumpToLatest],
+    [
+      contextEnabled,
+      attached,
+      attachedFile,
+      setAttached,
+      deliver,
+      scroll,
+      detached,
+      jumpToLatest,
+      quote.take,
+    ],
   );
 
   const retry = useCallback(
     (p: PendingMessage) => {
+      if (!checkChatIntent(p.body)) return;
       setPending((prev) =>
         prev.map((x) => (x.clientMessageId === p.clientMessageId ? { ...x, failed: false } : x)),
       );
@@ -501,9 +676,11 @@ export function DirectChatBody({
     <MentionContext.Provider value={mentionCtx}>
       {/* min-h-0: inside a column (the Agent section's chat column from 768) a chat taller than the screen scrolls in
           its list instead of growing the column and pushing the composer below the fold. */}
-      <div className="flex min-h-0 min-w-0 flex-1" {...rootProps}>
+      <div ref={viewport} className="flex min-h-0 min-w-0 flex-1 pb-[var(--chat-inset,0px)]" {...rootProps}>
         <div className="flex min-w-0 flex-1 flex-col">
-          {typeof header === "function" ? header(ctx) : header}
+          <TurnStopFocus value={composerApi}>
+            {typeof header === "function" ? header(ctx) : header}
+          </TurnStopFocus>
           <PinnedSheet
             conversation={{ id: conversationId, kind: "dm", name: pinsName }}
             open={pinsOpen}
@@ -520,9 +697,11 @@ export function DirectChatBody({
               <div
                 ref={scroll.ref}
                 onScroll={onScroll}
-                {...DM_SCROLL_A11Y}
+                {...(variant === "quick"
+                  ? { role: "log", "aria-label": "Answer", tabIndex: 0 }
+                  : DM_SCROLL_A11Y)}
                 className="scrollbar-thin flex min-h-0 flex-1 flex-col overflow-y-auto outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40 focus-visible:ring-inset"
-                data-testid="dm-scroll"
+                data-testid={variant === "quick" ? "quick-chat-answer" : "dm-scroll"}
                 data-detached={detached ? "true" : undefined}
               >
                 {messages.isPending || win.loading ? (
@@ -556,15 +735,20 @@ export function DirectChatBody({
                       typers={typers}
                       onRetry={retry}
                       showThreadSummary={false}
+                      quick={variant === "quick"}
                       intro={shown && shown.nextBefore === null ? intro : null}
                       readOnly={readOnly}
                       anchorId={permalinkId}
                       linkFor={linkFor}
+                      onQuote={quote.choose}
                       onAnchorHidden={onAnchorHidden}
                       canUnpinAny
                       dividerAfterSeq={reading.dividerAfterSeq}
                       onMarkUnread={markUnreadFrom}
                       live={liveRows}
+                      {...(agentId
+                        ? { queue, onResend: (body: string) => composerApi.current?.restoreDraft?.(body) }
+                        : {})}
                       {...(liveStop ? { liveStop } : {})}
                     />
                     {loadingNewer ? (
@@ -579,30 +763,119 @@ export function DirectChatBody({
             </div>
 
             <TypingIndicator typers={typers} {...(typingStop ? { stop: typingStop } : {})} />
-            <div className={cn("shrink-0 pb-[max(env(safe-area-inset-bottom),12px)]", gutter)}>
+            <div
+              ref={trayRef}
+              data-chat-tray=""
+              className={cn(
+                "min-w-0 shrink-0 pb-[max(env(safe-area-inset-bottom),12px)] max-h-[var(--chat-tray,none)] [overflow-y:var(--chat-overflow,visible)]",
+                gutter,
+              )}
+            >
               {inactiveLine ? (
                 inactiveLine
               ) : (
                 <>
                   {composerNote}
                   {compacting.pending ? <CompactPendingNote /> : null}
+                  {queueEnabled ? (
+                    <BotQueueLine
+                      count={queue.count}
+                      show={() => {
+                        if (detached) jumpToLatest();
+                        requestAnimationFrame(() =>
+                          scroll.ref.current
+                            ?.querySelector<HTMLElement>(`[data-message-id="${queue.first}"]`)
+                            ?.scrollIntoView({ block: "center" }),
+                        );
+                      }}
+                    />
+                  ) : null}
                   <Composer
+                    quoteDraft={quote.draft}
                     placeholder={placeholder}
                     candidates={candidates ?? []}
                     mentions={mentions}
                     conversationId={conversationId}
                     attachments={canAttach}
                     apiRef={composerApi}
-                    onSend={(body, _ids, files) => send(body, files)}
+                    controls={controls}
+                    {...(variant === "quick"
+                      ? { quick: quickDesktop ? ("desktop" as const) : ("browser" as const) }
+                      : {})}
+                    contextTray={tray}
+                    senderId={me.id}
+                    feedbackChoices={
+                      composerCommands?.personalOwner &&
+                      !(contextEnabled && (attached.length || attachedFile))
+                        ? feedbackChoices(messages.data?.messages ?? [], me.id, conversationId)
+                        : []
+                    }
+                    onSend={(body, _ids, files, marker) => send(body, files, marker)}
+                    {...(queueEnabled
+                      ? {
+                          mode: queue.mode,
+                          steerKey: queue.shortcut,
+                          queueAnchor,
+                          errorId: queue.full ? queueAlertId : unreadable ? contextAlertId : undefined,
+                          ...(queue.shortcut
+                            ? {
+                                onSteerKey: (
+                                  body: string,
+                                  _ids: string[],
+                                  files: Attachment[],
+                                  marker: LearningInput,
+                                ) => send(body, files, marker, queue.shortcut),
+                              }
+                            : {}),
+                        }
+                      : {})}
                     {...(composerCommands ? { commands: composerCommands } : {})}
                     autoFocus={autoFocus}
                     footer={
-                      <p className="mt-1.5 hidden px-1 text-[11px] text-muted-foreground md:block">
-                        <kbd className="font-sans font-medium">Enter</kbd> to send ·{" "}
-                        <kbd className="font-sans font-medium">Shift + Enter</kbd> for a new line
-                      </p>
+                      queueEnabled ? null : (
+                        <p className="mt-1.5 hidden px-1 text-[11px] text-muted-foreground md:block">
+                          <kbd className="font-sans font-medium">Enter</kbd> to send ·{" "}
+                          <kbd className="font-sans font-medium">Shift + Enter</kbd> for a new line
+                        </p>
+                      )
                     }
                   />
+                  {queueEnabled ? (
+                    <SteerConfirm
+                      trigger={null}
+                      anchor={queueAnchor}
+                      requested={queue.confirm !== null}
+                      close={() => queue.setConfirm(null)}
+                      steer={() => {
+                        if (queue.confirm) void queue.act(queue.confirm, "steer");
+                      }}
+                      finalFocus={() => {
+                        composerApi.current?.focus();
+                        return null;
+                      }}
+                    />
+                  ) : null}
+                  {contextEnabled && unreadable ? <ContextUnreadable id={contextAlertId} /> : null}
+                  {queueEnabled && queue.full ? (
+                    <p
+                      role="alert"
+                      id={queueAlertId}
+                      className="mt-1 text-[12px] text-destructive"
+                      data-testid="bot-queue-full"
+                    >
+                      {BOT_QUEUE_FULL_TEXT}
+                    </p>
+                  ) : null}
+                  {queueEnabled && queue.note ? (
+                    <p
+                      role="status"
+                      className={
+                        queue.note === CONTEXT_WAITS ? "mt-1 text-[12px] text-muted-foreground" : "sr-only"
+                      }
+                    >
+                      {queue.note}
+                    </p>
+                  ) : null}
                 </>
               )}
             </div>

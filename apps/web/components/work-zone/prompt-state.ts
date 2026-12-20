@@ -1,4 +1,4 @@
-import type { WorkPrompt } from "@ocw/contracts";
+import type { WorkPrompt, WorkSessionDetail } from "@ocw/contracts";
 
 /**
  * 07.13.1.1.6 review WR-08: what a prompt's state says, pure and dependency-free. The timeline model and the steer
@@ -9,14 +9,54 @@ import type { WorkPrompt } from "@ocw/contracts";
 export const isSteering = (p: Pick<WorkPrompt, "status" | "steeredInto">): boolean =>
   p.status === "dispatched" && !!p.steeredInto;
 
-/**
- * D-01: the prompts waiting in the queue, shown at the end of the chat in the order (and numbering) of the Queue panel:
- * by position, then creation. A steer on its way is never one: it waits at the end of its turn instead.
- */
+/** Exactly the server's waiting subset and priority bands. Replay and older snapshots
+ * may still need the position, creation time and ID tie-breakers. */
+export function queueBand(p: WorkPrompt) {
+  return p.runNext ? 0 : p.priority === "high" ? 1 : p.priority === "low" ? 3 : 2;
+}
+
+/** The server appends a Normal prompt after pins, High and Normal rows. */
+export function normalQueuePosition(waiting: readonly WorkPrompt[], confirmed: boolean) {
+  return confirmed ? 1 + waiting.filter((row) => queueBand(row) <= 2).length : undefined;
+}
+
 export function queuedPrompts(prompts: readonly WorkPrompt[]): WorkPrompt[] {
   return prompts
-    .filter((p) => p.status === "queued")
-    .sort((a, b) => a.position - b.position || a.createdAt.localeCompare(b.createdAt));
+    .filter((p) => p.status === "queued" && !p.steeredInto)
+    .sort(
+      (a, b) =>
+        queueBand(a) - queueBand(b) ||
+        a.position - b.position ||
+        a.createdAt.localeCompare(b.createdAt) ||
+        a.id.localeCompare(b.id),
+    );
+}
+
+export interface QueueTarget {
+  id: string;
+  expectedQueueRevision: number;
+  expectedVersion: number;
+}
+
+export function queueTarget(p: WorkPrompt, revision: number | undefined): QueueTarget | undefined {
+  return revision && p.version && p.status === "queued" && !p.steeredInto
+    ? { id: p.id, expectedVersion: p.version, expectedQueueRevision: revision }
+    : undefined;
+}
+
+/** Versionless and replay-only rows stay readable while awaiting a current decision. */
+export function queueRow(
+  prompt: WorkPrompt,
+  revision: number | undefined,
+  actions: WorkSessionDetail["promptActions"],
+) {
+  const target = queueTarget(prompt, revision);
+  const rights = actions?.[prompt.id];
+  return target && rights ? { target, rights } : undefined;
+}
+
+export function queueOperation(target: QueueTarget) {
+  return { ...target, operationId: crypto.randomUUID() };
 }
 
 /** D-01: a queued prompt's place, numbered from 1 as in the Queue panel: "#1 in queue". */

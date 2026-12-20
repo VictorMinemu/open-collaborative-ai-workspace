@@ -7,22 +7,22 @@ import type {
   ModelUnavailableReason,
   SendAiMessageResponse,
 } from "@ocw/contracts";
-import { AtSign, Check, CircleAlert, Clock3, Copy, Globe, Square, Unplug } from "lucide-react";
+import { AtSign, Check, CircleAlert, Clock3, Copy, Square, Unplug } from "lucide-react";
 import { createContext, Fragment, type ReactNode, useContext, useState } from "react";
 import { AgentCardView } from "@/components/chat/agent-card";
 import { MessageAttachments } from "@/components/chat/attachments/attachment-grid";
 import { Lightbox } from "@/components/chat/attachments/lightbox";
 import { BotBadge, PrincipalAvatar } from "@/components/chat/principal-avatar";
 import { Markdown } from "@/components/markdown/markdown";
-import { safeUrl } from "@/components/markdown/safe-url";
+import { ReviewedFiles } from "@/components/sharing/reviewed-files";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useCopy } from "@/hooks/use-copy";
 import { footerParts, formatUsage, payerLabel, usageTitle } from "@/lib/ai-format";
-import { sourceLinks } from "@/lib/ai-tools";
 import { cn } from "@/lib/utils";
 import { GenerationError, markStreamed } from "./generation-error";
 import { reasonText } from "./model-picker";
 import { RegenerateMenu } from "./regenerate-menu";
+import { SourcesGroups } from "./sources-groups";
 
 /**
  * Who is reading and whether the chat is shared (06-03, MULTI-01). In a shared chat every human turn shows its
@@ -76,6 +76,19 @@ export function AiMessage({
   /** A streaming render counts as live (false for a replay ahead of the page's first snapshot). */
   live?: boolean;
 }) {
+  if (message.authorKind === "system" && message.card?.workCard) {
+    return (
+      <div data-testid="ai-message" data-role="system" data-message-id={message.id}>
+        <AgentCardView
+          workMessage={message}
+          aiSource
+          messageId={message.id}
+          card={message.card}
+          summary={message.body}
+        />
+      </div>
+    );
+  }
   if (message.authorKind === "system") return <NoticeRow message={message} text={text} />;
   if (message.authorKind !== "agent") return <UserTurn message={message} text={text} />;
   // An agent persona of the chat (06-10) speaks as itself, like a Phase 4 bot message, never with the model footer.
@@ -98,7 +111,13 @@ export function AiMessage({
           <Markdown text={text} variant="document" streaming={streaming} className="text-[15px] leading-7" />
         ) : null}
       </div>
-      {streaming ? null : <Sources text={text} generation={message.generation} />}
+      {streaming || !message.generation ? null : (
+        <SourcesGroups
+          text={text}
+          sourceDomains={message.generation.sourceDomains}
+          readSources={message.generation.readSources}
+        />
+      )}
       {streaming ? null : <CutShortLabel generation={message.generation} />}
       {message.status === "failed" ? (
         <GenerationError
@@ -315,42 +334,15 @@ function UserTurn({ message, text }: { message: Message; text: string }) {
           {text}
         </div>
       ) : null}
+      {message.plainText && !message.deletedAt ? (
+        <ReviewedFiles id={message.id} conversationId={message.conversationId} />
+      ) : null}
       {people.multiplayer && message.aiAddressing ? (
         <AddressingLine addressing={message.aiAddressing} />
       ) : null}
       {lightbox !== null ? (
         <Lightbox images={images} index={lightbox} onClose={() => setLightbox(null)} />
       ) : null}
-    </div>
-  );
-}
-
-/** The domains an answer drew on (web search), each linking to the page it cited. */
-function Sources({ text, generation }: { text: string; generation: AiGeneration | undefined }) {
-  const domains = generation?.sourceDomains ?? [];
-  if (domains.length === 0) return null;
-  return (
-    <div data-testid="ai-sources" className="flex flex-wrap items-center gap-1.5 pt-0.5">
-      <span className="mr-0.5 inline-flex items-center gap-1 text-[12px] text-muted-foreground">
-        <Globe aria-hidden className="size-3.5" />
-        Sources
-      </span>
-      {sourceLinks(text, domains).map((s) => {
-        const href = safeUrl(s.href);
-        return (
-          <a
-            key={s.domain}
-            href={href}
-            target="_blank"
-            rel="noopener noreferrer nofollow"
-            data-testid="ai-source-chip"
-            title={href}
-            className="inline-flex h-6 max-w-[14rem] items-center truncate rounded-full border bg-background px-2.5 text-[12px] text-foreground/80 outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/30"
-          >
-            {s.domain}
-          </a>
-        );
-      })}
     </div>
   );
 }

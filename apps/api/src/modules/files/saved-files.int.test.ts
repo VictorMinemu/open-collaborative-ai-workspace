@@ -10,7 +10,7 @@ import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { App } from "../../core";
-import { type TestClient, WEB_ORIGIN } from "../../testing";
+import { finishFixtureTurns, type TestClient, WEB_ORIGIN } from "../../testing";
 import { codeOf, type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
 import { startTestStorage, TEST_BUCKET, type TestStorage, uploadAttachment } from "../../testing-storage";
 import { attachmentKey, s3Client } from "../artifact";
@@ -55,6 +55,7 @@ async function sendFile(
   bytes: Buffer = PDF,
   type = "application/pdf",
 ) {
+  await finishFixtureTurns(s.stack, s.su, conversationId);
   const attachmentId = await uploadAttachment(who, conversationId, { name, type, bytes });
   const msg = await ok(
     who.request("POST", `/api/v1/conversations/${conversationId}/messages`, {
@@ -546,8 +547,67 @@ const samUsedBytes = async () =>
     ).rows[0].b,
   );
 
+describe("Saved revisions (07.30 D-13)", () => {
+  it("holds v1 & v2 below v3, restores without mutating them, removes every object on deletion", async () => {
+    const f = await savedText("revision-report.md", "private version 1\n");
+    const route = "/api/v1/files/saved/" + f.id;
+    const list = (who: TestClient = s.sam) => who.request("GET", route + "/revisions") as Promise<Res>;
+    const read = (who: TestClient = s.sam) => who.request("GET", route + "/revisions/1") as Promise<Res>;
+    const restore = (who: TestClient = s.sam) =>
+      who.request("POST", route + "/restore", { version: 1, ifVersion: 3 }) as Promise<Res>;
+    await ok(patch(s.sam, f.id, { content: "second\nthird\n", expectedVersion: 1 }));
+    await ok(patch(s.sam, f.id, { content: "current\n", expectedVersion: 2 }));
+    expect(await ok(list())).toMatchObject({
+      revisions: [{ version: 2 }, { version: 1, added: 2, removed: 1 }],
+      nextCursor: null,
+    });
+    expect(await ok(read())).toEqual({ version: 1, content: "private version 1\n" });
+    for (const who of [s.victor, s.alex, s.eve]) {
+      for (const res of [await list(who), await read(who), await restore(who)]) {
+        expect(res.status).toBe(404);
+        expect(codeOf(res)).toBe("file_not_found");
+      }
+    }
+    expect(await ok(restore())).toMatchObject({ version: 4, sha256: f.sha256 });
+    expect((await restore()).body?.error).toMatchObject({
+      code: "saved_version_conflict",
+      details: { currentVersion: 4 },
+    });
+    expect((await auditOf(f.id, "file.restored")).map((r) => r.metadata)).toEqual([
+      { savedFileId: f.id, fromVersion: 1, version: 4 },
+    ]);
+    expect(await objectsOf(f.id)).toHaveLength(4);
+    const quota = await ok(s.sam.request("GET", "/api/v1/me/saved-files/quota") as Promise<Res>);
+    expect(quota.usedBytes).toBe(
+      (await samUsedBytes()) + f.size + Buffer.byteLength("second\nthird\ncurrent\n"),
+    );
+    expect((await del(s.sam, f.id)).status).toBe(204);
+    expect(await objectsOf(f.id)).toEqual([]);
+    expect((await read()).status).toBe(404);
+  });
+  it("keeps whichever is more of the last 50 and the last 90 days, paginates without duplicates", async () => {
+    const f = await savedText("retention.txt", "seed");
+    await s.su.query(
+      `insert into app.saved_file_revisions (organization_id,owner_user_id,saved_file_id,version,object_key,bytes,sha256,created_at)
+      select $1,$2,$3,n,'test-revision-'||n,4,$4,now()-case when n <=2 then interval '91 days' else interval '2 days' end from generate_series(1,53) n`,
+      [s.orgA, s.samId, f.id, f.sha256],
+    );
+    await s.su.query("update app.saved_files set version=54 where id=$1", [f.id]);
+    await ok(patch(s.sam, f.id, { content: "fresh", expectedVersion: 54 }));
+    const versions: number[] = [];
+    let cursor: number | null = null;
+    do {
+      const url = "/api/v1/files/saved/" + f.id + "/revisions" + (cursor ? "?cursor=" + cursor : "");
+      const result: Json = await ok(s.sam.request("GET", url) as Promise<Res>);
+      versions.push(...(result.revisions as { version: number }[]).map((r) => r.version));
+      cursor = result.nextCursor as number | null;
+    } while (cursor);
+    expect(versions).toEqual(Array.from({ length: 52 }, (_, i) => 54 - i));
+    await del(s.sam, f.id);
+  });
+});
 describe("editing Saved text and Edit a copy (07.25-26 Task 2)", () => {
-  it("PATCH { content, expectedVersion: 1 } writes v2 over v1: new size and sha256, v1's object gone, audited and announced", async () => {
+  it("PATCH { content, expectedVersion: 1 } writes v2 over v1: new size and sha256, v1 retained for history, audited and announced", async () => {
     const todo = await savedText("todo.md", "- [ ] one\n");
     const v1Key = (await objectKeyOf(todo.id))!;
     const content = "- [x] one\n- [ ] two\n";
@@ -564,7 +624,7 @@ describe("editing Saved text and Edit a copy (07.25-26 Task 2)", () => {
     const v2Key = (await objectKeyOf(todo.id))!;
     expect(v2Key).not.toBe(v1Key);
     expect(v2Key.startsWith(`${savedKey(todo.id, 2)}`)).toBe(true);
-    expect(await objectsOf(todo.id)).toEqual([v2Key]);
+    expect(await objectsOf(todo.id)).toEqual([v1Key, v2Key]);
     expect((await objectBytes(v2Key))?.toString("utf8")).toBe(content);
 
     const audit = await auditOf(todo.id, "file.saved");
@@ -676,7 +736,7 @@ describe("editing Saved text and Edit a copy (07.25-26 Task 2)", () => {
     }
   });
 
-  it("two PATCHes with the same expectedVersion: exactly one wins, the other gets 409, one object is left and it holds the winner's text", async () => {
+  it("two PATCHes with the same expectedVersion: exactly one wins, the other gets 409, only the base and winning version are kept", async () => {
     const f = await savedText("race.md", "base\n");
     const results = await Promise.all([
       patch(s.sam, f.id, { content: "left\n", expectedVersion: 1 }),
@@ -690,8 +750,8 @@ describe("editing Saved text and Edit a copy (07.25-26 Task 2)", () => {
     });
     const winner = results.find((r) => r.status === 200)!.body as Json;
     const objects = await objectsOf(f.id);
-    expect(objects).toEqual([await objectKeyOf(f.id)]);
-    expect(sha256((await objectBytes(objects[0]!))!)).toBe(winner.sha256);
+    expect(objects).toHaveLength(2);
+    expect(sha256((await objectBytes((await objectKeyOf(f.id))!))!)).toBe(winner.sha256);
   });
 
   it("Edit a copy saves an edited copy of a readable text attachment as a new Saved file", async () => {

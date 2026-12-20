@@ -1,232 +1,546 @@
+import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { restoreLocalFolders } from "./daemon-launch";
+import type { OwnerProbe, VerifiedDaemon } from "./pidfile";
 import { backoffDelay, DaemonSupervisor } from "./supervisor";
 
 class FakeChild extends EventEmitter {
   constructor(readonly pid: number | undefined) {
     super();
   }
-  exit(code: number | null = 1, signal: NodeJS.Signals | null = null) {
-    this.emit("exit", code, signal);
+  unref = vi.fn();
+  exit(code: number | null = 1) {
+    this.emit("exit", code, null);
   }
 }
-
-function harness(
-  opts: { exitOnTerm?: boolean; requestStop?: (pid: number, children: FakeChild[]) => void } = {},
-) {
+const original: VerifiedDaemon = {
+  installationId: randomUUID(),
+  generation: 1,
+  deviceId: randomUUID(),
+  deviceGeneration: 2,
+  instanceId: randomUUID(),
+  pid: 7123,
+  appVersion: "1.0.0",
+};
+function running(owner = original): OwnerProbe {
+  return {
+    state: "running",
+    owner,
+    report: { paired: true, connected: true, sessions: [{ sessionId: "same-turn" }] },
+  };
+}
+function harness(initial: OwnerProbe = { state: "absent" }) {
+  let current = initial;
   let now = 0;
   let nextPid = 100;
-  const timers: { at: number; fn: () => void; id: number }[] = [];
-  let timerId = 0;
   const children: FakeChild[] = [];
-  const kills: [number, string][] = [];
+  const timers = new Set<{ at: number; fn: () => void }>();
+  const probe = vi.fn(async () => current);
+  const claim = vi.fn(async (spawn: (id: string) => { pid?: number | undefined }, allowed: () => boolean) => {
+    if (!allowed() || current.state !== "absent") return false;
+    const instanceId = randomUUID();
+    const { pid } = spawn(instanceId);
+    if (pid !== undefined) current = running({ ...original, pid, instanceId });
+    return true;
+  });
+  const retire = vi.fn(async () => current.state === "absent");
+  const requestStop = vi.fn(async (_owner: VerifiedDaemon) => {
+    current = { state: "absent" };
+    children.at(-1)?.exit(0);
+  });
+  const spawn = vi.fn(() => {
+    const c = new FakeChild(nextPid++);
+    c.once("exit", () => {
+      current = { state: "absent" };
+    });
+    children.push(c);
+    return c;
+  });
   const sup = new DaemonSupervisor(
     {
-      spawn: () => {
-        const c = new FakeChild(nextPid++);
-        children.push(c);
-        return c;
-      },
-      killGroup: (pid, sig) => {
-        kills.push([pid, sig]);
-        const c = children.find((x) => x.pid === pid);
-        if (c && (opts.exitOnTerm ?? true)) queueMicrotask(() => c.exit(null, sig));
-      },
-      ...(opts.requestStop ? { requestStop: async (pid: number) => opts.requestStop?.(pid, children) } : {}),
+      ownership: { probe, claim, retire },
+      requestStop,
+      spawn,
       now: () => now,
       setTimer: (fn, ms) => {
-        const id = ++timerId;
-        timers.push({ at: now + ms, fn, id });
-        return id;
+        const t = { fn, at: now + ms };
+        timers.add(t);
+        return t;
       },
       clearTimer: (h) => {
-        const i = timers.findIndex((t) => t.id === h);
-        if (i >= 0) timers.splice(i, 1);
+        for (const t of timers) if (t === h) timers.delete(t);
       },
     },
-    { initialMs: 1000, maxMs: 8000, factor: 2, stableMs: 30_000, killTimeoutMs: 5000, gracefulStopMs: 8000 },
+    { initialMs: 1000, maxMs: 8000, factor: 2, stableMs: 30_000, gracefulStopMs: 250 },
   );
-  const advance = (ms: number) => {
+  const advance = async (ms: number) => {
     now += ms;
-    for (;;) {
-      timers.sort((a, b) => a.at - b.at);
-      const t = timers[0];
-      if (!t || t.at > now) break;
-      timers.shift();
-      t.fn();
-    }
+    for (const t of timers)
+      if (t.at <= now) {
+        timers.delete(t);
+        t.fn();
+      }
+    await sup.poll();
   };
-  return { sup, children, kills, advance, timers, setNow: (n: number) => (now = n) };
+  return {
+    sup,
+    spawn,
+    children,
+    probe,
+    claim,
+    retire,
+    requestStop,
+    advance,
+    timers,
+    set: (next: OwnerProbe) => {
+      current = next;
+    },
+  };
 }
 
-describe("backoffDelay", () => {
-  it("grows exponentially and caps", () => {
-    const o = { initialMs: 1000, maxMs: 30_000, factor: 2 };
-    expect([0, 1, 2, 3, 4, 5, 6].map((a) => backoffDelay(a, o))).toEqual([
-      1000, 2000, 4000, 8000, 16000, 30000, 30000,
-    ]);
+describe("DaemonSupervisor", () => {
+  it("adopts an active turn after shell loss and detaches without retiring the installation", async () => {
+    const h = harness(running());
+    await h.sup.start();
+    expect(h.spawn).not.toHaveBeenCalled();
+    expect(h.sup.state).toBe("running");
+    expect(h.sup.pid).toBe(original.pid);
+    expect(h.sup.report?.sessions).toEqual([{ sessionId: "same-turn" }]);
+    h.sup.detach();
+    await h.advance(60_000);
+    expect(h.requestStop).not.toHaveBeenCalled();
+    expect(h.retire).not.toHaveBeenCalled();
+    expect(h.timers.size).toBe(0);
+  });
+  it("detaches a launched child once and never relaunches from its late exit", async () => {
+    const h = harness();
+    await Promise.all([h.sup.start(), h.sup.start()]);
+    expect(h.children).toHaveLength(1);
+    await h.sup.poll();
+    expect(h.sup.state).toBe("running");
+    const child = h.children[0]!;
+    h.sup.detach();
+    h.sup.detach();
+    expect(child.unref).toHaveBeenCalledTimes(1);
+    child.exit();
+    await h.advance(60_000);
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+    expect(h.requestStop).not.toHaveBeenCalled();
+  });
+  it.each(["starting", "locked", "external", "unavailable"] as const)(
+    "blocks a losing launcher while %s and clears live status on loss",
+    async (state) => {
+      const h = harness({ state });
+      await h.sup.start();
+      await h.sup.poll();
+      expect(h.sup.state).toBe(state);
+      h.set(running());
+      await h.sup.poll();
+      expect(h.sup.report?.connected).toBe(true);
+      h.set({ state });
+      await h.sup.poll();
+      expect(h.sup.report).toBeNull();
+      expect(h.claim).not.toHaveBeenCalled();
+      expect(h.requestStop).not.toHaveBeenCalled();
+      expect(h.retire).not.toHaveBeenCalled();
+    },
+  );
+  it("does not launch when the installation lease is held between probe and startup", async () => {
+    const h = harness();
+    h.claim.mockResolvedValue(false);
+    await h.sup.start();
+    expect(h.sup.state).toBe("unavailable");
+    expect(h.spawn).not.toHaveBeenCalled();
+  });
+  it("cancels a late startup result when the shell has already gone away", async () => {
+    const h = harness();
+    const result = Promise.withResolvers<OwnerProbe>();
+    h.probe.mockReturnValueOnce(result.promise);
+    const startup = h.sup.start();
+    h.sup.detach();
+    result.resolve({ state: "absent" });
+    await startup;
+    expect(h.spawn).not.toHaveBeenCalled();
+    expect(h.sup.report).toBeNull();
+  });
+  it("backs off after verified survivor death, caps crash retries and resets after a stable run", async () => {
+    const h = harness(running());
+    const delays: number[] = [];
+    h.sup.on("restart-scheduled", (ms: number) => delays.push(ms));
+    await h.sup.start();
+    h.set({ state: "absent" });
+    await h.sup.poll();
+    expect(h.sup.state).toBe("restarting");
+    for (let i = 0; i < 5; i++) {
+      await h.advance(delays.at(-1)! - 1);
+      expect(h.children).toHaveLength(i);
+      await h.advance(1);
+      expect(h.children).toHaveLength(i + 1);
+      if (i === 4) await h.advance(31_000);
+      h.children.at(-1)!.exit(1);
+    }
+    expect(delays).toEqual([1000, 2000, 4000, 8000, 8000, 1000]);
+    expect(h.sup.restarts).toBe(6);
+    expect(backoffDelay(100, { initialMs: 1000, maxMs: 30_000, factor: 2 })).toBe(30_000);
+  });
+  it("cancels a pending crash retry on explicit stop", async () => {
+    const h = harness();
+    await h.sup.start();
+    h.children[0]!.exit();
+    expect(h.timers.size).toBe(1);
+    expect(await h.sup.stop()).toBe(true);
+    expect(h.timers.size).toBe(0);
+    await h.advance(60_000);
+    expect(h.children).toHaveLength(1);
+  });
+  it("backs off on a failed spawn without a pid", async () => {
+    const h = harness();
+    h.spawn.mockImplementationOnce(() => {
+      const c = new FakeChild(undefined);
+      queueMicrotask(() => c.emit("error", new Error("ENOENT")));
+      return c;
+    });
+    const errors: unknown[] = [];
+    h.sup.on("spawn-error", (e) => errors.push(e));
+    await h.sup.start();
+    expect(errors).toHaveLength(1);
+    expect(h.sup.state).toBe("restarting");
+    await h.advance(1000);
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+  });
+  it("restarts only after the previous verified instance has stopped", async () => {
+    const h = harness(running());
+    await h.sup.start();
+    await h.sup.restart();
+    expect(h.requestStop).toHaveBeenCalledExactlyOnceWith(original);
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+    expect(h.sup.nextDelayMs).toBe(1000);
   });
 });
 
-describe("DaemonSupervisor", () => {
-  it("spawns once and reports running", () => {
-    const h = harness();
-    const states: string[] = [];
-    h.sup.on("state", (s) => states.push(s));
-    h.sup.start();
-    h.sup.start();
-    expect(h.children).toHaveLength(1);
-    expect(h.sup.state).toBe("running");
-    expect(states).toEqual(["starting", "running"]);
+describe("deliberate shutdown", () => {
+  it("sends exactly one matching shutdown and never relaunches after Stop", async () => {
+    const h = harness(running());
+    await h.sup.start();
+    expect(await Promise.all([h.sup.stop(), h.sup.stop()])).toEqual([true, true]);
+    expect(h.requestStop).toHaveBeenCalledExactlyOnceWith(original);
+    expect(h.retire).toHaveBeenCalledExactlyOnceWith(original);
+    expect(h.sup.state).toBe("stopped");
+    await h.advance(60_000);
+    expect(h.spawn).not.toHaveBeenCalled();
   });
-
-  it("restarts crashed children with exponential backoff, capped", () => {
-    const h = harness();
-    const delays: number[] = [];
-    h.sup.on("restart-scheduled", (d) => delays.push(d));
-    h.sup.start();
-    for (let i = 0; i < 5; i++) {
-      h.children.at(-1)!.exit(1);
-      expect(h.sup.state).toBe("restarting");
-      h.advance(delays.at(-1)! - 1);
-      expect(h.children).toHaveLength(i + 1); // not yet
-      h.advance(1);
-      expect(h.children).toHaveLength(i + 2);
+  it("does not stop a replacement or infer a successful stop from a probe failure", async () => {
+    for (const later of [
+      running({ ...original, instanceId: randomUUID() }),
+      { state: "unavailable" } as const,
+      { state: "locked" } as const,
+    ]) {
+      const h = harness(running());
+      await h.sup.start();
+      h.set(later);
+      expect(await h.sup.stop()).toBe(false);
+      expect(h.requestStop).not.toHaveBeenCalled();
+      expect(h.retire).not.toHaveBeenCalled();
+      expect(h.sup.report).toBeNull();
+      await h.advance(60_000);
+      expect(h.spawn).not.toHaveBeenCalled();
     }
-    expect(delays).toEqual([1000, 2000, 4000, 8000, 8000]);
-    expect(h.sup.restarts).toBe(5);
   });
-
-  it("resets the backoff after a stable run", () => {
-    const h = harness();
-    const delays: number[] = [];
-    h.sup.on("restart-scheduled", (d) => delays.push(d));
-    h.sup.start();
-    h.children[0]!.exit(1);
-    h.advance(1000);
-    h.children[1]!.exit(1);
-    h.advance(2000);
-    h.advance(31_000); // child 2 stays up > stableMs
-    h.children[2]!.exit(1);
-    expect(delays).toEqual([1000, 2000, 1000]);
-  });
-
-  it("stop() SIGTERMs the process group and never restarts", async () => {
-    const h = harness();
-    h.sup.start();
-    await h.sup.stop();
-    expect(h.kills).toEqual([[100, "SIGTERM"]]);
-    expect(h.sup.state).toBe("stopped");
-    h.advance(60_000);
-    expect(h.children).toHaveLength(1);
-  });
-
-  it("stop() escalates to SIGKILL when the child ignores SIGTERM", async () => {
-    const h = harness({ exitOnTerm: false });
-    h.sup.start();
-    const p = h.sup.stop();
-    h.advance(5000);
-    h.children[0]!.exit(null, "SIGKILL");
-    await p;
-    expect(h.kills).toEqual([
-      [100, "SIGTERM"],
-      [100, "SIGKILL"],
-    ]);
-  });
-
-  // Review WR-03: on Windows a signal is TerminateProcess of the daemon alone (its children survive), so the daemon is
-  // first asked to stop itself over its control socket, which stops its CLIs and browser children too.
-  it("with requestStop, stop() asks the daemon to stop itself and sends no signal when it exits in time", async () => {
-    const asked: number[] = [];
-    const h = harness({
-      requestStop: (pid, children) => {
-        asked.push(pid);
-        queueMicrotask(() => children.find((c) => c.pid === pid)?.exit(0));
-      },
+  it("settles a lost Stop response only after verified process retirement", async () => {
+    const h = harness(running());
+    await h.sup.start();
+    h.requestStop.mockImplementationOnce(async () => {
+      h.set({ state: "absent" });
+      throw Error("lost");
     });
-    h.sup.start();
-    await h.sup.stop();
-    expect(asked).toEqual([100]);
-    expect(h.kills).toEqual([]);
-    expect(h.sup.state).toBe("stopped");
+    expect(await h.sup.stop()).toBe(true);
+    expect(h.retire).toHaveBeenCalledExactlyOnceWith(original);
   });
-
-  it("with requestStop, a daemon still running after the graceful window gets the signals", async () => {
-    const h = harness({ exitOnTerm: false, requestStop: () => undefined });
-    h.sup.start();
-    const p = h.sup.stop();
-    await Promise.resolve();
-    h.advance(7999);
-    expect(h.kills).toEqual([]);
-    h.advance(1);
-    expect(h.kills).toEqual([[100, "SIGTERM"]]);
-    h.advance(5000);
-    h.children[0]!.exit(null, "SIGKILL");
-    await p;
-    expect(h.kills).toEqual([
-      [100, "SIGTERM"],
-      [100, "SIGKILL"],
-    ]);
+  it("times out without a signal or restart when the current process does not exit", async () => {
+    const h = harness(running());
+    await h.sup.start();
+    h.requestStop.mockRejectedValueOnce(Error("lost"));
+    const stopping = h.sup.stop();
+    await vi.waitFor(() => expect(h.timers.size).toBe(1));
+    await h.advance(300);
+    expect(await stopping).toBe(false);
+    expect(h.sup.state).toBe("unavailable");
+    await h.advance(60_000);
+    expect(h.requestStop).toHaveBeenCalledTimes(1);
+    expect(h.spawn).not.toHaveBeenCalled();
   });
-
-  it("with requestStop, a request that fails goes straight to the signals", async () => {
-    const h = harness({
-      requestStop: () => {
-        throw new Error("runtime is not running");
-      },
-    });
-    h.sup.start();
-    await h.sup.stop();
-    expect(h.kills).toEqual([[100, "SIGTERM"]]);
-  });
-
-  it("stop() during a pending restart cancels it", async () => {
-    const h = harness();
-    h.sup.start();
-    h.children[0]!.exit(1);
-    expect(h.timers).toHaveLength(1);
-    await h.sup.stop();
-    expect(h.timers).toHaveLength(0);
-    h.advance(10_000);
-    expect(h.children).toHaveLength(1);
-    expect(h.sup.state).toBe("stopped");
-  });
-
-  it("restart() stops then starts a fresh child with reset backoff", async () => {
-    const h = harness();
-    h.sup.start();
-    await h.sup.restart();
-    expect(h.children).toHaveLength(2);
-    expect(h.sup.state).toBe("running");
-    expect(h.sup.nextDelayMs).toBe(1000);
-  });
-
-  it("treats a spawn failure (no pid + error) as a crash", () => {
-    let calls = 0;
-    const sup = new DaemonSupervisor(
-      {
-        spawn: () => {
-          calls++;
-          const c = new FakeChild(undefined);
-          queueMicrotask(() => c.emit("error", new Error("ENOENT")));
-          return c;
+  it.each([
+    ["same hold", "held", 0, "mine", true],
+    ["someone else's hold", "held", 0, "other", false],
+    ["still draining", "draining", 1, "mine", false],
+    ["busy", "held", 1, "mine", false],
+    ["released", "idle", 0, "mine", false],
+  ] as const)(
+    "rechecks a fresh idle hold before installation with %s",
+    async (_description, state, runningTurns, holdId, allowed) => {
+      const h = harness(running());
+      await h.sup.start();
+      const fresh = running();
+      if (fresh.state !== "running") throw Error();
+      h.set({ ...fresh, report: { ...fresh.report, appUpdate: { state, running: runningTurns, holdId } } });
+      expect(await h.sup.stopForInstall({ instanceId: original.instanceId, holdId: "mine" })).toBe(allowed);
+      expect(h.requestStop).toHaveBeenCalledTimes(Number(allowed));
+    },
+  );
+  it.each(["generation", "device", "wake", "enrollment"] as const)(
+    "retains supervision without ordering shutdown on a changed %s",
+    async (change) => {
+      const h = harness(running());
+      await h.sup.start();
+      const fresh = running();
+      if (fresh.state !== "running") throw Error();
+      let valid = true;
+      h.probe.mockImplementationOnce(async () => {
+        if (change === "wake") valid = false;
+        return {
+          ...fresh,
+          owner: {
+            ...original,
+            ...(change === "generation"
+              ? { generation: 2 }
+              : change === "device"
+                ? { deviceGeneration: 3 }
+                : {}),
+          },
+          ...(change === "enrollment" ? { previousEnrollment: true as const } : {}),
+          report: { ...fresh.report, appUpdate: { state: "held", running: 0, holdId: "mine" } },
+        };
+      });
+      expect(
+        await h.sup.stopForInstall({ instanceId: original.instanceId, holdId: "mine" }, () => valid),
+      ).toBe(false);
+      expect(h.requestStop).not.toHaveBeenCalled();
+      expect(h.sup.state).toBe("running");
+      expect(h.sup.instanceId).toBe(original.instanceId);
+      expect(h.spawn).not.toHaveBeenCalled();
+    },
+  );
+  it.each(["automatic", "notify", "off", "unknown"] as const)(
+    "requires an automatic level on the final owner proof (%s)",
+    async (level) => {
+      const h = harness(running());
+      await h.sup.start();
+      const fresh = running();
+      if (fresh.state !== "running") throw Error();
+      h.set({
+        ...fresh,
+        report: {
+          ...fresh.report,
+          ...(level === "unknown" ? {} : { runtimeUpdates: { effectiveLevel: level } }),
+          appUpdate: { state: "held", running: 0, holdId: "mine" },
         },
-        killGroup: () => {},
-        setTimer: () => 1,
-        clearTimer: () => {},
+      });
+      expect(
+        await h.sup.stopForInstall({ instanceId: original.instanceId, holdId: "mine" }, () => true, true),
+      ).toBe(level === "automatic");
+      expect(h.requestStop).toHaveBeenCalledTimes(Number(level === "automatic"));
+    },
+  );
+  it("does not retire a stopped owner when authorization changes during discovery", async () => {
+    const h = harness();
+    let valid = true;
+    h.probe.mockImplementationOnce(async () => {
+      valid = false;
+      return { state: "absent" };
+    });
+    expect(await h.sup.stopForInstall(null, () => valid)).toBe(false);
+    expect(h.retire).not.toHaveBeenCalled();
+  });
+  it("never installs from a stale hold or an unknown owner", async () => {
+    const h = harness(running());
+    await h.sup.start();
+    expect(await h.sup.stopForInstall({ instanceId: randomUUID(), holdId: "mine" })).toBe(false);
+    expect(await h.sup.stopForInstall(null)).toBe(false);
+    expect(h.requestStop).not.toHaveBeenCalled();
+  });
+});
+
+describe("terminal rejection", () => {
+  it("permits unpairing only after positive retirement and never signals or starts from a locked store", async () => {
+    const h = harness(running());
+    await h.sup.start();
+    h.set({ state: "locked" });
+    expect(await h.sup.retireExited()).toBe(false);
+    expect(h.requestStop).not.toHaveBeenCalled();
+    h.set({ state: "absent" });
+    expect(await h.sup.retireExited()).toBe(true);
+    await h.advance(30_000);
+    expect(h.spawn).not.toHaveBeenCalled();
+    expect(h.retire).toHaveBeenCalledWith(original);
+  });
+});
+
+describe("enrollment continuation", () => {
+  it("reconnects to the same paired owner without interrupting its active turn", async () => {
+    const h = harness(running());
+    await h.sup.start();
+    expect(await h.sup.reconnect()).toBe(true);
+    expect(h.sup.report?.sessions).toEqual([{ sessionId: "same-turn" }]);
+    expect(h.requestStop).not.toHaveBeenCalled();
+    expect(h.spawn).not.toHaveBeenCalled();
+  });
+  it("does not report successful pairing when retirement is inconclusive", async () => {
+    const h = harness(running());
+    await h.sup.start();
+    h.set({ state: "unavailable" });
+    expect(await h.sup.reconnect()).toBe(false);
+    expect(h.requestStop).not.toHaveBeenCalled();
+    expect(h.spawn).not.toHaveBeenCalled();
+  });
+});
+
+it("rejects a late native Stop action after the menu's instance has changed", async () => {
+  const h = harness(running());
+  await h.sup.start();
+  expect(await h.sup.stopInstance(randomUUID())).toBe(false);
+  expect(h.requestStop).not.toHaveBeenCalled();
+  expect(h.sup.state).toBe("running");
+  expect(await h.sup.stopInstance(original.instanceId)).toBe(true);
+  expect(await h.sup.stopInstance(original.instanceId)).toBe(false);
+  expect(h.requestStop).toHaveBeenCalledTimes(1);
+});
+
+describe("restore local folders on the adopted owner", () => {
+  function owner(state: "idle" | "held", count = 0, holdId?: string): OwnerProbe {
+    return {
+      state: "running",
+      owner: original,
+      report: {
+        paired: true,
+        connected: true,
+        sessions: [{ sessionId: "same-turn" }],
+        appUpdate: { state, running: count, ...(holdId ? { holdId } : {}) },
       },
-      { initialMs: 1000 },
-    );
-    const errors: unknown[] = [];
-    sup.on("spawn-error", (e) => errors.push(e));
-    sup.start();
-    return new Promise<void>((resolve) =>
-      queueMicrotask(() => {
-        expect(calls).toBe(1);
-        expect(errors).toHaveLength(1);
-        expect(sup.state).toBe("restarting");
-        resolve();
-      }),
-    );
+    };
+  }
+  function fixture(count = 0) {
+    const h = harness(owner("idle", count));
+    const holdId = randomUUID();
+    let wanted = true;
+    const hold = vi.fn(async (_drain: false): Promise<unknown> => {
+      h.set(owner("held", 0, holdId));
+      return { state: "held", running: 0, held: true, holdId };
+    });
+    const release = vi.fn(async (_id: string) => {
+      h.set(owner("idle"));
+    });
+    const launch = vi.fn(() => h.sup.start());
+    const restore = () =>
+      restoreLocalFolders({
+        instanceId: original.instanceId,
+        supervisor: h.sup,
+        allowed: () => wanted,
+        hold,
+        release,
+        launch,
+      });
+    return {
+      ...h,
+      holdId,
+      hold,
+      release,
+      launch,
+      restore,
+      cancel: () => {
+        wanted = false;
+      },
+    };
+  }
+  it("leaves a live turn and its monitor alone, even when a restore was requested", async () => {
+    const h = fixture(1);
+    await h.sup.start();
+    expect(await h.restore()).toBe(false);
+    expect(h.hold).not.toHaveBeenCalled();
+    expect(h.requestStop).not.toHaveBeenCalled();
+    expect(h.spawn).not.toHaveBeenCalled();
+    expect(h.sup.report?.sessions).toEqual([{ sessionId: "same-turn" }]);
+    expect(h.sup.pid).toBe(original.pid);
+  });
+  it("uses the original hold at shutdown and starts one fresh verified owner after lease retirement", async () => {
+    const h = fixture();
+    await h.sup.start();
+    expect(await h.restore()).toBe(true);
+    expect(h.hold).toHaveBeenCalledExactlyOnceWith(false);
+    expect(h.requestStop).toHaveBeenCalledExactlyOnceWith(original, h.holdId);
+    expect(h.retire).toHaveBeenCalledBefore(h.launch);
+    expect(h.release).not.toHaveBeenCalled();
+    expect(h.spawn).toHaveBeenCalledOnce();
+    await h.sup.poll();
+    expect(h.sup.state).toBe("running");
+    expect(h.sup.instanceId).not.toBe(original.instanceId);
+    expect(h.sup.pid).not.toBe(original.pid);
+    expect(await h.restore()).toBe(false);
+    expect(h.requestStop).toHaveBeenCalledOnce();
+  });
+  it.each(["busy", "someone else", "cancelled", "lost reply"] as const)(
+    "does not claim a hold after %s",
+    async (mode) => {
+      const h = fixture();
+      await h.sup.start();
+      h.hold.mockImplementationOnce(async () => {
+        if (mode === "cancelled") h.cancel();
+        if (mode === "lost reply") throw Error("offline");
+        if (mode === "busy") return { held: false, state: "idle", running: 1 };
+        return {
+          held: true,
+          state: "held",
+          running: 0,
+          ...(mode === "cancelled" ? { holdId: h.holdId } : {}),
+        };
+      });
+      expect(await h.restore()).toBe(false);
+      expect(h.sup.pid).toBe(original.pid);
+      expect(h.release).toHaveBeenCalledTimes(mode === "cancelled" ? 1 : 0);
+      expect(h.requestStop).not.toHaveBeenCalled();
+      expect(h.spawn).not.toHaveBeenCalled();
+    },
+  );
+  it.each(["cancel", "release", "different hold", "replacement", "late turn"] as const)(
+    "rechecks %s while the final owner probe is pending",
+    async (mode) => {
+      const h = fixture();
+      await h.sup.start();
+      const probe = Promise.withResolvers<OwnerProbe>();
+      const called = Promise.withResolvers<void>();
+      h.probe.mockImplementationOnce(() => {
+        called.resolve();
+        return probe.promise;
+      });
+      const attempt = h.restore();
+      await called.promise;
+      if (mode === "cancel") h.cancel();
+      probe.resolve(
+        mode === "release"
+          ? owner("idle")
+          : mode === "replacement"
+            ? running({ ...original, instanceId: randomUUID() })
+            : owner(
+                "held",
+                mode === "late turn" ? 1 : 0,
+                mode === "different hold" ? randomUUID() : h.holdId,
+              ),
+      );
+      expect(await attempt).toBe(false);
+      expect(h.release).toHaveBeenCalledExactlyOnceWith(h.holdId);
+      expect(h.requestStop).not.toHaveBeenCalled();
+      expect(h.spawn).not.toHaveBeenCalled();
+    },
+  );
+  it("does not restart a retired owner after ordinary quit during the drain", async () => {
+    const h = fixture();
+    await h.sup.start();
+    h.requestStop.mockImplementationOnce(async () => {
+      h.cancel();
+      h.set({ state: "absent" });
+    });
+    expect(await h.restore()).toBe(false);
+    expect(h.sup.state).toBe("stopped");
+    expect(h.spawn).not.toHaveBeenCalled();
   });
 });

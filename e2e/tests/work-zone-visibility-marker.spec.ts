@@ -74,6 +74,8 @@ test("Work Zone sidebar: a quiet marker only where the audience differs, rows gr
   const startSession = async (projectId: string, title: string) => {
     const s = await post<{ id: string }>("/api/v1/work-sessions", {
       projectId,
+      // Multiple live sessions in a repository need independent checkouts.
+      worktree: true,
       runtime: "claude-code",
       permissionMode: "plan",
       title,

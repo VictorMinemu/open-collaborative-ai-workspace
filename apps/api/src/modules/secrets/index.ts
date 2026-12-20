@@ -1,5 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { secrets, type Tx, tenantOf } from "@ocw/db";
-import { eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import type { ApiModule } from "../../core";
 import { open, seal } from "../../lib/crypto";
 import { MissingSecretError, type SecretReference, type SecretStore } from "../../lib/secret-store";
@@ -25,7 +26,7 @@ export interface SecretsService {
   ): Promise<string>;
   /** Server-side only (e.g. provisioning a bot runtime). Never send the result to a client. */
   reveal(tx: Tx, secretId: string): Promise<string>;
-  remove(tx: Tx, secretId: string): Promise<void>;
+  remove(tx: Tx, secretId: string, kind?: "session_artifact_key"): Promise<void>;
   /**
    * `put` with an explicit AAD binding the ciphertext to its owner beyond the organization, e.g. a member's
    * ChatGPT token bundle (`<orgId>:<userId>:chatgpt_plan`, P-10): it only opens with the same AAD.
@@ -54,14 +55,20 @@ export interface SecretsService {
         | "vault_item"
         | "browser_session"
         | "webhook_secret"
-        | "pool_token";
+        | "pool_token"
+        | "approval_push"
+        | "native_push"
+        | "messaging_address"
+        | "messaging_credential"
+        | "session_artifact_key"
+        | "signin_profile";
       provider?: string | null;
       value: string;
       aad: string;
     },
   ): Promise<string>;
   /** `reveal` of a secret sealed with `putSealed`; throws when the AAD does not match. Server-side only. */
-  revealSealed(tx: Tx, secretId: string, aad: string): Promise<string>;
+  revealSealed(tx: Tx, secretId: string, aad: string, kind?: "session_artifact_key"): Promise<string>;
   /**
    * Re-seals the value of an existing `putSealed` secret in place (same row, same id; the caller's AAD rules), e.g. a
    * keychain key whose value was replaced (Phase 07.4). No `secret.created`/`secret.deleted` pair: the caller audits
@@ -82,20 +89,28 @@ export function createSecretsService(deps: {
   /** Operator secrets (env/file). Without it, env/file references cannot be resolved. */
   store?: SecretStore;
 }): SecretsService {
+  function keyBinding(tx: Tx, id: string, aad: string) {
+    const ctx = tenantOf(tx);
+    if (!ctx.userId) throw new Error("Secret unavailable");
+    return JSON.stringify(["session_artifact_key", 1, ctx.organizationId, ctx.userId, id, aad]);
+  }
+
   async function insertSealed(
     tx: Tx,
     input: { name: string; kind: SecretKind; provider?: string | null; value: string },
     aad: string,
   ): Promise<string> {
     const ctx = tenantOf(tx);
+    const id = input.kind === "session_artifact_key" ? randomUUID() : undefined;
     const [row] = await tx
       .insert(secrets)
       .values({
+        ...(id ? { id } : {}),
         organizationId: ctx.organizationId,
         name: input.name,
         kind: input.kind,
         provider: input.provider ?? null,
-        ...seal(deps.key, input.value, aad),
+        ...seal(deps.key, input.value, id ? keyBinding(tx, id, aad) : aad),
         createdBy: ctx.userId ?? null,
       })
       .returning({ id: secrets.id });
@@ -109,9 +124,19 @@ export function createSecretsService(deps: {
     return row.id;
   }
 
-  async function openSealed(tx: Tx, secretId: string, aad: string): Promise<string> {
+  async function openSealed(
+    tx: Tx,
+    secretId: string,
+    aad: string,
+    kind?: "session_artifact_key",
+  ): Promise<string> {
     const [row] = await tx.select().from(secrets).where(eq(secrets.id, secretId));
     if (!row) throw new Error("secret not found");
+    if (kind && row.kind !== kind) throw new Error("Secret unavailable");
+    if (row.kind === "session_artifact_key") {
+      if (row.createdBy !== tenantOf(tx).userId) throw new Error("Secret unavailable");
+      return open(deps.key, row, keyBinding(tx, row.id, aad));
+    }
     return open(deps.key, row, aad);
   }
 
@@ -141,14 +166,14 @@ export function createSecretsService(deps: {
     async putSealed(tx, input) {
       return insertSealed(tx, input, input.aad);
     },
-    async revealSealed(tx, secretId, aad) {
-      return openSealed(tx, secretId, aad);
+    async revealSealed(tx, secretId, aad, kind) {
+      return openSealed(tx, secretId, aad, kind);
     },
     async replaceSealed(tx, secretId, value, aad) {
       const updated = await tx
         .update(secrets)
         .set(seal(deps.key, value, aad))
-        .where(eq(secrets.id, secretId))
+        .where(and(eq(secrets.id, secretId), ne(secrets.kind, "session_artifact_key")))
         .returning({ id: secrets.id });
       if (updated.length !== 1) throw new Error("secret not found");
     },
@@ -176,8 +201,21 @@ export function createSecretsService(deps: {
       return row.id;
     },
     reveal,
-    async remove(tx, secretId) {
-      await tx.delete(secrets).where(eq(secrets.id, secretId));
+    async remove(tx, secretId, kind) {
+      const actor = tenantOf(tx).userId;
+      if (kind && !actor) throw new Error("Secret unavailable");
+      const removed = await tx
+        .delete(secrets)
+        .where(
+          and(
+            eq(secrets.id, secretId),
+            kind && actor
+              ? and(eq(secrets.kind, kind), eq(secrets.createdBy, actor))
+              : ne(secrets.kind, "session_artifact_key"),
+          ),
+        )
+        .returning({ id: secrets.id });
+      if (!removed.length) return;
       await deps.audit.record(tx, { action: "secret.deleted", resourceType: "secret", resourceId: secretId });
     },
   };

@@ -1,3 +1,10 @@
+import type {
+  CheckoutAdmission,
+  RuntimeUsageCapability,
+  SessionArtifactFailure,
+  SessionArtifactManifest,
+  SessionFileSelection,
+} from "@ocw/contracts";
 import { sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
@@ -6,6 +13,7 @@ import {
   check,
   date,
   foreignKey,
+  halfvec,
   index,
   integer,
   jsonb,
@@ -17,6 +25,7 @@ import {
   unique,
   uniqueIndex,
   uuid,
+  varchar,
 } from "drizzle-orm/pg-core";
 import { organization, user } from "./auth";
 
@@ -51,6 +60,7 @@ const TURN_ORIGIN_KINDS = [
   "automation_item",
   "consult",
   "work_session",
+  "workspace_mcp",
   "task",
   "chat_open",
   "question_answer",
@@ -88,6 +98,7 @@ export const orgMembers = appSchema.table(
   },
   (t) => [
     primaryKey({ columns: [t.organizationId, t.userId] }),
+    unique("launch_reader_member_uq").on(t.organizationId, t.userId, t.id),
     check("org_members_role_check", sql`${t.role} in ('standard','developer','lead','admin')`),
   ],
 );
@@ -379,6 +390,10 @@ export const messages = appSchema.table(
   "messages",
   {
     id: id(),
+    /** ADR-0065. NULL is unknown. Only an eligible original send may be typed. */
+    learningInput: text("learning_input", { enum: ["typed", "excluded"] }),
+    learningFeedback: text("learning_feedback", { enum: ["correction", "instruction"] }),
+    learningInvocationId: uuid("learning_invocation_id"),
     organizationId: orgId(),
     conversationId: uuid("conversation_id")
       .notNull()
@@ -397,6 +412,7 @@ export const messages = appSchema.table(
       .default("sent"),
     /** Root message id when this is a thread reply. */
     threadId: uuid("thread_id"),
+    quotedMessageId: uuid("quoted_message_id"),
     replyCount: integer("reply_count").notNull().default(0),
     lastReplyAt: ts("last_reply_at"),
     clientKind: text("client_kind"),
@@ -441,11 +457,31 @@ export const messages = appSchema.table(
     systemEvent: text("system_event", { enum: ["context_compacted"] }),
   },
   (t) => [
+    foreignKey({
+      name: "messages_learning_invocation_fk",
+      columns: [t.organizationId, t.learningInvocationId],
+      foreignColumns: [t.organizationId, t.id],
+    }),
+    check(
+      "messages_learning_ck",
+      sql`(${t.learningInput} is null or ${t.learningInput} in ('typed','excluded')) and ((${t.learningFeedback} is null and ${t.learningInvocationId} is null) or (${t.learningInput} is not distinct from 'typed' and ${t.learningFeedback} is not null and ${t.learningFeedback} in ('correction','instruction') and ${t.learningInvocationId} is not null))`,
+    ),
     index("messages_conv_seq_idx").on(t.organizationId, t.conversationId, t.seq),
     /** Target of `board_cards_message_fk` (Phase 07.1): a card's root message lives in the card's board channel. */
     unique("messages_id_conversation_uq").on(t.id, t.conversationId),
     /** Target of composite keys that carry the organization (FKs bypass RLS), e.g. `agent_chain_hops_question_fk`. */
     unique("messages_org_id_uq").on(t.organizationId, t.id),
+    unique("messages_background_anchor_uq").on(t.organizationId, t.conversationId, t.id),
+    unique("messages_quote_target_uq").on(t.organizationId, t.conversationId, t.id),
+    foreignKey({
+      name: "messages_quote_fk",
+      columns: [t.organizationId, t.conversationId, t.quotedMessageId],
+      foreignColumns: [t.organizationId, t.conversationId, t.id],
+    }),
+    check("messages_quote_not_self", sql`${t.quotedMessageId} is distinct from ${t.id}`),
+    index("messages_quoted_idx")
+      .on(t.organizationId, t.quotedMessageId)
+      .where(sql`quoted_message_id is not null`),
     index("messages_thread_idx").on(t.organizationId, t.threadId),
     /** Idempotent posts: the same author + client key (agent idempotencyKey, web clientMessageId) never duplicates. */
     uniqueIndex("messages_author_client_msg_uq")
@@ -672,6 +708,8 @@ export const attachments = appSchema.table(
     }),
     /** 06.1-02: the image's place in its prompt's request order (0-based); what the device receives and lists show. */
     workPromptPosition: smallint("work_prompt_position"),
+    /** A session output belongs to the turn but must never enter its input list on dispatch or replay. */
+    workResult: boolean("work_result").notNull().default(false),
     uploaderId: uuid("uploader_id").notNull(),
     filename: text("filename").notNull(),
     /** What the browser declared (and the presigned PUT signed). */
@@ -710,6 +748,7 @@ export const attachments = appSchema.table(
     purgedAt: ts("purged_at"),
   },
   (t) => [
+    unique("attachments_org_id_conv_uq").on(t.organizationId, t.id, t.conversationId),
     index("attachments_org_conv_idx").on(t.organizationId, t.conversationId),
     /** Phase 07.25 (D-03): a conversation's sent files, newest first (the uploads listing; keyset on created_at, id). */
     index("attachments_org_conv_ready_idx")
@@ -753,6 +792,8 @@ export const agents = appSchema.table(
       enum: ["anthropic", "openai", "openrouter", "openai-compatible", "openai-codex", "mock"],
     }).notNull(),
     modelId: text("model_id").notNull(),
+    /** Team-bot options in addition to the default, intersected with live policy at dispatch. */
+    chatModels: text("chat_models").array().notNull().default(sql`'{}'::text[]`),
     runtime: text("runtime", { enum: ["openclaw"] })
       .notNull()
       .default("openclaw"),
@@ -795,6 +836,8 @@ export const agents = appSchema.table(
     color: text("color", { enum: AGENT_COLORS }),
   },
   (t) => [
+    check("agents_chat_models_max", sql`cardinality(${t.chatModels})<=20`),
+    unique("agents_growth_owner_uq").on(t.organizationId, t.id, t.ownerUserId),
     uniqueIndex("agents_org_username_uq").on(t.organizationId, t.username).where(sql`deleted_at is null`),
     index("agents_owner_idx")
       .on(t.organizationId, t.ownerUserId)
@@ -807,6 +850,7 @@ export const agents = appSchema.table(
     check("agents_template_version_check", sql`${t.templateVersion} is null or ${t.templateVersion} >= 1`),
     /** Phase 07.5: target of composite foreign keys that carry the organization (FKs bypass RLS). */
     unique("agents_org_id_uq").on(t.organizationId, t.id),
+    unique("agents_background_owner_uq").on(t.organizationId, t.id, t.ownerUserId),
     check("agents_color_check", sql`${t.color} is null or ${t.color} in ${AGENT_COLORS_SQL}`),
   ],
 );
@@ -883,6 +927,10 @@ export const agentTurns = appSchema.table(
   "agent_turns",
   {
     eventId: uuid("event_id").primaryKey(),
+    /** ADR-0068. A private delivery cannot post, type, or control a parent task. */
+    // Pins the model and original audience of a parent that can delegate.
+    backgroundScopeHash: text("background_scope_hash"),
+    privateKind: text("private_kind", { enum: ["helper", "review"] }),
     organizationId: orgId(),
     agentId: uuid("agent_id")
       .notNull()
@@ -895,6 +943,10 @@ export const agentTurns = appSchema.table(
     toolFlags: jsonb("tool_flags").$type<Record<string, unknown>>().notNull().default({}),
     toolCalls: integer("tool_calls").notNull().default(0),
     webCalls: integer("web_calls").notNull().default(0),
+    /** 07.28: independent budgets claimed atomically alongside the stop and taint checks. */
+    webSearches: integer("web_searches").notNull().default(0),
+    webPages: integer("web_pages").notNull().default(0),
+    searchCalls: integer("search_calls").notNull().default(0),
     tainted: boolean("tainted").notNull().default(false),
     createdAt: createdAt(),
     /**
@@ -909,6 +961,11 @@ export const agentTurns = appSchema.table(
      */
     attachmentReads: integer("attachment_reads").notNull().default(0),
     attachmentChars: integer("attachment_chars").notNull().default(0),
+    /** ADR-0069. Conditional increment under the turn lock, independent of the attachment budget. */
+    contextReads: smallint("context_reads").notNull().default(0),
+    modelRef: text("model_ref"),
+    effort: text("effort", { enum: ["low", "medium", "high"] }),
+    modelChoice: text("model_choice", { enum: ["auto", "fixed", "fallback"] }),
     /**
      * Phase 07.8 (P-11, P-18, D-13): a member's sealed browser session was loaded in this turn. From then on the turn's
      * cross-site opens and navigations and its egress-capable execs need the requester's approval, and a team bot's
@@ -960,6 +1017,33 @@ export const agentTurns = appSchema.table(
     stoppedByUserId: uuid("stopped_by_user_id"),
   },
   (t) => [
+    unique("agent_turns_org_event_uq").on(t.organizationId, t.eventId),
+    index("agent_turns_running_idx")
+      .on(t.conversationId, t.agentId)
+      .where(sql`done_at is null and stopped_at is null`),
+    check("agent_turns_context_reads_check", sql`${t.contextReads} between 0 and 10`),
+    check("agent_turns_effort_check", sql`${t.effort} in ('low','medium','high')`),
+    check("agent_turns_model_choice_check", sql`${t.modelChoice} in ('auto','fixed','fallback')`),
+    unique("agent_turns_background_uq").on(
+      t.organizationId,
+      t.agentId,
+      t.userId,
+      t.conversationId,
+      t.eventId,
+    ),
+    unique("agent_turns_helper_task_uq").on(
+      t.organizationId,
+      t.agentId,
+      t.userId,
+      t.conversationId,
+      t.taskId,
+      t.eventId,
+    ),
+    check(
+      "agent_turns_private_ck",
+      sql`${t.privateKind} is null or (${t.privateKind}='helper' and ${t.taskId} is not null) or (${t.privateKind}='review' and ${t.taskId} is null)`,
+    ),
+    unique("agent_turn_folder_uq").on(t.organizationId, t.agentId, t.userId, t.eventId),
     index("agent_turns_org_agent_time_idx").on(t.organizationId, t.agentId, t.createdAt),
     /** The turns of one chain (07.7 completion rule). */
     index("agent_turns_chain_idx").on(t.chainId).where(sql`chain_id is not null`),
@@ -1203,7 +1287,15 @@ export const agentToolCalls = appSchema.table(
     approvalId: uuid("approval_id"),
   },
   (t) => [
+    unique("agent_tool_calls_org_id_uq").on(t.organizationId, t.id),
+    index("agent_tool_calls_approval_idx")
+      .on(t.organizationId, t.approvalId)
+      .where(sql`approval_id is not null`),
     index("agent_tool_calls_org_event_idx").on(t.organizationId, t.eventId),
+    check(
+      "agent_tool_calls_mini_app_ck",
+      sql`${t.tool} not in ('ocw_app_change','ocw_app_query','ocw_app_draft') or ${t.sourceKind}='builtin'`,
+    ),
     check("agent_tool_calls_source_kind_check", sql`${t.sourceKind} in ('builtin','mcp','plugin','vault')`),
     check("agent_tool_calls_decision_check", sql`${t.decision} in ('allowed','denied')`),
     check(
@@ -1266,6 +1358,7 @@ const MCP_AUTH_MODES = [
   "per_member_secret",
   "org_oauth",
   "org_client_credentials",
+  "inventory_public",
 ] as const;
 
 /** 07.14 D-10: the closed organization sign-in failure codes (`ConnectorAuthFailure` in contracts, same order). */
@@ -1297,6 +1390,9 @@ export const mcpServers = appSchema.table(
   {
     id: id(),
     organizationId: orgId(),
+    accountChoice: text("account_choice", { enum: ["default", "ask"] })
+      .notNull()
+      .default("default"),
     name: text("name").notNull(),
     /** Immutable OpenClaw server name `m` + 8 hex chars (tool names are `<safe>__<tool>`). */
     safeName: text("safe_name").notNull(),
@@ -1337,6 +1433,7 @@ export const mcpServers = appSchema.table(
     authFailure: text("auth_failure", { enum: MCP_AUTH_FAILURES }),
   },
   (t) => [
+    check("mcp_servers_account_choice_ck", sql`${t.accountChoice} in ('default','ask')`),
     uniqueIndex("mcp_servers_org_safe_name_uq").on(t.organizationId, t.safeName),
     /** Phase 07.6: target of composite foreign keys that carry the organization (FKs bypass RLS). */
     unique("mcp_servers_org_id_uq").on(t.organizationId, t.id),
@@ -1488,6 +1585,12 @@ const SECRET_KINDS = [
   "browser_session",
   "webhook_secret",
   "pool_token",
+  "approval_push",
+  "messaging_credential",
+  "messaging_address",
+  "signin_profile",
+  "native_push",
+  "session_artifact_key",
 ] as const;
 
 /** Encrypted (AES-256-GCM, OCW_ENCRYPTION_KEY) secrets. Never selected into API responses. */
@@ -1586,12 +1689,26 @@ const modeCheck = (name: string, column: AnyPgColumn) =>
 export const devices = appSchema.table(
   "devices",
   {
+    /** Last negotiated folder support is informational. The active DeviceHub decides actual capability. */
+    folderCapabilities: jsonb("folder_capabilities").$type<unknown>(),
     id: id(),
     organizationId: orgId(),
+    scratchEnabled: boolean("scratch_enabled").notNull().default(false),
+    supportsScratch: boolean("supports_scratch").notNull().default(false),
     ownerUserId: uuid("owner_user_id").notNull(),
     name: text("name").notNull(),
     platform: text("platform").notNull(),
-    tokenHash: text("token_hash").notNull().unique(),
+    /** ADR-0078. Only the historical unbound state may carry a legacy credential hash. */
+    tokenHash: text("token_hash").unique(),
+    identityState: text("identity_state", { enum: ["unbound", "bound"] })
+      .notNull()
+      .default("unbound"),
+    publicKey: text("public_key"),
+    keyFingerprint: text("key_fingerprint").unique(),
+    keyGeneration: integer("key_generation").notNull().default(0),
+    currentConnectionId: uuid("current_connection_id").unique(),
+    /** Current committed approval, usable for same-key reply recovery only. Rotation may retire it. */
+    enrollmentRecoveryId: uuid("enrollment_recovery_id").unique(),
     status: text("status", { enum: ["online", "offline"] })
       .notNull()
       .default("offline"),
@@ -1668,6 +1785,7 @@ export const devices = appSchema.table(
      * own hello, never from a web route.
      */
     modelProxyVersion: integer("model_proxy_version"),
+    usageReceipts: jsonb("usage_receipts").$type<RuntimeUsageCapability>(),
     /**
      * Phase 07.27 (D-23; UI-SPEC R17): the skills bundle version the daemon supports (`hello.skills`); null = a daemon
      * that cannot load a bundle, so its sessions show "Update the runtime to use skills". Written only from the
@@ -1677,6 +1795,20 @@ export const devices = appSchema.table(
   },
   (t) => [
     index("devices_org_idx").on(t.organizationId),
+    // CHECK accepts SQL NULL. Require the complete branch to evaluate to TRUE. A 32-byte canonical
+    // base64url key has 43 characters and only four significant bits in the final character.
+    check(
+      "devices_identity_ck",
+      sql`(
+      (${t.identityState} = 'unbound' and ${t.tokenHash} is not null and ${t.keyGeneration} = 0
+        and ${t.publicKey} is null and ${t.keyFingerprint} is null
+        and ${t.currentConnectionId} is null and ${t.enrollmentRecoveryId} is null)
+      or
+      (${t.identityState} = 'bound' and ${t.tokenHash} is null and ${t.keyGeneration} > 0
+        and ${t.publicKey} ~ '^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$'
+        and ${t.keyFingerprint} = encode(sha256(decode(translate(${t.publicKey}, '-_', '+/') || '=', 'base64')), 'hex'))
+    ) is true`,
+    ),
     check(
       "devices_account_pool_version_ck",
       sql`${t.accountPoolVersion} is null or ${t.accountPoolVersion} between 1 and 100`,
@@ -1704,6 +1836,7 @@ export const devices = appSchema.table(
     modeCheck("devices_share_max_mode_ck", t.shareMaxMode),
     check("devices_host_kind_ck", sql`${t.hostKind} in ('desktop','service')`),
     /** Phase 07.5: target of composite foreign keys that carry the organization (FKs bypass RLS). */
+    unique("devices_org_owner_id_uq").on(t.organizationId, t.ownerUserId, t.id),
     unique("devices_org_id_uq").on(t.organizationId, t.id),
   ],
 );
@@ -1740,6 +1873,17 @@ export const workZonePolicies = appSchema.table(
   "work_zone_policies",
   {
     organizationId: orgId().primaryKey(),
+    scratchRetentionDays: smallint("scratch_retention_days").notNull().default(14),
+    /** Null leaves completed sessions open indefinitely. Only a recorded completion starts the clock. */
+    completedArchiveDays: smallint("completed_archive_days"),
+    /** ADR-0095. Existing tenants must explicitly opt into protected persistence. */
+    artifactStorageMode: text("artifact_storage_mode", { enum: ["disabled", "enabled", "encrypted_only"] })
+      .notNull()
+      .default("disabled"),
+    artifactRetentionDays: smallint("artifact_retention_days").notNull().default(30),
+    artifactPolicyRevision: integer("artifact_policy_revision").notNull().default(1),
+    /** Last transition to disabled. A subsequent opt-in cannot restore prior generations. */
+    artifactDisabledRevision: integer("artifact_disabled_revision").notNull().default(0),
     allowedPermissionModes: text("allowed_permission_modes")
       .array()
       .notNull()
@@ -1787,6 +1931,17 @@ export const workZonePolicies = appSchema.table(
       .default(sql`'{github.com,gitlab.com,bitbucket.org,codeberg.org}'::text[]`),
   },
   (t) => [
+    check("work_zone_policies_scratch_retention_ck", sql`${t.scratchRetentionDays} between 1 and 90`),
+    check("work_zone_policies_completed_archive_ck", sql`${t.completedArchiveDays} between 1 and 3650`),
+    check(
+      "work_zone_policies_artifact_mode_ck",
+      sql`${t.artifactStorageMode} in ('disabled','enabled','encrypted_only')`,
+    ),
+    check("work_zone_policies_artifact_retention_ck", sql`${t.artifactRetentionDays} between 1 and 3650`),
+    check(
+      "work_zone_policies_artifact_revision_ck",
+      sql`${t.artifactPolicyRevision} > 0 and ${t.artifactDisabledRevision} between 0 and ${t.artifactPolicyRevision}`,
+    ),
     check("work_zone_policies_runtime_updates_ck", sql`${t.runtimeUpdates} in ('automatic','notify','off')`),
     check("work_zone_policies_bot_sessions_max_ck", sql`${t.botSessionsMax} between 0 and 1000`),
     check(
@@ -1827,21 +1982,67 @@ export const deviceEnrollments = appSchema.table(
   "device_enrollments",
   {
     codeHash: text("code_hash").primaryKey(),
+    /** Legacy requests are isolated from every signed intent, including an in-flight request on deployment. */
+    intent: text("intent", { enum: ["legacy", "new", "upgrade", "replace_lost_key"] })
+      .notNull()
+      .default("legacy"),
+    approvalId: uuid("approval_id").unique(),
+    clientId: text("client_id"),
+    candidateFingerprint: text("candidate_fingerprint"),
+    targetDeviceId: uuid("target_device_id"),
+    expectedGeneration: integer("expected_generation"),
+    currentFingerprint: text("current_fingerprint"),
     organizationId: orgId(),
     userId: uuid("user_id").notNull(),
     expiresAt: ts("expires_at").notNull(),
     consumedAt: ts("consumed_at"),
     createdAt: createdAt(),
   },
-  (t) => [index("device_enrollments_org_idx").on(t.organizationId)],
+  (t) => [
+    index("device_enrollments_org_idx").on(t.organizationId),
+    // The target is never inferred from the credential. Foreign keys bypass RLS, so carry tenant and owner.
+    foreignKey({
+      name: "device_enrollments_target_owner_fk",
+      columns: [t.organizationId, t.userId, t.targetDeviceId],
+      foreignColumns: [devices.organizationId, devices.ownerUserId, devices.id],
+    }).onDelete("cascade"),
+    check(
+      "device_enrollments_intent_ck",
+      sql`(
+      (${t.intent} = 'legacy' and ${t.approvalId} is null and ${t.clientId} is null
+        and ${t.candidateFingerprint} is null and ${t.targetDeviceId} is null
+        and ${t.expectedGeneration} is null and ${t.currentFingerprint} is null)
+      or
+      (${t.approvalId} is not null and ${t.clientId} ~ '^[A-Za-z0-9._-]{1,128}$'
+        and ${t.candidateFingerprint} ~ '^[0-9a-f]{64}$' and isfinite(${t.expiresAt}) and (
+          (${t.intent} = 'new' and ${t.targetDeviceId} is null
+            and ${t.expectedGeneration} is null and ${t.currentFingerprint} is null)
+          or (${t.intent} = 'upgrade' and ${t.targetDeviceId} is not null
+            and ${t.expectedGeneration} = 0 and ${t.currentFingerprint} is null)
+          or (${t.intent} = 'replace_lost_key' and ${t.targetDeviceId} is not null
+            and ${t.expectedGeneration} between 1 and 2147483646
+            and ${t.currentFingerprint} ~ '^[0-9a-f]{64}$' and ${t.currentFingerprint} <> ${t.candidateFingerprint})
+        ))
+    ) is true`,
+    ),
+  ],
 );
 
 /** NO absolute path column, ever (AGENTS principle 7). `local_id` is the daemon's opaque id. */
 export const projects = appSchema.table(
   "projects",
   {
+    /** A permanent, server-only marker. A missing owner-filtered reservation is never evidence of an ordinary project. */
+    folderPreparationId: uuid("folder_preparation_id"),
     id: id(),
     organizationId: orgId(),
+    kind: text("kind", { enum: ["folder", "scratch"] })
+      .notNull()
+      .default("folder"),
+    expiresAt: ts("expires_at"),
+    scratchNotifiedAt: ts("scratch_notified_at"),
+    scratchReady: boolean("scratch_ready").notNull().default(false),
+    scratchRemovedAt: ts("scratch_removed_at"),
     deviceId: uuid("device_id")
       .notNull()
       .references(() => devices.id, { onDelete: "cascade" }),
@@ -1860,6 +2061,15 @@ export const projects = appSchema.table(
     removedAt: ts("removed_at"),
   },
   (t) => [
+    check(
+      "projects_scratch_expiry_check",
+      sql`(${t.kind} = 'scratch' and ${t.expiresAt} is not null and ${t.git} is false and ${t.createdBy} is not null) or (${t.kind}='folder' and ${t.expiresAt} is null)`,
+    ),
+    index("projects_scratch_expiry_idx").on(t.expiresAt).where(sql`kind='scratch'`),
+    unique("project_folder_uq").on(t.organizationId, t.id, t.deviceId, t.folderPreparationId),
+    uniqueIndex("project_folder_reserved_uq")
+      .on(t.folderPreparationId)
+      .where(sql`folder_preparation_id is not null`),
     uniqueIndex("projects_device_local_uq").on(t.deviceId, t.localId),
     /** Phase 07.5: target of composite foreign keys that carry the organization and the project's device. */
     unique("projects_org_id_device_uq").on(t.organizationId, t.id, t.deviceId),
@@ -2057,10 +2267,49 @@ export const accountPoolPolicies = appSchema.table(
 
 // ---------------------------------------------------------------- work sessions
 
+const WORK_SESSION_LIFECYCLE = [
+  "draft",
+  "provisioning",
+  "idle",
+  "running",
+  "waiting_approval",
+  "host_offline",
+  "completed",
+  "failed",
+  "archived",
+] as const;
+export type StoredWorkSessionStatus = (typeof WORK_SESSION_LIFECYCLE)[number];
+
+// 10-11. The typing client is independent of the execution host and runtime permission mode.
+const PROMPT_MODES = ["queue", "steer", "interrupt"] as const;
+const PROMPT_PRIORITIES = ["low", "normal", "high"] as const;
+const PROMPT_ORIGINS = [
+  "unknown",
+  "web",
+  "mobile",
+  "unpaired",
+  "verified_device",
+  "agent",
+  "system",
+] as const;
+const promptOrigin = () => ({
+  originSource: text("origin_source", { enum: PROMPT_ORIGINS }).notNull().default("unknown"),
+  clientKind: text("client_kind", { enum: ["web", "desktop", "mobile", "agent", "system"] }),
+  originDeviceId: uuid("origin_device_id"),
+});
+
 export const workSessions = appSchema.table(
   "work_sessions",
   {
+    queueRevision: integer("queue_revision").notNull().default(1),
+    /** A permanent, server-only marker. A missing owner-filtered reservation is never evidence of an ordinary project. */
+    folderPreparationId: uuid("folder_preparation_id"),
+    mcpTainted: boolean("mcp_tainted").notNull().default(false),
+    mcpBound: boolean("mcp_bound").notNull().default(false),
+    mcpGeneration: uuid("mcp_generation"),
     id: id(),
+    /** Reassignment invalidates previously minted proxy credentials, even if assigned back. */
+    proxyEpoch: uuid("proxy_epoch"),
     organizationId: orgId(),
     conversationId: uuid("conversation_id")
       .notNull()
@@ -2077,20 +2326,13 @@ export const workSessions = appSchema.table(
     model: text("model"),
     /** Requested (authorized) session mode (P-04). */
     permissionMode: text("permission_mode", { enum: PERMISSION_MODES }).notNull().default("default"),
-    status: text("status", {
-      enum: [
-        "provisioning",
-        "idle",
-        "running",
-        "waiting_approval",
-        "host_offline",
-        "completed",
-        "failed",
-        "archived",
-      ],
-    })
+    // Only the private admission can be a draft. An actual row is always an activated session.
+    status: text("status", { enum: WORK_SESSION_LIFECYCLE })
+      .$type<Exclude<StoredWorkSessionStatus, "draft">>()
       .notNull()
       .default("provisioning"),
+    offlineSince: ts("offline_since"),
+    completedAt: ts("completed_at"),
     title: text("title").notNull(),
     /**
      * Where the title came from (D-19, P-14): `user` typed it (never replaced), `heuristic` is the prompt's first
@@ -2110,6 +2352,15 @@ export const workSessions = appSchema.table(
     runtimeSessionId: text("runtime_session_id"),
     worktree: boolean("worktree").notNull().default(false),
     branch: text("branch"),
+    /** The first admitted revision is immutable. Null means no verified history, including pre-upgrade sessions. */
+    checkoutAdmission: jsonb("checkout_admission").$type<
+      { kind: "commit"; baseSha: string } | { kind: "unborn" } | { kind: "non_git" }
+    >(),
+    /** Server-only recovery choices for the failed start, independently clearable without touching the base. */
+    checkoutConflict: jsonb("checkout_conflict").$type<{
+      startCommandId: string;
+      choices: ["retry", "cancel"] | ["copy", "retry", "cancel"];
+    }>(),
     /** Highest device localSeq stored for this session (Device Link replay de-duplication). */
     lastLocalSeq: bigint("last_local_seq", { mode: "number" }).notNull().default(0),
     lastError: text("last_error"),
@@ -2162,14 +2413,43 @@ export const workSessions = appSchema.table(
     skillBundleAppliedId: uuid("skill_bundle_applied_id"),
   },
   (t) => [
+    unique("session_folder_uq").on(t.organizationId, t.id, t.deviceId, t.createdBy, t.folderPreparationId),
+    uniqueIndex("session_folder_reserved_uq")
+      .on(t.folderPreparationId)
+      .where(sql`folder_preparation_id is not null`),
     index("work_sessions_org_idx").on(t.organizationId, t.projectId),
+    index("work_sessions_archive_due_idx")
+      .on(t.organizationId, t.completedAt, t.id)
+      .where(sql`status = 'completed' and completed_at is not null`),
     // 06.1: attachment routes find the session of a `work_session` conversation on every preview.
     index("work_sessions_conversation_idx").on(t.organizationId, t.conversationId),
     modeCheck("work_sessions_permission_mode_ck", t.permissionMode),
+    check(
+      "work_sessions_checkout_admission_ck",
+      sql`(${t.checkoutAdmission} is null
+        or ${t.checkoutAdmission} in ('{"kind":"unborn"}'::jsonb, '{"kind":"non_git"}'::jsonb)
+        or (jsonb_typeof(${t.checkoutAdmission}->'baseSha') = 'string'
+          and ${t.checkoutAdmission}->>'baseSha' ~ '^([0-9a-f]{40}|[0-9a-f]{64})$'
+          and ${t.checkoutAdmission} = jsonb_build_object('kind','commit','baseSha',${t.checkoutAdmission}->>'baseSha'))
+        ) is true`,
+    ),
+    check(
+      "work_sessions_checkout_conflict_ck",
+      sql`(${t.checkoutConflict} is null
+        or (${t.checkoutConflict}->>'startCommandId' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+          and ${t.checkoutConflict}->'choices' in ('["retry","cancel"]'::jsonb, '["copy","retry","cancel"]'::jsonb)
+          and ${t.checkoutConflict} = jsonb_build_object('startCommandId',${t.checkoutConflict}->>'startCommandId',
+            'choices',${t.checkoutConflict}->'choices'))
+        ) is true`,
+    ),
+    check("work_sessions_activated_ck", sql`status <> 'draft'`),
     check("work_sessions_title_source_ck", sql`${t.titleSource} in ('user','heuristic','auto')`),
     check("work_sessions_visibility_ck", sql`${t.visibility} in ('owner','project','teams','people')`),
     /** Phase 07.5: target of composite foreign keys that carry the organization (FKs bypass RLS). */
     unique("work_sessions_org_id_uq").on(t.organizationId, t.id),
+    unique("work_sessions_org_host_uq").on(t.organizationId, t.id, t.deviceId),
+    unique("work_sessions_artifact_scope_uq").on(t.organizationId, t.id, t.deviceId, t.projectId),
+    check("work_queue_revision_ck", sql`queue_revision >= 1`),
     // Phase 07.16: composite with the organization (FKs bypass RLS). The migration narrows the action to
     // `SET NULL ("started_by_agent_id")` (no drizzle builder for the column list), so a deleted bot never nulls
     // `organization_id`.
@@ -2190,6 +2470,161 @@ export const workSessions = appSchema.table(
     index("work_sessions_pool_account_idx")
       .on(t.organizationId, t.poolAccountId)
       .where(sql`pool_account_id is not null`),
+  ],
+);
+
+// ADR-0085. A pre-authorization supplements device.use. A team scope always names a repository too.
+export const workHostGrants = appSchema.table(
+  "work_host_grants",
+  {
+    id: id(),
+    organizationId: orgId(),
+    ownerUserId: uuid("owner_user_id").notNull(),
+    deviceId: uuid("device_id").notNull(),
+    keyGeneration: integer("key_generation").notNull(),
+    projectId: uuid("project_id").notNull(),
+    teamUnitId: uuid("team_unit_id"),
+    runtime: text("runtime", { enum: ["claude-code", "codex"] }).notNull(),
+    maxMode: text("max_mode", { enum: PERMISSION_MODES }).notNull(),
+    revision: integer("revision").notNull().default(1),
+    createdAt: createdAt(),
+    revokedAt: ts("revoked_at"),
+  },
+  (t) => [
+    unique("host_grant_org_id_uq").on(t.organizationId, t.id),
+    foreignKey({
+      name: "host_grant_owner_fk",
+      columns: [t.organizationId, t.ownerUserId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    foreignKey({
+      name: "host_grant_repo_fk",
+      columns: [t.organizationId, t.projectId, t.deviceId],
+      foreignColumns: [projects.organizationId, projects.id, projects.deviceId],
+    }),
+    foreignKey({
+      name: "host_grant_team_fk",
+      columns: [t.organizationId, t.teamUnitId],
+      foreignColumns: [orgUnits.organizationId, orgUnits.id],
+    }),
+    uniqueIndex("host_grant_project_live_uq")
+      .on(t.organizationId, t.deviceId, t.ownerUserId, t.keyGeneration, t.projectId, t.runtime)
+      .where(sql`revoked_at is null and team_unit_id is null`),
+    uniqueIndex("host_grant_team_live_uq")
+      .on(t.organizationId, t.deviceId, t.ownerUserId, t.keyGeneration, t.projectId, t.teamUnitId, t.runtime)
+      .where(sql`revoked_at is null and team_unit_id is not null`),
+    modeCheck("host_grant_mode_ck", t.maxMode),
+    check(
+      "host_grant_scope_ck",
+      sql`key_generation > 0 and revision > 0 and runtime in ('claude-code','codex')`,
+    ),
+  ],
+);
+
+// Drafts reserve their permanent session ID here, before a conversation or executable session exists.
+// intent is the bounded normalized request (including settings, audience and optional prompt). It is
+// requester-only and erased on a terminal decision. The keyed fingerprint survives for safe retries.
+export const workSessionAdmissions = appSchema.table(
+  "work_session_admissions",
+  {
+    ...promptOrigin(),
+    organizationId: orgId(),
+    sessionId: uuid("session_id").notNull().default(sql`uuidv7()`),
+    id: uuid("id").notNull().default(sql`uuidv7()`),
+    requesterId: uuid("requester_id").notNull(),
+    ownerUserId: uuid("owner_user_id").notNull(),
+    deviceId: uuid("device_id").notNull(),
+    keyGeneration: integer("key_generation").notNull(),
+    projectId: uuid("project_id").notNull(),
+    runtime: text("runtime", { enum: ["claude-code", "codex"] }).notNull(),
+    permissionMode: text("permission_mode", { enum: PERMISSION_MODES }).notNull(),
+    version: integer("version").notNull().default(1),
+    revision: integer("revision").notNull().default(1),
+    operationId: uuid("operation_id").notNull(),
+    fingerprint: text("fingerprint").notNull(),
+    firstPromptId: uuid("first_prompt_id"),
+    intent: jsonb("intent").$type<Record<string, unknown>>(),
+    state: text("state", {
+      enum: ["pending", "accepted", "promoting", "activated", "rejected", "withdrawn", "expired", "failed"],
+    })
+      .notNull()
+      .default("pending"),
+    grantId: uuid("grant_id"),
+    grantRevision: integer("grant_revision"),
+    decidedBy: uuid("decided_by"),
+    decidedAt: ts("decided_at"),
+    activatedSessionId: uuid("activated_session_id"),
+    expiresAt: ts("expires_at").notNull().default(sql`statement_timestamp() + interval '24 hours'`),
+    createdAt: ts("created_at").notNull().default(sql`statement_timestamp()`),
+    updatedAt: ts("updated_at").notNull().default(sql`statement_timestamp()`),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.sessionId] }),
+    unique("admission_request_uq").on(t.organizationId, t.id),
+    foreignKey({
+      name: "admission_prompt_origin_fk",
+      columns: [t.organizationId, t.originDeviceId],
+      foreignColumns: [devices.organizationId, devices.id],
+    }),
+    unique("admission_operation_uq").on(t.organizationId, t.requesterId, t.operationId),
+    index("admission_pending_host_idx")
+      .on(t.organizationId, t.ownerUserId, t.expiresAt, t.id)
+      .where(sql`state='pending'`),
+    index("admission_grant_idx").on(t.organizationId, t.grantId).where(sql`grant_id is not null`),
+    foreignKey({
+      name: "admission_requester_fk",
+      columns: [t.organizationId, t.requesterId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    foreignKey({
+      name: "admission_owner_fk",
+      columns: [t.organizationId, t.ownerUserId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    foreignKey({
+      name: "admission_decider_fk",
+      columns: [t.organizationId, t.decidedBy],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    foreignKey({
+      name: "admission_repo_fk",
+      columns: [t.organizationId, t.projectId, t.deviceId],
+      foreignColumns: [projects.organizationId, projects.id, projects.deviceId],
+    }),
+    foreignKey({
+      name: "admission_grant_fk",
+      columns: [t.organizationId, t.grantId],
+      foreignColumns: [workHostGrants.organizationId, workHostGrants.id],
+    }),
+    foreignKey({
+      name: "admission_activation_fk",
+      columns: [t.organizationId, t.activatedSessionId],
+      foreignColumns: [workSessions.organizationId, workSessions.id],
+    }),
+    modeCheck("admission_mode_ck", t.permissionMode),
+    check(
+      "admission_scope_ck",
+      sql`version=1 and revision>0 and key_generation>0 and runtime in ('claude-code','codex')
+      and owner_user_id <> requester_id and fingerprint ~ '^[0-9a-f]{64}$'
+      and expires_at <= created_at + interval '24 hours'`,
+    ),
+    check(
+      "admission_state_ck",
+      sql`state in ('pending','accepted','promoting','activated','rejected','withdrawn','expired','failed')
+      and (state='activated') = (activated_session_id is not null)
+      and (activated_session_id is null or activated_session_id=session_id)
+      and (grant_id is null)=(grant_revision is null) and (grant_revision is null or grant_revision>0)
+      and (state='pending')=(decided_at is null)
+      and (state<>'pending' or (decided_by is null and grant_id is null))
+      and (state not in ('accepted','promoting','activated','rejected') or decided_by is not distinct from owner_user_id)
+      and (state<>'withdrawn' or decided_by is not distinct from requester_id)`,
+    ),
+    check(
+      "admission_intent_ck",
+      sql`(state in ('pending','accepted','promoting'))=(intent is not null)
+      and (intent is null or (jsonb_typeof(intent)='object' and octet_length(intent::text)<=393216
+        and ((intent ? 'prompt')=(first_prompt_id is not null))))`,
+    ),
   ],
 );
 
@@ -2311,6 +2746,12 @@ export const workProjectCreations = appSchema.table(
   {
     id: id(),
     organizationId: orgId(),
+    approvalId: uuid("approval_id"),
+    cardMessageId: uuid("card_message_id"),
+    firstPrompt: text("first_prompt"),
+    extraTeamUnitIds: uuid("extra_team_unit_ids").array().notNull().default(sql`'{}'::uuid[]`),
+    firstSessionId: uuid("first_session_id"),
+    scratchSessionId: uuid("scratch_session_id"),
     requestedBy: uuid("requested_by").notNull(),
     /** The team or department the project is created in. */
     parentUnitId: uuid("parent_unit_id").notNull(),
@@ -2338,6 +2779,8 @@ export const workProjectCreations = appSchema.table(
     finishedAt: ts("finished_at"),
   },
   (t) => [
+    check("work_project_creations_extra_teams_ck", sql`cardinality(${t.extraTeamUnitIds}) <= 5`),
+    uniqueIndex("work_project_creations_scratch_uq").on(t.scratchSessionId).where(sql`state='pending'`),
     foreignKey({
       name: "work_project_creations_parent_fk",
       columns: [t.organizationId, t.parentUnitId],
@@ -2422,16 +2865,159 @@ export const workSessionGrants = appSchema.table(
   ],
 );
 
+/** A private preference. A new subscription gets a different epoch even if it replaces a revoked row. */
+export const workSessionFollows = appSchema.table(
+  "work_session_follows",
+  {
+    organizationId: orgId(),
+    workSessionId: uuid("work_session_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    epoch: uuid("epoch").notNull().default(sql`uuidv7()`),
+    revision: integer("revision").notNull().default(1),
+    startedAt: ts("started_at").notNull().default(sql`clock_timestamp()`),
+    revokedAt: ts("revoked_at"),
+  },
+  (t) => [
+    unique("launch_follow_epoch_uq").on(t.organizationId, t.workSessionId, t.userId, t.epoch),
+    primaryKey({ name: "work_follow_pk", columns: [t.organizationId, t.workSessionId, t.userId] }),
+    foreignKey({
+      name: "work_follow_session_fk",
+      columns: [t.organizationId, t.workSessionId],
+      foreignColumns: [workSessions.organizationId, workSessions.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "work_follow_member_fk",
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("cascade"),
+    index("work_follow_member_idx").on(t.organizationId, t.userId),
+    index("work_follow_live_idx")
+      .on(t.organizationId, t.workSessionId, t.userId)
+      .where(sql`revoked_at is null`),
+    check("work_follow_history_ck", sql`revision > 0 and (revoked_at is null or revoked_at >= started_at)`),
+  ],
+);
+
+/** A ceiling on an independently authorized principal. Never a membership or a visibility grant. */
+export const workSessionParticipants = appSchema.table(
+  "work_session_participants",
+  {
+    organizationId: orgId(),
+    workSessionId: uuid("work_session_id").notNull(),
+    principalKind: text("principal_kind", { enum: ["user", "agent"] }).notNull(),
+    principalId: uuid("principal_id").notNull(),
+    // Each discriminated subject gets its own composite FK, including on retired revisions.
+    memberId: uuid("member_id").generatedAlwaysAs(
+      sql`case when principal_kind = 'user' then principal_id end`,
+    ),
+    agentId: uuid("agent_id").generatedAlwaysAs(
+      sql`case when principal_kind = 'agent' then principal_id end`,
+    ),
+    template: text("template", { enum: ["owner", "collaborator", "reviewer", "viewer"] }).notNull(),
+    revision: integer("revision").notNull(),
+    assignedBy: uuid("assigned_by").notNull(),
+    assignedAt: ts("assigned_at").notNull().default(sql`clock_timestamp()`),
+    retiredAt: ts("retired_at"),
+  },
+  (t) => [
+    primaryKey({
+      name: "work_participant_pk",
+      columns: [t.organizationId, t.workSessionId, t.principalKind, t.principalId, t.revision],
+    }),
+    foreignKey({
+      name: "work_participant_session_fk",
+      columns: [t.organizationId, t.workSessionId],
+      foreignColumns: [workSessions.organizationId, workSessions.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "work_participant_member_fk",
+      columns: [t.organizationId, t.memberId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    foreignKey({
+      name: "work_participant_agent_fk",
+      columns: [t.organizationId, t.agentId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }),
+    foreignKey({
+      name: "work_participant_assigner_fk",
+      columns: [t.organizationId, t.assignedBy],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    uniqueIndex("work_participant_current_uq")
+      .on(t.organizationId, t.workSessionId, t.principalKind, t.principalId)
+      .where(sql`retired_at is null`),
+    index("work_participant_subject_idx").on(t.organizationId, t.principalKind, t.principalId),
+    check("work_participant_subject_ck", sql`principal_kind in ('user', 'agent')`),
+    check("work_participant_template_ck", sql`template in ('owner', 'collaborator', 'reviewer', 'viewer')`),
+    check(
+      "work_participant_history_ck",
+      sql`revision > 0 and (retired_at is null or retired_at >= assigned_at)`,
+    ),
+  ],
+);
+
+// PostgreSQL CHECK constraints cannot contain a subquery. Expand the bounded positions so
+// every item is checked, including duplicate identities or paths under a different name.
+const hostFileRefsCheck = (refs: AnyPgColumn) => {
+  const limit = 10;
+  const slots = Array.from({ length: limit }, (_, position) => {
+    const index = sql.raw(String(position));
+    const file = sql`(${refs}->'files'->${index})`;
+    const path = sql`(${file}->>'path')`;
+    const expiry = sql`(${file}->>'expiresAt')`;
+    return sql`(${file} is null or (
+      ${file}=jsonb_build_object('path',${path},'identity',${file}->>'identity','expiresAt',${expiry})
+      and char_length(${path}) between 1 and 1024
+      and ${path} !~ '(^[~/]|(^|/)[.]|//|[ .](/|$)|/$|[[:cntrl:]:]|~[0-9])'
+      and strpos(${path},chr(92))=0
+      and ${file}->>'identity' ~ '^[a-zA-Z0-9_-]{43}$'
+      and ${expiry} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,11})?Z$'
+      and pg_input_is_valid(${expiry},'timestamp with time zone')
+      and not ((jsonb_path_query_array(${refs},'$.files[*].path')-${index}) ? ${path})
+      and not ((jsonb_path_query_array(${refs},'$.files[*].identity')-${index}) ? (${file}->>'identity'))
+    ))`;
+  });
+  return check(
+    "work_prompt_host_file_refs_ck",
+    sql`(${refs} is null or
+    case when jsonb_typeof(${refs}->'files')='array' then
+      ${refs}=jsonb_build_object('checkoutGeneration',${refs}->>'checkoutGeneration','files',${refs}->'files')
+      and ${refs}->>'checkoutGeneration' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+      and jsonb_array_length(${refs}->'files') between 1 and ${sql.raw(String(limit))}
+      and octet_length(${refs}::text)<=65536
+      and ${sql.join(slots, sql` and `)}
+    else false end) is true`,
+  );
+};
+
 export const workPrompts = appSchema.table(
   "work_prompts",
   {
     id: id(),
+    /** ADR-0065. NULL is unknown. Only an eligible original send may be typed. */
+    learningInput: text("learning_input", { enum: ["typed", "excluded"] }),
+    learningFeedback: text("learning_feedback", { enum: ["correction", "instruction"] }),
+    learningSkillVersionId: uuid("learning_skill_version_id"),
+    appliedSkillVersionId: uuid("applied_skill_version_id"),
     organizationId: orgId(),
     workSessionId: uuid("work_session_id")
       .notNull()
       .references(() => workSessions.id, { onDelete: "cascade" }),
     authorUserId: uuid("author_user_id").notNull(),
-    originDeviceId: uuid("origin_device_id"),
+    ...promptOrigin(),
+    operationId: uuid("operation_id"),
+    executionDeviceId: uuid("execution_device_id"),
+    requestedMode: text("requested_mode", { enum: PROMPT_MODES }),
+    executionMode: text("execution_mode", { enum: PROMPT_MODES }),
+    version: integer("version").notNull().default(1),
+    priority: text("priority", { enum: PROMPT_PRIORITIES }).notNull().default("normal"),
+    runNext: boolean("run_next").notNull().default(false),
+    /** Immutable evidence of a chosen host file. No handle, authority, attachment or file contents. */
+    hostFileRefs: jsonb("host_file_refs").$type<{
+      checkoutGeneration: string;
+      files: SessionFileSelection[];
+    }>(),
     body: text("body").notNull(),
     status: text("status", { enum: ["queued", "dispatched", "running", "completed", "failed", "cancelled"] })
       .notNull()
@@ -2470,8 +3056,74 @@ export const workPrompts = appSchema.table(
      * as its own turn or goes back to the queue. Written only by the API; no FK (removed with the session's prompts).
      */
     steeredInto: uuid("steered_into"),
+    /** The dispatch decision, replaced only when the arbiter genuinely dispatches another attempt. */
+    executionGrant: jsonb("execution_grant").$type<{
+      id: string;
+      organizationId: string;
+      promptId: string;
+      sessionId: string;
+      deviceId: string;
+      ownerId: string;
+      payerId: string;
+      actorId: string;
+      model: string;
+      runtime: "claude-code" | "codex";
+      authority: "proxy" | "direct";
+      precision: "aggregate" | "partial" | null;
+    }>(),
   },
   (t) => [
+    foreignKey({
+      name: "work_prompts_learning_version_fk",
+      columns: [t.organizationId, t.learningSkillVersionId],
+      foreignColumns: [skillVersions.organizationId, skillVersions.id],
+    }),
+    foreignKey({
+      name: "work_prompts_applied_version_fk",
+      columns: [t.organizationId, t.appliedSkillVersionId],
+      foreignColumns: [skillVersions.organizationId, skillVersions.id],
+    }),
+    check(
+      "work_prompts_applied_ck",
+      sql`${t.appliedSkillVersionId} is null or (${t.learningSkillVersionId} is not null and ${t.learningSkillVersionId}=${t.appliedSkillVersionId})`,
+    ),
+    check(
+      "work_prompts_learning_ck",
+      sql`(${t.learningInput} is null or ${t.learningInput} in ('typed','excluded')) and ((${t.learningFeedback} is null and ${t.learningSkillVersionId} is null) or (${t.learningInput} is not distinct from 'typed' and ${t.learningFeedback} is not null and ${t.learningFeedback} in ('correction','instruction') and ${t.learningSkillVersionId} is not null))`,
+    ),
+    unique("work_prompts_org_id_uq").on(t.organizationId, t.id),
+    unique("work_prompt_session_id_uq").on(t.organizationId, t.workSessionId, t.id),
+    foreignKey({
+      name: "work_prompt_execution_fk",
+      columns: [t.organizationId, t.workSessionId, t.executionDeviceId],
+      foreignColumns: [workSessions.organizationId, workSessions.id, workSessions.deviceId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "work_prompt_origin_fk",
+      columns: [t.organizationId, t.originDeviceId],
+      foreignColumns: [devices.organizationId, devices.id],
+    }),
+    hostFileRefsCheck(t.hostFileRefs),
+    check("work_prompt_version_ck", sql`version >= 1`),
+    check("work_prompt_priority_ck", sql`priority in ('low','normal','high')`),
+    check(
+      "work_prompt_delivery_ck",
+      sql`(requested_mode is null or requested_mode in ('queue','steer','interrupt')) and (execution_mode is null or execution_mode in ('queue','steer','interrupt'))`,
+    ),
+    check(
+      "work_prompt_identity_ck",
+      sql`(operation_id is null and origin_source='unknown' and client_kind is null and execution_device_id is null and requested_mode is null)
+      or (operation_id is not null and requested_mode is not null and execution_device_id is not null and client_kind is not null
+      and ((origin_source='verified_device' and client_kind='desktop' and origin_device_id is not null)
+       or (origin_device_id is null and ((origin_source='unpaired' and client_kind='desktop') or
+         (origin_source in ('web','mobile','agent','system') and client_kind=origin_source)))))`,
+    ),
+    uniqueIndex("work_prompt_run_next_uq")
+      .on(t.organizationId, t.workSessionId)
+      .where(sql`status='queued' and run_next`),
+    index("work_prompt_waiting_idx")
+      .on(t.organizationId, t.workSessionId, t.priority, t.position, t.createdAt, t.id)
+      .where(sql`status='queued'`),
     index("work_prompts_session_idx").on(t.organizationId, t.workSessionId, t.position),
     check("work_prompts_account_switches_ck", sql`${t.accountSwitches} between 0 and 3`),
     modeCheck("work_prompts_permission_mode_ck", t.permissionMode),
@@ -2499,14 +3151,100 @@ export const workPrompts = appSchema.table(
   ],
 );
 
+/** A successful operation is immutable. Compare the keyed fingerprint after a fresh permission decision. */
+export const workPromptOperations = appSchema.table(
+  "work_prompt_operations",
+  {
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    actorKind: text("actor_kind", { enum: ["user", "agent"] }).notNull(),
+    actorId: uuid("actor_id").notNull(),
+    operationId: uuid("operation_id").notNull(),
+    verb: text("verb").notNull(),
+    targetId: uuid("target_id").notNull(),
+    fingerprint: text("fingerprint").notNull(),
+    workSessionId: uuid("work_session_id").notNull(),
+    promptId: uuid("prompt_id").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({
+      name: "work_prompt_operations_pk",
+      columns: [t.organizationId, t.userId, t.actorKind, t.actorId, t.operationId],
+    }),
+    foreignKey({
+      name: "work_operation_prompt_fk",
+      columns: [t.organizationId, t.workSessionId, t.promptId],
+      foreignColumns: [workPrompts.organizationId, workPrompts.workSessionId, workPrompts.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "work_operation_requester_fk",
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    index("work_operation_prompt_idx").on(t.organizationId, t.workSessionId, t.promptId),
+    check("work_operation_actor_ck", sql`(actor_kind='user' and actor_id=user_id) or actor_kind='agent'`),
+    check(
+      "work_operation_action_ck",
+      sql`verb in ('submit','start','edit','cancel','move','reorder','priority','run_next','steer','interrupt') and fingerprint ~ '^[a-f0-9]{64}$'`,
+    ),
+  ],
+);
+
+/** Only the session audience may read the previous version. Keep text out of operation receipts. */
+export const workPromptRevisions = appSchema.table(
+  "work_prompt_revisions",
+  {
+    organizationId: orgId(),
+    workSessionId: uuid("work_session_id").notNull(),
+    promptId: uuid("prompt_id").notNull(),
+    version: integer("version").notNull(),
+    queueRevision: integer("queue_revision").notNull(),
+    actorUserId: uuid("actor_user_id").notNull(),
+    body: text("body").notNull(),
+    priority: text("priority", { enum: PROMPT_PRIORITIES }).notNull(),
+    position: integer("position").notNull(),
+    runNext: boolean("run_next").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({
+      name: "work_prompt_revisions_pk",
+      columns: [t.organizationId, t.workSessionId, t.promptId, t.version],
+    }),
+    foreignKey({
+      name: "work_revision_prompt_fk",
+      columns: [t.organizationId, t.workSessionId, t.promptId],
+      foreignColumns: [workPrompts.organizationId, workPrompts.workSessionId, workPrompts.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "work_revision_actor_fk",
+      columns: [t.organizationId, t.actorUserId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    check(
+      "work_revision_ck",
+      sql`version>=1 and queue_revision>=1 and priority in ('low','normal','high') and length(body) between 1 and 50000`,
+    ),
+  ],
+);
+
 export const workApprovals = appSchema.table(
   "work_approvals",
   {
+    // A historical approval has no evidenced attempt and cannot back a reusable allowance.
+    attemptId: uuid("attempt_id"),
+    deviceId: uuid("device_id"),
+    deviceGeneration: integer("device_generation"),
+    tool: text("tool"),
+    deadline: ts("deadline"),
+    decisionCommandId: uuid("decision_command_id"),
     id: id(),
     organizationId: orgId(),
     workSessionId: uuid("work_session_id")
       .notNull()
       .references(() => workSessions.id, { onDelete: "cascade" }),
+    promptId: uuid("prompt_id"),
     request: jsonb("request").$type<{ tool: string; summary: string; paths: string[] }>().notNull(),
     status: text("status", { enum: ["pending", "approved", "denied", "expired"] })
       .notNull()
@@ -2517,7 +3255,42 @@ export const workApprovals = appSchema.table(
     createdAt: createdAt(),
     decidedAt: ts("decided_at"),
   },
-  (t) => [index("work_approvals_session_idx").on(t.organizationId, t.workSessionId)],
+  (t) => [
+    index("work_approvals_session_idx").on(t.organizationId, t.workSessionId),
+    unique("work_approval_identity_uq").on(
+      t.organizationId,
+      t.workSessionId,
+      t.deviceId,
+      t.deviceGeneration,
+      t.id,
+    ),
+    foreignKey({
+      name: "work_approval_device_fk",
+      columns: [t.organizationId, t.workSessionId, t.deviceId],
+      foreignColumns: [workSessions.organizationId, workSessions.id, workSessions.deviceId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "work_approval_command_fk",
+      columns: [t.organizationId, t.workSessionId, t.deviceId, t.decisionCommandId],
+      foreignColumns: [
+        deviceCommands.organizationId,
+        deviceCommands.workSessionId,
+        deviceCommands.deviceId,
+        deviceCommands.id,
+      ],
+    }),
+    uniqueIndex("work_approval_command_uq")
+      .on(t.organizationId, t.decisionCommandId)
+      .where(sql`decision_command_id is not null`),
+    index("work_approval_deadline_idx")
+      .on(t.organizationId, t.deadline, t.id)
+      .where(sql`status='pending' and deadline is not null`),
+    check(
+      "work_approval_attempt_ck",
+      sql`(attempt_id is null and device_id is null and device_generation is null and tool is null and deadline is null and decision_command_id is null)
+      or (attempt_id is not null and prompt_id is not null and device_id is not null and device_generation is not null and device_generation>0 and tool is not null and length(tool) between 1 and 512 and deadline is not null)`,
+    ),
+  ],
 );
 
 // ---------------------------------------------------------------- bot Work Zone orchestration (Phase 07.16)
@@ -2791,7 +3564,7 @@ export const botWorkSessionFiles = appSchema.table(
     index("bot_work_session_files_prompt_idx").on(t.organizationId, t.workPromptId),
     check(
       "bot_work_session_files_owner_ck",
-      sql`(${t.workPromptId} is null and ${t.agentId} is not null and ${t.eventId} is not null) or (${t.workPromptId} is not null and ${t.agentId} is null and ${t.eventId} is null and ${t.direction} = 'to_device')`,
+      sql`(${t.workPromptId} is null and ${t.agentId} is not null and ${t.eventId} is not null) or (${t.workPromptId} is not null and ${t.agentId} is null and ${t.eventId} is null)`,
     ),
     check("bot_work_session_files_direction_ck", sql`${t.direction} in ('to_device','from_device')`),
     check(
@@ -2834,11 +3607,16 @@ export const deviceCommands = appSchema.table(
         // 07.17.1.1 (D-04): type-level only, like the kinds above (the column has no check constraint).
         "session.file.write",
         "session.file.read",
+        "session.artifact.publish",
         // 07.18 (D-02, PD-10): Codex slot sign-in and sign-out; type-level only, as above.
         "account.login",
         "account.logout",
         // 07.22 (D-07): device-level project folder creation; type-level only, as above.
         "project.create",
+        "scratch.create",
+        "scratch.convert",
+        "scratch.delete",
+        "folder.command",
       ],
     }).notNull(),
     payload: jsonb("payload").$type<Record<string, unknown>>().notNull().default({}),
@@ -2850,7 +3628,109 @@ export const deviceCommands = appSchema.table(
     sentAt: ts("sent_at"),
     ackedAt: ts("acked_at"),
   },
-  (t) => [index("device_commands_device_status_idx").on(t.organizationId, t.deviceId, t.status, t.createdAt)],
+  (t) => [
+    index("device_commands_device_status_idx").on(t.organizationId, t.deviceId, t.status, t.createdAt),
+    unique("device_commands_scope_uq").on(t.organizationId, t.workSessionId, t.deviceId, t.id),
+  ],
+);
+
+/** One authenticated stop can fence multiple allowances, or a legacy runtime with no recorded allowance. */
+export const workSessionRetirements = appSchema.table(
+  "work_session_retirements",
+  {
+    organizationId: orgId(),
+    workSessionId: uuid("work_session_id").notNull(),
+    deviceId: uuid("device_id").notNull(),
+    deviceGeneration: integer("device_generation").notNull(),
+    commandId: uuid("command_id").notNull(),
+    createdAt: createdAt(),
+    confirmedAt: ts("confirmed_at"),
+  },
+  (t) => [
+    primaryKey({
+      name: "work_retirement_pk",
+      columns: [t.organizationId, t.workSessionId, t.deviceId, t.deviceGeneration, t.commandId],
+    }),
+    unique("work_retirement_command_uq").on(t.organizationId, t.commandId),
+    foreignKey({
+      name: "work_retirement_host_fk",
+      columns: [t.organizationId, t.workSessionId, t.deviceId],
+      foreignColumns: [workSessions.organizationId, workSessions.id, workSessions.deviceId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "work_retirement_command_fk",
+      columns: [t.organizationId, t.workSessionId, t.deviceId, t.commandId],
+      foreignColumns: [
+        deviceCommands.organizationId,
+        deviceCommands.workSessionId,
+        deviceCommands.deviceId,
+        deviceCommands.id,
+      ],
+    }).onDelete("cascade"),
+    check("work_retirement_generation_ck", sql`device_generation>0`),
+    uniqueIndex("work_retirement_pending_uq")
+      .on(t.organizationId, t.workSessionId, t.deviceId, t.deviceGeneration)
+      .where(sql`confirmed_at is null`),
+  ],
+);
+
+export const workSessionAllowances = appSchema.table(
+  "work_session_allowances",
+  {
+    organizationId: orgId(),
+    workSessionId: uuid("work_session_id").notNull(),
+    deviceId: uuid("device_id").notNull(),
+    deviceGeneration: integer("device_generation").notNull(),
+    approvalId: uuid("approval_id").notNull(),
+    grantedBy: uuid("granted_by").notNull(),
+    tool: text("tool").notNull(),
+    createdAt: createdAt(),
+    revokedAt: ts("revoked_at"),
+    revokedBy: uuid("revoked_by"),
+    retirementCommandId: uuid("retirement_command_id"),
+  },
+  (t) => [
+    primaryKey({ name: "work_allowance_pk", columns: [t.organizationId, t.approvalId] }),
+    foreignKey({
+      name: "work_allowance_source_fk",
+      columns: [t.organizationId, t.workSessionId, t.deviceId, t.deviceGeneration, t.approvalId],
+      foreignColumns: [
+        workApprovals.organizationId,
+        workApprovals.workSessionId,
+        workApprovals.deviceId,
+        workApprovals.deviceGeneration,
+        workApprovals.id,
+      ],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "work_allowance_actor_fk",
+      columns: [t.organizationId, t.grantedBy],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    foreignKey({
+      name: "work_allowance_revoker_fk",
+      columns: [t.organizationId, t.revokedBy],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    foreignKey({
+      name: "work_allowance_retirement_fk",
+      columns: [t.organizationId, t.workSessionId, t.deviceId, t.deviceGeneration, t.retirementCommandId],
+      foreignColumns: [
+        workSessionRetirements.organizationId,
+        workSessionRetirements.workSessionId,
+        workSessionRetirements.deviceId,
+        workSessionRetirements.deviceGeneration,
+        workSessionRetirements.commandId,
+      ],
+    }),
+    check(
+      "work_allowance_revocation_ck",
+      sql`(revoked_at is null and revoked_by is null and retirement_command_id is null) or (revoked_at is not null and retirement_command_id is not null)`,
+    ),
+    index("work_allowance_live_idx")
+      .on(t.organizationId, t.workSessionId, t.tool)
+      .where(sql`revoked_at is null`),
+  ],
 );
 
 /**
@@ -3088,6 +3968,12 @@ const NOTICE_KINDS = [
   "skill.required",
   "skill.review_requested",
   "skill.review_decided",
+  "approval.waiting",
+  "work_session.scratch_expiring",
+  "messaging.assigned",
+  "meeting.due",
+  "usage.budget",
+  "work_session.follow",
 ] as const;
 const NOTICE_KINDS_SQL = sql.raw(`(${NOTICE_KINDS.map((k) => `'${k}'`).join(",")})`);
 /**
@@ -3114,13 +4000,18 @@ const MUTABLE_NOTICE_KINDS = [
   "skill.required",
   "skill.review_requested",
   "skill.review_decided",
+  "work_session.scratch_expiring",
+  "messaging.assigned",
+  "meeting.due",
+  "usage.budget",
+  "work_session.follow",
 ] as const;
 const MUTABLE_NOTICE_KINDS_SQL = sql.raw(`(${MUTABLE_NOTICE_KINDS.map((k) => `'${k}'`).join(",")})`);
-/** The notice sources (D-06); `follow_up` is reserved for E7 (no producer yet). */
+/** Notice sources, including owner-only follow-up decisions and reminders. */
 const NOTICE_SOURCES_SQL = sql.raw(`('agent','automation','task','reminder','system','follow_up')`);
 /** What a notice's source reference names, by stable id. */
 const NOTICE_SOURCE_REF_TYPES_SQL = sql.raw(
-  `('agent_turn','automation','automation_run','bot_task','pool_account','conversation')`,
+  `('agent_turn','automation','automation_run','bot_task','pool_account','conversation','follow_up','meeting_occurrence','usage_band','work_session_event')`,
 );
 
 /**
@@ -3148,13 +4039,26 @@ export const notices = appSchema.table(
       enum: ["agent", "automation", "task", "reminder", "system", "follow_up"],
     }).notNull(),
     sourceRefType: text("source_ref_type", {
-      enum: ["agent_turn", "automation", "automation_run", "bot_task", "pool_account", "conversation"],
+      enum: [
+        "agent_turn",
+        "automation",
+        "automation_run",
+        "bot_task",
+        "pool_account",
+        "conversation",
+        "follow_up",
+        "meeting_occurrence",
+        "usage_band",
+        "work_session_event",
+      ],
     }),
     sourceRefId: uuid("source_ref_id"),
     title: text("title").notNull(),
     body: text("body"),
     linkKind: text("link_kind", {
       enum: [
+        "meeting",
+        "usage",
         "conversation",
         "message",
         "automation",
@@ -3164,6 +4068,12 @@ export const notices = appSchema.table(
         "connector",
         "skill",
         "skill_review",
+        "approval",
+        "work_approval",
+        "work_session",
+        "follow_up",
+        "messaging_queue",
+        "messaging_thread",
       ],
     }),
     linkConversationId: uuid("link_conversation_id"),
@@ -3184,6 +4094,10 @@ export const notices = appSchema.table(
     uniqueIndex("notices_dedupe_uq")
       .on(t.organizationId, t.userId, t.dedupeKey)
       .where(sql`dedupe_key is not null`),
+    // Regranting or changing the selected session cannot replay a source (including a host episode).
+    uniqueIndex("notices_follow_source_uq")
+      .on(t.organizationId, t.userId, t.sourceRefId, sql`split_part(dedupe_key, ':', 2)`)
+      .where(sql`kind = 'work_session.follow'`),
     /** The owner's tabs (open / snoozed / done), newest first. */
     index("notices_owner_state_idx").on(t.organizationId, t.userId, t.state, t.createdAt.desc()),
     /** The unsnooze job's instant. */
@@ -3197,6 +4111,16 @@ export const notices = appSchema.table(
       sql`(${t.sourceRefType} is null) = (${t.sourceRefId} is null)
         and (${t.sourceRefType} is null or ${t.sourceRefType} in ${NOTICE_SOURCE_REF_TYPES_SQL})`,
     ),
+    check(
+      "notices_follow_check",
+      sql`case when kind = 'work_session.follow' then
+        source = 'system' and agent_id is null and body is null and title = 'A session you follow has an update'
+        and link_kind is not distinct from 'work_session' and link_ref_id is not null
+        and source_ref_type is not distinct from 'work_session_event' and source_ref_id is not null
+        and dedupe_key is not null and split_part(dedupe_key, ':', 3) = source_ref_id::text
+        and dedupe_key ~ '^work_session[.]follow:(waiting_approval|task_completed|task_failed|mention|prompt_completed|device_disconnected):[0-9a-f-]{36}:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        else source_ref_type is distinct from 'work_session_event' end`,
+    ),
     check("notices_title_len_check", sql`char_length(${t.title}) between 1 and 120`),
     check("notices_body_len_check", sql`${t.body} is null or char_length(${t.body}) <= 500`),
     // NULL-safe: a null `link_kind` matches only the first branch (no ids), never an unknown comparison.
@@ -3206,9 +4130,9 @@ export const notices = appSchema.table(
         or (${t.linkKind} is not null
           and ((${t.linkKind} = 'conversation' and ${t.linkConversationId} is not null and ${t.linkRefId} is null)
             or (${t.linkKind} = 'message' and ${t.linkConversationId} is not null and ${t.linkRefId} is not null)
-            or (${t.linkKind} in ('automation','scheduled','connector_proposal','connector','skill','skill_review')
+            or (${t.linkKind} in ('automation','scheduled','connector_proposal','connector','skill','skill_review','follow_up','approval','work_approval','work_session','messaging_thread','meeting')
               and ${t.linkConversationId} is null and ${t.linkRefId} is not null)
-            or (${t.linkKind} = 'account_pool' and ${t.linkConversationId} is null and ${t.linkRefId} is null)))`,
+            or (${t.linkKind} in ('account_pool','messaging_queue','usage') and ${t.linkConversationId} is null and ${t.linkRefId} is null)))`,
     ),
     check("notices_state_check", sql`${t.state} in ('open','seen','snoozed','done')`),
     check("notices_snooze_check", sql`(${t.state} = 'snoozed') = (${t.snoozedUntil} is not null)`),
@@ -3363,6 +4287,8 @@ export const savedFiles = appSchema.table(
   "saved_files",
   {
     id: id(),
+    exportKey: uuid("export_key"),
+    exportIdentity: text("export_identity"),
     organizationId: orgId(),
     /** The owner: the only person who ever reads, changes or deletes this file. */
     ownerUserId: uuid("owner_user_id").notNull(),
@@ -3377,6 +4303,12 @@ export const savedFiles = appSchema.table(
     updatedAt: ts("updated_at").notNull().defaultNow(),
   },
   (t) => [
+    uniqueIndex("saved_files_export_uq")
+      .on(t.organizationId, t.ownerUserId, t.exportKey)
+      .where(sql`export_key is not null`),
+    check("saved_files_export_ck", sql`(${t.exportKey} is null)=(${t.exportIdentity} is null)`),
+    unique("saved_files_org_id_owner_uq").on(t.organizationId, t.id, t.ownerUserId),
+    unique("saved_files_org_owner_id_uq").on(t.organizationId, t.ownerUserId, t.id),
     unique("saved_files_owner_folder_name_uq").on(t.organizationId, t.ownerUserId, t.folder, t.name),
     /** The owner's list, most recently changed first. */
     index("saved_files_owner_updated_idx").on(t.organizationId, t.ownerUserId, t.updatedAt.desc()),
@@ -3411,7 +4343,11 @@ export const messageFileRefs = appSchema.table(
     organizationId: orgId(),
     messageId: uuid("message_id").notNull(),
     conversationId: uuid("conversation_id").notNull(),
-    root: text("root", { enum: ["memory", "sandbox", "attachment", "saved"] }).notNull(),
+    root: text("root", { enum: ["memory", "sandbox", "attachment", "saved", "shared"] }).notNull(),
+    // A Shared reference never carries an owner locator, name, path or Garage key.
+    sharedItemId: uuid("shared_item_id"),
+    sharedGeneration: integer("shared_generation"),
+    sharedVersion: integer("shared_version"),
     memoryFileId: uuid("memory_file_id"),
     memoryScopeId: uuid("memory_scope_id"),
     agentId: uuid("agent_id"),
@@ -3430,10 +4366,22 @@ export const messageFileRefs = appSchema.table(
       foreignColumns: [messages.organizationId, messages.id],
     }).onDelete("cascade"),
     unique("message_file_refs_message_uq").on(t.messageId),
-    check("message_file_refs_root_check", sql`${t.root} in ('memory','sandbox','attachment','saved')`),
+    check(
+      "message_file_refs_root_check",
+      sql`${t.root} in ('memory','sandbox','attachment','saved','shared')`,
+    ),
+    check(
+      "message_file_refs_shared_check",
+      sql`case when ${t.root}='shared' then
+     ${t.sharedItemId} is not null and ${t.sharedGeneration} is not null and ${t.sharedGeneration}>0
+     and ${t.sharedVersion} is not null and ${t.sharedVersion}>0 and ${t.name}='Shared file'
+     else ${t.sharedItemId} is null and ${t.sharedGeneration} is null and ${t.sharedVersion} is null end`,
+    ),
     check(
       "message_file_refs_locator_check",
-      sql`(${t.root} = 'memory' and ${t.memoryFileId} is not null and ${t.memoryScopeId} is not null
+      sql`(${t.root} = 'shared' and ${t.memoryFileId} is null and ${t.memoryScopeId} is null
+          and ${t.path} is null and ${t.agentId} is null and ${t.attachmentId} is null and ${t.savedFileId} is null)
+        or (${t.root} = 'memory' and ${t.memoryFileId} is not null and ${t.memoryScopeId} is not null
           and ${t.path} is not null and ${t.agentId} is null and ${t.attachmentId} is null and ${t.savedFileId} is null)
         or (${t.root} = 'sandbox' and ${t.agentId} is not null and ${t.path} is not null and ${t.memoryFileId} is null
           and ${t.memoryScopeId} is null and ${t.attachmentId} is null and ${t.savedFileId} is null)
@@ -3447,6 +4395,130 @@ export const messageFileRefs = appSchema.table(
       sql`${t.path} is null or (char_length(${t.path}) between 1 and 1024 and left(${t.path}, 1) <> '/')`,
     ),
     check("message_file_refs_name_check", sql`char_length(${t.name}) between 1 and 255`),
+  ],
+);
+
+/** Private queue and permanent delivery marks. The message remains the sole source of its text. */
+export const botChatQueue = appSchema.table(
+  "bot_chat_queue",
+  {
+    id: id(),
+    organizationId: orgId(),
+    conversationId: uuid("conversation_id").notNull(),
+    agentId: uuid("agent_id").notNull(),
+    messageId: uuid("message_id").notNull().unique(),
+    authorUserId: uuid("author_user_id").notNull(),
+    position: integer("position").notNull(),
+    state: text("state", {
+      enum: ["queued", "dispatched", "steering", "steered", "removed", "expired"],
+    }).notNull(),
+    hasContext: boolean("has_context").notNull().default(false),
+    steerEventId: uuid("steer_event_id").unique(),
+    intoEventId: uuid("into_event_id"),
+    steerRequestedAt: ts("steer_requested_at"),
+    dispatchedEventId: uuid("dispatched_event_id"),
+    shownAfterSeq: bigint("shown_after_seq", { mode: "number" }),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      name: "bot_chat_queue_message_fk",
+      columns: [t.organizationId, t.messageId],
+      foreignColumns: [messages.organizationId, messages.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "bot_chat_queue_conversation_fk",
+      columns: [t.messageId, t.conversationId],
+      foreignColumns: [messages.id, messages.conversationId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "bot_chat_queue_agent_fk",
+      columns: [t.organizationId, t.agentId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }).onDelete("cascade"),
+    check("bot_chat_queue_position_check", sql`${t.position}>=1`),
+    check(
+      "bot_chat_queue_state_check",
+      sql`${t.state} in ('queued','dispatched','steering','steered','removed','expired')`,
+    ),
+    check(
+      "bot_chat_queue_steer_ids",
+      sql`${t.state} not in ('steering','steered') or (${t.steerEventId} is not null and ${t.intoEventId} is not null and ${t.steerRequestedAt} is not null)`,
+    ),
+    index("bot_chat_queue_live_idx")
+      .on(t.conversationId, t.agentId, t.position)
+      .where(sql`state in ('queued','steering')`),
+    index("bot_chat_queue_due_idx").on(t.state, t.updatedAt).where(sql`state in ('queued','steering')`),
+    index("bot_chat_queue_recent_idx").on(t.conversationId, t.updatedAt),
+  ],
+);
+
+/** One human per private bot chat. Absence keeps the bot's normal default. */
+export const botChatSettings = appSchema.table(
+  "bot_chat_settings",
+  {
+    conversationId: uuid("conversation_id").primaryKey(),
+    organizationId: orgId(),
+    agentId: uuid("agent_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    modelMode: text("model_mode", { enum: ["auto", "fixed"] }).notNull(),
+    autoPreference: text("auto_preference", { enum: ["cost", "balanced", "smartest"] })
+      .notNull()
+      .default("balanced"),
+    modelProvider: text("model_provider"),
+    modelId: text("model_id"),
+    effort: text("effort", { enum: ["low", "medium", "high"] }),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      name: "bot_chat_settings_conversation_fk",
+      columns: [t.organizationId, t.conversationId],
+      foreignColumns: [conversations.organizationId, conversations.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "bot_chat_settings_agent_fk",
+      columns: [t.organizationId, t.agentId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }).onDelete("cascade"),
+    check(
+      "bot_chat_settings_fixed_model",
+      sql`(${t.modelMode}='fixed' and ${t.modelProvider} is not null and ${t.modelId} is not null) or (${t.modelMode}='auto' and ${t.modelProvider} is null and ${t.modelId} is null)`,
+    ),
+    check("bot_chat_settings_preference_check", sql`${t.autoPreference} in ('cost','balanced','smartest')`),
+    check("bot_chat_settings_effort_check", sql`${t.effort} in ('low','medium','high')`),
+  ],
+);
+
+/** The target may disappear or become unreadable. Never copy its content or label onto the question. */
+export const messageContextRefs = appSchema.table(
+  "message_context_refs",
+  {
+    organizationId: orgId(),
+    messageId: uuid("message_id").notNull(),
+    authorUserId: uuid("author_user_id").notNull(),
+    ordinal: smallint("ordinal").notNull(),
+    kind: text("kind", { enum: ["channel", "thread", "work_session"] }).notNull(),
+    conversationId: uuid("conversation_id"),
+    rootMessageId: uuid("root_message_id"),
+    workSessionId: uuid("work_session_id"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.messageId, t.ordinal] }),
+    foreignKey({
+      name: "message_context_refs_message_fk",
+      columns: [t.organizationId, t.messageId],
+      foreignColumns: [messages.organizationId, messages.id],
+    }).onDelete("cascade"),
+    check("message_context_refs_ordinal_check", sql`${t.ordinal} between 1 and 3`),
+    check(
+      "message_context_refs_kind_shape",
+      sql`(${t.kind}='channel' and ${t.conversationId} is not null and ${t.rootMessageId} is null and ${t.workSessionId} is null)
+ or (${t.kind}='thread' and ${t.conversationId} is not null and ${t.rootMessageId} is not null and ${t.workSessionId} is null)
+ or (${t.kind}='work_session' and ${t.conversationId} is null and ${t.rootMessageId} is null and ${t.workSessionId} is not null)`,
+    ),
   ],
 );
 
@@ -3499,6 +4571,8 @@ export const aiGenerations = appSchema.table(
     instanceId: text("instance_id").notNull(),
     heartbeatAt: ts("heartbeat_at").notNull().defaultNow(),
     webUsed: boolean("web_used").notNull().default(false),
+    /** 07.28: read chips validated by the AI chat module. URLs stay on the private generation record. */
+    readSources: jsonb("read_sources").$type<Array<Record<string, unknown>>>(),
     sourceDomains: text("source_domains").array().notNull().default(sql`'{}'::text[]`),
     truncated: boolean("truncated").notNull().default(false),
     startedAt: ts("started_at").notNull().defaultNow(),
@@ -3509,6 +4583,10 @@ export const aiGenerations = appSchema.table(
     index("ai_generations_requester_started_idx").on(t.organizationId, t.requesterUserId, t.startedAt),
     index("ai_generations_assistant_message_idx").on(t.organizationId, t.assistantMessageId),
     index("ai_generations_heartbeat_idx").on(t.heartbeatAt).where(sql`status = 'running'`),
+    check(
+      "ai_generations_read_sources_check",
+      sql`${t.readSources} is null or (jsonb_typeof(${t.readSources}) = 'array' and jsonb_array_length(${t.readSources}) <= 20)`,
+    ),
     check("ai_generations_backend_check", sql`${t.backend} in ('chatgpt_plan','org_key','mock')`),
     check(
       "ai_generations_status_check",
@@ -3545,7 +4623,18 @@ export const aiUsageRecords = appSchema.table(
      * which also makes it one record per chat.
      */
     kind: text("kind", {
-      enum: ["chat", "title", "digest", "session_summary", "work_zone", "agent_chat_title"],
+      enum: [
+        "chat",
+        "title",
+        "digest",
+        "session_summary",
+        "work_zone",
+        "agent_chat_title",
+        "memory_review",
+        "skill_evaluation",
+        "agent_turn",
+        "invocation",
+      ],
     }).notNull(),
     requesterUserId: uuid("requester_user_id").notNull(),
     /** Set for `chat` and `title`; null for the Phase 07.6 kinds. */
@@ -3570,6 +4659,7 @@ export const aiUsageRecords = appSchema.table(
     poolAccountId: uuid("pool_account_id"),
   },
   (t) => [
+    unique("ai_usage_records_payer_id_uq").on(t.organizationId, t.requesterUserId, t.id),
     uniqueIndex("ai_usage_records_generation_kind_uq").on(t.generationId, t.kind),
     /** Phase 07.6: one record per subject and kind, so a retried job never double-counts. */
     uniqueIndex("ai_usage_records_subject_kind_uq")
@@ -3588,8 +4678,10 @@ export const aiUsageRecords = appSchema.table(
     check(
       "ai_usage_records_kind_check",
       sql`(${t.kind} in ('chat','title') and ${t.generationId} is not null and ${t.conversationId} is not null)
-        or (${t.kind} in ('digest','session_summary') and ${t.subjectId} is not null and ${t.generationId} is null)
+        or (${t.kind} in ('memory_review','skill_evaluation') and ${t.subjectId} is not null and ${t.generationId} is null and ${t.conversationId} is null and ${t.backend} in ('org_key','mock'))
+        or (${t.kind} in ('digest','session_summary','invocation') and ${t.subjectId} is not null and ${t.generationId} is null)
         or (${t.kind} = 'work_zone' and ${t.subjectId} is not null and ${t.workSessionId} is not null and ${t.generationId} is null and ${t.conversationId} is null)
+        or (${t.kind} = 'agent_turn' and ${t.subjectId} is not null and ${t.generationId} is null and ${t.conversationId} is not null)
         or (${t.kind} = 'agent_chat_title' and ${t.subjectId} is not null and ${t.generationId} is null)`,
     ),
   ],
@@ -3715,6 +4807,7 @@ export const dictationUsageRecords = appSchema.table(
     createdAt: createdAt(),
   },
   (t) => [
+    unique("dictation_usage_payer_id_uq").on(t.organizationId, t.userId, t.id),
     index("dictation_usage_records_user_time_idx").on(t.organizationId, t.userId, t.createdAt),
     check("dictation_usage_records_engine_ck", sql`${t.engine} in ('groq','openai','self_hosted')`),
     check("dictation_usage_records_audio_ms_ck", sql`${t.audioMs} > 0`),
@@ -3874,7 +4967,14 @@ export const aiMessageContext = appSchema.table(
 export const botTasks = appSchema.table(
   "bot_tasks",
   {
+    // The shared card receives only a detail pointer. A mission can never
+    // finish through an ordinary path after its private evidence disappears.
+    missionAttached: boolean("mission_attached").notNull().default(false),
+    helpersAttached: boolean("helpers_attached").notNull().default(false),
     id: id(),
+    kind: text("kind", { enum: ["task", "research"] })
+      .notNull()
+      .default("task"),
     organizationId: orgId(),
     agentId: uuid("agent_id").notNull(),
     conversationId: uuid("conversation_id").notNull(),
@@ -3941,6 +5041,13 @@ export const botTasks = appSchema.table(
     }).onDelete("cascade"),
     /** Target of the processes' composite foreign key (FKs bypass RLS). */
     unique("bot_tasks_org_id_uq").on(t.organizationId, t.id),
+    unique("bot_tasks_background_uq").on(
+      t.organizationId,
+      t.id,
+      t.agentId,
+      t.requesterUserId,
+      t.conversationId,
+    ),
     uniqueIndex("bot_tasks_one_active_idx")
       .on(
         t.organizationId,
@@ -3953,6 +5060,7 @@ export const botTasks = appSchema.table(
     index("bot_tasks_due_idx").on(t.status, t.wakeAt).where(sql`status = 'waiting'`),
     /** The organization's active count at a start (PD-09). */
     index("bot_tasks_org_active_idx").on(t.organizationId).where(sql`status in ('running','waiting')`),
+    check("bot_tasks_kind_check", sql`${t.kind} in ('task','research')`),
     check("bot_tasks_status_ck", sql`${t.status} in ('running','waiting','done','failed','stopped')`),
     // Every finished task has an outcome; an active one has none.
     check(
@@ -4085,6 +5193,10 @@ export const messageCards = appSchema.table(
         "connector_offer",
         "connector_setup",
         "skill_draft",
+        "work_project",
+        "work_project_update",
+        "mini_app_draft",
+        "mini_app",
       ],
     }).notNull(),
     title: text("title").notNull(),
@@ -4132,7 +5244,7 @@ export const messageCards = appSchema.table(
     ),
     check(
       "message_cards_kind_check",
-      sql`${t.kind} in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task','hr','question','profile','connector_offer','connector_setup','skill_draft')`,
+      sql`${t.kind} in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task','hr','question','profile','connector_offer','connector_setup','skill_draft','work_project','work_project_update','mini_app_draft','mini_app')`,
     ),
     check(
       "message_cards_status_check",
@@ -4333,6 +5445,7 @@ export const boardCards = appSchema.table(
     ),
     uniqueIndex("board_cards_number_uq").on(t.conversationId, t.number).where(sql`number is not null`),
     /** Phase 07.6: target of `watched_records_card_fk` (a watched card belongs to the record's board channel). */
+    unique("board_cards_org_message_conv_uq").on(t.organizationId, t.messageId, t.conversationId),
     unique("board_cards_message_conversation_uq").on(t.messageId, t.conversationId),
     check("board_cards_waiting_on_check", sql`${t.waitingOn} in ${WAITING_ON}`),
     check("board_cards_title_source_check", sql`${t.titleSource} in ('user','heuristic','auto')`),
@@ -4375,6 +5488,7 @@ export const memoryScopes = appSchema.table(
     createdAt: createdAt(),
   },
   (t) => [
+    unique("memory_scopes_org_id_uq").on(t.organizationId, t.id),
     uniqueIndex("memory_scopes_personal_uq")
       .on(t.organizationId, t.agentId, t.ownerUserId)
       .where(sql`kind = 'personal'`),
@@ -4428,6 +5542,7 @@ export const memoryFiles = appSchema.table(
     updatedAt: ts("updated_at").notNull().defaultNow(),
   },
   (t) => [
+    unique("memory_files_org_id_scope_uq").on(t.organizationId, t.id, t.scopeId),
     uniqueIndex("memory_files_scope_path_uq")
       .on(t.scopeId, sql`lower(${t.path})`)
       .where(sql`deleted_at is null`),
@@ -4467,6 +5582,10 @@ export const approvalRequests = appSchema.table(
     decidedBy: uuid("decided_by"),
     decidedAt: ts("decided_at"),
     decisionNote: text("decision_note"),
+    /** 07.31 predictions are observations only. Null identifies a request predating shadow. */
+    shadowReason: text("shadow_reason", { enum: ["eligible", "excluded", "incidents", "external_feedback"] }),
+    reportedEditedAt: ts("reported_edited_at"),
+    undoneAt: ts("undone_at"),
     cardWarnings: text("card_warnings").array().notNull().default(sql`'{}'::text[]`),
     consumedAt: ts("consumed_at"),
     appliedAt: ts("applied_at"),
@@ -4475,6 +5594,20 @@ export const approvalRequests = appSchema.table(
     createdAt: createdAt(),
   },
   (t) => [
+    unique("approval_requests_org_id_uq").on(t.organizationId, t.id),
+    index("approval_requests_decisions_idx")
+      .on(t.organizationId, t.requestedForUserId, t.decidedAt)
+      .where(sql`decided_at is not null`),
+    check(
+      "approval_requests_shadow_ck",
+      sql`${t.shadowReason} is null or ${t.shadowReason} in ('eligible','excluded','incidents','external_feedback')`,
+    ),
+    unique("approval_requests_background_uq").on(
+      t.organizationId,
+      t.id,
+      t.requestedForUserId,
+      t.requestedByAgentId,
+    ),
     index("approval_requests_status_idx").on(t.organizationId, t.status, t.expiresAt),
     index("approval_requests_resource_idx").on(t.organizationId, t.kind, t.resourceId),
     uniqueIndex("approval_requests_card_message_uq")
@@ -4549,12 +5682,14 @@ export const memoryProposals = appSchema.table(
   "memory_proposals",
   {
     id: id(),
+    growthSuggestionId: uuid("growth_suggestion_id"),
     organizationId: orgId(),
     scopeId: uuid("scope_id")
       .notNull()
       .references(() => memoryScopes.id, { onDelete: "cascade" }),
     personalOwnerUserId: uuid("personal_owner_user_id"),
     fileId: uuid("file_id").references(() => memoryFiles.id, { onDelete: "set null" }),
+    spill: jsonb("spill").$type<{ path: string; content: string }>(),
     path: text("path").notNull(),
     op: text("op", { enum: ["create", "replace", "append"] }).notNull(),
     baseVersion: integer("base_version"),
@@ -4563,6 +5698,8 @@ export const memoryProposals = appSchema.table(
     findings: jsonb("findings").$type<Array<Record<string, unknown>>>().notNull().default([]),
     readerCount: integer("reader_count").notNull(),
     tainted: boolean("tainted").notNull(),
+    /** ID-only authorizing context for a delayed workspace review. Never a grant in itself. */
+    workspaceReview: jsonb("workspace_review").$type<Record<string, unknown>>(),
     reason: text("reason"),
     requestedByAgentId: uuid("requested_by_agent_id").references(() => agents.id, { onDelete: "cascade" }),
     requestedForUserId: uuid("requested_for_user_id"),
@@ -4571,6 +5708,18 @@ export const memoryProposals = appSchema.table(
     createdAt: createdAt(),
   },
   (t) => [
+    check(
+      "memory_proposals_spill_ck",
+      sql`${t.spill} is null or coalesce((lower(${t.path})='memory.md' and jsonb_typeof(${t.spill})='object' and (${t.spill}->>'path') ~ '^topics/main-[0-9a-f-]{36}[.]md$' and octet_length(${t.content})<=8192 and octet_length(${t.spill}->>'content') between 1 and 262144),false)`,
+    ),
+    foreignKey({
+      name: "memory_proposals_growth_fk",
+      columns: [t.organizationId, t.growthSuggestionId],
+      foreignColumns: [memoryGrowthSuggestions.organizationId, memoryGrowthSuggestions.id],
+    }),
+    uniqueIndex("memory_proposals_growth_uq")
+      .on(t.organizationId, t.growthSuggestionId)
+      .where(sql`growth_suggestion_id is not null`),
     index("memory_proposals_scope_idx").on(t.organizationId, t.scopeId),
     check("memory_proposals_op_check", sql`${t.op} in ('create','replace','append')`),
     check(
@@ -4612,7 +5761,8 @@ export const connectorOAuthClients = appSchema.table(
 );
 
 /**
- * A member's own connection to a per-member connector (D-01, CONN-01/02): one per (organization, member, connector).
+ * Each member may have up to five named accounts per connector (ADR-0066). A partial unique index enforces
+ * a single default. The label key distinguishes accounts independently of the provider's display name.
  * The token bundle or key is the sealed `secret_id` row (kind `connector_credential`); this row holds only state and
  * display metadata. `account_label` is display only (an ID token's email / preferred_username, UI-SPEC R1);
  * `last_error` is a short error code (never provider text) that drives `reconnectReason` (UI-SPEC R2).
@@ -4622,6 +5772,12 @@ export const connectorConnections = appSchema.table(
   {
     id: id(),
     organizationId: orgId(),
+    label: text("label").notNull().default("Account 1"),
+    labelKey: text("label_key").notNull().default("account 1"),
+    isDefault: boolean("is_default").notNull().default(true),
+    aadForm: smallint("aad_form").notNull().default(2),
+    /** A new credential for this same handle supersedes earlier meeting selections. Never a login secret. */
+    authorizationId: uuid("authorization_id").notNull().default(sql`uuidv7()`),
     userId: uuid("user_id").notNull(),
     serverId: uuid("server_id")
       .notNull()
@@ -4639,7 +5795,21 @@ export const connectorConnections = appSchema.table(
     lastUsedAt: ts("last_used_at"),
   },
   (t) => [
-    unique("connector_connections_org_user_server_uq").on(t.organizationId, t.userId, t.serverId),
+    unique("connector_connections_meeting_uq").on(t.organizationId, t.userId, t.serverId, t.id),
+    unique("connector_connections_org_user_server_label_uq").on(
+      t.organizationId,
+      t.userId,
+      t.serverId,
+      t.labelKey,
+    ),
+    uniqueIndex("connector_connections_one_default")
+      .on(t.organizationId, t.userId, t.serverId)
+      .where(sql`is_default`),
+    check(
+      "connector_connections_label_ck",
+      sql`char_length(${t.label}) between 1 and 60 and char_length(${t.labelKey}) between 1 and 240`,
+    ),
+    check("connector_connections_aad_form_ck", sql`${t.aadForm} in (1,2)`),
     index("connector_connections_server_idx").on(t.serverId),
     check("connector_connections_status_check", sql`${t.status} in ('connected','needs_reconnect')`),
     check(
@@ -4775,6 +5945,7 @@ export const vaultItems = appSchema.table(
     /** Kind `oauth` (client credentials): the token endpoint; its host must be in `allowed_hosts`. */
     tokenUrl: text("token_url"),
     secretRef: jsonb("secret_ref").$type<VaultSecretRef>().notNull(),
+    revision: integer("revision").notNull().default(1),
     valueUpdatedAt: ts("value_updated_at").notNull().defaultNow(),
     createdBy: uuid("created_by"),
     createdAt: createdAt(),
@@ -4782,6 +5953,8 @@ export const vaultItems = appSchema.table(
     lastUsedAt: ts("last_used_at"),
   },
   (t) => [
+    unique("vault_items_owner_item_uq").on(t.organizationId, t.id, t.ownerUserId),
+    check("vault_items_revision_ck", sql`${t.revision}>0`),
     unique("vault_items_org_handle_uq").on(t.organizationId, t.handle),
     /** Phase 07.6: target of composite foreign keys that carry the organization (FKs bypass RLS). */
     unique("vault_items_org_id_uq").on(t.organizationId, t.id),
@@ -4922,13 +6095,19 @@ export const toolApprovalPolicies = appSchema.table(
   {
     id: id(),
     organizationId: orgId(),
+    scopeUserId: uuid("scope_user_id"),
     scopeUnitId: uuid("scope_unit_id"),
     toolPattern: text("tool_pattern").notNull(),
     mode: text("mode", { enum: ["never", "always", "when_tainted"] }).notNull(),
     approverKind: text("approver_kind", { enum: ["requester", "users", "unit_leads", "admins"] })
       .notNull()
       .default("requester"),
+    quorum: jsonb("quorum"),
     approverUserIds: uuid("approver_user_ids").array().notNull().default(sql`'{}'::uuid[]`),
+    reusableScopes: text("reusable_scopes", { enum: ["task", "hour", "always"] })
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
     version: integer("version").notNull().default(1),
     createdBy: uuid("created_by"),
     createdAt: createdAt(),
@@ -4936,6 +6115,14 @@ export const toolApprovalPolicies = appSchema.table(
     updatedAt: ts("updated_at").notNull().defaultNow(),
   },
   (t) => [
+    check(
+      "tool_approval_policies_personal_mode_check",
+      sql`${t.scopeUserId} is null or (${t.mode} in ('always','when_tainted') and ${t.approverKind} = 'requester')`,
+    ),
+    check(
+      "tool_approval_policies_personal_scope_check",
+      sql`${t.scopeUserId} is null or ${t.scopeUnitId} is null`,
+    ),
     // Composite with the organization (FKs bypass RLS): a rule never names another organization's unit.
     foreignKey({
       name: "tool_approval_policies_unit_fk",
@@ -4943,9 +6130,19 @@ export const toolApprovalPolicies = appSchema.table(
       foreignColumns: [orgUnits.organizationId, orgUnits.id],
     }).onDelete("cascade"),
     unique("tool_approval_policies_scope_pattern_uq")
-      .on(t.organizationId, t.scopeUnitId, t.toolPattern)
+      .on(t.organizationId, t.scopeUnitId, t.scopeUserId, t.toolPattern)
       .nullsNotDistinct(),
     /** Target of `tool_call_approvals_policy_fk`. */
+    check(
+      "tool_approval_quorum_ck",
+      sql`${t.version}>0 and (${t.quorum} is null or (${t.mode}='always' and cardinality(${t.reusableScopes})=0 and jsonb_typeof(${t.quorum})='object'))`,
+    ),
+    check(
+      "tool_approval_reuse_ck",
+      sql`cardinality(${t.reusableScopes})=0 or
+      (${t.mode}='always' and ${t.approverKind}='requester' and cardinality(${t.reusableScopes})<=3
+      and ${t.reusableScopes} <@ array['task','hour','always']::text[])`,
+    ),
     unique("tool_approval_policies_org_id_uq").on(t.organizationId, t.id),
     check("tool_approval_policies_mode_check", sql`${t.mode} in ('never','always','when_tainted')`),
     check(
@@ -4989,6 +6186,8 @@ export const toolCallApprovals = appSchema.table(
   {
     id: id(),
     organizationId: orgId(),
+    /** Immutable hash input. Keep the id after disconnect so a lost account can never select a replacement. */
+    connectionId: uuid("connection_id"),
     agentId: uuid("agent_id").notNull(),
     requestedForUserId: uuid("requested_for_user_id").notNull(),
     conversationId: uuid("conversation_id").notNull(),
@@ -5012,9 +6211,12 @@ export const toolCallApprovals = appSchema.table(
      * floor), so the requester alone decides it, whatever rule applies; part of the action hash when true.
      */
     requesterDecides: boolean("requester_decides").notNull().default(false),
+    /** Binding to the live connector, account, policy and tool schema when the action was requested. */
+    consentBinding: text("consent_binding"),
     createdAt: createdAt(),
   },
   (t) => [
+    unique("tool_call_approvals_org_id_uq").on(t.organizationId, t.id),
     // Composite with the organization (FKs bypass RLS). The migration narrows the policy action to
     // `SET NULL ("policy_id")` (PostgreSQL 15+; no drizzle builder), so a deleted rule never nulls `organization_id`.
     foreignKey({
@@ -5040,6 +6242,10 @@ export const toolCallApprovals = appSchema.table(
     uniqueIndex("tool_call_approvals_event_call_uq")
       .on(t.organizationId, t.eventId, t.toolCallId)
       .where(sql`tool_call_id is not null`),
+    check(
+      "tool_call_approvals_mini_app_ck",
+      sql`${t.tool} not in ('ocw_app_change','ocw_app_query','ocw_app_draft') or ${t.sourceKind}='builtin'`,
+    ),
     check(
       "tool_call_approvals_source_kind_check",
       sql`${t.sourceKind} in ('builtin','mcp','plugin','vault')`,
@@ -5304,6 +6510,91 @@ export const sandboxEventCursor = appSchema.table(
   (t) => [check("sandbox_event_cursor_seq_check", sql`${t.seq} >= 0`)],
 );
 
+/** Private profile metadata. Only a reviewed operation may open the separately sealed material. */
+export const signinProfiles = appSchema.table(
+  "signin_profiles",
+  {
+    id: id(),
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    kind: text("kind", { enum: ["personal", "shared"] }).notNull(),
+    alias: text("alias").notNull(),
+    origin: text("origin").notNull(),
+    serviceId: text("service_id").notNull(),
+    serviceRevision: integer("service_revision").notNull(),
+    secretId: uuid("secret_id").notNull(),
+    revision: integer("revision").notNull().default(1),
+    factorEnabled: boolean("factor_enabled").notNull().default(false),
+    issuedAt: ts("issued_at").notNull().defaultNow(),
+    expiresAt: ts("expires_at").notNull(),
+    revokedAt: ts("revoked_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "signin_profiles_user_fk",
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "signin_profiles_secret_fk",
+      columns: [t.organizationId, t.secretId],
+      foreignColumns: [secrets.organizationId, secrets.id],
+    }).onDelete("cascade"),
+    unique("signin_profiles_0_uq").on(t.organizationId, t.id),
+    unique("signin_profiles_1_uq").on(t.organizationId, t.id, t.userId),
+    unique("signin_profiles_2_uq").on(t.organizationId, t.secretId),
+    index("signin_profiles_0_idx").on(t.organizationId, t.userId, t.createdAt),
+    index("signin_profiles_1_idx").on(t.organizationId, t.expiresAt),
+    check("signin_profiles_revision_ck", sql`${t.revision}>0`),
+    check(
+      "signin_profiles_valid_ck",
+      sql`${t.serviceRevision}>0 and char_length(${t.alias}) between 1 and 80 and ${t.origin} ~ '^https://[^/@?#[:space:]]+$' and ${t.expiresAt}>${t.issuedAt} and ${t.expiresAt}<=${t.issuedAt}+interval '90 days'`,
+    ),
+    check("signin_profiles_kind_ck", sql`${t.kind} in ('personal','shared')`),
+  ],
+);
+
+/** A named use-only grant for one revision. The profile never changes kind. */
+export const signinProfileGrants = appSchema.table(
+  "signin_profile_grants",
+  {
+    id: id(),
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    profileId: uuid("profile_id").notNull(),
+    recipientId: uuid("recipient_id").notNull(),
+    revision: integer("revision").notNull().default(1),
+    expiresAt: ts("expires_at").notNull(),
+    revokedAt: ts("revoked_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "signin_profile_grants_user_fk",
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "signin_profile_grants_profile_fk",
+      columns: [t.organizationId, t.profileId, t.userId],
+      foreignColumns: [signinProfiles.organizationId, signinProfiles.id, signinProfiles.userId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "signin_profile_grants_recipient_fk",
+      columns: [t.organizationId, t.recipientId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("cascade"),
+    uniqueIndex("signin_profile_grants_0_uq")
+      .on(t.organizationId, t.profileId, t.recipientId)
+      .where(sql`revoked_at is null`),
+    index("signin_profile_grants_0_idx").on(t.organizationId, t.recipientId, t.expiresAt),
+    index("signin_profile_grants_1_idx").on(t.organizationId, t.expiresAt),
+    check("signin_profile_grants_revision_ck", sql`${t.revision}>0`),
+    check("signin_profile_grants_distinct_ck", sql`${t.userId}<>${t.recipientId}`),
+  ],
+);
+
 /**
  * A member's sealed browser sign-in for one site with one bot (D-08, F-10, P-09, BRW-04): one per (member, bot, site
  * key). The storage state itself is never here: it is the sealed `secret_id` row (kind `browser_session`), deleted with
@@ -5312,6 +6603,7 @@ export const sandboxEventCursor = appSchema.table(
  * `app.user_id` is not `user_id` (another member, an admin, a cell route without a user). `expires_at` = the earliest
  * of the kept cookies' expiries and the organization's `browser_session_max_days`.
  */
+
 export const browserSessions = appSchema.table(
   "browser_sessions",
   {
@@ -5319,6 +6611,8 @@ export const browserSessions = appSchema.table(
     organizationId: orgId(),
     userId: uuid("user_id").notNull(),
     agentId: uuid("agent_id").notNull(),
+    profileId: uuid("profile_id"),
+    profileRevision: integer("profile_revision"),
     siteKey: text("site_key").notNull(),
     secretId: uuid("secret_id").notNull(),
     createdAt: createdAt(),
@@ -5336,6 +6630,16 @@ export const browserSessions = appSchema.table(
       columns: [t.organizationId, t.secretId],
       foreignColumns: [secrets.organizationId, secrets.id],
     }).onDelete("cascade"),
+    foreignKey({
+      name: "browser_sessions_profile_fk",
+      columns: [t.organizationId, t.profileId],
+      foreignColumns: [signinProfiles.organizationId, signinProfiles.id],
+    }).onDelete("cascade"),
+    check(
+      "browser_sessions_profile_ck",
+      sql`(${t.profileId} is null and ${t.profileRevision} is null) or (${t.profileId} is not null and ${t.profileRevision} is not null and ${t.profileRevision}>0)`,
+    ),
+    index("browser_sessions_profile_idx").on(t.organizationId, t.profileId),
     unique("browser_sessions_owner_site_uq").on(t.organizationId, t.userId, t.agentId, t.siteKey),
     /** Target of the contexts' and sign-in requests' `session_id` foreign keys. */
     unique("browser_sessions_org_id_uq").on(t.organizationId, t.id),
@@ -5355,6 +6659,9 @@ export const browserSessions = appSchema.table(
 export const browserContexts = appSchema.table(
   "browser_contexts",
   {
+    privateGeneration: uuid("private_generation"),
+    /** Remains true across a restart until sandboxd acknowledges the physical close. */
+    privateClosePending: boolean("private_close_pending").notNull().default(false),
     id: id(),
     organizationId: orgId(),
     agentId: uuid("agent_id").notNull(),
@@ -5504,6 +6811,7 @@ export const browserSigninRequests = appSchema.table(
       columns: [t.organizationId, t.sessionId],
       foreignColumns: [browserSessions.organizationId, browserSessions.id],
     }).onDelete("set null"),
+    unique("browser_signin_requests_org_id_uq").on(t.organizationId, t.id),
     unique("browser_signin_requests_event_uq").on(t.organizationId, t.eventId, t.contextId),
     index("browser_signin_requests_context_idx").on(t.organizationId, t.contextId),
     index("browser_signin_requests_session_idx")
@@ -5533,6 +6841,11 @@ export const botTurnActivity = appSchema.table(
     /** The turn (`agent_turns.event_id`). */
     eventId: uuid("event_id").primaryKey(),
     organizationId: orgId(),
+    reasoningText: text("reasoning_text"),
+    reasoningMs: integer("reasoning_ms"),
+    startedAt: ts("started_at").notNull().defaultNow(),
+    reports: integer("reports").notNull().default(0),
+    filesChanged: integer("files_changed"),
     agentId: uuid("agent_id").notNull(),
     conversationId: uuid("conversation_id").notNull(),
     threadRootMessageId: uuid("thread_root_message_id"),
@@ -5543,6 +6856,10 @@ export const botTurnActivity = appSchema.table(
     updatedAt: ts("updated_at").notNull().defaultNow(),
   },
   (t) => [
+    check(
+      "bot_turn_activity_reasoning_ck",
+      sql`char_length(${t.reasoningText}) <= 2000 and (${t.reasoningMs} is null or ${t.reasoningMs} >= 0)`,
+    ),
     foreignKey({
       name: "bot_turn_activity_agent_fk",
       columns: [t.organizationId, t.agentId],
@@ -5791,6 +7108,7 @@ export const automations = appSchema.table(
   },
   (t) => [
     unique("automations_org_id_uq").on(t.organizationId, t.id),
+    unique("automations_background_uq").on(t.organizationId, t.id, t.agentId, t.runAsUserId),
     /** Phase 07.17 (D-10): the run log root is a message of the target conversation. */
     foreignKey({
       name: "automations_run_log_fk",
@@ -6175,6 +7493,7 @@ export const automationRuns = appSchema.table(
   (t) => [
     /** Phase 07.17: target of the composite key of `automation_conversations.run_id` (FKs bypass RLS). */
     unique("automation_runs_org_id_uq").on(t.organizationId, t.id),
+    unique("automation_runs_background_uq").on(t.organizationId, t.automationId, t.id),
     foreignKey({
       name: "automation_runs_automation_fk",
       columns: [t.organizationId, t.automationId],
@@ -6305,12 +7624,14 @@ export const automationConversations = appSchema.table(
 export const automationDrafts = appSchema.table(
   "automation_drafts",
   {
+    routineTemplate: text("routine_template", { enum: ["morning", "monday", "ideas"] }),
     id: id(),
+    growthSuggestionId: uuid("growth_suggestion_id"),
     organizationId: orgId(),
     agentId: uuid("agent_id").notNull(),
     runAsUserId: uuid("run_as_user_id").notNull(),
     /** The proposing turn (`agent_turns.event_id`). */
-    eventId: uuid("event_id").notNull(),
+    eventId: uuid("event_id"),
     name: text("name").notNull(),
     instructions: text("instructions").notNull(),
     /** Null only for a `once` proposal. */
@@ -6340,6 +7661,15 @@ export const automationDrafts = appSchema.table(
     reminderNote: text("reminder_note"),
   },
   (t) => [
+    check("automation_drafts_origin_ck", sql`num_nonnulls(${t.eventId}, ${t.growthSuggestionId})=1`),
+    foreignKey({
+      name: "automation_drafts_growth_fk",
+      columns: [t.organizationId, t.growthSuggestionId],
+      foreignColumns: [memoryGrowthSuggestions.organizationId, memoryGrowthSuggestions.id],
+    }),
+    uniqueIndex("automation_drafts_growth_uq")
+      .on(t.organizationId, t.growthSuggestionId)
+      .where(sql`growth_suggestion_id is not null`),
     foreignKey({
       name: "automation_drafts_agent_fk",
       columns: [t.organizationId, t.agentId],
@@ -6367,6 +7697,10 @@ export const automationDrafts = appSchema.table(
       .on(t.organizationId, t.conversationId)
       .where(sql`conversation_id is not null`),
     index("automation_drafts_automation_idx").on(t.automationId).where(sql`automation_id is not null`),
+    check(
+      "automation_drafts_routine_ck",
+      sql`routine_template is null or (routine_template in ('morning','monday','ideas') and target_kind='dm' and schedule_kind='cron' and ends_on is null and action_kind='agent_turn')`,
+    ),
     check("automation_drafts_name_len_check", sql`char_length(${t.name}) between 1 and 120`),
     // Phase 07.24 (D-16): a reminder has no instructions; an agent run's are required by the reminder check.
     check("automation_drafts_instructions_len_check", sql`char_length(${t.instructions}) <= 4000`),
@@ -6444,6 +7778,8 @@ export const watchedRecords = appSchema.table(
      */
     writeLeaseUntil: ts("write_lease_until"),
     checkAsUserId: uuid("check_as_user_id").notNull(),
+    /** Member account chosen at link time. A deleted account must never silently follow the new default. */
+    checkConnectionId: uuid("check_connection_id"),
     checkIntervalMinutes: integer("check_interval_minutes").notNull().default(60),
     nextCheckAt: ts("next_check_at").notNull().defaultNow(),
     checkedAt: ts("checked_at"),
@@ -8583,6 +9919,7 @@ export const skillVersions = appSchema.table(
     createdAt: createdAt(),
   },
   (t) => [
+    unique("skill_versions_org_skill_id_uq").on(t.organizationId, t.skillId, t.id),
     unique("skill_versions_org_id_uq").on(t.organizationId, t.id),
     foreignKey({
       name: "skill_versions_skill_fk",
@@ -8799,6 +10136,7 @@ export const skillReviews = appSchema.table(
   "skill_reviews",
   {
     id: id(),
+    growthSuggestionId: uuid("growth_suggestion_id"),
     organizationId: orgId(),
     skillId: uuid("skill_id").notNull(),
     versionId: uuid("version_id").notNull(),
@@ -8821,6 +10159,14 @@ export const skillReviews = appSchema.table(
     createdAt: createdAt(),
   },
   (t) => [
+    foreignKey({
+      name: "skill_reviews_growth_fk",
+      columns: [t.organizationId, t.growthSuggestionId],
+      foreignColumns: [memoryGrowthSuggestions.organizationId, memoryGrowthSuggestions.id],
+    }),
+    uniqueIndex("skill_reviews_growth_uq")
+      .on(t.organizationId, t.growthSuggestionId)
+      .where(sql`growth_suggestion_id is not null`),
     foreignKey({
       name: "skill_reviews_skill_fk",
       columns: [t.organizationId, t.skillId],
@@ -8863,6 +10209,9 @@ export const skillUses = appSchema.table(
   "skill_uses",
   {
     id: id(),
+    /** Only an observed use can qualify the corresponding human request for learning. */
+    messageId: uuid("message_id"),
+    workPromptId: uuid("work_prompt_id"),
     organizationId: orgId(),
     skillId: uuid("skill_id").notNull(),
     versionId: uuid("version_id").notNull(),
@@ -8874,6 +10223,24 @@ export const skillUses = appSchema.table(
     at: ts("at").notNull().defaultNow(),
   },
   (t) => [
+    foreignKey({
+      name: "skill_uses_message_fk",
+      columns: [t.organizationId, t.messageId],
+      foreignColumns: [messages.organizationId, messages.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "skill_uses_prompt_fk",
+      columns: [t.organizationId, t.workPromptId],
+      foreignColumns: [workPrompts.organizationId, workPrompts.id],
+    }).onDelete("cascade"),
+    check(
+      "skill_uses_source_ck",
+      sql`(${t.messageId} is null or (${t.surface}='bot' and ${t.conversationId} is not null)) and (${t.workPromptId} is null or (${t.surface}='work_zone' and ${t.workSessionId} is not null))`,
+    ),
+    index("skill_uses_message_idx").on(t.organizationId, t.messageId).where(sql`message_id is not null`),
+    uniqueIndex("skill_uses_prompt_uq")
+      .on(t.organizationId, t.workPromptId, t.versionId)
+      .where(sql`work_prompt_id is not null`),
     foreignKey({
       name: "skill_uses_skill_fk",
       columns: [t.organizationId, t.skillId],
@@ -8923,6 +10290,7 @@ export const skillDrafts = appSchema.table(
   "skill_drafts",
   {
     id: id(),
+    growthSuggestionId: uuid("growth_suggestion_id"),
     organizationId: orgId(),
     /** The asker: the only person who ever reads, saves or discards this draft. */
     ownerUserId: uuid("owner_user_id")
@@ -8948,6 +10316,14 @@ export const skillDrafts = appSchema.table(
     decidedAt: ts("decided_at"),
   },
   (t) => [
+    foreignKey({
+      name: "skill_drafts_growth_fk",
+      columns: [t.organizationId, t.growthSuggestionId],
+      foreignColumns: [memoryGrowthSuggestions.organizationId, memoryGrowthSuggestions.id],
+    }),
+    uniqueIndex("skill_drafts_growth_uq")
+      .on(t.organizationId, t.growthSuggestionId)
+      .where(sql`growth_suggestion_id is not null`),
     unique("skill_drafts_org_id_uq").on(t.organizationId, t.id),
     foreignKey({
       name: "skill_drafts_agent_fk",
@@ -9246,5 +10622,6214 @@ export const conversationCompactions = appSchema.table(
     }).onDelete("cascade"),
     uniqueIndex("conversation_compactions_pending_uq").on(t.conversationId).where(sql`status = 'pending'`),
     check("conversation_compactions_status_check", sql`${t.status} in ('pending','done','failed','busy')`),
+  ],
+);
+
+// ---------------------------------------------------------------- unified search and web research (Phase 07.28)
+
+// Closed literals only. Keep these independent of the contracts package so drizzle-kit can generate the schema.
+const WEB_PROVIDERS = [
+  "wikipedia",
+  "openalex",
+  "arxiv",
+  "crossref",
+  "pubmed",
+  "github",
+  "stackexchange",
+  "hackernews",
+  "npm",
+  "boe",
+  "nominatim",
+  "searxng",
+  "duckduckgo",
+] as const;
+const SOURCE_PROVIDERS = [...WEB_PROVIDERS, "direct"] as const;
+const WEB_READ_OUTCOMES = [
+  "read",
+  "archived",
+  "blocked",
+  "needs_browser",
+  "failed",
+  "too_large",
+  "timeout",
+  "too_complex",
+  "private_address",
+  "too_many_redirects",
+  "insecure_http",
+  "disallowed_by_robots",
+  "unsupported_type",
+] as const;
+const RESEARCH_PHASES = [
+  "planning",
+  "researching",
+  "reflecting",
+  "writing",
+  "done",
+  "partial",
+  "stopped",
+  "failed",
+] as const;
+const RESEARCH_END_REASONS = [
+  "turns",
+  "searches",
+  "reads",
+  "minutes",
+  "deadline",
+  "stopped",
+  "error",
+] as const;
+const searchLiterals = (values: readonly string[]) => sql.raw(values.map((v) => `'${v}'`).join(","));
+
+/** D-26: normalized URL hash inside the organization only. The nightly job removes expired pages. */
+export const webPageCache = appSchema.table(
+  "web_page_cache",
+  {
+    organizationId: orgId(),
+    urlHash: text("url_hash").notNull(),
+    finalUrl: text("final_url").notNull(),
+    host: text("host").notNull(),
+    title: text("title").notNull(),
+    text: text("text").notNull(),
+    contentType: text("content_type").notNull(),
+    outcome: text("outcome", { enum: ["read", "archived"] }).notNull(),
+    archivedAt: ts("archived_at"),
+    fetchedAt: ts("fetched_at").notNull().defaultNow(),
+    expiresAt: ts("expires_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.urlHash] }),
+    index("web_page_cache_expires_idx").on(t.expiresAt),
+    check("web_page_cache_hash_check", sql`${t.urlHash} ~ '^[0-9a-f]{64}$'`),
+    check("web_page_cache_bytes_check", sql`octet_length(${t.text}) <= 400000`),
+    check("web_page_cache_outcome_check", sql`${t.outcome} in ('read','archived')`),
+  ],
+);
+
+/** D-24: a source number and a URL are unique inside one turn, research task or AI generation. */
+export const webSources = appSchema.table(
+  "web_sources",
+  {
+    id: id(),
+    organizationId: orgId(),
+    scopeKind: text("scope_kind", { enum: ["turn", "task", "generation"] }).notNull(),
+    scopeKey: text("scope_key").notNull(),
+    n: integer("n").notNull(),
+    url: text("url").notNull(),
+    urlHash: text("url_hash").notNull(),
+    host: text("host").notNull(),
+    title: text("title").notNull(),
+    provider: text("provider", { enum: SOURCE_PROVIDERS }).notNull(),
+    readOutcome: text("read_outcome", { enum: WEB_READ_OUTCOMES }),
+    cited: boolean("cited").notNull().default(false),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("web_sources_org_id_uq").on(t.organizationId, t.id),
+    unique("web_sources_scope_n_uq").on(t.organizationId, t.scopeKind, t.scopeKey, t.n),
+    unique("web_sources_scope_url_uq").on(t.organizationId, t.scopeKind, t.scopeKey, t.urlHash),
+    check("web_sources_scope_kind_check", sql`${t.scopeKind} in ('turn','task','generation')`),
+    check("web_sources_n_check", sql`${t.n} between 1 and 9999`),
+    check("web_sources_hash_check", sql`${t.urlHash} ~ '^[0-9a-f]{64}$'`),
+    check("web_sources_provider_check", sql`${t.provider} in (${searchLiterals(SOURCE_PROVIDERS)})`),
+    check("web_sources_read_outcome_check", sql`${t.readOutcome} in (${searchLiterals(WEB_READ_OUTCOMES)})`),
+  ],
+);
+
+/** D-11: provider totals and individual engine totals are distinct rows. */
+export const webProviderStats = appSchema.table(
+  "web_provider_stats",
+  {
+    organizationId: orgId(),
+    day: date("day").notNull(),
+    provider: text("provider", { enum: SOURCE_PROVIDERS }).notNull(),
+    engine: text("engine").notNull().default(""),
+    calls: integer("calls").notNull().default(0),
+    answered: integer("answered").notNull().default(0),
+    empty: integer("empty").notNull().default(0),
+    blocked: integer("blocked").notNull().default(0),
+    errors: integer("errors").notNull().default(0),
+    timeouts: integer("timeouts").notNull().default(0),
+    readHits: integer("read_hits").notNull().default(0),
+    citedHits: integer("cited_hits").notNull().default(0),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.day, t.provider, t.engine] }),
+    check("web_provider_stats_provider_check", sql`${t.provider} in (${searchLiterals(SOURCE_PROVIDERS)})`),
+    check(
+      "web_provider_stats_counts_check",
+      sql`least(${t.calls},${t.answered},${t.empty},${t.blocked},${t.errors},${t.timeouts},${t.readHits},${t.citedHits}) >= 0`,
+    ),
+  ],
+);
+
+export const webResearchSettings = appSchema.table(
+  "web_research_settings",
+  {
+    organizationId: orgId().primaryKey(),
+    disabledProviders: text("disabled_providers", { enum: WEB_PROVIDERS })
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    firstEngine: text("first_engine", { enum: ["duckduckgo", "searxng"] })
+      .notNull()
+      .default("duckduckgo"),
+    researchLimits: jsonb("research_limits").$type<Record<string, unknown>>().notNull().default({}),
+    version: integer("version").notNull().default(1),
+    updatedBy: uuid("updated_by"),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    check(
+      "web_research_settings_providers_check",
+      sql`${t.disabledProviders} <@ array[${searchLiterals(WEB_PROVIDERS)}]::text[]`,
+    ),
+    check("web_research_settings_first_engine_check", sql`${t.firstEngine} in ('duckduckgo','searxng')`),
+    check("web_research_settings_version_check", sql`${t.version} >= 1`),
+  ],
+);
+
+/** D-12: the fixed 50 questions live in code. Only counts and shares are persisted. */
+export const webEvalRuns = appSchema.table(
+  "web_eval_runs",
+  {
+    id: id(),
+    organizationId: orgId(),
+    status: text("status", { enum: ["running", "done", "failed"] }).notNull(),
+    startedBy: uuid("started_by").notNull(),
+    done: integer("done").notNull().default(0),
+    total: integer("total").notNull().default(50),
+    result: jsonb("result").$type<Record<string, unknown>>(),
+    startedAt: ts("started_at").notNull().defaultNow(),
+    finishedAt: ts("finished_at"),
+  },
+  (t) => [
+    uniqueIndex("web_eval_runs_one_running_uq").on(t.organizationId).where(sql`status = 'running'`),
+    check("web_eval_runs_status_check", sql`${t.status} in ('running','done','failed')`),
+    check("web_eval_runs_progress_check", sql`${t.total}=50 and ${t.done} between 0 and ${t.total}`),
+  ],
+);
+
+/**
+ * D-31, D-32: one searchable document per source. The foreign keys bind the owner or conversation to the
+ * original row, including its organization (foreign keys bypass RLS). The STORED search_tsv and its GIN index
+ * are hand-written in the migration, like messages.search_tsv.
+ */
+export const searchDocuments = appSchema.table(
+  "search_documents",
+  {
+    id: id(),
+    organizationId: orgId(),
+    sourceKind: text("source_kind", { enum: ["attachment", "saved_file", "card"] }).notNull(),
+    attachmentId: uuid("attachment_id"),
+    savedFileId: uuid("saved_file_id"),
+    cardMessageId: uuid("card_message_id"),
+    conversationId: uuid("conversation_id"),
+    ownerUserId: uuid("owner_user_id"),
+    sourceVersion: integer("source_version").notNull(),
+    title: text("title").notNull(),
+    body: text("body").notNull(),
+    extractedAt: ts("extracted_at").notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      name: "search_documents_attachment_fk",
+      columns: [t.organizationId, t.attachmentId, t.conversationId],
+      foreignColumns: [attachments.organizationId, attachments.id, attachments.conversationId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "search_documents_saved_fk",
+      columns: [t.organizationId, t.savedFileId, t.ownerUserId],
+      foreignColumns: [savedFiles.organizationId, savedFiles.id, savedFiles.ownerUserId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "search_documents_card_fk",
+      columns: [t.organizationId, t.cardMessageId, t.conversationId],
+      foreignColumns: [boardCards.organizationId, boardCards.messageId, boardCards.conversationId],
+    }).onDelete("cascade"),
+    unique("search_documents_org_id_uq").on(t.organizationId, t.id),
+    unique("search_documents_attachment_uq").on(t.attachmentId),
+    unique("search_documents_saved_uq").on(t.savedFileId),
+    unique("search_documents_card_uq").on(t.cardMessageId),
+    index("search_documents_org_conv_idx").on(t.organizationId, t.conversationId),
+    check("search_documents_source_kind_check", sql`${t.sourceKind} in ('attachment','saved_file','card')`),
+    check(
+      "search_documents_source_check",
+      sql`
+    num_nonnulls(${t.attachmentId},${t.savedFileId},${t.cardMessageId})=1
+    and (${t.sourceKind} = 'attachment') = (${t.attachmentId} is not null)
+    and (${t.sourceKind} = 'saved_file') = (${t.savedFileId} is not null)
+    and (${t.sourceKind} = 'saved_file') = (${t.ownerUserId} is not null)
+    and (${t.sourceKind} = 'saved_file') = (${t.conversationId} is null)`,
+    ),
+    check("search_documents_body_check", sql`char_length(${t.body}) <= 64000`),
+    check("search_documents_version_check", sql`${t.sourceVersion} >= 1`),
+  ],
+);
+
+/** D-33: halfvec lives in public. A chunk's owner and visibility keys must match its source (post-migrate). */
+export const searchChunks = appSchema.table(
+  "search_chunks",
+  {
+    id: id(),
+    organizationId: orgId(),
+    sourceKind: text("source_kind", { enum: ["message", "document", "memory_file"] }).notNull(),
+    messageId: uuid("message_id"),
+    documentId: uuid("document_id"),
+    memoryFileId: uuid("memory_file_id"),
+    conversationId: uuid("conversation_id"),
+    memoryScopeId: uuid("memory_scope_id"),
+    ownerUserId: uuid("owner_user_id"),
+    sourceVersion: integer("source_version").notNull(),
+    chunkNo: integer("chunk_no").notNull(),
+    modelId: text("model_id").notNull(),
+    embedding: halfvec("embedding", { dimensions: 1024 }).notNull(),
+    text: varchar("text", { length: 2048 }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "search_chunks_message_fk",
+      columns: [t.organizationId, t.messageId],
+      foreignColumns: [messages.organizationId, messages.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "search_chunks_message_conv_fk",
+      columns: [t.messageId, t.conversationId],
+      foreignColumns: [messages.id, messages.conversationId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "search_chunks_document_fk",
+      columns: [t.organizationId, t.documentId],
+      foreignColumns: [searchDocuments.organizationId, searchDocuments.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "search_chunks_memory_fk",
+      columns: [t.organizationId, t.memoryFileId, t.memoryScopeId],
+      foreignColumns: [memoryFiles.organizationId, memoryFiles.id, memoryFiles.scopeId],
+    }).onDelete("cascade"),
+    uniqueIndex("search_chunks_source_uq").on(
+      t.sourceKind,
+      sql`coalesce(${t.messageId}, ${t.documentId}, ${t.memoryFileId})`,
+      t.modelId,
+      t.chunkNo,
+    ),
+    index("search_chunks_hnsw")
+      .using("hnsw", t.embedding.op("halfvec_cosine_ops"))
+      .with({ m: 16, ef_construction: 64 }),
+    index("search_chunks_org_conv_idx").on(t.organizationId, t.conversationId),
+    index("search_chunks_org_scope_idx").on(t.organizationId, t.memoryScopeId),
+    index("search_chunks_org_model_idx").on(t.organizationId, t.modelId),
+    // FK cascades and the invalidation triggers use the individual ids, not the expression in the unique index.
+    index("search_chunks_message_idx").on(t.messageId).where(sql`message_id is not null`),
+    index("search_chunks_document_idx").on(t.documentId).where(sql`document_id is not null`),
+    index("search_chunks_memory_idx").on(t.memoryFileId).where(sql`memory_file_id is not null`),
+    check("search_chunks_source_kind_check", sql`${t.sourceKind} in ('message','document','memory_file')`),
+    check(
+      "search_chunks_source_check",
+      sql`
+    num_nonnulls(${t.messageId},${t.documentId},${t.memoryFileId})=1
+    and (${t.sourceKind} = 'message') = (${t.messageId} is not null)
+    and (${t.sourceKind} = 'memory_file') = (${t.memoryFileId} is not null)
+    and (${t.sourceKind} = 'memory_file') = (${t.memoryScopeId} is not null)
+    and (${t.messageId} is null or (${t.conversationId} is not null and ${t.ownerUserId} is null))
+    and (${t.memoryFileId} is null or ${t.conversationId} is null)`,
+    ),
+    check("search_chunks_position_check", sql`${t.sourceVersion} >= 1 and ${t.chunkNo} >= 0`),
+  ],
+);
+
+/** D-43: the task owns its run and the run snapshots the research limits in force at its start. */
+export const researchRuns = appSchema.table(
+  "research_runs",
+  {
+    organizationId: orgId(),
+    taskId: uuid("task_id").primaryKey(),
+    question: varchar("question", { length: 500 }).notNull(),
+    depth: text("depth", { enum: ["quick", "standard", "deep"] }).notNull(),
+    phase: text("phase", { enum: RESEARCH_PHASES }).notNull(),
+    maxTurns: integer("max_turns").notNull(),
+    maxSearches: integer("max_searches").notNull(),
+    maxReads: integer("max_reads").notNull(),
+    maxMinutes: integer("max_minutes").notNull(),
+    searchesUsed: integer("searches_used").notNull().default(0),
+    readsUsed: integer("reads_used").notNull().default(0),
+    endReason: text("end_reason", { enum: RESEARCH_END_REASONS }),
+    stoppedBy: uuid("stopped_by"),
+    // The report can be removed independently of the task. Resolve its ledger ids through the owning modules.
+    reportMessageId: uuid("report_message_id"),
+    reportAttachmentId: uuid("report_attachment_id"),
+    reportMeta: jsonb("report_meta").$type<Record<string, unknown>>(),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      name: "research_runs_task_fk",
+      columns: [t.organizationId, t.taskId],
+      foreignColumns: [botTasks.organizationId, botTasks.id],
+    }).onDelete("cascade"),
+    unique("research_runs_org_task_uq").on(t.organizationId, t.taskId),
+    check("research_runs_depth_check", sql`${t.depth} in ('quick','standard','deep')`),
+    check("research_runs_phase_check", sql`${t.phase} in (${searchLiterals(RESEARCH_PHASES)})`),
+    check("research_runs_end_reason_check", sql`${t.endReason} in (${searchLiterals(RESEARCH_END_REASONS)})`),
+    check(
+      "research_runs_budget_check",
+      sql`least(${t.maxTurns}, ${t.maxSearches}, ${t.maxReads}, ${t.maxMinutes}) > 0
+    and ${t.searchesUsed} between 0 and ${t.maxSearches} and ${t.readsUsed} between 0 and ${t.maxReads}`,
+    ),
+  ],
+);
+
+export const researchSubquestions = appSchema.table(
+  "research_subquestions",
+  {
+    id: id(),
+    organizationId: orgId(),
+    taskId: uuid("task_id").notNull(),
+    ord: integer("ord").notNull(),
+    text: varchar("text", { length: 300 }).notNull(),
+    state: text("state", { enum: ["pending", "active", "done", "unresolved", "skipped"] }).notNull(),
+    addedIn: text("added_in", { enum: ["plan", "reflect"] }).notNull(),
+  },
+  (t) => [
+    foreignKey({
+      name: "research_subquestions_task_fk",
+      columns: [t.organizationId, t.taskId],
+      foreignColumns: [researchRuns.organizationId, researchRuns.taskId],
+    }).onDelete("cascade"),
+    unique("research_subquestions_org_task_id_uq").on(t.organizationId, t.taskId, t.id),
+    unique("research_subquestions_task_ord_uq").on(t.taskId, t.ord),
+    check("research_subquestions_ord_check", sql`${t.ord} >= 1`),
+    check(
+      "research_subquestions_state_check",
+      sql`${t.state} in ('pending','active','done','unresolved','skipped')`,
+    ),
+    check("research_subquestions_added_in_check", sql`${t.addedIn} in ('plan','reflect')`),
+  ],
+);
+
+export const researchNotes = appSchema.table(
+  "research_notes",
+  {
+    id: id(),
+    organizationId: orgId(),
+    taskId: uuid("task_id").notNull(),
+    subQuestionId: uuid("sub_question_id").notNull(),
+    webSourceId: uuid("web_source_id").notNull(),
+    quote: varchar("quote", { length: 600 }).notNull(),
+    finding: varchar("finding", { length: 600 }).notNull(),
+    verified: boolean("verified").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "research_notes_task_fk",
+      columns: [t.organizationId, t.taskId],
+      foreignColumns: [researchRuns.organizationId, researchRuns.taskId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "research_notes_question_fk",
+      columns: [t.organizationId, t.taskId, t.subQuestionId],
+      foreignColumns: [
+        researchSubquestions.organizationId,
+        researchSubquestions.taskId,
+        researchSubquestions.id,
+      ],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "research_notes_source_fk",
+      columns: [t.organizationId, t.webSourceId],
+      foreignColumns: [webSources.organizationId, webSources.id],
+    }),
+    index("research_notes_task_idx").on(t.taskId),
+  ],
+);
+
+// ---------------------------------------------------------------- approval consent (ADR-0067)
+
+/** Owner tables have both forced tenant isolation and an additional restrictive policy in post-migrate. */
+export const approvalConsents = appSchema.table(
+  "approval_consents",
+  {
+    id: id(),
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    agentId: uuid("agent_id").notNull(),
+    approvalId: uuid("approval_id").notNull(),
+    actionHash: text("action_hash").notNull(),
+    binding: text("binding").notNull(),
+    tool: text("tool").notNull(),
+    scope: text("scope", { enum: ["task", "hour", "always"] }).notNull(),
+    taskId: uuid("task_id"),
+    expiresAt: ts("expires_at"),
+    createdAt: createdAt(),
+    revokedAt: ts("revoked_at"),
+  },
+  (t) => [
+    unique("approval_consents_request_uq").on(t.organizationId, t.approvalId),
+    index("approval_consents_lookup_idx")
+      .on(t.organizationId, t.userId, t.actionHash)
+      .where(sql`revoked_at is null`),
+    foreignKey({
+      name: "approval_consents_request_fk",
+      columns: [t.organizationId, t.approvalId],
+      foreignColumns: [approvalRequests.organizationId, approvalRequests.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "approval_consents_agent_fk",
+      columns: [t.organizationId, t.agentId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "approval_consents_owner_fk",
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "approval_consents_task_fk",
+      columns: [t.organizationId, t.taskId],
+      foreignColumns: [botTasks.organizationId, botTasks.id],
+    }).onDelete("cascade"),
+    check(
+      "approval_consents_scope_ck",
+      sql`(${t.scope}='task' and ${t.taskId} is not null and ${t.expiresAt} is null)
+   or (${t.scope}='hour' and ${t.taskId} is null and ${t.expiresAt} is not null and ${t.expiresAt}<=${t.createdAt}+interval '1 hour')
+   or (${t.scope}='always' and ${t.taskId} is null and ${t.expiresAt} is null)`,
+    ),
+    check(
+      "approval_consents_hash_ck",
+      sql`${t.binding} ~ '^[0-9a-f]{64}$' and ${t.actionHash} ~ '^[0-9a-f]{64}$'`,
+    ),
+  ],
+);
+
+export const connectorApprovalPreferences = appSchema.table(
+  "connector_approval_preferences",
+  {
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    agentId: uuid("agent_id").notNull(),
+    serverId: uuid("server_id").notNull(),
+    tool: text("tool").notNull(),
+    preference: text("preference", { enum: ["default", "ask", "allow"] }).notNull(),
+    version: integer("version").notNull().default(1),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.userId, t.agentId, t.serverId, t.tool] }),
+    foreignKey({
+      name: "connector_preferences_agent_fk",
+      columns: [t.organizationId, t.agentId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "connector_preferences_owner_fk",
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "connector_preferences_server_fk",
+      columns: [t.organizationId, t.serverId],
+      foreignColumns: [mcpServers.organizationId, mcpServers.id],
+    }).onDelete("cascade"),
+    check(
+      "connector_preferences_choice_ck",
+      sql`${t.preference} in ('default','ask','allow') and ${t.version}>0`,
+    ),
+  ],
+);
+
+/** One explicit, named selection per scheduled task. No model-authored config is interpreted as a grant. */
+export const automationToolConsents = appSchema.table(
+  "automation_tool_consents",
+  {
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    automationId: uuid("automation_id").notNull(),
+    tool: text("tool").notNull(),
+    binding: text("binding").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.userId, t.automationId, t.tool] }),
+    foreignKey({
+      name: "automation_tool_consents_owner_fk",
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "automation_tool_consents_task_fk",
+      columns: [t.organizationId, t.automationId],
+      foreignColumns: [automations.organizationId, automations.id],
+    }).onDelete("cascade"),
+    check(
+      "automation_tool_consents_named_ck",
+      sql`${t.tool} ~ '^m[0-9a-f]{8}__[a-zA-Z0-9_.:-]+$' and ${t.binding} ~ '^[0-9a-f]{64}$'`,
+    ),
+  ],
+);
+
+/** The API binds both turns, never the cell. The card is attributed on the parent's own conversation. */
+export const approvalSubagentTurns = appSchema.table(
+  "approval_subagent_turns",
+  {
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    eventId: uuid("event_id").primaryKey(),
+    parentEventId: uuid("parent_event_id").notNull(),
+    subagentId: uuid("subagent_id").notNull(),
+    name: text("name").notNull(),
+  },
+  (t) => [
+    foreignKey({
+      name: "approval_subagent_child_fk",
+      columns: [t.organizationId, t.eventId],
+      foreignColumns: [agentTurns.organizationId, agentTurns.eventId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "approval_subagent_parent_fk",
+      columns: [t.organizationId, t.parentEventId],
+      foreignColumns: [agentTurns.organizationId, agentTurns.eventId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "approval_subagent_owner_fk",
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("cascade"),
+    check(
+      "approval_subagent_link_ck",
+      sql`${t.eventId} <> ${t.parentEventId} and char_length(${t.name}) between 1 and 80`,
+    ),
+  ],
+);
+
+/** A push endpoint is a capability. Only an owner-bound seal contains the address and keys. */
+export const approvalPushSubscriptions = appSchema.table(
+  "approval_push_subscriptions",
+  {
+    id: id(),
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    sessionId: uuid("session_id").notNull(),
+    endpointHash: text("endpoint_hash").notNull(),
+    secretId: uuid("secret_id").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("approval_push_endpoint_uq").on(t.organizationId, t.userId, t.endpointHash),
+    foreignKey({
+      name: "approval_push_owner_fk",
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "approval_push_secret_fk",
+      columns: [t.organizationId, t.secretId],
+      foreignColumns: [secrets.organizationId, secrets.id],
+    }).onDelete("cascade"),
+    check("approval_push_hash_ck", sql`${t.endpointHash} ~ '^[0-9a-f]{64}$'`),
+  ],
+);
+
+// Phase 07.30 (ADR-0066). All rows use tenant isolation. Personal rows have an additional restrictive policy.
+export const fileRenditions = appSchema.table(
+  "file_renditions",
+  {
+    id: id(),
+    organizationId: orgId(),
+    sourceSha256: text("source_sha256").notNull(),
+    kind: text("kind", { enum: ["table_json", "document_pdf", "workbook_xlsx"] }).notNull(),
+    objectKey: text("object_key").notNull(),
+    bytes: integer("bytes").notNull(),
+    createdAt: createdAt(),
+    lastUsedAt: ts("last_used_at").notNull().defaultNow(),
+  },
+  (t) => [
+    unique("file_renditions_org_sha_kind_uq").on(t.organizationId, t.sourceSha256, t.kind),
+    index("file_renditions_expiry_idx").on(t.lastUsedAt),
+    check("file_renditions_kind_ck", sql`${t.kind} in ('table_json','document_pdf','workbook_xlsx')`),
+    check("file_renditions_bytes_ck", sql`${t.bytes} between 0 and 52428800`),
+    check("file_renditions_sha_ck", SHA256_CHECK(t.sourceSha256)),
+  ],
+);
+export const savedFileRevisions = appSchema.table(
+  "saved_file_revisions",
+  {
+    id: id(),
+    organizationId: orgId(),
+    savedFileId: uuid("saved_file_id").notNull(),
+    ownerUserId: uuid("owner_user_id").notNull(),
+    version: integer("version").notNull(),
+    objectKey: text("object_key").notNull(),
+    bytes: bigint("bytes", { mode: "number" }).notNull(),
+    sha256: text("sha256").notNull(),
+    added: integer("added").notNull().default(0),
+    removed: integer("removed").notNull().default(0),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "saved_file_revisions_owner_fk",
+      columns: [t.organizationId, t.ownerUserId, t.savedFileId],
+      foreignColumns: [savedFiles.organizationId, savedFiles.ownerUserId, savedFiles.id],
+    }).onDelete("cascade"),
+    unique("saved_file_revisions_file_version_uq").on(t.savedFileId, t.version),
+    index("saved_file_revisions_owner_idx").on(t.organizationId, t.ownerUserId, t.createdAt),
+    check(
+      "saved_file_revisions_version_ck",
+      sql`${t.version} >= 1 and ${t.bytes} >= 0 and ${t.added} >= 0 and ${t.removed} >= 0`,
+    ),
+    check("saved_file_revisions_sha_ck", SHA256_CHECK(t.sha256)),
+  ],
+);
+export const connectorMemberNotes = appSchema.table(
+  "connector_member_notes",
+  {
+    id: id(),
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    serverId: uuid("server_id").notNull(),
+    body: text("body").notNull(),
+    version: integer("version").notNull().default(1),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      name: "connector_member_notes_server_fk",
+      columns: [t.organizationId, t.serverId],
+      foreignColumns: [mcpServers.organizationId, mcpServers.id],
+    }).onDelete("cascade"),
+    unique("connector_member_notes_owner_server_uq").on(t.organizationId, t.userId, t.serverId),
+    check("connector_member_notes_body_ck", sql`octet_length(${t.body}) <= 2048 and ${t.version} >= 1`),
+  ],
+);
+export const mcpServerAudiences = appSchema.table(
+  "mcp_server_audiences",
+  {
+    organizationId: orgId(),
+    serverId: uuid("server_id").notNull(),
+    kind: text("kind", { enum: ["user", "unit"] }).notNull(),
+    targetId: uuid("target_id").notNull(),
+    createdBy: uuid("created_by").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.serverId, t.kind, t.targetId] }),
+    foreignKey({
+      name: "mcp_server_audiences_server_fk",
+      columns: [t.organizationId, t.serverId],
+      foreignColumns: [mcpServers.organizationId, mcpServers.id],
+    }).onDelete("cascade"),
+    check("mcp_server_audiences_kind_ck", sql`${t.kind} in ('user','unit')`),
+  ],
+);
+export const workProjectProposals = appSchema.table(
+  "work_project_proposals",
+  {
+    id: id(),
+    organizationId: orgId(),
+    requestedBy: uuid("requested_by").notNull(),
+    agentId: uuid("agent_id").notNull(),
+    eventId: uuid("event_id").notNull(),
+    conversationId: uuid("conversation_id").notNull(),
+    payload: jsonb("payload").notNull(),
+    approvalId: uuid("approval_id"),
+    messageId: uuid("message_id"),
+    creationId: uuid("creation_id"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("work_project_proposals_approval_uq").on(t.approvalId),
+    index("work_project_proposals_owner_idx").on(t.organizationId, t.requestedBy, t.createdAt),
+    check("work_project_proposals_size_ck", sql`pg_column_size(${t.payload}) <= 131072`),
+  ],
+);
+
+// ADR-0065. A review belongs to a person and one of their own agents. A run survives changes to
+// preferences so a lost acknowledgement can never turn an old charge into permission to send again.
+const growthOwner = () => ({
+  organizationId: orgId(),
+  ownerUserId: uuid("owner_user_id").notNull(),
+  agentId: uuid("agent_id").notNull(),
+});
+const growthStatus = [
+  "queued",
+  "running",
+  "completed",
+  "skipped",
+  "stale",
+  "incomplete",
+  "deferred",
+  "refused",
+] as const;
+const growthPurpose = ["private", "style", "shared", "completion", "baseline", "candidate"] as const;
+const growthReason = [
+  "no_sources",
+  "model_unavailable",
+  "policy_changed",
+  "quota",
+  "consent_changed",
+  "interrupted",
+  "invalid_output",
+  "source_changed",
+  "access_lost",
+  "limit",
+  "expired",
+  "no_examples",
+  "conflict",
+  "no_delivery",
+  "unsafe",
+  "deferred",
+] as const;
+const growthReasonColumn = () => text("reason", { enum: growthReason });
+const growthModel = () =>
+  jsonb("model").$type<{ backend: "org_key" | "mock"; provider: string; modelId: string }>();
+const growthHash = (name: string) => text(name);
+const growthHashCheck = (name: string, col: AnyPgColumn) => check(name, sql`${col} ~ '^[0-9a-f]{64}$'`);
+const growthReasonCheck = (name: string, col: AnyPgColumn) =>
+  check(
+    name,
+    sql`${col} in (${sql.join(
+      growthReason.map((reason) => sql.raw(`'${reason}'`)),
+      sql`,`,
+    )})`,
+  );
+const growthExpiry = () => ts("expires_at").notNull().default(sql`now() + interval '30 days'`);
+const growthModelValid = (col: AnyPgColumn) =>
+  sql`coalesce(jsonb_typeof(${col})='object' and ${col}->>'backend' in ('org_key','mock') and char_length(${col}->>'provider') between 1 and 64 and char_length(${col}->>'modelId') between 1 and 256 and octet_length(${col}::text)<=1024 and (${col} - 'backend' - 'provider' - 'modelId')='{}'::jsonb,false)`;
+export const memoryGrowthSettings = appSchema.table(
+  "memory_growth_settings",
+  {
+    ...growthOwner(),
+    revision: integer("revision").notNull().default(1),
+    enabled: boolean("enabled").notNull().default(false),
+    memory: boolean("memory").notNull().default(false),
+    style: boolean("style").notNull().default(false),
+    patterns: boolean("patterns").notNull().default(false),
+    skills: boolean("skills").notNull().default(false),
+    completions: boolean("completions").notNull().default(false),
+    sharedScopeId: uuid("shared_scope_id"),
+    model: growthModel(),
+    allowMetered: boolean("allow_metered").notNull().default(false),
+    timeZone: text("time_zone").notNull().default("UTC"),
+    enrolledAt: ts("enrolled_at"),
+    nextRun: ts("next_run"),
+    reason: growthReasonColumn(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.ownerUserId, t.agentId] }),
+    foreignKey({
+      name: "growth_settings_agent_fk",
+      columns: [t.organizationId, t.agentId, t.ownerUserId],
+      foreignColumns: [agents.organizationId, agents.id, agents.ownerUserId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "growth_settings_member_fk",
+      columns: [t.organizationId, t.ownerUserId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "growth_settings_scope_fk",
+      columns: [t.organizationId, t.sharedScopeId],
+      foreignColumns: [memoryScopes.organizationId, memoryScopes.id],
+    }).onDelete("cascade"),
+    index("growth_settings_due_idx").on(t.nextRun, t.agentId).where(sql`enabled`),
+    check("growth_settings_model_ck", sql`${t.model} is null or ${growthModelValid(t.model)}`),
+    check(
+      "growth_settings_consent_ck",
+      sql`${t.revision}>0 and char_length(${t.timeZone}) between 1 and 100 and (not ${t.enabled} or
+  (${t.model} is not null and ${t.enrolledAt} is not null and ${t.nextRun} is not null and
+  (${t.model}->>'backend'='mock' or ${t.allowMetered}) and (not ${t.completions} or ${t.skills})
+  and (${t.memory} or ${t.style} or ${t.patterns} or ${t.skills} or ${t.sharedScopeId} is not null)))`,
+    ),
+    growthReasonCheck("growth_settings_reason_ck", t.reason),
+  ],
+);
+
+export const memoryGrowthCompletions = appSchema.table(
+  "memory_growth_completions",
+  {
+    id: id(),
+    organizationId: orgId(),
+    workSessionId: uuid("work_session_id").notNull(),
+    lastLocalSeq: bigint("last_local_seq", { mode: "number" }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("growth_completion_receipt_uq").on(t.organizationId, t.workSessionId, t.lastLocalSeq),
+    foreignKey({
+      name: "growth_completion_session_fk",
+      columns: [t.organizationId, t.workSessionId],
+      foreignColumns: [workSessions.organizationId, workSessions.id],
+    }).onDelete("cascade"),
+    check("growth_completion_seq_ck", sql`${t.lastLocalSeq}>=0`),
+  ],
+);
+
+export const memoryGrowthRuns = appSchema.table(
+  "memory_growth_runs",
+  {
+    id: id(),
+    ...growthOwner(),
+    revision: integer("revision").notNull(),
+    trigger: text("trigger", { enum: ["nightly", "completion"] }).notNull(),
+    windowStart: ts("window_start"),
+    windowEnd: ts("window_end"),
+    workSessionId: uuid("work_session_id"),
+    lastLocalSeq: bigint("last_local_seq", { mode: "number" }),
+    state: text("state", { enum: growthStatus }).notNull().default("queued"),
+    reason: growthReasonColumn(),
+    skippedWindows: integer("skipped_windows").notNull().default(0),
+    changes: jsonb("changes")
+      .$type<
+        Array<{
+          fileId: string;
+          version: number;
+          budget?: { operations: number; retired: number; changed: number };
+        }>
+      >()
+      .notNull()
+      .default([]),
+    sourceDigest: growthHash("source_digest"),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+    clearedAt: ts("cleared_at"),
+  },
+  (t) => [
+    unique("growth_runs_owner_id_uq").on(t.organizationId, t.ownerUserId, t.agentId, t.id),
+    foreignKey({
+      name: "growth_runs_agent_fk",
+      columns: [t.organizationId, t.agentId, t.ownerUserId],
+      foreignColumns: [agents.organizationId, agents.id, agents.ownerUserId],
+    }),
+    foreignKey({
+      name: "growth_runs_completion_fk",
+      columns: [t.organizationId, t.workSessionId, t.lastLocalSeq],
+      foreignColumns: [
+        memoryGrowthCompletions.organizationId,
+        memoryGrowthCompletions.workSessionId,
+        memoryGrowthCompletions.lastLocalSeq,
+      ],
+    }).onDelete("cascade"),
+    uniqueIndex("growth_runs_night_uq")
+      .on(t.organizationId, t.ownerUserId, t.agentId, t.windowEnd)
+      .where(sql`trigger='nightly'`),
+    uniqueIndex("growth_runs_completion_uq")
+      .on(t.organizationId, t.ownerUserId, t.workSessionId, t.lastLocalSeq)
+      .where(sql`trigger='completion'`),
+    index("growth_runs_owner_history_idx").on(t.organizationId, t.ownerUserId, t.agentId, t.createdAt, t.id),
+    check(
+      "growth_runs_source_ck",
+      sql`(${t.trigger}='nightly' and ${t.windowStart} is not null and ${t.windowEnd} is not null and ${t.windowEnd}>${t.windowStart} and ${t.windowEnd}<=${t.windowStart}+interval '24 hours' and ${t.workSessionId} is null and ${t.lastLocalSeq} is null)
+   or (${t.trigger}='completion' and ${t.windowStart} is null and ${t.windowEnd} is null and ${t.workSessionId} is not null and ${t.lastLocalSeq} is not null)`,
+    ),
+    check(
+      "growth_runs_state_ck",
+      sql`${t.state} in ('queued','running','completed','skipped','stale','incomplete','deferred','refused') and ${t.revision}>0 and ${t.skippedWindows}>=0 and jsonb_typeof(${t.changes})='array' and jsonb_array_length(${t.changes})<=32`,
+    ),
+    growthHashCheck("growth_runs_digest_ck", t.sourceDigest),
+    growthReasonCheck("growth_runs_reason_ck", t.reason),
+  ],
+);
+
+export const memoryGrowthSteps = appSchema.table(
+  "memory_growth_steps",
+  {
+    id: id(),
+    ...growthOwner(),
+    runId: uuid("run_id").notNull(),
+    purpose: text("purpose", { enum: growthPurpose }).notNull(),
+    day: date("day", { mode: "string" }).notNull(),
+    model: growthModel().notNull(),
+    sourceDigest: growthHash("source_digest").notNull(),
+    state: text("state", {
+      enum: ["reserved", "dispatching", "accounted", "completed", "incomplete", "refused"],
+    })
+      .notNull()
+      .default("reserved"),
+    reason: growthReasonColumn(),
+    usage: jsonb("usage").$type<{
+      inputTokens: number;
+      outputTokens: number;
+      cachedInputTokens?: number;
+      reasoningTokens?: number;
+      estimated: boolean;
+    }>(),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    unique("growth_step_run_purpose_uq").on(t.runId, t.purpose),
+    unique("growth_step_owner_run_id_uq").on(t.organizationId, t.ownerUserId, t.agentId, t.runId, t.id),
+    uniqueIndex("growth_step_daily_purpose_uq").on(t.organizationId, t.ownerUserId, t.day, t.purpose),
+    foreignKey({
+      name: "growth_step_run_fk",
+      columns: [t.organizationId, t.ownerUserId, t.agentId, t.runId],
+      foreignColumns: [
+        memoryGrowthRuns.organizationId,
+        memoryGrowthRuns.ownerUserId,
+        memoryGrowthRuns.agentId,
+        memoryGrowthRuns.id,
+      ],
+    }).onDelete("cascade"),
+    check(
+      "growth_step_shape_ck",
+      sql`${t.purpose} in ('private','style','shared','completion','baseline','candidate') and ${t.state} in ('reserved','dispatching','accounted','completed','incomplete','refused') and ${growthModelValid(t.model)} and (${t.usage} is null or (jsonb_typeof(${t.usage})='object' and octet_length(${t.usage}::text)<=512 and (${t.usage}-'inputTokens'-'outputTokens'-'estimated'-'cachedInputTokens'-'reasoningTokens')='{}'::jsonb))`,
+    ),
+    growthHashCheck("growth_step_digest_ck", t.sourceDigest),
+    growthReasonCheck("growth_step_reason_ck", t.reason),
+  ],
+);
+
+/** Re-resolvable observations only. A normalized pattern is stored as a digest, never as text. */
+export const memoryGrowthEvidence = appSchema.table(
+  "memory_growth_evidence",
+  {
+    id: id(),
+    ...growthOwner(),
+    runId: uuid("run_id").notNull(),
+    purpose: text("purpose", { enum: ["private", "shared", "style", "completion"] }).notNull(),
+    messageId: uuid("message_id"),
+    workPromptId: uuid("work_prompt_id"),
+    revision: integer("revision").notNull(),
+    scopeId: uuid("scope_id"),
+    skillId: uuid("skill_id"),
+    skillVersionId: uuid("skill_version_id"),
+    signal: text("signal", { enum: ["correction", "instruction", "edit", "down"] }),
+    reactionId: uuid("reaction_id"),
+    reactedAt: ts("reacted_at"),
+    sourceDigest: growthHash("source_digest").notNull(),
+    patternKey: growthHash("pattern_key"),
+    observedAt: ts("observed_at").notNull(),
+    createdAt: createdAt(),
+    expiresAt: growthExpiry(),
+  },
+  (t) => [
+    foreignKey({
+      name: "growth_evidence_run_fk",
+      columns: [t.organizationId, t.ownerUserId, t.agentId, t.runId],
+      foreignColumns: [
+        memoryGrowthRuns.organizationId,
+        memoryGrowthRuns.ownerUserId,
+        memoryGrowthRuns.agentId,
+        memoryGrowthRuns.id,
+      ],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "growth_evidence_message_fk",
+      columns: [t.organizationId, t.messageId],
+      foreignColumns: [messages.organizationId, messages.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "growth_evidence_reaction_fk",
+      columns: [t.organizationId, t.reactionId],
+      foreignColumns: [messages.organizationId, messages.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "growth_evidence_prompt_fk",
+      columns: [t.organizationId, t.workPromptId],
+      foreignColumns: [workPrompts.organizationId, workPrompts.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "growth_evidence_scope_fk",
+      columns: [t.organizationId, t.scopeId],
+      foreignColumns: [memoryScopes.organizationId, memoryScopes.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "growth_evidence_skill_fk",
+      columns: [t.organizationId, t.skillId, t.skillVersionId],
+      foreignColumns: [skillVersions.organizationId, skillVersions.skillId, skillVersions.id],
+    }).onDelete("cascade"),
+    uniqueIndex("growth_evidence_source_uq").on(
+      t.runId,
+      t.purpose,
+      sql`coalesce(${t.messageId},${t.workPromptId})`,
+      sql`coalesce(${t.patternKey},'')`,
+    ),
+    index("growth_evidence_pattern_idx").on(
+      t.organizationId,
+      t.ownerUserId,
+      t.agentId,
+      t.patternKey,
+      t.observedAt,
+    ),
+    check(
+      "growth_evidence_shape_ck",
+      sql`num_nonnulls(${t.messageId},${t.workPromptId})=1 and ${t.revision}>0 and ${t.expiresAt}>${t.createdAt} and ${t.purpose} in ('private','style','shared','completion')
+ and ((${t.purpose}='shared')=(${t.scopeId} is not null)) and (${t.signal} is null or ${t.signal} in ('correction','instruction','edit','down'))
+ and ((${t.skillId} is null)=(${t.skillVersionId} is null)) and ((${t.signal} is null)=(${t.skillId} is null))
+ and ((${t.reactionId} is null)=(${t.reactedAt} is null)) and ((${t.signal} is not distinct from 'down')=(${t.reactionId} is not null))`,
+    ),
+    growthHashCheck("growth_evidence_digest_ck", t.sourceDigest),
+    growthHashCheck("growth_evidence_pattern_ck", t.patternKey),
+  ],
+);
+
+/** The personal proof remains behind owner RLS. A team decision only sees its authorized projection. */
+export const memoryGrowthSuggestions = appSchema.table(
+  "memory_growth_suggestions",
+  {
+    id: id(),
+    ...growthOwner(),
+    runId: uuid("run_id").notNull(),
+    action: text("action", { enum: ["memory", "style", "skill", "automation", "improvement"] }).notNull(),
+    scopeId: uuid("scope_id"),
+    skillId: uuid("skill_id"),
+    baseVersionId: uuid("base_version_id"),
+    dedupeKey: growthHash("dedupe_key").notNull(),
+    digest: growthHash("digest").notNull(),
+    evidenceIds: uuid("evidence_ids").array().notNull(),
+    observations: integer("observations").notNull().default(0),
+    state: text("state", { enum: ["pending", "declined", "expired", "applied", "stale", "incomplete"] })
+      .notNull()
+      .default("pending"),
+    payload: jsonb("payload").$type<Record<string, unknown>>(),
+    approvalRequestId: uuid("approval_request_id"),
+    createdAt: createdAt(),
+    expiresAt: growthExpiry(),
+    decidedAt: ts("decided_at"),
+  },
+  (t) => [
+    unique("growth_suggestions_org_id_uq").on(t.organizationId, t.id),
+    unique("growth_suggestions_owner_run_id_uq").on(
+      t.organizationId,
+      t.ownerUserId,
+      t.agentId,
+      t.runId,
+      t.id,
+    ),
+    foreignKey({
+      name: "growth_suggestions_run_fk",
+      columns: [t.organizationId, t.ownerUserId, t.agentId, t.runId],
+      foreignColumns: [
+        memoryGrowthRuns.organizationId,
+        memoryGrowthRuns.ownerUserId,
+        memoryGrowthRuns.agentId,
+        memoryGrowthRuns.id,
+      ],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "growth_suggestions_skill_fk",
+      columns: [t.organizationId, t.skillId, t.baseVersionId],
+      foreignColumns: [skillVersions.organizationId, skillVersions.skillId, skillVersions.id],
+    }),
+    foreignKey({
+      name: "growth_suggestions_scope_fk",
+      columns: [t.organizationId, t.scopeId],
+      foreignColumns: [memoryScopes.organizationId, memoryScopes.id],
+    }),
+    foreignKey({
+      name: "growth_suggestions_approval_fk",
+      columns: [t.organizationId, t.approvalRequestId],
+      foreignColumns: [approvalRequests.organizationId, approvalRequests.id],
+    }),
+    uniqueIndex("growth_suggestions_pending_uq")
+      .on(t.organizationId, t.ownerUserId, t.agentId, t.action, t.dedupeKey)
+      .where(sql`state='pending'`),
+    uniqueIndex("growth_suggestions_approval_uq")
+      .on(t.organizationId, t.approvalRequestId)
+      .where(sql`approval_request_id is not null`),
+    index("growth_suggestions_skill_idx").on(t.organizationId, t.skillId, t.createdAt),
+    check(
+      "growth_suggestions_shape_ck",
+      sql`${t.action} in ('memory','style','skill','automation','improvement') and ${t.state} in ('pending','declined','expired','applied','stale','incomplete') and ${t.expiresAt}>${t.createdAt} and ${t.observations}>=0 and cardinality(${t.evidenceIds})<=300 and (${t.state}<>'pending' or cardinality(${t.evidenceIds})>0)
+   and ((${t.action}='improvement')=(${t.skillId} is not null)) and ((${t.skillId} is null)=(${t.baseVersionId} is null))
+   and (${t.action} not in ('skill','automation') or ${t.observations}>=3)
+   and (${t.payload} is null or (jsonb_typeof(${t.payload})='object' and octet_length(${t.payload}::text)<=131072))`,
+    ),
+    growthHashCheck("growth_suggestions_key_ck", t.dedupeKey),
+    growthHashCheck("growth_suggestions_digest_ck", t.digest),
+  ],
+);
+
+export const skillGrowthExamples = appSchema.table(
+  "skill_growth_examples",
+  {
+    organizationId: orgId(),
+    skillId: uuid("skill_id").notNull(),
+    authorUserId: uuid("author_user_id").notNull(),
+    revision: integer("revision").notNull(),
+    examples: jsonb("examples").$type<unknown[]>().notNull(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.skillId] }),
+    foreignKey({
+      name: "growth_examples_skill_fk",
+      columns: [t.organizationId, t.skillId],
+      foreignColumns: [skills.organizationId, skills.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "growth_examples_author_fk",
+      columns: [t.organizationId, t.authorUserId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    check(
+      "growth_examples_shape_ck",
+      sql`${t.revision}>0 and jsonb_typeof(${t.examples})='array' and jsonb_array_length(${t.examples})<=8 and octet_length(${t.examples}::text)<=65536`,
+    ),
+  ],
+);
+
+export const skillGrowthEvaluations = appSchema.table(
+  "skill_growth_evaluations",
+  {
+    id: id(),
+    ...growthOwner(),
+    runId: uuid("run_id").notNull(),
+    suggestionId: uuid("suggestion_id").notNull(),
+    skillId: uuid("skill_id").notNull(),
+    baseVersionId: uuid("base_version_id").notNull(),
+    baseHash: growthHash("base_hash").notNull(),
+    candidateHash: growthHash("candidate_hash").notNull(),
+    exampleRevision: integer("example_revision").notNull(),
+    exampleIds: uuid("example_ids").array().notNull(),
+    model: growthModel().notNull(),
+    baselineStepId: uuid("baseline_step_id"),
+    candidateStepId: uuid("candidate_step_id"),
+    scores: jsonb("scores").$type<Record<string, unknown>>().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("growth_eval_suggestion_uq").on(t.suggestionId),
+    foreignKey({
+      name: "growth_eval_suggestion_fk",
+      columns: [t.organizationId, t.ownerUserId, t.agentId, t.runId, t.suggestionId],
+      foreignColumns: [
+        memoryGrowthSuggestions.organizationId,
+        memoryGrowthSuggestions.ownerUserId,
+        memoryGrowthSuggestions.agentId,
+        memoryGrowthSuggestions.runId,
+        memoryGrowthSuggestions.id,
+      ],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "growth_eval_base_fk",
+      columns: [t.organizationId, t.skillId, t.baseVersionId],
+      foreignColumns: [skillVersions.organizationId, skillVersions.skillId, skillVersions.id],
+    }),
+    ...(
+      [
+        ["baseline", t.baselineStepId],
+        ["candidate", t.candidateStepId],
+      ] as const
+    ).map(([arm, step]) =>
+      foreignKey({
+        name: `growth_eval_${arm}_step_fk`,
+        columns: [t.organizationId, t.ownerUserId, t.agentId, t.runId, step],
+        foreignColumns: [
+          memoryGrowthSteps.organizationId,
+          memoryGrowthSteps.ownerUserId,
+          memoryGrowthSteps.agentId,
+          memoryGrowthSteps.runId,
+          memoryGrowthSteps.id,
+        ],
+      }),
+    ),
+    growthHashCheck("growth_eval_base_ck", t.baseHash),
+    growthHashCheck("growth_eval_candidate_ck", t.candidateHash),
+    check(
+      "growth_eval_shape_ck",
+      sql`${t.exampleRevision}>=0 and cardinality(${t.exampleIds})<=8 and ${growthModelValid(t.model)} and jsonb_typeof(${t.scores})='object' and octet_length(${t.scores}::text)<=8192 and (${t.scores}->>'status' in ('incomplete','no_examples','stale') or (${t.scores}->>'status'='complete' and ${t.baselineStepId} is not null and ${t.candidateStepId} is not null and ${t.baselineStepId}<>${t.candidateStepId}))`,
+    ),
+  ],
+);
+
+export const memorySpillLinks = appSchema.table(
+  "memory_spill_links",
+  {
+    organizationId: orgId(),
+    scopeId: uuid("scope_id").notNull(),
+    rootFileId: uuid("root_file_id").notNull(),
+    rootVersion: integer("root_version").notNull(),
+    topicFileId: uuid("topic_file_id").notNull(),
+    topicVersion: integer("topic_version").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.rootFileId, t.rootVersion] }),
+    unique("memory_spill_topic_uq").on(t.organizationId, t.topicFileId),
+    ...(
+      [
+        ["root", t.rootFileId, t.rootVersion],
+        ["topic", t.topicFileId, t.topicVersion],
+      ] as const
+    ).flatMap(([kind, file, version]) => [
+      foreignKey({
+        name: `memory_spill_${kind}_fk`,
+        columns: [t.organizationId, file, t.scopeId],
+        foreignColumns: [memoryFiles.organizationId, memoryFiles.id, memoryFiles.scopeId],
+      }).onDelete("cascade"),
+      foreignKey({
+        name: `memory_spill_${kind}_version_fk`,
+        columns: [file, version],
+        foreignColumns: [memoryFileRevisions.fileId, memoryFileRevisions.version],
+      }).onDelete("cascade"),
+    ]),
+    check(
+      "memory_spill_shape_ck",
+      sql`${t.rootFileId}<>${t.topicFileId} and ${t.rootVersion}>0 and ${t.topicVersion}=1`,
+    ),
+  ],
+);
+
+// ADR-0072. Every edge includes the organization and source owner. A generation
+// is allocated before delivery and survives cancellation even without a session.
+const folderOwner = () => ({ organizationId: orgId(), ownerUserId: uuid("owner_user_id").notNull() });
+const folderRoot = () => ({
+  ...folderOwner(),
+  folderId: uuid("folder_id").notNull(),
+  originDeviceId: uuid("origin_device_id").notNull(),
+});
+const folderGenerationColumns = () => ({
+  ...folderRoot(),
+  preparationId: uuid("preparation_id").notNull(),
+  generation: integer("generation").notNull(),
+  serviceDeviceId: uuid("service_device_id").notNull(),
+});
+
+export const localFolders = appSchema.table(
+  "local_folders",
+  {
+    id: id(),
+    ...folderOwner(),
+    deviceId: uuid("device_id").notNull(),
+    alias: text("alias").notNull(),
+    revision: integer("revision").notNull().default(1),
+    nonce: uuid("nonce").notNull(),
+    confirmedRevision: integer("confirmed_revision").notNull().default(1),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+    revokedAt: ts("revoked_at"),
+  },
+  (t) => [
+    foreignKey({
+      name: "lf_member_fk",
+      columns: [t.organizationId, t.ownerUserId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    foreignKey({
+      name: "lf_owner_device_fk",
+      columns: [t.organizationId, t.ownerUserId, t.deviceId],
+      foreignColumns: [devices.organizationId, devices.ownerUserId, devices.id],
+    }),
+    unique("lf_root_uq").on(t.organizationId, t.ownerUserId, t.id, t.deviceId),
+    unique("lf_nonce_uq").on(t.organizationId, t.nonce),
+    check("lf_revision_ck", sql`revision >= 1 and confirmed_revision between 0 and revision`),
+    check(
+      "lf_alias_ck",
+      sql`char_length(alias) between 1 and 64 and alias=btrim(alias) and position('/' in alias)=0 and position(chr(92) in alias)=0 and alias !~ '[[:cntrl:]]'`,
+    ),
+  ],
+);
+type FolderRootColumns = {
+  organizationId: AnyPgColumn;
+  ownerUserId: AnyPgColumn;
+  folderId: AnyPgColumn;
+  originDeviceId: AnyPgColumn;
+};
+function rootEdge(t: FolderRootColumns, name: string) {
+  return foreignKey({
+    name,
+    columns: [t.organizationId, t.ownerUserId, t.folderId, t.originDeviceId],
+    foreignColumns: [
+      localFolders.organizationId,
+      localFolders.ownerUserId,
+      localFolders.id,
+      localFolders.deviceId,
+    ],
+  });
+}
+export const localFolderGrants = appSchema.table(
+  "local_folder_grants",
+  {
+    ...folderRoot(),
+    agentId: uuid("agent_id").notNull(),
+    rights: text("rights", { enum: ["list", "read", "search", "write"] })
+      .array()
+      .notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.folderId, t.agentId] }),
+    rootEdge(t, "lf_grant_root_fk"),
+    foreignKey({
+      name: "lf_grant_agent_fk",
+      columns: [t.organizationId, t.agentId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }).onDelete("cascade"),
+    check(
+      "lf_grant_rights_ck",
+      sql`array_ndims(rights)=1 and cardinality(rights) between 1 and 4 and rights <@ array['list','read','search','write']::text[] and array_position(rights,null) is null`,
+    ),
+  ],
+);
+
+// Bounded one-call material never goes into the device command log. Operations
+// may lose their payload on expiry or revocation without losing the receipt.
+export const localFolderOperations = appSchema.table(
+  "local_folder_operations",
+  {
+    id: id(),
+    ...folderRoot(),
+    agentId: uuid("agent_id").notNull(),
+    eventId: uuid("event_id").notNull(),
+    revision: integer("revision").notNull(),
+    nonce: uuid("nonce").notNull(),
+    actionHash: text("action_hash").notNull(),
+    kind: text("kind", { enum: ["read", "write", "review"] }).notNull(),
+    approvalId: uuid("approval_id"),
+    approvalHash: text("approval_hash"),
+    state: text("state", { enum: ["queued", "claimed", "committing", "finished", "cancelled"] })
+      .notNull()
+      .default("queued"),
+    body: jsonb("body").$type<unknown>(),
+    result: jsonb("result").$type<unknown>(),
+    createdAt: createdAt(),
+    expiresAt: ts("expires_at").notNull(),
+    completedAt: ts("completed_at"),
+  },
+  (t) => [
+    rootEdge(t, "lf_operation_root_fk"),
+    foreignKey({
+      name: "lf_operation_bot_fk",
+      columns: [t.organizationId, t.agentId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "lf_operation_turn_fk",
+      columns: [t.organizationId, t.agentId, t.ownerUserId, t.eventId],
+      foreignColumns: [agentTurns.organizationId, agentTurns.agentId, agentTurns.userId, agentTurns.eventId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "lf_operation_approval_fk",
+      columns: [t.organizationId, t.approvalId],
+      foreignColumns: [approvalRequests.organizationId, approvalRequests.id],
+    }).onDelete("cascade"),
+    unique("lf_operation_nonce_uq").on(t.organizationId, t.nonce),
+    uniqueIndex("lf_write_approval_uq").on(t.organizationId, t.approvalId).where(sql`kind='write'`),
+    index("lf_operation_pending_idx").on(t.organizationId, t.originDeviceId, t.state, t.expiresAt),
+    check(
+      "lf_operation_ck",
+      sql`revision>=1 and kind in ('read','write','review') and state in ('queued','claimed','committing','finished','cancelled') and action_hash ~ '^[0-9a-f]{64}$' and (approval_hash is null or approval_hash ~ '^[0-9a-f]{64}$') and (kind='read' or (approval_id is not null and approval_hash is not null)) and octet_length(coalesce(body::text,''))<=262144 and octet_length(coalesce(result::text,''))<=524288`,
+    ),
+  ],
+);
+
+export const localFolderLeases = appSchema.table(
+  "local_folder_leases",
+  {
+    ...folderGenerationColumns(),
+    serviceOwnerId: uuid("service_owner_id").notNull(),
+    startId: uuid("start_id").notNull(),
+    revision: integer("revision").notNull(),
+    runtime: text("runtime", { enum: ["codex", "claude-code"] }).notNull(),
+    model: text("model").notNull(),
+    baseline: text("baseline").notNull(),
+    audienceHash: text("audience_hash"),
+    intent: jsonb("intent").$type<unknown>(),
+    phase: text("phase", { enum: ["preparing", "staged", "executing", "closing", "stopped", "released"] })
+      .notNull()
+      .default("preparing"),
+    disposition: text("disposition", {
+      enum: ["waiting", "pending", "empty", "applied", "discarded", "expired"],
+    })
+      .notNull()
+      .default("waiting"),
+    createdAt: createdAt(),
+    frozenAt: ts("frozen_at"),
+    dispatchedAt: ts("dispatched_at"),
+    stageId: uuid("stage_id"),
+    sessionId: uuid("session_id"),
+    lastContactAt: ts("last_contact_at"),
+    stopId: uuid("stop_id"),
+    stopReason: text("stop_reason"),
+    closingAt: ts("closing_at"),
+    stoppedAt: ts("stopped_at"),
+    handoffId: uuid("handoff_id"),
+    discardedBy: uuid("discarded_by"),
+    releaseId: uuid("release_id"),
+    releasedAt: ts("released_at"),
+    originReleasedAt: ts("origin_released_at"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.preparationId] }),
+    rootEdge(t, "lf_lease_root_fk"),
+    foreignKey({
+      name: "lf_lease_service_fk",
+      columns: [t.organizationId, t.serviceOwnerId, t.serviceDeviceId],
+      foreignColumns: [devices.organizationId, devices.ownerUserId, devices.id],
+    }),
+    foreignKey({
+      name: "lf_lease_session_fk",
+      columns: [t.organizationId, t.sessionId, t.serviceDeviceId, t.ownerUserId, t.preparationId],
+      foreignColumns: [
+        workSessions.organizationId,
+        workSessions.id,
+        workSessions.deviceId,
+        workSessions.createdBy,
+        workSessions.folderPreparationId,
+      ],
+    }),
+    unique("lf_lease_generation_uq").on(
+      t.organizationId,
+      t.ownerUserId,
+      t.folderId,
+      t.originDeviceId,
+      t.serviceDeviceId,
+      t.preparationId,
+      t.generation,
+    ),
+    unique("lf_lease_start_uq").on(t.organizationId, t.ownerUserId, t.startId),
+    unique("lf_lease_sequence_uq").on(t.organizationId, t.folderId, t.generation),
+    unique("lf_lease_session_uq").on(t.organizationId, t.sessionId),
+    uniqueIndex("lf_lease_active_uq").on(t.organizationId, t.folderId).where(sql`released_at is null`),
+    index("lf_lease_service_idx").on(t.organizationId, t.serviceDeviceId, t.phase),
+    check(
+      "lf_lease_identity_ck",
+      sql`generation>0 and revision>0 and service_device_id<>origin_device_id and baseline ~ '^[0-9a-f]{64}$' and runtime in ('claude-code','codex') and char_length(model) between 1 and 256 and octet_length(coalesce(intent::text,''))<=32768`,
+    ),
+    check(
+      "lf_lease_phase_ck",
+      sql`phase in ('preparing','staged','executing','closing','stopped','released') and disposition in ('waiting','pending','empty','applied','discarded','expired') and (phase='released')=(released_at is not null) and (released_at is null)=(release_id is null) and (phase<>'executing' or session_id is not null) and (phase not in ('preparing','staged') or session_id is null) and (phase not in ('staged','executing') or (stage_id is not null and dispatched_at is not null and frozen_at is not null)) and (phase not in ('closing','stopped') or stop_id is not null) and (phase<>'stopped' or stopped_at is not null) and (discarded_by is null or discarded_by=owner_user_id) and (released_at is null or (dispatched_at is null and session_id is null and disposition='discarded') or (stop_id is not null and stopped_at is not null and (handoff_id is not null or discarded_by is not null)))`,
+    ),
+  ],
+);
+type GenerationColumns = FolderRootColumns & {
+  serviceDeviceId: AnyPgColumn;
+  preparationId: AnyPgColumn;
+  generation: AnyPgColumn;
+};
+function generationEdge(t: GenerationColumns, name: string) {
+  const l = localFolderLeases;
+  return foreignKey({
+    name,
+    columns: [
+      t.organizationId,
+      t.ownerUserId,
+      t.folderId,
+      t.originDeviceId,
+      t.serviceDeviceId,
+      t.preparationId,
+      t.generation,
+    ],
+    foreignColumns: [
+      l.organizationId,
+      l.ownerUserId,
+      l.folderId,
+      l.originDeviceId,
+      l.serviceDeviceId,
+      l.preparationId,
+      l.generation,
+    ],
+  });
+}
+
+export const localFolderProjects = appSchema.table(
+  "local_folder_projects",
+  {
+    ...folderGenerationColumns(),
+    projectId: uuid("project_id").notNull(),
+    createdAt: createdAt(),
+    retiredAt: ts("retired_at"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.preparationId] }),
+    generationEdge(t, "lf_project_generation_fk"),
+    foreignKey({
+      name: "lf_reserved_project_fk",
+      columns: [t.organizationId, t.projectId, t.serviceDeviceId, t.preparationId],
+      foreignColumns: [projects.organizationId, projects.id, projects.deviceId, projects.folderPreparationId],
+    }),
+    unique("lf_project_uq").on(t.organizationId, t.projectId),
+  ],
+);
+export const localFolderTransfers = appSchema.table(
+  "local_folder_transfers",
+  {
+    id: id(),
+    ...folderGenerationColumns(),
+    revision: integer("revision").notNull(),
+    operationId: uuid("operation_id").notNull(),
+    objectId: uuid("object_id").notNull(),
+    purpose: text("purpose", { enum: ["snapshot", "result"] }).notNull(),
+    direction: text("direction", { enum: ["upload", "download"] }).notNull(),
+    bytes: integer("bytes").notNull(),
+    sha256: text("sha256").notNull(),
+    manifestSha256: text("manifest_sha256").notNull(),
+    createdAt: createdAt(),
+    expiresAt: ts("expires_at").notNull(),
+    claimedAt: ts("claimed_at"),
+    completedAt: ts("completed_at"),
+    supersededAt: ts("superseded_at"),
+    purgedAt: ts("purged_at"),
+  },
+  (t) => [
+    generationEdge(t, "lf_transfer_generation_fk"),
+    unique("lf_transfer_operation_uq").on(t.organizationId, t.operationId),
+    uniqueIndex("lf_transfer_live_uq")
+      .on(t.organizationId, t.preparationId, t.purpose, t.direction)
+      .where(sql`superseded_at is null and completed_at is null and purged_at is null`),
+    index("lf_transfer_expiry_idx").on(t.organizationId, t.expiresAt),
+    check(
+      "lf_transfer_ck",
+      sql`revision>=1 and bytes between 1 and 25165824 and sha256 ~ '^[0-9a-f]{64}$' and manifest_sha256 ~ '^[0-9a-f]{64}$' and direction in ('upload','download') and purpose in ('snapshot','result') and (completed_at is null or claimed_at is not null)`,
+    ),
+  ],
+);
+export const localFolderResults = appSchema.table(
+  "local_folder_results",
+  {
+    id: id(),
+    ...folderGenerationColumns(),
+    handoffId: uuid("handoff_id").notNull(),
+    objectId: uuid("object_id"),
+    sha256: text("sha256"),
+    manifestSha256: text("manifest_sha256"),
+    bytes: integer("bytes").notNull().default(0),
+    createdAt: createdAt(),
+    expiresAt: ts("expires_at").notNull(),
+    decidedAt: ts("decided_at"),
+    purgedAt: ts("purged_at"),
+  },
+  (t) => [
+    generationEdge(t, "lf_result_generation_fk"),
+    unique("lf_result_uq").on(t.preparationId),
+    unique("lf_handoff_uq").on(t.organizationId, t.handoffId),
+    index("lf_result_expiry_idx").on(t.organizationId, t.expiresAt),
+    check(
+      "lf_result_ck",
+      sql`bytes between 0 and 25165824 and (bytes=0 and object_id is null and sha256 is null and manifest_sha256 is null or bytes>0 and object_id is not null and sha256 is not null and sha256 ~ '^[0-9a-f]{64}$' and manifest_sha256 is not null and manifest_sha256 ~ '^[0-9a-f]{64}$')`,
+    ),
+  ],
+);
+export const localFolderReceipts = appSchema.table(
+  "local_folder_receipts",
+  {
+    id: id(),
+    ...folderGenerationColumns(),
+    sessionId: uuid("session_id"),
+    kind: text("kind", {
+      enum: ["frozen", "staged", "stopped", "handoff", "discard", "released", "applied", "cleanup"],
+    }).notNull(),
+    operationId: uuid("operation_id").notNull(),
+    stopId: uuid("stop_id"),
+    digest: text("digest").notNull(),
+    outcomes: jsonb("outcomes").$type<unknown>(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    generationEdge(t, "lf_receipt_generation_fk"),
+    unique("lf_receipt_operation_uq").on(t.organizationId, t.operationId, t.kind),
+    uniqueIndex("lf_receipt_proof_uq")
+      .on(t.organizationId, t.preparationId, t.kind)
+      .where(sql`kind in ('stopped','handoff','released','discard','staged','frozen')`),
+    check(
+      "lf_receipt_ck",
+      sql`kind in ('frozen','staged','stopped','handoff','discard','released','applied','cleanup') and (kind not in ('stopped','handoff') or stop_id is not null) and digest ~ '^[0-9a-f]{64}$' and octet_length(coalesce(outcomes::text,''))<=524288`,
+    ),
+  ],
+);
+
+// External messaging (ADR-0070). A link keeps its identity and suppression facts across reconnects.
+// The account row serializes policy, contact, lease, budget and delivery decisions in that order.
+export const messagingLinks = appSchema.table(
+  "messaging_links",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdBy: uuid("created_by").notNull(),
+    provider: text("provider", { enum: ["whatsapp", "telegram"] }).notNull(),
+    mode: text("mode", { enum: ["public", "shared"] }).notNull(),
+    label: text("label").notNull(),
+    fingerprint: text("fingerprint"),
+    masked: text("masked"),
+    claimed: boolean("claimed").notNull().default(false),
+    status: text("status", {
+      enum: ["setup", "pairing", "syncing", "connected", "paused", "attention", "disconnected"],
+    })
+      .notNull()
+      .default("setup"),
+    reason: text("reason"),
+    verifiedAt: ts("verified_at"),
+    enabled: boolean("enabled").notNull().default(false),
+    automatic: boolean("automatic").notNull().default(false),
+    drained: boolean("drained").notNull().default(false),
+    revision: integer("revision").notNull().default(1),
+    generation: integer("generation").notNull().default(1),
+    epoch: integer("epoch").notNull().default(0),
+    writer: uuid("writer"),
+    leaseUntil: ts("lease_until"),
+    keyRevision: integer("key_revision").notNull().default(0),
+    retentionDays: smallint("retention_days"),
+    retentionBy: uuid("retention_by"),
+    retentionAt: ts("retention_at"),
+    retentionRevision: integer("retention_revision"),
+    riskBy: uuid("risk_by"),
+    riskAt: ts("risk_at"),
+    nextUpdate: bigint("next_update", { mode: "number" }),
+    lastPoll: ts("last_poll"),
+    lastUpdate: ts("last_update"),
+    retryAt: ts("retry_at"),
+    checkedAt: ts("checked_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("messaging_links_org_id_uq").on(t.organizationId, t.id),
+    unique("messaging_link_history").on(t.organizationId, t.provider, t.fingerprint),
+    uniqueIndex("messaging_active_identity").on(t.provider, t.fingerprint).where(sql`claimed`),
+    index("messaging_recovery").on(t.checkedAt, t.leaseUntil, t.id),
+    foreignKey({
+      columns: [t.organizationId, t.createdBy],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    foreignKey({
+      columns: [t.organizationId, t.retentionBy],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    foreignKey({
+      columns: [t.organizationId, t.riskBy],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    check(
+      "messaging_link_transport",
+      sql`provider in ('whatsapp','telegram') and mode in ('shared','public') and char_length(label) between 1 and 80`,
+    ),
+    check(
+      "messaging_link_status",
+      sql`status in ('setup','pairing','syncing','connected','paused','attention','disconnected') and epoch >= 0 and generation > 0 and revision > 0 and key_revision >= 0 and (writer is null) = (lease_until is null)`,
+    ),
+    check(
+      "messaging_retention",
+      sql`(retention_days is null and retention_by is null and retention_at is null and retention_revision is null) or
+ (retention_days is not null and retention_days between 1 and 30 and retention_at is not null and retention_by is not null and retention_revision is not null and retention_revision between 1 and revision)`,
+    ),
+    check(
+      "messaging_active",
+      sql`(not enabled or (claimed and retention_days is not null and (provider='telegram' or (risk_by is not null and risk_at is not null)))) and (not claimed or fingerprint is not null)`,
+    ),
+  ],
+);
+
+const messagingChild = () => ({ organizationId: orgId(), linkId: uuid("link_id").notNull() });
+const messagingParent = (t: { organizationId: AnyPgColumn; linkId: AnyPgColumn }) =>
+  foreignKey({
+    columns: [t.organizationId, t.linkId],
+    foreignColumns: [messagingLinks.organizationId, messagingLinks.id],
+  }).onDelete("cascade");
+
+export const messagingAcl = appSchema.table(
+  "messaging_acl",
+  {
+    ...messagingChild(),
+    userId: uuid("user_id").notNull(),
+    operator: boolean("operator").notNull().default(false),
+    dispatcher: boolean("dispatcher").notNull().default(false),
+    inbox: boolean("inbox").notNull().default(false),
+  },
+  (t) => [
+    messagingParent(t),
+    primaryKey({ columns: [t.organizationId, t.linkId, t.userId] }),
+    foreignKey({
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("cascade"),
+    check("messaging_acl_right", sql`operator or dispatcher or inbox`),
+    index("messaging_acl_person").on(t.organizationId, t.userId),
+  ],
+);
+
+export const messagingCredentials = appSchema.table(
+  "messaging_credentials",
+  {
+    ...messagingChild(),
+    generation: integer("generation").notNull(),
+    kind: text("kind").notNull(),
+    handle: text("handle").notNull(),
+    secretId: uuid("secret_id").notNull(),
+  },
+  (t) => [
+    messagingParent(t),
+    primaryKey({ columns: [t.organizationId, t.linkId, t.generation, t.kind, t.handle] }),
+    foreignKey({
+      columns: [t.organizationId, t.secretId],
+      foreignColumns: [secrets.organizationId, secrets.id],
+    }).onDelete("cascade"),
+    unique("messaging_secret_ref").on(t.organizationId, t.secretId),
+  ],
+);
+export const messagingKeyReceipts = appSchema.table(
+  "messaging_key_receipts",
+  {
+    ...messagingChild(),
+    generation: integer("generation").notNull(),
+    operation: uuid("operation").notNull(),
+    revision: integer("revision").notNull(),
+    digest: text("digest").notNull(),
+  },
+  (t) => [
+    messagingParent(t),
+    primaryKey({ columns: [t.organizationId, t.linkId, t.generation, t.operation] }),
+    unique("messaging_key_revision").on(t.organizationId, t.linkId, t.generation, t.revision),
+  ],
+);
+
+// A new public revision gets a new immutable id. Consent is the only owner decision on that scope.
+export const messagingProfiles = appSchema.table(
+  "messaging_profiles",
+  {
+    ...messagingChild(),
+    id: id(),
+    agentId: uuid("agent_id").notNull(),
+    ownerId: uuid("owner_id"),
+    createdBy: uuid("created_by").notNull(),
+    revision: integer("revision").notNull(),
+    scope: jsonb("scope").notNull(),
+    consent: text("consent", { enum: ["pending", "approved", "declined", "withdrawn"] }).notNull(),
+    decisionAt: ts("decision_at"),
+    supersededAt: ts("superseded_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    messagingParent(t),
+    unique("messaging_profile_ref").on(t.organizationId, t.linkId, t.id),
+    uniqueIndex("messaging_profile_active")
+      .on(t.organizationId, t.linkId, t.agentId)
+      .where(sql`superseded_at is null`),
+    foreignKey({
+      columns: [t.organizationId, t.agentId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }),
+    foreignKey({
+      columns: [t.organizationId, t.createdBy],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    foreignKey({
+      columns: [t.organizationId, t.ownerId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    check(
+      "messaging_profile_consent",
+      sql`consent in ('pending','approved','declined','withdrawn') and revision > 0 and jsonb_typeof(scope)='object'`,
+    ),
+  ],
+);
+
+// One canonical contact per thread. The destination is kept under its own address seal.
+export const messagingThreads = appSchema.table(
+  "messaging_threads",
+  {
+    ...messagingChild(),
+    id: id(),
+    peer: text("peer").notNull(),
+    addressId: uuid("address_id"),
+    profileId: uuid("profile_id"),
+    route: text("route"),
+    assignee: uuid("assignee"),
+    revision: integer("revision").notNull().default(1),
+    waiting: boolean("waiting").notNull().default(false),
+    person: boolean("person").notNull().default(false),
+    reason: text("reason"),
+    suppressed: boolean("suppressed").notNull().default(false),
+    stoppedAt: ts("stopped_at"),
+    resumeAfter: ts("resume_after"),
+    disputed: boolean("disputed").notNull().default(false),
+    fresh: boolean("fresh").notNull().default(false),
+    lastInboundAt: ts("last_inbound_at"),
+    lastTakenAt: ts("last_taken_at"),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+    disclosureId: uuid("disclosure_id"),
+    disclosed: boolean("disclosed").notNull().default(false),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    messagingParent(t),
+    unique("messaging_peer").on(t.organizationId, t.linkId, t.peer),
+    unique("messaging_thread_ref").on(t.organizationId, t.linkId, t.id),
+    foreignKey({
+      columns: [t.organizationId, t.addressId],
+      foreignColumns: [secrets.organizationId, secrets.id],
+    }),
+    foreignKey({
+      columns: [t.organizationId, t.assignee],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    foreignKey({
+      columns: [t.organizationId, t.linkId, t.profileId],
+      foreignColumns: [messagingProfiles.organizationId, messagingProfiles.linkId, messagingProfiles.id],
+    }),
+    index("messaging_queue").on(t.organizationId, t.linkId, t.updatedAt.desc(), t.id),
+    index("messaging_assignee").on(t.organizationId, t.assignee, t.updatedAt.desc(), t.id),
+    check(
+      "messaging_suppression",
+      sql`revision > 0 and (not suppressed or (stopped_at is not null and not fresh))`,
+    ),
+  ],
+);
+const messagingThreadChild = () => ({ ...messagingChild(), threadId: uuid("thread_id").notNull() });
+const messagingThreadParent = (t: {
+  organizationId: AnyPgColumn;
+  linkId: AnyPgColumn;
+  threadId: AnyPgColumn;
+}) =>
+  foreignKey({
+    columns: [t.organizationId, t.linkId, t.threadId],
+    foreignColumns: [messagingThreads.organizationId, messagingThreads.linkId, messagingThreads.id],
+  }).onDelete("cascade");
+
+export const messagingAliases = appSchema.table(
+  "messaging_aliases",
+  {
+    ...messagingThreadChild(),
+    handle: text("handle").notNull(),
+  },
+  (t) => [messagingThreadParent(t), primaryKey({ columns: [t.organizationId, t.linkId, t.handle] })],
+);
+export const messagingRoutes = appSchema.table(
+  "messaging_routes",
+  {
+    ...messagingChild(),
+    id: id(),
+    kind: text("kind", { enum: ["pin", "owner", "keyword", "menu", "default"] }).notNull(),
+    match: text("match").notNull(),
+    priority: integer("priority").notNull(),
+    threadId: uuid("thread_id"),
+    userId: uuid("user_id"),
+    profileId: uuid("profile_id").notNull(),
+  },
+  (t) => [
+    messagingParent(t),
+    unique("messaging_route_match").on(t.organizationId, t.linkId, t.kind, t.match),
+    foreignKey({
+      columns: [t.organizationId, t.linkId, t.profileId],
+      foreignColumns: [messagingProfiles.organizationId, messagingProfiles.linkId, messagingProfiles.id],
+    }),
+    foreignKey({
+      columns: [t.organizationId, t.linkId, t.threadId],
+      foreignColumns: [messagingThreads.organizationId, messagingThreads.linkId, messagingThreads.id],
+    }),
+    foreignKey({
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    check(
+      "messaging_rule",
+      sql`kind in ('pin','owner','keyword','menu','default') and (kind <> 'default' or match = '') and (kind = 'owner') = (user_id is not null) and (kind in ('pin','owner')) = (thread_id is not null)`,
+    ),
+  ],
+);
+export const messagingReceipts = appSchema.table(
+  "messaging_receipts",
+  {
+    ...messagingChild(),
+    id: id(),
+    threadId: uuid("thread_id"),
+    providerKey: text("provider_key").notNull(),
+    digest: text("digest").notNull(),
+    disposition: text("disposition").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    messagingParent(t),
+    unique("messaging_receipt_once").on(t.organizationId, t.linkId, t.providerKey),
+    foreignKey({
+      columns: [t.organizationId, t.linkId, t.threadId],
+      foreignColumns: [messagingThreads.organizationId, messagingThreads.linkId, messagingThreads.id],
+    }),
+  ],
+);
+
+export const messagingMessages = appSchema.table(
+  "messaging_messages",
+  {
+    ...messagingThreadChild(),
+    id: id(),
+    direction: text("direction", { enum: ["in", "human", "automatic"] }).notNull(),
+    body: text("body"),
+    expiresAt: ts("expires_at").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    messagingThreadParent(t),
+    unique("messaging_message_ref").on(t.organizationId, t.linkId, t.threadId, t.id),
+    check(
+      "messaging_text",
+      sql`direction in ('in','human','automatic') and (body is null or char_length(body) between 1 and 4096)`,
+    ),
+    index("messaging_transcript").on(t.organizationId, t.threadId, t.id),
+    index("messaging_expiry").on(t.expiresAt).where(sql`body is not null`),
+  ],
+);
+export const messagingCommands = appSchema.table(
+  "messaging_commands",
+  {
+    ...messagingThreadChild(),
+    commandId: uuid("command_id").notNull(),
+    actorId: uuid("actor_id").notNull(),
+    digest: text("digest").notNull(),
+    revision: integer("revision").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    messagingThreadParent(t),
+    primaryKey({ columns: [t.organizationId, t.commandId] }),
+    foreignKey({
+      columns: [t.organizationId, t.actorId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+  ],
+);
+
+// Each generation is both the immutable admission and its external task. No user or chat principal.
+export const messagingGenerations = appSchema.table(
+  "messaging_generations",
+  {
+    ...messagingThreadChild(),
+    id: id(),
+    eventId: uuid("event_id").notNull().unique(),
+    inputId: uuid("input_id").notNull(),
+    agentId: uuid("agent_id").notNull(),
+    profileId: uuid("profile_id").notNull(),
+    cellId: uuid("cell_id").notNull(),
+    operationId: uuid("operation_id").unique(),
+    credentialId: text("credential_id"),
+    claimUntil: ts("claim_until"),
+    stoppedAt: ts("stopped_at"),
+    epoch: integer("epoch").notNull(),
+    policyRevision: integer("policy_revision").notNull(),
+    assignment: integer("assignment").notNull(),
+    quote: jsonb("quote").notNull(),
+    localDay: date("local_day").notNull(),
+    botDay: date("bot_day").notNull(),
+    maximum: bigint("maximum", { mode: "number" }).notNull(),
+    state: text("state", { enum: ["reserved", "claimed", "attempted", "unknown", "settled", "released"] })
+      .notNull()
+      .default("reserved"),
+    attemptedAt: ts("attempted_at"),
+    expiresAt: ts("expires_at").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    messagingThreadParent(t),
+    unique("messaging_one_generation").on(t.organizationId, t.inputId),
+    unique("messaging_generation_ref").on(t.organizationId, t.linkId, t.threadId, t.id),
+    foreignKey({
+      columns: [t.organizationId, t.linkId, t.threadId, t.inputId],
+      foreignColumns: [
+        messagingMessages.organizationId,
+        messagingMessages.linkId,
+        messagingMessages.threadId,
+        messagingMessages.id,
+      ],
+    }),
+    foreignKey({
+      columns: [t.organizationId, t.linkId, t.profileId],
+      foreignColumns: [messagingProfiles.organizationId, messagingProfiles.linkId, messagingProfiles.id],
+    }),
+    foreignKey({
+      columns: [t.organizationId, t.agentId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }),
+    check(
+      "messaging_reservation",
+      sql`cell_id = organization_id and maximum between 0 and 9007199254740991 and state in ('reserved','claimed','attempted','unknown','settled','released') and ((state in ('attempted','unknown','settled')) = (attempted_at is not null))`,
+    ),
+    index("messaging_bot_day").on(t.organizationId, t.agentId, t.botDay, t.state),
+    index("messaging_generation_pending").on(t.organizationId, t.linkId, t.state, t.expiresAt),
+  ],
+);
+export const messagingDays = appSchema.table(
+  "messaging_days",
+  {
+    ...messagingChild(),
+    day: date("day").notNull(),
+    threadId: uuid("thread_id"),
+    admitted: integer("admitted").notNull().default(0),
+    held: bigint("held", { mode: "number" }).notNull().default(0),
+    spent: bigint("spent", { mode: "number" }).notNull().default(0),
+  },
+  (t) => [
+    messagingParent(t),
+    unique("messaging_ledger_day").on(t.organizationId, t.linkId, t.day, t.threadId).nullsNotDistinct(),
+    foreignKey({
+      columns: [t.organizationId, t.linkId, t.threadId],
+      foreignColumns: [messagingThreads.organizationId, messagingThreads.linkId, messagingThreads.id],
+    }),
+    check(
+      "messaging_totals",
+      sql`admitted>=0 and held between 0 and 9007199254740991 and spent between 0 and 9007199254740991`,
+    ),
+  ],
+);
+export const messagingUsage = appSchema.table(
+  "messaging_usage",
+  {
+    ...messagingThreadChild(),
+    generationId: uuid("generation_id").notNull(),
+    microEur: bigint("micro_eur", { mode: "number" }).notNull(),
+    input: integer("input").notNull(),
+    output: integer("output").notNull(),
+    reasoning: integer("reasoning").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.generationId] }),
+    foreignKey({
+      columns: [t.organizationId, t.linkId, t.threadId, t.generationId],
+      foreignColumns: [
+        messagingGenerations.organizationId,
+        messagingGenerations.linkId,
+        messagingGenerations.threadId,
+        messagingGenerations.id,
+      ],
+    }),
+    check("messaging_charges", sql`micro_eur>=0 and input>=0 and output>=0 and reasoning>=0`),
+  ],
+);
+
+export const messagingOutbox = appSchema.table(
+  "messaging_outbox",
+  {
+    ...messagingThreadChild(),
+    id: id(),
+    messageId: uuid("message_id").notNull(),
+    generationId: uuid("generation_id"),
+    humanId: uuid("human_id"),
+    commandId: uuid("command_id"),
+    assignment: integer("assignment").notNull(),
+    policyRevision: integer("policy_revision").notNull(),
+    epoch: integer("epoch").notNull(),
+    digest: text("digest").notNull(),
+    state: text("state", {
+      enum: ["queued", "attempting", "submitted", "delivered", "failed", "unknown", "cancelled"],
+    })
+      .notNull()
+      .default("queued"),
+    attemptId: uuid("attempt_id").unique(),
+    attempts: integer("attempts").notNull().default(0),
+    retryAt: ts("retry_at"),
+    attemptedAt: ts("attempted_at"),
+    providerKey: text("provider_key"),
+    acknowledgedAt: ts("acknowledged_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    messagingThreadParent(t),
+    unique("messaging_reply_once").on(t.organizationId, t.messageId),
+    unique("messaging_auto_once").on(t.organizationId, t.generationId),
+    unique("messaging_human_once").on(t.organizationId, t.commandId),
+    unique("messaging_send_receipt").on(t.organizationId, t.linkId, t.threadId, t.providerKey),
+    foreignKey({
+      columns: [t.organizationId, t.humanId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    foreignKey({
+      columns: [t.organizationId, t.commandId],
+      foreignColumns: [messagingCommands.organizationId, messagingCommands.commandId],
+    }),
+    foreignKey({
+      columns: [t.organizationId, t.linkId, t.threadId, t.messageId],
+      foreignColumns: [
+        messagingMessages.organizationId,
+        messagingMessages.linkId,
+        messagingMessages.threadId,
+        messagingMessages.id,
+      ],
+    }),
+    foreignKey({
+      columns: [t.organizationId, t.linkId, t.threadId, t.generationId],
+      foreignColumns: [
+        messagingGenerations.organizationId,
+        messagingGenerations.linkId,
+        messagingGenerations.threadId,
+        messagingGenerations.id,
+      ],
+    }),
+    check(
+      "messaging_sender",
+      sql`(human_id is null) = (command_id is null) and (generation_id is null) <> (command_id is null)`,
+    ),
+    check(
+      "messaging_outcome",
+      sql`state in ('queued','attempting','submitted','delivered','failed','unknown','cancelled') and attempts >= 0 and (state not in ('submitted','delivered') or provider_key is not null)`,
+    ),
+    index("messaging_delivery_pending").on(t.organizationId, t.linkId, t.state, t.retryAt),
+  ],
+);
+
+// Phase 07.35 (ADR-0071). Tenant-composite foreign keys fence every authority-bearing reference.
+
+/** A private consent is independent of a tool approval. Its continuation can be claimed only once. */
+export const keyUseRequests = appSchema.table(
+  "key_use_requests",
+  {
+    id: id(),
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    vaultItemId: uuid("vault_item_id").notNull(),
+    revision: integer("revision").notNull().default(1),
+    agentId: uuid("agent_id").notNull(),
+    eventId: uuid("event_id").notNull(),
+    conversationId: uuid("conversation_id").notNull(),
+    taskId: uuid("task_id"),
+    helperId: uuid("helper_id"),
+    origin: text("origin").notNull(),
+    operation: text("operation", {
+      enum: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "mail"],
+    }).notNull(),
+    binding: text("binding").notNull(),
+    actionHash: text("action_hash").notNull(),
+    reusableScopes: text("reusable_scopes").array().notNull().default(sql`'{}'::text[]`),
+    status: text("status", {
+      enum: ["pending", "granted", "declined", "revoked", "expired", "consumed", "unknown"],
+    })
+      .notNull()
+      .default("pending"),
+    continuationId: uuid("continuation_id"),
+    approvalId: uuid("approval_id"),
+    actionRef: uuid("action_ref"),
+    decidedAt: ts("decided_at"),
+    expiresAt: ts("expires_at").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "key_use_requests_user_fk",
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "key_use_requests_vault_item_fk",
+      columns: [t.organizationId, t.vaultItemId, t.userId],
+      foreignColumns: [vaultItems.organizationId, vaultItems.id, vaultItems.ownerUserId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "key_use_requests_agent_fk",
+      columns: [t.organizationId, t.agentId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "key_use_requests_event_fk",
+      columns: [t.organizationId, t.eventId],
+      foreignColumns: [agentTurns.organizationId, agentTurns.eventId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "key_use_requests_conversation_fk",
+      columns: [t.organizationId, t.conversationId],
+      foreignColumns: [conversations.organizationId, conversations.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "key_use_requests_task_fk",
+      columns: [t.organizationId, t.taskId],
+      foreignColumns: [botTasks.organizationId, botTasks.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "key_use_requests_approval_fk",
+      columns: [t.organizationId, t.approvalId],
+      foreignColumns: [approvalRequests.organizationId, approvalRequests.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "key_use_requests_action_ref_fk",
+      columns: [t.organizationId, t.actionRef],
+      foreignColumns: [toolCallApprovals.organizationId, toolCallApprovals.id],
+    }).onDelete("cascade"),
+    unique("key_use_requests_0_uq").on(t.organizationId, t.id, t.userId),
+    uniqueIndex("key_use_requests_1_uq")
+      .on(t.organizationId, t.userId, t.binding)
+      .where(sql`status='pending'`),
+    uniqueIndex("key_use_requests_2_uq")
+      .on(t.organizationId, t.continuationId)
+      .where(sql`continuation_id is not null`),
+    index("key_use_requests_0_idx").on(t.organizationId, t.userId, t.createdAt, t.id),
+    index("key_use_requests_1_idx").on(t.organizationId, t.vaultItemId, t.revision),
+    index("key_use_requests_2_idx").on(t.organizationId, t.expiresAt),
+    check("key_use_requests_revision_ck", sql`${t.revision}>0`),
+    check("key_use_requests_binding_ck", sql`${t.binding} ~ '^[0-9a-f]{64}$'`),
+    check("key_use_requests_action_hash_ck", sql`${t.actionHash} ~ '^[0-9a-f]{64}$'`),
+    check("key_use_requests_origin_ck", sql`${t.origin} ~ '^https?://[^/@?#[:space:]]+$'`),
+    check(
+      "key_use_requests_scopes_ck",
+      sql`cardinality(${t.reusableScopes})<=3 and ${t.reusableScopes} <@ array['task','hour','always']::text[]`,
+    ),
+    check(
+      "key_use_requests_operation_ck",
+      sql`${t.operation} in ('GET','HEAD','POST','PUT','PATCH','DELETE','OPTIONS','mail')`,
+    ),
+    check(
+      "key_use_requests_status_ck",
+      sql`${t.status} in ('pending','granted','declined','revoked','expired','consumed','unknown')`,
+    ),
+  ],
+);
+
+/** Owner consent, never a tool grant. All eligibility is re-evaluated before claim. */
+export const keyUseGrants = appSchema.table(
+  "key_use_grants",
+  {
+    id: id(),
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    requestId: uuid("request_id").notNull(),
+    binding: text("binding").notNull(),
+    scope: text("scope", { enum: ["once", "task", "hour", "always"] }).notNull(),
+    expiresAt: ts("expires_at"),
+    revokedAt: ts("revoked_at"),
+    consumedAt: ts("consumed_at"),
+    claimId: uuid("claim_id"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "key_use_grants_user_fk",
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "key_use_grants_request_fk",
+      columns: [t.organizationId, t.requestId, t.userId],
+      foreignColumns: [keyUseRequests.organizationId, keyUseRequests.id, keyUseRequests.userId],
+    }).onDelete("cascade"),
+    unique("key_use_grants_0_uq").on(t.organizationId, t.requestId),
+    uniqueIndex("key_use_grants_1_uq").on(t.organizationId, t.claimId).where(sql`claim_id is not null`),
+    index("key_use_grants_0_idx").on(t.organizationId, t.userId, t.binding),
+    index("key_use_grants_1_idx").on(t.organizationId, t.expiresAt),
+    check("key_use_grants_binding_ck", sql`${t.binding} ~ '^[0-9a-f]{64}$'`),
+    check("key_use_grants_hour_ck", sql`${t.scope}<>'hour' or ${t.expiresAt} is not null`),
+    check(
+      "key_use_grants_once_ck",
+      sql`${t.consumedAt} is null or (${t.scope}='once' and ${t.claimId} is not null)`,
+    ),
+    check("key_use_grants_scope_ck", sql`${t.scope} in ('once','task','hour','always')`),
+  ],
+);
+
+/** Append-only owner history. Opaque tombstone ids survive deletion without names, addresses or material. */
+export const keyUseEvents = appSchema.table(
+  "key_use_events",
+  {
+    id: id(),
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    vaultItemId: uuid("vault_item_id").notNull(),
+    revision: integer("revision").notNull().default(1),
+    requestId: uuid("request_id").notNull(),
+    agentId: uuid("agent_id").notNull(),
+    grantId: uuid("grant_id"),
+    claimId: uuid("claim_id"),
+    result: text("result", {
+      enum: [
+        "pending",
+        "granted",
+        "declined",
+        "revoked",
+        "expired",
+        "claimed",
+        "consumed",
+        "unknown",
+        "failed",
+      ],
+    }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "key_use_events_user_fk",
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("cascade"),
+    uniqueIndex("key_use_events_0_uq")
+      .on(t.organizationId, t.claimId)
+      .where(sql`result in ('consumed','unknown','failed')`),
+    uniqueIndex("key_use_events_1_uq").on(t.organizationId, t.claimId).where(sql`result='claimed'`),
+    index("key_use_events_0_idx").on(t.organizationId, t.userId, t.createdAt, t.id),
+    index("key_use_events_1_idx").on(t.organizationId, t.requestId),
+    check("key_use_events_revision_ck", sql`${t.revision}>0`),
+    check(
+      "key_use_events_result_claim_ck",
+      sql`${t.result} not in ('claimed','consumed','unknown','failed') or ${t.claimId} is not null`,
+    ),
+    check(
+      "key_use_events_result_ck",
+      sql`${t.result} in ('pending','granted','declined','revoked','expired','claimed','consumed','unknown','failed')`,
+    ),
+  ],
+);
+
+/** Session-specific preview. Selection contains opaque row commitments only. */
+export const keyImportReceipts = appSchema.table(
+  "key_import_receipts",
+  {
+    id: id(),
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    sessionId: uuid("session_id").notNull(),
+    digest: text("digest").notNull(),
+    selection: text("selection").array().notNull(),
+    parserRevision: integer("parser_revision").notNull(),
+    status: text("status", { enum: ["pending", "consumed", "cancelled", "expired"] })
+      .notNull()
+      .default("pending"),
+    profileExpiresAt: ts("profile_expires_at").notNull().default(sql`now()+interval '30 days'`),
+    expiresAt: ts("expires_at").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "key_import_receipts_user_fk",
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("cascade"),
+    uniqueIndex("key_import_receipts_0_uq")
+      .on(t.organizationId, t.userId, t.sessionId)
+      .where(sql`status='pending'`),
+    index("key_import_receipts_0_idx").on(t.organizationId, t.expiresAt),
+    check("key_import_receipts_digest_ck", sql`${t.digest} ~ '^[0-9a-f]{64}$'`),
+    check(
+      "key_import_receipts_bounds_ck",
+      sql`${t.parserRevision}>0 and cardinality(${t.selection})<=500 and ${t.expiresAt}<=${t.createdAt}+interval '5 minutes'`,
+    ),
+    check("key_import_receipts_status_ck", sql`${t.status} in ('pending','consumed','cancelled','expired')`),
+  ],
+);
+
+/** Exclusive private operation generation. A stale acknowledgement is never transferable. */
+export const signinPrivateHolds = appSchema.table(
+  "signin_private_holds",
+  {
+    id: id(),
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    profileId: uuid("profile_id").notNull(),
+    revision: integer("revision").notNull().default(1),
+    requestId: uuid("request_id").notNull(),
+    contextId: uuid("context_id").notNull(),
+    agentId: uuid("agent_id").notNull(),
+    sessionId: uuid("session_id").notNull(),
+    generation: uuid("generation").notNull().default(sql`uuidv7()`),
+    state: text("state", {
+      enum: [
+        "reserving",
+        "private",
+        "verifying",
+        "factor",
+        "checking_factor",
+        "mail",
+        "checking_mail",
+        "ready",
+        "renewing",
+        "returning",
+        "closed",
+        "failed",
+      ],
+    })
+      .notNull()
+      .default("reserving"),
+    factorAt: ts("factor_at"),
+    mailAt: ts("mail_at"),
+    closedAt: ts("closed_at"),
+    expiresAt: ts("expires_at").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "signin_private_holds_user_fk",
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "signin_private_holds_profile_fk",
+      columns: [t.organizationId, t.profileId],
+      foreignColumns: [signinProfiles.organizationId, signinProfiles.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "signin_private_holds_request_fk",
+      columns: [t.organizationId, t.requestId],
+      foreignColumns: [browserSigninRequests.organizationId, browserSigninRequests.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "signin_private_holds_context_fk",
+      columns: [t.organizationId, t.contextId],
+      foreignColumns: [browserContexts.organizationId, browserContexts.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "signin_private_holds_agent_fk",
+      columns: [t.organizationId, t.agentId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }).onDelete("cascade"),
+    unique("signin_private_holds_0_uq").on(t.organizationId, t.id, t.userId),
+    uniqueIndex("signin_private_holds_1_uq").on(t.organizationId, t.contextId).where(sql`closed_at is null`),
+    unique("signin_private_holds_2_uq").on(t.organizationId, t.generation),
+    index("signin_private_holds_0_idx").on(t.organizationId, t.profileId),
+    index("signin_private_holds_1_idx").on(t.organizationId, t.expiresAt),
+    check("signin_private_holds_revision_ck", sql`${t.revision}>0`),
+    check(
+      "signin_private_holds_state_ck",
+      sql`${t.state} in ('reserving','private','verifying','factor','checking_factor','mail','checking_mail','ready','renewing','returning','closed','failed')`,
+    ),
+  ],
+);
+
+/** Durable suppression marker. No mailbox body, address, credential or challenge is retained. */
+export const signinMailReceipts = appSchema.table(
+  "signin_mail_receipts",
+  {
+    id: id(),
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    mailboxId: uuid("mailbox_id").notNull(),
+    generation: uuid("generation").notNull(),
+    correlation: text("correlation").notNull(),
+    receipt: text("receipt"),
+    consumedAt: ts("consumed_at"),
+    expiresAt: ts("expires_at").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "signin_mail_receipts_user_fk",
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "signin_mail_receipts_mailbox_fk",
+      columns: [t.organizationId, t.mailboxId],
+      foreignColumns: [mailboxes.organizationId, mailboxes.id],
+    }).onDelete("cascade"),
+    unique("signin_mail_receipts_0_uq").on(t.organizationId, t.mailboxId, t.correlation),
+    uniqueIndex("signin_mail_receipts_1_uq")
+      .on(t.organizationId, t.mailboxId, t.receipt)
+      .where(sql`receipt is not null`),
+    unique("signin_mail_receipts_2_uq").on(t.organizationId, t.generation),
+    index("signin_mail_receipts_0_idx").on(t.organizationId, t.expiresAt),
+    check("signin_mail_receipts_correlation_ck", sql`${t.correlation} ~ '^[0-9a-f]{64}$'`),
+    check("signin_mail_receipts_receipt_ck", sql`${t.receipt} ~ '^[0-9a-f]{64}$'`),
+  ],
+);
+
+/** Append-only commitments to rule versions, including superseded rules. */
+export const approvalPolicyRevisions = appSchema.table(
+  "approval_policy_revisions",
+  {
+    id: id(),
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    policyId: uuid("policy_id").notNull(),
+    revision: integer("revision").notNull().default(1),
+    commitment: text("commitment").notNull(),
+    descriptorId: text("descriptor_id"),
+    scopeUnitId: uuid("scope_unit_id"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "approval_policy_revisions_user_fk",
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "approval_policy_revisions_scope_unit_fk",
+      columns: [t.organizationId, t.scopeUnitId],
+      foreignColumns: [orgUnits.organizationId, orgUnits.id],
+    }).onDelete("cascade"),
+    unique("approval_policy_revisions_0_uq").on(t.organizationId, t.policyId, t.revision),
+    check("approval_policy_revisions_commitment_ck", sql`${t.commitment} ~ '^[0-9a-f]{64}$'`),
+    check("approval_policy_revisions_revision_ck", sql`${t.revision}>0`),
+  ],
+);
+
+/** Immutable electorate and independent signed-in requester obligation on the same action. */
+export const approvalReviewBindings = appSchema.table(
+  "approval_review_bindings",
+  {
+    id: id(),
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    approvalId: uuid("approval_id").notNull(),
+    commitment: text("commitment").notNull(),
+    eligibleIds: uuid("eligible_ids").array().notNull(),
+    obligations: jsonb("obligations").notNull(),
+    requesterRequired: boolean("requester_required").notNull().default(false),
+    confirmedAt: ts("confirmed_at"),
+    invalidatedAt: ts("invalidated_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "approval_review_bindings_user_fk",
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "approval_review_bindings_approval_fk",
+      columns: [t.organizationId, t.approvalId],
+      foreignColumns: [approvalRequests.organizationId, approvalRequests.id],
+    }).onDelete("cascade"),
+    unique("approval_review_bindings_0_uq").on(t.organizationId, t.approvalId),
+    index("approval_review_bindings_0_idx").on(t.organizationId, t.userId),
+    check("approval_review_bindings_commitment_ck", sql`${t.commitment} ~ '^[0-9a-f]{64}$'`),
+    check(
+      "approval_review_bindings_bounds_ck",
+      sql`cardinality(${t.eligibleIds}) between 1 and 100 and not (${t.userId}=any(${t.eligibleIds})) and jsonb_typeof(${t.obligations})='array' and jsonb_array_length(${t.obligations})>0`,
+    ),
+  ],
+);
+
+/** A distinct current person gets one vote. The requester is never a voter. */
+export const approvalVotes = appSchema.table(
+  "approval_votes",
+  {
+    id: id(),
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    approvalId: uuid("approval_id").notNull(),
+    decision: text("decision", { enum: ["approve", "deny"] }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "approval_votes_user_fk",
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "approval_votes_approval_fk",
+      columns: [t.organizationId, t.approvalId],
+      foreignColumns: [approvalReviewBindings.organizationId, approvalReviewBindings.approvalId],
+    }).onDelete("cascade"),
+    unique("approval_votes_0_uq").on(t.organizationId, t.approvalId, t.userId),
+    index("approval_votes_0_idx").on(t.organizationId, t.userId, t.createdAt),
+    check("approval_votes_decision_ck", sql`${t.decision} in ('approve','deny')`),
+  ],
+);
+
+/** Versioned source dependencies of retained context. They never contain content or local paths. */
+export const workspaceMcpSources = appSchema.table(
+  "workspace_mcp_sources",
+  {
+    id: id(),
+    organizationId: orgId(),
+    workSessionId: uuid("work_session_id").notNull(),
+    sourceKind: text("source_kind", {
+      enum: ["conversation", "message", "task", "memory", "file", "scope", "agent"],
+    }).notNull(),
+    sourceId: uuid("source_id").notNull(),
+    sourceVersion: text("source_version").notNull(),
+    parentId: uuid("parent_id"),
+    sourceType: text("source_type"),
+    tainted: boolean("tainted").notNull().default(true),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "workspace_mcp_sources_work_session_fk",
+      columns: [t.organizationId, t.workSessionId],
+      foreignColumns: [workSessions.organizationId, workSessions.id],
+    }).onDelete("cascade"),
+    unique("workspace_mcp_sources_0_uq").on(
+      t.organizationId,
+      t.workSessionId,
+      t.sourceKind,
+      t.sourceId,
+      t.sourceVersion,
+    ),
+    index("workspace_mcp_sources_0_idx").on(t.organizationId, t.sourceKind, t.sourceId),
+    index("workspace_mcp_sources_1_idx").on(t.organizationId, t.parentId),
+    check("workspace_mcp_sources_version_ck", sql`char_length(${t.sourceVersion}) between 1 and 128`),
+    check(
+      "workspace_mcp_sources_source_kind_ck",
+      sql`${t.sourceKind} in ('conversation','message','task','memory','file','scope','agent')`,
+    ),
+  ],
+);
+
+/** Closed reader ceiling. A later audience change must not widen it. */
+export const workspaceMcpAudience = appSchema.table(
+  "workspace_mcp_audience",
+  {
+    id: id(),
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    workSessionId: uuid("work_session_id").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "workspace_mcp_audience_user_fk",
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "workspace_mcp_audience_work_session_fk",
+      columns: [t.organizationId, t.workSessionId],
+      foreignColumns: [workSessions.organizationId, workSessions.id],
+    }).onDelete("cascade"),
+    unique("workspace_mcp_audience_0_uq").on(t.organizationId, t.workSessionId, t.userId),
+    index("workspace_mcp_audience_0_idx").on(t.organizationId, t.userId),
+  ],
+);
+
+/** Opaque caller and invocation binding. Never a response cache. */
+export const mcpCallReceipts = appSchema.table(
+  "mcp_call_receipts",
+  {
+    id: id(),
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    caller: text("caller").notNull(),
+    invocationId: uuid("invocation_id").notNull(),
+    digest: text("digest").notNull(),
+    status: text("status", { enum: ["pending", "committed", "unknown"] })
+      .notNull()
+      .default("pending"),
+    resultId: uuid("result_id"),
+    workSessionId: uuid("work_session_id"),
+    completedAt: ts("completed_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "mcp_call_receipts_user_fk",
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "mcp_call_receipts_work_session_fk",
+      columns: [t.organizationId, t.workSessionId],
+      foreignColumns: [workSessions.organizationId, workSessions.id],
+    }).onDelete("cascade"),
+    unique("mcp_call_receipts_0_uq").on(t.organizationId, t.caller, t.invocationId),
+    index("mcp_call_receipts_0_idx").on(t.organizationId, t.userId, t.createdAt),
+    check("mcp_call_receipts_caller_ck", sql`${t.caller} ~ '^[0-9a-f]{64}$'`),
+    check("mcp_call_receipts_digest_ck", sql`${t.digest} ~ '^[0-9a-f]{64}$'`),
+    check("mcp_call_receipts_status_ck", sql`${t.status} in ('pending','committed','unknown')`),
+  ],
+);
+
+/** Deployment singleton. Access only through serialized, generation-fenced startup and validation functions. */
+export const mcpInstallationState = appSchema.table(
+  "mcp_installation_state",
+  {
+    id: id(),
+    singleton: boolean("singleton").notNull().default(true),
+    generation: integer("generation").notNull(),
+    operatorGeneration: integer("operator_generation").notNull(),
+    fingerprint: text("fingerprint").notNull(),
+    enabled: boolean("enabled").notNull(),
+    changedAt: ts("changed_at").notNull().defaultNow(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("mcp_installation_state_0_uq").on(t.singleton),
+    check("mcp_installation_state_fingerprint_ck", sql`${t.fingerprint} ~ '^[0-9a-f]{64}$'`),
+    check(
+      "mcp_installation_state_generation_ck",
+      sql`${t.singleton} and ${t.generation}>0 and ${t.operatorGeneration}>=0`,
+    ),
+  ],
+);
+
+/** A registered client must be explicitly enabled by an active organization manager. */
+export const mcpClientPolicies = appSchema.table(
+  "mcp_client_policies",
+  {
+    id: id(),
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    clientId: text("client_id").notNull(),
+    revision: integer("revision").notNull().default(1),
+    generation: integer("generation").notNull(),
+    enabled: boolean("enabled").notNull().default(false),
+    scopes: text("scopes").array().notNull(),
+    resourceIds: uuid("resource_ids").array().notNull(),
+    resourceKinds: text("resource_kinds").array().notNull().default(sql`'{}'::text[]`),
+    cutoff: ts("cutoff").notNull().defaultNow(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "mcp_client_policies_user_fk",
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("cascade"),
+    unique("mcp_client_policies_0_uq").on(t.organizationId, t.id),
+    unique("mcp_client_policies_1_uq").on(t.organizationId, t.clientId),
+    check("mcp_client_policies_revision_ck", sql`${t.revision}>0`),
+    check(
+      "mcp_client_policies_valid_ck",
+      sql`${t.generation}>0 and char_length(${t.clientId}) between 1 and 128 and cardinality(${t.scopes})<=10 and cardinality(${t.resourceIds})<=100 and cardinality(${t.resourceIds})=cardinality(${t.resourceKinds}) and array_position(${t.resourceKinds},null) is null and ${t.resourceKinds}<@array['conversation','agent','scope','saved','attachment','task']::text[]`,
+    ),
+  ],
+);
+
+/** A verified pseudonymous routing tuple identifies at most one active member across organizations. */
+export const mcpSubjectLinks = appSchema.table(
+  "mcp_subject_links",
+  {
+    id: id(),
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    policyId: uuid("policy_id").notNull(),
+    policyRevision: integer("policy_revision").notNull(),
+    generation: integer("generation").notNull(),
+    issuer: text("issuer").notNull(),
+    subjectKey: text("subject_key").notNull(),
+    resource: text("resource").notNull(),
+    clientId: text("client_id").notNull(),
+    cutoff: ts("cutoff").notNull().defaultNow(),
+    revokedAt: ts("revoked_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "mcp_subject_links_user_fk",
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "mcp_subject_links_policy_fk",
+      columns: [t.organizationId, t.policyId],
+      foreignColumns: [mcpClientPolicies.organizationId, mcpClientPolicies.id],
+    }).onDelete("cascade"),
+    unique("mcp_subject_links_0_uq").on(t.organizationId, t.id, t.userId),
+    uniqueIndex("mcp_subject_links_1_uq")
+      .on(t.issuer, t.resource, t.subjectKey, t.clientId)
+      .where(sql`revoked_at is null`),
+    uniqueIndex("mcp_subject_links_2_uq")
+      .on(t.organizationId, t.userId, t.policyId)
+      .where(sql`revoked_at is null`),
+    index("mcp_subject_links_0_idx").on(t.organizationId, t.policyId),
+    check("mcp_subject_links_subject_key_ck", sql`${t.subjectKey} ~ '^[0-9a-f]{64}$'`),
+    check(
+      "mcp_subject_links_valid_ck",
+      sql`${t.generation}>0 and ${t.policyRevision}>0 and ${t.issuer} like 'https://%' and ${t.resource} like 'https://%'`,
+    ),
+  ],
+);
+
+/** Explicit member ceiling, fenced by link, client revision and deployment generation. */
+export const mcpUserConsents = appSchema.table(
+  "mcp_user_consents",
+  {
+    id: id(),
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    linkId: uuid("link_id").notNull(),
+    revision: integer("revision").notNull().default(1),
+    scopes: text("scopes").array().notNull(),
+    resourceIds: uuid("resource_ids").array().notNull(),
+    resourceKinds: text("resource_kinds").array().notNull().default(sql`'{}'::text[]`),
+    cutoff: ts("cutoff").notNull().defaultNow(),
+    expiresAt: ts("expires_at").notNull(),
+    revokedAt: ts("revoked_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "mcp_user_consents_user_fk",
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "mcp_user_consents_link_fk",
+      columns: [t.organizationId, t.linkId, t.userId],
+      foreignColumns: [mcpSubjectLinks.organizationId, mcpSubjectLinks.id, mcpSubjectLinks.userId],
+    }).onDelete("cascade"),
+    uniqueIndex("mcp_user_consents_0_uq").on(t.organizationId, t.linkId).where(sql`revoked_at is null`),
+    index("mcp_user_consents_0_idx").on(t.organizationId, t.userId, t.createdAt),
+    index("mcp_user_consents_1_idx").on(t.organizationId, t.expiresAt),
+    check("mcp_user_consents_revision_ck", sql`${t.revision}>0`),
+    check(
+      "mcp_user_consents_bounds_ck",
+      sql`cardinality(${t.scopes}) between 1 and 10 and cardinality(${t.resourceIds})<=100 and cardinality(${t.resourceIds})=cardinality(${t.resourceKinds}) and array_position(${t.resourceKinds},null) is null and ${t.resourceKinds}<@array['conversation','agent','scope','saved','attachment','task']::text[] and ${t.expiresAt}>${t.cutoff}`,
+    ),
+  ],
+);
+
+// ---------------------------------------------------------------- mini apps (ADR-0073)
+
+// The app row serializes a release, audience edits, and the quota deltas of writes. The head
+// references an immutable release by the complete tenant + app + id + generation tuple.
+export const miniApps = appSchema.table(
+  "mini_apps",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdBy: uuid("created_by").notNull(),
+    createdAt: createdAt(),
+    audienceRevision: integer("audience_revision").notNull().default(0),
+    dataRevision: integer("data_revision").notNull().default(0),
+  },
+  (t) => [
+    unique("mini_apps_org_uq").on(t.organizationId, t.id),
+    foreignKey({
+      name: "mini_apps_creator_fk",
+      columns: [t.organizationId, t.createdBy],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    check("mini_apps_revisions_ck", sql`${t.audienceRevision}>=0 and ${t.dataRevision}>=0`),
+  ],
+);
+
+const appKey = () => ({ organizationId: orgId(), appId: uuid("app_id").notNull() });
+type AppKey = { organizationId: AnyPgColumn; appId: AnyPgColumn };
+const appParent = (name: string, t: AppKey) =>
+  foreignKey({
+    name: "mini_app_" + name + "_app_fk",
+    columns: [t.organizationId, t.appId],
+    foreignColumns: [miniApps.organizationId, miniApps.id],
+  }).onDelete("cascade");
+const appMember = (name: string, t: AppKey, column: AnyPgColumn) =>
+  foreignKey({
+    name: "mini_app_" + name + "_member_fk",
+    columns: [t.organizationId, column],
+    foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+  });
+const appHashCheck = (key: string, column: AnyPgColumn) =>
+  check("mini_app_" + key + "_ck", sql`${column} ~ ${SHA256_HEX}`);
+
+// A failed upload reserves no app. Its server-generated stage is bound to the intended app and author.
+// A version's composite FK pins these exact bytes permanently. Stages never contain caller-selected keys.
+export const miniAppStages = appSchema.table(
+  "mini_app_stages",
+  {
+    ...appKey(),
+    id: id(),
+    authorId: uuid("author_id").notNull(),
+    sourceHash: text("source_hash").notNull(),
+    bytes: integer("bytes").notNull(),
+    createdAt: createdAt(),
+    deletingAt: ts("deleting_at"),
+  },
+  (t) => [
+    appMember("stages", t, t.authorId),
+    appHashCheck("stage_hash", t.sourceHash),
+    unique("mini_app_stages_identity_uq").on(t.organizationId, t.appId, t.authorId, t.id, t.sourceHash),
+    index("mini_app_stages_cleanup_idx").on(t.createdAt, t.id),
+    check("mini_app_stages_size_ck", sql`${t.bytes} between 1 and 262144`),
+  ],
+);
+
+export const miniAppVersions = appSchema.table(
+  "mini_app_versions",
+  {
+    ...appKey(),
+    id: id(),
+    stageId: uuid("stage_id").notNull(),
+    authorId: uuid("author_id").notNull(),
+    createdAt: createdAt(),
+    digest: text("digest").notNull(),
+    sourceHash: text("source_hash").notNull(),
+    schemaHash: text("schema_hash").notNull(),
+    bindingHash: text("binding_hash").notNull(),
+    manifest: jsonb("manifest").notNull(),
+    view: jsonb("view").notNull(),
+    bytes: integer("bytes").notNull(),
+  },
+  (t) => [
+    appParent("versions", t),
+    foreignKey({
+      name: "mini_app_versions_stage_fk",
+      columns: [t.organizationId, t.appId, t.authorId, t.stageId, t.sourceHash],
+      foreignColumns: [
+        miniAppStages.organizationId,
+        miniAppStages.appId,
+        miniAppStages.authorId,
+        miniAppStages.id,
+        miniAppStages.sourceHash,
+      ],
+    }),
+    unique("mini_app_versions_stage_uq").on(t.stageId),
+    unique("mini_app_versions_identity_uq").on(t.organizationId, t.appId, t.id),
+    unique("mini_app_versions_digest_uq").on(t.organizationId, t.appId, t.digest),
+    unique("mini_app_versions_author_uq").on(t.organizationId, t.appId, t.id, t.authorId),
+    appHashCheck("version_digest", t.digest),
+    appHashCheck("version_schema", t.schemaHash),
+    appHashCheck("version_binding", t.bindingHash),
+    check(
+      "mini_app_versions_payload_ck",
+      sql`${t.bytes} between 1 and 33554432 and jsonb_typeof(${t.manifest})='object' and jsonb_typeof(${t.view})='array'`,
+    ),
+  ],
+);
+const appVersion = (name: string, t: AppKey & { versionId: AnyPgColumn }) =>
+  foreignKey({
+    name: "mini_app_" + name + "_version_fk",
+    columns: [t.organizationId, t.appId, t.versionId],
+    foreignColumns: [miniAppVersions.organizationId, miniAppVersions.appId, miniAppVersions.id],
+  });
+const appApproval = (name: string, t: AppKey & { approvalId: AnyPgColumn }) =>
+  foreignKey({
+    name: "mini_app_" + name + "_approval_fk",
+    columns: [t.organizationId, t.approvalId],
+    foreignColumns: [approvalRequests.organizationId, approvalRequests.id],
+  });
+
+export const miniAppReleases = appSchema.table(
+  "mini_app_releases",
+  {
+    ...appKey(),
+    id: id(),
+    versionId: uuid("version_id").notNull(),
+    generation: integer("generation").notNull(),
+    approvalId: uuid("approval_id").notNull(),
+    publishedBy: uuid("published_by").notNull(),
+    bindings: jsonb("bindings").notNull().default({}),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    appVersion("releases", t),
+    appApproval("releases", t),
+    appMember("releases", t, t.publishedBy),
+    unique("mini_app_releases_approval_uq").on(t.approvalId),
+    unique("mini_app_releases_identity_uq").on(t.organizationId, t.appId, t.id),
+    unique("mini_app_releases_generation_uq").on(t.organizationId, t.appId, t.generation),
+    unique("mini_app_releases_version_uq").on(t.organizationId, t.appId, t.id, t.versionId),
+    unique("mini_app_releases_head_uq").on(t.organizationId, t.appId, t.id, t.generation),
+    check("mini_app_releases_generation_ck", sql`${t.generation}>0 and jsonb_typeof(${t.bindings})='object'`),
+  ],
+);
+const appRelease = (name: string, t: AppKey, column: AnyPgColumn) =>
+  foreignKey({
+    name: "mini_app_" + name + "_release_fk",
+    columns: [t.organizationId, t.appId, column],
+    foreignColumns: [miniAppReleases.organizationId, miniAppReleases.appId, miniAppReleases.id],
+  });
+
+export const miniAppHeads = appSchema.table(
+  "mini_app_heads",
+  {
+    ...appKey(),
+    releaseId: uuid("release_id").notNull(),
+    generation: integer("generation").notNull(),
+    active: boolean("active").notNull().default(true),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.appId] }),
+    foreignKey({
+      name: "mini_app_heads_release_fk",
+      columns: [t.organizationId, t.appId, t.releaseId, t.generation],
+      foreignColumns: [
+        miniAppReleases.organizationId,
+        miniAppReleases.appId,
+        miniAppReleases.id,
+        miniAppReleases.generation,
+      ],
+    }),
+  ],
+);
+
+export const miniAppDrafts = appSchema.table(
+  "mini_app_drafts",
+  {
+    ...appKey(),
+    versionId: uuid("version_id").primaryKey(),
+    authorId: uuid("author_id").notNull(),
+    requestId: uuid("request_id").notNull(),
+    baseReleaseId: uuid("base_release_id"),
+    agentId: uuid("agent_id"),
+    eventId: uuid("event_id"),
+    createdAt: createdAt(),
+    state: text("state", { enum: ["private", "pending", "rejected", "published", "discarded"] })
+      .notNull()
+      .default("private"),
+  },
+  (t) => [
+    foreignKey({
+      name: "mini_app_drafts_author_fk",
+      columns: [t.organizationId, t.appId, t.versionId, t.authorId],
+      foreignColumns: [
+        miniAppVersions.organizationId,
+        miniAppVersions.appId,
+        miniAppVersions.id,
+        miniAppVersions.authorId,
+      ],
+    }),
+    foreignKey({
+      name: "mini_app_drafts_agent_fk",
+      columns: [t.organizationId, t.agentId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }),
+    foreignKey({
+      name: "mini_app_drafts_turn_fk",
+      columns: [t.organizationId, t.eventId],
+      foreignColumns: [agentTurns.organizationId, agentTurns.eventId],
+    }),
+    appRelease("drafts", t, t.baseReleaseId),
+    unique("mini_app_drafts_request_uq").on(t.organizationId, t.authorId, t.requestId),
+    index("mini_app_drafts_owner_idx").on(t.organizationId, t.authorId, t.createdAt),
+    index("mini_app_drafts_agent_idx").on(t.organizationId, t.agentId, t.authorId, t.createdAt),
+    check(
+      "mini_app_drafts_state_ck",
+      sql`${t.state} in ('private','pending','rejected','published','discarded') and (${t.agentId} is null)=(${t.eventId} is null)`,
+    ),
+  ],
+);
+
+// An impact preview becomes a review only through the platform approval registry. Counts and
+// descriptors are retained without source rows. A public payload is in a separate, restricted table.
+export const miniAppReviews = appSchema.table(
+  "mini_app_reviews",
+  {
+    ...appKey(),
+    id: id(),
+    versionId: uuid("version_id").notNull(),
+    requestedBy: uuid("requested_by").notNull(),
+    baseReleaseId: uuid("base_release_id"),
+    approvalId: uuid("approval_id"),
+    createdAt: createdAt(),
+    expiresAt: ts("expires_at").notNull(),
+    kind: text("kind", { enum: ["publish", "migration", "recovery", "public"] }).notNull(),
+    status: text("status", {
+      enum: ["preview", "pending", "approved", "rejected", "withdrawn", "stale", "expired"],
+    })
+      .notNull()
+      .default("preview"),
+    request: jsonb("request").notNull(),
+    impact: jsonb("impact").notNull(),
+    bindings: jsonb("bindings").notNull().default({}),
+    planHash: text("plan_hash").notNull(),
+    policyHash: text("policy_hash").notNull(),
+    dataRevision: integer("data_revision").notNull(),
+    audienceRevision: integer("audience_revision").notNull(),
+    reviewers: uuid("reviewers").array().notNull().default(sql`'{}'::uuid[]`),
+  },
+  (t) => [
+    appVersion("reviews", t),
+    appApproval("reviews", t),
+    appMember("reviews", t, t.requestedBy),
+    appRelease("reviews", t, t.baseReleaseId),
+    unique("mini_app_reviews_identity_uq").on(t.organizationId, t.appId, t.id),
+    unique("mini_app_reviews_approval_uq").on(t.approvalId),
+    index("mini_app_reviews_status_idx").on(t.organizationId, t.appId, t.status, t.expiresAt),
+    index("mini_app_reviews_version_idx").on(t.organizationId, t.versionId, t.status),
+    appHashCheck("review_plan", t.planHash),
+    appHashCheck("review_policy", t.policyHash),
+    check(
+      "mini_app_reviews_type_ck",
+      sql`${t.kind} in ('publish','migration','recovery','public') and ${t.status} in ('preview','pending','approved','rejected','withdrawn','stale','expired')`,
+    ),
+    check(
+      "mini_app_reviews_payload_ck",
+      sql`${t.dataRevision}>=0 and ${t.audienceRevision}>=0 and jsonb_typeof(${t.request})='object' and jsonb_typeof(${t.impact})='object' and ${t.expiresAt}>${t.createdAt}`,
+    ),
+  ],
+);
+
+export const miniAppCollections = appSchema.table(
+  "mini_app_collections",
+  {
+    ...appKey(),
+    id: uuid("id").notNull(),
+    source: text("source", { enum: ["documents", "board", "submissions"] }).notNull(),
+    mode: text("mode", { enum: ["personal", "shared", "edit_own"] }).notNull(),
+    active: boolean("active").notNull().default(true),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    appParent("collections", t),
+    primaryKey({ columns: [t.organizationId, t.appId, t.id] }),
+    check(
+      "mini_app_collections_mode_ck",
+      sql`${t.mode} in ('personal','shared','edit_own') and ${t.source} in ('documents','board','submissions')`,
+    ),
+  ],
+);
+const appCollection = (name: string, t: AppKey & { collectionId: AnyPgColumn }) =>
+  foreignKey({
+    name: "mini_app_" + name + "_collection_fk",
+    columns: [t.organizationId, t.appId, t.collectionId],
+    foreignColumns: [miniAppCollections.organizationId, miniAppCollections.appId, miniAppCollections.id],
+  });
+
+export const miniAppUsage = appSchema.table(
+  "mini_app_usage",
+  {
+    ...appKey(),
+    liveRows: integer("live_rows").notNull().default(0),
+    liveBytes: integer("live_bytes").notNull().default(0),
+    recoveryBytes: integer("recovery_bytes").notNull().default(0),
+    versionBytes: integer("version_bytes").notNull().default(0),
+    versions: integer("versions").notNull().default(0),
+  },
+  (t) => [
+    appParent("usage", t),
+    primaryKey({ columns: [t.organizationId, t.appId] }),
+    check(
+      "mini_app_usage_quota_ck",
+      sql`${t.liveRows} between 0 and 1000 and ${t.liveBytes} between 0 and 8388608 and ${t.recoveryBytes} between 0 and 8388608 and ${t.versionBytes} between 0 and 33554432 and ${t.versions} between 0 and 50`,
+    ),
+  ],
+);
+
+export const miniAppDocuments = appSchema.table(
+  "mini_app_documents",
+  {
+    ...appKey(),
+    collectionId: uuid("collection_id").notNull(),
+    id: id(),
+    authorId: uuid("author_id").notNull(),
+    body: jsonb("body").notNull(),
+    bytes: integer("bytes").notNull(),
+    version: integer("version").notNull().default(1),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    appCollection("documents", t),
+    appMember("documents", t, t.authorId),
+    index("mini_app_documents_page_idx").on(t.organizationId, t.appId, t.collectionId, t.id),
+    index("mini_app_documents_owner_idx").on(t.organizationId, t.appId, t.collectionId, t.authorId, t.id),
+    check(
+      "mini_app_documents_row_ck",
+      sql`${t.bytes} between 2 and 32768 and ${t.version}>0 and jsonb_typeof(${t.body})='object'`,
+    ),
+  ],
+);
+
+// Later deletes do not erase retained field values, and recovery never resurrects deleted records.
+export const miniAppRetained = appSchema.table(
+  "mini_app_retained",
+  {
+    ...appKey(),
+    collectionId: uuid("collection_id").notNull(),
+    rowId: uuid("row_id").notNull(),
+    releaseId: uuid("release_id").notNull(),
+    authorId: uuid("author_id").notNull(),
+    before: jsonb("before").notNull(),
+    after: jsonb("after").notNull(),
+    bytes: integer("bytes").notNull(),
+  },
+  (t) => [
+    appCollection("retained", t),
+    appMember("retained", t, t.authorId),
+    appRelease("retained", t, t.releaseId),
+    primaryKey({ columns: [t.organizationId, t.appId, t.releaseId, t.collectionId, t.rowId] }),
+    check(
+      "mini_app_retained_bytes_ck",
+      sql`${t.bytes} between 4 and 65536 and jsonb_typeof(${t.before})='object' and jsonb_typeof(${t.after})='object'`,
+    ),
+  ],
+);
+
+// Opening a shell confers no source privileges. Collection rights disappear with their grant.
+export const miniAppGrants = appSchema.table(
+  "mini_app_grants",
+  {
+    ...appKey(),
+    id: id(),
+    targetKind: text("target_kind", { enum: ["person", "team", "organization"] }).notNull(),
+    targetId: uuid("target_id").notNull(),
+    grantedBy: uuid("granted_by").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    appParent("grants", t),
+    appMember("grants", t, t.grantedBy),
+    unique("mini_app_grants_target_uq").on(t.organizationId, t.appId, t.targetKind, t.targetId),
+    unique("mini_app_grants_identity_uq").on(t.organizationId, t.appId, t.id),
+    index("mini_app_grants_listing_idx").on(t.organizationId, t.targetKind, t.targetId),
+    check(
+      "mini_app_grants_target_ck",
+      sql`${t.targetKind} in ('person','team','organization') and (${t.targetKind}<>'organization' or ${t.targetId}=${t.organizationId})`,
+    ),
+  ],
+);
+
+export const miniAppRights = appSchema.table(
+  "mini_app_rights",
+  {
+    ...appKey(),
+    grantId: uuid("grant_id").notNull(),
+    collectionId: uuid("collection_id").notNull(),
+    canWrite: boolean("can_write").notNull(),
+    canExport: boolean("can_export").notNull(),
+    recipient: boolean("recipient").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.appId, t.grantId, t.collectionId] }),
+    appCollection("rights", t),
+    foreignKey({
+      name: "mini_app_rights_grant_fk",
+      columns: [t.organizationId, t.appId, t.grantId],
+      foreignColumns: [miniAppGrants.organizationId, miniAppGrants.appId, miniAppGrants.id],
+    }).onDelete("cascade"),
+    check("mini_app_rights_recipient_ck", sql`not ${t.recipient} or not (${t.canWrite} or ${t.canExport})`),
+  ],
+);
+
+export const miniAppMounts = appSchema.table(
+  "mini_app_mounts",
+  {
+    ...appKey(),
+    id: id(),
+    releaseId: uuid("release_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    sessionId: uuid("session_id").notNull(),
+    handleHash: text("handle_hash").notNull(),
+    accessHash: text("access_hash").notNull(),
+    audienceRevision: integer("audience_revision").notNull(),
+    lastCall: integer("last_call").notNull().default(0),
+    boardRights: jsonb("board_rights").notNull().default([]),
+    subscriptions: jsonb("subscriptions").notNull().default([]),
+    createdAt: createdAt(),
+    expiresAt: ts("expires_at").notNull(),
+    closedAt: ts("closed_at"),
+  },
+  (t) => [
+    appRelease("mounts", t, t.releaseId),
+    appMember("mounts", t, t.userId),
+    unique("mini_app_mounts_handle_uq").on(t.handleHash),
+    index("mini_app_mounts_live_idx")
+      .on(t.organizationId, t.appId, t.expiresAt)
+      .where(sql`closed_at is null`),
+    index("mini_app_mounts_session_idx")
+      .on(t.organizationId, t.sessionId, t.expiresAt)
+      .where(sql`closed_at is null`),
+    index("mini_app_mounts_cleanup_idx").on(t.expiresAt),
+    appHashCheck("mount_handle", t.handleHash),
+    appHashCheck("mount_access", t.accessHash),
+    check(
+      "mini_app_mounts_limits_ck",
+      sql`${t.audienceRevision}>=0 and ${t.lastCall}>=0 and jsonb_typeof(${t.subscriptions})='array' and jsonb_array_length(${t.subscriptions})<=8 and jsonb_typeof(${t.boardRights})='array' and jsonb_array_length(${t.boardRights})<=8`,
+    ),
+  ],
+);
+
+export const miniAppReceipts = appSchema.table(
+  "mini_app_receipts",
+  {
+    ...appKey(),
+    releaseId: uuid("release_id").notNull(),
+    collectionId: uuid("collection_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    actorHash: text("actor_hash").notNull(),
+    requestId: uuid("request_id").notNull(),
+    operationHash: text("operation_hash").notNull(),
+    rowId: uuid("row_id").notNull(),
+    version: integer("version").notNull(),
+    createdAt: createdAt(),
+    expiresAt: ts("expires_at").notNull(),
+  },
+  (t) => [
+    appRelease("receipts", t, t.releaseId),
+    appMember("receipts", t, t.userId),
+    appCollection("receipts", t),
+    primaryKey({ columns: [t.organizationId, t.appId, t.actorHash, t.requestId] }),
+    index("mini_app_receipts_expiry_idx").on(t.organizationId, t.appId, t.expiresAt),
+    appHashCheck("receipt_actor", t.actorHash),
+    appHashCheck("receipt_operation", t.operationHash),
+    check(
+      "mini_app_receipts_limits_ck",
+      sql`${t.version}>0 and ${t.expiresAt}<=${t.createdAt}+interval '24 hours'`,
+    ),
+  ],
+);
+
+export const miniAppCursors = appSchema.table(
+  "mini_app_cursors",
+  {
+    ...appKey(),
+    releaseId: uuid("release_id").notNull(),
+    collectionId: uuid("collection_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    handleHash: text("handle_hash").primaryKey(),
+    queryHash: text("query_hash").notNull(),
+    lastRowId: uuid("last_row_id").notNull(),
+    createdAt: createdAt(),
+    expiresAt: ts("expires_at").notNull(),
+  },
+  (t) => [
+    appRelease("cursors", t, t.releaseId),
+    appMember("cursors", t, t.userId),
+    appCollection("cursors", t),
+    index("mini_app_cursors_expiry_idx").on(t.organizationId, t.appId, t.expiresAt),
+    appHashCheck("cursor_handle", t.handleHash),
+    appHashCheck("cursor_query", t.queryHash),
+    check("mini_app_cursors_limits_ck", sql`${t.expiresAt}<=${t.createdAt}+interval '5 minutes'`),
+  ],
+);
+
+// The deployment epoch advances on a policy transition, including a disable and re-enable.
+export const miniAppPolicies = appSchema.table(
+  "mini_app_policies",
+  {
+    singleton: boolean("singleton").primaryKey().default(true),
+    generation: integer("generation").notNull().default(1),
+    policyHash: text("policy_hash").notNull(),
+    enabled: boolean("enabled").notNull(),
+  },
+  (t) => [
+    appHashCheck("installation_policy", t.policyHash),
+    check("mini_app_policies_generation_ck", sql`${t.singleton} and ${t.generation}>0`),
+  ],
+);
+
+export const miniAppSnapshots = appSchema.table(
+  "mini_app_snapshots",
+  {
+    ...appKey(),
+    reviewId: uuid("review_id").primaryKey(),
+    releaseId: uuid("release_id").notNull(),
+    collectionId: uuid("collection_id").notNull(),
+    mode: text("mode", { enum: ["read", "submit"] }).notNull(),
+    payload: jsonb("payload").notNull(),
+    payloadHash: text("payload_hash").notNull(),
+    installation: integer("installation").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    appCollection("snapshots", t),
+    appRelease("snapshots", t, t.releaseId),
+    foreignKey({
+      name: "mini_app_snapshots_review_fk",
+      columns: [t.organizationId, t.appId, t.reviewId],
+      foreignColumns: [miniAppReviews.organizationId, miniAppReviews.appId, miniAppReviews.id],
+    }),
+    unique("mini_app_snapshots_identity_uq").on(
+      t.organizationId,
+      t.appId,
+      t.reviewId,
+      t.releaseId,
+      t.collectionId,
+      t.mode,
+    ),
+    appHashCheck("snapshot_payload", t.payloadHash),
+    check(
+      "mini_app_snapshots_shape_ck",
+      sql`${t.mode} in ('read','submit') and ${t.installation}>0 and jsonb_typeof(${t.payload})='object' and octet_length(${t.payload}::text)<=2097152`,
+    ),
+  ],
+);
+
+export const miniAppLinks = appSchema.table(
+  "mini_app_links",
+  {
+    ...appKey(),
+    id: id(),
+    reviewId: uuid("review_id").notNull(),
+    releaseId: uuid("release_id").notNull(),
+    collectionId: uuid("collection_id").notNull(),
+    mode: text("mode", { enum: ["read", "submit"] }).notNull(),
+    handleHash: text("handle_hash").notNull(),
+    revision: integer("revision").notNull().default(1),
+    activatedBy: uuid("activated_by").notNull(),
+    accessHash: text("access_hash").notNull(),
+    audienceRevision: integer("audience_revision").notNull(),
+    createdAt: createdAt(),
+    expiresAt: ts("expires_at").notNull(),
+    revokedAt: ts("revoked_at"),
+  },
+  (t) => [
+    appMember("links", t, t.activatedBy),
+    foreignKey({
+      name: "mini_app_links_snapshot_fk",
+      columns: [t.organizationId, t.appId, t.reviewId, t.releaseId, t.collectionId, t.mode],
+      foreignColumns: [
+        miniAppSnapshots.organizationId,
+        miniAppSnapshots.appId,
+        miniAppSnapshots.reviewId,
+        miniAppSnapshots.releaseId,
+        miniAppSnapshots.collectionId,
+        miniAppSnapshots.mode,
+      ],
+    }),
+    unique("mini_app_links_identity_uq").on(t.organizationId, t.appId, t.id, t.collectionId, t.mode),
+    unique("mini_app_links_handle_uq").on(t.handleHash),
+    unique("mini_app_links_review_uq").on(t.reviewId),
+    index("mini_app_links_active_idx")
+      .on(t.organizationId, t.appId, t.expiresAt)
+      .where(sql`revoked_at is null`),
+    appHashCheck("link_handle", t.handleHash),
+    appHashCheck("link_access", t.accessHash),
+    check(
+      "mini_app_links_window_ck",
+      sql`${t.revision}>0 and ${t.audienceRevision}>=0 and ${t.expiresAt}>${t.createdAt} and ${t.expiresAt}<=${t.createdAt}+interval '7 days'`,
+    ),
+  ],
+);
+
+export const miniAppAttempts = appSchema.table(
+  "mini_app_attempts",
+  {
+    ...appKey(),
+    linkId: uuid("link_id").notNull(),
+    collectionId: uuid("collection_id").notNull(),
+    mode: text("mode").notNull().default("submit"),
+    attemptHash: text("attempt_hash").primaryKey(),
+    payloadHash: text("payload_hash"),
+    createdAt: createdAt(),
+    expiresAt: ts("expires_at").notNull(),
+    submittedAt: ts("submitted_at"),
+  },
+  (t) => [
+    foreignKey({
+      name: "mini_app_attempts_link_fk",
+      columns: [t.organizationId, t.appId, t.linkId, t.collectionId, t.mode],
+      foreignColumns: [
+        miniAppLinks.organizationId,
+        miniAppLinks.appId,
+        miniAppLinks.id,
+        miniAppLinks.collectionId,
+        miniAppLinks.mode,
+      ],
+    }),
+    index("mini_app_attempts_live_idx").on(t.organizationId, t.appId, t.expiresAt),
+    appHashCheck("attempt_handle", t.attemptHash),
+    appHashCheck("attempt_payload", t.payloadHash),
+    check(
+      "mini_app_attempts_window_ck",
+      sql`${t.mode}='submit' and ${t.expiresAt}<=${t.createdAt}+interval '24 hours' and (${t.payloadHash} is null)=(${t.submittedAt} is null)`,
+    ),
+  ],
+);
+
+export const miniAppSubmissions = appSchema.table(
+  "mini_app_submissions",
+  {
+    ...appKey(),
+    id: id(),
+    linkId: uuid("link_id").notNull(),
+    collectionId: uuid("collection_id").notNull(),
+    mode: text("mode").notNull().default("submit"),
+    attemptHash: text("attempt_hash").notNull(),
+    body: jsonb("body").notNull(),
+    bytes: integer("bytes").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "mini_app_submissions_link_fk",
+      columns: [t.organizationId, t.appId, t.linkId, t.collectionId, t.mode],
+      foreignColumns: [
+        miniAppLinks.organizationId,
+        miniAppLinks.appId,
+        miniAppLinks.id,
+        miniAppLinks.collectionId,
+        miniAppLinks.mode,
+      ],
+    }),
+    unique("mini_app_submissions_once_uq").on(t.attemptHash),
+    index("mini_app_submissions_page_idx").on(t.organizationId, t.appId, t.collectionId, t.id),
+    appHashCheck("submission_attempt", t.attemptHash),
+    check(
+      "mini_app_submissions_body_ck",
+      sql`${t.mode}='submit' and ${t.bytes} between 2 and 32768 and jsonb_typeof(${t.body})='object'`,
+    ),
+  ],
+);
+
+export const miniAppCards = appSchema.table(
+  "mini_app_cards",
+  {
+    ...appKey(),
+    messageId: uuid("message_id").primaryKey(),
+    versionId: uuid("version_id").notNull(),
+    releaseId: uuid("release_id"),
+    kind: text("kind", { enum: ["mini_app_draft", "mini_app"] }).notNull(),
+  },
+  (t) => [
+    appVersion("cards", t),
+    foreignKey({
+      name: "mini_app_cards_release_fk",
+      columns: [t.organizationId, t.appId, t.releaseId, t.versionId],
+      foreignColumns: [
+        miniAppReleases.organizationId,
+        miniAppReleases.appId,
+        miniAppReleases.id,
+        miniAppReleases.versionId,
+      ],
+    }),
+    foreignKey({
+      name: "mini_app_cards_message_fk",
+      columns: [t.organizationId, t.messageId],
+      foreignColumns: [messages.organizationId, messages.id],
+    }).onDelete("cascade"),
+    check(
+      "mini_app_cards_kind_ck",
+      sql`(${t.kind}='mini_app_draft' and ${t.releaseId} is null) or (${t.kind}='mini_app' and ${t.releaseId} is not null)`,
+    ),
+  ],
+);
+
+// ---------------------------------------------------------------- 07.38 · One-time delegated changes (ADR-0074)
+
+/** One expiring pair. Neither requesting it nor confirming it creates any permission rules. */
+export const delegatedMandates = appSchema.table(
+  "delegated_mandates",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    requesterId: uuid("requester_id").notNull(),
+    agentId: uuid("agent_id").notNull(),
+    operation: text("operation", { enum: ["create", "configure"] }).notNull(),
+    unitId: uuid("unit_id"),
+    targetId: uuid("target_id"),
+    fields: text("fields").array().notNull(),
+    sessionId: text("session_id").notNull(),
+    status: text("status", { enum: ["requested", "active", "revoked", "declined", "expired"] })
+      .notNull()
+      .default("requested"),
+    revision: integer("revision").notNull().default(1),
+    policyRevision: integer("policy_revision").notNull(),
+    authorityDigest: text("authority_digest"),
+    confirmedBy: uuid("confirmed_by"),
+    confirmedAt: ts("confirmed_at"),
+    expiresAt: ts("expires_at").notNull(),
+    endedAt: ts("ended_at"),
+  },
+  (t) => [
+    foreignKey({
+      name: "delegated_mandates_requester_fk",
+      columns: [t.organizationId, t.requesterId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "delegated_mandates_agent_fk",
+      columns: [t.organizationId, t.agentId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "delegated_mandates_unit_fk",
+      columns: [t.organizationId, t.unitId],
+      foreignColumns: [orgUnits.organizationId, orgUnits.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "delegated_mandates_target_fk",
+      columns: [t.organizationId, t.targetId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "delegated_mandates_confirmed_by_fk",
+      columns: [t.organizationId, t.confirmedBy],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("restrict"),
+    unique("delegated_mandates_org_id_uq").on(t.organizationId, t.id),
+    unique("delegated_mandates_identity_uq").on(t.organizationId, t.id, t.requesterId, t.agentId),
+    index("delegated_mandates_actor_idx").on(
+      t.organizationId,
+      t.requesterId,
+      t.agentId,
+      t.status,
+      t.expiresAt,
+    ),
+    index("delegated_mandates_by_unit_idx").on(t.organizationId, t.unitId, t.status),
+    index("delegated_mandates_by_target_idx").on(t.organizationId, t.targetId, t.status),
+    check("delegated_mandates_operation_ck", sql`operation in ('create', 'configure')`),
+    check(
+      "delegated_mandates_status_ck",
+      sql`status in ('requested', 'active', 'revoked', 'declined', 'expired')`,
+    ),
+    check("delegated_mandates_authority_sha_ck", sql`authority_digest ~ '^[0-9a-f]{64}$'`),
+    check(
+      "delegated_mandates_scope_ck",
+      sql`((operation = 'create' and target_id is null) or (operation = 'configure' and target_id is not null and target_id <> agent_id))
+ and cardinality(fields) between 1 and 2 and fields <@ array['name','description']::text[] and array_position(fields,null) is null`,
+    ),
+    check(
+      "delegated_mandates_term_ck",
+      sql`revision > 0 and policy_revision > 0 and length(session_id) between 1 and 128 and expires_at > created_at and expires_at <= created_at + interval '30 days'`,
+    ),
+    check(
+      "delegated_mandates_state_ck",
+      sql`(confirmed_at is null) = (confirmed_by is null) and (authority_digest is null) = (confirmed_by is null)
+ and (status <> 'active' or (confirmed_at >= created_at and confirmed_at < expires_at and confirmed_at is not null))
+ and (status <> 'requested' or confirmed_at is null) and (status in ('revoked','declined','expired')) = (ended_at is not null)`,
+    ),
+  ],
+);
+
+/** A human session captured when a clean, direct owner turn is delivered. Missing lineage cannot authorize a proposal. */
+export const delegatedTurns = appSchema.table(
+  "delegated_turns",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    requesterId: uuid("requester_id").notNull(),
+    agentId: uuid("agent_id").notNull(),
+    eventId: uuid("event_id").notNull(),
+    messageId: uuid("message_id").notNull(),
+    conversationId: uuid("conversation_id").notNull(),
+    sessionId: text("session_id").notNull(),
+  },
+  (t) => [
+    foreignKey({
+      name: "delegated_turns_requester_fk",
+      columns: [t.organizationId, t.requesterId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "delegated_turns_agent_fk",
+      columns: [t.organizationId, t.agentId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "delegated_turns_event_fk",
+      columns: [t.organizationId, t.eventId],
+      foreignColumns: [agentTurns.organizationId, agentTurns.eventId],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "delegated_turns_message_fk",
+      columns: [t.organizationId, t.messageId],
+      foreignColumns: [messages.organizationId, messages.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "delegated_turns_conversation_fk",
+      columns: [t.organizationId, t.conversationId],
+      foreignColumns: [conversations.organizationId, conversations.id],
+    }).onDelete("restrict"),
+    unique("delegated_turns_org_id_uq").on(t.organizationId, t.id),
+    unique("delegated_turns_event_uq").on(t.organizationId, t.eventId),
+    unique("delegated_turns_scope_uq").on(
+      t.organizationId,
+      t.eventId,
+      t.requesterId,
+      t.agentId,
+      t.conversationId,
+    ),
+    check("delegated_turns_session_ck", sql`length(session_id) between 1 and 128`),
+  ],
+);
+
+/** A proposed creation owns a stable ID and temporarily reserves its reviewed username. */
+export const delegatedTargets = appSchema.table(
+  "delegated_targets",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    mandateId: uuid("mandate_id").notNull(),
+    username: text("username").notNull(),
+    expiresAt: ts("expires_at").notNull(),
+    releasedAt: ts("released_at"),
+  },
+  (t) => [
+    foreignKey({
+      name: "delegated_targets_mandate_fk",
+      columns: [t.organizationId, t.mandateId],
+      foreignColumns: [delegatedMandates.organizationId, delegatedMandates.id],
+    }).onDelete("restrict"),
+    unique("delegated_targets_org_id_uq").on(t.organizationId, t.id),
+    unique("delegated_targets_mandate_uq").on(t.organizationId, t.id, t.mandateId),
+    uniqueIndex("delegated_targets_username_uq")
+      .on(t.organizationId, t.username)
+      .where(sql`released_at is null`),
+    check(
+      "delegated_targets_term_ck",
+      sql`expires_at > created_at and expires_at <= created_at + interval '15 minutes' and length(username) between 1 and 64 and username = lower(username)`,
+    ),
+  ],
+);
+
+/** Only an immutable, bounded, reviewed change. The parent approval supplies the hash, signer and mandatory obligations. */
+export const delegatedActions = appSchema.table(
+  "delegated_actions",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    mandateId: uuid("mandate_id").notNull(),
+    mandateRevision: integer("mandate_revision").notNull(),
+    policyRevision: integer("policy_revision").notNull(),
+    requesterId: uuid("requester_id").notNull(),
+    agentId: uuid("agent_id").notNull(),
+    eventId: uuid("event_id").notNull(),
+    sessionId: text("session_id").notNull(),
+    conversationId: uuid("conversation_id").notNull(),
+    approvalId: uuid("approval_id").notNull(),
+    targetId: uuid("target_id"),
+    reservedId: uuid("reserved_id"),
+    targetRevision: text("target_revision").notNull(),
+    inputDigest: text("input_digest").notNull(),
+    beforeDigest: text("before_digest").notNull(),
+    authorityDigest: text("authority_digest").notNull(),
+    review: jsonb("review").$type<Record<string, unknown>>().notNull(),
+    expiresAt: ts("expires_at").notNull(),
+    decidedBy: uuid("decided_by"),
+    result: text("result", { enum: ["applied", "declined", "expired", "revoked", "failed"] }),
+    settledAt: ts("settled_at"),
+  },
+  (t) => [
+    foreignKey({
+      name: "delegated_actions_mandate_binding_fk",
+      columns: [t.organizationId, t.mandateId, t.requesterId, t.agentId],
+      foreignColumns: [
+        delegatedMandates.organizationId,
+        delegatedMandates.id,
+        delegatedMandates.requesterId,
+        delegatedMandates.agentId,
+      ],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "delegated_actions_event_fk",
+      columns: [t.organizationId, t.eventId],
+      foreignColumns: [agentTurns.organizationId, agentTurns.eventId],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "delegated_actions_event_binding_fk",
+      columns: [t.organizationId, t.eventId, t.requesterId, t.agentId, t.conversationId],
+      foreignColumns: [
+        delegatedTurns.organizationId,
+        delegatedTurns.eventId,
+        delegatedTurns.requesterId,
+        delegatedTurns.agentId,
+        delegatedTurns.conversationId,
+      ],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "delegated_actions_approval_fk",
+      columns: [t.organizationId, t.approvalId],
+      foreignColumns: [approvalRequests.organizationId, approvalRequests.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "delegated_actions_conversation_fk",
+      columns: [t.organizationId, t.conversationId],
+      foreignColumns: [conversations.organizationId, conversations.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "delegated_actions_target_fk",
+      columns: [t.organizationId, t.targetId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "delegated_actions_reserved_fk",
+      columns: [t.organizationId, t.reservedId],
+      foreignColumns: [delegatedTargets.organizationId, delegatedTargets.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "delegated_actions_reserved_binding_fk",
+      columns: [t.organizationId, t.reservedId, t.mandateId],
+      foreignColumns: [delegatedTargets.organizationId, delegatedTargets.id, delegatedTargets.mandateId],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "delegated_actions_decided_by_fk",
+      columns: [t.organizationId, t.decidedBy],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("restrict"),
+    unique("delegated_actions_org_id_uq").on(t.organizationId, t.id),
+    unique("delegated_actions_event_uq").on(t.organizationId, t.eventId),
+    unique("delegated_actions_approval_uq").on(t.organizationId, t.approvalId),
+    unique("delegated_actions_target_uq").on(t.organizationId, t.reservedId),
+    index("delegated_actions_rate_idx").on(t.organizationId, t.requesterId, t.agentId, t.createdAt),
+    index("delegated_actions_pending_idx")
+      .on(t.organizationId, t.mandateId, t.expiresAt)
+      .where(sql`settled_at is null`),
+    check("delegated_actions_input_sha_ck", sql`input_digest ~ '^[0-9a-f]{64}$'`),
+    check("delegated_actions_before_sha_ck", sql`before_digest ~ '^[0-9a-f]{64}$'`),
+    check("delegated_actions_authority_sha_ck", sql`authority_digest ~ '^[0-9a-f]{64}$'`),
+    check(
+      "delegated_actions_result_ck",
+      sql`result in ('applied', 'declined', 'expired', 'revoked', 'failed')`,
+    ),
+    check(
+      "delegated_actions_target_ck",
+      sql`num_nonnulls(target_id,reserved_id)=1 and target_id is distinct from agent_id and reserved_id is distinct from agent_id and
+ length(target_revision) between 1 and 128 and mandate_revision>0 and policy_revision>0 and length(session_id) between 1 and 128 and
+ jsonb_typeof(review)='object' and octet_length(review::text) <= 16384`,
+    ),
+    check(
+      "delegated_actions_deadline_ck",
+      sql`expires_at > created_at and expires_at <= created_at + interval '15 minutes'`,
+    ),
+    check(
+      "delegated_actions_terminal_ck",
+      sql`(result is null) = (settled_at is null) and (settled_at is null or settled_at >= created_at) and
+ (result <> 'applied' or (decided_by is not null and settled_at < expires_at))`,
+    ),
+  ],
+);
+
+// ---------------------------------------------------------------- 07.38 · Discretionary review is separate from mandatory approval
+
+/** A member selects the exact bot and record they want an administrator to consider.
+ * An invitation can disclose that selection for one day. It cannot enable actions. */
+export const adaptiveNominations = appSchema.table(
+  "adaptive_nominations",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    requesterId: uuid("requester_id").notNull(),
+    agentId: uuid("agent_id").notNull(),
+    installationId: uuid("installation_id").notNull(),
+    recordId: integer("record_id").notNull(),
+    endedAt: ts("ended_at"),
+  },
+  (t) => [
+    foreignKey({
+      name: "adaptive_nominations_requester_fk",
+      columns: [t.organizationId, t.requesterId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "adaptive_nominations_actor_fk",
+      columns: [t.organizationId, t.agentId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "adaptive_nominations_server_fk",
+      columns: [t.organizationId, t.installationId],
+      foreignColumns: [mcpServers.organizationId, mcpServers.id],
+    }).onDelete("restrict"),
+    unique("adaptive_nominations_org_id_uq").on(t.organizationId, t.id),
+    uniqueIndex("adaptive_nominations_current_uq")
+      .on(t.organizationId, t.requesterId, t.agentId)
+      .where(sql`ended_at is null`),
+    index("adaptive_nominations_pending_idx").on(t.organizationId, t.createdAt).where(sql`ended_at is null`),
+    check("adaptive_nominations_period_ck", sql`record_id>0 and (ended_at is null or ended_at>=created_at)`),
+  ],
+);
+
+/** A stable lock and veto lineage, independent of the connector installation or policy version. */
+export const adaptiveFamilies = appSchema.table(
+  "adaptive_families",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    requesterId: uuid("requester_id").notNull(),
+    agentId: uuid("agent_id").notNull(),
+    operation: text("operation").notNull().default("inventory_availability"),
+    epoch: integer("epoch").notNull().default(1),
+  },
+  (t) => [
+    foreignKey({
+      name: "adaptive_families_requester_fk",
+      columns: [t.organizationId, t.requesterId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "adaptive_families_agent_fk",
+      columns: [t.organizationId, t.agentId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }).onDelete("restrict"),
+    unique("adaptive_families_org_id_uq").on(t.organizationId, t.id),
+    unique("adaptive_families_scope_uq").on(t.organizationId, t.requesterId, t.agentId, t.operation),
+    unique("adaptive_families_identity_uq").on(t.organizationId, t.id, t.requesterId, t.agentId),
+    check("adaptive_families_binding_ck", sql`operation='inventory_availability' and epoch>0`),
+  ],
+);
+
+/** Each version has an immutable read descriptor, exact record, explicit reviewer pool and its own evidence partition. */
+export const adaptiveRules = appSchema.table(
+  "adaptive_rules",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    familyId: uuid("family_id").notNull(),
+    requesterId: uuid("requester_id").notNull(),
+    agentId: uuid("agent_id").notNull(),
+    version: integer("version").notNull(),
+    revision: integer("revision").notNull().default(1),
+    installationId: uuid("installation_id").notNull(),
+    recordId: integer("record_id").notNull(),
+    endpointDigest: text("endpoint_digest").notNull(),
+    schemaDigest: text("schema_digest").notNull(),
+    accountDigest: text("account_digest").notNull(),
+    authorityDigest: text("authority_digest").notNull(),
+    reviewerDigest: text("reviewer_digest").notNull(),
+    audienceDigest: text("audience_digest").notNull(),
+    destinationDigest: text("destination_digest").notNull(),
+    operationDigest: text("operation_digest").notNull(),
+    partitionDigest: text("partition_digest").notNull(),
+    disclosureDigest: text("disclosure_digest").notNull(),
+    riskVersion: integer("risk_version").notNull().default(1),
+    policyRevision: integer("policy_revision").notNull(),
+    enrolledBy: uuid("enrolled_by").notNull(),
+    ownerSessionId: text("owner_session_id"),
+    enrolledAt: ts("enrolled_at"),
+    endedAt: ts("ended_at"),
+    suspendedAt: ts("suspended_at"),
+  },
+  (t) => [
+    foreignKey({
+      name: "adaptive_rules_family_binding_fk",
+      columns: [t.organizationId, t.familyId, t.requesterId, t.agentId],
+      foreignColumns: [
+        adaptiveFamilies.organizationId,
+        adaptiveFamilies.id,
+        adaptiveFamilies.requesterId,
+        adaptiveFamilies.agentId,
+      ],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "adaptive_rules_installation_fk",
+      columns: [t.organizationId, t.installationId],
+      foreignColumns: [mcpServers.organizationId, mcpServers.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "adaptive_rules_enrolled_by_fk",
+      columns: [t.organizationId, t.enrolledBy],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("restrict"),
+    unique("adaptive_rules_org_id_uq").on(t.organizationId, t.id),
+    unique("adaptive_rules_version_uq").on(t.organizationId, t.familyId, t.version),
+    unique("adaptive_rules_parent_uq").on(t.organizationId, t.id, t.familyId),
+    unique("adaptive_rules_binding_uq").on(t.organizationId, t.id, t.partitionDigest),
+    index("adaptive_rules_lookup_idx").on(
+      t.organizationId,
+      t.requesterId,
+      t.agentId,
+      t.installationId,
+      t.recordId,
+    ),
+    index("adaptive_rules_member_idx").on(t.organizationId, t.requesterId, t.endedAt),
+    uniqueIndex("adaptive_rules_current_uq").on(t.organizationId, t.familyId).where(sql`ended_at is null`),
+    check("adaptive_rules_endpoint_sha_ck", sql`endpoint_digest ~ '^[0-9a-f]{64}$'`),
+    check("adaptive_rules_schema_sha_ck", sql`schema_digest ~ '^[0-9a-f]{64}$'`),
+    check("adaptive_rules_account_sha_ck", sql`account_digest ~ '^[0-9a-f]{64}$'`),
+    check("adaptive_rules_authority_sha_ck", sql`authority_digest ~ '^[0-9a-f]{64}$'`),
+    check("adaptive_rules_reviewer_sha_ck", sql`reviewer_digest ~ '^[0-9a-f]{64}$'`),
+    check("adaptive_rules_audience_sha_ck", sql`audience_digest ~ '^[0-9a-f]{64}$'`),
+    check("adaptive_rules_destination_sha_ck", sql`destination_digest ~ '^[0-9a-f]{64}$'`),
+    check("adaptive_rules_operation_sha_ck", sql`operation_digest ~ '^[0-9a-f]{64}$'`),
+    check("adaptive_rules_partition_sha_ck", sql`partition_digest ~ '^[0-9a-f]{64}$'`),
+    check("adaptive_rules_disclosure_sha_ck", sql`disclosure_digest ~ '^[0-9a-f]{64}$'`),
+    check(
+      "adaptive_rules_scope_ck",
+      sql`record_id>0 and version>0 and revision>0 and risk_version>0 and policy_revision>0`,
+    ),
+    check(
+      "adaptive_rules_term_ck",
+      sql`(owner_session_id is null)=(enrolled_at is null) and length(owner_session_id) between 1 and 128
+ or (owner_session_id is null and enrolled_at is null)`,
+    ),
+    check(
+      "adaptive_rules_dates_ck",
+      sql`(enrolled_at is null or enrolled_at >= created_at) and (ended_at is null or ended_at >= coalesce(enrolled_at,created_at))`,
+    ),
+  ],
+);
+
+/** Consent discloses one fixed pool of independent reviewers. Positions cap each version at eight. */
+export const adaptiveReviewers = appSchema.table(
+  "adaptive_reviewers",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    ruleId: uuid("rule_id").notNull(),
+    reviewerId: uuid("reviewer_id").notNull(),
+    position: integer("position").notNull(),
+  },
+  (t) => [
+    foreignKey({
+      name: "adaptive_reviewers_rule_fk",
+      columns: [t.organizationId, t.ruleId],
+      foreignColumns: [adaptiveRules.organizationId, adaptiveRules.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "adaptive_reviewers_reviewer_fk",
+      columns: [t.organizationId, t.reviewerId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("restrict"),
+    unique("adaptive_reviewers_org_id_uq").on(t.organizationId, t.id),
+    unique("adaptive_reviewers_member_uq").on(t.organizationId, t.ruleId, t.reviewerId),
+    unique("adaptive_reviewers_slot_uq").on(t.organizationId, t.ruleId, t.position),
+    index("adaptive_reviewers_reviewer_idx").on(t.organizationId, t.reviewerId, t.ruleId),
+    check("adaptive_reviewers_position_ck", sql`position between 1 and 8`),
+  ],
+);
+
+/** Recorded before the prompt. One immutable occurrence, including exclusions and automatic checks. */
+export const adaptivePredictions = appSchema.table(
+  "adaptive_predictions",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    ruleId: uuid("rule_id").notNull(),
+    partitionDigest: text("partition_digest").notNull(),
+    eventId: uuid("event_id").notNull(),
+    approvalId: uuid("approval_id"),
+    // A retained, closed review has an immutable receipt instead of a redeemable
+    // approval. Live requests always keep the real FK. No app role may import receipts.
+    retiredReviewDigest: text("retired_review_digest"),
+    actionDigest: text("action_digest").notNull(),
+    occurrenceDigest: text("occurrence_digest").notNull(),
+    mode: text("mode", { enum: ["manual", "automatic"] }).notNull(),
+    eligible: boolean("eligible").notNull(),
+    reason: text("reason").notNull(),
+  },
+  (t) => [
+    foreignKey({
+      name: "adaptive_predictions_rule_fk",
+      columns: [t.organizationId, t.ruleId],
+      foreignColumns: [adaptiveRules.organizationId, adaptiveRules.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "adaptive_predictions_rule_binding_fk",
+      columns: [t.organizationId, t.ruleId, t.partitionDigest],
+      foreignColumns: [adaptiveRules.organizationId, adaptiveRules.id, adaptiveRules.partitionDigest],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "adaptive_predictions_event_fk",
+      columns: [t.organizationId, t.eventId],
+      foreignColumns: [agentTurns.organizationId, agentTurns.eventId],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "adaptive_predictions_approval_fk",
+      columns: [t.organizationId, t.approvalId],
+      foreignColumns: [approvalRequests.organizationId, approvalRequests.id],
+    }).onDelete("restrict"),
+    unique("adaptive_predictions_org_id_uq").on(t.organizationId, t.id),
+    unique("adaptive_predictions_approval_uq").on(t.organizationId, t.approvalId),
+    unique("adaptive_predictions_retired_uq").on(t.organizationId, t.retiredReviewDigest),
+    unique("adaptive_predictions_occurrence_uq").on(t.organizationId, t.occurrenceDigest),
+    unique("adaptive_predictions_parent_uq").on(t.organizationId, t.id, t.ruleId),
+    index("adaptive_predictions_window_idx").on(t.organizationId, t.partitionDigest, t.createdAt, t.id),
+    index("adaptive_predictions_by_rule_idx").on(t.organizationId, t.ruleId, t.createdAt, t.id),
+    check("adaptive_predictions_partition_sha_ck", sql`partition_digest ~ '^[0-9a-f]{64}$'`),
+    check("adaptive_predictions_action_sha_ck", sql`action_digest ~ '^[0-9a-f]{64}$'`),
+    check("adaptive_predictions_occurrence_sha_ck", sql`occurrence_digest ~ '^[0-9a-f]{64}$'`),
+    check(
+      "adaptive_predictions_review_ck",
+      sql`(retired_review_digest is null or (approval_id is null and mode='manual' and eligible and retired_review_digest ~ '^[0-9a-f]{64}$'))`,
+    ),
+    check("adaptive_predictions_mode_ck", sql`mode in ('manual', 'automatic')`),
+    check(
+      "adaptive_predictions_origin_ck",
+      sql`(mode='manual')=(approval_id is not null or retired_review_digest is not null) and (not eligible or mode='manual') and reason ~ '^[a-z_]{1,40}$'`,
+    ),
+  ],
+);
+
+/** A genuine discretionary decision is independent of both mandatory votes and the requester. */
+export const adaptiveDecisions = appSchema.table(
+  "adaptive_decisions",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    predictionId: uuid("prediction_id").notNull(),
+    ruleId: uuid("rule_id").notNull(),
+    reviewerId: uuid("reviewer_id").notNull(),
+    decisionMs: bigint("decision_ms", { mode: "number" }).notNull(),
+    actionDigest: text("action_digest").notNull(),
+    outcome: text("outcome", { enum: ["approved", "denied"] }).notNull(),
+  },
+  (t) => [
+    foreignKey({
+      name: "adaptive_decisions_prediction_binding_fk",
+      columns: [t.organizationId, t.predictionId, t.ruleId],
+      foreignColumns: [
+        adaptivePredictions.organizationId,
+        adaptivePredictions.id,
+        adaptivePredictions.ruleId,
+      ],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "adaptive_decisions_rule_binding_fk",
+      columns: [t.organizationId, t.ruleId, t.reviewerId],
+      foreignColumns: [
+        adaptiveReviewers.organizationId,
+        adaptiveReviewers.ruleId,
+        adaptiveReviewers.reviewerId,
+      ],
+    }).onDelete("restrict"),
+    unique("adaptive_decisions_org_id_uq").on(t.organizationId, t.id),
+    unique("adaptive_decisions_prediction_uq").on(t.organizationId, t.predictionId),
+    check("adaptive_decisions_action_sha_ck", sql`action_digest ~ '^[0-9a-f]{64}$'`),
+    check("adaptive_decisions_outcome_ck", sql`outcome in ('approved', 'denied')`),
+    check("adaptive_decisions_latency_ck", sql`decision_ms between 0 and 7776000000`),
+  ],
+);
+
+/** A measured completion is independent of the prediction and of the review latency. */
+export const adaptiveEffects = appSchema.table(
+  "adaptive_effects",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    predictionId: uuid("prediction_id").notNull(),
+    eventId: uuid("event_id").notNull(),
+    actionDigest: text("action_digest").notNull(),
+    result: text("result", { enum: ["succeeded", "failed", "unknown", "denied"] }).notNull(),
+    executionId: uuid("execution_id"),
+  },
+  (t) => [
+    foreignKey({
+      name: "adaptive_effects_prediction_fk",
+      columns: [t.organizationId, t.predictionId],
+      foreignColumns: [adaptivePredictions.organizationId, adaptivePredictions.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "adaptive_effects_event_fk",
+      columns: [t.organizationId, t.eventId],
+      foreignColumns: [agentTurns.organizationId, agentTurns.eventId],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "adaptive_effects_execution_fk",
+      columns: [t.organizationId, t.executionId],
+      foreignColumns: [agentToolCalls.organizationId, agentToolCalls.id],
+    }).onDelete("restrict"),
+    unique("adaptive_effects_org_id_uq").on(t.organizationId, t.id),
+    unique("adaptive_effects_prediction_uq").on(t.organizationId, t.predictionId),
+    unique("adaptive_effects_execution_uq").on(t.organizationId, t.executionId),
+    check("adaptive_effects_action_sha_ck", sql`action_digest ~ '^[0-9a-f]{64}$'`),
+    check("adaptive_effects_result_ck", sql`result in ('succeeded', 'failed', 'unknown', 'denied')`),
+    check("adaptive_effects_result_source_ck", sql`result<>'succeeded' or execution_id is not null`),
+  ],
+);
+
+/** An incident remains a veto after a reaction is removed. */
+export const adaptiveFeedback = appSchema.table(
+  "adaptive_feedback",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    predictionId: uuid("prediction_id").notNull(),
+    ownerId: uuid("owner_id").notNull(),
+    kind: text("kind", { enum: ["undone", "reported", "feedback", "changed"] }).notNull(),
+  },
+  (t) => [
+    foreignKey({
+      name: "adaptive_feedback_prediction_fk",
+      columns: [t.organizationId, t.predictionId],
+      foreignColumns: [adaptivePredictions.organizationId, adaptivePredictions.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "adaptive_feedback_owner_fk",
+      columns: [t.organizationId, t.ownerId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("restrict"),
+    unique("adaptive_feedback_org_id_uq").on(t.organizationId, t.id),
+    unique("adaptive_feedback_incident_uq").on(t.organizationId, t.predictionId, t.kind),
+    check("adaptive_feedback_kind_ck", sql`kind in ('undone', 'reported', 'feedback', 'changed')`),
+  ],
+);
+
+/** Every incident survives new versions and replaced installations. Only a discretionary incident can be released. */
+export const adaptiveHolds = appSchema.table(
+  "adaptive_holds",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    familyId: uuid("family_id").notNull(),
+    predictionId: uuid("prediction_id"),
+    sourceDigest: text("source_digest").notNull(),
+    epoch: integer("epoch").notNull(),
+    reason: text("reason", {
+      enum: [
+        "changed",
+        "excluded",
+        "veto",
+        "unresolved",
+        "suspended",
+        "reported",
+        "failed",
+        "denied",
+        "timeout",
+        "undone",
+        "feedback",
+        "expired",
+      ],
+    }).notNull(),
+    releasable: boolean("releasable").notNull().default(false),
+  },
+  (t) => [
+    foreignKey({
+      name: "adaptive_holds_family_fk",
+      columns: [t.organizationId, t.familyId],
+      foreignColumns: [adaptiveFamilies.organizationId, adaptiveFamilies.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "adaptive_holds_prediction_fk",
+      columns: [t.organizationId, t.predictionId],
+      foreignColumns: [adaptivePredictions.organizationId, adaptivePredictions.id],
+    }).onDelete("restrict"),
+    unique("adaptive_holds_org_id_uq").on(t.organizationId, t.id),
+    unique("adaptive_holds_source_uq").on(t.organizationId, t.familyId, t.sourceDigest),
+    index("adaptive_holds_lineage_idx").on(t.organizationId, t.familyId, t.createdAt, t.id),
+    check("adaptive_holds_source_sha_ck", sql`source_digest ~ '^[0-9a-f]{64}$'`),
+    check(
+      "adaptive_holds_reason_ck",
+      sql`reason in ('changed', 'excluded', 'veto', 'unresolved', 'suspended', 'reported', 'failed', 'denied', 'timeout', 'undone', 'feedback', 'expired')`,
+    ),
+    check("adaptive_holds_epoch_ck", sql`epoch>0`),
+  ],
+);
+
+/** A one-use activation preview commits an authenticated administrator to all evidence and outstanding incidents. */
+export const adaptiveReviews = appSchema.table(
+  "adaptive_reviews",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    ruleId: uuid("rule_id").notNull(),
+    adminId: uuid("admin_id").notNull(),
+    sessionId: text("session_id").notNull(),
+    epoch: integer("epoch").notNull(),
+    revision: integer("revision").notNull(),
+    evidenceDigest: text("evidence_digest").notNull(),
+    commitment: text("commitment").notNull(),
+    incidents: uuid("incidents").array().notNull(),
+    expiresAt: ts("expires_at").notNull(),
+    validUntil: ts("valid_until").notNull(),
+    consumedAt: ts("consumed_at"),
+  },
+  (t) => [
+    foreignKey({
+      name: "adaptive_reviews_rule_fk",
+      columns: [t.organizationId, t.ruleId],
+      foreignColumns: [adaptiveRules.organizationId, adaptiveRules.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "adaptive_reviews_admin_fk",
+      columns: [t.organizationId, t.adminId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("restrict"),
+    unique("adaptive_reviews_org_id_uq").on(t.organizationId, t.id),
+    unique("adaptive_reviews_intent_uq").on(t.organizationId, t.id, t.ruleId, t.adminId),
+    index("adaptive_reviews_pending_idx").on(t.organizationId, t.adminId, t.expiresAt),
+    check("adaptive_reviews_evidence_sha_ck", sql`evidence_digest ~ '^[0-9a-f]{64}$'`),
+    check("adaptive_reviews_commitment_ck", sql`commitment ~ '^[0-9a-f]{64}$'`),
+    check(
+      "adaptive_reviews_term_ck",
+      sql`length(session_id) between 1 and 128 and epoch>0 and revision>0 and cardinality(incidents)<=100 and array_position(incidents,null) is null
+ and expires_at>created_at and expires_at<=created_at+interval '5 minutes' and valid_until>expires_at and valid_until<=created_at+interval '30 days'
+ and (consumed_at is null or consumed_at>=created_at and consumed_at<expires_at)`,
+    ),
+  ],
+);
+
+/** Only the named administrator can confirm a reviewed, bounded activation. */
+export const adaptiveActivations = appSchema.table(
+  "adaptive_activations",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    reviewId: uuid("review_id").notNull(),
+    ruleId: uuid("rule_id").notNull(),
+    familyId: uuid("family_id").notNull(),
+    epoch: integer("epoch").notNull(),
+    approvedBy: uuid("approved_by").notNull(),
+    reason: text("reason", { enum: ["verified_history", "reviewed_incidents"] }).notNull(),
+    expiresAt: ts("expires_at").notNull(),
+    endedAt: ts("ended_at"),
+  },
+  (t) => [
+    foreignKey({
+      name: "adaptive_activations_review_fk",
+      columns: [t.organizationId, t.reviewId],
+      foreignColumns: [adaptiveReviews.organizationId, adaptiveReviews.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "adaptive_activations_review_binding_fk",
+      columns: [t.organizationId, t.reviewId, t.ruleId, t.approvedBy],
+      foreignColumns: [
+        adaptiveReviews.organizationId,
+        adaptiveReviews.id,
+        adaptiveReviews.ruleId,
+        adaptiveReviews.adminId,
+      ],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "adaptive_activations_rule_binding_fk",
+      columns: [t.organizationId, t.ruleId, t.familyId],
+      foreignColumns: [adaptiveRules.organizationId, adaptiveRules.id, adaptiveRules.familyId],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "adaptive_activations_approved_by_fk",
+      columns: [t.organizationId, t.approvedBy],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("restrict"),
+    unique("adaptive_activations_org_id_uq").on(t.organizationId, t.id),
+    unique("adaptive_activations_review_uq").on(t.organizationId, t.reviewId),
+    unique("adaptive_activations_parent_uq").on(t.organizationId, t.id, t.familyId),
+    uniqueIndex("adaptive_activations_live_uq").on(t.organizationId, t.familyId).where(sql`ended_at is null`),
+    index("adaptive_activations_due_idx").on(t.organizationId, t.expiresAt).where(sql`ended_at is null`),
+    check("adaptive_activations_reason_ck", sql`reason in ('verified_history', 'reviewed_incidents')`),
+    check(
+      "adaptive_activations_term_ck",
+      sql`epoch>0 and expires_at>created_at and expires_at<=created_at+interval '30 days' and (ended_at is null or ended_at>=created_at)`,
+    ),
+  ],
+);
+
+/** An append-only acknowledgment links a specific discretionary veto to one fresh activation. */
+export const adaptiveReleases = appSchema.table(
+  "adaptive_releases",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    holdId: uuid("hold_id").notNull(),
+    activationId: uuid("activation_id").notNull(),
+    acknowledgedBy: uuid("acknowledged_by").notNull(),
+  },
+  (t) => [
+    foreignKey({
+      name: "adaptive_releases_hold_fk",
+      columns: [t.organizationId, t.holdId],
+      foreignColumns: [adaptiveHolds.organizationId, adaptiveHolds.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "adaptive_releases_activation_fk",
+      columns: [t.organizationId, t.activationId],
+      foreignColumns: [adaptiveActivations.organizationId, adaptiveActivations.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "adaptive_releases_acknowledged_by_fk",
+      columns: [t.organizationId, t.acknowledgedBy],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("restrict"),
+    unique("adaptive_releases_org_id_uq").on(t.organizationId, t.id),
+    unique("adaptive_releases_release_uq").on(t.organizationId, t.holdId),
+  ],
+);
+
+/** One outstanding automatic operation across all versions. Reserving is distinct from starting the external read. */
+export const adaptiveClaims = appSchema.table(
+  "adaptive_claims",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    familyId: uuid("family_id").notNull(),
+    activationId: uuid("activation_id").notNull(),
+    predictionId: uuid("prediction_id").notNull(),
+    eventId: uuid("event_id").notNull(),
+    executionId: uuid("execution_id").notNull(),
+    epoch: integer("epoch").notNull(),
+    expiresAt: ts("expires_at").notNull(),
+    startedAt: ts("started_at"),
+    settledAt: ts("settled_at"),
+    result: text("result", { enum: ["succeeded", "failed", "unknown", "denied", "timeout", "revoked"] }),
+  },
+  (t) => [
+    foreignKey({
+      name: "adaptive_claims_family_fk",
+      columns: [t.organizationId, t.familyId],
+      foreignColumns: [adaptiveFamilies.organizationId, adaptiveFamilies.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "adaptive_claims_activation_fk",
+      columns: [t.organizationId, t.activationId],
+      foreignColumns: [adaptiveActivations.organizationId, adaptiveActivations.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "adaptive_claims_activation_binding_fk",
+      columns: [t.organizationId, t.activationId, t.familyId],
+      foreignColumns: [
+        adaptiveActivations.organizationId,
+        adaptiveActivations.id,
+        adaptiveActivations.familyId,
+      ],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "adaptive_claims_prediction_fk",
+      columns: [t.organizationId, t.predictionId],
+      foreignColumns: [adaptivePredictions.organizationId, adaptivePredictions.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "adaptive_claims_event_fk",
+      columns: [t.organizationId, t.eventId],
+      foreignColumns: [agentTurns.organizationId, agentTurns.eventId],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "adaptive_claims_execution_fk",
+      columns: [t.organizationId, t.executionId],
+      foreignColumns: [agentToolCalls.organizationId, agentToolCalls.id],
+    }).onDelete("restrict"),
+    unique("adaptive_claims_org_id_uq").on(t.organizationId, t.id),
+    unique("adaptive_claims_prediction_uq").on(t.organizationId, t.predictionId),
+    unique("adaptive_claims_execution_uq").on(t.organizationId, t.executionId),
+    index("adaptive_claims_rate_idx").on(t.organizationId, t.familyId, t.createdAt),
+    uniqueIndex("adaptive_claims_open_uq").on(t.organizationId, t.familyId).where(sql`settled_at is null`),
+    index("adaptive_claims_due_idx").on(t.organizationId, t.expiresAt).where(sql`settled_at is null`),
+    check(
+      "adaptive_claims_result_ck",
+      sql`result in ('succeeded', 'failed', 'unknown', 'denied', 'timeout', 'revoked')`,
+    ),
+    check(
+      "adaptive_claims_term_ck",
+      sql`epoch>0 and expires_at>created_at and expires_at<=created_at+interval '60 seconds'
+ and (started_at is null or started_at>=created_at and started_at<expires_at)`,
+    ),
+    check(
+      "adaptive_claims_terminal_ck",
+      sql`(result is null)=(settled_at is null) and (settled_at is null or settled_at>=coalesce(started_at,created_at))
+ and (result<>'succeeded' or started_at is not null and settled_at<expires_at)`,
+    ),
+  ],
+);
+
+// ---------------------------------------------------------------- 07.38 · Reviewed transfers
+
+/** Private five-minute commitment. Store selected coordinates and revisions, never a draft, title or transcript. */
+export const transferReceipts = appSchema.table(
+  "transfer_receipts",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    ownerId: uuid("owner_id").notNull(),
+    sessionId: text("session_id").notNull(),
+    conversationId: uuid("conversation_id").notNull(),
+    taskId: uuid("task_id"),
+    sourceRevision: text("source_revision").notNull(),
+    audienceDigest: text("audience_digest").notNull(),
+    policyDigest: text("policy_digest").notNull(),
+    textDigest: text("text_digest").notNull(),
+    commitment: text("commitment").notNull(),
+    excerpts: jsonb("excerpts").$type<unknown[]>().notNull(),
+    references: jsonb("references").$type<unknown[]>().notNull(),
+    kind: text("kind", { enum: ["invite", "handoff"] }).notNull(),
+    recipientId: uuid("recipient_id"),
+    targetAgentId: uuid("target_agent_id"),
+    deliveryId: uuid("delivery_id").notNull(),
+    expiresAt: ts("expires_at").notNull(),
+    retainUntil: ts("retain_until").notNull(),
+    consumedAt: ts("consumed_at"),
+    cancelledAt: ts("cancelled_at"),
+    destinationId: uuid("destination_id"),
+    messageId: uuid("message_id"),
+  },
+  (t) => [
+    foreignKey({
+      name: "transfer_receipts_owner_fk",
+      columns: [t.organizationId, t.ownerId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "transfer_receipts_conversation_fk",
+      columns: [t.organizationId, t.conversationId],
+      foreignColumns: [conversations.organizationId, conversations.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "transfer_receipts_task_fk",
+      columns: [t.organizationId, t.taskId],
+      foreignColumns: [botTasks.organizationId, botTasks.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "transfer_receipts_recipient_fk",
+      columns: [t.organizationId, t.recipientId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "transfer_receipts_target_agent_fk",
+      columns: [t.organizationId, t.targetAgentId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "transfer_receipts_destination_fk",
+      columns: [t.organizationId, t.destinationId],
+      foreignColumns: [conversations.organizationId, conversations.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "transfer_receipts_message_fk",
+      columns: [t.organizationId, t.messageId],
+      foreignColumns: [messages.organizationId, messages.id],
+    }).onDelete("restrict"),
+    unique("transfer_receipts_org_id_uq").on(t.organizationId, t.id),
+    unique("transfer_receipts_delivery_uq").on(t.organizationId, t.deliveryId),
+    unique("transfer_receipts_message_uq").on(t.organizationId, t.messageId),
+    index("transfer_receipts_expiry_idx").on(t.organizationId, t.retainUntil),
+    index("transfer_receipts_pending_idx")
+      .on(t.organizationId, t.ownerId, t.expiresAt)
+      .where(sql`consumed_at is null and cancelled_at is null`),
+    check("transfer_receipts_source_revision_ck", sql`source_revision ~ '^[0-9a-f]{64}$'`),
+    check("transfer_receipts_audience_sha_ck", sql`audience_digest ~ '^[0-9a-f]{64}$'`),
+    check("transfer_receipts_policy_sha_ck", sql`policy_digest ~ '^[0-9a-f]{64}$'`),
+    check("transfer_receipts_text_sha_ck", sql`text_digest ~ '^[0-9a-f]{64}$'`),
+    check("transfer_receipts_commitment_ck", sql`commitment ~ '^[0-9a-f]{64}$'`),
+    check("transfer_receipts_kind_ck", sql`kind in ('invite', 'handoff')`),
+    check(
+      "transfer_receipts_destination_ck",
+      sql`num_nonnulls(recipient_id,target_agent_id)=1 and (kind='invite')=(recipient_id is not null)
+ and recipient_id is distinct from owner_id and destination_id is distinct from conversation_id`,
+    ),
+    check(
+      "transfer_receipts_term_ck",
+      sql`length(session_id) between 1 and 128 and expires_at>created_at and expires_at<=created_at+interval '5 minutes'
+ and retain_until>expires_at and retain_until<=created_at+interval '1 day'`,
+    ),
+    check(
+      "transfer_receipts_result_ck",
+      sql`(consumed_at is null)=(destination_id is null) and (consumed_at is null)=(message_id is null)
+ and (consumed_at is null or consumed_at>=created_at and consumed_at<expires_at and cancelled_at is null)`,
+    ),
+    check(
+      "transfer_receipts_selection_ck",
+      sql`jsonb_typeof(excerpts)='array' and jsonb_array_length(excerpts)<=20 and octet_length(excerpts::text)<=4096
+ and jsonb_typeof("references")='array' and jsonb_array_length("references")<=8 and octet_length("references"::text)<=2048`,
+    ),
+  ],
+);
+
+/** Durable destination-side trust marker. No source identity and no dependency on receipt retention. */
+export const transferOrigins = appSchema.table(
+  "transfer_origins",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    conversationId: uuid("conversation_id").notNull(),
+    messageId: uuid("message_id").notNull(),
+    deliveryId: uuid("delivery_id").notNull(),
+    kind: text("kind", { enum: ["invite", "handoff"] }).notNull(),
+    untrusted: boolean("untrusted").notNull().default(true),
+    links: jsonb("links").$type<unknown[]>().notNull().default([]),
+  },
+  (t) => [
+    foreignKey({
+      name: "transfer_origins_conversation_fk",
+      columns: [t.organizationId, t.conversationId],
+      foreignColumns: [conversations.organizationId, conversations.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "transfer_origins_message_fk",
+      columns: [t.organizationId, t.messageId],
+      foreignColumns: [messages.organizationId, messages.id],
+    }).onDelete("restrict"),
+    unique("transfer_origins_org_id_uq").on(t.organizationId, t.id),
+    unique("transfer_origins_message_uq").on(t.organizationId, t.messageId),
+    unique("transfer_origins_delivery_uq").on(t.organizationId, t.deliveryId),
+    index("transfer_origins_conversation_idx").on(t.organizationId, t.conversationId, t.kind),
+    check("transfer_origins_kind_ck", sql`kind in ('invite', 'handoff')`),
+    check("transfer_origins_links_ck", sql`jsonb_typeof(links)='array' and jsonb_array_length(links)<=8`),
+    check("transfer_origins_trust_ck", sql`untrusted is true`),
+  ],
+);
+
+// ---------------------------------------------------------------- 07.38 · Stable Saved folders, provenance and reviewed private projections
+
+/** Materialized non-root Saved ancestry. A retired path never donates its identity to a later folder. */
+export const savedFolders = appSchema.table(
+  "saved_folders",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    ownerId: uuid("owner_id").notNull(),
+    path: text("path").notNull(),
+    ancestors: uuid("ancestors").array().notNull(),
+    generation: integer("generation").notNull().default(1),
+    retiredAt: ts("retired_at"),
+  },
+  (t) => [
+    foreignKey({
+      name: "saved_folders_owner_fk",
+      columns: [t.organizationId, t.ownerId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("restrict"),
+    unique("saved_folders_org_id_uq").on(t.organizationId, t.id),
+    unique("saved_folders_owner_uq").on(t.organizationId, t.id, t.ownerId),
+    uniqueIndex("saved_folders_live_uq")
+      .on(t.organizationId, t.ownerId, t.path)
+      .where(sql`retired_at is null`),
+    check(
+      "saved_folders_scope_ck",
+      sql`generation>0 and cardinality(ancestors) between 0 and 6 and array_position(ancestors,null) is null and not (id=any(ancestors))
+ and path ~ '^([^/]{1,64}/){1,7}$' and path !~ '(^|/)[.]{1,2}/' and strpos(path,chr(92))=0`,
+    ),
+  ],
+);
+
+/** Append-only per content version. Missing, inherited and third-party history never conveys independent authority. */
+export const savedFileProvenance = appSchema.table(
+  "saved_file_provenance",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    savedFileId: uuid("saved_file_id").notNull(),
+    ownerId: uuid("owner_id").notNull(),
+    authorId: uuid("author_id"),
+    editorId: uuid("editor_id"),
+    version: integer("version").notNull(),
+    revision: integer("revision").notNull().default(1),
+    digest: text("digest").notNull(),
+    origin: text("origin", {
+      enum: [
+        "authored",
+        "upload",
+        "attachment",
+        "memory",
+        "copy",
+        "restore",
+        "edit",
+        "shared_edit",
+        "import",
+        "generated",
+        "unknown",
+      ],
+    }).notNull(),
+    sourceId: uuid("source_id"),
+    sourceRevision: integer("source_revision"),
+    sourceDigest: text("source_digest"),
+    inherited: boolean("inherited").notNull().default(true),
+    trusted: boolean("trusted").notNull().default(false),
+  },
+  (t) => [
+    foreignKey({
+      name: "saved_file_provenance_saved_file_binding_fk",
+      columns: [t.organizationId, t.savedFileId, t.ownerId],
+      foreignColumns: [savedFiles.organizationId, savedFiles.id, savedFiles.ownerUserId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "saved_file_provenance_author_fk",
+      columns: [t.organizationId, t.authorId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "saved_file_provenance_editor_fk",
+      columns: [t.organizationId, t.editorId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("restrict"),
+    unique("saved_file_provenance_org_id_uq").on(t.organizationId, t.id),
+    unique("saved_file_provenance_source_uq").on(t.organizationId, t.savedFileId, t.version),
+    index("saved_file_provenance_owner_idx").on(t.organizationId, t.ownerId, t.savedFileId),
+    check("saved_file_provenance_digest_ck", sql`digest ~ '^[0-9a-f]{64}$'`),
+    check(
+      "saved_file_provenance_origin_ck",
+      sql`origin in ('authored', 'upload', 'attachment', 'memory', 'copy', 'restore', 'edit', 'shared_edit', 'import', 'generated', 'unknown')`,
+    ),
+    check("saved_file_provenance_source_sha_ck", sql`source_digest ~ '^[0-9a-f]{64}$'`),
+    check(
+      "saved_file_provenance_version_ck",
+      sql`version>0 and revision>0 and (source_revision is null or source_revision>0)`,
+    ),
+    check(
+      "saved_file_provenance_trust_ck",
+      sql`not trusted or (author_id is not null and author_id=owner_id and not inherited and origin in ('authored','upload','edit','restore','copy')
+ and (editor_id is null or editor_id=owner_id))`,
+    ),
+  ],
+);
+
+/** Organization authority fence used by previews and the membership writers. */
+export const fileShareEpochs = appSchema.table(
+  "file_share_epochs",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    revision: integer("revision").notNull().default(1),
+  },
+  (t) => [
+    uniqueIndex("file_share_epochs_tenant_uq").on(t.organizationId),
+    unique("file_share_epochs_org_id_uq").on(t.organizationId, t.id),
+    check("file_share_epochs_revision_ck", sql`revision>0`),
+  ],
+);
+
+/** Issuer and session bound for five minutes. A public disclosure cannot confirm a member grant or vice versa. */
+export const fileShareReviews = appSchema.table(
+  "file_share_reviews",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    ownerId: uuid("owner_id").notNull(),
+    sessionId: text("session_id").notNull(),
+    scope: text("scope", { enum: ["internal", "public"] }).notNull(),
+    revision: integer("revision").notNull(),
+    selectionDigest: text("selection_digest").notNull(),
+    audienceDigest: text("audience_digest").notNull(),
+    commitment: text("commitment").notNull(),
+    expiresAt: ts("expires_at").notNull(),
+    consumedAt: ts("consumed_at"),
+  },
+  (t) => [
+    foreignKey({
+      name: "file_share_reviews_owner_fk",
+      columns: [t.organizationId, t.ownerId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("restrict"),
+    unique("file_share_reviews_org_id_uq").on(t.organizationId, t.id),
+    unique("file_share_reviews_owner_uq").on(t.organizationId, t.id, t.ownerId),
+    index("file_share_reviews_pending_idx")
+      .on(t.organizationId, t.ownerId, t.expiresAt)
+      .where(sql`consumed_at is null`),
+    check("file_share_reviews_scope_ck", sql`scope in ('internal', 'public')`),
+    check("file_share_reviews_selection_sha_ck", sql`selection_digest ~ '^[0-9a-f]{64}$'`),
+    check("file_share_reviews_audience_sha_ck", sql`audience_digest ~ '^[0-9a-f]{64}$'`),
+    check("file_share_reviews_commitment_ck", sql`commitment ~ '^[0-9a-f]{64}$'`),
+    check(
+      "file_share_reviews_term_ck",
+      sql`revision>0 and length(session_id) between 1 and 128 and expires_at>created_at and expires_at<=created_at+interval '5 minutes'
+ and (consumed_at is null or consumed_at>=created_at and consumed_at<expires_at)`,
+    ),
+  ],
+);
+
+/** An independently revocable path. Every reader and every item remains bounded by the original review. */
+export const fileShareGrants = appSchema.table(
+  "file_share_grants",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    ownerId: uuid("owner_id").notNull(),
+    reviewId: uuid("review_id").notNull(),
+    subjectKind: text("subject_kind", { enum: ["person", "team", "channel"] }).notNull(),
+    personId: uuid("person_id"),
+    teamId: uuid("team_id"),
+    channelId: uuid("channel_id"),
+    folderId: uuid("folder_id"),
+    folderGeneration: integer("folder_generation"),
+    role: text("role", { enum: ["viewer", "editor"] }).notNull(),
+    revision: integer("revision").notNull().default(1),
+    revokedAt: ts("revoked_at"),
+  },
+  (t) => [
+    foreignKey({
+      name: "file_share_grants_owner_fk",
+      columns: [t.organizationId, t.ownerId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "file_share_grants_review_fk",
+      columns: [t.organizationId, t.reviewId],
+      foreignColumns: [fileShareReviews.organizationId, fileShareReviews.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "file_share_grants_person_fk",
+      columns: [t.organizationId, t.personId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "file_share_grants_team_fk",
+      columns: [t.organizationId, t.teamId],
+      foreignColumns: [orgUnits.organizationId, orgUnits.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "file_share_grants_channel_fk",
+      columns: [t.organizationId, t.channelId],
+      foreignColumns: [conversations.organizationId, conversations.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "file_share_grants_folder_binding_fk",
+      columns: [t.organizationId, t.folderId, t.ownerId],
+      foreignColumns: [savedFolders.organizationId, savedFolders.id, savedFolders.ownerId],
+    }).onDelete("restrict"),
+    unique("file_share_grants_org_id_uq").on(t.organizationId, t.id),
+    unique("file_share_grants_review_uq").on(t.organizationId, t.reviewId),
+    unique("file_share_grants_owner_uq").on(t.organizationId, t.id, t.ownerId),
+    index("file_share_grants_issuer_idx").on(t.organizationId, t.ownerId, t.revokedAt),
+    index("file_share_grants_team_idx").on(t.organizationId, t.teamId, t.revokedAt),
+    index("file_share_grants_channel_idx").on(t.organizationId, t.channelId, t.revokedAt),
+    index("file_share_grants_folder_idx").on(t.organizationId, t.folderId, t.revokedAt),
+    check("file_share_grants_subject_kind_ck", sql`subject_kind in ('person', 'team', 'channel')`),
+    check("file_share_grants_role_ck", sql`role in ('viewer', 'editor')`),
+    check(
+      "file_share_grants_subject_ck",
+      sql`num_nonnulls(person_id,team_id,channel_id)=1 and (subject_kind='person')=(person_id is not null)
+ and (subject_kind='team')=(team_id is not null) and (subject_kind='channel')=(channel_id is not null) and person_id is distinct from owner_id`,
+    ),
+    check(
+      "file_share_grants_folder_ck",
+      sql`revision>0 and (folder_id is null)=(folder_generation is null) and (folder_generation is null or folder_generation>0)`,
+    ),
+  ],
+);
+
+/** Actual active readers at confirmation. Removal closes this membership permanently. */
+export const fileShareMembers = appSchema.table(
+  "file_share_members",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    grantId: uuid("grant_id").notNull(),
+    readerId: uuid("reader_id").notNull(),
+    membershipDigest: text("membership_digest").notNull(),
+    removedAt: ts("removed_at"),
+  },
+  (t) => [
+    foreignKey({
+      name: "file_share_members_grant_fk",
+      columns: [t.organizationId, t.grantId],
+      foreignColumns: [fileShareGrants.organizationId, fileShareGrants.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "file_share_members_reader_fk",
+      columns: [t.organizationId, t.readerId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("restrict"),
+    unique("file_share_members_org_id_uq").on(t.organizationId, t.id),
+    unique("file_share_members_member_uq").on(t.organizationId, t.grantId, t.readerId),
+    index("file_share_members_reader_idx").on(t.organizationId, t.readerId, t.removedAt),
+    check("file_share_members_membership_sha_ck", sql`membership_digest ~ '^[0-9a-f]{64}$'`),
+  ],
+);
+
+/** A stable, opaque item with one underlying source and a frozen ancestry. No object keys or private paths. */
+export const fileShareItems = appSchema.table(
+  "file_share_items",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    grantId: uuid("grant_id").notNull(),
+    ownerId: uuid("owner_id").notNull(),
+    root: text("root", { enum: ["saved", "memory", "attachment"] }).notNull(),
+    savedFileId: uuid("saved_file_id"),
+    memoryFileId: uuid("memory_file_id"),
+    memoryScopeId: uuid("memory_scope_id"),
+    attachmentId: uuid("attachment_id"),
+    conversationId: uuid("conversation_id"),
+    sourceDigest: text("source_digest").notNull(),
+    ancestry: uuid("ancestry").array().notNull(),
+    generation: integer("generation").notNull().default(1),
+    version: integer("version").notNull(),
+    relativeFolder: text("relative_folder").notNull().default(""),
+    retiredAt: ts("retired_at"),
+    indexedAt: ts("indexed_at"),
+    indexModel: text("index_model"),
+  },
+  (t) => [
+    foreignKey({
+      name: "file_share_items_grant_binding_fk",
+      columns: [t.organizationId, t.grantId, t.ownerId],
+      foreignColumns: [fileShareGrants.organizationId, fileShareGrants.id, fileShareGrants.ownerId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "file_share_items_saved_file_binding_fk",
+      columns: [t.organizationId, t.savedFileId, t.ownerId],
+      foreignColumns: [savedFiles.organizationId, savedFiles.id, savedFiles.ownerUserId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "file_share_items_memory_file_binding_fk",
+      columns: [t.organizationId, t.memoryFileId, t.memoryScopeId],
+      foreignColumns: [memoryFiles.organizationId, memoryFiles.id, memoryFiles.scopeId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "file_share_items_attachment_binding_fk",
+      columns: [t.organizationId, t.attachmentId, t.conversationId],
+      foreignColumns: [attachments.organizationId, attachments.id, attachments.conversationId],
+    }).onDelete("cascade"),
+    unique("file_share_items_org_id_uq").on(t.organizationId, t.id),
+    unique("file_share_items_parent_uq").on(t.organizationId, t.id, t.grantId),
+    unique("file_share_items_saved_uq").on(t.organizationId, t.grantId, t.savedFileId),
+    unique("file_share_items_memory_uq").on(t.organizationId, t.grantId, t.memoryFileId),
+    unique("file_share_items_attachment_uq").on(t.organizationId, t.grantId, t.attachmentId),
+    index("file_share_items_source_saved_idx").on(t.organizationId, t.savedFileId, t.retiredAt),
+    index("file_share_items_source_memory_idx").on(t.organizationId, t.memoryFileId, t.retiredAt),
+    index("file_share_items_source_attachment_idx").on(t.organizationId, t.attachmentId, t.retiredAt),
+    index("file_share_items_pending_idx")
+      .on(t.organizationId, t.createdAt, t.id)
+      .where(sql`retired_at is null and indexed_at is null`),
+    check(
+      "file_share_items_root_ck",
+      sql`num_nonnulls(saved_file_id,memory_file_id,attachment_id)=1
+ and (root='saved')=(saved_file_id is not null)
+ and (root='memory')=(memory_file_id is not null) and (root='memory')=(memory_scope_id is not null)
+ and (root='attachment')=(attachment_id is not null) and (root='attachment')=(conversation_id is not null)`,
+    ),
+    check("file_share_items_source_sha_ck", sql`source_digest ~ '^[0-9a-f]{64}$'`),
+    check(
+      "file_share_items_version_ck",
+      sql`version>0 and generation>0 and cardinality(ancestry)<=7 and array_position(ancestry,null) is null
+ and (relative_folder='' or relative_folder ~ '^([^/]{1,64}/){1,7}$' and relative_folder !~ '(^|/)[.]{1,2}/' and strpos(relative_folder,chr(92))=0)`,
+    ),
+  ],
+);
+
+/** One complete approved path. Never splice a read from one grant with editing rights from another. */
+export const fileShareEdges = appSchema.table(
+  "file_share_edges",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    grantId: uuid("grant_id").notNull(),
+    readerId: uuid("reader_id").notNull(),
+    itemId: uuid("item_id").notNull(),
+    removedAt: ts("removed_at"),
+  },
+  (t) => [
+    foreignKey({
+      name: "file_share_edges_item_binding_fk",
+      columns: [t.organizationId, t.itemId, t.grantId],
+      foreignColumns: [fileShareItems.organizationId, fileShareItems.id, fileShareItems.grantId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "file_share_edges_grant_binding_fk",
+      columns: [t.organizationId, t.grantId, t.readerId],
+      foreignColumns: [fileShareMembers.organizationId, fileShareMembers.grantId, fileShareMembers.readerId],
+    }).onDelete("cascade"),
+    unique("file_share_edges_org_id_uq").on(t.organizationId, t.id),
+    unique("file_share_edges_item_uq").on(t.organizationId, t.itemId, t.readerId),
+    index("file_share_edges_member_idx").on(t.organizationId, t.grantId, t.readerId),
+    index("file_share_edges_reader_idx")
+      .on(t.organizationId, t.readerId, t.itemId)
+      .where(sql`removed_at is null`),
+  ],
+);
+
+/** Stage a content-only edit outside the authority transaction. Keep a durable losing intent after source deletion. */
+export const fileShareEdits = appSchema.table(
+  "file_share_edits",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    itemId: uuid("item_id").notNull(),
+    ownerId: uuid("owner_id").notNull(),
+    editorId: uuid("editor_id").notNull(),
+    // A losing attempt must remain removable after the source and projection have disappeared.
+    savedFileId: uuid("saved_file_id").notNull(),
+    expectedGeneration: integer("expected_generation").notNull(),
+    expectedVersion: integer("expected_version").notNull(),
+    digest: text("digest").notNull(),
+    bytes: bigint("bytes", { mode: "number" }).notNull(),
+    expiresAt: ts("expires_at").notNull(),
+    committedAt: ts("committed_at"),
+    deletedAt: ts("deleted_at"),
+  },
+  (t) => [
+    foreignKey({
+      name: "file_share_edits_owner_fk",
+      columns: [t.organizationId, t.ownerId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "file_share_edits_editor_fk",
+      columns: [t.organizationId, t.editorId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("restrict"),
+    unique("file_share_edits_org_id_uq").on(t.organizationId, t.id),
+    index("file_share_edits_due_idx")
+      .on(t.organizationId, t.expiresAt, t.id)
+      .where(sql`committed_at is null and deleted_at is null`),
+    check("file_share_edits_digest_ck", sql`digest ~ '^[0-9a-f]{64}$'`),
+    check(
+      "file_share_edits_term_ck",
+      sql`owner_id<>editor_id and expected_generation>0 and expected_version>0 and bytes>=0 and expires_at>created_at and expires_at<=created_at+interval '5 minutes'
+ and num_nonnulls(committed_at,deleted_at)<=1 and (committed_at is null or committed_at<expires_at)`,
+    ),
+  ],
+);
+
+/** Search text exists only in a separate currently authorized item generation. */
+export const fileShareDocuments = appSchema.table(
+  "file_share_documents",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    itemId: uuid("item_id").notNull(),
+    version: integer("version").notNull(),
+    generation: integer("generation").notNull(),
+    modelId: text("model_id").notNull(),
+    body: text("body").notNull(),
+  },
+  (t) => [
+    foreignKey({
+      name: "file_share_documents_item_fk",
+      columns: [t.organizationId, t.itemId],
+      foreignColumns: [fileShareItems.organizationId, fileShareItems.id],
+    }).onDelete("cascade"),
+    index("file_share_documents_fts").using("gin", sql`to_tsvector('simple'::regconfig, ${t.body})`),
+    unique("file_share_documents_org_id_uq").on(t.organizationId, t.id),
+    unique("file_share_documents_item_uq").on(t.organizationId, t.itemId),
+    unique("file_share_documents_binding_uq").on(t.organizationId, t.id, t.itemId, t.version, t.generation),
+    check(
+      "file_share_documents_body_ck",
+      sql`version>0 and generation>0 and length(model_id) between 1 and 200 and length(body)<=64000`,
+    ),
+  ],
+);
+
+/** Projection-only vector chunks. A model or content revision retires the old extraction. */
+export const fileShareChunks = appSchema.table(
+  "file_share_chunks",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    documentId: uuid("document_id").notNull(),
+    itemId: uuid("item_id").notNull(),
+    version: integer("version").notNull(),
+    generation: integer("generation").notNull(),
+    modelId: text("model_id").notNull(),
+    chunkNo: integer("chunk_no").notNull(),
+    embedding: halfvec("embedding", { dimensions: 1024 }).notNull(),
+    text: text("text").notNull(),
+  },
+  (t) => [
+    foreignKey({
+      name: "file_share_chunks_document_binding_fk",
+      columns: [t.organizationId, t.documentId, t.itemId, t.version, t.generation],
+      foreignColumns: [
+        fileShareDocuments.organizationId,
+        fileShareDocuments.id,
+        fileShareDocuments.itemId,
+        fileShareDocuments.version,
+        fileShareDocuments.generation,
+      ],
+    }).onDelete("cascade"),
+    index("file_share_chunks_hnsw")
+      .using("hnsw", t.embedding.op("halfvec_cosine_ops"))
+      .with({ m: 16, ef_construction: 64 }),
+    unique("file_share_chunks_org_id_uq").on(t.organizationId, t.id),
+    unique("file_share_chunks_chunk_uq").on(t.organizationId, t.itemId, t.modelId, t.chunkNo),
+    index("file_share_chunks_model_idx").on(t.organizationId, t.modelId, t.itemId),
+    check(
+      "file_share_chunks_chunk_ck",
+      sql`version>0 and generation>0 and length(model_id) between 1 and 200 and chunk_no between 0 and 255 and length(text)<=2048`,
+    ),
+  ],
+);
+
+// ---------------------------------------------------------------- 07.38 · Dedicated public file exchange
+
+/** Disabled by absence. Each change retires every link issued under the previous policy. */
+export const publicFilePolicies = appSchema.table(
+  "public_file_policies",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    enabled: boolean("enabled").notNull().default(false),
+    siteDigest: text("site_digest"),
+    revision: integer("revision").notNull().default(1),
+    maxHours: integer("max_hours").notNull().default(24),
+    updatedAt: ts("updated_at").notNull(),
+    updatedBy: uuid("updated_by").notNull(),
+  },
+  (t) => [
+    foreignKey({
+      name: "public_file_policies_updated_by_fk",
+      columns: [t.organizationId, t.updatedBy],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("restrict"),
+    uniqueIndex("public_file_policies_tenant_uq").on(t.organizationId),
+    unique("public_file_policies_org_id_uq").on(t.organizationId, t.id),
+    check("public_file_policies_site_ck", sql`site_digest is null or site_digest ~ '^[0-9a-f]{64}$'`),
+    check("public_file_policies_bounds_ck", sql`revision>0 and max_hours between 1 and 168`),
+  ],
+);
+
+/** Only a domain-separated digest persists. The secret is shown once, at issuance. */
+export const publicFileLinks = appSchema.table(
+  "public_file_links",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    ownerId: uuid("owner_id").notNull(),
+    reviewId: uuid("review_id").notNull(),
+    policyRevision: integer("policy_revision").notNull(),
+    folderId: uuid("folder_id"),
+    folderGeneration: integer("folder_generation"),
+    tokenDigest: text("token_digest").notNull(),
+    setDigest: text("set_digest").notNull(),
+    totalBytes: bigint("total_bytes", { mode: "number" }).notNull(),
+    itemCount: integer("item_count").notNull(),
+    expiresAt: ts("expires_at").notNull(),
+    revokedAt: ts("revoked_at"),
+  },
+  (t) => [
+    foreignKey({
+      name: "public_file_links_owner_fk",
+      columns: [t.organizationId, t.ownerId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "public_file_links_review_fk",
+      columns: [t.organizationId, t.reviewId],
+      foreignColumns: [fileShareReviews.organizationId, fileShareReviews.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "public_file_links_folder_binding_fk",
+      columns: [t.organizationId, t.folderId, t.ownerId],
+      foreignColumns: [savedFolders.organizationId, savedFolders.id, savedFolders.ownerId],
+    }).onDelete("restrict"),
+    uniqueIndex("public_file_links_digest_uq").on(t.tokenDigest),
+    unique("public_file_links_org_id_uq").on(t.organizationId, t.id),
+    unique("public_file_links_review_uq").on(t.organizationId, t.reviewId),
+    unique("public_file_links_owner_uq").on(t.organizationId, t.id, t.ownerId),
+    index("public_file_links_issuer_idx").on(t.organizationId, t.ownerId, t.createdAt),
+    index("public_file_links_expiry_idx").on(t.organizationId, t.expiresAt, t.revokedAt),
+    check("public_file_links_token_sha_ck", sql`token_digest ~ '^[0-9a-f]{64}$'`),
+    check("public_file_links_set_sha_ck", sql`set_digest ~ '^[0-9a-f]{64}$'`),
+    check(
+      "public_file_links_term_ck",
+      sql`policy_revision>0 and (folder_id is null)=(folder_generation is null) and (folder_generation is null or folder_generation>0)
+ and total_bytes between 0 and 104857600 and item_count between 1 and 25 and expires_at>created_at and expires_at<=created_at+interval '7 days'`,
+    ),
+  ],
+);
+
+/** Only an exact affirmative Saved version can be part of a public selection. */
+export const publicFileItems = appSchema.table(
+  "public_file_items",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    linkId: uuid("link_id").notNull(),
+    ownerId: uuid("owner_id").notNull(),
+    savedFileId: uuid("saved_file_id").notNull(),
+    version: integer("version").notNull(),
+    generation: integer("generation").notNull(),
+    digest: text("digest").notNull(),
+  },
+  (t) => [
+    foreignKey({
+      name: "public_file_items_link_binding_fk",
+      columns: [t.organizationId, t.linkId, t.ownerId],
+      foreignColumns: [publicFileLinks.organizationId, publicFileLinks.id, publicFileLinks.ownerId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "public_file_items_saved_file_binding_fk",
+      columns: [t.organizationId, t.savedFileId, t.ownerId],
+      foreignColumns: [savedFiles.organizationId, savedFiles.id, savedFiles.ownerUserId],
+    }).onDelete("cascade"),
+    unique("public_file_items_org_id_uq").on(t.organizationId, t.id),
+    unique("public_file_items_item_uq").on(t.organizationId, t.linkId, t.savedFileId),
+    index("public_file_items_source_idx").on(t.organizationId, t.savedFileId, t.version),
+    check("public_file_items_digest_ck", sql`digest ~ '^[0-9a-f]{64}$'`),
+    check("public_file_items_binding_ck", sql`version>0 and generation>0`),
+  ],
+);
+
+/** A short stream lease charges the requested bytes before release. No visitor address is stored. */
+export const publicFileStreams = appSchema.table(
+  "public_file_streams",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    linkId: uuid("link_id").notNull(),
+    bytes: bigint("bytes", { mode: "number" }).notNull(),
+    expiresAt: ts("expires_at").notNull(),
+    endedAt: ts("ended_at"),
+  },
+  (t) => [
+    foreignKey({
+      name: "public_file_streams_link_fk",
+      columns: [t.organizationId, t.linkId],
+      foreignColumns: [publicFileLinks.organizationId, publicFileLinks.id],
+    }).onDelete("cascade"),
+    unique("public_file_streams_org_id_uq").on(t.organizationId, t.id),
+    index("public_file_streams_budget_idx").on(t.organizationId, t.linkId, t.createdAt),
+    check(
+      "public_file_streams_bounds_ck",
+      sql`bytes between 0 and 104857600 and expires_at>created_at and expires_at<=created_at+interval '1 hour'`,
+    ),
+  ],
+);
+
+// ---------------------------------------------------------------- 07.38 · Portable personal archives. Recovery retains IDs after owner deactivation.
+
+/** One immutable selection and inventory generation. A new request never reuses staging state. */
+export const personalExports = appSchema.table(
+  "personal_exports",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    ownerId: uuid("owner_id").notNull(),
+    sessionId: text("session_id").notNull(),
+    generationId: uuid("generation_id").notNull(),
+    requestKey: uuid("request_key").notNull(),
+    requestDigest: text("request_digest").notNull(),
+    selectionDigest: text("selection_digest").notNull(),
+    categories: text("categories").array().notNull(),
+    cutoff: ts("cutoff").notNull(),
+    deadlineAt: ts("deadline_at").notNull(),
+    status: text("status", {
+      enum: ["queued", "preparing", "ready", "changed", "failed", "cancelled", "expired", "cleanup"],
+    })
+      .notNull()
+      .default("queued"),
+    reason: text("reason", { enum: ["too_large", "changed", "unavailable", "expired", "cancelled"] }),
+    included: integer("included").notNull(),
+    completed: integer("completed").notNull().default(0),
+    excluded: jsonb("excluded").$type<unknown[]>().notNull(),
+    expiresAt: ts("expires_at"),
+    readyAt: ts("ready_at"),
+    publishedAttemptId: uuid("published_attempt_id"),
+    bytes: bigint("bytes", { mode: "number" }),
+    archiveDigest: text("archive_digest"),
+    retiredAt: ts("retired_at"),
+  },
+  (t) => [
+    foreignKey({
+      name: "personal_exports_owner_fk",
+      columns: [t.organizationId, t.ownerId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("restrict"),
+    unique("personal_exports_org_id_uq").on(t.organizationId, t.id),
+    unique("personal_exports_request_uq").on(t.organizationId, t.ownerId, t.sessionId, t.requestKey),
+    unique("personal_exports_generation_uq").on(t.organizationId, t.id, t.generationId),
+    unique("personal_exports_owner_uq").on(t.organizationId, t.id, t.generationId, t.ownerId),
+    index("personal_exports_rate_idx").on(t.organizationId, t.ownerId, t.createdAt),
+    index("personal_exports_recovery_idx").on(t.organizationId, t.status, t.deadlineAt, t.expiresAt),
+    uniqueIndex("personal_exports_open_uq")
+      .on(t.organizationId, t.ownerId)
+      .where(sql`status in ('queued','preparing','ready')`),
+    check("personal_exports_request_sha_ck", sql`request_digest ~ '^[0-9a-f]{64}$'`),
+    check("personal_exports_selection_sha_ck", sql`selection_digest ~ '^[0-9a-f]{64}$'`),
+    check(
+      "personal_exports_status_ck",
+      sql`status in ('queued', 'preparing', 'ready', 'changed', 'failed', 'cancelled', 'expired', 'cleanup')`,
+    ),
+    check(
+      "personal_exports_reason_ck",
+      sql`reason in ('too_large', 'changed', 'unavailable', 'expired', 'cancelled')`,
+    ),
+    check("personal_exports_archive_sha_ck", sql`archive_digest ~ '^[0-9a-f]{64}$'`),
+    check(
+      "personal_exports_term_ck",
+      sql`length(session_id) between 1 and 128 and cutoff<=created_at and deadline_at>cutoff and deadline_at<=cutoff+interval '1 hour'
+ and (ready_at is null or ready_at>=cutoff and ready_at<deadline_at) and (expires_at is null or expires_at>ready_at and expires_at<=ready_at+interval '24 hours')`,
+    ),
+    check(
+      "personal_exports_ready_ck",
+      sql`(status in ('queued','preparing','ready'))=(retired_at is null) and (retired_at is null)=(reason is null)
+ and (status<>'ready' or (num_nonnulls(ready_at,expires_at,published_attempt_id,bytes,archive_digest)=5 and completed=included))
+ and (status not in ('queued','preparing') or num_nonnulls(ready_at,expires_at,published_attempt_id,bytes,archive_digest)=0)`,
+    ),
+    check(
+      "personal_exports_size_ck",
+      sql`included between 0 and 9999 and completed between 0 and included and (bytes is null or bytes between 1 and 536870912)
+ and cardinality(categories) between 1 and 4 and categories <@ array['memory','files','tasks','skills']::text[] and array_position(categories,null) is null
+ and jsonb_typeof(excluded)='array' and jsonb_array_length(excluded)<=5 and octet_length(excluded::text)<=1024`,
+    ),
+  ],
+);
+
+/** Snapshot keys and cryptographic proofs only. A later retry cannot silently add an item or replace its version. */
+export const personalExportItems = appSchema.table(
+  "personal_export_items",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    exportId: uuid("export_id").notNull(),
+    generationId: uuid("generation_id").notNull(),
+    ordinal: integer("ordinal").notNull(),
+    sourceKind: text("source_kind", { enum: ["memory", "saved", "attachment", "task", "skill"] }).notNull(),
+    sourceId: uuid("source_id").notNull(),
+    revisionDigest: text("revision_digest").notNull(),
+    provenanceDigest: text("provenance_digest").notNull(),
+    permissionDigest: text("permission_digest").notNull(),
+  },
+  (t) => [
+    foreignKey({
+      name: "personal_export_items_export_binding_fk",
+      columns: [t.organizationId, t.exportId, t.generationId],
+      foreignColumns: [personalExports.organizationId, personalExports.id, personalExports.generationId],
+    }).onDelete("restrict"),
+    unique("personal_export_items_org_id_uq").on(t.organizationId, t.id),
+    unique("personal_export_items_position_uq").on(t.organizationId, t.exportId, t.ordinal),
+    unique("personal_export_items_source_uq").on(t.organizationId, t.exportId, t.sourceKind, t.sourceId),
+    index("personal_export_items_live_idx").on(t.organizationId, t.sourceKind, t.sourceId),
+    check(
+      "personal_export_items_source_kind_ck",
+      sql`source_kind in ('memory', 'saved', 'attachment', 'task', 'skill')`,
+    ),
+    check("personal_export_items_revision_sha_ck", sql`revision_digest ~ '^[0-9a-f]{64}$'`),
+    check("personal_export_items_provenance_sha_ck", sql`provenance_digest ~ '^[0-9a-f]{64}$'`),
+    check("personal_export_items_permission_sha_ck", sql`permission_digest ~ '^[0-9a-f]{64}$'`),
+    check("personal_export_items_ordinal_ck", sql`ordinal between 1 and 9999`),
+  ],
+);
+
+/** A recoverable failure gets a fresh lease and an entirely new part namespace. */
+export const personalExportAttempts = appSchema.table(
+  "personal_export_attempts",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    exportId: uuid("export_id").notNull(),
+    generationId: uuid("generation_id").notNull(),
+    attemptNo: integer("attempt_no").notNull(),
+    leaseId: uuid("lease_id").notNull(),
+    leaseUntil: ts("lease_until").notNull(),
+    heartbeatAt: ts("heartbeat_at").notNull(),
+    finishedAt: ts("finished_at"),
+    result: text("result", { enum: ["published", "failed", "cancelled", "superseded", "changed"] }),
+  },
+  (t) => [
+    foreignKey({
+      name: "personal_export_attempts_export_binding_fk",
+      columns: [t.organizationId, t.exportId, t.generationId],
+      foreignColumns: [personalExports.organizationId, personalExports.id, personalExports.generationId],
+    }).onDelete("restrict"),
+    unique("personal_export_attempts_org_id_uq").on(t.organizationId, t.id),
+    unique("personal_export_attempts_number_uq").on(t.organizationId, t.exportId, t.attemptNo),
+    unique("personal_export_attempts_lease_uq").on(t.organizationId, t.leaseId),
+    unique("personal_export_attempts_binding_uq").on(t.organizationId, t.id, t.exportId, t.generationId),
+    uniqueIndex("personal_export_attempts_live_uq")
+      .on(t.organizationId, t.exportId)
+      .where(sql`finished_at is null`),
+    index("personal_export_attempts_expiry_idx")
+      .on(t.organizationId, t.leaseUntil)
+      .where(sql`finished_at is null`),
+    check(
+      "personal_export_attempts_result_ck",
+      sql`result in ('published', 'failed', 'cancelled', 'superseded', 'changed')`,
+    ),
+    check(
+      "personal_export_attempts_lease_ck",
+      sql`attempt_no between 1 and 3 and heartbeat_at>=created_at and lease_until>heartbeat_at and lease_until<=heartbeat_at+interval '2 minutes'
+ and (finished_at is null)=(result is null) and (finished_at is null or finished_at>=created_at)`,
+    ),
+  ],
+);
+
+/** Register this exact numbered part before the single PUT. The storage key is derived, never accepted. */
+export const personalExportParts = appSchema.table(
+  "personal_export_parts",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    attemptId: uuid("attempt_id").notNull(),
+    exportId: uuid("export_id").notNull(),
+    generationId: uuid("generation_id").notNull(),
+    partNo: integer("part_no").notNull(),
+    bytes: integer("bytes").notNull(),
+    digest: text("digest").notNull(),
+    writeUntil: ts("write_until").notNull(),
+    writtenAt: ts("written_at"),
+  },
+  (t) => [
+    foreignKey({
+      name: "personal_export_parts_attempt_binding_fk",
+      columns: [t.organizationId, t.attemptId, t.exportId, t.generationId],
+      foreignColumns: [
+        personalExportAttempts.organizationId,
+        personalExportAttempts.id,
+        personalExportAttempts.exportId,
+        personalExportAttempts.generationId,
+      ],
+    }).onDelete("restrict"),
+    unique("personal_export_parts_org_id_uq").on(t.organizationId, t.id),
+    unique("personal_export_parts_number_uq").on(t.organizationId, t.attemptId, t.partNo),
+    unique("personal_export_parts_binding_uq").on(t.organizationId, t.id, t.attemptId, t.generationId),
+    check("personal_export_parts_digest_ck", sql`digest ~ '^[0-9a-f]{64}$'`),
+    check(
+      "personal_export_parts_size_ck",
+      sql`part_no between 1 and 128 and bytes between 1 and 4194304 and write_until>created_at and write_until<=created_at+interval '2 minutes'
+ and (written_at is null or written_at>=created_at and written_at<=write_until)`,
+    ),
+  ],
+);
+
+/** Digest-bound one-shot retrieval. Claim, start and server completion have distinct timestamps. */
+export const personalExportReceipts = appSchema.table(
+  "personal_export_receipts",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    exportId: uuid("export_id").notNull(),
+    generationId: uuid("generation_id").notNull(),
+    ownerId: uuid("owner_id").notNull(),
+    sessionId: text("session_id").notNull(),
+    inventoryDigest: text("inventory_digest").notNull(),
+    digest: text("digest").notNull(),
+    expiresAt: ts("expires_at").notNull(),
+    revokedAt: ts("revoked_at"),
+    claimedAt: ts("claimed_at"),
+    startedAt: ts("started_at"),
+    finishedAt: ts("finished_at"),
+    result: text("result", { enum: ["completed", "disconnected", "failed"] }),
+  },
+  (t) => [
+    foreignKey({
+      name: "personal_export_receipts_export_binding_fk",
+      columns: [t.organizationId, t.exportId, t.generationId, t.ownerId],
+      foreignColumns: [
+        personalExports.organizationId,
+        personalExports.id,
+        personalExports.generationId,
+        personalExports.ownerId,
+      ],
+    }).onDelete("restrict"),
+    unique("personal_export_receipts_org_id_uq").on(t.organizationId, t.id),
+    unique("personal_export_receipts_digest_uq").on(t.organizationId, t.digest),
+    index("personal_export_receipts_rate_idx").on(t.organizationId, t.ownerId, t.exportId, t.createdAt),
+    uniqueIndex("personal_export_receipts_live_uq")
+      .on(t.organizationId, t.exportId)
+      .where(sql`revoked_at is null and claimed_at is null`),
+    uniqueIndex("personal_export_receipts_stream_uq")
+      .on(t.organizationId, t.exportId)
+      .where(sql`claimed_at is not null and finished_at is null`),
+    check("personal_export_receipts_inventory_sha_ck", sql`inventory_digest ~ '^[0-9a-f]{64}$'`),
+    check("personal_export_receipts_digest_ck", sql`digest ~ '^[0-9a-f]{64}$'`),
+    check("personal_export_receipts_result_ck", sql`result in ('completed', 'disconnected', 'failed')`),
+    check(
+      "personal_export_receipts_term_ck",
+      sql`length(session_id) between 1 and 128 and expires_at>created_at and expires_at<=created_at+interval '60 seconds'
+ and (claimed_at is null or claimed_at>=created_at and claimed_at<expires_at)
+ and (started_at is null or claimed_at is not null and started_at>=claimed_at)
+ and (finished_at is null)=(result is null) and (finished_at is null or claimed_at is not null and finished_at>=claimed_at)
+ and (result<>'completed' or started_at is not null and finished_at>=started_at)`,
+    ),
+  ],
+);
+
+/** Keep every fenced intent until repeated absence checks after the latest possible writer deadline. */
+export const personalExportTombstones = appSchema.table(
+  "personal_export_tombstones",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdAt: createdAt(),
+    partId: uuid("part_id").notNull(),
+    attemptId: uuid("attempt_id").notNull(),
+    generationId: uuid("generation_id").notNull(),
+    verifyAfter: ts("verify_after").notNull(),
+    lastCheckedAt: ts("last_checked_at"),
+    absentAt: ts("absent_at"),
+    retryAt: ts("retry_at").notNull(),
+    failures: integer("failures").notNull().default(0),
+    firstAbsentAt: ts("first_absent_at"),
+  },
+  (t) => [
+    foreignKey({
+      name: "personal_export_tombstones_part_binding_fk",
+      columns: [t.organizationId, t.partId, t.attemptId, t.generationId],
+      foreignColumns: [
+        personalExportParts.organizationId,
+        personalExportParts.id,
+        personalExportParts.attemptId,
+        personalExportParts.generationId,
+      ],
+    }).onDelete("restrict"),
+    unique("personal_export_tombstones_org_id_uq").on(t.organizationId, t.id),
+    unique("personal_export_tombstones_part_uq").on(t.organizationId, t.partId),
+    index("personal_export_tombstones_retry_idx")
+      .on(t.organizationId, t.retryAt, t.id)
+      .where(sql`absent_at is null`),
+    check(
+      "personal_export_tombstones_proof_ck",
+      sql`failures>=0 and verify_after>=created_at and (absent_at is null or first_absent_at is not null and last_checked_at is not null
+ and absent_at>first_absent_at and last_checked_at>=verify_after and absent_at>=verify_after)`,
+    ),
+  ],
+);
+
+// ADR-0095. Only the authenticated request can create a pending transfer. Object keys are
+// opaque identifiers, private to the transfer. No signed URL or key material lives here.
+const ARTIFACT_FAILURES = [
+  "unsupported",
+  "unavailable",
+  "expired",
+  "cancelled",
+  "access_denied",
+  "source_changed",
+  "policy_changed",
+  "storage_disabled",
+  "too_large",
+  "unsafe_content",
+  "check_failed",
+  "transfer_failed",
+  "verification_failed",
+] as const satisfies readonly SessionArtifactFailure[];
+
+export const sessionArtifactTransfers = appSchema.table(
+  "session_artifact_transfers",
+  {
+    id: id(),
+    organizationId: orgId(),
+    workSessionId: uuid("work_session_id").notNull(),
+    deviceId: uuid("device_id").notNull(),
+    projectId: uuid("project_id").notNull(),
+    actorId: uuid("actor_id").notNull(),
+    operationId: uuid("operation_id").notNull(),
+    requestHash: text("request_hash").notNull(),
+    recipientIds: uuid("recipient_ids").array().notNull(),
+    deviceGeneration: integer("device_generation").notNull(),
+    connectionId: uuid("connection_id").notNull(),
+    checkoutGeneration: uuid("checkout_generation").notNull(),
+    selection: jsonb("selection").$type<SessionFileSelection>().notNull(),
+    source: jsonb("source")
+      .$type<{
+        checkout: CheckoutAdmission;
+        branch: string | null;
+        observedHeadSha: string | null;
+        worktree: boolean;
+      }>()
+      .notNull(),
+    policyRevision: integer("policy_revision").notNull(),
+    retentionDays: integer("retention_days").notNull(),
+    expiresAt: ts("expires_at").notNull(),
+    /** Hard upper bound. A policy change may shorten this date but cannot restore retired content. */
+    retireAt: ts("retire_at").notNull(),
+    commandId: uuid("command_id"),
+    artifactId: uuid("artifact_id").notNull().default(sql`uuidv7()`),
+    version: integer("version").notNull().default(1),
+    stagingId: uuid("staging_id").notNull().defaultRandom(),
+    candidateId: uuid("candidate_id").notNull().defaultRandom(),
+    keyRef: uuid("key_ref"),
+    manifest: jsonb("manifest").$type<SessionArtifactManifest>(),
+    attemptId: uuid("attempt_id"),
+    attemptState: text("attempt_state", {
+      enum: ["reserved", "claimed", "uploading", "verifying", "complete", "abandoned"],
+    })
+      .notNull()
+      .default("reserved"),
+    attemptGeneration: integer("attempt_generation").notNull().default(0),
+    claimUntil: ts("claim_until"),
+    uploadUntil: ts("upload_until"),
+    verification: text("verification", { enum: ["pending", "verified", "failed"] })
+      .notNull()
+      .default("pending"),
+    receiptId: uuid("receipt_id"),
+    ack: text("ack", { enum: ["pending", "accepted", "failed"] })
+      .notNull()
+      .default("pending"),
+    ackReceiptId: uuid("ack_receipt_id"),
+    status: text("status", { enum: ["pending", "published", "failed", "retired"] })
+      .notNull()
+      .default("pending"),
+    failure: text("failure", { enum: ARTIFACT_FAILURES }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("session_artifact_transfers_operation_uq").on(t.organizationId, t.actorId, t.operationId),
+    unique("session_artifact_transfers_version_uq").on(t.organizationId, t.artifactId, t.version),
+    unique("session_artifact_transfers_scope_uq").on(
+      t.organizationId,
+      t.workSessionId,
+      t.id,
+      t.actorId,
+      t.artifactId,
+      t.version,
+    ),
+    unique("session_artifact_transfers_session_uq").on(t.organizationId, t.workSessionId, t.id),
+    unique("session_artifact_staging_uq").on(t.stagingId),
+    unique("session_artifact_candidate_uq").on(t.candidateId),
+    unique("session_artifact_attempt_uq").on(t.organizationId, t.attemptId),
+    unique("session_artifact_receipt_uq").on(t.organizationId, t.receiptId),
+    unique("session_artifact_key_uq").on(t.organizationId, t.keyRef),
+    foreignKey({
+      name: "session_artifact_transfer_session_fk",
+      columns: [t.organizationId, t.workSessionId, t.deviceId, t.projectId],
+      foreignColumns: [
+        workSessions.organizationId,
+        workSessions.id,
+        workSessions.deviceId,
+        workSessions.projectId,
+      ],
+    }),
+    foreignKey({
+      name: "session_artifact_transfer_project_fk",
+      columns: [t.organizationId, t.projectId, t.deviceId],
+      foreignColumns: [projects.organizationId, projects.id, projects.deviceId],
+    }),
+    foreignKey({
+      name: "session_artifact_transfer_actor_fk",
+      columns: [t.organizationId, t.actorId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    foreignKey({
+      name: "session_artifact_transfer_seal_fk",
+      columns: [t.organizationId, t.keyRef],
+      foreignColumns: [secrets.organizationId, secrets.id],
+    }),
+    foreignKey({
+      name: "session_artifact_transfer_command_fk",
+      columns: [t.organizationId, t.workSessionId, t.deviceId, t.commandId],
+      foreignColumns: [
+        deviceCommands.organizationId,
+        deviceCommands.workSessionId,
+        deviceCommands.deviceId,
+        deviceCommands.id,
+      ],
+    }),
+    check(
+      "session_artifact_transfer_owner_ck",
+      sql`${t.requestHash} ~ '^[0-9a-f]{64}$' and ${t.stagingId}<>${t.candidateId}
+      and ${t.deviceGeneration}>0 and ${t.version}>0 and (${t.commandId} is null or ${t.commandId}=${t.id})
+      and cardinality(${t.recipientIds})>0 and array_position(${t.recipientIds},null) is null`,
+    ),
+    check(
+      "session_artifact_transfer_selection_ck",
+      sql`(jsonb_typeof(${t.source})='object'
+      and jsonb_typeof(${t.selection})='object' and ${t.selection}->>'identity' ~ '^[A-Za-z0-9_-]{43}$'
+      and jsonb_typeof(${t.selection}->'expiresAt')='string' and jsonb_typeof(${t.selection}->'path')='string'
+      and ${t.selection}->>'path' !~ '(^/|^[A-Za-z]:|[[:cntrl:]]|(^|/)[.])'
+      and position(chr(92) in ${t.selection}->>'path')=0) is true`,
+    ),
+    check(
+      "session_artifact_transfer_deadline_ck",
+      sql`${t.policyRevision}>0 and ${t.retentionDays} between 1 and 3650
+      and ${t.expiresAt}>${t.createdAt} and ${t.retireAt}<=${t.createdAt}+${t.retentionDays}*interval '24 hours'
+      and (${t.uploadUntil} is null or ${t.uploadUntil}<=${t.expiresAt})`,
+    ),
+    check(
+      "session_artifact_transfer_attempt_ck",
+      sql`${t.attemptState} in ('reserved','claimed','uploading','verifying','complete','abandoned')
+      and ${t.attemptGeneration}>=0 and (${t.attemptState}='reserved' or (${t.attemptId} is not null and ${t.attemptGeneration}>0))`,
+    ),
+    check(
+      "session_artifact_transfer_manifest_ck",
+      sql`${t.manifest} is null or (
+      ${t.manifest}->>'contentType' in ('text/plain','text/markdown') and ${t.manifest}->>'sha256' ~ '^[a-f0-9]{64}$'
+      and ${t.manifest}->>'checks'='passed' and ${t.manifest}->'policyRevision'=to_jsonb(${t.policyRevision})
+      and jsonb_typeof(${t.manifest}->'sizeBytes')='number' and (${t.manifest}->>'sizeBytes')::int between 0 and 1048576
+      and ${t.manifest}-array['contentType','sha256','sizeBytes','checks','policyRevision']='{}'::jsonb) is true`,
+    ),
+    check(
+      "session_artifact_transfer_result_ck",
+      sql`${t.verification} in ('pending','verified','failed')
+      and ${t.ack} in ('pending','accepted','failed') and ${t.status} in ('pending','published','failed','retired')
+      and (${t.verification}='verified')=(${t.receiptId} is not null)
+      and (${t.verification}<>'verified' or (${t.manifest} is not null and ${t.keyRef} is not null))
+      and (${t.ack}='accepted')=(${t.ackReceiptId} is not null)
+      and (${t.status}<>'published' or (${t.verification}='verified' and ${t.ack}='accepted' and ${t.receiptId}=${t.ackReceiptId}
+      and ${t.commandId} is not null and ${t.attemptState}='complete'))
+      and (${t.status}='failed')=(${t.failure} is not null) and (${t.failure} is null or ${t.failure} in (${sqlList(ARTIFACT_FAILURES)}))`,
+    ),
+    index("session_artifact_transfer_expiry_idx")
+      .on(t.organizationId, t.expiresAt, t.id)
+      .where(sql`status='pending'`),
+    index("session_artifact_transfer_retire_idx")
+      .on(t.organizationId, t.retireAt, t.id)
+      .where(sql`status='published'`),
+  ],
+);
+
+/** A committed publication is immutable. Its lifetime and storage ownership stay with the transfer. */
+export const sessionArtifacts = appSchema.table(
+  "session_artifacts",
+  {
+    organizationId: orgId(),
+    id: uuid("id").notNull(),
+    version: integer("version").notNull(),
+    workSessionId: uuid("work_session_id").notNull(),
+    transferId: uuid("transfer_id").notNull(),
+    actorId: uuid("actor_id").notNull(),
+    filename: text("filename").notNull(),
+    contentType: text("content_type", { enum: ["text/plain", "text/markdown"] }).notNull(),
+    sizeBytes: integer("size_bytes").notNull(),
+    sha256: text("sha256").notNull(),
+    publishedAt: ts("published_at").notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.id, t.version] }),
+    unique("session_artifact_publication_uq").on(t.organizationId, t.transferId),
+    unique("work_result_source_uq").on(t.organizationId, t.workSessionId, t.id, t.version, t.actorId),
+    foreignKey({
+      name: "session_artifact_publication_source_fk",
+      columns: [t.organizationId, t.workSessionId, t.transferId, t.actorId, t.id, t.version],
+      foreignColumns: [
+        sessionArtifactTransfers.organizationId,
+        sessionArtifactTransfers.workSessionId,
+        sessionArtifactTransfers.id,
+        sessionArtifactTransfers.actorId,
+        sessionArtifactTransfers.artifactId,
+        sessionArtifactTransfers.version,
+      ],
+    }),
+    check(
+      "session_artifact_metadata_ck",
+      sql`${t.contentType} in ('text/plain','text/markdown') and ${t.sizeBytes} between 0 and 1048576
+    and ${t.sha256} ~ '^[0-9a-f]{64}$' and length(${t.filename})>0 and ${t.filename} !~ '(^[.]|/|[[:cntrl:]])'
+    and position(chr(92) in ${t.filename})=0`,
+    ),
+    index("session_artifacts_list_idx").on(t.organizationId, t.workSessionId, t.publishedAt, t.id),
+  ],
+);
+
+/** A replacement grant gets a new id and generation. Old links keep pointing at the old receipt. */
+export const sessionArtifactShares = appSchema.table(
+  "session_artifact_shares",
+  {
+    id: id(),
+    organizationId: orgId(),
+    workSessionId: uuid("work_session_id").notNull(),
+    transferId: uuid("transfer_id").notNull(),
+    actorId: uuid("actor_id").notNull(),
+    artifactId: uuid("artifact_id").notNull(),
+    version: integer("version").notNull(),
+    recipientId: uuid("recipient_id").notNull(),
+    generation: integer("generation").notNull().default(1),
+    state: text("state", { enum: ["pending", "active", "revoked"] })
+      .notNull()
+      .default("pending"),
+    publishedId: uuid("published_id"),
+    createdAt: createdAt(),
+    activatedAt: ts("activated_at"),
+    revokedAt: ts("revoked_at"),
+  },
+  (t) => [
+    unique("session_artifact_share_generation_uq").on(
+      t.organizationId,
+      t.artifactId,
+      t.version,
+      t.recipientId,
+      t.generation,
+    ),
+    unique("session_artifact_share_anchor_uq").on(
+      t.organizationId,
+      t.workSessionId,
+      t.artifactId,
+      t.version,
+      t.recipientId,
+      t.id,
+      t.generation,
+    ),
+    uniqueIndex("session_artifact_share_live_uq")
+      .on(t.organizationId, t.artifactId, t.version, t.recipientId)
+      .where(sql`state in ('pending','active')`),
+    foreignKey({
+      name: "session_artifact_share_transfer_fk",
+      columns: [t.organizationId, t.workSessionId, t.transferId, t.actorId, t.artifactId, t.version],
+      foreignColumns: [
+        sessionArtifactTransfers.organizationId,
+        sessionArtifactTransfers.workSessionId,
+        sessionArtifactTransfers.id,
+        sessionArtifactTransfers.actorId,
+        sessionArtifactTransfers.artifactId,
+        sessionArtifactTransfers.version,
+      ],
+    }),
+    foreignKey({
+      name: "session_artifact_share_recipient_fk",
+      columns: [t.organizationId, t.recipientId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    foreignKey({
+      name: "session_artifact_share_publication_fk",
+      columns: [t.organizationId, t.publishedId, t.version],
+      foreignColumns: [sessionArtifacts.organizationId, sessionArtifacts.id, sessionArtifacts.version],
+    }),
+    check(
+      "session_artifact_share_state_ck",
+      sql`${t.generation}>0 and (${t.publishedId} is null or ${t.publishedId}=${t.artifactId})
+    and (${t.activatedAt} is null)=(${t.publishedId} is null)
+    and ((${t.state}='pending' and ${t.activatedAt} is null and ${t.revokedAt} is null)
+      or (${t.state}='active' and ${t.activatedAt} is not null and ${t.revokedAt} is null)
+      or (${t.state}='revoked' and ${t.revokedAt} is not null))`,
+    ),
+    index("session_artifact_recipient_idx")
+      .on(t.organizationId, t.recipientId, t.workSessionId, t.artifactId)
+      .where(sql`state='active'`),
+  ],
+);
+
+export const sessionArtifactLinks = appSchema.table(
+  "session_artifact_links",
+  {
+    id: id(),
+    organizationId: orgId(),
+    workSessionId: uuid("work_session_id").notNull(),
+    artifactId: uuid("artifact_id").notNull(),
+    version: integer("version").notNull(),
+    recipientId: uuid("recipient_id").notNull(),
+    shareId: uuid("share_id").notNull(),
+    generation: integer("generation").notNull(),
+    tokenHash: text("token_hash").notNull(),
+    purpose: text("purpose", { enum: ["download", "preview"] }).notNull(),
+    sourceMessageId: uuid("source_message_id"),
+    originRevision: integer("origin_revision"),
+    expiresAt: ts("expires_at").notNull(),
+    revokedAt: ts("revoked_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("session_artifact_link_token_uq").on(t.organizationId, t.tokenHash),
+    foreignKey({
+      name: "session_artifact_link_share_fk",
+      columns: [
+        t.organizationId,
+        t.workSessionId,
+        t.artifactId,
+        t.version,
+        t.recipientId,
+        t.shareId,
+        t.generation,
+      ],
+      foreignColumns: [
+        sessionArtifactShares.organizationId,
+        sessionArtifactShares.workSessionId,
+        sessionArtifactShares.artifactId,
+        sessionArtifactShares.version,
+        sessionArtifactShares.recipientId,
+        sessionArtifactShares.id,
+        sessionArtifactShares.generation,
+      ],
+    }),
+    foreignKey({
+      name: "session_artifact_link_message_fk",
+      columns: [t.organizationId, t.sourceMessageId],
+      foreignColumns: [messages.organizationId, messages.id],
+    }),
+    check(
+      "session_artifact_link_scope_ck",
+      sql`${t.tokenHash} ~ '^[0-9a-f]{64}$' and ${t.purpose} in ('download','preview')
+    and ${t.expiresAt}>${t.createdAt} and (${t.sourceMessageId} is null)=(${t.originRevision} is null)
+    and (${t.originRevision} is null or ${t.originRevision}>0)`,
+    ),
+    index("session_artifact_link_expiry_idx").on(t.organizationId, t.expiresAt),
+  ],
+);
+
+/** Never drop ownership at a crash boundary. A worker rechecks these ids before touching storage. */
+export const sessionArtifactCleanup = appSchema.table(
+  "session_artifact_cleanup",
+  {
+    organizationId: orgId(),
+    workSessionId: uuid("work_session_id").notNull(),
+    transferId: uuid("transfer_id").notNull(),
+    kind: text("kind", { enum: ["staging", "candidate"] }).notNull(),
+    objectId: uuid("object_id").notNull(),
+    dueAt: ts("due_at").notNull(),
+    claimId: uuid("claim_id"),
+    claimUntil: ts("claim_until"),
+    attempts: integer("attempts").notNull().default(0),
+    deletedAt: ts("deleted_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.kind, t.objectId] }),
+    unique("session_artifact_cleanup_owner_uq").on(t.kind, t.objectId),
+    foreignKey({
+      name: "session_artifact_cleanup_transfer_fk",
+      columns: [t.organizationId, t.workSessionId, t.transferId],
+      foreignColumns: [
+        sessionArtifactTransfers.organizationId,
+        sessionArtifactTransfers.workSessionId,
+        sessionArtifactTransfers.id,
+      ],
+    }),
+    check(
+      "session_artifact_cleanup_claim_ck",
+      sql`${t.kind} in ('staging','candidate') and ${t.attempts}>=0
+    and (${t.claimId} is null)=(${t.claimUntil} is null) and (${t.deletedAt} is null or ${t.claimId} is null)`,
+    ),
+    index("session_artifact_cleanup_due_idx")
+      .on(t.organizationId, t.dueAt, t.objectId)
+      .where(sql`deleted_at is null`),
+    index("session_artifact_cleanup_transfer_idx").on(t.organizationId, t.transferId),
+  ],
+);
+
+// ADR-0097. The person owns the private draft. Only the reviewed operation can later
+// attach a neutral system notice. Agent-authored message_cards have a separate lifecycle.
+const launchSource = () => ({
+  sourceKind: text("source_kind", { enum: ["channel", "thread", "ai_chat"] }).notNull(),
+  conversationId: uuid("conversation_id").notNull(),
+  threadRootId: uuid("thread_root_id"),
+});
+const launchCard = () => ({
+  ...launchSource(),
+  organizationId: orgId(),
+  operationId: uuid("operation_id").notNull(),
+  workSessionId: uuid("work_session_id").notNull(),
+  messageId: uuid("message_id").notNull(),
+  initiatorId: uuid("initiator_id").notNull(),
+  generation: uuid("generation").notNull().default(sql`uuidv7()`),
+  version: integer("version").notNull().default(1),
+  status: text("status", { enum: ["info", "running", "succeeded", "failed", "cancelled"] })
+    .notNull()
+    .default("info"),
+  createdAt: createdAt(),
+  retiredAt: ts("retired_at"),
+});
+const sourceShape = sql`source_kind in ('channel','thread','ai_chat') and (source_kind='thread')=(thread_root_id is not null)`;
+const cardShape = sql`version>0 and status in ('info','running','succeeded','failed','cancelled') and message_id is distinct from thread_root_id`;
+
+export const workLaunchReviews = appSchema.table(
+  "work_launch_reviews",
+  {
+    ...launchSource(),
+    ...promptOrigin(),
+    organizationId: orgId(),
+    id: uuid("id").notNull(),
+    operationId: uuid("operation_id").notNull(),
+    requesterId: uuid("requester_id").notNull(),
+    revision: integer("revision").notNull().default(1),
+    sessionId: uuid("session_id").notNull(),
+    projectId: uuid("project_id").notNull(),
+    deviceId: uuid("device_id").notNull(),
+    hostGeneration: integer("host_generation").notNull(),
+    runtime: text("runtime", { enum: ["claude-code", "codex"] }).notNull(),
+    settings: jsonb("settings").$type<Record<string, unknown>>().notNull(),
+    sourceRevision: text("source_revision").notNull(),
+    fingerprint: text("fingerprint").notNull(),
+    readers: jsonb("readers")
+      .$type<
+        Array<{
+          userId: string;
+          template: "owner" | "collaborator" | "viewer";
+          sourceAccess: "owner" | "chat" | "view" | null;
+          permissions: string[];
+        }>
+      >()
+      .notNull(),
+    protectedInput: jsonb("protected_input").$type<{ ciphertext: string; iv: string; tag: string }>(),
+    state: text("state", { enum: ["pending", "consumed", "rejected", "expired"] })
+      .notNull()
+      .default("pending"),
+    createdAt: ts("created_at").notNull().default(sql`statement_timestamp()`),
+    expiresAt: ts("expires_at").notNull(),
+    closedAt: ts("closed_at"),
+    consumedTx: text("consumed_tx"),
+  },
+  (t) => [
+    primaryKey({ name: "launch_review_pk", columns: [t.organizationId, t.requesterId, t.operationId] }),
+    unique("launch_review_id_uq").on(t.organizationId, t.id),
+    unique("launch_review_session_uq").on(t.organizationId, t.sessionId),
+    unique("launch_review_binding_uq").on(
+      t.organizationId,
+      t.id,
+      t.requesterId,
+      t.operationId,
+      t.sessionId,
+      t.conversationId,
+      t.sourceKind,
+    ),
+    index("launch_review_expiry_idx").on(t.organizationId, t.expiresAt).where(sql`state='pending'`),
+    foreignKey({
+      name: "launch_review_actor_fk",
+      columns: [t.organizationId, t.requesterId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    foreignKey({
+      name: "launch_review_project_fk",
+      columns: [t.organizationId, t.projectId, t.deviceId],
+      foreignColumns: [projects.organizationId, projects.id, projects.deviceId],
+    }),
+    foreignKey({
+      name: "launch_review_origin_device_fk",
+      columns: [t.organizationId, t.originDeviceId],
+      foreignColumns: [devices.organizationId, devices.id],
+    }),
+    foreignKey({
+      name: "launch_review_chat_fk",
+      columns: [t.organizationId, t.conversationId],
+      foreignColumns: [conversations.organizationId, conversations.id],
+    }),
+    foreignKey({
+      name: "launch_review_root_fk",
+      columns: [t.organizationId, t.conversationId, t.threadRootId],
+      foreignColumns: [messages.organizationId, messages.conversationId, messages.id],
+    }),
+    check("launch_review_source_ck", sourceShape),
+    check(
+      "launch_review_scope_ck",
+      sql`revision>0 and host_generation>0 and runtime in ('claude-code','codex')
+    and source_revision ~ '^[0-9a-f]{64}$' and fingerprint ~ '^[0-9a-f]{64}$'
+    and jsonb_typeof(settings)='object' and octet_length(settings::text)<=8192
+    and jsonb_typeof(readers)='array' and jsonb_array_length(readers) between 1 and 100
+    and octet_length(readers::text)<=131072
+    and expires_at>created_at and expires_at<=created_at+interval '10 minutes'`,
+    ),
+    check(
+      "launch_review_client_ck",
+      sql`client_kind is not null and client_kind in ('desktop','web','mobile')
+    and (origin_source='unknown' or (origin_source in ('web','mobile') and origin_source=client_kind)
+     or (origin_source in ('unpaired','verified_device') and client_kind='desktop'))
+    and (origin_source='verified_device')=(origin_device_id is not null)
+    and (origin_device_id is null or client_kind='desktop')`,
+    ),
+    check(
+      "launch_review_lifecycle_ck",
+      sql`state in ('pending','consumed','rejected','expired')
+    and (state='consumed')=(consumed_tx is not null)
+    and (state='pending')=(closed_at is null) and (state='pending')=(protected_input is not null)
+    and (protected_input is null or (jsonb_typeof(protected_input)='object'
+      and protected_input ?& array['ciphertext','iv','tag']
+      and protected_input - array['ciphertext','iv','tag'] = '{}'::jsonb
+      and octet_length(protected_input::text)<=524288))`,
+    ),
+  ],
+);
+
+export const workLaunchOrigins = appSchema.table(
+  "work_launch_origins",
+  {
+    ...launchCard(),
+    reviewId: uuid("review_id").notNull(),
+  },
+  (t) => [
+    primaryKey({ name: "launch_origin_pk", columns: [t.organizationId, t.workSessionId] }),
+    unique("launch_origin_op_uq").on(t.organizationId, t.initiatorId, t.operationId),
+    unique("launch_origin_message_uq").on(t.organizationId, t.messageId),
+    unique("launch_origin_binding_uq").on(
+      t.organizationId,
+      t.workSessionId,
+      t.conversationId,
+      t.messageId,
+      t.generation,
+    ),
+    foreignKey({
+      name: "launch_origin_review_fk",
+      columns: [
+        t.organizationId,
+        t.reviewId,
+        t.initiatorId,
+        t.operationId,
+        t.workSessionId,
+        t.conversationId,
+        t.sourceKind,
+      ],
+      foreignColumns: [
+        workLaunchReviews.organizationId,
+        workLaunchReviews.id,
+        workLaunchReviews.requesterId,
+        workLaunchReviews.operationId,
+        workLaunchReviews.sessionId,
+        workLaunchReviews.conversationId,
+        workLaunchReviews.sourceKind,
+      ],
+    }),
+    foreignKey({
+      name: "launch_origin_session_fk",
+      columns: [t.organizationId, t.workSessionId],
+      foreignColumns: [workSessions.organizationId, workSessions.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "launch_origin_notice_fk",
+      columns: [t.organizationId, t.conversationId, t.messageId],
+      foreignColumns: [messages.organizationId, messages.conversationId, messages.id],
+    }),
+    foreignKey({
+      name: "launch_origin_root_fk",
+      columns: [t.organizationId, t.conversationId, t.threadRootId],
+      foreignColumns: [messages.organizationId, messages.conversationId, messages.id],
+    }),
+    check("launch_origin_source_ck", sourceShape),
+    check("launch_origin_card_ck", cardShape),
+  ],
+);
+
+/** A frozen upper bound only. The destination and current source must still permit the operation. */
+export const workLaunchReaders = appSchema.table(
+  "work_launch_readers",
+  {
+    organizationId: orgId(),
+    workSessionId: uuid("work_session_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    memberId: uuid("member_id").notNull(),
+    template: text("template", { enum: ["owner", "collaborator", "viewer"] }).notNull(),
+    permissions: text("permissions").array().notNull(),
+    sourceAccess: text("source_access", { enum: ["owner", "chat", "view"] }),
+    sourceGeneration: text("source_generation"),
+  },
+  (t) => [
+    primaryKey({ name: "launch_reader_pk", columns: [t.organizationId, t.workSessionId, t.userId] }),
+    foreignKey({
+      name: "launch_reader_origin_fk",
+      columns: [t.organizationId, t.workSessionId],
+      foreignColumns: [workLaunchOrigins.organizationId, workLaunchOrigins.workSessionId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "launch_reader_user_fk",
+      columns: [t.organizationId, t.userId, t.memberId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId, orgMembers.id],
+    }),
+    check(
+      "launch_reader_scope_ck",
+      sql`template in ('owner','collaborator','viewer') and 'work_session.read'=any(permissions)
+     and array_position(permissions,null) is null and cardinality(permissions) between 1 and 32
+     and (source_access is null)=(source_generation is null) and (source_access is null or
+       (source_access in ('owner','chat','view') and source_generation ~ '^[0-9a-f]{64}$'))
+     and (template<>'viewer' or permissions=array['work_session.read']::text[])`,
+    ),
+  ],
+);
+
+/** Revocation removes this receipt before an existing follow can rotate to a new epoch. */
+export const workLaunchFollows = appSchema.table(
+  "work_launch_follows",
+  {
+    organizationId: orgId(),
+    workSessionId: uuid("work_session_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    epoch: uuid("epoch").notNull(),
+    conversationId: uuid("conversation_id").notNull(),
+    messageId: uuid("message_id").notNull(),
+    generation: uuid("generation").notNull(),
+  },
+  (t) => [
+    primaryKey({ name: "launch_follow_pk", columns: [t.organizationId, t.workSessionId, t.userId] }),
+    foreignKey({
+      name: "launch_follow_epoch_fk",
+      columns: [t.organizationId, t.workSessionId, t.userId, t.epoch],
+      foreignColumns: [
+        workSessionFollows.organizationId,
+        workSessionFollows.workSessionId,
+        workSessionFollows.userId,
+        workSessionFollows.epoch,
+      ],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "launch_follow_origin_fk",
+      columns: [t.organizationId, t.workSessionId, t.conversationId, t.messageId, t.generation],
+      foreignColumns: [
+        workLaunchOrigins.organizationId,
+        workLaunchOrigins.workSessionId,
+        workLaunchOrigins.conversationId,
+        workLaunchOrigins.messageId,
+        workLaunchOrigins.generation,
+      ],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const workResultCards = appSchema.table(
+  "work_result_cards",
+  {
+    ...launchCard(),
+    artifactId: uuid("artifact_id").notNull(),
+    artifactVersion: integer("artifact_version").notNull(),
+    launchMessageId: uuid("launch_message_id"),
+    launchGeneration: uuid("launch_generation"),
+  },
+  (t) => [
+    primaryKey({ name: "work_result_pk", columns: [t.organizationId, t.messageId] }),
+    unique("work_result_op_uq").on(t.organizationId, t.initiatorId, t.operationId),
+    unique("work_result_artifact_uq").on(t.organizationId, t.artifactId, t.artifactVersion),
+    foreignKey({
+      name: "work_result_source_fk",
+      columns: [t.organizationId, t.workSessionId, t.conversationId, t.launchMessageId, t.launchGeneration],
+      foreignColumns: [
+        workLaunchOrigins.organizationId,
+        workLaunchOrigins.workSessionId,
+        workLaunchOrigins.conversationId,
+        workLaunchOrigins.messageId,
+        workLaunchOrigins.generation,
+      ],
+    }),
+    foreignKey({
+      name: "work_result_artifact_fk",
+      columns: [t.organizationId, t.workSessionId, t.artifactId, t.artifactVersion, t.initiatorId],
+      foreignColumns: [
+        sessionArtifacts.organizationId,
+        sessionArtifacts.workSessionId,
+        sessionArtifacts.id,
+        sessionArtifacts.version,
+        sessionArtifacts.actorId,
+      ],
+    }),
+    foreignKey({
+      name: "work_result_notice_fk",
+      columns: [t.organizationId, t.conversationId, t.messageId],
+      foreignColumns: [messages.organizationId, messages.conversationId, messages.id],
+    }),
+    foreignKey({
+      name: "work_result_root_fk",
+      columns: [t.organizationId, t.conversationId, t.threadRootId],
+      foreignColumns: [messages.organizationId, messages.conversationId, messages.id],
+    }),
+    check("work_result_source_ck", sourceShape),
+    check("work_result_card_ck", cardShape),
+    check(
+      "work_result_ai_ck",
+      sql`(source_kind='ai_chat')=(launch_message_id is not null)
+    and (launch_message_id is null)=(launch_generation is null)`,
+    ),
   ],
 );

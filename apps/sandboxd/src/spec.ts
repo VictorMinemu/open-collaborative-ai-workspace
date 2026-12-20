@@ -69,7 +69,7 @@ export type DockerRuntime = "runsc" | "runc";
  * Object name kinds: containers (`sbx`, `brw`, the `files` helper), volumes (`ws`, `pkg`), the bot's shell network
  * (`net`) and its browser network (`bnet`).
  */
-export type NameKind = "sbx" | "brw" | "files" | "ws" | "pkg" | "net" | "bnet" | "pnet" | "prun";
+export type NameKind = "snap" | "sbx" | "brw" | "files" | "ws" | "pkg" | "net" | "bnet" | "pnet" | "prun";
 
 /** A namespace is part of every object name: lower-case letters, digits and dashes. */
 export const NAMESPACE_RE = /^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/;
@@ -139,6 +139,15 @@ export function volumeSpec(p: ObjectSpecInput) {
     Name: nameFor("ws", p.ns, p.agentId),
     Driver: "local",
     Labels: labelsFor({ ns: p.ns, orgId: p.orgId, agentId: p.agentId, kind: "sbx" }),
+  };
+}
+
+/** The pre-images are mounted only into the isolated snapshot reader. */
+export function snapshotVolumeSpec(p: ObjectSpecInput) {
+  return {
+    Name: nameFor("snap", p.ns, p.agentId),
+    Driver: "local",
+    Labels: labelsFor({ ...p, kind: "snap" }),
   };
 }
 
@@ -322,6 +331,22 @@ export function filesSpec(p: FilesSpecInput) {
       NetworkMode: "none",
       ExtraHosts: [],
       Mounts: [{ Type: "volume", Source: p.volume, Target: WORKSPACE, ReadOnly: false }],
+    },
+  };
+}
+
+export function snapshotSpec(p: FilesSpecInput & { snapshotVolume: string }) {
+  const base = filesSpec(p);
+  return {
+    ...base,
+    Cmd: ["sleep", "360"],
+    Labels: labelsFor({ ...p, kind: "snap" }),
+    HostConfig: {
+      ...base.HostConfig,
+      Mounts: [
+        { Type: "volume", Source: p.volume, Target: WORKSPACE, ReadOnly: true },
+        { Type: "volume", Source: p.snapshotVolume, Target: "/snap", ReadOnly: false },
+      ],
     },
   };
 }
@@ -641,4 +666,40 @@ export function reviewSpec(p: RunSpecInput) {
     "review",
     null,
   );
+}
+
+/** ADR-0066. No bot, workspace, packages, network, persistent profile or user-selected argv. */
+export function convertSpec({ image, runtime, ns }: { image: string; runtime: DockerRuntime; ns: string }) {
+  const memory = 1024 * 1024 * 1024;
+  return {
+    Image: image,
+    User: SANDBOX_USER,
+    WorkingDir: "/work",
+    Cmd: ["sleep", "75"],
+    Env: ["HOME=/work", "TMPDIR=/tmp"],
+    Labels: { [SANDBOXD_LABELS.namespace]: ns, [SANDBOXD_LABELS.kind]: "convert" },
+    HostConfig: {
+      Runtime: runtime,
+      NetworkMode: "none",
+      Privileged: false,
+      ReadonlyRootfs: true,
+      CapDrop: ["ALL"],
+      SecurityOpt: ["no-new-privileges:true"],
+      Init: true,
+      AutoRemove: true,
+      PidsLimit: 128,
+      Memory: memory,
+      MemorySwap: memory,
+      NanoCpus: 1_000_000_000,
+      Tmpfs: {
+        "/tmp": "rw,noexec,nosuid,nodev,size=256m",
+        "/work": "rw,noexec,nosuid,nodev,uid=10001,gid=10001,mode=0700,size=256m",
+      },
+      Mounts: [],
+      PublishAllPorts: false,
+      RestartPolicy: { Name: "no" },
+      IpcMode: "private",
+      LogConfig: { Type: "none", Config: {} },
+    },
+  };
 }

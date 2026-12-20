@@ -5,8 +5,10 @@ import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { RUNTIMES, RuntimeLogo } from "@/components/work-zone/meta";
+import { queryKeys } from "@/lib/queries";
 import { cn } from "@/lib/utils";
-import { CompatFlag, DeviceFacts, RuntimeChip } from "./devices-settings";
+import { deviceListKey, useDevices, wzKeys } from "@/lib/workzone-queries";
+import { CompatFlag, DeviceFacts, DeviceSessions, DeviceSteps, RuntimeChip } from "./devices-settings";
 
 /**
  * Settings › Devices runtime chips and subscription facts (07.18.1-14, D-12, D-13): one server answer
@@ -208,5 +210,111 @@ describe("whose subscription each runtime runs on (DeviceFacts)", () => {
     expect(t).toContain("Claude Code runs on your Claude login");
     expect(t).not.toContain("Codex runs on");
     expect(t).not.toContain("account pool");
+  });
+});
+describe("active Work Zone sessions on a device", () => {
+  const first = "01a11635-d6e7-7c87-9f17-0000000000d3",
+    second = "01a11635-d6e7-7c87-9f17-0000000000d4";
+  const sessions = (over: Partial<Device>, owned = true) =>
+    render(<DeviceSessions device={device(over)} owned={owned} />);
+  it("shows the last contact and daemon version, and distinguishes missing counts from zero", () => {
+    const old = sessions({ daemonVersion: null, lastSeenAt: null });
+    expect(text(old)).toContain("Daemon version unknown");
+    expect(text(old)).toContain("Never connected");
+    expect(text(old)).toContain("Active sessions unavailable");
+    expect(old).not.toContain("/work-zone/");
+    const empty = sessions({ activeSessions: [], activeSessionCount: 0 });
+    expect(text(empty)).toContain("Daemon 0.9.0");
+    expect(text(empty)).toContain("Last seen");
+    expect(empty).toContain(T);
+    expect(text(empty)).toContain("No active sessions visible to you");
+    expect(empty).not.toContain("/work-zone/");
+  });
+  it("links only to returned sessions, with distinct names and parked state", () => {
+    const html = sessions({
+      activeSessionCount: 2,
+      activeSessions: [
+        { id: first, status: "running" },
+        { id: second, status: "host_offline" },
+      ],
+    });
+    expect(html.match(/href="[^"]*"/g)).toEqual([
+      `href="/work-zone/${first}"`,
+      `href="/work-zone/${second}"`,
+    ]);
+    const label = text(html);
+    expect(label).toContain("2 active sessions visible to you");
+    expect(label).toMatch(/Session 1 Working/);
+    expect(label).toMatch(/Session 2 Parked/);
+    expect(label).not.toContain(first);
+    expect(label).not.toContain(second);
+    expect(label).not.toContain("Administrator access");
+  });
+  it("never infers admin rights from team membership and treats an offline host as parked", () => {
+    const visible = {
+      status: "offline",
+      activeSessions: [{ id: first, status: "running" }],
+      activeSessionCount: 1,
+    } satisfies Partial<Device>;
+    const shared = text(sessions({ ...visible, viewerCan: ["device.use"] }, false));
+    expect(shared).toContain("1 active session visible to you");
+    expect(shared).toContain("Parked");
+    expect(shared).not.toContain("Working");
+    expect(shared).not.toContain("Administrator access");
+    expect(text(sessions({ ...visible, viewerCan: ["device.revoke"] }, false))).toContain(
+      "Administrator access",
+    );
+  });
+  it("discloses no links on a revoked device or inconsistent projection", () => {
+    for (const value of [{ activeSessionCount: 4 }, { activeSessionCount: 1, revokedAt: T }]) {
+      const html = sessions({ ...value, activeSessions: [{ id: first, status: "idle" }] });
+      expect(html).not.toContain(first);
+      expect(html).not.toContain("4 active sessions");
+    }
+  });
+});
+
+describe("approval instructions", () => {
+  it.each(["desktop", "cli"] as const)(
+    "accepts a device-initiated code without generating another on %s",
+    (tab) => {
+      const html = renderToStaticMarkup(
+        <DeviceSteps tab={tab} apiUrl="https://ocw.example.com/" onContinue={() => undefined} />,
+      );
+      expect(html).toContain('data-testid="pair-code-input"');
+      expect(html).toContain("key checksum");
+      expect(html).not.toContain("--code");
+      expect(html).not.toContain('data-testid="pairing-code"');
+      if (tab === "cli") expect(html).toContain("ocw-runtime enroll --server https://ocw.example.com");
+    },
+  );
+});
+
+describe("device list identity", () => {
+  function Current() {
+    const list = useDevices();
+    return <>{list.data?.map((row) => row.name).join(",")}</>;
+  }
+  it("does not render unscoped, incomplete or old sign-in data even when the cache is fresh", () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+    const html = () =>
+      renderToStaticMarkup(
+        <QueryClientProvider client={qc}>
+          <Current />
+        </QueryClientProvider>,
+      );
+    const session = { organization: { id: "org" }, user: { id: "dev" }, sessionId: "session" };
+    qc.setQueryData(wzKeys.devices, { devices: [device({ name: "Old account" })] });
+    qc.setQueryData(deviceListKey("org", "dev", "session"), {
+      devices: [device({ name: "Active workstation" })],
+    });
+    expect(html()).toBe("");
+    qc.setQueryData(queryKeys.me, { user: session.user });
+    expect(html()).toBe("");
+    qc.setQueryData(queryKeys.me, session);
+    expect(html()).toBe("Active workstation");
+    qc.setQueryData(queryKeys.me, { ...session, sessionId: "next" });
+    expect(html()).toBe("");
+    qc.clear();
   });
 });

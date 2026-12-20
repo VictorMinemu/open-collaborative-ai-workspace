@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { WorkSession, WS_AUTH_PROTOCOL_PREFIX, WS_PROTOCOL } from "@ocw/contracts";
+import { WORK_SESSION_GRAINS as G, WorkSession, WS_AUTH_PROTOCOL_PREFIX, WS_PROTOCOL } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack, WEB_ORIGIN } from "../../testing";
 import { eventually, FakeDevice, sleep } from "../../testing-device";
+import { grantSessionActions } from "../../testing-work-session-core";
 import {
   CLAUDE_CATALOG,
   CODEX_CATALOG,
@@ -188,6 +189,7 @@ beforeAll(async () => {
   });
   projectId = (await su.query("select id from app.projects where device_id = $1", [paired.deviceId])).rows[0]
     .id as string;
+  await grantSessionActions(admin, piaId, [G.QUEUE, G.CANCEL]);
   const atlas = await createTeamProject(stack, admin, {
     name: "Atlas",
     members: [{ userId: piaId }, { userId: olgaInvite.userId }],
@@ -387,6 +389,8 @@ describe("reopen: new work brings a settled session back, with no audit (D-03)",
         [orgId],
       )
     ).rows[0].id as string;
+    // Permit submission while leaving the execution profile absent.
+    await grantSessionActions(admin, { agentId: botId }, [G.VIEW, G.PROMPT]);
     const core = stack.built.core;
     await core.db.withTenant({ organizationId: orgId, userId: piaId }, async (tx) => {
       const s = await svc().lock(tx, id);

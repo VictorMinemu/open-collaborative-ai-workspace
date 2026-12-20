@@ -1,8 +1,9 @@
 "use client";
 
-import type { Attachment, Message, MessageAuthor, OriginsResponse } from "@ocw/contracts";
+import type { Attachment, LearningInput, Message, MessageAuthor, OriginsResponse } from "@ocw/contracts";
+import { removeChatSecrets } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, Bookmark, Pin, RotateCw, Trash2 } from "lucide-react";
+import { AlertCircle, Bookmark, MoreHorizontal, Pin, RotateCw, Trash2 } from "lucide-react";
 import { Fragment, memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { OriginChip } from "@/components/agent/origin-chip";
@@ -12,14 +13,21 @@ import {
   type LiveActivityRow,
   stepViewerOf,
 } from "@/components/browser/bot-activity";
+import { ChatSecretWarning } from "@/components/chat/chat-secret-warning";
+import { ROW_BUTTON } from "@/components/common/row-button";
 import { FileRefChip } from "@/components/files/file-ref-chip";
+import { SharedFileChip } from "@/components/files/shared-file-chip";
+import { ReviewedFiles } from "@/components/sharing/reviewed-files";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useCopy } from "@/hooks/use-copy";
 import { useOrigins } from "@/lib/agent-queries";
-import { errorMessage } from "@/lib/api";
+import { errorMessage, isApiError } from "@/lib/api";
+import type { BotQueueController } from "@/lib/bot-queue-queries";
+import { resolveQueueItems } from "@/lib/bot-queue-queries";
+import { liveQueueState, QUEUED_SHOWN } from "@/lib/bot-steer";
 import {
   applyMessageDeleted,
   applyMessageUpdate,
@@ -33,13 +41,20 @@ import {
   unpinMessage,
   unsaveMessage,
 } from "@/lib/chat-queries";
+import type { AskContext } from "@/lib/open-context";
+import { checkChatIntent } from "@/lib/secret-preflight";
+import { useGrowthInput } from "@/lib/use-growth-input";
 import { cn, relativeTime } from "@/lib/utils";
 import { AgentCardView } from "./agent-card";
+import { AnswerModelLine } from "./answer-model-line";
 import { MessageAttachments } from "./attachments/attachment-grid";
 import { ChatLightboxMenu } from "./attachments/file-card";
 import { Lightbox } from "./attachments/lightbox";
 import { CompactedDivider } from "./compacted-divider";
 import { ConsultChip } from "./consult-chip";
+import { ContextRefChip } from "./context-ref-chip";
+import type { AskFile } from "./context-tray";
+import { copyCurrentMessage } from "./copy-message";
 import { EmojiPicker } from "./emoji-picker";
 import { InvokedSkillChip } from "./invoked-skill-chip";
 import { Markdown } from "./markdown";
@@ -50,12 +65,17 @@ import {
   MessageActionSheet,
   MessageActions,
 } from "./message-actions";
+import { ResearchReport } from "./message-card";
 import { BotBadge, PrincipalAvatar } from "./principal-avatar";
+import { QueueStrip } from "./queue-strip";
+import { QuotePreview, type QuoteSubmission } from "./quote-preview";
 import { ReactionBar } from "./reactions";
+import { SteeredMark } from "./steered-mark";
 import { type Typer, TypingDots } from "./typing";
 
 /** A message being sent (optimistic) or that failed to send. */
-export interface PendingMessage {
+export interface PendingMessage extends QuoteSubmission {
+  learningInput?: LearningInput;
   clientMessageId: string;
   body: string;
   threadRootId: string | null;
@@ -63,6 +83,8 @@ export interface PendingMessage {
   createdAt: string;
   /** Verified uploads sent with the message (CHAT-12); shown in the optimistic row and resent on retry. */
   attachments?: Attachment[];
+  attachedContext?: AskContext[];
+  attachedFile?: AskFile;
 }
 
 const GROUP_WINDOW_MS = 5 * 60_000;
@@ -177,6 +199,8 @@ function ThreadSummary({
 function MessageEditor({ message, onDone }: { message: Message; onDone: () => void }) {
   const qc = useQueryClient();
   const [value, setValue] = useState(message.body);
+  const growth = useGrowthInput(message.id);
+  const [warned, setWarned] = useState(false);
   const [saving, setSaving] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
@@ -191,6 +215,11 @@ function MessageEditor({ message, onDone }: { message: Message; onDone: () => vo
   }, []);
   const save = async () => {
     const body = value.trim();
+    if (!checkChatIntent(body)) {
+      setWarned(true);
+      ref.current?.focus();
+      return;
+    }
     if (body === message.body.trim()) return onDone();
     if (!body) {
       toast.error("A message can't be empty. Delete it instead.");
@@ -198,23 +227,42 @@ function MessageEditor({ message, onDone }: { message: Message; onDone: () => vo
     }
     setSaving(true);
     try {
-      applyMessageUpdate(qc, await editMessage(message.id, body));
+      applyMessageUpdate(qc, await editMessage(message.id, body, growth.chat()));
       onDone();
     } catch (err) {
-      toast.error(errorMessage(err));
+      if (isApiError(err) && err.code === "secret_detected") setWarned(true);
+      else toast.error(errorMessage(err));
     } finally {
       setSaving(false);
     }
   };
   return (
     <div className="mt-1 grid gap-2" data-testid="message-editor">
+      {warned ? (
+        <ChatSecretWarning
+          onEdit={() => {
+            setWarned(false);
+            ref.current?.focus();
+          }}
+          onRemove={() => {
+            setValue(removeChatSecrets(value));
+            setWarned(false);
+            ref.current?.focus();
+          }}
+        />
+      ) : null}
       <Textarea
         ref={ref}
         value={value}
         aria-label="Edit message"
         data-testid="edit-input"
         disabled={saving}
-        onChange={(e) => setValue(e.target.value)}
+        {...growth.fields}
+        onChange={(e) => {
+          growth.change(e.nativeEvent);
+          setValue(e.target.value);
+          if (warned && checkChatIntent(e.target.value)) setWarned(false);
+        }}
         onKeyDown={(e) => {
           if (e.key === "Escape") {
             e.preventDefault();
@@ -279,6 +327,7 @@ interface RowProps {
   canUnpinAny: boolean;
   /** Who pinned each pinned message (from the pins list), so pinners can unpin their own. */
   pinnedBy?: ReadonlyMap<string, string> | undefined;
+  onQuote?: ((m: Message) => void) | undefined;
   linkFor?: ((m: Message) => string) | undefined;
   /** Marks the conversation unread from a message (stable callback; top-level messages only). */
   onMarkUnread?: ((m: Message) => void) | undefined;
@@ -294,6 +343,9 @@ interface RowProps {
   originLookup?: OriginsResponse["origins"][string] | undefined;
   /** The permalink of the task card a task-started message came from, when this list holds it. */
   taskHref?: string | null | undefined;
+  queueStrip?: ReactNode;
+  quick?: boolean;
+  steered?: ReactNode;
 }
 
 /** Another editor for a message; `inline()` falls back to the row's own inline editor. */
@@ -314,10 +366,14 @@ const MessageRow = memo(function MessageRow({
   canUnpinAny,
   pinnedBy,
   linkFor,
+  onQuote,
   onMarkUnread,
   onEdit: editOverride,
   originLookup,
   taskHref,
+  queueStrip,
+  quick,
+  steered,
 }: RowProps) {
   const author = message.author ?? {
     kind: message.authorKind,
@@ -346,11 +402,28 @@ const MessageRow = memo(function MessageRow({
   const { copy } = useCopy();
   const deleted = !!message.deletedAt;
   const own = message.authorKind === "user" && !!meId && message.authorId === meId;
-  const mutable = !readOnly && !deleted;
+  const mutable = !readOnly && !deleted && !liveQueueState(message.botQueue?.state);
   const reactable = canReact && !deleted && !!meId;
   const react = (emoji: string) =>
     void toggleReaction(qc, message, emoji, meId).catch((err) => toast.error(errorMessage(err)));
+  const copyable =
+    !deleted && !!meId && !!message.body && (message.status === "sent" || message.status === "completed");
+  const copyBody = (format: "text" | "markdown") => {
+    void copyCurrentMessage(message.id, format).then(
+      () => toast.success("Copied"),
+      () =>
+        toast.error("Clipboard access is unavailable.", {
+          action: { label: "Try again", onClick: () => copyBody(format) },
+        }),
+    );
+  };
   const actions: MessageActionSet = {
+    onQuote:
+      onQuote && reactable && (message.status === "sent" || message.status === "completed")
+        ? () => onQuote(message)
+        : undefined,
+    onCopyText: copyable ? () => copyBody("text") : undefined,
+    onCopyMarkdown: copyable ? () => copyBody("markdown") : undefined,
     onReply: onOpenThread ? () => onOpenThread(message.id) : undefined,
     onEdit:
       !own || !mutable || editOverride === null
@@ -480,6 +553,9 @@ const MessageRow = memo(function MessageRow({
       }}
       className={cn(
         "group relative flex gap-3 px-4 py-1 transition-colors hover:bg-muted/45 sm:px-5 dark:hover:bg-white/[0.025] [-webkit-touch-callout:none]",
+        quick &&
+          own &&
+          "ml-auto max-w-[90%] [&>div:first-child]:hidden [&>div:nth-child(2)]:rounded-xl [&>div:nth-child(2)]:bg-muted [&>div:nth-child(2)]:px-3 [&>div:nth-child(2)]:py-1.5 [&_p]:text-[13px]",
         continuation ? "py-0.5" : "mt-2 pt-1.5",
         highlighted && "chat-flash",
         anchored && "chat-anchor",
@@ -592,11 +668,28 @@ const MessageRow = memo(function MessageRow({
             }
           />
         ) : null}
+        {!deleted && steered}
         {/* 07.25 D-19 (§ 9.4): the file a question is about, above its text, only as this reader may see it. */}
-        {!deleted && message.fileRef ? (
-          <div className="mt-0.5 mb-1 flex max-w-full">
-            <FileRefChip fileRef={message.fileRef} conversationId={message.conversationId} />
+        {!deleted && (message.fileRef || message.sharedRef || message.contextRefs?.length) ? (
+          <div className="mt-0.5 mb-1 flex max-w-full flex-wrap gap-1">
+            {message.contextRefs?.map((item) => (
+              <ContextRefChip key={item.ordinal} item={item} />
+            ))}
+            {message.sharedRef ? <SharedFileChip target={message.sharedRef} /> : null}
+            {message.fileRef ? (
+              <FileRefChip fileRef={message.fileRef} conversationId={message.conversationId} />
+            ) : null}
           </div>
+        ) : null}
+        {!deleted && message.quote ? (
+          <QuotePreview
+            quote={message.quote}
+            href={
+              message.quote.state === "available" && linkFor
+                ? linkFor({ ...message, id: message.quote.id, threadId: null })
+                : undefined
+            }
+          />
         ) : null}
         {deleted ? (
           <p
@@ -608,16 +701,36 @@ const MessageRow = memo(function MessageRow({
         ) : message.card ? (
           // An Agent Card (06-15): the body is its summary, given to screen readers by the card (never twice).
           <AgentCardView
+            workMessage={message}
             messageId={message.id}
             card={message.card}
             summary={message.body}
             authorName={author.displayName}
+            reportLinkFor={linkFor ? (id) => linkFor({ ...message, id }) : undefined}
             {...(isBot && author.id
               ? { author: { id: author.id, name: author.displayName, avatarUrl: author.avatarUrl } }
               : {})}
           />
         ) : editing ? (
           <MessageEditor message={message} onDone={() => setEditing(false)} />
+        ) : message.plainText ? (
+          <>
+            <p className="whitespace-pre-wrap wrap-anywhere leading-6">
+              {message.body}
+              {message.editedAt ? <EditedMarker editedAt={message.editedAt} /> : null}
+            </p>
+            <ReviewedFiles id={message.id} conversationId={message.conversationId} />
+          </>
+        ) : message.research && isBot ? (
+          <>
+            <ResearchReport
+              messageId={message.id}
+              body={message.body}
+              research={message.research}
+              agentName={author.displayName}
+            />
+            {message.editedAt ? <EditedMarker editedAt={message.editedAt} /> : null}
+          </>
         ) : message.editedAt ? (
           // The marker flows after the last paragraph ("…text (edited)") instead of on a line of its own.
           <div className="[&>:first-child>p:last-child]:inline [&>:first-child]:inline">
@@ -630,12 +743,28 @@ const MessageRow = memo(function MessageRow({
         {deleted ? null : (
           <MessageAttachments attachments={message.attachments} onOpenImage={setLightbox} viewer={viewer} />
         )}
+        {!deleted && message.turnModel ? <AnswerModelLine model={message.turnModel} /> : null}
+        {!deleted && queueStrip}
         {editing ? null : <ReactionBar message={message} meId={meId} canReact={reactable} onToggle={react} />}
         {showThreadSummary && onOpenThread ? (
           <ThreadSummary message={message} typers={typers} onOpen={() => onOpenThread(message.id)} />
         ) : null}
       </div>
-      {actionable ? <MessageActions actions={actions} /> : null}
+      {actionable ? (
+        <button
+          type="button"
+          aria-label="Message actions"
+          data-testid="touch-message-actions"
+          className="hidden size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground focus-visible:ring-2 [@media(hover:none)]:flex"
+          onClick={() => {
+            setSheetUsed(true);
+            setSheetOpen(true);
+          }}
+        >
+          <MoreHorizontal className="size-4" />
+        </button>
+      ) : null}
+      {actionable ? <MessageActions actions={actions} quick={!!quick} /> : null}
       {sheetUsed && hasMessageActions(actions) ? (
         <MessageActionSheet
           message={message}
@@ -680,7 +809,15 @@ const MessageRow = memo(function MessageRow({
  * A bot turn that is still running (07.8-20, UI-SPEC Surface 5 "While the turn runs"): the bot's author block with the
  * live label, under the last message. Replaced by the reply (and its collapsed activity) when the reply arrives.
  */
-function LiveActivityRowView({ row, canStop }: { row: LiveActivityRow; canStop: boolean }) {
+function LiveActivityRowView({
+  row,
+  canStop,
+  steered,
+}: {
+  row: LiveActivityRow;
+  canStop: boolean;
+  steered?: ReactNode;
+}) {
   return (
     <div
       data-testid="bot-activity-row"
@@ -710,6 +847,7 @@ function LiveActivityRowView({ row, canStop }: { row: LiveActivityRow; canStop: 
           </time>
         </div>
         <BotActivityLive
+          startedAt={row.startedAt}
           bot={row.name}
           phrase={row.phrase}
           step={row.step}
@@ -724,6 +862,7 @@ function LiveActivityRowView({ row, canStop }: { row: LiveActivityRow; canStop: 
               : null
           }
         />
+        {steered}
       </div>
     </div>
   );
@@ -830,6 +969,7 @@ export function MessageList({
   showTombstones = false,
   anchorId,
   linkFor,
+  onQuote,
   onAnchorHidden,
   dividerAfterSeq = null,
   onMarkUnread,
@@ -837,7 +977,13 @@ export function MessageList({
   editorFor,
   live = [],
   liveStop,
+  queue,
+  onResend,
+  quick = false,
 }: {
+  queue?: BotQueueController;
+  quick?: boolean;
+  onResend?: (body: string) => void;
   messages: Message[];
   pending: PendingMessage[];
   me: { id: string; name: string };
@@ -864,6 +1010,7 @@ export function MessageList({
   /** The permalink target to highlight (`data-highlighted`, CHAT-14). */
   anchorId?: string | null;
   /** Builds a message's permalink path; absent = no "Copy link" (e.g. optimistic rows). Must be stable. */
+  onQuote?: ((m: Message) => void) | undefined;
   linkFor?: (m: Message) => string;
   /**
    * The permalink target is a deleted message this list hides (P-05, no replies): called once per anchor with the
@@ -920,12 +1067,35 @@ export function MessageList({
     ? { key: "", at: 0, day: new Date(startDay).toDateString() }
     : null;
   const rows: ReactNode[] = [];
+  const waitingRows: ReactNode[] = [];
+  const [allQueued, setAllQueued] = useState(false);
+  const items = queue?.view?.items;
+  const usesQueue = !!queue;
+  const ordered = useMemo(
+    () => (usesQueue ? resolveQueueItems(messages, items ?? []) : messages),
+    [messages, items, usesQueue],
+  );
+  const steeredByTurn = new Map<string, ReactNode[]>();
+  if (items?.some((item) => item.state === "steered")) {
+    const byId = new Map(messages.map((m) => [m.id, m]));
+    for (const item of items) {
+      if (item.state !== "steered" || !item.intoEventId) continue;
+      const m = byId.get(item.messageId);
+      if (!m || m.deletedAt) continue;
+      const marks = steeredByTurn.get(item.intoEventId) ?? [];
+      marks.push(<SteeredMark key={m.id} body={m.body} />);
+      steeredByTurn.set(item.intoEventId, marks);
+    }
+  }
   let hiddenAnchor = false;
   let lastVisible: string | null = null;
   let neighbour: string | null = null;
   let wantNext = false;
   let dividerShown = false;
-  for (const m of messages) {
+  for (const m of ordered) {
+    const waiting = !!queue && liveQueueState(m.botQueue?.state);
+    if (waiting && !allQueued && (m.botQueue?.position ?? 0) > QUEUED_SHOWN && anchorId !== m.id) continue;
+    const group = waiting ? waitingRows : rows;
     // P-05: a deleted message disappears, unless its thread keeps it as a tombstone.
     if (m.deletedAt && m.replyCount === 0 && !showTombstones) {
       if (anchorId && m.id === anchorId) {
@@ -944,31 +1114,33 @@ export function MessageList({
     const at = new Date(m.createdAt).getTime();
     const day = new Date(m.createdAt).toDateString();
     if (!prev || prev.day !== day)
-      rows.push(<DayDivider key={`day-${m.id}`} label={dayLabel(m.createdAt)} />);
+      group.push(<DayDivider key={`day-${m.id}`} label={dayLabel(m.createdAt)} />);
     const newHere = dividerAfterSeq !== null && !dividerShown && m.seq > dividerAfterSeq;
     if (newHere) {
       dividerShown = true;
-      rows.push(<NewMessagesDivider key={`new-${m.id}`} />);
+      group.push(<NewMessagesDivider key={`new-${m.id}`} />);
     }
     // 07.27 (D-32, § 11.4): where the context was compacted, a divider every reader sees instead of a bubble.
     if (m.systemEvent === "context_compacted" && !m.deletedAt) {
-      rows.push(<CompactedDivider key={m.id} at={m.createdAt} />);
+      group.push(<CompactedDivider key={m.id} at={m.createdAt} />);
       prev = { key: `system:${m.id}`, at, day };
       continue;
     }
     // A pinned message always shows its author under its "Pinned" label (and so does the first new one).
     const continuation =
+      !waiting &&
       !newHere &&
       !m.pinned &&
       !!prev &&
       prev.day === day &&
       prev.key === key &&
       at - prev.at < GROUP_WINDOW_MS;
-    rows.push(
+    group.push(
       <MessageRow
         key={m.id}
+        quick={quick}
         message={m}
-        continuation={continuation}
+        continuation={continuation || (quick && m.authorKind === "user" && m.authorId === me.id)}
         typers={typers}
         onOpenThread={onOpenThread}
         highlighted={m.id === highlightId}
@@ -981,8 +1153,24 @@ export function MessageList({
         canUnpinAny={canUnpinAny && !readOnly}
         pinnedBy={pinnedBy}
         linkFor={linkFor}
+        onQuote={onQuote}
         onMarkUnread={onMarkUnread}
-        onEdit={editorOf(m)}
+        onEdit={waiting ? null : editorOf(m)}
+        steered={m.activity ? steeredByTurn.get(m.activity.eventId) : null}
+        queueStrip={
+          queue && m.botQueue ? (
+            <QueueStrip
+              messageId={m.id}
+              item={m.botQueue}
+              count={queue.count}
+              steerable={queue.canSteer}
+              remove={() => void queue.act(m.id, "remove")}
+              runNext={() => void queue.act(m.id, "run-next")}
+              steer={() => void queue.act(m.id, "steer")}
+              resend={() => onResend?.(m.body)}
+            />
+          ) : null
+        }
         originLookup={origins.data?.[m.id]}
         taskHref={taskHrefOf(m)}
       />,
@@ -993,9 +1181,39 @@ export function MessageList({
   useHiddenAnchor(hiddenAnchor ? (anchorId ?? null) : null, neighbour, onAnchorHidden);
   for (const row of live) {
     rows.push(
-      <LiveActivityRowView key={`live-${row.eventId}`} row={row} canStop={liveStop?.(row) ?? false} />,
+      <LiveActivityRowView
+        key={`live-${row.eventId}`}
+        row={row}
+        steered={steeredByTurn.get(row.eventId)}
+        canStop={liveStop?.(row) ?? false}
+      />,
     );
   }
+  const running = queue?.view?.runningEventId;
+  if (
+    running &&
+    !live.some((row) => row.eventId === running) &&
+    !messages.some((m) => m.activity?.eventId === running)
+  ) {
+    rows.push(
+      <div key="steers" className="min-w-0 pr-4 pl-16">
+        {steeredByTurn.get(running)}
+      </div>,
+    );
+  }
+  rows.push(...waitingRows);
+  if (queue && queue.count > QUEUED_SHOWN && !allQueued)
+    rows.push(
+      <button
+        type="button"
+        key="all-queued"
+        className={cn(ROW_BUTTON, "ml-14 self-start")}
+        data-testid="queue-show-all"
+        onClick={() => setAllQueued(true)}
+      >
+        Show all {queue.count} queued
+      </button>,
+    );
   const meKey = `user:${me.id}`;
   for (const p of pending) {
     const at = new Date(p.createdAt).getTime();

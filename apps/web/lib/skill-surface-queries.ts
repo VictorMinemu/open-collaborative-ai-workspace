@@ -3,7 +3,6 @@
 import {
   BotSkillCandidate,
   BotSkillsView,
-  DeviceList,
   type Notice,
   type PatchInstallRequest,
   type ReviewDecisionRequest,
@@ -34,7 +33,7 @@ import { inboxKeys } from "./inbox-queries";
 import { useUpdateNotice } from "./notice-queries";
 import { reviewFileTextsOf } from "./skill-publish-checks";
 import { GENERIC_REFUSAL, OFFLINE_SENTENCE, refusalText, STORE_REFUSAL_SENTENCES } from "./skills-model";
-import { wzKeys } from "./workzone-queries";
+import { useViewerDevices } from "./workzone-queries";
 
 /**
  * 07.27-35 (D-17, D-18, D-23, D-24, D-27, D-46; UI-SPEC R10, R12, R14, R18, § 4.2, § 6.3, § 6.4, § 9, § 12): the skill
@@ -462,14 +461,6 @@ export function useSessionSkills(sessionId: string) {
  */
 export function useDeviceOwnerName(deviceId: string): string | null {
   const provided = useContext(QueryClientContext);
-  const devices = useQuery(
-    {
-      enabled: provided !== undefined,
-      queryKey: wzKeys.devices,
-      queryFn: ({ signal }) => api.get("/api/v1/devices", { schema: DeviceList, signal }),
-      select: (d) => d.devices.find((x) => x.id === deviceId)?.ownerName ?? null,
-    },
-    provided ?? idleClient,
-  );
-  return devices.data ?? null;
+  const devices = useViewerDevices(provided ?? idleClient);
+  return devices.data?.find((d) => d.id === deviceId)?.ownerName ?? null;
 }

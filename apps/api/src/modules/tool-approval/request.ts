@@ -1,6 +1,7 @@
 import {
-  CanonicalJsonError,
-  canonicalJson,
+  isApprovableTool,
+  localFolderApproval,
+  type ReusableScope,
   TOOL_APPROVAL_LIMITS,
   TOOL_CALL_KIND,
   type ToolApprovalRefusal,
@@ -8,19 +9,40 @@ import {
 import {
   agentToolCalls,
   agentTurns,
+  approvalConsents,
   approvalRequests,
   conversations,
+  memberAccountShares,
   messages,
   type Tx,
   tenantOf,
   toolCallApprovals,
 } from "@ocw/db";
-import { and, count, desc, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, count, desc, eq, gt, isNotNull, isNull, or, sql } from "drizzle-orm";
+import type { Core } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
-import { type ApprovalService, actionHash } from "../approval";
+import { HttpError } from "../../lib/errors";
+import {
+  type ApprovalRow,
+  type ApprovalService,
+  actionHash,
+  predictAdaptive,
+  predictApproval,
+} from "../approval";
 import { loadPrincipalFacts } from "../organization";
+import { type AdaptiveReservation, prepareAdaptiveReservation } from "./adaptive-claims";
+import { adaptiveReviewForCall } from "./adaptive-review";
+import { type FrozenReview, freezeReview, lockPolicySnapshot, prepareReview, reviewMarker } from "./binding";
+import { findConsent, mayUseFirstGrant } from "./consents";
+import { callAuthority, mayRemember, personalRuleFor } from "./eligibility";
+import type { FolderApprovalPort } from "./folder";
+import { expectedHelperGrant } from "./helper-grant";
 import { botAccountInUse, currentRule, memberName, parseArgs, toolCallHashTuple, waitingForOf } from "./kind";
+import { mandatoryReview } from "./obligations";
+import { personalGate } from "./personal";
 import type { ResolvedApproval } from "./resolve";
+import { reviewableArguments } from "./risk";
+import { mayUseScheduled, scheduledSelection } from "./scheduled";
 
 /**
  * `approvalForCall` (07.5-07, D-01, D-02, D-04, P-05, APPROVE-02, APPROVE-04): the one decision of an agent action that
@@ -34,6 +56,9 @@ import type { ResolvedApproval } from "./resolve";
 export type ApprovalOutcome =
   | { kind: "none" }
   | { kind: "grant"; approvalId: string }
+  | { kind: "consent"; scope: ReusableScope; approvalId: string }
+  | { kind: "preference"; serverId: string }
+  | { kind: "scheduled"; automationId: string }
   | { kind: "required"; approvalId: string; created: boolean; waitingFor: string; requesterName: string }
   | {
       kind: "refused";
@@ -59,10 +84,16 @@ export interface ToolCallSource {
 }
 
 export interface ApprovalForCallDeps {
+  folders?: FolderApprovalPort;
+  core?: Core;
   approvals: Pick<ApprovalService, "request" | "consumeGrant">;
 }
 
 export interface ApprovalForCallInput {
+  /** Set only by the reviewed credential-free connector proxy. */
+  inventory?: true;
+  connectionId?: string;
+  defaultAccount?: boolean;
   /** The delivered turn (only its ids are trusted: the row is re-read and locked here). */
   turn: { eventId: string; agentId: string };
   tool: string;
@@ -87,20 +118,11 @@ const refused = (reason: ToolApprovalRefusal): ApprovalOutcome => ({ kind: "refu
 /** The rule a call is decided by: a policy's, or the member-session floor's. */
 type EffectiveRule = Omit<ResolvedApproval, "policyId"> & { policyId: string | null };
 
-/**
- * The member-session floor (07.8, D-11 "acting with a signed-in session requires the member's approval at minimum; an
- * admin can't relax it", D-13; ADR-0029; 07.8-14 broken window 7). Chosen semantics: the requesting member is the ONLY
- * decider of such a call, whatever 07.5 rule applies. A rule that applies still counts (its id is stored, its mode can
- * only be as strict as `always`), but its approvers (admins, unit leads, named people) never decide in the member's
- * place: the call acts with the member's own account, and ADR-0023's "the decision right decides" gives that right to
- * the member here. A stricter rule cannot remove the member, and no admin or lead can relax this. A second, additional
- * approver on top of the member is not built: the 07.2 primitive has one decision per request (an ADR-0029 note).
- * The flag is stored on the action (`requester_decides`) and is part of its hash, so a grant decided without the floor
- * never serves a call under it.
- */
+/** The member alone satisfies the personal floor. The separate policy obligations remain in the same hash. */
 function withFloor(rule: ResolvedApproval | null, floor: "always" | undefined): EffectiveRule | null {
   if (floor !== "always") return rule;
   return {
+    ...(rule?.quorumRules ? { quorumRules: rule.quorumRules } : {}),
     mode: "always",
     approverKind: "requester",
     approverUserIds: [],
@@ -127,11 +149,15 @@ async function lockKey(tx: Tx, key: string): Promise<void> {
   await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
 }
 
-export async function approvalForCall(
+async function evaluateApproval(
   tx: Tx,
   deps: ApprovalForCallDeps,
   c: ApprovalForCallInput,
-): Promise<ApprovalOutcome> {
+): Promise<
+  | ApprovalOutcome
+  | { kind: "ready"; id: string; hash: string }
+  | { kind: "automatic"; reserve: AdaptiveReservation }
+> {
   const { organizationId } = tenantOf(tx);
 
   // 1. The turn, locked (its taint is read under the lock), in this organization only (RLS): an id of another
@@ -142,18 +168,73 @@ export async function approvalForCall(
     .from(agentTurns)
     .where(eq(agentTurns.eventId, c.turn.eventId))
     .for("update");
-  if (!turn || turn.agentId !== c.turn.agentId) return refused("policy_changed");
+  if (!turn || turn.agentId !== c.turn.agentId || turn.userId !== tenantOf(tx).userId || turn.stoppedAt)
+    return refused("policy_changed");
+
+  if (c.tool === "ocw_local_folder") {
+    const action = localFolderApproval.safeParse(c.args);
+    if (
+      !action.success ||
+      !deps.folders ||
+      c.floor !== "always" ||
+      c.source.kind !== "builtin" ||
+      c.source.id ||
+      c.source.target ||
+      turn.tainted ||
+      turn.stoppedAt ||
+      turn.sessionOutputRead ||
+      turn.doneAt ||
+      !(await deps.folders.proposal(tx, turn, action.data))
+    )
+      return refused("policy_changed");
+  }
+
+  const expected = await expectedHelperGrant(tx, turn);
+  if (!expected) return refused("policy_changed");
 
   // 2. The rule that applies now (agent ∩ human, strictest wins). No rule, `never`, or `when_tainted` on a clean turn:
   //    no approval, and the arguments are never read.
+  await lockPolicySnapshot(tx);
   const policyRule = await currentRule(tx, {
     agentId: turn.agentId,
     requestedForUserId: turn.userId,
     tool: c.tool,
   });
-  const rule = withFloor(policyRule, c.floor);
-  if (!rule) return { kind: "none" };
-  if (rule.mode === "when_tainted" && !turn.tainted) return { kind: "none" };
+  const personal =
+    isApprovableTool(c.tool) &&
+    (c.source.kind === "mcp" || c.source.kind === "plugin" || c.tool === "ocw_http_request")
+      ? await personalRuleFor(tx, { agentId: turn.agentId, userId: turn.userId }, c.tool)
+      : undefined;
+  const schedule = c.source.kind === "mcp" ? await scheduledSelection(tx, turn, c.tool) : null;
+  const personalAsk = personalGate(personal);
+  const mandatory = mandatoryReview(policyRule, turn, {
+    floor: c.floor === "always",
+    explicitAsk: personal?.preference === "ask",
+    asksByDefault: personal?.asksByDefault === true,
+  });
+  if (policyRule?.quorumRules?.some((r) => r.mode !== "always")) return refused("policy_changed");
+  const effective = withFloor(policyRule, c.floor);
+  const policyAsks = effective && (effective.mode === "always" || turn.tainted);
+  const extra = await adaptiveReviewForCall(
+    deps.core,
+    tx,
+    turn,
+    c,
+    !!(
+      policyRule ||
+      personalAsk ||
+      schedule ||
+      c.floor ||
+      mandatory.independent ||
+      mandatory.requesterDecides
+    ),
+  );
+  if (extra?.kind === "refuse") return refused("policy_changed");
+  const adaptive = extra?.kind === "manual" ? extra : null;
+  const requesterDecides = mandatory.requesterDecides || (extra?.kind === "ordinary" && !policyAsks);
+  const independent = mandatory.independent;
+  const rule = policyAsks ? effective : personalAsk || schedule || extra ? withFloor(null, "always") : null;
+  if (!rule) return expected.pinned ? refused("policy_changed") : { kind: "none" };
 
   const [conv] = await tx
     .select({ id: conversations.id })
@@ -165,18 +246,42 @@ export async function approvalForCall(
 
   // 3. The exact arguments: sent, canonical and within bounds.
   if (c.args === null) return refused("policy_changed");
-  let canonical: string;
-  try {
-    canonical = canonicalJson(c.args);
-  } catch (err) {
-    if (err instanceof CanonicalJsonError) return refused("arguments_invalid");
-    throw err;
-  }
-  if (Buffer.byteLength(canonical, "utf8") > TOOL_APPROVAL_LIMITS.argumentsBytes) {
-    return refused("arguments_too_large");
-  }
+  const reviewed = reviewableArguments(c.args);
+  if ("reason" in reviewed) return refused(reviewed.reason);
+  const { canonical } = reviewed;
   const argumentsSha256 = sha256Hex(canonical);
-  const requesterDecides = c.floor === "always";
+
+  const authority = await callAuthority(
+    tx,
+    turn,
+    c.tool,
+    c.source.kind === "mcp" ? c.source.id : null,
+    personal,
+    c.connectionId ?? null,
+  );
+  let review: FrozenReview | null = null;
+  if (independent) {
+    try {
+      review = await prepareReview(tx, turn, {
+        tool: c.tool,
+        sourceKind: c.source.kind,
+        sourceId: c.source.id,
+        target: c.source.target,
+        args: c.args,
+        requesterDecides,
+        account: authority.binding,
+      });
+    } catch (error) {
+      if (error instanceof HttpError) return refused("policy_changed");
+      throw error;
+    }
+    if (!review) return refused("policy_changed");
+  }
+  const fallback =
+    extra?.kind === "ordinary"
+      ? sha256Hex(JSON.stringify(["inventory.once", c.source.id, authority.sourceEventId, authority.binding]))
+      : authority.binding;
+  const consentBinding = review ? reviewMarker(review) : (adaptive?.marker ?? fallback);
   // 07.26-16 (D-46): whose account runs the call is bound into the hash, read here exactly as `hashInput` reads it
   // (no input from the caller), so the grant lookup and the stored request use one value.
   const botAccount = await botAccountInUse(tx, {
@@ -184,18 +289,25 @@ export async function approvalForCall(
     sourceKind: c.source.kind,
     sourceId: c.source.id,
   });
+  const tuple = {
+    agentId: turn.agentId,
+    requestedForUserId: turn.userId,
+    conversationId: turn.conversationId,
+    tool: c.tool,
+    argumentsSha256,
+    requesterDecides,
+    botAccount,
+  };
   const hash = actionHash(
     TOOL_CALL_KIND,
-    toolCallHashTuple({
-      agentId: turn.agentId,
-      requestedForUserId: turn.userId,
-      conversationId: turn.conversationId,
-      tool: c.tool,
-      argumentsSha256,
-      requesterDecides,
-      botAccount,
-    }),
+    toolCallHashTuple({ ...tuple, consentBinding, connectionId: c.connectionId ?? null }),
   );
+  if (expected.pinned && expected.pinned.hash !== hash) return refused("policy_changed");
+  // Only a pre-upgrade grant that has no account atom may be spent on the current default.
+  const legacyAccountlessGrant =
+    !review && c.connectionId && c.defaultAccount && !botAccount
+      ? actionHash(TOOL_CALL_KIND, toolCallHashTuple(tuple))
+      : null;
   const toolCallId =
     c.toolCallId && c.toolCallId.length >= 1 && c.toolCallId.length <= 200 ? c.toolCallId : null;
 
@@ -204,58 +316,139 @@ export async function approvalForCall(
   if (toolCallId) await lockKey(tx, `tool.call:${organizationId}:${turn.eventId}:${toolCallId}`);
   await lockKey(tx, `tool.call:${organizationId}:${hash}`);
 
-  // 5. An approved, unused grant for exactly this action, still inside its use window: consumed once, here.
-  const [grant] = await tx
-    .select({ id: approvalRequests.id })
+  // An explicit refusal also survives a change of policy or connection. A person said no to exactly this in the last 24 h: no new card.
+  const [denied] = await tx
+    .select({ decidedBy: approvalRequests.decidedBy, note: approvalRequests.decisionNote })
     .from(approvalRequests)
     .innerJoin(toolCallApprovals, eq(toolCallApprovals.id, approvalRequests.resourceId))
     .where(
       and(
         eq(approvalRequests.kind, TOOL_CALL_KIND),
-        eq(toolCallApprovals.actionHash, hash),
-        eq(approvalRequests.actionHash, hash),
+        eq(toolCallApprovals.agentId, turn.agentId),
+        eq(toolCallApprovals.requestedForUserId, turn.userId),
+        eq(toolCallApprovals.conversationId, turn.conversationId),
+        eq(toolCallApprovals.tool, c.tool),
+        eq(toolCallApprovals.argumentsSha256, argumentsSha256),
+        eq(approvalRequests.status, "denied"),
+        sql`${approvalRequests.decidedAt} > now() - make_interval(secs => ${DENIED_SUPPRESS_SECS})`,
+      ),
+    )
+    .orderBy(desc(approvalRequests.decidedAt))
+    .limit(1);
+  if (denied) return review || adaptive ? refused("approval_denied") : deniedBy(tx, denied);
+
+  if (
+    adaptive &&
+    !adaptive.returning &&
+    deps.core &&
+    c.inventory &&
+    !review &&
+    !requesterDecides &&
+    !botAccount
+  ) {
+    const reserve = await prepareAdaptiveReservation(deps.core, tx, turn, c, adaptive, hash);
+    if (reserve) return { kind: "automatic", reserve };
+  }
+
+  const eligible =
+    !extra && !review && !requesterDecides && (await mayRemember(tx, authority, c.tool, c.args, hash));
+
+  // 5. An approved, unused grant for exactly this action, still inside its use window: consumed once, here.
+  const [grant] = await tx
+    .select({ id: approvalRequests.id, actionHash: approvalRequests.actionHash })
+    .from(approvalRequests)
+    .innerJoin(toolCallApprovals, eq(toolCallApprovals.id, approvalRequests.resourceId))
+    .where(
+      and(
+        eq(approvalRequests.kind, TOOL_CALL_KIND),
+        eq(toolCallApprovals.actionHash, approvalRequests.actionHash),
+        or(
+          eq(approvalRequests.actionHash, hash),
+          legacyAccountlessGrant
+            ? and(
+                isNull(toolCallApprovals.connectionId),
+                isNull(toolCallApprovals.consentBinding),
+                eq(approvalRequests.actionHash, legacyAccountlessGrant),
+              )
+            : undefined,
+        ),
+        turn.privateKind === "helper"
+          ? expected.pinned
+            ? eq(approvalRequests.id, expected.pinned.id)
+            : sql`false`
+          : undefined,
         eq(approvalRequests.status, "approved"),
         isNull(approvalRequests.consumedAt),
         sql`${approvalRequests.decidedAt} + make_interval(secs => ${GRANT_USE_SECS}) > now()`,
         sql`${approvalRequests.expiresAt} > now()`,
       ),
     )
-    .orderBy(desc(approvalRequests.decidedAt))
+    .orderBy(desc(sql`${approvalRequests.actionHash}=${hash}`), desc(approvalRequests.decidedAt))
     .limit(1);
-  if (grant) {
-    const used = await deps.approvals.consumeGrant(tx, {
-      id: grant.id,
-      kind: TOOL_CALL_KIND,
-      actionHash: hash,
-    });
-    return used.ok ? { kind: "grant", approvalId: grant.id } : refused("approval_used");
+  if (adaptive && (grant || adaptive.returning) && (!grant || grant.id !== adaptive.returning))
+    return refused("policy_changed");
+  if (grant && (await mayUseFirstGrant(tx, grant.id, authority, eligible))) {
+    return { kind: "ready", id: grant.id, hash: grant.actionHash };
   }
 
-  // 6. This turn already ran this action with a grant: once only.
+  // A cancelled first dispatch cannot fall through to another form of preapproval. A new human turn
+  // may ask for its own review immediately, even while the original one-use window is still open.
+  if (grant && authority.sourceEventId !== turn.eventId) return refused("policy_changed");
+
+  if (eligible) {
+    const automationId = mayUseScheduled(schedule, authority);
+    if (automationId) return { kind: "scheduled", automationId };
+    const consent = await findConsent(tx, authority, hash);
+    if (consent) return { kind: "consent", ...consent };
+    if (authority.connector?.personalAllow && c.source.id)
+      return { kind: "preference", serverId: c.source.id };
+  }
+
+  if (expected.pinned) return refused("approval_used");
+
+  // The source of a review is followed only while its grant is live. Once applied, the
+  // rerun has its own event ID in the hash. Its immutable claim still proves an exact
+  // replay. Use that evidence only to refuse, never to revive the original authority.
   const [usedHere] = await tx
     .select({ id: agentToolCalls.id })
     .from(agentToolCalls)
     .innerJoin(approvalRequests, eq(approvalRequests.id, agentToolCalls.approvalId))
+    .leftJoin(toolCallApprovals, eq(toolCallApprovals.id, approvalRequests.resourceId))
     .where(
       and(
         eq(agentToolCalls.eventId, turn.eventId),
         eq(approvalRequests.kind, TOOL_CALL_KIND),
-        eq(approvalRequests.actionHash, hash),
+        or(
+          eq(approvalRequests.actionHash, hash),
+          review
+            ? and(
+                eq(approvalRequests.cardMessageId, turn.messageId),
+                isNotNull(approvalRequests.consumedAt),
+                eq(agentToolCalls.agentId, turn.agentId),
+                eq(agentToolCalls.userId, turn.userId),
+                eq(agentToolCalls.decision, "allowed"),
+                eq(toolCallApprovals.tool, c.tool),
+                eq(toolCallApprovals.argumentsSha256, argumentsSha256),
+              )
+            : undefined,
+        ),
       ),
     )
     .limit(1);
   if (usedHere) return refused("approval_used");
 
-  // 7. A grant of exactly this action was just used (by another turn, e.g. a concurrent re-run): still inside its use
+  // 7. A one-time grant of exactly this action was just used (by another turn, e.g. a concurrent re-run): still inside its use
   //    window it is "used", not a reason for a second card. After the window the action may be asked for again.
   const [justUsed] = await tx
     .select({ id: approvalRequests.id })
     .from(approvalRequests)
     .innerJoin(toolCallApprovals, eq(toolCallApprovals.id, approvalRequests.resourceId))
+    .leftJoin(approvalConsents, eq(approvalConsents.approvalId, approvalRequests.id))
     .where(
       and(
         eq(approvalRequests.kind, TOOL_CALL_KIND),
         eq(toolCallApprovals.actionHash, hash),
+        isNull(approvalConsents.id),
         eq(approvalRequests.status, "applied"),
         sql`${approvalRequests.decidedAt} + make_interval(secs => ${GRANT_USE_SECS}) > now()`,
       ),
@@ -268,7 +461,10 @@ export async function approvalForCall(
     kind: "required",
     approvalId,
     created,
-    waitingFor: await waitingForOf(tx, { requestedForUserId: turn.userId }, rule),
+    waitingFor:
+      review || adaptive
+        ? "the required reviewers"
+        : await waitingForOf(tx, { requestedForUserId: turn.userId }, rule),
     requesterName,
   });
 
@@ -279,6 +475,7 @@ export async function approvalForCall(
       .select({
         id: approvalRequests.id,
         status: approvalRequests.status,
+        actionHash: approvalRequests.actionHash,
         live: sql<boolean>`${approvalRequests.expiresAt} > now()`,
         decidedBy: approvalRequests.decidedBy,
         note: approvalRequests.decisionNote,
@@ -294,12 +491,18 @@ export async function approvalForCall(
       )
       .limit(1);
     if (retry) {
+      if ((adaptive || review) && retry.actionHash !== hash) return refused("policy_changed");
       if (retry.status === "pending" && retry.live) return required(retry.id, false);
-      return retry.status === "denied" ? deniedBy(tx, retry) : refused("approval_used");
+      return retry.status === "denied"
+        ? review
+          ? refused("approval_denied")
+          : deniedBy(tx, retry)
+        : refused("approval_used");
     }
   }
 
   // 9. The same action already waits for a person: no second card.
+  if (expected.ordinal >= 5) return refused("policy_changed");
   const [pending] = await tx
     .select({ id: approvalRequests.id })
     .from(approvalRequests)
@@ -315,23 +518,6 @@ export async function approvalForCall(
     .orderBy(desc(approvalRequests.createdAt))
     .limit(1);
   if (pending) return required(pending.id, false);
-
-  // 10. A person said no to exactly this in the last 24 h: no new card.
-  const [denied] = await tx
-    .select({ decidedBy: approvalRequests.decidedBy, note: approvalRequests.decisionNote })
-    .from(approvalRequests)
-    .innerJoin(toolCallApprovals, eq(toolCallApprovals.id, approvalRequests.resourceId))
-    .where(
-      and(
-        eq(approvalRequests.kind, TOOL_CALL_KIND),
-        eq(toolCallApprovals.actionHash, hash),
-        eq(approvalRequests.status, "denied"),
-        sql`${approvalRequests.decidedAt} > now() - make_interval(secs => ${DENIED_SUPPRESS_SECS})`,
-      ),
-    )
-    .orderBy(desc(approvalRequests.decidedAt))
-    .limit(1);
-  if (denied) return deniedBy(tx, denied);
 
   // 11. At most 5 pending per (agent, requester).
   const [open] = await tx
@@ -369,15 +555,32 @@ export async function approvalForCall(
       sourceId: c.source.id,
       target: c.source.target ? c.source.target.slice(0, 255) : null,
       argumentsCanonical: canonical,
+      connectionId: c.connectionId ?? null,
       argumentsSha256,
       actionHash: hash,
       tainted: turn.tainted,
+      consentBinding,
       policyId: rule.policyId ?? null,
       requesterDecides,
     })
     .returning({ id: toolCallApprovals.id });
   if (!stored) throw new Error("tool call approval insert returned no row");
+  // A prediction has no execution path. It is attached only when a real pending request is created.
+  const shadowReason = await predictApproval(
+    tx,
+    { agentId: turn.agentId, userId: turn.userId, tool: c.tool },
+    !eligible || personal?.preference === "ask" || !authority.connector?.scopes.length,
+  );
   const request = await deps.approvals.request(tx, {
+    ...(review ? { beforeHash: (current: Tx, row: ApprovalRow) => freezeReview(current, row, review) } : {}),
+    ...(adaptive
+      ? {
+          beforeHash: async (current: Tx, row: ApprovalRow) => {
+            await predictAdaptive(current, row, adaptive.row.id, adaptive.occurrence);
+          },
+        }
+      : {}),
+    shadowReason,
     kind: TOOL_CALL_KIND,
     resourceId: stored.id,
     requestedByAgentId: turn.agentId,
@@ -427,4 +630,90 @@ export async function usableGrantArgs(
     .orderBy(desc(approvalRequests.decidedAt))
     .limit(20);
   return rows.map((r) => parseArgs(r));
+}
+
+/** Only a live grant and its exact share can add a connector operation to a re-run delivered
+ * inside another person's decision transaction. No account lookup under the approver's lens.
+ * The proxy still selects the bound account and consumes the grant as the requester. */
+export async function sharedConnectorGrant(
+  tx: Tx,
+  p: { agentId: string; userId: string; messageId: string; conversationId: string; judgedId: string },
+): Promise<{ serverId: string; tool: string } | null> {
+  const actor = tenantOf(tx).userId;
+  if (!actor || actor === p.userId) return null;
+  const [grant] = await tx
+    .select({ serverId: toolCallApprovals.sourceId, tool: toolCallApprovals.tool })
+    .from(approvalRequests)
+    .innerJoin(toolCallApprovals, eq(toolCallApprovals.id, approvalRequests.resourceId))
+    .innerJoin(memberAccountShares, eq(memberAccountShares.resourceId, toolCallApprovals.connectionId))
+    .where(
+      and(
+        eq(approvalRequests.kind, TOOL_CALL_KIND),
+        eq(approvalRequests.mode, "grant"),
+        eq(approvalRequests.actionHash, toolCallApprovals.actionHash),
+        eq(approvalRequests.status, "approved"),
+        eq(approvalRequests.cardMessageId, p.messageId),
+        eq(approvalRequests.decidedBy, actor),
+        eq(approvalRequests.requestedByAgentId, p.agentId),
+        eq(approvalRequests.requestedForUserId, p.userId),
+        isNull(approvalRequests.consumedAt),
+        sql`${approvalRequests.decidedAt} + make_interval(secs => ${GRANT_USE_SECS}) > now()`,
+        sql`${approvalRequests.expiresAt} > now()`,
+        eq(toolCallApprovals.agentId, p.agentId),
+        eq(toolCallApprovals.requestedForUserId, p.userId),
+        eq(toolCallApprovals.conversationId, p.conversationId),
+        eq(toolCallApprovals.sourceKind, "mcp"),
+        eq(memberAccountShares.resourceKind, "connector"),
+        eq(memberAccountShares.userId, p.userId),
+        eq(memberAccountShares.conversationId, p.judgedId),
+        isNull(memberAccountShares.revokedAt),
+      ),
+    )
+    .limit(1);
+  return grant?.serverId ? { serverId: grant.serverId, tool: grant.tool } : null;
+}
+
+/** A grant is staged only for this claim transaction. A failed final check cannot be retried on the prepared value. */
+export interface PreparedApproval {
+  readonly outcome: ApprovalOutcome;
+  /** Present only on the credential-free adapter. This cannot be consumed as a grant. */
+  readonly reserveAdaptiveCall?: AdaptiveReservation;
+  consume(tx: Tx): Promise<ApprovalOutcome>;
+}
+export async function prepareApprovalForCall(
+  tx: Tx,
+  deps: ApprovalForCallDeps,
+  c: ApprovalForCallInput,
+): Promise<PreparedApproval> {
+  const result = await evaluateApproval(tx, deps, c);
+  const outcome: ApprovalOutcome =
+    result.kind === "ready"
+      ? { kind: "grant", approvalId: result.id }
+      : result.kind === "automatic"
+        ? { kind: "none" }
+        : result;
+  let spent = false;
+  return {
+    outcome,
+    ...(result.kind === "automatic" ? { reserveAdaptiveCall: result.reserve } : {}),
+    async consume(current) {
+      if (result.kind === "automatic") return refused("policy_changed");
+      if (current !== tx || spent) return refused("approval_used");
+      spent = true;
+      if (result.kind !== "ready") return outcome;
+      const used = await deps.approvals.consumeGrant(tx, {
+        id: result.id,
+        kind: TOOL_CALL_KIND,
+        actionHash: result.hash,
+      });
+      return used.ok ? outcome : refused("approval_used");
+    },
+  };
+}
+export async function approvalForCall(
+  tx: Tx,
+  deps: ApprovalForCallDeps,
+  c: ApprovalForCallInput,
+): Promise<ApprovalOutcome> {
+  return (await prepareApprovalForCall(tx, deps, c)).consume(tx);
 }

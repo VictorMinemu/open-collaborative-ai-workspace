@@ -1,14 +1,28 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { request as httpRequest } from "node:http";
-import { BOT_FILE_LIMITS, RUNTIME_FILE_LAND_WITHIN_HEADER, RUNTIME_FILE_ROUTE } from "@ocw/contracts";
-import type { Tx } from "@ocw/db";
+import { isDeepStrictEqual } from "node:util";
+import {
+  BOT_FILE_LIMITS,
+  WORK_SESSION_GRAINS as G,
+  RUNTIME_FILE_LAND_WITHIN_HEADER,
+  RUNTIME_FILE_ROUTE,
+} from "@ocw/contracts";
+import { deviceCommands, type Tx } from "@ocw/db";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createEnvFileSecretStore } from "../../lib/secret-store";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { eventually, FakeDevice } from "../../testing-device";
+import { pairSignedDevice } from "../../testing-device-grant";
+import { sessionTransferOrigin } from "../../testing-session-transfer";
 import { startTestStorage, type TestStorage, uploadAttachment } from "../../testing-storage";
-import { connectWithProject, invite, pairDevice, startSession } from "../../testing-workzone";
+import {
+  connectWithProject,
+  invite,
+  pairDevice,
+  pairLegacyDevice,
+  startSession,
+} from "../../testing-workzone";
 import { attachmentKey, createObjectStorage, type ObjectStorage } from "../artifact";
 import { insertTransfer } from "./bot-files";
 
@@ -34,14 +48,18 @@ let stack: TestStack;
 let su: pg.Client;
 let admin: TestClient;
 let orgId: string;
+let orgB: string;
 let deviceA: FakeDevice;
 let deviceAId: string;
-let deviceAToken: string;
+let legacyToken: string;
+let secondaryDevice: string;
 let jwtA: string;
 let sessionId: string;
 let general: string;
 let attachmentId: string;
 let attachmentSha: string;
+let origin: Awaited<ReturnType<typeof sessionTransferOrigin>>;
+let bigSha: string | null;
 let bigId: string;
 /** Device B: another device of organization A, with its own valid JWT. */
 let jwtB: string;
@@ -62,29 +80,55 @@ function inOrg<T>(fn: (tx: Tx) => Promise<T>, organizationId = orgId): Promise<T
 }
 
 /** One `to_device` ledger row for device A (or `over`), naming the uploaded attachment. */
-async function transfer(over: Record<string, unknown> = {}): Promise<string> {
+async function transfer(over: Record<string, unknown> = {}, enqueue = false): Promise<string> {
   const id = randomUUID();
-  await inOrg((tx) =>
-    insertTransfer(tx, {
+  const path = "docs/plan.txt";
+  await inOrg(async (tx) => {
+    const row = await insertTransfer(tx, {
       id,
       organizationId: orgId,
       workSessionId: sessionId,
-      agentId: randomUUID(),
-      eventId: randomUUID(),
+      agentId: origin.agentId,
+      eventId: origin.eventId,
       deviceId: deviceAId,
       conversationId: general,
       direction: "to_device",
       attachmentId,
-      maxBytes: 25 * 1024 * 1024,
+      maxBytes: BIG_BYTES,
       limitSource: "organization",
       sizeBytes: Buffer.byteLength(FILE_TEXT),
       sha256: attachmentSha,
-      pathLength: 12,
+      pathLength: path.length,
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
       ...over,
-    }),
-  );
+    });
+    if (!enqueue && row.direction === "to_device") {
+      await tx.insert(deviceCommands).values({
+        id,
+        organizationId: orgId,
+        deviceId: row.deviceId,
+        workSessionId: row.workSessionId,
+        kind: "session.file.write",
+        status: "sent",
+        payload: { path, sizeBytes: row.sizeBytes, sha256: row.sha256, overwrite: false },
+      });
+    }
+  });
   return id;
+}
+
+async function withdraw(permission: typeof G.FILES_DOWNLOAD | typeof G.FILES_SHARE) {
+  const me = await admin.request("GET", "/api/v1/me");
+  const result = await admin.request("POST", "/api/v1/permission-rules", {
+    subjectKind: "user",
+    subjectId: (me.body!.user as { id: string }).id,
+    permission,
+    effect: "deny",
+  });
+  expect(result.status).toBe(200);
+  return async () => {
+    expect((await admin.request("DELETE", `/api/v1/permission-rules/${result.body!.id}`)).status).toBe(200);
+  };
 }
 
 async function statusOf(id: string): Promise<{ status: string; failure: string | null }> {
@@ -95,7 +139,12 @@ async function statusOf(id: string): Promise<{ status: string; failure: string |
 beforeAll(async () => {
   storage = await startTestStorage();
   stack = await startTestStack({
-    env: { ...storage.env, LOG_LEVEL: "info", OCW_ATTACHMENT_MAX_BYTES: String(64 * 1024 * 1024) },
+    env: {
+      ...storage.env,
+      OCW_MODEL_PROVIDER: "mock",
+      LOG_LEVEL: "info",
+      OCW_ATTACHMENT_MAX_BYTES: String(64 * 1024 * 1024),
+    },
     botFileTransferIdleMs: IDLE_MS,
     logStream: { write: (line) => void logs.push(line) },
   });
@@ -111,7 +160,7 @@ beforeAll(async () => {
   orgId = (setup.body!.organization as { id: string }).id;
   const paired = await pairDevice(stack, admin, "Víctor's MacBook");
   deviceAId = paired.deviceId;
-  deviceAToken = paired.token;
+  legacyToken = (await pairLegacyDevice(stack, admin, "Legacy transfer peer")).token;
   ({ device: deviceA } = await connectWithProject(stack, admin, paired.token, {
     localId: "lp_ocw",
     name: "ocw",
@@ -122,11 +171,17 @@ beforeAll(async () => {
   const bytes = new TextEncoder().encode(FILE_TEXT);
   attachmentSha = sha256(bytes);
   attachmentId = await uploadAttachment(admin, general, { name: FILE_NAME, type: "text/plain", bytes });
-  jwtA = await FakeDevice.exchange(stack.baseUrl, deviceAToken);
+  jwtA = await FakeDevice.exchange(stack.baseUrl, paired.token);
   const big = new Uint8Array(BIG_BYTES).fill(0x61);
   bigId = await uploadAttachment(admin, general, { name: BIG_NAME, type: "text/plain", bytes: big });
+  bigSha = (await su.query("select sha256 from app.attachments where id=$1", [bigId])).rows[0].sha256;
+  expect(
+    (await admin.request("PUT", "/api/v1/work-zone-policy", { botFileMaxBytes: BIG_BYTES })).status,
+  ).toBe(200);
+  origin = await sessionTransferOrigin(su, admin, sessionId, general, { files: [attachmentId, bigId] });
 
   const b = await pairDevice(stack, admin, "Lab box");
+  secondaryDevice = b.token;
   jwtB = await FakeDevice.exchange(stack.baseUrl, b.token);
   const c = await pairDevice(stack, admin, "Old laptop");
   jwtRevoked = await FakeDevice.exchange(stack.baseUrl, c.token);
@@ -135,7 +190,7 @@ beforeAll(async () => {
 
   // Organization B: Eve leaves A and becomes the admin of her own organization (the 07.5 / 07.9 matrix pattern).
   const { client: eve, userId: eveId } = await invite(stack, admin, "eve@example.test", "Eve", "developer");
-  const orgB = randomUUID();
+  orgB = randomUUID();
   await su.query("insert into auth.organization (id, name, slug) values ($1, 'Other', $2)", [
     orgB,
     `o-${orgB}`,
@@ -163,6 +218,38 @@ afterAll(async () => {
 });
 
 describe("tracer: a device GETs an attachment's bytes through its transfer, under its JWT, once (D-02, D-08)", () => {
+  it("withdrawal after transfer claim prevents delivery while the GET waits for storage", async () => {
+    const id = await transfer();
+    const storage = stack.built.storage!;
+    const original = storage.stream.bind(storage);
+    let restore: (() => Promise<void>) | undefined;
+    const gate = vi.spyOn(storage, "stream").mockImplementationOnce(async (key) => {
+      expect((await statusOf(id)).status).toBe("streaming");
+      restore = await withdraw(G.FILES_DOWNLOAD);
+      return original(key);
+    });
+    try {
+      const response = await get(id, jwtA);
+      expect(gate).toHaveBeenCalledOnce();
+      expect(response.status).toBe(410);
+      expect((await response.text()).includes(FILE_TEXT)).toBe(false);
+      expect(await statusOf(id)).toEqual({ status: "failed", failure: "not_allowed" });
+    } finally {
+      gate.mockRestore();
+      await restore?.();
+    }
+    expect((await get(id, jwtA)).status).toBe(410);
+  });
+
+  it("rejects an unrelated turn or conversation at claim", async () => {
+    for (const over of [{ eventId: randomUUID() }, { agentId: randomUUID() }]) {
+      const id = await transfer(over);
+      const res = await get(id, jwtA);
+      expect(res.status).toBe(410);
+      expect(await statusOf(id)).toEqual({ status: "failed", failure: "not_allowed" });
+    }
+  });
+
   it("streams the exact bytes with content-length and no-store, then the row is streamed; a second GET is 410", async () => {
     const id = await transfer();
     const res = await get(id, jwtA);
@@ -182,7 +269,7 @@ describe("tracer: a device GETs an attachment's bytes through its transfer, unde
 
   it("answers 401 to the raw device token and to no token, and the row stays pending (PD-05)", async () => {
     const id = await transfer();
-    expect((await get(id, deviceAToken)).status).toBe(401);
+    expect((await get(id, legacyToken)).status).toBe(401);
     expect((await get(id)).status).toBe(401);
     expect(await statusOf(id)).toEqual({ status: "pending", failure: null });
     expect((await get(id, jwtA)).status).toBe(200);
@@ -195,7 +282,7 @@ describe("tracer: a device GETs an attachment's bytes through its transfer, unde
       sha256: attachmentSha,
       overwrite: false,
     };
-    const id = await transfer();
+    const id = await transfer({}, true);
     await inOrg((tx) =>
       stack.built.deviceHub.enqueue(tx, {
         id,
@@ -220,7 +307,7 @@ describe("tracer: a device GETs an attachment's bytes through its transfer, unde
   });
 
   it("FakeDevice.serveFileCommand with ackAs acks that error without a request (an old daemon)", async () => {
-    const id = await transfer();
+    const id = await transfer({}, true);
     await inOrg((tx) =>
       stack.built.deviceHub.enqueue(tx, {
         id,
@@ -244,13 +331,9 @@ describe("tracer: a device GETs an attachment's bytes through its transfer, unde
     expect((await statusOf(id)).status).toBe("pending");
   });
 
-  it("the Device Link still accepts the device JWT and the legacy device token (the shared check)", async () => {
-    const viaToken = await FakeDevice.open(stack.baseUrl, deviceAToken);
-    await viaToken.close();
-    const viaJwt = await FakeDevice.open(
-      stack.baseUrl,
-      await FakeDevice.exchange(stack.baseUrl, deviceAToken),
-    );
+  it("the Device Link accepts a signed session and refuses the previous device token", async () => {
+    await expect(FakeDevice.open(stack.baseUrl, legacyToken)).rejects.toThrow("HTTP 401");
+    const viaJwt = await FakeDevice.connect(stack.baseUrl, secondaryDevice);
     await viaJwt.close();
     await expect(FakeDevice.open(stack.baseUrl, "not-a-token")).rejects.toThrow("HTTP 401");
     expect(BOT_FILE_LIMITS.concurrentTransfersPerProcess).toBe(4);
@@ -260,7 +343,7 @@ describe("tracer: a device GETs an attachment's bytes through its transfer, unde
 
 describe("a transfer stream ends by its own deadline, and frees its slot (review WR-01)", () => {
   const MARGIN = BOT_FILE_LIMITS.transferLandMarginMs;
-  const big = () => ({ attachmentId: bigId, sizeBytes: BIG_BYTES, sha256: null });
+  const big = () => ({ attachmentId: bigId, sizeBytes: BIG_BYTES, sha256: bigSha });
 
   it("the GET names the time left to land the file; a row with less than the margin left is over (410, timeout)", async () => {
     const id = await transfer({ expiresAt: new Date(Date.now() + 60_000).toISOString() });
@@ -345,17 +428,43 @@ describe("only the right device, once, in time; a busy server never burns the tr
     expect(await statusOf(failed)).toEqual({ status: "failed", failure: "transfer_timeout" });
   });
 
-  it("a revoked device's JWT and a JWT naming another organization for the device answer 401", async () => {
-    const id = await transfer();
-    expect((await get(id, jwtRevoked)).status).toBe(401);
-    // The device principal's `device.link` is decided in the JWT's organization: there, device A does not exist.
-    const elsewhere = await stack.built.core.identity.signDeviceAccessToken({
-      deviceId: deviceAId,
-      organizationId: randomUUID(),
+  it("requires the approved device in its own organization and rejects its JWT immediately on revocation", async () => {
+    // A session remains attached to the same device after its owner replaces a lost key.
+    const paired = await pairDevice(stack, admin, "Transfer fixture");
+    const { device, projectId } = await connectWithProject(stack, admin, paired.token, {
+      localId: "lp_transfer",
+      name: "transfer",
     });
+    let workSessionId: string;
+    try {
+      workSessionId = await startSession(admin, device, projectId, { title: "Signed transfer" });
+    } finally {
+      await device.close();
+    }
+    const { deviceId } = paired;
+    const { claims } = await pairSignedDevice(stack, admin, { intent: "replace_lost_key", deviceId });
+    expect(claims.deviceId).toBe(deviceId);
+    const { identity } = stack.built.core;
+    const good = await identity.signDeviceAccessToken(claims);
+    const other = { ...claims, organizationId: orgB };
+    const elsewhere = await identity.signDeviceAccessToken(other);
+    expect(isDeepStrictEqual(await identity.verifyDeviceAccessToken(good.token), claims)).toBe(true);
+    expect(isDeepStrictEqual(await identity.verifyDeviceAccessToken(elsewhere.token), other)).toBe(true);
+    const { agentId, eventId } = await sessionTransferOrigin(su, admin, workSessionId, general, {
+      messageId: origin.messageId,
+    });
+    const id = await transfer({ workSessionId, deviceId, agentId, eventId });
+    expect((await get(id, jwtRevoked)).status).toBe(401);
     expect((await get(id, elsewhere.token)).status).toBe(401);
     expect(await statusOf(id)).toEqual({ status: "pending", failure: null });
-  });
+    const response = await get(id, good.token);
+    expect(response.status).toBe(200);
+    expect(sha256(new Uint8Array(await response.arrayBuffer()))).toBe(attachmentSha);
+    const pending = await transfer({ workSessionId, deviceId, agentId, eventId });
+    expect((await admin.request("DELETE", `/api/v1/devices/${deviceId}`)).status).toBe(200);
+    expect((await get(pending, good.token)).status).toBe(401);
+    expect(await statusOf(pending)).toEqual({ status: "pending", failure: null });
+  }, 30_000);
 
   it("a GET of a from_device row answers 404", async () => {
     const id = await transfer({ direction: "from_device", sizeBytes: null, sha256: null });
@@ -399,7 +508,7 @@ describe("only the right device, once, in time; a busy server never burns the tr
   it("an organization's slow streams make its next GET 503 busy with its row still pending; once one ends, it streams (review WR-01)", async () => {
     // One organization holds at most its share of the app's slots (the rest stay for the others: transfer-slots.test).
     const max = BOT_FILE_LIMITS.concurrentTransfersPerOrganization;
-    const big = { attachmentId: bigId, sizeBytes: BIG_BYTES, sha256: null };
+    const big = { attachmentId: bigId, sizeBytes: BIG_BYTES, sha256: bigSha };
     const held: Array<{ id: string; res: Response; abort: AbortController }> = [];
     try {
       for (let i = 0; i < max; i++) {
@@ -479,7 +588,12 @@ describe("the device PUTs a session file into its transfer (D-03, PD-05, PD-17)"
 
   /** One `from_device` ledger row of device A and its `session.file.read` command (same id), as 11 will enqueue. */
   async function fromDevice(over: Record<string, unknown> = {}): Promise<Upload> {
-    const up = { id: randomUUID(), attachmentId: randomUUID(), eventId: randomUUID(), agentId: randomUUID() };
+    const up = {
+      id: randomUUID(),
+      attachmentId: randomUUID(),
+      eventId: origin.eventId,
+      agentId: origin.agentId,
+    };
     const maxBytes = (over.maxBytes as number | undefined) ?? 20 * MiB;
     await inOrg(async (tx) => {
       await insertTransfer(tx, {
@@ -577,6 +691,25 @@ describe("the device PUTs a session file into its transfer (D-03, PD-05, PD-17)"
     for await (const chunk of await objects.stream(key)) hash.update(chunk as Buffer);
     return hash.digest("hex");
   }
+
+  it("withdrawal after transfer claim prevents delivery while the PUT waits for bytes", async () => {
+    const up = await fromDevice();
+    const { req, answer } = openPut(up.id, jwtA, { declared: 1024, send: pdf(512), end: false });
+    let restore: (() => Promise<void>) | undefined;
+    try {
+      await eventually(async () => (await ledger(up.id)).status === "streaming");
+      restore = await withdraw(G.FILES_SHARE);
+      req.end(Buffer.alloc(512));
+      expect((await answer).status).toBe(410);
+      expect(await statusOf(up.id)).toEqual({ status: "failed", failure: "not_allowed" });
+      expect(await attachmentRow(up.attachmentId)).toBeUndefined();
+      expect(await objects.head(up.key)).toBeNull();
+    } finally {
+      req.destroy();
+      await restore?.();
+    }
+    expect((await put(up.id, jwtA, pdf(1024))).status).toBe(410);
+  });
 
   it("tracer: 17 MiB of a PDF become a pending attachment of the bot's turn, stored in three parts (E21)", async () => {
     const up = await fromDevice();
@@ -716,7 +849,7 @@ describe("the device PUTs a session file into its transfer (D-03, PD-05, PD-17)"
     expect(await ledger(wrongWay.id)).toMatchObject({ status: "pending", failure: null });
 
     // The raw device token is never accepted, and nothing was spent: the right device still gets it.
-    expect((await put(mine.id, deviceAToken, body)).status).toBe(401);
+    expect((await put(mine.id, legacyToken, body)).status).toBe(401);
     expect((await put(mine.id, jwtA, body)).status).toBe(200);
   });
 

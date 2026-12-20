@@ -9,6 +9,7 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { sessionLabels } from "@/lib/session-visibility";
 import { cn } from "@/lib/utils";
 import { projectHref } from "@/lib/work-zone-routes";
+import { useSessionFolderLabel } from "../../local-folders/folder-status-provider";
 import { RUNTIMES } from "../meta";
 import { ROW_LINK_RESERVE, ROW_SLOT_STEP_ASIDE, SessionRowActions } from "../session-actions/row-actions";
 import { VisibilityMarker, VisibilitySrSuffix } from "../visibility/visibility-marker";
@@ -188,6 +189,7 @@ export function SessionSubRow({
   viewerId: string | null;
 }) {
   const status = rowStatusText(s, now);
+  const folderLabel = useSessionFolderLabel(s.id);
   const { srSuffix } = sessionLabels(s, viewerId);
   // A settled session shows here only while it is open (UI-SPEC § 6).
   const settled = !["provisioning", "running", "waiting_approval", "host_offline", "idle"].includes(s.status);
@@ -198,7 +200,7 @@ export function SessionSubRow({
         data-testid="session-row"
         data-status={s.status}
         aria-current={active ? "page" : undefined}
-        aria-label={`${s.title}, ${status.text}${srSuffix}`}
+        aria-label={`${s.title}, ${folderLabel ?? status.text}${srSuffix}`}
         title={subRowDetail(s)}
         className={cn(
           sectionItemClass(active),
@@ -218,7 +220,7 @@ export function SessionSubRow({
           data-tone={status.tone}
           className={cn("shrink-0 text-[12px] tabular-nums", TONE[status.tone], ROW_SLOT_STEP_ASIDE)}
         >
-          {status.text}
+          {folderLabel ?? status.text}
         </span>
       </Link>
     </SessionRowActions>

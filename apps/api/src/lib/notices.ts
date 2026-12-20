@@ -1,12 +1,17 @@
 import {
+  BACKGROUND_ATTENTION,
   type ComposableNoticeKind,
+  composeNoticeTitle,
   EventTypes,
   NOTICE_KINDS,
   NOTICE_LIMITS,
   type NoticeCreatedEvent,
   type NoticeLink,
+  type NoticeUpdatedEvent,
+  type WorkSessionFollowSource,
+  workSessionFollowKey,
 } from "@ocw/contracts";
-import type { Tx } from "@ocw/db";
+import { type Tx, tenantOf } from "@ocw/db";
 import { sql } from "drizzle-orm";
 import type { Core } from "../core";
 
@@ -26,9 +31,13 @@ import type { Core } from "../core";
 
 /** What a notice's source reference names, by stable id (`notices_source_ref_check`). */
 export type NoticeSourceRefType =
+  | "work_session_event"
+  | "usage_band"
+  | "meeting_occurrence"
   | "agent_turn"
   | "automation"
   | "automation_run"
+  | "follow_up"
   | "bot_task"
   | "pool_account"
   | "conversation";
@@ -36,7 +45,6 @@ export type NoticeSourceRefType =
 export interface NoticeInput {
   /** The owner: the only person who will ever read it. */
   userId: string;
-  /** `follow_up.due` is reserved (E7) and has no producer. */
   kind: ComposableNoticeKind;
   agentId?: string | null;
   sourceRef?: { type: NoticeSourceRefType; id: string } | null;
@@ -75,10 +83,16 @@ function linkColumns(link: NoticeLink | null | undefined, agentId: string | null
       return { kind: link.kind, conversationId: link.conversationId, refId: link.messageId };
     case "automation":
       return { kind: link.kind, conversationId: null, refId: link.automationId };
+    case "follow_up":
+      if (link.agentId !== agentId) throw new Error("A follow-up must belong to the notice's agent");
+      return { kind: link.kind, conversationId: null, refId: link.id };
     case "scheduled":
       // The agent of a `scheduled` link is the notice's own agent (read back from `agent_id`), never a second column.
       if (link.agentId !== agentId) throw new Error("a scheduled notice link names the notice's own agent");
       return { kind: link.kind, conversationId: null, refId: link.automationId };
+    case "meeting":
+      return { kind: link.kind, conversationId: null, refId: link.occurrenceId };
+    case "usage":
     case "account_pool":
       return { kind: link.kind, conversationId: null, refId: null };
     // 07.26 (D-28): a connector proposal or a registered MCP server, by id only (never a URL or host).
@@ -89,18 +103,42 @@ function linkColumns(link: NoticeLink | null | undefined, agentId: string | null
     // 07.27 (D-46): a skill or a skill review, by id only (never a name, title or path); no conversation, a ref.
     case "skill":
       return { kind: link.kind, conversationId: null, refId: link.skillId };
+    case "approval":
+      return { kind: link.kind, conversationId: null, refId: link.approvalId };
+    case "messaging_thread":
+      return { kind: link.kind, conversationId: null, refId: link.threadId };
+    case "messaging_queue":
+      return { kind: link.kind, conversationId: null, refId: null };
+    case "work_approval":
+      return { kind: link.kind, conversationId: null, refId: link.sessionId };
+    case "work_session":
+      return { kind: link.kind, conversationId: null, refId: link.sessionId };
     case "skill_review":
       return { kind: link.kind, conversationId: null, refId: link.reviewId };
   }
 }
 
-export function createNoticeWriter(deps: Pick<Core, "realtime">): NoticeWriter {
+export function createNoticeWriter(
+  deps: Pick<Core, "realtime">,
+  queueNativeAlert?: (tx: Tx, input: { userId: string; noticeId: string }) => Promise<void>,
+): NoticeWriter {
   return {
     async write(tx, input) {
-      const title = input.title;
+      // A producer may carry its old composed label. A digest or a later
+      // owner read must never replay it after access is withdrawn.
+      const failure =
+        input.kind === "automation.paused" ||
+        input.kind === "automation.budget_hit" ||
+        input.kind === "automation.run_failed";
+      const title =
+        input.kind === "follow_up.due"
+          ? composeNoticeTitle("follow_up.due", {})
+          : failure && input.title !== "A scheduled run missed its time."
+            ? BACKGROUND_ATTENTION
+            : input.title;
       if (title.length < 1 || title.length > NOTICE_LIMITS.titleMax)
         throw new Error("notice title out of range");
-      const body = input.body ?? null;
+      const body = failure || input.kind === "follow_up.due" ? null : (input.body ?? null);
       if (body !== null && (body.length < 1 || body.length > NOTICE_LIMITS.bodyMax)) {
         throw new Error("notice body out of range");
       }
@@ -117,7 +155,69 @@ export function createNoticeWriter(deps: Pick<Core, "realtime">): NoticeWriter {
       if (!row) return null;
       const ev: NoticeCreatedEvent = { noticeId: row.id, kind: input.kind, silent: row.silent };
       await deps.realtime.appendEvent(tx, `user:${input.userId}`, EventTypes.noticeCreated, ev);
+      if (!row.silent && queueNativeAlert)
+        await queueNativeAlert(tx, { userId: input.userId, noticeId: row.id });
       return { id: row.id, silent: row.silent };
     },
   };
+}
+
+/** Only the protected row carries the source and subscription. Realtime and
+ * native delivery receive the same opaque notice ID as every other kind. */
+export function writeFollowNotice(tx: Tx, writer: NoticeWriter, source: WorkSessionFollowSource) {
+  return writer.write(tx, {
+    userId: source.userId,
+    kind: "work_session.follow",
+    title: composeNoticeTitle("work_session.follow", {}),
+    link: { kind: "work_session", sessionId: source.sessionId },
+    sourceRef: { type: "work_session_event", id: source.sourceId },
+    dedupeKey: workSessionFollowKey(source),
+  });
+}
+
+type AlertDeps = Pick<Core, "notices"> & { jobs?: Pick<Core["jobs"], "sendInTx"> | null | undefined };
+type ApprovalLink = Extract<NoticeLink, { kind: "approval" | "work_approval" }>;
+
+/** A generic, live notice and an ids-only push job, committed with the waiting decision. */
+export async function openApprovalNotice(
+  tx: Tx,
+  core: AlertDeps,
+  p: { userId: string; approvalId: string; link: ApprovalLink },
+) {
+  const { userId, approvalId, link } = p;
+  const notice = await core.notices?.write(tx, {
+    userId,
+    kind: "approval.waiting",
+    title: composeNoticeTitle("approval.waiting", {}),
+    link,
+    dedupeKey: `${link.kind}:${approvalId}`,
+  });
+  if (notice)
+    await core.jobs?.sendInTx(tx, "approval.push", {
+      organizationId: tenantOf(tx).organizationId,
+      userId,
+      noticeId: notice.id,
+    });
+}
+
+/** Close only after the source record has settled or expired, including for former deciders.
+ * The worker also sends a replacement to each subscribed device using the same notification tag. */
+export async function closeApprovalNotices(
+  tx: Tx,
+  core: AlertDeps & Pick<Core, "realtime">,
+  kind: ApprovalLink["kind"],
+  approvalId: string,
+) {
+  if (!core.notices) return;
+  const rows = await tx.execute<{ notice_id: string; user_id: string }>(sql`
+    select * from app.resolve_approval_notices(${kind},${approvalId}::uuid) order by user_id`);
+  for (const { notice_id: noticeId, user_id: userId } of rows.rows) {
+    const event: NoticeUpdatedEvent = { noticeId, state: "done" };
+    await core.realtime.appendEvent(tx, `user:${userId}`, EventTypes.noticeUpdated, event);
+    await core.jobs?.sendInTx(tx, "approval.push", {
+      organizationId: tenantOf(tx).organizationId,
+      userId,
+      noticeId,
+    });
+  }
 }

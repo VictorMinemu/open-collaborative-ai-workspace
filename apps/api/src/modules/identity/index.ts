@@ -1,3 +1,8 @@
+import type { RedisBus } from "../../lib/redis";
+import { registerPrivateActions } from "./private-action";
+
+export { confirmPrivateAction, privatePerson, withPrivateSession } from "./private-action";
+
 import type { TenantDb } from "@ocw/db";
 import type { ApiModule } from "../../core";
 import type { Jobs } from "../../lib/jobs";
@@ -26,9 +31,11 @@ export function createIdentityModule(deps: {
   invitations: InvitationService;
   jobs: Pick<Jobs, "sendInTx">;
   db: TenantDb;
+  bus: RedisBus;
   audit: AuditService;
   realtime: RealtimeService;
   apiUrl: string;
+  allowedOrigins: ReadonlySet<string>;
   signInRatePerMinute?: number;
 }): ApiModule {
   return {
@@ -38,6 +45,7 @@ export function createIdentityModule(deps: {
       registerIdentityRoutes(app, deps);
       registerSessionRoutes(app, deps);
       registerPasswordRoutes(app, deps);
+      registerPrivateActions(app, deps);
       registerProfileRoutes(app, deps);
       registerInvitationRoutes(app, deps);
     },

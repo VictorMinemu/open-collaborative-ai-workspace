@@ -5,6 +5,7 @@ import { GitPullRequestArrow } from "lucide-react";
 import Link from "next/link";
 import { sectionItemClass } from "@/components/shell/section-sidebar";
 import { cn } from "@/lib/utils";
+import { useSessionFolderLabel } from "../../local-folders/folder-status-provider";
 import { STATUS } from "../meta";
 import { ROW_LINK_RESERVE, ROW_SLOT_STEP_ASIDE, SessionRowActions } from "../session-actions/row-actions";
 import { VisibilityMarker, VisibilitySrSuffix } from "../visibility/visibility-marker";
@@ -72,6 +73,7 @@ export function SettledRow({
   active: boolean;
   viewerId: string | null;
 }) {
+  const folderLabel = useSessionFolderLabel(s.id);
   const failed = s.status === "failed";
   const project = rowProject(s);
   return (
@@ -97,12 +99,13 @@ export function SettledRow({
         <RowDiffStat s={s} className="text-[12px]" />
         <span
           className={cn(
-            "w-8 shrink-0 text-right text-[12px] tabular-nums",
+            "shrink-0 text-right text-[12px] tabular-nums",
+            !folderLabel && "w-8",
             failed && "text-red-700 dark:text-red-300",
             ROW_SLOT_STEP_ASIDE,
           )}
         >
-          {shortAgo(s.updatedAt, now)}
+          {folderLabel ?? shortAgo(s.updatedAt, now)}
         </span>
       </Link>
     </SessionRowActions>

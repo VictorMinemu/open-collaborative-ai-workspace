@@ -498,6 +498,8 @@ describe("approvable tools and patterns (D-01, P-04)", () => {
     }
     for (const t of [
       "web_search",
+      "ocw_web_search",
+      "ocw_web_read",
       "web_fetch",
       "ocw_memory_save",
       "ocw_memory_propose",

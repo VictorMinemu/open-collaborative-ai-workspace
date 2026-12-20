@@ -1008,7 +1008,56 @@ describe("D-13: after Sam's sign-in was used, nothing leaves for another host wi
     expect(again.status).toBe(409);
     expect(fakeCalls("contextAct")).toBe(actsBefore + 1);
     expect(fakeContext(contextId)?.host).toBe(HOST);
+    await decideApproval(s.sam, openId, "denied");
+    expect((await approvalRow(openId)).status).toBe("denied");
+    expect(fakeCalls("contextAct")).toBe(actsBefore + 1);
+    expect(fakeContext(contextId)?.host).toBe(HOST);
     await ok(browser("close", rerun, scout.id));
+  });
+
+  it("governed sandbox egress requires both reviews on the same action and spends one approved command", async () => {
+    await setEgress("allowlist");
+    await ok(
+      s.victor.request("POST", "/api/v1/tool-approval-policies", {
+        scopeUnitId: null,
+        toolPattern: "ocw_sandbox_exec",
+        mode: "always",
+        approverKind: "requester",
+        quorum: { version: 1, groups: [{ seats: 1, selectors: [{ kind: "user", userId: s.victorId }] }] },
+      }) as Promise<Res>,
+      201,
+    );
+    try {
+      const { ev } = await signedInTurn(scout);
+      const before = fakeCalls("exec");
+      const run = (event: Json) => sandbox("exec", event, scout.id, { argv: ["true"] });
+      const asked = await run(ev);
+      expect(codeOf(asked)).toBe("approval_required");
+      const id = asked.body?.error.details.approval.id as string;
+      const row = await approvalRow(id);
+      await decideApproval(s.sam, id, "approved");
+      expect((await approvalRow(id)).status).toBe("pending");
+      expect(fakeCalls("exec")).toBe(before);
+      expect(
+        (
+          await s.victor.request("POST", `/api/v1/approvals/${id}/decision`, {
+            actionHash: row.action_hash,
+            outcome: "approved",
+          })
+        ).status,
+      ).toBe(200);
+      const rerun = await rerunOf(id);
+      expect((await run(rerun)).status).toBe(200);
+      expect((await run(rerun)).status).toBe(409);
+      expect(fakeCalls("exec")).toBe(before + 1);
+      expect(await approvalRow(id)).toMatchObject({ status: "applied", decided_by: s.victorId });
+      await ok(browser("close", rerun, scout.id));
+    } finally {
+      await s.su.query(
+        "delete from app.tool_approval_policies where organization_id=$1 and tool_pattern='ocw_sandbox_exec'",
+        [s.orgA],
+      );
+    }
   });
 
   it("3. sandbox egress `allowlist`: exec waits for Sam with the exec view; it expires after 15 minutes and never ran; approved, it runs once", async () => {
@@ -1080,8 +1129,11 @@ describe("D-13: after Sam's sign-in was used, nothing leaves for another host wi
       await setEgress("public");
       const r = await sandbox("exec", ev, scout.id, { argv: ["curl", "https://api.fake.test"] });
       expect(codeOf(r)).toBe("approval_required");
-      const v = await view(s.sam, r.body?.error.details.approval.id as string);
+      const id = r.body?.error.details.approval.id as string;
+      const v = await view(s.sam, id);
       expect(v.view.preview.at(-1)).toMatchObject({ label: "Internet access", value: "Any public host" });
+      await decideApproval(s.sam, id, "denied");
+      expect((await approvalRow(id)).consumed_at).toBeNull();
       expect(fakeCalls("exec")).toBe(execBefore + 1);
     } finally {
       await setEgress("allowlist");

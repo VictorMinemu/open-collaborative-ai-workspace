@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
-import { type RuntimeCatalog, WS_AUTH_PROTOCOL_PREFIX, WS_PROTOCOL } from "@ocw/contracts";
+import {
+  WORK_SESSION_GRAINS as G,
+  type RuntimeCatalog,
+  WS_AUTH_PROTOCOL_PREFIX,
+  WS_PROTOCOL,
+} from "@ocw/contracts";
 import pg from "pg";
 import sharp from "sharp";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -8,6 +13,11 @@ import WebSocket from "ws";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack, WEB_ORIGIN } from "../../testing";
 import { eventually, type FakeDevice, type Frame, sleep } from "../../testing-device";
 import { startTestStorage, TEST_BUCKET, type TestStorage } from "../../testing-storage";
+import {
+  afterPromptDenial,
+  grantSessionActions,
+  prepareSessionActions,
+} from "../../testing-work-session-core";
 import {
   CLAUDE_CATALOG,
   CODEX_CATALOG,
@@ -25,7 +35,7 @@ import { attachmentKey } from "../artifact";
 /**
  * Phase 06.1 (WZ-IMG-02, WZ-IMG-04): images join a Work Zone prompt through the unchanged Phase 4 attachment routes
  * (presign → PUT to a real Garage → complete), scoped to the session's conversation. Every controller of the session
- * sees them on the prompt; only readers of the session load them. Real PostgreSQL + Redis + Garage.
+ * reads file details only with current permission. Real PostgreSQL + Redis + Garage.
  */
 
 const ADMIN = { name: "Víctor Ruiz", email: "victor@example.test", password: "correct-horse-battery" };
@@ -110,7 +120,7 @@ async function objectSize(key: string): Promise<number | null> {
 }
 
 /** Subscribe to a realtime topic; frames accumulate until `close()`. */
-async function listen(client: TestClient, topic: string) {
+async function listen(client: TestClient, topic: string, afterSeq?: number) {
   const ws = new WebSocket(
     `${stack.baseUrl.replace(/^http/, "ws")}/ws`,
     [WS_PROTOCOL, `${WS_AUTH_PROTOCOL_PREFIX}${await client.token()}`],
@@ -119,9 +129,16 @@ async function listen(client: TestClient, topic: string) {
   const frames: Json[] = [];
   ws.on("message", (d) => frames.push(JSON.parse(d.toString())));
   await new Promise((r) => ws.once("open", r));
-  ws.send(JSON.stringify({ op: "sub", topic }));
+  ws.send(JSON.stringify({ op: "sub", topic, afterSeq }));
   await eventually(async () => frames.find((f) => f.topic === topic && f.op === "subscribed"));
-  return { frames, close: () => ws.close() };
+  return {
+    frames,
+    close: () => ws.close(),
+    async subscribe(stream: string, lastSeq: number) {
+      ws.send(JSON.stringify({ op: "sub", topic: stream, afterSeq: lastSeq }));
+      await eventually(async () => frames.some((f) => f.op === "subscribed" && f.topic === stream));
+    },
+  };
 }
 
 beforeAll(async () => {
@@ -174,6 +191,13 @@ beforeAll(async () => {
     admin.request("PUT", `/api/v1/devices/${deviceId}/grants/user/${danaId}`, { maxMode: "acceptEdits" }),
   );
   sessionId = await startSession(admin, device, projectId, { title: "Images" });
+  await prepareSessionActions(stack, admin, admin, sessionId, [
+    G.PROMPT,
+    G.QUEUE,
+    G.FILES_VIEW,
+    G.FILES_SHARE,
+  ]);
+  await prepareSessionActions(stack, admin, dana, sessionId, [G.PROMPT, G.FILES_VIEW, G.FILES_SHARE]);
   sessionConv = (await ok(admin.request("GET", `/api/v1/work-sessions/${sessionId}`))).session.conversationId;
   general = (await ok(admin.request("GET", "/api/v1/channels"))).channels[0].id;
   jpeg = await sharp({
@@ -191,7 +215,7 @@ afterAll(async () => {
   await storage?.stop();
 });
 
-describe("tracer: an image uploaded into a session joins a prompt every controller sees (WZ-IMG-02, WZ-IMG-04)", () => {
+describe("tracer: a prompt image visible to an authorized reader (WZ-IMG-02, WZ-IMG-04)", () => {
   it("presign → PUT → complete → prompt with attachmentIds → snapshot, prompt.updated and previews for Dana", async () => {
     const att = await upload(admin, sessionConv, "photo.jpg", "image/jpeg", jpeg);
     expect(att).toMatchObject({ status: "ready", isImage: true, conversationId: sessionConv, width: 960 });
@@ -204,10 +228,12 @@ describe("tracer: an image uploaded into a session joins a prompt every controll
     const live = await listen(dana, `ws:${sessionId}`);
     try {
       const prompt = await ok(
-        admin.request("POST", `/api/v1/work-sessions/${sessionId}/prompts`, {
-          body: "what is wrong here?",
-          attachmentIds: [att.id],
-        }),
+        afterPromptDenial(admin, admin, sessionId, () =>
+          admin.request("POST", `/api/v1/work-sessions/${sessionId}/prompts`, {
+            body: "what is wrong here?",
+            attachmentIds: [att.id],
+          }),
+        ),
       );
       expect(prompt.attachments).toEqual([
         expect.objectContaining({
@@ -225,8 +251,10 @@ describe("tracer: an image uploaded into a session joins a prompt every controll
       const ev = await eventually(async () =>
         live.frames.find((f) => f.op === "ev" && f.type === "prompt.updated" && f.data.id === prompt.id),
       );
-      expect(ev.data.attachments.map((a: Json) => a.id)).toEqual([att.id]);
-      // Every prompt.updated of this prompt (queued, dispatched, …) carries the image.
+      expect(ev.data.status).toBe("queued");
+      expect(ev.data).not.toHaveProperty("attachments");
+      expect(JSON.stringify(ev.data)).not.toContain(att.id);
+      // The image remains on the authorized device command and in Dana's own refetched detail.
       const cmd = await device.command("prompt", sessionId);
       expect(cmd.payload.promptId).toBe(prompt.id);
       await eventually(async () =>
@@ -235,8 +263,13 @@ describe("tracer: an image uploaded into a session joins a prompt every controll
         ),
       );
       for (const f of live.frames.filter((x) => x.type === "prompt.updated" && x.data.id === prompt.id)) {
-        expect(f.data.attachments.map((a: Json) => a.id)).toEqual([att.id]);
+        expect(Object.keys(f.data).filter((k) => /attachment|image|file/iu.test(k))).toEqual([]);
+        expect(JSON.stringify(f.data)).not.toContain(att.id);
       }
+      expect(cmd.payload.images).toHaveLength(1);
+      expect(cmd.payload).not.toHaveProperty("imageAttachmentIds");
+      const ownDetail = await ok(dana.request("GET", `/api/v1/work-sessions/${sessionId}`));
+      expect(ownDetail.prompts.find((p: Json) => p.id === prompt.id).attachments).toEqual(prompt.attachments);
       device.ack(cmd.id);
       device.event(sessionId, { type: "prompt.started", promptId: prompt.id });
       device.event(sessionId, {
@@ -304,6 +337,121 @@ const promptCount = async (sid: string) =>
     (await su.query("select count(*)::int as n from app.work_prompts where work_session_id = $1", [sid]))
       .rows[0].n,
   );
+
+describe("per-viewer file detail", () => {
+  it("a reader keeps prompt text but loses files on downgrade", async () => {
+    const { id, conv } = await newSession({ title: "Read the prompt" });
+    const topic = `ws:${id}`;
+    const live = await listen(dana, `user:${danaId}`);
+    const file = await upload(admin, conv, "shared-photo.jpg", "image/jpeg", jpeg);
+    const detail = async (as: TestClient) =>
+      (await ok(as.request("GET", `/api/v1/work-sessions/${id}`))).prompts[0] as Json;
+    try {
+      const prompt = await ok(
+        admin.request("POST", `/api/v1/work-sessions/${id}/prompts`, {
+          body: "Check this photo",
+          attachmentIds: [file.id],
+        }),
+      );
+      const cmd = await device.command("prompt", id);
+      expect(cmd.payload.images).toHaveLength(1);
+      finish(cmd);
+      await eventually(async () => (await detail(dana)).status === "completed");
+      expect((await detail(dana)).attachments).toEqual([expect.objectContaining({ id: file.id })]);
+      const rows = (
+        await su.query(
+          "select seq,payload from app.stream_events where stream_id=$1 and type='prompt.updated' order by seq",
+          [topic],
+        )
+      ).rows;
+      expect(rows.map((r) => r.payload.status)).toEqual(
+        expect.arrayContaining(["queued", "dispatched", "completed"]),
+      );
+      // A legacy row is retained on disk. Replay from its prior cursor still carries text and the same seq.
+      const legacy = await stack.built.core.db.withTenant({ organizationId: orgId, userId: null }, (tx) =>
+        stack.built.core.realtime.appendEvent(tx, topic, "prompt.updated", {
+          ...prompt,
+          attachments: prompt.attachments,
+          attachmentIds: [file.id],
+          attachmentCount: 1,
+        }),
+      );
+      await live.subscribe(topic, legacy);
+      const rule = await ok(
+        admin.request("POST", "/api/v1/permission-rules", {
+          subjectKind: "user",
+          subjectId: danaId,
+          permission: G.FILES_VIEW,
+          effect: "deny",
+        }),
+      );
+      try {
+        const redacted = await detail(dana);
+        expect(redacted).toMatchObject({ id: prompt.id, body: prompt.body, attachments: [] });
+        expect(JSON.stringify(redacted)).not.toContain(file.id);
+        expect((await detail(admin)).attachments).toEqual(prompt.attachments);
+        expect((await raw(dana, `/api/v1/attachments/${file.id}/preview`)).status).toBe(404);
+        const replay = await listen(dana, topic, legacy - 1);
+        try {
+          const frame = await eventually(async () =>
+            replay.frames.find((f) => f.type === "prompt.updated" && f.seq === legacy),
+          );
+          expect(frame.data).toMatchObject({ id: prompt.id, body: prompt.body });
+          for (const payload of [...rows.map((r) => r.payload), frame.data]) {
+            expect(Object.keys(payload).filter((k) => /attachment|image|file/iu.test(k))).toEqual([]);
+            expect(JSON.stringify(payload)).not.toContain(file.id);
+            expect(JSON.stringify(payload)).not.toContain("shared-photo.jpg");
+          }
+        } finally {
+          replay.close();
+        }
+        await eventually(async () =>
+          live.frames.some((f) => f.type === "work_session.access_changed" && f.data.sessionId === id),
+        );
+        expect(JSON.stringify(live.frames)).not.toContain(file.id);
+      } finally {
+        await ok(admin.request("DELETE", `/api/v1/permission-rules/${rule.id}`));
+      }
+      expect((await detail(dana)).attachments).toEqual(prompt.attachments);
+    } finally {
+      live.close();
+    }
+  });
+
+  it("rechecks publication after waiting for the previous prompt and lets the next one run", async () => {
+    const { id, conv } = await newSession({ title: "Deferred file" });
+    await ok(admin.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "First" }));
+    const first = await device.command("prompt", id);
+    const att = await upload(admin, conv, "waiting.jpg", "image/jpeg", jpeg);
+    const pending = await ok(
+      admin.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "Look", attachmentIds: [att.id] }),
+    );
+    const plain = await ok(admin.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "Next" }));
+    const rule = await ok(
+      admin.request("POST", "/api/v1/permission-rules", {
+        subjectKind: "user",
+        subjectId: adminId,
+        permission: G.FILES_SHARE,
+        effect: "deny",
+      }),
+    );
+    try {
+      finish(first);
+      const next = await device.command("prompt", id);
+      expect(next.payload.promptId).toBe(plain.id);
+      expect((await su.query("select status from app.work_prompts where id=$1", [pending.id])).rows).toEqual([
+        { status: "failed" },
+      ]);
+      expect(
+        (await su.query("select id from app.device_commands where payload->>'promptId'=$1", [pending.id]))
+          .rows,
+      ).toEqual([]);
+      finish(next);
+    } finally {
+      await ok(admin.request("DELETE", `/api/v1/permission-rules/${rule.id}`));
+    }
+  });
+});
 
 describe("the model gate (D-05, P-08): images never go to a model that says it cannot read them", () => {
   it("ADR-0045: a text-only model takes the image as a file, which this older device cannot receive (409 runtime_too_old)", async () => {
@@ -489,6 +637,11 @@ describe("access: only the session's controllers upload, only its readers see (D
     await eventually(async () => {
       const r = await su.query("select status from app.work_prompts where id = $1", [prompt.id]);
       return r.rows[0].status === "completed";
+    });
+    await grantSessionActions(admin, adminId, [G.FILES_DOWNLOAD], unitId);
+    await prepareSessionActions(stack, admin, dana, sessionId, [G.FILES_DOWNLOAD], {
+      fileId: sent.id,
+      unitId,
     });
     unsent = await upload(admin, sessionConv, "unsent.jpg", "image/jpeg", jpeg);
   });

@@ -78,6 +78,7 @@ export async function take(
       and(
         eq(browserContexts.id, p.contextId),
         isNull(browserContexts.closedAt),
+        isNull(browserContexts.privateGeneration),
         or(isNull(browserContexts.controllerUserId), lte(browserContexts.leaseExpiresAt, iso(now))),
       ),
     )
@@ -122,6 +123,7 @@ export async function keep(
       and(
         eq(browserContexts.id, p.contextId),
         isNull(browserContexts.closedAt),
+        isNull(browserContexts.privateGeneration),
         eq(browserContexts.controllerUserId, p.userId),
       ),
     )
@@ -142,6 +144,7 @@ export async function markInput(tx: Tx, p: { contextId: string; userId: string }
       and(
         eq(browserContexts.id, p.contextId),
         isNull(browserContexts.closedAt),
+        isNull(browserContexts.privateGeneration),
         eq(browserContexts.controllerUserId, p.userId),
       ),
     )

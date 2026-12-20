@@ -1,0 +1,17 @@
+{
+  "status": "ok",
+  "message-type": "work-list",
+  "message": {
+    "items": [
+      {
+        "DOI": "10.5555/ocw.2",
+        "title": ["The 1931 parliamentary debate"],
+        "URL": "{{ORIGIN}}/web/pages/clara-campoamor.html",
+        "issued": {
+          "date-parts": [[2023, 1, 18]]
+        },
+        "container-title": ["History of Democracy"]
+      }
+    ]
+  }
+}

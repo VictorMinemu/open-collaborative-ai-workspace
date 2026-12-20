@@ -11,22 +11,25 @@
 // `AdhocMacUpdater`, a subclass of electron-updater's BaseUpdater, keeps its check, download and sha512 (from
 // latest-mac.yml): it downloads the release's `.zip` through `executeDownload`, stages it in `prepareDownloaded` (the
 // controller calls it on `update-downloaded`, so a valid cached download from an earlier run is staged too) and
-// installs by starting the detached swap helper (mac-swap.ts) with Electron as Node, argv only, when the app quits.
+// installs by starting the detached swap helper (mac-swap.ts) with a private copy of standalone Node on quit.
 // It never constructs electron-updater's MacUpdater, never listens on a port and never asks for elevation: a folder
 // this user cannot write gets the release-page notice instead. No Electron imports (electron-updater is mocked in the
 // tests).
 
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   accessSync,
   chmodSync,
-  existsSync,
+  copyFileSync,
   constants as fsConstants,
+  lstatSync,
+  readFileSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { chmod, lstat, mkdir, readdir, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rm, unlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, normalize } from "node:path";
 import { BaseUpdater } from "electron-updater";
 import type {
@@ -34,9 +37,29 @@ import type {
   DownloadExecutorTask,
   DownloadUpdateOptions,
 } from "electron-updater/out/AppUpdater";
-import { APP_NAME, RESULT_FILE, STABLE_VERSION, SwapResult, stagingDirName } from "./mac-swap";
+import { verifyRuntimeExecutable, verifyStandalone } from "../../scripts/runtime-inputs.mjs";
+import { RELEASE_BUILD, UNSIGNED_RELEASE_BUILD } from "./build-flags";
+import {
+  APP_NAME,
+  approvedMacTeam,
+  assessMacApp,
+  MacAssessmentError,
+  RESULT_FILE,
+  type RunTool,
+  runTool,
+  STABLE_VERSION,
+  SwapResult,
+  stagingDirName,
+  swapBinding,
+  UNSIGNED_PUBLISHER,
+} from "./mac-swap";
+import { selectedReleaseCache } from "./release-proof";
 
-export const BUNDLE_ID = "dev.ocw.desktop";
+export { BUNDLE_ID, type RunTool, runTool } from "./mac-swap";
+
+// Only the unpackaged loopback smoke can request an extraction rehearsal.
+// It never receives an approval digest, even with a real signing identity.
+const fixtureStage = Symbol("unpackaged staging only");
 
 const MESSAGES = {
   dmg: "OCW is running from its disk image.",
@@ -47,6 +70,10 @@ const MESSAGES = {
   extract_failed: "The update could not be extracted.",
   no_app: "The update holds no OCW app.",
   seal_invalid: "The update's code signature is not valid.",
+  wrong_publisher: "The update does not have the approved publisher.",
+  quarantine_invalid: "The update's quarantine information is unavailable.",
+  assessment_failed: "macOS did not approve the update.",
+  ticket_invalid: "The update has no valid notarization ticket.",
   wrong_bundle: "The update is not the OCW app.",
   wrong_version: "The update's version is not the expected one.",
   no_daemon: "The update holds no Local Runtime.",
@@ -121,25 +148,6 @@ function inApplicationsFolder(dir: string): boolean {
   return /^(?:\/Users\/[^/]+)?\/Applications(?:\/|$)/.test(dir);
 }
 
-/** Runs one tool from its absolute path with an argv array; rejects on a non-zero exit or the timeout. */
-export type RunTool = (
-  cmd: string,
-  args: readonly string[],
-  opts: { timeoutMs: number },
-) => Promise<{ stdout: string }>;
-
-export const runTool: RunTool = (cmd, args, { timeoutMs }) =>
-  new Promise((resolve, reject) => {
-    execFile(
-      cmd,
-      [...args],
-      { encoding: "utf8", timeout: timeoutMs, maxBuffer: 1024 * 1024, windowsHide: true },
-      (err, stdout) => (err ? reject(err) : resolve({ stdout })),
-    );
-  });
-
-const TIMEOUT = { ditto: 5 * 60_000, codesign: 2 * 60_000, plutil: 30_000, xattr: 30_000 } as const;
-
 /** Removes a path without following it: a symlink is unlinked, a folder removed with its content. */
 async function removePath(path: string): Promise<void> {
   let st: Awaited<ReturnType<typeof lstat>>;
@@ -185,6 +193,8 @@ export interface StagedUpdate {
   stagingDir: string;
   /** `<stagingDir>/OCW.app`, verified */
   stagedApp: string;
+  /** A development rehearsal receives no installation authorization. */
+  approval: string | null;
 }
 
 /**
@@ -196,10 +206,15 @@ export async function stageUpdate(opts: {
   version: string;
   target: { parent: string };
   run?: RunTool;
+  preview?: typeof fixtureStage;
 }): Promise<StagedUpdate> {
   const { zipPath, version, target } = opts;
   if (!STABLE_VERSION.test(version)) throw new MacUpdateError("bad_version");
   const run = opts.run ?? runTool;
+  const preview = !RELEASE_BUILD && !UNSIGNED_RELEASE_BUILD && opts.preview === fixtureStage;
+  // ADR-0105: an unsigned release build accepts the ad-hoc seal (approvedMacPublisher, inlined so tests can stub the team).
+  const team = UNSIGNED_RELEASE_BUILD ? UNSIGNED_PUBLISHER : approvedMacTeam();
+  if (!preview && !team) throw new MacUpdateError("wrong_publisher");
   const stagingDir = join(target.parent, stagingDirName(version));
   const stagedApp = join(stagingDir, APP_NAME);
   const step = async (code: MacUpdateErrorCode, fn: () => Promise<unknown>) => {
@@ -213,39 +228,25 @@ export async function stageUpdate(opts: {
     await step("extract_failed", async () => {
       await removePath(stagingDir);
       await mkdir(stagingDir, { mode: 0o700 });
-      await run("/usr/bin/ditto", ["-x", "-k", zipPath, stagingDir], { timeoutMs: TIMEOUT.ditto });
+      await run("/usr/bin/ditto", ["-x", "-k", zipPath, stagingDir], { timeoutMs: 300_000 });
     });
     const st = await lstat(stagedApp).catch(() => null);
     if (!st?.isDirectory()) throw new MacUpdateError("no_app");
-    await step("seal_invalid", () =>
-      run("/usr/bin/codesign", ["--verify", "--deep", "--strict", stagedApp], {
-        timeoutMs: TIMEOUT.codesign,
-      }),
-    );
-    const plist = join(stagedApp, "Contents", "Info.plist");
-    const read = async (key: string): Promise<string | null> => {
-      try {
-        const { stdout } = await run("/usr/bin/plutil", ["-extract", key, "raw", "-o", "-", plist], {
-          timeoutMs: TIMEOUT.plutil,
-        });
-        return stdout.trim();
-      } catch {
-        return null;
-      }
-    };
-    if ((await read("CFBundleIdentifier")) !== BUNDLE_ID) throw new MacUpdateError("wrong_bundle");
-    if ((await read("CFBundleShortVersionString")) !== version) throw new MacUpdateError("wrong_version");
+    const approval = await assessMacApp(stagedApp, version, run, team, preview);
     if (!(await isFile(join(stagedApp, "Contents", "Resources", "daemon", "bin", "ocw-runtime")))) {
       throw new MacUpdateError("no_daemon");
     }
     if (!(await frameworkLinksSurvived(stagedApp))) throw new MacUpdateError("symlinks_lost");
-    // A download by the app's own HTTP client carries no quarantine; cleared anyway, its exit status ignored.
-    await run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", stagedApp], {
-      timeoutMs: TIMEOUT.xattr,
-    }).catch(() => undefined);
-    return { stagingDir, stagedApp };
+    // ADR-0105, as in v0.6.8: an ad-hoc app keeps no quarantine, or Gatekeeper would refuse it after the swap. The
+    // updater's own download carries none; cleared anyway, its exit status ignored.
+    if (team === UNSIGNED_PUBLISHER)
+      await run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", stagedApp], { timeoutMs: 30_000 }).catch(
+        () => undefined,
+      );
+    return { stagingDir, stagedApp, approval };
   } catch (err) {
     await removePath(stagingDir).catch(() => undefined);
+    if (err instanceof MacAssessmentError) throw new MacUpdateError(err.code);
     throw err instanceof MacUpdateError ? err : new MacUpdateError("extract_failed");
   }
 }
@@ -254,7 +255,7 @@ export async function stageUpdate(opts: {
 export type SpawnDetached = (
   command: string,
   args: readonly string[],
-  options: { detached: true; stdio: "ignore"; env: Record<string, string> },
+  options: { detached: true; stdio: "ignore"; cwd: string; env: NodeJS.ProcessEnv },
 ) => { unref(): void };
 
 const spawnDetached: SpawnDetached = (command, args, options) => {
@@ -273,6 +274,56 @@ interface Prepared {
   stagingDir: string;
   stagedApp: string;
   helper: string;
+  runner: string;
+  binding: string;
+  helperDigest: string;
+  authorization: string | null;
+  downloadedFile: string;
+  downloadId: string;
+}
+
+function downloadIdentity(file: string) {
+  const st = lstatSync(file, { bigint: true });
+  if (!isAbsolute(file) || !st.isFile() || st.nlink !== 1n || !st.ino || st.size <= 0n)
+    throw new MacUpdateError("extract_failed");
+  return [file, st.dev, st.ino, st.size, st.ctimeNs, st.mtimeNs].join("\0");
+}
+
+function identity(path: string, kind: "app" | "private" | "helper" | "runner") {
+  const st = lstatSync(path, { bigint: true });
+  const file = kind === "helper" || kind === "runner";
+  const mode = kind === "helper" ? 0o600n : kind === "runner" ? 0o500n : 0o700n;
+  if (file ? !st.isFile() || st.nlink !== 1n : !st.isDirectory()) throw new MacUpdateError("helper_failed");
+  if (
+    kind !== "app" &&
+    process.platform !== "win32" &&
+    ((st.mode & 0o7777n) !== mode || st.uid !== BigInt(process.getuid?.() ?? -1))
+  )
+    throw new MacUpdateError("helper_failed");
+  return [st.dev, st.ino, st.ctimeNs].join(":");
+}
+
+function bindSwap(
+  installed: string,
+  p: Pick<Prepared, "runner" | "helper" | "stagingDir" | "stagedApp" | "version">,
+) {
+  if (
+    basename(installed) !== APP_NAME ||
+    p.stagingDir !== join(dirname(installed), stagingDirName(p.version)) ||
+    p.stagedApp !== join(p.stagingDir, APP_NAME)
+  )
+    throw new MacUpdateError("helper_failed");
+  return [
+    identity(installed, "app"),
+    identity(p.stagingDir, "private"),
+    identity(p.stagedApp, "app"),
+    identity(p.runner, "runner"),
+    identity(p.helper, "helper"),
+  ].join("/");
+}
+
+function digest(bytes: Buffer) {
+  return createHash("sha256").update(bytes).digest("hex");
 }
 
 export interface AdhocMacUpdaterOptions {
@@ -288,6 +339,7 @@ export interface AdhocMacUpdaterOptions {
   daemonPid: () => number;
   run?: RunTool;
   spawn?: SpawnDetached;
+  preview?: typeof fixtureStage;
 }
 
 /** electron-updater for an ad-hoc signed macOS app: its download and sha512, our verified stage and swap (D-01, D-05). */
@@ -305,8 +357,9 @@ export class AdhocMacUpdater extends BaseUpdater {
   private readonly daemonPid: () => number;
   private readonly run: RunTool;
   private readonly spawnHelper: SpawnDetached;
+  private readonly preview?: typeof fixtureStage;
   private prepared: Prepared | null = null;
-  private preparing: { version: string; promise: Promise<void> } | null = null;
+  private preparing: { version: string; downloadId: string; promise: Promise<void> } | null = null;
 
   constructor(opts: AdhocMacUpdaterOptions) {
     super(null);
@@ -317,6 +370,11 @@ export class AdhocMacUpdater extends BaseUpdater {
     this.daemonPid = opts.daemonPid;
     this.run = opts.run ?? runTool;
     this.spawnHelper = opts.spawn ?? spawnDetached;
+    this.preview = opts.preview;
+  }
+
+  cacheSelection() {
+    return selectedReleaseCache(this.app.baseCachePath, this.installerPath, this.downloadedUpdateHelper);
   }
 
   /** The release's `.zip` through electron-updater's download (cache, sha512 from latest-mac.yml). */
@@ -338,57 +396,91 @@ export class AdhocMacUpdater extends BaseUpdater {
   }
 
   /**
-   * Stages a downloaded zip and copies the helper beside the staged app. Once per version; a failure leaves nothing
-   * prepared (and no staging folder), so `doInstall` installs nothing.
+   * The release proof was checked by platform-updater before this call.
+   * Only an unchanged cache entry may reuse that staging operation.
    */
   prepareDownloaded(update: { version: string; downloadedFile: string }): Promise<void> {
-    if (this.prepared?.version === update.version) return Promise.resolve();
-    if (this.preparing?.version === update.version) return this.preparing.promise;
-    const promise: Promise<void> = this.prepare(update.version, update.downloadedFile).finally(() => {
-      if (this.preparing?.promise === promise) this.preparing = null;
-    });
-    this.preparing = { version: update.version, promise };
+    let downloadId: string;
+    try {
+      downloadId = downloadIdentity(update.downloadedFile);
+    } catch {
+      this.prepared = null;
+      return Promise.reject(new MacUpdateError("extract_failed"));
+    }
+    if (this.prepared?.version === update.version && this.prepared.downloadId === downloadId)
+      return Promise.resolve();
+    if (this.preparing?.version === update.version && this.preparing.downloadId === downloadId)
+      return this.preparing.promise;
+    if (this.preparing) return Promise.reject(new MacUpdateError("helper_failed"));
+    const promise: Promise<void> = this.prepare(update.version, update.downloadedFile, downloadId).finally(
+      () => {
+        if (this.preparing?.promise === promise) this.preparing = null;
+      },
+    );
+    this.preparing = { version: update.version, downloadId, promise };
     return promise;
   }
 
-  private async prepare(version: string, downloadedFile: string): Promise<void> {
+  private async prepare(version: string, downloadedFile: string, downloadId: string): Promise<void> {
     const previous = this.prepared;
     this.prepared = null;
+    let installId: string;
+    try {
+      installId = identity(this.installedApp, "app");
+    } catch {
+      throw new MacUpdateError("helper_failed");
+    }
     if (previous) await removePath(previous.stagingDir).catch(() => undefined);
     const staged = await stageUpdate({
       zipPath: downloadedFile,
       version,
       target: { parent: this.parentDir },
       run: this.run,
+      preview: this.preview,
     });
     const helper = join(staged.stagingDir, HELPER_FILE);
+    const runner = join(staged.stagingDir, "swap-node");
     try {
-      // Read + write, not copyFile: the source lives inside the app's asar.
-      const bytes = await readFile(this.helperSource);
-      await writeFile(helper, bytes, { mode: 0o600, flag: "wx" });
-      await chmod(helper, 0o600);
+      if (identity(this.installedApp, "app") !== installId) throw new MacUpdateError("helper_failed");
+      identity(staged.stagingDir, "private");
+      verifyStandalone(join(staged.stagedApp, "Contents", "Resources"), "darwin", "arm64");
+      const installed = verifyStandalone(join(this.installedApp, "Contents", "Resources"), "darwin", "arm64");
+      // The installed archive supplies the helper. No executable or script
+      // from the incoming update runs before the swap.
+      const bytes = readFileSync(this.helperSource);
+      if (!bytes.length) throw new MacUpdateError("helper_failed");
+      writeFileSync(helper, bytes, { mode: 0o600, flag: "wx" });
+      chmodSync(helper, 0o600);
+      copyFileSync(installed, runner, fsConstants.COPYFILE_EXCL);
+      chmodSync(runner, 0o500);
+      verifyRuntimeExecutable(runner, "darwin", "arm64");
+      if (downloadIdentity(downloadedFile) !== downloadId) throw new MacUpdateError("extract_failed");
+      const files = { version, ...staged, helper, runner, downloadedFile, downloadId };
+      this.prepared = {
+        ...files,
+        binding: bindSwap(this.installedApp, files),
+        helperDigest: digest(bytes),
+        authorization: staged.approval
+          ? swapBinding(this.installedApp, staged.stagedApp, staged.approval)
+          : null,
+      };
     } catch {
       await removePath(staged.stagingDir).catch(() => undefined);
       throw new MacUpdateError("helper_failed");
     }
-    this.prepared = { version, stagingDir: staged.stagingDir, stagedApp: staged.stagedApp, helper };
   }
 
   /**
-   * Synchronous, as BaseUpdater requires (the quit handler cannot wait): starts the helper, detached, with Electron as
-   * Node and argv only, and returns; the helper swaps once this app and its daemon have exited.
+   * BaseUpdater needs an immediate answer. Verify both independent copies
+   * again after the idle hold and immediately before detaching.
    */
   protected override doInstall(options: {
     readonly isSilent: boolean;
     readonly isForceRunAfter: boolean;
   }): boolean {
     const p = this.prepared;
-    if (!p) return false;
-    // Review WR-01: the detached spawn reports a missing helper or executable only after this app has exited, so
-    // nothing would install and nobody would know; checked here, so the install reports false instead.
-    if (!existsSync(p.helper) || !existsSync(process.execPath) || !existsSync(p.stagedApp)) {
-      throw new MacUpdateError("install_failed");
-    }
+    if (!p?.authorization) return false;
+    this.prepared = null;
     const recorded = this.daemonPid();
     const daemon = Number.isSafeInteger(recorded) && recorded >= 1 ? String(recorded) : "0";
     const args = [
@@ -400,12 +492,23 @@ export class AdhocMacUpdater extends BaseUpdater {
       join(this.userData, RESULT_FILE),
       p.version,
       options.isForceRunAfter ? "1" : "0",
+      p.authorization,
     ];
     try {
-      this.spawnHelper(process.execPath, args, {
+      if (
+        downloadIdentity(p.downloadedFile) !== p.downloadId ||
+        bindSwap(this.installedApp, p) !== p.binding ||
+        digest(readFileSync(this.helperSource)) !== p.helperDigest ||
+        digest(readFileSync(p.helper)) !== p.helperDigest
+      )
+        throw new MacUpdateError("install_failed");
+      verifyStandalone(join(p.stagedApp, "Contents", "Resources"), "darwin", "arm64");
+      verifyRuntimeExecutable(p.runner, "darwin", "arm64");
+      this.spawnHelper(p.runner, args, {
         detached: true,
         stdio: "ignore",
-        env: { ELECTRON_RUN_AS_NODE: "1" },
+        cwd: p.stagingDir,
+        env: { NODE_V8_COVERAGE: undefined },
       }).unref();
     } catch {
       throw new MacUpdateError("install_failed");
@@ -432,6 +535,8 @@ export function createAdhocMacUpdater(opts: {
   run?: RunTool;
   spawn?: SpawnDetached;
 }): CreateAdhocMacUpdaterResult {
+  if (opts.installedAppOverride && (RELEASE_BUILD || UNSIGNED_RELEASE_BUILD))
+    return { ok: false, reason: "not_bundle" };
   const exe = opts.installedAppOverride
     ? join(opts.installedAppOverride, "Contents", "MacOS", "OCW")
     : opts.exePath;
@@ -446,6 +551,7 @@ export function createAdhocMacUpdater(opts: {
       daemonPid: opts.daemonPid,
       run: opts.run,
       spawn: opts.spawn,
+      ...(opts.installedAppOverride ? { preview: fixtureStage } : {}),
     }),
   };
 }

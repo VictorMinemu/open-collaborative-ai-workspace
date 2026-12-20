@@ -1,103 +1,96 @@
 import { randomUUID } from "node:crypto";
-import type { ModelProxyProvider } from "@ocw/contracts";
-import { aiUsageRecords } from "@ocw/db";
-import { sql } from "drizzle-orm";
-import type { Core } from "../../core";
-import type { ProxyCaller } from "./auth";
+import { type AttemptKey, InvocationEvidence, type ModelProxyProvider } from "@ocw/contracts";
+import type { Tx } from "@ocw/db";
+import { doubtAttempt, rejectAttempt, reserveProxyAttempt, settleProxyAttempt } from "../ai-chat";
+import type { ProxyAuthDeps, ProxyCaller } from "./auth";
 import type { ForwardUsage } from "./forward";
 import type { ProxyUsage } from "./sse-usage";
 
-/** The `ai_usage_records.backend` of a proxied generation: the pool it ran on (recorded, not billed). */
-const BACKEND: Readonly<Record<ModelProxyProvider, "pool_claude" | "pool_chatgpt">> = {
-  anthropic: "pool_claude",
-  openai: "pool_chatgpt",
-};
-
-/** A model id the stream did not name (the row needs one; the request body is never read for it). */
-const UNKNOWN_MODEL = "unknown";
-
-export interface ProxyUsageInput {
-  organizationId: string;
-  sessionId: string;
-  /** The pool account the upstream request ran on. */
-  accountId: string;
-  provider: ModelProxyProvider;
-  /** One server-minted id per upstream request: the row's `subject_id` (a retry of the write adds nothing). */
-  requestId: string;
-  usage: ProxyUsage | null;
-  /** The person the request was done for (`ModelProxySessionPort.requesterOf`, read when it arrived). */
-  requester: string;
+function counters(u: ProxyUsage | null): InvocationEvidence {
+  if (!u || (!u.inputTokens && !u.outputTokens)) return { coverage: "unavailable" };
+  const parsed = InvocationEvidence.safeParse({
+    coverage: u.complete ? "measured" : "partial",
+    inputTokens: u.inputTokens,
+    outputTokens: u.outputTokens,
+    cachedInputTokens: u.cachedInputTokens,
+    reasoningTokens: u.reasoningTokens,
+  });
+  return parsed.data ?? { coverage: "unavailable" };
 }
 
-/**
- * One `ai_usage_records` row of kind `work_zone` per upstream generation of a proxied Work Zone session (07.18.1, D-10;
- * ADR-0018's rule, ADR-0057): the session, the pool account, the requester, the model id and the counts the stream
- * reported; `estimated` when the stream ended before the provider said it finished (a cut stream). Ids, enums and
- * integers only: never a prompt, an output, a tool argument or a header. Written in its own short tenant transaction
- * after the stream ended (no transaction is ever held across a stream), idempotent on `(subject_id, kind)`. No cost and
- * no daily counter: a pool account is a subscription the organization already pays for. No row when the answer
- * reported no usage. Resolves true when a row was written.
- */
-export async function recordProxyUsage(core: Pick<Core, "db">, input: ProxyUsageInput): Promise<boolean> {
-  const u = input.usage;
-  if (!u || (u.inputTokens === 0 && u.outputTokens === 0)) return false;
-  const written = await core.db.withTenant({ organizationId: input.organizationId, userId: null }, (tx) =>
-    tx
-      .insert(aiUsageRecords)
-      .values({
-        organizationId: input.organizationId,
-        generationId: null,
-        kind: "work_zone",
-        requesterUserId: input.requester,
-        conversationId: null,
-        messageId: null,
-        subjectId: input.requestId,
-        workSessionId: input.sessionId,
-        poolAccountId: input.accountId,
-        backend: BACKEND[input.provider],
-        provider: input.provider,
-        modelId: u.model ?? UNKNOWN_MODEL,
-        inputTokens: u.inputTokens,
-        outputTokens: u.outputTokens,
-        cachedInputTokens: u.cachedInputTokens,
-        reasoningTokens: u.reasoningTokens,
-        estimated: !u.complete,
-        costMicrosUsd: null,
-        priceRef: null,
-      })
-      .onConflictDoNothing({
-        target: [aiUsageRecords.subjectId, aiUsageRecords.kind],
-        where: sql`subject_id is not null`,
-      })
-      .returning({ id: aiUsageRecords.id }),
-  );
-  return written.length > 0;
-}
-
-/**
- * The usage sink of one generation request (`POST /v1/messages`, `POST /v1/responses`) on a session credential: a new
- * subject id for this request, the requester read when it arrived, and the account that answered (named by the forward
- * at the end: after a failover, the last account, D-10). None for a catalog credential (it never generates).
+/** The only billing observer of a generating proxy route. Re-check the actual account,
+ * grant, owner, payer and selected model before each upstream call, including failover.
+ * Never inspect the request body, auth header, tools or provider response text.
  */
 export function proxyUsageSink(
-  core: Pick<Core, "db">,
+  deps: ProxyAuthDeps,
   caller: ProxyCaller,
   provider: ModelProxyProvider,
 ): ForwardUsage | undefined {
   const session = caller.session;
-  if (!session) return undefined;
+  if (!session) return;
   const requestId = randomUUID();
+  const organizationId = caller.claims.org;
+  const { core } = deps;
+  const asPayer = <T>(fn: (tx: Tx) => Promise<T>) =>
+    core.db.withTenant({ organizationId, userId: session.requesterUserId }, fn);
+  let ordinal = 0;
+  let key: AttemptKey | undefined;
   return {
     sessionId: session.sessionId,
-    record: (usage, accountId) =>
-      recordProxyUsage(core, {
-        organizationId: caller.claims.org,
-        sessionId: session.sessionId,
-        accountId,
-        provider,
-        requestId,
-        usage,
-        requester: session.requesterUserId,
-      }),
+    async begin(accountId) {
+      const g = session.execution;
+      if (!g || key) return false;
+      key = await core.db.withTenant({ organizationId, userId: null }, async (tx) => {
+        const live = await deps.sessions.resolve(tx, caller.claims);
+        if (
+          !live?.execution ||
+          !live.usable ||
+          live.poolAccountId !== accountId ||
+          live.execution.id !== g.id ||
+          live.execution.model !== g.model ||
+          live.requesterUserId !== g.payerId ||
+          live.createdBy !== session.createdBy
+        )
+          return;
+        return reserveProxyAttempt(tx, g.payerId, {
+          producer: "work_zone",
+          executionKey: requestId,
+          ordinal: ++ordinal,
+          requestKey: randomUUID(),
+          grantId: g.id,
+          model: {
+            backend: provider === "openai" ? "pool_chatgpt" : "pool_claude",
+            provider,
+            modelId: g.model,
+          },
+        });
+      });
+      return !!key;
+    },
+    async refused(status) {
+      const a = key;
+      key = undefined;
+      if (!a) return;
+      // Only affirmative pre-generation HTTP refusals release the reservation. A lost
+      // connection or unknown upstream failure remains a separately visible uncertainty.
+      await asPayer((tx) =>
+        status && [400, 401, 403, 404, 413, 422, 429].includes(status)
+          ? rejectAttempt(tx, a)
+          : doubtAttempt(tx, a),
+      );
+    },
+    async record(usage, accountId) {
+      const a = key;
+      if (!a) return;
+      return core.db.withTenant({ organizationId, userId: null }, (tx) =>
+        settleProxyAttempt(tx, session.requesterUserId, a, counters(usage), {
+          usageEvents: core.realtime,
+          workSessionId: session.sessionId,
+          poolAccountId: accountId,
+          providerModelId: usage?.model,
+        }),
+      );
+    },
   };
 }

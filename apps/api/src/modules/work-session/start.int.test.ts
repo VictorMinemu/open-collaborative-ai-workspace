@@ -1,21 +1,26 @@
 import { createHash, randomUUID } from "node:crypto";
-import { RUNTIME_COMPATIBILITY_MANIFEST, type RuntimeCompatibilityManifest } from "@ocw/contracts";
+import {
+  WORK_SESSION_GRAINS as G,
+  RUNTIME_COMPATIBILITY_MANIFEST,
+  type RuntimeCompatibilityManifest,
+} from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { eventually, FakeDevice } from "../../testing-device";
+import { deviceBarrier, grantSessionActions } from "../../testing-work-session-core";
 import {
   CLAUDE_CATALOG,
   CODEX_CATALOG,
   connectWithProject,
   createTeamProject,
+  grantWorkHost,
   invite,
   linkRepo,
   pairDevice,
   shareDevice,
 } from "../../testing-workzone";
 import { createPermissionService } from "../organization";
-import { createWorkSessionModule } from "./index";
 import type { WorkSessionService } from "./service";
 import {
   createWorkSession,
@@ -86,6 +91,7 @@ beforeAll(async () => {
   expect(setup.status).toBe(200);
   orgId = (setup.body!.organization as { id: string }).id;
   ({ client: sam, userId: samId } = await invite(stack, admin, "sam@example.test", "Sam", "developer"));
+  ({ client: rex, userId: rexId } = await invite(stack, admin, "rex@example.test", "Rex", "developer"));
   const paired = await pairDevice(stack, sam, "Sam's MacBook");
   deviceId = paired.deviceId;
   ({ device, projectId } = await connectWithProject(stack, sam, paired.token, {
@@ -180,11 +186,8 @@ describe("tracer: a session is created by a function for a given member (APPROVE
   });
 
   it("the module object exposes `start` with its deps bound", async () => {
-    const hub = stack.built.deviceHub;
-    const previous = hub.sessionHandler;
-    const mod = createWorkSessionModule(stack.built.core, hub);
-    // Creating a second module instance re-points the hub's handler; put the app's own back.
-    if (previous) hub.setSessionHandler(previous);
+    // Exercise the same bound module that owns this stack's hub and replay guard.
+    const mod = stack.built.workSession;
     expect(typeof mod.start).toBe("function");
     const res = await stack.built.core.db.withTenant({ organizationId: orgId, userId: samId }, (tx) =>
       mod.start(tx, { userId: samId, organizationId: orgId, clientKind: null }, proposal(), {
@@ -309,7 +312,6 @@ describe("failures are result codes with no partial writes (D-04, Pitfall 9)", (
     ({ userId: stanId } = await invite(stack, admin, "stan@example.test", "Stan", "standard"));
     await denyGrain(stanId, "work_session.create");
     ({ userId: danaId } = await invite(stack, admin, "dana@example.test", "Dana", "developer"));
-    ({ client: rex, userId: rexId } = await invite(stack, admin, "rex@example.test", "Rex", "developer"));
   });
 
   it("not_allowed: a standard member denied work_session.create", async () => {
@@ -540,12 +542,50 @@ describe("the start mode never rises without an explicit mode (APPROVE-04, T-07.
     device.ack(start.id);
   });
 
+  it("a remote plan-capped start requires an independent host grant", async () => {
+    await shareDevice(sam, deviceId, rexId, "plan");
+    const res = await rex.request("POST", "/api/v1/work-sessions", {
+      projectId,
+      deviceId,
+      runtime: "claude-code",
+      prompt: "Private launch",
+      operationId: randomUUID(),
+    });
+    expect(res.status).toBe(202);
+    expect(res.body).toEqual({
+      requestId: expect.any(String),
+      sessionId: expect.any(String),
+      state: "pending",
+      revision: 1,
+      expiresAt: expect.any(String),
+    });
+    const id = res.body!.sessionId;
+    expect(
+      (
+        await su.query(
+          "select permission_mode,first_prompt_id is not null as reserved from app.work_session_admissions where session_id=$1",
+          [id],
+        )
+      ).rows,
+    ).toEqual([{ permission_mode: "plan", reserved: true }]);
+    await expect(
+      startAs(rexId, proposal(), { proposedByAgentId: botId, approvalId: randomUUID() }),
+    ).rejects.toMatchObject({ statusCode: 409, code: "host_consent_required" });
+    await deviceBarrier(device);
+    expect(
+      (
+        await su.query(
+          "select id from app.work_sessions where created_by=$1 union all select id from app.work_prompts where author_user_id=$1 union all select id from app.device_commands where work_session_id=$2",
+          [rexId, id],
+        )
+      ).rows,
+    ).toEqual([]);
+    expect(device.frames.some((f) => f.type === "command" && f.sessionId === id)).toBe(false);
+  });
+
   it("a member whose grant is capped at plan starts at plan (lowered, never refused for the default)", async () => {
-    await su.query(
-      `insert into app.device_grants (organization_id, device_id, principal_kind, principal_id, max_mode)
-       values ($1, $2, 'user', $3, 'plan')`,
-      [orgId, deviceId, rexId],
-    );
+    await shareDevice(sam, deviceId, rexId, "plan");
+    await grantWorkHost(stack, sam, { deviceId, projectId, runtime: "claude-code", maxMode: "plan" });
     const res = await startAs(rexId, proposal(), { proposedByAgentId: botId });
     expect(res.ok, JSON.stringify(res)).toBe(true);
     if (!res.ok) return;
@@ -556,6 +596,8 @@ describe("the start mode never rises without an explicit mode (APPROVE-04, T-07.
   });
 
   it("over HTTP too (WINDOWS #205): Rex posts without a mode and starts at plan; an explicit mode is still refused", async () => {
+    await shareDevice(sam, deviceId, rexId, "plan");
+    await grantWorkHost(stack, sam, { deviceId, projectId, runtime: "claude-code", maxMode: "plan" });
     const lowered = await rex.request("POST", "/api/v1/work-sessions", {
       projectId,
       deviceId,
@@ -600,9 +642,12 @@ describe("proposed by reaches every prompt view (UI-SPEC Surface 3)", () => {
     if (!res.ok) return;
     const id = res.session.id;
     device.ack((await device.command("session.start", id)).id);
+    // The proposal's first prompt has not finished when Sam adds this follow-up.
+    const queue = (await grantSessionActions(admin, samId, [G.QUEUE])).get(G.QUEUE)!;
     const typed = await sam.request("POST", `/api/v1/work-sessions/${id}/prompts`, {
       body: "Also bump the version",
     });
+    expect((await admin.request("DELETE", `/api/v1/permission-rules/${queue}`)).status).toBe(200);
     expect(typed.status, JSON.stringify(typed.body)).toBe(200);
     expect((typed.body as unknown as PromptDto).proposedBy).toBeNull();
 
@@ -762,6 +807,15 @@ describe("a new session's audience and the D-13 start rule (07.9-06, D-03, D-13,
   });
 
   it("starting on a team-project repository needs project access and device.use", async () => {
+    const request = await post(pia, { projectId: teamRepo });
+    expect(request.status).toBe(202);
+    expect(request.body?.state).toBe("pending");
+    await grantWorkHost(stack, sam, {
+      deviceId: deviceId,
+      projectId: teamRepo,
+      runtime: "claude-code",
+      maxMode: "default",
+    });
     expect((await created(pia, { projectId: teamRepo })).visibility.kind).toBe("project");
     const outsider = await post(leo, { projectId: teamRepo });
     expect(errorOf(outsider)).toEqual([403, "not_in_project"]);

@@ -1,3 +1,4 @@
+import type { PrivateSignInOperation, PrivateSignInResult } from "@ocw/contracts";
 import {
   BROWSER_LIMITS,
   BROWSER_TIMEOUTS_MS,
@@ -31,6 +32,7 @@ import {
 import { type AgentDiag, AgentError, type AgentLink, openAgentLink } from "./agent-link";
 import { type Docker, DockerUnavailableError } from "./docker";
 import type { Egress } from "./egress-attach";
+import { privateBrowserOperation } from "./private-signin";
 import { type Clock, type SandboxdEventInput, SandboxdFailure, type Sandboxes } from "./sandboxes";
 import type { LogLine } from "./server";
 import {
@@ -209,6 +211,7 @@ interface Context {
   lastActivity: number;
   holdUntil: number;
   takeover: boolean;
+  privateGeneration: string | null;
   size: { width: number; height: number } | null;
   subscribers: Set<FrameSink>;
 }
@@ -259,6 +262,7 @@ export interface Browsers {
   hold(input: SandboxdContextHold): Promise<{ held: boolean }>;
   /** 07.8-21: site-locks an open context in place after a member signed in to it (D-13). */
   lock(input: SandboxdContextLock): Promise<{ locked: true }>;
+  privateOperation(input: PrivateSignInOperation): Promise<PrivateSignInResult>;
   takeover(input: SandboxdContextTakeover): Promise<{ active: boolean }>;
   resize(input: SandboxdContextResize): Promise<{ ok: true }>;
   input(input: SandboxdContextInput): Promise<{ accepted: number }>;
@@ -362,6 +366,7 @@ export function createBrowsers(options: BrowsersOptions): Browsers {
   // ------------------------------------------------------------ agent output → subscribers and events
 
   function endContext(bot: BotBrowser, ctx: Context, event: "closed" | "crashed") {
+    ctx.privateGeneration = null;
     bot.contexts.delete(ctx.id);
     if (bot.contexts.size === 0) bot.emptySince = clock.now();
     for (const sink of ctx.subscribers) {
@@ -375,6 +380,7 @@ export function createBrowsers(options: BrowsersOptions): Browsers {
   function onAgentEvent(bot: BotBrowser, msg: Record<string, unknown>) {
     const contextId = typeof msg.contextId === "string" ? msg.contextId : null;
     const ctx = contextId ? bot.contexts.get(contextId) : undefined;
+    if (ctx?.privateGeneration && msg.event !== "crashed" && msg.event !== "closed") return;
     switch (msg.event) {
       case "navigated": {
         if (!ctx || typeof msg.host !== "string" || msg.host.length === 0) return;
@@ -427,7 +433,7 @@ export function createBrowsers(options: BrowsersOptions): Browsers {
   function wire(bot: BotBrowser) {
     bot.link.onFrame((contextId, jpeg) => {
       const ctx = bot.contexts.get(contextId);
-      if (!ctx) return;
+      if (!ctx || ctx.privateGeneration) return;
       for (const sink of ctx.subscribers) sink.frame(jpeg);
     });
     bot.link.onEvent((msg) => onAgentEvent(bot, msg));
@@ -596,9 +602,13 @@ export function createBrowsers(options: BrowsersOptions): Browsers {
     opts: { activity?: boolean } = {},
   ): Promise<T> {
     const { bot, ctx } = contextOf(input.target, input.contextId);
+    if (ctx.privateGeneration) throw new SandboxdFailure("paused", 409, "Private operation in progress");
     if (opts.activity !== false) ctx.lastActivity = clock.now();
     try {
-      return (await bot.link.request(op, { contextId: input.contextId, ...body })) as T;
+      const result = await bot.link.request(op, { contextId: input.contextId, ...body });
+      if (ctx.privateGeneration || bot.contexts.get(ctx.id) !== ctx)
+        throw new SandboxdFailure("paused", 409, "The context changed");
+      return result as T;
     } catch (err) {
       if (err instanceof AgentError && err.code === "no_context") endContext(bot, ctx, "closed");
       throw agentFailure(err);
@@ -638,6 +648,7 @@ export function createBrowsers(options: BrowsersOptions): Browsers {
         lastActivity: now,
         holdUntil: 0,
         takeover: false,
+        privateGeneration: null,
         size: null,
         subscribers: new Set(),
       });
@@ -701,6 +712,18 @@ export function createBrowsers(options: BrowsersOptions): Browsers {
       return { locked: true };
     },
 
+    async privateOperation(input) {
+      const { bot, ctx } = contextOf(input.target, input.contextId);
+      const { target: _target, ...body } = input;
+      try {
+        return await privateBrowserOperation(ctx, input, () =>
+          bot.link.request("contextPrivate", body, 5000),
+        );
+      } catch {
+        // Keep a failed generation fenced. Only contextClose or the sweep can clear it.
+        throw new SandboxdFailure("paused", 409, "Private operation unavailable");
+      }
+    },
     async takeover(input) {
       const { ctx } = contextOf(input.target, input.contextId);
       const res = asRecord(await onContext<unknown>(input, "contextTakeover", { active: input.active }));
@@ -728,6 +751,7 @@ export function createBrowsers(options: BrowsersOptions): Browsers {
 
     async subscribe(target, contextId, sink) {
       const { bot, ctx } = contextOf(target, contextId);
+      if (ctx.privateGeneration) throw new SandboxdFailure("paused", 409, "Private operation in progress");
       const first = ctx.subscribers.size === 0;
       ctx.subscribers.add(sink);
       ctx.lastActivity = clock.now();
@@ -745,7 +769,12 @@ export function createBrowsers(options: BrowsersOptions): Browsers {
         done = true;
         ctx.subscribers.delete(sink);
         ctx.lastActivity = clock.now();
-        if (ctx.subscribers.size === 0 && bot.contexts.get(contextId) === ctx && !bot.link.closed) {
+        if (
+          !ctx.privateGeneration &&
+          ctx.subscribers.size === 0 &&
+          bot.contexts.get(contextId) === ctx &&
+          !bot.link.closed
+        ) {
           void bot.link.request("contextFrames", { contextId, on: false }).catch(() => undefined);
         }
       };

@@ -214,17 +214,13 @@ async function botCard(boardId: string, description: string, onBehalfOfUserId: s
   const { core } = stack.built;
   return core.db.withTenant({ organizationId: orgId, userId: null }, async (tx) => {
     const [conv] = await tx.select().from(conversations).where(eq(conversations.id, boardId));
-    const made = await createBoardCard(
-      tx,
-      { audit: core.audit, realtime: core.realtime },
-      {
-        conv: conv!,
-        author: { kind: "agent", id: scoutId, onBehalfOfUserId },
-        input: { title: "Bot card", description, clientMessageId: `board:${randomUUID()}` },
-        clientKind: "agent",
-        perms: createPermissionService(core),
-      },
-    );
+    const made = await createBoardCard(tx, core, {
+      conv: conv!,
+      author: { kind: "agent", id: scoutId, onBehalfOfUserId },
+      input: { title: "Bot card", description, clientMessageId: `board:${randomUUID()}` },
+      clientKind: "agent",
+      perms: createPermissionService(core),
+    });
     return made.result.row.id;
   });
 }

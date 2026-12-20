@@ -51,6 +51,9 @@ function SavedRow({ item }: { item: SavedItem }) {
     <MessageCard
       testId="saved-item"
       message={message}
+      jumpToSource={(id) =>
+        router.push(permalinkPath({ id: conversation.id, kind: linkKind(conversation.kind) }, id))
+      }
       context={
         <span className="flex min-w-0 items-center gap-1.5">
           <ConversationIcon conversation={conversation} />
@@ -72,6 +75,7 @@ function SavedRow({ item }: { item: SavedItem }) {
             size="sm"
             disabled={busy}
             onClick={() => void remove()}
+            className="max-lg:min-h-11"
             data-testid="saved-remove"
           >
             <BookmarkX /> Remove
@@ -79,6 +83,7 @@ function SavedRow({ item }: { item: SavedItem }) {
           <Button
             variant="outline"
             size="sm"
+            className="max-lg:min-h-11"
             data-testid="saved-jump"
             onClick={() =>
               router.push(

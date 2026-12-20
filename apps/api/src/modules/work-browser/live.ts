@@ -18,7 +18,14 @@ import type { RawData, WebSocket } from "ws";
 import { markDecided } from "../../authz";
 import type { App, AuthContext, Core } from "../../core";
 import { FrameSlot, LIVE_CLOSE } from "../browser";
-import type { DeviceHub } from "../device";
+import {
+  assertCurrentDeviceAuthority,
+  currentDeviceRelay,
+  type DeviceHub,
+  DeviceRelay,
+  deviceRelay,
+  type VerifiedDeviceSocket,
+} from "../device";
 import type { PermissionService } from "../organization";
 import { authenticateUpgrade, SESSION_RECHECK_MS } from "../realtime";
 import { sessionFacts } from "../work-session";
@@ -119,12 +126,12 @@ export interface WorkLiveStats {
 
 export interface WorkLiveHub {
   /** A frame of `sessionId` from the device link of this instance (the module checked it runs on that device). */
-  onFrame(organizationId: string, frame: WorkBrowserFrame): void;
+  onFrame(device: VerifiedDeviceSocket, frame: WorkBrowserFrame): Promise<void>;
   /**
    * 07.13-18 (D-20): the device's focus hint for lease `leaseId` (the module checked the session runs on that device):
    * sent to the holder's socket only (here, or on the instance holding it); a stale lease's reaches nobody.
    */
-  onFocus(organizationId: string, frame: BrowserFocusFrame): Promise<void>;
+  onFocus(device: VerifiedDeviceSocket, frame: BrowserFocusFrame): Promise<void>;
   /**
    * MD-02 (D-27): a member's sign-in was just recorded on the session's page (the load committed): every viewer here
    * but that member goes private at once, before the device receives the state; the row is then read again.
@@ -171,13 +178,18 @@ interface View {
   endReason: WorkEndReason | null;
 }
 
+type FrameSource = VerifiedDeviceSocket | DeviceRelay;
+interface PendingFrame {
+  jpeg: Uint8Array;
+  source: FrameSource;
+}
 interface Viewer {
   id: string;
   auth: AuthContext;
   socket: WebSocket;
   entry: Entry;
   decision: Decision | null;
-  slot: FrameSlot;
+  slot: FrameSlot<PendingFrame>;
   /** May receive binary frames now (the gate's last pushed answer). */
   frames: boolean;
   last: { viewerCan?: string; state?: string };
@@ -263,15 +275,21 @@ const FAST_PING_MS = 1_000;
 
 const name = (err: unknown) => (err as Error | undefined)?.name ?? "Error";
 
-/** A `WORK_FOCUS_CHANNEL` message (`{"o","s","l","f"}`: ids and the flag), or null. */
-function parseFocus(raw: string): { o: string; s: string; l: string; f: boolean } | null {
+/** A `WORK_FOCUS_CHANNEL` message (`{"o","s","l","f","r"}`: ids, the flag and link correlation), or null. */
+function parseFocus(raw: string) {
+  if (raw.length > 768) return null;
   try {
-    const v = JSON.parse(raw) as { o?: unknown; s?: unknown; l?: unknown; f?: unknown };
+    const v = JSON.parse(raw) as { o?: unknown; s?: unknown; l?: unknown; f?: unknown; r?: unknown };
+    const ref = DeviceRelay.safeParse(v.r);
     return typeof v.o === "string" &&
+      v.o.length <= 128 &&
       typeof v.s === "string" &&
+      UUID.test(v.s) &&
       typeof v.l === "string" &&
-      typeof v.f === "boolean"
-      ? { o: v.o, s: v.s, l: v.l, f: v.f }
+      UUID.test(v.l) &&
+      typeof v.f === "boolean" &&
+      ref.success
+      ? { o: v.o, s: v.s, l: v.l, f: v.f, r: ref.data }
       : null;
   } catch {
     return null;
@@ -298,6 +316,7 @@ export function registerWorkLiveView(app: App, deps: WorkLiveDeps): WorkLiveHub 
   const recheckMs = deps.sessionRecheckMs ?? SESSION_RECHECK_MS;
   const pingMs = deps.pingMs ?? WORK_BROWSER_LIMITS.watchPingMs;
   const entries = new Map<string, Entry>();
+  let stopped = false;
   const keyOf = (orgId: string, sessionId: string) => `${orgId}:${sessionId.toLowerCase()}`;
 
   // ---------------------------------------------------------------- reading the session (system, its tenant)
@@ -611,9 +630,119 @@ export function registerWorkLiveView(app: App, deps: WorkLiveDeps): WorkLiveHub 
     e.fastPings = 0;
   }
 
-  function deliver(e: Entry, jpeg: Uint8Array): void {
-    e.framesSeen = true;
-    for (const v of e.viewers) if (mayReceive(v)) v.slot.offer(jpeg);
+  /** An old callback may have waited for the session lookup, Redis, or a
+   * slow socket. Lock the original device before the current session and page.
+   * The callback initiates the write here, but never returns an I/O promise. */
+  async function guardedFrame(
+    organizationId: string,
+    sessionId: string,
+    source: FrameSource,
+    send: (page: PageRow | null) => void,
+  ) {
+    const deviceId = "d" in source ? source.d : source.deviceId;
+    const scope = sessionId.toLowerCase();
+    await core.db.withTenant({ organizationId, userId: null }, async (tx) => {
+      if ("d" in source) {
+        if (!(await currentDeviceRelay(tx, perms, scope, source))) return;
+      } else {
+        await assertCurrentDeviceAuthority(tx, source);
+      }
+      const [session] = await tx
+        .select({ deviceId: workSessions.deviceId, folder: workSessions.folderPreparationId })
+        .from(workSessions)
+        .where(eq(workSessions.id, sessionId))
+        .for("share");
+      if (!session || session.deviceId !== deviceId || session.folder) return;
+      const [page] = await tx
+        .select({
+          state: workBrowsers.state,
+          origin: workBrowsers.origin,
+          leaseId: workBrowsers.leaseId,
+          controllerUserId: workBrowsers.controllerUserId,
+          signinUserId: workBrowsers.signinUserId,
+        })
+        .from(workBrowsers)
+        .where(eq(workBrowsers.workSessionId, sessionId))
+        .for("share");
+      if (page?.state === "closed") return;
+      if ("d" in source) {
+        if (source.e <= Date.now()) return;
+      } else {
+        await assertCurrentDeviceAuthority(tx, source);
+      }
+      if (!stopped) send(page ?? null);
+    });
+  }
+
+  function currentViewer(v: Viewer, page: PageRow | null) {
+    if (
+      entries.get(keyOf(v.entry.orgId, v.entry.sessionId)) !== v.entry ||
+      !mayReceive(v) ||
+      v.socket.readyState !== v.socket.OPEN
+    )
+      return false;
+    if (page?.signinUserId && page.signinUserId !== v.auth.userId) return false;
+    const lease = v.entry.lease;
+    if (page?.leaseId) {
+      return (
+        lease?.viewer === v &&
+        !lease.ending &&
+        lease.leaseId === page.leaseId &&
+        lease.expiresAtMs > Date.now() &&
+        page.controllerUserId === v.auth.userId
+      );
+    }
+    return !lease && !page?.controllerUserId;
+  }
+
+  function sendToViewer(v: Viewer, packet: PendingFrame, done: (sent?: boolean) => void) {
+    let started = false;
+    void guardedFrame(v.entry.orgId, v.entry.sessionId, packet.source, (page) => {
+      if (!currentViewer(v, page)) return;
+      v.entry.framesSeen = true;
+      v.socket.send(packet.jpeg, { binary: true }, (err) => done(!err));
+      started = true;
+    })
+      .catch(() => {})
+      .finally(() => {
+        if (!started) done(false);
+      });
+  }
+
+  function deliver(e: Entry, jpeg: Uint8Array, source: FrameSource): void {
+    if (entries.get(keyOf(e.orgId, e.sessionId)) !== e) return;
+    for (const v of e.viewers) if (mayReceive(v)) v.slot.offer({ jpeg, source });
+  }
+
+  // Keep the same latest-frame bound for a publisher waiting on the database
+  // or Redis. A delayed read cannot grow a queue of unbounded image buffers.
+  const publishing = new Map<string, { next?: { device: VerifiedDeviceSocket; frame: WorkBrowserFrame } }>();
+  async function publishLatest(device: VerifiedDeviceSocket, frame: WorkBrowserFrame) {
+    const key = keyOf(device.organizationId, frame.sessionId);
+    const packet = { device, frame };
+    const existing = publishing.get(key);
+    if (existing) {
+      existing.next = packet;
+      return;
+    }
+    const queue: { next?: typeof packet } = { next: packet };
+    publishing.set(key, queue);
+    try {
+      while (!stopped && queue.next) {
+        const { device: current, frame: latest } = queue.next;
+        queue.next = undefined;
+        let published: Promise<boolean> | undefined;
+        await guardedFrame(current.organizationId, latest.sessionId, current, () => {
+          const source = deviceRelay(current, latest.sessionId.toLowerCase());
+          if (!source) return;
+          relay.touch(latest.sessionId);
+          published = relay.publishFrame(latest.sessionId, { ...latest, source }).catch(() => false);
+        }).catch(() => {});
+        await published;
+      }
+    } finally {
+      publishing.delete(key);
+    }
   }
 
   // ---------------------------------------------------------------- the lease (07.13-18: take, keep, input, end)
@@ -889,9 +1018,17 @@ export function registerWorkLiveView(app: App, deps: WorkLiveDeps): WorkLiveHub 
     sessionId: string,
     leaseId: string,
     sensitive: boolean,
+    page: PageRow,
   ): boolean {
     const l = entries.get(keyOf(organizationId, sessionId))?.lease;
-    if (!l || l.ending || l.leaseId !== leaseId.toLowerCase() || l.viewer.closed) return false;
+    if (
+      !l ||
+      l.ending ||
+      l.leaseId !== leaseId.toLowerCase() ||
+      l.viewer.closed ||
+      !currentViewer(l.viewer, page)
+    )
+      return false;
     sendJson(l.viewer, { type: "focus", sensitive });
     return true;
   }
@@ -952,7 +1089,11 @@ export function registerWorkLiveView(app: App, deps: WorkLiveDeps): WorkLiveHub 
       // 07.13-18: a focus hint the device's instance could not deliver (the holder's socket is elsewhere).
       core.bus.subscribe(WORK_FOCUS_CHANNEL, (raw) => {
         const f = parseFocus(raw);
-        if (f) deliverFocus(f.o, f.s, f.l, f.f);
+        if (f && entries.get(keyOf(f.o, f.s))?.lease?.leaseId === f.l.toLowerCase()) {
+          void guardedFrame(f.o, f.s, f.r, (page) => {
+            if (page?.leaseId === f.l.toLowerCase()) deliverFocus(f.o, f.s, f.l, f.f, page);
+          }).catch(() => {});
+        }
       }),
     ]);
     shared.catch(() => {
@@ -997,7 +1138,7 @@ export function registerWorkLiveView(app: App, deps: WorkLiveDeps): WorkLiveHub 
         // receives the frames the instance holding the link publishes.
         release: relay.hold(sessionId),
         remote: relay
-          .subscribeFrames(sessionId, (f) => deliver(created, f.jpeg))
+          .subscribeFrames(sessionId, (f) => deliver(created, f.jpeg, f.source))
           .catch((err: unknown) => {
             log.warn({ sessionId, error: name(err) }, "work live view frames subscribe failed");
             return null;
@@ -1067,14 +1208,14 @@ export function registerWorkLiveView(app: App, deps: WorkLiveDeps): WorkLiveHub 
         socket,
         entry: e,
         decision: null,
-        slot: new FrameSlot({
+        slot: new FrameSlot<PendingFrame>({
           get bufferedAmount() {
             return socket.bufferedAmount;
           },
           open: () => socket.readyState === socket.OPEN,
           // The gate again when the frame is handed to the socket (it may have waited behind a slow write).
           allowed: () => mayReceive(v),
-          write: (frame, done) => socket.send(frame, { binary: true }, () => done()),
+          write: (frame, done) => sendToViewer(v, frame, done),
         }),
         frames: false,
         last: {},
@@ -1127,27 +1268,35 @@ export function registerWorkLiveView(app: App, deps: WorkLiveDeps): WorkLiveHub 
   );
 
   return {
-    onFrame(organizationId, frame) {
-      const e = entries.get(keyOf(organizationId, frame.sessionId));
-      if (e) deliver(e, frame.jpeg);
-      // This instance holds the link: it follows the session's watch channel while its frames arrive, and publishes
-      // each frame only while another instance watches (the relay decides; nothing goes out otherwise).
-      relay.touch(frame.sessionId);
-      void relay
-        .publishFrame(frame.sessionId, frame)
-        .catch((err: unknown) =>
-          log.warn({ sessionId: frame.sessionId, error: name(err) }, "work live view frame publish failed"),
-        );
+    async onFrame(device, frame) {
+      if (stopped) return;
+      const e = entries.get(keyOf(device.organizationId, frame.sessionId));
+      if (e) deliver(e, frame.jpeg, device);
+      await publishLatest(device, frame);
     },
-    async onFocus(organizationId, frame) {
-      if (deliverFocus(organizationId, frame.sessionId, frame.leaseId, frame.sensitive)) return;
-      // The holder's socket may be on another instance: ids and the flag only (never a field's value or name).
-      await core.bus
-        .publish(
-          WORK_FOCUS_CHANNEL,
-          JSON.stringify({ o: organizationId, s: frame.sessionId, l: frame.leaseId, f: frame.sensitive }),
-        )
-        .catch(() => {});
+    async onFocus(device, frame) {
+      const { organizationId } = device;
+      const { sessionId, leaseId, sensitive } = frame;
+      let published: Promise<void> | undefined;
+      await guardedFrame(organizationId, sessionId, device, (page) => {
+        if (!page?.leaseId || page.leaseId !== leaseId.toLowerCase() || !page.controllerUserId) return;
+        if (deliverFocus(organizationId, sessionId, leaseId, sensitive, page)) return;
+        const r = deviceRelay(device, sessionId.toLowerCase());
+        if (r)
+          published = core.bus
+            .publish(
+              WORK_FOCUS_CHANNEL,
+              JSON.stringify({
+                o: organizationId,
+                s: sessionId,
+                l: leaseId,
+                f: sensitive,
+                r,
+              }),
+            )
+            .catch(() => {});
+      });
+      await published;
     },
     onSignInLoaded(organizationId, sessionId, userId) {
       const e = entries.get(keyOf(organizationId, sessionId));
@@ -1180,6 +1329,8 @@ export function registerWorkLiveView(app: App, deps: WorkLiveDeps): WorkLiveHub 
       };
     },
     async close() {
+      stopped = true;
+      for (const queue of publishing.values()) queue.next = undefined;
       clearInterval(beat);
       clearInterval(sweeper);
       for (const e of [...entries.values()]) {

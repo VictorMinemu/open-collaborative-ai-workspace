@@ -3,10 +3,19 @@ import {
   PERMISSION_MODE_LABELS,
   PERMISSION_MODE_ORDER,
   type PermissionModeControl,
+  type WorkSessionLifecycle,
 } from "@ocw/contracts";
 import { Lock, LockOpen } from "lucide-react";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { controlReasonText, PERMISSION_MODES, permissionModeMeta } from "./meta";
+import {
+  controlReasonText,
+  hostAvailable,
+  OfflineStatus,
+  PERMISSION_MODES,
+  permissionModeMeta,
+} from "./meta";
 
 /** 07.22 D-11 (WZE-03): one vocabulary for the modes, from `@ocw/contracts`; icons and the warning tone stay here. */
 describe("PERMISSION_MODES", () => {
@@ -68,5 +77,41 @@ describe("controlReasonText", () => {
     expect(controlReasonText({ reason: "device_grant", detail: null }, { ...ctx, modes })).toBe(
       "Your access to this device allows up to Edit without asking",
     );
+  });
+});
+
+describe("OfflineStatus", () => {
+  const since = "2026-10-27T11:04:12.000Z";
+  const display = (status: WorkSessionLifecycle, offlineSince?: string | null) =>
+    renderToStaticMarkup(createElement(OfflineStatus, { status, offlineSince }));
+  it("presents the first server time in the viewer's locale until a return is confirmed", () => {
+    for (const status of ["host_offline", "provisioning"] as const) {
+      const html = display(status, since);
+      expect(html).toContain('role="status"');
+      expect(html).toContain("Host offline since ");
+      expect(html).toContain(`dateTime="${since}"`);
+      expect(html).toContain(
+        new Date(since).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }),
+      );
+    }
+    expect(display("idle", since)).toBe("");
+    expect(display("draft", since)).toBe("");
+    expect(display("archived", since)).toBe("");
+    expect(display("provisioning")).toBe("");
+  });
+  it("leaves an unknown historical timestamp unstated", () => {
+    for (const stamp of [null, undefined, "bad timestamp"]) {
+      const html = display("host_offline", stamp);
+      expect(html).toContain("Host offline");
+      expect(html).not.toContain("since");
+      expect(html).not.toContain("<time");
+    }
+  });
+  it("disables host effects even when the device link reconnects before a session", () => {
+    const parked = { status: "host_offline" as const, deviceOnline: true };
+    expect(hostAvailable(parked)).toBe(false);
+    expect(hostAvailable({ ...parked, status: "provisioning", offlineSince: since })).toBe(false);
+    expect(hostAvailable({ ...parked, status: "running", deviceOnline: false })).toBe(false);
+    expect(hostAvailable({ ...parked, status: "idle" })).toBe(true);
   });
 });

@@ -5,11 +5,9 @@
 
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { EventEmitter } from "node:events";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PassThrough } from "node:stream";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import {
@@ -22,7 +20,6 @@ import {
 import { afterEach, describe, expect, it } from "vitest";
 import type { SessionBrowserTools } from "../browser/manager.js";
 import {
-  type AppServerProcess,
   CODEX_APP_SERVER_ARGS,
   CODEX_SESSION_TOOL_TIMEOUT_SEC,
   CodexRuntime,
@@ -32,8 +29,10 @@ import type { JsonRpcNotification } from "../codex/jsonrpc.js";
 import { CodexEventMapper } from "../codex/mapper.js";
 import { Daemon, type RuntimeFactoryContext } from "../daemon.js";
 import { silentLogger } from "../logger.js";
+import { ScriptedAppServer } from "../ocw-mcp/testing-app-server.js";
 import type { SessionToolsHandle } from "../runtime.js";
 import { sanitizeEvent } from "../sanitize.js";
+import { testControlHost } from "../testing-control.js";
 import { SESSION_SHIM_SESSION_ENV, SESSION_SHIM_TOKEN_FILE_ENV } from "./mcp-shim.js";
 
 const SID = "44444444-4444-4444-8444-444444444444";
@@ -41,6 +40,7 @@ const SHIM = { command: "/opt/node/bin/node", entry: ["/opt/ocw/ocw-runtime.mjs"
 const ENTRY = join(import.meta.dirname, "..", "..", "bin", "ocw-runtime");
 const FIXTURES = join(import.meta.dirname, "..", "codex", "__fixtures__");
 
+testControlHost().install();
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
   for (const fn of cleanups.splice(0).reverse()) await fn();
@@ -53,100 +53,6 @@ function scratch(prefix: string): string {
 }
 
 const wait = (ms = 5) => new Promise((r) => setTimeout(r, ms));
-
-type Msg = { id?: number | string; method?: string; params?: Record<string, unknown>; result?: unknown };
-
-/** The smallest `codex app-server` stand-in: initialize, a thread, turns, and requests towards the adapter. */
-class ScriptedAppServer extends EventEmitter implements AppServerProcess {
-  readonly stdin = new PassThrough();
-  readonly stdout = new PassThrough();
-  readonly received: Msg[] = [];
-  readonly killed: string[] = [];
-  private nextId = 5000;
-  private readonly waiters = new Map<number, (m: Msg) => void>();
-
-  constructor(readonly args: readonly string[]) {
-    super();
-    let buf = "";
-    this.stdin.setEncoding("utf8");
-    this.stdin.on("data", (c: string) => {
-      buf += c;
-      let i = buf.indexOf("\n");
-      while (i >= 0) {
-        const line = buf.slice(0, i);
-        buf = buf.slice(i + 1);
-        if (line) this.handle(JSON.parse(line) as Msg);
-        i = buf.indexOf("\n");
-      }
-    });
-  }
-
-  private send(m: Msg): void {
-    this.stdout.write(`${JSON.stringify(m)}\n`);
-  }
-
-  notify(method: string, params: unknown): void {
-    this.send({ method, params: params as Record<string, unknown> });
-  }
-
-  request(method: string, params: unknown): Promise<Msg> {
-    const id = this.nextId++;
-    return new Promise((resolve) => {
-      this.waiters.set(id, resolve);
-      this.send({ id, method, params: params as Record<string, unknown> });
-    });
-  }
-
-  completeTurn(): void {
-    this.notify("turn/completed", {
-      threadId: "thread-1",
-      turn: { id: "turn-1", status: "completed", error: null, items: [] },
-    });
-  }
-
-  kill(signal: NodeJS.Signals = "SIGTERM"): void {
-    this.killed.push(signal);
-    this.stdout.end();
-    setImmediate(() => this.emit("exit", 0));
-  }
-
-  private handle(m: Msg): unknown {
-    this.received.push(m);
-    if (m.id !== undefined && !m.method) {
-      this.waiters.get(Number(m.id))?.(m);
-      return;
-    }
-    switch (m.method) {
-      case "initialize":
-        return this.send({
-          id: m.id,
-          result: { userAgent: "fake", codexHome: "/x", platformFamily: "unix", platformOs: "macos" },
-        });
-      case "thread/start":
-      case "thread/resume":
-        return this.send({
-          id: m.id,
-          result: {
-            thread: { id: "thread-1" },
-            model: "gpt-test",
-            serviceTier: "default",
-            reasoningEffort: "medium",
-            approvalPolicy: m.params?.approvalPolicy,
-            approvalsReviewer: "user",
-            sandbox: { type: "workspaceWrite" },
-          },
-        });
-      case "turn/start":
-        this.send({
-          id: m.id,
-          result: { turn: { id: "turn-1", status: "inProgress", items: [], error: null } },
-        });
-        return this.notify("turn/started", { threadId: "thread-1", turn: { id: "turn-1" } });
-      default:
-        if (m.id !== undefined) this.send({ id: m.id, result: {} });
-    }
-  }
-}
 
 interface ScriptedTools extends SessionToolsHandle {
   setOffered(on: boolean): void;
@@ -586,10 +492,9 @@ describe("the Codex shims run under the daemon's own OCW home (07.13.1.1 IN-07)"
   it("a daemon with a home other than the env's hands its runtimes a shim on that home", async () => {
     const home = scratch("ocw-in07-");
     let ctx: RuntimeFactoryContext | null = null;
-    await Daemon.create({
+    const daemon = await Daemon.create({
       home,
       env: { CODEX_HOME: join(home, "codex-default"), OCW_HOME: join(home, "not-this-one") },
-      token: null,
       config: { serverUrl: "http://127.0.0.1:9" },
       runtimes: (_allow, c) => {
         ctx = c;
@@ -598,6 +503,7 @@ describe("the Codex shims run under the daemon's own OCW home (07.13.1.1 IN-07)"
       logger: silentLogger,
       controlSocket: false,
     });
+    cleanups.push(() => daemon.stop());
     const shim = (ctx as RuntimeFactoryContext | null)?.codexShim;
     expect(shim?.home).toBe(home);
     expect(shim?.command).toBe(process.execPath);
@@ -613,7 +519,6 @@ describe("ocw-runtime session-mcp (the hidden CLI command)", () => {
     const daemon = await Daemon.create({
       home,
       env: { CODEX_HOME: join(home, "codex-default") },
-      token: null,
       config: { serverUrl: "http://127.0.0.1:9" },
       runtimes: [],
       logger: silentLogger,

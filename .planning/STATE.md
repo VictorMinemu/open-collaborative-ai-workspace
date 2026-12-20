@@ -1,19 +1,19 @@
 ---
 gsd_state_version: 1.0
 milestone: v1.0
-current_phase: 07.13
-current_phase_name: MVP 0 — Collaborative Workspace Demo Slice
 status: executing
-stopped_at: Phase 07.17 complete, ready to plan Phase 1
-last_updated: "2026-12-10T19:02:09.748Z"
-last_activity: 2026-12-08
-last_activity_desc: Phase 07.17 complete, transitioned to Phase 1
-state_head: 882bf94b14615991706fbbf0a7fe28fd7c198131
+stopped_at: Integrated 1,513 local summaries. The 552-case supervised startup check and private artifact delivery tests passed. See the delivery queue for the combined local run and platform checks.
+last_updated: "2026-12-18T00:33:50.707Z"
+state_head: 4cd8c086e1424fed89e8b11987537f70316bade8
 progress:
-  total_phases: 12
-  completed_phases: 8
-  total_plans: 720
-  completed_plans: 632
+  total_phases: 62
+  completed_phases: 9
+  total_plans: 1530
+  completed_plans: 846
+last_activity: 2026-12-18
+current_phase: 07.29
+current_phase_name: Memory that grows and learns
+last_activity_desc: Integrated the supervised Linux startup and desktop release checks. Extended the Work Zone artifact checks.
 ---
 
 # Project State
@@ -23,22 +23,25 @@ progress:
 See: .planning/PROJECT.md (updated 2026-10-02)
 
 **Core value:** AI sessions are multiplayer — a private AI chat or coding session can be shared live with colleagues, the model knows who each participant is, and everything stays attributed and auditable.
-**Current focus:** Phase 07.18.1 — model-proxy-for-the-account-pool-codex-and-claude-code-on-an
+**Current focus:** Complete local regression checks, reconcile platform evidence and keep native mobile releases under review.
 
 ## Current Position
 
-Phase: 07.18.1 (model-proxy-for-the-account-pool-codex-and-claude-code-on-an) — EXECUTING
-Plan: 17 of 17
-Status: Phase complete — ready for verification
-Last activity: 2026-12-08 — Phase 07.18.1 execution started
+The [delivery queue](research/DELIVERY-QUEUE.md) lists the remaining checks. The [integration record](research/AGENTES-INTEGRATION.md)
+links each result to the sources tested. Use local services on OrbStack and keep private evidence outside the repository.
 
-Progress: [░░░░░░░░░░] 0%
+On 2026-12-18 at 00:33 UTC, 1,513 of 1,530 plans had matching summaries (98.9%).
+The 17 remaining plans comprise 8 in phase 07.39, 2 in phase 08, 5 in phase 09, and 2 in phase 11.
+The formal acceptance count remains 846. A summary can record partial verification or an outstanding platform check.
+
+The [full local check through 10-27](phases/10-worksession-core/10-27-SUMMARY.md) passed on 17 December with 25,718 tests and nine skips. The [Phase 12 combined checks](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-VALIDATION.md#combined-local-checks-on-17-december) include both journeys, Electron and a full 38-check restore rehearsal. The [first full check through phase 12](research/AGENTES-INTEGRATION.md#combined-local-checks-on-17-december) had 15 failures. Focused repeats passed. Repeat the full check on the corrected inputs. Keep the 07.39 [native build decision](research/AGENTES-INTEGRATION.md#mobile-dependency-recheck-on-16-december) separate.
+The [roadmap](ROADMAP.md) maps 39 requirements to 162 plans across phases 8–12.
 
 ## Performance Metrics
 
 **Velocity:**
 
-- Total plans completed: 70
+- Total plans completed: 846
 - Average duration: — min
 - Total execution time: 0.0 hours
 
@@ -133,7 +136,7 @@ Recent decisions affecting current work:
 ### Blockers/Concerns
 
 - [Demo]: Bots need the owner's Anthropic (or other) API key in Settings › Models; none is configured on this machine.
-- [Infra]: Docker VM disk is ~100% full (other projects' data); full `docker compose up` with API/web images not re-verified after integration — demo runs API/web natively (`pnpm demo:up`).
+- [Infra] The real-image Compose gate passed 38 checks in an isolated OrbStack project on 15 December. Recheck any changes to that image set before release.
 
 - [Work Zone]: Decided 2026-10-02 — each customer runs the Work Zone with their OWN Claude Code / Codex subscription logins on their OWN device (BYO subscription; we never provide, pool or proxy subscriptions). API keys are not required. Residual check: confirm vendor terms allow a self-hosted harness to drive the official CLIs/SDKs with the user's own login.
 - [Phase 8]: Decide in `packages/contracts` whether Work Zone prompts/assistant messages are also `messages` rows in a `work_session` conversation (PITFALLS position, recommended) or stream events only.
@@ -178,6 +181,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-08T20:37:54.130Z
-Stopped at: Completed 07.18.1-17-PLAN.md
-Resume file: None
+Last session: 2026-12-18T00:33:48.777Z
+Stopped at: Integrated 1,513 local summaries. The 552-case supervised startup check and private artifact delivery tests passed. See the delivery queue for the combined local run and platform checks.
+Resume file: .planning/research/DELIVERY-QUEUE.md

@@ -6,6 +6,7 @@ import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "..
 import { eventually, type FakeDevice } from "../../testing-device";
 import {
   connectWithProject,
+  grantWorkHost,
   invite,
   pairDevice,
   setAudience,
@@ -285,6 +286,12 @@ describe("admin rule modes, the sign-in audience and the session's browser state
   it("signinAllowed: a session on a device owned by O and visible only to M and O", async () => {
     // Eli (O) shares his device with Dana (M) only; Dana's session there is seen by Dana and Eli.
     await shareDevice(eli, eliDeviceId, danaId);
+    await grantWorkHost(stack, eli, {
+      deviceId: eliDeviceId,
+      projectId: eliProjectId,
+      runtime: "claude-code",
+      maxMode: "default",
+    });
     const sid = await idleSession(dana, eliDevice, eliProjectId);
     expect((await grantOf(dana, sid, eliDevice)).signinAllowed).toBe(true);
   });

@@ -35,6 +35,8 @@ import {
   SANDBOX_USER,
   shellEnvCurrent,
   shellSpec,
+  snapshotSpec,
+  snapshotVolumeSpec,
   volumeSpec,
   WORKSPACE,
 } from "./spec";
@@ -143,6 +145,7 @@ export interface EffectiveLimits {
 }
 
 export interface SandboxesOptions {
+  snapshotMode?: "shared" | "tar-pipe";
   docker: Docker;
   ns: string;
   runtime: RuntimeSetting;
@@ -166,10 +169,11 @@ export interface SandboxesOptions {
 /** Where a file operation runs: the bot's running `sbx`, or its network-none `files` helper on the same volume. */
 export interface WorkspaceHandle {
   containerId: string;
-  kind: "sbx" | "files";
+  kind: "sbx" | "files" | "snap" | "convert";
 }
 
 export interface RunOptions {
+  workingDir?: "/work";
   /** Bytes for the helper's stdin (file content); the stream is half-closed after the last byte. */
   stdin?: Buffer;
   /** stdout beyond this is dropped and `overflow` is set (default 1 MiB). */
@@ -186,6 +190,7 @@ export interface RunResult {
 }
 
 export interface Sandboxes {
+  runSnapshot(target: SandboxdTarget, args: string[], options?: RunOptions): Promise<RunResult>;
   info(): Promise<SandboxdInfo>;
   ensure(target: SandboxdTarget): Promise<SandboxdSandboxStatus>;
   exec(input: SandboxdExec): Promise<SandboxdExecResult>;
@@ -620,7 +625,14 @@ export function createSandboxes(options: SandboxesOptions): Sandboxes {
   ): Promise<string> {
     const res = await call("GET", `/volumes/${encodeURIComponent(spec.Name)}`);
     if (res.status === 200) {
-      if (!labelsMatch(asRecord(res.body).Labels as Record<string, string>, target, "sbx")) throw mismatch();
+      if (
+        !labelsMatch(
+          asRecord(res.body).Labels as Record<string, string>,
+          target,
+          spec.Labels[SANDBOXD_LABELS.kind] ?? "sbx",
+        )
+      )
+        throw mismatch();
       return spec.Name;
     }
     if (res.status !== 404) throw dockerDown();
@@ -692,7 +704,7 @@ export function createSandboxes(options: SandboxesOptions): Sandboxes {
     const res = await call("GET", `/volumes?filters=${labelFilter(labels)}`);
     if (res.status !== 200) throw dockerDown();
     const vols = asRecord(res.body).Volumes;
-    return (Array.isArray(vols) ? vols : []) as Array<{ Name: string }>;
+    return (Array.isArray(vols) ? vols : []) as Array<{ Name: string; Labels?: Record<string, string> }>;
   }
 
   // ------------------------------------------------------------ usage and stops
@@ -848,7 +860,7 @@ export function createSandboxes(options: SandboxesOptions): Sandboxes {
     const created = await call("POST", `/containers/${encodeURIComponent(containerId)}/exec`, {
       User: SANDBOX_USER,
       Cmd: cmd,
-      WorkingDir: WORKSPACE,
+      WorkingDir: opts.workingDir ?? WORKSPACE,
       AttachStdin: withStdin,
       AttachStdout: true,
       AttachStderr: true,
@@ -1098,7 +1110,147 @@ export function createSandboxes(options: SandboxesOptions): Sandboxes {
     }
   }
 
+  /** Creation and image drift are serialized with purge for both network-none helpers. */
+  async function helperContainer(target: SandboxdTarget, kind: "files" | "snap"): Promise<WorkspaceHandle> {
+    // Never takes the bot's own lock while holding this one (purge holds both, the bot's first).
+    return locked(`files:${targetKey(target)}`, async () => {
+      const volume = nameFor("ws", ns, target.agentId);
+      const vol = await call("GET", `/volumes/${encodeURIComponent(volume)}`);
+      if (vol.status === 404) throw failure("not_found", 404, "this bot has no workspace");
+      if (vol.status !== 200) throw dockerDown();
+      if (!labelsMatch(asRecord(vol.body).Labels as Record<string, string>, target, "sbx")) throw mismatch();
+
+      const name = nameFor(kind, ns, target.agentId);
+      let h = await inspectContainer(name);
+      if (h && !labelsMatch(h.Config?.Labels, target, kind)) throw mismatch();
+      // An idle helper built from an older image (a rebuilt tag) is removed and created again from the current one
+      // before it is reused (07.17.1.1.1 review IN-08), as a stopped shell is; one with a file op in flight is kept.
+      if (h && !filesBusy.has(h.Id) && h.Image) {
+        const want = await currentImageId();
+        if (want && h.Image !== want) {
+          const removed = await call("DELETE", `/containers/${encodeURIComponent(h.Id)}?force=1`);
+          if (removed.status !== 204 && removed.status !== 404) throw dockerDown();
+          filesUsed.delete(h.Id);
+          h = null;
+        }
+      }
+      if (!h) {
+        const p = await probe();
+        if (!p.versionOk) throw failure("docker_unavailable", 503, DOCKER_TOO_OLD);
+        if (p.dockerRuntime === null) throw failure("docker_unavailable", 503, RUNSC_UNAVAILABLE);
+        const facts = {
+          ns,
+          orgId: target.orgId,
+          agentId: target.agentId,
+          image,
+          runtime: p.dockerRuntime,
+          volume,
+        };
+        const spec =
+          kind === "files"
+            ? filesSpec(facts)
+            : snapshotSpec({
+                ...facts,
+                snapshotVolume: await ensureNamedVolume(target, snapshotVolumeSpec(facts)),
+              });
+
+        const created = await call("POST", `/containers/create?name=${encodeURIComponent(name)}`, spec);
+        if (created.status !== 201 && created.status !== 409) throw dockerDown();
+        h = await inspectContainer(name);
+        if (!h) throw dockerDown();
+        if (!labelsMatch(h.Config?.Labels, target, kind)) throw mismatch();
+      }
+      if (!h.State?.Running) {
+        const started = await call("POST", `/containers/${encodeURIComponent(h.Id)}/start`);
+        if (started.status !== 204 && started.status !== 304) throw dockerDown();
+      }
+      filesUsed.set(h.Id, clock.now());
+      return { containerId: h.Id, kind };
+    });
+  }
+
+  async function runSnapshot(target: SandboxdTarget, args: string[], opts: RunOptions = {}) {
+    const handle = await helperContainer(target, "snap");
+    const id = handle.containerId;
+    filesBusy.set(id, (filesBusy.get(id) ?? 0) + 1);
+    try {
+      const result = await runIn(id, ["/usr/local/bin/ocw-snap", ...args], opts);
+      if (result.overflow) throw failure("too_large", 413, "the snapshot result is too large");
+      switch (result.exitCode) {
+        case 0:
+          return result;
+        case 2:
+        case 126:
+        case 127:
+          throw failure("update_pending", 503, "the sandbox image is updating");
+        case 3:
+          throw failure("invalid_path", 422, "the snapshot path is invalid");
+        case 4:
+          throw failure("turn_not_found", 404, "the snapshot is no longer available");
+        case 5:
+          throw failure("no_copy", 409, "there is no earlier copy");
+        default:
+          throw failure("docker_unavailable", 503, "the snapshot could not be read");
+      }
+    } finally {
+      filesUsed.set(id, clock.now());
+      const left = (filesBusy.get(id) ?? 1) - 1;
+      if (left) filesBusy.set(id, left);
+      else filesBusy.delete(id);
+    }
+  }
+
+  // The sidecar also checks its persistent index, so a broker restart cannot replace the turn's before image.
+  const manifests = new Map<string, string>();
+  async function manifest(target: SandboxdTarget, turnId: string, containerId: string) {
+    const key = targetKey(target);
+    await locked(`edit:${key}`, async () => {
+      if (manifests.get(key) === turnId) return;
+      if (options.snapshotMode === "tar-pipe") {
+        // Read only the fixed workspace. The helper reads the archive as a stream without extracting members.
+        const tar = await runIn(
+          containerId,
+          [
+            "/bin/tar",
+            "-cf",
+            "-",
+            "--one-file-system",
+            "--exclude=.git",
+            "--exclude=node_modules",
+            "--exclude=.venv",
+            "--exclude=__pycache__",
+            "--exclude=dist",
+            "--exclude=build",
+            "--exclude=.cache",
+            ".",
+          ],
+          { maxStdout: 32 * 1024 * 1024 },
+        );
+        if (tar.overflow || tar.exitCode !== 0)
+          throw failure("too_large", 413, "workspace archive exceeds the snapshot budget");
+        await runSnapshot(target, ["tar-pipe", turnId], { stdin: tar.stdout });
+      } else await runSnapshot(target, ["manifest", turnId]);
+      manifests.set(key, turnId);
+    });
+  }
+
+  let nextTrim = clock.now() + 86_400_000;
+  async function trimSnapshots(now: number) {
+    if (now < nextTrim) return;
+    const volumes = await listVolumes({
+      [SANDBOXD_LABELS.sandbox]: "1",
+      [SANDBOXD_LABELS.namespace]: ns,
+      [SANDBOXD_LABELS.kind]: "snap",
+    });
+    for (const vol of volumes) {
+      const target = targetOfLabels(vol.Labels);
+      if (target && vol.Name === nameFor("snap", ns, target.agentId)) await runSnapshot(target, ["trim"]);
+    }
+    nextTrim = now + 86_400_000;
+  }
+
   return {
+    runSnapshot,
     async info() {
       const p = await probe();
       return {
@@ -1194,6 +1346,7 @@ export function createSandboxes(options: SandboxesOptions): Sandboxes {
       requirePolicy(input.target.orgId, { runnable: true });
       sweep();
       const c = await ownedRunningShell(input.target);
+      if (input.turnId) await manifest(input.target, input.turnId, c.Id);
       let running = 0;
       for (const rec of processes.values()) {
         if (!rec.ended && rec.orgId === input.target.orgId && rec.agentId === input.target.agentId) running++;
@@ -1364,6 +1517,7 @@ export function createSandboxes(options: SandboxesOptions): Sandboxes {
       return locked(targetKey(target), () =>
         locked(`files:${targetKey(target)}`, async () => {
           await ownedShell(target);
+          manifests.delete(targetKey(target));
           const labels = ownerLabels({ ns, orgId: target.orgId, agentId: target.agentId });
           let removed = 0;
           let hadShell = false;
@@ -1410,54 +1564,7 @@ export function createSandboxes(options: SandboxesOptions): Sandboxes {
         if (opts.touch !== false) lastActive.set(targetKey(target), clock.now());
         return { containerId: c.Id, kind: "sbx" };
       }
-      // Never takes the bot's own lock while holding this one (purge holds both, the bot's first).
-      return locked(`files:${targetKey(target)}`, async () => {
-        const volume = nameFor("ws", ns, target.agentId);
-        const vol = await call("GET", `/volumes/${encodeURIComponent(volume)}`);
-        if (vol.status === 404) throw failure("not_found", 404, "this bot has no workspace");
-        if (vol.status !== 200) throw dockerDown();
-        if (!labelsMatch(asRecord(vol.body).Labels as Record<string, string>, target, "sbx"))
-          throw mismatch();
-
-        const name = nameFor("files", ns, target.agentId);
-        let h = await inspectContainer(name);
-        if (h && !labelsMatch(h.Config?.Labels, target, "files")) throw mismatch();
-        // An idle helper built from an older image (a rebuilt tag) is removed and created again from the current one
-        // before it is reused (07.17.1.1.1 review IN-08), as a stopped shell is; one with a file op in flight is kept.
-        if (h && !filesBusy.has(h.Id) && h.Image) {
-          const want = await currentImageId();
-          if (want && h.Image !== want) {
-            const removed = await call("DELETE", `/containers/${encodeURIComponent(h.Id)}?force=1`);
-            if (removed.status !== 204 && removed.status !== 404) throw dockerDown();
-            filesUsed.delete(h.Id);
-            h = null;
-          }
-        }
-        if (!h) {
-          const p = await probe();
-          if (!p.versionOk) throw failure("docker_unavailable", 503, DOCKER_TOO_OLD);
-          if (p.dockerRuntime === null) throw failure("docker_unavailable", 503, RUNSC_UNAVAILABLE);
-          const spec = filesSpec({
-            ns,
-            orgId: target.orgId,
-            agentId: target.agentId,
-            image,
-            runtime: p.dockerRuntime,
-            volume,
-          });
-          const created = await call("POST", `/containers/create?name=${encodeURIComponent(name)}`, spec);
-          if (created.status !== 201 && created.status !== 409) throw dockerDown();
-          h = await inspectContainer(name);
-          if (!h) throw dockerDown();
-          if (!labelsMatch(h.Config?.Labels, target, "files")) throw mismatch();
-        }
-        if (!h.State?.Running) {
-          const started = await call("POST", `/containers/${encodeURIComponent(h.Id)}/start`);
-          if (started.status !== 204 && started.status !== 304) throw dockerDown();
-        }
-        filesUsed.set(h.Id, clock.now());
-        return { containerId: h.Id, kind: "files" };
-      });
+      return await helperContainer(target, "files");
     },
 
     withFileLock(target, fn) {
@@ -1466,14 +1573,14 @@ export function createSandboxes(options: SandboxesOptions): Sandboxes {
     },
 
     async run(handle, cmd, opts) {
-      if (handle.kind === "files") {
+      if (handle.kind === "files" || handle.kind === "snap") {
         filesUsed.set(handle.containerId, clock.now());
         filesBusy.set(handle.containerId, (filesBusy.get(handle.containerId) ?? 0) + 1);
       }
       try {
         return await runIn(handle.containerId, cmd, opts);
       } finally {
-        if (handle.kind === "files") {
+        if (handle.kind === "files" || handle.kind === "snap") {
           filesUsed.set(handle.containerId, clock.now());
           const n = (filesBusy.get(handle.containerId) ?? 1) - 1;
           if (n <= 0) filesBusy.delete(handle.containerId);
@@ -1601,19 +1708,22 @@ export function createSandboxes(options: SandboxesOptions): Sandboxes {
     },
 
     async reapFilesHelpers(now, idleMs) {
+      await trimSnapshots(now);
       const listed = await listContainers(
-        { [SANDBOXD_LABELS.sandbox]: "1", [SANDBOXD_LABELS.namespace]: ns, [SANDBOXD_LABELS.kind]: "files" },
+        { [SANDBOXD_LABELS.sandbox]: "1", [SANDBOXD_LABELS.namespace]: ns },
         true,
       );
       let reaped = 0;
       for (const c of listed) {
         if ((filesBusy.get(c.Id) ?? 0) > 0) continue;
+        const kind = c.Labels?.[SANDBOXD_LABELS.kind];
+        if (kind !== "files" && kind !== "snap") continue;
         const last = filesUsed.get(c.Id);
         if (last === undefined) {
           filesUsed.set(c.Id, now);
           continue;
         }
-        if (now - last < idleMs) continue;
+        if (now - last < (kind === "snap" ? 300_000 : idleMs)) continue;
         // force=1 without v=1: the helper goes, the bot's named volume stays.
         const res = await call("DELETE", `/containers/${encodeURIComponent(c.Id)}?force=1`);
         if (res.status === 204 || res.status === 404) {

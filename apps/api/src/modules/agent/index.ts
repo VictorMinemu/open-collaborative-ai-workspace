@@ -1,3 +1,11 @@
+import type { ApprovalKind } from "../approval";
+import { configureAgent, lockConfigurationTarget } from "./configure";
+import { createDelegationKind } from "./delegation-kind";
+
+export { type ChatModel, type ChatModels, chatModelsFor } from "./chat-models";
+export { GOVERNANCE_DISABLED_MESSAGE } from "./configure";
+export { proposeDelegation } from "./delegation-proposals";
+
 import {
   Agent,
   AgentList,
@@ -29,10 +37,10 @@ import {
   orgUnits,
   type Tx,
 } from "@ocw/db";
-import { and, asc, eq, inArray, isNull, notInArray } from "drizzle-orm";
+import { and, asc, eq, inArray, notInArray } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { type ApiModule, authOf, type Core, tenant } from "../../core";
-import { badRequest, conflict, forbidden, notFound } from "../../lib/errors";
+import { badRequest, conflict, notFound } from "../../lib/errors";
 import { removeCellProfiles } from "../account-pool";
 import { ensureDm, setAgentDmsArchived } from "../chat";
 import {
@@ -44,20 +52,18 @@ import {
   unitResource,
 } from "../organization";
 import { createTeamAgent } from "./create";
+import { registerMandateRoutes } from "./mandate-routes";
 import { registerOnboardingJobs, registerOnboardingRoutes } from "./onboarding-routes";
-import { createPersonalBot, listPersonalAgents, personalModels } from "./personal";
+import { createPersonalBot, listPersonalAgents } from "./personal";
 import { keyHint } from "./providers";
 import {
   type AgentUnit,
-  agentAudience,
   agentFacts,
   botModels,
   findAgent,
-  isModelAllowed,
   listAgentsWithUnits,
   loadAgentUnit,
   notifyCell,
-  publishAgent,
   publishAgentDeleted,
   toAgentDto,
   toProviderDto,
@@ -85,8 +91,8 @@ export {
   personalAgentsSummary,
   personalModels,
 } from "./personal";
-// 07.24-26 (D-24): the cell's `<provider id>/<model id>` for a bot catalog model (the /cell snapshot's extra refs).
 export { modelRef } from "./providers";
+// 07.24-26 (D-24): the cell's `<provider id>/<model id>` for a bot catalog model (the /cell snapshot's extra refs).
 export {
   agentDirectory,
   agentFacts,
@@ -97,6 +103,7 @@ export {
   cellPoolClaudeProvider,
   cellProviders,
   cellSubscriptions,
+  claudePoolServesBots,
   findAgent,
   isModelAllowed,
   listAgents,
@@ -113,9 +120,6 @@ export {
   subscriptionAccount,
 } from "./subscription";
 
-/** Fields the OpenClaw cell provisions from; changing one re-provisions the bot. */
-const CELL_FIELDS = ["name", "username", "instructions", "modelProvider", "modelId", "description"] as const;
-
 /** Per-bot permissions every bot list and detail reports as `viewerCan`. */
 const BOT_VIEWER_CAN: readonly Permission[] = ["bot.read", "bot.configure", "bot.manage"];
 /**
@@ -123,12 +127,6 @@ const BOT_VIEWER_CAN: readonly Permission[] = ["bot.read", "bot.configure", "bot
  * its path (AGENT-01). Organization bots keep the Phase 1 set.
  */
 const UNIT_BOT_VIEWER_CAN: readonly Permission[] = [...BOT_VIEWER_CAN, "bot.manage_unit"];
-
-/**
- * Set as the status message when an admin (not the owner) disables a personal bot: the owner may still edit
- * it but cannot switch it back on; only someone holding `bot.manage` can (BOT-01 governance).
- */
-export const GOVERNANCE_DISABLED_MESSAGE = "Disabled by a workspace admin";
 
 /**
  * Resolver facts of one bot, as seen by `userId` (the `owner` relation only for the owner); `unitPath` = the path of
@@ -173,10 +171,13 @@ const BOT_NOT_FOUND = "Bot not found";
 
 /**
  * What a bot deletion tells the approvals it asked for (the approval primitive's gone path, WINDOWS 164): the server
- * never applies a request on behalf of a deleted bot. Structural: this module never imports `approval`.
+ * never applies a request on behalf of a deleted bot. The registry is injected by the composition root.
  */
 export interface AgentModuleDeps {
-  approvals: { closeGone(tx: Tx, which: { requestedByAgentId: string }): Promise<unknown> };
+  approvals: {
+    register(kind: ApprovalKind): void;
+    closeGone(tx: Tx, which: { requestedByAgentId: string } | { ids: readonly string[] }): Promise<unknown>;
+  };
   /** 07.8-11 (D-01, R11): the bot's sandbox is purged after the deletion commits (structural; no module import). */
   sandbox?: { onBotDeleted(tx: Tx, agentId: string): Promise<void> };
   /** 07.8-28 (WINDOWS #287): every member's sealed browser sessions with the bot go at its deletion. */
@@ -189,6 +190,7 @@ export interface AgentModuleDeps {
 }
 
 export function createAgentModule(core: Core, deps: AgentModuleDeps): ApiModule {
+  deps.approvals.register(createDelegationKind(core));
   const perms = createPermissionService(core);
   const requireUser = core.identity.requireUser;
   /**
@@ -223,6 +225,7 @@ export function createAgentModule(core: Core, deps: AgentModuleDeps): ApiModule 
   return {
     name: "agent",
     register(app) {
+      registerMandateRoutes(app, core, perms, deps.approvals);
       // ---------------------------------------------------------------- model providers (provider.manage)
       app.get(
         "/model-providers",
@@ -590,7 +593,7 @@ export function createAgentModule(core: Core, deps: AgentModuleDeps): ApiModule 
             return await core.db.withTenant(tenant(req), async (tx) => {
               const auth = authOf(req);
               const body = req.body;
-              const row = await findAgent(tx, req.params.id);
+              const row = await lockConfigurationTarget(tx, req.params.id);
               if (!row) throw notFound(BOT_NOT_FOUND);
               const unit = await loadAgentUnit(tx, row.unitId);
               const resource = botResource(row, auth.userId, unit?.path);
@@ -642,126 +645,15 @@ export function createAgentModule(core: Core, deps: AgentModuleDeps): ApiModule 
                 if (body.ownerUserId) await requireActiveOwner(tx, body.ownerUserId);
               }
               const governance = personal && !owner;
-              const before = await agentAudience(tx, row);
-
-              const provider = body.modelProvider ?? row.modelProvider;
-              const modelId = body.modelId ?? row.modelId;
-              const modelChanged = provider !== row.modelProvider || modelId !== row.modelId;
-              if (modelChanged) {
-                const allowed = personal
-                  ? (await personalModels(core, tx)).some(
-                      (m) => m.provider === provider && m.modelId === modelId,
-                    )
-                  : await isModelAllowed(core, tx, provider, modelId);
-                if (!allowed) {
-                  throw badRequest(
-                    personal
-                      ? "This model is not allowed for personal bots"
-                      : "This model is not in the organization's allowed list",
-                    "model_not_allowed",
-                  );
-                }
-              }
-              if (body.username && body.username !== row.username) {
-                const [taken] = await tx
-                  .select({ id: agents.id })
-                  .from(agents)
-                  .where(and(eq(agents.username, body.username), isNull(agents.deletedAt)));
-                if (taken) throw conflict(`@${body.username} is already taken`, "username_taken");
-              }
-              if (
-                body.enabled === true &&
-                row.status === "disabled" &&
-                owner &&
-                row.statusMessage === GOVERNANCE_DISABLED_MESSAGE
-              ) {
-                throw forbidden(
-                  "A workspace admin disabled this bot; ask them to enable it",
-                  "disabled_by_admin",
-                );
-              }
-
-              const next = {
-                name: body.name ?? row.name,
-                username: body.username ?? row.username,
-                avatarUrl: body.avatarUrl === undefined ? row.avatarUrl : body.avatarUrl,
-                description: body.description === undefined ? row.description : body.description || null,
-                instructions: body.instructions ?? row.instructions,
-                modelProvider: provider,
-                modelId,
-                unitId: personal ? row.unitId : (target?.id ?? null),
-                ownerUserId: personal || body.ownerUserId === undefined ? row.ownerUserId : body.ownerUserId,
-                // 07.23 (D-08, R11): a key of the closed palette (the schema refuses anything else, null included),
-                // under the same gate as every other field (`bot.configure`: a personal agent's owner only).
-                color: body.color ?? row.color,
-              };
-              const changed = (Object.keys(next) as Array<keyof typeof next>).filter(
-                (k) => next[k] !== row[k],
-              );
-              const cellChanged = changed.some((k) => (CELL_FIELDS as readonly string[]).includes(k));
-
-              let status = row.status;
-              let reason: "agent.updated" | "agent.disabled" | "agent.enabled" | null = cellChanged
-                ? "agent.updated"
-                : null;
-              if (body.enabled === false && row.status !== "disabled") {
-                status = "disabled";
-                reason = "agent.disabled";
-              } else if (body.enabled === true && row.status === "disabled") {
-                status = "provisioning";
-                reason = "agent.enabled";
-              } else if (cellChanged && row.status !== "disabled") {
-                status = "provisioning";
-              }
-              if (!changed.length && status === row.status) {
-                return withViewerCan(req, tx, toAgentDto(row, unit), unit?.path ?? []);
-              }
-
-              const statusMessage =
-                status === row.status
-                  ? row.statusMessage
-                  : reason === "agent.disabled" && governance
-                    ? GOVERNANCE_DISABLED_MESSAGE
-                    : null;
-              const [updated] = await tx
-                .update(agents)
-                .set({ ...next, status, statusMessage, updatedAt: new Date().toISOString() })
-                .where(eq(agents.id, row.id))
-                .returning();
-              if (!updated) throw notFound(BOT_NOT_FOUND);
-              const dto = toAgentDto(updated, target);
-              // D-04: a disabled bot's chats are archived; re-enabling restores them (same transaction).
-              if (reason === "agent.disabled" || reason === "agent.enabled") {
-                await setAgentDmsArchived(
-                  tx,
-                  { audit: core.audit, realtime: core.realtime },
-                  row.id,
-                  reason === "agent.disabled",
-                );
-              }
-              await core.audit.record(tx, {
-                action:
-                  reason === "agent.disabled"
-                    ? "agent.disabled"
-                    : reason === "agent.enabled"
-                      ? "agent.enabled"
-                      : "agent.updated",
-                resourceType: "agent",
-                resourceId: row.id,
-                agentId: row.id,
-                sessionId: auth.sessionId,
-                metadata: {
-                  changed,
-                  ...(modelChanged ? { model: `${provider}/${modelId}` } : {}),
-                  ...(personal
-                    ? { scope: "personal", ownerUserId: row.ownerUserId }
-                    : { unitId: updated.unitId, ownerUserId: updated.ownerUserId }),
-                  ...(governance ? { governance: true } : {}),
-                },
+              const dto = await configureAgent(core, tx, {
+                row,
+                body,
+                unit,
+                target,
+                owner,
+                governance,
+                auth,
               });
-              // Users who lost the persona (a move, an owner change) are told on their own topic.
-              await publishAgent(core, tx, EventTypes.agentUpdated, dto, before);
-              if (reason) await notifyCell(core, tx, reason, row.id);
               const out = await withViewerCan(req, tx, dto, target?.path ?? []);
               // Governance sees metadata only (D-01): never what is inside someone else's personal bot.
               return governance ? { ...out, instructions: "", description: null } : out;
@@ -798,11 +690,13 @@ export function createAgentModule(core: Core, deps: AgentModuleDeps): ApiModule 
             else if (owner) await assertHidden(req, tx, "bot.configure", resource);
             else await assertHidden(req, tx, "bot.manage", resource);
 
+            await core.backgroundLifecycle?.lock(tx, { agentId: row.id });
             const now = new Date().toISOString();
             await tx
               .update(agents)
               .set({ status: "disabled", deletedAt: now, updatedAt: now })
               .where(eq(agents.id, row.id));
+            await core.backgroundLifecycle?.suspend(tx, { agentId: row.id });
             // Its DMs are archived (history kept for their member); then it leaves every channel. Its past
             // messages stay attributed to it. 07.23 (Pitfall 2): it stays a member of every private chat with its
             // owner (the DM and the agent chats, `PRIVATE_BOT_CHAT_KINDS`), so their history keeps its author link

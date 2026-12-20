@@ -552,7 +552,13 @@ describe("refusals before any upstream call: 401 invalid_api_key in OpenAI's env
     const before = upstreamCount();
     await expectAuthRefusal(await responses(null), before);
     await expectAuthRefusal(await responses("Bearer not-a-jwt"), before);
-    await expectAuthRefusal(await responses(`Bearer ${fresh.deviceToken}`), before);
+    const deviceJwt = await FakeDevice.exchange(stack.baseUrl, fresh.deviceToken);
+    const verified = await stack.built.core.identity.verifyDeviceAccessToken(deviceJwt);
+    expect(verified?.deviceId === fresh.deviceId && "keyId" in verified && verified.generation === 1).toBe(
+      true,
+    );
+    SEEN.push(deviceJwt, fresh.deviceToken);
+    await expectAuthRefusal(await responses(`Bearer ${deviceJwt}`), before);
   });
 
   it("a valid JWT after its session was stopped", async () => {
@@ -635,6 +641,11 @@ describe("refusals before any upstream call: 401 invalid_api_key in OpenAI's env
 });
 
 describe("only /v1/responses and /v1/models are proxied for OpenAI (API coverage)", () => {
+  it("the unauthenticated Compose check receives a provider refusal before route dispatch", async () => {
+    const before = upstreamCount();
+    await expectAuthRefusal(await fetch(proxyUrl("/v1/nope")), before);
+  });
+
   it("other paths and methods answer 404 not_found in OpenAI's envelope and never reach upstream", async () => {
     await signIn("G");
     const { jwt } = await startCodex();
@@ -644,6 +655,7 @@ describe("only /v1/responses and /v1/models are proxied for OpenAI (API coverage
       ["POST", "/v1/files"],
       ["GET", "/v1/files"],
       ["GET", "/v1/realtime"],
+      ["GET", "/v1/nope"],
       ["POST", "/v1/realtime"],
       ["GET", "/v1/responses"],
       ["DELETE", "/v1/models"],

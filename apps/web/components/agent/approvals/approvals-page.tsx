@@ -6,12 +6,16 @@ import { Hand, RotateCcw } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { type ReactNode, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { toast } from "sonner";
+import { MyReliability } from "@/components/approvals/approval-insights";
+import { MyApprovalPermissions } from "@/components/approvals/approval-permissions";
 import { EmptyState } from "@/components/common/empty-state";
 import { ProposalReviewSheet } from "@/components/mcp/proposal-review-sheet";
 import { type SkillReviewOutcome, SkillReviewSheet } from "@/components/skills/skill-review-sheet";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useInbox } from "@/lib/inbox-queries";
+import { fetchNotice, noticeHref } from "@/lib/notice-queries";
 import { useConnectorProposals } from "@/lib/proposal-queries";
 import {
   type DecideSkillReviewInput,
@@ -328,6 +332,21 @@ export function ApprovalsPage({ backHref }: { backHref: string | null }) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  const requested = searchParams.get("view");
+  const view = requested === "reliability" || requested === "permissions" ? requested : "waiting";
+  const alert = searchParams.get("alert");
+  useEffect(() => {
+    if (!alert || !Id.safeParse(alert).success) return;
+    const controller = new AbortController();
+    void fetchNotice(alert, controller.signal)
+      .then((n) => {
+        if (controller.signal.aborted || n.kind !== "approval.waiting") return;
+        const href = noticeHref(n);
+        if (href && n.state !== "done") router.replace(href);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [alert, router]);
   const [state, dispatch] = useReducer(approvalsPageReducer, undefined, initialPageState);
   const listRef = useRef<HTMLUListElement>(null);
   const timers = useRef(new Set<number>());
@@ -531,10 +550,25 @@ export function ApprovalsPage({ backHref }: { backHref: string | null }) {
       title="Approvals"
       count={total}
       countWords="waiting for you"
+      tabs={
+        <Tabs
+          variant="underline"
+          value={view}
+          onValueChange={(v) =>
+            router.replace(v === "waiting" ? pathname : `${pathname}?view=${String(v)}`, { scroll: false })
+          }
+        >
+          <TabsList aria-label="Approvals" data-testid="approval-tabs">
+            <TabsTrigger value="waiting">Waiting</TabsTrigger>
+            <TabsTrigger value="reliability">Reliability</TabsTrigger>
+            <TabsTrigger value="permissions">Permissions</TabsTrigger>
+          </TabsList>
+        </Tabs>
+      }
       backHref={backHref}
       status={state.status}
     >
-      {body}
+      {view === "reliability" ? <MyReliability /> : view === "permissions" ? <MyApprovalPermissions /> : body}
       {reviewing ? (
         <ConnectorReviewHost item={reviewing} onLeave={onLeave} announce={announce} onEnd={endReview} />
       ) : null}

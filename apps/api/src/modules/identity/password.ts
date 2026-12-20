@@ -23,6 +23,17 @@ import { auditVia } from "./service";
 export const RESET_LINK_TTL_SECONDS = 24 * 60 * 60;
 const RESET_PREFIX = "reset-password:";
 
+/** Reuse better-auth's credential verifier. Missing password accounts cannot confirm changes. */
+export async function verifyCurrentPassword(
+  identity: IdentityRouteDeps["identity"],
+  userId: string,
+  password: string,
+): Promise<boolean> {
+  const ctx = await identity.auth.$context;
+  const account = await ctx.internalAdapter.findCredentialAccount(userId);
+  return account?.password ? ctx.password.verify({ hash: account.password, password }) : false;
+}
+
 const invalidToken = () =>
   new HttpError(400, "invalid_token", "This reset link is invalid or has expired. Ask for a new one.");
 
@@ -229,10 +240,7 @@ export function registerPasswordRoutes(app: App, deps: IdentityRouteDeps): void 
       const ctx = await identity.auth.$context;
       // Verified against the credential account directly, so this works for cookie and Bearer callers alike
       // (better-auth's change-password endpoint needs a cookie session).
-      const account = await ctx.internalAdapter.findCredentialAccount(auth.userId);
-      const valid = account?.password
-        ? await ctx.password.verify({ hash: account.password, password: currentPassword })
-        : false;
+      const valid = await verifyCurrentPassword(identity, auth.userId, currentPassword);
       if (!valid) throw badRequest("The current password is not correct", "invalid_password");
       const hash = await ctx.password.hash(newPassword);
       const revoked = await runWithTransaction(ctx.adapter, async () => {

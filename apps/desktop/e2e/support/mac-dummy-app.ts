@@ -6,6 +6,7 @@
 import { execFile } from "node:child_process";
 import { copyFile, mkdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { stageStandalone, verifyStandalone } from "../../scripts/runtime-inputs.mjs";
 
 function run(cmd: string, args: string[]): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -48,6 +49,8 @@ export async function buildDummyMacApp(opts: {
   version: string;
   bundleId?: string;
   tamperAfterSign?: boolean;
+  /** The updater E2E needs a real verified installed runtime. */
+  standalone?: boolean;
 }): Promise<string> {
   darwinOnly();
   const app = join(opts.dir, "OCW.app");
@@ -62,7 +65,19 @@ export async function buildDummyMacApp(opts: {
   });
   // A relative symlink inside the bundle, like a framework's `Versions/Current`: the zip must keep it a symlink.
   await symlink("daemon", join(contents, "Resources", "current"));
-  await run("/usr/bin/codesign", ["--force", "--deep", "-s", "-", app]);
+  if (opts.standalone) {
+    const resources = join(contents, "Resources");
+    stageStandalone({
+      resources,
+      archives: process.env.OCW_NODE_ARCHIVES,
+      platform: "darwin",
+      arch: "arm64",
+    });
+    // Sign the outer synthetic app only. Preserve the reviewed Node binary.
+    await run("/usr/bin/codesign", ["--force", "-s", "-", "--timestamp=none", app]);
+    await run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app]);
+    verifyStandalone(resources, "darwin", "arm64");
+  } else await run("/usr/bin/codesign", ["--force", "--deep", "-s", "-", app]);
   if (opts.tamperAfterSign) {
     await writeFile(join(daemonBin, "ocw-runtime"), "#!/usr/bin/env node\n// changed after signing\n");
   }

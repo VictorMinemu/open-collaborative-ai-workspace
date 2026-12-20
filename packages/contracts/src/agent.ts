@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { AgentColor, defaultAgentColor } from "./agent-colors";
+import { CHAT_MODELS_MAX, ChatModelRef } from "./bot-chat";
 import { Id, IsoDateTime, isReservedHandle } from "./common";
 import { Permission, UnitKind } from "./permissions";
 
@@ -85,6 +86,7 @@ export const AgentScope = z.enum(["team", "personal"]);
 export type AgentScope = z.infer<typeof AgentScope>;
 
 export const Agent = z.object({
+  chatModels: z.array(ChatModelRef).max(CHAT_MODELS_MAX).optional(),
   id: Id,
   organizationId: Id,
   name: z.string(),
@@ -181,6 +183,7 @@ export const OpenDmResponse = z.object({ dmId: Id, created: z.boolean() });
 export type OpenDmResponse = z.infer<typeof OpenDmResponse>;
 
 export const UpdateAgentRequest = z.object({
+  chatModels: z.array(ChatModelRef).max(CHAT_MODELS_MAX).optional(),
   name: z.string().trim().min(1).max(80).optional(),
   username: AgentUsername.optional(),
   avatarUrl: AgentAvatar.nullable().optional(),

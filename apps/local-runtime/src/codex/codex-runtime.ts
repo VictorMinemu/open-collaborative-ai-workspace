@@ -1,3 +1,17 @@
+import { lstatSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { compareRuntimeVersions, OCW_MCP_SERVER } from "@ocw/contracts";
+import {
+  assertWorkerLaunch,
+  assertWorkerMode,
+  assertWorkerProxy,
+  type FolderAdapterGrant,
+  WORKER_AUTH,
+  workerEnv,
+  workerFileAllowed,
+} from "../local-folders/adapter-guard.js";
+import { workspaceShimEnv } from "../ocw-mcp/shim-token.js";
+import type { WorkspaceMcpHandle, WorkspaceShim } from "../runtime.js";
 // Codex runtime adapter over `codex app-server` (JSON-RPC on stdio, one process per session).
 //
 // Security / billing invariants:
@@ -51,12 +65,14 @@ import { existsSync, statSync } from "node:fs";
 import type { Readable, Writable } from "node:stream";
 import {
   type ApprovalDecision,
+  CODEX_SANDBOX_UNAVAILABLE_MESSAGE,
   DEFERRED_EFFORTS,
   effortRank,
   MODEL_PROXY_RENEW_BEFORE_MS,
   minMode,
   PERMISSION_MODE_RANK,
   PermissionMode,
+  PINNED_RUNTIME_VERSIONS,
   type PromptPayload,
   type RuntimeCatalog,
   type RuntimeInfo,
@@ -71,6 +87,7 @@ import { refreshCodexAccount, type SlotRefresh } from "../accounts/codex-login.j
 import { CodexRateLimits } from "../accounts/codex-protocol.js";
 import { KeyedLock } from "../accounts/slot-lock.js";
 import type { SessionBrowserTools } from "../browser/manager.js";
+import { adapterCheckout, type CheckoutBinding } from "../checkout.js";
 import { commandTouchesSecrets, isSecretPath } from "../claude/tool-policy.js";
 import { ocwHome } from "../config.js";
 import { filterEnv, findExecutable } from "../exec-path.js";
@@ -122,8 +139,9 @@ import {
   codexSettingsEvent,
   summarizeItem,
 } from "./mapper.js";
-import { type CodexPolicyMode, codexModePolicy, isUnrestrictedCodexPolicy } from "./mode-policy.js";
+import { type CodexPolicyMode, codexModePolicy, matchesCodexPolicy } from "./mode-policy.js";
 import { CODEX_PROXY_PROVIDER_ID, codexProxyArgs, codexProxyEnv } from "./proxy-args.js";
+import { CodexSandboxProbe } from "./sandbox-probe.js";
 import { generateCodexTitle } from "./title.js";
 
 export const CODEX_APPROVAL_TIMEOUT_MS = 10 * 60 * 1000;
@@ -278,6 +296,10 @@ export type SpawnAppServer = (opts: {
 
 export interface CodexRuntimeOptions extends FullAccessGateOptions {
   codexPath?: string;
+  /** Injectable isolation probe for synthetic Linux peers. */
+  sandbox?: CodexSandboxProbe;
+  /** Set only by the isolated worker after its supervisor has verified the mounted binary. */
+  folderCatalog?: { version: string; baseUrl: string; check: () => void };
   /** Let OPENAI_API_KEY / CODEX_API_KEY through (metered API billing). Default false. */
   useApiKey?: boolean;
   approvalTimeoutMs?: number;
@@ -314,7 +336,7 @@ export function codexChildEnv(
   );
 }
 
-type Outcome = ApprovalDecision | "expired";
+type Outcome = Exclude<ApprovalDecision, "session"> | "expired";
 
 /** 07.18 (PD-10): a ChatGPT account slot on this device. */
 type SlotAccount = Extract<RuntimeAccount, { kind: "device_slot" }>;
@@ -388,6 +410,8 @@ interface ConfiguredSettings {
 }
 
 interface Session {
+  checkout?: CheckoutBinding;
+  folder?: FolderAdapterGrant;
   id: string;
   cwd: string;
   configured: ConfiguredSettings;
@@ -395,6 +419,9 @@ interface Session {
   pending: SessionSettingsPatch | null;
   /** Last effective configuration (thread/start response, readback, or what the last turn/start sent). */
   applied: CodexEffectiveSettings;
+  /** Last policy sent, including after a capped turn ends. Configuration alone grants no native authority. */
+  policyMode: CodexPolicyMode;
+  policyRejected: boolean;
   /** Mode of the running turn (P-07). */
   turnMode: CodexPolicyMode | null;
   /** The running "turn" is a native compaction (`/compact`), which Codex does not let anyone steer. */
@@ -452,6 +479,8 @@ interface Session {
   /** 07.13 (PD-08): the running app-server was started with the `ocw_browser` overrides. */
   browserOn: boolean;
   /** 07.13.1.1 (D-07): the session's own tools (null = none). */
+  workspace: WorkspaceMcpHandle | null;
+  workspaceShim: WorkspaceShim | null;
   sessionTools: SessionToolsHandle | null;
   /** 07.13.1.1 (PD-08): the running app-server was started with the `ocw_session` overrides. */
   sessionToolsOn: boolean;
@@ -552,6 +581,7 @@ export class CodexRuntime implements AgentRuntime {
 
   get capabilities(): RuntimeCapabilities {
     return {
+      workspaceMcp: (version) => version !== null && compareRuntimeVersions(version, "0.172.0") >= 0,
       supportsSteer: true,
       supportsResume: true,
       // fullAccess only while this device's opt-in is on (ADR-0012).
@@ -573,6 +603,7 @@ export class CodexRuntime implements AgentRuntime {
   private readonly log: Logger;
   /** Re-resolved by `refreshInstall()` (an update may install the CLI where none was found at start). */
   private codexPath: string | null;
+  private readonly sandbox: CodexSandboxProbe | undefined;
   private readonly approvalTimeoutMs: number;
   private readonly allowFullAccess: () => boolean;
   private catalogCache: { at: number; value: RuntimeCatalog } | null = null;
@@ -587,14 +618,32 @@ export class CodexRuntime implements AgentRuntime {
   constructor(private readonly opts: CodexRuntimeOptions = {}) {
     this.log = opts.logger ?? silentLogger;
     this.codexPath = opts.codexPath ?? findExecutable("codex");
+    this.sandbox = opts.sandbox ?? (opts.spawnAppServer ? undefined : new CodexSandboxProbe());
     this.approvalTimeoutMs = opts.approvalTimeoutMs ?? CODEX_APPROVAL_TIMEOUT_MS;
     this.allowFullAccess = opts.allowFullAccess ?? (() => false);
   }
 
-  detect(): Promise<RuntimeInfo> {
-    if (this.opts.detect) return this.opts.detect();
+  get executionUnavailable(): RuntimeInfo["unavailable"] {
+    return this.sandbox && !this.sandbox.ready(this.codexPath) ? "sandbox_unavailable" : undefined;
+  }
+  private requireSandbox(folder?: FolderAdapterGrant): void {
+    // The private worker already has a separately qualified, live folder grant.
+    if (!folder && (this.opts.folderCatalog || this.executionUnavailable))
+      throw new RuntimeError(CODEX_SANDBOX_UNAVAILABLE_MESSAGE, "runtime_unavailable");
+  }
+
+  async detect(): Promise<RuntimeInfo> {
+    if (this.opts.detect) {
+      const qualify = this.sandbox?.begin(this.codexPath ?? "codex");
+      const info = await this.opts.detect();
+      if (qualify && !(await qualify(info.installed)) && info.installed)
+        return { ...info, unavailable: "sandbox_unavailable" };
+      return info;
+    }
+    this.codexPath ??= findExecutable("codex");
     return detectCodex({
       ...(this.codexPath ? { codexPath: this.codexPath } : {}),
+      ...(this.sandbox ? { sandbox: this.sandbox } : {}),
       useApiKey: this.opts.useApiKey ?? false,
     });
   }
@@ -605,9 +654,49 @@ export class CodexRuntime implements AgentRuntime {
    * ChatGPT, or the call fails.
    */
   async catalog(): Promise<RuntimeCatalog | null> {
+    if (this.opts.folderCatalog) return this.collectFolderCatalog(this.opts.folderCatalog);
     const value = await this.cachedOrCollect();
     // The modes follow the device opt-in at the moment of asking, not when the catalog was collected.
-    return value && { ...value, permissionModes: [...this.capabilities.supportsPermissionModes] };
+    return value && !this.executionUnavailable
+      ? { ...value, permissionModes: [...this.capabilities.supportsPermissionModes] }
+      : null;
+  }
+
+  /** This worker has no host login or user slot. Its private relay grants only this catalog read. */
+  private async collectFolderCatalog(
+    grant: NonNullable<CodexRuntimeOptions["folderCatalog"]>,
+  ): Promise<RuntimeCatalog | null> {
+    const credential = this.usableCatalogCredential();
+    if (
+      this.codexPath !== "/usr/bin/adapter" ||
+      grant.version !== PINNED_RUNTIME_VERSIONS.codex.cli ||
+      !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/v1$/.test(grant.baseUrl) ||
+      credential?.baseUrl !== grant.baseUrl ||
+      credential.token !== WORKER_AUTH
+    )
+      return null;
+    try {
+      grant.check();
+      const args = codexProxyArgs(grant.baseUrl, true);
+      const catalog = await collectCodexCatalog(
+        ({ cwd, env }) =>
+          this.opts.spawnAppServer
+            ? this.opts.spawnAppServer({ cwd, env, args })
+            : this.spawnReal(cwd, env, args),
+        {
+          cwd: "/home/worker",
+          env: codexProxyEnv({ ...workerEnv(), CODEX_HOME: "/home/worker/.codex" }, WORKER_AUTH),
+          runtimeVersion: grant.version,
+          permissionModes: this.capabilities.supportsPermissionModes.filter(
+            (mode) => mode !== "fullAccess" && mode !== "auto",
+          ),
+        },
+      );
+      grant.check();
+      return this.usableCatalogCredential() === credential ? catalogWithoutFastMode(catalog) : null;
+    } catch {
+      return null;
+    }
   }
 
   private cachedOrCollect(): Promise<RuntimeCatalog | null> {
@@ -622,7 +711,7 @@ export class CodexRuntime implements AgentRuntime {
   private async collectCatalog(): Promise<RuntimeCatalog | null> {
     try {
       const info = await this.detect();
-      if (!info.installed) return null;
+      if (!info.installed || info.unavailable || this.executionUnavailable) return null;
       // 07.18.1 (D-12): a signed-out device the pool serves collects through the proxy with the catalog credential.
       const viaProxy = info.loggedIn ? null : this.usableCatalogCredential();
       // 07.18 (D-02): else a device that only has pool accounts collects under a signed-in slot's home.
@@ -645,6 +734,7 @@ export class CodexRuntime implements AgentRuntime {
       // R1.7: `model/list` authenticates, so a slot's catalog takes its turn on the slot like a session start.
       const release = slotHome ? await this.slotLocks.acquire(slotHome) : () => undefined;
       try {
+        this.requireSandbox();
         const collected = await collectCodexCatalog(spawnFn, {
           env,
           runtimeVersion: info.version,
@@ -673,7 +763,9 @@ export class CodexRuntime implements AgentRuntime {
    * (codex/title.ts), never a session's thread, at the model's lowest catalog effort.
    */
   async generateTitle(req: TitleRequest): Promise<string> {
+    this.requireSandbox();
     const catalog = await this.cachedOrCollect();
+    this.requireSandbox();
     const row = catalog?.models.find((m) => m.id === req.model);
     const effort =
       [...(row?.efforts ?? [])].sort((a, b) => effortRank(a.value) - effortRank(b.value))[0]?.value ?? null;
@@ -700,6 +792,8 @@ export class CodexRuntime implements AgentRuntime {
   }
 
   async start(options: StartSessionOptions, sink: EventSink): Promise<void> {
+    assertWorkerLaunch(options, this.id);
+    this.requireSandbox(options.folderIsolation);
     if (this.sessions.has(options.sessionId)) {
       throw new RuntimeError(`session ${options.sessionId} already running`, "session_exists");
     }
@@ -726,25 +820,36 @@ export class CodexRuntime implements AgentRuntime {
     const skills = options.skills && options.skills.names.length > 0 ? options.skills : null;
     sessionTools?.useSkills?.(skills);
     const sessionArgs = await this.sessionToolSpawnArgs(options.sessionId, sessionTools, skills);
+    const workspace = options.folderIsolation ? null : (options.workspaceMcp ?? null);
+    const workspaceShim = await this.issueWorkspace(workspace, options.cwd);
     // R1.7: one app-server of a slot starts at a time; held until its first authenticated read settles.
     const slot = slotOf(account);
     const releaseSlot = slot ? await this.slotLocks.acquire(slot.codexHome) : () => undefined;
     let proc: AppServerProcess;
+    const checkout = adapterCheckout(options);
     try {
-      proc = this.spawnSessionServer(options.sessionId, options.cwd, account, [
-        ...browserArgs,
-        ...sessionArgs,
-      ]);
+      if (checkout) await checkout.waitForWriter();
+      proc = this.spawnSessionServer(
+        options.sessionId,
+        options.cwd,
+        account,
+        [...browserArgs, ...sessionArgs, ...this.workspaceArgs(workspaceShim, workspace !== null)],
+        options.folderIsolation,
+        checkout,
+      );
     } catch (err) {
+      await workspaceShim?.close();
       releaseSlot();
       throw err;
     }
 
     // The session object is completed once the thread exists; handlers only run after that.
     const startMode: CodexPolicyMode = mode.data;
-    const policy = codexModePolicy(startMode, options.cwd);
+    const policy = codexModePolicy(startMode, options.cwd, !!options.folderIsolation);
     const session = {
       id: options.sessionId,
+      checkout,
+      folder: options.folderIsolation,
       cwd: options.cwd,
       configured: {
         model: options.model ?? null,
@@ -762,6 +867,8 @@ export class CodexRuntime implements AgentRuntime {
         sandboxPolicy: policy.sandboxPolicy,
         approvalsReviewer: policy.approvalsReviewer,
       },
+      policyMode: startMode,
+      policyRejected: false,
       turnMode: null,
       compacting: false,
       lastSettingsKey: null,
@@ -789,6 +896,8 @@ export class CodexRuntime implements AgentRuntime {
       onAccountSignal: options.onAccountSignal ?? null,
       browser,
       browserOn: browserArgs.length > 0,
+      workspace,
+      workspaceShim,
       sessionTools,
       sessionToolsOn: sessionArgs.length > 0,
       skills,
@@ -807,6 +916,8 @@ export class CodexRuntime implements AgentRuntime {
         account?.kind === "proxy",
         skills ? await skillsListing(skills) : undefined,
       );
+      if (checkout) await checkout.assertCurrent();
+      this.assertAuthorized(session, startMode);
       const resp = options.resumeRuntimeSessionId
         ? await session.peer.request<ThreadStartResponse>(
             "thread/resume",
@@ -814,15 +925,7 @@ export class CodexRuntime implements AgentRuntime {
             60_000,
           )
         : await session.peer.request<ThreadStartResponse>("thread/start", threadParams, 60_000);
-      if (
-        isUnrestrictedCodexPolicy({ approvalPolicy: resp.approvalPolicy, sandboxPolicy: resp.sandbox }) &&
-        !(startMode === "fullAccess" && this.allowFullAccess())
-      ) {
-        throw new RuntimeError(
-          "Codex reported an unrestricted sandbox/approval policy; session aborted",
-          "permission_mode_rejected",
-        );
-      }
+      this.checkThreadResponse(session, startMode, resp);
       session.threadId = resp.thread.id;
       this.sessions.set(session.id, session);
       this.emit(session, {
@@ -847,6 +950,7 @@ export class CodexRuntime implements AgentRuntime {
     } catch (err) {
       releaseSlot();
       session.stopping = true;
+      await workspaceShim?.close();
       session.peer.close();
       proc.kill("SIGTERM");
       throw err instanceof RuntimeError
@@ -861,6 +965,8 @@ export class CodexRuntime implements AgentRuntime {
    */
   async configure(sessionId: string, asked: SessionSettingsPatch): Promise<void> {
     const s = this.get(sessionId);
+    this.requireSandbox(s.folder);
+    if (s.folder) assertWorkerMode(s.folder, asked);
     // 07.18.1 (D-06), review clients WR-04: a proxied session has no fast tier. Fast mode is dropped from the patch, as
     // Claude Code drops it, and the rest of the change applies (never a rejection of the whole patch).
     let patch = asked;
@@ -876,6 +982,14 @@ export class CodexRuntime implements AgentRuntime {
         `permission mode ${patch.permissionMode} is not supported by Codex`,
         "settings_rejected",
       );
+    }
+    // Rejecting an unrelated option cannot leave a higher ceiling for the next queued author.
+    if (
+      patch.permissionMode !== undefined &&
+      PERMISSION_MODE_RANK[patch.permissionMode] < PERMISSION_MODE_RANK[s.configured.permissionMode]
+    ) {
+      s.configured.permissionMode = patch.permissionMode;
+      s.pending = { ...(s.pending ?? {}), permissionMode: patch.permissionMode };
     }
     if (patch.contextWindow !== undefined && patch.contextWindow !== null) {
       throw new RuntimeError(
@@ -916,6 +1030,9 @@ export class CodexRuntime implements AgentRuntime {
 
   async prompt(sessionId: string, prompt: PromptPayload): Promise<void> {
     const s = this.get(sessionId);
+    this.requireSandbox(s.folder);
+    if (s.folder) assertWorkerMode(s.folder, prompt);
+    this.validatePromptMode(prompt);
     this.slashCommand(prompt); // D-13 backstop: throws before anything is queued or sent
     if (s.stopping) throw new RuntimeError("session is stopping", "invalid_state");
     if (s.running) {
@@ -927,6 +1044,10 @@ export class CodexRuntime implements AgentRuntime {
 
   async steer(sessionId: string, prompt: PromptPayload): Promise<void> {
     const s = this.get(sessionId);
+    this.requireSandbox(s.folder);
+    if (s.folder) assertWorkerMode(s.folder, prompt);
+    this.validatePromptMode(prompt);
+    if (s.checkout) await s.checkout.assertCurrent();
     const turnId = s.mapper.currentTurnId;
     if (!s.running || !turnId || s.compacting || this.slashCommand(prompt))
       return this.prompt(sessionId, prompt);
@@ -935,6 +1056,7 @@ export class CodexRuntime implements AgentRuntime {
     if (s.turnMode && PERMISSION_MODE_RANK[cap] < PERMISSION_MODE_RANK[s.turnMode]) {
       return this.prompt(sessionId, prompt);
     }
+    this.assertAuthorized(s, s.turnMode ?? s.policyMode);
     // 07.13.1.1.4 (D-04, ADR-0051): recorded before the request, because a `turn/completed` read in the same chunk as
     // the answer is handled before this code resumes; `into` is captured now for the same reason.
     const entry: SteerEntry = { into: s.running.promptId, confirmed: false, ended: null };
@@ -1013,6 +1135,8 @@ export class CodexRuntime implements AgentRuntime {
    */
   async useAccount(sessionId: string, account: RuntimeAccount | null): Promise<void> {
     const s = this.get(sessionId);
+    this.requireSandbox(s.folder);
+    if (s.folder) assertWorkerProxy(s.folder, account);
     if (s.stopping) throw new RuntimeError("session is stopping", "invalid_state");
     const next = accountOf(account);
     const target = s.pendingAccount !== undefined ? s.pendingAccount : s.account;
@@ -1083,9 +1207,16 @@ export class CodexRuntime implements AgentRuntime {
     decision: ApprovalDecision,
     comment?: string,
   ): boolean {
-    const settle = this.sessions.get(sessionId)?.approvals.get(approvalId);
-    if (!settle) return false;
-    settle(decision, comment);
+    const folder = this.sessions.get(sessionId)?.folder;
+    if (folder) {
+      if (decision === "session") return false;
+      folder.check();
+    }
+    const session = this.sessions.get(sessionId);
+    const settle = session?.approvals.get(approvalId);
+    if (!session || session.stopping || session.finished || !settle) return false;
+    // The server owns reusable consent. Never seed the app-server's local approval cache.
+    settle(decision === "session" ? "once" : decision, comment);
     return true;
   }
 
@@ -1187,6 +1318,7 @@ export class CodexRuntime implements AgentRuntime {
 
   /** After an update: find the CLI again (unless configured) and collect a fresh catalog next time. */
   refreshInstall(): void {
+    this.sandbox?.invalidate();
     this.codexPath = this.opts.codexPath ?? findExecutable("codex");
     this.catalogCache = null;
   }
@@ -1195,6 +1327,7 @@ export class CodexRuntime implements AgentRuntime {
     const s = this.sessions.get(sessionId);
     if (!s) return;
     s.stopping = true;
+    await s.workspaceShim?.close();
     s.queue.length = 0;
     this.settleSkills(s);
     if (s.running) await this.interrupt(sessionId);
@@ -1211,7 +1344,11 @@ export class CodexRuntime implements AgentRuntime {
       s.exited.then(() => true),
       new Promise<boolean>((r) => setTimeout(() => r(false), STOP_GRACE_MS).unref()),
     ]);
-    if (!exited) s.proc.kill("SIGKILL");
+    if (!exited) {
+      s.proc.kill("SIGKILL");
+      // Sending a signal is insufficient evidence for a retirement receipt.
+      await s.exited;
+    }
     s.peer.close();
     this.finish(s, null);
     this.sessions.delete(sessionId);
@@ -1227,17 +1364,20 @@ export class CodexRuntime implements AgentRuntime {
     cwd: string,
     env: Record<string, string | undefined>,
     args: readonly string[] = CODEX_APP_SERVER_ARGS,
+    checkout?: CheckoutBinding,
   ): ChildProcess & AppServerProcess {
     if (!this.codexPath) throw new RuntimeError("codex CLI not found on PATH", "runtime_unavailable");
     // 07.11 review ME-07: right after an update relinked it, the binary may be gone for a moment.
     if (!existsSync(this.codexPath)) {
       throw new RuntimeError("codex CLI not found where it was installed", "runtime_unavailable");
     }
-    const child = spawn(this.codexPath, [...args], {
-      cwd,
-      env,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    const child = checkout
+      ? checkout.spawn({ command: this.codexPath, args, cwd, env })
+      : spawn(this.codexPath, [...args], {
+          cwd,
+          env,
+          stdio: ["pipe", "pipe", "pipe"],
+        });
     // A spawn that fails (ENOENT, EACCES) emits `error` asynchronously; unheard, it would crash the whole daemon. It
     // ends the process's output instead, so the JSON-RPC peer closes and the start or wake fails as unavailable.
     child.on("error", (err) => {
@@ -1261,12 +1401,20 @@ export class CodexRuntime implements AgentRuntime {
     cwd: string,
     account: CodexAccount | null,
     mcpArgs: readonly string[],
+    folder?: FolderAdapterGrant,
+    checkout?: CheckoutBinding,
   ): AppServerProcess {
+    folder?.check();
+    this.requireSandbox(folder);
     let env: Record<string, string | undefined>;
     let base: readonly string[] | null;
     if (account?.kind === "proxy") {
-      env = codexProxyEnv(process.env, account.token);
-      base = codexProxyArgs(account.baseUrl);
+      env = codexProxyEnv(
+        folder ? { ...workerEnv(), CODEX_HOME: "/home/worker/.codex" } : process.env,
+        account.token,
+      );
+      if (folder) env.CODEX_HOME = "/home/worker/.codex";
+      base = codexProxyArgs(account.baseUrl, !!folder);
     } else if (account) {
       env = { ...codexChildEnv(process.env, false), CODEX_HOME: account.codexHome };
       base = CODEX_SLOT_APP_SERVER_ARGS;
@@ -1277,9 +1425,10 @@ export class CodexRuntime implements AgentRuntime {
     const args = base ? [...base, ...mcpArgs] : undefined;
     const proc = this.opts.spawnAppServer
       ? this.opts.spawnAppServer({ cwd, env, ...(args ? { args } : {}) })
-      : this.spawnReal(cwd, env, args);
+      : this.spawnReal(cwd, env, args, checkout);
     proc.stderr?.setEncoding("utf8");
-    proc.stderr?.on("data", (d: string) => this.log.debug(`[codex ${sessionId}] ${redact(d.trimEnd())}`));
+    if (!mcpArgs.some((a) => a.startsWith("mcp_servers.ocw.")))
+      proc.stderr?.on("data", (d: string) => this.log.debug(`[codex ${sessionId}] ${redact(d.trimEnd())}`));
     return proc;
   }
 
@@ -1299,7 +1448,7 @@ export class CodexRuntime implements AgentRuntime {
         if (s.retired.has(peer)) return;
         this.finish(s, s.stopping ? null : err ? errorMessage(err) : "Codex app-server exited unexpectedly");
       },
-      ...(this.opts.onRpcMessage ? { onLine: this.opts.onRpcMessage } : {}),
+      ...(this.opts.onRpcMessage && !s.workspace ? { onLine: this.opts.onRpcMessage } : {}),
     });
     s.peer = peer;
   }
@@ -1321,23 +1470,27 @@ export class CodexRuntime implements AgentRuntime {
     exited: Promise<void>,
   ): Promise<void> {
     s.retired.add(peer);
+    if (s.peer === peer) await s.workspaceShim?.close();
     proc.stdin.end();
     proc.kill("SIGTERM");
     const gone = await Promise.race([
       exited.then(() => true),
       new Promise<boolean>((r) => setTimeout(() => r(false), STOP_GRACE_MS).unref()),
     ]);
-    if (!gone) proc.kill("SIGKILL");
+    if (!gone) {
+      proc.kill("SIGKILL");
+      await exited;
+    }
     peer.close();
   }
 
   /**
    * Wakes a dormant session (07.11 D-03a): a new app-server with the same env and arguments, `initialize`, then
-   * `thread/resume` of the same thread with the thread params `start` would send for the session's configured
-   * settings (the start's own params when nothing changed). On failure the new process is stopped and the session
+   * `thread/resume` of the same thread with the next author's capped policy, including the explicit reviewer.
+   * On failure the new process is stopped and the session
    * stays dormant (the next turn tries again).
    */
-  private async wake(s: Session): Promise<void> {
+  private async wake(s: Session, mode: CodexPolicyMode): Promise<void> {
     if (s.stopping) throw new RuntimeError("session is stopping", "invalid_state");
     // 07.13 (PD-08): the overrides follow the browser's availability (and 07.13.1.1 the session tools') at this wake-up.
     // 07.27 (D-57 answer (b)): the relay answers `skill_read` from the bundle this app-server's thread lists.
@@ -1345,13 +1498,24 @@ export class CodexRuntime implements AgentRuntime {
     s.sessionTools?.useSkills?.(skills);
     const browserArgs = await this.browserSpawnArgs(s.id, s.browser);
     const sessionArgs = await this.sessionToolSpawnArgs(s.id, s.sessionTools, skills);
+    const workspaceShim = await this.issueWorkspace(s.workspace, s.cwd);
     const slot = slotOf(s.account);
     const releaseSlot = slot ? await this.slotLocks.acquire(slot.codexHome) : () => undefined;
     let proc: AppServerProcess;
     try {
+      if (s.checkout) await s.checkout.waitForWriter();
       if (s.stopping) throw new RuntimeError("session is stopping", "invalid_state");
-      proc = this.spawnSessionServer(s.id, s.cwd, s.account, [...browserArgs, ...sessionArgs]);
+      proc = this.spawnSessionServer(
+        s.id,
+        s.cwd,
+        s.account,
+        [...browserArgs, ...sessionArgs, ...this.workspaceArgs(workspaceShim, s.workspace !== null)],
+        s.folder,
+        s.checkout,
+      );
+      s.workspaceShim = workspaceShim;
     } catch (err) {
+      await workspaceShim?.close();
       releaseSlot();
       throw err;
     }
@@ -1364,11 +1528,11 @@ export class CodexRuntime implements AgentRuntime {
     s.skillsLaunched = skills;
     const { peer, exited } = s;
     const c = s.configured;
-    // Never resume into full access without the device opt-in (ADR-0012); the turn itself is refused anyway.
-    const mode = c.permissionMode === "fullAccess" && !this.allowFullAccess() ? "default" : c.permissionMode;
+    s.policyMode = mode;
+    s.policyRejected = false;
     const params = codexThreadParams(
       s.cwd,
-      codexModePolicy(mode, s.cwd),
+      codexModePolicy(mode, s.cwd, !!s.folder),
       c.model ?? undefined,
       fastModeFor(s),
       s.account?.kind === "proxy",
@@ -1376,20 +1540,14 @@ export class CodexRuntime implements AgentRuntime {
     );
     try {
       await this.initialize(peer);
+      if (s.checkout) await s.checkout.assertCurrent();
+      this.assertAuthorized(s, mode);
       const resp = await peer.request<ThreadStartResponse>(
         "thread/resume",
         { ...params, threadId: s.threadId },
         60_000,
       );
-      if (
-        isUnrestrictedCodexPolicy({ approvalPolicy: resp.approvalPolicy, sandboxPolicy: resp.sandbox }) &&
-        !(mode === "fullAccess" && this.allowFullAccess())
-      ) {
-        throw new RuntimeError(
-          "Codex reported an unrestricted sandbox/approval policy on resume",
-          "permission_mode_rejected",
-        );
-      }
+      this.checkThreadResponse(s, mode, resp);
       // The base for the next synthesized readback; the turn/start right after reports the effective values.
       s.applied = {
         model: resp.model ?? s.applied.model,
@@ -1447,7 +1605,7 @@ export class CodexRuntime implements AgentRuntime {
    * the description alone waits for the next start), the wake-up of a dormant session (07.11 D-03a), and the model's
    * image input (PD-23).
    */
-  private async prepareTurn(s: Session): Promise<void> {
+  private async prepareTurn(s: Session, mode: CodexPolicyMode): Promise<void> {
     await this.applyPendingAccount(s);
     // 07.18.1 (D-04): a proxy credential running low is replaced by the newest one, like an account switch (A-02).
     if (!s.dormant && proxyRenewalNeeded(s)) {
@@ -1461,20 +1619,33 @@ export class CodexRuntime implements AgentRuntime {
     const sessionToolsChanged = wantsSessionShim(s.sessionTools, s.skills) !== s.sessionToolsOn;
     // 07.27 (D-47): skills changed during the last turn: the thread resumes listing the new ones.
     const skillsChanged = !sameSkills(s.skills, s.skillsLaunched);
-    if (!s.dormant && (browserChanged || sessionToolsChanged || skillsChanged)) {
+    const wanted = s.workspace?.snapshot()?.generation ?? null;
+    const workspaceChanged =
+      (s.workspaceShim?.generation ?? null) !== wanted || (!!s.workspaceShim && projectOwnsAlias(s.cwd));
+    // Native compaction has no policy fields. Reopen it at the cap before sending the request.
+    const restorePolicy = s.policyRejected || (s.compacting && s.policyMode !== mode);
+    if (
+      !s.dormant &&
+      (restorePolicy || browserChanged || sessionToolsChanged || skillsChanged || workspaceChanged)
+    ) {
       s.dormant = true; // first, as in retireIdle(): a prompt arriving meanwhile wakes a new process
       await this.closeProcess(s, s.proc, s.peer, s.exited);
       this.log.info(
-        browserChanged
-          ? "codex app-server restarted for the browser tools"
-          : sessionToolsChanged
-            ? "codex app-server restarted for the session tools"
-            : "codex app-server restarted for a skills change",
+        restorePolicy
+          ? "codex app-server restarted to restore permissions"
+          : workspaceChanged
+            ? "codex app-server restarted for workspace tools"
+            : browserChanged
+              ? "codex app-server restarted for the browser tools"
+              : sessionToolsChanged
+                ? "codex app-server restarted for the session tools"
+                : "codex app-server restarted for a skills change",
         { sessionId: s.id },
       );
     }
     try {
-      if (s.dormant) await this.wake(s);
+      if (s.dormant) await this.wake(s, mode);
+      this.assertAuthorized(s, mode);
     } finally {
       this.settleSkills(s);
     }
@@ -1504,6 +1675,26 @@ export class CodexRuntime implements AgentRuntime {
    * 07.13.1.1 (PD-08): the `ocw_session` shim's `-c` overrides when the session's tools are offered, else none. A token
    * file that cannot be created marks the tools unavailable for the session (`runtime`), which starts without them.
    */
+  private async issueWorkspace(handle: WorkspaceMcpHandle | null, cwd: string) {
+    if (!handle?.shim || !handle.snapshot() || projectOwnsAlias(cwd)) return null;
+    const info = await this.detect().catch(() => null);
+    if (!info?.installed || !this.capabilities.workspaceMcp?.(info.version)) return null;
+    return handle.shim().catch(() => null);
+  }
+  private workspaceArgs(lease: WorkspaceShim | null, reserve: boolean) {
+    if (!lease) return reserve ? ["-c", "mcp_servers.ocw.enabled=false"] : [];
+    const shim = this.opts.browserShim ?? defaultBrowserShim();
+    const key = `mcp_servers.${OCW_MCP_SERVER}`;
+    const env = Object.entries(workspaceShimEnv(shim.home, lease));
+    // The native permission mode and elicitation policy still apply. No approval override.
+    return [
+      `${key}.enabled=true`,
+      `${key}.command=${tomlString(shim.command)}`,
+      `${key}.args=[${[...shim.entry, "workspace-mcp"].map(tomlString).join(",")}]`,
+      `${key}.env={${env.map(([k, v]) => `${k}=${tomlString(v)}`).join(",")}}`,
+      `${key}.tool_timeout_sec=30`,
+    ].flatMap((value) => ["-c", value]);
+  }
   private async sessionToolSpawnArgs(
     sessionId: string,
     tools: SessionToolsHandle | null,
@@ -1553,6 +1744,44 @@ export class CodexRuntime implements AgentRuntime {
     this.emit(s, event);
   }
 
+  private validatePromptMode(prompt: PromptPayload): void {
+    if (prompt.permissionMode !== undefined && !PermissionMode.safeParse(prompt.permissionMode).success)
+      throw new RuntimeError("Invalid permission mode", "permission_mode_rejected");
+  }
+
+  private allowsMode(s: Session, mode: CodexPolicyMode): boolean {
+    return (
+      !s.policyRejected &&
+      (!!s.folder || !this.executionUnavailable) &&
+      !s.finished &&
+      !s.stopping &&
+      minMode(mode, s.configured.permissionMode) === mode &&
+      (mode !== "fullAccess" || this.allowFullAccess())
+    );
+  }
+
+  private assertAuthorized(s: Session, mode: CodexPolicyMode): void {
+    if (!this.allowsMode(s, mode))
+      throw new RuntimeError("Codex permission mode no longer authorized", "permission_mode_rejected");
+  }
+
+  private checkThreadResponse(s: Session, mode: CodexPolicyMode, response: ThreadStartResponse): void {
+    this.assertAuthorized(s, mode);
+    if (
+      !matchesCodexPolicy(
+        {
+          approvalPolicy: response.approvalPolicy,
+          approvalsReviewer: response.approvalsReviewer,
+          sandboxPolicy: response.sandbox,
+        },
+        mode,
+        s.cwd,
+        !!s.folder,
+      )
+    )
+      throw new RuntimeError("Codex returned an unexpected permission policy", "permission_mode_rejected");
+  }
+
   /** `turn/start` overrides for this prompt: the configured settings and the policy of the turn's mode. */
   private turnOverrides(
     s: Session,
@@ -1564,7 +1793,7 @@ export class CodexRuntime implements AgentRuntime {
     if (mode === "fullAccess" && !this.allowFullAccess()) {
       throw new RuntimeError("Full access is not enabled on this device", "permission_mode_rejected");
     }
-    const policy = codexModePolicy(mode, s.cwd);
+    const policy = codexModePolicy(mode, s.cwd, !!s.folder);
     return {
       mode,
       params: {
@@ -1616,7 +1845,11 @@ export class CodexRuntime implements AgentRuntime {
     this.emit(s, { type: "prompt.started", promptId: prompt.promptId });
     this.emit(s, { type: "session.state", status: "running" });
     try {
-      await this.prepareTurn(s);
+      const { mode } = this.turnOverrides(s, prompt);
+      await this.prepareTurn(s, mode);
+      if (s.checkout) await s.checkout.assertCurrent();
+      this.assertAuthorized(s, mode);
+      s.turnMode = mode;
       await s.peer.request("thread/compact/start", {
         threadId: s.threadId,
       } satisfies ThreadCompactStartParams);
@@ -1649,15 +1882,25 @@ export class CodexRuntime implements AgentRuntime {
       const { mode, params } = this.turnOverrides(s, prompt);
       // 07.18 D-08: an account asked for during the last turn moves the session before this one; 07.13 PD-08: so does
       // a change of the browser's availability; 07.11 D-03a: a retired session resumes its thread on a new app-server.
-      await this.prepareTurn(s);
+      await this.prepareTurn(s, mode);
+      if (s.checkout) await s.checkout.assertCurrent();
+      this.assertAuthorized(s, mode);
+      s.policyMode = mode;
       s.turnMode = mode;
       s.pending = null;
+      s.folder?.check();
       const resp = await s.peer.request<TurnStartResponse>("turn/start", {
         threadId: s.threadId,
         input: toInput(prompt),
         ...params,
       } satisfies TurnStartParams);
+      if (s.running?.promptId !== prompt.promptId) return;
       if (!s.mapper.currentTurnId && resp?.turn?.id) s.mapper.currentTurnId = resp.turn.id;
+      // Settings can arrive before the turn id. Interrupt once an id is available, without synthesizing success.
+      if (s.policyRejected) {
+        await this.interrupt(s.id);
+        return;
+      }
       // A5: when Codex did not report the overrides (thread/settings/updated), synthesize the readback from what
       // was sent. A later readback with the same values is deduplicated; a different one wins.
       s.applied = {
@@ -1695,9 +1938,9 @@ export class CodexRuntime implements AgentRuntime {
     for (const ev of s.mapper.map(n)) {
       if (ev.type === "session.error" && s.interruptRequested) continue;
       if (ev.type === "session.settings") {
-        const unrestricted = this.onSettingsReadback(s, n);
+        const rejected = this.onSettingsReadback(s, n);
         this.emitSettings(s, ev);
-        if (unrestricted && !this.unrestrictedAuthorized(s)) this.abortUnrestricted(s);
+        if (rejected) this.abortUnexpectedPolicy(s);
         continue;
       }
       if (ev.type === "prompt.completed") {
@@ -1782,24 +2025,20 @@ export class CodexRuntime implements AgentRuntime {
     }
   }
 
-  /** The current turn (or, between turns, the session) is an authorized fullAccess one and the gate is open. */
-  private unrestrictedAuthorized(s: Session): boolean {
-    return (s.turnMode ?? s.configured.permissionMode) === "fullAccess" && this.allowFullAccess();
-  }
-
-  /**
-   * D-03 (replaced, not deleted): an unrestricted report for a turn that is not an authorized fullAccess turn
-   * interrupts it; the next turn/start sends that turn's own policy again.
-   */
-  private abortUnrestricted(s: Session): void {
+  /** A failed readback cannot become the base of a later turn, even when a new configuration is pending. */
+  private abortUnexpectedPolicy(s: Session): void {
+    s.policyRejected = true;
     this.emit(s, {
       type: "session.error",
-      message: "Codex reported an unrestricted sandbox/approval policy; turn aborted",
+      message:
+        s.applied.approvalPolicy === "never" || s.applied.sandboxPolicy?.type === "dangerFullAccess"
+          ? "Codex reported an unrestricted sandbox/approval policy; turn aborted"
+          : "Codex reported an unexpected permission policy. Session permissions must be restored.",
     });
     if (s.running) void this.interrupt(s.id);
   }
 
-  /** Effective state reported by Codex becomes the base for the next synthesized readback. True = unrestricted. */
+  /** Check the complete report against the policy actually sent, never a proposed configuration. */
   private onSettingsReadback(s: Session, n: JsonRpcNotification): boolean {
     if (n.method !== "thread/settings/updated") return false;
     const t = (n.params as { threadSettings?: Partial<Record<keyof CodexEffectiveSettings, unknown>> })
@@ -1815,7 +2054,19 @@ export class CodexRuntime implements AgentRuntime {
       approvalsReviewer:
         (t.approvalsReviewer as CodexEffectiveSettings["approvalsReviewer"]) ?? s.applied.approvalsReviewer,
     };
-    return isUnrestrictedCodexPolicy(s.applied);
+    return (
+      !this.allowsMode(s, s.policyMode) ||
+      !matchesCodexPolicy(
+        {
+          approvalPolicy: t.approvalPolicy as CodexEffectiveSettings["approvalPolicy"],
+          approvalsReviewer: t.approvalsReviewer as CodexEffectiveSettings["approvalsReviewer"],
+          sandboxPolicy: t.sandboxPolicy as CodexEffectiveSettings["sandboxPolicy"],
+        },
+        s.policyMode,
+        s.cwd,
+        !!s.folder,
+      )
+    );
   }
 
   private onTurnComplete(s: Session): void {
@@ -1839,6 +2090,7 @@ export class CodexRuntime implements AgentRuntime {
   private finish(s: Session, error: string | null): void {
     if (s.finished) return;
     s.finished = true;
+    void s.workspaceShim?.close();
     this.settleSkills(s);
     this.settleAll(s, "deny", "Session ended");
     if (!this.sessions.has(s.id)) return; // never got past start(); start() reports the error
@@ -1900,12 +2152,21 @@ export class CodexRuntime implements AgentRuntime {
   }
 
   private async onServerRequest(s: Session, r: JsonRpcRequest): Promise<unknown> {
+    if (!this.allowsMode(s, s.policyMode)) throw new JsonRpcError("permission policy rejected", -32000);
+    if (s.folder) {
+      s.folder.check();
+      if (r.method === "item/permissions/requestApproval") return { permissions: {}, scope: "turn" };
+      if (r.method === "item/commandExecution/requestApproval") return { decision: "decline" };
+      if (r.method === "execCommandApproval")
+        return { decision: { denied: { rejection: "private folder" } } };
+    }
     switch (r.method) {
       case "item/commandExecution/requestApproval": {
         const p = r.params as CommandExecutionRequestApprovalParams;
         const item = s.mapper.items.get(p.itemId);
         const command = p.command ?? (item?.type === "commandExecution" ? item.command : "");
-        if (command && commandTouchesSecrets(command))
+        const cwd = p.cwd ?? (item?.type === "commandExecution" ? item.cwd : undefined) ?? s.cwd;
+        if (command && (await commandTouchesSecrets(command, cwd === s.cwd ? s.cwd : null)))
           return { decision: "decline" satisfies CommandExecutionApprovalDecision };
         const summary = [
           p.reason,
@@ -1915,14 +2176,15 @@ export class CodexRuntime implements AgentRuntime {
           .filter(Boolean)
           .join("\n");
         const { outcome } = await this.ask(s, "Bash", summary || "Run a command", p.cwd ? [p.cwd] : []);
-        const decision: CommandExecutionApprovalDecision =
-          outcome === "once" ? "accept" : outcome === "session" ? "acceptForSession" : "decline";
+        const decision: CommandExecutionApprovalDecision = outcome === "once" ? "accept" : "decline";
         return { decision };
       }
       case "item/fileChange/requestApproval": {
         const p = r.params as FileChangeRequestApprovalParams;
         const item = s.mapper.items.get(p.itemId);
         const paths = item?.type === "fileChange" ? item.changes.map((c) => c.path) : [];
+        if (s.folder && (p.grantRoot || !paths.length || paths.some((x) => !workerFileAllowed(s.cwd, x))))
+          return { decision: "decline" };
         if (paths.some((x) => isSecretPath(x, s.cwd))) return { decision: "decline" };
         const summary = [
           p.reason,
@@ -1933,7 +2195,7 @@ export class CodexRuntime implements AgentRuntime {
           .join("\n");
         const { outcome } = await this.ask(s, "Edit", summary, p.grantRoot ? [...paths, p.grantRoot] : paths);
         return {
-          decision: outcome === "once" ? "accept" : outcome === "session" ? "acceptForSession" : "decline",
+          decision: outcome === "once" ? "accept" : "decline",
         };
       }
       case "item/permissions/requestApproval": {
@@ -1941,13 +2203,13 @@ export class CodexRuntime implements AgentRuntime {
         const summary = `Additional permissions requested${p.reason ? `: ${p.reason}` : ""}\n${JSON.stringify(p.permissions)}`;
         const { outcome } = await this.ask(s, "Permissions", summary, []);
         const granted: PermissionsRequestApprovalResponse =
-          outcome === "once" || outcome === "session"
+          outcome === "once"
             ? {
                 permissions: {
                   ...(p.permissions.network ? { network: p.permissions.network } : {}),
                   ...(p.permissions.fileSystem ? { fileSystem: p.permissions.fileSystem } : {}),
                 },
-                scope: outcome === "session" ? "session" : "turn",
+                scope: "turn",
               }
             : { permissions: {}, scope: "turn" };
         return granted;
@@ -1955,7 +2217,7 @@ export class CodexRuntime implements AgentRuntime {
       case "execCommandApproval": {
         const p = r.params as ExecCommandApprovalParams;
         const command = p.command.join(" ");
-        if (commandTouchesSecrets(command))
+        if (await commandTouchesSecrets(command, p.cwd === s.cwd ? s.cwd : null))
           return { decision: { denied: { rejection: "secret access blocked" } } satisfies ReviewDecision };
         const { outcome } = await this.ask(s, "Bash", [p.reason, `$ ${command}`].filter(Boolean).join("\n"), [
           p.cwd,
@@ -1965,7 +2227,7 @@ export class CodexRuntime implements AgentRuntime {
       case "applyPatchApproval": {
         const p = r.params as ApplyPatchApprovalParams;
         const paths = Object.keys(p.fileChanges);
-        if (paths.some((x) => isSecretPath(x, s.cwd)))
+        if (paths.some((x) => isSecretPath(x, s.cwd) || (s.folder && !workerFileAllowed(s.cwd, x))))
           return { decision: { denied: { rejection: "secret access blocked" } } };
         const { outcome } = await this.ask(
           s,
@@ -2004,9 +2266,24 @@ export class CodexRuntime implements AgentRuntime {
 
   private review(outcome: Outcome): ReviewDecision {
     if (outcome === "once") return "approved";
-    if (outcome === "session") return "approved_for_session";
     return {
       denied: { rejection: outcome === "expired" ? "approval expired" : "denied by the workspace user" },
     };
+  }
+}
+
+/** Never merge project-supplied arguments or environment into the reserved server.
+ * Leave unrelated servers and the other two local shims intact. */
+function projectOwnsAlias(cwd: string) {
+  try {
+    const config = join(cwd, ".codex", "config.toml");
+    const stat = lstatSync(config, { throwIfNoEntry: false });
+    if (!stat) return false;
+    if (!stat.isFile() || stat.size > 256 * 1024) return true;
+    const text = readFileSync(config, "utf8").normalize("NFKC");
+    if (!/mcp_servers/i.test(text)) return false;
+    return /(?:^|[^\w-])ocw(?:$|[^\w-])|\\[uU]/i.test(text);
+  } catch {
+    return true;
   }
 }

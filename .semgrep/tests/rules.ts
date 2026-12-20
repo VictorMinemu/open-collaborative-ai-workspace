@@ -59,27 +59,27 @@ generateText({ model, prompt, experimental_telemetry: { isEnabled: false } });
 // ok: ocw.ai-telemetry-records-prompts
 const sdk = new NodeSDK({ telemetry: { serviceName: "ocw-api" } });
 
-// ruleid: ocw.raw-egress
+// ruleid: ocw.raw-egress, ocw.web-research-egress
 const r1 = await fetch("https://example.com");
-// ruleid: ocw.raw-egress
+// ruleid: ocw.raw-egress, ocw.web-research-egress
 const r2 = await globalThis.fetch(url);
-// ruleid: ocw.raw-egress
+// ruleid: ocw.raw-egress, ocw.web-research-egress
 import { Agent } from "undici";
-// ruleid: ocw.raw-egress
+// ruleid: ocw.raw-egress, ocw.web-research-egress
 import https from "node:https";
-// ruleid: ocw.raw-egress
+// ruleid: ocw.raw-egress, ocw.web-research-egress
 import { request } from "http";
-// ruleid: ocw.raw-egress
+// ruleid: ocw.raw-egress, ocw.web-research-egress
 import * as net from "node:net";
-// ruleid: ocw.raw-egress
+// ruleid: ocw.raw-egress, ocw.web-research-egress
 import { connect } from "node:net";
-// ruleid: ocw.raw-egress
+// ruleid: ocw.raw-egress, ocw.web-research-egress
 const tls = require("node:tls");
-// ruleid: ocw.raw-egress
+// ruleid: ocw.raw-egress, ocw.web-research-egress
 const lazy = await import("undici");
-// ruleid: ocw.raw-egress
+// ruleid: ocw.raw-egress, ocw.web-research-egress
 import { createConnection } from "node:net";
-// ruleid: ocw.raw-egress
+// ruleid: ocw.raw-egress, ocw.web-research-egress
 import http from "node:http";
 // ok: ocw.raw-egress
 import { createEgressProxy } from "./proxy.ts";
@@ -272,3 +272,23 @@ await tx.select().from(notices);
 await (core.notices ?? createNoticeWriter(core)).write(tx, input);
 // ok: ocw.notices-direct-write
 // every notice insert goes through app.insert_notice(...) in lib/notices.ts
+
+// Mini app renderers and the one-use port bootstrap (ADR-0073).
+// ruleid: ocw.mini-app-render
+mount.innerHTML = supplied;
+// ruleid: ocw.mini-app-render
+frame.srcdoc = supplied;
+// ruleid: ocw.mini-app-render
+panel.insertAdjacentHTML("beforeend", supplied);
+// ok: ocw.mini-app-render
+mount.textContent = supplied;
+// ok: ocw.mini-app-render
+mount.append(document.createTextNode(supplied));
+// ruleid: ocw.mini-app-target
+window.parent.postMessage(payload, "*", [port]);
+// ruleid: ocw.mini-app-target
+panel.postMessage(payload, { targetOrigin: "*" });
+// ok: ocw.mini-app-target
+window.parent.postMessage(hello, origin, [port]);
+// ok: ocw.mini-app-target
+port.postMessage(reply);

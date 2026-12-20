@@ -112,6 +112,7 @@ export function ProfileEditDialog({
   const qc = useQueryClient();
   const desktop = useIsDesktop();
   const nameId = useId();
+  const styleOnly = view.origin === "memory_review";
   const cardText = useMemo(() => renderProfileMarkdown(view.sections), [view.sections]);
   const scopes = useMemoryScopes();
   const scopeId = personalScopeIdOf(scopes.data?.scopes, agent.id);
@@ -122,15 +123,16 @@ export function ProfileEditDialog({
         scopeId,
         cardText,
         cardBaseVersion: view.baseVersion,
+        styleOnly,
         agentName: agent.name,
         queryClient: qc,
       }),
-    [approvalId, scopeId, cardText, view.baseVersion, agent.name, qc],
+    [approvalId, scopeId, cardText, view.baseVersion, styleOnly, agent.name, qc],
   );
   const words = wordsOf(adapter);
 
   const initialStage = (): Stage =>
-    startInConflict
+    startInConflict && !styleOnly
       ? { kind: "conflict" }
       : { kind: "edit", text: cardText, version: view.baseVersion ?? 0, round: 0 };
   const initialName = view.agentName ?? agent.name;
@@ -170,7 +172,7 @@ export function ProfileEditDialog({
 
   const finish = (result: TextWriteResult<ProfileSaveResponse>) => {
     if (!result.value) return;
-    onSaved({ result: result.value, name: name.trim() });
+    onSaved({ result: result.value, name: styleOnly ? "" : name.trim() });
   };
 
   const keepMine = async (theirs: TextReadResult) => {
@@ -218,26 +220,35 @@ export function ProfileEditDialog({
         className="gap-4 sm:h-[min(88dvh,46rem)] sm:max-w-3xl max-md:inset-0 max-md:h-dvh max-md:max-h-dvh max-md:rounded-none"
       >
         <DialogHeader>
-          <DialogTitle>Edit your profile</DialogTitle>
+          <DialogTitle>{styleOnly ? "Edit writing style" : "Edit your profile"}</DialogTitle>
           <DialogDescription className="text-[13px]">
-            Only you and {agent.name} see it. It's saved in your private memory as PROFILE.md.
+            {styleOnly ? (
+              <>
+                From your own sent messages. Keep the heading and edit the text below it. Only this section of
+                your private profile will change.
+              </>
+            ) : (
+              <>Only you and {agent.name} see it. It's saved in your private memory as PROFILE.md.</>
+            )}
           </DialogDescription>
         </DialogHeader>
         {/* The body reaches the dialog's edges (its padding moves inside), so the full-width editor or conflict area
             below bleeds inside the body's scroll box instead of being cut by it on both sides. */}
         <DialogBody className="-mx-5 flex flex-col gap-4 px-5 sm:-mx-6 sm:px-6">
-          <FormField id={nameId} label="Name for me" hint="Leave it as it is to keep the name.">
-            <Input
-              id={nameId}
-              data-testid="profile-edit-name"
-              value={name}
-              maxLength={40}
-              autoComplete="off"
-              className="text-base max-lg:h-11 lg:text-sm"
-              aria-describedby={describedBy(nameId, undefined, "hint")}
-              onChange={(e) => setName(e.target.value)}
-            />
-          </FormField>
+          {!styleOnly && (
+            <FormField id={nameId} label="Name for me" hint="Leave it as it is to keep the name.">
+              <Input
+                id={nameId}
+                data-testid="profile-edit-name"
+                value={name}
+                maxLength={40}
+                autoComplete="off"
+                className="text-base max-lg:h-11 lg:text-sm"
+                aria-describedby={describedBy(nameId, undefined, "hint")}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </FormField>
+          )}
           <div className="-mx-5 flex min-h-[18rem] flex-1 flex-col border-y sm:-mx-6">
             {stage.kind === "conflict" ? (
               current.data ? (

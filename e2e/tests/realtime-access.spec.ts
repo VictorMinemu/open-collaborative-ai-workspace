@@ -6,7 +6,9 @@ import {
   request,
   test,
 } from "@playwright/test";
-import { BASE_URL, createChannel, ensureMember, openAs, SAM, userIdOf } from "../support/actors";
+import { apiAs, BASE_URL, createChannel, ensureMember, openAs, SAM, userIdOf } from "../support/actors";
+import { messageRow, postAs } from "../support/chat";
+import { expectRevokedChannel } from "../support/chmu-access-loss";
 import { ADMIN, API_URL, shot } from "./env";
 
 /**
@@ -64,13 +66,19 @@ test("access: removed from a private channel, the open tab loses it; leaving you
   ).toBeVisible({ timeout: 3000 });
 
   // The admin removes Sam: Sam's tab says so within 3 s, and Sam leaves the admin's header.
+  const composer = s.page.getByTestId("composer");
+  await composer.focus();
+  await expect(composer).toBeFocused();
   const t0 = Date.now();
   const removed = await admin.delete(`/api/v1/channels/${privateId}/members/user/${samId}`);
   expect(removed.ok(), "remove Sam").toBe(true);
   const lost = s.page.getByTestId("channel-access-lost");
   await expect(lost).toBeVisible({ timeout: 3000 });
   console.info(`access-lost shown after ${Date.now() - t0} ms (${project})`);
-  await expect(lost).toContainText(`You no longer have access to #${name}`);
+  await expectRevokedChannel(s.page, name);
+  await expect(
+    lost.getByRole("heading", { name: "You no longer have access to this channel." }),
+  ).toBeFocused();
   await expect(s.page.getByTestId("composer")).toHaveCount(0);
   await expect(samOnA).toHaveCount(0, { timeout: 3000 });
   const back = lost.getByRole("link", { name: "Back to channels" });
@@ -96,4 +104,53 @@ test("access: removed from a private channel, the open tab loses it; leaving you
   await s.context.close();
   await a.context.close();
   await admin.dispose();
+});
+
+test("access: removal between an authorized history read and initial subscription clears the channel", async ({
+  browser,
+}, info) => {
+  const admin = await apiAs(ADMIN);
+  const { page, context } = await openAs(browser, SAM, info.project.name);
+  const release = Promise.withResolvers<void>();
+  try {
+    const name = `handoff-${info.project.name}-${Date.now().toString(36)}`;
+    const channel = await createChannel(admin, name, "private");
+    const sam = await ensureMember(admin, SAM, "developer");
+    await addMember(admin, channel, sam);
+    const initial = await postAs(admin, channel, "Before the handoff");
+    let status = 0;
+    // Hold the real response after PostgreSQL has allowed the read. The
+    // subscription cannot start until the client has the history cursor.
+    await page.route(
+      `**/api/v1/conversations/${channel}/messages?*`,
+      async (route) => {
+        const response = await route.fetch();
+        status = response.status();
+        await release.promise;
+        await route.fulfill({ response });
+      },
+      { times: 1 },
+    );
+    await page.goto(`${BASE_URL}/chat/${channel}`, { waitUntil: "domcontentloaded" });
+    await expect.poll(() => status).toBe(200);
+    await expect(page.getByTestId("channel-title")).toHaveText(name);
+    expect((await admin.delete(`/api/v1/channels/${channel}/members/user/${sam}`)).ok()).toBe(true);
+    release.resolve();
+    await expectRevokedChannel(page, name);
+    await expect(messageRow(page, initial.id)).toHaveCount(0);
+    await expect(page.getByTestId("composer")).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "Back to channels" })).toBeVisible();
+    await expect(page.getByTestId("channel-access-lost").locator("h2")).toBeFocused();
+
+    // A fresh visitor has no evidence of previous membership. Never confirm that the channel exists.
+    await page.goto(`${BASE_URL}/chat/${channel}?m=${initial.id}`);
+    await expect(page.getByTestId("message-unavailable")).toBeVisible();
+    await expect(page.getByTestId("channel-access-lost")).toHaveCount(0);
+    await expect(page.getByText(name)).toHaveCount(0);
+    await expect(messageRow(page, initial.id)).toHaveCount(0);
+  } finally {
+    release.resolve();
+    await context.close();
+    await admin.dispose();
+  }
 });

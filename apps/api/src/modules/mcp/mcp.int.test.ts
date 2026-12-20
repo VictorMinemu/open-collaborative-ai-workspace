@@ -7,7 +7,13 @@ import type { AgentChannelMcpProbeResult } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { HttpError } from "../../lib/errors";
-import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import {
+  finishFixtureTurns,
+  startTestStack,
+  TEST_SETUP_TOKEN,
+  TestClient,
+  type TestStack,
+} from "../../testing";
 import { loadCatalog } from "../bot-capabilities";
 import {
   cellMcpServers,
@@ -508,9 +514,11 @@ async function turnFor(agentId: string, messageId: string): Promise<Json> {
   return ev?.turn as Json;
 }
 
-const say = async (c: TestClient, conversationId: string, body: string, mentions: Json[] = []) =>
-  (await ok(c.request("POST", `/api/v1/conversations/${conversationId}/messages`, { body, mentions })))
+const say = async (c: TestClient, conversationId: string, body: string, mentions: Json[] = []) => {
+  await finishFixtureTurns(stack, su, conversationId);
+  return (await ok(c.request("POST", `/api/v1/conversations/${conversationId}/messages`, { body, mentions })))
     .id as string;
+};
 
 describe("probe results become policy-capped bot capabilities (BOT-10, SC6)", () => {
   let fake: ChildProcess;
@@ -695,6 +703,7 @@ describe("probe results become policy-capped bot capabilities (BOT-10, SC6)", ()
       "ocw_task_finish",
       // 07.24-08 (D-10, D-31): then `ocw_ask`, on every turn with a human to ask.
       "ocw_ask",
+      "ocw_react",
       // 07.25-16 (D-06, D-46): then `ocw_file_send`, on every turn the bot replies in.
       "ocw_file_send",
       // 07.26-10 (D-22, D-25): then the system-skill reader and the connector finder, on every bot.
@@ -702,6 +711,10 @@ describe("probe results become policy-capped bot capabilities (BOT-10, SC6)", ()
       "ocw_connector_find",
       // 07.27-10 (D-11): then the skill drafter, on every bot.
       "ocw_skill_draft",
+      "ocw_search",
+      "ocw_recall",
+      "ocw_memory_search",
+      "ocw_mission_propose",
     ]);
     expect(turn.toolFlags[noteName]).toEqual({ untrustedOutput: true, sideEffecting: true });
 
@@ -1461,6 +1474,21 @@ describe("cross-tenant: another organization's admin cannot read, change or dele
     const list = await ok(eve.request("GET", "/api/v1/mcp-servers"));
     expect(list.servers).toEqual([]);
     expect(JSON.stringify(list)).not.toContain("tenant-a");
+    expect(
+      (await eve.request("PUT", "/api/v1/mcp-servers/" + target.id + "/audience", { kind: "everyone" }))
+        .status,
+    ).toBe(404);
+    expect(
+      (
+        await eve.request(
+          "GET",
+          "/api/v1/mcp-servers/" +
+            target.id +
+            "/audience/impact?audience=" +
+            encodeURIComponent(JSON.stringify({ kind: "everyone" })),
+        )
+      ).status,
+    ).toBe(404);
     // Not vacuous: org A's admin sees it with its client and its member.
     const mine = await ok(admin.request("GET", `/api/v1/mcp-servers/${target.id}`));
     expect(mine).toMatchObject({ memberConnections: 1, oauthClients: [{ clientId: "tenant-a-client" }] });
@@ -1470,6 +1498,8 @@ describe("cross-tenant: another organization's admin cannot read, change or dele
     const covered = [
       "GET /api/v1/mcp-servers",
       "POST /api/v1/mcp-servers",
+      "GET /api/v1/mcp-servers/:p/audience/impact",
+      "PUT /api/v1/mcp-servers/:p/audience",
       "GET /api/v1/mcp-servers/:p",
       "PATCH /api/v1/mcp-servers/:p",
       "DELETE /api/v1/mcp-servers/:p",

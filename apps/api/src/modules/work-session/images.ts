@@ -1,5 +1,6 @@
 import {
   EffectiveSessionSettings,
+  WORK_SESSION_GRAINS as G,
   type PromptImage,
   type RuntimeCatalog,
   type RuntimeModel,
@@ -10,6 +11,7 @@ import { type Tx, workSessions } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { authOf, type Core } from "../../core";
+import { CommandUndeliverableError } from "../../lib/device-command";
 import { conflict, HttpError, notFound } from "../../lib/errors";
 import {
   type AttachmentPart,
@@ -20,9 +22,10 @@ import {
   type ObjectStorage,
   readAttachmentBytes,
 } from "../artifact";
-import { CommandUndeliverableError, type DeviceCommandRow } from "../device";
+import type { DeviceCommandRow } from "../device";
 import { AuthzDeniedError, createPermissionService, type ResourceFacts } from "../organization";
 import { sessionFacts } from "./facts";
+import { decideWorkSessionFileAccess } from "./file-authority";
 import { UUID_RE } from "./states";
 
 /**
@@ -53,13 +56,7 @@ export function currentSessionModel(
 
 type ScopedSession = Pick<typeof workSessions.$inferSelect, "id" | "createdBy" | "deviceId" | "status">;
 
-/**
- * The artifact module's `work_session` scope (06.1, P-04): a session's images live in its conversation and follow
- * the session, not the channel rules. Read = `work_session.read` on the session, hidden as 404 (the `ws` topic's
- * decision); upload = readable, not archived, `work_session.prompt` on the session and org-level
- * `attachment.upload`, any type (ADR-0045: what the model does not read inline is copied into the working tree). The
- * Phase 4 routes and URLs stay unchanged (D-01).
- */
+/** Work Zone owns the decision for each attachment. Never infer original-file access from a preview. */
 export function createWorkSessionAttachmentScope(core: Core): AttachmentScope {
   const perms = createPermissionService(core);
 
@@ -73,6 +70,7 @@ export function createWorkSessionAttachmentScope(core: Core): AttachmentScope {
     const [session] = await tx
       .select({
         id: workSessions.id,
+        folder: workSessions.folderPreparationId,
         createdBy: workSessions.createdBy,
         deviceId: workSessions.deviceId,
         status: workSessions.status,
@@ -80,7 +78,7 @@ export function createWorkSessionAttachmentScope(core: Core): AttachmentScope {
       .from(workSessions)
       .where(eq(workSessions.conversationId, conversationId))
       .limit(1);
-    if (!session) throw notFound(notFoundMessage);
+    if (!session || session.folder) throw notFound(notFoundMessage);
     const facts = await sessionFacts(tx, authOf(req).userId, session);
     try {
       await perms.assertCan(req, tx, "work_session.read", facts, { hideAs404: true });
@@ -95,16 +93,36 @@ export function createWorkSessionAttachmentScope(core: Core): AttachmentScope {
   }
 
   return {
-    async assertRead(req, tx, conversationId, notFoundMessage) {
-      await readable(req, tx, conversationId, notFoundMessage);
+    async assertRead(req, tx, conversationId, notFoundMessage, fileId, part) {
+      const { session } = await readable(req, tx, conversationId, notFoundMessage);
+      const action = part === "original" ? G.FILES_DOWNLOAD : G.FILES_VIEW;
+      if (
+        !(await decideWorkSessionFileAccess(
+          tx,
+          { kind: "user", userId: authOf(req).userId },
+          action,
+          session.id,
+          fileId,
+        ))
+      )
+        throw notFound(notFoundMessage);
+      return { sessionId: session.id, deviceId: session.deviceId };
     },
 
     async assertUpload(req, tx, conversationId, notFoundMessage) {
       const { session, facts } = await readable(req, tx, conversationId, notFoundMessage);
       if (session.status === "archived") throw conflict("This session is archived", "session_archived");
-      await perms.assertCan(req, tx, "work_session.prompt", facts);
-      await perms.assertCan(req, tx, "attachment.upload");
-      return { allowedTypes: null, typeMessage: "" };
+      // Completing an upload may cross a slow storage operation. Ignore the request memo on both sides.
+      for (const permission of [G.PROMPT, G.FILES_SHARE, "attachment.upload"] as const) {
+        const decision = await perms.decide(
+          tx,
+          { kind: "user", userId: authOf(req).userId },
+          permission,
+          facts,
+        );
+        if (!decision.allowed) throw new AuthzDeniedError(decision.denial!);
+      }
+      return { allowedTypes: null, typeMessage: "", sessionId: session.id, deviceId: session.deviceId };
     },
   };
 }

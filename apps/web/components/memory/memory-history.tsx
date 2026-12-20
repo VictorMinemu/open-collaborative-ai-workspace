@@ -1,6 +1,6 @@
 "use client";
 
-import type { MemoryFile, MemoryRevisionMeta } from "@ocw/contracts";
+import { type MemoryFile, type MemoryRevisionMeta, memoryRootUsage } from "@ocw/contracts";
 import { ArrowLeft, ArrowUpRight, RotateCcw, X } from "lucide-react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
+import { isApiError } from "@/lib/api";
 import { actorLabel, revisionAccessibleName, revisionOpLabel, saveErrorText } from "@/lib/memory-edit";
 import { useMemoryRevision, useMemoryRevisions, useRestoreMemoryRevision } from "@/lib/memory-queries";
 import { cn, relativeTime, shortAge } from "@/lib/utils";
@@ -237,7 +238,7 @@ export function MemoryRevisionView({
   const meta = list.data?.revisions.find((r) => r.version === version);
   const after = useMemoryRevision(file.id, version);
   const before = useMemoryRevision(file.id, version > 1 ? version - 1 : null);
-  const [confirming, setConfirming] = useState(false);
+  const [base, setBase] = useState<number | null>(null);
   const latest = list.data?.revisions[0]?.version ?? file.version;
   const fromLabel = version > 1 ? `Version ${version - 1}` : "Empty";
 
@@ -268,8 +269,8 @@ export function MemoryRevisionView({
           <Button variant="ghost" className="h-11" onClick={onClose}>
             <ArrowLeft /> All versions
           </Button>
-          {canWrite && version !== latest ? (
-            <Button variant="outline" className="mr-3 h-11" onClick={() => setConfirming(true)}>
+          {canWrite && ready && !failed && version !== latest ? (
+            <Button variant="outline" className="mr-3 h-11" onClick={() => setBase(file.version)}>
               <RotateCcw /> Restore
             </Button>
           ) : null}
@@ -287,8 +288,8 @@ export function MemoryRevisionView({
         {meta ? <Counts added={meta.linesAdded} removed={meta.linesRemoved} testIds /> : null}
         {!compact ? (
           <span className="ml-auto flex items-center gap-1">
-            {canWrite && version !== latest ? (
-              <Button variant="outline" size="sm" onClick={() => setConfirming(true)}>
+            {canWrite && ready && !failed && version !== latest ? (
+              <Button variant="outline" size="sm" onClick={() => setBase(file.version)}>
                 <RotateCcw /> Restore version {version}
               </Button>
             ) : null}
@@ -326,8 +327,12 @@ export function MemoryRevisionView({
         <DiffSkeleton />
       )}
       <RestoreDialog
-        open={confirming}
-        onOpenChange={setConfirming}
+        expectedVersion={base}
+        oversized={!!after.data && memoryRootUsage(file.path, after.data.content)?.status === "overflow"}
+        open={base !== null}
+        onOpenChange={(open) => {
+          if (!open) setBase(null);
+        }}
         file={file}
         version={version}
         latest={latest}
@@ -339,6 +344,8 @@ export function MemoryRevisionView({
 
 function RestoreDialog({
   open,
+  expectedVersion,
+  oversized,
   onOpenChange,
   file,
   version,
@@ -346,6 +353,8 @@ function RestoreDialog({
   onRestored,
 }: {
   open: boolean;
+  expectedVersion: number | null;
+  oversized: boolean;
   onOpenChange: (open: boolean) => void;
   file: MemoryFile;
   version: number;
@@ -353,14 +362,22 @@ function RestoreDialog({
   onRestored: (file: MemoryFile) => void;
 }) {
   const restore = useRestoreMemoryRevision();
+  const resetRestore = restore.reset;
   const cancelRef = useRef<HTMLButtonElement>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    if (open) setError(null);
-  }, [open]);
-  const confirm = () =>
+    if (open) {
+      setError(null);
+      resetRestore();
+    }
+  }, [open, resetRestore]);
+  const changed =
+    expectedVersion !== null &&
+    (file.version !== expectedVersion || latest !== expectedVersion || isApiError(restore.error, 409));
+  const confirm = () => {
+    if (changed || expectedVersion === null) return;
     restore.mutate(
-      { fileId: file.id, version, expectedVersion: file.version },
+      { fileId: file.id, version, expectedVersion },
       {
         onSuccess: (restored) => {
           onOpenChange(false);
@@ -370,6 +387,7 @@ function RestoreDialog({
         onError: (err) => setError(saveErrorText(err)),
       },
     );
+  };
   return (
     <Dialog open={open} onOpenChange={(o) => !restore.isPending && onOpenChange(o)}>
       <DialogContent data-testid="memory-restore-dialog" initialFocus={cancelRef}>
@@ -377,9 +395,14 @@ function RestoreDialog({
           <DialogTitle>Restore version {version}?</DialogTitle>
           <DialogDescription>
             Its content becomes version {latest + 1}. Nothing is lost: version {latest} stays in history.
+            {oversized && " The complete file will be restored. You can organize the excess afterwards."}
           </DialogDescription>
         </DialogHeader>
-        {error ? (
+        {changed ? (
+          <p role="alert" className="text-destructive text-sm">
+            This file has changed. Close this dialog and compare the latest version before restoring.
+          </p>
+        ) : error ? (
           <p
             role="alert"
             className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-destructive text-sm"
@@ -397,7 +420,7 @@ function RestoreDialog({
           >
             Cancel
           </Button>
-          <Button className="max-lg:h-11" disabled={restore.isPending} onClick={confirm}>
+          <Button className="max-lg:h-11" disabled={restore.isPending || changed} onClick={confirm}>
             {restore.isPending ? <Spinner /> : <RotateCcw />}
             Restore version {version}
           </Button>

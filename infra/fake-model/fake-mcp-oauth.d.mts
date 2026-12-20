@@ -29,6 +29,7 @@ export interface FakeMcpOAuthClient {
 
 /** Test knobs (`POST /mcp-oauth/__scenario` or `setScenario`); each call replaces the previous scenario. */
 export interface FakeMcpOAuthScenario {
+  reviewedPayment?: boolean;
   /** authorize redirects with `error=access_denied` and no code. */
   deny?: boolean;
   /** AS metadata leaves out `code_challenge_methods_supported` (a client must refuse to proceed). */
@@ -105,6 +106,7 @@ export interface FakeMcpOAuthStats {
   mcpRequests: number;
   /** Authenticated `tools/call` requests. */
   mcpCalls: number;
+  reviewedEffects: number;
   /** sha256 hex of every MCP access token issued; never a token. */
   accessTokenHashes: string[];
   /** Keychain targets: `/kc/token` requests and `/kc/whoami` outcomes. */
@@ -123,6 +125,8 @@ export interface FakeMcpOAuth {
 }
 
 export interface FakeMcpOAuthOptions {
+  /** Explicit read-only record count for the private task consent fixture. */
+  listRecords?: boolean;
   preRegistered?: FakeMcpOAuthClient[];
   /** How the AS reads a client ID metadata document (an https `client_id`); default: fetch with a 5 s timeout. */
   cimdFetch?: (url: string) => Promise<unknown>;

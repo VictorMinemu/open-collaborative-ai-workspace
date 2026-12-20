@@ -1,6 +1,6 @@
 import { EventTypes } from "@ocw/contracts";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { agentKeys, onAgentChatFrame } from "./agent-queries";
 
 /** A fetch that resolves only when the test says so. */
@@ -62,5 +62,63 @@ describe("agent_chat.updated while the chat is already being fetched", () => {
     expect(calls).toBe(3);
     expect(qc.getQueryData<{ title: string }>(key)?.title).toBe("Plan the Q1");
     unsubscribe();
+  });
+});
+
+describe("personal agents created in another window", () => {
+  it.each([true, false])(
+    "refreshes one roster after creation, even during an older read (cached %s)",
+    async (cached) => {
+      vi.useFakeTimers();
+      const qc = new QueryClient();
+      const key = agentKeys.personal;
+      const previous = deferred<string[]>();
+      const fresh = deferred<string[]>();
+      const frame = { op: "ev", type: EventTypes.agentCreated, data: { scope: "personal", id: "new" } };
+      let calls = 0;
+      if (cached) qc.setQueryData(key, ["before"]);
+      const observer = new QueryObserver(qc, {
+        queryKey: key,
+        staleTime: 30_000,
+        queryFn: () => (++calls === 1 && !cached ? previous : fresh).promise,
+      });
+      const stop = observer.subscribe(() => {});
+      try {
+        const before = cached ? 0 : 1;
+        expect(calls).toBe(before);
+        onAgentChatFrame(qc, frame);
+        onAgentChatFrame(qc, frame);
+        await vi.advanceTimersByTimeAsync(100);
+        expect(calls).toBe(before + 1);
+        // Only the authorized roster response can add a row, never the event.
+        expect(qc.getQueryData(key)).toEqual(cached ? ["before"] : undefined);
+        fresh.resolve(["new"]);
+        await vi.advanceTimersByTimeAsync(0);
+        previous.resolve(["before"]);
+        await vi.advanceTimersByTimeAsync(200);
+        expect(observer.getCurrentResult().data).toEqual(["new"]);
+        expect(calls).toBe(before + 1);
+      } finally {
+        stop();
+        qc.clear();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("expires the inactive personal list only for a personal creation", () => {
+    const qc = new QueryClient();
+    try {
+      qc.setQueryData(agentKeys.personal, []);
+      for (const data of [null, {}, { scope: "team" }]) {
+        onAgentChatFrame(qc, { op: "ev", type: EventTypes.agentCreated, data });
+      }
+      expect(qc.getQueryState(agentKeys.personal)?.isInvalidated).toBe(false);
+      onAgentChatFrame(qc, { op: "ev", type: EventTypes.agentCreated, data: { scope: "personal" } });
+      expect(qc.getQueryState(agentKeys.personal)?.isInvalidated).toBe(true);
+      expect(qc.getQueryData(agentKeys.personal)).toEqual([]);
+    } finally {
+      qc.clear();
+    }
   });
 });

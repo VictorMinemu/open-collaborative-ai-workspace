@@ -14,15 +14,15 @@ Both accept `--env-file <file>` (or `--dir <dir>` for `<dir>/.env`) for an insta
 
 | File | What | How |
 | --- | --- | --- |
-| `db.dump` | The whole PostgreSQL database: schemas `app`, `auth` and `drizzle`, the `pg_trgm` and `unaccent` extensions, row-level security policies and grants | `pg_dump -Fc` as `ocw_migrator`, inside the postgres container |
+| `db.dump` | The whole PostgreSQL database: schemas `app`, `auth`, `drizzle` and `pgboss`, the `pg_trgm`, `unaccent` and `vector` extensions, row-level security policies and grants | `pg_dump -Fc` as `ocw_migrator`, inside the postgres container |
 | `objects/` + `objects.json` | Every object in the attachments bucket, with its size, ETag, content type and sha256 | Through the S3 API, inside the api image (works with any S3-compatible store) |
 | `openclaw-state.tar` | The OpenClaw cell's state volume: bot sign-ins, installed plugin records and package roots | `tar` of `/home/node/.openclaw`, with `openclaw` stopped for the copy |
 | `openbao-data.tar`, `openbao-seal.key`, `openbao-init.json` | Only with the `vault` profile on: OpenBao's data volume (where the API-only secrets now live), the static seal key that decrypts it and the recovery material, from `secrets/` | `tar` of `/openbao/file`, with `openbao` stopped for the copy; the two files copied from `secrets/` |
 | `manifest.json` | Format, creation time, API version and commit, compose project, the applied migrations (the schema version) and the sha256 of every file | |
 
-The dump is taken as `ocw_migrator` because it owns every schema and is exempt from row-level security. A dump as
-`ocw_app` would contain zero organization rows. The whole database is dumped: a dump limited to some schemas with
-`-n` would lose the extensions, and a restore would then fail.
+The backup runs as `ocw_migrator`, which owns the application schemas and can read every tenant for the dump.
+A dump as `ocw_app` would contain zero organization rows. The full database archive includes extension metadata.
+Bootstrap installs pgvector in `public` before the restore. The migrator keeps its existing privileges.
 
 **Not in a backup:**
 
@@ -88,9 +88,12 @@ Then it runs these steps and prints each one:
    created.
 2. Run `docker compose run --rm migrate` to create the database roles with the passwords in your current `.env`.
 3. As `ocw_migrator`, `DROP SCHEMA IF EXISTS app, auth, drizzle, pgboss CASCADE`, then
-   `pg_restore --exit-on-error --single-transaction`. Dropping first removes tables a newer migration may have added
-   since the backup, and the job queue (`pgboss`) the migrate step just installed; the backup's own queue comes back
-   with it, and step 4 installs it when the backup predates automations.
+   `pg_restore --exit-on-error --single-transaction --no-comments`. The drop removes any newer tables and
+   the empty job queue that the first migration created. Step 4 creates the queue if the backup predates it.
+   PostgreSQL restores the grants and row policies. It skips SQL object comments because bootstrap owns the
+   pgvector extension and only its owner can change its comment. Application data, including comments in the
+   workspace, is restored. The supplied Compose service sets `max_locks_per_transaction=256` so the complete
+   schema can be restored in one transaction.
 4. Run `migrate` again. A backup from an **older release is upgraded** to this one here, and grants and policies are
    re-applied.
 5. Import the objects with their stored content types. Objects that the backup does not hold are removed, so the

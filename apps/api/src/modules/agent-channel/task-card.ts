@@ -14,11 +14,12 @@ import {
 import { botTasks, messageCards, messages, type Tx } from "@ocw/db";
 import { and, eq, inArray } from "drizzle-orm";
 import type { Core } from "../../core";
-import type { TaskCards } from "../../lib/chat-agent-bridge";
+import type { TaskCards, TaskProjection } from "../../lib/chat-agent-bridge";
 import { loadDirectory } from "../chat";
 import type { PermissionService } from "../organization";
 import { updatePlatformCardNotified } from "./card-followers";
 import type { AgentTurnRow } from "./claim";
+import { researchCardViews } from "./research-view";
 import { type BotTaskRow, mayStopTask } from "./tasks";
 
 /**
@@ -101,18 +102,24 @@ export async function postTaskCard(
   tx: Tx,
   core: Core,
   task: TaskCardFacts & { id: string; agentId: string; conversationId: string; requesterUserId: string },
-  turn: Pick<AgentTurnRow, "messageId">,
+  turn: Pick<AgentTurnRow, "messageId"> | { rootMessageId: string | null },
 ): Promise<string> {
-  const [asked] = await tx
-    .select({ threadId: messages.threadId })
-    .from(messages)
-    .where(eq(messages.id, turn.messageId))
-    .limit(1);
+  const [asked] =
+    "messageId" in turn
+      ? await tx
+          .select({ threadId: messages.threadId })
+          .from(messages)
+          .where(eq(messages.id, turn.messageId))
+          .limit(1)
+      : [];
   const card = composeTaskCard(task);
   const posted = await core.chatAgent.postAgentMessageIn(tx, {
     agentId: task.agentId,
     conversationId: task.conversationId,
-    threadRootId: asked?.threadId ?? turn.messageId,
+    threadRootId: "messageId" in turn ? (asked?.threadId ?? turn.messageId) : turn.rootMessageId,
+    ...("rootMessageId" in turn
+      ? { origin: { kind: "task" as const, refId: task.id, turnEventId: null } }
+      : {}),
     body: card.title,
     idempotencyKey: `task:${task.id}`,
     onBehalfOfUserId: task.requesterUserId,
@@ -168,7 +175,9 @@ const isoOf = (v: string | Date): string => new Date(v).toISOString();
 export function taskLinkOf(row: BotTaskRow, requesterName: string): AgentCardTaskLink {
   const waiting = row.status === "waiting";
   return {
+    kind: row.kind ?? "task",
     taskId: row.id,
+    ...(row.missionAttached || row.helpersAttached ? { background: true as const } : {}),
     status: row.status,
     outcome: row.outcome ?? null,
     turnsUsed: row.turnsUsed,
@@ -202,15 +211,23 @@ export function createTaskCards(core: Core, perms: PermissionService): TaskCards
       );
   return {
     async linkOf(tx, messageIds) {
-      const out = new Map<string, AgentCardTaskLink>();
+      const out = new Map<string, TaskProjection>();
       if (messageIds.length === 0) return out;
       const rows = await tasksOf(tx, messageIds, false);
       if (rows.length === 0) return out;
       const dir = await loadDirectory(tx);
+      const research = await researchCardViews(
+        tx,
+        rows,
+        (id) => dir.users.get(id)?.displayName ?? "Former member",
+      );
       for (const row of rows) {
         if (!row.cardMessageId) continue;
         const name = dir.users.get(row.requesterUserId)?.displayName ?? "Former member";
-        out.set(row.cardMessageId, taskLinkOf(row, name));
+        out.set(row.cardMessageId, {
+          ...taskLinkOf(row, name),
+          ...(research.has(row.id) ? { research: research.get(row.id) } : {}),
+        });
       }
       return out;
     },

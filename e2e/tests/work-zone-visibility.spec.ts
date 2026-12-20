@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   type APIRequestContext,
   type BrowserContext,
@@ -5,10 +6,13 @@ import {
   type Locator,
   type Page,
   type Request,
-  test,
 } from "@playwright/test";
+import { Id } from "../../packages/contracts/src/common";
+import { WORK_SESSION_GRAINS as G } from "../../packages/contracts/src/permissions";
+import { WorkSessionVisibilityView } from "../../packages/contracts/src/work-session";
 import { contrastOf, expectNoSeriousA11y } from "../support/a11y";
-import { type Actor, apiAs, BASE_URL, ensureMember, openAs } from "../support/actors";
+import { type Actor, apiAs, BASE_URL, ensureMember, openAs, userIdOf } from "../support/actors";
+import { test } from "../support/keys-test";
 import {
   captureReview,
   expectNoSidewaysScroll,
@@ -16,8 +20,10 @@ import {
   unnamedControls,
 } from "../support/layout";
 import { finishedBodies } from "../support/responses";
+import { grantSessionAction } from "../support/work-zone-actions";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import {
+  authorizeProjectLaunch,
   createTeamProject,
   linkRepo,
   removeTeamProject,
@@ -25,7 +31,7 @@ import {
   shareDevice,
   type TeamProject,
 } from "../support/work-zone-projects";
-import { ADMIN, shot } from "./env";
+import { ADMIN, API_URL, shot } from "./env";
 
 /**
  * Who can see a Work Zone session, from its header (Phase 07.9-10, UI-SPEC Surface 1, D-04, D-07, D-11, D-12, R7), on
@@ -38,6 +44,7 @@ import { ADMIN, shot } from "./env";
  * The API decides everything; the web only shows its answers.
  */
 
+test.use({ trace: "off", screenshot: "off", video: "off" });
 test.describe.configure({ mode: "serial" });
 
 const LEO: Actor = { name: "Leo Park", email: "leo@ocw.test", password: "leo-e2e-password-123" };
@@ -60,13 +67,13 @@ class Fixture {
 
   async post<T>(path: string, data: unknown, as: APIRequestContext = this.api): Promise<T> {
     const r = await as.post(path, { data });
-    expect(r.ok(), `${path}: ${await r.text()}`).toBe(true);
+    expect(r.ok(), "Fixture creation succeeded").toBe(true);
     return (await r.json()) as T;
   }
 
   async del(path: string): Promise<void> {
     const r = await this.api.delete(path);
-    expect(r.ok(), `DELETE ${path}: ${await r.text()}`).toBe(true);
+    expect(r.ok(), "Fixture cleanup succeeded").toBe(true);
   }
 
   async unit(kind: "department" | "team", name: string, parentId: string | null): Promise<string> {
@@ -99,8 +106,16 @@ class Fixture {
     for (const p of this.projects) await removeTeamProject(this.api, p).catch(() => undefined);
     for (const id of [...this.units].reverse())
       await this.api.delete(`/api/v1/units/${id}`).catch(() => undefined);
-    for (const d of this.devices) await d.stop().catch(() => undefined);
+    const stopped = await Promise.allSettled(
+      this.devices.map((device) => device.stop({ requireRevoke: true })),
+    );
     await this.api.dispose();
+    expect
+      .soft(
+        stopped.every((result) => result.status === "fulfilled"),
+        "All signed devices revoked",
+      )
+      .toBe(true);
   }
 }
 
@@ -181,9 +196,10 @@ async function blur(page: Page): Promise<void> {
 
 /** axe on `selector` in light and dark (serious and critical fail). */
 async function axeBothThemes(page: Page, selector: string): Promise<void> {
-  await expectNoSeriousA11y(page, selector);
-  await page.emulateMedia({ colorScheme: "dark" });
-  await expectNoSeriousA11y(page, selector);
+  await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+  await expectNoSeriousA11y(page, selector, { requireAxe: true });
+  await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+  await expectNoSeriousA11y(page, selector, { requireAxe: true });
   await page.emulateMedia({ colorScheme: "light" });
 }
 
@@ -297,10 +313,33 @@ test("narrow from the header: Only me takes the session from Leo live, Undo give
     }
 
     // ---- Undo re-widens in one request; Leo's list has it again and his lost view offers to open it
-    const undo = ana.page.waitForResponse((r) => isVisibilityPut(sessionId)(r.request()));
-    await toast.getByRole("button", { name: "Undo" }).click();
-    expect((await undo).status()).toBe(200);
+    // The action lives outside the audience dialog. Leave the sheet by keyboard
+    // and check that the same Undo still works after the panel unmounts.
+    await closePanel(ana.page);
+    const action = toast.getByRole("button", { name: "Undo", exact: true });
+    await expect(action).toBeVisible({ timeout: 3_000 });
+    await action.focus({ timeout: 3_000 });
+    await expect(action).toBeFocused();
+    const count = countPuts(ana.page, sessionId);
+    const [review, undo] = await Promise.all([
+      ana.page.waitForResponse(
+        (r) => r.request().method() === "GET" && r.url().endsWith(`/work-sessions/${sessionId}/visibility`),
+        { timeout: 8_000 },
+      ),
+      ana.page.waitForResponse((r) => isVisibilityPut(sessionId)(r.request()), { timeout: 8_000 }),
+      ana.page.keyboard.press("Enter"),
+    ]);
+    expect(review.status()).toBe(200);
+    expect(undo.status()).toBe(200);
+    expect(count()).toBe(1);
     await expect(chip(ana.page)).toHaveAttribute("data-kind", "project");
+    await expect
+      .poll(() =>
+        ana.page.evaluate(
+          () => !!document.activeElement?.matches('[data-visibility-title], [data-testid="visibility-chip"]'),
+        ),
+      )
+      .toBe(true);
     await expect(leo.page.getByTestId("session-reopen")).toBeVisible({ timeout: 5_000 });
     await expect(await sidebarRow(leo.page, mobile, title)).toHaveCount(1);
     await closeMobileNav(leo.page, mobile);
@@ -528,6 +567,7 @@ test("the whole panel: teams, people, inactive entries, See all, read-only, pers
 
     // ---- the device owner always sees (D-11): Pia's session on the admin's device names him in the footer
     await shareDevice(f.api, device.deviceId, piaId);
+    await authorizeProjectLaunch(f.api, device, "claude-code", "plan");
     const piaApi = await apiAs(PIA);
     const piaTitle = `Pia's session ${run}`;
     const piaSession = await f.session(device.projectId, piaTitle, piaApi);
@@ -552,6 +592,7 @@ test("the whole panel: teams, people, inactive entries, See all, read-only, pers
     await expect(pia.page.getByTestId("composer")).toHaveCount(0);
     await openPanel(pia.page);
     await expect(panel(pia.page)).toHaveAttribute("data-editable", "false");
+    await expect(pia.page.getByTestId("session-share")).toHaveCount(0);
     await expect(pia.page.getByTestId("visibility-readonly-note")).toHaveText(
       `You left ${portalName}, so you can't change this.`,
     );
@@ -577,7 +618,9 @@ test("the chip and its sheet keep the header calm at 390 and the icon readable i
   test.setTimeout(240_000);
   const run = `390c-${Date.now().toString(36)}`;
   const f = new Fixture(await apiAs(ADMIN));
+  let grant: string | undefined;
   try {
+    grant = await grantSessionAction(f.api, await userIdOf(f.api), G.DIFF_VIEW);
     const device = await f.device(`E2E Calm ${run}`, `calm-${run}`);
     const id = await f.session(device.projectId, `Calm header ${run}`);
     await page.goto("/login");
@@ -626,6 +669,128 @@ test("the chip and its sheet keep the header calm at 390 and the icon readable i
     await blur(page);
     await captureReview(page, "session-header-390");
   } finally {
-    await f.cleanup();
+    try {
+      if (grant) await f.del(`/api/v1/permission-rules/${grant}`);
+    } finally {
+      await f.cleanup();
+    }
+  }
+});
+
+test("an explicit owner denial clears a private picker and revokes Undo without closing the audience", async ({
+  browser,
+}, info) => {
+  test.setTimeout(180_000);
+  const tag = randomUUID().slice(0, 8);
+  const f = new Fixture(await apiAs(ADMIN));
+  const member = { name: "Alex Editor", email: `editor-${tag}@ocw.test`, password: randomUUID() };
+  const other = { name: "Robin Reader", email: `reader-${tag}@ocw.test`, password: randomUUID() };
+  let denyId: string | undefined;
+  try {
+    const owner = await ensureMember(f.api, member, "developer");
+    const reader = await ensureMember(f.api, other, "developer");
+    const project = await createTeamProject(f.api, {
+      name: `Review ${tag}`,
+      members: [{ userId: owner }, { userId: reader }],
+    });
+    f.projects.push(project);
+    const device = await f.device(`Review ${tag}`, `review-${tag}`);
+    await linkRepo(f.api, project.unitId, device.projectId);
+    await shareDevice(f.api, device.deviceId, owner);
+    await authorizeProjectLaunch(f.api, device, "claude-code", "plan");
+    const editor = await apiAs(member);
+    const id = await f.session(device.projectId, "Audience review", editor).finally(() => editor.dispose());
+    const actor = await openAs(browser, member, info.project.name);
+    f.contexts.push(actor.context);
+    const { page } = actor;
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.goto(`${BASE_URL}/work-zone/${id}`);
+    const puts = countPuts(page, id);
+    const visibility = `${API_URL}/api/v1/work-sessions/${id}/visibility`;
+    const share = page.getByTestId("session-share");
+    const timeout = 20_000;
+    async function deny() {
+      const rule = await f.post<{ id: string }>("/api/v1/permission-rules", {
+        effect: "deny",
+        permission: "work_session.visibility",
+        subjectKind: "user",
+        subjectId: owner,
+        scopeUnitId: project.unitId,
+      });
+      denyId = Id.parse(rule.id);
+      await expect(panel(page)).toHaveAttribute("data-editable", "false", { timeout });
+      await expect(panel(page).locator("[data-visibility-title]")).toBeFocused();
+      await expect(panel(page).getByRole("radio")).toHaveCount(0);
+      await expect(page.getByTestId("people-picker")).toHaveCount(0);
+      await expect(page.getByTestId(`people-option-${reader}`)).toHaveCount(0);
+      await expect(share).toHaveCount(0);
+      await expect(chip(page)).toHaveAttribute("aria-label", /See who can see this session$/u);
+    }
+    async function restore() {
+      await f.del(`/api/v1/permission-rules/${denyId}`);
+      denyId = undefined;
+      await expect(share).toContainText("Share", { timeout });
+      await expect(panel(page)).toHaveAttribute("data-editable", "true", { timeout });
+      await expect(page.getByTestId("people-picker")).toHaveCount(0);
+    }
+
+    await expect(share).toContainText("Share", { timeout });
+    await chip(page).press("Enter");
+    await expect(panel(page)).toHaveAttribute("data-editable", "true");
+    await expect(page.getByTestId("who-can-see-always")).toContainText(ADMIN_FIRST);
+    await page.getByTestId("visibility-option-people").click();
+    await page.getByTestId("people-input").fill("Robin");
+    await expect(page.getByTestId(`people-option-${reader}`)).toBeVisible({ timeout });
+    await deny();
+    expect(puts()).toBe(0);
+    const refused = await page.request.put(visibility, {
+      data: { kind: "owner" },
+      headers: { origin: BASE_URL },
+    });
+    expect(refused.status()).toBe(403);
+    await expect(chip(page)).toHaveAttribute("data-kind", "project");
+    await expectNoSeriousA11y(page, '[data-testid="visibility-panel"]', { requireAxe: true });
+    await restore();
+
+    const undo = page.locator("[data-sonner-toast]").getByRole("button", { name: "Undo", exact: true });
+    await page.getByTestId("visibility-option-owner").locator("input").press("Space");
+    await expect(chip(page)).toHaveAttribute("data-kind", "owner", { timeout });
+    await expect(undo).toBeVisible();
+    await deny();
+    await expect(undo).toHaveCount(0);
+    expect(puts()).toBe(1);
+    const response = await page.request.get(visibility, { headers: { origin: BASE_URL } });
+    expect(response.status()).toBe(200);
+    const decision = WorkSessionVisibilityView.parse(await response.json());
+    expect(decision.kind).toBe("owner");
+    expect(decision.viewerCan.change).toBe(false);
+    await restore();
+
+    const viewport = page.viewportSize()!;
+    await page.setViewportSize({ width: 320, height: viewport.height });
+    await expect(page.getByTestId("visibility-sheet")).toBeVisible();
+    const original = await page.evaluate(() => {
+      const size = document.documentElement.style.fontSize;
+      document.documentElement.style.fontSize = "200%";
+      return size;
+    });
+    await expectNoSidewaysScroll(page);
+    await expectTouchTargets(page, page.getByTestId("visibility-sheet"));
+    await page.evaluate((size) => {
+      document.documentElement.style.fontSize = size;
+    }, original);
+    await page.setViewportSize(viewport);
+    await expect(panel(page)).toHaveAttribute("data-editable", "true", { timeout });
+    await page.getByTestId("visibility-option-project").locator("input").press("Space");
+    await expect(chip(page)).toHaveAttribute("data-kind", "project", { timeout });
+    expect(puts()).toBe(2);
+    await closePanel(page);
+    await expect(chip(page)).toBeFocused();
+  } finally {
+    try {
+      if (denyId) await f.del(`/api/v1/permission-rules/${denyId}`);
+    } finally {
+      await f.cleanup();
+    }
   }
 });

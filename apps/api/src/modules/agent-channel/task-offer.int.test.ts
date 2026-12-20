@@ -896,6 +896,7 @@ describe("organization tools never take the task tools' slots (TURN_CATALOG_TOOL
     // platform tool is lost; the MCP tools fill the catalog share in order and the rest are left out.
     const full = await turn();
     expect(full.turn.tools.length).toBeLessThanOrEqual(TURN_TOOLS_MAX);
+    expect(full.turn.tools).toContain(BUILTIN_TOOLS.missionPropose);
     await expectStart(full);
     for (const name of platform) expect(full.turn.tools).toContain(name);
     const kept = names.filter((name) => full.turn.tools.includes(name));
@@ -915,6 +916,8 @@ describe("organization tools never take the task tools' slots (TURN_CATALOG_TOOL
       const control = await mention(s.victor, { threadRootId: root, handle, agentId: bot.id });
       expect(control.turn.tools.length).toBeLessThanOrEqual(TURN_TOOLS_MAX);
       await expectControl(control, t.id);
+      expect(control.turn.tools).not.toContain(BUILTIN_TOOLS.subagentLaunch);
+      expect(control.turn.tools).not.toContain(BUILTIN_TOOLS.missionPropose);
       for (const name of kept) expect(control.turn.tools).toContain(name);
       expect(control.turn.withheld ?? []).not.toEqual(
         expect.arrayContaining([expect.objectContaining({ reason: "turn_full" })]),

@@ -10,6 +10,8 @@
  * executable path and argv (no resource detectors). AI SDK telemetry stays off (Semgrep rule in 07-01); Redis and
  * undici are not instrumented (Redis payloads carry chat content).
  */
+
+import { privateMiniAppRequest } from "./lib/mini-app-telemetry";
 import { API_VERSION } from "./version";
 
 const endpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim();
@@ -51,6 +53,10 @@ async function startTelemetry(): Promise<void> {
     import("./telemetry/redact"),
   ]);
 
+  const isPrivate = (url: string | undefined) =>
+    /^(?:\/api\/v1)?\/(?:me\/(?:incognito|meetings|native-notices)|native-notices)(?:[/?]|$)/u.test(
+      url ?? "",
+    );
   const isHealth = (url: string | undefined) => url === "/health" || (url ?? "").startsWith("/health?");
   const metricInterval = envMs("OTEL_METRIC_EXPORT_INTERVAL", 60_000);
 
@@ -78,12 +84,18 @@ async function startTelemetry(): Promise<void> {
       }),
     ],
     instrumentations: [
-      new HttpInstrumentation({ ignoreIncomingRequestHook: (req) => isHealth(req.url) }),
+      new HttpInstrumentation({
+        ignoreIncomingRequestHook: (req) =>
+          isHealth(req.url) ||
+          isPrivate(req.url) ||
+          privateMiniAppRequest(req.url, req.headers.host, process.env.OCW_APP_PUBLIC_ORIGIN),
+      }),
       new PgInstrumentation(),
       new PinoInstrumentation(),
       new FastifyOtelInstrumentation({
         registerOnInitialization: true,
-        ignorePaths: (route) => route.url === "/health",
+        ignorePaths: (route) =>
+          route.url === "/health" || isPrivate(route.url) || privateMiniAppRequest(route.url),
       }),
     ],
   });

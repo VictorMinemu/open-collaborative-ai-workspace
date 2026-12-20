@@ -342,9 +342,13 @@ describe("the separator (§ 7.4, WAI-ARIA window splitter)", () => {
     expect(sep).toContain('aria-valuetext="400 pixels wide"');
     expect(sep).toContain('tabindex="0"');
     expect(sep).toContain('data-testid="dock-separator"');
+    const landmark = html.match(/<aside[^>]*aria-label="Pinned chat:[^"]*"[^>]*>[\s\S]*?<\/aside>/)?.[0];
+    expect(landmark).toMatch(/^<aside\b[^>]*data-testid="right-dock"[^>]*>/u);
+    expect(landmark).toContain('data-testid="dock-separator"');
+    expect(landmark).toContain(' id="right-dock"');
     expect(sep).toContain("cursor-col-resize");
-    // The separator comes before the region (moving it left widens the dock).
-    expect(html.indexOf('role="separator"')).toBeLessThan(html.indexOf('id="right-dock"'));
+    // The separator comes before the panel it controls (moving it left widens the dock).
+    expect(html.indexOf('role="separator"')).toBeLessThan(html.indexOf(' id="right-dock"'));
   });
 
   it("ArrowLeft three times widens to 448 and saves; End is the maximum; Home the minimum", () => {
@@ -440,7 +444,7 @@ describe("below 768: the pinned chat button and the sheet (§ 7.8)", () => {
     expect(html).toMatch(
       /aria-label="Open pinned chat: Morning summary"[^>]*data-testid="pinned-chat-button"/,
     );
-    expect(html).toContain("size-10");
+    expect(html).toMatch(/data-testid="pinned-chat-button"[^>]*class="[^"]*\bsize-11\b/u);
     expect(html).toContain("background-color:var(--agent-violet");
   });
 

@@ -8,6 +8,7 @@ import {
   MENTION_TOKEN_RE,
   type ModelRef,
   modelRefKey,
+  removeChatSecrets,
 } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowUp, AtSign, Gauge, Paperclip, Sparkles, Square } from "lucide-react";
@@ -27,6 +28,7 @@ import {
   type QueueItem,
   useAttachmentQueue,
 } from "@/components/chat/attachments/attachment-tray";
+import { ChatSecretWarning } from "@/components/chat/chat-secret-warning";
 import {
   type MentionCandidate,
   opensSlashMenu,
@@ -35,7 +37,9 @@ import {
   slashFieldAria,
   slashKeyResult,
   slashRowKey,
+  slashStateAfter,
   slashStateOnBlur,
+  useSlashState,
 } from "@/components/chat/composer";
 import { BotBadge, PrincipalAvatar } from "@/components/chat/principal-avatar";
 import { SlashCommandMenu } from "@/components/chat/slash-command-menu";
@@ -45,7 +49,9 @@ import { Spinner } from "@/components/ui/spinner";
 import { useAiChatModel } from "@/lib/ai-chat-model-store";
 import { limitNoticeText } from "@/lib/ai-format";
 import { orgAnswersLeft, reachedLimit, refreshAiUsageToday, useAiUsageToday } from "@/lib/ai-usage-queries";
+import { isApiError } from "@/lib/api";
 import { useAttachmentsConfig } from "@/lib/attachment-queries";
+import { checkChatIntent } from "@/lib/secret-preflight";
 import { toSlashSkills, useConversationSkills } from "@/lib/skill-chat-queries";
 import {
   type SlashContext,
@@ -220,6 +226,7 @@ export function AiComposer({
   // A pick the admin has since removed (or that became unavailable) falls back instead of failing the send.
   const model = pickModel(models, [selected, fallback?.ref]);
   const [text, setText] = useState("");
+  const [warned, setWarned] = useState(false);
   const [tools, setTools] = useState<AiChatTools>(initialTools);
   // The chat's setting changed elsewhere (chat settings, another tab): follow it.
   // Skills (07.27 D-61) follows too, and stays absent for a chat that never named it (its sends are as before).
@@ -275,13 +282,9 @@ export function AiComposer({
     [chatId, tools.skills, chatSkills.data],
   );
   const slashMenu = useMemo(() => aiSlashMenu(text, slashCtx), [text, slashCtx]);
-  const [slash, setSlash] = useState<{ draft: string; active: number; dismissed: boolean }>({
-    draft: "",
-    active: 0,
-    dismissed: false,
-  });
-  const slashActive = slash.draft === text && slash.active < slashMenu.matches.length ? slash.active : 0;
-  const slashDismissed = slash.draft === text && slash.dismissed;
+  const [slash, setSlash] = useSlashState(text);
+  const slashActive = slash.active < slashMenu.matches.length ? slash.active : 0;
+  const slashDismissed = slash.dismissed;
   const slashOpen = (slashMenu.matches.length > 0 || slashMenu.hint) && !slashDismissed;
 
   function detect(value: string, caret: number) {
@@ -378,6 +381,10 @@ export function AiComposer({
 
   function addFiles(files: File[]) {
     if (!canAttach || files.length === 0) return;
+    if (!checkChatIntent(text)) {
+      setWarned(true);
+      return;
+    }
     queue.add(files);
     ref.current?.focus({ preventScroll: true });
   }
@@ -398,6 +405,10 @@ export function AiComposer({
     const files = Array.from(e.clipboardData?.files ?? []);
     if (files.length === 0) return;
     const pasted = e.clipboardData.getData("text/plain").trim();
+    if (!checkChatIntent(pasted)) {
+      setWarned(true);
+      return;
+    }
     if (!pasted || files.some((f) => f.name === pasted)) e.preventDefault();
     addFiles(files);
   }
@@ -406,6 +417,13 @@ export function AiComposer({
     e?.preventDefault();
     const body = text.trim();
     if (!canSend || !model) return;
+    if (!checkChatIntent(body)) {
+      setWarned(true);
+      setQuery(null);
+      ref.current?.focus();
+      return;
+    }
+    setWarned(false);
     const files: AiSendFiles = { ids: queue.readyIds, attachments: queue.ready };
     setSending(true);
     setText("");
@@ -415,7 +433,8 @@ export function AiComposer({
       await onSend(body, model, tools, files, ask);
       queue.reset();
       setExplicitAi(null);
-    } catch {
+    } catch (err) {
+      if (isApiError(err) && err.code === "secret_detected") setWarned(true);
       setText(body); // the caller reported the error; nothing typed or attached is lost
     } finally {
       setSending(false);
@@ -440,9 +459,9 @@ export function AiComposer({
   /** A skill row fills the draft with `/name ` and keeps the caret after it (U-21); nothing is sent. */
   function runSlash(result: SlashKeyResult) {
     if (!result.handled) return;
-    if ("active" in result) setSlash({ draft: text, active: result.active, dismissed: false });
-    else if ("dismiss" in result) setSlash({ draft: text, active: 0, dismissed: true });
-    else if ("insert" in result) {
+    const next = slashStateAfter(result, text);
+    if (next) setSlash(next);
+    if ("insert" in result) {
       setText(result.insert);
       caretTo(result.insert.length);
       setQuery(null);
@@ -557,6 +576,20 @@ export function AiComposer({
           <MentionSuggestions suggestions={suggestions} active={active} onHover={setActive} onPick={pick} />
         ) : null}
 
+        {warned ? (
+          <ChatSecretWarning
+            onEdit={() => {
+              setWarned(false);
+              ref.current?.focus();
+            }}
+            onRemove={() => {
+              setText(removeChatSecrets(text));
+              setWarned(false);
+              setQuery(null);
+              ref.current?.focus();
+            }}
+          />
+        ) : null}
         <DictationBar dictation={dictation} />
         {canAttach && queue.items.length > 0 ? (
           <div className="px-3 pt-3">
@@ -574,6 +607,7 @@ export function AiComposer({
           disabled={noModel}
           onChange={(e) => {
             setText(e.target.value);
+            if (warned && checkChatIntent(e.target.value)) setWarned(false);
             detect(e.target.value, e.target.selectionStart ?? e.target.value.length);
             if (e.target.value) onTyping?.();
           }}

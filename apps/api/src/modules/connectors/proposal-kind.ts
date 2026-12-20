@@ -14,6 +14,7 @@ import type { Core } from "../../core";
 import { conflict } from "../../lib/errors";
 import { createNoticeWriter } from "../../lib/notices";
 import type { ApprovalKind, ApprovalRow, ApprovalService } from "../approval";
+import { audienceAtom, audienceInput, mcpServerUsable, serverAudience } from "../mcp";
 import { orgResource, type PermissionService } from "../organization";
 
 /**
@@ -270,7 +271,10 @@ export function createConnectorAddKind(deps: {
     async hashInput(tx, row) {
       const p = await proposalOfRequest(tx, row);
       if (!p) throw conflict("This proposal no longer exists", "proposal_not_found");
-      return [p.id, p.urlKey, p.proposerUserId];
+      const tuple = [p.id, p.urlKey, p.proposerUserId];
+      return p.serverId
+        ? [...tuple, audienceAtom(audienceInput(await serverAudience(tx, p.serverId)))]
+        : tuple;
     },
 
     async canDecide(tx, deciderUserId) {
@@ -357,11 +361,14 @@ export function createConnectorAddKind(deps: {
         resourceId: p.id,
         metadata: { proposalId: p.id, serverId },
       });
+      const available = await mcpServerUsable(tx, serverId, proposer);
       await notices().write(tx, {
         userId: proposer,
         kind: "connector.approved",
-        title: composeNoticeTitle("connector.approved", { host: hostOfUrl(p.url) }),
-        link: { kind: "connector", serverId },
+        title: available
+          ? composeNoticeTitle("connector.approved", { host: hostOfUrl(p.url) })
+          : "Your connector proposal was approved for another team.",
+        ...(available ? { link: { kind: "connector" as const, serverId } } : {}),
         dedupeKey: `connector.approved:${p.id}`,
       });
       await core.realtime.appendEvent(tx, `user:${proposer}`, EventTypes.connectorProposalUpdated, {
@@ -402,6 +409,7 @@ export function createConnectorAddKind(deps: {
       const p = await proposalOfRequest(tx, row);
       if (!p || p.status === "withdrawn") return "proposal_withdrawn";
       if (p.status === "expired") return "proposal_expired";
+      if (p.approvalRequestId !== row.id) return "proposal_superseded";
       if (p.status !== "pending") return "already_decided";
       return null;
     },

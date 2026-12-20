@@ -23,12 +23,23 @@ function hrWithViewer(next: AgentCard, prev: AgentCard | undefined): Pick<AgentC
   return { hr: { ...next.hr, canMark: prev.hr.canMark } };
 }
 
+export function isMiniAppCard(kind: AgentCard["kind"]): kind is "mini_app_draft" | "mini_app" {
+  return kind === "mini_app_draft" || kind === "mini_app";
+}
+
+/** A single-card response is a transient authorization result. Never attach it to history. */
+export function withoutAppView(card: AgentCard): AgentCard {
+  if (!card.miniApp && !card.miniAppDraft) return card;
+  const { miniApp: _app, miniAppDraft: _draft, ...neutral } = card;
+  return neutral;
+}
+
 /** `next` (from an update) over `prev` (cached): the update's content, the cached viewer fields when it has none. */
 export function mergeCard(prev: AgentCard | undefined, next: AgentCard): AgentCard {
   const own = next.viewerCan !== undefined;
   const viewerCan = capable(next, own ? next.viewerCan : prev?.viewerCan);
   const following = own ? next.following : prev?.following;
-  const { viewerCan: _v, following: _f, ...content } = next;
+  const { viewerCan: _v, following: _f, ...content } = withoutAppView(next);
   return {
     ...content,
     ...(own ? {} : hrWithViewer(next, prev)),
@@ -46,7 +57,7 @@ const at = (c: AgentCard) => Date.parse(c.updatedAt) || 0;
  * what a live event may lack (a platform-owned card is announced before the server links its approval, 07.2-17).
  */
 export function shownCard(fromList: AgentCard, fromViewer: AgentCard | undefined): AgentCard {
-  if (!fromViewer) return mergeCard(undefined, fromList);
+  if (!fromViewer || isMiniAppCard(fromList.kind)) return mergeCard(undefined, fromList);
   const newer =
     at(fromViewer) > at(fromList) ||
     (at(fromViewer) === at(fromList) && fromViewer.version >= fromList.version)

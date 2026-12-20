@@ -11,6 +11,11 @@ set -euo pipefail
 
 IMAGE="greenmail/standalone:2.1.14@sha256:1ef95a966418cd09b7ea91d504d8c0826bbe7a2f6e679a75c601a831587c1626"
 NAME=ocw-e2e-greenmail   # the ONLY container this script removes
+if [ "${OCW_KEYS_PRIVATE:-0}" = 1 ]; then
+  [[ "$OCW_KEYS_MAIL_NAME" =~ ^ocw-keys-[0-9]+-[a-f0-9]{12}-mail$ ]] || exit 1
+  [ "$(cat "$OCW_KEYS_RUN_DIR/claimed")" = "$OCW_KEYS_RUN_ID" ] || exit 1
+  NAME="$OCW_KEYS_MAIL_NAME"
+fi
 IMAP_PORT="${OCW_E2E_IMAP_PORT:-4294}"
 SMTP_PORT="${OCW_E2E_SMTP_PORT:-4295}"
 
@@ -25,8 +30,8 @@ imap_greets() {
 
 case "${1:-}" in
   start)
-    docker rm -f "$NAME" >/dev/null 2>&1 || true
-    docker run -d --name "$NAME" --label ocw.e2e=greenmail \
+    if [ "${OCW_KEYS_PRIVATE:-0}" != 1 ]; then docker rm -f "$NAME" >/dev/null 2>&1 || true; fi
+    docker run -d --name "$NAME" --label ocw.e2e=greenmail --label "ocw.run=${OCW_KEYS_RUN_ID:-default}" \
       -p "127.0.0.1:$IMAP_PORT:3143" -p "127.0.0.1:$SMTP_PORT:3025" \
       -e GREENMAIL_OPTS="-Dgreenmail.setup.test.all -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.auth.disabled" \
       "$IMAGE" >/dev/null
@@ -42,6 +47,9 @@ case "${1:-}" in
     exit 1
     ;;
   stop)
+    if [ "${OCW_KEYS_PRIVATE:-0}" = 1 ]; then
+      [ -n "$(docker ps -aq --filter "name=^/$NAME$" --filter "label=ocw.run=$OCW_KEYS_RUN_ID")" ] || exit 0
+    fi
     docker rm -f "$NAME" >/dev/null 2>&1 || true
     ;;
   *)

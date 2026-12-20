@@ -111,6 +111,8 @@ export interface ContextTurn {
 export async function contextFor(
   tx: Tx,
   p: {
+    /** Pre-allocated by the private hand-back after the broker opens a clean page. */
+    provisionalId?: string;
     turn: ContextTurn;
     host: string;
     secure: boolean;
@@ -144,6 +146,7 @@ export async function contextFor(
   const [row] = await tx
     .insert(browserContexts)
     .values({
+      ...(p.provisionalId ? { id: p.provisionalId } : {}),
       organizationId: tenantOf(tx).organizationId,
       agentId: turn.agentId,
       conversationId: turn.conversationId,
@@ -171,11 +174,15 @@ export function sessionLoadedFor(
 }
 
 /** A person holds the takeover lease now (16): every bot operation on the page waits (`paused`). */
-export function takeoverActive(ctx: Pick<LoadedContext, "controllerUserId" | "leaseExpiresAt">): boolean {
+export function takeoverActive(
+  ctx: Pick<LoadedContext, "controllerUserId" | "leaseExpiresAt"> &
+    Partial<Pick<LoadedContext, "privateGeneration">>,
+): boolean {
   return (
-    ctx.controllerUserId !== null &&
-    ctx.leaseExpiresAt !== null &&
-    Date.parse(String(ctx.leaseExpiresAt)) > Date.now()
+    !!ctx.privateGeneration ||
+    (ctx.controllerUserId !== null &&
+      ctx.leaseExpiresAt !== null &&
+      Date.parse(String(ctx.leaseExpiresAt)) > Date.now())
   );
 }
 
@@ -186,7 +193,13 @@ export async function updateHost(tx: Tx, id: string, host: string, secure?: bool
   await tx
     .update(browserContexts)
     .set({ host: h, ...(secure !== undefined ? { secure } : {}) })
-    .where(and(eq(browserContexts.id, id), isNull(browserContexts.closedAt)));
+    .where(
+      and(
+        eq(browserContexts.id, id),
+        isNull(browserContexts.closedAt),
+        isNull(browserContexts.privateGeneration),
+      ),
+    );
 }
 
 /** The page is held while an approval waits (U-5): `paused` for `approval` until `untilMs`. */
@@ -194,7 +207,13 @@ export async function holdContext(tx: Tx, id: string, untilMs: number): Promise<
   await tx
     .update(browserContexts)
     .set({ state: "paused", pausedFor: "approval", heldUntil: new Date(untilMs).toISOString() })
-    .where(and(eq(browserContexts.id, id), isNull(browserContexts.closedAt)));
+    .where(
+      and(
+        eq(browserContexts.id, id),
+        isNull(browserContexts.closedAt),
+        isNull(browserContexts.privateGeneration),
+      ),
+    );
 }
 
 /** The approval the page waited for was used (or the page moved on): live again, no hold. */
@@ -322,6 +341,11 @@ export function onBrowserEvent(core: Pick<Core, "audit" | "realtime">): SandboxE
     switch (e.event) {
       case "navigated": {
         const host = validHost(e.host);
+        if (ctx.privateGeneration) {
+          const ended = await closeContext(tx, ctx.id, "access_lost");
+          if (ended) await auditClosed(tx, core, ended, "access_lost");
+          return;
+        }
         if (!host || host === ctx.host) return;
         await updateHost(tx, ctx.id, host);
         await core.audit.record(tx, {

@@ -364,3 +364,72 @@ describe("the preview-host example (07.25-06, D-15, D-35)", () => {
     },
   );
 });
+
+it("routes mini app sites only on exact paths with no cookie or forwarding fallback", needsDocker, () => {
+  const example = readFileSync(path.join(ROOT, "infra/caddy/mini-app-hosts.example.caddy"), "utf8");
+  const combined = path.join(tmp, "Caddyfile.mini-apps");
+  writeFileSync(combined, `${readFileSync(CADDYFILE, "utf8")}\n${example}`);
+  const json = adapt(combined, {
+    OCW_SITE_ADDRESS: "workspace.example",
+    OCW_APP_VIEWER_HOST: "viewer.test",
+    OCW_APP_PUBLIC_HOST: "public.test",
+  });
+  const server = Object.values(json.apps.http.servers)[0];
+  for (const [host, paths] of [
+    ["viewer.test", ["/api/v1/mini-apps/viewer/abi-1"]],
+    ["public.test", ["/p", "/p/action"]],
+  ]) {
+    const site = server.routes.find((r) => r.match?.[0]?.host?.includes(host));
+    assert.ok(site);
+    const flat = JSON.stringify(site);
+    for (const pattern of paths) assert.ok(flat.includes(`"path":["${pattern}"]`));
+    assert.match(flat, /"status_code":404/);
+    assert.doesNotMatch(flat, /web:3000|garage:3900|\/api\/auth|\/ws|\/health/);
+    assert.ok(handlers(site).some((handler) => handler.handler === "reverse_proxy"));
+    assert.match(flat, /Set-Cookie/i);
+    assert.match(flat, /Forwarded/i);
+  }
+});
+
+describe("external workspace configuration", () => {
+  it("keeps external access off by default and adds no published service or port", needsDocker, () => {
+    const off = config(REQUIRED);
+    assert.equal(off.services.api.environment.OCW_MCP_EXTERNAL, "off");
+    const pins = {
+      OCW_MCP_EXTERNAL: "on",
+      OCW_MCP_RESOURCE: "https://ocw.example.com/api/v1/ocw-mcp",
+      OCW_MCP_ISSUER: "https://issuer.example.com",
+      OCW_MCP_GENERATION: "4",
+      OCW_MCP_PROFILE: '{"clients":[]}',
+    };
+    const on = config({ ...REQUIRED, ...pins });
+    assert.deepEqual(published(on), published(off));
+    for (const [name, value] of Object.entries(pins)) {
+      assert.equal(on.services.api.environment[name], value);
+      assert.equal(on.services.web.environment[name], undefined);
+    }
+  });
+});
+
+it("routes only the exact protected-resource metadata to the existing API upstream", needsDocker, () => {
+  const metadata = "/.well-known/oauth-protected-resource/api/v1/ocw-mcp";
+  const json = adapt(CADDYFILE, { OCW_SITE_ADDRESS: "ocw.example.com", OCW_S3_BUCKET: "files" });
+  const server = Object.values(json.apps.http.servers)[0];
+  const site = server.routes.find((r) => r.match?.[0]?.host?.includes("ocw.example.com"));
+  const routes = handlers(site)
+    .filter((h) => h.handler === "subroute")
+    .flatMap((h) => h.routes ?? []);
+  const api = routes.find((r) => r.match?.some((m) => m.path?.includes("/api/*")));
+  assert.ok(api && routeTo(api, "api:4000"));
+  const paths = api.match.flatMap((m) => m.path ?? []);
+  assert.equal(
+    routes.filter((r) => r.match?.some((m) => m.path?.some((p) => p.startsWith("/.well-known")))).length,
+    1,
+  );
+  assert.deepEqual(
+    paths.filter((p) => p.startsWith("/.well-known")),
+    [metadata],
+  );
+  assert.ok(paths.includes("/api/*"));
+  assert.ok(routeTo(site, "web:3000"));
+});

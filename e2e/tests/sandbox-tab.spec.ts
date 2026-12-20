@@ -111,6 +111,18 @@ async function botWithFiles(name: string): Promise<{ id: string; target: Sandbox
 const tabs = (page: Page) => page.getByRole("tablist");
 const row = (page: Page, path: string) => page.getByTestId(`sandbox-row-${path}`);
 
+async function checkQ3Source(where: Locator) {
+  const preview = where.getByTestId("sandbox-preview");
+  const table = preview.getByTestId("table-grid");
+  await expect(table.getByTestId("table-sort")).toHaveText(["month", "revenue"]);
+  await expect(table.getByRole("gridcell")).toHaveText(["jul", "1200", "aug", "1450", "sep", "1610"]);
+  await preview.getByTestId("file-mode-source").click();
+  const source = preview.getByTestId("code-view").locator("pre");
+  await expect(source).toContainText("month,revenue");
+  await expect(source).toContainText("sep,1610");
+  return source;
+}
+
 async function openSandbox(page: Page, id: string) {
   await page.goto(`${BASE_URL}/bots/${id}?tab=sandbox`);
   await expect(page.getByTestId("agent-tab-sandbox")).toHaveAttribute("aria-selected", "true");
@@ -231,7 +243,7 @@ test("a configurer opens the Sandbox tab and previews a file the bot wrote; othe
   await expect(q3).toHaveAccessibleName(`q3.csv, ${Q3.length} B`);
   if (!mobile) await captureReview(page, "bot-sandbox-hardened-1440");
   const where = await openFile(page, "reports/q3.csv", mobile);
-  await expect(where.getByTestId("sandbox-preview").locator("pre")).toContainText("month,revenue");
+  await checkQ3Source(where);
   await expect(where.getByRole("region", { name: "Preview of q3.csv" })).toBeVisible();
 
   // Sam reads the bot but may not configure it: no Sandbox tab, and the deep link shows Memory.
@@ -262,13 +274,15 @@ test("files: a changed file asks to reload, upload with a conflict and the 50 MB
   } else {
     await checkScreen(page, '[data-testid="sandbox-files"]', "files");
   }
+  const source = await checkQ3Source(where);
   await fake.seedFile(scout.target, "reports/q3.csv", Q3_NEW);
   await expect(where.getByTestId("file-changed")).toContainText("This file changed. Reload", {
     timeout: 15_000,
   });
-  await expect(where.getByTestId("sandbox-preview").locator("pre")).not.toContainText("oct,1702");
+  await expect(source).toContainText("sep,1610");
+  await expect(source).not.toContainText("oct,1702");
   await where.getByRole("button", { name: "Reload" }).click();
-  await expect(where.getByTestId("sandbox-preview").locator("pre")).toContainText("oct,1702");
+  await expect(source).toContainText("oct,1702");
 
   // Download: the API's attachment, byte for byte.
   const downloading = page.waitForEvent("download");

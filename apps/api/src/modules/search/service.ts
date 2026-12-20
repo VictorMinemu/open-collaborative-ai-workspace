@@ -12,6 +12,7 @@ import {
   type SearchMessageHit,
   type SearchMessagesResult,
   type SearchPerson,
+  type SearchQuery,
   SNIPPET_MARK_END,
   SNIPPET_MARK_START,
 } from "@ocw/contracts";
@@ -20,8 +21,7 @@ import { and, desc, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 import { badRequest } from "../../lib/errors";
 import { ownerAuthor, sharedSql } from "../ai-chat";
-import { agentChatSummaries, aiAccessSql } from "../chat";
-import { authorOf, type Directory } from "../chat/directory";
+import { agentChatSummaries, aiAccessSql, authorOf, type Directory } from "../chat";
 
 /**
  * Search over stock PostgreSQL (D-04, ADR-0016). Every function receives the caller's readable conversation ids
@@ -32,20 +32,20 @@ import { authorOf, type Directory } from "../chat/directory";
 const EMPTY_DIR: Directory = { users: new Map(), agents: new Map(), byHandle: new Map() };
 
 /** Bound as ONE parameter (a uuid[] literal of resolver-produced ids), never spliced into the SQL text. */
-const uuidArray = (ids: readonly string[]) => sql`${`{${ids.join(",")}}`}::uuid[]`;
+export const uuidArray = (ids: readonly string[]) => sql`${`{${ids.join(",")}}`}::uuid[]`;
 
 /**
  * `ts_headline` options; the markers come from the contract (private-use code points, never typed in source).
  * Short messages are shown whole (fragment mode would drop words around the match); long ones as one fragment.
  */
 const MARKERS = `StartSel=${SNIPPET_MARK_START},StopSel=${SNIPPET_MARK_END}`;
-const HEADLINE_WHOLE = `HighlightAll=true,${MARKERS}`;
-const HEADLINE_FRAGMENT = `MaxFragments=1,MaxWords=18,MinWords=6,${MARKERS}`;
-const WHOLE_BODY_MAX = 200;
+export const HEADLINE_WHOLE = `HighlightAll=true,${MARKERS}`;
+export const HEADLINE_FRAGMENT = `MaxFragments=1,MaxWords=18,MinWords=6,${MARKERS}`;
+export const WHOLE_BODY_MAX = 200;
 const SNIPPET_MAX = 400;
 
 /** OR of the three unaccented configurations: exact tokens and code (simple), Spanish and English stems. */
-const tsQuery = (q: string) =>
+export const tsQuery = (q: string) =>
   sql`(websearch_to_tsquery('app.ocw_simple', ${q}) || websearch_to_tsquery('app.ocw_es', ${q}) || websearch_to_tsquery('app.ocw_en', ${q}))`;
 
 // ---------------------------------------------------------------- cursor
@@ -68,7 +68,7 @@ function decodeCursor(raw: string): CursorPayload {
 // ---------------------------------------------------------------- helpers
 
 /** Start of the UTC day of `date` (YYYY-MM-DD), plus `days`. */
-function utcDay(date: string, days = 0): string {
+export function utcDay(date: string, days = 0): string {
   const d = new Date(`${date}T00:00:00.000Z`);
   d.setUTCDate(d.getUTCDate() + days);
   return d.toISOString();
@@ -80,7 +80,7 @@ const markCount = (s: string | null) => (s ? s.split(SNIPPET_MARK_START).length 
  * The headline with the most marked matches: a stemmed match ("deployed" for "deploy") is only marked under its
  * own configuration. Ties keep the first (simple, then Spanish, then English).
  */
-function pickSnippet(candidates: Array<string | null>): string {
+export function pickSnippet(candidates: Array<string | null>): string {
   let best = candidates.find((c) => !!c) ?? "";
   for (const c of candidates) if (c && markCount(c) > markCount(best)) best = c;
   if (best.length <= SNIPPET_MAX) return best;
@@ -178,7 +178,7 @@ const ASSISTANT_LABEL = "Assistant";
  * Authors of AI chat answers (P-13: `agent` rows without an author id): the model of each answer's latest
  * generation, else "Assistant" — never "System".
  */
-async function aiAnswerAuthors(
+export async function aiAnswerAuthors(
   tx: Tx,
   messageIds: readonly string[],
   labelOf: ModelLabelOf | undefined,
@@ -489,6 +489,8 @@ export async function searchAiChats(
     q: string;
     limit: number;
     labelOf?: ModelLabelOf;
+    offset?: number;
+    filters?: Pick<SearchQuery, "in" | "after" | "before" | "from">;
     /** Owner names (the overview's directory); a missing owner reads "Former member". */
     dir?: Directory;
   },
@@ -504,6 +506,10 @@ export async function searchAiChats(
              app.unaccent(lower(coalesce(c.name, ''))) as norm
       from app.conversations c join app.ai_chats a on a.conversation_id = c.id
       where c.kind = 'ai_chat' and c.id = any(${uuidArray(input.readableIds)})
+      ${input.filters?.in ? sql`and c.id=${input.filters.in}::uuid` : sql``}
+      ${input.filters?.from ? sql`and a.owner_user_id=${input.filters.from}::uuid` : sql``}
+      ${input.filters?.after ? sql`and a.last_activity_at>=${utcDay(input.filters.after)}::timestamptz` : sql``}
+      ${input.filters?.before ? sql`and a.last_activity_at<${utcDay(input.filters.before, 1)}::timestamptz` : sql``}
     )
     select s.id, s.name, s.archived_at, s.title_source, s.last_model, s.created_at, s.last_activity_at,
            s.owner_user_id, s.access, s.shared,
@@ -515,7 +521,7 @@ export async function searchAiChats(
        or app.similarity(s.norm, p.q) >= ${SIMILARITY}
        or app.word_similarity(p.q, s.norm) >= ${WORD_SIMILARITY}
     order by (s.archived_at is not null), prefix desc, score desc, s.last_activity_at desc, s.id
-    limit ${input.limit}`);
+    limit ${input.limit} offset ${input.offset ?? 0}`);
   return (
     res.rows as Array<{
       id: string;

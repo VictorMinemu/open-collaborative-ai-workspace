@@ -1,9 +1,10 @@
-import type { Device, ModelControl, Project, RuntimeControls } from "@ocw/contracts";
+import { type Device, Id, type ModelControl, type Project, type RuntimeControls } from "@ocw/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { startFromDraft } from "../new-session-dialog";
 import { FolderChip, FolderSurfaceBody, openOnArrowDown } from "./folder-chip";
 import { ModeChip, ModeSurfaceBody } from "./mode-chip";
-import { type ModelGroup, modelGroups, modeOptions, whereOptions } from "./model";
+import { type ModelGroup, modelGroups, modeOptions, scratchChoices, whereOptions } from "./model";
 import { ModelChip, ModelSurfaceBody } from "./model-chip";
 import { NoFolderState } from "./no-folder-state";
 import { WhereChip, WhereSurfaceBody } from "./where-chip";
@@ -107,6 +108,57 @@ const rowButton = (html: string, id: string) => {
 };
 
 describe("FolderSurfaceBody (UI-SPEC § 1.4 Folder)", () => {
+  it("keeps Windows folders visible and explains why only the other host can run the session", () => {
+    const local = { ...notes, teamProject: team(PORTAL) };
+    const hosts = [device({ id: MINE, ownerUserId: ME, hostKind: "desktop", platform: "win32" }), device({})];
+    const choices = [local, portalServer, hidden];
+    const html = folderBody({ folders: choices, devices: hosts, selectedId: local.id });
+    expect(html).toContain("My computer · Online");
+    expect(rowButton(html, local.id)).toContain('aria-disabled="true"');
+    expect(rowButton(html, portalServer.id)).toContain('aria-disabled="false"');
+    expect(html.match(/Windows/g)).toHaveLength(1);
+    expect(html).toContain("Ask one of its leads to add you.");
+    const where = renderToStaticMarkup(
+      <WhereSurfaceBody
+        options={whereOptions(local, choices, hosts, ME)}
+        onSelect={noop}
+        onSnapshot={noop}
+      />,
+    );
+    expect(where).toMatch(new RegExp(`aria-disabled="true"[^>]*data-device-id="${MINE}"`));
+    expect(where).toMatch(new RegExp(`aria-disabled="false"[^>]*data-device-id="${SERVER}"`));
+    expect(where).toContain("Windows");
+    expect(where).toContain("Choose a Mac or Linux device.");
+    expect(where).toContain("Local folder on a server");
+    expect(whereOptions(local, choices, [], ME).every((o) => !o.reason)).toBe(true);
+  });
+
+  it("keeps temporary sessions on a second host reachable when Windows is listed first", () => {
+    const hosts = [device({ id: MINE, platform: "win32" }), device({})];
+    const scratch = {
+      live: 0,
+      cap: 5,
+      days: 14,
+      devices: hosts.map(({ id }, i) => ({
+        id,
+        name: i ? "Linux host" : "Windows host",
+        online: true,
+        supported: true,
+        full: false,
+      })),
+    };
+    const choices = scratchChoices(scratch);
+    const stuck = folderBody({ folders: choices.slice(0, 1), devices: hosts, scratch });
+    expect(stuck).toMatch(/aria-disabled="true"[^>]*data-testid="folder-no-project"/);
+    expect(stuck).toContain("Choose a Mac or Linux device.");
+    const html = folderBody({ folders: choices, devices: hosts, scratch });
+    expect(html).toContain("Temporary folder on Linux host");
+    expect(html).toMatch(/aria-disabled="false"[^>]*data-testid="folder-no-project"/);
+    const options = whereOptions(choices[0]!, choices, hosts, ME);
+    expect(options.find((o) => o.deviceId === MINE)?.reason).toContain("Windows");
+    expect(options.find((o) => o.deviceId === SERVER)?.reason).toBeFalsy();
+  });
+
   it("team projects by name with their team, then the can't-open group, then Personal", () => {
     const html = folderBody();
     expect(
@@ -608,5 +660,78 @@ describe("plain words (UI-SPEC § 8)", () => {
       ["Super", "vised"],
     ];
     for (const parts of oldWords) expect(html).not.toContain(parts.join(parts[0] === "Super" ? "" : " "));
+  });
+});
+
+describe("the first prompt when a checkout is busy", () => {
+  it("preserves the chosen host, mode and ordered uploads, then opens the original intent", async () => {
+    const decision = { attemptId: "a".repeat(64), choices: ["copy", "retry", "cancel"] };
+    const create = vi.fn().mockResolvedValue({ id: ME, conversationId: LEO, checkoutConflict: decision });
+    const upload = vi
+      .fn()
+      .mockResolvedValueOnce({ id: "upload-1" })
+      .mockResolvedValueOnce({ id: "upload-2" });
+    const prompt = vi.fn().mockResolvedValue({});
+    const files = [new File(["first"], "one.txt"), new File(["second"], "two.txt")];
+    const result = await startFromDraft(
+      {
+        folder: spring,
+        runtime: "claude-code",
+        mode: "plan",
+        remember: true,
+        worktree: false,
+        audience: null,
+        model: "default",
+        effort: "default",
+        prompt: "Use both uploads",
+      },
+      files,
+      { create, upload, prompt },
+    );
+    expect(result).toEqual({ sessionId: ME, restored: false, checkoutPending: true });
+    expect(create).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ projectId: spring.id, permissionMode: "plan" }),
+    );
+    expect(create.mock.calls[0]?.[0]).not.toHaveProperty("prompt");
+    expect(upload.mock.calls).toEqual([
+      [LEO, files[0]],
+      [LEO, files[1]],
+    ]);
+    const promptId = Id.parse(prompt.mock.calls[0]?.[1]?.operationId);
+    expect(promptId).not.toBe(create.mock.calls[0]?.[0]?.operationId);
+    expect(prompt).toHaveBeenCalledExactlyOnceWith(ME, {
+      operationId: promptId,
+      body: "Use both uploads",
+      attachmentIds: ["upload-1", "upload-2"],
+    });
+  });
+  it("labels a keyboard decision without exposing the attempt or making a choice on render", async () => {
+    const { CheckoutChoice } = await import("../checkout-choice");
+    const onChoose = vi.fn();
+    const render = (copy: boolean, pending = false) =>
+      renderToStaticMarkup(
+        <CheckoutChoice
+          offer={{
+            attemptId: "d".repeat(64),
+            choices: copy ? ["copy", "retry", "cancel"] : ["retry", "cancel"],
+          }}
+          pending={pending}
+          onChoose={onChoose}
+          onWait={noop}
+        />,
+      );
+    const ready = render(true);
+    expect(ready).toContain("This folder is in use");
+    expect(ready).toContain("Work in a separate copy");
+    expect(ready).toContain("Wait in session");
+    expect(ready).toContain("Retry");
+    expect(ready).toContain("Cancel request");
+    expect(ready).toContain("aria-labelledby");
+    expect(ready).toContain('tabindex="-1"');
+    expect(ready).not.toContain("d".repeat(64));
+    expect(ready).not.toContain('type="submit"');
+    expect(render(false)).not.toMatch(/separate copy|branch|worktree/i);
+    expect(render(true, true).match(/<button[^>]*disabled/g)).toHaveLength(4);
+    expect(onChoose).not.toHaveBeenCalled();
   });
 });

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { AgentCardActionEvent } from "@ocw/contracts";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { finishFixtureTurns } from "../../testing";
 import {
   assertNoGlobalFetch,
   type ConnectorsStack,
@@ -13,6 +14,7 @@ import {
   startConnectorsStack,
 } from "../../testing-connectors";
 import { startTestStorage, type TestStorage, uploadAttachment } from "../../testing-storage";
+import { approveFixtureUse, confirmedVault } from "../../testing-vault";
 import {
   type LiveStack,
   lastState,
@@ -79,6 +81,7 @@ describe("an agent chat in the connector stack (Tasks 1 and 2)", () => {
   /** Sam writes in `conversationId`; returns Nova's delivered turn (the personal agent's daily usage cleared first). */
   async function turnIn(conversationId: string, text = `please look ${randomUUID().slice(0, 6)}`) {
     await s.su.query("delete from app.agent_usage_daily");
+    await finishFixtureTurns(s.stack, s.su, conversationId);
     const msg = await ok(
       s.sam.request("POST", `/api/v1/conversations/${conversationId}/messages`, { body: text }),
     );
@@ -114,6 +117,8 @@ describe("an agent chat in the connector stack (Tasks 1 and 2)", () => {
     );
     novaId = created.agent.id as string;
     dm = created.dmId as string;
+    // Compare two ordinary turns. The onboarding interview deliberately withholds mission proposals.
+    await ok(s.sam.request("POST", `/api/v1/agents/${novaId}/onboarding`, { action: "skip" }));
     await s.su.query("delete from app.agent_usage_daily");
     const opened = await ok(
       s.sam.request("POST", `/api/v1/agents/${novaId}/chats`, { body: "Plan the Q1 launch" }),
@@ -365,6 +370,7 @@ describe("an agent chat in the connector stack (Tasks 1 and 2)", () => {
       expect(inChat.turn.tools).toEqual(
         expect.arrayContaining([`${safe}__whoami`, `${safe}__create_record`, "ocw_connector_call"]),
       );
+      expect(inDm.turn.tools).toContain("ocw_mission_propose");
       expect([...inChat.turn.tools].sort()).toEqual([...inDm.turn.tools].sort());
       expect(inChat.turn.toolFlags).toEqual(inDm.turn.toolFlags);
 
@@ -384,7 +390,7 @@ describe("an agent chat in the connector stack (Tasks 1 and 2)", () => {
     it("his personal key is offered by handle in the chat, and the request is sent with it", async () => {
       const kcHost = `fake-mcp:${s.fakePort}`;
       const key = await ok(
-        s.sam.request("POST", "/api/v1/keychain", {
+        confirmedVault(s.sam, "another-long-password", "POST", "/api/v1/keychain", {
           scope: "personal",
           kind: "api_key",
           name: "KC whoami",
@@ -393,17 +399,33 @@ describe("an agent chat in the connector stack (Tasks 1 and 2)", () => {
         }),
         201,
       );
-      await ok(s.sam.request("PUT", `/api/v1/keychain/${key.id}/agents`, { agentIds: [novaId] }));
+      await ok(
+        confirmedVault(s.sam, "another-long-password", "PUT", `/api/v1/keychain/${key.id}/agents`, {
+          agentIds: [novaId],
+        }),
+      );
       const ev = await turnIn(chat);
       expect(ev.turn.tools).toContain("ocw_http_request");
       expect(JSON.stringify(ev)).not.toContain(KC_TOKEN);
-      const answer = await cell("/http-requests", {
+      const input = {
         eventId: ev.eventId,
         agentId: novaId,
         handle: key.handle,
         method: "GET",
         url: `http://${kcHost}/kc/whoami`,
-      });
+      };
+      const pending = await cell("/http-requests", input);
+      expect(pending.status).toBe(409);
+      expect(codeOf(pending)).toBe("key_use_pending");
+      const eventId = await approveFixtureUse(
+        s.su,
+        s.sam,
+        "another-long-password",
+        ev.eventId,
+        key.id,
+        "requester",
+      );
+      const answer = await cell("/http-requests", { ...input, eventId });
       expect(answer.status, JSON.stringify(answer.body)).toBe(200);
       expect(JSON.parse(answer.body?.body as string)).toEqual({ authorized: true, method: "bearer" });
       expect(JSON.stringify(answer.body)).not.toContain(KC_TOKEN);
@@ -453,7 +475,12 @@ describe("an agent chat in the connector stack (Tasks 1 and 2)", () => {
       });
       const listed = await ok(s.sam.request("GET", "/api/v1/approvals?role=requester&kinds=tool.call"));
       const head = (listed.items as Json[]).find((i) => i.id === id)?.headline as Json;
-      expect(head).toMatchObject({ context: "DM", origin: { kind: "dm", name: null } });
+      const account = await connectionRow(s, s.samId, server.id);
+      expect(account?.label).toBeTruthy();
+      expect(head).toMatchObject({
+        context: `DM · with «${account?.label}»`,
+        origin: { kind: "dm", name: null },
+      });
 
       // Sam approves: the re-run is his turn in the chat; the same call runs once, then the grant is used.
       await s.su.query("delete from app.agent_usage_daily");

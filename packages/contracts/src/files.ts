@@ -19,6 +19,12 @@ import { SandboxFilePath } from "./sandbox";
 export const FILE_ROOTS = ["memory", "sandbox", "attachment", "saved"] as const;
 export const FileRoot = z.enum(FILE_ROOTS);
 export type FileRoot = z.infer<typeof FileRoot>;
+// Virtual records have separate references. They can never be uploaded, edited, attached or sent to a bot as files.
+export const CARD_ROOTS = ["automation", "connector", "skill-card"] as const;
+export const CardRoot = z.enum(CARD_ROOTS);
+export type CardRoot = z.infer<typeof CardRoot>;
+export const CardFileRef = z.strictObject({ root: CardRoot, agentId: Id, id: Id });
+export type CardFileRef = z.infer<typeof CardFileRef>;
 
 /**
  * A file by stable ids: a memory file id, a bot's sandbox path (relative to its workspace: no `..`, no leading `/`, not
@@ -35,9 +41,45 @@ export type FileRef = z.infer<typeof FileRef>;
 
 // ---------------------------------------------------------------- viewer kinds (D-14, UI-SPEC § 3.2, F3)
 
-export const ViewerKind = z.enum(["markdown", "html", "code", "text", "pdf", "image", "other"]);
+export const ViewerKind = z.enum([
+  "markdown",
+  "html",
+  "code",
+  "text",
+  "pdf",
+  "image",
+  "other",
+  "table",
+  "audio",
+  "video",
+  "document",
+  "json",
+  "card",
+]);
 export type ViewerKind = z.infer<typeof ViewerKind>;
 
+export const TABLE_EXTENSIONS = ["csv", "tsv", "xlsx", "xlsm", "xls", "ods"] as const;
+export const JSON_EXTENSIONS = ["json", "jsonl", "ndjson", "geojson"] as const;
+export const AUDIO_EXTENSIONS = ["mp3", "m4a", "aac", "wav", "ogg", "oga", "opus", "flac"] as const;
+export const VIDEO_EXTENSIONS = ["mp4", "m4v", "webm", "mov", "ogv"] as const;
+export const DOCUMENT_EXTENSIONS = ["docx", "doc", "odt", "rtf"] as const;
+export const MediaUrlAnswer = z.strictObject({
+  url: z.string().min(1),
+  expiresAt: IsoDateTime,
+  contentType: z.string().regex(/^(audio|video)\/[a-z0-9.+-]+$/),
+});
+export type MediaUrlAnswer = z.infer<typeof MediaUrlAnswer>;
+export const DocumentPreviewPending = z.strictObject({ status: z.literal("converting") });
+export const DOCUMENT_REFUSAL_CODES = [
+  "unavailable",
+  "timeout",
+  "too_large",
+  "failed",
+  "busy",
+  "update_pending",
+  "rate_limited",
+] as const;
+export const FILE_RENDITION_KINDS = ["table_json", "document_pdf", "workbook_xlsx"] as const;
 export const MARKDOWN_EXTENSIONS = ["md", "markdown"] as const;
 export const HTML_EXTENSIONS = ["html", "htm"] as const;
 /** Highlighted, read-only CodeMirror. `svg` is text here and is never rendered as an image (F3). */
@@ -73,6 +115,9 @@ export const TEXT_FILE_EXTENSIONS = [
   ...HTML_EXTENSIONS,
   ...CODE_EXTENSIONS,
   ...PLAIN_TEXT_EXTENSIONS,
+  "jsonl",
+  "ndjson",
+  "geojson",
 ] as const;
 
 /**
@@ -105,6 +150,11 @@ export function nextFreeName(name: string, taken: ReadonlySet<string>): string {
 }
 
 const KIND_ORDER: readonly (readonly [ViewerKind, readonly string[]])[] = [
+  ["table", TABLE_EXTENSIONS],
+  ["json", JSON_EXTENSIONS],
+  ["audio", AUDIO_EXTENSIONS],
+  ["video", VIDEO_EXTENSIONS],
+  ["document", DOCUMENT_EXTENSIONS],
   ["markdown", MARKDOWN_EXTENSIONS],
   ["html", HTML_EXTENSIONS],
   ["pdf", PDF_EXTENSIONS],
@@ -121,11 +171,10 @@ export function viewerKindOf(name: string): ViewerKind {
   return "other";
 }
 
-const TEXT_KINDS: ReadonlySet<ViewerKind> = new Set(["markdown", "html", "code", "text"]);
-
-/** True for markdown, html, code and plain text files (the editable set, size and root permitting). */
+const EDITABLE_EXTENSIONS: ReadonlySet<string> = new Set(TEXT_FILE_EXTENSIONS);
+/** CSV and JSON have structured viewers and remain editable as source. */
 export function isTextFile(name: string): boolean {
-  return TEXT_KINDS.has(viewerKindOf(name));
+  return EDITABLE_EXTENSIONS.has(extensionOf(name));
 }
 
 // ---------------------------------------------------------------- limits (D-07, D-09, D-13, D-14)
@@ -250,9 +299,16 @@ const EditedText = z.string().refine((s) => utf8Bytes(s) <= FILE_LIMITS.textEdit
 
 /**
  * `POST /me/saved-files`: Save to Files copies a readable attachment (`{ attachmentId }`, the bytes copied server-side);
- * Edit a copy saves edited text of a readable text attachment as a new Saved file.
+ * Edit a copy saves edited text of a readable text attachment. New starts a blank document.
  */
 export const CreateSavedFileRequest = z.union([
+  z.strictObject({
+    kind: z.literal("new"),
+    content: EditedText,
+    name: SavedFileName,
+    folder: SavedFolder.optional(),
+    acknowledgeSecrets: z.boolean().optional(),
+  }),
   z.strictObject({ attachmentId: Id }),
   z.strictObject({
     fromAttachmentId: Id,

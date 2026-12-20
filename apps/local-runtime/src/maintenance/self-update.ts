@@ -9,7 +9,7 @@
 // call `sudo` or a service manager; put an absolute host path in a thrown message (they are fixed sentences).
 
 import { createHash } from "node:crypto";
-import { constants, createWriteStream, realpathSync } from "node:fs";
+import { constants, createWriteStream, lstatSync, readlinkSync, realpathSync } from "node:fs";
 import {
   access,
   rename as fsRename,
@@ -41,8 +41,16 @@ import {
   runtimeExternalFiles,
   scrubHostPaths,
 } from "@ocw/contracts";
+import {
+  assertCheckoutLayout,
+  checkedCheckoutDirectory,
+  decodeCheckoutArtifacts,
+  installCheckoutArtifact,
+  readPrivateFile,
+} from "@ocw/contracts/checkout-artifact";
 import { z } from "zod";
 import { installInfoPath, RuntimeInstallInfo, readInstallInfo, runtimeDir } from "../install-info.js";
+import { installFolderArtifact } from "../local-folders/artifact.js";
 import { errorMessage } from "../logger.js";
 import { runFixedCommand, UPDATE_TIMEOUT_MS, updateChildEnv } from "./runner.js";
 
@@ -385,6 +393,58 @@ async function isComplete(dir: string, manifest: RuntimeDistManifest): Promise<b
   }
 }
 
+declare const __OCW_CHECKOUT_HELPERS__: unknown[];
+
+/** Tolerant manifest parsing is independent of authorization to replace the installed writer. */
+function assertTransition(ocwHome: string, manifest: RuntimeDistManifest) {
+  try {
+    assertCheckoutLayout(ocwHome);
+    if (manifest.checkoutHelpers) return;
+    if (typeof __OCW_CHECKOUT_HELPERS__ !== "undefined" && __OCW_CHECKOUT_HELPERS__.length > 0)
+      throw new Error();
+    const runtime = runtimeDir(ocwHome);
+    const link = join(runtime, "current");
+    if (!lstatSync(link, { throwIfNoEntry: false })) return;
+    const target = readlinkSync(link);
+    if (!/^versions\/[a-f0-9]{12}$/.test(target)) throw new Error();
+    const active = join(runtime, target);
+    const unchanged = checkedCheckoutDirectory(active);
+    const bundle = readPrivateFile(join(active, RUNTIME_BUNDLE_FILE), 128 * 1024 * 1024);
+    if (
+      lstatSync(join(active, "ocw-checkout"), { throwIfNoEntry: false }) ||
+      bundle.includes("\n// OCW_CHECKOUT_HELPERS_V1 ") ||
+      bundle.subarray(0, 4096).includes("OCW_CHECKOUT_REQUIRED_V1")
+    )
+      throw new Error();
+    unchanged();
+  } catch (err) {
+    throw new SelfUpdateError("checksum", err, "unsafe checkout transition");
+  }
+}
+
+/** Check both independent native records. Finish with a synchronous hash and identity check so
+ * a changed checkout companion cannot cross the final preflight or switch boundary. */
+async function verifyNative(dir: string, manifest: RuntimeDistManifest, reuse: boolean) {
+  try {
+    const unchanged = manifest.checkoutHelpers ? checkedCheckoutDirectory(dir) : undefined;
+    const bundle = manifest.checkoutHelpers
+      ? readPrivateFile(join(dir, RUNTIME_BUNDLE_FILE), manifest.bytes)
+      : await readFile(join(dir, RUNTIME_BUNDLE_FILE));
+    if (!manifest.checkoutHelpers) decodeCheckoutArtifacts(bundle, manifest);
+    await installFolderArtifact(dir, bundle, manifest.folderHelpers, reuse);
+    if (manifest.checkoutHelpers) {
+      await stat(join(dir, "node_modules", CLAUDE_AGENT_SDK_PACKAGE, "package.json"));
+      const lock = readPrivateFile(join(dir, RUNTIME_EXTERNAL_LOCK_FILE), MAX_LOCK_BYTES);
+      if (createHash("sha256").update(lock).digest("hex") !== manifest.externalLockSha256) throw new Error();
+      unchanged?.();
+      installCheckoutArtifact(dir, manifest, reuse ? "reuse" : "fresh");
+    }
+    unchanged?.();
+  } catch (err) {
+    throw new SelfUpdateError("checksum", err, "native companion mismatch");
+  }
+}
+
 /** Streams the bundle into `file` (0600) through a hashing, byte-counting transform capped at `manifest.bytes`. */
 async function downloadBundle(p: PrepareVersionOptions, f: typeof fetch, file: string): Promise<void> {
   const url = serverRuntimeUrl(p.serverUrl, RUNTIME_ROUTES.bundle, p.env);
@@ -482,6 +542,8 @@ async function prepare(p: PrepareVersionOptions): Promise<PreparedVersion> {
 
   const runtime = runtimeDir(p.ocwHome);
   const versions = join(runtime, "versions");
+  if (!z.uuid().safeParse(p.runId).success) throw new SelfUpdateError("checksum");
+  assertTransition(p.ocwHome, manifest);
   await mkdir(versions, { recursive: true, mode: 0o700 });
   let free = Number.POSITIVE_INFINITY;
   try {
@@ -521,12 +583,25 @@ async function prepare(p: PrepareVersionOptions): Promise<PreparedVersion> {
     }
   };
 
+  if (manifest.checkoutHelpers && lstatSync(versionDir, { throwIfNoEntry: false })) {
+    try {
+      checkedCheckoutDirectory(versionDir);
+    } catch (err) {
+      throw new SelfUpdateError("checksum", err, "unsafe cached checkout");
+    }
+  }
   if (await isComplete(versionDir, manifest)) {
+    await verifyNative(versionDir, manifest, true);
     await preflight(versionDir);
+    await verifyNative(versionDir, manifest, true);
+    if (p.signal?.aborted) throw new SelfUpdateError("cancelled");
     return { manifest, sha12, reused: true };
   }
+  if (manifest.checkoutHelpers && lstatSync(versionDir, { throwIfNoEntry: false }))
+    throw new SelfUpdateError("checksum");
 
   const staging = join(versions, `.staging-${p.runId}`);
+  let ownStage: (() => void) | undefined;
   try {
     const npm = await resolveNpm(p);
     if (!npm) throw new SelfUpdateError("npm_missing");
@@ -538,15 +613,23 @@ async function prepare(p: PrepareVersionOptions): Promise<PreparedVersion> {
     if (!(await isJavaScriptEntry(npm))) throw new SelfUpdateError("npm_not_js");
 
     const f = p.fetch ?? fetch;
-    await rm(staging, { recursive: true, force: true });
-    await mkdir(staging, { mode: 0o700 });
+    try {
+      await mkdir(staging, { mode: 0o700 });
+      ownStage = checkedCheckoutDirectory(staging);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EEXIST") throw new SelfUpdateError("checksum");
+      throw err;
+    }
     p.onPhase?.("downloading");
+    ownStage();
     await downloadBundle(p, f, join(staging, RUNTIME_BUNDLE_FILE));
     const files = await downloadLock(p, f);
-    await writeFile(join(staging, "package.json"), files.packageJson, { mode: 0o600 });
-    await writeFile(join(staging, RUNTIME_EXTERNAL_LOCK_FILE), files.lock, { mode: 0o600 });
+    ownStage();
+    await writeFile(join(staging, "package.json"), files.packageJson, { mode: 0o600, flag: "wx" });
+    await writeFile(join(staging, RUNTIME_EXTERNAL_LOCK_FILE), files.lock, { mode: 0o600, flag: "wx" });
 
     p.onPhase?.("installing");
+    ownStage();
     const ci = await run({
       file: p.execPath,
       args: [npm, ...NPM_CI_ARGS(staging)],
@@ -563,16 +646,33 @@ async function prepare(p: PrepareVersionOptions): Promise<PreparedVersion> {
     if ((await fileSha256(join(staging, RUNTIME_BUNDLE_FILE))) !== manifest.sha256) {
       throw new SelfUpdateError("checksum", undefined, "the bundle changed during npm ci");
     }
+    ownStage();
+    await verifyNative(staging, manifest, false);
     await preflight(staging);
+    ownStage();
+    await verifyNative(staging, manifest, true);
     // Review WR-05: a stop that came after the preflight leaves nothing half-adopted behind.
     if (p.signal?.aborted) throw new SelfUpdateError("cancelled");
 
-    // An incomplete directory of the same build (an interrupted install) is replaced.
-    await rm(versionDir, { recursive: true, force: true });
+    // Never repair an active version in place. Leave its journal and immutable pair for operator recovery.
+    if (tryRealpath(join(runtimeDir(p.ocwHome), "current")) === versionDir)
+      throw new SelfUpdateError("checksum");
+    // Only the historical, companion-free layout permits rebuilding an incomplete inactive version.
+    if (!manifest.checkoutHelpers) await rm(versionDir, { recursive: true, force: true });
+    else if (lstatSync(versionDir, { throwIfNoEntry: false })) throw new SelfUpdateError("checksum");
+    ownStage();
     await fsRename(staging, versionDir);
+    ownStage = undefined;
     return { manifest, sha12, reused: false };
   } finally {
-    await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+    if (ownStage) {
+      try {
+        ownStage();
+        await rm(staging, { recursive: true, force: true });
+      } catch {
+        // An interrupted or replaced stage must be left intact for recovery.
+      }
+    }
   }
 }
 
@@ -669,8 +769,8 @@ export async function removeSelfUpdateMarker(ocwHome: string): Promise<void> {
  * `config.serverUrl`), the new version and sha256, and the old record's `nodePath` (else `process.execPath`). The
  * previous `versions/<sha12>` stays (rollback = point `current` back). No exit here (the caller restarts, 10).
  *
- * Throws `switch_failed` when anything before or at the link fails, and then leaves `current` where it was and no
- * marker behind. An `install.json` that cannot be written after the link moved is not a failure: `current` is the
+ * Before the link moves, failure preserves the previous marker and `current`. A companion mismatch
+ * reports `checksum`. An `install.json` that cannot be written after the link moved is not a failure: `current` is the
  * authority, and the next boot rewrites a stale record from the running build (07, PD-12).
  */
 export async function switchToVersion(p: {
@@ -687,6 +787,14 @@ export async function switchToVersion(p: {
   const target = `versions/${sha12}`;
 
   // Everything that can be checked is checked before anything changes.
+  if (
+    !/^[0-9a-f]{12}$/.test(sha12) ||
+    sha12 !== runtimeBuildOf(manifest.sha256) ||
+    p.marker.to.sha256 !== manifest.sha256 ||
+    p.marker.to.version !== manifest.version
+  )
+    throw new SelfUpdateError("checksum");
+  assertTransition(p.ocwHome, manifest);
   const old = await readInstallInfo(p.ocwHome);
   const record = RuntimeInstallInfo.safeParse({
     serverUrl: p.serverUrl,
@@ -703,6 +811,10 @@ export async function switchToVersion(p: {
     throw new SelfUpdateError("switch_failed", err);
   }
 
+  const previous = await readSelfUpdateMarker(p.ocwHome);
+  if (!previous && lstatSync(selfUpdateMarkerPath(p.ocwHome), { throwIfNoEntry: false }))
+    throw new SelfUpdateError("switch_failed");
+  await verifyNative(join(runtime, target), manifest, true);
   try {
     await writeMarker(p.ocwHome, p.marker, fs);
   } catch (err) {
@@ -713,10 +825,15 @@ export async function switchToVersion(p: {
   try {
     await rm(tmp, { force: true });
     await fs.symlink(target, tmp);
+    assertTransition(p.ocwHome, manifest);
+    await verifyNative(join(runtime, target), manifest, true);
+    if (readlinkSync(tmp) !== target) throw new SelfUpdateError("checksum");
     await fs.rename(tmp, join(runtime, "current"));
   } catch (err) {
     await rm(tmp, { force: true }).catch(() => undefined);
-    await removeSelfUpdateMarker(p.ocwHome).catch(() => undefined);
+    if (previous) await writeSelfUpdateMarker(p.ocwHome, previous).catch(() => undefined);
+    else await removeSelfUpdateMarker(p.ocwHome).catch(() => undefined);
+    if (err instanceof SelfUpdateError) throw err;
     throw new SelfUpdateError("switch_failed", err);
   }
 

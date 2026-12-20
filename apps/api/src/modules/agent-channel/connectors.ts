@@ -9,42 +9,68 @@ import {
   CONNECTOR_LIST_LIMITS,
   CONNECTOR_PROXY_MODES,
   CONNECTOR_TOOL_LIMITS,
+  connectorLabelKey,
+  InventoryArguments,
+  isInventoryMode,
   isOrgCredentialMode,
   type ToolApprovalRefusal,
   TurnToolFlags,
 } from "@ocw/contracts";
-import { agentTurns, connectorBotConnections, mcpServers, mcpServerTools, type Tx } from "@ocw/db";
+import {
+  adaptivePredictions,
+  agentTurns,
+  approvalRequests,
+  connectorBotConnections,
+  mcpServers,
+  mcpServerTools,
+  type Tx,
+  toolCallApprovals,
+} from "@ocw/db";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import type { App, Core } from "../../core";
 import { egressFor } from "../../lib/egress";
 import { HttpError } from "../../lib/errors";
 import { audienceOf } from "../ai-chat";
-import { currentTurn } from "../bot-capabilities";
+import { adaptiveObservation } from "../approval";
+import { currentTurn, memberAccountAllowed, memberAccountFacts } from "../bot-capabilities";
 import {
   type AccessToken,
   accessTokenFor,
+  activeShare,
   botConfigurerName,
   botConnectionFor,
   botReconnectSentence,
   type CredentialKey,
+  callInventory,
   callTool,
   connectionStatusFor,
   credentialKeyOf,
+  credentialReference,
   credentialStatusFor,
   forceRefresh,
   isBotKey,
   isOrgKey,
   McpUpstreamError,
   markNeedsReconnect,
+  memberAccounts,
   orgCredentialSentence,
   stripControl,
   touchCredential,
 } from "../connectors";
+import { mcpServerUsable, usableMcpServerSql } from "../mcp";
 import type { PermissionService } from "../organization";
+import {
+  type AdaptiveClaim,
+  finishAdaptiveCall,
+  inventoryBinding,
+  startAdaptiveCall,
+} from "../tool-approval";
+import { proxyActivity } from "./activity-report";
 import { type CellPrincipal, cellOf } from "./auth";
 import { noTrigger } from "./cards";
 import { type AgentTurnRow, auditUnknownTurn, claimToolCall, finishToolCall, liveTurn } from "./claim";
 import { type ConnectCardReason, postConnectCard } from "./connect-card";
+import { awaitHelperApproval } from "./subagent-return";
 import {
   APPROVAL_MESSAGES,
   approvalDetails,
@@ -109,6 +135,10 @@ const TIMEOUT_MS = 30_000;
 const UNKNOWN_FLAGS: TurnToolFlags = { untrustedOutput: true, sideEffecting: true };
 
 type Refusal =
+  | "account_not_found"
+  | "account_choice_required"
+  | "account_not_applicable"
+  | "connector_unavailable"
   | Extract<
       AgentChannelToolRefusal,
       | "not_in_turn"
@@ -123,6 +153,11 @@ type Refusal =
 type Failure = Extract<AgentChannelToolRefusal, "egress_refused" | "upstream_error" | "timeout">;
 
 const MESSAGES: Record<Refusal | Failure, string> = {
+  account_not_found: "That account is unavailable",
+  account_choice_required: "Choose an account for this call",
+  account_not_applicable: "This connector uses one fixed account",
+  connector_unavailable: "That connector is unavailable",
+
   // First, so this route's own wording of a shared code (`policy_changed`) stays exactly as before.
   ...APPROVAL_MESSAGES,
   not_in_turn: "That connector tool was not offered on this turn",
@@ -267,7 +302,16 @@ function failureOf(err: unknown): { code: Failure; outcome: "blocked" | "error" 
   return { code: "upstream_error", outcome: "error" };
 }
 
+type InventoryCall = {
+  turn: AgentTurnRow;
+  callId: string;
+  server: ServerRow;
+  args: { id: number };
+  approval: string | null;
+  reservation?: AdaptiveClaim;
+};
 type CallDecided =
+  | { inventory: InventoryCall }
   | { refused: "no_trigger" }
   | {
       refused: Refusal;
@@ -285,6 +329,7 @@ type CallDecided =
         callId: string;
         /** The credential decided in tx1 (07.26 D-31: the bot's fixed account, the organization's or the asker's). */
         key: CredentialKey;
+        account: AccountReference;
         /** The bot's fixed account in use, with who set it up (for the refusal sentence); null otherwise. */
         fixed: { setBy: string | null } | null;
       };
@@ -342,9 +387,77 @@ function filteredTools(server: ServerRow, tools: readonly ToolRow[], filter: Lis
  * schemas travel only for a named `tool` or when the whole listing has at most `CONNECTOR_LIST_LIMITS.schemasUpTo`
  * tools. A filter only narrows: `tools` (the turn's offer) is the only source, so nothing else is ever listed.
  */
+/** The server may be offered because one account was shared. Only that exact account can be listed or used. */
+async function visibleAccounts(tx: Tx, turn: AgentTurnRow, serverId: string) {
+  const rows = await memberAccounts(tx, turn.userId, serverId);
+  if (!rows.length) return rows;
+  const facts = await memberAccountFacts(
+    tx,
+    {
+      agentId: turn.agentId,
+      conversationId: turn.conversationId,
+      conversationKind: turn.conversationKind,
+      humanUserId: turn.userId,
+    },
+    turn.conversationKind === "ai_chat" ? await audienceOf(tx, turn.conversationId) : null,
+  );
+  if (memberAccountAllowed({ ...facts, hasShare: false })) return rows;
+  const shared = [];
+  for (const row of rows)
+    if (
+      await activeShare(tx, {
+        userId: turn.userId,
+        conversationId: facts.judgedId,
+        resourceKind: "connector",
+        resourceId: row.id,
+      })
+    )
+      shared.push(row);
+  return shared;
+}
+
+/** An approved card re-enters as a turn whose trigger is that card. The identity survives renaming and
+ * switching defaults. Older grants were signed without the account atom and can use only the default. */
+async function accountForCall(
+  tx: Tx,
+  turn: AgentTurnRow,
+  server: ServerRow,
+  tool: string,
+  name: string | undefined,
+) {
+  const rows = await visibleAccounts(tx, turn, server.id);
+  const [bound] = await tx
+    .select({ id: toolCallApprovals.connectionId })
+    .from(toolCallApprovals)
+    .innerJoin(approvalRequests, eq(approvalRequests.resourceId, toolCallApprovals.id))
+    .where(
+      and(
+        eq(approvalRequests.kind, "tool.call"),
+        inArray(approvalRequests.status, ["approved", "applied"]),
+        eq(approvalRequests.cardMessageId, turn.messageId),
+        eq(toolCallApprovals.conversationId, turn.conversationId),
+        eq(toolCallApprovals.requestedForUserId, turn.userId),
+        eq(toolCallApprovals.agentId, turn.agentId),
+        eq(toolCallApprovals.sourceId, server.id),
+        eq(toolCallApprovals.tool, tool),
+      ),
+    );
+  const accounts = rows.map((r) => r.label);
+  if (!bound && !name && server.accountChoice === "ask" && rows.length > 1)
+    return { refused: "account_choice_required" as const, accounts };
+  const label = name ? connectorLabelKey(name) : "default";
+  const row = bound?.id
+    ? rows.find((r) => r.id === bound.id)
+    : bound || label === "default"
+      ? rows.find((r) => r.isDefault)
+      : rows.find((r) => connectorLabelKey(r.label) === label);
+  if (!row && (bound || name || rows.length || (await memberAccounts(tx, turn.userId, server.id)).length))
+    return { refused: "account_not_found" as const, accounts };
+  return { row };
+}
 async function listedConnectors(
   tx: Tx,
-  ctx: { organizationId: string; userId: string; agentId: string },
+  ctx: { organizationId: string; userId: string; agentId: string; turn: AgentTurnRow },
   tools: readonly string[],
   filter: ListFilter = {},
 ): Promise<{ connectors: AgentChannelConnectorEntry[]; schemas: boolean }> {
@@ -363,6 +476,7 @@ async function listedConnectors(
     .where(
       and(
         inArray(mcpServers.authMode, [...CONNECTOR_PROXY_MODES]),
+        usableMcpServerSql(ctx.userId),
         inArray(mcpServerTools.openclawName, [...offered]),
       ),
     )
@@ -385,18 +499,21 @@ async function listedConnectors(
   );
   const withSchemas = filter.tool !== undefined || listedCount <= CONNECTOR_LIST_LIMITS.schemasUpTo;
   const isOrg = (g: { server: ServerRow }) => isOrgCredentialMode(g.server.authMode);
+  const memberGroup = (g: { server: ServerRow }) => !isOrg(g) && !isInventoryMode(g.server.authMode);
   // Member modes in one query; each org-mode server reads its one organization row.
   const statuses = await connectionStatusFor(
     tx,
     ctx.userId,
-    groups.filter((g) => !isOrg(g)).map((g) => g.server.id),
+    groups.filter(memberGroup).map((g) => g.server.id),
   );
+  for (const { server } of groups) if (isInventoryMode(server.authMode)) statuses.set(server.id, "connected");
   for (const g of groups.filter(isOrg)) {
     statuses.set(g.server.id, await credentialStatusFor(tx, credentialKeyOf(g.server, ctx)));
   }
   // 07.26 D-31: a member-mode server where this bot holds a fixed account in use reports that account, as a call would
   // use it (the asker's own connection does not count there).
-  const memberIds = groups.filter((g) => !isOrg(g)).map((g) => g.server.id);
+  const accountMap = new Map<string, { name: string; default: boolean }[]>();
+  const memberIds = groups.filter(memberGroup).map((g) => g.server.id);
   if (memberIds.length > 0) {
     const fixed = await tx
       .select({ serverId: connectorBotConnections.serverId, status: connectorBotConnections.status })
@@ -409,9 +526,19 @@ async function listedConnectors(
         ),
       );
     for (const f of fixed) if (f.status !== "pending") statuses.set(f.serverId, f.status);
+    for (const id of memberIds) {
+      if (fixed.some((f) => f.serverId === id)) continue;
+      const visible = await visibleAccounts(tx, ctx.turn, id);
+      accountMap.set(
+        id,
+        visible.map((r) => ({ name: r.label, default: r.isDefault })),
+      );
+      statuses.set(id, visible.find((r) => r.isDefault)?.status ?? visible[0]?.status ?? "not_connected");
+    }
   }
   const connectors = groups.map(({ server, tools: serverTools, kept }) => ({
     connector: server.safeName,
+    ...(accountMap.has(server.id) ? { accounts: accountMap.get(server.id) } : {}),
     name: server.name,
     status: statuses.get(server.id) ?? "not_connected",
     tools: kept.slice(0, CONNECTOR_TOOL_LIMITS.toolsPerConnector).map((t) => ({
@@ -425,6 +552,20 @@ async function listedConnectors(
   return { connectors, schemas: withSchemas };
 }
 
+type AccountReference = Awaited<ReturnType<typeof credentialReference>>;
+async function recordCredentialRefusal(tx: Tx, core: Core, turn: AgentTurnRow, account: AccountReference) {
+  if (turn.originKind !== "automation" || !core.automationFailures) return;
+  const source = { kind: "run" as const, eventId: turn.eventId, agentId: turn.agentId };
+  if (!account) return core.automationFailures.record(tx, source, { cause: "source_unavailable" });
+  const ref = { serverId: account.serverId, connectionId: account.id };
+  return core.automationFailures.record(
+    tx,
+    source,
+    account.kind === "member"
+      ? { ...ref, cause: "connection_lost", connectionKind: account.kind }
+      : { ...ref, cause: "managed_connection_lost", connectionKind: account.kind },
+  );
+}
 export function registerConnectorRoutes(
   scope: App,
   core: Core,
@@ -442,247 +583,7 @@ export function registerConnectorRoutes(
         response: { 200: AgentChannelConnectorCallResponse },
       },
     },
-    async (req) => {
-      const cell = cellOf(req);
-      const body = req.body;
-      const logical = `${body.connector}__${body.tool}`;
-      // Ids and names only: never the arguments. Whose credential (`credential`) is named once the server is known.
-      const meta: Record<string, unknown> = { eventId: body.eventId, connector: body.connector };
-
-      // 1. The turn's human, from the ledger: a member-mode credential is always theirs.
-      const humanUserId = await turnHuman(core, cell, body, logical, meta);
-      if (!humanUserId) throw noTrigger();
-
-      // 2. Everything decided as that human, in one short transaction without any outbound call.
-      const decided = await core.db.withTenant(
-        { organizationId: cell.organizationId, userId: humanUserId },
-        async (tx): Promise<CallDecided> => {
-          const turn = await liveTurn(tx, core, body);
-          if (!turn || turn.userId !== humanUserId) {
-            await auditUnknownTurn(tx, core, { cell, tool: logical, reason: "no_trigger", metadata: meta });
-            return { refused: "no_trigger" };
-          }
-          const found = await connectorTool(tx, body.connector, logical);
-          // 07.26 D-31: the turn's own bot's fixed account for this server, read once here and chosen explicitly; the key
-          // used outside the transaction is this one.
-          const bot = found ? await botConnectionFor(tx, turn.agentId, found.server.id) : null;
-          const key = found
-            ? credentialKeyOf(
-                found.server,
-                { organizationId: cell.organizationId, userId: turn.userId },
-                { botAccount: bot ? { agentId: turn.agentId } : null },
-              )
-            : null;
-          const callMeta = key ? { ...meta, credential: credentialOf(key) } : meta;
-          const refuse = async (
-            reason: Refusal,
-            flags: TurnToolFlags = UNKNOWN_FLAGS,
-            extra: Record<string, unknown> = {},
-          ): Promise<CallDecided> => {
-            await claimToolCall(tx, core, {
-              cell,
-              turn,
-              tool: logical,
-              flags,
-              web: false,
-              sourceKind: "mcp",
-              sourceId: found?.server.id ?? null,
-              target: body.connector,
-              reason,
-              metadata: { ...callMeta, ...extra },
-            });
-            return { refused: reason };
-          };
-          if (!found?.tool || !key) return refuse("not_in_turn");
-          const { server, tool } = found;
-          const fixed = bot ? { setBy: await botConfigurerName(tx, bot) } : null;
-
-          const now = await decideNow(tx, perms, core, turn);
-          if (!turn.tools.includes(logical) || !turn.tools.includes(CALL_TOOL)) {
-            // Never offered here: a forged call. Say why when the audience rule withholds it now.
-            const withheld = now.withheld.some(
-              (w) =>
-                w.reason === "member_account" &&
-                w.resource?.kind === "connector" &&
-                w.resource.id === server.id,
-            );
-            return refuse(withheld ? "member_account" : "not_in_turn");
-          }
-          if (!now.tools.includes(logical)) return refuse("policy_changed");
-          const flags = now.toolFlags[logical] ?? UNKNOWN_FLAGS;
-
-          // No connection (or a dead one): refused before the claim, so the turn is neither counted nor tainted. The
-          // credential is the one the server's mode names: the asker's own, the organization's (07.14), or the bot's
-          // fixed account (07.26), never another one as a fallback.
-          const status = await credentialStatusFor(tx, key);
-          if (status !== "connected") {
-            const reason = status === "needs_reconnect" ? "needs_reconnect" : "not_connected";
-            await refuse(reason, flags);
-            // 07.14 PD-10: no member can fix the organization's credential, so no connect card asks one to.
-            if (isOrgCredentialMode(server.authMode)) {
-              return { refused: reason, message: credentialMessage(reason, server) };
-            }
-            // 07.26 Pitfall 16: nor the bot's fixed account; the sentence names who set it up.
-            if (fixed)
-              return { refused: reason, message: botReconnectSentence(sentenceName(server), fixed.setBy) };
-            return { refused: reason, card: { turn, server, reason } };
-          }
-
-          // 07.5-11 (D-04, APPROVE-01): the approval decision on the logical tool and these arguments, before any token
-          // or outbound call. With a rule, the caps first (a consumed grant is never given back).
-          if (now.toolFlags[logical]?.approval && (await turnAtCap(tx, turn.eventId, false))) {
-            return refuse("cap_reached", flags);
-          }
-          const verdict = approvalVerdict(
-            await toolApproval.approvalForCall(tx, {
-              turn: { eventId: turn.eventId, agentId: turn.agentId },
-              tool: logical,
-              args: body.arguments,
-              toolCallId: null,
-              source: { kind: "mcp", id: server.id, target: body.connector },
-            }),
-          );
-          if (verdict.reason) {
-            await refuse(verdict.reason, flags, verdict.metadata);
-            return { refused: verdict.reason, details: approvalDetails(verdict) };
-          }
-
-          const claim = await claimToolCall(tx, core, {
-            cell,
-            turn,
-            tool: logical,
-            flags,
-            web: false,
-            sourceKind: "mcp",
-            sourceId: server.id,
-            target: body.connector,
-            reason: null,
-            metadata: callMeta,
-            grantApprovalId: verdict.grantApprovalId,
-          });
-          if (!claim.allowed) return { refused: claim.reason as Refusal };
-          return { go: { turn, server, tool, callId: claim.callId, key, fixed } };
-        },
-      );
-      if ("refused" in decided) {
-        if (decided.refused === "no_trigger") throw noTrigger();
-        if ("card" in decided && decided.card) {
-          await postConnectCard(core, {
-            organizationId: cell.organizationId,
-            turn: decided.card.turn,
-            server: decided.card.server,
-            reason: decided.card.reason,
-          });
-        }
-        throw new HttpError(
-          409,
-          decided.refused,
-          ("message" in decided ? decided.message : undefined) ?? MESSAGES[decided.refused],
-          "details" in decided ? decided.details : undefined,
-        );
-      }
-
-      // 3. The token (the member's, the organization's for an org mode, or the bot's fixed account) and the MCP call,
-      //    outside any transaction, with the key tx1 decided.
-      const { turn, server, tool, callId, key, fixed } = decided.go;
-      const target = {
-        url: server.url ?? "",
-        transport: server.transport === "sse" ? ("sse" as const) : ("streamable-http" as const),
-      };
-      const started = Date.now();
-      let refusal: Extract<Refusal, "not_connected" | "needs_reconnect"> | null = null;
-      let failure: { code: Failure; outcome: "blocked" | "error" } | null = null;
-      let answer: AgentChannelConnectorCallResponse | null = null;
-      let sent = false;
-      let scopeRefused = false;
-      const run = (token: Extract<AccessToken, { ok: true }>) => {
-        sent = true;
-        return callTool(
-          egressFor(core.env),
-          target,
-          { headerName: token.headerName, headerValue: token.headerValue },
-          { name: tool.name, arguments: body.arguments },
-          { timeoutMs: TIMEOUT_MS, redact: token.secretParts },
-        );
-      };
-      const unauthorized = (err: unknown) => err instanceof McpUpstreamError && err.code === "unauthorized";
-      // 07.14 review CR-01: a credential checked against another URL than the one about to be called is never sent.
-      const elsewhere = (t: Extract<AccessToken, { ok: true }>) => t.url !== target.url;
-      try {
-        const token: AccessToken = await accessTokenFor(core, key);
-        if (!token.ok) {
-          refusal = token.reason;
-        } else if (elsewhere(token)) {
-          refusal = "needs_reconnect";
-        } else {
-          try {
-            answer = await run(token);
-          } catch (err) {
-            if (!unauthorized(err)) throw err;
-            // A 401 on a token that still looked valid: exactly one forced refresh and one retry (D-01).
-            const fresh = await forceRefresh(core, key);
-            if (!fresh.ok || elsewhere(fresh)) {
-              refusal = "needs_reconnect";
-            } else {
-              try {
-                answer = await run(fresh);
-              } catch (retryErr) {
-                if (!unauthorized(retryErr)) throw retryErr;
-                const marked = await markNeedsReconnect(core, { ...key, code: "upstream_unauthorized" });
-                // Client credentials (07.14 review WR-03): only the token was dropped, the connection stands and the
-                // next call re-grants; this call is the server's error, not an admin's reconnect.
-                if (marked === "token_dropped") failure = { code: "upstream_error", outcome: "error" };
-                else refusal = "needs_reconnect";
-              }
-            }
-          }
-        }
-      } catch (err) {
-        // Codes only: an upstream error (which may carry response text) is never logged or returned.
-        if (err instanceof McpUpstreamError && err.code === "insufficient_scope") {
-          answer = insufficientScopeAnswer(err, server, fixed);
-          scopeRefused = true;
-        } else {
-          failure = failureOf(err);
-        }
-      }
-      const durationMs = Date.now() - started;
-
-      // 4. The outcome, audited without arguments or results.
-      await core.db.withTenant({ organizationId: cell.organizationId, userId: turn.userId }, async (tx) => {
-        await finishToolCall(tx, core, {
-          cell,
-          callId,
-          status: refusal ? "blocked" : failure ? failure.outcome : answer?.isError ? "error" : "ok",
-          durationMs,
-          metadata: {
-            connector: body.connector,
-            credential: credentialOf(key),
-            reason: refusal ?? failure?.code ?? (scopeRefused ? "insufficient_scope" : null),
-          },
-        });
-        if (sent) await touchCredential(tx, key);
-      });
-      if (refusal) {
-        // 07.26 Pitfall 16: the bot's fixed account is its configurer's to reconnect: no card, their name instead.
-        if (fixed) throw new HttpError(409, refusal, botReconnectSentence(sentenceName(server), fixed.setBy));
-        // A member reconnects their own account from the card; the organization's is an admin's to fix (07.14 PD-10).
-        if (!isOrgCredentialMode(server.authMode)) {
-          await postConnectCard(core, {
-            organizationId: cell.organizationId,
-            turn,
-            server,
-            reason: refusal,
-          });
-        }
-        throw new HttpError(409, refusal, credentialMessage(refusal, server));
-      }
-      if (failure || !answer) {
-        const code = failure?.code ?? "upstream_error";
-        throw new HttpError(502, code, MESSAGES[code]);
-      }
-      return answer;
-    },
+    async (req) => callConnector(core, perms, toolApproval, cellOf(req), req.body),
   );
 
   scope.post(
@@ -742,7 +643,7 @@ export function registerConnectorRoutes(
           const offeredOnTurn = new Set(turn.tools);
           const { connectors, schemas } = await listedConnectors(
             tx,
-            { organizationId: cell.organizationId, userId: turn.userId, agentId: turn.agentId },
+            { organizationId: cell.organizationId, userId: turn.userId, agentId: turn.agentId, turn },
             now.tools.filter((t) => offeredOnTurn.has(t)),
             { connector: body.connector, query: body.query, tool: body.tool },
           );
@@ -768,4 +669,474 @@ export function registerConnectorRoutes(
       return decided.list;
     },
   );
+}
+
+/** The HTTP connector form forwards exactly one MCP tools/call to this same gate. It never hands
+ * a connector credential to the general HTTP client or accepts an arbitrary method or target. */
+export async function callConnector(
+  core: Core,
+  perms: PermissionService,
+  toolApproval: ToolApprovalGate,
+  cell: CellPrincipal,
+  body: AgentChannelConnectorCall,
+  httpUrl?: URL,
+): Promise<AgentChannelConnectorCallResponse> {
+  const logical = `${body.connector}__${body.tool}`;
+  // Ids and names only: never the arguments. Whose credential (`credential`) is named once the server is known.
+  const meta: Record<string, unknown> = { eventId: body.eventId, connector: body.connector };
+
+  // 1. The turn's human, from the ledger: a member-mode credential is always theirs.
+  const humanUserId = await turnHuman(core, cell, body, logical, meta);
+  if (!humanUserId) throw noTrigger();
+
+  // 2. Everything decided as that human, in one short transaction without any outbound call.
+  const decided = await core.db.withTenant(
+    { organizationId: cell.organizationId, userId: humanUserId },
+    async (tx): Promise<CallDecided> => {
+      const turn = await liveTurn(tx, core, body);
+      if (!turn || turn.userId !== humanUserId) {
+        await auditUnknownTurn(tx, core, { cell, tool: logical, reason: "no_trigger", metadata: meta });
+        return { refused: "no_trigger" };
+      }
+      const found = await connectorTool(tx, body.connector, logical);
+      // 07.26 D-31: the turn's own bot's fixed account for this server, read once here and chosen explicitly; the key
+      // used outside the transaction is this one.
+      const inventory = !!found && isInventoryMode(found.server.authMode);
+      const bot = found && !inventory ? await botConnectionFor(tx, turn.agentId, found.server.id) : null;
+      let key =
+        found && !inventory
+          ? credentialKeyOf(
+              found.server,
+              { organizationId: cell.organizationId, userId: turn.userId },
+              { botAccount: bot ? { agentId: turn.agentId } : null },
+            )
+          : null;
+      const activity = {
+        toolCallId: body.toolCallId,
+        tool: httpUrl ? ("ocw_http_request" as const) : ("ocw_connector_call" as const),
+      };
+      const callMeta = key ? { ...meta, credential: credentialOf(key) } : meta;
+      const refuse = async (
+        reason: Refusal,
+        flags: TurnToolFlags = UNKNOWN_FLAGS,
+        extra: Record<string, unknown> = {},
+      ): Promise<CallDecided> => {
+        await claimToolCall(tx, core, {
+          cell,
+          turn,
+          tool: logical,
+          flags,
+          web: false,
+          sourceKind: "mcp",
+          sourceId: found?.server.id ?? null,
+          target: body.connector,
+          reason,
+          metadata: { ...callMeta, ...extra },
+        });
+        const approvalId = typeof extra.approvalId === "string" ? extra.approvalId : undefined;
+        const target =
+          found?.tool && turn.tools.includes(logical) && reason !== "connector_unavailable"
+            ? found.server.name + " · " + found.tool.name
+            : undefined;
+        await proxyActivity(tx, core, turn, {
+          ...activity,
+          target,
+          outcome: approvalId ? "waiting_approval" : "refused",
+          approvalId,
+        });
+        return { refused: reason };
+      };
+      if (!found?.tool || (!key && !inventory)) return refuse("not_in_turn");
+      const { server, tool } = found;
+      if (!(await mcpServerUsable(tx, server.id, turn.userId))) return refuse("connector_unavailable");
+      const fixed = bot ? { setBy: await botConfigurerName(tx, bot) } : null;
+
+      if (
+        httpUrl &&
+        (!turn.tools.includes(BUILTIN_TOOLS.httpRequest) ||
+          !server.url ||
+          new URL(server.url).href !== httpUrl.href)
+      )
+        return refuse("not_in_turn");
+      const now = await decideNow(tx, perms, core, turn);
+      if (!turn.tools.includes(logical) || !turn.tools.includes(CALL_TOOL)) {
+        // Never offered here: a forged call. Say why when the audience rule withholds it now.
+        const withheld = now.withheld.some(
+          (w) =>
+            w.reason === "member_account" && w.resource?.kind === "connector" && w.resource.id === server.id,
+        );
+        return refuse(withheld ? "member_account" : "not_in_turn");
+      }
+      if (!now.tools.includes(logical)) return refuse("policy_changed");
+      const flags = now.toolFlags[logical] ?? UNKNOWN_FLAGS;
+      // A private helper cannot claim an inventory enrollment made by the owner.
+      if (turn.privateKind && (inventory || !(await core.guardPrivateTurn?.(tx, turn, logical))))
+        return refuse("policy_changed", flags);
+
+      if (inventory) {
+        // Credential-free lookup. Neither the general HTTP proxy nor an account
+        // choice can reach this adapter, even with an otherwise valid grant.
+        const args = InventoryArguments.safeParse(body.arguments);
+        if (
+          httpUrl ||
+          body.account !== undefined ||
+          !args.success ||
+          flags.sideEffecting ||
+          !now.tools.includes(CALL_TOOL) ||
+          !inventoryBinding(core.env.OCW_INVENTORY_ENDPOINTS, server, tool)
+        )
+          return refuse("policy_changed", flags);
+        if (await turnAtCap(tx, turn.eventId, false)) return refuse("cap_reached", flags);
+        const prepared = await toolApproval.prepareApprovalForCall(tx, {
+          turn,
+          tool: logical,
+          args: args.data,
+          inventory: true,
+          toolCallId: body.toolCallId ?? null,
+          source: { kind: "mcp", id: server.id, target: body.connector },
+        });
+        const verdict = approvalVerdict(prepared.outcome);
+        if (verdict.reason) {
+          await refuse(verdict.reason, flags, verdict.metadata);
+          return { refused: verdict.reason, details: approvalDetails(verdict) };
+        }
+        if (!verdict.grantApprovalId && !prepared.reserveAdaptiveCall) return refuse("policy_changed", flags);
+        const claim = await claimToolCall(tx, core, {
+          cell,
+          turn,
+          tool: logical,
+          flags: { ...flags, untrustedOutput: true },
+          web: false,
+          sourceKind: "mcp",
+          sourceId: server.id,
+          target: body.connector,
+          reason: null,
+          metadata: { ...meta, ...verdict.metadata },
+          grantApprovalId: verdict.grantApprovalId,
+          prepared,
+        });
+        await proxyActivity(tx, core, turn, {
+          ...activity,
+          target: `${server.name} · ${tool.name}`,
+          outcome: claim.allowed ? "running" : "refused",
+        });
+        if (!claim.allowed) return { refused: claim.reason as Refusal };
+        if (prepared.reserveAdaptiveCall) {
+          const reservation = await prepared.reserveAdaptiveCall(tx, claim.callId);
+          return {
+            inventory: { turn, callId: claim.callId, server, args: args.data, approval: null, reservation },
+          };
+        }
+        if (!verdict.grantApprovalId) throw new HttpError(409, "policy_changed", "Review this lookup again.");
+        const [manual] = await tx
+          .select({ id: adaptivePredictions.approvalId })
+          .from(adaptivePredictions)
+          .where(eq(adaptivePredictions.approvalId, verdict.grantApprovalId));
+        return {
+          inventory: { turn, callId: claim.callId, server, args: args.data, approval: manual?.id ?? null },
+        };
+      }
+      if (!key) return refuse("not_in_turn", flags);
+      // No connection (or a dead one): refused before the claim, so the turn is neither counted nor tainted. The
+      // credential is the one the server's mode names: the asker's own, the organization's (07.14), or the bot's
+      // fixed account (07.26), never another one as a fallback.
+      let selected: { id: string; isDefault: boolean } | undefined;
+      if (isBotKey(key) || isOrgKey(key)) {
+        if (body.account !== undefined) return refuse("account_not_applicable", flags);
+      } else {
+        const choice = await accountForCall(tx, turn, server, logical, body.account);
+        if ("refused" in choice && choice.refused) {
+          await refuse(choice.refused, flags);
+          return { refused: choice.refused, details: { accounts: choice.accounts } };
+        }
+        selected = choice.row;
+        if (selected) key = { ...key, connectionId: selected.id };
+      }
+      const account = await credentialReference(tx, key);
+      const status = account?.status ?? "not_connected";
+      if (status !== "connected") {
+        const reason = status === "needs_reconnect" ? "needs_reconnect" : "not_connected";
+        await recordCredentialRefusal(tx, core, turn, account);
+        await refuse(reason, flags);
+        // 07.14 PD-10: no member can fix the organization's credential, so no connect card asks one to.
+        if (isOrgCredentialMode(server.authMode)) {
+          return { refused: reason, message: credentialMessage(reason, server) };
+        }
+        // 07.26 Pitfall 16: nor the bot's fixed account; the sentence names who set it up.
+        if (fixed)
+          return { refused: reason, message: botReconnectSentence(sentenceName(server), fixed.setBy) };
+        return { refused: reason, card: { turn, server, reason } };
+      }
+
+      // 07.5-11 (D-04, APPROVE-01): the approval decision on the logical tool and these arguments, before any token
+      // or outbound call. With a rule, the caps first (a failed claim does not consume the grant).
+      if (
+        (turn.privateKind || now.toolFlags[logical]?.approval) &&
+        (await turnAtCap(tx, turn.eventId, false))
+      ) {
+        return refuse("cap_reached", flags);
+      }
+      const prepared = await toolApproval.prepareApprovalForCall(tx, {
+        turn: { eventId: turn.eventId, agentId: turn.agentId },
+        tool: logical,
+        args: body.arguments,
+        ...(selected ? { connectionId: selected.id, defaultAccount: selected.isDefault } : {}),
+        toolCallId: body.toolCallId ?? null,
+        source: { kind: "mcp", id: server.id, target: body.connector },
+      });
+      const verdict = approvalVerdict(prepared.outcome);
+      if (verdict.reason) {
+        if (turn.privateKind && verdict.approval)
+          await awaitHelperApproval(tx, core, turn, verdict.approval.id);
+        await refuse(verdict.reason, flags, verdict.metadata);
+        return { refused: verdict.reason, details: approvalDetails(verdict) };
+      }
+
+      const claim = await claimToolCall(tx, core, {
+        cell,
+        turn,
+        tool: logical,
+        flags,
+        web: false,
+        sourceKind: "mcp",
+        sourceId: server.id,
+        target: body.connector,
+        reason: null,
+        metadata: { ...callMeta, ...verdict.metadata },
+        grantApprovalId: verdict.grantApprovalId,
+        prepared,
+      });
+      await proxyActivity(tx, core, turn, {
+        ...activity,
+        target: server.name + " · " + tool.name,
+        outcome: claim.allowed ? "running" : "refused",
+      });
+      if (!claim.allowed) return { refused: claim.reason as Refusal };
+      return { go: { turn, server, tool, callId: claim.callId, key, fixed, account } };
+    },
+  );
+  if ("refused" in decided) {
+    if (decided.refused === "no_trigger") throw noTrigger();
+    if ("card" in decided && decided.card && !decided.card.turn.privateKind) {
+      await postConnectCard(core, {
+        organizationId: cell.organizationId,
+        turn: decided.card.turn,
+        server: decided.card.server,
+        reason: decided.card.reason,
+      });
+    }
+    throw new HttpError(
+      409,
+      decided.refused,
+      ("message" in decided ? decided.message : undefined) ?? MESSAGES[decided.refused],
+      "details" in decided ? decided.details : undefined,
+    );
+  }
+
+  if ("inventory" in decided) return runInventory(core, cell, body, decided.inventory);
+
+  // 3. The token (the member's, the organization's for an org mode, or the bot's fixed account) and the MCP call,
+  //    outside any transaction, with the key tx1 decided.
+  const { turn, server, tool, callId, key, fixed, account } = decided.go;
+  const target = {
+    url: server.url ?? "",
+    transport: server.transport === "sse" ? ("sse" as const) : ("streamable-http" as const),
+  };
+  const started = Date.now();
+  let refusal: Extract<Refusal, "not_connected" | "needs_reconnect"> | null = null;
+  let failure: { code: Failure; outcome: "blocked" | "error" } | null = null;
+  let answer: AgentChannelConnectorCallResponse | null = null;
+  let sent = false;
+  let scopeRefused = false;
+  const run = (token: Extract<AccessToken, { ok: true }>) => {
+    sent = true;
+    return callTool(
+      egressFor(core.env),
+      target,
+      { headerName: token.headerName, headerValue: token.headerValue },
+      { name: tool.name, arguments: body.arguments },
+      { timeoutMs: TIMEOUT_MS, redact: token.secretParts },
+    );
+  };
+  const unauthorized = (err: unknown) => err instanceof McpUpstreamError && err.code === "unauthorized";
+  // 07.14 review CR-01: a credential checked against another URL than the one about to be called is never sent.
+  const elsewhere = (t: Extract<AccessToken, { ok: true }>) => t.url !== target.url;
+  try {
+    const token: AccessToken = await accessTokenFor(core, key);
+    if (!token.ok) {
+      refusal = token.reason;
+    } else if (elsewhere(token)) {
+      refusal = "needs_reconnect";
+    } else {
+      try {
+        answer = await run(token);
+      } catch (err) {
+        if (!unauthorized(err)) throw err;
+        // A 401 on a token that still looked valid: exactly one forced refresh and one retry (D-01).
+        const fresh = await forceRefresh(core, key);
+        if (!fresh.ok || elsewhere(fresh)) {
+          refusal = "needs_reconnect";
+        } else {
+          try {
+            answer = await run(fresh);
+          } catch (retryErr) {
+            if (!unauthorized(retryErr)) throw retryErr;
+            const marked = await markNeedsReconnect(core, { ...key, code: "upstream_unauthorized" });
+            // Client credentials (07.14 review WR-03): only the token was dropped, the connection stands and the
+            // next call re-grants; this call is the server's error, not an admin's reconnect.
+            if (marked === "token_dropped") failure = { code: "upstream_error", outcome: "error" };
+            else refusal = "needs_reconnect";
+          }
+        }
+      }
+    }
+  } catch (err) {
+    // Codes only: an upstream error (which may carry response text) is never logged or returned.
+    if (err instanceof McpUpstreamError && err.code === "insufficient_scope") {
+      answer = insufficientScopeAnswer(err, server, fixed);
+      scopeRefused = true;
+    } else {
+      failure = failureOf(err);
+    }
+  }
+  const durationMs = Date.now() - started;
+
+  // 4. The outcome, audited without arguments or results.
+  const current = await core.db.withTenant(
+    { organizationId: cell.organizationId, userId: turn.userId },
+    async (tx) => {
+      const active = !turn.privateKind || !!(await core.guardPrivateTurn?.(tx, turn, logical));
+      await finishToolCall(tx, core, {
+        cell,
+        callId,
+        status: !active || refusal ? "blocked" : failure ? failure.outcome : answer?.isError ? "error" : "ok",
+        durationMs,
+        metadata: {
+          connector: body.connector,
+          credential: credentialOf(key),
+          reason: refusal ?? failure?.code ?? (scopeRefused ? "insufficient_scope" : null),
+        },
+      });
+      if (!active) return false;
+      await proxyActivity(tx, core, turn, {
+        toolCallId: body.toolCallId,
+        tool: httpUrl ? "ocw_http_request" : "ocw_connector_call",
+        target: server.name + " · " + tool.name,
+        durationMs,
+        outcome:
+          refusal || failure?.outcome === "blocked"
+            ? "refused"
+            : failure || answer?.isError
+              ? "failed"
+              : "ok",
+      });
+      if (refusal) {
+        // Do not report a late failure against an account linked since the call.
+        const current = await credentialReference(tx, key);
+        await recordCredentialRefusal(tx, core, turn, current?.id === account?.id ? account : null);
+      } else if (scopeRefused) {
+        await recordCredentialRefusal(tx, core, turn, null);
+      }
+      if (sent) await touchCredential(tx, key);
+      return true;
+    },
+  );
+  if (!current) throw noTrigger();
+  if (refusal) {
+    // 07.26 Pitfall 16: the bot's fixed account is its configurer's to reconnect: no card, their name instead.
+    if (fixed) throw new HttpError(409, refusal, botReconnectSentence(sentenceName(server), fixed.setBy));
+    // A member reconnects their own account from the card; the organization's is an admin's to fix (07.14 PD-10).
+    if (!turn.privateKind && !isOrgCredentialMode(server.authMode)) {
+      await postConnectCard(core, {
+        organizationId: cell.organizationId,
+        turn,
+        server,
+        reason: refusal,
+      });
+    }
+    throw new HttpError(409, refusal, credentialMessage(refusal, server));
+  }
+  if (failure || !answer) {
+    const code = failure?.code ?? "upstream_error";
+    throw new HttpError(502, code, MESSAGES[code]);
+  }
+  return answer;
+}
+
+async function runInventory(
+  core: Core,
+  cell: CellPrincipal,
+  body: AgentChannelConnectorCall,
+  call: InventoryCall,
+): Promise<AgentChannelConnectorCallResponse> {
+  const { turn, callId, server, args, approval, reservation } = call;
+  const ctx = { organizationId: cell.organizationId, userId: turn.userId };
+  const dispatch = reservation
+    ? await core.db.withTenant(ctx, (tx) =>
+        startAdaptiveCall(core, tx, reservation, {
+          installationId: server.id,
+          url: server.url ?? "",
+          args,
+          tool: `${body.connector}__${body.tool}`,
+        }),
+      )
+    : { url: server.url ?? "", args, timeoutMs: TIMEOUT_MS };
+  if (!dispatch) {
+    await core.db.withTenant(ctx, async (tx) => {
+      await finishToolCall(tx, core, {
+        cell,
+        callId,
+        status: "blocked",
+        durationMs: 0,
+        metadata: { reason: "policy_changed" },
+      });
+      if (reservation) await finishAdaptiveCall(core, tx, reservation, "denied");
+      await proxyActivity(tx, core, turn, {
+        toolCallId: body.toolCallId,
+        tool: "ocw_connector_call",
+        outcome: "refused",
+      });
+    });
+    throw new HttpError(409, "policy_changed", "Review this lookup again.");
+  }
+  const started = Date.now();
+  let answer: AgentChannelConnectorCallResponse | null = null;
+  let error: ReturnType<typeof failureOf> | null = null;
+  try {
+    answer = await callInventory(egressFor(core.env), dispatch.url, dispatch.args, dispatch.timeoutMs);
+  } catch (err) {
+    error = failureOf(err);
+  }
+  const durationMs = Date.now() - started;
+  const accepted = await core.db.withTenant(ctx, async (tx) => {
+    await finishToolCall(tx, core, {
+      cell,
+      callId,
+      status: error?.outcome ?? "ok",
+      durationMs,
+      metadata: { connector: server.safeName, reason: error?.code ?? null },
+    });
+    if (approval) await adaptiveObservation(core, tx, callId, approval, error?.code === "timeout");
+    const confirmed = reservation
+      ? await finishAdaptiveCall(
+          core,
+          tx,
+          reservation,
+          error?.code === "timeout" ? "unknown" : error ? "failed" : "succeeded",
+        )
+      : true;
+    await proxyActivity(tx, core, turn, {
+      toolCallId: body.toolCallId,
+      tool: "ocw_connector_call",
+      target: `${server.name} · read_record`,
+      durationMs,
+      outcome: error || !confirmed ? "failed" : "ok",
+    });
+    return confirmed;
+  });
+  if (!answer || error || !accepted) {
+    const code = error?.code ?? "upstream_error";
+    throw new HttpError(502, code, MESSAGES[code]);
+  }
+  return answer;
 }

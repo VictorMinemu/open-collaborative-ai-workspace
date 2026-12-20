@@ -12,7 +12,7 @@ import {
   Users,
 } from "lucide-react";
 import Link from "next/link";
-import { type ElementType, type ReactNode, useState } from "react";
+import { createContext, type ElementType, type ReactNode, useContext, useState } from "react";
 import { toast } from "sonner";
 import { UserAvatar } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
@@ -62,6 +62,9 @@ import {
 } from "./unit-meta";
 import { UnitRulesCard } from "./unit-rules-card";
 import { childKinds } from "./unit-tree";
+
+// Standalone team and project pages have an h1. The organization detail adds its own h2 above these sections.
+const SectionHeading = createContext<"h2" | "h3">("h2");
 
 /** Unit-membership role (data about the member), not an authorization check: those come from viewerCan. */
 const leadsUnit = (m: UnitMember) => m.role === UnitRole.enum.lead;
@@ -141,17 +144,18 @@ export function UnitDetail({
       </header>
 
       <UnitStats unit={unit} insideLabel="Inside" insideCount={unit.children.length} />
+      <SectionHeading value="h3">
+        {unit.children.length > 0 || (canManageUnit(unit) && createKinds.length > 0) ? (
+          <ChildrenSection unit={unit} createKinds={createKinds} onSelect={onSelect} />
+        ) : null}
 
-      {unit.children.length > 0 || (canManageUnit(unit) && createKinds.length > 0) ? (
-        <ChildrenSection unit={unit} createKinds={createKinds} onSelect={onSelect} />
-      ) : null}
+        <MembersSection unit={unit} />
+        {unit.kind === "project" ? <ProjectUnitSections unit={unit} /> : null}
+        <UnitModulesCard unit={unit} />
+        <RecordTemplatesCard unit={unit} />
 
-      <MembersSection unit={unit} />
-      {unit.kind === "project" ? <ProjectUnitSections unit={unit} /> : null}
-      <UnitModulesCard unit={unit} />
-      <RecordTemplatesCard unit={unit} />
-
-      {canReadRules ? <UnitRulesCard unit={unit} /> : null}
+        {canReadRules ? <UnitRulesCard unit={unit} /> : null}
+      </SectionHeading>
     </div>
   );
 }
@@ -254,17 +258,18 @@ export function SectionHeader({
   count?: number;
   action?: ReactNode;
 }) {
+  const Heading = useContext(SectionHeading);
   return (
     <div className="@container">
       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 @max-2xs:grid-cols-1">
-        <h3 className="flex min-w-0 items-center gap-2 font-semibold text-[15px] tracking-tight">
+        <Heading className="flex min-w-0 items-center gap-2 font-semibold text-[15px] tracking-tight">
           <span className="truncate">{title}</span>
           {count !== undefined ? (
             <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 font-medium text-[11px] text-muted-foreground tabular-nums">
               {count}
             </span>
           ) : null}
-        </h3>
+        </Heading>
         {action ? (
           <div
             data-section-action

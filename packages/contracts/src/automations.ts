@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ModelRef } from "./ai-generation";
+import { PreapprovedTools } from "./approval-consent";
 import {
   AutomationFanOutInput,
   AutomationFanOutUpdate,
@@ -100,7 +101,28 @@ export const AutomationRunTrigger = z.enum(["schedule", "webhook", "mail", "manu
 export type AutomationRunTrigger = z.infer<typeof AutomationRunTrigger>;
 
 /** Why a run was skipped or failed (codes only; the UI words them). */
+const blockedRunReasons = [
+  "connection_lost",
+  "managed_connection_lost",
+  "source_unavailable",
+  "budget_exhausted",
+  "timed_out",
+  "outcome_unknown",
+] as const;
+export const BackgroundFailureCause = z.enum([...blockedRunReasons, "model_not_allowed", "delivery_failed"]);
+export type BackgroundFailureCause = z.infer<typeof BackgroundFailureCause>;
+export const FAILURE_SENTENCES: Readonly<Record<BackgroundFailureCause, string>> = {
+  connection_lost: "A connection expired. Reconnect it before resuming.",
+  managed_connection_lost: "A managed connection needs attention. Ask its manager to reconnect it.",
+  source_unavailable: "The source is unavailable. Review the source before resuming.",
+  budget_exhausted: "This work reached its limit. Check when the allowance resets.",
+  timed_out: "The check timed out. Review run history before trying again.",
+  outcome_unknown: "The outcome is unknown. Check run history before trying again.",
+  model_not_allowed: "The model is no longer allowed. Choose an allowed model.",
+  delivery_failed: "The run could not be delivered. Review run history.",
+};
 export const AutomationRunReason = z.enum([
+  ...blockedRunReasons,
   "agent_not_member",
   "target_not_postable",
   "agent_daily_limit",
@@ -394,7 +416,7 @@ export type AutomationScheduleKind = z.infer<typeof AutomationScheduleKind>;
  * A repeating schedule: five cron fields in an IANA zone (P-07), optionally ending on a local day (inclusive, D-14).
  * `kind` is optional so every 07.6 body (`{cron, timeZone}`) still parses as cron.
  */
-export const CronSchedule = z.object({
+export const CronSchedule = z.strictObject({
   kind: z.literal("cron").optional(),
   cron: CronExpression,
   timeZone: AutomationTimeZone,
@@ -699,6 +721,8 @@ function checkInbound(
 
 /** The fields the 07.24 rules read, as a create or an update carries them. */
 interface ActionFields {
+  preapprovedTools?: PreapprovedTools | undefined;
+  fromApprovalId?: string | undefined;
   actionKind?: "agent_turn" | "reminder" | undefined;
   instructions?: string | undefined;
   reminderNote?: string | undefined;
@@ -719,6 +743,12 @@ interface ActionFields {
 function checkActionFields(body: ActionFields, ctx: z.RefinementCtx, creating: boolean): void {
   const issue = (path: string, message: string) => ctx.addIssue({ code: "custom", path: [path], message });
   const reminder = body.actionKind === "reminder";
+  if (
+    body.preapprovedTools?.length &&
+    (body.fromApprovalId || reminder || (body.trigger && body.trigger.kind !== "schedule"))
+  ) {
+    issue("preapprovedTools", "Choose tools only on a schedule you create or edit");
+  }
   const schedule = body.trigger?.kind === "schedule" ? body.trigger.schedule : undefined;
   const boardDate = schedule?.kind === "board_date";
   if (reminder) {
@@ -764,7 +794,8 @@ function checkActionFields(body: ActionFields, ctx: z.RefinementCtx, creating: b
 }
 
 export const CreateAutomationRequest = z
-  .object({
+  .strictObject({
+    preapprovedTools: PreapprovedTools.optional(),
     name: AutomationName,
     agentId: Id,
     /** Required for an agent turn; empty for a reminder (07.24, D-16). */
@@ -797,6 +828,7 @@ export type CreateAutomationRequest = z.infer<typeof CreateAutomationRequest>;
 
 export const UpdateAutomationRequest = z
   .object({
+    preapprovedTools: PreapprovedTools.optional(),
     expectedVersion: z.number().int().positive(),
     name: AutomationName.optional(),
     agentId: Id.optional(),
@@ -843,6 +875,7 @@ export const AutomationViewerAction = z.enum(["edit", "run", "pause", "delete"])
 export type AutomationViewerAction = z.infer<typeof AutomationViewerAction>;
 
 export const Automation = z.object({
+  preapprovedTools: PreapprovedTools.optional(),
   id: Id,
   name: z.string().max(AUTOMATION_LIMITS.nameMax),
   actionKind: AutomationActionKind,

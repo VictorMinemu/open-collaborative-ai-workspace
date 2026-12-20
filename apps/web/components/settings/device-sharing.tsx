@@ -41,7 +41,7 @@ export const SHARE_DIALOG_DESCRIPTION =
 
 const FULL_ACCESS_OFF = "Turn on Full access on the device first";
 
-function ModeSelect({
+export function ModeSelect({
   value,
   onChange,
   fullAccessAllowed,
@@ -111,7 +111,8 @@ export function DeviceSharing({ device }: { device: Device }) {
           <span className="text-sm">
             <span className="font-medium">Everyone in the organization</span>
             <span className="block text-muted-foreground text-xs">
-              Let teammates start sessions on this device. You can still approve every change they request.
+              Let teammates request a session on this device. You decide which projects can start
+              automatically.
             </span>
           </span>
           <Switch
@@ -151,8 +152,8 @@ export function DeviceSharing({ device }: { device: Device }) {
         </div>
         {grants.length === 0 ? (
           <p className="text-muted-foreground text-xs">
-            Listed people start and control sessions here without you accepting each one, up to the mode you
-            choose.
+            Set who can use this device and their maximum mode. Starting a session also requires your approval
+            or a project permission.
           </p>
         ) : (
           <ul className="grid gap-1" aria-label="People and teams this device is shared with">

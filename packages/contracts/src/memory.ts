@@ -39,6 +39,47 @@ export const MEMORY_LIMITS = {
   profileBytes: 4_096,
 } as const;
 
+/** Capacity applies only at the scope root. Text is never normalized. */
+export function memoryRootUsage(path: string, value: string | number) {
+  if (memoryPathKey(path) !== memoryPathKey(MEMORY_ROOT_FILE)) return null;
+  const bytes = typeof value === "string" ? utf8Size(value) : value;
+  const remaining = MEMORY_LIMITS.turnFileBytes - bytes;
+  return {
+    bytes,
+    remaining: Math.max(0, remaining),
+    status: remaining < 0 ? "overflow" : remaining === 0 ? "full" : bytes >= 7_168 ? "near" : "normal",
+  } as const;
+}
+
+/** Reserve room for the server's authorized reference. Never include it in the editable Markdown. */
+export const MEMORY_REFERENCE_RESERVE = 256;
+
+/** Server and editor agree on the exact UTF-8 boundary, including CRLF and supplementary characters. */
+export function memorySplitPreview(path: string, content: string) {
+  if (memoryRootUsage(path, content)?.status !== "overflow") return null;
+  const max = MEMORY_LIMITS.turnFileBytes - MEMORY_REFERENCE_RESERVE;
+  let offset = 0;
+  let bytes = 0;
+  for (const point of content) {
+    const cp = point.codePointAt(0) ?? 0;
+    bytes += cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+    if (bytes > max) break;
+    offset += point.length;
+  }
+  let boundary = 0;
+  for (const match of content.slice(0, offset).matchAll(/(?:\r?\n){2,}/gu))
+    boundary = match.index + match[0].length;
+  // A saved head is also the source of legacy notes. Never promote a prefix
+  // of a list item to a complete fact when there is no paragraph break.
+  if (!boundary && !/^\r?\n/u.test(content.slice(offset))) {
+    const line = content.lastIndexOf("\n", offset - 1) + 1;
+    if (/^[-*+][ \t]/u.test(content.slice(line))) offset = line;
+  }
+  const head = content.slice(0, boundary || offset);
+  const rest = content.slice(head.length);
+  return { head, rest, movedBytes: utf8Size(rest) };
+}
+
 // ---------------------------------------------------------------- paths (MEM-01, Pitfall 4)
 
 /** Why a path or folder was refused. The parser rejects; it never repairs input. */
@@ -227,7 +268,32 @@ export type MemoryFileMeta = z.infer<typeof MemoryFileMeta>;
 export const MemoryFileList = z.object({ scope: MemoryScope, files: z.array(MemoryFileMeta) });
 export type MemoryFileList = z.infer<typeof MemoryFileList>;
 
+export const MemoryReference = z
+  .strictObject({
+    kind: z.enum(["continuation", "index", "file", "person"]),
+    path: MemoryPath,
+    label: z.string().min(1).max(255),
+    personId: Id.optional(),
+  })
+  .refine((value) =>
+    value.kind === "person"
+      ? value.personId !== undefined && value.path.toLowerCase() === `people/${value.personId}.md`
+      : !value.personId,
+  );
+export const MemoryReferences = z.array(MemoryReference).max(50);
+export type MemoryReferences = z.infer<typeof MemoryReferences>;
+
+export const MemorySpill = z.strictObject({
+  path: MemoryPath.refine(
+    (p) => /^topics\/main-[0-9a-f-]+\.md$/u.test(p) && Id.safeParse(p.slice(12, -3)).success,
+  ),
+  content: MemoryContent.min(1),
+});
+export type MemorySpill = z.infer<typeof MemorySpill>;
+
 export const MemoryFile = MemoryFileMeta.extend({
+  references: MemoryReferences.optional(),
+  overflow: z.boolean().optional(),
   content: z.string(),
   viewerCan: z.array(MemoryCapability),
 });
@@ -402,6 +468,8 @@ const NamedRef = z.object({ id: Id, displayName: z.string() });
 
 /** What an approver sees for a `memory.write` approval (the kind's view; filtered for the viewer by the API). */
 export const MemoryProposalView = z.object({
+  spill: MemorySpill.optional(),
+  stale: z.boolean().optional(),
   proposalId: Id,
   scope: z.object({ id: Id, kind: MemoryScopeKind, label: z.string() }),
   path: MemoryPath,
@@ -415,7 +483,7 @@ export const MemoryProposalView = z.object({
   linesAdded: z.number().int().nonnegative(),
   linesRemoved: z.number().int().nonnegative(),
   findings: z.array(SensitiveFinding).max(50),
-  /** Highlighted findings: offsets into `proposed` (UI-SPEC R5). */
+  /** Highlighted findings point into the entire change (main text followed by any continuation). */
   spans: z.array(SensitiveSpan).max(200),
   /** How many people could read the file once applied. */
   readerCount: z.number().int().nonnegative(),

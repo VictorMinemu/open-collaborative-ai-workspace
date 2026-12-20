@@ -12,6 +12,7 @@ import { freshTeamBot } from "../support/bot-tools";
 import { cellToken } from "../support/cell-token";
 import { ALEX, freshChannel, postAs } from "../support/chat";
 import { FakeCellPlugin, type MentionPayload } from "../support/fake-cell-plugin";
+import { replyAndFinish } from "../support/files-turns";
 import {
   captureReview,
   expectNoSidewaysScroll,
@@ -19,7 +20,7 @@ import {
   unnamedControls,
 } from "../support/layout";
 import { apiRequests, finishedBodies } from "../support/responses";
-import { enableBotSandbox, enableSandboxOrg, resume } from "../support/sandbox";
+import { enableBotSandbox, enableSandboxOrg, fakeSandboxd, organizationOf, resume } from "../support/sandbox";
 import { ADMIN, API_URL } from "./env";
 
 /**
@@ -138,7 +139,7 @@ test("Sam sees what Scout did in its sandbox above the reply: collapsed, then th
   const asked = await postAs(samApi, dmId, `Which orders are late? ${widthOf(project)}`);
   const m = await mentionOf(asked.id);
   await writeAndRun(m);
-  await cell.reply(m, REPLY);
+  await replyAndFinish(cell, m, REPLY);
 
   const row = replyRow(page, REPLY);
   await expect(row).toBeVisible({ timeout: 20_000 });
@@ -199,7 +200,7 @@ test("in a channel another reader sees the same activity; someone who cannot rea
   const inDm = await postAs(samApi, dmId, "Run it again, privately");
   const dmTurn = await mentionOf(inDm.id);
   await writeAndRun(dmTurn);
-  const dmReply = await cell.reply(dmTurn, "Done privately.");
+  const dmReply = await replyAndFinish(cell, dmTurn, "Done privately.");
 
   // ---- a turn in the channel: Alex sees its activity above the reply
   const inChannel = await postAs(samApi, channel.id, `@${BOT} which orders are late?`, {
@@ -207,7 +208,7 @@ test("in a channel another reader sees the same activity; someone who cannot rea
   });
   const chTurn = await mentionOf(inChannel.id);
   await writeAndRun(chTurn);
-  await cell.reply(chTurn, REPLY);
+  await replyAndFinish(cell, chTurn, REPLY);
 
   const thread = alex.getByTestId("thread-summary").last();
   await expect(thread).toBeVisible({ timeout: 20_000 });
@@ -244,43 +245,61 @@ test("while the turn runs Sam sees the live label; the reply replaces it with th
 
   const asked = await postAs(samApi, dmId, `Check the late orders again ${widthOf(project)}`);
   const m = await mentionOf(asked.id);
-  // The cell holds the turn open after its first call: the label keeps the last thing the bot did.
-  expect(
-    await cell.sandbox(m, "ocw_sandbox_write", {
-      path: "reports/late.csv",
-      content: LATE_CSV,
-      mode: "overwrite",
-    }),
-  ).toContain("wrote reports/late.csv");
+  // The new activity line shows a timer during each call and returns to Working between them.
+  const broker = fakeSandboxd();
+  const target = { orgId: await organizationOf(admin), agentId: botId };
   const live = page.getByTestId("bot-activity-row");
-  await expect(live).toHaveCount(1, { timeout: 20_000 });
-  await expect(live.getByTestId("bot-activity-live")).toHaveText(
-    "Scout is writing reports/late.csv · step 1",
+  const label = live.getByTestId("bot-activity-live");
+  const timer = live.getByTestId("agent-activity-timer");
+  const first = "Scout is writing reports/late.csv";
+  const wrote = await broker.duringTool(
+    target,
+    "filesWrite",
+    () =>
+      cell.sandbox(m, "ocw_sandbox_write", {
+        path: "reports/late.csv",
+        content: LATE_CSV,
+        mode: "overwrite",
+      }),
+    async (pending) => {
+      await expect.poll(pending).toBe(true);
+      await expect(live).toHaveCount(1, { timeout: 20_000 });
+      await expect(label).toHaveText(first);
+      await expect(live.getByTestId("message-author-live")).toHaveText(BOT);
+      const announcement = live.getByTestId("bot-activity-announce");
+      await expect(announcement).toHaveAttribute("aria-live", "polite");
+      await expect(announcement).toHaveText(first);
+      await expect(timer).toHaveText(/· [1-9]\d* s/);
+      await expect(timer).toHaveAttribute("aria-hidden", "true");
+      // WINDOWS #226 follows growth without a new message.
+      const scroller = page.getByTestId("dm-scroll");
+      await expect
+        .poll(() => scroller.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight)), {
+          timeout: 5_000,
+        })
+        .toBeLessThanOrEqual(2);
+      await expectNoSeriousA11y(page, '[data-testid="bot-activity-row"]');
+      if (project === "desktop") await captureReview(page, "chat-activity-running-1440");
+    },
   );
-  await expect(live.getByTestId("message-author-live")).toHaveText(BOT);
-  await expect(live.getByTestId("bot-activity-announce")).toHaveAttribute("aria-live", "polite");
-  await expect(live.getByTestId("bot-activity-announce")).toHaveText(
-    "Scout is writing reports/late.csv · step 1",
-  );
-  // The newest content stays in view (WINDOWS #226: the list follows growth without a new message).
-  const scroller = page.getByTestId("dm-scroll");
-  await expect
-    .poll(() => scroller.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight)), {
-      timeout: 5_000,
-    })
-    .toBeLessThanOrEqual(2);
-  await expectNoSeriousA11y(page, '[data-testid="bot-activity-row"]');
-  if (project === "desktop") await captureReview(page, "chat-activity-running-1440");
+  expect(wrote).toContain("wrote reports/late.csv");
+  await expect(label).toHaveText("Scout is working");
 
-  expect(
-    await cell.sandbox(m, "ocw_sandbox_exec", { argv: ["python", "fetch.py", "--since", "2026-10-01"] }),
-  ).toContain("exit 127");
-  await expect(live.getByTestId("bot-activity-live")).toHaveText(
-    "Scout is running python fetch.py --since 2026-10-01 · step 2",
+  const executed = await broker.duringTool(
+    target,
+    "exec",
+    () => cell.sandbox(m, "ocw_sandbox_exec", { argv: ["python", "fetch.py", "--since", "2026-10-01"] }),
+    async (pending) => {
+      await expect.poll(pending).toBe(true);
+      await expect(label).toHaveText("Scout is running python fetch.py --since 2026-10-01");
+      await expect(timer).toBeVisible();
+    },
   );
+  expect(executed).toContain("exit 127");
+  await expect(label).toHaveText("Scout is working");
 
   const replyText = `Still 3 late ${widthOf(project)}.`;
-  await cell.reply(m, replyText);
+  await replyAndFinish(cell, m, replyText);
   const row = replyRow(page, replyText);
   await expect(row).toBeVisible({ timeout: 20_000 });
   await expect(live).toHaveCount(0);
@@ -304,7 +323,7 @@ test("a browser turn: open, read and click read as three steps with the host", a
     "acted on panel.fake.test",
   );
   const replyText = `The panel asks for a sign-in ${widthOf(project)}.`;
-  await cell.reply(m, replyText);
+  await replyAndFinish(cell, m, replyText);
 
   const row = replyRow(page, replyText);
   await expect(row).toBeVisible({ timeout: 20_000 });
@@ -350,7 +369,7 @@ test("07.8-21: Scout asks Sam to sign in; the step says “Asked you to sign in�
     `sign-in requested for ${host}`,
   );
   const replyText = `Please sign in to ${host} in the card ${widthOf(project)}.`;
-  await cell.reply(m, replyText);
+  await replyAndFinish(cell, m, replyText);
 
   const row = replyRow(page, replyText);
   await expect(row).toBeVisible({ timeout: 20_000 });

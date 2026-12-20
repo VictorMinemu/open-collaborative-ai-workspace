@@ -7,7 +7,13 @@ import {
   modulePatternOf,
   SetModuleAccessRequest,
 } from "./module-access";
-import { PERMISSION_SURFACE, Permission, PermissionPattern, permissionMatches } from "./permissions";
+import {
+  PERMISSION_SURFACE,
+  Permission,
+  PermissionPattern,
+  permissionMatches,
+  WORK_SESSION_GRAINS,
+} from "./permissions";
 
 const id = "0190d5e2-7c3a-7cc2-9d2e-6a1b2c3d4e5f";
 
@@ -39,6 +45,14 @@ describe("module catalog (Phase 07.3, ADR-0024)", () => {
     }
   });
 
+  it("classifies all fifteen session decisions under the existing Work Zone deny pattern", () => {
+    for (const permission of Object.values(WORK_SESSION_GRAINS)) {
+      expect(modulesMatching(permission), permission).toEqual(["work_zone"]);
+      expect(permissionMatches("work_session.*", permission)).toBe(true);
+      expect(MODULE_EXCLUDED).not.toContain(permission);
+    }
+  });
+
   it("Work Zone off also stops project creation; sub-team governance belongs to no module (Phase 07.22, D-01, D-03)", () => {
     expect(MODULE_CATALOG.work_zone.patterns).toContain("work_project.create");
     expect(modulesMatching("work_project.create")).toEqual(["work_zone"]);
@@ -66,7 +80,7 @@ describe("module catalog (Phase 07.3, ADR-0024)", () => {
 
   it("is exactly the agreed catalog (P-03)", () => {
     // Phase 07.8 (07.8-30, D-09): Sandbox and Browser appended after Memory; 07.13.1.1.5 (D-04): Dictation;
-    // 07.19 (D-25): HR; 07.27 (D-10, D-19): Skills last.
+    // 07.19 (D-25): HR; 07.27 (D-10, D-19): Skills. 07.37 adds Mini apps.
     expect(ModuleId.options).toEqual([
       "work_zone",
       "ai_chats",
@@ -77,6 +91,7 @@ describe("module catalog (Phase 07.3, ADR-0024)", () => {
       "dictation",
       "hr",
       "skills",
+      "mini_apps",
     ]);
     // Phase 07.19 (D-25, ADR-0054): HR off hides My HR and the panel; one deny row for `hr.*`.
     expect(MODULE_CATALOG.hr).toEqual({
@@ -108,6 +123,10 @@ describe("module catalog (Phase 07.3, ADR-0024)", () => {
       patterns: [
         "bot.read",
         "bot.create_personal",
+        "bot.delegate_propose",
+        "bot.delegate_create",
+        "bot.delegate_configure",
+
         "bot.configure",
         "bot.internet",
         "bot.tool.use",
@@ -120,7 +139,7 @@ describe("module catalog (Phase 07.3, ADR-0024)", () => {
         "agent.message",
       ],
     });
-    expect(MODULE_CATALOG.bots.patterns).toHaveLength(10);
+    expect(MODULE_CATALOG.bots.patterns).toHaveLength(13);
     expect(modulesMatching("agent.message")).toEqual(["bots"]);
     expect(modulesMatching("connector.connect")).toEqual(["bots"]);
     expect(modulesMatching("vault.use")).toEqual(["bots"]);
@@ -146,12 +165,15 @@ describe("module catalog (Phase 07.3, ADR-0024)", () => {
         "bot.manage",
         "bot.manage_unit",
         "agent_card.approve",
+        "local_folder.use",
+        "local_folder.transfer",
       ].sort(),
     );
   });
 
   it("ModuleId lists skills; its patterns are skill.create and skill.use and its entry grain is skill.use; skill.publish, skill.enforce and skill.manage stay outside every module", () => {
-    expect(ModuleId.options.at(-1)).toBe("skills");
+    expect(ModuleId.options.at(-2)).toBe("skills");
+    expect(ModuleId.options.at(-1)).toBe("mini_apps");
     expect(MODULE_CATALOG.skills).toEqual({
       label: "Skills",
       description: "Make, share and use skills with agents, AI chats and the Work Zone.",
@@ -234,6 +256,10 @@ describe("Sandbox and Browser modules (Phase 07.8, D-09, D-12, P-05)", () => {
     expect(MODULE_CATALOG.bots.patterns).toEqual([
       "bot.read",
       "bot.create_personal",
+      "bot.delegate_propose",
+      "bot.delegate_create",
+      "bot.delegate_configure",
+
       "bot.configure",
       "bot.internet",
       "bot.tool.use",

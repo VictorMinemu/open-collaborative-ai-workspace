@@ -308,3 +308,55 @@ describe("live label (UI-SPEC Surface 5 › While the turn runs)", () => {
     expect(markup).toContain('data-state="running"');
   });
 });
+
+it("groups general tools with elapsed time and renders private summaries as escaped text", () => {
+  const a = activity([step({ tool: "web_search", verb: "searched", target: "the web" }), step()], {
+    durationMs: 14350,
+    reasoning: { text: "<img> plan", seconds: 3 },
+  });
+  expect(activityLabel(a)).toBe("Used 2 tools · 14 s");
+  const markup = html(<BotActivity activity={a} defaultOpen />);
+  expect(markup).toContain("Thought for 3 s");
+  expect(markup).toContain("&lt;img&gt; plan");
+  expect(markup).toContain("Searched");
+});
+
+it("counts unsuccessful general tools and only shows a positive, manager-visible file count", () => {
+  const a = activity(
+    [
+      step({
+        tool: "web_search",
+        verb: "searched",
+        target: "the web",
+        outcome: { kind: "failed", code: null, exitCode: null, durationMs: 120 },
+      }),
+      step({
+        tool: "ocw_http_request",
+        verb: "called",
+        target: "a service",
+        outcome: { kind: "refused", code: null, exitCode: null, durationMs: 100 },
+      }),
+      step(),
+    ],
+    { durationMs: 14350, filesChanged: 1 },
+  );
+  expect(activityLabel(a)).toBe("Used 3 tools · 14 s · 2 failed · 1 file changed");
+  expect(activityLabel({ ...a, filesChanged: null })).toBe("Used 3 tools · 14 s · 2 failed");
+  expect(text(row(a.steps[0]!))).toContain("It didn't work.");
+  expect(text(row(a.steps[1]!))).toContain("It wasn't allowed here.");
+  expect(html(<BotActivity activity={a} />)).toContain('data-label-kind="tools"');
+});
+
+it("keeps the decision outside the disclosure button and never links to an external address", () => {
+  const waiting = step({
+    tool: "ocw_connector_call",
+    verb: "called",
+    target: "Sales",
+    approvalMessageRoute: "/agent/approvals?item=42",
+    outcome: { kind: "waiting_approval", code: null, exitCode: null, durationMs: 400 },
+  });
+  expect(text(row(waiting))).toContain("Waiting for approval");
+  expect(row(waiting)).toContain('data-testid="activity-step-approval"');
+  expect(text(row(waiting))).toContain("View request");
+  expect(row({ ...waiting, approvalMessageRoute: "/\\outside.example" })).not.toContain("href=");
+});

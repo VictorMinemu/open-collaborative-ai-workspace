@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   SESSION_RENAME_DECIDE_WITHIN_MS,
   SESSION_RENAME_TIMEOUT_MS,
@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { eventually, FakeDevice, sleep } from "../../testing-device";
 import { CLAUDE_CATALOG, CODEX_CATALOG, invite, pairDevice, settled } from "../../testing-workzone";
+import { connectOtherOrganizationDevice } from "../../testing-workzone-peer";
 
 /**
  * Phase 07.13.1.1-03 Task 1 (D-07, D-14, PD-09, PD-11, PD-12): the session's agent renames its session through
@@ -17,7 +18,7 @@ import { CLAUDE_CATALOG, CODEX_CATALOG, invite, pairDevice, settled } from "../.
  * generated-title shape. The answer `session.rename.result` goes on the requesting socket only. Real PostgreSQL + Redis.
  *
  * Organization A: Víctor (admin), Pia (developer) owns "Pia's Mac" (the session's device), Ana (developer) owns
- * "Ana's Mac" (another device of the same organization). Organization B: one device inserted directly.
+ * "Ana's Mac" (another device of the same organization). Organization B: one separately enrolled device.
  */
 
 const ADMIN = { name: "Víctor Ruiz", email: "victor@example.test", password: "correct-horse-battery" };
@@ -149,20 +150,7 @@ beforeAll(async () => {
 
   anas = await FakeDevice.connect(stack.baseUrl, (await pairDevice(stack, ana, "Ana's Mac")).token);
 
-  // Organization B: a device of its own, inserted directly (the title test's pattern).
-  const orgB = randomUUID();
-  const userB = randomUUID();
-  const tokenB = `ocwd_${randomUUID()}`;
-  await su.query("insert into auth.organization (id, name, slug) values ($1, 'Other', $2)", [
-    orgB,
-    `o-${orgB}`,
-  ]);
-  await su.query("insert into auth.user (id, name, email) values ($1, 'B', $2)", [userB, `${userB}@b.test`]);
-  await su.query(
-    "insert into app.devices (id, organization_id, owner_user_id, name, platform, token_hash, shared, status, runtime_info) values ($1, $2, $3, 'B mac', 'darwin', $4, true, 'online', '[]')",
-    [randomUUID(), orgB, userB, createHash("sha256").update(tokenB).digest("hex")],
-  );
-  intruder = await FakeDevice.connect(stack.baseUrl, tokenB);
+  intruder = await connectOtherOrganizationDevice(stack, su, admin);
 }, 240_000);
 
 afterAll(async () => {

@@ -4,7 +4,72 @@
 // onboarding shows, and of its sentences: the desktop package does not depend on `@ocw/contracts`. The test pins the
 // sentences to the contracts constants byte for byte.
 
-import type { DesktopAccountSource, RuntimeInfo } from "./ipc";
+import type { DesktopAccountSource, DesktopStatus, RuntimeInfo } from "./ipc";
+
+const recoveryLabels = {
+  locked: "Unlock secure storage, then retry.",
+  unavailable: "Secure storage is unavailable. Check your account and retry.",
+  weak: "Enable a protected system keyring and retry.",
+  corrupt: "Saved device settings could not be verified. Restore the original profile.",
+  revoked: "Device access ended. Unpair this computer before pairing again.",
+  lost: "The device key is missing. Request replacement in Settings.",
+  pending: "Resume the unfinished pairing request.",
+  recovery: "Resume verification of the saved pairing request.",
+} as const;
+export type DesktopStorageState = keyof typeof recoveryLabels | "signed" | "unpaired" | "legacy";
+
+/**
+ * Only a clear, readable store permits a new enrollment or an unpaired launch. ADR-0104 transition mode (v0.7.0): a
+ * store that still holds a v0.6.8 token starts the runtime with it; "Upgrade this device…" stays offered, not forced.
+ */
+export function protectedRuntimeState(state: DesktopStorageState) {
+  if (state === "signed" || state === "unpaired" || state === "legacy")
+    return { start: true, pair: state === "unpaired", label: null };
+  return { start: false, pair: false, label: recoveryLabels[state] };
+}
+
+/** Both native menus use the protected profile. A failed connection alone
+ * cannot distinguish temporary rejection from revocation while offline. */
+export function pairingMenuItems(
+  storage: DesktopStorageState,
+  state: DesktopStatus["state"],
+  actions: { onboard: () => void; unpair: () => void; retry: () => void },
+) {
+  switch (storage) {
+    case "legacy":
+      return [{ label: "Upgrade this device…", click: actions.onboard }];
+    case "unpaired":
+      return state === "needs_pairing" ? [{ label: "Pair this computer…", click: actions.onboard }] : [];
+    case "recovery":
+    case "pending":
+    case "lost":
+      return [{ label: "Resume pairing…", click: actions.onboard }];
+    case "signed":
+    case "revoked":
+      return [{ label: "Unpair this computer…", click: actions.unpair }];
+    default:
+      return [{ label: "Retry secure storage", click: actions.retry }];
+  }
+}
+
+/** One set of fixed lifecycle messages for the tray, onboarding and workspace.
+ * No error details, installation identifiers or filesystem locations cross IPC. */
+export function lifecycleLabel(daemon: DesktopStatus["daemon"]): string | null {
+  switch (daemon) {
+    case "locked":
+      return recoveryLabels.locked;
+    case "external":
+      return "External runtime detected";
+    case "unavailable":
+      return "Runtime unavailable";
+    case "restarting":
+      return "Restarting runtime…";
+    case "stopped":
+      return "Runtime stopped";
+    default:
+      return null;
+  }
+}
 
 /** A runtime the org account pool serves on this device. */
 export const ORG_ACCOUNT_POOL_TEXT = "Org account pool";

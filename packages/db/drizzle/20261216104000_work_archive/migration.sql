@@ -1,0 +1,3 @@
+ALTER TABLE "app"."work_zone_policies" ADD COLUMN "completed_archive_days" smallint;--> statement-breakpoint
+CREATE INDEX "work_sessions_archive_due_idx" ON "app"."work_sessions" ("organization_id","completed_at","id") WHERE status = 'completed' and completed_at is not null;--> statement-breakpoint
+ALTER TABLE "app"."work_zone_policies" ADD CONSTRAINT "work_zone_policies_completed_archive_ck" CHECK ("completed_archive_days" between 1 and 3650);

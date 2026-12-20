@@ -15,12 +15,14 @@ import {
   type FieldValue,
   fieldValuesSchema,
   type MessageMention,
+  mentionAllOf,
   renderCardTitle,
   type TemplateColumn,
   type UpdateBoardCardRequest,
 } from "@ocw/contracts";
 import { boardCards, boardColumns, boards, messages, type Tx } from "@ocw/db";
 import { and, asc, eq, isNull, lte, ne, type SQL, sql } from "drizzle-orm";
+import type { Core } from "../../../core";
 import { badRequest, conflict, forbidden, gone, HttpError, notFound } from "../../../lib/errors";
 import { AuthzDeniedError, channelResource, type PermissionService } from "../../organization";
 import { type Directory, loadDirectory } from "../directory";
@@ -39,6 +41,7 @@ import {
   postMessage,
   toMessage,
 } from "../service";
+import { notifyMiniAppBoards } from "./mini-app-events";
 import { freshKeys, keyBetween } from "./rank";
 
 /**
@@ -52,6 +55,17 @@ import { freshKeys, keyBetween } from "./rank";
 
 export type BoardRow = typeof boards.$inferSelect;
 export type ColumnRow = typeof boardColumns.$inferSelect;
+type BoardWriteDeps = ChatDeps & Pick<Core, "jobs">;
+/** Enqueue inside the card transaction. Only the live row's version is
+ * authoritative, even if this delivery is reordered or delayed. */
+export async function boardWake(
+  tx: Tx,
+  { jobs }: Pick<Core, "jobs">,
+  { organizationId, messageId }: { organizationId: string; messageId: string },
+) {
+  await jobs.sendInTx(tx, "background.source", { organizationId, kind: "board", messageId });
+}
+
 type CardRow = typeof boardCards.$inferSelect;
 
 /** Who creates or moves a card. Agents (07.1-10) act on behalf of the human whose turn they answer. */
@@ -447,6 +461,35 @@ function actorAudit(actor: BoardAuthor) {
 
 // ---------------------------------------------------------------- cards
 
+/** In-transaction agent posting shared by the direct route and typed app
+ * creations. The caller owns the one live tool claim. Never wake another bot. */
+export async function createAgentBoardCard(
+  tx: Tx,
+  core: Core,
+  perms: PermissionService,
+  p: { conv: ConversationRow; author: AgentBoardActor; input: CreateBoardCardRequest; fromMiniApp?: boolean },
+) {
+  const { conv, author, input } = p;
+  const out = await createBoardCard(
+    tx,
+    { audit: core.audit, realtime: core.realtime, jobs: core.jobs },
+    { conv, author, input, clientKind: "agent", perms },
+  );
+  if (out.created) {
+    if (p.fromMiniApp && (out.result.row.mentions.length || mentionAllOf(out.result.row.body)))
+      throw badRequest("Mini app board entry unavailable", "mini_app_unavailable");
+    await core.chatEvents.messagePosted(tx, {
+      conv: { id: conv.id, kind: "channel", organizationId: conv.organizationId },
+      message: out.result.message,
+      author: { kind: "agent", id: author.id },
+      mentions: out.result.row.mentions,
+      mentionAll: null,
+      threadRootId: null,
+    });
+  }
+  return out;
+}
+
 export interface CreateBoardCardArgs {
   conv: ConversationRow;
   author: BoardAuthor;
@@ -467,7 +510,7 @@ export interface CreateBoardCardArgs {
  */
 export async function createBoardCard(
   tx: Tx,
-  deps: ChatDeps,
+  deps: BoardWriteDeps,
   args: CreateBoardCardArgs,
 ): Promise<{ card: BoardCard; created: boolean; result: PostResult }> {
   const { conv, author, input } = args;
@@ -571,6 +614,7 @@ export async function createBoardCard(
     })
     .returning();
   if (!row) throw new Error("card insert returned no row");
+  await boardWake(tx, deps, row);
   const card = toCard({
     card: row,
     authorKind: result.row.authorKind,
@@ -594,6 +638,7 @@ export async function createBoardCard(
       version: card.version,
     },
   });
+  await notifyMiniAppBoards(tx, deps.realtime, { kind: "rows", channelId: conv.id });
   return { card, created: true, result };
 }
 
@@ -642,7 +687,11 @@ const sameValues = (a: Record<string, unknown>, b: Record<string, unknown>) => {
  * `cardMessageBody`, so search and the Messages view follow the board. Then `version + 1`, one `board.card_upserted`,
  * and the `board.card.moved` and/or `board.card.updated` audits (ids, categories, versions and booleans; never text).
  */
-export async function updateBoardCard(tx: Tx, deps: ChatDeps, args: UpdateBoardCardArgs): Promise<BoardCard> {
+export async function updateBoardCard(
+  tx: Tx,
+  deps: BoardWriteDeps,
+  args: UpdateBoardCardArgs,
+): Promise<BoardCard> {
   const { conv, messageId, actor, input } = args;
   const textEdit = input.title !== undefined || input.description !== undefined || input.fields !== undefined;
   // Agents move cards and set the waiting state for the turn's human; they never edit card text (P-03).
@@ -742,6 +791,7 @@ export async function updateBoardCard(tx: Tx, deps: ChatDeps, args: UpdateBoardC
     .where(and(eq(boardCards.messageId, before.messageId), eq(boardCards.version, before.version)))
     .returning();
   if (!row) throw new Error("locked card changed under the stream lock");
+  await boardWake(tx, deps, row);
 
   if (textEdit && board && actor.kind === "user") {
     const dir = await loadDirectory(tx);
@@ -817,6 +867,12 @@ export async function updateBoardCard(tx: Tx, deps: ChatDeps, args: UpdateBoardC
         version: card.version,
       },
     });
+    const keys = new Set([...Object.keys(beforeFields), ...Object.keys(card.fields)]);
+    const affected = Array.from(keys).filter(
+      (key) => (beforeFields[key] ?? null) !== (card.fields[key] ?? null),
+    );
+    if (affected.length)
+      await notifyMiniAppBoards(tx, deps.realtime, { kind: "fields", channelId: conv.id, fields: affected });
   }
   return card;
 }

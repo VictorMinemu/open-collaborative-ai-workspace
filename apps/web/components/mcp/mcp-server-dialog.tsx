@@ -3,13 +3,17 @@
 import {
   authFailureFix,
   type ClientCredentialsInput,
+  type ConnectorAccountChoice,
   type ConnectorAuthMode,
   type CreateMcpServerRequest,
   isAllowedInjectionHeader,
+  isPerMemberMode,
+  McpAudienceImpact,
   type McpHeaderInput,
   McpHeaderName,
   McpMemberHeaderPrefix,
   type McpServer,
+  type McpServerAudience,
   type McpServerList,
   type McpTransport,
   type OrgConnection,
@@ -43,7 +47,7 @@ import {
 } from "@/components/ui/panel-dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import { errorMessage, isApiError } from "@/lib/api";
+import { api, errorMessage, isApiError } from "@/lib/api";
 import {
   CredentialsRefusedError,
   connectionsExistCount,
@@ -60,6 +64,7 @@ import {
   stepOfFailure,
 } from "@/lib/org-connection-format";
 import { cn } from "@/lib/utils";
+import { AudiencePicker, audienceDraft, sameAudience } from "./audience-picker";
 import {
   AUTH_MODES,
   AuthModeCards,
@@ -249,6 +254,13 @@ function ServerForm({
    */
   const [saved, setSaved] = useState<McpServer | null>(null);
   const base = saved ?? server;
+  const [audience, setAudience] = useState<McpServerAudience>(() => audienceDraft(server?.audience));
+  const [accountChoice, setAccountChoice] = useState<ConnectorAccountChoice>(
+    server?.accountChoice ?? "default",
+  );
+  const [losing, setLosing] = useState(0);
+  const [checking, setChecking] = useState(false);
+
   const update = useUpdateMcpServer(base?.id ?? "");
   const saveCredentials = useSaveClientCredentials();
   const editing = base !== null;
@@ -296,7 +308,7 @@ function ServerForm({
   const [errors, setErrors] = useState<Errors>({});
   /** The credential-change confirmation (a mode switch or a new URL): whose accounts it deletes and the PATCH to send. */
   const [confirm, setConfirm] = useState<(CredentialConfirm & { body: UpdateMcpServerRequest }) | null>(null);
-  const pending = create.isPending || update.isPending || saveCredentials.isPending;
+  const pending = checking || create.isPending || update.isPending || saveCredentials.isPending;
   const sandboxed = transport === "sandboxed-stdio";
   const serverLabel = name.trim() || "this server";
 
@@ -551,13 +563,41 @@ function ServerForm({
     return "Its tools appear after the first member connects.";
   }
 
-  async function submit(e: FormEvent) {
-    e.preventDefault();
+  async function submit(e?: FormEvent, confirmed = false) {
+    e?.preventDefault();
+    if (pending || (audience.kind === "units" && !audience.unitIds.length)) return;
     const next = validate();
     setErrors(next);
     if (Object.keys(next).length > 0) return;
     if (base) {
       const body: UpdateMcpServerRequest = {};
+      if (isPerMemberMode(authMode) && accountChoice !== (base.accountChoice ?? "default"))
+        body.accountChoice = accountChoice;
+      if (!sameAudience(audienceDraft(base.audience), audience)) {
+        body.audience = audience;
+        if (!confirmed && audience.kind !== "everyone") {
+          setChecking(true);
+          try {
+            const impact = await api.get(
+              "/api/v1/mcp-servers/" +
+                base.id +
+                "/audience/impact?audience=" +
+                encodeURIComponent(JSON.stringify(audience)),
+              { schema: McpAudienceImpact },
+            );
+            if (impact.losing > 0) {
+              setLosing(impact.losing);
+              return;
+            }
+          } catch (err) {
+            showError(err);
+            return;
+          } finally {
+            setChecking(false);
+          }
+        }
+      }
+
       if (name.trim() !== base.name) body.name = name.trim();
       if (!sandboxed && url.trim() !== (base.url ?? "")) body.url = url.trim();
       if (sandboxed && sandboxServer !== base.sandboxServer) body.sandboxServer = sandboxServer;
@@ -592,6 +632,8 @@ function ServerForm({
       return;
     }
     const body: CreateMcpServerRequest = {
+      audience,
+      ...(isPerMemberMode(authMode) ? { accountChoice } : {}),
       name: name.trim(),
       transport,
       ...(sandboxed ? { sandboxServer } : { url: url.trim() }),
@@ -790,6 +832,36 @@ function ServerForm({
           server={serverLabel}
           oauthAvailable={oauth.oauthAvailable}
         />
+        <AudiencePicker
+          name={serverLabel}
+          value={audience}
+          onChange={setAudience}
+          proposer={
+            server?.audience?.kind === "user"
+              ? { id: server.audience.userId, name: server.audience.name }
+              : undefined
+          }
+        />
+        {isPerMemberMode(authMode) ? (
+          <fieldset data-testid="account-choice" className="grid gap-2 text-[13px]">
+            <legend className="mb-2 font-semibold">When a person has more than one account</legend>
+            {(["default", "ask"] as const).map((value) => (
+              <label
+                key={value}
+                className="flex min-h-9 items-center gap-2 rounded-lg border px-3 py-2 max-lg:min-h-11"
+              >
+                <input
+                  type="radio"
+                  name="account-choice"
+                  checked={accountChoice === value}
+                  onChange={() => setAccountChoice(value)}
+                  className="size-4 accent-primary"
+                />
+                {value === "ask" ? "Ask which account to use" : "Use the default account"}
+              </label>
+            ))}
+          </fieldset>
+        ) : null}
 
         {usesOAuthSignIn(authMode) ? (
           <OAuthClientFields
@@ -994,11 +1066,47 @@ function ServerForm({
         <Button type="button" variant="outline" onClick={onDone} disabled={pending} className={TOUCH}>
           Cancel
         </Button>
-        <Button type="submit" disabled={pending} className={TOUCH} data-testid="mcp-save">
+        <Button
+          type="submit"
+          disabled={pending || (audience.kind === "units" && !audience.unitIds.length)}
+          className={TOUCH}
+          data-testid="mcp-save"
+        >
           {pending ? <Spinner /> : editing ? <Save /> : <Plus />}
           {editing ? "Save" : "Add server"}
         </Button>
       </DialogFooter>
+      <PlainDialog
+        open={losing > 0}
+        onOpenChange={(o) => {
+          if (!o) setLosing(0);
+        }}
+      >
+        <PlainDialogContent className="sm:max-w-md" data-testid="narrow-audience-dialog">
+          <PlainDialogHeader>
+            <PlainDialogTitle>Change who can use {serverLabel}?</PlainDialogTitle>
+            <PlainDialogDescription>
+              {losing} {losing === 1 ? "person" : "people"} who connected it will lose access. Their accounts
+              are kept, and they get access back if you add them again.
+            </PlainDialogDescription>
+          </PlainDialogHeader>
+          <PlainDialogFooter>
+            <Button type="button" className={TOUCH} variant="outline" onClick={() => setLosing(0)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              className={TOUCH}
+              onClick={() => {
+                setLosing(0);
+                void submit(undefined, true);
+              }}
+            >
+              Change
+            </Button>
+          </PlainDialogFooter>
+        </PlainDialogContent>
+      </PlainDialog>
       {base ? (
         <ClearConnectionsDialog
           open={confirm !== null}

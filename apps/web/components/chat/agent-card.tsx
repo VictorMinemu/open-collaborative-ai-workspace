@@ -1,5 +1,6 @@
 "use client";
 
+import type { ApprovalScope } from "@ocw/contracts";
 import {
   type AgentCard,
   type AgentCardApprovalLink,
@@ -8,6 +9,9 @@ import {
   type AgentCardStatus,
   APPROVAL_NOTE_MAX,
   type ApprovalRequestStatus,
+  Id,
+  type Message,
+  researchPill,
   taskCardStatus,
   taskStatusLabel,
   type WorkZoneProposalView,
@@ -24,6 +28,8 @@ import {
   Clock,
   FileText,
   FolderGit2,
+  FolderPlus,
+  FolderSync,
   GitPullRequest,
   Hand,
   Hourglass,
@@ -46,8 +52,10 @@ import {
   Rocket,
   ShieldCheck,
   SquareTerminal,
+  Telescope,
   Timer,
   TriangleAlert,
+  UserRound,
   Users,
   Wallet,
   X,
@@ -65,7 +73,18 @@ import {
   useState,
 } from "react";
 import { toast } from "sonner";
-import { pillOf, decisionError as reviewDecisionError } from "@/components/approvals/approval-review";
+import {
+  ApprovalDuration,
+  ApprovalPrediction,
+  approvalReceipt,
+  scopeRequest,
+} from "@/components/approvals/approval-duration";
+import {
+  PrivateQuorumReview,
+  pillOf,
+  decisionError as reviewDecisionError,
+} from "@/components/approvals/approval-review";
+import { matchesPrivateReview, QuorumProgress } from "@/components/approvals/quorum-progress";
 import { UntrustedText } from "@/components/approvals/untrusted-text";
 import {
   DeviceState,
@@ -79,10 +98,12 @@ import {
 import { HostChip } from "@/components/browser/host-chip";
 import type { LiveBot } from "@/components/browser/live-store";
 import { SignInCardBody, SignInPill, signInStatusOf } from "@/components/browser/sign-in-card-body";
+import { ResearchQuestion } from "@/components/research/research-body";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -93,9 +114,10 @@ import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { RUNTIMES } from "@/components/work-zone/meta";
-import { openTargetOf } from "@/lib/agent-cards";
+import { isMiniAppCard, openTargetOf } from "@/lib/agent-cards";
 import { errorMessage, isApiError } from "@/lib/api";
-import { decideCard, followCard, refreshCard, useAgentCard } from "@/lib/card-queries";
+import { useApproval } from "@/lib/approval-queries";
+import { decideCard, followCard, refreshCard, useAgentCard, workCardSource } from "@/lib/card-queries";
 import { useMe, useMembers } from "@/lib/queries";
 import { useSkillDraftDiff } from "@/lib/skill-chat-queries";
 import { cn } from "@/lib/utils";
@@ -104,7 +126,9 @@ import { connectorOfferPillOf } from "./connector-offer-body";
 import { ConnectorOfferCard } from "./connector-offer-card";
 import { ConnectorSetupCard, connectorSetupPillOf } from "./connector-setup-card";
 import { HrCard } from "./hr-card";
+import { MiniAppCard } from "./mini-app-card";
 import { ProfileCard, type ProfileLocal, profilePillOf, withProfileLocal } from "./profile-card";
+import { ProjectCard, projectPill } from "./project-card";
 import { QuestionCard, questionPillOf, useAskedViewer } from "./question-card";
 import {
   SKILL_CARD_ALREADY_MS,
@@ -113,8 +137,13 @@ import {
   skillCardShownState,
 } from "./skill-draft-card";
 import { SkillDraftDiffDialog } from "./skill-draft-diff-dialog";
-import { TaskCard } from "./task-card";
-import { WorkSessionCard, WorkSessionCardHeading, workSessionStatusWord } from "./work-session-card";
+import { isActiveTask, TaskCard } from "./task-card";
+import {
+  WorkCardNotice,
+  WorkSessionCard,
+  WorkSessionCardHeading,
+  workSessionStatusWord,
+} from "./work-session-card";
 
 /**
  * The one Agent Card renderer (06-15, AGENT-04, D-07, D-08, P-11, P-13), used in channels, threads, DMs, group DMs and
@@ -147,6 +176,10 @@ const KIND: Record<AgentCardKind, { label: string; icon: ComponentType<{ classNa
   connector_setup: { label: "Setup", icon: PlugZap },
   // Phase 07.27 (D-11, UI-SPEC R11): the platform-owned skill draft card (body: 07.27-34).
   skill_draft: { label: "Skill", icon: Puzzle },
+  work_project: { label: "Project", icon: FolderPlus },
+  work_project_update: { label: "Project", icon: FolderSync },
+  mini_app_draft: { label: "App draft", icon: FileText },
+  mini_app: { label: "Mini app", icon: LayoutGrid },
 };
 
 /** Status pill colours: text at AA contrast on its tint in light and dark. */
@@ -592,6 +625,7 @@ function LinkedDecisionButtons({
   const approveLabel = approveAction?.kind === "approve" ? approveAction.label : "Approve";
   const denyLabel = approveAction?.kind === "approve" ? (approveAction.denyLabel ?? "Deny") : "Deny";
   const hr = card.kind === "hr";
+  const project = card.kind === "work_project" || card.kind === "work_project_update";
   const ask = (outcome: "approved" | "denied") => {
     setNote("");
     setAsking(outcome);
@@ -622,7 +656,13 @@ function LinkedDecisionButtons({
       <Button
         size="sm"
         className="max-lg:h-11"
-        data-testid="agent-card-approve"
+        data-testid={
+          card.workProject
+            ? "work-project-create"
+            : card.workProjectUpdate
+              ? "work-project-update-apply"
+              : "agent-card-approve"
+        }
         onClick={() => ask("approved")}
       >
         <Check />
@@ -632,7 +672,7 @@ function LinkedDecisionButtons({
         size="sm"
         variant="outline"
         className="max-lg:h-11"
-        data-testid="agent-card-deny"
+        data-testid={project ? "work-project-cancel" : "agent-card-deny"}
         onClick={() => ask("denied")}
       >
         <X />
@@ -646,20 +686,24 @@ function LinkedDecisionButtons({
         >
           <DialogHeader>
             <DialogTitle>
-              {hr
+              {hr || project
                 ? `${approving ? approveLabel : denyLabel}?`
                 : approving
                   ? "Approve and apply?"
                   : "Deny this proposal?"}
             </DialogTitle>
             <DialogDescription>
-              {hr
+              {project
                 ? approving
-                  ? `“${card.title}” is applied once and recorded in the HR log.`
-                  : `Nothing changes. Everyone in this conversation sees that you chose “${denyLabel}”.`
-                : approving
-                  ? `“${card.title}” is saved to ${scopeText(card)}.${readers ? ` ${readers}` : ""}`
-                  : `Nothing changes in ${scopeText(card)}. Everyone in this conversation sees that you denied it.`}
+                  ? `“${card.title}” runs once with your permissions.`
+                  : "Nothing changes if you cancel this proposal."
+                : hr
+                  ? approving
+                    ? `“${card.title}” is applied once and recorded in the HR log.`
+                    : `Nothing changes. Everyone in this conversation sees that you chose “${denyLabel}”.`
+                  : approving
+                    ? `“${card.title}” is saved to ${scopeText(card)}.${readers ? ` ${readers}` : ""}`
+                    : `Nothing changes in ${scopeText(card)}. Everyone in this conversation sees that you denied it.`}
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-2">
@@ -704,7 +748,13 @@ function LinkedDecisionButtons({
               onClick={() => void confirm()}
             >
               {busy ? <Spinner /> : approving ? <Check /> : <X />}
-              {hr ? (approving ? approveLabel : denyLabel) : approving ? "Approve and apply" : "Deny"}
+              {hr || project
+                ? approving
+                  ? approveLabel
+                  : denyLabel
+                : approving
+                  ? "Approve and apply"
+                  : "Deny"}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -730,7 +780,7 @@ function LinkedFooter({
   const mayDecide = (card.viewerCan ?? []).includes("decide");
   const pending = link.status === "pending" && !card.decision;
   const requester = me !== null && link.requestedForUserId === me;
-  const decider = pending && mayDecide;
+  const decider = pending && mayDecide && link.kind !== "agent.delegate_change";
   // The review opens for whoever may decide, asked for it or decided it (everyone else gets not found there).
   const mayOpen = mayDecide || requester || (me !== null && card.decision?.by.id === me);
   const waiting = pending && known && !mayDecide;
@@ -1077,6 +1127,7 @@ function cardDecisionError(err: unknown, kind?: string): string {
 type DialogCopy = {
   title: string;
   body: string;
+  repeatBody?: string;
   confirm: string;
   /** The optional note (07.2's Textarea, 280, counter from 200). */
   note: boolean;
@@ -1088,6 +1139,27 @@ type DialogCopy = {
  * `approve` is null on a review-only card (Deny only). A disabled Start stays focusable (`aria-disabled`) and is
  * described by its visible reason; clicking it does nothing. The decision names the hash the card rendered.
  */
+function ChatApprovalDuration({
+  link,
+  value,
+  onChange,
+  busy,
+}: {
+  link: AgentCardApprovalLink;
+  value: ApprovalScope;
+  onChange: (value: ApprovalScope) => void;
+  busy: boolean;
+}) {
+  const { data } = useApproval(link.id);
+  if (!data || data.actionHash !== link.actionHash || !data.viewerCan.includes("decide")) return null;
+  return (
+    <>
+      <ApprovalPrediction shadow={data.shadow} />
+      <ApprovalDuration busy={busy} scopes={data.reusableScopes} value={value} onChange={onChange} />
+    </>
+  );
+}
+
 function CardDecision({
   messageId,
   link,
@@ -1101,7 +1173,7 @@ function CardDecision({
   approve: { label: string; icon: LucideIcon; testId: string; disabledBy?: string | null } | null;
   deny: { label: string; testId: string };
   copy: Record<"approved" | "denied", DialogCopy>;
-  onDecided: (outcome: "approved" | "denied", decided: AgentCard) => void;
+  onDecided: (outcome: "approved" | "denied", decided: AgentCard, scope: ApprovalScope) => void;
 }) {
   const qc = useQueryClient();
   const noteId = useId();
@@ -1109,9 +1181,11 @@ function CardDecision({
   const [asking, setAsking] = useState<"approved" | "denied" | null>(null);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
+  const [scope, setScope] = useState<ApprovalScope>("once");
   const c = asking ? copy[asking] : null;
   const ask = (outcome: "approved" | "denied") => {
     setNote("");
+    setScope("once");
     setAsking(outcome);
   };
   const confirm = async () => {
@@ -1122,10 +1196,11 @@ function CardDecision({
       const decided = await decideCard(qc, messageId, {
         outcome,
         actionHash: link.actionHash,
+        ...scopeRequest(outcome, scope),
         note: copy[outcome].note ? note.trim() || undefined : undefined,
       });
       setAsking(null);
-      onDecided(outcome, decided);
+      onDecided(outcome, decided, scope);
     } catch (err) {
       toast.error(cardDecisionError(err, link.kind));
       setAsking(null);
@@ -1137,6 +1212,10 @@ function CardDecision({
   };
   const counted = note.length >= 200;
   const ApproveIcon = approve?.icon ?? Check;
+  // A repeat-action review can be taller than the chat on enlarged text. Base UI
+  // can move focus without scrolling, including back from the dialog close button.
+  const revealAction = (event: React.FocusEvent<HTMLButtonElement>) =>
+    event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
   return (
     <>
       {approve ? (
@@ -1144,6 +1223,7 @@ function CardDecision({
           size="sm"
           className="max-lg:h-11 max-sm:flex-1 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
           data-testid={approve.testId}
+          onFocus={revealAction}
           aria-disabled={approve.disabledBy ? true : undefined}
           aria-describedby={approve.disabledBy ?? undefined}
           onClick={() => (approve.disabledBy ? undefined : ask("approved"))}
@@ -1157,6 +1237,7 @@ function CardDecision({
         variant="outline"
         className="max-lg:h-11 max-sm:flex-1"
         data-testid={deny.testId}
+        onFocus={revealAction}
         onClick={() => ask("denied")}
       >
         <X />
@@ -1170,49 +1251,64 @@ function CardDecision({
         >
           <DialogHeader>
             <DialogTitle>{c?.title}</DialogTitle>
-            <DialogDescription>{c?.body}</DialogDescription>
           </DialogHeader>
-          {c?.note ? (
-            <div className="grid gap-2">
-              <Label htmlFor={noteId}>Note (optional)</Label>
-              <Textarea
-                id={noteId}
-                data-testid="agent-card-note-input"
-                value={note}
-                maxLength={APPROVAL_NOTE_MAX}
-                rows={3}
-                className="min-h-20"
-                placeholder={c.placeholder}
-                aria-describedby={counted ? `${noteId}-count` : undefined}
-                disabled={busy}
-                onChange={(e) => setNote(e.target.value)}
-              />
-              {counted ? (
-                <p
-                  id={`${noteId}-count`}
-                  data-testid="agent-card-note-count"
-                  className="justify-self-end text-muted-foreground text-xs tabular-nums"
-                >
-                  {note.length}/{APPROVAL_NOTE_MAX}
-                </p>
-              ) : null}
-            </div>
-          ) : null}
-          <DialogFooter>
+          {/* Reusable scopes arrive after the dialog opens. Keep both actions in place as the review grows. */}
+          <DialogBody
+            className="grid min-h-16 flex-auto content-start gap-5 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            role="region"
+            aria-label="Decision details"
+            tabIndex={0}
+          >
+            <DialogDescription>
+              {scope !== "once" && c?.repeatBody ? c.repeatBody : c?.body}
+            </DialogDescription>
+            {asking === "approved" && link.kind === "tool.call" && !link.browser ? (
+              <ChatApprovalDuration link={link} busy={busy} value={scope} onChange={setScope} />
+            ) : null}
+            {c?.note ? (
+              <div className="grid gap-2">
+                <Label htmlFor={noteId}>Note (optional)</Label>
+                <Textarea
+                  id={noteId}
+                  data-testid="agent-card-note-input"
+                  value={note}
+                  maxLength={APPROVAL_NOTE_MAX}
+                  rows={3}
+                  className="min-h-20"
+                  placeholder={c.placeholder}
+                  aria-describedby={counted ? `${noteId}-count` : undefined}
+                  disabled={busy}
+                  onChange={(e) => setNote(e.target.value)}
+                />
+                {counted ? (
+                  <p
+                    id={`${noteId}-count`}
+                    data-testid="agent-card-note-count"
+                    className="justify-self-end text-muted-foreground text-xs tabular-nums"
+                  >
+                    {note.length}/{APPROVAL_NOTE_MAX}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+          </DialogBody>
+          <DialogFooter className="shrink-0">
             <Button
               ref={cancelRef}
               variant="outline"
-              className="max-lg:h-11"
+              className="scroll-my-1 max-lg:h-11"
               disabled={busy}
+              onFocus={revealAction}
               onClick={() => setAsking(null)}
             >
               Cancel
             </Button>
             <Button
               variant={asking === "approved" ? "default" : "destructive"}
-              className="max-lg:h-11"
+              className="scroll-my-1 max-lg:h-11"
               disabled={busy}
               data-testid="agent-card-confirm-submit"
+              onFocus={revealAction}
               onClick={() => void confirm()}
             >
               {busy ? <Spinner /> : asking === "approved" ? <ApproveIcon /> : <X />}
@@ -1273,7 +1369,7 @@ function useFocusAfterDecision(decided: boolean) {
       setPending(false);
     }
   }, [pending, decided]);
-  return { ref, arm: () => setPending(true) };
+  return { ref, arm: () => setPending(true), setPending };
 }
 
 /**
@@ -1312,7 +1408,14 @@ function ToolCallCard({
   const pending = link.status === "pending" && !card.decision;
   const decider = pending && mayDecide && display !== "summary";
   const openTarget = openTargetOf(card);
-  const showOpen = !!openTarget && (mayDecide || requester || (me !== null && card.decision?.by.id === me));
+  const reviewable = link.privateReview && card.viewerCanReview;
+  const review = useApproval(reviewable ? link.id : null);
+  const progress =
+    reviewable && !review.isError && matchesPrivateReview(link, review.data)
+      ? review.data?.quorum
+      : undefined;
+  const showOpen =
+    !!openTarget && (reviewable || mayDecide || requester || (me !== null && card.decision?.by.id === me));
   const waitingFor = link.waitingFor ?? "Waiting for an approver";
 
   const notices = link.warnings.filter((w) => w !== TRUNCATED_NOTICE);
@@ -1342,6 +1445,26 @@ function ToolCallCard({
   ) : null;
   const useByPassed = !!link.useBy && new Date(link.useBy).getTime() < now;
   const person = summaryRequester(card);
+  const account = requester && display === "exact" ? link.account : undefined;
+  const name = account && "name" in account ? account.name : null;
+  const gone = account && "removed" in account;
+  const accountFact = link.account ? (
+    <dl className="grid gap-x-3 gap-y-1 text-sm @[26rem]:grid-cols-[minmax(0,7.5rem)_minmax(0,1fr)]">
+      <dt className="text-muted-foreground text-xs leading-5">Account</dt>
+      <dd className="flex items-start gap-1.5 break-words" data-testid="tool-call-account">
+        <UserRound aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+        {name && account && "name" in account ? (
+          <span className="min-w-0 break-words">{name + (account.isDefault ? " (default)" : "")}</span>
+        ) : gone ? (
+          <span data-testid="tool-call-account-gone">This account was removed.</span>
+        ) : person ? (
+          "One of " + person + "'s accounts"
+        ) : (
+          "One of the requester's accounts"
+        )}
+      </dd>
+    </dl>
+  ) : null;
   const tool = fieldOf(card, "Tool") ?? "it";
 
   const stateLine = (() => {
@@ -1378,8 +1501,9 @@ function ToolCallCard({
     }
   })();
 
-  const onDecided = (outcome: "approved" | "denied") => {
-    if (outcome === "approved") toast.success(`Approved. ${bot} runs it once.`);
+  const onDecided = (outcome: "approved" | "denied", _card: AgentCard, scope: ApprovalScope) => {
+    if (outcome === "approved")
+      toast.success(scope === "once" ? `Approved. ${bot} runs it once.` : approvalReceipt(scope));
     else toast(`Denied. ${bot} won't run it.`);
     after.arm();
   };
@@ -1388,12 +1512,16 @@ function ToolCallCard({
     <>
       <div className="grid gap-3 px-3.5 pb-3.5">
         {display === "summary" ? (
-          <ToolFieldList fields={actionFields} section="action" inline />
+          <>
+            <ToolFieldList fields={actionFields} section="action" inline />
+            {accountFact}
+          </>
         ) : (
           <>
             <div className="grid gap-2">
               <SectionLabel>Action</SectionLabel>
               <ToolFieldList fields={actionFields} section="action" browser={browser} />
+              {accountFact}
             </div>
             {valueFields.length > 0 ? (
               <div className="grid gap-2 border-t pt-3">
@@ -1432,6 +1560,7 @@ function ToolCallCard({
             {waitingFor}.{requester ? " You can't approve your own request." : ""}
           </CardLine>
         ) : null}
+        <QuorumProgress value={progress} />
         {pending && display === "summary" ? (
           <CardLine testId="agent-card-waiting" icon={Hourglass}>
             {waitingFor}
@@ -1452,7 +1581,18 @@ function ToolCallCard({
       </div>
       {showOpen || decider || card.decision ? (
         <div data-testid="agent-card-actions" className={FOOTER}>
-          {showOpen && openTarget ? (
+          {progress && showOpen ? (
+            <PrivateQuorumReview
+              pointer={link}
+              label={
+                progress.canDecide
+                  ? progress.requesterConfirmation?.canConfirm
+                    ? "Review and confirm"
+                    : "Review and vote"
+                  : "Review"
+              }
+            />
+          ) : showOpen && openTarget ? (
             <Link
               href={openTarget}
               data-testid="agent-card-open"
@@ -1474,15 +1614,20 @@ function ToolCallCard({
                 messageId={messageId}
                 link={link}
                 approve={
-                  display === "exact" ? { label: "Approve", icon: Check, testId: "agent-card-approve" } : null
+                  display === "exact" && !gone
+                    ? { label: "Approve", icon: Check, testId: "agent-card-approve" }
+                    : null
                 }
                 deny={{ label: "Deny", testId: "agent-card-deny" }}
                 copy={{
                   approved: {
                     title: "Approve this action?",
+                    repeatBody: `${bot} can repeat ${tool} with exactly these values. ${runsWith(card)}`,
                     body: browser
                       ? `${bot} does it once, while the page is open${browser.signedIn ? `, signed in to ${browser.host} as you` : ""}.`
-                      : `${bot} can run ${tool} once, with exactly these values, within 15 minutes. ${runsWith(card)}`,
+                      : name
+                        ? `${bot} can run ${tool} once, with exactly these values and your account «${name}», within 15 minutes.`
+                        : `${bot} can run ${tool} once, with exactly these values, within 15 minutes. ${runsWith(card)}`,
                     confirm: "Approve",
                     note: true,
                   },
@@ -1824,6 +1969,35 @@ export function automationFailedText(
   }
 }
 
+/** The persisted review card stays generic. Use one authorized projection for the
+ * heading, schedule, instructions and confirmation while the owner can decide. */
+function automationForViewer(
+  stored: AgentCard,
+  link: AgentCardApprovalLink,
+  viewer: string | null,
+): AgentCard {
+  const review = stored.automationReview;
+  if (
+    stored.kind !== "automation" ||
+    !review ||
+    !viewer ||
+    viewer !== link.requestedForUserId ||
+    viewer !== review.draft.runAs.id ||
+    !stored.viewerCan?.includes("decide") ||
+    stored.decision ||
+    link.status !== "pending" ||
+    review.draft.status !== "pending"
+  )
+    return stored;
+  return {
+    ...stored,
+    title: review.title,
+    fields: review.fields.map((f) =>
+      f.label === "Instructions" ? { ...f, value: review.draft.instructions } : f,
+    ),
+  };
+}
+
 /**
  * A bot's natural-language automation proposal (07.6-12/15, AUTO-03, D-07, UI-SPEC Surface 5): the same fields for
  * every reader; only the person it will run as gets Edit (the editor with the draft), Create automation and Discard,
@@ -1844,7 +2018,7 @@ function AutomationProposalCard({
   const me = useMe({ enabled: false }).data?.user.id ?? null;
   const after = useFocusAfterDecision(!!card.decision);
   const known = card.viewerCan !== undefined;
-  const mayDecide = (card.viewerCan ?? []).includes("decide");
+  const mayDecide = card.fields.length > 0 && (card.viewerCan ?? []).includes("decide");
   const requester = me !== null && link.requestedForUserId === me;
   const pending = link.status === "pending" && !card.decision;
   const botName = fieldOf(card, "Bot") ?? bot;
@@ -2004,26 +2178,41 @@ function AutomationProposalCard({
   );
 }
 
-export function AgentCardView({
+interface AgentCardViewProps {
+  workMessage?: Message;
+  aiSource?: boolean;
+  messageId: string;
+  card: AgentCard;
+  summary: string;
+  /** Resolve the live report in the host conversation, including its thread when present. */
+  reportLinkFor?: (id: string) => string;
+  /** The posting agent's name, for copy that names the bot (a failed proposal's reason). */
+  authorName?: string | undefined;
+  /** 07.8-26: the posting bot (id and avatar), so a sign-in card opens its live view. */
+  author?: LiveBot | undefined;
+}
+
+export function AgentCardView(props: AgentCardViewProps) {
+  if (props.card.workCard) {
+    const source = workCardSource(props.workMessage, props.aiSource);
+    if (!source || source.messageId !== props.messageId || props.workMessage?.card !== props.card)
+      return <p role="status">This Work Zone update is unavailable.</p>;
+    return <WorkCardNotice source={source} key={JSON.stringify(source)} />;
+  }
+  return <OrdinaryAgentCard {...props} />;
+}
+
+function OrdinaryAgentCard({
   messageId,
   card: listed,
   summary,
   authorName,
   author,
-}: {
-  messageId: string;
-  card: AgentCard;
-  summary: string;
-  /** The posting agent's name, for copy that names the bot (a failed proposal's reason). */
-  authorName?: string | undefined;
-  /** 07.8-26: the posting bot (id and avatar), so a sign-in card opens its live view. */
-  author?: LiveBot | undefined;
-}) {
+  reportLinkFor,
+}: AgentCardViewProps) {
   const qc = useQueryClient();
   const card = useAgentCard(messageId, listed);
   const summaryId = useId();
-  const kind = KIND[card.kind] ?? KIND.generic;
-  const KindIcon = kind.icon;
   const openTarget = openTargetOf(card);
   const openAction = card.actions.find((a) => a.kind === "open");
   const followAction = card.actions.find((a) => a.kind === "follow");
@@ -2035,6 +2224,11 @@ export function AgentCardView({
   const toggleFollow = () =>
     void followCard(qc, messageId, !following, card).catch((err) => toast.error(errorMessage(err)));
   const hasActions = !!openTarget || showFollow || showDecide;
+  const connectorId =
+    card.kind === "generic" && openTarget?.startsWith("/settings/connections?")
+      ? Id.safeParse(new URLSearchParams(openTarget.slice(openTarget.indexOf("?") + 1)).get("connector")).data
+      : undefined;
+
   const link = approvalLinkOf(card);
   // 07.5 kinds (an action, a Work Zone proposal) render their own body and footer; every other card is unchanged.
   const linkedKind = linkedKindOf(link);
@@ -2051,6 +2245,10 @@ export function AgentCardView({
   // 07.17.1.1.2-10 (D-05, PD-20): a platform task card with its server-composed task renders as `TaskCard` inside this
   // shell, its pill from the task itself; a task card without `card.task` (an older API) stays a generic card (PD-21).
   const task = platform && card.kind === "task" && !link && !signIn && !live ? (card.task ?? null) : null;
+  // Only a workspace-owned task carries the server's research projection. An older API keeps the task body.
+  const research = task?.kind === "research" ? card.research : undefined;
+  const kind = research ? { label: "Research", icon: Telescope } : (KIND[card.kind] ?? KIND.generic);
+  const KindIcon = kind.icon;
   // 07.19-19 (D-39, PD-23): a platform `hr` step card with its server-composed rows renders as `HrCard`; the month card
   // (an approval link, no rows) keeps its approval footer, and an `hr` card without `card.hr` stays generic.
   const hr = platform && card.kind === "hr" && !link && !signIn && !live && !task ? (card.hr ?? null) : null;
@@ -2100,6 +2298,7 @@ export function AgentCardView({
   const connectorOffer = plain && card.kind === "connector_offer" ? (card.connectorOffer ?? null) : null;
   const connectorSetup = plain && card.kind === "connector_setup" ? (card.connectorSetup ?? null) : null;
   const viewerId = useMe({ enabled: false }).data?.user.id ?? null;
+  const automation = link && linkedKind === "automation" ? automationForViewer(card, link, viewerId) : null;
   // An open profile (pending, blocked, stale) reads Expired on its own at its expiry, like a question.
   const profileOpen =
     profile?.state === "pending" || profile?.state === "blocked" || profile?.state === "stale";
@@ -2111,39 +2310,47 @@ export function AgentCardView({
   const skillAsker = viewerId !== null && viewerId === (link?.requestedForUserId ?? null);
   // What the viewer's own Save learned (a refusal, a newer version): held here so the pill and the body agree.
   const [profileLocal, setProfileLocal] = useState<ProfileLocal>(null);
-  const ownPill = profile
-    ? profilePillOf(
-        withProfileLocal(profile, profileLocal),
-        viewerId !== null && viewerId === (link?.requestedForUserId ?? null),
-        profileNow,
-      )
-    : skillDraft
-      ? skillCardPill(skillCardShownState(skillDraft, skillNow), skillAsker)
-      : connectorOffer
-        ? connectorOfferPillOf(connectorOffer)
-        : connectorSetup
-          ? connectorSetupPillOf(connectorSetup)
-          : null;
+  const projectNow = useNow(
+    platform && (card.workProject || card.workProjectUpdate) ? link?.expiresAt : null,
+  );
+  const project = platform && link ? projectPill(card, projectNow) : null;
+  const ownPill =
+    project ??
+    (profile
+      ? profilePillOf(
+          withProfileLocal(profile, profileLocal),
+          viewerId !== null && viewerId === (link?.requestedForUserId ?? null),
+          profileNow,
+        )
+      : skillDraft
+        ? skillCardPill(skillCardShownState(skillDraft, skillNow), skillAsker)
+        : connectorOffer
+          ? connectorOfferPillOf(connectorOffer)
+          : connectorSetup
+            ? connectorSetupPillOf(connectorSetup)
+            : null);
   // One body of the 07.26 kinds: it shows its own lines, so the frame's notices, fields and approval parts stay out.
   const own = !!ownPill;
-  const pillStatus = questionPill
-    ? questionPill.status
-    : ownPill
-      ? ownPill.status
-      : task
-        ? taskCardStatus(task.status)
-        : card.status;
+  const projectedPill = questionPill ?? ownPill ?? (research ? researchPill(research.phase) : null);
+  const pillStatus = projectedPill?.status ?? (task ? taskCardStatus(task.status) : card.status);
   const statusLabel = platform
-    ? questionPill
-      ? questionPill.label
-      : ownPill
-        ? ownPill.label
-        : live
-          ? workSessionStatusWord(card.status, card.statusLabel)
-          : task
-            ? taskStatusLabel(task.status, task.outcome)
-            : card.statusLabel
+    ? (projectedPill?.label ??
+      (live
+        ? workSessionStatusWord(card.status, card.statusLabel)
+        : task
+          ? taskStatusLabel(task.status, task.outcome)
+          : card.statusLabel))
     : undefined;
+  const afterStop = useFocusAfterDecision(!!task && (!isActiveTask(task) || pillStatus !== "running"));
+  if (isMiniAppCard(listed.kind))
+    return (
+      <MiniAppCard
+        kind={listed.kind}
+        messageId={messageId}
+        version={listed.version}
+        platformOwned={!!listed.platformOwned}
+      />
+    );
   const notices = platform && !linkedKind && !signIn && !question && !own ? (card.notices ?? []) : [];
   const agent = author ? { id: author.id, name: author.name } : null;
 
@@ -2175,7 +2382,7 @@ export function AgentCardView({
             // The sign-in pill is long ("Sign-in needed"), and so are a proposal's ("Created with changes") and a
             // question's ("Waiting for you", 07.24-40), a profile's or a connector setup's ("Each person's account",
             // 07.26-32): on a narrow card it drops under the kind and badge instead of covering the badge.
-            (signIn || linkedKind === "automation" || question || own) && "flex-wrap gap-y-1.5",
+            (signIn || linkedKind === "automation" || question || own || research) && "flex-wrap gap-y-1.5",
           )}
         >
           <span
@@ -2198,19 +2405,33 @@ export function AgentCardView({
             <LinkedApprovalPillNow key={link.status} link={link} />
           ) : link && !own ? (
             <ApprovalStatusPill key={link.status} status={link.status} />
+          ) : task ? (
+            <div
+              ref={afterStop.ref}
+              tabIndex={-1}
+              className="rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <StatusPill
+                key={research?.phase ?? `${pillStatus}:${statusLabel ?? ""}`}
+                status={pillStatus}
+                label={statusLabel}
+              />
+            </div>
           ) : (
             <StatusPill key={`${pillStatus}:${statusLabel ?? ""}`} status={pillStatus} label={statusLabel} />
           )}
         </div>
         {live ? (
           <WorkSessionCardHeading card={card} titleId={`${summaryId}-title`} />
+        ) : research ? (
+          <ResearchQuestion titleId={`${summaryId}-title`} text={research.question} />
         ) : (
           <h3
             id={`${summaryId}-title`}
             data-testid="agent-card-title"
             className="break-words font-semibold text-[15px] leading-snug"
           >
-            {question ? <UntrustedText text={question.question} /> : card.title}
+            {question ? <UntrustedText text={question.question} /> : (automation?.title ?? card.title)}
           </h3>
         )}
         {notices.map((n, i) => (
@@ -2269,12 +2490,28 @@ export function AgentCardView({
           link={signIn}
           bot={author ?? { id: messageId, name: bot, avatarUrl: null }}
         />
+      ) : project && link ? (
+        <ProjectCard
+          card={card}
+          expired={project.label === "Expired"}
+          refresh={(qc) => void refreshCard(qc, messageId)}
+        >
+          <p className="text-muted-foreground">
+            Only you can approve this change.{" "}
+            {link.expiresAt ? cardExpiresIn(link.expiresAt, projectNow) : ""}
+          </p>
+          {card.viewerCan?.includes("decide") && link.status === "pending" ? (
+            <div className="flex flex-wrap gap-2">
+              <LinkedDecisionButtons messageId={messageId} card={card} link={link} />
+            </div>
+          ) : null}
+        </ProjectCard>
       ) : link && linkedKind === "tool" ? (
         <ToolCallCard messageId={messageId} card={card} link={link} bot={bot} />
       ) : link && linkedKind === "work_zone" ? (
         <WorkZoneProposalCard messageId={messageId} card={card} link={link} bot={bot} />
-      ) : link && linkedKind === "automation" ? (
-        <AutomationProposalCard messageId={messageId} card={card} link={link} bot={bot} />
+      ) : link && automation ? (
+        <AutomationProposalCard messageId={messageId} card={automation} link={link} bot={bot} />
       ) : profile ? (
         <ProfileCard
           messageId={messageId}
@@ -2297,7 +2534,16 @@ export function AgentCardView({
       ) : live ? (
         <WorkSessionCard messageId={messageId} card={card} />
       ) : task ? (
-        <TaskCard messageId={messageId} card={card} task={task} />
+        <TaskCard
+          messageId={messageId}
+          card={card}
+          task={task}
+          research={research}
+          agentName={author?.name ?? bot}
+          agentId={author?.id}
+          onStopChange={afterStop.setPending}
+          reportHref={research?.reportMessageId ? reportLinkFor?.(research.reportMessageId) : undefined}
+        />
       ) : hr ? (
         <HrCard messageId={messageId} card={card} hr={hr} summary={summary} />
       ) : question ? (
@@ -2325,6 +2571,15 @@ export function AgentCardView({
             >
               {openAction?.label ?? "Open"}
               <ArrowRight />
+            </Link>
+          ) : null}
+          {connectorId ? (
+            <Link
+              className={buttonVariants({ size: "sm", variant: "ghost" })}
+              href={"/connectors/" + connectorId}
+              data-testid="agent-card-connector"
+            >
+              Open connector page
             </Link>
           ) : null}
           {showFollow ? (

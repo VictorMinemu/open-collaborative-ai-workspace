@@ -257,7 +257,10 @@ describe("tracer: an admin asks before every Acme CRM tool and reads it back wit
     const names = page.catalog.flatMap((g: Json) => g.tools.map((t: Json) => t.name));
     expect(names).not.toContain("web_search");
     expect(names).not.toContain("web_fetch");
-    expect(names.filter((n: string) => n.toLowerCase().startsWith("ocw_"))).toEqual(["ocw_http_request"]);
+    expect(names.filter((n: string) => n.toLowerCase().startsWith("ocw_"))).toEqual([
+      "ocw_http_request",
+      "ocw_delegate_bot",
+    ]);
   });
 
   it("the access probe tells an admin everything and a standard member nothing", async () => {
@@ -268,6 +271,7 @@ describe("tracer: an admin asks before every Acme CRM tool and reads it back wit
       .sort();
     const v = await ok(victor.request("GET", "/api/v1/tool-approval-policies/access"));
     expect(v.manageable.organization).toBe(true);
+    expect(v.canViewStatistics).toBe(true);
     expect([...v.manageable.unitIds].sort()).toEqual(all);
     for (const member of [sam, dana]) {
       expect(await ok(member.request("GET", "/api/v1/tool-approval-policies/access"))).toEqual({
@@ -277,10 +281,12 @@ describe("tracer: an admin asks before every Acme CRM tool and reads it back wit
     // A lead manages the units they lead and their subtrees, never the organization.
     const m = await ok(marta.request("GET", "/api/v1/tool-approval-policies/access"));
     expect(m.manageable.organization).toBe(false);
+    expect(m.canViewStatistics).toBeUndefined();
     expect([...m.manageable.unitIds].sort()).toEqual([sales, salesEast].sort());
     // Organization B's admin manages organization B, which has no units: none of organization A's ids.
     expect(await ok(eve.request("GET", "/api/v1/tool-approval-policies/access"))).toEqual({
       manageable: { organization: true, unitIds: [] },
+      canViewStatistics: true,
     });
   });
 
@@ -699,7 +705,7 @@ describe("organization B never sees or changes organization A's rules (C-02)", (
       "GET /api/v1/tool-approval-policies": async () => {
         const page = await ok(eve.request("GET", "/api/v1/tool-approval-policies?scope=org"));
         expect(page.policies).toEqual([]);
-        expect(page.catalog.map((g: Json) => g.source.kind)).toEqual(["http"]);
+        expect(page.catalog.map((g: Json) => g.source.kind)).toEqual(["http", "delegation"]);
         clean(page);
         await fails(eve.request("GET", `/api/v1/tool-approval-policies?scope=${sales}`), 404);
       },
@@ -721,6 +727,16 @@ describe("organization B never sees or changes organization A's rules (C-02)", (
         for (const id of [aOrg.id, aSales.id]) {
           await fails(eve.request("DELETE", `/api/v1/tool-approval-policies/${id}?expectedVersion=1`), 404);
         }
+      },
+      "POST /api/v1/tool-approval-policies/me/bulk": async () => {
+        await fails(
+          eve.request("POST", "/api/v1/tool-approval-policies/me/bulk", {
+            serverId: sales,
+            mode: "always",
+            filter: "changes_data",
+          }),
+          404,
+        );
       },
       "GET /api/v1/tool-approval-policies/history": async () => {
         const h = await ok(eve.request("GET", "/api/v1/tool-approval-policies/history?scope=org"));

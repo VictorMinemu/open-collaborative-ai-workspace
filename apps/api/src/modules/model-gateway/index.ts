@@ -42,6 +42,13 @@ import {
   PlanTokenUnavailableError,
 } from "./errors";
 import { loadAiChatPolicy } from "./policy";
+import { eligibleInference } from "./private-eligibility";
+
+export type { PrivateInference } from "./private-eligibility";
+export function resolvePrivateInference(core: Core, tx: Tx, requester: string, now: Date, pin?: string) {
+  return eligibleInference(core, tx, requester, createModelGateway, now, pin);
+}
+
 import { mockLanguageModel, type OrgProviderKind, orgLanguageModel, orgModelCaps } from "./registry";
 import { registerModelRoutes } from "./routes";
 import {
@@ -135,15 +142,19 @@ export interface ResolvedModel {
   /**
    * Provider-executed tools this backend may be offered (05-11): the plan's hosted `web_search` when its
    * `caps.webSearch` is "hosted"; empty on organization keys and the mock (D-04: their web search is the API's
-   * SearXNG function tool, never a provider-hosted, metered one).
+   * workspace search function, never a provider-hosted, metered one).
    */
   hostedTools: ToolSet;
 }
 
 export interface ModelGateway {
+  /** Only public-scope reservations may use this branch. It has no member credential path. */
+  resolveExternal(tx: Tx, ref: ModelRef): Promise<ResolvedModel>;
   /** Throws `ModelUnavailableError` when the requester cannot use `ref` right now. */
   resolve(tx: Tx, ref: ModelRef, requesterUserId: string): Promise<ResolvedModel>;
   listModels(tx: Tx, requesterUserId: string): Promise<AiModelList>;
+  /** Only configured organization models. This enumeration never refreshes a subscription or fetches a catalog. */
+  reviewCatalog(tx: Tx): Promise<{ models: ModelRef[]; versions: string[]; policy: AiChatPolicy }>;
   classify(err: unknown): ClassifiedModelError;
   /** Applies the credential transition a classified failure implies (needs_reconnect, not_eligible). */
   reportFailure(tx: Tx, ref: ModelRef, requesterUserId: string, e: ClassifiedModelError): Promise<void>;
@@ -220,8 +231,9 @@ const STATE_REASON: Record<Exclude<ChatgptPlanState, "connected">, ModelUnavaila
 
 export function createModelGateway(core: Core, opts: { fetch?: typeof fetch } = {}): ModelGateway {
   const fetchImpl = opts.fetch ?? fetch;
-  /** Web search on org keys and the mock is the SearXNG function tool: only when the operator configured it. */
-  const functionSearch = (): ModelCaps["webSearch"] => (core.env.OCW_AI_SEARXNG_URL ? "function" : "none");
+  /** Direct providers work without a configured metasearch service. The operator can switch all web tools off. */
+  const functionSearch = (): ModelCaps["webSearch"] =>
+    core.env.OCW_WEB_RESEARCH === "off" ? "none" : "function";
   const orgCaps = (provider: ModelRef["provider"], modelId: string): ModelCaps => ({
     ...orgModelCaps(provider, modelId),
     webSearch: functionSearch(),
@@ -241,7 +253,7 @@ export function createModelGateway(core: Core, opts: { fetch?: typeof fetch } = 
   }
   const planCapsFor = (slug: string, refused: Set<string>, inputModalities?: string[]): ModelCaps => {
     const caps = planCaps(slug, inputModalities);
-    return refused.has(slug) ? { ...caps, webSearch: "none" } : caps;
+    return core.env.OCW_WEB_RESEARCH === "off" || refused.has(slug) ? { ...caps, webSearch: "none" } : caps;
   };
   /** Catalog labels seen by this process (labels only; the catalog itself is cached per credential in Redis). */
   const labels = new Map<string, string>();
@@ -397,6 +409,11 @@ export function createModelGateway(core: Core, opts: { fetch?: typeof fetch } = 
   }
 
   const gateway: ModelGateway = {
+    async resolveExternal(tx, ref) {
+      if (ref.backend === "mock" && ref.provider === "mock") return resolveMock(ref);
+      if (ref.backend === "org_key" && ref.provider === "openai-compatible") return resolveOrgKey(tx, ref);
+      throw new ModelUnavailableError("not_allowed");
+    },
     classify,
 
     async resolveTranscription(tx, choice) {
@@ -448,6 +465,25 @@ export function createModelGateway(core: Core, opts: { fetch?: typeof fetch } = 
         case "mock":
           return resolveMock(ref);
       }
+    },
+
+    async reviewCatalog(tx) {
+      const policy = await loadAiChatPolicy(tx);
+      const models = (await organizationModels(tx, policy)).filter((m) => m.available).map((m) => m.ref);
+      const versions = (
+        await tx
+          .select({
+            id: modelProviders.id,
+            provider: modelProviders.provider,
+            changed: modelProviders.updatedAt,
+          })
+          .from(modelProviders)
+          .orderBy(asc(modelProviders.id))
+      )
+        .filter((row) => models.some((m) => m.provider === row.provider))
+        .map((row) => [row.id, row.changed].join("/"));
+      if (core.env.OCW_MODEL_PROVIDER === "mock") models.push(MOCK_REF);
+      return { models, versions, policy };
     },
 
     async listModels(tx, requesterUserId) {
@@ -599,3 +635,19 @@ export function createModelGatewayModule(core: Core, gateway: ModelGateway): Api
     },
   };
 }
+
+export { generateExternal } from "./external-generation";
+export {
+  boundExternalQuote,
+  costOf,
+  ExternalQuote,
+  type ExternalUsage,
+  quoteExternalGeneration,
+} from "./external-pricing";
+export {
+  isIssuedBound,
+  type PulseBound,
+  type PulseUnits,
+  pulseReceipt,
+  resolvePulseBound,
+} from "./pulse-bound";

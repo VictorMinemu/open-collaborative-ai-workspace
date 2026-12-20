@@ -29,7 +29,7 @@ export async function unitForSession(
     .from(workSessions)
     .innerJoin(workProjectRepos, eq(workProjectRepos.projectId, workSessions.projectId))
     .innerJoin(orgUnits, and(eq(orgUnits.id, workProjectRepos.unitId), eq(orgUnits.kind, "project")))
-    .where(eq(workSessions.id, sessionId))
+    .where(and(eq(workSessions.id, sessionId), isNull(workSessions.folderPreparationId)))
     .limit(1);
   return row ?? null;
 }

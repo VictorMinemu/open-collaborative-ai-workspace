@@ -1,8 +1,11 @@
-import { composeNoticeTitle, NOTICE_LIMITS } from "@ocw/contracts";
+import { BACKGROUND_ATTENTION, composeNoticeTitle, NOTICE_LIMITS } from "@ocw/contracts";
 import { notices, personPreferences, type Tx, tenantOf } from "@ocw/db";
-import { and, count, desc, eq, gt, ne, sql } from "drizzle-orm";
+import { and, desc, eq, gt, ne, type SQL, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { createNoticeWriter } from "../../lib/notices";
+import { createPermissionService, type PermissionService } from "../organization";
+import { currentFollowSources } from "../work-session";
+import { isFailure } from "./recovery";
 
 /**
  * Phase 07.24 (D-08, D-33; AGS2-02): the daily summary. With the summary on, digestible notices arrive silent (decided
@@ -85,36 +88,37 @@ async function markDigested(tx: Tx, userId: string, localDate: string): Promise<
  */
 export async function composeDigest(
   tx: Tx,
-  core: Pick<Core, "realtime" | "notices">,
+  core: Pick<Core, "realtime" | "notices" | "db" | "audit">,
   p: { userId: string; localDate: string },
 ): Promise<{ noticeId: string } | null> {
   // The instant of her latest summary, compared in SQL at full precision (a JS Date would drop the microseconds).
   const since = sql`coalesce(
     (select max(d.created_at) from app.notices d where d.user_id = ${p.userId}::uuid and d.kind = 'digest.daily'),
     now() - interval '24 hours')`;
+  const sources = await currentFollowSources(tx, createPermissionService(core));
   const quiet = and(
+    sql`(${notices.kind}<>'work_session.follow' or ${notices.id} in (${sources}))`,
     eq(notices.userId, p.userId),
     eq(notices.silent, true),
     ne(notices.state, "done"),
     gt(notices.createdAt, since),
   );
-  const [counted] = await tx.select({ n: count() }).from(notices).where(quiet);
-  const total = Number(counted?.n ?? 0);
+  const newest = await tx
+    .select({ title: notices.title, kind: notices.kind, total: sql<number>`count(*) over()::int` })
+    .from(notices)
+    .where(quiet)
+    .orderBy(desc(notices.createdAt), desc(notices.id))
+    .limit(DIGEST_LINES);
+  const total = newest[0]?.total ?? 0;
   let written: { id: string } | null = null;
   if (total > 0) {
-    const newest = await tx
-      .select({ title: notices.title })
-      .from(notices)
-      .where(quiet)
-      .orderBy(desc(notices.createdAt), desc(notices.id))
-      .limit(DIGEST_LINES);
     const writer = core.notices ?? createNoticeWriter(core);
     written = await writer.write(tx, {
       userId: p.userId,
       kind: "digest.daily",
       title: composeNoticeTitle("digest.daily", { count: total }),
       body: digestBody(
-        newest.map((r) => r.title),
+        newest.map((r) => (isFailure(r.kind) ? BACKGROUND_ATTENTION : r.title)),
         total,
       ),
       dedupeKey: `digest:${p.localDate}`,
@@ -131,7 +135,7 @@ export async function composeDigest(
  * stops the others and is logged with ids only. Answers how many summaries were written.
  */
 export async function runDigestSweep(
-  core: Pick<Core, "db" | "log" | "realtime" | "notices">,
+  core: Pick<Core, "db" | "audit" | "log" | "realtime" | "notices">,
 ): Promise<number> {
   const due = await core.db.pool.query<{ organization_id: string; user_id: string; local_date: string }>(
     "select organization_id, user_id, local_date::text as local_date from app.due_notice_digests($1)",
@@ -171,4 +175,65 @@ export async function runPurge(core: Pick<Core, "db">): Promise<number> {
     if (n < PURGE_BATCH) break;
   }
   return purged;
+}
+
+/** The same interval is used for the historical list, count and body. */
+function digestWindow(owner: SQL, at: SQL) {
+  return sql`n.user_id=${owner} and n.silent and n.created_at<${at}
+   and (n.done_at is null or n.done_at>${at})
+   and n.created_at>coalesce((select max(p.created_at) from app.notices p where p.user_id=${owner} and p.kind='digest.daily' and p.created_at<${at}),${at}-interval '24 hours')`;
+}
+
+/** Scope the query before pagination, counts, updates and delayed delivery.
+ * A legacy digest without session notices retains its existing behavior. */
+export async function noticeScope(tx: Tx, perms: PermissionService) {
+  const sources = await currentFollowSources(tx, perms);
+  const window = digestWindow(sql`${notices.userId}`, sql`${notices.createdAt}`);
+  const visible = sql`case when ${notices.kind}='work_session.follow' then ${notices.id} in (${sources})
+    when ${notices.kind}='digest.daily' then
+      not exists(select from app.notices n where ${window} and n.kind='work_session.follow')
+      or exists(select from app.notices n where ${window} and (n.kind<>'work_session.follow' or n.id in (${sources})))
+    else true end`;
+  return { sources, visible };
+}
+
+/** A legacy digest is denormalized text with no per-line permission data.
+ * Rebuild the owner's summary in one query using the same window. Restored
+ * old data never shows a lost integration's label or a dead destination. */
+export async function projectDigestBodies(
+  tx: Tx,
+  rows: readonly (typeof notices.$inferSelect)[],
+  sources: SQL,
+) {
+  const result = new Map<string, { title: string; body: string }>();
+  const { userId } = tenantOf(tx);
+  if (!rows.length || !userId) return result;
+  const data = await tx.execute<{
+    id: string;
+    kind: typeof notices.$inferSelect.kind;
+    title: string;
+    total: number;
+  }>(sql`
+ select d.id,x.kind,x.title,x.total from app.notices d cross join lateral(
+   select n.kind,n.title,count(*) over()::int as total from app.notices n
+   where ${digestWindow(sql`d.user_id`, sql`d.created_at`)}
+      and (n.kind<>'work_session.follow' or n.id in (${sources}))
+   order by n.created_at desc,n.id desc limit ${DIGEST_LINES}
+ ) x where d.user_id=${userId} and d.id in (${sql.join(
+   rows.map((r) => sql`${r.id}::uuid`),
+   sql`, `,
+ )})`);
+  for (const d of rows) {
+    const lines = data.rows.filter((r) => r.id === d.id);
+    const total = lines[0]?.total;
+    if (total)
+      result.set(d.id, {
+        title: composeNoticeTitle("digest.daily", { count: total }),
+        body: digestBody(
+          lines.map((line) => (isFailure(line.kind) ? BACKGROUND_ATTENTION : line.title)),
+          total,
+        ),
+      });
+  }
+  return result;
 }

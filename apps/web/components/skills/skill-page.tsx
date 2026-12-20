@@ -70,6 +70,7 @@ export interface SkillPageProps {
   strips?: ReactNode;
   /** The active tab's body. */
   children?: ReactNode;
+  growth?: ReactNode;
   /** The maintainer's working copy has changes: a slim line on every other tab opens Files (§ 2.5). */
   unsavedLine?: boolean;
   onRetry: () => void;
@@ -128,6 +129,7 @@ export function SkillPage({
   header,
   strips,
   children,
+  growth,
   unsavedLine = false,
   onRetry,
   retrying,
@@ -205,6 +207,7 @@ export function SkillPage({
         </TabsList>
         <TabsContent value={active} className="scrollbar-thin flex min-h-0 flex-col overflow-y-auto">
           {children}
+          {active === "overview" && !builtin && !detail.archived && detail.viewer.maintainer ? growth : null}
         </TabsContent>
       </Tabs>
     </div>

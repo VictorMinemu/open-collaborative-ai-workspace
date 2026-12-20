@@ -20,6 +20,7 @@ import { HttpError } from "../../lib/errors";
 import type { AttachmentRow } from "../artifact";
 import type { AuditService } from "../audit";
 import { catalogFor } from "./controls";
+import { folderClosed } from "./folder-gate";
 import { checkImageBudget, currentSessionModel } from "./images";
 import { loadBotFileLimit } from "./policy";
 import type { SessionRow } from "./service";
@@ -128,6 +129,7 @@ export async function decidePromptAttachments(
   serverMaxBytes: number,
 ): Promise<PromptAttachmentPlan> {
   if (rows.length === 0) return { inline: [], files: [] };
+  if (s.folderPreparationId) throw folderClosed();
   const facts = await deviceFacts(tx, s);
   const plan = planPromptAttachments(rows, facts.model);
   checkImageBudget(plan.inline);
@@ -171,9 +173,15 @@ export async function decidePromptFilesAtDispatch(
   const [gone] = await tx
     .select({ id: attachments.id })
     .from(attachments)
-    .where(and(eq(attachments.workPromptId, promptId), ne(attachments.status, "ready")))
+    .where(
+      and(
+        eq(attachments.workPromptId, promptId),
+        eq(attachments.workResult, false),
+        ne(attachments.status, "ready"),
+      ),
+    )
     .limit(1);
-  if (gone) return { ok: false, reason: "file_unavailable" };
+  if (gone || (s.folderPreparationId && rows.length > 0)) return { ok: false, reason: "file_unavailable" };
   if (rows.length === 0) return { ok: true, inline: [], files: [], limit: null };
   const facts = await deviceFacts(tx, s);
   const plan = planPromptAttachments(rows, facts.model);
@@ -201,6 +209,7 @@ export async function openPromptFileTransfers(
 ): Promise<PromptFile[]> {
   const limit = plan.limit;
   if (plan.files.length === 0 || !limit) return [];
+  if (s.folderPreparationId) throw folderClosed();
   const files: PromptFile[] = [];
   for (const { row, path } of plan.files) {
     const transferId = randomUUID();

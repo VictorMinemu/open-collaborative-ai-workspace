@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Container,
   Globe,
+  LayoutGrid,
   Lock,
   MonitorPlay,
   Package,
@@ -56,6 +57,8 @@ const SOURCE_ICON = {
   http: Globe,
   sandbox: Container,
   browser: MonitorPlay,
+  delegation: UserCheck,
+  mini_app: LayoutGrid,
 } as const satisfies Record<ApprovableGroup["source"]["kind"], unknown>;
 
 /** "MCP server · 2 tools", "Connector · 12 tools", "Approved plugin tools · 3", "HTTP requests with a Keychain key". */
@@ -71,6 +74,10 @@ export function groupMeta(group: ApprovableGroup): string {
       return `Approved plugin tools · ${n}`;
     case "sandbox":
       return `Sandbox · ${tools}`;
+    case "delegation":
+      return "Additional reviewers · requester approval always required";
+    case "mini_app":
+      return `Mini apps · ${tools}`;
     case "browser":
       return `Browser · ${tools}`;
     default:
@@ -226,8 +233,8 @@ export function ToolPolicyGroup({
 
 /**
  * One tool (or the whole server): name, effect, mode chip, approvers or where the mode comes from, Edit. Below 768 the
- * whole row is the Edit button (min-h 56). An upper rule that already asks every time leaves nothing to add: Edit is
- * `aria-disabled`, described by the visible reason (P-04).
+ * whole row is the Edit button (min-h 56). An inherited Always rule locks Edit. A separate
+ * action lets the unit add reviewers while keeping that rule in effect.
  */
 export function ToolPolicyRow({
   row,
@@ -296,13 +303,19 @@ export function ToolPolicyRow({
         Edit
       </Button>
       {mode.locked ? (
-        <p
-          id={reasonId}
-          className="text-muted-foreground text-xs md:col-span-4"
-          data-testid="policy-locked-reason"
-        >
-          {inheritedReason(mode.inheritedMode, mode.inheritedScopeLabel)}
-        </p>
+        <div className="flex flex-wrap items-center gap-2 md:col-span-4">
+          <p id={reasonId} className="text-muted-foreground text-xs" data-testid="policy-locked-reason">
+            {inheritedReason(mode.inheritedMode, mode.inheritedScopeLabel)}
+          </p>
+          <Button
+            className="min-h-11 md:min-h-8"
+            size="sm"
+            variant="outline"
+            onClick={(event) => onEdit(event.currentTarget)}
+          >
+            {mode.own?.quorum ? "Edit additional reviewers" : "Require additional reviewers"}
+          </Button>
+        </div>
       ) : (
         <>
           {/* Phone: the whole row opens the rule dialog (one button, min-h 56). */}

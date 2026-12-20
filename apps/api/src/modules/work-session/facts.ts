@@ -1,7 +1,9 @@
+import type { SessionAudienceInput, WorkSessionTemplate } from "@ocw/contracts";
 import { type Tx, workSessions } from "@ocw/db";
 import { inArray, type SQL, sql } from "drizzle-orm";
 import type { OriginNameResolver, OriginNameResult } from "../../lib/origin-names";
 import { type PermissionService, type ResourceFacts, uuidArray, workSessionResource } from "../organization";
+import { checkMcpAudience } from "./mcp-audience";
 
 type SessionRef = Pick<typeof workSessions.$inferSelect, "id" | "createdBy" | "deviceId">;
 
@@ -12,13 +14,31 @@ type SessionRef = Pick<typeof workSessions.$inferSelect, "id" | "createdBy" | "d
 export const sessionAccessSql = (userId: string): SQL<string[]> =>
   sql<string[]>`app.work_session_access(${workSessions.id}, ${userId}::uuid)`;
 
+/** People eligible for the device audience of a personal project draft. */
+export async function draftDeviceViewers(tx: Tx, draft: SessionRef): Promise<string[]> {
+  // An editor with device access is still eligible. The enumerator reports
+  // 'owner' first for the draft, so check that editor's independent viewer fact.
+  const res = await tx.execute(sql`
+    select user_id::text as user_id from app.work_session_viewers(${draft.id}::uuid)
+    where reason = 'device'
+       or (reason = 'owner' and 'viewer' = any(app.work_session_access(${draft.id}::uuid, user_id)))`);
+  return (res.rows as Array<{ user_id: string }>).map((r) => r.user_id);
+}
+
+/** Only a server-selected subject can contribute a ceiling. Never carry a previous viewer's decision. */
+export const sessionTemplateSql = (userId: string) =>
+  sql<WorkSessionTemplate | null>`app.work_session_template(${workSessions.id}, 'user', ${userId}::uuid)`;
+
 /**
  * One session row as the resolver needs it (Phase 07.9, C-01): the device's owner and revocation (Device layer, D-11),
  * the team project's unit path (`[]` for a personal project; unit rules, module rows and lead grants reach the session
  * through it) and the principal's audience facts from `app.work_session_access` (the one SQL rule, P-03).
  */
 export interface SessionFactsRow {
-  createdBy: string;
+  sessionId?: string;
+  sessionMissing?: boolean;
+  sessionTemplate?: WorkSessionTemplate;
+  createdBy: string | null;
   deviceOwnerUserId: string | null;
   deviceRevoked: boolean;
   unitPath: readonly string[];
@@ -26,11 +46,26 @@ export interface SessionFactsRow {
 }
 
 /**
+ * Per-principal facts supplied by the server for this decision only. The file authority must
+ * recheck membership, access and the exact grant against the independent target on every use.
+ * Never populate these from a request, a device event or another participant's assignment.
+ */
+type SessionPermissionContext = Pick<ResourceFacts, "sessionTemplate" | "fileId" | "sessionFile"> & {
+  /** Independent agent decision. Its sponsor is checked separately with the ordinary user facts. */
+  agentId?: string;
+};
+
+/**
  * THE builder of a session resource (Pitfall 3): every reader (list, detail, prompts, commands, interrupt, approvals,
  * settings, controls, diff, archive, attachments, the `ws:` authorizer) gets its facts from here, through
  * `sessionFacts`, `sessionFactsForUsers` or `WorkSessionService.readableSessions`, so the audience is never copied.
  */
-export function sessionResourceOf(row: SessionFactsRow, userId: string | null, tool?: string): ResourceFacts {
+export function sessionResourceOf(
+  row: SessionFactsRow,
+  userId: string | null,
+  tool?: string,
+  context?: SessionPermissionContext,
+): ResourceFacts {
   return workSessionResource(
     {
       createdBy: row.createdBy,
@@ -38,6 +73,11 @@ export function sessionResourceOf(row: SessionFactsRow, userId: string | null, t
       deviceRevoked: row.deviceRevoked,
       access: row.access,
       unitPath: row.unitPath,
+      sessionId: row.sessionId,
+      sessionMissing: row.sessionMissing,
+      sessionTemplate: row.sessionTemplate ?? context?.sessionTemplate,
+      fileId: context?.fileId,
+      sessionFile: context?.sessionFile,
       tool: tool ?? null,
     },
     userId,
@@ -49,14 +89,21 @@ interface SessionShape {
   owner: string | null;
   revoked: boolean;
   unit_path: string[] | null;
+  template: WorkSessionTemplate | null;
 }
 
 const fromShape = (
   s: SessionRef,
   shape: SessionShape | undefined,
+  userId: string,
   access: readonly string[],
 ): SessionFactsRow => ({
-  createdBy: s.createdBy,
+  sessionId: s.id,
+  sessionMissing: !shape,
+  sessionTemplate: shape?.template ?? undefined,
+  // A delayed job or subscription can hold a reference from before an ownership transfer.
+  // Only the current audience query can name this user as the creator.
+  createdBy: access.includes("creator") || access.includes("creator_left") ? userId : null,
   deviceOwnerUserId: shape?.owner ?? null,
   // A session whose device row is gone is treated as on a revoked device (fail closed, as before).
   deviceRevoked: !shape || shape.revoked,
@@ -82,18 +129,26 @@ export async function sessionFacts(
   userId: string,
   s: SessionRef,
   tool?: string,
+  context?: SessionPermissionContext,
 ): Promise<ResourceFacts> {
   const res = await tx.execute(sql`
-    select shape.*, app.work_session_access(${s.id}::uuid, ${userId}::uuid) as access
+    select shape.*, app.work_session_access(${s.id}::uuid, ${userId}::uuid) as access,
+           app.work_session_template(${s.id}::uuid, ${context?.agentId ? "agent" : "user"},
+                                     ${context?.agentId ?? userId}::uuid) as template
       from (${shapeSql(s.id)}) shape`);
   const row = res.rows[0] as (SessionShape & { access: string[] | null }) | undefined;
-  return sessionResourceOf(fromShape(s, row, row?.access ?? []), userId, tool);
+  return sessionResourceOf(
+    fromShape(s, row, userId, await checkMcpAudience(tx, s.id, userId, row?.access ?? [])),
+    userId,
+    tool,
+    context,
+  );
 }
 
 /**
  * The same facts for many people at once (live fan-out, re-authorization): one query over the ids, so every person is
- * decided by the same rule as the request routes. Ids outside the tenant get no facts beyond the relations their ids
- * name (the SQL rule returns `{}` for anyone who is not an active member).
+ * decided by the same rule as the request routes. The SQL rule returns no access for inactive members,
+ * and a missing session shape prevents even an administrator from reaching across tenants.
  */
 export async function sessionFactsForUsers(
   tx: Tx,
@@ -112,6 +167,7 @@ export async function sessionFactsForSessions(
   tx: Tx,
   sessions: readonly SessionRef[],
   userIds: readonly string[],
+  tool?: string,
 ): Promise<Map<string, Map<string, ResourceFacts>>> {
   const out = new Map<string, Map<string, ResourceFacts>>();
   for (const s of sessions) out.set(s.id, new Map());
@@ -125,7 +181,8 @@ export async function sessionFactsForSessions(
         from unnest(${uuidArray([...byId.keys()])}) as s(id)
         left join lateral app.work_session_shape(s.id) sh on true)
     select shape.id::text as session_id, u.id::text as user_id, shape.owner, shape.revoked, shape.unit_path,
-           app.work_session_access(shape.id, u.id) as access
+           app.work_session_access(shape.id, u.id) as access,
+           app.work_session_template(shape.id, 'user', u.id) as template
       from shape cross join unnest(${uuidArray(users)}) as u(id)`);
   type Row = Omit<SessionShape, "revoked"> & {
     revoked: boolean | null;
@@ -138,7 +195,16 @@ export async function sessionFactsForSessions(
     if (!s) continue;
     // No shape row (the session is not in this tenant): no device facts, fail closed.
     const shape = r.revoked === null ? undefined : { ...r, revoked: r.revoked };
-    out.get(s.id)?.set(r.user_id, sessionResourceOf(fromShape(s, shape, r.access ?? []), r.user_id));
+    out
+      .get(s.id)
+      ?.set(
+        r.user_id,
+        sessionResourceOf(
+          fromShape(s, shape, r.user_id, await checkMcpAudience(tx, s.id, r.user_id, r.access ?? [])),
+          r.user_id,
+          tool,
+        ),
+      );
   }
   return out;
 }
@@ -179,4 +245,22 @@ export function sessionOriginNames(perms: PermissionService): OriginNameResolver
     for (const r of allowed) out.set(r.id, { name: r.title });
     return out;
   };
+}
+
+/** A sealed session can only retain readers with a current binding and source access. */
+export async function checkMcpChange(tx: Tx, s: SessionRef, input: SessionAudienceInput) {
+  if (input.kind === "people") {
+    for (const id of input.userIds) {
+      const a = await tx.execute(sql`select app.work_session_access(${s.id}::uuid,${id}::uuid) as access`);
+      const access = a.rows[0]?.access as string[] | undefined;
+      if (
+        !access?.includes("mcp_bound") ||
+        !(await checkMcpAudience(tx, s.id, id, access)).includes("mcp_bound")
+      )
+        return false;
+    }
+    return true;
+  }
+  // A dynamic audience cannot establish a smaller set of readers.
+  return input.kind === "owner";
 }

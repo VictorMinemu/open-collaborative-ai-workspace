@@ -37,3 +37,6 @@ END
 $$;
 
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+
+-- pgvector is untrusted. Only bootstrap runs as the superuser. The migrator checks the installed version.
+CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;

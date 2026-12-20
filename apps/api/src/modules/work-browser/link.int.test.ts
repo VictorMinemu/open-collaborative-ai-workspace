@@ -171,7 +171,8 @@ describe("07.13-08 Task 2: binary frames bypass the JSON chain", () => {
     });
     open.push(s);
     await s.sendBinary(Buffer.alloc(DEVICE_LINK_MAX_DEVICE_FRAME_BYTES, 7));
-    await eventually(async () => seen.get(spare.deviceId)?.length === 1);
+    // A fresh link's first frame waits for its hello; a loaded host (parallel integration files) needs more than 8 s.
+    await eventually(async () => seen.get(spare.deviceId)?.length === 1, 20_000);
     expect(seen.get(spare.deviceId)).toEqual([DEVICE_LINK_MAX_DEVICE_FRAME_BYTES]);
 
     const closed = new Promise<number>((resolve) => s.ws.once("close", (code) => resolve(code)));

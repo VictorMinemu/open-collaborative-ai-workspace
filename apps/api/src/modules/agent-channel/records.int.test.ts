@@ -776,6 +776,68 @@ describe("governed like any side effect: taint and 07.5 approvals", () => {
     }
   });
 
+  it("binds a quorum to the live watch and base, and commits at most one matching write", async () => {
+    await ok(
+      s.victor.request("POST", "/api/v1/tool-approval-policies", {
+        scopeUnitId: null,
+        toolPattern: TOOL,
+        mode: "always",
+        approverKind: "requester",
+        quorum: { version: 1, groups: [{ seats: 1, selectors: [{ kind: "user", userId: s.samId }] }] },
+      }),
+      201,
+    );
+    try {
+      for (const phase of ["waiting", "approved", "exact"]) {
+        const pair = await freshWatch(`Governed edit ${phase}`);
+        const { eventId } = await mention(s.victor, pair.card.messageId);
+        const changes = { "/status": "Shipped" };
+        expect((await update(eventId, changes)).body.code).toBe("approval_required");
+        const [request] = (
+          await s.su.query<{ id: string; action_hash: string; card_message_id: string }>(
+            "select id,action_hash,card_message_id from app.approval_requests where event_id=$1 and kind='tool.call'",
+            [eventId],
+          )
+        ).rows;
+        if (!request) throw new Error("Missing record review");
+        const moveBase = () =>
+          s.su.query("update app.watched_records set snapshot_hash=repeat('a',64) where id=$1", [
+            pair.watched.id,
+          ]);
+        if (phase === "waiting") await moveBase();
+        const vote = await s.sam.request("POST", `/api/v1/approvals/${request.id}/decision`, {
+          outcome: "approved",
+          actionHash: request.action_hash,
+        });
+        if (phase === "waiting") {
+          expect([403, 404, 409]).toContain(vote.status);
+          expect(callsOf("update_record")).toHaveLength(0);
+          continue;
+        }
+        expect(vote.status).toBe(200);
+        const [rerun] = (
+          await s.su.query<{ event_id: string }>("select event_id from app.agent_turns where message_id=$1", [
+            request.card_message_id,
+          ])
+        ).rows;
+        if (!rerun) throw new Error("Expected the original requester's record return");
+        if (phase === "approved") await moveBase();
+        const results = await Promise.all([0, 1].map(() => update(rerun.event_id, changes)));
+        expect(results.filter((r) => r.status === 200)).toHaveLength(phase === "exact" ? 1 : 0);
+        expect(callsOf("update_record")).toHaveLength(phase === "exact" ? 1 : 0);
+        const claims = (
+          await s.su.query(
+            "select approval_id from app.agent_tool_calls where decision='allowed' and approval_id=$1",
+            [request.id],
+          )
+        ).rows;
+        expect(claims).toHaveLength(phase === "exact" ? 1 : 0);
+      }
+    } finally {
+      await s.su.query("delete from app.tool_approval_policies where organization_id=$1", [s.orgA]);
+    }
+  }, 120_000);
+
   it("LO-01: the approved action names the connector by id; a rename keeps the grant, the review shows the name", async () => {
     ({ card } = await freshWatch("EXP-0062 Connector renamed while waiting"));
     await s.su.query(
@@ -975,6 +1037,79 @@ describe("per-member connector: written with the requester's own account, only w
     expect(used.last_used_at).not.toBeNull();
   });
 
+  it("does not spend a record approval on a different default even when both accounts are shared", async () => {
+    const path = `/api/v1/connectors/${personal.id}/accounts`;
+    const first = (
+      await s.su.query(
+        "select id from app.connector_connections where organization_id=$1 and server_id=$2 and user_id=$3 and is_default",
+        [s.orgA, personal.id, s.samId],
+      )
+    ).rows[0].id;
+    const next = (await ok(s.sam.request("POST", path, { label: "Other warehouse", secret: ERP_TOKEN })))
+      .account;
+    try {
+      await ok(
+        s.sam.request("POST", "/api/v1/member-account-shares", {
+          conversationId: ordersId,
+          resourceKind: "connector",
+          resourceId: next.id,
+        }),
+        201,
+      );
+      await s.su.query(
+        `insert into app.tool_approval_policies
+         (organization_id,scope_unit_id,tool_pattern,mode,approver_kind,approver_user_ids,created_by,updated_by)
+         values ($1,null,$2,'always','requester','{}',$3,$3)`,
+        [s.orgA, TOOL, s.victorId],
+      );
+      const { eventId } = await mention(s.sam, card.messageId);
+      const changes = { "/delivery_date": "2026-11-12" };
+      const asked = await update(eventId, changes);
+      expect(asked.body.code).toBe("approval_required");
+      const [approval] = (
+        await s.su.query(
+          `select r.id,r.action_hash,r.card_message_id,t.connection_id from app.approval_requests r
+         join app.tool_call_approvals t on r.resource_id=t.id and r.organization_id=t.organization_id
+         where r.kind='tool.call' and r.organization_id=$1 order by r.created_at desc limit 1`,
+          [s.orgA],
+        )
+      ).rows;
+      expect(approval.connection_id).toBe(first);
+      await ok(
+        s.sam.request("POST", `/api/v1/approvals/${approval.id}/decision`, {
+          outcome: "approved",
+          actionHash: approval.action_hash,
+        }),
+      );
+      const rerun = await eventually(
+        async () =>
+          (
+            await s.su.query(
+              "select payload from app.stream_events where type='agent.card_action.v1' and payload->'cardAction'->>'messageId'=$1",
+              [approval.card_message_id],
+            )
+          ).rows[0]?.payload as Json | undefined,
+      );
+      await ok(s.sam.request("PATCH", `${path}/${next.id}`, { isDefault: true }));
+      const count = erp.state.calls.length;
+      const refused = await update(rerun.eventId, changes);
+      expect(refused.status).toBe(409);
+      expect(refused.body.code).toBe("approval_required");
+      expect(erp.state.calls).toHaveLength(count);
+      expect(
+        (await s.su.query("select consumed_at from app.approval_requests where id=$1", [approval.id])).rows[0]
+          .consumed_at,
+      ).toBeNull();
+    } finally {
+      await ok(s.sam.request("PATCH", `${path}/${first}`, { isDefault: true }));
+      await ok(s.sam.request("DELETE", `${path}/${next.id}`));
+      await s.su.query(
+        "delete from app.tool_approval_policies where organization_id=$1 and tool_pattern=$2",
+        [s.orgA, TOOL],
+      );
+    }
+  });
+
   it("LO-02: Sam's account sees less than Víctor's: the compare uses the checks' account, the write Sam's; no flip-flop", async () => {
     // Sam reconnects with an account that sees the record's total as "hidden" (Víctor, the linker, sees 1250.00).
     await ok(s.sam.request("PUT", `/api/v1/connectors/${personal.id}/secret`, { value: NARROW_ERP_TOKEN }));
@@ -1015,7 +1150,10 @@ describe("per-member connector: written with the requester's own account, only w
     // Víctor, the linker, withdraws ERP personal from #orders: the watch is paused (its checks stop reading).
     const [share] = (
       await s.su.query(
-        "select id from app.member_account_shares where user_id = $1 and resource_id = $2 and conversation_id = $3 and revoked_at is null",
+        `select s.id from app.member_account_shares s
+         join app.connector_connections c on c.id=s.resource_id and c.organization_id=s.organization_id and c.user_id=s.user_id
+         where s.user_id = $1 and c.server_id = $2 and s.conversation_id = $3
+           and s.resource_kind='connector' and s.revoked_at is null and c.is_default`,
         [s.victorId, personal.id, ordersId],
       )
     ).rows as Json[];

@@ -8,7 +8,14 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { createFakeMcpOAuth } from "../../../../../infra/fake-model/fake-mcp-oauth.mjs";
 import { sha256Hex } from "../../lib/crypto";
 import { classifyAddress } from "../../lib/egress";
-import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import {
+  finishFixtureTurns,
+  startTestStack,
+  TEST_SETUP_TOKEN,
+  TestClient,
+  type TestStack,
+} from "../../testing";
+import { approveFixtureUse, confirmedVault } from "../../testing-vault";
 
 /**
  * Names the egress guard resolves to a chosen address (07.4-03 resolves inside undici's connector with
@@ -17,7 +24,8 @@ import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "..
  */
 const dnsStub = vi.hoisted(() => new Map<string, string>());
 vi.mock("node:dns/promises", async (importOriginal) => {
-  const real = await importOriginal<typeof import("node:dns/promises")>();
+  type DnsModule = typeof import("node:dns/promises");
+  const real = await importOriginal<DnsModule>();
   const lookup = ((host: string, opts?: unknown) => {
     const address = dnsStub.get(host);
     if (address) return Promise.resolve([{ address, family: address.includes(":") ? 6 : 4 }]);
@@ -100,6 +108,7 @@ async function turnOf(
   text: string,
   mention: string | null = null,
 ): Promise<Json> {
+  await finishFixtureTurns(stack, su, conversationId);
   const msg = await ok(
     who.request("POST", `/api/v1/conversations/${conversationId}/messages`, {
       body: text,
@@ -234,7 +243,7 @@ describe("tracer: Víctor's bot uses his key by handle in their DM, without ever
 
   it("a DM turn offers ocw_http_request once the owner grants his personal key to his bot", async () => {
     key = await ok(
-      victor.request("POST", "/api/v1/keychain", {
+      confirmedVault(victor, "correct-horse-battery", "POST", "/api/v1/keychain", {
         scope: "personal",
         kind: "api_key",
         name: "KC whoami",
@@ -243,21 +252,44 @@ describe("tracer: Víctor's bot uses his key by handle in their DM, without ever
       }),
       201,
     );
-    await ok(victor.request("PUT", `/api/v1/keychain/${key.id}/agents`, { agentIds: [victorBot] }));
+    await ok(
+      confirmedVault(victor, "correct-horse-battery", "PUT", `/api/v1/keychain/${key.id}/agents`, {
+        agentIds: [victorBot],
+      }),
+    );
     ev = await turnOf(victor, victorDm, victorBot, "who am I on the CRM?");
     expect(ev.turn.tools).toEqual(expect.arrayContaining(["ocw_http_request", "ocw_connector_list"]));
-    expect(ev.turn.toolFlags.ocw_http_request).toEqual({ untrustedOutput: true, sideEffecting: true });
+    expect(ev.turn.toolFlags.ocw_http_request).toEqual({
+      untrustedOutput: true,
+      sideEffecting: true,
+      approval: "always",
+    });
     expect(JSON.stringify(ev)).not.toContain(KC_TOKEN);
   });
 
   it("POST /http-requests resolves the key for the turn's human, injects it through the guard and answers", async () => {
-    answer = await cell("/http-requests", {
+    const input = {
       eventId: ev.eventId,
       agentId: victorBot,
       handle: key.handle,
       method: "GET",
       url: `http://${kcHost}/kc/whoami`,
-    });
+    };
+    const before = hits.length;
+    const pending = await cell("/http-requests", input);
+    expect(pending.status).toBe(409);
+    expect(pending.body?.error.code).toBe("key_use_pending");
+    const eventId = await approveFixtureUse(
+      su,
+      victor,
+      "correct-horse-battery",
+      ev.eventId,
+      key.id,
+      "requester",
+    );
+    expect(hits).toHaveLength(before);
+    ev = { ...ev, eventId };
+    answer = await cell("/http-requests", { ...input, eventId });
     expect(answer.status, JSON.stringify(answer.body)).toBe(200);
     expect(answer.body).toMatchObject({ status: 200, redirectHost: null, truncated: false });
     expect(JSON.parse(answer.body?.body as string)).toEqual({ authorized: true, method: "bearer" });
@@ -347,6 +379,24 @@ describe("the proxy refuses everything it must", () => {
       ...extra,
     });
 
+  const approved = async (ev: Json, agentId: string, key: Json, path: string, extra: Json = {}) => {
+    const owner = key.id === samKey.id ? sam : victor;
+    const before = hits.length;
+    const pending = await request(ev, agentId, key.handle, path, extra);
+    expect(pending.status).toBe(409);
+    expect(codeOf(pending)).toBe("key_use_pending");
+    const eventId = await approveFixtureUse(
+      su,
+      owner,
+      owner === sam ? "another-long-password" : "correct-horse-battery",
+      ev.eventId,
+      key.id,
+      agentId === scoutId ? "none" : "requester",
+    );
+    expect(hits).toHaveLength(before);
+    return request({ eventId }, agentId, key.handle, path, extra);
+  };
+
   const codeOf = (r: Res) => (r.body?.error as Json | undefined)?.code;
   const toolCallsOf = async (eventId: string) =>
     (
@@ -361,10 +411,12 @@ describe("the proxy refuses everything it must", () => {
       (k: Json) => k.name === "KC whoami",
     );
     await ok(
-      victor.request("PUT", `/api/v1/keychain/${victorKey.id}/agents`, { agentIds: [victorBot, scoutId] }),
+      confirmedVault(victor, "correct-horse-battery", "PUT", `/api/v1/keychain/${victorKey.id}/agents`, {
+        agentIds: [victorBot, scoutId],
+      }),
     );
     samKey = await ok(
-      sam.request("POST", "/api/v1/keychain", {
+      confirmedVault(sam, "another-long-password", "POST", "/api/v1/keychain", {
         scope: "personal",
         kind: "api_key",
         name: "Sam's KC",
@@ -373,9 +425,13 @@ describe("the proxy refuses everything it must", () => {
       }),
       201,
     );
-    await ok(sam.request("PUT", `/api/v1/keychain/${samKey.id}/agents`, { agentIds: [samBot, scoutId] }));
+    await ok(
+      confirmedVault(sam, "another-long-password", "PUT", `/api/v1/keychain/${samKey.id}/agents`, {
+        agentIds: [samBot, scoutId],
+      }),
+    );
     orgKey = await ok(
-      victor.request("POST", "/api/v1/keychain", {
+      confirmedVault(victor, "correct-horse-battery", "POST", "/api/v1/keychain", {
         scope: "unit",
         unitId: null,
         kind: "api_key",
@@ -385,7 +441,11 @@ describe("the proxy refuses everything it must", () => {
       }),
       201,
     );
-    await ok(victor.request("PUT", `/api/v1/keychain/${orgKey.id}/agents`, { agentIds: [scoutId] }));
+    await ok(
+      confirmedVault(victor, "correct-horse-battery", "PUT", `/api/v1/keychain/${orgKey.id}/agents`, {
+        agentIds: [scoutId],
+      }),
+    );
     channelId = (await ok(victor.request("POST", "/api/v1/channels", { name: "ops", visibility: "private" })))
       .id;
     await ok(victor.request("POST", `/api/v1/channels/${channelId}/members`, { kind: "user", id: samId }));
@@ -412,7 +472,7 @@ describe("the proxy refuses everything it must", () => {
       expect(r.status).toBe(409);
       expect(codeOf(r)).toBe("handle_not_allowed");
       // And Sam's own key works on his turn, as Sam's.
-      const own = await request(ev, scoutId, samKey.handle, "/kc/echo");
+      const own = await approved(ev, scoutId, samKey, "/kc/echo");
       expect(own.status, JSON.stringify(own.body)).toBe(200);
       expect(own.body?.body).not.toContain(SAM_CANARY);
       const used = (await audits("secret.used")).at(-1);
@@ -516,7 +576,7 @@ describe("the proxy refuses everything it must", () => {
          values ($1, $2, $3, 'vault_item', $4, 2)`,
         [orgId, victorId, channelId, victorKey.id],
       );
-      const allowed = await request(ev, scoutId, victorKey.handle, "/kc/whoami");
+      const allowed = await approved(ev, scoutId, victorKey, "/kc/whoami");
       expect(allowed.status, JSON.stringify(allowed.body)).toBe(200);
       expect(JSON.parse(allowed.body?.body as string)).toEqual({ authorized: true, method: "bearer" });
     });
@@ -549,7 +609,10 @@ describe("the proxy refuses everything it must", () => {
         expect(r.status).toBe(409);
         expect(codeOf(r)).toBe("host_not_allowed");
         expect(hits.length).toBe(before);
-        expect((await request(ev, victorBot, victorKey.handle, "/kc/whoami")).status).toBe(200);
+        // The exact GET from the tracer already spent its one-use action. A fresh request
+        // on the permitted path must obtain both confirmations again.
+        expect(codeOf(await request(ev, victorBot, victorKey.handle, "/kc/whoami"))).toBe("approval_used");
+        expect((await approved(ev, victorBot, victorKey, "/kc/whoami?check=prefix")).status).toBe(200);
       } finally {
         await su.query("update app.vault_items set allowed_path_prefix = null where id = $1", [victorKey.id]);
       }
@@ -558,7 +621,7 @@ describe("the proxy refuses everything it must", () => {
     it("a personal key whose host resolves to a private address: 502 egress_refused, audited denied", async () => {
       dnsStub.set("intranet-crm.example", "10.0.0.5");
       const key = await ok(
-        victor.request("POST", "/api/v1/keychain", {
+        confirmedVault(victor, "correct-horse-battery", "POST", "/api/v1/keychain", {
           scope: "personal",
           kind: "api_key",
           name: "Rebinding",
@@ -567,18 +630,32 @@ describe("the proxy refuses everything it must", () => {
         }),
         201,
       );
-      await ok(victor.request("PUT", `/api/v1/keychain/${key.id}/agents`, { agentIds: [victorBot] }));
+      await ok(
+        confirmedVault(victor, "correct-horse-battery", "PUT", `/api/v1/keychain/${key.id}/agents`, {
+          agentIds: [victorBot],
+        }),
+      );
       const ev = await freshTurn(victor, victorDm, victorBot, false);
-      const r = await cell("/http-requests", {
+      const input = {
         eventId: ev.eventId,
         agentId: victorBot,
         handle: key.handle,
         method: "GET",
         url: "https://intranet-crm.example/api/me",
-      });
+      };
+      expect(codeOf(await cell("/http-requests", input))).toBe("key_use_pending");
+      const eventId = await approveFixtureUse(
+        su,
+        victor,
+        "correct-horse-battery",
+        ev.eventId,
+        key.id,
+        "requester",
+      );
+      const r = await cell("/http-requests", { ...input, eventId });
       expect(r.status).toBe(502);
       expect(codeOf(r)).toBe("egress_refused");
-      expect(await toolCallsOf(ev.eventId)).toEqual([
+      expect(await toolCallsOf(eventId)).toEqual([
         { decision: "allowed", reason: null, status: "blocked", source_id: key.id },
       ]);
       expect((await audits("secret.used")).at(-1)).toMatchObject({
@@ -594,7 +671,7 @@ describe("the proxy refuses everything it must", () => {
       dnsStub.set("erp.test", lanAddress);
       const erpHost = `erp.test:${lanPort}`;
       const key = await ok(
-        victor.request("POST", "/api/v1/keychain", {
+        confirmedVault(victor, "correct-horse-battery", "POST", "/api/v1/keychain", {
           scope: "unit",
           unitId: null,
           kind: "api_key",
@@ -604,7 +681,11 @@ describe("the proxy refuses everything it must", () => {
         }),
         201,
       );
-      await ok(victor.request("PUT", `/api/v1/keychain/${key.id}/agents`, { agentIds: [scoutId] }));
+      await ok(
+        confirmedVault(victor, "correct-horse-battery", "PUT", `/api/v1/keychain/${key.id}/agents`, {
+          agentIds: [scoutId],
+        }),
+      );
       const ask = async () => {
         const ev = await freshTurn(victor, channelId, scoutId);
         return cell("/http-requests", {
@@ -674,7 +755,7 @@ describe("the proxy refuses everything it must", () => {
     it("a redirect to the cloud metadata address comes back as its host only and is never followed", async () => {
       const ev = await freshTurn(victor, victorDm, victorBot, false);
       const before = hits.length;
-      const r = await request(ev, victorBot, victorKey.handle, "/kc/redirect");
+      const r = await approved(ev, victorBot, victorKey, "/kc/redirect");
       expect(r.status).toBe(200);
       expect(r.body).toMatchObject({ status: 302, redirectHost: "169.254.169.254" });
       expect(hits.slice(before)).toEqual([{ method: "GET", path: "/kc/redirect" }]);
@@ -682,7 +763,7 @@ describe("the proxy refuses everything it must", () => {
 
     it("model headers that could carry credentials are dropped; the injected key is redacted from the echo", async () => {
       const ev = await freshTurn(victor, victorDm, victorBot, false);
-      const r = await request(ev, victorBot, victorKey.handle, "/kc/echo", {
+      const r = await approved(ev, victorBot, victorKey, "/kc/echo", {
         headers: { Authorization: "x", Cookie: "y", Accept: "text/plain" },
       });
       expect(r.status).toBe(200);
@@ -696,7 +777,7 @@ describe("the proxy refuses everything it must", () => {
 
     it("a client-credentials key: the token is fetched through the guard, sent, and redacted with the client secret", async () => {
       const key = await ok(
-        victor.request("POST", "/api/v1/keychain", {
+        confirmedVault(victor, "correct-horse-battery", "POST", "/api/v1/keychain", {
           scope: "unit",
           unitId: null,
           kind: "oauth",
@@ -713,7 +794,11 @@ describe("the proxy refuses everything it must", () => {
         `http://${kcHost}/kc/token`,
         key.id,
       ]);
-      await ok(victor.request("PUT", `/api/v1/keychain/${key.id}/agents`, { agentIds: [scoutId] }));
+      await ok(
+        confirmedVault(victor, "correct-horse-battery", "PUT", `/api/v1/keychain/${key.id}/agents`, {
+          agentIds: [scoutId],
+        }),
+      );
       const ev = await freshTurn(victor, channelId, scoutId);
       const who = await request(ev, scoutId, key.handle, "/kc/whoami");
       expect(who.status, JSON.stringify(who.body)).toBe(200);
@@ -729,7 +814,7 @@ describe("the proxy refuses everything it must", () => {
 
     it("a 512 KB body comes back cut at 256 KB, flagged truncated", async () => {
       const ev = await freshTurn(victor, victorDm, victorBot, false);
-      const r = await request(ev, victorBot, victorKey.handle, "/kc/big");
+      const r = await approved(ev, victorBot, victorKey, "/kc/big");
       expect(r.status).toBe(200);
       expect(r.body?.truncated).toBe(true);
       expect(Buffer.byteLength(r.body?.body as string, "utf8")).toBe(256 * 1024);
@@ -738,16 +823,29 @@ describe("the proxy refuses everything it must", () => {
 
   describe("taint and caps, claimed like every tool call", () => {
     it("after a GET the turn is tainted: a POST is refused and never sent; reads stay allowed", async () => {
-      const ev = await freshTurn(victor, victorDm, victorBot, false);
-      expect((await request(ev, victorBot, victorKey.handle, "/kc/whoami")).status).toBe(200);
+      const ev = await freshTurn(sam, samScoutDm, scoutId, false);
+      const pending = await request(ev, scoutId, samKey.handle, "/kc/echo");
+      expect(codeOf(pending)).toBe("key_use_pending");
+      const eventId = await approveFixtureUse(
+        su,
+        sam,
+        "another-long-password",
+        ev.eventId,
+        samKey.id,
+        "none",
+      );
+      expect((await request({ eventId }, scoutId, samKey.handle, "/kc/echo")).status).toBe(200);
       const before = hits.length;
-      const r = await request(ev, victorBot, victorKey.handle, "/kc/whoami", { method: "POST", body: "{}" });
+      const r = await request({ eventId }, scoutId, orgKey.handle, "/kc/whoami", {
+        method: "POST",
+        body: "{}",
+      });
       expect(r.status).toBe(409);
       expect(codeOf(r)).toBe("tainted");
       expect(hits.length).toBe(before);
-      // GET and HEAD change nothing: still allowed on the tainted turn.
-      expect((await request(ev, victorBot, victorKey.handle, "/kc/whoami")).status).toBe(200);
-      const head = await request(ev, victorBot, victorKey.handle, "/kc/whoami", { method: "HEAD" });
+      // A private grant never lifts taint for other calls. Reads stay allowed.
+      expect((await request({ eventId }, scoutId, orgKey.handle, "/kc/whoami")).status).toBe(200);
+      const head = await request({ eventId }, scoutId, orgKey.handle, "/kc/whoami", { method: "HEAD" });
       expect(head.status).toBe(200);
       expect(head.body).toMatchObject({ status: 200, body: "" });
     });
@@ -767,7 +865,7 @@ describe("the proxy refuses everything it must", () => {
   describe("records: every use audited without the value, the path or the query; logs carry none of it", () => {
     it("audit rows, tool-call rows and log lines hold no key, no /kc path and no query canary", async () => {
       const ev = await freshTurn(victor, victorDm, victorBot, false);
-      const r = await request(ev, victorBot, victorKey.handle, `/kc/whoami?q=${QUERY_CANARY}`);
+      const r = await approved(ev, victorBot, victorKey, `/kc/whoami?q=${QUERY_CANARY}`);
       expect(r.status).toBe(200);
       const rows = JSON.stringify(
         (

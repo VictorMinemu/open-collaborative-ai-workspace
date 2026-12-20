@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ConnectorApprovalSetting } from "./approval-consent";
 import { Id, IsoDateTime } from "./common";
 
 /**
@@ -24,6 +25,7 @@ export const ConnectorAuthMode = z.enum([
   "per_member_secret",
   "org_oauth",
   "org_client_credentials",
+  "inventory_public",
 ]);
 export type ConnectorAuthMode = z.infer<typeof ConnectorAuthMode>;
 
@@ -38,7 +40,12 @@ export function rendersInCell(mode: ConnectorAuthMode): boolean {
   return mode === "org_secret";
 }
 
-/** The API calls the server itself through the connector proxy with a sealed credential (every mode but `org_secret`). */
+/** An operator-pinned, credential-free read adapter, always through the API. */
+export function isInventoryMode(mode: ConnectorAuthMode): boolean {
+  return mode === "inventory_public";
+}
+
+/** The API calls the server itself through the connector proxy, with the mode's credential if required. */
 export function usesConnectorProxy(mode: ConnectorAuthMode): boolean {
   return !rendersInCell(mode);
 }
@@ -264,6 +271,9 @@ export type ConnectorReconnectReason = z.infer<typeof ConnectorReconnectReason>;
 
 /** One per-member connector as the calling member sees it. Never a token or key: only the connection's state. */
 export const MemberConnector = z.object({
+  usable: z.boolean().optional(),
+  accountCount: z.number().int().min(0).max(5).optional(),
+  defaultAccountId: Id.nullable().optional(),
   serverId: Id,
   name: z.string(),
   safeName: z.string(),
@@ -754,7 +764,21 @@ const TestId = z.string().regex(/^[A-Za-z0-9_-]{43}$/, "a test id");
  * `POST /api/v1/connector-proposals/:id/approve` (R15). The URL is pinned (D-28): it is the proposal's, so the body has
  * none; the test id binds the approval to a passing test of these settings.
  */
+export const McpServerAudience = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("everyone") }),
+  z.strictObject({ kind: z.literal("user"), userId: Id }),
+  z.strictObject({
+    kind: z.literal("units"),
+    unitIds: z
+      .array(Id)
+      .min(1)
+      .max(50)
+      .refine((ids) => new Set(ids).size === ids.length),
+  }),
+]);
+export type McpServerAudience = z.infer<typeof McpServerAudience>;
 export const ProposalApproveRequest = z.strictObject({
+  audience: McpServerAudience.optional(),
   testId: TestId,
   name: ServerName,
   transport: ConnectorRemoteTransport,
@@ -932,6 +956,7 @@ export type BotAccountBlockedReason = z.infer<typeof BotAccountBlockedReason>;
 
 /** `GET /api/v1/agents/:id/connectors/:serverId/setup` (R18): the G3 sheet's data. Strict at every level. */
 export const BotConnectorSetup = z.strictObject({
+  preferences: z.array(ConnectorApprovalSetting).max(200).optional(),
   agentId: Id,
   agentName: z.string(),
   server: z.strictObject({
@@ -988,3 +1013,115 @@ export const BOT_ACCOUNT_SENTENCES: Readonly<Record<BotAccountRefusalCode, strin
   not_per_member: "A fixed account is only for servers where each person signs in.",
   connection_not_found: "This bot has no fixed account for this server.",
 });
+
+/** Names shown to the owner. The reserved selector "default" always follows the current default. */
+export const CONNECTOR_ACCOUNTS_MAX = 5;
+export const connectorLabelKey = (s: string) =>
+  s.trim().normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
+export const ConnectorAccountLabel = z
+  .string()
+  .trim()
+  .min(1)
+  .max(60)
+  .refine(
+    (s) => !/[\p{Cc}\p{Cf}]/u.test(s) && connectorLabelKey(s) !== "default" && connectorLabelKey(s) !== "",
+  );
+export const ConnectorAccountChoice = z.enum(["default", "ask"]);
+export type ConnectorAccountChoice = z.infer<typeof ConnectorAccountChoice>;
+export const ConnectorAccount = z.strictObject({
+  id: Id,
+  label: z.string().min(1).max(60),
+  accountLabel: z.string().max(200).nullable(),
+  isDefault: z.boolean(),
+  status: z.enum(["connected", "needs_reconnect"]),
+  createdAt: IsoDateTime,
+  scopes: z.array(z.string()),
+  lastUsedAt: IsoDateTime.nullable(),
+});
+export type ConnectorAccount = z.infer<typeof ConnectorAccount>;
+export const ConnectorAccountResult = z.strictObject({ account: ConnectorAccount });
+export const ConnectorAccountRemoved = z.strictObject({ defaultAccountId: Id.nullable() });
+export const ConnectorAccountCreate = z.strictObject({
+  label: ConnectorAccountLabel,
+  secret: ConnectSecretRequest.shape.value.optional(),
+});
+export type ConnectorAccountCreate = z.infer<typeof ConnectorAccountCreate>;
+export const ConnectorAccountPatch = z
+  .strictObject({ label: ConnectorAccountLabel.optional(), isDefault: z.literal(true).optional() })
+  .refine((p) => p.label !== undefined || p.isDefault === true);
+export const ConnectorAccountCreateAnswer = z.union([
+  z.strictObject({ account: ConnectorAccount }),
+  z.strictObject({ authorizeUrl: z.string().max(16384) }),
+]);
+export type ConnectorAccountCreateAnswer = z.infer<typeof ConnectorAccountCreateAnswer>;
+export const CONNECTOR_ACCOUNT_REFUSAL_CODES = [
+  "connector_account_cap",
+  "account_label_taken",
+  "account_not_found",
+  "account_choice_required",
+  "account_not_applicable",
+] as const;
+
+export const CONNECTOR_NOTES_REFUSAL_CODES = ["notes_secret", "notes_too_long", "version_conflict"] as const;
+export const ConnectorNotesPut = z.strictObject({
+  text: z.string(),
+  ifVersion: z.number().int().nonnegative(),
+});
+export const ConnectorNotes = z.strictObject({
+  text: z.string().max(2048),
+  version: z.number().int().positive(),
+});
+export type ConnectorNotes = z.infer<typeof ConnectorNotes>;
+export const ToolModeRow = z.strictObject({
+  tool: z.string(),
+  effective: z.enum(["never", "always", "when_tainted"]),
+  inherited: z.enum(["never", "always", "when_tainted"]),
+  origin: z.strictObject({
+    kind: z.enum(["company", "unit", "user", "none"]),
+    unitName: z.string().optional(),
+  }),
+  personal: z.enum(["always", "when_tainted"]).optional(),
+  personalRule: z.strictObject({ id: Id, version: z.number().int().positive() }).optional(),
+  canEdit: z.boolean(),
+});
+export type ToolModeRow = z.infer<typeof ToolModeRow>;
+export const ConnectorSheet = z.strictObject({
+  server: z.strictObject({
+    id: Id,
+    name: z.string(),
+    safeName: z.string(),
+    enabled: z.boolean(),
+    host: z.string().nullable(),
+    mode: ConnectorAuthMode,
+    status: z.enum(["pending", "probing", "ready", "error"]),
+    checkedAt: IsoDateTime.nullable(),
+    lastError: z.string().optional(),
+    accountChoice: ConnectorAccountChoice,
+  }),
+  accounts: z.array(ConnectorAccount).max(CONNECTOR_ACCOUNTS_MAX),
+  tools: z.array(
+    z.strictObject({
+      name: z.string(),
+      tool: z.string(),
+      description: z.string().nullable(),
+      readOnly: z.boolean(),
+      destructive: z.boolean(),
+    }),
+  ),
+  modes: z.array(ToolModeRow),
+  personalRuleCounts: z.number().int().nonnegative().optional(),
+  bots: z.array(
+    z.strictObject({
+      agentId: Id,
+      name: z.string(),
+      emoji: z.string().nullable(),
+      level: z.enum(["off", "read", "all", "custom"]),
+      on: z.number().int().nonnegative(),
+      total: z.number().int().nonnegative(),
+      canEdit: z.boolean(),
+    }),
+  ),
+  notes: ConnectorNotes.nullable(),
+  usable: z.boolean(),
+});
+export type ConnectorSheet = z.infer<typeof ConnectorSheet>;

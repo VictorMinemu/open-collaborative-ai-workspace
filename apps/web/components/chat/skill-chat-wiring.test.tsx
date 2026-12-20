@@ -13,6 +13,9 @@ import type { ReactElement, ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type * as ButtonModule from "@/components/ui/button";
+import type * as SwitchModule from "@/components/ui/switch";
+import type * as ApiModule from "@/lib/api";
 import { ApiRequestError, api } from "@/lib/api";
 import { cardKeys, keepViewerView, PER_VIEWER_CARD_KINDS } from "@/lib/card-queries";
 import { applyMessageUpdate, chatKeys } from "@/lib/chat-queries";
@@ -37,6 +40,7 @@ import {
   slashKeyResult,
   slashRowKey,
   slashStateAfter,
+  slashStateForDraft,
   slashStateOnBlur,
 } from "./composer";
 import { MessageList } from "./message-list";
@@ -59,7 +63,7 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/api", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/api")>();
+  const actual = await importOriginal<typeof ApiModule>();
   return { ...actual, api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), put: vi.fn(), del: vi.fn() } };
 });
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }));
@@ -69,7 +73,7 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 vi.mock("@/components/ui/button", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/components/ui/button")>();
+  const actual = await importOriginal<typeof ButtonModule>();
   const { createElement } = await import("react");
   return {
     ...actual,
@@ -81,7 +85,7 @@ vi.mock("@/components/ui/button", async (importOriginal) => {
   };
 });
 vi.mock("@/components/ui/switch", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/components/ui/switch")>();
+  const actual = await importOriginal<typeof SwitchModule>();
   const { createElement } = await import("react");
   return {
     ...actual,
@@ -227,7 +231,7 @@ const press = (testId: string) => (control(testId).onClick as () => void)();
 /** The visible text of the markup (tags dropped, entities read, spaces collapsed). */
 const textOf = (html: string) =>
   html
-    .replace(/<!-- -->/g, "")
+    .replaceAll("<!-- -->", "")
     .replace(/<[^>]+>/g, " ")
     .replace(/&#x27;|&#39;/g, "'")
     .replace(/&quot;/g, '"')
@@ -532,6 +536,22 @@ describe("`/` in an agent chat and a bot DM lists Commands (with /compact) and t
     expect(slashStateAfter({ handled: false }, "/")).toBeNull();
   });
 
+  it("reopens the same slash word after clearing a dismissed draft or editing a chosen skill", () => {
+    for (const result of [
+      { handled: true, dismiss: true },
+      { handled: true, active: 2 },
+      { handled: true, insert: "/brand " },
+    ] as const) {
+      const chosen = slashStateAfter(result, "/");
+      if (!chosen) throw new Error("Expected a slash selection");
+      expect(slashStateForDraft(chosen, chosen.draft)).toBe(chosen);
+      const cleared = slashStateForDraft(chosen, "");
+      const reopened = slashStateForDraft(cleared, chosen.draft);
+      expect(reopened).toMatchObject({ active: 0, dismissed: false });
+      expect(slashStateForDraft(cleared, "/a")).toBe(cleared);
+    }
+  });
+
   it("a blur closes the menu on the draft it left, unless the field has focus again when the close runs (07.27-40)", () => {
     expect(slashStateOnBlur({ value: "/" }, false)).toEqual({ draft: "/", active: 0, dismissed: true });
     // Refocused and typing within the delay: the menu the person is opening stays open.
@@ -778,6 +798,14 @@ describe("an invoked message shows InvokedSkillChip; a context_compacted message
     expect(kept.body).toBe("edited");
     expect(kept.invokedSkill).toEqual(person.invokedSkill);
     expect(spy).not.toHaveBeenCalled();
+    // Updating the source of a live quote must still refresh the quote itself.
+    const draft = chatKeys.quote(CONV, person.id);
+    qc.setQueryData(draft, { state: "available", id: person.id });
+    applyMessageUpdate(qc, { ...person, body: "updated", invokedSkill: raw });
+    expect(qc.getQueryState(draft)?.isInvalidated).toBe(true);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledWith({ queryKey: draft });
+    spy.mockClear();
     // First arrival (the turn just stored it): the page is refetched so the REST read resolves it for this viewer.
     const { invokedSkill: _i, ...plain } = person;
     qc.setQueryData(chatKeys.messages(CONV), page(plain as Message));

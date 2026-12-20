@@ -1,0 +1,133 @@
+import { randomUUID } from "node:crypto";
+import { type MessagingKey, MessagingKeyBatch } from "@ocw/contracts";
+import type { AuthState, Candidate } from "./socket";
+
+export interface StateRpc {
+  read(keys: MessagingKey[]): Promise<(string | null)[]>;
+  write(batch: MessagingKeyBatch): Promise<number>;
+}
+const cred = { kind: "creds", id: "account" };
+const kinds = new Set([
+  "pre-key",
+  "session",
+  "sender-key",
+  "sender-key-memory",
+  "app-state-sync-key",
+  "app-state-sync-version",
+  "lid-mapping",
+  "device-list",
+  "tctoken",
+  "identity-key",
+]);
+const unavailable = () => new Error("Protocol state unavailable");
+function record(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+export async function createAuthState(
+  provider: Candidate,
+  rpc: StateRpc,
+  revision: number,
+  pairing: boolean,
+) {
+  const encode = (v: unknown) => JSON.stringify(v, provider.BufferJSON.replacer);
+  const decode = (v: string): unknown => JSON.parse(v, provider.BufferJSON.reviver);
+  let failed = false,
+    queue = Promise.resolve();
+  function serial<T>(fn: () => Promise<T>) {
+    const result = queue.then(async () => {
+      if (failed) throw unavailable();
+      try {
+        return await fn();
+      } catch {
+        failed = true;
+        throw unavailable();
+      }
+    });
+    queue = result.then(
+      () => {},
+      () => {
+        failed = true;
+      },
+    );
+    return result;
+  }
+  async function commit(changes: MessagingKeyBatch["changes"]) {
+    const batch = MessagingKeyBatch.parse({ operation: randomUUID(), revision: revision + 1, changes });
+    if ((await rpc.write(batch)) !== batch.revision) throw unavailable();
+    revision = batch.revision;
+  }
+  const [saved] = await rpc.read([cred]);
+  if (saved === undefined || (!saved && (!pairing || revision !== 0)) || (saved && revision === 0))
+    throw unavailable();
+  const creds = saved ? decode(saved) : provider.initAuthCreds();
+  if (!record(creds) || !Object.keys(creds).length) throw unavailable();
+  if (!saved) await commit([{ ...cred, value: encode(creds) }]);
+  const state: AuthState = {
+    creds,
+    keys: {
+      get(kind, ids) {
+        return serial(async () => {
+          if (!kinds.has(kind)) throw unavailable();
+          const values: Record<string, unknown> = Object.create(null);
+          const list = [...new Set(ids)];
+          for (let start = 0; start < list.length; start += 256) {
+            const chunk = list.slice(start, start + 256);
+            const result = await rpc.read(chunk.map((id) => ({ kind, id })));
+            if (result.length !== chunk.length) throw unavailable();
+            for (const [i, id] of chunk.entries()) {
+              const encoded = result[i];
+              if (encoded === null) continue;
+              if (!encoded) throw unavailable();
+              const value = decode(encoded);
+              if (kind === "app-state-sync-key") {
+                if (!record(value)) throw unavailable();
+                values[id] = provider.proto.Message.AppStateSyncKeyData.fromObject(value);
+              } else values[id] = value;
+            }
+          }
+          return values;
+        });
+      },
+      set(data) {
+        const changes: MessagingKeyBatch["changes"] = [];
+        try {
+          for (const [kind, entries] of Object.entries(data)) {
+            if (!kinds.has(kind)) throw unavailable();
+            for (const [id, value] of Object.entries(entries))
+              changes.push({ kind, id, value: value === null ? null : encode(value) });
+          }
+        } catch {
+          failed = true;
+          return Promise.reject(unavailable());
+        }
+        return serial(async () => {
+          if (changes.length) await commit(changes);
+        });
+      },
+    },
+  };
+  return {
+    state,
+    patch(delta: unknown) {
+      if (!record(delta) || ["__proto__", "prototype", "constructor"].some((k) => Object.hasOwn(delta, k))) {
+        failed = true;
+        return Promise.reject(unavailable());
+      }
+      // Snapshot before yielding. The socket can update its mutable creds object again immediately.
+      Object.assign(creds, delta);
+      let value: string;
+      try {
+        value = encode(creds);
+      } catch {
+        failed = true;
+        return Promise.reject(unavailable());
+      }
+      return serial(() => commit([{ ...cred, value }]));
+    },
+    async flush() {
+      await queue;
+      if (failed) throw unavailable();
+    },
+    healthy: () => !failed,
+  };
+}

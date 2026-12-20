@@ -13,6 +13,7 @@ import { type InfiniteData, type QueryClient, useQueryClient } from "@tanstack/r
 import {
   Archive,
   ArchiveRestore,
+  Bot,
   CircleDot,
   type LucideIcon,
   MailOpen,
@@ -24,8 +25,9 @@ import {
   PinOff,
   Settings2,
   Smile,
+  UserPlus,
 } from "lucide-react";
-import { Fragment, type ReactElement } from "react";
+import { Fragment, type ReactElement, type RefObject } from "react";
 import { toast } from "sonner";
 import { AiChatMenu, AiChatMenuItem, AiChatMenuSeparator } from "@/components/ai-chat/ai-chat-header";
 import { agentKeys, flattenAgentChats, useUpdateAgentChat } from "@/lib/agent-queries";
@@ -38,6 +40,7 @@ import {
   setReadHold,
 } from "@/lib/chat-queries";
 import { queryKeys } from "@/lib/queries";
+import type { TransferMode } from "@/lib/transfer-queries";
 import { agentChatPath, agentPath, chatTitle, newAgentChatPath } from "./model";
 
 /**
@@ -50,9 +53,12 @@ import { agentChatPath, agentPath, chatTitle, newAgentChatPath } from "./model";
 // ---------------------------------------------------------------- the items
 
 export type AgentChatMenuItemId =
+  | "export"
   | "pin"
   | "rename"
   | "emoji"
+  | "invite"
+  | "handoff"
   | "unread"
   | "pin-right"
   | "archive"
@@ -75,6 +81,7 @@ export interface AgentChatMenuActions {
   rename: () => void;
   emoji: () => void;
   toggleUnread: () => void;
+  transfer?: (mode: TransferMode) => void;
   toggleArchive: () => void;
   /**
    * What the agent remembers about the owner, as a row (the header below 1024 px, where the Memory button does not
@@ -123,6 +130,25 @@ export function agentChatMenuItems(
       onSelect: right.toggle,
       separatorBefore: false,
     });
+  }
+  if (!chat.archived && actions.transfer) {
+    const choose = actions.transfer;
+    items.push(
+      {
+        id: "invite",
+        label: "Invite a colleague",
+        icon: UserPlus,
+        onSelect: () => choose("invite"),
+        separatorBefore: true,
+      },
+      {
+        id: "handoff",
+        label: "Hand off to a team bot",
+        icon: Bot,
+        onSelect: () => choose("handoff"),
+        separatorBefore: false,
+      },
+    );
   }
   items.push({
     id: "archive",
@@ -320,6 +346,7 @@ export async function markAgentChatReadToEnd(
 // ---------------------------------------------------------------- the hook and the menu
 
 export interface AgentChatMenuHandlers {
+  onTransfer?: ((mode: TransferMode) => void) | undefined;
   onRename: () => void;
   onEmoji: () => void;
   /** Offers Memory as a row (the header below 1024 px, where its button does not show). */
@@ -352,6 +379,7 @@ export function useAgentChatMenuItems(chat: AgentChatSummary, handlers: AgentCha
     emoji: handlers.onEmoji,
     toggleUnread: () => void actions.toggleUnread(),
     toggleArchive: () => void actions.toggleArchive(),
+    ...(handlers.onTransfer ? { transfer: handlers.onTransfer } : {}),
     ...(handlers.onMemory ? { memory: handlers.onMemory } : {}),
     ...(handlers.onSettings ? { settings: handlers.onSettings } : {}),
     ...(handlers.pinRight ? { pinRight: handlers.pinRight } : {}),
@@ -366,6 +394,7 @@ export function AgentChatMenu({
   open,
   onOpenChange,
   trigger,
+  sheetReturnFocus,
   prefix = "agent-chat",
   testId = "agent-chat-menu",
 }: {
@@ -374,12 +403,14 @@ export function AgentChatMenu({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   trigger: ReactElement;
+  sheetReturnFocus?: RefObject<HTMLElement | null>;
   prefix?: AgentChatMenuPrefix;
   testId?: string;
 }) {
   return (
     <AiChatMenu
       trigger={trigger}
+      sheetReturnFocus={sheetReturnFocus}
       title={chatTitle(chat)}
       open={open}
       onOpenChange={onOpenChange}
