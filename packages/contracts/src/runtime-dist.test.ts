@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   BUNDLE_LICENSE_ALLOWLIST,
+  FolderArtifact,
+  FolderArtifacts,
   parseServedRuntimeManifest,
   RUNTIME_BUNDLE_FILE,
   RUNTIME_EXTERNAL_LOCK_FILE,
@@ -92,6 +94,21 @@ describe("checkout helper manifest extension", () => {
         false,
       );
     }
+  });
+});
+
+describe("FolderArtifacts (ADR-0107)", () => {
+  const row = (platform: string, arch: string) => ({ platform, arch, protocol: 1, sha256: "e".repeat(64) });
+  it("accepts a Windows x64 desktop companion in platform order", () => {
+    expect(FolderArtifacts.parse([row("win32", "x64")])).toHaveLength(1);
+    expect(
+      FolderArtifacts.parse([row("darwin", "arm64"), row("linux", "x64"), row("win32", "x64")]),
+    ).toHaveLength(3);
+  });
+  it("refuses Windows arm64, unknown platforms and disorder", () => {
+    expect(FolderArtifact.safeParse(row("win32", "arm64")).success).toBe(false);
+    expect(FolderArtifact.safeParse(row("windows", "x64")).success).toBe(false);
+    expect(FolderArtifacts.safeParse([row("win32", "x64"), row("linux", "x64")]).success).toBe(false);
   });
 });
 

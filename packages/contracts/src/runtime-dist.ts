@@ -88,12 +88,15 @@ export type BundledPackage = z.infer<typeof BundledPackage>;
  * re-hashes it before embedding it in `install.sh`). `bundled` never names the SDK. `source` points at the corresponding
  * source (AGPL).
  */
-export const FolderArtifact = z.strictObject({
-  platform: z.enum(["darwin", "linux"]),
-  arch: z.enum(["arm64", "x64"]),
-  protocol: z.literal(1),
-  sha256: z.string().regex(/^[a-f0-9]{64}$/),
-});
+/** ADR-0107: Windows is a desktop x64 target only (`ocw-folders.exe`). */
+export const FolderArtifact = z
+  .strictObject({
+    platform: z.enum(["darwin", "linux", "win32"]),
+    arch: z.enum(["arm64", "x64"]),
+    protocol: z.literal(1),
+    sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  })
+  .refine((m) => m.platform !== "win32" || m.arch === "x64");
 export type FolderArtifact = z.infer<typeof FolderArtifact>;
 export const FolderArtifacts = z
   .array(FolderArtifact)
