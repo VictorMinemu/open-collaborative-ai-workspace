@@ -15,10 +15,14 @@ Use a disposable example with synthetic text for a first rehearsal. Keep persona
 
 | Component | Required evidence |
 | --- | --- |
-| Original desktop | A supervised packaged desktop with a verified helper, trusted owner window, live private channel and same-volume private storage. macOS arm64 on local APFS passed the native publication and packaged bot rehearsal. |
-| Filesystem | The selected root and private vault must pass handle-relative checks, stable identities, exclusive moves, durability and metadata checks. The macOS candidate is local APFS. Linux candidates include local ext-family, XFS, Btrfs, tmpfs and local overlay, subject to the same live probe. Linux arm64 native operations were exercised on a disposable guest. A candidate filesystem name alone confers no support. |
+| Original desktop | A supervised packaged desktop with a verified helper, trusted owner window, live private channel and same-volume private storage. macOS arm64 on local APFS passed the native publication and packaged bot rehearsal. Windows x64 on a fixed local NTFS volume has its own helper ([ADR-0107](../adr/0107-windows-local-folders.md)), still awaiting the same rehearsal. |
+| Filesystem | The selected root and private vault must pass handle-relative checks, stable identities, exclusive moves, durability and metadata checks. The macOS candidate is local APFS. The Windows candidate is a fixed local NTFS drive. Linux candidates include local ext-family, XFS, Btrfs, tmpfs and local overlay, subject to the same live probe. Linux arm64 native operations were exercised on a disposable guest. A candidate filesystem name alone confers no support. |
 | Private service | Dedicated unprivileged Linux service with the installed bundle and a qualified pinned adapter. Linux arm64 guest evidence covers process confinement and a recorded adapter fixture. A production CLI needs independent qualification. |
-| Other targets | Windows publication, untested executable and volume combinations, remote mounts and unsupported metadata remain unqualified. Use ordinary Work Zone independently where available. |
+| Other targets | Windows arm64, untested executable and volume combinations, remote mounts and unsupported metadata remain unqualified. Use ordinary Work Zone independently where available. |
+
+### Windows desktops
+
+Use the packaged Windows x64 desktop. The daemon announces local folders only after its helper passes a private self-check. If **Add folder** stays unavailable, check that the daemon's home and the folder are on the same fixed NTFS drive (usually `C:`). Choose a folder outside OneDrive Files On-Demand. Placeholders, junctions, symbolic links and mount points are refused, as are network shares, removable drives, FAT, exFAT and ReFS. Close an editor that holds a file open without sharing before approving a write. Windows keeps only a read-only flag, so OCW reports files as 0600 (writable) or 0400 (read-only). Downloaded files with a `Zone.Identifier` stream can be read but not replaced. Save them under a new name first.
 
 Choose a dedicated folder owned by the current user, outside managed projects and private application storage. Avoid a home or system root, overlapping folders, symlinks, special files, mount crossings, multiply linked files, ambiguous names, unsupported permissions and extended metadata. A moved, replaced or unavailable root requires a fresh selection and identity check. A duplicate alias on another device does not restore the old identity.
 
